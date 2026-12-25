@@ -103,15 +103,19 @@ profile open at a time.
 
 Earlier versions of this server kept the conversation in `bot-service/sessions/<id>.json` and one
 `memory.md` in the Bot's folder. The server brings each over once, when it first opens that Bot. It
-never changes or removes the old files. An unanswered message keeps waiting, a turn that was cut off
+does not change the old files. An unanswered message keeps waiting, a turn that was cut off
 waits for Resume, and a message sent again under the same request id is not answered twice. If the old
 conversation is damaged, the Bot starts without it, `serve.log` says so, and the import is tried again
-the next time the Bot is opened.
+the next time the Bot is opened. Only deleting the Bot removes the old files.
 
 A Bot's files are now in its managed home under `bot-service/homes/`, as with the npm CLI. What it made in
 `bots/<id>/workspace` before is copied there when the server first opens the Bot, and each copy is compared
-with the original before the Bot gets it. The old folder is never changed, also not when the Bot is
-deleted. A file whose name is taken in the new home stays only in the old folder, and `serve.log` says so.
+with the original before the Bot gets it. The old folder is not changed. A file whose name is taken in the
+new home stays only in the old folder, and `serve.log` says so.
+
+`aiden bots delete` removes the Bot, its conversation, memory and home, and what earlier versions kept of
+it: the old conversation, `bots/<id>/workspace` and `memory.md`. Any other file in `bots/<id>` stays. If
+something can't be removed, the command says so and the next start goes on with the deletion.
 
 What a Bot may use is saved in the npm CLI's capability store: `bot-service/`, with
 `authority/bot-anchor.json` and `authority/bot-bootstrap.json`. A store that can't be read, or whose
@@ -122,7 +126,9 @@ exactly `{"version":"<that version>","decision":"continue_full","confirmedForegr
 
 Earlier versions of this server kept grants in `authority/bot-grants.json`, the notice in
 `authority/bot-notice.json` and extra limits in `bot-meta.json`. These aren't brought over. The notice has
-to be answered again, and a Bot that had limits there refuses to work until its access is saved again.
+to be answered again, and a Bot that had limits there refuses to work until its access is saved again. An
+access file for `aiden bots create`, `access` or `chat-access` with a key or value this version does not
+know is refused, so a limit in it is never dropped.
 
 Each turn and each tool call asks for the Bot's access anew. A changed grant, connection, sign-in,
 provider or approved folder ends the work that stood on the old one. Paired phones can change a Bot's

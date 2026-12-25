@@ -231,11 +231,11 @@ pub(in crate::serve_startup) fn cli_bot_catalog(inventory: &CliBotInventory<'_>)
     CliBotCatalog { service: Arc::new(BotCapabilityCatalogMainService::new(Arc::new(ports), hooks)) }
 }
 
-/// The providers a Bot may use (`listCliProviders`), then those only this server's older files name.
+/// The providers a Bot may use (`listCliProviders`, bots.ts:351).
 fn bot_providers(agent_dir: &Path, env: &EnvSnapshot) -> Result<Vec<ProviderConfig>, CapabilityError> {
     let runtime = CliModelRuntime::open_with_env(agent_dir, env.clone()).map_err(unavailable)?;
     let mut providers: Vec<ProviderConfig> = Vec::new();
-    for provider in runtime.list_available_providers().into_iter().filter(|provider| !provider.models.is_empty()) {
+    for provider in runtime.list_available_providers() {
         let metadata = provider.model_metadata.unwrap_or_default().into_iter().map(|(id, model)| {
             let overrides = model.overrides.map(|chosen| ModelOverrides {
                 vision: chosen.get("vision").and_then(aiden_json::Value::as_bool),
@@ -265,9 +265,6 @@ fn bot_providers(agent_dir: &Path, env: &EnvSnapshot) -> Result<Vec<ProviderConf
             is_builtin: provider.is_builtin,
         });
     }
-    let mut named: HashSet<String> = providers.iter().map(|provider| provider.id.clone()).collect();
-    providers
-        .extend(load_cli_bot_providers(agent_dir).into_iter().filter(|provider| named.insert(provider.id.clone())));
     Ok(providers)
 }
 
@@ -481,98 +478,6 @@ pub(in crate::serve_startup) fn approved_root_fingerprint(root: &ApprovedRootVie
         "inode": root.inode,
         "policyRevision": root.policy_revision,
     }))
-}
-
-/// Reads configured providers from `<agentDir>/models.json` and `<agentDir>/config.json` for Bot
-/// catalog discovery and model availability checks.
-fn load_cli_bot_providers(agent_dir: &Path) -> Vec<ProviderConfig> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for file_name in ["models.json", "config.json"] {
-        let Ok(Some(doc)) = read_json::<Value>(&agent_dir.join(file_name)) else {
-            continue;
-        };
-        if let Some(arr) = doc.get("providers").and_then(Value::as_array) {
-            for item in arr {
-                let Some(obj) = item.as_object() else { continue };
-                let Some(id) = obj.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-                    continue;
-                };
-                if !seen.insert(id.to_owned()) {
-                    continue;
-                }
-                let mut models = Vec::new();
-                if let Some(dm) = obj.get("defaultModel").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-                    models.push(dm.to_owned());
-                }
-                if let Some(list) = obj.get("models").and_then(Value::as_array) {
-                    for m in list {
-                        let m_id = m.as_str().or_else(|| m.get("id").and_then(Value::as_str));
-                        if let Some(mid) = m_id.filter(|s| !s.trim().is_empty())
-                            && !models.iter().any(|existing| existing == mid)
-                        {
-                            models.push(mid.to_owned());
-                        }
-                    }
-                }
-                if models.is_empty() {
-                    continue;
-                }
-                let needs_key = obj.get("needsKey").and_then(Value::as_bool).unwrap_or(false);
-                let has_key = obj
-                    .get("hasKey")
-                    .and_then(Value::as_bool)
-                    .or_else(|| obj.get("apiKey").and_then(Value::as_str).map(|s| !s.trim().is_empty()))
-                    .unwrap_or(!needs_key);
-                out.push(ProviderConfig {
-                    id: id.to_owned(),
-                    label: obj.get("label").and_then(Value::as_str).unwrap_or(id).to_owned(),
-                    kind: obj.get("kind").and_then(Value::as_str).unwrap_or("openai").to_owned(),
-                    deployment: obj.get("deployment").and_then(Value::as_str).map(str::to_owned),
-                    base_url: obj.get("baseUrl").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                    models,
-                    model_metadata: HashMap::new(),
-                    needs_key: Some(needs_key),
-                    has_key: Some(has_key),
-                    is_builtin: obj.get("isBuiltin").and_then(Value::as_bool),
-                });
-            }
-        } else if let Some(map) = doc.get("providers").and_then(Value::as_object) {
-            for (id, item) in map {
-                if id.is_empty() || !seen.insert(id.clone()) {
-                    continue;
-                }
-                let Some(obj) = item.as_object() else { continue };
-                let mut models = Vec::new();
-                if let Some(list) = obj.get("models").and_then(Value::as_array) {
-                    for m in list {
-                        let m_id = m.as_str().or_else(|| m.get("id").and_then(Value::as_str));
-                        if let Some(mid) = m_id.filter(|s| !s.trim().is_empty())
-                            && !models.iter().any(|existing| existing == mid)
-                        {
-                            models.push(mid.to_owned());
-                        }
-                    }
-                }
-                if models.is_empty() {
-                    continue;
-                }
-                out.push(ProviderConfig {
-                    id: id.clone(),
-                    label: obj.get("label").and_then(Value::as_str).unwrap_or(id).to_owned(),
-                    kind: obj.get("api").and_then(Value::as_str).unwrap_or("openai").to_owned(),
-                    deployment: None,
-                    base_url: obj.get("baseUrl").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                    models,
-                    model_metadata: HashMap::new(),
-                    needs_key: Some(false),
-                    has_key: Some(true),
-                    is_builtin: None,
-                });
-            }
-        }
-    }
-    out
 }
 
 fn sanitize_bot_capability_public_text(raw: &str, max_chars: usize, fallback: &str) -> String {

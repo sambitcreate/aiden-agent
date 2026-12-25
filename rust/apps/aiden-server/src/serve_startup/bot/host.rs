@@ -36,7 +36,7 @@ use tokio::sync::{Notify, broadcast};
 
 use super::super::*;
 use super::inventory::blocking_here;
-use super::old_folder::bring_over_folder;
+use super::old_folder::{bring_over_folder, old_folder};
 
 pub(in crate::serve_startup) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
@@ -192,10 +192,8 @@ impl BotHost {
     /// Copies what a Bot made in the folder an earlier version of this server gave it, which was named
     /// after the id itself.
     fn bring_over_folder(&self, bot_id: &str, bot_dir: &Path) {
-        if bot_id.contains('/') || bot_id.starts_with('.') {
-            return;
-        }
-        let old = self.agent_dir.join("bots").join(bot_id).join("workspace");
+        let Some(old) = old_folder(&self.agent_dir.join("bots"), bot_id) else { return };
+        let old = old.join("workspace");
         let done = blocking_here(|| {
             let home = self.managed_workspace.resolve(bot_id).map_err(|error| error.to_string())?;
             bring_over_folder(&old, Path::new(&home.home_path), bot_dir)

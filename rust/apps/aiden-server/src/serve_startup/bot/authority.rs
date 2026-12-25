@@ -388,13 +388,16 @@ fn refuse_old_limits(agent_dir: &Path, bot_id: &str) -> Result<(), String> {
     if limited { Err(OLD_LIMITS_CHANGED.to_owned()) } else { Ok(()) }
 }
 
-/// The person looked at the access of `bot_id` and saved it, or the Bot is gone.
+/// The person looked at the access of `bot_id` and saved it, or the Bot is gone. One file it can't read
+/// or change does not keep the other.
 pub(in crate::serve_startup) fn forget_old_limits(agent_dir: &Path, bot_id: &str) -> Result<(), String> {
-    for file in old_limit_files(agent_dir) {
-        let Some(mut saved) = read_json::<Value>(&file)? else { continue };
+    let forget = |file: &PathBuf| -> Result<(), String> {
+        let Some(mut saved) = read_json::<Value>(file)? else { return Ok(()) };
         if saved.as_object_mut().is_some_and(|saved| saved.remove(bot_id).is_some()) {
-            atomic_json(&file, &saved)?;
+            atomic_json(file, &saved)?;
         }
-    }
-    Ok(())
+        Ok(())
+    };
+    let failed: Vec<String> = old_limit_files(agent_dir).iter().filter_map(|file| forget(file).err()).collect();
+    if failed.is_empty() { Ok(()) } else { Err(failed.join(" ")) }
 }

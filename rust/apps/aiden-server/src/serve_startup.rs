@@ -23,7 +23,7 @@ use aiden_bot_runtime::bot_session_service::BotSessionService;
 use aiden_bots::application_service::{
     AppBotAccessUpdate, AppBotBinding, AppCatalogPort, AppCatalogSnapshot, AppChatAccessUpdate, AppRetainedProvider,
     BotApplicationDeps, BotApplicationError, BotApplicationService, BotCapabilityStoreAppPort,
-    CreateBotApplicationInput, CreateBotChatInput, UpdateBotAccessInput, vision_model_choice,
+    CreateBotApplicationInput, CreateBotChatInput, UpdateBotAccessInput,
 };
 use aiden_bots::capability::abort::BotAbortSignal;
 use aiden_bots::capability::catalog_main::{
@@ -39,7 +39,10 @@ use aiden_bots::capability::inventory_ports::{BotCapabilityInventoryPortDeps, cr
 use aiden_bots::capability::inventory_support::{
     AppSettings as BotAppSettings, BotApprovedLocationInput, ProviderConfig,
 };
-use aiden_bots::capability::shared::{BotCustomSelection, CapabilityError, bot_capability_facts_fingerprint};
+use aiden_bots::capability::shared::{
+    BotCustomSelection, CapabilityError, bot_capability_facts_fingerprint, parse_bot_access_update,
+    parse_bot_chat_access_update,
+};
 use aiden_bots::capability::state_checkpoint::{
     BotCapabilityInitialBootstrapDisposition, BotCapabilityStateCheckpointOptions,
     create_bot_capability_state_checkpoint,
@@ -2485,41 +2488,10 @@ impl BotCapabilityBootstrapMarker for CliBotBootstrapMarker {
     }
 }
 
+/// An access update the person or a phone wrote. A key it does not know is refused, never left out: it
+/// may be a limit (`parseBotAccessUpdate`, renderer/shared/bot-capabilities.ts:348).
 fn parse_bot_access_update_value(value: &Value) -> Result<AppBotAccessUpdate, String> {
-    let mode = value.get("accessMode").or_else(|| value.get("mode")).and_then(Value::as_str).unwrap_or("");
-    let catalog_revision = value.get("catalogRevision").and_then(Value::as_str).unwrap_or("").to_owned();
-    let vision_model = vision_model_choice(value);
-    match mode {
-        "full" => Ok(AppBotAccessUpdate {
-            access_mode: "full".to_owned(),
-            catalog_revision,
-            confirmed_foreground: value.get("confirmedForeground").and_then(Value::as_bool),
-            web_search_enabled: value.get("webSearchEnabled").and_then(Value::as_bool),
-            provider_id: value.get("providerId").and_then(Value::as_str).map(str::to_owned),
-            model_id: value.get("modelId").and_then(Value::as_str).map(str::to_owned),
-            custom: None,
-            vision_model,
-        }),
-        "custom" => {
-            let custom = value
-                .get("custom")
-                .cloned()
-                .map(serde_json::from_value::<BotCustomSelection>)
-                .transpose()
-                .map_err(|e| format!("Invalid custom Bot access selection: {e}"))?;
-            Ok(AppBotAccessUpdate {
-                access_mode: "custom".to_owned(),
-                catalog_revision,
-                confirmed_foreground: None,
-                web_search_enabled: None,
-                provider_id: None,
-                model_id: None,
-                custom,
-                vision_model,
-            })
-        }
-        _ => Err("Bot access must specify accessMode \"full\" or \"custom\".".to_owned()),
-    }
+    parse_bot_access_update(value).map(Into::into).map_err(|error| error.to_string())
 }
 
 /// Filename of the CLI durable Bot mode marker inside `<agentDir>`.

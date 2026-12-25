@@ -193,7 +193,7 @@ impl CliBots {
                 let expected = needed(&raw, "expectedRevision")?;
                 let access = raw.get("access").cloned().ok_or_else(|| "access is required.".to_owned())?;
                 let access: AppChatAccessUpdate =
-                    serde_json::from_value(access).map_err(|e| format!("Invalid chat access update: {e}"))?;
+                    parse_bot_chat_access_update(&access).map_err(|error| error.to_string())?.into();
                 let ask = move |application: &BotApplicationService| {
                     application.update_chat_access(CLI_BOT_OWNER_AUDIENCE_ID, &bot_id, &chat_id, &expected, &access)
                 };

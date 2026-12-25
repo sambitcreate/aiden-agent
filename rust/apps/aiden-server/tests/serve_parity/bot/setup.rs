@@ -103,7 +103,7 @@ pub async fn full_access(bots: &Arc<CliBots>, provider: &str, model_name: &str) 
     })
 }
 
-async fn with_file(bots: &Arc<CliBots>, before: &[&str], file: &Value) -> Result<Value, String> {
+pub async fn with_file(bots: &Arc<CliBots>, before: &[&str], file: &Value) -> Result<Value, String> {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("request.json");
     std::fs::write(&path, file.to_string()).unwrap();

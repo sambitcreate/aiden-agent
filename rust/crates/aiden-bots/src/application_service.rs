@@ -44,6 +44,7 @@ use crate::plans::domain::{
 use crate::plans::model::without_bot_handoff_controls;
 use crate::types::{BotCreateInput, BotDefinition, BotUpdateInput};
 
+mod access_update;
 mod vision_model;
 use vision_model::resolve_vision_model_binding;
 pub use vision_model::vision_model_choice;

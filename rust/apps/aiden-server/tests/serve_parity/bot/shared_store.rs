@@ -273,6 +273,48 @@ async fn an_older_servers_folder_is_copied_and_never_changed() {
     host.close().await;
 }
 
+/// rust-only: the server's start looks for folders of Bots that are gone, and what an earlier version of
+/// this server kept in `bots/<id>` is not one. It is still there when the Bot is first opened
+/// (harness-host.ts:779-791 removes every folder it can't name)
+#[tokio::test(flavor = "multi_thread")]
+async fn the_start_of_the_server_leaves_a_bots_old_folder() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    let bots = host.dir.join("bots");
+    let ids = [host.bot_id.clone(), host.add_bot("Eve").await];
+    for id in &ids {
+        assert!(id.starts_with("bot:"), "`bots create` names it so: {id}");
+        std::fs::create_dir_all(bots.join(id).join("workspace")).unwrap();
+        std::fs::write(bots.join(id).join("workspace/plan.txt"), "Paint the shed.").unwrap();
+        std::fs::write(bots.join(id).join("memory.md"), "Likes tea.\n").unwrap();
+    }
+    host.bots.stop().await;
+    // Its removal says that the start looked at the folders.
+    let gone = bots.join("zz-gone");
+    std::fs::create_dir_all(&gone).unwrap();
+    std::fs::write(gone.join("session.sqlite"), "").unwrap();
+
+    let serve = host.serve().await;
+    let swept = async {
+        while gone.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), swept).await.expect("the start looks at the folders");
+    for id in &ids {
+        host.script([Reply::Say("Tea.")]);
+        let answer = serve.bots.send_durable(id, "What do I like?", None, None).await.unwrap();
+        assert_eq!(answer["reply"], "Tea.");
+        assert!(host.asked.lock().unwrap().last().unwrap().contains("Likes tea."));
+        for home in [managed_home(&host.dir, id), bots.join(id).join("workspace")] {
+            assert_eq!(std::fs::read_to_string(home.join("plan.txt")).unwrap(), "Paint the shed.");
+        }
+        assert_eq!(std::fs::read_to_string(bots.join(id).join("memory.md")).unwrap(), "Likes tea.\n");
+    }
+    serve.stop().await;
+    host.close().await;
+}
+
 /// rust-only: a conversation nobody can read takes neither the Bot nor the file away
 #[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_old_conversation_does_not_stop_the_bot() {

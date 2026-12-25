@@ -2855,7 +2855,8 @@ impl CliModelRuntime {
             }
             let has_key = auth.has_credentials(&provider.id, provider.api_key.as_deref());
             let needs_key = provider.can_refresh_models;
-            if needs_key && !has_key {
+            // Pi leaves out every provider it has no sign-in for, also one from `models.json`.
+            if !has_key {
                 continue;
             }
             let model_ids: Vec<String> = provider.models.iter().map(|m| m.id.clone()).collect();

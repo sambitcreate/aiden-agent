@@ -1,11 +1,42 @@
 //! The folder an earlier version of this server gave a Bot, `bots/<id>/workspace`. What the Bot made
-//! there is copied to the managed home every app uses. The old folder is only read.
+//! there is copied to the managed home every app uses. The old folder is only read, and goes when the
+//! person deletes the Bot.
 
 use std::collections::BTreeSet;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::unix::fs::PermissionsExt;
 
+use aiden_bot_runtime::harness_host::bot_id_from_directory_name;
+
 use super::super::*;
+
+/// The folder in `bots` named after the id itself. None when that name can't be this Bot's own.
+pub(super) fn old_folder(bots: &Path, bot_id: &str) -> Option<PathBuf> {
+    let anothers = bot_id_from_directory_name(bot_id).is_some_and(|other| other != bot_id);
+    (!bot_id.contains('/') && !bot_id.starts_with('.') && !anothers).then(|| bots.join(bot_id))
+}
+
+/// Removes what an earlier version of this server kept for a deleted Bot. Whatever else is in the folder
+/// stays, and the folder with it. No link is followed.
+pub(super) fn remove_old_folder(bots: &Path, bot_id: &str) -> Result<(), String> {
+    let Some(folder) = old_folder(bots, bot_id) else { return Ok(()) };
+    if !fs::symlink_metadata(&folder).is_ok_and(|info| info.is_dir()) {
+        return Ok(());
+    }
+    let workspace = folder.join("workspace");
+    if fs::symlink_metadata(&workspace).is_ok_and(|info| info.is_dir()) {
+        remove_tree(&workspace)?;
+    } else {
+        remove_file(&workspace)?;
+    }
+    remove_file(&folder.join("memory.md"))?;
+    match fs::remove_dir(&folder) {
+        Err(error) if !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty) => {
+            Err(format!("{} could not be removed: {error}", folder.display()))
+        }
+        _ => Ok(()),
+    }
+}
 
 /// Beside the Bot's conversation: the names that were dealt with, so that a file the Bot removes later
 /// does not come back.
@@ -53,8 +84,18 @@ pub(super) fn bring_over_folder(old: &Path, home: &Path, bot_dir: &Path) -> Resu
 }
 
 fn remove_tree(dir: &Path) -> Result<(), String> {
-    match fs::remove_dir_all(dir) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+    removed(dir, fs::remove_dir_all(dir))
+}
+
+pub(super) fn remove_file(file: &Path) -> Result<(), String> {
+    removed(file, fs::remove_file(file))
+}
+
+fn removed(what: &Path, done: std::io::Result<()>) -> Result<(), String> {
+    match done {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(format!("{} could not be removed: {error}", what.display()))
+        }
         _ => Ok(()),
     }
 }
