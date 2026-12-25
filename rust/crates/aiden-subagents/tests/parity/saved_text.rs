@@ -50,6 +50,56 @@ fn a_mask_does_not_hide_the_text_around_it() {
     assert!(!cut.contains("qrstuv"), "{cut}");
 }
 
+// rust-only: what main's remark parser makes of each text at f50cd3847e (subagent-safe-text.ts:116, 1954-1965).
+#[test]
+fn only_a_formula_or_an_image_that_a_reader_would_see_hides_an_answer() {
+    for shown in [
+        "The key is `${userId}:${orgId}` now.",
+        "``a ` $x$ b``",
+        "```sh\necho $a $b\n```",
+        "~~~\n$$\nx\n$$\n~~~",
+        "Then:\n\n    echo $a $b\n\nDone.",
+        "> ```\n> $a $b\n> ```",
+        "It costs \\$5 or $6.",
+        "$a in one paragraph\n\nand $b in the next",
+        "| $a | b$ |\n|---|---|\n| $c | d$ |",
+        "See https://example.com/items?$select=id&$top=5 for it",
+        "`![shot](https://example.com/a.png)`",
+        "```md\n![shot][one]\n```",
+        "if (![a, b][index]) return",
+    ] {
+        assert_eq!(sanitize_subagent_snapshot_text(shown), shown);
+    }
+    for hidden in [
+        "Inline $x$",
+        "$x\ny$",
+        "$ x $",
+        "$$x$$",
+        "Then\n$$\nx",
+        "> $$ tex\n> x\n> $$",
+        "`a $x` b$ and $y$",
+        "\\`$x$\\`",
+        "[$x$](https://example.com)",
+        "- item $x$",
+        "| $a$ | b |\n|---|---|",
+        "A ![shot](https://example.com/a.png)",
+        "A ![shot]\n\n[shot]: https://example.com/a.png",
+    ] {
+        assert_eq!(sanitize_subagent_snapshot_text(hidden), "[REDACTED MARKDOWN CONTENT]", "{hidden}");
+    }
+}
+
+// rust-only: the line after a masked comparison was read as the value and hid the whole text.
+#[test]
+fn a_masked_comparison_does_not_hide_the_lines_after_it() {
+    for (name, operator) in [("dbPassword", "==="), ("botToken", "=="), ("password", "==="), ("userPass", ":=")] {
+        let text = format!("if ({name} {operator} '{SECRET}') return;\nstart();\nstop();");
+        let safe = sanitize_subagent_snapshot_text(&text);
+        assert!(safe.contains(name) && safe.ends_with("\nstart();\nstop();"), "{safe}");
+        assert!(!safe.contains(SECRET), "{safe}");
+    }
+}
+
 // rust-only: main hides the whole text for each of these; it accepts them once the mark is gone.
 #[test]
 fn a_mark_that_lost_its_other_half_goes_with_the_value() {

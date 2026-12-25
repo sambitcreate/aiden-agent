@@ -27,6 +27,8 @@ hmac.workspace = true
 icu_normalizer.workspace = true
 indexmap.workspace = true
 jsonschema.workspace = true
+# The chat renderer's Markdown parser.
+pulldown-cmark = { version = "0.13", default-features = false }
 regex.workspace = true
 rustix.workspace = true
 serde.workspace = true

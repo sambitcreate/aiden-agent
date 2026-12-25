@@ -539,6 +539,80 @@ async fn a_foreground_run_electron_saved_loads_and_a_new_run_can_be_saved() {
     }
 }
 
+/// Loads a store that holds one finished run with `answer`, saves a second run, and returns the first
+/// run's answer in the file.
+async fn answer_in_the_file_after_another_run_was_saved(answer: &str) -> String {
+    let mut saved_run = sample_snapshot();
+    saved_run.state = SubagentRunStateV2::Completed;
+    saved_run.finished_at = Some(saved_run.updated_at);
+    saved_run.terminal_markdown = Some(answer.to_owned());
+    let state = state_from(&empty_db(vec![saved_run], vec![sample_manifest()]), false);
+    let store = make_store(Arc::clone(&state), Arc::new(AtomicI64::new(20)), 512);
+    store.initialize().await.unwrap_or_else(|error| panic!("{answer}: {error}"));
+    let mut next = sample_snapshot();
+    next.run_id = "run-2".to_owned();
+    let mut manifest = sample_manifest();
+    manifest.run_id = "run-2".to_owned();
+    manifest.authority = Some(sample_authority("run-2", "chat-1", "grant-2", SubagentExecutionModeV2::Foreground));
+    store.upsert(next, manifest).await.unwrap_or_else(|error| panic!("{answer}: {error}"));
+    let raw = state.lock().unwrap().contents.clone().unwrap();
+    let file: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    parse_mutable_subagent_run_database_v2(&file).expect("the saved file passes the strict check");
+    let run = file["snapshots"].as_array().unwrap().iter().find(|run| run["runId"] == "run-1").expect("the first run");
+    run["terminalMarkdown"].as_str().expect("its answer").to_owned()
+}
+
+// rust-only: main accepts each of these as it stands, so losing any of it is this app's doing.
+#[tokio::test]
+async fn code_in_an_answer_electron_saved_stays_in_the_file_when_another_run_is_saved() {
+    for answer in [
+        "All 12 checks pass; the cache now works.\n\nThe key is `${userId}:${orgId}`, so two workspaces no longer share an entry.",
+        "The end is cut here:\n\n```ts\nreturn `${text.slice(0, end)}${ELLIPSIS}`;\n```\n\nNothing else changes.",
+        "```sh\nfor subject in \"$checksums\" \"$artifact\"; do\n  echo \"$subject\"\ndone\n```\n\nThe loop is safe.",
+        "- It binds:\n\n  ```swift\n  $settingsPresentation.sheet { $0.context }\n  ```\n- Done.",
+        "The list comes from https://graph.example.com/v1/users?$select=id&$top=5 in pages.\n\nIt works.",
+    ] {
+        assert_eq!(answer_in_the_file_after_another_run_was_saved(answer).await, answer);
+    }
+    for (name, test) in [
+        ("dbPassword", "=== undefined"),
+        ("botToken", "=== undefined"),
+        ("userPass", "== null"),
+        ("SESSION_KEY", "=== undefined"),
+    ] {
+        let answer =
+            format!("The guard is right.\n\n```ts\nif ({name} {test}) return;\nstart();\n```\n\nRun `npm test` next.");
+        let kept = answer_in_the_file_after_another_run_was_saved(&answer).await;
+        assert!(kept.starts_with(&format!("The guard is right.\n\n```ts\nif ({name} =")), "{kept}");
+        assert!(kept.ends_with("\nstart();\n```\n\nRun `npm test` next."), "{kept}");
+    }
+}
+
+// rust-only: a file from a version with another filter can hold a line for which this one hides a whole text.
+#[tokio::test]
+async fn a_line_the_filter_refuses_does_not_take_the_rest_of_a_saved_answer_with_it() {
+    let before = "I read the three files.\n\n1. `src/a.ts` is fine.";
+    let after = "2. `src/b.ts` needs a test.\n\nNothing else to change.";
+    for refused in [
+        "![shot](https://example.com/shot.png)",
+        "The cost is $n^2$ here.",
+        "$n +\nm$ steps",
+        // `password=correct-horse-battery-staple` in base64, whole and wrapped.
+        "cGFzc3dvcmQ9Y29ycmVjdC1ob3JzZS1iYXR0ZXJ5LXN0YXBsZQ==",
+        "cGFzc3dvcmQ9Y29ycmVj\ndC1ob3JzZS1iYXR0ZXJ5\nLXN0YXBsZQ==",
+    ] {
+        let kept = answer_in_the_file_after_another_run_was_saved(&format!("{before}\n\n{refused}\n\n{after}")).await;
+        assert_eq!(kept, format!("{before}\n\n[REDACTED TEXT]\n\n{after}"), "{refused}");
+        let twice = format!("{refused}\n\n{before}\n\n{refused}");
+        let kept = answer_in_the_file_after_another_run_was_saved(&twice).await;
+        assert_eq!(kept, format!("[REDACTED TEXT]\n\n{before}\n\n[REDACTED TEXT]"), "{refused}");
+    }
+    // More such lines than are looked for one by one: the beginning stays, and no line gets through.
+    let many = format!("{before}\n\n{}", "Costs $n$ here.\n\n".repeat(80));
+    let kept = answer_in_the_file_after_another_run_was_saved(&many).await;
+    assert!(kept.starts_with(before) && !kept.contains('$'), "{kept}");
+}
+
 /// ts: run reservations reject an over-cap batch before any queued snapshot is written
 #[tokio::test]
 async fn run_reservations_reject_an_over_cap_batch_before_any_queued_snapshot_is_written() {

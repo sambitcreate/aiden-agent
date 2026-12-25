@@ -44,6 +44,7 @@ pub mod network_budget_v2;
 pub mod notifications;
 pub mod outbound_approval_v2;
 pub mod refinements;
+mod rendered_markdown;
 pub mod request_capabilities_v2;
 pub mod role_catalog;
 pub mod run_store_core;

@@ -101,16 +101,12 @@ static BASE32_TOKEN_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"
 static BASE32HEX_TOKEN_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"(?i)^[A-V0-9]{16,}={0,6}$").ok());
 static BASE64_TOKEN_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9+/_-]{8,}={0,2}$").ok());
 
-static MARKDOWN_IMAGE_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"!\[[^\]]*\]\([^)]*\)|!\[[^\]]*\]\[[^\]]*\]").ok());
-static MARKDOWN_MATH_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"\$\$[\s\S]+?\$\$|\$[^$\r\n]+?\$").ok());
 static GFM_WWW_RE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r#"(?i)\bwww\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:[^\s<>"'`]*)"#).ok());
 
 const MAX_IDENTIFIER_ENCODING_SLICES: usize = 512;
-const MARKDOWN_CONTENT_REDACTION: &str = "[REDACTED MARKDOWN CONTENT]";
-const ENCODED_TEXT_REDACTION: &str = "[REDACTED ENCODED TEXT]";
+pub(crate) const MARKDOWN_CONTENT_REDACTION: &str = "[REDACTED MARKDOWN CONTENT]";
+pub(crate) const ENCODED_TEXT_REDACTION: &str = "[REDACTED ENCODED TEXT]";
 const CONTROL_SPLIT_REDACTION: &str = "[REDACTED CONTROL-SPLIT TEXT]";
 
 fn is_unsafe_model_control(ch: char) -> bool {
@@ -2045,10 +2041,7 @@ fn renderer_markdown_is_unsafe(value: &str) -> bool {
     if !needs_check {
         return false;
     }
-    if MARKDOWN_IMAGE_RE.as_ref().is_some_and(|r| r.is_match(value)) {
-        return true;
-    }
-    if MARKDOWN_MATH_RE.as_ref().is_some_and(|r| r.is_match(value)) {
+    if crate::rendered_markdown::has_image_or_formula(value) {
         return true;
     }
     // Check Markdown link/reference URLs metadata (percent-decoded).
@@ -2090,7 +2083,9 @@ fn renderer_markdown_is_unsafe(value: &str) -> bool {
 /// `SENSITIVE_FIELD` spelling without separators; the lookbehind becomes a captured boundary).
 static RENDERED_REDACTED_ASSIGNMENT_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     // Also `"botToken": [REDACTED]` and `--token [REDACTED]`: the rest of the line is not their value.
-    let owner = r#"(?:[A-Z][A-Z0-9_]{0,63}["'`]?\s*[:=]\s*|--[A-Z][A-Z0-9_-]{0,63}[ \t]+)"#;
+    // `botToken === [REDACTED]` and `botToken := [REDACTED]` own their mask too: a `=` left behind
+    // would take the next line for the value.
+    let owner = r#"(?:[A-Z][A-Z0-9_]{0,63}["'`]?\s*[:=]{1,3}\s*|--[A-Z][A-Z0-9_-]{0,63}[ \t]+)"#;
     Regex::new(&format!(r"(?i)(^|[^A-Za-z0-9]){owner}\[?REDACTED(?: [A-Z-]+)*\]?")).ok()
 });
 /// `RENDERED_REDACTION_PLACEHOLDER`.
@@ -2134,32 +2129,22 @@ pub(crate) fn sanitize_fork_text(value: &str) -> String {
     aiden_shared::redaction::redact_credential_tokens(&safe, "[credential redacted]")
 }
 
-fn sanitize_with_policy(value: &str, hide_paths: bool) -> String {
+/// `controlVariants`: the text without terminal codes and invisible characters, as it is and with a
+/// space for each control character. They differ only when it had one.
+fn control_variants(value: &str) -> (String, String) {
     let lf = value.replace("\r\n", "\n").replace('\r', "\n");
     let no_ansi = strip_default_ignorables_and_nfkc(&match ANSI_ESCAPE_RE.as_ref() {
         Some(re) => re.replace_all(&lf, "").into_owned(),
         None => lf,
     });
-    let had_controls = no_ansi.chars().any(is_non_line_control);
-    let spaced: String = if had_controls {
-        no_ansi.chars().map(|c| if is_non_line_control(c) { ' ' } else { c }).collect()
-    } else {
-        no_ansi.clone()
-    };
-    let pass = |text: &str| {
-        let safe = as_electron_masks(&redact_secret_named_same_line_values(&sanitize_credentials_only(text)));
-        if hide_paths { sanitize_paths(&safe) } else { safe }
-    };
-    // Blocks first: the credential pass would take the first line of a block and leave the rest.
-    let blocks = redact_multiline_credential_blocks(&spaced);
-    let mut safe = pass(&redact_sensitive_next_line_blocks(&blocks, false));
-    for _ in 0..2 {
-        let next = pass(&safe);
-        if next == safe {
-            break;
-        }
-        safe = next;
-    }
+    let spaced = no_ansi.chars().map(|c| if is_non_line_control(c) { ' ' } else { c }).collect();
+    (no_ansi, spaced)
+}
+
+fn sanitize_with_policy(value: &str, hide_paths: bool) -> String {
+    let (no_ansi, spaced) = control_variants(value);
+    let had_controls = no_ansi != spaced;
+    let safe = mask_values(&spaced, hide_paths);
     if non_markdown_policy_is_unsafe(&safe, false) {
         return ENCODED_TEXT_REDACTION.to_owned();
     }
@@ -2168,6 +2153,25 @@ fn sanitize_with_policy(value: &str, hide_paths: bool) -> String {
         if sanitize_credentials_only(&compact) != compact || non_markdown_policy_is_unsafe(&compact, false) {
             return "[REDACTED CREDENTIAL]".to_owned();
         }
+    }
+    safe
+}
+
+/// The values that `sanitize_with_policy` masks in their place, before its checks of the whole text.
+pub(crate) fn mask_values(spaced: &str, hide_paths: bool) -> String {
+    let pass = |text: &str| {
+        let safe = as_electron_masks(&redact_secret_named_same_line_values(&sanitize_credentials_only(text)));
+        if hide_paths { sanitize_paths(&safe) } else { safe }
+    };
+    // Blocks first: the credential pass would take the first line of a block and leave the rest.
+    let blocks = redact_multiline_credential_blocks(spaced);
+    let mut safe = pass(&redact_sensitive_next_line_blocks(&blocks, false));
+    for _ in 0..2 {
+        let next = pass(&safe);
+        if next == safe {
+            break;
+        }
+        safe = next;
     }
     safe
 }
@@ -2192,18 +2196,32 @@ pub fn sanitize_subagent_snapshot_text_with_facts(value: &str) -> SanitizedSnaps
 /// paths, environment assignments, encoded secret payloads, and unsafe Markdown for renderer-safe
 /// display and identifier validation.
 pub fn sanitize_subagent_snapshot_text(value: &str) -> String {
-    let lf = value.replace("\r\n", "\n").replace('\r', "\n");
-    let no_ansi = strip_default_ignorables_and_nfkc(&match ANSI_ESCAPE_RE.as_ref() {
-        Some(re) => re.replace_all(&lf, "").into_owned(),
-        None => lf,
-    });
-    let had_controls = no_ansi.chars().any(is_non_line_control);
-    let spaced: String = if had_controls {
-        no_ansi.chars().map(|c| if is_non_line_control(c) { ' ' } else { c }).collect()
-    } else {
-        no_ansi.clone()
-    };
-    let pem_and_blocks = redact_sensitive_next_line_blocks(&redact_multiline_credential_blocks(&spaced), true);
+    let (no_ansi, spaced) = control_variants(value);
+    let had_controls = no_ansi != spaced;
+    let safe = mask_snapshot_values(&spaced);
+    if non_markdown_policy_is_unsafe(&safe, true) {
+        return ENCODED_TEXT_REDACTION.to_owned();
+    }
+    if had_controls {
+        let compact: String = no_ansi.chars().filter(|c| !is_non_line_control(*c)).collect();
+        let compact_safe = sanitize_variant(&compact, true);
+        if compact_safe != compact || non_markdown_policy_is_unsafe(&compact_safe, true) {
+            return CONTROL_SPLIT_REDACTION.to_owned();
+        }
+        if renderer_markdown_is_unsafe(&compact_safe) {
+            return MARKDOWN_CONTENT_REDACTION.to_owned();
+        }
+    }
+    if renderer_markdown_is_unsafe(&safe) {
+        return MARKDOWN_CONTENT_REDACTION.to_owned();
+    }
+    safe
+}
+
+/// The values that [`sanitize_subagent_snapshot_text`] masks in their place, before its checks of the
+/// whole text, which can only hide all of it.
+pub(crate) fn mask_snapshot_values(spaced: &str) -> String {
+    let pem_and_blocks = redact_sensitive_next_line_blocks(&redact_multiline_credential_blocks(spaced), true);
     let pass = |text: &str| {
         let named = redact_secret_named_same_line_values(&sanitize_variant(text, true));
         as_electron_masks(&redact_quoted_and_setting_named_values(&named))
@@ -2257,22 +2275,6 @@ pub fn sanitize_subagent_snapshot_text(value: &str) -> String {
             break;
         }
         safe = next;
-    }
-    if non_markdown_policy_is_unsafe(&safe, true) {
-        return ENCODED_TEXT_REDACTION.to_owned();
-    }
-    if had_controls {
-        let compact: String = no_ansi.chars().filter(|c| !is_non_line_control(*c)).collect();
-        let compact_safe = sanitize_variant(&compact, true);
-        if compact_safe != compact || non_markdown_policy_is_unsafe(&compact_safe, true) {
-            return CONTROL_SPLIT_REDACTION.to_owned();
-        }
-        if renderer_markdown_is_unsafe(&compact_safe) {
-            return MARKDOWN_CONTENT_REDACTION.to_owned();
-        }
-    }
-    if renderer_markdown_is_unsafe(&safe) {
-        return MARKDOWN_CONTENT_REDACTION.to_owned();
     }
     safe
 }
