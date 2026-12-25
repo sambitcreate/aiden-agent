@@ -170,7 +170,8 @@ fn slow_command_scenario(prompt: &str, final_text: &str) -> ToolScenario {
 /// in Working for as long as the test needs to see it, however slow the machine.
 fn held_command_scenario(prompt: &str, final_text: &str, release: &std::path::Path) -> ToolScenario {
     let mut scenario = slow_command_scenario(prompt, final_text);
-    let wait = format!("while [ ! -e '{}' ]; do sleep 0.05; done", release.display());
+    let folder = release.parent().expect("a file in the test's folder");
+    let wait = format!("while [ ! -e '{}' ] && [ -d '{}' ]; do sleep 0.05; done", release.display(), folder.display());
     scenario.calls[0].arguments.insert("command", Value::from(wait));
     scenario
 }

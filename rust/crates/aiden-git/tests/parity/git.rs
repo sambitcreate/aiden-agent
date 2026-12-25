@@ -72,7 +72,7 @@ fn the_workspace_summary_reader_lets_a_slow_git_status_finish() {
     let wrapper = write_script(
         &root.join("git-slow-status"),
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = status ]; then\n  echo started > '{}'\n  while [ ! -f '{}' ]; do sleep 0.01; done\nfi\nexec git \"$@\"\n",
+            "#!/bin/sh\nif [ \"$1\" = status ]; then\n  echo started > '{0}'\n  while [ ! -f '{1}' ] && [ -f '{0}' ]; do sleep 0.01; done\nfi\nexec git \"$@\"\n",
             started.display(),
             release.display()
         ),
@@ -206,7 +206,7 @@ fn git_service_aborts_an_admitted_repository_read_when_its_owner_is_invalidated(
     let wrapper = write_script(
         &root.join("git-read-abort"),
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = rev-parse ] && [ \"$2\" = --is-inside-work-tree ]; then\n  echo started > '{}'\n  while :; do sleep 1; done\nfi\nexec git \"$@\"\n",
+            "#!/bin/sh\nif [ \"$1\" = rev-parse ] && [ \"$2\" = --is-inside-work-tree ]; then\n  echo started > '{0}'\n  while [ -f '{0}' ]; do sleep 1; done\nfi\nexec git \"$@\"\n",
             marker.display()
         ),
     );

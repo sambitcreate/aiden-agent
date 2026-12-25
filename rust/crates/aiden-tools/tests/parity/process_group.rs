@@ -81,7 +81,8 @@ const STUBBORN_JOB: &str = r#"trap "" TERM; sleep 30 & echo $!; exit 3"#;
 fn termination_keeps_escalating_after_the_leader_closes_until_a_sigterm_ignoring_descendant_is_gone() {
     let probe = Watched::default();
     // The descendant holds none of the leader's pipes, so the leader closes on SIGTERM alone.
-    let command = r#"sh -c 'trap "" TERM; while :; do sleep 0.05; done' >/dev/null 2>&1 & echo $!; wait"#;
+    let command =
+        r#"sh -c 'trap "" TERM; while kill -0 "$0"; do sleep 0.05; done' $PPID >/dev/null 2>&1 & echo $!; wait"#;
     let result = run_probed(&options(command, Duration::from_millis(1_500)), &probe);
     assert!(result.timed_out);
     assert_eq!(result.exit_code, None, "SIGTERM ended the leader");
@@ -93,7 +94,7 @@ fn termination_keeps_escalating_after_the_leader_closes_until_a_sigterm_ignoring
 #[test]
 fn a_finished_termination_means_the_group_is_gone_not_that_sigkill_was_sent() {
     let probe = Watched::default();
-    let command = r#"trap "" TERM; while :; do sleep 0.05; done"#;
+    let command = r#"trap "" TERM; while kill -0 $PPID; do sleep 0.05; done"#;
     let result = run_probed(&options(command, Duration::from_millis(500)), &probe);
     assert!(result.timed_out);
     assert_eq!(probe.signals(), [false, true]);

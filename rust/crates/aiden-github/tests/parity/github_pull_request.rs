@@ -732,7 +732,7 @@ fn process_running(pid: i32) -> bool {
 #[test]
 fn a_timed_out_gh_create_also_stops_the_helpers_it_started() {
     let (dir, binary) = fake_gh_cli(
-        r#"sh -c 'trap "" TERM; echo $$ > "$0/helper.pid"; while :; do sleep 0.05; done' "$(dirname "$0")" >/dev/null 2>&1 &
+        r#"sh -c 'trap "" TERM; echo $$ > "$0/helper.pid"; while [ -e "$0/helper.pid" ]; do sleep 0.05; done' "$(dirname "$0")" >/dev/null 2>&1 &
 sleep 30"#,
     );
     let (service, _, _, _) =

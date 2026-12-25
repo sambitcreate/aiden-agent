@@ -1209,7 +1209,7 @@ mod gemini_key_guard_tests {
         };
         crate::menu::save_keybinding_override(&mut app, bind).unwrap();
         let stalled = dir.path().join("stalled-portal.sh");
-        std::fs::write(&stalled, "#!/bin/sh\nwhile :; do sleep 0.05; done\n").unwrap();
+        std::fs::write(&stalled, "#!/bin/sh\nwhile [ -e \"$0\" ]; do sleep 0.05; done\n").unwrap();
         std::fs::set_permissions(&stalled, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let portal = crate::dictation_linux::LinuxPortalHost::with_platform_override(true, true, Some(stalled));

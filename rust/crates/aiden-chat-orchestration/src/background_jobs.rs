@@ -1876,7 +1876,8 @@ mod live_job_tests {
     fn a_job_whose_output_passes_the_limit_is_stopped_and_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let jobs = registry(dir.path()).with_max_log_bytes(4_096);
-        let job = start(&jobs, dir.path(), "while :; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done");
+        let job =
+            start(&jobs, dir.path(), "while [ -d \"$PWD\" ]; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done");
         let mut view = jobs.settle("chat-1", &job.id, Duration::from_secs(10)).unwrap();
         for _ in 0..250 {
             if view.state != JobState::Running {
