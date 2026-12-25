@@ -102,10 +102,10 @@ use aiden_bots::runtime_authority::BotRuntimeAuthorityAdmission;
 use aiden_bots::scheduled_routines::{
     BotRoutineCatchUp, BotRoutineCatchUpTrigger, BotRoutineDeliveryInput, BotRoutineExecutionClaimInput,
     BotRoutineExecutor, BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineHookEvent, BotRoutineRunOptions,
-    BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult as RoutineSendResult, BotRoutineService,
-    BotRoutineServiceDeps, BotRoutineSubmissionOutcome, BotSessionState as RoutineSessionState, PendingFireReplays,
-    PendingRoutineFire, ScheduleServiceCore, ScheduleServiceCoreDeps, ScheduleStore as BotScheduleStore, ScheduledRun,
-    ScheduledRunTrigger, ScheduledTask,
+    BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult as RoutineSendResult, BotRoutineSent,
+    BotRoutineService, BotRoutineServiceDeps, BotRoutineSubmissionOutcome, BotSessionState as RoutineSessionState,
+    PendingFireReplays, PendingRoutineFire, ScheduleServiceCore, ScheduleServiceCoreDeps,
+    ScheduleStore as BotScheduleStore, ScheduledRun, ScheduledRunTrigger, ScheduledTask,
 };
 use aiden_bots::wake_ups::{BotWakeUpDependencies, BotWakeUps, WakeUpToolOutput, execute_wake_up_tool};
 use aiden_chat_orchestration::mcp::controls::McpSecretStore;
@@ -730,12 +730,7 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
         run_on_handle(&self.handle, async move { sessions.submission_for_request(&bot_id, &request_id).await })
     }
 
-    fn send(
-        &self,
-        bot_id: &str,
-        request: BotRoutineSendRequest,
-        signal: &BotAbortSignal,
-    ) -> Result<RoutineSendResult, BotRoutineSendError> {
+    fn send(&self, bot_id: &str, request: BotRoutineSendRequest, signal: &BotAbortSignal) -> BotRoutineSent {
         let sessions = Arc::clone(&self.sessions);
         let (bot_id_owned, run) = (bot_id.to_owned(), signal.clone());
         let mut input = BotSendInput::new(request.text);

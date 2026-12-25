@@ -22,10 +22,10 @@ use aiden_bots::scheduled_routines::{
     BOT_ROUTINE_CATCH_UP_WINDOW_MS, BotRoutineAnalyticsEvent, BotRoutineCatchUp, BotRoutineCatchUpTrigger,
     BotRoutineCreateInput, BotRoutineDeliveryInput, BotRoutineExecutionClaimInput, BotRoutineExecutor,
     BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineHookEvent, BotRoutineRunNowInput, BotRoutineRunOptions,
-    BotRoutineSchedule, BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult, BotRoutineService,
-    BotRoutineServiceDeps, BotRoutineSubmissionOutcome, BotRoutineTiming, BotRoutineUpdateInput, BotSessionState,
-    ScheduleServiceCore, ScheduleServiceCoreDeps, ScheduleStore, ScheduledRun, ScheduledRunTrigger, ScheduledTask,
-    ScheduledTaskSaveInput, ScheduledWakeUp, SkippedWhilePausedCount, bot_routine_execution_input,
+    BotRoutineSchedule, BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult, BotRoutineSent,
+    BotRoutineService, BotRoutineServiceDeps, BotRoutineSubmissionOutcome, BotRoutineTiming, BotRoutineUpdateInput,
+    BotSessionState, ScheduleServiceCore, ScheduleServiceCoreDeps, ScheduleStore, ScheduledRun, ScheduledRunTrigger,
+    ScheduledTask, ScheduledTaskSaveInput, ScheduledWakeUp, SkippedWhilePausedCount, bot_routine_execution_input,
     bot_routine_request_id, count_skipped_while_paused, parse_bot_routine_create, parse_bot_routine_run_now,
     parse_bot_routine_update,
 };
@@ -160,6 +160,22 @@ impl FakeSession {
     }
 }
 
+impl FakeSession {
+    /// Admits a run's prompt, as the process before did.
+    fn admit(&self, bot_id: &str, text: &str, request_id: &str) {
+        let request = BotRoutineSendRequest {
+            text: text.to_owned(),
+            request_id: request_id.to_owned(),
+            routine_origin: None,
+            routine_timing: None,
+            retry_of: None,
+            if_not_interrupted: true,
+            label: None,
+        };
+        self.send(bot_id, request, &BotAbortSignal::new()).unwrap();
+    }
+}
+
 impl BotRoutineExecutorPorts for FakeSession {
     fn state(&self, bot_id: &str) -> Result<BotSessionState, String> {
         let ov = self.st.lock().unwrap().state_override.clone();
@@ -173,12 +189,7 @@ impl BotRoutineExecutorPorts for FakeSession {
         Ok(self.st.lock().unwrap().submissions.get(request_id).cloned())
     }
 
-    fn send(
-        &self,
-        bot_id: &str,
-        req: BotRoutineSendRequest,
-        _: &BotAbortSignal,
-    ) -> Result<BotRoutineSendResult, BotRoutineSendError> {
+    fn send(&self, bot_id: &str, req: BotRoutineSendRequest, _: &BotAbortSignal) -> BotRoutineSent {
         let ov = self.st.lock().unwrap().send_override.clone();
         if let Some(f) = ov {
             return f(bot_id, req);
@@ -693,20 +704,7 @@ fn restart_observes_a_pi_submission_already_admitted_for_the_same_fire() {
     h.store.update_runtime(&r.id, Some(Some(due)), None, None, None).unwrap();
     h.store.claim_routine_fire(&r.id, due, Some(due + 60_000)).unwrap();
     let req_id = format!("routine:{}:{due}", r.id);
-    h.session
-        .send(
-            "bot-chef",
-            BotRoutineSendRequest {
-                text: "Check the inbox.".into(),
-                request_id: req_id.clone(),
-                routine_origin: None,
-                routine_timing: None,
-                retry_of: None,
-                if_not_interrupted: true,
-                label: None,
-            },
-        )
-        .unwrap();
+    h.session.admit("bot-chef", "Check the inbox.", &req_id);
     h.session.st.lock().unwrap().replies.push_back(ScriptReply::Immediate(BotRoutineSubmissionOutcome::Completed {
         text: "One urgent message.".into(),
     }));
@@ -767,20 +765,7 @@ fn a_paused_recurring_routine_observes_a_fire_pi_had_already_admitted() {
     h.store.update_runtime(&r.id, Some(Some(due)), None, None, None).unwrap();
     h.store.claim_routine_fire(&r.id, due, Some(due + 60_000)).unwrap();
     let req_id = format!("routine:{}:{due}", r.id);
-    h.session
-        .send(
-            "bot-chef",
-            BotRoutineSendRequest {
-                text: "Check the inbox.".into(),
-                request_id: req_id.clone(),
-                routine_origin: None,
-                routine_timing: None,
-                retry_of: None,
-                if_not_interrupted: true,
-                label: None,
-            },
-        )
-        .unwrap();
+    h.session.admit("bot-chef", "Check the inbox.", &req_id);
     h.store.set_enabled(&r.id, false).unwrap();
     h.session.st.lock().unwrap().replies.push_back(ScriptReply::Immediate(BotRoutineSubmissionOutcome::Completed {
         text: "One urgent message.".into(),
@@ -814,20 +799,7 @@ fn a_person_paused_bot_holds_an_admitted_fire_until_resume_without_resubmitting_
     h.store.update_runtime(&r.id, Some(Some(due)), None, None, None).unwrap();
     h.store.claim_routine_fire(&r.id, due, Some(due + 60_000)).unwrap();
     let req_id = format!("routine:{}:{due}", r.id);
-    h.session
-        .send(
-            "bot-chef",
-            BotRoutineSendRequest {
-                text: "Check the inbox.".into(),
-                request_id: req_id.clone(),
-                routine_origin: None,
-                routine_timing: None,
-                retry_of: None,
-                if_not_interrupted: true,
-                label: None,
-            },
-        )
-        .unwrap();
+    h.session.admit("bot-chef", "Check the inbox.", &req_id);
     h.session
         .st
         .lock()

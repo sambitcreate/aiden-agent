@@ -49,9 +49,12 @@ use crate::types::is_path_safe_bot_capability_id;
 
 mod host;
 mod replay;
+mod sending;
 
 pub use replay::PendingFireReplays;
 use replay::{from_real_trigger, replayed_fire};
+use sending::send_failure;
+pub use sending::{BotRoutineSendError, BotRoutineSendResult, BotRoutineSent};
 
 /// The event payload a routine reads, in characters (`BOT_ROUTINE_EVENT_LIMITS.payloadChars`).
 const EVENT_PAYLOAD_CHARS: usize = 4_000;
@@ -1147,38 +1150,6 @@ pub struct BotRoutineSendRequest {
     pub label: Option<String>,
 }
 
-/// Send refusal error with optional structured `BotSessionError` reason.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BotRoutineSendError {
-    /// Human-readable message.
-    pub message: String,
-    /// Optional `BotSessionError` reason (e.g. `"needs_model"`, `"bot_paused"`, `"paused_by_person"`).
-    pub reason: Option<String>,
-    /// Optional runtime authority refusal behind it (`BotRuntimeAuthorityError.classification`).
-    pub authority: Option<String>,
-}
-
-impl BotRoutineSendError {
-    /// Plain error message without a session reason.
-    pub fn plain(msg: impl Into<String>) -> Self {
-        Self { message: msg.into(), reason: None, authority: None }
-    }
-
-    /// Structured `BotSessionError`.
-    pub fn session(reason: impl Into<String>, msg: impl Into<String>) -> Self {
-        Self { message: msg.into(), reason: Some(reason.into()), authority: None }
-    }
-}
-
-/// Send result (`{ submissionId, deduped }`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BotRoutineSendResult {
-    /// Submission ID.
-    pub submission_id: String,
-    /// True if already admitted.
-    pub deduped: bool,
-}
-
 /// Delivery payload emitted by routine runs (`BotDeliveryInput` subset).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotRoutineDeliveryInput {
@@ -1231,12 +1202,7 @@ pub trait BotRoutineExecutorPorts: Send + Sync {
     /// Look up existing submission ID by request ID.
     fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String>;
     /// Submit a routine prompt. `signal` ends the wait until the Bot takes it.
-    fn send(
-        &self,
-        bot_id: &str,
-        req: BotRoutineSendRequest,
-        signal: &BotAbortSignal,
-    ) -> Result<BotRoutineSendResult, BotRoutineSendError>;
+    fn send(&self, bot_id: &str, req: BotRoutineSendRequest, signal: &BotAbortSignal) -> BotRoutineSent;
     /// Await the reply for a submission (respecting `signal`).
     fn await_reply(
         &self,
@@ -1341,22 +1307,6 @@ enum ExecError {
     Unclaimable(String),
     Failure { message: String, failure: BotRoutineFailure },
     Plain(String),
-}
-
-/// What a run ends with when the Bot could not take its prompt.
-fn send_failure(error: BotRoutineSendError) -> ExecError {
-    if error.reason.is_none() && error.authority.is_none() {
-        return ExecError::Plain(error.message);
-    }
-    ExecError::Failure {
-        failure: classify_bot_routine_failure(BotRoutineFailureInput {
-            session_reason: error.reason.as_deref(),
-            authority: error.authority.as_deref(),
-            detail: Some(&error.message),
-            reason: None,
-        }),
-        message: error.message,
-    }
 }
 
 struct ExecOutcome {

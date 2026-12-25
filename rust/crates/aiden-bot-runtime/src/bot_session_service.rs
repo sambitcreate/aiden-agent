@@ -56,10 +56,13 @@ use crate::harness_host::{
 use crate::tools::{BotToolCall, BotToolCandidate, BotToolReplay};
 
 mod input_origin;
+mod sending;
 mod stop;
 
 pub use input_origin::{BotChatBridgeInput, BotRoutineRepairInput};
 use input_origin::{check_provenance, input_entry, is_quiet_request, verified_peer};
+pub use sending::SEND_STOPPED;
+use sending::unless_stopped;
 pub use stop::{BotStopOutcome, BotStopTarget};
 
 /// Durable transcript entry kind for Bot lifecycle notices (`BOT_NOTICE_ENTRY_KIND`).
@@ -415,21 +418,6 @@ pub trait BotSessionExecution: Send + Sync {
     /// Wrap the registry's tools for the active execution scope after tool preparation.
     fn prepare_registry(&self, bot_id: &str);
 }
-
-/// What `work` ends with, unless the person stops the Bot first.
-async fn unless_stopped<T>(
-    stop: &BotSignal,
-    work: impl Future<Output = Result<T, BotSessionFailure>>,
-) -> Result<T, BotSessionFailure> {
-    tokio::select! {
-        biased;
-        () = stop.cancelled() => Err(BotSessionFailure::with(BotSessionErrorReason::Unavailable, SEND_STOPPED)),
-        done = work => done,
-    }
-}
-
-/// Why an input was refused when the person stopped the Bot before it was accepted.
-pub const SEND_STOPPED: &str = "You stopped this message before it was sent.";
 
 /// Host callbacks of [`create_bot_session_service_with_hooks`]. Each one left out keeps the TS default.
 #[derive(Clone, Default)]
@@ -937,12 +925,6 @@ impl AgentTool for BoundSuggestConnectionTool {
 }
 
 impl ServiceInner {
-    /// What stops an input of `bot_id` that is not accepted yet: a Stop of the Bot, or the input's `own`.
-    fn stops_sending(&self, bot_id: &str, own: Option<BotSignal>) -> BotSignal {
-        let stop = lock(&self.sending).entry(bot_id.to_owned()).or_default().clone();
-        own.map_or(stop.clone(), |own| BotSignal::any(&[stop, own]))
-    }
-
     /// Wait for this Bot's earlier commands to finish.
     async fn lane(&self, bot_id: &str) -> OwnedMutexGuard<()> {
         let lane = Arc::clone(lock(&self.lanes).entry(bot_id.to_owned()).or_default());
@@ -1326,36 +1308,6 @@ impl BotSessionService {
         }
         let conversation = self.conversation(bot_id).await?;
         crate::bot_proactive_tools::consume_routine_no_update_in_conversation(&conversation, request_id)
-    }
-
-    /// Does `work` for an input that is about to be sent. A Stop of the Bot or the input's own `stop` ends
-    /// it as they end the send.
-    ///
-    /// # Errors
-    /// What `work` fails with, or [`SEND_STOPPED`].
-    pub async fn before_sending<T>(
-        &self,
-        bot_id: &str,
-        stop: Option<BotSignal>,
-        work: impl Future<Output = Result<T, BotSessionFailure>>,
-    ) -> Result<T, BotSessionFailure> {
-        unless_stopped(&self.inner.stops_sending(bot_id, stop), work).await
-    }
-
-    /// Waits for what a claim for `bot_id` reads, for a caller that claims before it sends. A Stop of the
-    /// Bot or `stop` ends the wait.
-    ///
-    /// # Errors
-    /// Why the Bot can't take the input, or [`SEND_STOPPED`].
-    pub async fn prepare_claim(
-        &self,
-        bot_id: &str,
-        connector_server_id: Option<String>,
-        stop: BotSignal,
-    ) -> Result<(), BotSessionFailure> {
-        let Some(execution) = self.inner.hooks.execution.clone() else { return Ok(()) };
-        let stop = self.inner.stops_sending(bot_id, Some(stop));
-        execution.prepare(bot_id, connector_server_id, stop).await
     }
 
     /// Submit an input message to `bot_id`.
