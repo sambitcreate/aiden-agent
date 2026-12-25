@@ -1214,6 +1214,7 @@ impl aiden_browser::engine::BrowserEngine for LoopbackHttpBrowserEngine {
     fn capture_html_snapshot(
         &self,
         _req: &aiden_browser::engine::HtmlSnapshotRequest,
+        _signal: &aiden_genui_core::snapshot_core::CancelSignal,
     ) -> Result<aiden_browser::engine::HtmlSnapshotOutput, aiden_browser::engine::BrowserEngineError> {
         Err(aiden_browser::engine::BrowserEngineError::SidecarUnavailable("loopback test engine".to_owned()))
     }

@@ -1,6 +1,7 @@
 //! Electron-free visual snapshot core (`main/services/visual-snapshot-core.ts`).
 
 use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -16,8 +17,13 @@ use crate::visual_snapshots::{VISUAL_SNAPSHOT_ID_PREFIX, without_visual_snapshot
 pub const VISUAL_SNAPSHOT_TIMEOUT_MS: u64 = 6000;
 /// `VISUAL_PREVIEW_TIMEOUT_MS`: a preview may take a little longer while the model waits on it.
 pub const VISUAL_PREVIEW_TIMEOUT_MS: u64 = 8000;
+/// How long the browser that draws one HTML visual may take to start. The Electron app draws in a
+/// browser that is already up, so there a visual's own limit is all it needs; here that limit runs
+/// once the browser is up ([`CancelSignal::browser_up`]).
+pub const VISUAL_BROWSER_START_MS: u64 = 15_000;
 /// `VISUAL_PREVIEW_DEADLINE_MS`: at most one snapshot already drawing runs ahead, then the preview.
-pub const VISUAL_PREVIEW_DEADLINE_MS: u64 = VISUAL_SNAPSHOT_TIMEOUT_MS + VISUAL_PREVIEW_TIMEOUT_MS;
+pub const VISUAL_PREVIEW_DEADLINE_MS: u64 =
+    2 * VISUAL_BROWSER_START_MS + VISUAL_SNAPSHOT_TIMEOUT_MS + VISUAL_PREVIEW_TIMEOUT_MS;
 
 /// Minimal attachment shape for visual snapshot selection and output.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +186,7 @@ pub struct CapturedSnapshot {
 #[derive(Debug, Clone, Default)]
 pub struct CancelSignal {
     inner: Arc<(Mutex<bool>, Condvar)>,
+    browser_starting: Arc<AtomicBool>,
 }
 
 impl CancelSignal {
@@ -200,6 +207,16 @@ impl CancelSignal {
     /// Whether aborted.
     pub fn is_aborted(&self) -> bool {
         self.inner.0.lock().is_ok_and(|g| *g)
+    }
+
+    /// The capture starts a browser of its own; the visual's time limit waits for [`Self::browser_up`].
+    pub fn browser_starting(&self) {
+        self.browser_starting.store(true, Ordering::SeqCst);
+    }
+
+    /// The browser is up and draws the visual now.
+    pub fn browser_up(&self) {
+        self.browser_starting.store(false, Ordering::SeqCst);
     }
 
     /// Wait up to `duration` or until aborted. Returns `Err("Snapshot cancelled.")` on abort.
@@ -343,6 +360,81 @@ type PreviewCaptureFn = Arc<
 >;
 type StoreFn = Arc<dyn Fn(&str, &str, Vec<CapturedSnapshot>) + Send + Sync>;
 
+/// Why a capture was ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RanOut {
+    BrowserStart(Duration),
+    Drawing(Duration),
+}
+
+/// Ends one capture that takes too long, or whose caller gave up.
+struct Watchdog {
+    done: Arc<(Mutex<bool>, Condvar)>,
+    ran_out: Arc<Mutex<Option<RanOut>>>,
+}
+
+/// The limits of one capture.
+#[derive(Clone, Copy)]
+struct Limits {
+    browser_start: Duration,
+    drawing: Duration,
+    /// Start and drawing together.
+    whole: Duration,
+}
+
+impl Watchdog {
+    fn start(signal: CancelSignal, outer: Option<CancelSignal>, limits: Limits) -> Self {
+        let watchdog = Self { done: Arc::default(), ran_out: Arc::default() };
+        let (done, ran_out) = (Arc::clone(&watchdog.done), Arc::clone(&watchdog.ran_out));
+        std::thread::spawn(move || {
+            let clock = SystemClock::new();
+            let mut drawing_since = Duration::ZERO;
+            let (lock, changed) = &*done;
+            while let Ok(finished) = lock.lock() {
+                if *finished {
+                    return;
+                }
+                if outer.as_ref().is_some_and(CancelSignal::is_aborted) {
+                    signal.abort();
+                    return;
+                }
+                let now = clock.monotonic();
+                let starting = signal.browser_starting.load(Ordering::SeqCst);
+                if starting {
+                    drawing_since = now;
+                }
+                let over = if starting && now >= limits.browser_start {
+                    Some(RanOut::BrowserStart(limits.browser_start))
+                } else if now.saturating_sub(drawing_since) >= limits.drawing {
+                    Some(RanOut::Drawing(limits.drawing))
+                } else if now >= limits.whole {
+                    Some(RanOut::Drawing(limits.whole))
+                } else {
+                    None
+                };
+                if over.is_some() {
+                    if let Ok(mut ran_out) = ran_out.lock() {
+                        *ran_out = over;
+                    }
+                    signal.abort();
+                    return;
+                }
+                drop(changed.wait_timeout(finished, Duration::from_millis(25)));
+            }
+        });
+        watchdog
+    }
+
+    /// The capture returned; the limit it ran into, if any.
+    fn finish(self) -> Option<RanOut> {
+        if let Ok(mut done) = self.done.0.lock() {
+            *done = true;
+            self.done.1.notify_all();
+        }
+        self.ran_out.lock().ok().and_then(|ran_out| *ran_out)
+    }
+}
+
 struct PreviewEntry {
     job: VisualPreviewJob,
     outer_signal: Option<CancelSignal>,
@@ -371,6 +463,7 @@ pub struct VisualSnapshotQueue {
     timeout: Duration,
     preview_timeout: Duration,
     preview_deadline: Duration,
+    browser_start: Duration,
     clock: Arc<SystemClock>,
 }
 
@@ -400,6 +493,7 @@ impl VisualSnapshotQueue {
             timeout: Duration::from_millis(timeout_ms),
             preview_timeout: Duration::from_millis(VISUAL_PREVIEW_TIMEOUT_MS),
             preview_deadline: Duration::from_millis(VISUAL_PREVIEW_DEADLINE_MS),
+            browser_start: Duration::from_millis(VISUAL_BROWSER_START_MS),
             clock: Arc::new(SystemClock::new()),
         }
     }
@@ -426,6 +520,13 @@ impl VisualSnapshotQueue {
         queue.preview_timeout = Duration::from_millis(preview_timeout_ms);
         queue.preview_deadline = Duration::from_millis(preview_deadline_ms);
         queue
+    }
+
+    /// Another limit than [`VISUAL_BROWSER_START_MS`].
+    #[must_use]
+    pub fn with_browser_start(mut self, limit: Duration) -> Self {
+        self.browser_start = limit;
+        self
     }
 
     /// Draw one visual now for `preview_visual`. Runs before the next background snapshot capture,
@@ -550,6 +651,7 @@ impl VisualSnapshotQueue {
         let timeout = self.timeout;
         let preview_timeout = self.preview_timeout;
         let preview_deadline = self.preview_deadline;
+        let browser_start = self.browser_start;
         let clock = Arc::clone(&self.clock);
         std::thread::spawn(move || {
             let run_waiting_previews = || {
@@ -578,38 +680,17 @@ impl VisualSnapshotQueue {
                         }));
                         continue;
                     }
-                    let limit = preview_timeout.min(remaining);
+                    let limits = Limits { browser_start, drawing: preview_timeout, whole: remaining };
                     let signal = CancelSignal::new();
                     if let Ok(mut st) = state.0.lock() {
                         st.current_chat = Some(entry.job.chat_id.clone());
                         st.current_signal = Some(signal.clone());
-                    }
-                    let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                    let done = Arc::new((Mutex::new(false), Condvar::new()));
-                    let timer_signal = signal.clone();
-                    let timer_outer = entry.outer_signal.clone();
-                    let timer_timed_out = Arc::clone(&timed_out);
-                    let timer_done = Arc::clone(&done);
-                    std::thread::spawn(move || {
-                        let clock = SystemClock::new();
-                        let (l, c) = &*timer_done;
-                        while let Ok(g) = l.lock() {
-                            if *g {
-                                return;
-                            }
-                            if timer_outer.as_ref().is_some_and(CancelSignal::is_aborted) {
-                                timer_signal.abort();
-                                return;
-                            }
-                            let left = limit.saturating_sub(clock.monotonic());
-                            if left.is_zero() {
-                                timer_timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
-                                timer_signal.abort();
-                                return;
-                            }
-                            drop(c.wait_timeout(g, left.min(Duration::from_millis(25))));
+                        // Ended since the check above: nothing else would tell this capture.
+                        if st.disposed || st.cancelled_chats.contains(&entry.job.chat_id) {
+                            signal.abort();
                         }
-                    });
+                    }
+                    let watchdog = Watchdog::start(signal.clone(), entry.outer_signal.clone(), limits);
                     let ctx = VisualCaptureContext { chat_id: entry.job.chat_id.clone(), preview: true };
                     let result = if let Some(ref pc) = preview_capture {
                         pc(&entry.job.visual, &signal, &ctx)
@@ -621,15 +702,15 @@ impl VisualSnapshotQueue {
                         };
                         Ok(capture(&entry.job.visual, &signal, &dummy_job).map(CapturedPreviewImage::from))
                     };
-                    if let Ok(mut d) = done.0.lock() {
-                        *d = true;
-                        done.1.notify_all();
-                    }
+                    let ran_out = watchdog.finish();
                     if let Ok(mut st) = state.0.lock() {
                         st.current_chat = None;
                         st.current_signal = None;
                     }
-                    let outcome = if timed_out.load(std::sync::atomic::Ordering::SeqCst) {
+                    let outcome = if let Some(RanOut::BrowserStart(limit)) = ran_out {
+                        let message = format!("The browser that draws it did not start within {} s.", limit.as_secs());
+                        VisualPreviewOutcome::Failed { message }
+                    } else if let Some(RanOut::Drawing(limit)) = ran_out {
                         VisualPreviewOutcome::Timeout { timeout_ms: limit.as_millis() as u64, queued: false }
                     } else if entry.outer_signal.as_ref().is_some_and(CancelSignal::is_aborted) {
                         VisualPreviewOutcome::Cancelled
@@ -688,27 +769,14 @@ impl VisualSnapshotQueue {
                     if let Ok(mut st) = state.0.lock() {
                         st.current_chat = Some(job.chat_id.clone());
                         st.current_signal = Some(signal.clone());
-                    }
-                    // Watchdog timer thread to enforce per-visual timeout.
-                    let done = Arc::new((Mutex::new(false), Condvar::new()));
-                    let timer_signal = signal.clone();
-                    let timer_done = Arc::clone(&done);
-                    std::thread::spawn(move || {
-                        let (l, c) = &*timer_done;
-                        if let Ok(g) = l.lock() {
-                            let res = c.wait_timeout_while(g, timeout, |finished| !*finished);
-                            if let Ok((guard, _)) = res
-                                && !*guard
-                            {
-                                timer_signal.abort();
-                            }
+                        if st.disposed || st.cancelled_chats.contains(&job.chat_id) {
+                            signal.abort();
                         }
-                    });
-                    let result = capture(visual, &signal, &job);
-                    if let Ok(mut d) = done.0.lock() {
-                        *d = true;
-                        done.1.notify_all();
                     }
+                    let limits = Limits { browser_start, drawing: timeout, whole: Duration::MAX };
+                    let watchdog = Watchdog::start(signal.clone(), None, limits);
+                    let result = capture(visual, &signal, &job);
+                    watchdog.finish();
                     if let Ok(mut st) = state.0.lock() {
                         st.current_chat = None;
                         st.current_signal = None;
