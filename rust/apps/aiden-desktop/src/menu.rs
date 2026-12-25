@@ -667,9 +667,11 @@ fn reconcile_globals(s: &mut App, overrides: &KeybindingOverrides) -> ShortcutRe
     let globals_enabled = global_shortcuts_enabled(s) && !s.menu.recording_suspended;
     let dictation_binding = bindings.get(CommandId::DictationToggle).map(str::to_owned);
     // The desktop portal's hold shortcut stands in for the dictation toggle until the toggle is
-    // turned off, rebound or recorded over.
+    // turned off, rebound or recorded over. A refused chord does not rebind it.
     let portal_active = s.dictation.linux_portal().active();
+    let dictation_refused = s.menu.refused.contains_key(&CommandId::DictationToggle);
     let release_portal = portal_active
+        && !dictation_refused
         && (!can_bind_portal_dictation_shortcut(
             global_shortcuts_enabled(s),
             dictation_binding.as_deref(),
@@ -699,11 +701,13 @@ fn reconcile_globals(s: &mut App, overrides: &KeybindingOverrides) -> ShortcutRe
     let mut port = RuneShortcutPort { handle: s.menu.handle.clone(), platform: s.env.platform, held: &mut s.menu.held };
     let result = reconcile_global_shortcuts(&mut port, &s.menu.registered, &desired);
     s.menu.registered.clone_from(&result.registered);
-    if release_portal {
+    if release_portal && result.ok {
         s.dictation.linux_portal().close();
         crate::dictation::hold_portal::session_ended(s);
     }
-    s.menu.dictation_binding = dictation_binding;
+    if result.ok && !dictation_refused {
+        s.menu.dictation_binding = dictation_binding;
+    }
     s.menu.shortcut_status = desired
         .iter()
         .map(|item| {
