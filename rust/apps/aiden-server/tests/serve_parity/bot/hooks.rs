@@ -185,7 +185,7 @@ async fn a_failing_hook_and_a_missing_folder_block_as_they_must() {
     let calls = [
         recall(),
         remember("Likes tea."),
-        Reply::Call("routine_notes", json!({ "action": "read" })),
+        Reply::Call("routine_notes", json!({ "action": "delete", "key": "tea" })),
         Reply::Say("Done."),
     ];
     on.host.script(calls);
@@ -206,7 +206,7 @@ async fn turns_nobody_started_run_the_hooks() {
     let tmp = temp_dir();
     let on = Hooked::open(tmp.path()).await;
     on.own("PreToolUse", Some("routine_notes"), &asks("Check this call")).await;
-    let notes = || Reply::Call("routine_notes", json!({ "action": "read" }));
+    let notes = || Reply::Call("routine_notes", json!({ "action": "delete", "key": "tea" }));
     let scheduler = on.host.scheduler();
     let blocked = "No one is here to approve it on this turn.";
 
