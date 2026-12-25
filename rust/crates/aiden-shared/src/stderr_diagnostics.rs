@@ -6,21 +6,16 @@
 //!
 //! It is stricter than the TypeScript where a secret could straddle two records: the unread rest of
 //! an oversized line is dropped instead of becoming its own record, a registered secret cut by the
-//! bound is masked, a private key may start anywhere in a line and be a PuTTY or PGP key, and a line
-//! that ends in a credential's name (`password:`, `token: |`) or in the middle of its value
-//! (`password: "a`) waits for the rest. A line that starts with another setting is not that value.
+//! bound is masked, and a private key may start anywhere in a line and be a PuTTY or PGP key. What the
+//! rules of this app find in a line ([`LineRules`]) is kept with it until its record is handed out, so a
+//! value may be in another record than its name.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::credential::blocks::{CredentialBlocks, Indent};
-use crate::credential::carried::{Awaited, MAX_PAIR_LINES, MAX_STRING_LINES, awaits_value};
-use crate::credential::value::starts_setting;
-use crate::credential_text::is_putty_sentence;
-use crate::redaction::{
-    DIAGNOSTIC_PLACEHOLDER, open_credential_quote, redact_cut_diagnostic_text, redact_diagnostic_text,
-};
+use crate::credential::extra::{Extra, LineRules, Place, is_putty_sentence, key_blocks};
+use crate::redaction::redact_diagnostic_record;
 
 pub const DEFAULT_STDERR_MAX_BUFFER_BYTES: usize = 64 * 1024;
 const MIN_BUFFER_BYTES: usize = 256;
@@ -136,15 +131,6 @@ const KEY_HEADERS: [&str; 9] = [
     "Private-Lines:",
 ];
 
-/// Whether blanks stand in front of the text, behind the sign of a diff too.
-fn is_indented(line: &str) -> bool {
-    Indent::of(line).blanks > usize::from(line.starts_with(['+', '-']))
-}
-
-fn ends_in_separator(line: &str) -> bool {
-    line.trim_end().ends_with([':', '='])
-}
-
 /// A line of a private-key body, bare or as a quoted string continuation.
 fn is_key_material(line: &str) -> bool {
     let line = line.trim();
@@ -154,30 +140,34 @@ fn is_key_material(line: &str) -> bool {
         || (body.len() >= 16 && body.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"+/=\\".contains(&byte)))
 }
 
-/// Lines of one unfinished record.
+/// A line, or the lines of one unfinished record, with what the rules of this app hide in them.
 #[derive(Default)]
-struct Block {
-    lines: Vec<String>,
-    bytes: usize,
+struct Record {
+    text: String,
+    extra: Vec<Extra>,
+    open: bool,
+    /// How many brackets are open.
     depth: i64,
 }
 
-impl Block {
-    fn push(&mut self, line: String) {
-        self.bytes += line.len() + 1;
-        self.lines.push(line);
+impl Record {
+    fn push(&mut self, line: Self) {
+        if self.open {
+            self.text.push('\n');
+        }
+        let start = self.text.len();
+        self.extra
+            .extend(line.extra.into_iter().map(|(range, hidden)| (range.start + start..range.end + start, hidden)));
+        self.text.push_str(&line.text);
+        self.open = true;
     }
 
     fn fits(&self, line: &str, max: usize) -> bool {
-        self.bytes + line.len() < max
+        self.bytes() + line.len() < max
     }
 
-    fn is_open(&self) -> bool {
-        !self.lines.is_empty()
-    }
-
-    fn take(&mut self) -> String {
-        std::mem::take(self).lines.join("\n")
+    fn bytes(&self) -> usize {
+        self.text.len() + usize::from(self.open)
     }
 }
 
@@ -187,19 +177,13 @@ pub struct StderrDiagnosticFramer {
     max_buffer_bytes: usize,
     decoder: Utf8Decoder,
     partial: String,
-    block: Block,
-    pem: Block,
+    block: Record,
+    pem: Record,
     /// The open private key began in the middle of a line, so its next line decides if it is one.
     pem_unsure: bool,
     discarding_pem: bool,
     discarding_line: bool,
-    /// A line that ends in a credential's name, and its value so far.
-    named: Block,
-    awaited: Awaited,
-    /// The rest of a YAML block that outgrew the bound.
-    discarding_named: bool,
-    /// The names around the settings of the lines so far (`credentials:`).
-    around: CredentialBlocks,
+    rules: LineRules,
 }
 
 impl StderrDiagnosticFramer {
@@ -213,15 +197,12 @@ impl StderrDiagnosticFramer {
             max_buffer_bytes: max_buffer_bytes.max(MIN_BUFFER_BYTES),
             decoder: Utf8Decoder::default(),
             partial: String::new(),
-            block: Block::default(),
-            pem: Block::default(),
+            block: Record::default(),
+            pem: Record::default(),
             pem_unsure: false,
             discarding_pem: false,
             discarding_line: false,
-            named: Block::default(),
-            awaited: Awaited::default(),
-            discarding_named: false,
-            around: CredentialBlocks::default(),
+            rules: LineRules::default(),
         }
     }
 
@@ -264,33 +245,21 @@ impl StderrDiagnosticFramer {
         }
         self.emit_pem();
         self.discarding_pem = false;
-        self.discarding_named = false;
-        self.emit_named();
         self.emit_block();
     }
 
     fn handle_line(&mut self, raw: &str) {
         let line = strip_ansi(raw);
-        let line = self.around.mask_line(&line, DIAGNOSTIC_PLACEHOLDER).unwrap_or(line);
-        if self.discarding_named {
-            if line.trim().is_empty() || is_indented(&line) {
-                self.discarding_pem &= !ends_private_key(&line);
-                return;
-            }
-            self.discarding_named = false;
-        }
-        if self.named.is_open() {
-            self.continue_named(line);
-        } else if self.discarding_pem {
+        if self.discarding_pem {
             self.discarding_pem = !ends_private_key(&line);
-        } else if self.pem.is_open() {
+        } else if self.pem.open {
             let ends = ends_private_key(&line);
             if std::mem::take(&mut self.pem_unsure) && !ends && !is_key_material(&line) {
                 // Prose that only mentioned the marker.
                 self.emit_pem();
                 self.start_record(line);
             } else if self.pem.fits(&line, self.max_buffer_bytes) {
-                self.pem.push(line);
+                self.pem.push(Record { text: line, ..Record::default() });
                 if ends {
                     self.emit_pem();
                 }
@@ -299,9 +268,10 @@ impl StderrDiagnosticFramer {
                 self.emit_pem();
                 self.discarding_pem = !ends;
             }
-        } else if self.block.is_open() {
+        } else if self.block.open {
             if self.block.fits(&line, self.max_buffer_bytes) {
                 self.block.depth += delimiter_delta(&line);
+                let line = self.read(line, Place::WHOLE);
                 self.block.push(line);
                 if self.block.depth <= 0 {
                     self.emit_block();
@@ -319,116 +289,34 @@ impl StderrDiagnosticFramer {
         }
     }
 
-    /// The line after a credential's name.
-    fn continue_named(&mut self, line: String) {
-        let blank = line.trim().is_empty();
-        let ends = match self.awaited {
-            Awaited::Block => !blank && !is_indented(&line),
-            // The value is empty: this line is a setting of its own.
-            Awaited::Value => starts_setting(&line, line.len() - line.trim_start().len()),
-            Awaited::List => !line.trim_start().starts_with("- "),
-            Awaited::Pair => {
-                let text = line.len() - line.trim_start().len();
-                self.named.lines.len() > MAX_PAIR_LINES
-                    || line[text..].starts_with("- ")
-                    || !starts_setting(&line, text)
-            }
-            Awaited::String => self.named.lines.len() >= MAX_STRING_LINES,
-        };
-        if ends {
-            if self.awaited == Awaited::Block && open_private_key(&self.named.lines.join("\n")).is_some() {
-                // The key in the block is not over: this line decides if it goes on.
-                self.pem = std::mem::take(&mut self.named);
-                self.pem_unsure = true;
-                self.handle_line(&line);
-            } else {
-                self.emit_named();
-                self.start_record(line);
-            }
-            return;
-        }
-        if !self.named.fits(&line, self.max_buffer_bytes) {
-            self.cut_named(&line);
-            return;
-        }
-        if self.awaited == Awaited::Value && !blank {
-            // A value of several lines stays one record with its name.
-            let depth = opens_multiline_block(&line);
-            if depth > 0 {
-                self.block = std::mem::take(&mut self.named);
-                self.block.depth = depth;
-                self.block.push(line);
-                return;
-            }
-            if let Some((before, _)) = open_private_key(&line) {
-                self.pem_unsure = key_is_unsure(before, &line);
-                self.pem = std::mem::take(&mut self.named);
-                self.pem.push(line);
-                return;
-            }
-            let next = if line.trim_start().starts_with("- ") { Some(Awaited::List) } else { awaits_value(&line) };
-            self.named.push(line);
-            match next {
-                Some(next) => self.awaited = next,
-                None => self.emit_named(),
-            }
-            return;
-        }
-        if self.awaited == Awaited::Pair && line.to_ascii_lowercase().contains("value") {
-            let next = awaits_value(&line).or_else(|| ends_in_separator(&line).then_some(Awaited::Value));
-            self.named.push(line);
-            match next {
-                Some(next) => self.awaited = next,
-                None => self.emit_named(),
-            }
-            return;
-        }
-        self.named.push(line);
-        if self.awaited == Awaited::String && open_credential_quote(&self.named.lines.join("\n")).is_none() {
-            self.emit_named();
-        }
-    }
-
-    /// End a value that outgrew the bound: `line` and the rest of it are dropped, and so is the rest
-    /// of a private key that is open in it.
-    fn cut_named(&mut self, line: &str) {
-        self.discarding_pem = open_private_key(&format!("{}\n{line}", self.named.lines.join("\n"))).is_some();
-        self.discarding_named = self.awaited == Awaited::Block;
-        let record = self.named.take();
-        self.emit_cut(&record);
-    }
-
-    fn emit_named(&mut self) {
-        if self.named.is_open() {
-            let record = self.named.take();
-            self.emit(&record);
-        }
+    /// What the rules of this app hide in the next line.
+    fn read(&mut self, text: String, place: Place) -> Record {
+        let extra = self.rules.read(&text, place);
+        Record { text, extra, ..Record::default() }
     }
 
     fn start_record(&mut self, line: String) {
-        if line.trim().is_empty() {
+        let line = self.read(line, Place::WHOLE);
+        if line.text.trim().is_empty() {
             return;
         }
-        let fits = line.len() < self.max_buffer_bytes;
-        let depth = opens_multiline_block(&line);
+        let fits = line.text.len() < self.max_buffer_bytes;
+        let depth = opens_multiline_block(&line.text);
         if depth > 0 && fits {
             self.block.depth = depth;
             self.block.push(line);
-        } else if let Some((before, after)) = open_private_key(&line)
+        } else if let Some((before, after)) = open_private_key(&line.text)
             && (before.trim().is_empty() || after.trim().is_empty())
         {
             if fits {
-                self.pem_unsure = key_is_unsure(before, &line);
+                self.pem_unsure = key_is_unsure(before, &line.text);
                 self.pem.push(line);
             } else {
-                self.emit_cut(&line);
+                self.emit(line, true);
                 self.discarding_pem = true;
             }
-        } else if let Some(awaited) = fits.then_some(&line).and_then(|line| awaits_value(line)) {
-            self.awaited = awaited;
-            self.named.push(line);
         } else {
-            self.emit(&line);
+            self.emit(line, false);
         }
     }
 
@@ -450,18 +338,10 @@ impl StderrDiagnosticFramer {
     }
 
     fn enforce_buffer_bound(&mut self) {
-        if self.block.bytes + self.pem.bytes + self.named.bytes + self.partial.len() <= self.max_buffer_bytes {
+        if self.block.bytes() + self.pem.bytes() + self.partial.len() <= self.max_buffer_bytes {
             return;
         }
-        if self.named.is_open() {
-            // The line in progress belongs to the value: drop it with the rest of the value.
-            let line = strip_ansi(&self.partial);
-            self.cut_named(&line);
-            self.discarding_line = true;
-            self.keep_partial_tail();
-            return;
-        }
-        if self.pem.is_open() || self.discarding_pem {
+        if self.pem.open || self.discarding_pem {
             self.emit_pem();
             self.discarding_pem = true;
             self.keep_partial_tail();
@@ -476,44 +356,36 @@ impl StderrDiagnosticFramer {
                 return;
             }
             self.discarding_pem = open_private_key(&line).is_some();
-            self.emit_cut(&line);
+            // The rest of the line is dropped, also when it holds the value of the last name.
+            let line = self.read(line, Place { complete: false, cut: true, ..Place::WHOLE });
+            self.emit(line, true);
         }
     }
 
     fn emit_pem(&mut self) {
-        if self.pem.is_open() {
-            let record = self.pem.take();
-            self.emit(&record);
-        }
+        let record = std::mem::take(&mut self.pem);
+        self.emit(record, false);
     }
 
     fn emit_block(&mut self) {
-        if self.block.is_open() {
-            let record = self.block.take();
-            self.emit(&record);
-        }
+        let record = std::mem::take(&mut self.block);
+        self.emit(record, false);
     }
 
     /// End a block that outgrew the bound. A private key open in it goes on in the next lines.
     fn cut_block(&mut self) {
-        let record = self.block.take();
-        self.discarding_pem |= open_private_key(&record).is_some();
-        self.emit_cut(&record);
+        let record = std::mem::take(&mut self.block);
+        self.discarding_pem |= open_private_key(&record.text).is_some();
+        self.emit(record, true);
     }
 
-    /// Redact the whole record before bounding it, so the cut can never leave half a secret.
-    fn emit(&mut self, record: &str) {
-        self.hand_out(record, redact_diagnostic_text);
-    }
-
-    /// [`emit`](Self::emit) for a record whose rest is dropped: the cut may be inside a credential.
-    fn emit_cut(&mut self, record: &str) {
-        self.hand_out(record, redact_cut_diagnostic_text);
-    }
-
-    fn hand_out(&mut self, record: &str, redact: fn(&str) -> String) {
-        if !record.trim().is_empty() {
-            (self.on_record)(truncate_utf8(&redact(record), self.max_buffer_bytes).to_owned());
+    /// Redact the whole record before bounding it, so that no cut can leave half a secret. The rest of a `cut`
+    /// record was dropped: it may end inside a credential.
+    fn emit(&mut self, Record { text, mut extra, .. }: Record, cut: bool) {
+        if !text.trim().is_empty() {
+            extra.extend(key_blocks(&text));
+            let shown = redact_diagnostic_record(&text, extra, cut);
+            (self.on_record)(truncate_utf8(&shown, self.max_buffer_bytes).to_owned());
         }
     }
 }
@@ -624,7 +496,8 @@ mod tests {
                 &format!("Private key:\n-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\ndone"),
                 4096
             ),
-            ["Private key:\n[redacted]", "done"]
+            // Every line outside a block or key is a record of its own (`main/shared/stderr-diagnostics.ts:206`).
+            ["Private key:", "[redacted]", "done"]
         );
         // The first line of the key alone is longer than the buffer.
         for name in ["Private key:", "private_key: |"] {
@@ -635,9 +508,9 @@ mod tests {
             let shown = records(&text, 256).join("\n");
             assert!(!shown.contains(body) && shown.ends_with("host: a"), "{shown}");
         }
-        // An object after a credential's name is one record, and all of it is the value.
+        // An object after a credential's name is a record of its own, as in main, and holds the value.
         let shown = records(&format!("password:\n{{\n  \"value\": \"{secret}\"\n}}\nhost: a"), 4096);
-        assert_eq!(shown, ["password:\n[redacted]", "host: a"]);
+        assert_eq!(shown, ["password:", "{\n  \"value\": [redacted]\n}", "host: a"]);
         // A sentence that names a key format, and a block nobody calls a credential.
         assert_eq!(
             records("PuTTY-User-Key-File-3: unsupported\nretrying\nnotes: |\n  one\nend", 4096),

@@ -357,11 +357,11 @@ fn the_shared_rule_for_names_holds_for_command_output() {
     }
     for line in [
         "max_tokens=4096 maxTokens: 4096 tokenCount=3 tokens: 5",
-        "next_page_token=CAUQAA nextPageToken: \"CAUQAA\"",
+        "nextPageToken: \"CAUQAA\"",
         "PATH=/usr/bin:/bin primaryKey: id CACHE_KEY=linux-v2 RENDER_PASS: shadow",
         "TESTS_PASS=12 pass=12 fail=0 hasCredentials: true",
         "sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
-        "/Users/bob/keys/api_key.txt:12: tokens.map(token => token.id)",
+        "/Users/bob/keys/api_key.txt:12: tokens.map(id)",
         "A password reset mail was sent. Choose a new password and sign in.",
         "The token expired, so ask for a new token.",
         "use --token to sign in, or --no-password",
@@ -369,6 +369,10 @@ fn the_shared_rule_for_names_holds_for_command_output() {
     ] {
         assert_eq!(redact_command_output_line(line), line);
     }
+    // Main hides the place in a list too when its name is written like this
+    // (`main/shared/command-output-redaction.ts:28`).
+    assert_eq!(redact_command_output_line("next_page_token=CAUQAA"), "next_page_token=[REDACTED]");
+    assert_eq!(redact_command_output_line("map(token => token.id)"), "map(token =[REDACTED] token.id)");
 }
 
 // rust-only: the same at the cut of a long line.

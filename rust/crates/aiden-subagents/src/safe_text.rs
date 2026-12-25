@@ -473,7 +473,7 @@ pub fn redact_sensitive_next_line_blocks(value: &str, include_generic_opaque_lab
         let line = lines[i];
         let trimmed = line.trim();
         if let Some(label) = trimmed.strip_suffix(':') {
-            let name = label.trim_end_matches(['"', '\'', '`', '\\', '*']);
+            let name = label.trim_end().trim_end_matches(['"', '\'', '`', '\\', '*']);
             let word = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-');
             let name = &name[name.trim_end_matches(word).len()..];
             let secret_label = is_secret_block_label(label) || ts_block_name_has_secret_hint(name);
@@ -547,7 +547,20 @@ fn is_prose_short_secret_value(key_lower: &str, raw_val: &str) -> bool {
     }
     if matches!(
         lower.as_str(),
-        "string" | "string;" | "number" | "number;" | "sha256" | "sha512" | "ed25519" | "rsa" | "hmac"
+        "string"
+            | "string;"
+            | "number"
+            | "number;"
+            | "sha256"
+            | "sha512"
+            | "ed25519"
+            | "rsa"
+            | "hmac"
+            | "null"
+            | "none"
+            | "undefined"
+            | "true"
+            | "false"
     ) {
         return true;
     }

@@ -1,9 +1,12 @@
 //! rust-only: the attack table of the masking review (`.orch/reports/impl/review/REV-P1-VISUALS-ATTACK.md`).
 //! Main leaks many of these forms (`.orch/ELECTRON-DEFECTS.md`).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use aiden_core::{Clock as _, SystemClock};
+use aiden_json::Value;
 use aiden_shared::command_output::CommandOutputRedactor;
 use aiden_shared::credential_text::sanitize_credential_text;
 use aiden_shared::redaction::{
@@ -48,12 +51,14 @@ fn outputs(input: &str) -> Vec<(&'static str, String)> {
 fn is_exempt(id: &str, surface: &str, input: &str) -> bool {
     match surface {
         // `redactUrls: false` in main: the caller masks URLs itself.
+        "tokens" if id.starts_with("tool-") => input.contains("://") && input.contains('@'),
         "tokens" => id.starts_with("url-") || id == "many-urls" || input.contains("&sig="),
         _ => false,
     }
 }
 
 fn check(cases: &[Case]) -> Vec<String> {
+    let fixture = fixture();
     let mut failures = Vec::new();
     for (id, input, secrets, keep) in cases {
         for (surface, shown) in outputs(input) {
@@ -62,6 +67,9 @@ fn check(cases: &[Case]) -> Vec<String> {
             // is masked whole: only the shared redactor must keep the rest.
             let shared = matches!(surface, "diagnostic" | "model" | "stderr");
             let lost: Vec<_> = keep.iter().filter(|part| shared && !shown.contains(**part)).collect();
+            // What main hides stays hidden, also when it is no credential.
+            let main = if lost.is_empty() { String::new() } else { shown_by_main(&fixture, input, surface) };
+            let lost: Vec<_> = lost.into_iter().filter(|part| main.contains(**part)).collect();
             if !lost.is_empty() || (!left.is_empty() && !is_exempt(id, surface, input)) {
                 failures.push(format!("{id} [{surface}] left {left:?} lost {lost:?}: {shown:?}"));
             }
@@ -82,18 +90,42 @@ fn the_lines_around_a_credential_stay() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// What main shows of a text that is in the table of this file
+/// (`rust/tools/ts-fixtures/foundation/redaction-floor.mjs`).
+fn shown_by_main(fixture: &Value, input: &str, surface: &str) -> String {
+    let rows = fixture.get("rows").and_then(Value::as_array).unwrap();
+    let row = rows.iter().find(|row| row.get("text").and_then(Value::as_str) == Some(input));
+    let row = row.unwrap_or_else(|| panic!("the fixture has no {input:?}: write it again"));
+    let surface = if surface == "model" { "diagnostic" } else { surface };
+    row.get(surface).and_then(Value::as_str).unwrap_or(input).to_owned()
+}
+
+fn fixture() -> Value {
+    aiden_json::parse(&aiden_testkit::repo_file("rust/parity/fixtures/foundation/redaction-floor.json")).unwrap()
+}
+
+/// No rule of this app hides a part of a text that is no credential. What main hides there stays hidden.
 #[test]
-fn ordinary_text_stays_as_it_is() {
+fn ordinary_text_looks_as_it_does_in_main() {
+    let fixture = fixture();
     let mut failures = Vec::new();
     for (id, input) in ORDINARY {
-        for (surface, shown) in outputs(input) {
-            // `credential_text` is stricter with names, as main is.
-            if shown != *input && surface != "credential_text" {
-                failures.push(format!("{id} [{surface}] {shown:?}"));
+        for (surface, name) in
+            [("diagnostic", "diagnostic"), ("stderr", "stderr"), ("command", "command"), ("credential_text", "helper")]
+        {
+            let shown = match surface {
+                // An open line hides more until its end has come.
+                "command" => commanded(&format!("{input}\n")).trim_end_matches('\n').to_owned(),
+                _ => outputs(input).into_iter().find(|(known, _)| *known == surface).unwrap().1,
+            };
+            let main = shown_by_main(&fixture, input, name);
+            let main = if surface == "command" { main.trim_end_matches('\n') } else { &main };
+            if shown != main {
+                failures.push(format!("{id} [{surface}]\n  main {main:?}\n  here {shown:?}"));
             }
         }
     }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(failures.is_empty(), "{}\n{}", failures.len(), failures.join("\n"));
     // A header's name and a colon in a sentence: what looks like its value goes, the sentence stays.
     for (input, expected) in [
         (
@@ -107,6 +139,31 @@ fn ordinary_text_stays_as_it_is() {
     ] {
         assert_eq!(redact_diagnostic_text(input), expected);
     }
+}
+
+/// What main hides in a record of stderr is hidden here too, for every form of the fixture. The other surfaces
+/// have the same test beside their rules (`credential/tests.rs`).
+#[test]
+fn stderr_never_shows_what_main_hides() {
+    let mask = regex::Regex::new(r#"(?i)["'`\\]*(?:\[redacted(?: [a-z ]+)?\]+|\*{3,})["'`\\]*"#).unwrap();
+    let fixture = fixture();
+    let mut failures = Vec::new();
+    for row in fixture.get("rows").and_then(Value::as_array).unwrap() {
+        let input = row.get("text").and_then(Value::as_str).unwrap();
+        let main = row.get("stderr").and_then(Value::as_str).unwrap_or(input);
+        let shown = framed(input, 64 * 1024);
+        let mut from = 0;
+        for part in mask.split(shown.trim_end()) {
+            match main[from..].find(part) {
+                Some(at) => from += at + part.len(),
+                None => {
+                    failures.push(format!("{input:?}\n  main {main:?}\n  here {shown:?}"));
+                    break;
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}\n{}", failures.len(), failures.join("\n"));
 }
 
 /// A text cut at the size limit: what is left of the credential is still a credential.
@@ -286,10 +343,169 @@ fn a_redacted_text_stays_the_same_when_it_is_redacted_again() {
     assert!(failures.is_empty(), "{}\n{}", failures.len(), failures.join("\n"));
 }
 
-/// Every rule reads a hostile line of any length once.
+/// Texts that cost a rule most, each one a line or a text that repeats itself.
+const HOSTILE: &[&str] = &[
+    "password: {",
+    "password: [\"a",
+    "password: \"a\"\"",
+    "password='a'\\''",
+    "\\ntoken=",
+    "\\\\ntoken: \"",
+    "Cookie: a \\r\\n",
+    "PGPASSWORD=a,",
+    "password: !!a ",
+    "password: a b ",
+    "Secret Key: ",
+    "a-a-a-key: ",
+    "name: token, ",
+    "name: token value: ",
+    "value: a name: ",
+    "\"token\",\"a1",
+    "('token', ",
+    "<token>a",
+    "| token | ",
+    "setenv token ",
+    "a:a@tcp",
+    "a:a",
+    "password '",
+    "login a password ",
+    "%3Ftoken%3D",
+    "curl -u a:",
+    "curl -b 'a=",
+    "--token -",
+    "https://a:b@h,",
+    "&sig=",
+    "---- BEGIN SSH2 PRIVATE KEY ----",
+    "password: \"\"\"a",
+    "credentials: they are all ",
+    "password: Some(\"",
+    "botToken=[REDACTED] ",
+    "token: a(",
+    "%3Fa%3D%3F",
+    "https:\\/\\/a:b@",
+    "credentials: {",
+    "\"tokens\": [\"a",
+    "tokens: {a: ",
+    "password = \"a\" -> ",
+    "password = a -> \"",
+    "\"DB_PASSWORD=a ",
+    "NO_PASSWORD=a,",
+    "set token ",
+    "token => ",
+    "create_token: a",
+    "login -p ",
+    "curl -su a:",
+    "password: <your ",
+    "credentials:\n  a: b\n",
+    "name: token\n",
+    "token: |\n a\n",
+    "password: \"a\n",
+    "password:\n- a\n",
+    "tool --password \\\n",
+    "secret:{secret:{",
+    "password:{{",
+    "{\"token\":{\"a\":",
+    "Cookie:{a:",
+    "authorization:[",
+    "token:[",
+    "cookie:{",
+    "secrets:{a:[",
+    "password:{a:",
+    "\"passwords\":[",
+    "credentials: [{\"a\": \"",
+    "secret:not set ",
+    "secret:`a` ",
+    "password: !a ",
+    "token:&a ",
+    "password: `a",
+    "password:<a>",
+    "password:<a",
+    "token:a<b",
+    "\"password=a\"b",
+    "password=\\\n",
+    "secrets:[a, ",
+    "secrets:\n- a\n",
+    "token: ${{ a }}",
+    "token: str = \"",
+    "password: Option<String> = ",
+    "token: X = ",
+    "password:: ",
+    "--password \\\n",
+    "password: a,b,",
+    "Bearer a ",
+    "secret: inherit ",
+    "password: ''",
+    "password: aaaa",
+    "a.page.token=",
+    "password: b'a",
+    "password=$(",
+    "token:|\n a\n",
+];
+
+/// The starts of tokens, addresses and names, which are read again at every place where one may start.
+const STARTS: &[&str] = &[
+    "xsk-",
+    "xya29.",
+    "-eyJ",
+    "-eyJabcdefghij.",
+    "xAIza-",
+    "SG.-",
+    "x://a:b/",
+    "://a@",
+    "xtoken=",
+    "-token:\\\"",
+    "token \\\\",
+    "Cookie:'",
+    "\"cookie:a",
+    "\"cookie:a=",
+    "'authorization:a ",
+    "\"Cookie: a;",
+    "'Cookie: \"Cookie: ",
+    "\"authorization: x ",
+    "authorization: x y=",
+    "botToken",
+    "botToken=>",
+    "bot_token_",
+    "DB_PASS:",
+    "--password ",
+    "--a",
+    "token: >",
+    "xtoken: |",
+    "dbPassword: >",
+    "PuTTY-User-Key-File-2:",
+    "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+    "bearer ",
+    "a&b",
+    "-----BEGIN PRIVATE KEY",
+];
+
+type Surface = (&'static str, fn(&str) -> usize);
+
+/// How long `run` takes for 100, 200 and 400 KB of `text`: linear work takes 4 times as long at the end,
+/// quadratic work 16 times. Returns whether it is linear.
+fn growth(text: &dyn Fn(usize) -> String, run: fn(&str) -> usize) -> (bool, [Duration; 3]) {
+    let clock = SystemClock::new();
+    let time = |kilobytes: usize| {
+        let text = text(kilobytes * 1024);
+        let started = clock.monotonic();
+        assert!(run(&text) > 0);
+        clock.monotonic().saturating_sub(started)
+    };
+    let mut times = [time(100), time(200), time(400)];
+    // A busy computer slows one of them down, so a bad result is measured again.
+    for _ in 0..3 {
+        // A very short time says nothing.
+        if times[2] < times[0].max(Duration::from_millis(5)) * 9 {
+            return (true, times);
+        }
+        times = [times[0].max(time(100)), times[1].min(time(200)), times[2].min(time(400))];
+    }
+    (false, times)
+}
+
+/// Every rule reads a hostile text of any length once.
 #[test]
-fn hostile_lines_are_redacted_in_linear_time() {
-    type Surface = (&'static str, fn(&str) -> usize);
+fn hostile_texts_are_redacted_in_linear_time() {
     const SURFACES: [Surface; 5] = [
         // A line that ends is not cut: every place to cut it is another reading.
         ("command", |text| commanded(&format!("{text}\n")).len()),
@@ -298,81 +514,42 @@ fn hostile_lines_are_redacted_in_linear_time() {
         ("stderr", |text| framed(text, 1 << 24).len()),
         ("cut", |text| redact_untrusted_error(text, text.len() - 1).len()),
     ];
-    let clock = SystemClock::new();
-    for unit in [
-        "password: {",
-        "password: [\"a",
-        "password: \"a\"\"",
-        "password='a'\\''",
-        "\\ntoken=",
-        "\\\\ntoken: \"",
-        "Cookie: a \\r\\n",
-        "PGPASSWORD=a,",
-        "password: !!a ",
-        "password: a b ",
-        "Secret Key: ",
-        "a-a-a-key: ",
-        "name: token, ",
-        "name: token value: ",
-        "value: a name: ",
-        "\"token\",\"a1",
-        "('token', ",
-        "<token>a",
-        "| token | ",
-        "setenv token ",
-        "a:a@tcp",
-        "a:a",
-        "password '",
-        "login a password ",
-        "%3Ftoken%3D",
-        "curl -u a:",
-        "curl -b 'a=",
-        "--token -",
-        "https://a:b@h,",
-        "&sig=",
-        "---- BEGIN SSH2 PRIVATE KEY ----",
-        "password: \"\"\"a",
-        "credentials: they are all ",
-        "password: Some(\"",
-        "botToken=[REDACTED] ",
-        "token: a(",
-        "%3Fa%3D%3F",
-        "https:\\/\\/a:b@",
-        "credentials: {",
-        "\"tokens\": [\"a",
-        "tokens: {a: ",
-        "password = \"a\" -> ",
-        "password = a -> \"",
-        "\"DB_PASSWORD=a ",
-        "NO_PASSWORD=a,",
-        "set token ",
-        "token => ",
-        "create_token: a",
-        "login -p ",
-        "curl -su a:",
-        "password: <your ",
-        "credentials:\n  a: b\n",
-        "name: token\n",
-        "token: |\n a\n",
-        "password: \"a\n",
-        "password:\n- a\n",
-        "tool --password \\\n",
-    ] {
-        for (name, run) in SURFACES {
-            let time = |bytes: usize| {
-                let text = unit.repeat(bytes / unit.len());
-                let best = (0..2).map(|_| {
-                    let started = clock.monotonic();
-                    assert!(run(&text) > 0);
-                    clock.monotonic().saturating_sub(started)
-                });
-                best.min().unwrap()
-            };
-            let (small, large) = (time(24 * 1024), time(192 * 1024));
-            // Eight times the text; quadratic work would take 64 times as long. A busy computer makes a very
-            // short time meaningless.
-            let small = small.max(std::time::Duration::from_millis(2));
-            assert!(large < small * 24, "{unit:?} [{name}]: {small:?} then {large:?}");
+    let mut cases: Vec<(String, Surface, Box<dyn Fn(usize) -> String + Sync>)> = Vec::new();
+    for unit in HOSTILE.iter().chain(STARTS) {
+        for surface in SURFACES {
+            cases.push((format!("{unit:?}"), surface, Box::new(|bytes| unit.repeat(bytes / unit.len()))));
         }
     }
+    // Many starts that share one long second or third part.
+    for unit in STARTS {
+        for tail in [".", ".abcdefghij.", ":", "="] {
+            let text =
+                move |bytes: usize| format!("{}{tail}{}", unit.repeat(bytes / 2 / unit.len()), "a".repeat(bytes / 2));
+            cases.push((format!("{unit:?} and {tail:?}"), SURFACES[1], Box::new(text)));
+        }
+    }
+    let next = AtomicUsize::new(0);
+    let failures = Mutex::new(Vec::new());
+    let measured = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..6 {
+            scope.spawn(|| {
+                while let Some((name, (surface, run), text)) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let (linear, times) = growth(text, *run);
+                    let line = format!("{name} [{surface}]: {times:?}");
+                    if !linear {
+                        failures.lock().unwrap().push(line.clone());
+                    }
+                    measured.lock().unwrap().push((times[2], line));
+                }
+            });
+        }
+    });
+    let mut measured = measured.into_inner().unwrap();
+    measured.sort();
+    for (_, line) in measured.iter().rev().take(20) {
+        println!("{line}");
+    }
+    let failures = failures.into_inner().unwrap();
+    assert!(failures.is_empty(), "{}\n{}", failures.len(), failures.join("\n"));
 }

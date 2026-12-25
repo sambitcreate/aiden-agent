@@ -1,48 +1,51 @@
-//! A credential whose name is on the line before it: `password:`, `token: |`, `name: DB_PASSWORD` with its
+//! A credential whose name is on a line before it: `password:`, `token: |`, `name: DB_PASSWORD` with its
 //! `value:` below, `--password \`, a string that goes on.
 //!
-//! [`awaits_value`] says what a line leaves open. The reader of stderr joins such lines into one record
-//! ([`crate::stderr_diagnostics`]). Live command output shows a line before the next one arrives, so
-//! [`CarriedCredential`] remembers the name and masks the lines behind it.
+//! A line of output is shown before the next one arrives, so nothing waits: [`CarriedCredential`] remembers the
+//! name and hides the value on the lines behind it. What is hidden there must look like a key or stand in
+//! quotes, because the next line may be anything.
 
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::credential::blocks::{CredentialBlocks, Indent};
-use crate::credential::value::{ValueReader, is_already_masked, is_mixed, starts_setting};
+use crate::credential::blocks::{CredentialBlocks, Indent, is_bare_key, without_comment};
+use crate::credential::extra::{Place, is_key_word};
+use crate::credential::value::{Reader, is_already_masked, is_mixed, starts_setting};
 use crate::credential_names::{
-    is_constant, is_credential_flag, is_credential_name, is_ordinary_sentence, is_readable_argument, name_words,
+    is_constant, is_credential_flag, is_credential_name, is_listed_name, is_readable_argument,
 };
-use crate::redaction::open_credential_quote;
 
-/// The most settings between `name: DB_PASSWORD` and its `value: x`.
-pub(crate) const MAX_PAIR_LINES: usize = 2;
+/// The most settings between `name: DB_PASSWORD` and its `value: x`, and the most empty lines before a value.
+const MAX_PAIR_LINES: usize = 2;
 /// The most lines of a quoted value. A quote that closes later belongs to other text.
-pub(crate) const MAX_STRING_LINES: usize = 20;
+const MAX_STRING_LINES: usize = 20;
 
 /// What a line that names a credential still waits for.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Awaited {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Awaited {
     /// The value, on the next line with text.
-    #[default]
     Value,
     /// More lines `- item`.
     List,
+    /// The next word of a shell command.
+    Word,
     /// A setting `value: x` close behind `name: DB_PASSWORD`.
     Pair,
-    /// Every indented line of a YAML block.
-    Block,
-    /// The end of a quoted value.
-    String,
+    /// Every indented line of a YAML block. The first one takes the mark along that ends the line before it
+    /// (`|-`): so many bytes.
+    Block(usize),
+    /// The end of a string, which this quote closes.
+    String(String),
 }
 
-/// What a line leaves open when it ends in a credential's name or in its value.
-pub(crate) fn awaits_value(line: &str) -> Option<Awaited> {
+/// What a line leaves open when it ends in a credential's name.
+fn awaits_value(line: &str) -> Option<Awaited> {
     static NAMED: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(concat!(
             r#"([A-Za-z][A-Za-z0-9_.-]*(?: [A-Za-z]+){0,2})(?:\\*["'])?\s*[:=]\s*"#,
-            r"(?:[!&]\S+\s+)*([|>][-+0-9]{0,2})?(?:\s+#.*)?\s*$",
+            r"(?:(?:[!&]\S+\s+)*([|>][-+0-9]{0,2})?(?:\s+#.*)?|(\\))\s*$",
         ))
         .ok()
     });
@@ -54,7 +57,7 @@ pub(crate) fn awaits_value(line: &str) -> Option<Awaited> {
     static PAIR: LazyLock<Option<Regex>> = LazyLock::new(|| {
         let name = r"[A-Za-z][A-Za-z0-9_.-]*";
         Regex::new(&format!(
-            r#"(?i)\b(?:name|key|header|variable)["']?\s*[:=]\s*["']?({name})["']?\s*,?$|\s--?({name})\s*\\$"#
+            r#"(?i)\b(?:name|key|header|variable)["']?\s*[:=]\s*["']?({name})["']?\s*,?$|(?:^|\s)--?({name})\s*\\$"#
         ))
         .ok()
     });
@@ -62,22 +65,24 @@ pub(crate) fn awaits_value(line: &str) -> Option<Awaited> {
     if (is_credential_name(last.trim_matches(['"', '\'', ','])) || trimmed.ends_with('\\'))
         && let Some(found) = PAIR.as_ref()?.captures(trimmed)
     {
-        // `tool --password \` has its value on the next line of the command.
         if found.get(2).is_some_and(|flag| is_credential_flag(flag.as_str())) {
-            return Some(Awaited::Value);
+            return Some(Awaited::Word);
         }
         if found.get(1).is_some_and(|name| is_credential_name(name.as_str())) {
             return Some(Awaited::Pair);
         }
     }
-    let ends_in_separator = last.is_empty() || last.starts_with(['|', '>']) || trimmed.contains(" #");
-    if ends_in_separator
-        && let Some(found) = NAMED.as_ref()?.captures(trimmed)
-        && is_credential_name(&found[1])
-    {
-        return Some(if found.get(2).is_some() { Awaited::Block } else { Awaited::Value });
-    }
-    open_credential_quote(line).map(|_| Awaited::String)
+    let ends_in_separator = last.is_empty() || last == "\\" || last.starts_with(['|', '>']) || trimmed.contains(" #");
+    let found = NAMED.as_ref()?.captures(trimmed).filter(|_| ends_in_separator)?;
+    // Up to two words in front of the name are a label (`Secret Access Key:`), or a sentence.
+    let is_name =
+        found[1].rmatch_indices(' ').map(|(at, _)| &found[1][at + 1..]).chain([&found[1]]).any(is_credential_name);
+    is_name.then(|| match (found.get(2), found.get(3)) {
+        // `token =>` starts a function.
+        (Some(mark), _) if !trimmed[..mark.start()].ends_with('=') => Awaited::Block(trimmed.len() - mark.start()),
+        (_, Some(_)) => Awaited::Word,
+        _ => Awaited::Value,
+    })
 }
 
 /// The name of a credential and what is known of its value.
@@ -85,17 +90,13 @@ pub(crate) fn awaits_value(line: &str) -> Option<Awaited> {
 struct Named {
     awaited: Awaited,
     indent: Indent,
-    /// The name ends in `password` or the like, whose value may be several words.
-    phrase: bool,
-    /// The name is a flag, whose value is the next word.
-    flag: bool,
-    /// What closes the string.
-    quote: String,
+    /// The line is a name and nothing more, not a line of source code.
+    bare: bool,
     /// The lines that were read since.
     lines: usize,
 }
 
-/// What the lines before say about the next line of a stream.
+/// What the lines before say about the next line of a text.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct CarriedCredential {
     blocks: CredentialBlocks,
@@ -103,86 +104,111 @@ pub(crate) struct CarriedCredential {
 }
 
 impl CarriedCredential {
-    /// Mask the values of `line` whose names are on the lines before it. `None` when it has none. Returns
-    /// too what the next line has to know. A line that is not `complete` leaves no name behind, and one that is
-    /// `continued` was started before.
-    pub fn mask_line(&self, line: &str, complete: bool, continued: bool, placeholder: &str) -> (Option<String>, Self) {
-        let mut blocks = self.blocks.clone();
-        let (text, end) = line.split_at(line.trim_end_matches(['\r', '\n']).len());
-        let below = blocks.mask_part(text, continued, placeholder);
-        let (own, mut named) = match &self.named {
+    /// Add the values of the line whose names are on the lines before it, and remember what it says about the
+    /// next line. `open` is the quote of a credential on this line that does not close.
+    pub fn read(
+        &mut self,
+        reader: &mut Reader<'_>,
+        place: Place,
+        open: Option<String>,
+        values: &mut Vec<Range<usize>>,
+    ) {
+        let line = reader.text;
+        let own = values.len();
+        self.blocks.read(line, place.continued, values);
+        let below = values.len() > own;
+        let named = match self.named.take() {
             // Its first part has the value, or shows that there is none.
-            Some(named) if continued => {
-                let goes_on = matches!(named.awaited, Awaited::Block | Awaited::String);
-                (None, goes_on.then(|| named.clone()))
-            }
-            Some(named) => named.mask_line(text, below.is_some(), placeholder),
-            None => (None, None),
+            Some(named) if place.continued && !matches!(named.awaited, Awaited::Block(_) | Awaited::String(_)) => None,
+            Some(named) => named.read(reader, below, values),
+            None => None,
         };
-        if complete && named.is_none() {
-            named = Named::of(text);
-        }
-        (own.or(below).map(|masked| masked + end), Self { blocks, named })
+        self.named = named.or_else(|| if place.complete { Named::of(line, open) } else { None });
+    }
+
+    /// Whether this line is the next one of a YAML block, and then how many bytes of the text before it belong
+    /// to the block too.
+    pub fn continues_block(&self, line: &str) -> Option<usize> {
+        let named = self.named.as_ref()?;
+        let indent = Indent::of(line);
+        let inside = !line.trim().is_empty() && indent.is_text_of(named.indent);
+        if let (Awaited::Block(mark), true) = (&named.awaited, inside) { Some(*mark) } else { None }
+    }
+
+    /// The text that this line adds to a YAML block, for a reader that wants nothing else.
+    pub fn read_block(&mut self, line: &str) -> Option<Range<usize>> {
+        let mut value = Vec::new();
+        let named = self.named.take().and_then(|named| named.read(&mut Reader::new(line, false), false, &mut value));
+        self.named = named.or_else(|| Named::of(line, None)).filter(|named| matches!(named.awaited, Awaited::Block(_)));
+        value.pop()
     }
 }
 
 impl Named {
     /// What a finished line leaves open.
-    fn of(line: &str) -> Option<Self> {
-        let awaited = awaits_value(line)?;
-        let quote = if awaited == Awaited::String { open_credential_quote(line)?.to_owned() } else { String::new() };
-        let label = line.trim_end().trim_end_matches(|ch: char| !ch.is_ascii_alphanumeric());
-        let last = name_words(&label[label.floor_char_boundary(label.len().saturating_sub(64))..]).pop();
-        Some(Self {
-            awaited,
-            indent: Indent::of(line),
-            phrase: last.is_some_and(|last| last.starts_with("pass") || last.ends_with("password")),
-            flag: line.trim_end().ends_with('\\'),
-            quote,
-            lines: 0,
-        })
+    fn of(line: &str, open: Option<String>) -> Option<Self> {
+        let awaited = awaits_value(line).or(open.map(Awaited::String))?;
+        let header = line.trim_end();
+        let bare = is_bare_key(line) || header.to_ascii_lowercase().ends_with("bearer");
+        Some(Self { awaited, indent: Indent::of(line), bare, lines: 0 })
     }
 
-    fn mask_line(&self, line: &str, below: bool, placeholder: &str) -> (Option<String>, Option<Self>) {
-        let stay = |awaited: Awaited| Some(Self { awaited, lines: self.lines + 1, ..self.clone() });
+    /// Whether `value`, alone on its line, is the credential.
+    fn owns(&self, value: &str) -> bool {
+        let word = value.trim_end_matches([',', ';', ')']);
+        if value.starts_with(['"', '\'']) {
+            // `"""Read one token."""` and `'a' + b` are source code.
+            let whole = Reader::new(value, false).string_end(0).is_some_and(|end| end >= word.len());
+            return whole && is_mixed(word) && (self.bare || is_key_word(word.trim_matches(['"', '\''])));
+        }
+        let ends = word.len() == value.len() && self.bare;
+        !word.contains([' ', '(', '[', '{']) && is_key_word(word) && (ends || word.len() >= 8) && !is_listed_name(word)
+    }
+
+    /// Read the next line. Returns what the line behind it has to know.
+    fn read(mut self, reader: &mut Reader<'_>, below: bool, values: &mut Vec<Range<usize>>) -> Option<Self> {
+        let line = reader.text;
         let indent = Indent::of(line);
         let end = line.trim_end().len();
+        self.lines += 1;
         if end <= indent.blanks {
-            let waits = self.lines < MAX_PAIR_LINES || self.awaited == Awaited::Block;
-            return (None, stay(self.awaited).filter(|_| waits));
+            return Some(self)
+                .filter(|named| named.lines <= MAX_PAIR_LINES || matches!(named.awaited, Awaited::Block(_)));
         }
-        let hide = |from: usize, to: usize| {
-            let shown = &line[from..to];
-            (!is_already_masked(shown)).then(|| format!("{}{placeholder}{}", &line[..from], &line[to..]))
+        let mut hide = |value: Range<usize>| {
+            if !is_already_masked(&line[value.clone()]) {
+                values.push(value);
+            }
         };
         let is_item = line[indent.blanks..].starts_with("- ");
         let is_setting = starts_setting(line, indent.text);
-        match self.awaited {
-            Awaited::Block if indent.is_text_of(self.indent) => (hide(indent.blanks, end), stay(Awaited::Block)),
-            Awaited::Block => (None, None),
-            Awaited::Value if self.flag => {
-                let word = line[indent.blanks..].split_whitespace().next().unwrap_or_default();
-                let string = ValueReader::new(true).string_end(line, indent.blanks);
-                let to = string.unwrap_or(indent.blanks + word.len());
-                let masked = if is_readable_argument(word) { None } else { hide(indent.blanks, to) };
-                (masked, None)
-            }
-            // The settings below the name are not this value, and those of a block are masked already.
-            Awaited::Value | Awaited::List if is_setting || below => (None, None),
-            // A dash whose item has not come yet.
-            Awaited::Value | Awaited::List if indent.text >= end => (None, stay(self.awaited)),
-            Awaited::Value | Awaited::List => {
-                let value = &line[indent.text..end];
-                let string = value.starts_with(['"', '\'']);
-                let one_word = !value.contains(' ') || string;
-                let deeper = indent.is_text_of(self.indent) || is_item;
-                // `Password:` may be a question on a terminal, with ordinary output behind it.
-                let owned = one_word && (is_mixed(value) || deeper || string)
-                    || (deeper && self.phrase && !is_ordinary_sentence(value));
-                if !owned || is_constant(value) || value.starts_with(['{', '[', '$']) {
-                    return (None, None);
+        match &self.awaited {
+            Awaited::Block(_) => {
+                let inside = indent.is_text_of(self.indent);
+                if inside {
+                    hide(indent.blanks..end);
                 }
-                (hide(indent.text, end), stay(Awaited::List).filter(|_| is_item))
+                self.awaited = Awaited::Block(0);
+                Some(self).filter(|_| inside)
+            }
+            Awaited::Word => {
+                let word = reader.word_end(indent.blanks);
+                if !is_readable_argument(&line[indent.blanks..word]) {
+                    hide(indent.blanks..reader.string_end(indent.blanks).unwrap_or(word));
+                }
+                None
+            }
+            // The settings below the name are not this value, and those of a block were read already.
+            Awaited::Value | Awaited::List if is_setting || below => None,
+            // A dash whose item has not come yet.
+            Awaited::Value | Awaited::List if indent.text >= end => Some(self),
+            Awaited::Value | Awaited::List => {
+                let value = without_comment(&line[indent.text..end]).trim_end();
+                if self.owns(value) {
+                    hide(indent.text..indent.text + value.len());
+                }
+                self.awaited = Awaited::List;
+                Some(self).filter(|_| is_item)
             }
             Awaited::Pair => {
                 let label = line[indent.text..].trim_start_matches(['"', '\'']);
@@ -190,41 +216,43 @@ impl Named {
                 let name = &label[..length];
                 if !["value", "val", "secretvalue", "secret_value"].iter().any(|known| name.eq_ignore_ascii_case(known))
                 {
-                    let waits = is_setting && !is_item && self.lines < MAX_PAIR_LINES;
-                    return (None, stay(Awaited::Pair).filter(|_| waits));
+                    let waits = is_setting && !is_item && self.lines <= MAX_PAIR_LINES;
+                    return Some(self).filter(|_| waits);
                 }
-                let from = line.len() - label.len() + length;
-                let value = line[from..].trim_start_matches(['"', '\'', ' ', '\t', ':', '=']);
+                let behind = line.len() - label.len() + length;
+                let value = line[behind..].trim_start_matches(['"', '\'', ' ', '\t', ':', '=']);
                 // The quote of the value itself.
                 let mut from = line.len() - value.len();
-                while from > 0 && matches!(line.as_bytes()[from - 1], b'"' | b'\'') {
+                while from > behind + 1 && matches!(line.as_bytes()[from - 1], b'"' | b'\'') {
                     from -= 1;
                 }
-                if value.starts_with(['|', '>']) {
-                    return (None, Some(Self { awaited: Awaited::Block, indent, lines: 0, ..self.clone() }));
+                if value.starts_with(['|', '>']) || from >= end {
+                    let awaited = if from >= end { Awaited::Value } else { Awaited::Block(end - from) };
+                    return Some(Self { awaited, indent, bare: true, lines: 0 });
                 }
-                if from >= end {
-                    return (None, Some(Self { awaited: Awaited::Value, indent, lines: 0, ..self.clone() }));
+                let string = reader.string_end(from);
+                let to = string.unwrap_or_else(|| line[..end].trim_end_matches([',', '}', ']', ' ']).len()).max(from);
+                let shown = &line[from..to];
+                if !value.starts_with('$') && !is_constant(shown) && is_mixed(shown) {
+                    hide(from..to);
                 }
-                if value.starts_with('$') || is_constant(value) || is_already_masked(&line[from..end]) {
-                    return (None, None);
-                }
-                let string = ValueReader::new(true).string_end(line, from);
-                let to = string.unwrap_or_else(|| line[..end].trim_end_matches([',', '}', ']', ' ']).len());
-                (hide(from, to.max(from)), None)
+                None
             }
-            Awaited::String => {
-                let quote = self.quote.as_str();
-                let closes = line
-                    .match_indices(quote)
-                    .map(|(at, _)| at)
-                    .find(|at| line.as_bytes()[..*at].iter().rev().take_while(|byte| **byte == b'\\').count() % 2 == 0);
-                match closes {
-                    Some(at) => (hide(indent.blanks.min(at), at + quote.len()), None),
-                    // A stray quote does not take the output behind it along.
-                    None if self.lines >= MAX_STRING_LINES || (quote.len() == 1 && is_setting) => (None, None),
-                    None => (hide(indent.blanks, end), stay(Awaited::String)),
+            Awaited::String(quote) => {
+                let is_escaped =
+                    |at: usize| line.as_bytes()[..at].iter().rev().take_while(|byte| **byte == b'\\').count() % 2 == 1;
+                let closes = line.match_indices(quote.as_str()).map(|(at, _)| at).find(|at| !is_escaped(*at));
+                let stop = closes.unwrap_or(end);
+                let part = &line[indent.blanks.min(stop)..stop];
+                // A stray quote does not take the output behind it along.
+                if quote.len() == 1 && closes.is_none() && is_setting {
+                    return None;
                 }
+                let few = part.split_whitespace().count() <= 4;
+                if quote.len() == 3 || (is_mixed(part) && few) {
+                    hide(indent.blanks.min(stop)..closes.map_or(end, |at| at + quote.len()));
+                }
+                Some(self).filter(|named| closes.is_none() && named.lines < MAX_STRING_LINES)
             }
         }
     }

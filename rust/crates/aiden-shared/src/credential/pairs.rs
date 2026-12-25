@@ -2,13 +2,14 @@
 //! it, an argument list, an XML element, a table row, `curl -u user:password`. No redactor of main reads
 //! these (`.orch/ELECTRON-DEFECTS.md`).
 
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
-use crate::credential::value::{ValueReader, is_already_masked, is_mixed, phrase_end};
+use crate::credential::value::{Reader, head, is_already_masked, is_mixed, is_opaque};
 use crate::credential_names::{
-    holds_digit, is_credential_flag, is_credential_name, is_plain_word, is_readable_argument, name_words,
+    holds_digit, is_credential_flag, is_credential_name, is_plain_word, is_readable_argument, owner,
 };
 
 /// One form. Group 1 is the name, and group 2 the value, or nothing where a value of any kind starts.
@@ -98,11 +99,25 @@ fn forms() -> &'static [Form] {
                 r#"--name[ =]+(?:[^\s"']*/)?(NAME)[ \t]+(?:--[a-z-]+(?:[ =][^\s-]\S*)?[ \t]+){0,3}?--value[ =]+("[^"\r\n]*"|'[^'\r\n]*'|\S+)"#,
                 names_credential,
             ),
-            form("</", r"<(?:[A-Za-z0-9]+:)?(NAME)(?:\s[^<>]*)?>\s*([^<>\s][^<>]*)</", names_credential),
+            form("</", r"<(?:[A-Za-z0-9]+:)?(NAME)(?:\s[^<>]*)?>\s*([^<>\s][^<>]*)</", |found| {
+                // Main takes `/q7Zp0xW3` for a path and hides it in a report, whatever its name is.
+                names_credential(found) || (owner(&found[1]).is_some() && found[2].starts_with('/') && is_opaque(&found[2]))
+            }),
             form("|", r"\|\s*[*`]*(NAME)[*`]*\s*\|\s*`?([^\s|`]{8,})`?\s*\|", is_table_cell),
+            // `vault token create` prints a table: `token      x`.
+            form("  ", r"^\s*(?:[a-z]+: )?(NAME) {2,}(\S+)\s*$", |found| {
+                is_credential_name(&found[1]) && is_opaque(&found[2])
+            }),
             form("set", r"\b(?:setenv|set[ \t]+-[a-zA-Z]*x[a-zA-Z]*)[ \t]+(NAME)[ \t]+()", names_credential),
             form("@", r"(?i)([a-z0-9_.-]+):([^\s@/:]+)@(?:tcp|udp|unix)\(", is_password),
-            form("'", r"(?i)\b(password|identified[ \t]+by)[ \t]+('[^'\r\n]+'?)", |_| true),
+            // `password 'secret' could look similar` is a sentence.
+            form("'", r"(?i)\b(password|identified[ \t]+by)[ \t]+('[^'\r\n]+'?)", |found| {
+                found[1].len() > "password".len() || is_mixed(&found[2])
+            }),
+            // The scheme's token goes on behind a mark that ends it for main.
+            form("<", r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{4,}<([A-Za-z0-9._~+/=-]{4,}>?)", |found| {
+                !found[2].ends_with('>') && is_opaque(&found[2])
+            }),
             form("login", r"(?i)\blogin\s+(\S+)\s+password\s+(\S+)", |found| !is_plain_word(&found[2])),
             // `aws configure set aws_secret_access_key x`, `git config github.token x`, `ENV API_KEY x`.
             form(
@@ -118,138 +133,137 @@ fn forms() -> &'static [Form] {
     &FORMS
 }
 
-/// `curl -u user:password` and `curl -b 'sid=…'`, also in a command of several lines.
-fn mask_curl_options(text: &str, placeholder: &str) -> String {
-    static COMMAND: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\bcurl\b(?:\\\r?\n|[^\r\n])*").ok());
-    static OPTION: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"\s(?:(?:-[A-Za-z0-9#]{0,12}[uU]|--user|--proxy-user)(?:[ \t]*|=)",
-            r#"(?:'[^':\r\n]*:([^'\r\n]+)|"[^":\r\n]*:([^"\r\n]+)|[^\s:'"]*:([^\s'"]+))"#,
-            r#"|-b[ \t]*('[^'=\r\n]+=[^'\r\n]*'?|"[^"=\r\n]+=[^"\r\n]*"?|[^\s'"=]+=[^\s'"]+))"#,
-        ))
-        .ok()
-    });
-    let (Some(command), Some(option)) = (COMMAND.as_ref(), OPTION.as_ref()) else { return text.to_owned() };
-    let masked = |found: &Captures<'_>| {
-        let option_text = found[0].to_owned();
-        let Some(value) = (1..5).find_map(|group| found.get(group)) else { return option_text };
-        let word = value.as_str();
-        // `$PASSWORD` is a variable.
-        if word.starts_with(['$', '*'])
-            || word.starts_with(placeholder)
-            || word.bytes().all(|byte| byte.is_ascii_digit())
-        {
-            return option_text;
-        }
-        let from = value.start() - found.get(0).map_or(0, |whole| whole.start());
-        format!("{}{placeholder}{}", &option_text[..from], &option_text[from + word.len()..])
-    };
-    command.replace_all(text, |line: &Captures<'_>| option.replace_all(&line[0], masked).into_owned()).into_owned()
+/// A command whose options hold a password. It may go on in the next line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Command {
+    Curl,
+    Login,
 }
 
-/// `docker login -u bob -p x`: the option of a login is a password, unless it is a number.
-fn mask_login_options(text: &str, placeholder: &str) -> String {
-    static COMMAND: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\blogin\b(?:\\\r?\n|[^\r\n|;&])*").ok());
-    static OPTION: LazyLock<Option<Regex>> =
-        LazyLock::new(|| Regex::new(r#"(\s-p[ \t=]*)("[^"\r\n]*"?|'[^'\r\n]*'?|[^\s"']+)"#).ok());
-    let (Some(command), Some(option)) = (COMMAND.as_ref(), OPTION.as_ref()) else { return text.to_owned() };
-    let masked = |found: &Captures<'_>| {
-        let value = found[2].trim_matches(['"', '\'']);
-        let readable = value.bytes().all(|byte| byte.is_ascii_digit())
-            || value.starts_with(placeholder)
-            || value.starts_with(['$', '<', '-'])
-            || is_already_masked(value);
-        if readable { found[0].to_owned() } else { format!("{}{placeholder}", &found[1]) }
-    };
-    command.replace_all(text, |line: &Captures<'_>| option.replace_all(&line[0], masked).into_owned()).into_owned()
+impl Command {
+    /// The parts of the line that belong to such a command. `before` is one that goes on in this line.
+    fn parts(line: &str, before: Option<Self>) -> Vec<(Self, Range<usize>)> {
+        static COMMAND: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\b(?:(curl)|login)\b").ok());
+        let mut parts: Vec<(Self, Range<usize>)> = before.map(|command| (command, 0..line.len())).into_iter().collect();
+        if !line.contains("curl") && !line.contains("login") {
+            return parts;
+        }
+        for found in COMMAND.as_ref().into_iter().flat_map(|command| command.captures_iter(line)) {
+            let command = if found.get(1).is_some() { Self::Curl } else { Self::Login };
+            // One word starts the command, however often it stands there.
+            if let Some(whole) = found.get(0).filter(|_| !parts.iter().any(|(known, _)| *known == command)) {
+                parts.push((command, whole.start()..line.len()));
+            }
+        }
+        parts
+    }
+
+    /// `curl -u user:password` and `curl -b 'sid=…'`; `docker login -u bob -p x`: the option of a login is a
+    /// password, unless it is a number.
+    fn values(self, line: &str, part: Range<usize>, values: &mut Vec<Range<usize>>) {
+        static OPTIONS: LazyLock<Option<[Regex; 2]>> = LazyLock::new(|| {
+            let curl = Regex::new(concat!(
+                r"\s(?:(?:-[A-Za-z0-9#]{0,12}[uU]|--user|--proxy-user)(?:[ \t]*|=)",
+                r#"(?:'[^':\r\n]*:([^'\r\n]+)|"[^":\r\n]*:([^"\r\n]+)|[^\s:'"]*:([^\s'"]+))"#,
+                r#"|-b[ \t]*('[^'=\r\n]+=[^'\r\n]*'?|"[^"=\r\n]+=[^"\r\n]*"?|[^\s'"=]+=[^\s'"]+))"#,
+            ));
+            let login = Regex::new(r#"\s-p[ \t=]*("[^"\r\n]*"?|'[^'\r\n]*'?|[^\s"'|;&]+)"#);
+            Some([curl.ok()?, login.ok()?])
+        });
+        let Some([curl, login]) = OPTIONS.as_ref() else { return };
+        for found in (if self == Self::Curl { curl } else { login }).captures_iter(&line[part.clone()]) {
+            let Some(value) = found.iter().skip(1).flatten().next() else { continue };
+            let word = value.as_str().trim_matches(['"', '\'', '`']);
+            // `curl -u user:password`
+            let named = owner(word).is_some();
+            let number = word.bytes().all(|byte| byte.is_ascii_digit());
+            // `$PASSWORD` is a variable.
+            if !named && !number && !word.starts_with(['$', '<', '-']) && !is_already_masked(word) {
+                values.push(part.start + value.start()..part.start + value.end());
+            }
+        }
+    }
 }
 
 /// `?next=%2Fa%3Ftoken%3Dx`: a setting in an address that is a value itself. Read by hand, because a name
 /// that owns nothing must not have its value read for it.
-fn mask_encoded_query(text: &str, placeholder: &str) -> String {
+fn encoded_queries(text: &str, values: &mut Vec<Range<usize>>) {
     static NAME: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"(?i)%(?:3f|26)([a-z0-9_.-]{1,64})%3d").ok());
-    let Some(name) = NAME.as_ref() else { return text.to_owned() };
-    let mut out = String::with_capacity(text.len());
-    let (mut copied, mut search) = (0usize, 0usize);
+    let Some(name) = NAME.as_ref() else { return };
+    let mut search = 0usize;
     while let Some((found, name)) =
         name.captures_at(text, search).and_then(|found| Some((found.get(0)?, found.get(1)?)))
     {
-        search = found.end();
-        if !is_credential_name(name.as_str()) || is_already_masked(&text[search..]) {
+        let start = found.end();
+        search = start;
+        if !is_credential_name(name.as_str()) || is_already_masked(head(&text[start..])) {
             continue;
         }
-        let rest = &text[search..];
+        let rest = &text[start..];
         // Up to the next setting, encoded or not.
         let end = rest.char_indices().find(|(at, ch)| {
             ch.is_whitespace()
                 || matches!(ch, '&' | '"' | '\'' | '<' | '>')
                 || rest.get(*at..at + 3).is_some_and(|code| code == "%26")
         });
-        let end = search + end.map_or(rest.len(), |(at, _)| at);
-        if end > search {
-            out.push_str(&text[copied..search]);
-            out.push_str(placeholder);
-            (copied, search) = (end, end);
+        let end = start + end.map_or(rest.len(), |(at, _)| at);
+        if end > start {
+            values.push(start..end);
+            search = end;
         }
     }
-    out.push_str(&text[copied..]);
-    out
 }
 
-/// Mask the values of these forms. `cut` says that the text was cut at its end.
-pub(crate) fn mask_credential_pairs(text: &str, placeholder: &str, cut: bool) -> String {
-    let mut text = text.to_owned();
+/// The values of these forms in one line. `before` is the command that the line before it did not end, and the
+/// one that this line does not end is returned.
+pub(crate) fn pairs(reader: &mut Reader<'_>, before: Option<Command>) -> (Vec<Range<usize>>, Option<Command>) {
+    let line = reader.text;
+    let mut values = Vec::new();
     for form in forms() {
-        if text.contains(form.hint) {
-            text = mask_form(&text, form, placeholder, cut);
+        if line.contains(form.hint) {
+            form.values(reader, &mut values);
         }
     }
-    for (hint, mask) in [
-        ("curl", mask_curl_options as fn(&str, &str) -> String),
-        ("login", mask_login_options),
-        ("%3", mask_encoded_query),
-    ] {
-        if text.contains(hint) {
-            text = mask(&text, placeholder);
-        }
+    let parts = Command::parts(line, before);
+    for (command, part) in &parts {
+        command.values(line, part.clone(), &mut values);
     }
-    text
+    if line.contains("%3") {
+        encoded_queries(line, &mut values);
+    }
+    (values, parts.last().map(|(command, _)| *command).filter(|_| line.trim_end().ends_with('\\')))
 }
 
-fn mask_form(text: &str, form: &Form, placeholder: &str, cut: bool) -> String {
-    let mut values = ValueReader::new(cut);
-    let mut out = String::with_capacity(text.len());
-    let (mut copied, mut search) = (0usize, 0usize);
-    while let Some(found) = form.pattern.captures_at(text, search) {
-        let (Some(whole), Some(first)) = (found.get(0), found.get(1)) else { break };
-        // The end of a refused form may be the start of the next one.
-        search = first.end();
-        // `"type": "token", "user1": …`: a name follows, not a value.
-        let key = form.hint == "," && text[whole.end()..].trim_start().starts_with(':');
-        let Some(value) = found.name("value").or_else(|| found.get(2)).filter(|_| !key && (form.accept)(&found)) else {
-            continue;
-        };
-        let span = if value.is_empty() {
-            let start = values.start(text, &first.range(), value.start());
-            start.and_then(|start| {
-                let end = values.end(text, &first.range(), start)?;
+impl Form {
+    fn values(&self, reader: &mut Reader<'_>, values: &mut Vec<Range<usize>>) {
+        let text = reader.text;
+        let mut search = 0usize;
+        while let Some(found) = self.pattern.captures_at(text, search) {
+            let (Some(whole), Some(first)) = (found.get(0), found.get(1)) else { break };
+            // The end of a refused form may be the start of the next one.
+            search = first.end();
+            // `"type": "token", "user1": …`: a name follows, not a value.
+            let key = self.hint == "," && text[whole.end()..].trim_start().starts_with(':');
+            let value = found.name("value").or_else(|| found.get(2)).filter(|_| !key && (self.accept)(&found));
+            let Some(value) = value.map(|value| value.range()) else { continue };
+            let value = if value.is_empty() && value.start < text.len() {
+                let start = value.start;
                 // `value: korrekt pferd9` on a line of its own.
-                let words = name_words(first.as_str()).pop().filter(|_| text[end..].starts_with(' '));
-                Some(start..words.and_then(|last| phrase_end(text, &last, end)).unwrap_or(end))
-            })
-        } else {
-            Some(value.range())
-        };
-        if let Some(span) = span
-            && !is_already_masked(&text[span.clone()])
-            && !text[span.start..].starts_with(placeholder)
-        {
-            out.push_str(&text[copied..span.start]);
-            out.push_str(placeholder);
-            copied = span.end;
-            search = span.end.max(search);
+                let end = reader.string_end(start).unwrap_or_else(|| reader.bare_end(start));
+                let shown = head(&text[start..end]);
+                if !is_mixed(shown) || shown.starts_with(['$', '{', '[']) {
+                    continue;
+                }
+                start..end
+            } else {
+                value
+            };
+            // `"value": ""`
+            let shown = &text[value.clone()];
+            if !matches!(shown, "" | "\"\"" | "''") && !is_already_masked(head(shown)) {
+                search = value.end.max(search);
+                values.push(value);
+            }
         }
     }
-    out.push_str(&text[copied..]);
-    out
 }

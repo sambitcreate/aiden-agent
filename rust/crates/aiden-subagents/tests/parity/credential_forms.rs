@@ -2,6 +2,7 @@
 //! (`.orch/reports/impl/review/REV-P1-VISUALS-ATTACK.md`).
 
 use aiden_core::{Clock as _, SystemClock};
+use aiden_json::Value;
 use aiden_shared::redaction::redact_credential_tokens;
 use aiden_subagents::safe_text::{
     normalize_subagent_model_text, sanitize_subagent_snapshot_text, sanitize_subagent_text,
@@ -27,28 +28,58 @@ fn no_credential_survives_in_helper_text() {
     assert!(leaks.is_empty(), "{} leaks\n{}", leaks.len(), leaks.join("\n"));
 }
 
+/// What main shows of a helper's text, with the text itself
+/// (`rust/tools/ts-fixtures/foundation/redaction-floor.mjs`).
+fn shown_by_main() -> Vec<(String, String)> {
+    let fixture = aiden_testkit::repo_file("rust/parity/fixtures/foundation/redaction-floor.json");
+    let fixture = aiden_json::parse(&fixture).unwrap();
+    let rows = fixture.get("rows").and_then(Value::as_array).unwrap();
+    let text = |row: &Value, field: &str| row.get(field).and_then(Value::as_str).map(str::to_owned);
+    rows.iter()
+        .map(|row| {
+            let input = text(row, "text").unwrap();
+            let report = text(row, "report").unwrap_or_else(|| input.clone());
+            (input, report)
+        })
+        .collect()
+}
+
+/// Main hides more: paths, and a whole text for one encoded line. What it shows is shown here too. Blanks and
+/// the backslashes of an address are written anew.
 #[test]
-fn ordinary_text_stays_in_helper_text() {
+fn ordinary_text_is_not_hidden_where_main_shows_it() {
+    let mask = regex::Regex::new(r"\[REDACTED[A-Z ]*\]").unwrap();
+    let plain = |text: &str| text.replace([' ', '\t', '\n', '\\'], "");
+    let rows = shown_by_main();
     let mut changed = Vec::new();
     for (id, input) in ORDINARY {
-        let shown = sanitize_subagent_text(input);
-        // `"/session" : "/bots…"` reads as a JSON field, what stands below `secrets:` as one, and what is
-        // behind main's own names as a value, in main too.
-        let as_main = [
-            "kind-session",
-            "k8s-secret-volume",
-            "secret-reference",
-            "credentials-settings",
-            "bold-label",
-            "keychain-marker",
-            "type-result",
-            "statement-below",
-        ];
-        if shown != *input && !as_main.contains(id) {
-            changed.push(format!("{id} {shown:?}"));
+        let main = &rows.iter().find(|(text, _)| text == input).unwrap().1;
+        let shown = plain(&sanitize_subagent_text(input));
+        let mut from = 0;
+        let kept = mask.split(main).map(plain).all(|part| {
+            let found = shown[from..].find(&part);
+            from += found.map_or(0, |at| at + part.len());
+            found.is_some()
+        });
+        if !kept {
+            changed.push(format!("{id}\n  main {main:?}\n  here {shown:?}"));
         }
     }
-    assert!(changed.is_empty(), "{}", changed.join("\n"));
+    assert!(changed.is_empty(), "{}\n{}", changed.len(), changed.join("\n"));
+}
+
+/// The parts of the invented credentials of the fixture: where main hides one, this app does.
+#[test]
+fn no_credential_is_shown_that_main_hides() {
+    const PARTS: [&str; 6] = ["q7Zp", "xW3", "vN8", "korrekt", "pferd9", "Ym9i"];
+    let mut leaks = Vec::new();
+    for (input, main) in shown_by_main() {
+        let shown = sanitize_subagent_text(&input);
+        if PARTS.iter().any(|part| shown.contains(part) && !main.contains(part)) {
+            leaks.push(format!("{input:?}\n  main {main:?}\n  here {shown:?}"));
+        }
+    }
+    assert!(leaks.is_empty(), "{}\n{}", leaks.len(), leaks.join("\n"));
 }
 
 /// Main refuses a saved helper text that its own filter would change once more.
@@ -131,7 +162,8 @@ fn every_wrapped_encoding_of_a_long_report_is_hidden_alone() {
 #[test]
 fn a_tab_beside_a_credential_hides_only_the_credential() {
     let text = "\tpassword := \"q7Zp0 xW3vN8\"\n\tport := 1\nAll tests pass.";
-    assert_eq!(sanitize_subagent_text(text), " password := [REDACTED]\n port := 1\nAll tests pass.");
+    // Main ends the name at the colon (`renderer/shared/subagent-safe-text.ts:19`).
+    assert_eq!(sanitize_subagent_text(text), " password :[REDACTED]\n port := 1\nAll tests pass.");
     let split = "The fix is ready.\npass\u{1}word=made-up-value-9\nAll tests pass.";
     for shown in [sanitize_subagent_text(split), sanitize_subagent_snapshot_text(split)] {
         assert!(!shown.contains("made-up"), "{shown}");
@@ -176,4 +208,30 @@ fn escape_sequences_are_removed_in_linear_time() {
     // Eight times the text; quadratic work would take 64 times as long.
     assert!(large < small * 24, "{small:?} then {large:?}");
     assert_eq!(normalize_subagent_model_text("a\u{1b}]0;title\u{7}b\u{1b}]0;title\u{1b}\\c"), "abc");
+}
+
+/// A report is read several times, by every filter, and still only as long as it is.
+#[test]
+fn hostile_reports_are_redacted_in_linear_time() {
+    let clock = SystemClock::new();
+    let time = |unit: &str, kilobytes: usize| {
+        let text = unit.repeat(kilobytes * 1024 / unit.len());
+        let started = clock.monotonic();
+        assert!(!sanitize_subagent_text(&text).is_empty());
+        clock.monotonic().saturating_sub(started)
+    };
+    std::thread::scope(|scope| {
+        for unit in ["secret:not set ", "secret:`a` ", "secret:{secret:{", "\"passwords\":[", "password: {", "token: >"]
+        {
+            scope.spawn(move || {
+                let mut times = [100, 200, 400].map(|kilobytes| time(unit, kilobytes));
+                // Quadratic work takes 16 times as long for four times the text. A busy computer slows one of them.
+                if times[2] > times[0] * 9 {
+                    times = [times[0].max(time(unit, 100)), times[1], times[2].min(time(unit, 400))];
+                }
+                println!("{unit:?}: {times:?}");
+                assert!(times[2] <= times[0] * 9, "{unit:?}: {times:?}");
+            });
+        }
+    });
 }

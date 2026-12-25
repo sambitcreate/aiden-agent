@@ -3,12 +3,16 @@
 //!
 //! Those values have names that say nothing (`github: x`), so the name around them has to be remembered
 //! from line to line. The names stay, and so does a value that only describes the credential (`user: bob`,
-//! `type: basic`). An object on one line is a value like any other ([`crate::credential::value`]).
+//! `type: basic`) or that does not look like a key. An object on one line is a value like any other
+//! ([`crate::credential::extra`]).
 
 use std::ops::Range;
 
-use crate::credential::value::{is_already_masked, is_mixed, mask_end, mixes_digits, placeholder_end};
-use crate::credential_names::{describes_credential, is_constant, is_credential_name, is_value_word, name_words};
+use crate::credential::extra::is_key_word;
+use crate::credential::value::{
+    is_already_masked, is_mixed, is_opaque, is_quantity, mask_end, mixes_digits, placeholder_end,
+};
+use crate::credential_names::{describes_credential, is_constant, is_credential_name, is_listed_name, name_words};
 
 /// The longest name of a block, in bytes.
 const MAX_NAME_BYTES: usize = 64;
@@ -54,6 +58,24 @@ fn named_kind(label: &str) -> Option<Kind> {
     kind(word).or_else(|| if words.split(' ').count() <= 3 { kind(words.trim()) } else { None })
 }
 
+/// Whether a line that ends in `:` or `=` is a name and nothing more, as in a file of settings: `password:`,
+/// `- "api_key":`, `Secret Access Key:`. `def next(self) -> Token:` and `if password:` are source code.
+pub(crate) fn is_bare_key(line: &str) -> bool {
+    const STATEMENTS: [&str; 18] = [
+        "case", "class", "def", "elif", "else", "enum", "except", "for", "if", "lambda", "match", "return", "struct",
+        "type", "unless", "when", "while", "with",
+    ];
+    let line = without_comment(line).trim_end().trim_end_matches([':', '=']);
+    let label = line[Indent::of(line).text..].trim_start_matches(['{', '[', ',', '#', '>', ' ']).trim_end();
+    let label = label.trim_matches(['"', '\'', '`', '*', '\\']);
+    let words = label.split(' ').count();
+    label.len() <= 2 * MAX_NAME_BYTES
+        && words <= 3
+        && label.split(' ').next().is_some_and(|first| !STATEMENTS.contains(&first))
+        && label.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+        && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_.- ".contains(&byte))
+}
+
 /// Where the text of a line starts: behind its blanks, and behind a list's dash too. A diff's sign is a blank.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Indent {
@@ -85,29 +107,6 @@ impl Indent {
     }
 }
 
-/// Collects the text of a line with some of its parts masked.
-struct Masked<'a> {
-    line: &'a str,
-    placeholder: &'a str,
-    out: String,
-    copied: usize,
-}
-
-impl Masked<'_> {
-    fn hide(&mut self, range: Range<usize>) {
-        self.out.push_str(&self.line[self.copied..range.start]);
-        self.out.push_str(self.placeholder);
-        self.copied = range.end;
-    }
-
-    fn finish(mut self) -> Option<String> {
-        (self.copied > 0).then(|| {
-            self.out.push_str(&self.line[self.copied..]);
-            self.out
-        })
-    }
-}
-
 /// The object or list that is open.
 #[derive(Debug, Clone, Copy)]
 struct Brackets {
@@ -123,52 +122,42 @@ struct Open {
     brackets: Option<Brackets>,
     /// The indent of `key: |`: every line below it is its value.
     text: Option<Indent>,
-    /// Inside a private key, which has a rule of its own.
-    key: bool,
 }
 
-/// Masks the values below the names of credentials, line by line.
+/// Finds the values below the names of credentials, line by line.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct CredentialBlocks {
     open: Option<Open>,
 }
 
 impl CredentialBlocks {
-    /// The next line of the text with its values masked, or `None` when it has none.
-    pub fn mask_line(&mut self, line: &str, placeholder: &str) -> Option<String> {
-        self.mask_part(line, false, placeholder)
-    }
-
-    /// The same for a line whose start was read already, when it is `continued`.
-    pub fn mask_part(&mut self, line: &str, continued: bool, placeholder: &str) -> Option<String> {
-        let line = line.trim_end_matches(['\r', '\n']);
+    /// Add the values of the next line of the text. The start of a `continued` line was read before.
+    pub fn read(&mut self, line: &str, continued: bool, values: &mut Vec<Range<usize>>) {
         // Most lines neither stand in a block nor open one.
         if self.open.is_none() && !line.contains(['{', '[']) && !ends_in_colon(line) {
-            return None;
+            return;
         }
         let indent = Indent::of(line);
         if line[indent.blanks..].trim().is_empty() {
-            return None;
+            return;
         }
-        let mut masked = Masked { line, placeholder, out: String::new(), copied: 0 };
         let mut at = 0;
         if let Some(open) = &mut self.open {
-            let is_mark = line.contains("PRIVATE KEY") && line.contains("----");
-            if open.key || is_mark {
-                open.key = !(is_mark && line.contains("END "));
-                return None;
-            }
             let ends = line[indent.text..].starts_with(['}', ']', ')']);
+            // `password:` with `{` on the next line.
+            if open.brackets.is_none() && indent == open.indent && line[indent.text..].starts_with(['{', '[']) {
+                open.brackets = Some(Brackets { depth: 0, escapes: 0 });
+            }
             match open.brackets {
-                None if continued => return None,
+                None if continued => return,
                 None if indent.is_below(open.indent) => {
-                    open.mask_setting(&mut masked, indent);
-                    return masked.finish();
+                    open.read_setting(line, indent, values);
+                    return;
                 }
-                Some(_) if continued || indent.text > open.indent.blanks || ends => {
-                    match open.mask_values(&mut masked, 0) {
+                Some(_) if continued || indent.text > open.indent.blanks || ends || indent == open.indent => {
+                    match open.read_values(line, 0, values) {
                         Some(end) => at = end,
-                        None => return masked.finish(),
+                        None => return,
                     }
                 }
                 _ => {}
@@ -181,35 +170,26 @@ impl CredentialBlocks {
             if mask_end(&line[bracket..]).is_some() {
                 continue;
             }
-            let brackets = Some(Brackets { depth: 0, escapes });
-            let mut open = Open { kind, indent, brackets, text: None, key: false };
-            let before = (masked.out.len(), masked.copied);
-            match open.mask_values(&mut masked, bracket) {
-                Some(end) => {
-                    at = end;
-                    // An object on one line is read as the value of its name.
-                    if kind == Kind::Settings {
-                        masked.out.truncate(before.0);
-                        masked.copied = before.1;
-                    }
-                }
+            let mut open = Open { kind, indent, brackets: Some(Brackets { depth: 0, escapes }), text: None };
+            match open.read_values(line, bracket, values) {
+                Some(end) => at = end,
                 None => {
                     self.open = Some(open);
-                    return masked.finish();
+                    return;
                 }
             }
         }
         if ends_in_colon(line)
+            && is_bare_key(line)
             && let Some(kind) = named_kind(without_comment(line).trim_end().trim_end_matches(':'))
         {
-            self.open = Some(Open { kind, indent, brackets: None, text: None, key: false });
+            self.open = Some(Open { kind, indent, brackets: None, text: None });
         }
-        masked.finish()
     }
 }
 
 /// `name: value  # why`
-fn without_comment(line: &str) -> &str {
+pub(crate) fn without_comment(line: &str) -> &str {
     line.find(" #").map_or(line, |at| &line[..at])
 }
 
@@ -232,20 +212,22 @@ fn opens_brackets(before: &str) -> Option<(Kind, usize)> {
 }
 
 impl Open {
-    /// Mask the value of one line of an indented block.
-    fn mask_setting(&mut self, masked: &mut Masked<'_>, indent: Indent) {
-        let line = masked.line;
+    /// Add the value of one line of an indented block.
+    fn read_setting(&mut self, line: &str, indent: Indent, values: &mut Vec<Range<usize>>) {
         if self.text.is_some_and(|header| indent.is_text_of(header)) {
             let end = line.trim_end().len();
             if !is_already_masked(&line[indent.blanks..end]) {
-                masked.hide(indent.blanks..end);
+                values.push(indent.blanks..end);
             }
             return;
         }
         self.text = None;
         let text = &line[indent.text..];
         let separator = [": ", ":\t", "="].iter().filter_map(|mark| text.find(mark)).min();
-        let separator = separator.filter(|at| *at <= MAX_NAME_BYTES);
+        // `q7Zp0=xW3vN8` is a password.
+        let is_name = |name: &str| !mixes_digits(name) || !name.bytes().any(|byte| byte.is_ascii_lowercase());
+        let separator =
+            separator.filter(|at| *at <= MAX_NAME_BYTES && (!text[*at..].starts_with('=') || is_name(&text[..*at])));
         let (name, start) = match separator {
             Some(at) => (&text[..at], indent.text + at + 1),
             // `github:` has its values on the next lines.
@@ -260,7 +242,7 @@ impl Open {
             self.text = Some(indent);
         } else if value.starts_with(['{', '[']) && mask_end(value).is_none() {
             let brackets = Some(Brackets { depth: 0, escapes: 0 });
-            Self { brackets, ..self.clone() }.mask_values(masked, start);
+            Self { brackets, ..self.clone() }.read_values(line, start, values);
         } else {
             let string = value.bytes().next().filter(|quote| matches!(quote, b'"' | b'\''));
             let end = match string.and_then(|quote| string_end(line, start, quote, 0)) {
@@ -268,14 +250,13 @@ impl Open {
                 None => start + without_comment(value).trim_end().len(),
             };
             if self.hides(name, &line[start..end]) {
-                masked.hide(start..end);
+                values.push(start..end);
             }
         }
     }
 
-    /// Mask the values of an object or a list from `from` on. Returns where it ends, if it does on this line.
-    fn mask_values(&mut self, masked: &mut Masked<'_>, from: usize) -> Option<usize> {
-        let line = masked.line;
+    /// Add the values of an object or a list from `from` on. Returns where it ends, if it does on this line.
+    fn read_values(&mut self, line: &str, from: usize, values: &mut Vec<Range<usize>>) -> Option<usize> {
         let bytes = line.as_bytes();
         let Brackets { mut depth, escapes } = self.brackets?;
         let mut name = 0..0;
@@ -321,8 +302,16 @@ impl Open {
                 name = start..at;
             } else {
                 let start = start - if quoted { escapes } else { 0 };
-                if self.hides(&line[name.clone()], &line[start..at]) {
-                    masked.hide(start..at);
+                // `load(user1)` and `node.value2` are source code.
+                let after = bytes.get(at);
+                let code = !quoted
+                    && (matches!(after, Some(b'(' | b'['))
+                        // `passwords = [certPassword]`
+                        || (self.kind == Kind::Passwords && name.is_empty() && !is_mixed(&line[start..at]))
+                        || bytes[..start].ends_with(b"(")
+                        || is_member(&line[start..at]));
+                if !code && self.hides(&line[name.clone()], &line[start..at]) {
+                    values.push(start..at);
                 }
             }
         }
@@ -336,7 +325,7 @@ impl Open {
         if !value.contains(char::is_alphanumeric)
             || is_constant(value)
             || is_already_masked(value)
-            || (value.starts_with(['$', '*', '&', '!']) && !mixes_digits(value) && !value.starts_with("**"))
+            || (value.starts_with(['$', '*', '&', '!']) && !mixes_digits(value))
             || placeholder_end(value).is_some()
             || (is_quantity(value) && self.kind != Kind::Passwords)
             || is_path(value)
@@ -346,10 +335,20 @@ impl Open {
         }
         match self.kind {
             Kind::Passwords => true,
-            Kind::Settings => is_value_word(name) || !is_plain(value),
+            Kind::Settings => {
+                // `secrets:` may be a list of names.
+                let named = name.is_empty() && is_listed_name(value);
+                !named && value.split_whitespace().any(is_key_word)
+            }
             Kind::Tokens => is_key(value),
         }
     }
+}
+
+/// `node.value2`: names with a dot between them. A token with a dot mixes letters and digits (`q7Zp0.xW3`).
+fn is_member(value: &str) -> bool {
+    let value = value.trim_end_matches([',', ';']);
+    value.contains('.') && !value.starts_with('.') && !value.split('.').any(mixes_digits)
 }
 
 /// A character of a value without quotes in an object.
@@ -370,28 +369,16 @@ fn string_end(line: &str, start: usize, quote: u8, escapes: usize) -> Option<usi
     None
 }
 
-/// Words of a sentence or a name: no digit in a word, and no mark that a sentence has not.
-fn is_plain(value: &str) -> bool {
-    !is_mixed(value) && value.chars().all(|ch| ch.is_alphanumeric() || " -_./,:@()'".contains(ch))
-}
-
-/// `30d`, `512Mi`, `2026-12-25T02:26`.
-fn is_quantity(value: &str) -> bool {
-    let digits = value.bytes().take_while(|byte| byte.is_ascii_digit() || *byte == b'.').count();
-    let unit = &value[digits..];
-    let date = value.get(..10).is_some_and(|date| {
-        date.bytes()
-            .enumerate()
-            .all(|(at, byte)| if matches!(at, 4 | 7) { byte == b'-' } else { byte.is_ascii_digit() })
-    });
-    date || (digits > 0 && unit.len() <= 3 && unit.bytes().all(|byte| byte.is_ascii_alphabetic() || byte == b'%'))
-}
-
 /// An address, whose own credentials have a rule of their own, or the path of a file.
 fn is_path(value: &str) -> bool {
     value.contains("://")
         || ["./", "../", "~/"].iter().any(|start| value.starts_with(start))
         || (value.starts_with('/') && value[1..].contains(['/', '.']))
+}
+
+/// The path of a key's file: `./ads-key.pem`, `/etc/app/key.json`.
+pub(crate) fn is_file_path(value: &str) -> bool {
+    !value.contains("://") && is_path(value) && !value.split(['/', '.', '-', '_']).any(is_opaque)
 }
 
 /// One long word that no person wrote: digits between letters, or letters of both cases with digits.
@@ -405,20 +392,4 @@ fn is_key(value: &str) -> bool {
 
 fn mixes(pair: &[u8]) -> bool {
     pair[0].is_ascii_digit() && pair[1].is_ascii_alphabetic()
-}
-
-/// Mask the values below the names of credentials in a whole text.
-pub(crate) fn mask_credential_blocks(text: &str, placeholder: &str) -> String {
-    let mut blocks = CredentialBlocks::default();
-    let mut out = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
-        match blocks.mask_line(line, placeholder) {
-            Some(masked) => {
-                out.push_str(&masked);
-                out.push_str(&line[line.trim_end_matches(['\r', '\n']).len()..]);
-            }
-            None => out.push_str(line),
-        }
-    }
-    out
 }
