@@ -276,6 +276,14 @@ pub(crate) fn prewarm(app: &App, server_id: Option<&str>) {
     drop(std::thread::spawn(move || mcp.prewarm(server_id.as_deref())));
 }
 
+/// A connector was saved, removed, signed in or out, or its key changed: open chats read again what
+/// their cards say about it. Its live status alone does not tell, because a connector without a
+/// connection sends none.
+pub(crate) fn connections_changed(app: &mut App) {
+    app.app_controls.proposals.sign_ins_changed();
+    app.services.bots.runtime.refresh_connect_cards();
+}
+
 /// Settle a finished `mcp:authorize` on whichever dialog started it (the custom connector editor
 /// or the preset setup dialog).
 pub(crate) fn finish_authorize(
@@ -284,6 +292,7 @@ pub(crate) fn finish_authorize(
     result: Result<aiden_feature_settings::mcp::McpAuthorizeResult, String>,
 ) {
     use aiden_feature_settings::SettingsHost as _;
+    connections_changed(app);
     if crate::app_proposals::sign_in_finished(app, server_id, &result) {
         return;
     }

@@ -29,6 +29,7 @@ use aiden_remote_host::chats::{
 pub mod conditional;
 mod media;
 mod operations;
+mod projections;
 pub use aiden_remote_host::chats::{
     bounded_scalar_prefix, chat_revision, iso_time, project_chat, project_chat_with, project_message,
     project_messages_window, project_messages_window_with,
@@ -440,6 +441,8 @@ pub struct ChatService {
     /// `options.workspaceFolderRefusal`: a turn in a chat whose folder is gone is refused before
     /// it is stored (revision 64).
     workspace_folder_refusal: Option<WorkspaceFolderRefusalPort>,
+    /// `chatCache`: what phones poll, projected once per write.
+    projections: projections::Projections,
     /// `assigningNoWorkspace`: one phone create or move at a time while No workspace folders are
     /// in play, so two requests aimed at the same empty hidden folder cannot both see it free.
     no_workspace_assignments: Arc<Mutex<()>>,
@@ -1086,16 +1089,6 @@ fn chat_has_messages() -> HostError {
     HostError::service(ErrorCode::OperationStale, "This chat already has messages, so it stays in its workspace.", 409)
 }
 
-/// `{ chat, branch }`: the chat, now in the worktree's workspace, and that worktree's branch.
-fn new_worktree_result(service: &ChatService, chat: &Object, branch: String) -> HostResult<Value> {
-    let id = chat.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-    let projected = project_chat_with(chat, service.title_pending(&id))?;
-    let mut out = Object::new();
-    out.insert("chat", projected);
-    out.insert("branch", branch.as_str().into());
-    Ok(Value::Object(out))
-}
-
 fn safe_id(value: &str, label: &str) -> HostResult<String> {
     if is_safe_id(value) {
         Ok(value.to_owned())
@@ -1189,6 +1182,7 @@ impl ChatService {
             context_pressure: None,
             new_worktrees: None,
             workspace_folder_refusal: None,
+            projections: projections::Projections::default(),
             no_workspace_assignments: Arc::default(),
             bots: ChatBots::default(),
             spending_refusal: None,
@@ -1413,7 +1407,7 @@ impl ChatService {
         for entry in self.deps.store.list_regular(workspace_id)? {
             let Some(id) = entry.get("id").and_then(Value::as_str) else { continue };
             let chat = self.chat(id)?;
-            chats.push(project_chat_with(&chat, self.title_pending(id))?);
+            chats.push(self.project(&chat, id)?);
         }
         let mut out = Object::new();
         out.insert("chats", Value::Array(chats));
@@ -1423,7 +1417,7 @@ impl ChatService {
     /// `get(chatId)`.
     pub fn get(&self, chat_id: &str) -> HostResult<Value> {
         let chat = self.chat(chat_id)?;
-        project_chat_with(&chat, self.title_pending(chat_id))
+        self.project(&chat, chat_id)
     }
 
     /// `messagesWindow(chatId, input)`.
@@ -1472,7 +1466,7 @@ impl ChatService {
         let title = parse_title(input)?;
         let id = safe_id(chat_id, "chat")?;
         let updated = self.deps.store.rename(&id, &title, revision)?;
-        project_chat_with(&updated, self.title_pending(&id))
+        self.project(&updated, &id)
     }
 
     /// `remove(chatId, revision)`: a Bot's persistent chat is never reachable here. A landed
@@ -1485,6 +1479,7 @@ impl ChatService {
         }
         let id = safe_id(chat_id, "chat")?;
         self.deps.store.remove(&id, revision)?;
+        self.projections.forget(&id);
         if let Some(sources) = self.summary.as_ref() {
             if let Some(markers) = sources.markers.as_ref() {
                 markers.remove(&id).ok();
@@ -1978,8 +1973,7 @@ impl ChatService {
                     ))
                 })?;
             let created_id = created.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-            let projected =
-                project_chat_with(&created, self.title_pending(&created_id)).map_err(ActionError::Failed)?;
+            let projected = self.project(&created, &created_id).map_err(ActionError::Failed)?;
             Ok(projected)
         })
         .await
@@ -2931,7 +2925,7 @@ impl ChatService {
                     Ok(moved)
                 })
                 .map_err(ActionError::Failed)?;
-            project_chat_with(&moved, self.title_pending(&resource)).map_err(ActionError::Failed)
+            self.project(&moved, &resource).map_err(ActionError::Failed)
         })
         .await
     }
@@ -2950,7 +2944,7 @@ impl ChatService {
     fn fork_result(&self, chat: &Object, prefill: Option<(String, Vec<Value>)>) -> HostResult<Value> {
         let id = chat.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
         let mut out = Object::new();
-        out.insert("chat", project_chat_with(chat, self.title_pending(&id))?);
+        out.insert("chat", self.project(chat, &id)?);
         if let Some((text, attachments)) = prefill {
             let mut body = Object::new();
             body.insert("text", text.into());
@@ -3096,7 +3090,7 @@ impl ChatService {
         match result {
             Ok(chat) => {
                 let id = chat.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-                project_chat_with(&chat, self.title_pending(&id))
+                self.project(&chat, &id)
             }
             // The summary moved on (finished, retried or cancelled elsewhere).
             Err(ForkSummaryFailure::State(message)) => {
@@ -3527,14 +3521,14 @@ impl ChatService {
                 && let Some(workspace_id) = &workspace
                 && let Some(branch) = (new_worktrees.worktree_branch)(&resource, workspace_id).await
             {
-                return new_worktree_result(self, &chat, branch).map_err(ActionError::Failed);
+                return self.new_worktree_result(&chat, &branch).map_err(ActionError::Failed);
             }
             // Messages first: appending one changes the revision, and a chat that has them must
             // answer operation_stale, not a revision conflict.
             if !messages.is_empty() {
                 return Err(ActionError::Failed(chat_has_messages()));
             }
-            if !revision_matches(revision, &chat) {
+            if !self.revision_matches(revision, &chat) {
                 return Err(ActionError::Failed(stale_revision()));
             }
             let Some(source_workspace_id) = workspace else {
@@ -3557,7 +3551,7 @@ impl ChatService {
                 }
             };
             match self.deps.store.move_empty(&resource, &created.workspace_id, revision) {
-                Ok(moved) => new_worktree_result(self, &moved, created.branch).map_err(ActionError::Failed),
+                Ok(moved) => self.new_worktree_result(&moved, &created.branch).map_err(ActionError::Failed),
                 Err(error) => {
                     let current = self.deps.store.get(&resource).ok().flatten();
                     // The chat stayed out of the worktree made for it: take it away again.

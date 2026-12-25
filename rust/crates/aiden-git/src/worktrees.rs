@@ -366,12 +366,12 @@ impl GitService {
         cancel: Option<&crate::CancelToken>,
     ) -> Result<u64, GitError> {
         if self.repository_paths(cwd, cancel)?.is_none() {
-            return Err(GitError::new(GitErrorCode::NotRepo, "This workspace is not a Git repository."));
+            return Err(not_a_repository());
         }
         let branch_ref = format!("refs/heads/{branch}");
         let upstream = self.run(
             cwd,
-            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", &format!("{branch_ref}@{{upstream}}")],
+            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", &format!("{branch}@{{upstream}}")],
             &RunOptions { allow_exit_codes: &[128], cancel, ..RunOptions::default() },
         );
         if let Ok(upstream) = upstream
@@ -384,7 +384,7 @@ impl GitService {
                     &["rev-list", "--count", &format!("{tracking}..{branch_ref}")],
                     &RunOptions { cancel, ..RunOptions::default() },
                 )?;
-                return Ok(counts.stdout.trim().parse().unwrap_or(0));
+                return commit_count(&counts.stdout);
             }
         }
         let remotes = self.run(
@@ -406,8 +406,20 @@ impl GitService {
         }
         let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
         let count = self.run(cwd, &borrowed, &RunOptions { cancel, ..RunOptions::default() })?;
-        Ok(count.stdout.trim().parse().unwrap_or(0))
+        commit_count(&count.stdout)
     }
+}
+
+pub(crate) fn not_a_repository() -> GitError {
+    GitError::new(GitErrorCode::NotRepo, "This workspace is not a Git repository.")
+}
+
+/// What `rev-list --count` said. Anything but a number is a failed read, never "none".
+pub(crate) fn commit_count(stdout: &str) -> Result<u64, GitError> {
+    stdout
+        .trim()
+        .parse()
+        .map_err(|_| GitError::new(GitErrorCode::CommandFailed, "Git did not count the branch's commits."))
 }
 
 #[cfg(test)]

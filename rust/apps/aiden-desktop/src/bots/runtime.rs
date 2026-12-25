@@ -140,8 +140,10 @@ use aiden_chat_orchestration::mcp::McpManager;
 use aiden_chats::ChatStore;
 use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, EnvSnapshot};
+use aiden_mcp::status_events::McpStatusSubscription;
 use aiden_pi_ai::types::AssistantMessage;
 use aiden_remote_host::pairing_requests::{PairingRequestNotificationContent, PairingRequestNotifierSystem};
+use aiden_remote_server::bots::session::AidenRemoteBotSessionService;
 use aiden_schedule::store::ScheduleStore as RealScheduleStore;
 use aiden_secrets::pi_store::EncryptedPiCredentialStore;
 use aiden_secrets::provider_keys::ProviderKeyStore;
@@ -827,6 +829,10 @@ pub struct DesktopBotRuntime {
     #[cfg(any(test, debug_assertions))]
     composio_watch_inspector: Mutex<Option<ComposioWatchInspector>>,
     extension_handles: Arc<Mutex<HashMap<String, BotExtensionRuntimeHandle>>>,
+    /// The open chats' listener on the connections, which those chats reach themselves.
+    connection_listener: Mutex<Option<McpStatusSubscription>>,
+    /// The phones' chats, which show the same connect cards.
+    remote_cards: Mutex<Weak<AidenRemoteBotSessionService>>,
     /// Empties the slots that let the session and execution services reach parts built after them.
     untie: Box<dyn Fn() + Send + Sync>,
 }
@@ -1658,6 +1664,10 @@ impl DesktopBotRuntime {
             let issue = services
                 .issues
                 .on_change(refresh_live(live, |live, bot| async move { live.refresh_activity(&bot).await }));
+            let bot_access =
+                tool_ctx.app_service.on_access_change(Arc::new(refresh_live(live, |live, bot| async move {
+                    live.refresh_connect_cards(Some(&bot)).await;
+                })));
             vec![
                 Box::new(move || question.call()),
                 Box::new(move || handoff.call()),
@@ -1665,6 +1675,7 @@ impl DesktopBotRuntime {
                 Box::new(move || plan.off()),
                 Box::new(move || approval.call()),
                 Box::new(issue),
+                bot_access,
             ]
         };
         let proj_for_intents = live_projection.clone();
@@ -1729,6 +1740,8 @@ impl DesktopBotRuntime {
             #[cfg(any(test, debug_assertions))]
             composio_watch_inspector: Mutex::new(None),
             extension_handles,
+            connection_listener: Mutex::default(),
+            remote_cards: Mutex::default(),
             untie: Box::new(move || {
                 linked_sessions.clear();
                 tool_ctx_slot.clear();
@@ -1861,9 +1874,44 @@ impl DesktopBotRuntime {
         }
     }
 
+    /// A connect card a phone shows as pending turns Connected once the app is set up here. The
+    /// listener lives as long as the registry; the handle has nothing to release.
+    pub(super) fn refreshing_remote_cards(
+        &self,
+        sessions: AidenRemoteBotSessionService,
+    ) -> Arc<AidenRemoteBotSessionService> {
+        let sessions = Arc::new(sessions);
+        *locked(&self.remote_cards) = Arc::downgrade(&sessions);
+        let (follower, tasks) = (Arc::downgrade(&sessions), super::peers::runtime_handle());
+        drop(self.services.mcp_manager().status_registry().subscribe(move |_| {
+            if let Some(sessions) = follower.upgrade() {
+                tasks.spawn(async move { sessions.refresh_connect_cards().await });
+            }
+        }));
+        sessions
+    }
+
+    /// `refreshConnectCards`: an app was saved, turned off, removed, signed out or lost its key, so
+    /// every open chat, here and on a phone, looks its connect cards up again.
+    pub fn refresh_connect_cards(&self) {
+        let tasks = super::peers::runtime_handle();
+        let live = self.live_projection.clone();
+        tasks.spawn(async move { live.refresh_connect_cards(None).await });
+        if let Some(phones) = locked(&self.remote_cards).upgrade() {
+            tasks.spawn(async move { phones.refresh_connect_cards().await });
+        }
+    }
+
     /// Attach desktop's shared OAuth/secret-aware [`McpManager`] to both Bot services and catalog.
     pub fn set_mcp_manager(&self, manager: Arc<McpManager>) {
         self.services.set_mcp_manager(Arc::clone(&manager));
+        // An app that was connected or signed in turns its card Connected in every open chat.
+        let refresh =
+            refresh_live(&self.live_projection, |live, _| async move { live.refresh_connect_cards(None).await });
+        let listener = manager.status_registry().subscribe(move |status| refresh(&status.server_id));
+        if let Some(earlier) = locked(&self.connection_listener).replace(listener) {
+            earlier.unsubscribe();
+        }
         self.catalog.set_mcp_manager(manager);
     }
 
@@ -1898,6 +1946,9 @@ impl DesktopBotRuntime {
     fn stop_listening(&self) {
         if let Some(dispose) = locked(&self.live_intents_disposer).take() {
             dispose();
+        }
+        if let Some(listener) = locked(&self.connection_listener).take() {
+            listener.unsubscribe();
         }
         self.services.shutdown();
     }
