@@ -1209,7 +1209,7 @@ fn stops_while_the_check_is_due(what: &str, stop: impl FnOnce(&AnalyticsService)
     let (done, wait) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         stop(&service);
-        drop(done.send(()));
+        done.send(()).ok();
     });
     assert!(wait.recv_timeout(std::time::Duration::from_secs(10)).is_ok(), "{what} hangs");
     h

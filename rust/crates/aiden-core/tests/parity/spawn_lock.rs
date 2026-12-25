@@ -18,10 +18,10 @@ impl Drop for Running {
     }
 }
 
-fn long_lived() -> Running {
+fn long_lived() -> std::io::Result<Running> {
     let mut sleep = Command::new("/bin/sleep");
     sleep.arg("60").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    Running(sleep.spawn_locked().unwrap())
+    sleep.spawn_locked().map(Running)
 }
 
 /// Without the lock, one start in a few hundred leaves the short command's output open in the
@@ -37,7 +37,7 @@ fn the_reader_of_a_short_command_sees_its_end_while_a_long_one_starts() {
             done.send(Command::new("/bin/echo").arg("short").output_locked()).ok();
         });
         together.wait();
-        let long = long_lived();
+        let long = long_lived().unwrap();
         match answer.recv_timeout(Duration::from_secs(20)) {
             Ok(output) => assert_eq!(output.unwrap().stdout, b"short\n"),
             Err(RecvTimeoutError::Timeout) => panic!("round {round}: the output stays open in the long-lived program"),
@@ -60,7 +60,7 @@ fn a_port_is_free_again_while_a_program_that_started_with_it_runs() {
             hold(0)
         });
         together.wait();
-        let long = long_lived();
+        let long = long_lived().unwrap();
         let listener = bound.join().unwrap().unwrap();
         assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         let port = listener.local_addr().unwrap().port();

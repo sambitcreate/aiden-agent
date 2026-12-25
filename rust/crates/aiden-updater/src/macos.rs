@@ -8,8 +8,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use aiden_core::spawn_lock::SpawnLocked as _;
 use crate::feed::{MAX_UPDATE_ASSET_BYTES, verify_file_sha512_and_size};
+use aiden_core::spawn_lock::SpawnLocked as _;
 
 /// Aiden's pinned Apple Developer ID team identifier (`scripts/computer-use-signing-pins.mjs`).
 pub const AIDEN_SIGNING_TEAM_ID: &str = "5WP229CBB8";

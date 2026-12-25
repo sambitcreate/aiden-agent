@@ -8,8 +8,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
-use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::Clock;
+use aiden_core::spawn_lock::SpawnLocked as _;
 
 use crate::cancel::{CancelToken, cancelled};
 use crate::env::Environment;
