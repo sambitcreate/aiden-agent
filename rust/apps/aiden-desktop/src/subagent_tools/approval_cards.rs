@@ -18,6 +18,9 @@ use super::{DesktopSubagentTools, OutboundApprovalCallback};
 use crate::app::UiSender;
 use crate::turns::acp::{BoolApproval, DesktopAcpApprovals};
 
+/// Tells a foreground helper which background run it goes on as.
+type MarkDetached = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// The helper that asks.
 #[derive(Clone, Debug)]
 pub struct CardAsker {
@@ -29,6 +32,13 @@ pub struct CardAsker {
     pub background: bool,
     /// The helper's own run, which a person can move to the background while it works.
     pub helper_run: Option<String>,
+}
+
+impl CardAsker {
+    /// The turn itself, for the helpers it is about to start.
+    pub fn turn(chat_id: &str, stream_id: &str) -> Self {
+        Self { chat_id: chat_id.to_owned(), stream_id: stream_id.to_owned(), background: false, helper_run: None }
+    }
 }
 
 /// Shows the cards of one run's helpers.
@@ -69,10 +79,15 @@ impl DesktopSubagentTools {
         HelperCards { ui: self.ui.clone(), ids: Arc::clone(&self.ids), approvals: Arc::clone(&self.approvals), asker }
     }
 
-    /// The person moved a helper to the background: it is a background helper from now on, and its cards,
-    /// an open one too, stay when the run that started it ends.
-    pub fn moved_to_background(&self, helper_run: &str) {
-        self.approvals.moved_to_background(helper_run);
+    /// The person moves the helper `helper_run` to the background with `mark`: it is a background helper
+    /// from then on, and its cards, an open one too, stay when the run that started it ends. They are
+    /// kept first, because `mark` lets that run end.
+    pub fn moving_to_background(self: &Arc<Self>, helper_run: &str, mark: MarkDetached) -> MarkDetached {
+        let (tools, helper_run) = (Arc::clone(self), helper_run.to_owned());
+        Arc::new(move |background_run| {
+            tools.approvals.moved_to_background(&helper_run);
+            mark(background_run);
+        })
     }
 
     /// The card of a helper's file change: the diff, or the grant for the whole run.

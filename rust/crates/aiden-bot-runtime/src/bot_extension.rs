@@ -4,7 +4,7 @@
 //! for an expired or unverified Bot message, a call is checked against the Bot's current access, its
 //! rules and the approval gate, and a card the person must answer keeps its identity across a restart.
 //!
-//! Not here yet: folder hooks, codemode, remembered approvals and the Auto judge.
+//! The person's hooks, codemode and remembered approvals live in the runtime half of this file.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -24,12 +24,20 @@ use aiden_bots::messages::shared::{BotMessageTurnKind, bot_message_turn_of, is_b
 use aiden_bots::plans::BotPlanPermit;
 use aiden_bots::rules::types::BotRule;
 use aiden_browser::policies::{BrowserApprovalTarget, is_browser_tool_name};
+use aiden_hooks::config::tool_call_idempotency_key;
+use aiden_hooks::{
+    HookDispatcher, HookEvent, HookLinesReporter, HookOutcome, HookPayload, HookPermissionDecision,
+    MAX_STOP_HOOK_CONTINUATIONS, SurfaceHooks, bot_hooks_without_folder, bot_surface_hooks, hook_ask_text,
+    hook_block_text, hook_context_text, hook_notice_lines, hook_post_tool_additions, hook_stop_continuation,
+    hook_tool_payload,
+};
 use aiden_mcp::identity::has_mcp_agent_tool_name_shape;
-use aiden_pi_ai::types::AssistantMessage;
+use aiden_pi_ai::types::{AssistantMessage, StopReason};
 use aiden_shared::tool_approval_scope::bot_approval_rule_key;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
 
 use crate::bot_allow_list::{BotApprovalSettlement, BotApprovalSettlementContext, BotApprovalSettlementInput};
 use crate::bot_approval_tallies::{BotApprovalAnswer, BotApprovalDecision, BotApprovalSource};
@@ -53,9 +61,9 @@ use crate::contracts::{
     handoff_skipped_text, is_bot_handoff_open_url, rule_handoff_done_block, rule_unattended_block,
 };
 use crate::durable_harness::{
-    ASSISTANT_ENTRY_KIND, BeforeToolCallDecision, DurableConversation, DurableExtension, DurableModelProvider,
-    DurableModelRequest, DurableRegistry, DurableSection, DurableTool, EntryRecord, EntryScanOrder, TOOL_INTERRUPTED,
-    TOOL_RESULT_ENTRY_KIND, TOOL_STARTED_MEMO, ToolExecutionApi, ToolExecutionResult, ToolReplay,
+    ASSISTANT_ENTRY_KIND, BeforeToolCallDecision, DurableConversation, DurableExtension, DurableModelRequest,
+    DurableRegistry, DurableSection, DurableTool, EntryRecord, EntryScanOrder, TOOL_INTERRUPTED,
+    TOOL_RESULT_ENTRY_KIND, TOOL_STARTED_MEMO, ToolExecutionApi, ToolExecutionResult, ToolReplay, TurnAnswer,
     WeakDurableConversation, WeakDurableRegistry,
 };
 use crate::error::{BotError, BotResult, BotSignal};
@@ -96,6 +104,8 @@ const HOOK_ASK_MEMO: &str = "aiden.hook.ask";
 const HOOK_ASK_ALLOWED_MEMO: &str = "aiden.hook.ask.allowed";
 /// A PostToolUse hook's additions for this call.
 const POST_TOOL_HOOK_MEMO: &str = "aiden.hook.post";
+/// A Stop hook's answer for this reply.
+const STOP_HOOK_MEMO: &str = "aiden.hook.stop";
 /// Nested codemode execution marker.
 const NESTED_EXECUTION_MEMO: &str = "aiden.execution.nested";
 /// Execution approval marker.
@@ -926,199 +936,12 @@ pub fn install_bot_extension(registry: &DurableRegistry, config: BotExtensionCon
 // remembered approvals, rules and the approval mode).
 // ===========================================================================
 
-/// Maximum Stop-hook continuations per run (`MAX_STOP_HOOK_CONTINUATIONS`).
-pub const MAX_STOP_HOOK_CONTINUATIONS: u32 = 8;
-/// Run tokens kept at once by the Stop-hook model wrapper.
+/// Runs whose Stop-hook continuations are counted at once.
 const MAX_COUNTED_STOP_RUNS: usize = 64;
 /// Conversations whose scanned tool names are kept.
 const CONTEXT_TOOL_NAMES_KEPT: usize = 64;
 /// Approval attempt ceiling.
 const MAX_APPROVAL_ATTEMPTS: usize = 4;
-
-/// Hook lifecycle events used by the Bot runtime (`HookEvent`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum BotHookEvent {
-    /// Before a tool call.
-    PreToolUse,
-    /// After a tool call.
-    PostToolUse,
-    /// A user prompt was submitted.
-    UserPromptSubmit,
-    /// A session started.
-    SessionStart,
-    /// A session ended.
-    SessionEnd,
-    /// The Bot is stopping.
-    Stop,
-    /// A subagent stopped.
-    SubagentStop,
-    /// A notification.
-    Notification,
-    /// Before compaction.
-    PreCompact,
-    /// Worktree setup.
-    WorktreeSetup,
-    /// A routine ran.
-    RoutineRun,
-    /// A routine failed.
-    RoutineFailed,
-}
-
-impl BotHookEvent {
-    /// Wire string name.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::PreToolUse => "PreToolUse",
-            Self::PostToolUse => "PostToolUse",
-            Self::UserPromptSubmit => "UserPromptSubmit",
-            Self::SessionStart => "SessionStart",
-            Self::SessionEnd => "SessionEnd",
-            Self::Stop => "Stop",
-            Self::SubagentStop => "SubagentStop",
-            Self::Notification => "Notification",
-            Self::PreCompact => "PreCompact",
-            Self::WorktreeSetup => "WorktreeSetup",
-            Self::RoutineRun => "RoutineRun",
-            Self::RoutineFailed => "RoutineFailed",
-        }
-    }
-}
-
-/// Where a Bot's hooks are defined (`HookScope`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum BotHookScope {
-    /// The whole app.
-    Global,
-    /// One Bot's own hooks.
-    Bot {
-        /// Bot id.
-        #[serde(rename = "botId")]
-        bot_id: String,
-    },
-}
-
-/// Permission decision of a hook outcome.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum BotHookDecision {
-    /// Allow the call.
-    Allow,
-    /// Deny the call.
-    Deny,
-    /// Ask the person.
-    Ask,
-}
-
-/// Combined outcome of every matching hook for one event (`HookOutcome`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BotHookOutcome {
-    /// Permission decision.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub decision: Option<BotHookDecision>,
-    /// The person-facing reason.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    /// The fenced reason the model reads.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason_for_model: Option<String>,
-    /// Hook context for the model.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub additional_context: Option<String>,
-    /// Hooks that ran.
-    #[serde(default)]
-    pub ran_hooks: Vec<String>,
-    /// Flagged result.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub flagged_result: Option<bool>,
-    /// Continue the turn.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub continue_turn: Option<bool>,
-    /// Stop the turn.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stop_turn: Option<bool>,
-    /// Messages for the person.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub system_messages: Option<Vec<String>>,
-    /// Notices for the person.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notices: Option<Vec<String>>,
-}
-
-/// Payload of one hook event (`HookPayload`).
-#[derive(Debug, Clone, Default)]
-pub struct BotHookPayload {
-    /// Event.
-    pub hook_event_name: Option<BotHookEvent>,
-    /// Session id.
-    pub session_id: String,
-    /// Working directory.
-    pub cwd: String,
-    /// Claude tool spelling.
-    pub tool_name: Option<String>,
-    /// Aiden tool name.
-    pub aiden_tool_name: Option<String>,
-    /// Tool input.
-    pub tool_input: Option<Value>,
-    /// Tool response.
-    pub tool_response: Option<Value>,
-    /// Prompt text.
-    pub prompt: Option<String>,
-    /// Session source.
-    pub source: Option<String>,
-    /// Stop hook active.
-    pub stop_hook_active: Option<bool>,
-    /// Notification message.
-    pub message: Option<String>,
-    /// Compaction trigger.
-    pub trigger: Option<String>,
-    /// Tool call id.
-    pub tool_use_id: Option<String>,
-    /// Extra payload fields.
-    pub extra: serde_json::Map<String, Value>,
-}
-
-impl BotHookPayload {
-    /// A payload for `event`.
-    pub fn new(event: BotHookEvent) -> Self {
-        Self { hook_event_name: Some(event), ..Self::default() }
-    }
-}
-
-/// Reporter for hook messages and notices.
-pub type BotHookLinesReporter = Arc<dyn Fn(Vec<String>) + Send + Sync>;
-
-/// Context passed to a [`BotHookDispatcher`].
-#[derive(Clone)]
-pub struct BotHookDispatchContext {
-    /// Scopes in order.
-    pub scopes: Vec<BotHookScope>,
-    /// Working directory.
-    pub cwd: String,
-    /// Session id.
-    pub session_id: String,
-    /// Idempotency key.
-    pub idempotency_key: Option<String>,
-    /// Abort signal.
-    pub signal: Option<BotSignal>,
-    /// Background reporter.
-    pub report_async: Option<BotHookLinesReporter>,
-}
-
-/// Dispatcher of a person's hooks (`HookDispatcher`).
-#[async_trait::async_trait]
-pub trait BotHookDispatcher: Send + Sync {
-    /// Dispatch `event`.
-    async fn dispatch(
-        &self,
-        event: BotHookEvent,
-        payload: BotHookPayload,
-        context: BotHookDispatchContext,
-    ) -> Result<BotHookOutcome, String>;
-    /// Whether any hook matches.
-    fn has_hooks(&self, event: BotHookEvent, scopes: &[BotHookScope], tool_name: Option<&str>) -> bool;
-}
 
 /// A Bot's hook dependencies (`BotHookDeps`).
 #[derive(Clone)]
@@ -1128,113 +951,9 @@ pub struct BotHookDeps {
     /// Whether a run serving these requests has someone to answer a card.
     pub attended: Arc<dyn Fn(&[Option<String>]) -> bool + Send + Sync>,
     /// The process-wide dispatcher.
-    pub dispatcher: Option<Arc<dyn Fn() -> Arc<dyn BotHookDispatcher> + Send + Sync>>,
+    pub dispatcher: Arc<dyn Fn() -> Arc<dyn HookDispatcher> + Send + Sync>,
     /// Hook messages and notices for the person.
     pub report: Option<Arc<dyn Fn(&str, &[String]) + Send + Sync>>,
-}
-
-fn hooks_label(outcome: &BotHookOutcome, noun: &str) -> String {
-    if outcome.ran_hooks.is_empty() { format!("a {noun}") } else { format!("{noun} {}", outcome.ran_hooks.join(", ")) }
-}
-
-fn capitalized(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        None => String::new(),
-        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-    }
-}
-
-fn fence_as_data(label: &str, text: &str) -> String {
-    format!("<hook-data label=\"{label}\">{text}</hook-data>")
-}
-
-fn hook_notice_lines(outcome: Option<&BotHookOutcome>) -> Vec<String> {
-    let Some(outcome) = outcome else { return Vec::new() };
-    let mut lines = Vec::new();
-    if let Some(messages) = &outcome.system_messages {
-        let prefix = capitalized(&hooks_label(outcome, "hook"));
-        for message in messages {
-            lines.push(format!("{prefix}: {message}"));
-        }
-    }
-    if let Some(notices) = &outcome.notices {
-        lines.extend(notices.iter().cloned());
-    }
-    lines
-}
-
-fn hook_model_reason<'a>(outcome: &'a BotHookOutcome, fallback: &'a str) -> &'a str {
-    let text = outcome.reason_for_model.as_deref().unwrap_or("").trim();
-    if text.is_empty() { fallback } else { text }
-}
-
-fn hook_block_text(outcome: &BotHookOutcome) -> String {
-    format!("Blocked by {}: {}", hooks_label(outcome, "hook"), hook_model_reason(outcome, "no reason given"))
-}
-
-fn hook_ask_text(outcome: &BotHookOutcome) -> String {
-    let reason = outcome.reason.as_deref().unwrap_or("").trim();
-    let suffix = if reason.is_empty() { "asks for your approval" } else { reason };
-    format!("{}: {suffix}", capitalized(&hooks_label(outcome, "hook")))
-}
-
-fn hook_stop_continuation(outcome: Option<&BotHookOutcome>) -> Option<String> {
-    let outcome = outcome?;
-    if outcome.continue_turn != Some(true) || outcome.stop_turn == Some(true) {
-        return None;
-    }
-    let instruction = outcome.reason_for_model.as_deref()?.trim();
-    if instruction.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "[Aiden hook] {} asked you to keep going before you finish:\n{instruction}",
-        capitalized(&hooks_label(outcome, "Stop hook"))
-    ))
-}
-
-fn hook_post_tool_additions(outcome: Option<&BotHookOutcome>) -> Option<String> {
-    let outcome = outcome?;
-    let mut additions = Vec::new();
-    if outcome.flagged_result == Some(true) {
-        let reason = outcome
-            .reason_for_model
-            .clone()
-            .or_else(|| outcome.reason.as_deref().map(|reason| fence_as_data("Hook feedback", reason)));
-        let mut line = format!("{} flagged this result.", capitalized(&hooks_label(outcome, "hook")));
-        if let Some(reason) = reason {
-            line.push('\n');
-            line.push_str(&reason);
-        }
-        additions.push(line);
-    }
-    if let Some(context) = &outcome.additional_context {
-        additions.push(context.clone());
-    }
-    if additions.is_empty() { None } else { Some(additions.join("\n\n")) }
-}
-
-fn hook_context_text(context: Option<&str>) -> Option<String> {
-    let context = context?;
-    if context.trim().is_empty() {
-        return None;
-    }
-    Some(format!("[Aiden hook] Context from the person's hooks for this turn:\n\n{context}"))
-}
-
-fn hook_dispatch_failure(event: BotHookEvent, error: &str) -> Option<BotHookOutcome> {
-    if event != BotHookEvent::PreToolUse {
-        return None;
-    }
-    let reason = format!("Aiden could not run your hooks, so it blocked this tool call: {error}");
-    Some(BotHookOutcome {
-        decision: Some(BotHookDecision::Deny),
-        reason: Some(reason.clone()),
-        reason_for_model: Some(fence_as_data("Hook result", &reason)),
-        notices: Some(vec![format!("{reason}.")]),
-        ..BotHookOutcome::default()
-    })
 }
 
 /// A host-assigned approval evidence pair.
@@ -1589,95 +1308,43 @@ pub struct BotExtensionRuntimeConfig {
     pub run_owner_reader: Option<BotRuntimeRunOwnerReader>,
 }
 
+/// This Bot's hooks. What they print for the person goes to the host's reporter.
 #[derive(Clone)]
-struct RuntimeHookClient {
-    bot_id: String,
-    scopes: Vec<BotHookScope>,
-    cwd: String,
-    dispatcher: Option<Arc<dyn Fn() -> Arc<dyn BotHookDispatcher> + Send + Sync>>,
-    report: Option<Arc<dyn Fn(&str, &[String]) + Send + Sync>>,
-    unavailable: Option<String>,
+struct RuntimeHooks {
+    hooks: SurfaceHooks,
+    report: HookLinesReporter,
 }
 
-impl RuntimeHookClient {
-    fn dispatcher(&self) -> Arc<dyn BotHookDispatcher> {
-        match &self.dispatcher {
-            Some(dispatcher) => dispatcher(),
-            None => Arc::new(EmptyHookDispatcher),
-        }
+impl RuntimeHooks {
+    fn has(&self, event: HookEvent, tool_name: Option<&str>) -> bool {
+        self.hooks.has(event, tool_name)
     }
 
-    fn has(&self, event: BotHookEvent, tool_name: Option<&str>) -> bool {
-        if self.unavailable.is_some() {
-            return self.dispatcher().has_hooks(event, &self.scopes, tool_name);
-        }
-        match &self.dispatcher {
-            Some(dispatcher) => dispatcher().has_hooks(event, &self.scopes, tool_name),
-            None => false,
-        }
-    }
-
+    /// Runs the hooks of `event`. Aborting `signal` ends them.
     async fn dispatch(
         &self,
-        event: BotHookEvent,
-        mut payload: BotHookPayload,
-        idempotency_key: Option<String>,
-        signal: Option<BotSignal>,
-    ) -> Option<BotHookOutcome> {
-        let tool_name = payload.aiden_tool_name.clone();
-        if !self.has(event, tool_name.as_deref()) {
-            return None;
+        event: HookEvent,
+        payload: HookPayload,
+        idempotency_key: String,
+        signal: Option<&BotSignal>,
+    ) -> Option<HookOutcome> {
+        let stop = CancellationToken::new();
+        let listener = signal.map(|signal| {
+            let stop = stop.clone();
+            signal.add_listener(move || stop.cancel())
+        });
+        if signal.is_some_and(BotSignal::aborted) {
+            stop.cancel();
         }
-        payload.hook_event_name = Some(event);
-        payload.session_id = self.bot_id.clone();
-        payload.cwd = self.cwd.clone();
-        let result = if let Some(error) = &self.unavailable {
-            Err(format!("the Bot's folder could not be read ({error})"))
-        } else {
-            self.dispatcher()
-                .dispatch(
-                    event,
-                    payload,
-                    BotHookDispatchContext {
-                        scopes: self.scopes.clone(),
-                        cwd: self.cwd.clone(),
-                        session_id: self.bot_id.clone(),
-                        idempotency_key,
-                        signal,
-                        report_async: None,
-                    },
-                )
-                .await
-        };
-        let outcome = match result {
-            Ok(outcome) => Some(outcome),
-            Err(error) => hook_dispatch_failure(event, &error),
-        };
+        let outcome = self.hooks.dispatch(event, payload, Some(idempotency_key), Some(stop), None).await;
+        if let (Some(signal), Some(listener)) = (signal, listener) {
+            signal.remove_listener(listener);
+        }
         let lines = hook_notice_lines(outcome.as_ref());
-        if !lines.is_empty()
-            && let Some(report) = &self.report
-        {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| report(&self.bot_id, &lines)));
+        if !lines.is_empty() {
+            (self.report)(lines);
         }
         outcome
-    }
-}
-
-struct EmptyHookDispatcher;
-
-#[async_trait::async_trait]
-impl BotHookDispatcher for EmptyHookDispatcher {
-    async fn dispatch(
-        &self,
-        _event: BotHookEvent,
-        _payload: BotHookPayload,
-        _context: BotHookDispatchContext,
-    ) -> Result<BotHookOutcome, String> {
-        Ok(BotHookOutcome::default())
-    }
-
-    fn has_hooks(&self, _event: BotHookEvent, _scopes: &[BotHookScope], _tool_name: Option<&str>) -> bool {
-        false
     }
 }
 
@@ -1714,7 +1381,8 @@ struct Runtime {
     declined: Mutex<DeclinedActions>,
     admitted: Mutex<bool>,
     admission_failure: Mutex<Option<BotReadmission>>,
-    hook_client: Mutex<Option<RuntimeHookClient>>,
+    /// The hooks in the folder they were last built for.
+    hook_client: Mutex<Option<(String, RuntimeHooks)>>,
     session_start: Mutex<String>,
     session_context: Mutex<Option<(String, String)>>,
     stop_continuations: Mutex<VecDeque<(String, u32)>>,
@@ -1791,35 +1459,36 @@ impl Runtime {
         *lock(&self.admitted)
     }
 
-    async fn hooks(&self) -> Option<RuntimeHookClient> {
+    async fn hooks(&self) -> Option<RuntimeHooks> {
         let deps = self.config.hooks.as_ref()?;
-        if let Some(existing) = lock(&self.hook_client).clone() {
-            return Some(existing);
+        let bot_id = &self.config.bot_id;
+        // Read every time: the folder can go missing while the Bot runs.
+        let folder = (deps.cwd)(bot_id).await;
+        if let (Ok(folder), Some((built_for, existing))) = (&folder, &*lock(&self.hook_client))
+            && folder == built_for
+        {
+            return Some(existing.clone());
         }
-        let scopes = vec![BotHookScope::Global, BotHookScope::Bot { bot_id: self.config.bot_id.clone() }];
-        let client = match (deps.cwd)(&self.config.bot_id).await {
-            Ok(cwd) => {
-                let client = RuntimeHookClient {
-                    bot_id: self.config.bot_id.clone(),
-                    scopes,
-                    cwd,
-                    dispatcher: deps.dispatcher.clone(),
-                    report: deps.report.clone(),
-                    unavailable: None,
-                };
-                *lock(&self.hook_client) = Some(client.clone());
-                client
+        let (to_person, reported) = (deps.report.clone(), bot_id.clone());
+        let report: HookLinesReporter = Arc::new(move |lines| {
+            if let Some(to_person) = &to_person {
+                // Reporting is best effort; the hook's answer still applies.
+                let report = || to_person(&reported, &lines);
+                drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(report)));
             }
-            Err(error) => RuntimeHookClient {
-                bot_id: self.config.bot_id.clone(),
-                scopes,
-                cwd: String::new(),
-                dispatcher: deps.dispatcher.clone(),
-                report: deps.report.clone(),
-                unavailable: Some(error),
-            },
-        };
-        Some(client)
+        });
+        let (dispatcher, reporter) = (Arc::clone(&deps.dispatcher), Some(Arc::clone(&report)));
+        Some(match folder {
+            Ok(folder) => {
+                let hooks = RuntimeHooks { hooks: bot_surface_hooks(bot_id, &folder, dispatcher, reporter), report };
+                *lock(&self.hook_client) = Some((folder, hooks.clone()));
+                hooks
+            }
+            // Its hooks can't run this time, so a call one of them could match doesn't either.
+            Err(error) => {
+                RuntimeHooks { hooks: bot_hooks_without_folder(bot_id, &error, dispatcher, reporter), report }
+            }
+        })
     }
 
     async fn pre_tool_hook(
@@ -1835,15 +1504,17 @@ impl Runtime {
                 return Ok(Some(memo));
             }
         }
-        if !client.has(BotHookEvent::PreToolUse, Some(&call.tool_name)) {
+        if !client.has(HookEvent::PreToolUse, Some(&call.tool_name)) {
             return Ok(None);
         }
+        // A model may use a call id again in a later turn, so the key names the task too.
+        let prefix = format!("PreToolUse:bot:{}:{}", self.config.bot_id, call.api.task_id);
         let outcome = client
             .dispatch(
-                BotHookEvent::PreToolUse,
-                hook_tool_payload(&call.tool_name, &call.arguments, Some(&call.call_id)),
-                Some(format!("PreToolUse:bot:{}:{}", self.config.bot_id, call.call_id)),
-                Some(call.signal.clone()),
+                HookEvent::PreToolUse,
+                hook_tool_payload(HookEvent::PreToolUse, &call.tool_name, &call.arguments, Some(&call.call_id)),
+                tool_call_idempotency_key(&prefix, &call.call_id, Some(&call.arguments)),
+                Some(&call.signal),
             )
             .await;
         if call.signal.aborted() {
@@ -1855,10 +1526,10 @@ impl Runtime {
             context: outcome.as_ref().and_then(|outcome| outcome.additional_context.clone()),
         };
         if let Some(outcome) = &outcome {
-            if outcome.decision == Some(BotHookDecision::Deny) {
+            if outcome.decision == Some(HookPermissionDecision::Deny) {
                 answer =
                     PreToolHookMemo { kind: "block".to_owned(), text: Some(hook_block_text(outcome)), context: None };
-            } else if outcome.decision == Some(BotHookDecision::Ask) {
+            } else if outcome.decision == Some(HookPermissionDecision::Ask) {
                 let attended = self.config.hooks.as_ref().is_some_and(|deps| (deps.attended)(request_ids));
                 answer = if attended {
                     PreToolHookMemo {
@@ -1904,23 +1575,17 @@ impl Runtime {
             .ok()
             .flatten()
             .and_then(|value| serde_json::from_value::<HookTextMemo>(value).ok());
-        if stored.is_none() && client.has(BotHookEvent::PostToolUse, Some(tool_name)) {
+        if stored.is_none() && client.has(HookEvent::PostToolUse, Some(tool_name)) {
             let text = output
                 .iter()
                 .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
                 .filter_map(|block| block.get("text").and_then(Value::as_str))
                 .collect::<Vec<_>>()
                 .join("\n");
-            let mut payload = hook_tool_payload(tool_name, arguments, Some(call_id));
+            let mut payload = hook_tool_payload(HookEvent::PostToolUse, tool_name, arguments, Some(call_id));
             payload.tool_response = Some(json!({ "content": text, "is_error": is_error }));
-            let outcome = client
-                .dispatch(
-                    BotHookEvent::PostToolUse,
-                    payload,
-                    Some(format!("PostToolUse:bot:{}:{}", self.config.bot_id, call_id)),
-                    Some(signal.clone()),
-                )
-                .await;
+            let key = format!("PostToolUse:bot:{}:{}:{call_id}", self.config.bot_id, api.task_id);
+            let outcome = client.dispatch(HookEvent::PostToolUse, payload, key, Some(signal)).await;
             let memo = HookTextMemo { text: hook_post_tool_additions(outcome.as_ref()) };
             if let Ok(saved) = api.memo(POST_TOOL_HOOK_MEMO, serde_json::to_value(&memo).unwrap_or(Value::Null)) {
                 stored = serde_json::from_value(saved).ok();
@@ -1969,34 +1634,42 @@ impl Runtime {
         lock(&self.declined).insert(run, action);
     }
 
-    fn halt_stop_contractions(&self, run_key: &str) -> Option<u32> {
-        let mut map = lock(&self.stop_continuations);
-        let existing = map.iter().find(|(key, _)| key == run_key).map(|(_, count)| *count);
-        match existing {
-            Some(count) => Some(count),
-            None => {
-                map.push_back((run_key.to_owned(), 0));
-                Some(0)
-            }
+    /// A Stop hook's next instruction for this turn, or `None` to let it end (`stopHook`).
+    async fn stop_hook(&self, conversation: &DurableConversation, answer: &TurnAnswer) -> Option<String> {
+        // A reply cut off at the length limit isn't the Bot stopping.
+        if answer.message.stop_reason != StopReason::Stop {
+            return None;
         }
-    }
-
-    fn bump_stop_continuations(&self, run_key: &str) -> u32 {
-        let mut map = lock(&self.stop_continuations);
-        if let Some((_, count)) = map.iter_mut().find(|(key, _)| key == run_key) {
-            *count += 1;
-            let value = *count;
-            return value;
+        let client = self.hooks().await?;
+        let saved = |memo: Option<Value>| memo.and_then(|memo| serde_json::from_value::<HookTextMemo>(memo).ok());
+        if let Some(stored) = saved(conversation.task_memo(answer.task_id, STOP_HOOK_MEMO, None).ok().flatten()) {
+            return stored.text;
         }
-        map.push_back((run_key.to_owned(), 1));
-        while map.len() > MAX_COUNTED_STOP_RUNS {
-            map.pop_front();
+        let run = run_key_of(conversation);
+        let count = {
+            let mut counts = lock(&self.stop_continuations);
+            let at = counts.iter().position(|(key, _)| *key == run);
+            at.and_then(|at| counts.remove(at)).map_or(0, |(_, count)| count)
+        };
+        // The cap ends a hook that always says "keep going".
+        if count >= MAX_STOP_HOOK_CONTINUATIONS || !client.has(HookEvent::Stop, None) {
+            return None;
         }
-        1
-    }
-
-    fn clear_stop_continuations(&self, run_key: &str) {
-        lock(&self.stop_continuations).retain(|(key, _)| key != run_key);
+        let mut payload = HookPayload::new(HookEvent::Stop, "", "");
+        payload.stop_hook_active = Some(count > 0);
+        let key = format!("Stop:bot:{}:{}", self.config.bot_id, answer.task_id);
+        let outcome = client.dispatch(HookEvent::Stop, payload, key, Some(&answer.signal)).await;
+        if answer.signal.aborted() {
+            return None;
+        }
+        let memo = serde_json::to_value(HookTextMemo { text: hook_stop_continuation(outcome.as_ref()) }).ok()?;
+        let next = saved(conversation.task_memo(answer.task_id, STOP_HOOK_MEMO, Some(&memo)).ok()?)?.text?;
+        let mut counts = lock(&self.stop_continuations);
+        counts.push_back((run, count + 1));
+        while counts.len() > MAX_COUNTED_STOP_RUNS {
+            counts.pop_front();
+        }
+        Some(next)
     }
 }
 
@@ -2058,15 +1731,6 @@ struct ApprovalAttemptMemo {
     kind: String,
     rule: Option<String>,
     authorization_fingerprint: String,
-}
-
-fn hook_tool_payload(tool_name: &str, arguments: &Value, tool_use_id: Option<&str>) -> BotHookPayload {
-    let mut payload = BotHookPayload::new(BotHookEvent::PreToolUse);
-    payload.tool_name = Some(tool_name.to_owned());
-    payload.aiden_tool_name = Some(tool_name.to_owned());
-    payload.tool_input = Some(arguments.clone());
-    payload.tool_use_id = tool_use_id.map(str::to_owned);
-    payload
 }
 
 fn hash_hex(text: &str) -> String {
@@ -3888,7 +3552,15 @@ impl Runtime {
                         .map(|terminate| crate::durable_harness::ToolExecutionControl { terminate }),
                 })
             }
-            Err(failure) => Err(failure.0),
+            Err(failure) if signal.aborted() => Err(failure.0),
+            // The tool ran and failed, so its hooks see that too.
+            Err(failure) => {
+                let mut output = vec![json!({ "type": "text", "text": failure.0 })];
+                let additions =
+                    self.hook_additions(&api.call_id, candidate.tool.name(), &args, &output, true, &api, &signal).await;
+                output.extend(additions.map(|text| json!({ "type": "text", "text": text })));
+                Ok(ToolExecutionResult { output, is_error: true, ..ToolExecutionResult::default() })
+            }
         };
         lock(&self.executed_approvals).remove(&task_key);
         result
@@ -3911,21 +3583,36 @@ impl Runtime {
         let cancel = CancelSignal::new();
         let cancelled = cancel.clone();
         let listener = signal.add_listener(move || cancelled.cancel());
-        let args = wrap_codemode_error_results(args);
-        let outcome = codemode_tool.execute(&api.call_id, to_aiden_object(args), cancel, ToolUpdates::new()).await;
+        let script = wrap_codemode_error_results(args.clone());
+        let outcome = codemode_tool.execute(&api.call_id, to_aiden_object(script), cancel, ToolUpdates::new()).await;
         signal.remove_listener(listener);
         lock(&self.nested).remove(&api.call_id);
-        match outcome {
+        let mut result = match outcome {
             Ok(result) => {
                 let is_error = result.is_error.unwrap_or(false);
-                Ok(agent_result_to_tool_result(result, None, false).with_is_error(is_error))
+                agent_result_to_tool_result(result, None, false).with_is_error(is_error)
             }
-            Err(failure) => Ok(ToolExecutionResult {
+            Err(failure) => ToolExecutionResult {
                 output: vec![json!({ "type": "text", "text": failure.0 })],
                 is_error: true,
                 ..ToolExecutionResult::default()
-            }),
+            },
+        };
+        if !signal.aborted() {
+            let additions = self
+                .hook_additions(
+                    &api.call_id,
+                    BOT_CODEMODE_TOOL_NAME,
+                    &args,
+                    &result.output,
+                    result.is_error,
+                    &api,
+                    &signal,
+                )
+                .await;
+            result.output.extend(additions.map(|text| json!({ "type": "text", "text": text })));
         }
+        Ok(result)
     }
 
     async fn execute_nested(
@@ -4054,19 +3741,16 @@ impl Runtime {
         };
         *lock(&self.session_start) = "done".to_owned();
         let Some(client) = self.hooks().await else { return };
-        if !client.has(BotHookEvent::SessionStart, None) {
+        if !client.has(HookEvent::SessionStart, None) {
             return;
         }
-        let mut payload = BotHookPayload::new(BotHookEvent::SessionStart);
+        let mut payload = HookPayload::new(HookEvent::SessionStart, "", "");
         payload.source = Some(source.to_owned());
-        let outcome = client
-            .dispatch(
-                BotHookEvent::SessionStart,
-                payload,
-                Some(format!("SessionStart:bot:{}:{}", self.config.bot_id, conversation.id())),
-                None,
-            )
-            .await;
+        // The source too: this runs before a request that follows tools gets a task of its own.
+        let task = conversation.running_task().ok().flatten().unwrap_or_default();
+        let key = format!("SessionStart:bot:{}:{task}:{source}", self.config.bot_id);
+        let signal = conversation.running_signal();
+        let outcome = client.dispatch(HookEvent::SessionStart, payload, key, signal.as_ref()).await;
         let text = hook_context_text(outcome.as_ref().and_then(|outcome| outcome.additional_context.as_deref()));
         *lock(&self.session_context) = text.map(|text| (run_key_of(conversation), text));
     }
@@ -4369,11 +4053,6 @@ impl BotExtensionRuntimeHandle {
         lock(&self.runtime.admission_failure).clone()
     }
 
-    /// Wrap a model provider with the Bot's Stop hooks (the extension's `onYield`).
-    pub fn wrap_model_provider(&self, models: Arc<dyn DurableModelProvider>) -> Arc<dyn DurableModelProvider> {
-        Arc::new(BotExtensionModelProvider { runtime: Arc::clone(&self.runtime), models })
-    }
-
     /// Run the Bot's PreCompact hooks and `beforeCompact` port before compaction.
     pub async fn before_compact(&self, reason: &str, conversation: Option<&DurableConversation>) -> Option<String> {
         self.runtime.before_compact(reason, conversation).await
@@ -4389,20 +4068,15 @@ impl BotExtensionRuntimeHandle {
 impl Runtime {
     async fn before_compact(&self, reason: &str, conversation: Option<&DurableConversation>) -> Option<String> {
         if let Some(client) = self.hooks().await {
-            let mut payload = BotHookPayload::new(BotHookEvent::PreCompact);
+            let mut payload = HookPayload::new(HookEvent::PreCompact, "", "");
             payload.trigger = Some(if reason == "manual" { "manual" } else { "auto" }.to_owned());
             payload.extra.insert("aiden_reason".to_owned(), Value::String(reason.to_owned()));
-            let key = format!(
-                "PreCompact:bot:{}:{}",
-                self.config.bot_id,
-                conversation.map_or_else(|| "global".to_owned(), |conversation| conversation.id().to_owned())
-            );
-            if client.has(BotHookEvent::PreCompact, None) {
-                let client_clone = client.clone();
-                tokio::spawn(async move {
-                    let _ = client_clone.dispatch(BotHookEvent::PreCompact, payload, Some(key), None).await;
-                });
-            }
+            // One per compaction: what it covers ends at another entry each time.
+            let through = conversation
+                .and_then(|conversation| conversation.entries(EntryScanOrder::Descending, 1, None).ok())
+                .and_then(|page| page.items.first().map(|entry| entry.id));
+            let key = through.map(|entry| format!("PreCompact:bot:{}:{entry}", self.config.bot_id));
+            client.hooks.observe(HookEvent::PreCompact, payload, key, None);
             if *lock(&self.session_start) == "done" {
                 *lock(&self.session_start) = "compact".to_owned();
             }
@@ -4414,91 +4088,6 @@ impl Runtime {
             .ok()
             .flatten()
     }
-}
-
-struct BotExtensionModelProvider {
-    runtime: Arc<Runtime>,
-    models: Arc<dyn DurableModelProvider>,
-}
-
-impl DurableModelProvider for BotExtensionModelProvider {
-    fn generate(&self, request: DurableModelRequest, signal: BotSignal) -> BoxFuture<Result<AssistantMessage, String>> {
-        self.generate_streaming(request, signal, Arc::new(|_| {}))
-    }
-
-    fn generate_streaming(
-        &self,
-        request: DurableModelRequest,
-        signal: BotSignal,
-        partial: crate::durable_harness::DurablePartialSink,
-    ) -> BoxFuture<Result<AssistantMessage, String>> {
-        let runtime = Arc::clone(&self.runtime);
-        let models = Arc::clone(&self.models);
-        Box::pin(async move {
-            let run_key = format!(
-                "{}\u{0}{}",
-                request.conversation_id,
-                prompt_tail_key_value(request.messages.last()).unwrap_or_default()
-            );
-            let mut current_request = request;
-            let mut continuation_count = runtime.halt_stop_contractions(&run_key).unwrap_or(0);
-            loop {
-                let message =
-                    models.generate_streaming(current_request.clone(), signal.clone(), Arc::clone(&partial)).await?;
-                if message.stop_reason != aiden_pi_ai::types::StopReason::Stop {
-                    runtime.clear_stop_continuations(&run_key);
-                    return Ok(message);
-                }
-                let Some(client) = runtime.hooks().await else {
-                    return Ok(message);
-                };
-                if !client.has(BotHookEvent::Stop, None) {
-                    return Ok(message);
-                }
-                if continuation_count >= MAX_STOP_HOOK_CONTINUATIONS {
-                    runtime.clear_stop_continuations(&run_key);
-                    return Ok(message);
-                }
-                if signal.aborted() {
-                    runtime.clear_stop_continuations(&run_key);
-                    return Ok(message);
-                }
-                let mut payload = BotHookPayload::new(BotHookEvent::Stop);
-                payload.stop_hook_active = Some(continuation_count > 0);
-                let outcome = client
-                    .dispatch(
-                        BotHookEvent::Stop,
-                        payload,
-                        Some(format!("Stop:bot:{}:{}:{}", runtime.config.bot_id, run_key, continuation_count)),
-                        Some(signal.clone()),
-                    )
-                    .await;
-                if signal.aborted() {
-                    runtime.clear_stop_continuations(&run_key);
-                    return Ok(message);
-                }
-                let Some(continuation) = hook_stop_continuation(outcome.as_ref()) else {
-                    runtime.clear_stop_continuations(&run_key);
-                    return Ok(message);
-                };
-                continuation_count = runtime.bump_stop_continuations(&run_key);
-                let mut assistant_json = serde_json::to_value(&message).unwrap_or_else(|_| json!({}));
-                if let Some(object) = assistant_json.as_object_mut() {
-                    object.insert("role".to_owned(), Value::String("assistant".to_owned()));
-                }
-                current_request.messages.push(assistant_json);
-                current_request.messages.push(json!({
-                    "role": "user",
-                    "content": [{ "type": "text", "text": continuation }],
-                    "timestamp": 0,
-                }));
-            }
-        })
-    }
-}
-
-fn prompt_tail_key_value(message: Option<&Value>) -> Option<String> {
-    message.and_then(prompt_tail_key)
 }
 
 struct BotMemoryAgentTool {
@@ -4590,7 +4179,7 @@ pub async fn install_bot_extension_runtime(
     });
     runtime.refresh().await?;
     runtime.install_sections(registry);
-    let [requests, tools, turns] = std::array::from_fn(|_| Arc::clone(&runtime));
+    let [requests, tools, answers, turns] = std::array::from_fn(|_| Arc::clone(&runtime));
     registry.on_before_request(Arc::new(move |conversation, request, entries| {
         let runtime = Arc::clone(&requests);
         Box::pin(async move { runtime.before_request(conversation, request, entries).await })
@@ -4598,6 +4187,10 @@ pub async fn install_bot_extension_runtime(
     registry.on_before_tool_call(Arc::new(move |conversation, tool_call, arguments, api, signal| {
         let runtime = Arc::clone(&tools);
         Box::pin(async move { runtime.before_tool(conversation, tool_call, arguments, api, signal).await })
+    }));
+    registry.on_answer(Arc::new(move |conversation, answer| {
+        let runtime = Arc::clone(&answers);
+        Box::pin(async move { runtime.stop_hook(&conversation, &answer).await })
     }));
     registry.on_after_turn(Arc::new(move |conversation, submission_id, status| {
         let runtime = Arc::clone(&turns);

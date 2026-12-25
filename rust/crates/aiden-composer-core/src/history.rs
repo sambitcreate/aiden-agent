@@ -468,6 +468,24 @@ pub fn reconcile_composer_history(entries: &[HistoryEntry], state: &HistoryState
     HistoryState { active_id: Some(newest.id.clone()), ..state.clone() }
 }
 
+/// What changes when the messages do while history is open, or `None` when nothing does: a
+/// highlighted message that is gone gives way to the newest one, and without messages the list
+/// closes and the draft returns (the effect on `reconciledHistory` in `composer.tsx`).
+pub fn follow_composer_history(entries: &[HistoryEntry], state: &HistoryState) -> Option<HistoryMove> {
+    if !state.open {
+        return None;
+    }
+    let next = reconcile_composer_history(entries, state);
+    if !next.open {
+        return Some(dismiss_composer_history(state));
+    }
+    if next.active_id == state.active_id {
+        return None;
+    }
+    let text = entries.last()?.prompt.clone();
+    Some(HistoryMove { state: next, text, closed: false })
+}
+
 /// `openComposerHistory`.
 pub fn open_composer_history(entries: &[HistoryEntry], saved_draft: &str) -> Option<HistoryMove> {
     let newest = entries.last()?;

@@ -13,6 +13,8 @@ A scout, planner or reviewer can also edit a file when you ask. Aiden requests w
 
 Only an implementer gets a grant for its whole foreground run. Every command and file change of another role asks by itself, with Full access too. In the background every role asks for its write and shell grants once, before it starts. Every web search and connector call asks each time, also in a workflow stage. The card shows the exact command, change, search or arguments; a phone that cannot show them can deny the call but not allow it. When a connector never answered an earlier try of the same call, the button says **Allow once after unknown outcome**: the action may already have happened. A call you deny costs the helper nothing of its network budget.
 
+In the Rust app the card of a background helper stays until you answer it, in the window and on paired phones, also after the reply has ended, during later replies, and when you move a working helper to the background. Stopping the helper, deleting the chat or quitting refuses it.
+
 A chat that another chat started can have a lower approval limit than its workspace. Its helpers and workflow stages keep to that limit. In the Rust app this also holds when a helper is run again.
 
 ## Token allowances and partial findings

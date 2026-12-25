@@ -603,12 +603,7 @@ mod tests {
             &ids,
             &owner,
             BoolApproval {
-                asker: crate::subagent_tools::approval_cards::CardAsker {
-                    chat_id: "chat-sub-1".to_owned(),
-                    stream_id: "stream-sub-1".to_owned(),
-                    background: false,
-                    helper_run: None,
-                },
+                asker: crate::subagent_tools::approval_cards::CardAsker::turn("chat-sub-1", "stream-sub-1"),
                 tool_call_id: "tc-2".to_owned(),
                 tool_name: "write_file".to_owned(),
                 summary: "Write src/lib.rs".to_owned(),

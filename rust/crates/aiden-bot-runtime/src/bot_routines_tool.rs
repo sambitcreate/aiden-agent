@@ -12,7 +12,8 @@ use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, ToolFailure, ToolUpdates};
 use aiden_bot_routine_events::store::{BotEventRoutine, BotEventRoutineCreateInput, BotEventRoutineStore};
 use aiden_bots::open_work::provenance::{
-    BOT_PEER_INPUT_KIND, BOT_PERSON_INPUT_KIND, BOT_ROUTINE_INPUT_KIND, BOT_ROUTINE_REPAIR_INPUT_KEY,
+    BOT_ANSWER_HOOK_INPUT_KEY, BOT_PEER_INPUT_KIND, BOT_PERSON_INPUT_KIND, BOT_ROUTINE_INPUT_KIND,
+    BOT_ROUTINE_REPAIR_INPUT_KEY,
 };
 use aiden_bots::proactive::{BotRoutineDirectCreateInput, BotRoutineDirectPatchInput};
 use aiden_bots::routine_proposals::{
@@ -466,7 +467,7 @@ impl RoutinesTool {
         let mut this_turn = true;
         // Newest first.
         for (kind, data) in entries()? {
-            if !BOT_INPUT_KINDS.contains(&kind.as_str()) {
+            if !BOT_INPUT_KINDS.contains(&kind.as_str()) || !data[BOT_ANSWER_HOOK_INPUT_KEY].is_null() {
                 continue;
             }
             if let Some(routine_id) = data[BOT_ROUTINE_REPAIR_INPUT_KEY]["routineId"].as_str() {

@@ -1078,8 +1078,7 @@ impl Services {
             Arc::clone(&mcp),
         );
         let acp_approvals = Arc::new(crate::turns::acp::DesktopAcpApprovals::default());
-        let owed_runs = aiden_chat_orchestration::owed_turn_approvals::OwedTurnRuns::new();
-        acp_approvals.attach_runs(&host_runs, run_records.clone(), owed_runs.clone());
+        let owed_runs = acp_approvals.attach_runs(&host_runs, run_records.clone());
         let subagents_core = Arc::new(crate::subagents_core::DesktopSubagentCore::open(
             &paths.user_data,
             &env.env_snapshot,
@@ -1754,6 +1753,10 @@ impl App {
         app.devices.attach_peers(Arc::clone(&app.peers.registry));
         app.devices.set_wake(app.services.wake.clone());
         app.services.bot_computers.set_wake(app.services.wake.clone());
+        app.services.bots.runtime.set_person_rules(crate::bots::hooks::BotPersonRules::new(
+            app.hooks.clone(),
+            Arc::clone(&app.approval_rules.book),
+        ));
         app.services.bot_computers.share_key_store(Arc::clone(&app.services.provider_services.key_store));
         app.services.remote.configure_speech(crate::tts::remote_speech::create(&app));
         app.services.remote.configure_read_aloud(app.tts.remote_read_aloud());
@@ -1946,13 +1949,7 @@ impl App {
             let (settings, local) = (search_stores.settings.load().ok(), search_stores.local.load().ok());
             tools.web_search_for_turn(settings.as_ref(), local.as_ref()).1
         })));
-        // So does a helper or workflow stage.
-        let (search_tools, search_stores) = (Arc::downgrade(&tools), Arc::clone(&s.stores));
-        s.subagents.subagent_tools.set_web_search(Arc::new(move || {
-            let tools = search_tools.upgrade()?;
-            let (settings, local) = (search_stores.settings.load().ok(), search_stores.local.load().ok());
-            Some(tools.web_search_service(settings.as_ref(), local.as_ref()))
-        }));
+        s.subagents.subagent_tools.follow_web_search(&tools, &s.stores);
         // NOTE D-remote-d: keep the computer awake while Aiden works (TS `startKeepAwake`), over
         // the host-run, usage-limit, goal, check and check-back services the window already runs.
         let keep_awake = crate::keep_awake::start(self);
@@ -2078,7 +2075,6 @@ impl App {
         s.extensions.set_pi_runtime(pi_runtime.clone());
         s.btw.set_pi_runtime(pi_runtime.clone());
         s.subagents.set_pi_runtime(pi_runtime.clone());
-        // A started chat's helpers stay within its lead's limit, like its own turn.
         s.subagents.attach_started_chats(Arc::clone(&s.child_chats.links));
         s.bots.set_pi_runtime(pi_runtime.clone());
         s.bots.runtime.attach_quit_fence(s.quit.clone());
@@ -2891,10 +2887,11 @@ impl App {
             self.appearance.show_composer_context_usage && self.composer_snap.context.is_some();
         self.composer_snap.quiet_context_meter = self.appearance.chat_view_style == aiden_theme::ChatViewStyle::Cards;
         self.composer_snap.chat_id = chat_id.clone();
-        if let Some(live_prompt) = self.turns.pending_questions.get(&chat_id).cloned() {
+        let (late_prompt, late_notice) = crate::turns::late_answers::shown(self, &chat_id);
+        if let Some(prompt) = self.turns.pending_questions.get(&chat_id).cloned().or(late_prompt) {
             self.turns.recovered_question_waits.remove(&chat_id);
-            self.composer_snap.question = Some(live_prompt);
-            self.composer_snap.expiry = None;
+            self.composer_snap.question = Some(prompt);
+            self.composer_snap.expiry = late_notice;
         } else if !busy && let Some((wait_id, recovered_prompt)) = recovered_question {
             self.turns.recovered_question_waits.insert(chat_id.clone(), wait_id);
             self.composer_snap.question = Some(recovered_prompt);
@@ -2902,7 +2899,7 @@ impl App {
         } else {
             self.turns.recovered_question_waits.remove(&chat_id);
             self.composer_snap.question = None;
-            self.composer_snap.expiry = None;
+            self.composer_snap.expiry = late_notice;
         }
         if let Some(prompt) = self.composer_snap.question.as_ref() {
             if self.composer.question.prompt_id != prompt.prompt_id {
@@ -2951,7 +2948,6 @@ impl App {
         if self.composer_snap.workspaces != self.workspaces {
             self.composer_snap.workspaces = self.workspaces.clone();
         }
-        self.composer_snap.busy_mode = self.turns.busy_mode;
         let model_ready = !self.providers.selection.model.is_empty();
         let chat_readiness_message = if reconciliation_required {
             Some(crate::turns::recovery::APPEND_RECONCILIATION_COMPOSER.to_owned())
@@ -2990,6 +2986,7 @@ impl App {
         // NOTE O-peers2: a remote chat's composer follows its host (question, readiness).
         crate::peers::sync_remote_composer(self);
         crate::remote_chat::sync_composer(self);
+        crate::turns::busy_send::sync(self);
         // Last: a return compacts only when everything above says the chat is idle.
         if tokio::runtime::Handle::try_current().is_err() {
             self.sync_expired_cache_return();
@@ -3609,6 +3606,8 @@ impl App {
         if let Some(sent) = aiden_feature_composer::detach_pending_send(self) {
             self.detached_sends.insert(sent.chat_id.clone(), sent);
         }
+        // A message that was only being looked at is nobody's draft, in this chat or the next.
+        aiden_feature_composer::close_history_for_external_update(self);
         let edit = std::mem::take(&mut self.composer.edit);
         let attachments = std::mem::take(&mut self.composer.attachments);
         let previous = std::mem::replace(&mut self.composer_owner, owner.clone());
@@ -3635,6 +3634,7 @@ impl App {
             return;
         }
         let edit = if self.composer_owner == chat_id {
+            aiden_feature_composer::close_history_for_external_update(self);
             &mut self.composer.edit
         } else {
             &mut self.composer_drafts.entry(chat_id.to_owned()).or_default().0
@@ -4366,6 +4366,9 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     // NOTE R-voice: global dictation / composer voice (recorder, transcription jobs, pill, timers).
     changed |= crate::dictation::poll(s, tx);
     changed |= crate::bots::chat_sync::sync_voice(s);
+    changed |= crate::bots::composer_sync::poll(s);
+    changed |= aiden_feature_composer::settle_history(s);
+    changed |= crate::bots::settings_links::poll_connected(s);
     changed |= crate::hosts::voice::poll_model_downloads(s);
     changed |= crate::tts::poll(s, tx);
     // NOTE Fix-H1-live: Live window port commands, composer Live slot, ribbon and deferred opens.

@@ -70,6 +70,10 @@ impl BotCreateHost for App {
         self.services.bots.list_bots().unwrap_or_default().iter().map(map_bot_to_ui).collect()
     }
 
+    fn connection_connected(&self, plugin_id: &str) -> bool {
+        crate::bots::settings_links::connection_connected(self, plugin_id)
+    }
+
     fn capability_catalog(&self) -> Option<BotCapabilityCatalog> {
         let snap = self
             .services

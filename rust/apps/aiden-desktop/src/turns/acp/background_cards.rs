@@ -94,9 +94,11 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl DesktopAcpApprovals {
     /// Connects the run journals (once, at start): a run that ends lets go of its cards.
-    pub fn attach_runs(self: &Arc<Self>, live: &Arc<HostRunRegistry>, records: RunRecorders, owed: OwedTurnRuns) {
-        if self.background.runs.set(Runs { live: Arc::clone(live), records, owed }).is_err() {
-            return;
+    pub fn attach_runs(self: &Arc<Self>, live: &Arc<HostRunRegistry>, records: RunRecorders) -> OwedTurnRuns {
+        let owed = OwedTurnRuns::new();
+        let runs = Runs { live: Arc::clone(live), records, owed: owed.clone() };
+        if self.background.runs.set(runs).is_err() {
+            return owed;
         }
         let cards = Arc::downgrade(self);
         // The registry lives as long as the app.
@@ -112,6 +114,7 @@ impl DesktopAcpApprovals {
                 }
             }
         })));
+        owed
     }
 
     /// The chat has a new run that both journals and, for a phone's turn, its stream know: the cards

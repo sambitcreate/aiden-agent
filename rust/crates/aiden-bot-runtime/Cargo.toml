@@ -22,6 +22,7 @@ aiden-chats.workspace = true
 aiden-composio.workspace = true
 aiden-core.workspace = true
 aiden-fs.workspace = true
+aiden-hooks.workspace = true
 aiden-json.workspace = true
 aiden-limits.workspace = true
 aiden-mcp.workspace = true
