@@ -2088,6 +2088,7 @@ fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
         preferred_width: f64::from(s.environment_ui.width),
         container_width: f64::from(vw),
         floating: !docked,
+        floating_above: crate::terminal::height_under_chat(s),
         bounds: environment_layout::ENVIRONMENT_PANEL_WIDTH_BOUNDS,
         on_resize: Rc::new(|s: &mut App, change| s.resize_environment(change)),
         strip,

@@ -23,6 +23,7 @@ use aiden_feature_terminal::{
     TerminalSelectDrag, context_menu_entries, retained::PaneDrawing,
 };
 use aiden_shell::resize::{DragLens, ResizeDrag, ResizeEvent};
+use aiden_shell_core::route::Route;
 use aiden_terminal::pty::Hosting;
 use aiden_terminal::sessions::WorkspaceSessions;
 use aiden_terminal::{
@@ -1285,9 +1286,20 @@ impl TerminalHost for App {
     }
 }
 
+fn at_the_bottom(s: &App) -> bool {
+    s.terminal.is_visible() && s.terminal.placement == TerminalPlacement::Bottom
+}
+
+/// The height the bottom drawer takes under the chat. What floats over the chat ends above it
+/// (chat-layout.tsx: the workbench is in the outlet over the drawer).
+pub(crate) fn height_under_chat(s: &App) -> f32 {
+    let in_chat = matches!(s.route(), Route::Home | Route::Chat { .. }) && !s.design_canvas_covers_chat();
+    if in_chat && at_the_bottom(s) && active_workspace_info(s).is_some() { panes::drawer_height(s) } else { 0.0 }
+}
+
 /// Renders the bottom terminal drawer when docked at the bottom.
 pub fn drawer(s: &App) -> Option<El> {
-    if !s.terminal.is_visible() || s.terminal.placement != TerminalPlacement::Bottom {
+    if !at_the_bottom(s) {
         return None;
     }
     let (p, t, m) = kit(s);
