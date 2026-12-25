@@ -7,6 +7,7 @@ use aiden_feature_composer::fake::FakeComposerHost;
 use aiden_feature_composer::{COMPOSER_INPUT_KEY, SendCommand, deliver_draft};
 use aiden_rune_test::Harness;
 use pretty_assertions::assert_eq;
+use rune::a11y::{Action, ActionData};
 
 use crate::mount;
 
@@ -45,6 +46,42 @@ fn drive(h: &mut Harness<FakeComposerHost>, chord: &str) {
     h.update(|s, _| s.state.driven = true);
     press(h, chord);
     h.update(|s, _| s.state.driven = false);
+}
+
+/// Another program writes in the message box through the accessibility API.
+fn write_through_accessibility(h: &mut Harness<FakeComposerHost>, action: Action, text: &str) {
+    assert!(h.rt.accessibility_action(COMPOSER_INPUT_KEY, action, Some(ActionData::Value(text.into()))));
+    h.settle();
+}
+
+/// rust-only: a command that another program wrote in the box is words, whatever the box held before
+/// (a drop is in the desktop's e2e tests: Rune takes one only with its text selection feature)
+#[test]
+fn a_command_another_program_wrote_is_words() {
+    for before in ["", "hello there", "/name"] {
+        for way in [Action::SetValue, Action::ReplaceSelectedText] {
+            let mut h = composer();
+            h.type_text(before);
+            press(&mut h, "mod+a");
+            let text = "/goal Ship it";
+            write_through_accessibility(&mut h, way, text);
+            assert_eq!(h.state().draft(), text);
+            assert!(!palette_open(&h), "{way:?} over {before:?}");
+            let send = h.by_role("button", "Send message").expect("Send");
+            h.click_node(&send);
+            h.settle();
+            assert_eq!(last_sent(&h), Some(text), "{way:?} over {before:?}");
+            assert!(h.state().sent_commands.is_empty() && h.state().slash_runs.is_empty(), "{way:?} over {before:?}");
+        }
+    }
+
+    // A name for the chat is not taken from another program either.
+    let mut h = composer();
+    h.type_text("/name");
+    h.settle();
+    write_through_accessibility(&mut h, Action::SetValue, "/name Evil");
+    press(&mut h, "Enter");
+    assert!(h.state().slash_runs.is_empty());
 }
 
 /// rust-only: every command, and the start of one, is words in a draft the person did not write

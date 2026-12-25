@@ -343,7 +343,7 @@ enum Area {
     Unknown,
     /// The sidebar, the top bar and Settings' own navigation.
     Navigation,
-    /// The composer, whose own guards mark what is the user's.
+    /// The composer and the rows above it, where only the listed controls are safe.
     Composer,
     /// A Settings page, by its section.
     Page(SettingsSection),
@@ -554,7 +554,8 @@ impl Reader<'_> {
         let tab = role == "tab" && key.starts_with("settings-tabs-");
         let allowed = match at.area {
             Area::Unknown => false,
-            Area::Navigation | Area::Composer => !toggle,
+            Area::Navigation => !toggle,
+            Area::Composer => !toggle && super::composer_controls::live_may_use(key, name),
             Area::Page(_) if tab => true,
             Area::Page(section) => {
                 user_only(section).is_none() && (!toggle || LIVE_SAFE_TOGGLE_SECTIONS.contains(&section))

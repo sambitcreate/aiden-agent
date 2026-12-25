@@ -79,8 +79,10 @@ In the Rust app the same rules live in `rust/apps/aiden-desktop/src/turns/take_b
 Commands like `/goal` and `/until` act on the computer, and `/until` runs a shell command without an approval card. The Rust app therefore runs one only from text the person typed or pasted into the message box. The Electron app reads the text alone.
 
 - Text that Aiden Live, a connector's app, a visual, a page or a saved message puts in the box is words. No command list opens for it, and Send delivers it as an ordinary message. That stays so when it is edited with Delete or undo, or left and found again in another chat.
-- The person typing or pasting in the box, or emptying it, makes the draft theirs again.
+- Text dropped on the box, or written there by another program through the accessibility API, is words too, also when the box was empty or held the person's own command. A spelling suggestion picked from the menu counts the same, because the two cannot be told apart.
+- The person typing or pasting in the box, or emptying it, makes the draft theirs again. Undo brings a draft back as it was.
 - When Aiden Live presses Send, Enter or a row of the command list for a command the person typed, nothing runs. The draft stays, and the box says "Press Send yourself to run a command."
+- In the composer and the cards above it, Aiden Live may only use the controls listed in `rust/apps/aiden-desktop/src/live/composer_controls.rs`: writing, sending, opening, stopping and refusing. What starts work or gives consent is the person's: Start on a suggested goal, Resume, Keep going and Continue here, Resume queue and Steer, Enter design mode, and the answers to an app or a missing folder. A control that is not listed is the person's too. A plain question from the model stays answerable, as in Electron.
 - Dictated words can finish a command whose name was typed. Speech alone starts none.
 - A command whose send failed comes back as a command; any other text comes back as words.
 - Prompts from the prompt history and from **Edit in fork** are words, because the chat does not record who wrote them. One that Send would run as a command is shown as a quote (`> /goal ...`). What an app or a visual stages is quoted whenever its first word begins with `/` and is not a path.

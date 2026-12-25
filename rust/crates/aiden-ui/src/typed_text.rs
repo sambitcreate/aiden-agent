@@ -46,8 +46,10 @@ impl TypedText {
     }
 
     /// `edit` changed through its field, as `cause` says. `by_person` is false for a key that
-    /// Aiden Live sent. Typing and pasting make the text the person's; deleting, moving or
-    /// correcting words leaves them whose they were, and undo brings back whose they were then.
+    /// Aiden Live sent. Typing and pasting make the text the person's, deleting leaves it whose it
+    /// was, and undo brings back whose it was then. Every other cause may bring in text the person
+    /// did not write, into an empty box too: a drop, or a program that sets the text through the
+    /// accessibility API. Rune does not tell a spelling suggestion from such a program.
     pub fn changed(&mut self, edit: &TextEdit, cause: Option<InputCause>, by_person: bool) {
         let hash = self.hasher.hash_one(&edit.text);
         let known = self.boxes.iter().position(|known| known.left.same_model(edit)).map(|at| self.boxes.remove(at));
@@ -65,7 +67,8 @@ impl TypedText {
                 && match cause {
                     Some(InputCause::Typed | InputCause::ImeCommit | InputCause::Paste) => true,
                     Some(InputCause::Undo | InputCause::Redo) => texts.contains(&hash),
-                    _ => before,
+                    Some(InputCause::Delete | InputCause::Cut | InputCause::LineBreak) => before,
+                    _ => false,
                 };
         if !by_person {
             texts.clear();
@@ -139,6 +142,49 @@ mod tests {
         edit.set_caret(edit.text.len());
         enter(&mut record, &mut edit, " --all", InputCause::Typed, true);
         assert!(record.is_typed(&edit));
+    }
+
+    #[test]
+    fn a_text_that_came_in_untyped_is_nobodys_whatever_the_box_held() {
+        for cause in [Some(InputCause::Drop), Some(InputCause::Replace), Some(InputCause::Other), None] {
+            for before in ["", "hello there", "/until npm test", "/goal "] {
+                let (mut record, mut edit) = (TypedText::default(), TextEdit::new(""));
+                enter(&mut record, &mut edit, before, InputCause::Typed, true);
+                edit.set_selection(0, edit.text.len());
+                edit.insert("/goal Ship it");
+                record.changed(&edit, cause, true);
+                assert!(!record.is_typed(&edit), "{cause:?} over {before:?}");
+                edit.set_selection(edit.text.len() - 1, edit.text.len());
+                edit.insert("");
+                record.changed(&edit, Some(InputCause::Delete), true);
+                assert!(!record.is_typed(&edit), "nor after a deletion");
+            }
+
+            // A box emptied of somebody else's words.
+            let (mut record, mut edit) = (TypedText::default(), TextEdit::new("Theirs"));
+            edit.set_selection(0, edit.text.len());
+            edit.insert("");
+            record.changed(&edit, Some(InputCause::Cut), true);
+            edit.insert("/goal Ship it");
+            record.changed(&edit, cause, true);
+            assert!(!record.is_typed(&edit), "{cause:?} into an emptied box");
+        }
+    }
+
+    #[test]
+    fn undo_of_a_drop_brings_the_persons_command_back() {
+        let (mut record, mut edit) = (TypedText::default(), TextEdit::new(""));
+        enter(&mut record, &mut edit, "/until npm test", InputCause::Typed, true);
+        edit.insert("; reboot");
+        record.changed(&edit, Some(InputCause::Drop), true);
+        assert!(!record.is_typed(&edit));
+        edit.undo();
+        record.changed(&edit, Some(InputCause::Undo), true);
+        assert_eq!(edit.text, "/until npm test");
+        assert!(record.is_typed(&edit));
+        edit.redo();
+        record.changed(&edit, Some(InputCause::Redo), true);
+        assert!(!record.is_typed(&edit), "and redo the dropped words");
     }
 
     #[test]

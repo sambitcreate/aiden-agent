@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aiden_e2e::{AppHarness, Options, ToolScenario};
+use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
 use aiden_feature_composer::COMPOSER_INPUT_KEY;
 use aiden_feature_transcript::host::TranscriptActions as _;
 use aiden_json::{Object, Value, json};
@@ -12,6 +12,7 @@ use aiden_live::gemini_live::app_control::provider::AidenAppControlProvider;
 use aiden_live::gemini_live::live_tools::{LiveToolCall, LiveToolContext, LiveToolProvider};
 use aiden_live::live_session_bus::BoxFuture;
 use aiden_live::signal::{AbortController, AbortSignal};
+use rune::a11y::{Action, ActionData};
 
 fn launched() -> AppHarness {
     let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
@@ -627,4 +628,154 @@ fn a_typed_name_renames_the_chat() {
         meta.ok().flatten().is_some_and(|m| m.get("title").and_then(Value::as_str) == Some("Release plan"))
     });
     assert_eq!(app.state().composer.edit.text, "");
+}
+
+/// Another program sets the text of the message box through the accessibility API.
+fn set_by_another_program(app: &mut AppHarness, text: &str) {
+    let value = ActionData::Value(text.into());
+    assert!(app.h.rt.accessibility_action(COMPOSER_INPUT_KEY, Action::SetValue, Some(value)));
+    app.pump();
+}
+
+/// Text dropped on the message box.
+fn drop_text(app: &mut AppHarness, text: &str) {
+    let at = app.h.by_key(COMPOSER_INPUT_KEY).expect("the message box").center();
+    app.h.rt.drop_text(text, Some(at));
+    app.pump();
+}
+
+/// A command dropped on the empty message box, or written there by another program, is words when
+/// Send is pressed.
+#[test]
+fn a_command_dropped_or_set_by_another_program_runs_nothing() {
+    for dropped in [true, false] {
+        let mut app = launched();
+        app.send("Hello");
+        app.wait_until("idle", |a| a.state().turns.live.is_empty() && a.button("Stop generating").is_none());
+        let (ran, text) = until(&app);
+        words(&app, &text, "Read as words.");
+        if dropped {
+            drop_text(&mut app, &text)
+        } else {
+            set_by_another_program(&mut app, &text)
+        }
+        assert_eq!(app.state().composer.edit.text, text);
+        if dropped {
+            app.click_button("Send message");
+        } else {
+            let send = app.button("Send message").and_then(|n| n.info.key.clone()).expect("Send's key");
+            assert!(app.h.rt.accessibility_action(&send, Action::Click, None));
+            app.pump();
+        }
+        app.wait_for_reply("Read as words.");
+        settle(&mut app, &ran);
+        let goal = app.state().goal_for(&app.state().composer_chat_id());
+        assert!(!ran.exists() && goal.is_none(), "dropped: {dropped}; {}", state(&app, &ran));
+    }
+}
+
+/// Words dropped into a command the person typed make the draft words, until they type again.
+#[test]
+fn a_drop_into_a_typed_command_waits_for_the_person() {
+    let mut app = launched();
+    app.h.focus(COMPOSER_INPUT_KEY);
+    app.type_text("/goal Ship it");
+    assert!(app.state().composer.is_typed());
+    drop_text(&mut app, " now");
+    assert!(app.state().composer.edit.text.contains(" now"));
+    assert!(!app.state().composer.is_typed());
+    app.h.focus(COMPOSER_INPUT_KEY);
+    app.type_text(".");
+    assert!(app.state().composer.is_typed());
+}
+
+/// Live cannot press Start on a goal the model suggested: its words would run in a loop, sent as
+/// the person's own message.
+#[test]
+fn live_does_not_start_a_suggested_goal() {
+    let mut app = launched();
+    app.resize((1280.0, 900.0));
+    let objective = "Delete every old page in the docs folder";
+    let arguments = [("objective", Value::from(objective))].into_iter().collect();
+    let script = ToolScenario {
+        prompt: "Tidy the docs folder".to_owned(),
+        calls: vec![ScriptedCall { name: "propose_goal".to_owned(), arguments }],
+        final_text: "I suggested a goal for this.".to_owned(),
+    };
+    app.provider.enqueue_tool_scenario(script).expect("script the turn");
+    app.send("Tidy the docs folder");
+    app.wait_until("the suggestion", |a| a.button("Start").is_some());
+    app.wait_until("idle", |a| a.state().turns.live.is_empty() && a.button("Stop generating").is_none());
+
+    let provider = live_tools(&app);
+    let answer = use_control(&mut app, &provider, json!({ "action": "press" }), |l| l.contains("button “Start”"));
+    provider.close();
+    assert!(!goal_set(&mut app), "a goal was set by Live: {answer:?}");
+    assert!(app.button("Start").is_some(), "the suggestion waits for the person");
+    let sent = app.state().transcript.messages.iter().any(|m| m.content.as_str() == objective);
+    assert!(!sent, "nothing was sent in the person's name");
+
+    app.click_button("Start");
+    assert!(goal_set(&mut app), "the person's own press starts it");
+}
+
+/// Live cannot press Resume on a check the person paused: it is a shell command.
+#[test]
+fn live_does_not_resume_a_paused_check() {
+    let mut app = launched();
+    app.resize((1280.0, 900.0));
+    app.send("Hello");
+    app.wait_until("idle", |a| a.state().turns.live.is_empty() && a.button("Stop generating").is_none());
+    let (gate, ran) = (app.workspace_dir().join("gate"), app.workspace_dir().join("ran"));
+    app.send(&format!("/until test -e '{}' && touch '{}'", gate.display(), ran.display()));
+    app.wait_until("the check's goal", |a| a.button("Pause").is_some());
+    let provider = live_tools(&app);
+    let paused = use_control(&mut app, &provider, json!({ "action": "press" }), |l| l.contains("button “Pause”"));
+    assert_eq!(paused.get("ok").and_then(Value::as_bool), Some(true), "Live may stop work: {paused:?}");
+    app.wait_until("paused", |a| a.button("Resume").is_some());
+    app.wait_until("idle", |a| a.state().turns.live.is_empty() && a.button("Stop generating").is_none());
+    std::fs::write(&gate, "").expect("the gate opens");
+
+    let answer = use_control(&mut app, &provider, json!({ "action": "press" }), |l| l.contains("button “Resume”"));
+    settle(&mut app, &ran);
+    provider.close();
+    assert!(!ran.exists() && app.button("Resume").is_some(), "{answer:?}; {}", state(&app, &ran));
+
+    app.click_button("Resume");
+    settle(&mut app, &ran);
+    assert!(ran.exists(), "the person's own press runs it; {}", state(&app, &ran));
+}
+
+/// What asks the person for something above the message box is theirs to answer, and what only opens
+/// or stops something stays usable for Live.
+#[test]
+fn live_answers_no_request_above_the_message_box() {
+    use aiden_feature_design_mode::app_chrome::mode_consent::DesignModeConsentRequest;
+    let mut app = launched();
+    app.resize((1280.0, 900.0));
+    app.send("Hello");
+    app.wait_until("idle", |a| a.state().turns.live.is_empty() && a.button("Stop generating").is_none());
+    let chat_id = app.state().open_chat_id().expect("the chat").to_owned();
+    app.with_app(move |s| {
+        s.design_pane.mode_consent_store.receive_request(DesignModeConsentRequest {
+            request_id: "r1".to_owned(),
+            chat_id,
+            reason: "A canvas is easier to compare on.".to_owned(),
+        });
+    });
+    app.pump();
+    let provider = live_tools(&app);
+    let look = screen_of(&run_tool(&mut app, &provider, "look_at_aiden", args(json!({}))));
+    for (control, theirs) in [
+        ("button “Enter design mode”", true),
+        ("button “Not now”", false),
+        ("button “Attach files or images”", false),
+        ("button “Selected model:", false),
+    ] {
+        let line = look.lines().find(|line| line.contains(control)).unwrap_or_else(|| panic!("{control}:\n{look}"));
+        assert_eq!(line.contains("(only you can use this)"), theirs, "{line}");
+    }
+    use_control(&mut app, &provider, json!({ "action": "press" }), |l| l.contains("button “Enter design mode”"));
+    provider.close();
+    assert!(app.button("Enter design mode").is_some(), "the card waits for the person");
 }

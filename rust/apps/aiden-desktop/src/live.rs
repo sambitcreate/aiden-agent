@@ -11,6 +11,7 @@
 
 pub mod app_control;
 mod chat;
+mod composer_controls;
 pub mod computer_use;
 mod cues;
 mod media;
