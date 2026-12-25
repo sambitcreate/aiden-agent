@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test fixtures panic on malformed setup")]
 
 mod serve_daemon_turns {
+    pub mod bot_chat_hooks;
     pub mod compaction;
     pub mod daemon_turns_core;
     pub mod daemon_turns_hooks_cache;

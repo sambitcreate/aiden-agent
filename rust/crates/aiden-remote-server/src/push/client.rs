@@ -1,7 +1,7 @@
 //! The one request push makes: `POST /v1/send` to Aiden's relay (`main/services/push/push-client.ts`).
 //!
 //! Network policy: a fixed HTTPS origin, no redirects, five seconds, never retried, and never
-//! something a run waits for. Without an origin and a sender token, or with `AIDEN_PUSH=0`,
+//! something a run waits for. A request nobody waits for any more is cut off. Without an origin and a sender token, or with `AIDEN_PUSH=0`,
 //! nothing is requested.
 
 use std::sync::Arc;
@@ -49,7 +49,17 @@ pub struct RelaySender {
     /// The endpoint and the `Authorization` value.
     relay: Option<Arc<(String, String)>>,
     enabled: bool,
-    agent: ureq::Agent,
+    config: ureq::config::Config,
+}
+
+/// One request's connection. Dropping it closes the socket under a request still in progress, and
+/// a request that has not connected yet then sends nothing.
+struct Connection(ureq::Agent);
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.0.clone().shutdown();
+    }
 }
 
 /// `createPushSender`'s origin check: HTTPS (or loopback HTTP, for tests) and nothing but an
@@ -76,7 +86,7 @@ impl RelaySender {
         Self::new(PUSH_RELAY_ORIGIN, env, PUSH_SEND_TIMEOUT).unwrap_or_else(|_| Self {
             relay: None,
             enabled: false,
-            agent: agent("", PUSH_SEND_TIMEOUT),
+            config: config("", PUSH_SEND_TIMEOUT),
         })
     }
 
@@ -86,28 +96,29 @@ impl RelaySender {
         let relay = relay_endpoint(origin)?
             .filter(|_| !token.is_empty())
             .map(|endpoint| Arc::new((endpoint, format!("Bearer {token}"))));
-        Ok(Self { relay, enabled: env.get(PUSH_SWITCH_ENV) != Some("0"), agent: agent(origin, timeout) })
+        Ok(Self { relay, enabled: env.get(PUSH_SWITCH_ENV) != Some("0"), config: config(origin, timeout) })
     }
 }
 
 /// Redirects off and statuses read by hand. An empty or plain origin reads no certificate store.
-fn agent(origin: &str, timeout: Duration) -> ureq::Agent {
+fn config(origin: &str, timeout: Duration) -> ureq::config::Config {
     let base = if origin.is_empty() { "http://" } else { origin };
-    ureq::Agent::new_with_config(
-        aiden_net_trust::agent_config_for(base)
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .timeout_global(Some(timeout))
-            .build(),
-    )
+    aiden_net_trust::agent_config_for(base)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_global(Some(timeout))
+        .build()
 }
 
 impl PushSender for RelaySender {
     fn send(&self, request: RelaySendRequest) -> BoxFut<'_, PushOutcome> {
         let relay = self.relay.clone().filter(|_| self.enabled);
-        let agent = self.agent.clone();
+        let config = self.config.clone();
         Box::pin(async move {
             let Some(relay) = relay else { return PushOutcome::Dropped };
+            // A thread that has started cannot be cancelled, so the socket under it is closed.
+            let connection = Connection(ureq::Agent::new_with_config(config));
+            let agent = connection.0.clone();
             let body = aiden_json::to_string(&request.to_value());
             let sent = tokio::task::spawn_blocking(move || {
                 let (endpoint, authorization) = relay.as_ref();

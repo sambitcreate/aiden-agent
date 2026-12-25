@@ -309,3 +309,19 @@ fn routine_errors_consult_the_shared_runtime_secret_registry() {
     assert!(redacted.contains("[redacted]"), "{redacted}");
     aiden_shared::redaction::clear_secret_group("test:remote-routine-registry");
 }
+
+/// rust-only: Retry after a Stop hook made the Bot go on sends the person's words again, never the
+/// hook's, which no row shows either. The Electron app offers the hook's (live-projection.ts:1222, :1295)
+#[test]
+fn a_failed_answer_after_a_stop_hook_offers_the_persons_words_again() {
+    let hook = "[Aiden hook] Stop hook asked you to keep going before you finish:\nThe tests fail.";
+    let mut marked = user(3, hook);
+    marked["data"] = sjson!({ "answerHook": true });
+    for hook in [marked, user(3, hook)] {
+        let failed = assistant_with(4, "", "error", Some(sjson!([])), Some("overloaded"));
+        let rows = project_bot_transcript(&[user(1, "Fix it"), assistant(2, "Done."), hook, failed]);
+        let kinds: Vec<_> = rows.iter().map(|row| row["type"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["user", "assistant", "failed_turn"], "{rows:?}");
+        assert_eq!(rows[2]["retryText"], "Fix it");
+    }
+}

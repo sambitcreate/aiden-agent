@@ -173,6 +173,10 @@ pub struct BotDeliveryRow {
     /// Quiet record.
     #[serde(default, skip_serializing_if = "is_false")]
     pub quiet: bool,
+    /// The Bot's chat was in front of the person at this computer, so its banner was skipped. Phones
+    /// still hear about it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub banner_suppressed: bool,
     /// Peer roots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_root_ids: Option<Vec<String>>,
@@ -231,7 +235,7 @@ fn parse_row(mut val: Value, expected_bot_id: &str) -> Option<BotDeliveryRow> {
             fields.remove(key);
         }
     }
-    for key in ["suppressed", "quiet"] {
+    for key in ["suppressed", "quiet", "bannerSuppressed"] {
         if fields.get(key).is_some_and(|value| value != &Value::Bool(true)) {
             fields.remove(key);
         }
@@ -309,7 +313,8 @@ fn is_protected_peer_row(candidate: &BotDeliveryRow) -> bool {
     if !has_peer {
         return false;
     }
-    candidate.peer_settled_at.is_none() || (candidate.sent_at.is_none() && !candidate.suppressed && !candidate.quiet)
+    candidate.peer_settled_at.is_none()
+        || (candidate.sent_at.is_none() && !candidate.suppressed && !candidate.quiet && !candidate.banner_suppressed)
 }
 
 /// Per-Bot durable delivery log (`createBotDeliveryLog`).
@@ -606,6 +611,7 @@ impl BotDeliveryLog {
         let is_complete = |row: &BotDeliveryRow, all: &[BotDeliveryRow]| -> bool {
             row.peer_settled_at.is_some()
                 || row.quiet
+                || row.banner_suppressed
                 || row.suppressed
                 || (row.sent_at.is_some()
                     && match row.covered_by.as_deref() {
@@ -707,13 +713,13 @@ mod tests {
         let row = parse_row(
             stored(json!({
                 "routineId": "r".repeat(161), "requestId": 7, "coveredBy": "", "releasedAt": -1,
-                "suppressed": "yes", "quiet": null,
+                "suppressed": "yes", "quiet": null, "bannerSuppressed": 1,
             })),
             "bot-1",
         )
         .unwrap();
         assert_eq!((row.routine_id, row.request_id, row.covered_by, row.released_at), (None, None, None, None));
-        assert!(!row.suppressed && !row.quiet);
+        assert!(!row.suppressed && !row.quiet && !row.banner_suppressed);
         assert_eq!(
             parse_row(stored(json!({ "routineId": "r".repeat(160) })), "bot-1").unwrap().routine_id,
             Some("r".repeat(160))

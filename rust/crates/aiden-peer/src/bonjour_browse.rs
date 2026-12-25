@@ -13,9 +13,18 @@ use crate::discovery::{PeerBonjourBrowse, PeerBonjourService};
 /// The fully qualified service type the browse asks for (`{ type: "aiden-agent", protocol: "tcp" }`).
 pub const PEER_BONJOUR_SERVICE_TYPE: &str = "_aiden-agent._tcp.local.";
 
+/// The service type of this process alone, which a loopback-only build (tests) browses and a test
+/// announces under. The system's own responder repeats every service on loopback, so with the
+/// product's type a test would list and probe a real Aiden on this computer, and that Aiden would list
+/// the test's computer.
+pub fn loopback_test_service_type() -> String {
+    // At most 15 characters, as DNS-SD allows; a Linux process id has up to 7.
+    format!("_aiden-t{}._tcp.local.", std::process::id())
+}
+
 /// Which interfaces the private responder listens on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MdnsBrowseInterfaces {
+enum MdnsBrowseInterfaces {
     /// Every interface, as `bonjour-service` does (the app).
     All,
     /// Only 127.0.0.1: tests, which must never reach the real LAN.
@@ -45,7 +54,16 @@ pub fn peer_bonjour_service(resolved: &ResolvedService) -> PeerBonjourService {
 /// `browseBonjour`: each call starts a private responder and browse; the returned stop function
 /// stops the browse and shuts the responder down. Resolved services reach `on_service` from a
 /// background thread, so the UI never waits on the network.
-pub fn create_mdns_peer_bonjour_browse(interfaces: MdnsBrowseInterfaces) -> PeerBonjourBrowse {
+pub fn create_mdns_peer_bonjour_browse() -> PeerBonjourBrowse {
+    browse_service_type(MdnsBrowseInterfaces::All, PEER_BONJOUR_SERVICE_TYPE.to_owned())
+}
+
+/// The browse of a loopback-only build: 127.0.0.1 and [`loopback_test_service_type`] only.
+pub fn create_loopback_test_browse() -> PeerBonjourBrowse {
+    browse_service_type(MdnsBrowseInterfaces::LoopbackOnly, loopback_test_service_type())
+}
+
+fn browse_service_type(interfaces: MdnsBrowseInterfaces, service_type: String) -> PeerBonjourBrowse {
     Arc::new(move |on_service| {
         let daemon = ServiceDaemon::new().map_err(|error| error.to_string())?;
         if interfaces == MdnsBrowseInterfaces::LoopbackOnly {
@@ -58,7 +76,7 @@ pub fn create_mdns_peer_bonjour_browse(interfaces: MdnsBrowseInterfaces) -> Peer
                 return Err(error.to_string());
             }
         }
-        let receiver = match daemon.browse(PEER_BONJOUR_SERVICE_TYPE) {
+        let receiver = match daemon.browse(&service_type) {
             Ok(receiver) => receiver,
             Err(error) => {
                 daemon.shutdown().ok();
@@ -82,8 +100,9 @@ pub fn create_mdns_peer_bonjour_browse(interfaces: MdnsBrowseInterfaces) -> Peer
             daemon.shutdown().ok();
             return Err(error.to_string());
         }
+        let service_type = service_type.clone();
         Ok(Box::new(move || {
-            daemon.stop_browse(PEER_BONJOUR_SERVICE_TYPE).ok();
+            daemon.stop_browse(&service_type).ok();
             daemon.shutdown().ok();
         }))
     })
@@ -95,9 +114,19 @@ mod tests {
 
     use super::*;
 
-    /// A responder on loopback announces `_aiden-agent._tcp` the way the Remote Access publisher
-    /// does; the loopback-only browse finds it with its host, port, address and TXT, and the
-    /// resulting LAN endpoints are the ones discovery probes. Never touches the real LAN.
+    /// The sheet browses for exactly what Remote Access registers, on macOS (`dns-sd`) and on Linux.
+    #[test]
+    fn the_app_browses_the_service_type_that_remote_access_registers() {
+        use aiden_remote_server::bonjour::{BonjourRecord, dns_sd_arguments, mdns_registration};
+        let record = BonjourRecord::new("instance-0123456789abcdef", "Studio Mac", 49_220, None);
+        assert_eq!(PEER_BONJOUR_SERVICE_TYPE, mdns_registration(&record).service_type);
+        assert_eq!(PEER_BONJOUR_SERVICE_TYPE, dns_sd_arguments(&record)[2..4].join("."));
+    }
+
+    /// A responder on loopback announces a computer the way the Remote Access publisher does, under
+    /// this test process's own service type; the loopback-only browse finds it with its host, port,
+    /// address and TXT, and the resulting LAN endpoints are the ones discovery probes. Never touches
+    /// the real LAN, and neither finds a real Aiden on this computer nor shows up in one.
     #[test]
     fn the_private_responder_resolves_an_aiden_service_on_loopback() {
         let responder = ServiceDaemon::new().expect("responder");
@@ -105,7 +134,7 @@ mod tests {
         responder.enable_interface(IfKind::LoopbackV4).expect("loopback");
         responder.set_multicast_loop_v4(true).expect("loop");
         let info = mdns_sd::ServiceInfo::new(
-            PEER_BONJOUR_SERVICE_TYPE,
+            &loopback_test_service_type(),
             "Studio Mac [a1b2c3]",
             "studio-peer-test.local.",
             "127.0.0.1",
@@ -117,7 +146,7 @@ mod tests {
 
         let (found, resolved) = std::sync::mpsc::channel::<PeerBonjourService>();
         let found = Mutex::new(found);
-        let browse = create_mdns_peer_bonjour_browse(MdnsBrowseInterfaces::LoopbackOnly);
+        let browse = create_loopback_test_browse();
         let stop = browse(Arc::new(move |service| drop(found.lock().unwrap().send(service)))).expect("browse");
         let first = resolved.recv_timeout(Duration::from_secs(10));
         stop();

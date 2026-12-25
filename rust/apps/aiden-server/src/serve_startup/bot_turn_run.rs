@@ -2,7 +2,7 @@
 
 use super::routine_host::BotTurnRoutineTools;
 use super::*;
-use crate::bot_sessions::{BotInput, Session};
+use crate::bot_sessions::{BotInput, Session, by_hook, hook_entry};
 
 pub(super) struct DurableTurnParams<'a> {
     pub(super) bot_id: &'a str,
@@ -30,6 +30,24 @@ impl From<String> for DurableTurnError {
     fn from(message: String) -> Self {
         Self { message, model_error: false, partial_text: String::new() }
     }
+}
+
+/// How many requests a turn makes before it answers.
+const MAX_ROUNDS: usize = 16;
+
+/// Adds `text` to the newest message the model reads as the person's.
+fn add_to_last_user_message(messages: &mut [Message], text: String) {
+    let newest = messages.iter_mut().rev().find_map(|message| match message {
+        Message::User(user) => Some(user),
+        _ => None,
+    });
+    let Some(user) = newest else { return };
+    let mut blocks = match std::mem::replace(&mut user.content, MessageContent::Blocks(Vec::new())) {
+        MessageContent::Text(said) => vec![Content::text(said)],
+        MessageContent::Blocks(blocks) => blocks,
+    };
+    blocks.push(Content::text(text));
+    user.content = MessageContent::Blocks(blocks);
 }
 
 impl CliBots {
@@ -241,6 +259,12 @@ impl CliBots {
 
         // Build real Bot file tools strictly over granted locations (NEVER ungranted fallback!).
         let working_dir = locations.first().map(|l| l.root.clone()).unwrap_or_else(|| bot_home_dir.clone());
+        if working_dir == bot_home_dir {
+            ensure_private_dir_0700(&bot_home_dir)?;
+        }
+        let attended = aiden_bots::ingress::bot_turn_attended(&[request_id]);
+        let hooks =
+            Arc::new(BotTurnHooks::new(self.daemon_chats.hook_service(), bot_id, working_dir.clone(), attended));
         let protected_agent_dir = self.agent_dir.clone();
         let protected_bot_home = bot_home_dir.clone();
         let mut admitted_specs: Vec<ToolSpec> = if let Some((default_location, additional)) = locations.split_first() {
@@ -520,7 +544,8 @@ impl CliBots {
             let stream_fn: Arc<dyn aiden_agent_core::StreamFn> = Arc::new(CliModelStreamFn::new(resolved.clone()));
             let reval_c = Arc::clone(&revalidator);
             let env_map: HashMap<String, String> = self.env.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
-            Some(Arc::new(create_bot_subagent_tool(
+            let told = Arc::clone(&hooks);
+            let helpers = create_bot_subagent_tool(
                 Arc::clone(&self.clock),
                 self.agent_dir.clone(),
                 working_dir.clone(),
@@ -531,7 +556,8 @@ impl CliBots {
                 read_child_tools,
                 move || reval_c(),
                 env_map,
-            )))
+            );
+            Some(Arc::new(helpers.when_ended(move |ended| told.helper_ended(ended))))
         } else {
             None
         };
@@ -589,6 +615,8 @@ impl CliBots {
             approval_tools,
             routine_context: crate::bot_routines_proactive::resolve_cli_routine_turn_context(request_id),
             admission: admission.clone(),
+            hooks: Arc::clone(&hooks),
+            script_calls: AtomicU64::new(0),
         });
 
         // 8. Real sandboxed QuickJS `codemode` tool (`create_pi_codemode_tool`), offered ONLY when
@@ -746,6 +774,15 @@ impl CliBots {
         if matches!(messages.last(), Some(Message::Assistant(_))) {
             return Ok(());
         }
+        // The person's SessionStart hooks add to the first message since this server started.
+        let resumed = messages.iter().any(|message| matches!(message, Message::Assistant(_)));
+        let begun = self.sessions_begun.lock().unwrap_or_else(PoisonError::into_inner).insert(bot_id.to_owned());
+        if begun && let Some(context) = hooks.session_context(resumed, cancel).await {
+            add_to_last_user_message(&mut messages, context);
+        }
+        // How often a Stop hook made this turn go on already, before Resume too.
+        let own = history.iter().rev().take_while(|entry| entry["submissionId"].as_str() != Some(submission_id));
+        let mut continued = own.filter(|entry| by_hook(entry)).count();
         let write = |entry: Value| {
             let written = self.sessions.update(bot_id, |session| Ok::<_, String>(session.write(submission_id, entry)));
             self.sessions.emit(bot_id);
@@ -758,7 +795,12 @@ impl CliBots {
         let mut produced: Vec<AssistantMessage> = Vec::new();
 
         let turn_result: Result<(), DurableTurnError> = async {
-            for _round in 0..16 {
+            let mut rounds = 0;
+            loop {
+                if rounds == MAX_ROUNDS {
+                    return Err(format!("Bot turn exceeded tool-round limit ({MAX_ROUNDS} rounds).").into());
+                }
+                rounds += 1;
                 if cancel.is_cancelled() {
                     return Err("Bot turn interrupted.".to_owned().into());
                 }
@@ -884,18 +926,35 @@ impl CliBots {
                         aobj.insert("toolCalls".to_owned(), Value::Array(calls_val));
                     }
                 }
+                if calls.is_empty() {
+                    // A reply cut off at the length limit isn't the Bot stopping.
+                    let next = match msg.stop_reason {
+                        StopReason::Stop => hooks.keep_going(continued, cancel).await,
+                        _ => None,
+                    };
+                    let now = self.clock.now_ms();
+                    let entry = next.as_deref().map(|next| hook_entry(next, now));
+                    let written = self.sessions.update(bot_id, |session| {
+                        Ok::<_, String>(session.write_answer(submission_id, assistant_entry, entry))
+                    });
+                    self.sessions.emit(bot_id);
+                    let goes_on = written?.ok_or_else(|| "Bot turn interrupted.".to_owned())?;
+                    let Some(next) = next.filter(|_| goes_on) else { return Ok(()) };
+                    messages.push(Message::Assistant(msg));
+                    messages.push(build_user_pi_message(&next, None, false, now as f64));
+                    continued += 1;
+                    rounds = 0;
+                    continue;
+                }
                 write(assistant_entry)?;
                 messages.push(Message::Assistant(msg));
-
-                if calls.is_empty() {
-                    return Ok(());
-                }
 
                 for tc in calls {
                     if cancel.is_cancelled() {
                         return Err("Bot turn interrupted.".to_owned().into());
                     }
                     let parsed_args = aiden_json_to_serde(&aiden_json::Value::Object(tc.arguments.clone()));
+                    let call = HookedCall { id: &tc.id, name: &tc.name, args: &parsed_args };
                     let (output, is_error) = if tc.name == "codemode" {
                         if let Some(ref cm) = codemode_tool {
                             (revalidator)()?;
@@ -908,9 +967,14 @@ impl CliBots {
                             });
                             let res = cm.execute(&tc.id, tc.arguments.clone(), sig, ToolUpdates::new()).await;
                             w.abort();
-                            match res {
+                            let (text, failed) = match res {
                                 Ok(r) => (r.first_text().unwrap_or("").to_owned(), r.is_error.unwrap_or(false)),
                                 Err(e) => (format!("Error: {}", e.0), true),
+                            };
+                            // The script's own calls asked the PreToolUse hooks, each for itself.
+                            match executor.after_call(call, &text, failed, cancel).await {
+                                Some(more) => (format!("{text}\n\n{more}"), failed),
+                                None => (text, failed),
                             }
                         } else {
                             ("Error: Tool codemode is not granted to this Bot.".to_owned(), true)
@@ -930,21 +994,15 @@ impl CliBots {
                                 .or_else(|| parsed_args.get("message"))
                                 .and_then(Value::as_str)
                                 .unwrap_or("");
-                            let sent = tokio::select! {
-                                sent = self.send_bot_message(bot_id, to, msg_txt, input.chain_depth, true) => sent,
-                                () = cancel.cancelled() => return Err("Bot turn interrupted.".to_owned().into()),
+                            let send = async {
+                                let sent = tokio::select! {
+                                    sent = self.send_bot_message(bot_id, to, msg_txt, input.chain_depth, true) => sent?,
+                                    () = cancel.cancelled() => return Err("Bot turn interrupted.".to_owned()),
+                                };
+                                let reply = sent["reply"]["reply"].as_str().unwrap_or("");
+                                Ok((format!("<bot_reply from=\"{to}\">{reply}</bot_reply>"), false))
                             };
-                            match sent {
-                                Ok(v) => {
-                                    let reply_body = v
-                                        .get("reply")
-                                        .and_then(|r| r.get("reply"))
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("");
-                                    (format!("<bot_reply from=\"{to}\">{reply_body}</bot_reply>"), false)
-                                }
-                                Err(e) => (format!("Error: {e}"), true),
-                            }
+                            executor.with_hooks(call, cancel, send).await?
                         }
                     } else {
                         match executor.execute_tool(&tc.id, &tc.name, &parsed_args, false, cancel).await {
@@ -978,7 +1036,6 @@ impl CliBots {
                     }));
                 }
             }
-            Err("Bot turn exceeded tool-round limit (16 rounds).".to_owned().into())
         }
         .await;
 

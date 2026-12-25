@@ -9,8 +9,9 @@ pub use funnel::{
     BotDeliveryInput, BotDeliveryOutcome, BotDeliveryRoutineTask, away_digest_body,
 };
 pub use gate::{
-    BOT_DELIVERY_COUNTED_CLASSES, BotDeliveryDecision, BotDeliveryGateDeps, BotDeliveryGateInput, counted_today,
-    create_bot_delivery_gate, decide_bot_delivery, in_quiet_hours, local_day, quiet_hours_end, zoned_instant,
+    BOT_DELIVERY_COUNTED_CLASSES, BotDeliveryDecision, BotDeliveryGateDeps, BotDeliveryGateInput,
+    StoredBotDeliveryGate, counted_today, create_bot_delivery_gate, decide_bot_delivery, in_quiet_hours, local_day,
+    quiet_hours_end, zoned_instant,
 };
 pub use log::{
     BOT_DELIVERIES_DUE_MAX, BOT_DELIVERIES_FILE, BOT_DELIVERIES_MAX, BotDeliveryAppendInput, BotDeliveryClass,

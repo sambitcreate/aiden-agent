@@ -1755,6 +1755,10 @@ impl App {
         app.devices.attach_peers(Arc::clone(&app.peers.registry));
         app.devices.set_wake(app.services.wake.clone());
         app.services.bot_computers.set_wake(app.services.wake.clone());
+        app.services.bots.runtime.set_person_rules(crate::bots::hooks::BotPersonRules::new(
+            app.hooks.clone(),
+            Arc::clone(&app.approval_rules.book),
+        ));
         app.services.bot_computers.share_key_store(Arc::clone(&app.services.provider_services.key_store));
         app.services.remote.configure_speech(crate::tts::remote_speech::create(&app));
         app.services.remote.configure_read_aloud(app.tts.remote_read_aloud());
@@ -1976,6 +1980,12 @@ impl App {
                     .remote
                     .bots_host()
                     .map(|bots| crate::bots::remote_lists::RemoteBotFeed::new(&s.bots.runtime, bots)),
+                push_sender: s.remote.push_sender(&self.env.env_snapshot),
+                bot_push: s.bots.capabilities.bots.then(|| crate::remote_api::push::BotPushSources {
+                    bots: Arc::clone(&s.bots.runtime.bot_store),
+                    handoffs: Arc::clone(&s.bots.runtime.handoffs),
+                    sink: s.bots.runtime.services.push_sink.clone(),
+                }),
                 chats: s.chats.clone(),
                 providers: s.providers.clone(),
                 stores: s.stores.clone(),

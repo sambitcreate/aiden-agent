@@ -328,6 +328,8 @@ fn argument_identity_ignores_only_key_order() {
 // ---------------------------------------------------------------------------------------------
 
 mod full_assembly {
+    mod approval_mode;
+
     use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
     use std::future::Future;
     use std::path::PathBuf;
@@ -1152,7 +1154,7 @@ mod full_assembly {
         request_handoff: Option<HandoffFn>,
         rules: Option<Arc<dyn Fn() -> Result<Vec<BotRule>, String> + Send + Sync>>,
         page_rules: Option<Arc<dyn Fn() -> Result<Vec<ApprovalRule>, String> + Send + Sync>>,
-        approval_mode: Option<Arc<dyn Fn() -> ApprovalMode + Send + Sync>>,
+        approval_mode: Option<Arc<dyn Fn() -> Result<ApprovalMode, String> + Send + Sync>>,
         judge: Option<BotApprovalJudge>,
         routines_go_ahead: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
         bot_name: Option<String>,
@@ -1286,9 +1288,7 @@ mod full_assembly {
                     .routines_go_ahead
                     .clone()
                     .map(|read| Arc::new(move || Ok(read())) as Arc<dyn Fn() -> Result<bool, String> + Send + Sync>),
-                approval_mode: options.approval_mode.clone().map(|read| {
-                    Arc::new(move || Ok(read())) as Arc<dyn Fn() -> Result<ApprovalMode, String> + Send + Sync>
-                }),
+                approval_mode: options.approval_mode.clone(),
                 plans: options.plans.clone(),
                 page_rules: options.page_rules.clone().map(|rules| {
                     Arc::new(move |_bot_id: &str| rules())
@@ -4042,7 +4042,7 @@ mod full_assembly {
         routines_go_ahead: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
         tool_handler: Option<Arc<dyn Fn(&Value, &str) -> Result<String, String> + Send + Sync>>,
         page_rules: Option<Arc<dyn Fn() -> Result<Vec<ApprovalRule>, String> + Send + Sync>>,
-        approval_mode: Option<Arc<dyn Fn() -> ApprovalMode + Send + Sync>>,
+        approval_mode: Option<Arc<dyn Fn() -> Result<ApprovalMode, String> + Send + Sync>>,
         judge: Option<BotApprovalJudge>,
         bot_name: Option<String>,
     }
@@ -5390,7 +5390,7 @@ mod full_assembly {
                     ]
                 })),
                 rules: Some(options.bot_rules.unwrap_or_else(|| Arc::new(|| Ok(default_bot_rules())))),
-                approval_mode: Some(Arc::new(move || mode)),
+                approval_mode: Some(Arc::new(move || Ok(mode))),
                 judge: options.judge.clone(),
                 page_rules: options.page_rules.clone(),
                 ..FixtureOptions::default()
@@ -5479,7 +5479,7 @@ mod full_assembly {
                     vec![candidate]
                 })),
                 rules: Some(options.rules.unwrap_or_else(|| Arc::new(|| Ok(default_bot_rules())))),
-                approval_mode: Some(Arc::new(move || mode)),
+                approval_mode: Some(Arc::new(move || Ok(mode))),
                 judge: options.judge.clone(),
                 approval_for: Some(Arc::new(move |_, _| {
                     let action = action.clone();
@@ -5672,8 +5672,9 @@ mod full_assembly {
                 state,
                 FixtureOptions {
                     candidates: Some(Arc::new(|authority| vec![share_image_candidate(authority)])),
-                    approval_mode: mode
-                        .map(|mode| Arc::new(move || mode) as Arc<dyn Fn() -> ApprovalMode + Send + Sync>),
+                    approval_mode: mode.map(|mode| {
+                        Arc::new(move || Ok(mode)) as Arc<dyn Fn() -> Result<ApprovalMode, String> + Send + Sync>
+                    }),
                     page_rules,
                     ..FixtureOptions::default()
                 },
@@ -5830,7 +5831,7 @@ mod full_assembly {
                     candidates: Some(Arc::new(move |_| {
                         vec![candidate_of(Arc::clone(&start_for_candidates) as Arc<dyn AgentTool>)]
                     })),
-                    approval_mode: Some(Arc::new(move || mode)),
+                    approval_mode: Some(Arc::new(move || Ok(mode))),
                     judge: Some(recording.judge.clone()),
                     approval_for: Some(Arc::new(move |_, _| {
                         Box::pin(async move {
@@ -6293,7 +6294,7 @@ mod full_assembly {
             FixtureOptions {
                 candidates: Some(Arc::new(move |_| vec![mcp_candidate(Arc::clone(&tool) as Arc<dyn AgentTool>)])),
                 rules: Some(Arc::new(|| Ok(default_bot_rules()))),
-                approval_mode: Some(Arc::new(|| ApprovalMode::Auto)),
+                approval_mode: Some(Arc::new(|| Ok(ApprovalMode::Auto))),
                 judge: Some(recording.judge.clone()),
                 approval_for: Some(Arc::new(move |_, _| {
                     let action = plain_click.clone();

@@ -16,7 +16,7 @@ use std::time::Duration;
 use aiden_core::{Clock, SystemClock};
 use serde_json::Value;
 
-use crate::open_work::provenance::input_holds_others_words;
+use crate::open_work::provenance::{entry_continues_turn, input_from_answer_hook, input_holds_others_words};
 use crate::system_prompt::escape_prompt_text;
 
 use super::files::{memory_limit, serialize_entries, used_chars};
@@ -567,6 +567,11 @@ fn unattended_notice_request_id(entry: &EntryRecord) -> Option<String> {
     }
 }
 
+/// Whether `entry` is an input that starts a turn.
+pub(super) fn starts_turn(entry: &EntryRecord) -> bool {
+    matches!(step_of(entry), Some(Step::Input { .. }))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Step {
     Input { id: String, bot_message: bool, peer_request_id: Option<String>, unattended: bool },
@@ -594,7 +599,13 @@ fn step_of(entry: &EntryRecord) -> Option<Step> {
             _ => None,
         };
         let text = entry.first_message().map(text_of).unwrap_or_default();
-        let unattended = entry.kind == BOT_PEER_INPUT_KIND || input_holds_others_words(data, &text);
+        // A Stop hook's text is nobody's words, and the turn it goes on with keeps its owner.
+        if entry_continues_turn(&entry.kind, data, &text) {
+            return None;
+        }
+        let unattended = entry.kind == BOT_PEER_INPUT_KIND
+            || input_holds_others_words(data, &text)
+            || input_from_answer_hook(data, &text);
         let peer_request_id = match &entry.data {
             Some(EntryData::PeerInput { peer_request_id }) => peer_request_id.clone(),
             _ => data.and_then(|data| data.get("peerRequestId")).and_then(Value::as_str).map(str::to_owned),

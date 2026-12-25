@@ -173,6 +173,7 @@ fn lists_due_rows_newest_first_at_most_100_after_since() {
         peer_pending: None,
         bot_name: None,
         in_front: None,
+        push: None,
     });
     let before_release = h.feed.list(Some(NOW), BotNotificationFeedOptions::default()).unwrap();
     assert!(before_release.notifications.is_empty());
@@ -205,6 +206,7 @@ fn never_lists_silent_skipped_or_blocked_runs() {
         peer_pending: None,
         bot_name: None,
         in_front: None,
+        push: None,
     });
     // Quiet routine (notify: false) logs both success and failure but never alerts phones
     funnel
@@ -476,6 +478,7 @@ fn persisted_access_issue_audience_survives_restart_and_pruning_of_the_issue_rec
         peer_pending: None,
         bot_name: None,
         in_front: None,
+        push: None,
     });
     funnel
         .deliver(&BotDeliveryInput {
