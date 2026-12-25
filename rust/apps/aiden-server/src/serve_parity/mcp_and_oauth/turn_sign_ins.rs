@@ -12,7 +12,6 @@ use aiden_mcp::server::McpServer;
 use aiden_mcp_oauth::provider::McpOAuthRefreshUnavailableError;
 use aiden_mcp_oauth::session::{McpOAuthSession, OAuthTokens, mcp_token_refresh_due_at};
 use serde_json::Value;
-use tokio_util::sync::CancellationToken;
 
 use super::super::{aj_to_sj, now_ms};
 use super::resolve_client_secret;
@@ -72,6 +71,12 @@ fn failed(error: String, status: Option<u16>) -> McpError {
         .with_status(status.unwrap_or(503))
 }
 
+/// Whether the authorization server gave an address no credential may go to
+/// (`isFatalOAuthEndpointError`).
+fn names_an_unsafe_address(error: &str) -> bool {
+    error.starts_with("OAuth endpoint URL") || error.starts_with("OAuth metadata URL")
+}
+
 impl StoredSignIn {
     fn current(&self) -> Result<(McpOAuthSession, OAuthTokens), McpError> {
         let current = wait(current_sign_in(&self.agent_dir, &self.server)).map_err(|error| failed(error, None))?;
@@ -80,8 +85,8 @@ impl StoredSignIn {
         Ok(current)
     }
 
-    fn renew(&self, refused: &str) -> Result<(), String> {
-        wait(refresh_sign_in(&self.agent_dir, &self.server, refused, &CancellationToken::new()))
+    fn renew(&self, refused: &str, challenge: Option<&str>) -> Result<(), String> {
+        wait(refresh_sign_in(&self.agent_dir, &self.server, refused, challenge))
     }
 
     fn keep(&self) -> std::sync::MutexGuard<'_, Option<String>> {
@@ -96,9 +101,11 @@ impl HttpAuthProvider for StoredSignIn {
         if !due || self.keep().as_deref() == Some(&tokens.access_token) {
             return Ok(Some(tokens.access_token));
         }
-        match self.renew(&tokens.access_token) {
+        match self.renew(&tokens.access_token, None) {
             Ok(()) => self.current().map(|(_, tokens)| Some(tokens.access_token)),
-            Err(error) if error.starts_with(SIGN_IN_FIRST) => Err(failed(error, None)),
+            Err(error) if error.starts_with(SIGN_IN_FIRST) || names_an_unsafe_address(&error) => {
+                Err(failed(error, None))
+            }
             // It may still hold for a moment: the server decides.
             Err(_) => {
                 *self.keep() = Some(tokens.access_token.clone());
@@ -113,6 +120,6 @@ impl HttpAuthProvider for StoredSignIn {
         let refused = challenge.token.as_deref().filter(|_| challenge.status != 403);
         let Some(refused) = refused else { return Err(failed(format!("{SIGN_IN_FIRST} {}.", self.id), status)) };
         *self.keep() = None;
-        self.renew(refused).map_err(|error| failed(error, status))
+        self.renew(refused, challenge.www_authenticate.as_deref()).map_err(|error| failed(error, status))
     }
 }

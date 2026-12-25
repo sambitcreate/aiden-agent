@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use aiden_agent_core::tool::ToolUpdates;
+use aiden_agent_core::validate::validate_tool_arguments;
 use aiden_agent_core::{AgentMessage, AgentTool, CancelSignal};
 use aiden_core::EnvSnapshot;
 use aiden_extensions::advisor::{
@@ -20,7 +21,6 @@ use aiden_json::json;
 use aiden_limits::usage_accounting::unreported_usage_record;
 use aiden_limits::usage_store::{UsageCostStatus, UsageRequestRecord, UsageRequestStatus};
 use aiden_pi_ai::AbortHandle;
-use aiden_pi_ai::models::clamp_thinking_level;
 use aiden_pi_ai::transport::PayloadFn;
 use aiden_pi_ai::types::{
     AssistantMessage, CacheRetention, Context, Message, MessageContent, Model, SimpleStreamOptions, StopReason,
@@ -67,7 +67,6 @@ fn ask_reviewer(
     on_payload: Option<&PayloadFn>,
     abort: AbortHandle,
 ) -> Result<AssistantMessage, String> {
-    let effort = effort.map(|level| clamp_thinking_level(&reviewer.model, level)).filter(|level| *level != "off");
     let context = Context { system_prompt: None, messages, tools: None };
     let options = SimpleStreamOptions {
         api_key: reviewer.api_key.clone(),
@@ -254,6 +253,13 @@ impl TurnAdvisor {
         conversation: &[Message],
         cancel: &CancellationToken,
     ) -> ToolCallExecution {
+        let declaration = advisor_declaration();
+        // Refused before it runs, so a call that is not one does not use up the one consultation.
+        let arguments = match validate_tool_arguments(&declaration.name, &declaration.parameters, &call.arguments, None)
+        {
+            Ok(arguments) => arguments,
+            Err(error) => return ToolCallExecution::err(error),
+        };
         let Some(tool) = &self.tool else {
             let details = Some(json!({ "status": "blocked" }));
             let text = "The advisor is unavailable for this response.".to_owned();
@@ -261,7 +267,7 @@ impl TurnAdvisor {
         };
         *lock(&self.conversation) = conversation.to_vec();
         let signal = CancelSignal::new();
-        let consultation = tool.execute(&call.id, call.arguments.clone(), signal.clone(), ToolUpdates::new());
+        let consultation = tool.execute(&call.id, arguments, signal.clone(), ToolUpdates::new());
         tokio::pin!(consultation);
         let answer = tokio::select! {
             biased;

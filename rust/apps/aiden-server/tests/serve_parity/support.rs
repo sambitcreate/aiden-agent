@@ -651,6 +651,8 @@ impl FakeOAuthServer {
                                         "authorization_endpoint": format!("{base_r}/authorize"),
                                         "token_endpoint": format!("{base_r}/token"),
                                         "registration_endpoint": format!("{base_r}/register"),
+                                        "response_types_supported": ["code"],
+                                        "token_endpoint_auth_methods_supported": ["client_secret_post", "none"],
                                         "code_challenge_methods_supported": ["S256"],
                                     }),
                                 ));
@@ -663,6 +665,8 @@ impl FakeOAuthServer {
                                         "authorization_endpoint": format!("{base_r}/authorize"),
                                         "token_endpoint": format!("{base_r}/token"),
                                         "registration_endpoint": format!("{base_r}/register"),
+                                        "response_types_supported": ["code"],
+                                        "token_endpoint_auth_methods_supported": ["client_secret_post", "none"],
                                         "code_challenge_methods_supported": ["S256"],
                                     }),
                                 ));

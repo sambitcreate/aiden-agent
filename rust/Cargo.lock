@@ -1067,6 +1067,8 @@ dependencies = [
  "aiden-image-generation",
  "aiden-json",
  "aiden-pi-ai",
+ "aiden-provider-prefs",
+ "aiden-providers",
  "aiden-shared",
  "aiden-tools",
  "async-trait",

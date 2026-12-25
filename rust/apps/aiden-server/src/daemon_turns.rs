@@ -5481,7 +5481,6 @@ impl DaemonChats {
             .ok_or_else(|| "The saved provider/model is unavailable.".to_owned())?;
         let api_key = runtime.resolve_api_key(&params.provider_id)?;
         without_message_threads(&mut model);
-        let thinking = turn_thinking_level(&self.agent_dir, &model, params.thinking_level.as_deref());
         let turn_advisor = match workspace_authority.clone().filter(|_| bot_runtime.is_none()) {
             Some(authority) => Some(self.turn_advisor(&model, authority).await),
             None => None,
@@ -5524,6 +5523,8 @@ impl DaemonChats {
                 created_at: session.created_at(),
             });
         }
+        let asked = params.thinking_level.as_deref();
+        let thinking = turn_thinking_level(&self.agent_dir, &session, &model, asked).await?;
         let prior_branch = session.branch().await.map_err(|e| e.0)?;
         let prev_prompt_tokens = last_prompt_tokens(&prior_branch);
 

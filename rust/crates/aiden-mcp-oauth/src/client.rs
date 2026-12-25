@@ -105,29 +105,36 @@ pub struct McpOAuthFailure {
     kind: FailureKind,
     message: String,
     http_status: Option<u16>,
+    /// The server named the OAuth error itself, in its answer's body.
+    named: bool,
 }
 
 impl McpOAuthFailure {
     /// A plain failure with `message`.
     pub fn plain(message: impl Into<String>) -> Self {
-        Self { kind: FailureKind::Message, message: message.into(), http_status: None }
+        Self { kind: FailureKind::Message, message: message.into(), http_status: None, named: false }
     }
 
     /// A network failure.
     pub fn network(message: impl Into<String>) -> Self {
-        Self { kind: FailureKind::Network, message: message.into(), http_status: None }
+        Self { kind: FailureKind::Network, message: message.into(), http_status: None, named: false }
     }
 
     /// A registration refusal.
     pub fn registration(status: u16, body: impl Into<String>) -> Self {
         let body = body.into();
         let message = format!("Registration failed (HTTP {status}).");
-        Self { kind: FailureKind::Registration { status, body }, message, http_status: Some(status) }
+        Self { kind: FailureKind::Registration { status, body }, message, http_status: Some(status), named: false }
     }
 
     /// An OAuth error document (`code`, and the bounded description as the message).
     pub fn oauth(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { kind: FailureKind::OAuth { code: code.into() }, message: message.into(), http_status: None }
+        Self {
+            kind: FailureKind::OAuth { code: code.into() },
+            message: message.into(),
+            http_status: None,
+            named: false,
+        }
     }
 
     /// A mismatched issuer.
@@ -136,6 +143,7 @@ impl McpOAuthFailure {
             kind: FailureKind::IssuerMismatch,
             message: "OAuth metadata issuer does not match the selected authorization server.".to_owned(),
             http_status: None,
+            named: false,
         }
     }
 
@@ -165,6 +173,17 @@ impl McpOAuthFailure {
     pub fn with_status(mut self, status: u16) -> Self {
         self.http_status = Some(status);
         self
+    }
+
+    /// Whether this answer to a refresh ends the stored sign-in, as Pi's `authorizeMcp` and
+    /// `refusedRedirect` decide: the grant or the client is dead, or the server refused without
+    /// naming an OAuth error. Any other named error, and a server that is unavailable, keep it.
+    pub fn ends_sign_in(&self) -> bool {
+        match self.code() {
+            Some("invalid_grant" | "invalid_client" | "unauthorized_client") => true,
+            Some(_) => !self.named && matches!(self.http_status, Some(400..=407 | 409..=428 | 430..=499)),
+            None => false,
+        }
     }
 
     /// The OAuth `error` code, when the failure carries one.
@@ -385,6 +404,8 @@ pub struct DiscoveryOptions<'a> {
     pub service_headers: std::collections::BTreeMap<String, String>,
     /// The custom server's explicit `authServerMetadataUrl`.
     pub metadata_url: Option<String>,
+    /// Where a 401 said the protected-resource metadata is.
+    pub resource_metadata_url: Option<String>,
     /// Request timeout.
     pub timeout: Duration,
     /// Checked before and after every request.
@@ -406,8 +427,13 @@ pub fn discover_mcp_oauth(
         return load_mcp_oauth_metadata_override(http, metadata_url, &override_options);
     }
     ensure_current(options.is_current)?;
-    let resource_metadata =
-        discover_protected_resource_metadata(http, options.service_url, &options.service_headers, options.timeout)?;
+    let resource_metadata = discover_protected_resource_metadata(
+        http,
+        options.service_url,
+        options.resource_metadata_url.as_deref(),
+        &options.service_headers,
+        options.timeout,
+    )?;
     let authorization_server_url = resource_metadata
         .as_ref()
         .and_then(|resource: &ProtectedResourceMetadata| resource.authorization_servers.first().cloned())
@@ -433,7 +459,7 @@ pub fn discover_mcp_oauth(
     Ok(DiscoveryState {
         authorization_server_url,
         authorization_server_metadata: Some(metadata),
-        resource_metadata_url: None,
+        resource_metadata_url: options.resource_metadata_url.clone(),
         resource_metadata,
         extra: Object::new(),
     })
@@ -558,20 +584,23 @@ fn urlencode(value: &str) -> String {
 }
 
 fn oauth_error_of(response: &HttpResponse) -> McpOAuthFailure {
-    let parsed = aiden_json::parse(&response.text()).unwrap_or(Value::Null);
-    let error = parsed.get("error").and_then(Value::as_str);
-    let Some(error) = error.filter(|code| is_oauth_error_code(code)) else {
-        return McpOAuthFailure::oauth(
-            "server_error",
-            format!("The authorization server answered HTTP {}.", response.status),
-        )
-        .with_status(response.status);
-    };
+    named_oauth_error(response).unwrap_or_else(|| {
+        McpOAuthFailure::oauth("server_error", format!("The authorization server answered HTTP {}.", response.status))
+            .with_status(response.status)
+    })
+}
+
+/// The OAuth error a server names in the body of its answer, whatever the status is.
+fn named_oauth_error(response: &HttpResponse) -> Option<McpOAuthFailure> {
+    let parsed = aiden_json::parse(&response.text()).ok()?;
+    let error = parsed.get("error").and_then(Value::as_str)?;
+    let code = if is_oauth_error_code(error) { error } else { "server_error" };
     let description = parsed
         .get("error_description")
         .and_then(Value::as_str)
         .and_then(|text| mcp_oauth_display_text(Some(text), crate::session::MAX_CALLBACK_DESCRIPTION_CHARS));
-    McpOAuthFailure::oauth(error, description.unwrap_or_else(|| error.to_owned())).with_status(response.status)
+    let failure = McpOAuthFailure::oauth(code, description.unwrap_or_else(|| code.to_owned()));
+    Some(McpOAuthFailure { named: true, ..failure.with_status(response.status) })
 }
 
 fn is_oauth_error_code(code: &str) -> bool {
@@ -686,6 +715,10 @@ fn token_request<'a>(
     if response.truncated {
         return Err(McpOAuthFailure::plain(TRANSPORT_LIMIT_EXCEEDED));
     }
+    // Servers may report OAuth errors with any status, so the body comes before the status.
+    if let Some(error) = named_oauth_error(&response) {
+        return Err(error);
+    }
     if !(200..300).contains(&response.status) {
         return Err(oauth_error_of(&response));
     }
@@ -723,6 +756,27 @@ pub fn exchange_code(
     token_request(http, token_endpoint, client, supported_auth_methods, pairs, timeout)
 }
 
+/// `selectResource`: the resource indicator (RFC 8707) of a token request, `None` without
+/// protected-resource metadata.
+///
+/// # Errors
+/// Returns an error when the metadata is for another server.
+pub fn select_resource(
+    service_url: &str,
+    metadata: Option<&ProtectedResourceMetadata>,
+) -> Result<Option<String>, McpOAuthFailure> {
+    let Some(metadata) = metadata else { return Ok(None) };
+    let covers = |requested: &url::Url, configured: &url::Url| {
+        let folder = |url: &url::Url| format!("{}/", url.path().trim_end_matches('/'));
+        requested.origin() == configured.origin() && folder(requested).starts_with(&folder(configured))
+    };
+    let urls = (url::Url::parse(service_url), url::Url::parse(&metadata.resource));
+    if matches!(&urls, (Ok(requested), Ok(configured)) if covers(requested, configured)) {
+        return Ok(Some(metadata.resource.clone()));
+    }
+    Err(McpOAuthFailure::plain("The protected resource metadata does not match this MCP server."))
+}
+
 /// Refresh with `refresh_token`.
 pub fn refresh_tokens(
     http: &dyn HttpClient,
@@ -730,10 +784,11 @@ pub fn refresh_tokens(
     client: &crate::session::ClientInformation,
     supported_auth_methods: &[String],
     refresh_token: &str,
-    resource: &str,
+    resource: Option<&str>,
     timeout: Duration,
 ) -> Result<OAuthTokens, McpOAuthFailure> {
-    let pairs = vec![("grant_type", "refresh_token"), ("refresh_token", refresh_token), ("resource", resource)];
+    let mut pairs = vec![("grant_type", "refresh_token"), ("refresh_token", refresh_token)];
+    pairs.extend(resource.map(|resource| ("resource", resource)));
     token_request(http, token_endpoint, client, supported_auth_methods, pairs, timeout)
 }
 
@@ -822,7 +877,7 @@ mod tests {
             &client,
             &[],
             "r",
-            "https://mcp.example.test",
+            Some("https://mcp.example.test"),
             Duration::from_secs(1),
         )
         .unwrap();
@@ -844,7 +899,7 @@ mod tests {
             &confidential,
             &post_only,
             "r",
-            "x",
+            Some("x"),
             Duration::from_secs(1),
         )
         .unwrap();
@@ -854,7 +909,7 @@ mod tests {
             &ClientInformation::new("pub"),
             &[],
             "r",
-            "x",
+            Some("x"),
             Duration::from_secs(1),
         )
         .unwrap();
@@ -901,6 +956,7 @@ mod tests {
             service_url: "https://mcp.example.test/mcp",
             service_headers: std::collections::BTreeMap::new(),
             metadata_url: None,
+            resource_metadata_url: None,
             timeout: Duration::from_secs(1),
             is_current: None,
         };
@@ -908,5 +964,77 @@ mod tests {
         assert!(failure.message().contains("non-loopback HTTPS"), "{}", failure.message());
         let urls: Vec<String> = http.requests.lock().unwrap().iter().map(|request| request.url.clone()).collect();
         assert_eq!(urls, ["https://mcp.example.test/.well-known/oauth-protected-resource/mcp"]);
+    }
+
+    fn refresh_answered_with(answer: fn(&HttpRequest) -> HttpResponse) -> McpOAuthFailure {
+        let client = ClientInformation::new("cid");
+        let endpoint = "https://as.example.test/token";
+        refresh_tokens(&recording(answer), endpoint, &client, &[], "r", None, Duration::from_secs(1)).unwrap_err()
+    }
+
+    #[test]
+    fn a_refused_refresh_ends_the_sign_in_only_for_a_dead_grant_or_an_undocumented_refusal() {
+        let ended: [fn(&HttpRequest) -> HttpResponse; 4] = [
+            |_| HttpResponse::json(200, r#"{"error":"invalid_grant"}"#),
+            |_| HttpResponse::json(503, r#"{"error":"invalid_client"}"#),
+            |_| HttpResponse::json(400, r#"{"error":"unauthorized_client"}"#),
+            |_| HttpResponse::json(403, "<html>"),
+        ];
+        let kept: [fn(&HttpRequest) -> HttpResponse; 6] = [
+            |_| HttpResponse::json(400, r#"{"error":"temporarily_unavailable"}"#),
+            |_| HttpResponse::json(400, r#"{"error":"server_error"}"#),
+            |_| HttpResponse::json(400, r#"{"error":"Not a code!"}"#),
+            |_| HttpResponse::json(429, "{}"),
+            |_| HttpResponse::json(502, "<html>"),
+            |_| HttpResponse::json(200, "{}"),
+        ];
+        for (index, answer) in ended.into_iter().enumerate() {
+            assert!(refresh_answered_with(answer).ends_sign_in(), "{index}");
+        }
+        for (index, answer) in kept.into_iter().enumerate() {
+            assert!(!refresh_answered_with(answer).ends_sign_in(), "{index}");
+        }
+    }
+
+    #[test]
+    fn a_resource_is_named_only_when_its_metadata_covers_the_service() {
+        let covering = |resource: &str| {
+            let metadata = ProtectedResourceMetadata::from_value(&aiden_json::json!({ "resource": resource })).unwrap();
+            select_resource("https://mcp.example.test/v1/mcp?key=1", Some(&metadata))
+        };
+        assert_eq!(select_resource("https://mcp.example.test/v1/mcp", None), Ok(None));
+        for resource in ["https://mcp.example.test", "https://mcp.example.test/v1", "https://mcp.example.test/v1/mcp/"]
+        {
+            assert_eq!(covering(resource), Ok(Some(resource.to_owned())));
+        }
+        for resource in ["https://mcp.example.test/v", "https://other.example.test/v1/mcp", "not an address"] {
+            assert!(!covering(resource).unwrap_err().ends_sign_in(), "{resource}");
+        }
+    }
+
+    #[test]
+    fn protected_resource_metadata_is_found_where_a_401_says_or_at_the_origin() {
+        fn answer(request: &HttpRequest) -> HttpResponse {
+            match request.url.as_str() {
+                "https://mcp.example.test/.well-known/oauth-protected-resource" => {
+                    HttpResponse::json(200, r#"{"resource":"https://mcp.example.test/"}"#)
+                }
+                "https://elsewhere.example.test/described" => {
+                    assert_eq!(header(request, "x-key"), None, "the service's headers stay with the service");
+                    HttpResponse::json(200, r#"{"resource":"https://mcp.example.test/mcp"}"#)
+                }
+                _ => HttpResponse::json(404, "{}"),
+            }
+        }
+        let http = recording(answer);
+        let headers = std::collections::BTreeMap::from([("x-key".to_owned(), "secret".to_owned())]);
+        let find = |named: Option<&str>| {
+            let service = "https://mcp.example.test/mcp";
+            discover_protected_resource_metadata(&http, service, named, &headers, Duration::from_secs(1))
+        };
+        assert_eq!(find(None).unwrap().unwrap().resource, "https://mcp.example.test/");
+        let named = find(Some("https://elsewhere.example.test/described")).unwrap().unwrap();
+        assert_eq!(named.resource, "https://mcp.example.test/mcp");
+        assert!(find(Some("http://10.0.0.1/described")).unwrap_err().message().starts_with("OAuth endpoint URL"));
     }
 }

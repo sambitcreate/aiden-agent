@@ -20,6 +20,9 @@ use aiden_pi_ai::types::{AssistantMessage, StopReason};
 use super::{IdSource, RandomIds, acquire_lease, lock};
 use crate::serve_parity::sha256_hex;
 
+#[cfg(test)]
+mod tests;
+
 /// `ACCOUNTED_ATTEMPT_WINDOW`: several times what the advisor remembers of its attempts.
 const ACCOUNTED_ATTEMPT_WINDOW: usize = MAX_ADVISOR_ATTEMPTS * 8;
 const ACCOUNTED_ATTEMPTS: &str = "accountedAttempts";
@@ -54,71 +57,103 @@ pub(super) fn usage_record_for(source: &str, message: &AssistantMessage) -> Usag
     }
 }
 
-/// `usage.json` with the list of advisor attempts it already counts, which `UsageStore` knows
-/// nothing about.
-struct Ledger {
-    file: DataStoreUsagePersistence,
-    /// The attempts in the file, with those of this write.
-    accounted: Mutex<VecDeque<String>>,
-    counting: Option<String>,
+/// `usage.json`, read and written afresh each time.
+trait LedgerFile {
+    fn read(&self) -> Result<Value, String>;
+    fn write(&self, ledger: Value) -> Result<(), String>;
 }
 
-impl Ledger {
-    fn open(agent_dir: &Path, counting: Option<String>) -> Self {
+/// The one in an agent directory.
+struct AgentLedger<'a>(&'a Path);
+
+impl AgentLedger<'_> {
+    fn open(&self) -> DataStoreUsagePersistence {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
         let ids: Arc<dyn IdSource> = Arc::new(RandomIds);
-        let seams = StoreSeams { clock, ids, sync_directory: None };
-        let file = DataStoreUsagePersistence(usage_store_file(agent_dir, seams));
-        Self { file, accounted: Mutex::default(), counting }
+        DataStoreUsagePersistence(usage_store_file(self.0, StoreSeams { clock, ids, sync_directory: None }))
     }
 }
 
-impl UsagePersistence for Ledger {
+impl LedgerFile for AgentLedger<'_> {
+    fn read(&self) -> Result<Value, String> {
+        self.open().0.load().map_err(|error| error.to_string())
+    }
+
+    fn write(&self, ledger: Value) -> Result<(), String> {
+        self.open().0.save(ledger, &|| true).map_err(|error| error.to_string())
+    }
+}
+
+/// A ledger that was read, and what the records of one write make of it.
+struct Draft {
+    read: Value,
+    next: Mutex<Option<UsageDatabase>>,
+}
+
+impl UsagePersistence for Draft {
     fn load(&self) -> Result<Option<Value>, String> {
-        let database = self.file.load()?;
-        let listed = database.as_ref().and_then(|database| database.get(ACCOUNTED_ATTEMPTS)?.as_array());
-        let ids = listed.into_iter().flatten().filter_map(Value::as_str);
-        *lock(&self.accounted) = ids
-            .filter(|id| id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-            .map(str::to_owned)
-            .collect();
-        Ok(database)
+        Ok(Some(self.read.clone()))
     }
 
     fn save(&self, database: &UsageDatabase) -> Result<(), String> {
-        let mut accounted = lock(&self.accounted);
-        if let Some(attempt) = self.counting.as_ref().filter(|attempt| !accounted.contains(attempt)) {
-            accounted.push_back(attempt.clone());
-        }
-        let extra = accounted.len().saturating_sub(ACCOUNTED_ATTEMPT_WINDOW);
-        accounted.drain(..extra);
-        let mut value = database.to_value();
-        if let Some(fields) = value.as_object_mut() {
-            let ids = accounted.iter().map(|id| Value::from(id.as_str())).collect();
-            fields.insert(ACCOUNTED_ATTEMPTS, Value::Array(ids));
-        }
-        self.file.0.save(value, &|| true).map_err(|error| error.to_string())
+        *lock(&self.next) = Some(database.clone());
+        Ok(())
     }
 }
 
-fn store(ledger: Arc<Ledger>) -> UsageStore {
-    UsageStore::new(ledger, Arc::new(SystemClock::new()), Arc::new(UTC), UsageStoreOptions::default())
+fn store(persistence: Arc<dyn UsagePersistence>) -> UsageStore {
+    UsageStore::new(persistence, Arc::new(SystemClock::new()), Arc::new(UTC), UsageStoreOptions::default())
+}
+
+/// A write that failed, and whether the file may hold it all the same.
+struct Failed {
+    error: String,
+    may_have_landed: bool,
+}
+
+impl From<String> for Failed {
+    fn from(error: String) -> Self {
+        Self { error, may_have_landed: false }
+    }
 }
 
 /// Records every produced assistant message's usage under the cross-process `usage-writer` lease
 /// into `<agentDir>/usage.json` (`packages/cli/src/usage-ledger.ts` `recordUsages`).
+///
+/// # Errors
+/// Returns why a request could not be counted.
 pub fn record_usages(agent_dir: &Path, source: &str, messages: &[AssistantMessage]) -> Result<(), String> {
     let records: Vec<UsageRequestRecord> = messages.iter().map(|m| usage_record_for(source, m)).collect();
-    commit(agent_dir, &records, None)
+    record_batch(agent_dir, &AgentLedger(agent_dir), &records)
+}
+
+/// One write for all of `records`. When that write cannot have reached the file, each is tried once more
+/// on its own; a write that may have is never repeated, so nothing counts twice.
+fn record_batch(agent_dir: &Path, file: &dyn LedgerFile, records: &[UsageRequestRecord]) -> Result<(), String> {
+    match commit(agent_dir, file, records, None) {
+        Err(failed) if !failed.may_have_landed => {
+            let mut written = Ok(());
+            for record in records {
+                written = commit(agent_dir, file, std::slice::from_ref(record), None).and(written);
+            }
+            written.map_err(|failed| failed.error)
+        }
+        written => written.map_err(|failed| failed.error),
+    }
 }
 
 /// Records what one advisor attempt used, once (`recordUsageRecord` with an attempt id).
 pub(super) fn record_attempt(agent_dir: &Path, attempt_id: &str, record: UsageRequestRecord) -> Result<(), String> {
     let key = sha256_hex(format!("{}\0{attempt_id}", record.source).as_bytes());
-    commit(agent_dir, &[record], Some(key))
+    commit(agent_dir, &AgentLedger(agent_dir), &[record], Some(key)).map_err(|failed| failed.error)
 }
 
-fn commit(agent_dir: &Path, records: &[UsageRequestRecord], attempt: Option<String>) -> Result<(), String> {
+fn commit(
+    agent_dir: &Path,
+    file: &dyn LedgerFile,
+    records: &[UsageRequestRecord],
+    attempt: Option<String>,
+) -> Result<(), Failed> {
     // `tails`: writers in this process wait for each other. Only another process is refused.
     static WRITER: Mutex<()> = Mutex::new(());
     if records.is_empty() {
@@ -126,26 +161,50 @@ fn commit(agent_dir: &Path, records: &[UsageRequestRecord], attempt: Option<Stri
     }
     let _writer = lock(&WRITER);
     let lease = acquire_lease(&agent_dir.join("usage-writer"))?;
-    let ledger = Arc::new(Ledger::open(agent_dir, attempt));
-    let written = write(&ledger, records);
+    let written = write(file, records, attempt);
     lease.release().ok();
     written
 }
 
-fn write(ledger: &Arc<Ledger>, records: &[UsageRequestRecord]) -> Result<(), String> {
-    if let Some(attempt) = &ledger.counting {
-        ledger.load()?;
-        if lock(&ledger.accounted).contains(attempt) {
+/// `applyUsageRecords`: one read and one write.
+fn write(file: &dyn LedgerFile, records: &[UsageRequestRecord], attempt: Option<String>) -> Result<(), Failed> {
+    let read = file.read()?;
+    let mut accounted = accounted_attempts(&read);
+    if let Some(attempt) = attempt {
+        if accounted.contains(&attempt) {
             return Ok(());
         }
+        accounted.push_back(attempt);
     }
-    let store = store(Arc::clone(ledger));
-    let mut written = Ok(());
+    let draft = Arc::new(Draft { read, next: Mutex::default() });
+    let store = store(Arc::clone(&draft) as Arc<dyn UsagePersistence>);
     for record in records {
-        written = store.record(record).and(written);
+        store.record(record)?;
     }
     store.flush()?;
-    written
+    let Some(database) = lock(&draft.next).take() else { return Ok(()) };
+    accounted.drain(..accounted.len().saturating_sub(ACCOUNTED_ATTEMPT_WINDOW));
+    let mut next = database.to_value();
+    if let Some(fields) = next.as_object_mut() {
+        let ids = accounted.iter().map(|id| Value::from(id.as_str())).collect();
+        fields.insert(ACCOUNTED_ATTEMPTS, Value::Array(ids));
+    }
+    let Err(error) = file.write(next.clone()) else { return Ok(()) };
+    // The new file may be in place although its directory could not be synced. Only the old one in its
+    // place proves that nothing was counted (`writeLanded`).
+    match file.read() {
+        Ok(found) if found == next => Ok(()),
+        found => Err(Failed { error, may_have_landed: found.is_err() }),
+    }
+}
+
+/// The advisor attempts `ledger` already counts, which `UsageStore` knows nothing about.
+fn accounted_attempts(ledger: &Value) -> VecDeque<String> {
+    let listed = ledger.get(ACCOUNTED_ATTEMPTS).and_then(Value::as_array);
+    let ids = listed.into_iter().flatten().filter_map(Value::as_str);
+    ids.filter(|id| id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Reads the aggregated `"all"` usage summary from `<agentDir>/usage.json`.
@@ -155,5 +214,5 @@ pub fn usage_summary(agent_dir: &Path) -> Result<UsageSummary, String> {
 
 /// Computes the usage summary for `range` (`"24h"`, `"7d"`, `"30d"`, `"all"`, etc.).
 pub fn usage_summary_for_range(agent_dir: &Path, range: &str) -> Result<UsageSummary, String> {
-    store(Arc::new(Ledger::open(agent_dir, None))).summary(range)
+    store(Arc::new(AgentLedger(agent_dir).open())).summary(range)
 }

@@ -139,3 +139,51 @@ async fn no_consultation_starts_without_its_journal() {
     assert_eq!(kept, "{ not json", "a file it cannot read is left alone");
     f.daemon.stop().await;
 }
+
+/// rust-only: a level the reviewer does not have is refused, not moved to the nearest one, before anything
+/// is sent or journalled (advisor-runtime.ts:363-371)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_level_the_reviewer_lacks_is_refused() {
+    let lacks_low = json!({ "reasoning": true, "thinkingLevelMap": { "low": null } });
+    let f = DaemonFixture::new(FixtureOptions { model_patch: Some(lacks_low), ..Default::default() }).await;
+    let at = |effort: &str| {
+        let mut question = ask(&f);
+        question.as_object_mut().unwrap().insert("effort", json!(effort));
+        call_tool("advisor", question)
+    };
+    for (index, effort) in ["low", "xhigh"].into_iter().enumerate() {
+        turn(&f, effort, vec![at(effort), reply("Finished")]).await;
+        let requests = f.server.request_bodies();
+        assert_eq!(requests.len(), (index + 1) * 2, "{effort}: no reviewer was asked");
+        let told = tool_result_seen(requests.last().unwrap());
+        assert!(told.contains("The selected advisor model is unavailable."), "{effort}: {told}");
+        assert!(!f.dir.join("advisor/advisor-attempts.json").exists(), "{effort}");
+    }
+    turn(&f, "high", vec![at("high"), reply("Go on."), reply("Finished")]).await;
+    let asked = &f.server.request_bodies()[5];
+    assert_eq!(asked.get("reasoning_effort"), Some(&json!("high")));
+    f.daemon.stop().await;
+}
+
+/// rust-only: a call whose arguments are wrong is told so and does not use up the one consultation
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_with_wrong_arguments_leaves_the_consultation() {
+    let f = DaemonFixture::new(FixtureOptions::default()).await;
+    let wrong = [
+        json!({ "providerId": f.provider_id.as_str(), "modelId": "test", "effort": "ultra" }),
+        json!({ "providerId": "", "modelId": "test" }),
+        json!({ "providerId": f.provider_id.as_str(), "modelId": "m".repeat(257) }),
+    ];
+    let mut steps: Vec<StepFn> = wrong.into_iter().map(|question| call_tool("advisor", question)).collect();
+    steps.extend([call_tool("advisor", ask(&f)), reply("Go on."), reply("Finished")]);
+    turn(&f, "wrong", steps).await;
+    let requests = f.server.request_bodies();
+    assert_eq!(requests.len(), 6);
+    for request in &requests[1..=3] {
+        let told = tool_result_seen(request);
+        assert!(told.contains(r#"Validation failed for tool \"advisor\""#), "{told}");
+    }
+    assert!(tool_result_seen(&requests[5]).contains("Go on."));
+    assert_eq!(attempts(&f.dir).len(), 1);
+    f.daemon.stop().await;
+}

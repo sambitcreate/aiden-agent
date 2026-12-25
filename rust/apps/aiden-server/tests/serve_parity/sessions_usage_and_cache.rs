@@ -2,15 +2,13 @@
 
 use std::fs;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use aiden_agent_runtime::journal::JournalSession;
 use aiden_agent_runtime::session::SessionPort as _;
 use aiden_server::serve_parity::sessions_usage_cache::{
-    PromptCacheResponse, PromptCacheSessionEntry, PromptCacheTelemetry, PromptCacheUsage, SessionManager, UsageIoHooks,
+    PromptCacheResponse, PromptCacheSessionEntry, PromptCacheTelemetry, PromptCacheUsage, SessionManager,
     export_session, import_session, live_messages, message_text, pi_detect_cache_miss,
-    prompt_cache_warms_since_last_response, record_usage, record_usage_record, record_usages, record_usages_with_hooks,
-    usage_summary,
+    prompt_cache_warms_since_last_response,
 };
 use aiden_server::serve_parity::state::atomic_json;
 use serde_json::{Value, json};
@@ -40,150 +38,6 @@ fn portable_export_and_context_projection_include_only_active_branch() {
 
     let live: Vec<String> = live_messages(&mgr).iter().map(|m| message_text(&m["content"])).collect();
     assert_eq!(live, vec!["Keep this", "Active branch"]);
-}
-
-/// ts: source-attributed usage is stored in the desktop ledger format
-#[tokio::test]
-async fn source_attributed_usage_stored_in_desktop_ledger_format() {
-    let dir = temp_dir();
-    let msg = json!({
-        "role": "assistant",
-        "provider": "test",
-        "model": "test",
-        "timestamp": 1_762_084_800_000i64,
-        "stopReason": "stop",
-        "content": [],
-        "usage": { "input": 10, "output": 5, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 15, "cost": { "input": 0.1, "output": 0.2, "cacheRead": 0, "cacheWrite": 0, "total": 0.3 } }
-    });
-    let (a, b) =
-        tokio::join!(record_usage(dir.path(), "chat", &msg, None), record_usage(dir.path(), "advisor", &msg, None));
-    a.unwrap();
-    b.unwrap();
-    let raw: Value = serde_json::from_str(&fs::read_to_string(dir.path().join("usage.json")).unwrap()).unwrap();
-    assert_eq!(raw["version"], 1);
-    let mut sources: Vec<&str> =
-        raw["buckets"].as_array().unwrap().iter().map(|b| b["source"].as_str().unwrap()).collect();
-    sources.sort();
-    assert_eq!(sources, vec!["advisor", "chat"]);
-    let total_tokens: f64 =
-        raw["buckets"].as_array().unwrap().iter().map(|b| b["tokens"]["total"].as_f64().unwrap()).sum();
-    assert_eq!(total_tokens, 30.0);
-}
-
-/// ts: a turn's usage recorded as one batch leaves the same ledger as recording each message, and skips a message it cannot read
-#[tokio::test]
-async fn turn_usage_recorded_as_batch_matches_single_and_skips_unreadable() {
-    let batched = temp_dir();
-    let single = temp_dir();
-    let mk = |provider: &str, model: &str, stop_reason: &str, ts: i64, usage: Value| {
-        json!({
-            "role": "assistant",
-            "provider": provider,
-            "model": model,
-            "timestamp": ts,
-            "stopReason": stop_reason,
-            "content": [],
-            "usage": usage,
-        })
-    };
-    let u_std = json!({ "input": 10, "output": 5, "cacheRead": 2, "cacheWrite": 0, "totalTokens": 17, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0.3 } });
-    let u_zero = json!({ "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0.0 } });
-    let turn = vec![
-        mk("test", "one", "stop", 1_793_620_800_000, u_std.clone()),
-        mk("test", "two", "toolUse", 1_793_620_800_000, u_std.clone()),
-        Value::Null,
-        mk("test", "one", "aborted", 1_793_620_800_000, u_zero),
-        mk("ollama", "local", "error", 1_793_620_800_000, u_std.clone()),
-        mk("test", "one", "length", 1_793_707_200_000, Value::Null),
-        mk("test", "one", "stop", 1_793_620_800_000, u_std),
-    ];
-    let prior = json!({
-        "timestamp": 1_793_534_400_000i64,
-        "source": "advisor",
-        "providerId": "p",
-        "providerLabel": "p",
-        "modelId": "m",
-        "modelLabel": "m",
-        "local": false,
-        "status": "failed",
-        "tokens": null,
-        "costStatus": "unavailable"
-    });
-    record_usage_record(batched.path(), &prior, Some("attempt")).await.unwrap();
-    record_usage_record(single.path(), &prior, Some("attempt")).await.unwrap();
-
-    record_usages(batched.path(), "chat", &turn).await.unwrap();
-    for entry in &turn {
-        let _ignored = record_usage(single.path(), "chat", entry, None).await;
-    }
-    let ledger = |d: &std::path::Path| -> Value {
-        serde_json::from_str(&fs::read_to_string(d.join("usage.json")).unwrap()).unwrap()
-    };
-    assert_eq!(ledger(batched.path()), ledger(single.path()));
-    assert_eq!(usage_summary(batched.path()).await.unwrap()["totals"]["requests"], 7);
-    assert_eq!(ledger(batched.path())["accountedAttempts"].as_array().unwrap().len(), 1);
-
-    let empty = temp_dir();
-    record_usages(empty.path(), "chat", &[]).await.unwrap();
-    assert!(!empty.path().join("usage.json").exists());
-}
-
-/// ts: a turn's usage batch survives a transient ledger failure without losing or doubling records
-#[tokio::test]
-async fn turn_usage_batch_survives_transient_ledger_failure_without_losing_or_doubling() {
-    let mk = |model: &str| {
-        json!({
-            "role": "assistant",
-            "provider": "test",
-            "model": model,
-            "timestamp": 1_793_620_800_000i64,
-            "stopReason": "stop",
-            "content": [],
-            "usage": { "input": 10, "output": 5, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 15, "cost": { "total": 0.3 } }
-        })
-    };
-    let turn = vec![mk("one"), mk("two"), mk("three")];
-    let expected = temp_dir();
-    record_usages(expected.path(), "chat", &turn).await.unwrap();
-    let ledger = |d: &std::path::Path| -> Value {
-        serde_json::from_str(&fs::read_to_string(d.join("usage.json")).unwrap()).unwrap()
-    };
-
-    // 1. First read fails -> retried per-record, exact same ledger.
-    let read_fails = temp_dir();
-    let hooks1 = UsageIoHooks::default();
-    hooks1.fail_read_once.store(1, Ordering::SeqCst);
-    record_usages_with_hooks(read_fails.path(), "chat", &turn, Some(hooks1.clone())).await.unwrap();
-    assert!(hooks1.read_calls.load(Ordering::SeqCst) > 1);
-    assert_eq!(ledger(read_fails.path()), ledger(expected.path()));
-
-    // 2. Directory fsync fails after rename -> verified landed, not double-counted.
-    let sync_fails = temp_dir();
-    let hooks2 = UsageIoHooks::default();
-    hooks2.fail_fsync_once.store(1, Ordering::SeqCst);
-    record_usages_with_hooks(sync_fails.path(), "chat", &turn, Some(hooks2.clone())).await.unwrap();
-    assert_eq!(hooks2.fsync_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(ledger(sync_fails.path()), ledger(expected.path()));
-    assert_eq!(usage_summary(sync_fails.path()).await.unwrap()["totals"]["requests"], 3);
-
-    // 3. Fsync fails AND verification read fails -> unverifiable, not retried, no doubling.
-    let unverifiable = temp_dir();
-    let hooks3 = UsageIoHooks::default();
-    hooks3.fail_fsync_once.store(1, Ordering::SeqCst);
-    hooks3.fail_read_on_call.store(2, Ordering::SeqCst);
-    record_usages_with_hooks(unverifiable.path(), "chat", &turn, Some(hooks3.clone())).await.unwrap();
-    assert_eq!(hooks3.read_calls.load(Ordering::SeqCst), 2);
-    assert_eq!(ledger(unverifiable.path()), ledger(expected.path()));
-    assert_eq!(usage_summary(unverifiable.path()).await.unwrap()["totals"]["requests"], 3);
-
-    // 4. Lease release fails after rename -> not retried, no doubling.
-    let rel_fails = temp_dir();
-    let hooks4 = UsageIoHooks::default();
-    hooks4.fail_release_once.store(1, Ordering::SeqCst);
-    record_usages_with_hooks(rel_fails.path(), "chat", &turn, Some(hooks4.clone())).await.unwrap();
-    assert_eq!(hooks4.release_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(ledger(rel_fails.path()), ledger(expected.path()));
-    assert_eq!(usage_summary(rel_fails.path()).await.unwrap()["totals"]["requests"], 3);
 }
 
 /// ts: portable chat import persists user-only conversations and never changes its source
@@ -328,87 +182,6 @@ async fn desktop_v4_import_reads_into_independent_cli_journal() {
     assert_eq!(opened.get_session_name().as_deref(), Some("Desktop chat"));
     assert_eq!(message_text(&opened.build_session_context_messages()[0]["content"]), "From desktop");
     assert_eq!(fs::read(&desktop_journal).unwrap(), before);
-}
-
-/// ts: advisor attempt accounting keeps recording usage past any number of attempts
-#[tokio::test]
-async fn advisor_attempt_accounting_keeps_recording_usage_past_any_number_of_attempts() {
-    let dir = temp_dir();
-    let file = dir.path().join("usage.json");
-    let rec = json!({
-        "timestamp": 1,
-        "source": "advisor",
-        "providerId": "p",
-        "providerLabel": "p",
-        "modelId": "m",
-        "modelLabel": "m",
-        "local": false,
-        "status": "failed",
-        "tokens": null,
-        "costStatus": "unavailable"
-    });
-    record_usage_record(dir.path(), &rec, None).await.unwrap();
-    let seeded: Vec<String> = (0..100_000u64).map(|i| format!("{i:064x}")).collect();
-    let mut doc: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-    doc["accountedAttempts"] = json!(seeded);
-    fs::write(&file, serde_json::to_string(&doc).unwrap()).unwrap();
-
-    record_usage_record(dir.path(), &rec, Some("fresh-attempt")).await.unwrap();
-    record_usage_record(dir.path(), &rec, Some("fresh-attempt")).await.unwrap();
-    record_usage_record(dir.path(), &rec, Some("another-attempt")).await.unwrap();
-    record_usage_record(dir.path(), &rec, Some("another-attempt")).await.unwrap();
-
-    let summary = usage_summary(dir.path()).await.unwrap();
-    assert_eq!(summary["totals"]["requests"], 3);
-    let after: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-    assert!(after["accountedAttempts"].as_array().unwrap().len() < 100_000);
-}
-
-/// ts: failed advisor attempts retain unknown usage and persist idempotently
-#[tokio::test]
-async fn failed_advisor_attempts_retain_unknown_usage_and_persist_idempotently() {
-    let dir = temp_dir();
-    let rec = json!({
-        "source": "advisor",
-        "providerId": "test",
-        "providerLabel": "Test",
-        "modelId": "model",
-        "modelLabel": "Model",
-        "local": false,
-        "status": "failed",
-        "tokens": null,
-        "costStatus": "unavailable"
-    });
-    let (a, b) = tokio::join!(
-        record_usage_record(dir.path(), &rec, Some("attempt-one")),
-        record_usage_record(dir.path(), &rec, Some("attempt-one"))
-    );
-    a.unwrap();
-    b.unwrap();
-    let mut cancelled = rec.clone();
-    cancelled["status"] = json!("cancelled");
-    record_usage_record(dir.path(), &cancelled, Some("attempt-two")).await.unwrap();
-    let completed = json!({
-        "source": "chat",
-        "providerId": "test",
-        "providerLabel": "Test",
-        "modelId": "model",
-        "modelLabel": "Model",
-        "local": false,
-        "status": "completed",
-        "tokens": { "input": 1, "output": 1, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0, "total": 2 },
-        "costStatus": "reported",
-        "costUsd": 0.01
-    });
-    record_usage_record(dir.path(), &completed, None).await.unwrap();
-    record_usage_record(dir.path(), &rec, Some("attempt-one")).await.unwrap();
-
-    let summary = usage_summary(dir.path()).await.unwrap();
-    assert_eq!(summary["totals"]["requests"], 3);
-    assert_eq!(summary["totals"]["failedRequests"], 1);
-    assert_eq!(summary["totals"]["cancelledRequests"], 1);
-    assert_eq!(summary["totals"]["unmeteredRequests"], 2);
-    assert_eq!(summary["totals"]["unpricedHostedRequests"], 2);
 }
 
 /// ts: prompt-cache miss detection agrees with Pi's detectCacheMiss over a mixed session

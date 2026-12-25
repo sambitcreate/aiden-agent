@@ -8,6 +8,7 @@ mod serve_daemon_turns {
     pub mod advisor;
     pub mod compaction;
     pub mod connector_changes;
+    pub mod connector_sign_ins;
     pub mod daemon_turns_core;
     pub mod daemon_turns_hooks_cache;
     pub mod daemon_turns_security;

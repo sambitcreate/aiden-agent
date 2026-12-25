@@ -42,6 +42,46 @@ async fn a_turn_thinks_as_asked_or_as_the_profile_says() {
     f.daemon.stop().await;
 }
 
+/// rust-only: a chat goes on thinking as it last did, whatever the profile says by then, until a turn asks
+/// for another level; one the model lacks for a while comes back with it (`createAgentSession` and
+/// `_recordThinkingLevel` of Pi's coding agent)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_goes_on_thinking_as_it_last_did() {
+    let most = json!({ "reasoning": true, "thinkingLevelMap": { "xhigh": "xhigh" } });
+    let f = DaemonFixture::new(FixtureOptions { model_patch: Some(most), ..Default::default() }).await;
+    let models = f.dir.join("models.json");
+    let has_xhigh = std::fs::read_to_string(&models).unwrap();
+    let lacks_xhigh = has_xhigh.replacen(r#""xhigh""#, r#""minimal""#, 2);
+    assert_ne!(has_xhigh, lacks_xhigh);
+    let turns = [
+        (json!({ "modelThinkingLevels": { "cli-test/test": "high" } }), &has_xhigh, None, Some("high")),
+        (json!({ "defaultThinkingLevel": "minimal" }), &has_xhigh, None, Some("high")),
+        (json!({}), &has_xhigh, Some("xhigh"), Some("xhigh")),
+        (json!({}), &lacks_xhigh, None, Some("high")),
+        (json!({ "defaultThinkingLevel": "low" }), &has_xhigh, None, Some("xhigh")),
+        (json!({}), &has_xhigh, Some("off"), None),
+        (json!({ "defaultThinkingLevel": "high" }), &has_xhigh, None, None),
+    ];
+    for (index, (settings, offered, asked, sent)) in turns.into_iter().enumerate() {
+        atomic_json(&f.dir.join("settings.json"), &settings).unwrap();
+        std::fs::write(&models, offered).unwrap();
+        f.server.push_step(reply("Finished"));
+        let opts = BeginTurnOpts {
+            create: index == 0,
+            stream_id: Some(format!("goes-on-{index}")),
+            thinking_level: asked.map(str::to_owned),
+            ..Default::default()
+        };
+        let _ = begin_turn(&f.daemon, &f.workspace, &f.provider_id, "goes-on", opts).await.unwrap();
+        f.daemon.wait_for_chat_idle("goes-on").await;
+        let request = &f.server.request_bodies()[index];
+        assert_eq!(request.get("reasoning_effort").and_then(Value::as_str), sent, "{index}: {request:?}");
+    }
+    let journal = std::fs::read_to_string(f.daemon.session_path("goes-on")).unwrap();
+    assert_eq!(journal.matches("thinking_level_change").count() / 2, 3, "one record for each change: {journal}");
+    f.daemon.stop().await;
+}
+
 fn drawing(drawn: &Arc<AtomicUsize>) -> VisualDrawing {
     let drawn = Arc::clone(drawn);
     VisualDrawing {

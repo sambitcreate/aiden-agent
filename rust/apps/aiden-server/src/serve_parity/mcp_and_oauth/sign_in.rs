@@ -6,26 +6,30 @@
 use std::path::Path;
 use std::time::Duration;
 
-use aiden_mcp::server::McpServer;
+use aiden_mcp::secrets::is_mcp_field_secret_marker;
+use aiden_mcp::server::{McpServer, mcp_oauth_metadata_url_for_server};
+use aiden_mcp_oauth::client::{DiscoveryOptions, discover_mcp_oauth, refresh_tokens, select_resource};
+use aiden_mcp_oauth::hook::challenge_resource_metadata_url;
+use aiden_mcp_oauth::http::UreqHttp;
 use aiden_mcp_oauth::identity::mcp_oauth_binding_for_server as binding_for_server;
 use aiden_mcp_oauth::session::{
     ClientInformation, McpOAuthSession, OAuthTokens, mcp_oauth_sign_in_state, session_after_token_invalidation,
     session_matches_mcp_binding, session_with_refreshed_mcp_tokens, session_with_saved_mcp_tokens,
+    usable_mcp_client_information,
 };
+use aiden_mcp_oauth::{McpOAuthFailure, explain_mcp_oauth_failure};
 use serde_json::{Value, json};
-use tokio_util::sync::CancellationToken;
 
 use super::super::credentials::{InsightCredentials, with_credential_writer_lease};
-use super::super::state::http_request;
 use super::super::{now_ms, sha256_hex, sj_to_aj};
-use super::{discover_oauth_metadata, resolve_client_secret, validate_oauth_endpoint};
+use super::resolve_client_secret;
 
-/// Where the stored session keeps the address that renews its tokens. Main finds it again instead.
-const TOKEN_ENDPOINT: &str = "tokenEndpoint";
 /// What [`current_sign_in`] tells a person who has to sign in, before the server's id.
 pub(super) const SIGN_IN_FIRST: &str = "Sign in with aiden mcp login";
 /// How long a refresh waits for another process's refresh of the same sign-in.
 const REFRESH_LEASE_WAIT_MS: u64 = 30_000;
+/// How long each request of a refresh may take.
+const REFRESH_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn text<'v>(server: &'v Value, key: &str) -> Option<&'v str> {
     server.get(key).and_then(Value::as_str)
@@ -121,7 +125,6 @@ pub(super) fn incarnation(session: &McpOAuthSession) -> String {
 pub(super) async fn save_sign_in(
     agent_dir: &Path,
     server: &Value,
-    token_endpoint: &str,
     client: ClientInformation,
     answer: &[u8],
 ) -> Result<(), String> {
@@ -129,7 +132,6 @@ pub(super) async fn save_sign_in(
     let mut session = McpOAuthSession::bound(binding.as_str());
     session.client_information = Some(client);
     session.grant_id = Some(uuid::Uuid::new_v4().to_string());
-    session.extra.insert(TOKEN_ENDPOINT, aiden_json::Value::from(token_endpoint));
     let session = session_with_saved_mcp_tokens(&session, &binding, &tokens(answer)?, None, now_ms() as f64);
     InsightCredentials::new(agent_dir).write(&mcp_credential_id(server), &session.to_json_text()).await?;
     delete_shared_sign_in(agent_dir, server).await
@@ -145,11 +147,16 @@ fn tokens(answer: &[u8]) -> Result<OAuthTokens, String> {
 
 /// Renews the tokens of `server` after it refused `refused`, once across all `aiden` processes: one
 /// that waited finds the tokens the other saved. A sign-in or sign-out meanwhile is left alone.
+/// `challenge` is the `www-authenticate` header of the refusal.
+///
+/// # Errors
+/// Returns [`SIGN_IN_FIRST`] when only a person can help. After any other error the sign-in is as
+/// it was, and its token may still be good.
 pub(super) async fn refresh_sign_in(
     agent_dir: &Path,
     server: &Value,
     refused: &str,
-    cancel: &CancellationToken,
+    challenge: Option<&str>,
 ) -> Result<(), String> {
     let credential_id = mcp_credential_id(server);
     let lease = agent_dir.join("credentials").join(format!("{credential_id}-refresh"));
@@ -161,57 +168,36 @@ pub(super) async fn refresh_sign_in(
         }
         let refresh_token =
             current.refresh_token.filter(|token| !token.is_empty()).ok_or_else(|| sign_in_first(server))?;
-        let token_endpoint = match session.extra.get(TOKEN_ENDPOINT).and_then(aiden_json::Value::as_str) {
-            Some(endpoint) => endpoint.to_owned(),
-            None => discover_oauth_metadata(server, cancel)
-                .await?
-                .get("token_endpoint")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "Missing token_endpoint.".to_owned())?
-                .to_owned(),
+        let client = match configured_client(agent_dir, server).await? {
+            Some(client) => client,
+            None => match usable_mcp_client_information(session.client_information.as_ref(), now_ms() as f64) {
+                Some(client) => client,
+                // The secret of the registration has ended: only a sign-in registers again.
+                None if session.client_information.is_some() => {
+                    return end_sign_in(agent_dir, server, &session, false).await;
+                }
+                // Nobody to renew them for: nothing is sent, and nothing is lost.
+                None => return Err(sign_in_first(server)),
+            },
         };
-        let _ = validate_oauth_endpoint(&token_endpoint, "token_endpoint")?;
-        let client = session.client_information.clone().unwrap_or_default();
-        let client_secret = resolve_client_secret(agent_dir, server).await?.or(client.client_secret);
-        let mut fields = vec![
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh_token.as_str()),
-            ("client_id", client.client_id.as_str()),
-        ];
-        fields.extend(client_secret.as_deref().map(|secret| ("client_secret", secret)));
-        let form = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish();
-        let response = http_request(
-            "POST",
-            &token_endpoint,
-            &[("content-type".to_owned(), "application/x-www-form-urlencoded".to_owned())],
-            form.into_bytes(),
-            Duration::from_secs(15),
-            false,
-            cancel,
-        )
-        .await?;
-        let named = serde_json::from_slice::<Value>(&response.body).unwrap_or_default();
-        let dead = matches!(text(&named, "error"), Some("invalid_grant" | "invalid_client" | "unauthorized_client"));
-        if !dead && matches!(response.status, 408 | 429 | 500..) {
-            return Err(format!("OAuth refresh failed (HTTP {}).", response.status));
-        }
-        if !(200..300).contains(&response.status) {
-            // The authorization server refused the sign-in: only a new one helps.
-            let refused = session.observed_tokens();
-            InsightCredentials::new(agent_dir)
-                .update(&credential_id, move |stored| {
-                    let stored = stored?;
-                    let next = McpOAuthSession::from_json_text(stored).ok().and_then(|session| {
-                        session_after_token_invalidation(&session, refused.as_ref(), now_ms() as f64)
-                    });
-                    Some(next.map_or_else(|| stored.to_owned(), |session| session.to_json_text()))
-                })
-                .await?;
-            return Err(sign_in_first(server));
-        }
-        let mut renewed = tokens(&response.body)?;
-        // An answer without a new refresh token keeps the old one in use.
+        let renewal = Renewal {
+            server: McpServer::from_value(&sj_to_aj(server)),
+            resource_metadata_url: challenge.and_then(challenge_resource_metadata_url),
+            client,
+            refresh_token: refresh_token.clone(),
+        };
+        let answer = tokio::task::spawn_blocking(move || renewal.send()).await.map_err(|error| error.to_string())?;
+        let mut renewed = match answer {
+            Ok(renewed) => renewed,
+            Err(failure) if failure.ends_sign_in() => {
+                let client_ended = matches!(failure.code(), Some("invalid_client" | "unauthorized_client"));
+                return end_sign_in(agent_dir, server, &session, client_ended).await;
+            }
+            Err(failure) => return Err(explain_mcp_oauth_failure(&failure).message),
+        };
+        // An answer without a new refresh token, or without a scope, keeps the old one in use.
         renewed.refresh_token = renewed.refresh_token.or(Some(refresh_token));
+        renewed.scope = renewed.scope.or(current.scope);
         let observed = session.observed_tokens();
         InsightCredentials::new(agent_dir)
             .update(&credential_id, move |stored| {
@@ -228,6 +214,82 @@ pub(super) async fn refresh_sign_in(
             .await
     })
     .await
+}
+
+/// The client `server` names itself, which a session never stores (`configuredClient`).
+async fn configured_client(agent_dir: &Path, server: &Value) -> Result<Option<ClientInformation>, String> {
+    let Some(id) = text(server, "oauthClientId").map(str::trim).filter(|id| !id.is_empty()) else { return Ok(None) };
+    let client_secret = resolve_client_secret(agent_dir, server).await?;
+    Ok(Some(ClientInformation { client_secret, ..ClientInformation::new(id) }))
+}
+
+/// Deletes the tokens of `ended`, and with `client_ended` its registration too, then asks for a new
+/// sign-in. One that was stored meanwhile stays and is used (`invalidateCredentials`).
+async fn end_sign_in(
+    agent_dir: &Path,
+    server: &Value,
+    ended: &McpOAuthSession,
+    client_ended: bool,
+) -> Result<(), String> {
+    let ended = ended.observed_tokens();
+    InsightCredentials::new(agent_dir)
+        .update(&mcp_credential_id(server), move |stored| {
+            let stored = stored?;
+            let next = McpOAuthSession::from_json_text(stored)
+                .ok()
+                .and_then(|session| session_after_token_invalidation(&session, ended.as_ref(), now_ms() as f64));
+            let Some(mut next) = next else { return Some(stored.to_owned()) };
+            if client_ended {
+                next.client_information = None;
+                next.code_verifier = None;
+                next.rejected_refresh = None;
+            }
+            Some(next.to_json_text())
+        })
+        .await?;
+    current_sign_in(agent_dir, server).await.map(|_| ())
+}
+
+/// One refresh, as Pi's `runFlow` sends it.
+struct Renewal {
+    server: McpServer,
+    resource_metadata_url: Option<String>,
+    client: ClientInformation,
+    refresh_token: String,
+}
+
+impl Renewal {
+    /// Finds the authorization server and asks it for new tokens. Blocks.
+    fn send(&self) -> Result<OAuthTokens, McpOAuthFailure> {
+        let service_url = self.server.url.as_deref().unwrap_or_default();
+        let mut service_headers = self.server.headers.clone();
+        service_headers.retain(|_, value| !is_mcp_field_secret_marker(value));
+        let http = UreqHttp::with_service_headers(service_url, service_headers.clone())?;
+        let found = discover_mcp_oauth(
+            &http,
+            &DiscoveryOptions {
+                service_url,
+                service_headers,
+                metadata_url: mcp_oauth_metadata_url_for_server(&self.server).map_err(McpOAuthFailure::plain)?,
+                resource_metadata_url: self.resource_metadata_url.clone(),
+                timeout: REFRESH_REQUEST_TIMEOUT,
+                is_current: None,
+            },
+        )?;
+        let metadata = found
+            .authorization_server_metadata
+            .ok_or_else(|| McpOAuthFailure::plain("The authorization server describes no token endpoint."))?;
+        let resource = select_resource(service_url, found.resource_metadata.as_ref())?;
+        refresh_tokens(
+            &http,
+            &metadata.token_endpoint,
+            &self.client,
+            &metadata.token_endpoint_auth_methods(),
+            &self.refresh_token,
+            resource.as_deref(),
+            REFRESH_REQUEST_TIMEOUT,
+        )
+    }
 }
 
 /// What a Bot's permission for `server` stands on (`mcpCredentialSignature`): its connection and its

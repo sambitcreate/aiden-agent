@@ -604,6 +604,7 @@ impl McpOAuthProvider {
             service_url: url,
             service_headers: server.headers.clone(),
             metadata_url,
+            resource_metadata_url: None,
             timeout: Duration::from_secs(30),
             is_current: Some(&is_current),
         };
@@ -784,7 +785,7 @@ impl McpOAuthProvider {
             &client,
             &metadata.token_endpoint_auth_methods(),
             &refresh_token,
-            &resource,
+            Some(&resource),
             Duration::from_secs(30),
         );
         let tokens = match result {
