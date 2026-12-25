@@ -5,8 +5,7 @@ use std::fs::{self, File};
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 
 use aiden_design_canvas::design_md::component_refs::ComponentRefWatchTarget;
 use aiden_design_canvas::design_md::locate::{DesignMdSource, OverrideWait};
@@ -16,11 +15,14 @@ use aiden_design_canvas::design_md::watcher::{
     DesignMdWatchLocation, DesignMdWatcher, DesignMdWatcherDeps, DesignSystemChanged, FolderIdentity, LocateWatchFn,
     MacOpenDirFn, PinFolderFn, RefTargetsFn, SleepFn, WatchErrorListener, WatchEventListener, WatchFn, WatchHandle,
     WatchPlatform, WatchSetResult, WatchedFolderPin, WatchedFolderPinAnswer, design_md_watch_location, linux_pin,
-    mac_pin_folder, native_notify_watch,
+    mac_pin_folder,
 };
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::sync::{Notify, oneshot};
+
+#[path = "watcher/closing.rs"]
+mod closing;
 
 #[derive(Clone, Default)]
 struct MockClock {
@@ -1701,25 +1703,11 @@ async fn design_md_watch_location_maps_locate_answer() {
 /// The cap of 64 folders is filled, 8 of them with `apps/a`'s component folders (`apps/a/r0` first); opening `apps/b`
 /// evicts some of those.
 async fn harness_at_the_folder_cap(watch: Option<WatchFn>) -> (TempDir, Harness) {
-    let mut cap_tree: Vec<(String, Entry)> =
-        vec![("apps/a/DESIGN.md".to_owned(), f(DOC)), ("apps/b/DESIGN.md".to_owned(), f(DOC))];
-    for i in 0..8 {
-        cap_tree.push((format!("apps/a/r{i}/x"), f("")));
-    }
-    for i in 0..58 {
-        cap_tree.push((format!("apps/p{i}/DESIGN.md"), f(DOC)));
-    }
-    let cap_refs: Vec<(&str, Entry)> = cap_tree
-        .iter()
-        .map(|(k, v)| {
-            let e = match v {
-                Entry::File(s) => f(s),
-                Entry::Dir => dir(),
-                Entry::Symlink(t) => link(t),
-            };
-            (k.as_str(), e)
-        })
-        .collect();
+    let mut cap_tree: Vec<(String, &str)> =
+        vec![("apps/a/DESIGN.md".to_owned(), DOC), ("apps/b/DESIGN.md".to_owned(), DOC)];
+    cap_tree.extend((0..8).map(|i| (format!("apps/a/r{i}/x"), "")));
+    cap_tree.extend((0..58).map(|i| (format!("apps/p{i}/DESIGN.md"), DOC)));
+    let cap_refs: Vec<(&str, Entry)> = cap_tree.iter().map(|(path, text)| (path.as_str(), f(text))).collect();
     let (guard, ws_cap) = workspace(&cap_refs);
 
     let filler_locates: Arc<Vec<String>> = Arc::new((0..55).map(|i| format!("apps/p{i}")).collect());
@@ -2093,128 +2081,4 @@ fn d14_confined_folder_allows_250_char_path_and_refuses_drive_prefix() {
     // Windows drive-letter prefix refused as shape.
     let drive = confined_folder(&real_ws, "C:foo").expect_err("drive prefix refused");
     assert_eq!(drive.refused, "shape");
-}
-
-#[derive(Default)]
-struct Gate {
-    open: Mutex<bool>,
-    changed: Condvar,
-}
-
-impl Gate {
-    fn open(&self) {
-        *self.open.lock().expect("lock") = true;
-        self.changed.notify_all();
-    }
-
-    fn wait(&self) -> bool {
-        let open = self.open.lock().expect("lock");
-        *self.changed.wait_timeout_while(open, Duration::from_secs(20), |open| !*open).expect("lock").0
-    }
-}
-
-/// An event of a real OS watch that goes for the watcher's lock at the moment the watcher closes that watch.
-#[derive(Default)]
-struct EventAtTheLock {
-    arrived: Gate,
-    closing: Gate,
-    passed: Gate,
-}
-
-struct ClosingLetsTheEventGo {
-    inner: Arc<dyn WatchHandle>,
-    event: Arc<EventAtTheLock>,
-}
-
-impl WatchHandle for ClosingLetsTheEventGo {
-    fn close(&self) {
-        self.event.closing.open();
-        self.inner.close();
-    }
-
-    fn on_error(&self, listener: WatchErrorListener) {
-        self.inner.on_error(listener);
-    }
-}
-
-/// `folder` gets a real OS watch that holds its events until it is closed, every other folder a fake one.
-fn watch_with_an_event_at_the_lock(folder: &'static str, event: &Arc<EventAtTheLock>) -> WatchFn {
-    let others = FakeWatch::new(None).watch_fn;
-    let event = Arc::clone(event);
-    Arc::new(move |target, listener| {
-        let real = fs::canonicalize(target).expect("watched folder");
-        if !real.ends_with(folder) {
-            return others(target, listener);
-        }
-        let held = Arc::clone(&event);
-        let inner = native_notify_watch(
-            target,
-            Arc::new(move |kind, name| {
-                held.arrived.open();
-                held.closing.wait();
-                listener(kind, name);
-                held.passed.open();
-            }),
-        )?;
-        Ok(Arc::new(ClosingLetsTheEventGo { inner, event: Arc::clone(&event) }) as Arc<dyn WatchHandle>)
-    })
-}
-
-/// Runs `close` on a thread of its own, so that a close that waits for the event fails the test and does not hang it.
-fn returns_although_an_event_waits(event: &EventAtTheLock, close: impl FnOnce() + Send + 'static) {
-    assert!(event.arrived.wait(), "the write must reach the watch");
-    let (done, returned) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        close();
-        done.send(()).ok();
-    });
-    returned.recv_timeout(Duration::from_secs(20)).expect("closing a watch must not wait for its event");
-    assert!(event.passed.wait(), "the event must get the lock in the end");
-}
-
-#[tokio::test]
-async fn closing_a_watch_does_not_wait_for_an_event_that_wants_the_same_lock() {
-    type Close = fn(&DesignMdWatcher);
-    let closes: [Close; 3] = [
-        |watcher| watcher.close_all(),
-        |watcher| watcher.clear_chat("chat-1"),
-        |watcher| watcher.forget_workspace("ws-1"),
-    ];
-    for close in closes {
-        let (_g, ws) = workspace(&[("apps/a/DESIGN.md", f(DOC))]);
-        let event = Arc::new(EventAtTheLock::default());
-        let watch = Some(watch_with_an_event_at_the_lock("apps/a", &event));
-        let h = harness(&ws, HarnessOverrides { watch, ..Default::default() });
-        let opened = h.watcher.set("chat-1", "ws-1", 1, &["apps/a"]).await;
-        assert_eq!(opened, WatchSetResult { failed: vec![] });
-
-        fs::write(ws.join("apps/a/DESIGN.md"), format!("{DOC}\nchanged\n")).expect("write");
-        let watcher = h.watcher.clone();
-        returns_although_an_event_waits(&event, move || close(&watcher));
-
-        assert!(h.clock.inner.lock().expect("lock").timers.is_empty(), "a late event must not start a reload");
-        assert_eq!(h.events(), vec![]);
-        // The same folder can be watched again.
-        let opened = h.watcher.set("chat-1", "ws-1", 2, &["apps/a"]).await;
-        assert_eq!(opened, WatchSetResult { failed: vec![] });
-        h.watcher.close_all();
-    }
-}
-
-#[tokio::test]
-async fn evicting_a_watch_does_not_wait_for_an_event_that_wants_the_same_lock() {
-    let event = Arc::new(EventAtTheLock::default());
-    let (_g, h) = harness_at_the_folder_cap(Some(watch_with_an_event_at_the_lock("apps/a/r0", &event))).await;
-
-    fs::write(h.ws.join("apps/a/r0/C0.canvas.tsx"), "changed").expect("write");
-    let watcher = h.watcher.clone();
-    returns_although_an_event_waits(&event, move || {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-        let opened = runtime.block_on(watcher.set("chat-b", "ws-1", 1, &["apps/b"]));
-        assert_eq!(opened, WatchSetResult { failed: vec![] });
-    });
-
-    assert!(h.clock.inner.lock().expect("lock").timers.is_empty(), "an evicted folder must not start a reload");
-    assert_eq!(h.events(), vec![]);
-    h.watcher.close_all();
 }

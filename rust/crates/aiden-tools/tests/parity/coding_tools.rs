@@ -1580,8 +1580,7 @@ fn run_command_keeps_a_refused_handoffs_output_flowing_and_still_shows_the_refus
     let groups = Arc::new(std::sync::Mutex::new(Vec::<i32>::new()));
     let _guard = GroupGuard(Arc::clone(&groups));
     let handed = Arc::new(std::sync::Mutex::new(None::<LeftoverOutput>));
-    fs::write(root.join("server.sh"), "echo 'server up'; while [ -e \"$0\" ]; do sleep 0.04; echo tick; done\n")
-        .unwrap();
+    fs::write(root.join("server.sh"), "echo 'server up'; while [ -e $0 ]; do sleep 0.04; echo tick; done\n").unwrap();
     // A chat at its job limit: nothing reads the output, only a note comes back.
     let tools = leftover_tools(&root, "job_refused0", {
         let (groups, handed) = (Arc::clone(&groups), Arc::clone(&handed));
