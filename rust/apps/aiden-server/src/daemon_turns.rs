@@ -4345,6 +4345,8 @@ pub struct DaemonChats {
     streaming_warmers: Arc<Mutex<HashMap<String, StreamingWarmerHandle>>>,
     /// Shutdown cancellation token shared by all background warmers.
     warmers_shutdown: CancellationToken,
+    /// Set once [`Self::stop`] has ended everything.
+    stopped: tokio::sync::OnceCell<()>,
     /// Optional constructor-injected warmer delay override for deterministic tests.
     warming_delay_override: Option<Duration>,
     /// Optional Bot runtime.
@@ -4472,6 +4474,7 @@ impl DaemonChats {
             idle_warmers: Arc::default(),
             streaming_warmers: Arc::default(),
             warmers_shutdown: CancellationToken::new(),
+            stopped: tokio::sync::OnceCell::new(),
             warming_delay_override: options.warming_delay_override,
             bots: Arc::default(),
             hook_service: Arc::default(),
@@ -5035,8 +5038,13 @@ impl DaemonChats {
     }
 
     /// Closes intake before the first await, cancels every background warmer and active chat with
-    /// `application_shutdown`, and waits for all held chats to settle (`daemon.stop()`).
+    /// `application_shutdown`, and waits for all held chats to settle (`daemon.stop()`). The server
+    /// and its Remote side both ask for it: the second one waits for the same stop.
     pub async fn stop(&self) {
+        self.stopped.get_or_init(|| self.end_everything()).await;
+    }
+
+    async fn end_everything(&self) {
         self.warmers_shutdown.cancel();
         for (_, h) in lock(&self.idle_warmers).drain() {
             h.cancel.cancel();

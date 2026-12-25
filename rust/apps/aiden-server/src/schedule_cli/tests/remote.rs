@@ -1,6 +1,7 @@
 //! What a paired phone may do with this server's scheduled tasks and settings.
 
 use aiden_core::EnvSnapshot;
+use aiden_remote_host::operations::ProfileOperations;
 use aiden_remote_host::ports::SchedulesPort;
 use aiden_schedule::settings::scheduled_settings_value;
 
@@ -8,6 +9,8 @@ use super::*;
 use crate::serve_startup::{CliWorkspaceRuntime, build_cli_remote_schedule_port};
 
 fn phone(dir: &Path, server: &Arc<CliScheduler>) -> Arc<dyn SchedulesPort> {
+    let operations =
+        ProfileOperations::server(dir, Arc::new(SystemClock::new()), Arc::new(aiden_remote_crypto::OsRandom));
     build_cli_remote_schedule_port(
         Arc::clone(server),
         Arc::new(CliWorkspaceRuntime::offline(dir.to_path_buf())),
@@ -15,6 +18,7 @@ fn phone(dir: &Path, server: &Arc<CliScheduler>) -> Arc<dyn SchedulesPort> {
         EnvSnapshot::default(),
         Arc::new(|| SystemClock::new().now_ms()),
         Arc::new(|| {}),
+        &operations.open_or_refuse(),
     )
 }
 
