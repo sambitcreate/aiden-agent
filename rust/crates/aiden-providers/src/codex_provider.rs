@@ -886,15 +886,24 @@ impl CodexProviderService {
         Ok((model_id.to_owned(), level))
     }
 
+    /// The model of a request whose sign-in is only prepared as it is sent
+    /// ([`Self::stream_simple`]), where Stop reaches it.
+    ///
+    /// # Errors
+    /// Codex no longer has the model.
+    pub fn runtime_model(&self, id: &str) -> Result<Model, CodexRuntimeError> {
+        self.model(id).ok_or(CodexRuntimeError {
+            code: CodexRuntimeErrorCode::ModelUnavailable,
+            message: "That Codex model is no longer available. Choose another model and try again.",
+        })
+    }
+
     /// `prepareRuntimeModel()`: checks the choice and the sign-in before a turn starts.
     ///
     /// # Errors
     /// What to tell the person.
     pub fn prepare_runtime_model(&self, id: &str, signal: Option<&CancelToken>) -> Result<Model, CodexRuntimeError> {
-        let model = self.model(id).ok_or(CodexRuntimeError {
-            code: CodexRuntimeErrorCode::ModelUnavailable,
-            message: "That Codex model is no longer available. Choose another model and try again.",
-        })?;
+        let model = self.runtime_model(id)?;
         match self.prepare_auth(&model, signal) {
             Ok(_) => Ok(model),
             Err(Failure::Runtime(error)) => Err(error),

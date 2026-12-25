@@ -7,6 +7,7 @@
 //! Pi quotes the whole answer, which can hold a token; these never do.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use aiden_core::{Clock, EnvSnapshot, SystemClock};
 use aiden_json::{Object, Value};
@@ -46,6 +47,8 @@ pub struct ProviderOAuth {
     pub now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
     /// Waits between device-code checks and refresh attempts.
     pub pause: Arc<Pause>,
+    /// What one refresh may take, retries included.
+    pub refresh_limit: Duration,
     /// Asked only when a sign-in needs it.
     pub device_id: Arc<DeviceId>,
     kimi_host: String,
@@ -90,6 +93,7 @@ impl ProviderOAuth {
             callback_port: None,
             now_ms: Arc::new(|| SystemClock::new().now_ms()),
             pause: Arc::new(shared::pause),
+            refresh_limit: shared::REFRESH_LIMIT,
             device_id,
             kimi_host: kimi_coding::host(env),
         }
@@ -113,23 +117,23 @@ impl ProviderOAuth {
         }
     }
 
-    /// `auth.oauth.refresh()`.
+    /// `auth.oauth.refresh()`. It ends by itself after [`Self::refresh_limit`]; nobody can cancel
+    /// it, since the provider may already have replaced the refresh token.
     ///
     /// # Errors
     /// The provider could not be reached or refused, or it has no account sign-in.
     pub fn refresh(&self, provider_id: &str, credential: &Credential) -> Result<Credential, PiError> {
-        let signal = CancelToken::new();
-        match provider_id {
-            "anthropic" => self.refresh_anthropic(credential, &signal),
-            "github-copilot" => self.refresh_github_copilot(credential, &signal),
-            "kimi-coding" => self.refresh_kimi_coding(credential, &signal),
-            "meta" => self.mint_meta_key(text(credential, "refresh"), &signal),
-            "openai" => self.refresh_openai_chatgpt(credential, &signal),
+        shared::within(self.refresh_limit, |signal| match provider_id {
+            "anthropic" => self.refresh_anthropic(credential, signal),
+            "github-copilot" => self.refresh_github_copilot(credential, signal),
+            "kimi-coding" => self.refresh_kimi_coding(credential, signal),
+            "meta" => self.mint_meta_key(text(credential, "refresh"), signal),
+            "openai" => self.refresh_openai_chatgpt(credential, signal),
             "openrouter" => Ok(credential.clone()),
-            "radius" => self.refresh_radius(credential, &signal),
-            "xai" => self.refresh_xai(credential, &signal),
+            "radius" => self.refresh_radius(credential, signal),
+            "xai" => self.refresh_xai(credential, signal),
             _ => Err(AuthFailure::new("This provider does not offer an account sign-in.")),
-        }
+        })
         .map_err(|failure| PiError::named(&failure.name, failure.message))
     }
 

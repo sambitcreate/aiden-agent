@@ -25,6 +25,8 @@ use aiden_testkit::net::{FakeHttp, Response};
 
 #[path = "runtime/codex.rs"]
 mod codex;
+#[path = "runtime/lazy_stream.rs"]
+mod lazy_stream;
 #[path = "runtime/pi_messages.rs"]
 mod pi_messages;
 

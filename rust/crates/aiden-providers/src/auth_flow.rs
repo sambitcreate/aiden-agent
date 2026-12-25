@@ -331,6 +331,12 @@ pub trait AuthBackend: LogoutBackend {
     /// # Errors
     /// When it was not stored.
     fn commit_credential(&self, credential: Value) -> Result<Option<String>, AuthFailure>;
+    /// What follows a stored credential, such as reading the account's models; `Some` is a warning.
+    /// It ends early when `signal` aborts: the app is quitting, and does not wait for it.
+    fn after_commit(&self, signal: &CancelToken) -> Option<String> {
+        let _ = signal;
+        None
+    }
 }
 
 /// Removes an invalidation listener.
@@ -449,6 +455,8 @@ struct Session {
     backend: Arc<dyn AuthBackend>,
     owner: Arc<dyn AuthOwner>,
     cancel: CancelToken,
+    /// Ends what follows the stored credential.
+    follow_up: CancelToken,
     wake: Mutex<Sender<Wake>>,
     state: Mutex<SessionState>,
 }
@@ -525,6 +533,8 @@ impl Session {
 #[derive(Default)]
 struct FlowState {
     active: Option<Arc<Session>>,
+    /// The active sign-in's credential is stored.
+    saved: bool,
     logging_out: bool,
     disposed: bool,
 }
@@ -592,6 +602,7 @@ impl AuthFlowCoordinator {
             backend,
             owner,
             cancel: CancelToken::new(),
+            follow_up: CancelToken::new(),
             wake: Mutex::new(wake),
             state: Mutex::default(),
         });
@@ -617,6 +628,7 @@ impl AuthFlowCoordinator {
                 }));
             }
             state.active = Some(Arc::clone(&session));
+            state.saved = false;
         }
         let invalidated = Arc::downgrade(&session);
         let remove = session.owner.on_invalidated(Box::new(move || {
@@ -714,7 +726,7 @@ impl AuthFlowCoordinator {
     }
 
     /// Cancels the sign-in silently and refuses new ones; waits for a save, a cancelled login's
-    /// cleanup or a sign-out that is still running.
+    /// cleanup or a sign-out that is still running, but not for what follows a save.
     pub fn shutdown(&self) {
         let flow = &self.0;
         let active = {
@@ -724,10 +736,11 @@ impl AuthFlowCoordinator {
         };
         if let Some(session) = active {
             lock(&session.state).suppressed = true;
+            session.follow_up.abort();
             session.abort();
         }
         let mut state = lock(&flow.state);
-        while state.active.is_some() || state.logging_out {
+        while state.active.is_some() && !state.saved || state.logging_out {
             state = flow.settled.wait(state).unwrap_or_else(PoisonError::into_inner);
         }
     }
@@ -804,7 +817,11 @@ impl Flow {
             state.committing
         };
         let stored = match outcome {
-            Ok(credential) if committing => session.backend.commit_credential(credential),
+            Ok(credential) if committing => session.backend.commit_credential(credential).map(|warning| {
+                lock(&self.state).saved = true;
+                self.settled.notify_all();
+                warning.or_else(|| session.backend.after_commit(&session.follow_up))
+            }),
             Ok(_) => {
                 session.send_stopped();
                 return;

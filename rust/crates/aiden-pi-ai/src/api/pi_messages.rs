@@ -8,7 +8,7 @@ use aiden_json::{Object, Value, json};
 
 use super::{Headers, HttpRequest, ProtocolStream, body_text, default_user_agent, error_event};
 use crate::error::{RequestFailure, truncate_error_text};
-use crate::event::{AssistantMessageEvent, tool_call_block};
+use crate::event::{AssistantMessageEvent, MAX_CONTENT_BLOCKS, tool_call_block};
 use crate::sse::SseFrame;
 use crate::streaming_json::ToolCallArgumentsStream;
 use crate::transcript::normalize_context;
@@ -95,8 +95,8 @@ impl Parser {
         let blocks = self.output.content.len();
         let given = event.get("contentIndex");
         let index = given.and_then(Value::as_f64).filter(|index| index.fract() == 0.0 && *index >= 0.0);
-        let limit = if kind.ends_with("_start") { blocks as f64 } else { blocks as f64 - 1.0 };
-        index.filter(|index| *index <= limit).map(|index| index as usize).ok_or_else(|| {
+        let end = if kind.ends_with("_start") { (blocks + 1).min(MAX_CONTENT_BLOCKS) } else { blocks };
+        index.filter(|index| *index < end as f64).map(|index| index as usize).ok_or_else(|| {
             let given = given.map_or_else(|| "undefined".to_owned(), aiden_json::to_string);
             format!("Invalid contentIndex {given} in pi-messages {kind} event")
         })
@@ -156,8 +156,10 @@ impl ProtocolStream for Parser {
         }
         let event = aiden_json::parse(data).map_err(|error| error.to_string())?;
         let kind = text(&event, "type").unwrap_or_default();
-        let content_index =
-            if event.get("contentIndex").is_some() { self.content_index(&event, kind)? } else { usize::MAX };
+        let block_event =
+            matches!(kind.split_once('_'), Some(("text" | "thinking" | "toolcall", "start" | "delta" | "end")));
+        let named = block_event || event.get("contentIndex").is_some();
+        let content_index = if named { self.content_index(&event, kind)? } else { 0 };
         let delta = || owned(&event, "delta").unwrap_or_default();
         let content = || owned(&event, "content").unwrap_or_default();
         match kind {

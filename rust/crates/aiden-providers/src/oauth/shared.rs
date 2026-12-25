@@ -14,6 +14,10 @@ use crate::http::{FetchError, FetchRequest, FetchResponse, HttpFetch};
 use crate::pi_remote_catalog::CancelToken;
 
 pub(crate) const LOGIN_CANCELLED: &str = "Login cancelled";
+const TIMED_OUT: &str = "The request timed out.";
+/// `refreshStoredOAuthCredential`'s `AbortSignal.timeout`: what one whole refresh may take, with
+/// its retries and the pauses between them.
+pub(crate) const REFRESH_LIMIT: Duration = Duration::from_secs(15);
 /// How often a wait looks at its signal.
 pub(crate) const SIGNAL_POLL: Duration = Duration::from_millis(10);
 
@@ -130,27 +134,66 @@ pub(crate) fn positive(json: &Value, name: &str) -> Option<f64> {
     json.get(name).and_then(Value::as_f64).filter(|number| number.is_finite() && *number > 0.0)
 }
 
-/// `": code"` for the short error code an OAuth server answered with. Its other text stays out of
-/// every message: a server may repeat the token or code it was sent (Pi quotes the whole body).
+/// The error codes a message may show: OAuth 2.0 (RFC 6749, 5.2 and 4.1.2.1), the device flow
+/// (RFC 8628, 3.5) and GitHub's own for its device flow.
+const KNOWN_ERROR_CODES: [&str; 20] = [
+    "access_denied",
+    "authorization_pending",
+    "bad_refresh_token",
+    "bad_verification_code",
+    "device_flow_disabled",
+    "expired_token",
+    "incorrect_client_credentials",
+    "incorrect_device_code",
+    "invalid_client",
+    "invalid_grant",
+    "invalid_request",
+    "invalid_scope",
+    "invalid_token",
+    "server_error",
+    "slow_down",
+    "temporarily_unavailable",
+    "token_expired",
+    "unauthorized_client",
+    "unsupported_grant_type",
+    "unsupported_response_type",
+];
+
+/// `": code"` for the error code an OAuth server answered with, when it is one the standards or
+/// GitHub name. Anything else stays out of every message: a server may repeat the token or code it
+/// was sent (Pi quotes the whole body).
 pub(crate) fn error_code(json: &Value) -> String {
     let code = match json.get("error") {
         Some(Value::Object(error)) => error.get("code").and_then(Value::as_str),
         other => other.and_then(Value::as_str),
     };
-    let short = |code: &&str| {
-        (1..=48).contains(&code.len())
-            && code.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-.".contains(&byte))
-            && !code.contains("sk-")
-    };
-    code.filter(short).map(|code| format!(": {code}")).unwrap_or_default()
+    code.filter(|code| KNOWN_ERROR_CODES.contains(code)).map(|code| format!(": {code}")).unwrap_or_default()
 }
 
 /// What `fetch` throws. The transport's detail stays out of the message like Node's.
 pub(crate) fn fetch_failure(error: &FetchError) -> AuthFailure {
     match error {
-        FetchError::Timeout => AuthFailure::new("The request timed out."),
+        FetchError::Timeout => AuthFailure::new(TIMED_OUT),
         _ => AuthFailure::named("TypeError", "fetch failed"),
     }
+}
+
+/// `AbortSignal.timeout(limit)`: runs `work` with a signal that aborts when the time is up.
+pub(crate) fn within<T>(
+    limit: Duration,
+    work: impl FnOnce(&CancelToken) -> Result<T, AuthFailure>,
+) -> Result<T, AuthFailure> {
+    let signal = CancelToken::new();
+    let alarm = signal.clone();
+    let (working, finished) = channel::<()>();
+    std::thread::spawn(move || {
+        if finished.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
+            alarm.abort();
+        }
+    });
+    let result = work(&signal);
+    drop(working);
+    result.map_err(|failure| if signal.is_aborted() { AuthFailure::new(TIMED_OUT) } else { failure })
 }
 
 /// Runs a request that ends with the sign-in: a cancelled one stops waiting at once

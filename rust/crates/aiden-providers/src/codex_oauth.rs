@@ -18,8 +18,8 @@ use crate::http::{FetchResponse, HttpFetch, UreqFetch};
 use crate::oauth::callback::{Arrived, CallbackOptions, CallbackWait};
 use crate::oauth::device_code::{DevicePolling, Poll, poll_device_code};
 use crate::oauth::shared::{
-    Pause, base64_url, callback_host, fetch_failure, filled, form_request, json_request, ok, parse_authorization_input,
-    pause, random_bytes, read_json, send,
+    Pause, REFRESH_LIMIT, base64_url, callback_host, filled, form_request, json_request, ok, parse_authorization_input,
+    pause, random_bytes, read_json, send, within,
 };
 use crate::pi_remote_catalog::{CancelToken, Credential, OAuthAuth, PiError};
 
@@ -148,9 +148,9 @@ impl CodexOAuth {
     pub fn refresh(&self, credential: &Credential) -> Result<Credential, PiError> {
         let refresh = credential.get("refresh").and_then(Value::as_str).unwrap_or_default();
         let form = [("grant_type", "refresh_token"), ("refresh_token", refresh), ("client_id", CLIENT_ID)];
-        let response = self.http.fetch(&form_request(&self.endpoints.token, &form)).map_err(|error| {
-            PiError::new(format!("OpenAI Codex token refresh error: {}", fetch_failure(&error).message))
-        })?;
+        let request = form_request(&self.endpoints.token, &form);
+        let response = within(REFRESH_LIMIT, |signal| send(&self.http, request, signal))
+            .map_err(|failure| PiError::new(format!("OpenAI Codex token refresh error: {}", failure.message)))?;
         self.read_token(&response, "refresh").and_then(|token| credential_from(&token)).map_err(PiError::new)
     }
 

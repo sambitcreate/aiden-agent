@@ -184,12 +184,8 @@ fn an_expired_claude_sign_in_is_refreshed_for_the_chat_that_needs_it() {
         })
     });
     app.finish_lm_studio_onboarding();
-    let expires = (app.state().now() - HOUR_MS) as f64;
-    let saved = json!({ "type": "oauth", "access": "sk-ant-oat01-old", "refresh": "rt-1", "expires": expires });
-    let saved = saved.as_object().unwrap().clone();
-    let store = app.state().services.provider_services.pi_credentials.clone();
-    store.modify("anthropic", Box::new(move |_| Ok(Some(saved))), None).expect("stored");
-    app.h.update(|s, _| s.reload_providers());
+    let credential = expired(&app, "sk-ant-oat01-old");
+    store(&mut app, "anthropic", credential);
     choose(&mut app, "anthropic", "claude-haiku-5-5");
     app.send("Hi");
     app.wait_for_reply("Hello from Claude.");
@@ -226,4 +222,123 @@ fn leaving_the_page_or_closing_the_window_ends_a_sign_in() {
     assert!(app.state().providers_ui.builtin.is_none());
     assert_eq!(stored(&app, "anthropic"), None);
     assert!(hosted.requests().is_empty() && opened(&app).is_empty(), "nothing was asked of anyone");
+}
+
+/// Stores what a sign-in would have, as Electron leaves it behind.
+fn store(app: &mut AppHarness, id: &str, credential: Value) {
+    let credential = credential.as_object().unwrap().clone();
+    let store = app.state().services.provider_services.pi_credentials.clone();
+    store.modify(id, Box::new(move |_| Ok(Some(credential))), None).expect("stored");
+    app.h.update(|s, _| s.reload_providers());
+}
+
+fn expired(app: &AppHarness, access: &str) -> Value {
+    json!({ "type": "oauth", "access": access, "refresh": "rt-1", "expires": (app.state().now() - HOUR_MS) as f64 })
+}
+
+/// `assertPiModelAvailable`: a chat may still name a model that the account lost.
+#[test]
+fn a_saved_model_that_the_account_may_not_use_is_refused_with_nothing_sent() {
+    let (mut app, hosted) = launch(Options::default().with_workspace("Aiden E2E workspace"), |_| None);
+    app.finish_lm_studio_onboarding();
+    let expires = (app.state().now() + 24 * HOUR_MS) as f64;
+    let credential = json!({ "type": "oauth", "access": "copilot-token", "refresh": "gho_1", "expires": expires,
+        "availableModelIds": ["kimi-k3"] });
+    store(&mut app, "github-copilot", credential);
+    let other = aiden_pi_ai::catalog::pinned_models("github-copilot").into_iter().find(|model| model.id != "kimi-k3");
+    let other = other.expect("another model").id;
+    choose(&mut app, "github-copilot", &other);
+    app.send("Hi");
+    let refusal = format!("Model \"{other}\" is not currently available through Pi's GitHub Copilot provider.");
+    app.wait_until("the refusal", |a| a.has_text_containing(&refusal));
+    assert_eq!(to(&hosted, "/api.individual.githubcopilot.com/chat/completions").len(), 0);
+}
+
+/// An account that cannot be read is an error, never a reason to use another key.
+#[test]
+fn an_unreadable_sign_in_never_falls_back_to_the_environments_key() {
+    let options = Options::default().with_workspace("Aiden E2E workspace").with_env("ANTHROPIC_API_KEY", "sk-ant-env");
+    let (mut app, hosted) = launch(options, |request| {
+        request.path.starts_with("/api.anthropic.com/v1/messages").then(|| message("Hello from Claude."))
+    });
+    app.finish_lm_studio_onboarding();
+    choose(&mut app, "anthropic", "claude-haiku-5-5");
+    app.send("Hi");
+    app.wait_for_reply("Hello from Claude.");
+    let sent = to(&hosted, "/api.anthropic.com/v1/messages").len();
+    let file = app.paths().user_data.join(aiden_secrets::pi_store::FILE);
+    std::fs::write(file, "{ damaged").unwrap();
+    app.send("Again");
+    app.wait_until("the failure", |a| a.has_text_containing("Credential store read failed for anthropic"));
+    assert_eq!(to(&hosted, "/api.anthropic.com/v1/messages").len(), sent);
+}
+
+/// Stop does not wait for the token endpoint. The refresh goes on, because the provider may have
+/// retired the old refresh token already.
+#[test]
+fn stop_ends_a_reply_that_waits_for_its_sign_in_and_the_new_token_is_still_saved() {
+    let (answer, answered) = std::sync::mpsc::channel::<()>();
+    let answered = std::sync::Mutex::new(answered);
+    let (mut app, hosted) = launch(Options::default().with_workspace("Aiden E2E workspace"), move |request| {
+        (request.path == "/platform.claude.com/v1/oauth/token").then(|| {
+            answered.lock().unwrap().recv().ok();
+            Response::json(r#"{"access_token":"sk-ant-oat01-new","refresh_token":"rt-2","expires_in":28800}"#)
+        })
+    });
+    app.finish_lm_studio_onboarding();
+    let credential = expired(&app, "sk-ant-oat01-old");
+    store(&mut app, "anthropic", credential);
+    choose(&mut app, "anthropic", "claude-haiku-5-5");
+    app.send("Hi");
+    app.wait_until("the refresh", |_| !to(&hosted, "/platform.claude.com/v1/oauth/token").is_empty());
+    app.click_button("Stop generating");
+    app.wait_until("the stop", |a| a.button("Stop generating").is_none());
+    assert_eq!(stored(&app, "anthropic").unwrap().get("refresh"), Some(&json!("rt-1")), "still held");
+    answer.send(()).unwrap();
+    app.wait_until("the new token", |a| stored(a, "anthropic").unwrap().get("refresh") == Some(&json!("rt-2")));
+    assert!(to(&hosted, "/api.anthropic.com/v1/messages").is_empty(), "nothing was sent to Claude");
+}
+
+/// Voice uses the account as chat does: refreshed first, and never replaced by another key.
+#[test]
+fn dictation_refreshes_an_expired_openai_account_and_refuses_an_unreadable_one() {
+    let options = Options::default().with_env("OPENAI_API_KEY", "sk-env");
+    let (mut app, hosted) = launch(options, |request| {
+        Some(match request.path.as_str() {
+            "/auth.openai.com/api/accounts/oauth/token" => Response::json(
+                r#"{"access_token":"account-new","refresh_token":"rt-2","expires_in":3600,"scope":"openid chatgpt.tokens.use.direct"}"#,
+            ),
+            "/v1/audio/transcriptions" => Response::json(r#"{"text":"spoken words"}"#),
+            _ => return None,
+        })
+    });
+    app.finish_lm_studio_onboarding();
+    let mut credential = expired(&app, "account-old");
+    credential.as_object_mut().unwrap().insert("clientId", json!("issued"));
+    store(&mut app, "openai", credential);
+    crate::voice_dictation::route_openai_to(&mut app, &format!("{}/v1", hosted.url()));
+    crate::voice_dictation::patch_settings(&mut app, json!({ "voiceProvider": "openai", "voiceModel": "whisper-1" }));
+    let field = crate::voice_dictation::FocusedField::default();
+    let pasted = Arc::clone(&field.0);
+    app.h.update(move |s, _| s.dictation.set_paster(Box::new(field.clone())));
+    let speak = |app: &mut AppHarness| {
+        app.h.update(|s, _| aiden_desktop::dictation::toggle(s));
+        for _ in 0..20 {
+            app.pump();
+        }
+        app.h.update(|s, _| aiden_desktop::dictation::toggle(s));
+    };
+    speak(&mut app);
+    app.wait_until("the words", |_| *pasted.lock().unwrap() == ["spoken words"]);
+    let uploads = to(&hosted, "/v1/audio/transcriptions");
+    assert_eq!(uploads.len(), 1);
+    assert_eq!(uploads[0].header("authorization"), Some("Bearer account-new"));
+
+    let file = app.paths().user_data.join(aiden_secrets::pi_store::FILE);
+    std::fs::write(file, "{ damaged").unwrap();
+    speak(&mut app);
+    for _ in 0..200 {
+        app.pump();
+    }
+    assert_eq!(to(&hosted, "/v1/audio/transcriptions").len(), 1, "the environment's key is not used");
 }

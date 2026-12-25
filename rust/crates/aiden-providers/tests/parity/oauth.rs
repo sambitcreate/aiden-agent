@@ -602,6 +602,42 @@ fn a_kimi_refresh_waits_out_a_busy_server_but_not_a_refused_token() {
 }
 
 #[test]
+fn a_refresh_ends_at_its_limit_whatever_the_server_does() {
+    let old = credential("a", "r", 0);
+    let app = ProviderOAuth::new(&EnvSnapshot::empty(), Arc::new(|| Ok(DEVICE.to_owned())));
+    assert_eq!(app.refresh_limit, Duration::from_secs(15), "refreshStoredOAuthCredential's AbortSignal.timeout");
+
+    // The server takes the request and never answers it.
+    let (_open, never) = std::sync::mpsc::channel::<()>();
+    let never = Mutex::new(never);
+    let silent = FakeFetch::new(move |_| {
+        never.lock().unwrap().recv().ok();
+        Err(FetchError::Transport("closed".to_owned()))
+    });
+    let limited = |fetch: &FakeFetch| {
+        let mut oauth = oauth(fetch);
+        oauth.refresh_limit = Duration::from_millis(50);
+        oauth
+    };
+    for provider in ["anthropic", "github-copilot", "kimi-coding", "meta", "openai", "radius", "xai"] {
+        let mut old = old.clone();
+        old.as_object_mut().unwrap().insert("clientId", Value::from("issued"));
+        assert_eq!(
+            limited(&silent).refresh(provider, &old).unwrap_err().message,
+            "The request timed out.",
+            "{provider}"
+        );
+    }
+
+    // The server is always busy: the limit ends the wait before the next try as well.
+    let busy = FakeFetch::new(|_| answer(503, &json!({})));
+    let mut waiting = limited(&busy);
+    waiting.pause = Arc::clone(&app.pause);
+    assert_eq!(waiting.refresh("kimi-coding", &old).unwrap_err().message, "The request timed out.");
+    assert_eq!(busy.urls().len(), 1, "a pause of one second does not outlast the limit");
+}
+
+#[test]
 fn meta_keeps_the_identity_token_and_mints_the_key_again_when_it_expires() {
     let fetch = script(vec![
         (200, device_code(600)),
@@ -610,6 +646,7 @@ fn meta_keeps_the_identity_token_and_mints_the_key_again_when_it_expires() {
         (200, json!({ "api_key": "key-2" })),
         (401, json!({ "detail": LEAK })),
         (200, json!({ "action_url": "https://meta.ai/setup" })),
+        (200, json!({ "action_url": "file:///etc/passwd" })),
     ]);
     let (oauth, _) = oauth_waiting(&fetch, &EnvSnapshot::empty());
     let (outcome, person) = Person::new(|_| None).sign_in(&oauth, "meta");
@@ -624,7 +661,10 @@ fn meta_keeps_the_identity_token_and_mints_the_key_again_when_it_expires() {
     assert_eq!(oauth.refresh("meta", &signed_in).unwrap(), credential("key-2", "identity", NOW + 2_000 + day));
     let expired = oauth.refresh("meta", &signed_in).unwrap_err().message;
     assert_eq!(expired, "Meta session expired (status 401). Sign in to Meta again.");
-    assert_eq!(oauth.refresh("meta", &signed_in).unwrap_err().message, "Meta did not issue an API key.");
+    // Pi meta.js:141-142: the message ends with the setup page, when it is a web page.
+    let unfinished = || oauth.refresh("meta", &signed_in).unwrap_err().message;
+    assert_eq!(unfinished(), "Meta did not issue an API key. Complete setup at https://meta.ai/setup");
+    assert_eq!(unfinished(), "Meta did not issue an API key.");
 }
 
 fn copilot_model(id: &str, picker: bool, policy: &str) -> Value {
@@ -710,7 +750,8 @@ fn copilot_on_github_enterprise_stays_on_the_companys_hosts_when_refreshed() {
             answer(200, &json!({ "token": "plain", "expires_at": 2_000_000_000 }))
         }
         "https://copilot-api.company.ghe.com/models" => {
-            answer(200, &json!({ "data": [copilot_model("only-policy", false, "enabled")] }))
+            let classifier = json!({ "id": "new", "capabilities": { "type": "decisions" } });
+            answer(200, &json!({ "data": [copilot_model("only-policy", false, "enabled"), classifier] }))
         }
         url => Err(FetchError::Transport(url.to_owned())),
     });
@@ -723,6 +764,12 @@ fn copilot_on_github_enterprise_stays_on_the_companys_hosts_when_refreshed() {
     // Only an Individual account falls back to enabled policies when no picker flag is set.
     assert_eq!(refreshed.get("availableModelIds"), Some(&json!([])));
     assert_eq!(fetch.urls().len(), 2);
+    // Electron takes a changed list of decision models for another account and stops the account's
+    // Bots, so a refresh leaves it as it was.
+    assert_eq!(refreshed.get("availableClassifierModelIds"), None);
+    old.as_object_mut().unwrap().insert("availableClassifierModelIds", json!(["decides"]));
+    let refreshed = oauth.refresh("github-copilot", &old).unwrap();
+    assert_eq!(refreshed.get("availableClassifierModelIds"), Some(&json!(["decides"])));
 
     let (outcome, _) = Person::new(|_| Some("not a domain".to_owned())).sign_in(&oauth, "github-copilot");
     assert_eq!(outcome, Err("Invalid GitHub Enterprise URL/domain".to_owned()));
@@ -740,7 +787,8 @@ fn a_servers_error_text_never_reaches_a_message() {
     for provider in ["anthropic", "github-copilot", "kimi-coding", "meta", "openai", "radius", "xai"] {
         let mut old = credential("a", LEAK, 0);
         old.as_object_mut().unwrap().insert("clientId", Value::from("issued"));
-        for body in [refused.clone(), json!({ "error": LEAK.to_uppercase() }), Value::from(LEAK)] {
+        for body in [refused.clone(), json!({ "error": LEAK }), json!({ "error": { "code": LEAK } }), Value::from(LEAK)]
+        {
             let fetch = script(vec![(400, body)]);
             let message = oauth(&fetch).refresh(provider, &old).unwrap_err().message;
             assert!(!message.to_lowercase().contains(LEAK), "{provider}: {message}");

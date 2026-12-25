@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use aiden_json::{Object, Value};
+use aiden_secrets::pi_store::CLASSIFIER_MODELS_FIELD;
 
 use super::device_code::{DevicePolling, Poll, poll_device_code};
 use super::shared::{
@@ -173,6 +174,12 @@ impl ProviderOAuth {
         let token = refreshed.get("access").and_then(Value::as_str).unwrap_or_default().to_owned();
         let models = self.copilot_models(&base, &token, signal, 0)?;
         add_models(&mut refreshed, models);
+        // Electron signs a Bot's approval with this list, and takes a changed one for another
+        // account. Nothing here reads it, so a refresh leaves it as it was.
+        match credential.get(CLASSIFIER_MODELS_FIELD) {
+            Some(kept) => refreshed.insert(CLASSIFIER_MODELS_FIELD, kept.clone()),
+            None => refreshed.remove(CLASSIFIER_MODELS_FIELD),
+        };
         Ok(Value::Object(refreshed))
     }
 
@@ -343,5 +350,5 @@ enum Enabled {
 fn add_models(credential: &mut Object, models: AccountModels) {
     let list = |ids: Vec<String>| Value::Array(ids.into_iter().map(Value::from).collect());
     credential.insert("availableModelIds", list(models.available));
-    credential.insert("availableClassifierModelIds", list(models.classifiers));
+    credential.insert(CLASSIFIER_MODELS_FIELD, list(models.classifiers));
 }

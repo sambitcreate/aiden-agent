@@ -104,7 +104,11 @@ impl ProviderOAuth {
                 error_code(&json)
             )));
         }
-        let key = filled(&json, "api_key").ok_or_else(|| AuthFailure::new("Meta did not issue an API key."))?;
+        let key = filled(&json, "api_key").ok_or_else(|| {
+            let setup = trusted_http_url(json.get("action_url"));
+            let setup = setup.map(|url| format!(" Complete setup at {url}")).unwrap_or_default();
+            AuthFailure::new(format!("Meta did not issue an API key.{setup}"))
+        })?;
         Ok(Value::Object(oauth(&key, identity, self.expires_in(API_KEY_LIFETIME_SECONDS, 0))))
     }
 }

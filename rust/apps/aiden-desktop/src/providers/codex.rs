@@ -5,7 +5,6 @@
 //! SSE: this build has no Codex WebSocket, so `inProcessCodexTransport` always settles on it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use aiden_core::{Clock, EnvSnapshot};
 use aiden_feature_providers::codex::CodexStatus;
@@ -200,23 +199,6 @@ impl DesktopCodex {
         let handlers = Arc::new(Handlers { flow: flow.clone(), ui: self.ui.clone() });
         self.sign_in.session(OPENAI_CODEX_PROVIDER_ID, flow, handlers)
     }
-
-    /// `prepareRuntimeModel` with the runtime's abort flag.
-    ///
-    /// # Errors
-    /// What to tell the person.
-    pub fn prepare_runtime_model(
-        &self,
-        id: &str,
-        signal: Option<&Arc<AtomicBool>>,
-    ) -> Result<aiden_pi_ai::Model, String> {
-        let Some(signal) = signal else {
-            return self.service.prepare_runtime_model(id, None).map_err(|error| error.to_string());
-        };
-        super::account_auth::while_watching(&|| signal.load(Ordering::SeqCst), |token| {
-            self.service.prepare_runtime_model(id, Some(token)).map_err(|error| error.to_string())
-        })
-    }
 }
 
 /// The session's notifications, sent to the UI thread.
@@ -337,7 +319,7 @@ mod tests {
             PiRuntime::new(
                 Arc::new(FakeClock::new(NOW)),
                 self.book.clone(),
-                Arc::new(|_| None),
+                Arc::new(|_| Ok(None)),
                 Some(self.redirect.clone()),
             )
         }

@@ -7,6 +7,7 @@ pub mod account_auth;
 pub mod account_sign_in;
 pub mod analytics;
 pub mod artwork;
+pub mod book;
 pub mod codex;
 pub mod codex_sign_in;
 pub mod onboarding;
@@ -945,17 +946,16 @@ impl App {
     pub fn reload_providers(&mut self) {
         let provider_services = &self.services.provider_services;
         // Pi's stored credential ids and types, read once (metadata only, no decryption).
-        let stored: std::collections::BTreeMap<String, String> = provider_services
-            .pi_credentials
-            .list(None)
-            .map(|infos| infos.into_iter().map(|info| (info.provider_id, info.credential_type)).collect())
-            .unwrap_or_default();
+        let listed = provider_services.pi_credentials.list(None);
+        // An unreadable store is no credential, and leaves the environment's keys unused.
+        let readable = listed.is_ok();
+        let stored: BTreeMap<_, _> =
+            listed.unwrap_or_default().into_iter().map(|info| (info.provider_id, info.credential_type)).collect();
         let key_store = |provider: &Provider| {
-            if services::is_builtin(&provider.id) {
-                stored.contains_key(&provider.id) || provider_services.env_api_key(&provider.id).is_some()
-            } else {
-                provider_services.has_stored_key(provider)
+            if !services::is_builtin(&provider.id) {
+                return provider_services.has_stored_key(provider);
             }
+            readable && (stored.contains_key(&provider.id) || provider_services.env_api_key(&provider.id).is_some())
         };
         let can_logout = |id: &str| {
             stored.contains_key(id)
@@ -1321,8 +1321,8 @@ pub fn model_info(services: &ProviderServices, providers: &[Provider]) -> InfoBy
 /// key from the launch snapshot; a custom connection's key only for its exact connection.
 pub fn credential_source(services: ProviderServices) -> crate::turns::generation::KeySource {
     Arc::new(move |provider_id: &str| {
-        let provider = services.providers.get(provider_id)?;
-        services.stored_key(&provider).map(|key| key.to_string())
+        let Some(provider) = services.providers.get(provider_id) else { return Ok(None) };
+        Ok(services.stored_key(&provider)?.map(|key| key.to_string()))
     })
 }
 /// Registers the two Agent Slider step commands (`agentSlider.previous` / `agentSlider.next`) on
@@ -1503,13 +1503,13 @@ mod tests {
         let reloaded = load_providers(&services.stores, &|p| services.has_stored_key(p)).unwrap();
         let row = reloaded.iter().find(|p| p.id == "custom:box").expect("saved custom provider");
         assert!(row.has_key, "reloaded custom provider with stored key must report has_key = true");
-        assert_eq!(services.stored_key(row).map(|k| k.to_string()).as_deref(), Some("sk-first-secret"));
+        assert_eq!(services.stored_key(row).unwrap().map(|k| k.to_string()).as_deref(), Some("sk-first-secret"));
 
         // Rotating base_url without a replacement key must drop the prior key.
         let rotated = custom_provider("custom:box", "http://127.0.0.1:9090/v1", true);
         let saved_rotated = save_with_key(&services, rotated.clone(), None).unwrap();
         assert!(!saved_rotated.has_key);
-        assert!(services.stored_key(&rotated).is_none(), "rotated endpoint must not inherit old key");
+        assert!(services.stored_key(&rotated).unwrap().is_none(), "rotated endpoint must not inherit old key");
     }
 
     // NOTE S-final3: the analytics-save-events port lives in its own file for its port-of header.

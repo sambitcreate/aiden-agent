@@ -287,6 +287,7 @@ pub struct Background {
     pub antigravity: Arc<aiden_acp::antigravity::AntigravityService>,
     pub mcp: Arc<aiden_chat_orchestration::mcp::McpManager>,
     pub sign_in: Arc<aiden_providers::sign_ins::SignIns>,
+    pub pi_credentials: aiden_secrets::pi_store::EncryptedPiCredentialStore,
     pub foundation_models: Arc<crate::foundation_models::DesktopFoundationModels>,
     pub suppress_graceful_shutdown: Arc<std::sync::atomic::AtomicBool>,
     /// Aborts any still-open provider HTTP/SSE streams during quit so `tokio::runtime::Runtime`
@@ -319,6 +320,10 @@ impl Drop for Background {
             self.foundation_models.settle_stops();
         }
         crate::quit::end_runtime(&mut self.runtime);
+        // A refresh that nobody waits for any more may be storing the only valid refresh token.
+        if !self.pi_credentials.finish_writes(std::time::Duration::from_secs(5)) {
+            eprintln!("aiden: a provider credential was not saved before quitting");
+        }
     }
 }
 
@@ -2224,6 +2229,7 @@ impl App {
             antigravity: Arc::clone(&self.services.provider_services.antigravity),
             mcp: Arc::clone(&self.services.mcp),
             sign_in: Arc::clone(&self.services.provider_services.sign_in),
+            pi_credentials: self.services.provider_services.pi_credentials.clone(),
             foundation_models: Arc::clone(&self.services.foundation_models),
             suppress_graceful_shutdown: Arc::clone(&self.suppress_graceful_shutdown),
             stream_shutdown,

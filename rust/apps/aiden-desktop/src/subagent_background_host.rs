@@ -2666,7 +2666,7 @@ mod tests {
         };
         let book = ProviderBook::default();
         book.set(vec![provider]);
-        let pi_runtime = PiRuntime::new(Arc::clone(&clock), book, Arc::new(|_| None), None);
+        let pi_runtime = PiRuntime::new(Arc::clone(&clock), book, Arc::new(|_| Ok(None)), None);
         runtime.set_pi_runtime(pi_runtime);
 
         chats

@@ -146,9 +146,11 @@ impl SignIns {
     }
 
     /// `providerAuthFlow.shutdown()`: ends a sign-in under way and waits for a credential that is
-    /// being saved.
+    /// being saved. Only the first call waits: a caller with a deadline gave up on purpose.
     pub fn shutdown(&self) {
-        self.window.closed.store(true, Ordering::SeqCst);
+        if self.window.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
         self.flow.shutdown();
     }
 }

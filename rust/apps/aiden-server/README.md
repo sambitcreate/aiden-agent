@@ -67,6 +67,8 @@ These read and write `<agentDir>` in the formats of main's `packages/cli`:
 - `auth login <id> oauth` signs in to a provider account: `anthropic`, `github-copilot`, `kimi-coding`,
   `meta`, `openai` (ChatGPT), `openrouter`, `radius` or `xai`. It prints the address and the code, and
   asks its questions, on stderr. The account is saved only when the sign-in is complete.
+  A turn refreshes it when it is about to expire. Stopping the turn does not lose the new token, and
+  an account that can't be read is an error, never a reason to use a key from the environment.
 - `mcp preset <id>` and `mcp add` save the server and print `{"saved":"<id>"}`. At startup an old
   `mcp.json` moves into `aiden-mcp.json` only when every server in it is valid and none differs;
   else both files stay, no MCP server is used, and `serve` asks you to reconcile the two files. It

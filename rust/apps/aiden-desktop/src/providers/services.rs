@@ -398,6 +398,7 @@ impl ProviderServices {
             pi_models.clone(),
             PiCredentials(pi_credentials.clone()),
             AuthContext::from_env(snapshot.clone()),
+            Arc::clone(&refresher),
         );
         providers.attach_account_auth(account_auth.clone());
         let mut codex_oauth = aiden_providers::codex_oauth::CodexOAuth::new(&snapshot);
@@ -556,7 +557,9 @@ impl ProviderServices {
             return self.antigravity.has_sign_in();
         }
         if is_builtin(&provider.id) {
-            return self.has_pi_credential(&provider.id) || self.env_api_key(&provider.id).is_some();
+            // An unreadable store is no credential, and leaves the environment's key unused.
+            let stored = self.account_auth.stored(&provider.id);
+            return stored.is_ok_and(|stored| stored || self.env_api_key(&provider.id).is_some());
         }
         self.key_store.load(&provider_connection(provider)).is_some()
     }
@@ -567,10 +570,7 @@ impl ProviderServices {
         if provider_id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID {
             return self.antigravity.has_sign_in();
         }
-        self.pi_credentials
-            .list(None)
-            .map(|infos| infos.iter().any(|info| info.provider_id == provider_id))
-            .unwrap_or(false)
+        self.account_auth.stored(provider_id) == Ok(true)
     }
 
     /// Pi's environment API key for built-in `provider_id` from the launch snapshot.
@@ -581,36 +581,48 @@ impl ProviderServices {
     /// The API key a turn authenticates with: a built-in's stored Pi `api_key` credential, or Pi's
     /// environment key when nothing is stored; a custom connection's key only for its exact
     /// connection. An account sign-in has no key: [`AccountAuth::resolve`] is what uses it.
-    pub fn stored_key(&self, provider: &Provider) -> Option<Zeroizing<String>> {
-        if is_builtin(&provider.id) {
-            if self.account_auth.signed_in(&provider.id) {
-                return None;
-            }
-            let stored = self.pi_credentials.read(&provider.id, None).ok().flatten().and_then(|credential| {
-                (credential.get("type").and_then(Value::as_str) == Some("api_key"))
-                    .then(|| credential.get("key").and_then(Value::as_str).map(str::to_owned))
-                    .flatten()
-            });
-            return stored.or_else(|| self.env_api_key(&provider.id)).map(Zeroizing::new);
+    ///
+    /// # Errors
+    /// The stored credential could not be read. The environment's key never takes its place.
+    pub fn stored_key(&self, provider: &Provider) -> Result<Option<Zeroizing<String>>, String> {
+        if !is_builtin(&provider.id) {
+            return Ok(self.key_store.load(&provider_connection(provider)));
         }
-        self.key_store.load(&provider_connection(provider))
+        let Some(credential) = self.account_auth.credential(&provider.id)? else {
+            return Ok(self.env_api_key(&provider.id).map(Zeroizing::new));
+        };
+        let key = (credential.get("type").and_then(Value::as_str) == Some("api_key"))
+            .then(|| credential.get("key").and_then(Value::as_str))
+            .flatten();
+        Ok(key.map(|key| Zeroizing::new(key.to_owned())))
     }
 
     /// `getBuiltinRequestAuth(providerId)`'s key for a request outside chats, such as voice input: the
     /// account sign-in's token or the API key. `None` when the provider is not set up. Finding out
     /// contacts nobody; calling the key may refresh the sign-in.
-    pub fn request_key(&self, provider: &Provider) -> Option<RequestKey> {
-        if is_builtin(&provider.id) && self.account_auth.signed_in(&provider.id) {
+    ///
+    /// # Errors
+    /// The stored credential could not be read.
+    pub fn request_key(&self, provider: &Provider) -> Result<Option<RequestKey>, String> {
+        if is_builtin(&provider.id) && self.account_auth.signed_in(&provider.id)? {
             let (accounts, id) = (self.account_auth.clone(), provider.id.clone());
-            return Some(Arc::new(move || {
+            return Ok(Some(Arc::new(move |cancelled: &(dyn Fn() -> bool + Sync)| {
                 accounts
-                    .resolve(&id, &|| false)?
+                    .resolve(&id, cancelled)?
                     .and_then(|auth| auth.api_key)
                     .ok_or_else(|| format!("Provider is not configured: {id}"))
-            }));
+            })));
         }
-        let key = self.stored_key(provider).filter(|key| !key.trim().is_empty())?;
-        Some(Arc::new(move || Ok(key.to_string())))
+        let key = self.stored_key(provider)?.filter(|key| !key.trim().is_empty());
+        Ok(key.map(|key| Arc::new(move |_: &(dyn Fn() -> bool + Sync)| Ok(key.to_string())) as RequestKey))
+    }
+
+    /// [`Self::request_key`] for a request that is about to be made: a credential that cannot be
+    /// read fails the request instead of looking like a provider that is not set up.
+    pub fn request_key_for(&self, provider_id: &str) -> Option<RequestKey> {
+        let provider = self.providers.get(provider_id)?;
+        self.request_key(&provider)
+            .unwrap_or_else(|error| Some(Arc::new(move |_: &(dyn Fn() -> bool + Sync)| Err(error.clone()))))
     }
 
     /// Store Pi's `{ type: "api_key", key }` for built-in `provider_id`. An explicit sign-in is a
@@ -657,6 +669,27 @@ mod tests {
         assert!(shown());
         assert_eq!(read_env_api_key("openai", &env).as_deref(), Some(plain));
         assert!(!shown());
+    }
+
+    /// That a refresh ends nothing is tested where it is decided, in `aiden-secrets`: the leases are
+    /// the whole process's, and other tests end them too.
+    #[test]
+    fn signing_in_with_another_account_ends_what_bots_were_allowed_with_the_first() {
+        install_memory_keyring_for_test();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let secure = secure_storage("Aiden Agent", Platform::MacOs, &EnvSnapshot::empty());
+        let store = pi_credential_store(tmp.path(), secure);
+        let sign_in = |access: &str| {
+            let account = aiden_json::json!({ "type": "oauth", "access": access, "refresh": "r", "expires": 1 });
+            let account = account.as_object().cloned().expect("an object");
+            let account = aiden_secrets::pi_store::pi_credential_with_fresh_grant(&account, &aiden_core::RandomIds);
+            store.modify("anthropic", Box::new(move |_| Ok(Some(account))), None).expect("stored");
+        };
+        sign_in("first");
+        let lease = aiden_bots::runtime_inventory_lease::bot_runtime_inventory_leases().acquire();
+        sign_in("second");
+        assert!(lease.assert_current().is_err());
+        lease.release();
     }
 
     #[test]

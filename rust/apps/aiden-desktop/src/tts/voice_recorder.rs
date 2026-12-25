@@ -35,7 +35,7 @@ use crate::voice_usage::VoiceUsage;
 #[derive(Clone)]
 pub enum RecorderEngine {
     OpenAi { base_url: String, key: Option<RequestKey> },
-    Gemini { endpoint: String, key: Option<String> },
+    Gemini { endpoint: String, key: Option<RequestKey> },
     Local { host: Arc<NativeSpeechHost>, request: Option<Box<LocalTranscribeRequest>> },
 }
 
@@ -144,7 +144,7 @@ impl aiden_tts::VoiceTranscriptionApi for DesktopTranscriptionApi {
                 let Some(key) = key else {
                     return Err(OPENAI_SETUP.to_owned());
                 };
-                let key = key()?;
+                let key = key(&|| self.is_cancelled())?;
                 let base_url = if base_url.trim().is_empty() { OPENAI_DEFAULT_BASE_URL } else { base_url.as_str() };
                 let resolved_model = resolve_cloud_voice_model("openai", model);
                 let counted = self.begin_cloud(operation_id, resolved_model.clone());
@@ -173,13 +173,14 @@ impl aiden_tts::VoiceTranscriptionApi for DesktopTranscriptionApi {
                 result.map(|done| done.text)
             }
             RecorderEngine::Gemini { endpoint, key } => {
-                let Some(key) = key.as_deref() else {
+                let Some(key) = key else {
                     return Err(GEMINI_SETUP.to_owned());
                 };
+                let key = key(&|| self.is_cancelled())?;
                 let counted = self.begin_cloud(operation_id, GEMINI_TRANSCRIPTION_MODEL.to_owned());
                 let result = transcribe_gemini_with_usage(
                     endpoint,
-                    key,
+                    &key,
                     &CloudTranscriptionInput {
                         bytes: &bytes,
                         mime_type,
@@ -744,7 +745,7 @@ mod tests {
                 &RecordingTranscription {
                     engine: RecorderEngine::OpenAi {
                         base_url: format!("{origin}/v1"),
-                        key: Some(Arc::new(|| Ok("sk-test".to_owned()))),
+                        key: Some(Arc::new(|_| Ok("sk-test".to_owned()))),
                     },
                     model: Some("gpt-4o-transcribe".into()),
                     language: None,

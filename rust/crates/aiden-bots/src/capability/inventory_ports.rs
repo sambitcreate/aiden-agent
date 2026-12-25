@@ -46,6 +46,8 @@ pub struct BotCapabilityInventoryPortDeps {
     pub list_providers: Option<ListProvidersFn>,
     /// Provider credential signature.
     pub provider_credential_signature: Option<SignatureFn>,
+    /// The signature the same grant may have been approved with before, when there is one.
+    pub earlier_provider_signature: Option<SignatureFn>,
     /// List MCP servers.
     pub list_mcp_servers: Option<ListServersFn>,
     /// Inspect MCP scopes.
@@ -481,11 +483,16 @@ impl BotCapabilityInventoryPortsAdapter {
                 credential_signature: signature_by_provider.get(&provider.id).cloned().unwrap_or_default(),
             })
             .collect();
-        let incarnations = self.deps.call_incarnations()?.reconcile_namespace(
-            BotCapabilityIncarnationNamespace::Provider,
-            &resources,
-            None,
-        )?;
+        let store = self.deps.call_incarnations()?;
+        if let Some(earlier) = &self.deps.earlier_provider_signature {
+            for provider in &signed_configured {
+                let signature = &signature_by_provider[&provider.id];
+                if let Some(other) = earlier(provider, signal)?.filter(|other| other != signature) {
+                    store.adopt_provider_signature(&provider.id, &other, signature)?;
+                }
+            }
+        }
+        let incarnations = store.reconcile_namespace(BotCapabilityIncarnationNamespace::Provider, &resources, None)?;
         let by_id: HashMap<String, &crate::capability::store_core::BotCapabilityIncarnation> =
             incarnations.iter().map(|value| (value.source_id.clone(), value)).collect();
         let mut providers = Vec::new();

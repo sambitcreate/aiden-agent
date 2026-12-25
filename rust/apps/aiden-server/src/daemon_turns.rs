@@ -2054,7 +2054,8 @@ fn read_auth_credential(agent_dir: &Path, provider_id: &str) -> Result<Option<(b
 fn acquire_auth_writer_lease_blocking(agent_dir: &Path) -> Result<FileLease, String> {
     let writer_target = agent_dir.join("auth.json.writer");
     let clock = SystemClock::new();
-    let deadline_ms = clock.now_ms().saturating_add(10_000);
+    // Longer than the refresh that another process may be saving takes (15 s at most).
+    let deadline_ms = clock.now_ms().saturating_add(20_000);
     loop {
         match acquire_lease(&writer_target) {
             Ok(lease) => return Ok(lease),
@@ -2106,7 +2107,9 @@ fn read_or_refresh_saved_provider_secret(
         if !oauth_needs_refresh(&latest_cred, now_locked_ms) {
             return Ok(extract_credential_secret(&latest_cred));
         }
-        let refreshed = ServerSignIns::new(agent_dir, env).refresh(provider_id, &latest_cred, env)?;
+        let refreshed = ServerSignIns::new(agent_dir, env)
+            .refresh(provider_id, &latest_cred, env)
+            .map_err(|error| format!("OAuth refresh failed for {provider_id}: {error}"))?;
         let auth_path = agent_dir.join("auth.json");
         let Some(Value::Object(mut root)) = read_json_optional(&auth_path)? else {
             return Err("auth.json disappeared during OAuth token refresh.".to_owned());
@@ -2230,20 +2233,8 @@ impl ResolvedCliRuntime {
         transform_headers: Option<&HeaderTransformFn>,
         on_payload: Option<&PayloadFn>,
     ) -> Result<AssistantMessage, String> {
-        let mut opts = options.clone();
-        // 1. Pre-dispatch authority check
-        if let Some(check) = &self.authority {
-            check()?;
-        }
-        // 2. Credential resolution + authority revalidation
-        let resolved_key = self.auth.resolve_api_key(&self.model.provider, self.api_key.as_deref())?;
-        if opts.api_key.is_none() || opts.api_key == self.api_key {
-            opts.api_key = resolved_key;
-        }
-        let model = account_auth::apply(self.auth.as_ref(), &self.model, &mut opts);
-        if let Some(check) = &self.authority {
-            check()?;
-        }
+        // 1. and 2. Credential resolution between two authority checks
+        let (model, opts) = account_auth::signed_unless_aborted(self, options.clone(), &abort)?;
         // 3. Build request + run onPayload + authority check right after onPayload
         let now = SystemClock::new().now_ms() as f64;
         let (mut http_req, mut parser) = prepare_with_payload(&model, context, &opts, now, on_payload)?;
@@ -2746,7 +2737,7 @@ impl StreamFn for CliModelStreamFn {
                 messages,
                 tools: (!tools.is_empty()).then_some(tools),
             };
-            let mut opts = SimpleStreamOptions {
+            let opts = SimpleStreamOptions {
                 api_key: request.api_key.or_else(|| self.runtime.api_key.clone()),
                 reasoning: request.reasoning,
                 session_id: request.session_id,
@@ -2754,21 +2745,16 @@ impl StreamFn for CliModelStreamFn {
                 tool_choice: request.tool_choice,
                 ..SimpleStreamOptions::default()
             };
-            if let Some(check) = &self.runtime.authority {
-                check().map_err(AgentError::new)?;
-            }
-            let resolved_key = self
-                .runtime
-                .auth
-                .resolve_api_key(&self.runtime.model.provider, self.runtime.api_key.as_deref())
-                .map_err(AgentError::new)?;
-            if opts.api_key.is_none() || opts.api_key == self.runtime.api_key {
-                opts.api_key = resolved_key;
-            }
-            if let Some(check) = &self.runtime.authority {
-                check().map_err(AgentError::new)?;
-            }
-            let mut model = account_auth::apply(self.runtime.auth.as_ref(), &self.runtime.model, &mut opts);
+            let runtime = self.runtime.clone();
+            let signed =
+                account_auth::off_worker(request.signal.cancelled(), move || account_auth::signed(&runtime, opts));
+            let Some((mut model, opts)) = signed.await.map_err(AgentError::new)? else {
+                let mut error = AssistantMessage::pending(&self.runtime.model, SystemClock::new().now_ms() as f64);
+                error.stop_reason = StopReason::Aborted;
+                error.error_message = Some("Request was aborted".to_owned());
+                let stopped = AssistantMessageEvent::Error { reason: StopReason::Aborted, error };
+                return Ok(Box::pin(futures_util::stream::iter([stopped])) as AssistantEventStream);
+            };
             if request.disable_continuation {
                 without_message_threads(&mut model);
             }
@@ -5190,7 +5176,12 @@ impl DaemonChats {
         let (mut model, _) = runtime
             .get_model(&params.provider_id, &params.model)
             .ok_or_else(|| "The saved provider/model is unavailable.".to_owned())?;
-        let api_key = runtime.resolve_api_key(&params.provider_id)?;
+        let hold = watchdog.hold(); // a refresh has a limit of its own
+        let (signing, id) = (runtime.clone(), params.provider_id.clone());
+        let api_key = account_auth::off_worker(run.cancel.cancelled(), move || signing.resolve_api_key(&id))
+            .await?
+            .ok_or("Generation cancelled.")?;
+        drop(hold);
         without_message_threads(&mut model);
 
         let attended = bot_runtime.is_none() && !unattended;

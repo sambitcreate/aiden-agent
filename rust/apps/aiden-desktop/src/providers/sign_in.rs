@@ -14,6 +14,7 @@ use aiden_providers::auth_flow::{
 use aiden_providers::oauth::ProviderOAuth;
 use aiden_providers::pi_catalog_refresh::catalog_refresh_warning;
 use aiden_providers::pi_registry_hydration::PiCatalogRefresher;
+use aiden_providers::pi_remote_catalog::CancelToken;
 use aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID;
 use aiden_providers::sign_ins::SignIns;
 use aiden_secrets::pi_store::{EncryptedPiCredentialStore, pi_credential_with_fresh_grant};
@@ -60,10 +61,14 @@ impl AuthBackend for BuiltinBackend {
         self.accounts
             .credentials
             .modify(&self.provider_id, Box::new(move |_| Ok(Some(credential))), None)
-            .map_err(|error| AuthFailure::new(error.to_string()))?;
+            .map(|_| None)
+            .map_err(|error| AuthFailure::new(error.to_string()))
+    }
+    fn after_commit(&self, signal: &CancelToken) -> Option<String> {
         // Signing in is an explicit network action: the provider's current models show at once.
-        let refreshed = self.accounts.refresher.refresh_builtin_catalogs(Some(vec![self.provider_id.clone()]), true);
-        Ok(catalog_refresh_warning(&refreshed.errors))
+        let provider = Some(vec![self.provider_id.clone()]);
+        let refreshed = self.accounts.refresher.refresh_builtin_catalogs_until(provider, true, signal.clone());
+        catalog_refresh_warning(&refreshed.errors)
     }
 }
 

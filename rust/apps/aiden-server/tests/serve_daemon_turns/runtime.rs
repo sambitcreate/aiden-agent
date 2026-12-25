@@ -913,3 +913,87 @@ async fn an_account_reaches_the_provider_the_way_its_sign_in_says() {
     assert_eq!(request.header("authorization"), Some("Bearer kimi-access"));
     assert_eq!(request.header("x-api-key"), None);
 }
+
+/// `{"https://api.openai.com/auth":{"chatgpt_account_id":"acct_1"}}` as a JWT.
+const CODEX_ACCESS: &str = "h.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdF8xIn19.s";
+
+/// Stores an expired sign-in that is refreshed at `tokens`.
+async fn store_expired(agent_dir: &Path, provider: &str, tokens: &str) -> CliProviderCredentials {
+    std::fs::create_dir_all(agent_dir).unwrap();
+    let store = CliProviderCredentials::new(agent_dir.join("auth.json"));
+    let expired = serde_json::json!({ "type": "oauth", "access": "old", "refresh": "rt-1", "expires": 1.0,
+        "tokenUrl": tokens, "accountId": "acct_1", "clientId": "issued" });
+    store.modify(provider, move |_| Ok(Some(expired))).await.unwrap();
+    store
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expired_chatgpt_account_is_refreshed_for_the_server() {
+    use aiden_server::daemon_turns::{CliProviderAuth, ProviderAuthPort as _};
+    use aiden_testkit::net::{FakeHttp, Response};
+
+    let tokens = FakeHttp::start(|_| {
+        let body = json!({ "access_token": CODEX_ACCESS, "refresh_token": "rt-2", "expires_in": 3600 });
+        Response::json(&aiden_json::to_string(&body))
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let agent_dir = tmp.path().join("agent");
+    let store = store_expired(&agent_dir, "openai-codex", &tokens.url()).await;
+    let auth = CliProviderAuth::new(&agent_dir, EnvSnapshot::from_pairs(Vec::<(String, String)>::new()));
+    let key = tokio::task::spawn_blocking(move || auth.resolve_api_key("openai-codex", None)).await.unwrap();
+    assert_eq!(key, Ok(Some(CODEX_ACCESS.to_owned())));
+    assert!(tokens.requests()[0].body_text().contains("rt-1"));
+    assert_eq!(store.read("openai-codex").await.unwrap().unwrap()["refresh"], "rt-2");
+}
+
+/// The provider may have retired the old refresh token when it answers, so Stop ends only the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_ends_a_turn_that_waits_for_its_sign_in_and_the_new_token_is_still_saved() {
+    use aiden_server::daemon_turns::{DaemonChats, workspace_command};
+    use aiden_testkit::net::{FakeHttp, Response};
+
+    use super::support::{BeginTurnOpts, begin_turn};
+
+    let (asked, was_asked) = std::sync::mpsc::channel();
+    let (answer, answered) = std::sync::mpsc::channel::<()>();
+    let (asked, answered) = (Mutex::new(asked), Mutex::new(answered));
+    let tokens = FakeHttp::start(move |_| {
+        asked.lock().unwrap().send(()).unwrap();
+        answered.lock().unwrap().recv().ok();
+        Response::json(
+            r#"{"access_token":"new","refresh_token":"rt-2","expires_in":3600,"scope":"chatgpt.tokens.use.direct"}"#,
+        )
+    });
+    let provider = FakeHttp::start(|_| Response::text(500, ""));
+    let tmp = tempfile::tempdir().unwrap();
+    let agent_dir = tmp.path().join("agent");
+    let store = store_expired(&agent_dir, "openai", &tokens.url()).await;
+    let models = serde_json::json!({ "providers": { "openai": { "baseUrl": provider.url(), "models": [{
+        "id": "codex-mini", "name": "Codex Mini", "api": "openai-completions", "contextWindow": 32000, "maxTokens": 4096
+    }] } } });
+    std::fs::write(agent_dir.join("models.json"), models.to_string()).unwrap();
+    let folder = tmp.path().join("ws");
+    std::fs::create_dir_all(&folder).unwrap();
+    let workspace = workspace_command(&agent_dir, &["add", folder.to_str().unwrap()]).unwrap();
+    let daemon = DaemonChats::new(&agent_dir);
+    let opts = BeginTurnOpts { model: Some("codex-mini".to_owned()), ..BeginTurnOpts::default() };
+    let turn = begin_turn(&daemon, &workspace, "openai", "held-sign-in", opts).await.unwrap();
+    tokio::task::spawn_blocking(move || was_asked.recv().unwrap()).await.unwrap();
+
+    assert!(daemon.cancel_run(&turn.stream_id));
+    // The token endpoint is still held here.
+    tokio::time::timeout(Duration::from_secs(10), daemon.wait_for_chat_idle("held-sign-in")).await.expect("stopped");
+    let ended = &turn.owner.of("chat:error")[0];
+    assert_eq!(ended.get("cancelled").and_then(Value::as_bool), Some(true));
+
+    answer.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while store.read("openai").await.unwrap().unwrap()["refresh"] != "rt-2" {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the new token is saved");
+    assert!(provider.requests().is_empty(), "nothing was sent to the model");
+    daemon.stop().await;
+}

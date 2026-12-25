@@ -52,6 +52,11 @@ impl Client {
         Self { clock, faux: None, on_response: None }
     }
 
+    /// `Date.now()`.
+    pub fn now_ms(&self) -> f64 {
+        self.clock.now_ms() as f64
+    }
+
     /// Route `api: "faux"` models to `faux`.
     pub fn with_faux(mut self, faux: FauxProvider) -> Self {
         self.faux = Some(faux);
@@ -134,7 +139,7 @@ pub fn stream_simple_with_payload(
     if on_payload.is_none() || model.api == API_FAUX {
         return stream_simple(client, model, context, options, abort);
     }
-    let now = client.clock.now_ms() as f64;
+    let now = client.now_ms();
     let (sender, receiver) = mpsc::channel();
     let (request, mut parser) = prepare_with_payload(model, context, options, now, on_payload)?;
     let worker_abort = abort.clone();
@@ -157,7 +162,7 @@ pub fn stream_simple(
     options: &SimpleStreamOptions,
     abort: AbortHandle,
 ) -> Result<EventStream, String> {
-    let now = client.clock.now_ms() as f64;
+    let now = client.now_ms();
     let (sender, receiver) = mpsc::channel();
     if model.api == API_FAUX {
         let Some(faux) = client.faux.clone() else {

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use aiden_core::Clock;
 use aiden_json::{Object, Value};
+use aiden_pi_ai::event::content_slot;
 use aiden_pi_ai::{
     AssistantMessage, AssistantMessageEvent, Content, Message, Model, StopReason, SystemMessage, Tool, ToolCall,
     ToolReference, Usage,
@@ -605,49 +606,52 @@ pub fn declare_tool_changes(
 /// Fold one provider event into the partial message (the Rust events carry no `partial`).
 pub fn fold_event(partial: &mut AssistantMessage, event: &AssistantMessageEvent) {
     use aiden_pi_ai::{TextContent, ThinkingContent};
-    fn slot(partial: &mut AssistantMessage, index: usize, empty: Content) -> &mut Content {
-        while partial.content.len() <= index {
-            partial.content.push(empty.clone());
+    let empty = || Content::text("");
+    let put = |partial: &mut AssistantMessage, index: usize, block: Content| {
+        if let Some(slot) = content_slot(&mut partial.content, index, empty) {
+            *slot = block;
         }
-        &mut partial.content[index]
-    }
+    };
     match event {
         AssistantMessageEvent::TextStart { content_index } => {
-            *slot(partial, *content_index, Content::text("")) = Content::text("");
+            put(partial, *content_index, Content::text(""));
         }
         AssistantMessageEvent::TextDelta { content_index, delta } => {
-            if let Content::Text(t) = slot(partial, *content_index, Content::text("")) {
+            if let Some(Content::Text(t)) = content_slot(&mut partial.content, *content_index, empty) {
                 t.text.push_str(delta);
             }
         }
         AssistantMessageEvent::TextEnd { content_index, content } => {
-            *slot(partial, *content_index, Content::text("")) =
-                Content::Text(TextContent { text: content.clone(), text_signature: None });
+            put(partial, *content_index, Content::Text(TextContent { text: content.clone(), text_signature: None }));
         }
         AssistantMessageEvent::ThinkingStart { content_index } => {
-            *slot(partial, *content_index, Content::text("")) = Content::Thinking(ThinkingContent {
-                thinking: String::new(),
-                thinking_signature: None,
-                redacted: None,
-            });
+            put(
+                partial,
+                *content_index,
+                Content::Thinking(ThinkingContent {
+                    thinking: String::new(),
+                    thinking_signature: None,
+                    redacted: None,
+                }),
+            );
         }
         AssistantMessageEvent::ThinkingDelta { content_index, delta } => {
-            if let Content::Thinking(t) = slot(partial, *content_index, Content::text("")) {
+            if let Some(Content::Thinking(t)) = content_slot(&mut partial.content, *content_index, empty) {
                 t.thinking.push_str(delta);
             }
         }
         AssistantMessageEvent::ThinkingEnd { content_index, content } => {
-            if let Content::Thinking(t) = slot(partial, *content_index, Content::text("")) {
+            if let Some(Content::Thinking(t)) = content_slot(&mut partial.content, *content_index, empty) {
                 t.thinking = content.clone();
             }
         }
         // pi's `partial` carries the call's id, name and arguments as known so far.
         AssistantMessageEvent::ToolcallStart { content_index, partial: block }
         | AssistantMessageEvent::ToolcallDelta { content_index, partial: block, .. } => {
-            *slot(partial, *content_index, Content::text("")) = Content::ToolCall(block.clone());
+            put(partial, *content_index, Content::ToolCall(block.clone()));
         }
         AssistantMessageEvent::ToolcallEnd { content_index, tool_call } => {
-            *slot(partial, *content_index, Content::text("")) = Content::ToolCall(tool_call.clone());
+            put(partial, *content_index, Content::ToolCall(tool_call.clone()));
         }
         AssistantMessageEvent::Start | AssistantMessageEvent::Done { .. } | AssistantMessageEvent::Error { .. } => {}
     }

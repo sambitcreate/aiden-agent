@@ -13,7 +13,7 @@ rust/apps/aiden-desktop/src/bots/ui.rs 8417
 rust/apps/aiden-desktop/src/design/ipc.rs 2869
 rust/apps/aiden-desktop/src/design/runtime.rs 3153
 rust/apps/aiden-desktop/src/devices.rs 4930
-rust/apps/aiden-desktop/src/dictation.rs 4140
+rust/apps/aiden-desktop/src/dictation.rs 4133
 rust/apps/aiden-desktop/src/environment_ui.rs 3330
 rust/apps/aiden-desktop/src/git_review_ui.rs 1536
 rust/apps/aiden-desktop/src/hosts/settings.rs 3003
@@ -28,14 +28,14 @@ rust/apps/aiden-desktop/src/subagent_background_host.rs 2748
 rust/apps/aiden-desktop/src/subagent_supervisor_bridge.rs 2632
 rust/apps/aiden-desktop/src/subagents_ui.rs 3931
 rust/apps/aiden-desktop/src/turns/extensions.rs 1798
-rust/apps/aiden-desktop/src/turns/generation.rs 3026
+rust/apps/aiden-desktop/src/turns/generation.rs 2925
 rust/apps/aiden-desktop/src/turns/mod.rs 3414
 rust/apps/aiden-desktop/src/turns/tools.rs 3113
 rust/apps/aiden-desktop/src/worktree_send.rs 1916
 rust/apps/aiden-desktop/tests/e2e/chat_shell_interactions.rs 2327
 rust/apps/aiden-desktop/tests/e2e/design_canvas.rs 1877
 rust/apps/aiden-desktop/tests/e2e/workspace_panel.rs 1989
-rust/apps/aiden-server/src/daemon_turns.rs 7132
+rust/apps/aiden-server/src/daemon_turns.rs 7000
 rust/apps/aiden-server/src/reachability.rs 1729
 rust/apps/aiden-server/src/serve_analytics.rs 1607
 rust/apps/aiden-server/src/serve_hosts.rs 3946

@@ -109,6 +109,16 @@ fn a_reply_that_fails_or_stops_early_says_why() {
         assert_eq!(kinds(&events).last(), Some(&"error"));
         assert_eq!(message.error_message.as_deref(), Some(expected));
     }
+    // Every event about a block names it: one that does not ends the reply with an error.
+    for part in ["text", "thinking", "toolcall"] {
+        for step in ["start", "delta", "end"] {
+            let kind = format!("{part}_{step}");
+            let (events, message) = run(&answering(&[json!({ "type": kind.as_str(), "delta": "x" })]));
+            assert!(!kinds(&events).contains(&kind.as_str()), "{events:?}");
+            let expected = format!("Invalid contentIndex undefined in pi-messages {kind} event");
+            assert_eq!(message.error_message, Some(expected));
+        }
+    }
     let server = FakeHttp::start(|_| {
         Response::text(403, r#"{"error":{"message":"This model is disabled.","code":"model_disabled"}}"#)
     });
