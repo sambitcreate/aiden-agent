@@ -1417,14 +1417,13 @@
     "milestone": "v0.4",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-subagent-tools/tests/parity/lsp_prepass_io.rs",
-      "rust/apps/aiden-desktop/tests/e2e/helper_workspace/code_check.rs"
+      "rust/crates/aiden-subagent-tools/tests/parity/lsp_prepass_io.rs"
     ],
     "portedAgainst": {
       "commit": "bc5766395",
       "sha256": "cc2e6b6a0155c6e17fb14658be92f6a21549f724c162afa73da2d1b4b8c05d10"
     },
-    "reason": "Desktop caller: watchdog/child_lsp.rs behind SubagentLspTrust::allows, for foreground, batch, background and workflow helpers."
+    "reason": "Desktop caller: watchdog/child_lsp.rs behind SubagentLspTrust::allows, for foreground, batch, background and workflow helpers (tests/e2e/helper_workspace/code_check.rs)."
   },
   {
     "ts": "main/services/subagents/watchdog/subagent-watchdog.test.ts",

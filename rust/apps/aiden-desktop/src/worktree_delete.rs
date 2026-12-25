@@ -12,6 +12,8 @@
 //! side is the one shared [`aiden_git::GitService`] (`Services.git`), whose journaled quarantine
 //! machine performs every deletion.
 
+pub mod setup;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -46,7 +48,8 @@ use rune::{El, Tx};
 use crate::app::App;
 use crate::app_proposals::Window;
 use crate::workspace_host::{DesktopWorkspaceHost, DesktopWorkspaces};
-use crate::worktree_setup::{NewWorktree, SetupRun, WorktreeSetup};
+
+use setup::{NewWorktree, SetupRun, WorktreeSetup};
 
 /// The confirmation's key (`AlertDialog`).
 pub const DELETE_WORKTREE_DIALOG_KEY: &str = "delete-worktree";

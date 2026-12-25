@@ -9,7 +9,9 @@ use aiden_e2e::{AppHarness, E2E_WORKSPACE_ID, ToolScenarioHandle};
 use aiden_json::Value;
 
 use super::{allow_button, call, script, write_file};
-use crate::worktree_setup_hooks::{git, hook_log, launch_with_repository, logging, runs, save_setup_hook, worktree_on};
+use crate::managed_worktree::setup_hooks::{
+    git, hook_log, launch_with_repository, logging, runs, save_setup_hook, worktree_on,
+};
 
 const WORKER: &str = "E2E helper in a worktree";
 

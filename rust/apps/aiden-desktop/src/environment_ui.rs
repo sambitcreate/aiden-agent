@@ -11,6 +11,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod file_open;
+mod ready_worktree;
+
+pub use ready_worktree::{ReadyWorktree, WorktreeForm};
 
 use aiden_icons::lucide;
 use aiden_json::{Object, Value};
@@ -855,24 +858,6 @@ impl SavedWorkbench {
     }
 }
 
-/// Where a new isolated worktree was asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorktreeForm {
-    /// The branch menu's form.
-    Menu,
-    /// `/worktree <branch>`.
-    Slash,
-}
-
-/// A worktree that is made and set up, and the chat the person asked for it in.
-#[derive(Debug)]
-pub struct ReadyWorktree {
-    id: String,
-    from: WorktreeForm,
-    chat: Option<String>,
-    draft_id: String,
-}
-
 impl App {
     /// `useDesignWorkbenchSuspension`: closes the Environment panel and Quick View while a design
     /// chat shows, and gives back their tab, width and open state when it no longer does.
@@ -1690,7 +1675,7 @@ impl App {
         match result {
             Ok(created) => {
                 let id = created.workspace.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-                let ready = ReadyWorktree { id, from, chat: started, draft_id: self.draft_id.clone() };
+                let ready = ReadyWorktree::new(id, from, started, self.draft_id.clone());
                 match created.setup {
                     // `Creating workspace…` stays until the person's hooks have set it up.
                     Some(setup) => {
@@ -1705,46 +1690,6 @@ impl App {
                 false
             }
         }
-    }
-
-    /// What follows a worktree the branch menu or `/worktree` made (`createGitWorktree` after
-    /// `gitApi.createWorktree`). `true` when the chat it opened takes the focus.
-    pub(crate) fn open_ready_worktree(&mut self, ready: ReadyWorktree) -> bool {
-        self.environment_ui.create_worktree_open = false;
-        self.environment_ui.create_branch_open = false;
-        self.environment_ui.branch_picker_open = false;
-        self.environment_ui.branch_picker_programmatic = false;
-        self.environment_ui.create_name_focused = false;
-        self.environment_ui.branch_search = TextEdit::new("");
-        self.environment_ui.new_branch_name = TextEdit::new("");
-        self.reload_workspaces();
-        if let Some(source) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) {
-            self.git_changed(&source);
-        }
-        if self.workspace_by_id(&ready.id).is_none() {
-            // Deleted while its setup hooks ran.
-            self.refresh_workspace_git_probe();
-            self.sync();
-            return false;
-        }
-        let moved_on =
-            self.open_chat_id() != ready.chat.as_deref() || (ready.chat.is_none() && self.draft_id != ready.draft_id);
-        // A person who went to another chat meanwhile stays there. A started chat stays where it is
-        // and a new one opens in the worktree; a new chat moves to the worktree itself
-        // (`moveNewChatToWorkspace`).
-        if !moved_on {
-            if ready.chat.is_some() {
-                self.new_chat(Some(&ready.id));
-            } else {
-                aiden_feature_composer::ComposerHost::select_workspace(self, &ready.id);
-            }
-        }
-        if ready.from == WorktreeForm::Slash {
-            self.toast_now(aiden_ui::toast::ToastKind::Success, "Isolated worktree created", None);
-        }
-        self.refresh_workspace_git_probe();
-        self.sync();
-        !moved_on && ready.chat.is_some() && ready.from == WorktreeForm::Menu
     }
 
     pub fn create_and_checkout_branch(&mut self, name: &str) {

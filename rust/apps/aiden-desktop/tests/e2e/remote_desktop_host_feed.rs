@@ -19,7 +19,7 @@ use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
 use aiden_feature_settings::remote_access::{RemoteBeginPairingResult, RemotePairingTransport};
 use aiden_json::{Object, Value, json};
 
-use crate::worktree_setup_hooks::{hook_log, logging, runs, save_setup_hook};
+use crate::managed_worktree::setup_hooks::{hook_log, logging, runs, save_setup_hook};
 
 const API: &str = "/api/aiden/v1";
 

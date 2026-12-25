@@ -97,6 +97,7 @@ mod keep_going_goals_computer_use;
 mod keyboard_shortcuts_dialog;
 mod linux_window_controls;
 mod lmstudio_chat_attachments;
+mod managed_worktree;
 mod managed_worktree_delete_restore;
 mod mcp_credential_cleanup;
 mod mcp_dependents;
@@ -176,10 +177,8 @@ mod workspace_artifacts_e2e;
 mod workspace_folder_missing;
 mod workspace_panel;
 mod workspace_settings;
-mod worktree_delete_stops_work;
 mod worktree_dialog;
 mod worktree_folder_deleted;
-mod worktree_setup_hooks;
 
 /// A snapshot/debug switch (`AIDEN_SNAP_DIR`, `AIDEN_SNAP_DARK`) read through
 /// [`aiden_core::EnvSnapshot`] rather than the ambient environment (`clippy.toml` disallows

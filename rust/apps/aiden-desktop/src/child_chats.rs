@@ -242,7 +242,7 @@ impl RunApprovalPorts for DesktopApprovalPorts {
 struct ChildWorktreeDeps {
     stores: Arc<PortableConfigStores>,
     git: Arc<aiden_git::GitService>,
-    setup: crate::worktree_setup::WorktreeSetup,
+    setup: crate::worktree_delete::setup::WorktreeSetup,
     user_data: PathBuf,
     ids: Arc<dyn aiden_core::IdSource>,
     clock: Arc<dyn aiden_core::Clock>,
@@ -714,7 +714,7 @@ impl DesktopChildChats {
         clock: Arc<dyn aiden_core::Clock>,
         ids: Arc<dyn aiden_core::IdSource>,
         git: Arc<aiden_git::GitService>,
-        setup: crate::worktree_setup::WorktreeSetup,
+        setup: crate::worktree_delete::setup::WorktreeSetup,
         ui: UiSender,
     ) -> Arc<Self> {
         let links = Arc::new(ChatLinkStore::new(Arc::new(FileChatLinkStorage::new(user_data))));

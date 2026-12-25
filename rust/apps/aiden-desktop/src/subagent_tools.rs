@@ -513,7 +513,7 @@ impl DesktopSubagentTools {
     pub fn install_worktree_manager(
         &self,
         git: Arc<aiden_git::GitService>,
-        setup: crate::worktree_setup::WorktreeSetup,
+        setup: crate::worktree_delete::setup::WorktreeSetup,
     ) {
         use aiden_subagent_tools::worktree_manager::{SubagentWorktreeManager, SubagentWorktreeManagerDeps};
         let clock = Arc::clone(&self.clock);
@@ -526,7 +526,7 @@ impl DesktopSubagentTools {
         );
         deps.worktree_enabled = aiden_subagents::feature_flag::subagent_worktree_enabled(&self.env_map);
         deps.run_worktree_setup_hooks = Some(Arc::new(move |created| {
-            let run = setup.plan(crate::worktree_setup::NewWorktree {
+            let run = setup.plan(crate::worktree_delete::setup::NewWorktree {
                 source_workspace_id: created.workspace_id,
                 workspace_id: created.workspace_id,
                 source_root: created.source_root,

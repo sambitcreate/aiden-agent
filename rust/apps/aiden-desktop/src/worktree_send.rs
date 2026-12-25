@@ -32,10 +32,11 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
 use aiden_worktrees::{
-    CreateFromBaseRequest, FirstMessageWorktreeBaseSource, FirstMessageWorktreeDependencies, FirstMessageWorktreeInfo,
-    FirstMessageWorktreeRecord, FirstMessageWorktreeRequest, ManagedWorktree, WorktreeApplicationDependencies,
-    WorktreeCommitError, WorktreeFromBaseResolved, WorktreeFromBaseResult, WorktreeProvisionerDependencies,
-    WorktreeSendDecision, WorktreeSendProgress, WorktreeSendView, create_file_first_message_worktree_ledger,
+    CreateFromBaseRequest, FileFirstMessageWorktreeLedger, FirstMessageWorktreeBaseSource,
+    FirstMessageWorktreeDependencies, FirstMessageWorktreeInfo, FirstMessageWorktreeRecord,
+    FirstMessageWorktreeRequest, ManagedWorktree, WorktreeApplicationDependencies, WorktreeCommitError,
+    WorktreeFromBaseResolved, WorktreeFromBaseResult, WorktreeProvisionerDependencies, WorktreeSendDecision,
+    WorktreeSendProgress, WorktreeSendView, create_file_first_message_worktree_ledger,
     create_first_message_worktree_coordinator, worktree_commit_error,
 };
 use rune::{El, Key, TextEdit, Tx, col, el, row, text};
@@ -822,7 +823,7 @@ struct Worker {
     stores: Arc<PortableConfigStores>,
     /// `Services.git`: worktree creation and rollback invalidate the shared display cache.
     git: Arc<GitService>,
-    setup: crate::worktree_setup::WorktreeSetup,
+    setup: crate::worktree_delete::setup::WorktreeSetup,
     user_data: PathBuf,
     ids: Arc<dyn aiden_core::IdSource>,
     clock: Arc<dyn aiden_core::Clock>,
@@ -844,14 +845,7 @@ impl Worker {
         request: &FirstMessageWorktreeRequest,
         seed: &str,
     ) -> Result<FirstMessageWorktreeInfo, WorktreeCommitError> {
-        let clock = Arc::clone(&self.clock);
-        let mut ledger = create_file_first_message_worktree_ledger(
-            self.user_data.join(LEDGER_FILE),
-            Box::new(move || clock.now_ms()),
-            LEDGER_MAX_RECORDS,
-            LEDGER_MAX_AGE_MS,
-            Box::new(|message, error| eprintln!("aiden: git: {message}: {error}")),
-        );
+        let mut ledger = first_message_ledger(&self.user_data, &self.clock);
         let events = self.events.clone();
         let mut creator = Creator { worker: self };
         let mut coordinator = create_first_message_worktree_coordinator(&mut creator, &mut ledger);
@@ -875,7 +869,7 @@ impl Worker {
 pub(crate) fn ensure_remote_first_message_worktree(
     stores: Arc<PortableConfigStores>,
     git: Arc<GitService>,
-    setup: crate::worktree_setup::WorktreeSetup,
+    setup: crate::worktree_delete::setup::WorktreeSetup,
     user_data: PathBuf,
     ids: Arc<dyn aiden_core::IdSource>,
     clock: Arc<dyn aiden_core::Clock>,
@@ -889,14 +883,7 @@ pub(crate) fn ensure_remote_first_message_worktree(
         .and_then(|workspace| workspace.get("folderPath").and_then(Value::as_str).map(PathBuf::from))
         .unwrap_or_default();
     let (events, _ignored) = channel();
-    let ledger_clock = Arc::clone(&clock);
-    let mut ledger = create_file_first_message_worktree_ledger(
-        user_data.join(LEDGER_FILE),
-        Box::new(move || ledger_clock.now_ms()),
-        LEDGER_MAX_RECORDS,
-        LEDGER_MAX_AGE_MS,
-        Box::new(|message, error| eprintln!("aiden: git: {message}: {error}")),
-    );
+    let mut ledger = first_message_ledger(&user_data, &clock);
     let worker = Worker {
         stores,
         git,
@@ -920,14 +907,19 @@ pub(crate) fn first_message_worktree_record(
     key: &str,
 ) -> Option<FirstMessageWorktreeRecord> {
     use aiden_worktrees::FirstMessageWorktreeLedger as _;
-    let mut ledger = create_file_first_message_worktree_ledger(
+    first_message_ledger(user_data, &clock).get(key)
+}
+
+/// `first-message-worktrees.json`, which the window and phones share.
+fn first_message_ledger(user_data: &Path, clock: &Arc<dyn aiden_core::Clock>) -> FileFirstMessageWorktreeLedger {
+    let clock = Arc::clone(clock);
+    create_file_first_message_worktree_ledger(
         user_data.join(LEDGER_FILE),
         Box::new(move || clock.now_ms()),
         LEDGER_MAX_RECORDS,
         LEDGER_MAX_AGE_MS,
         Box::new(|message, error| eprintln!("aiden: git: {message}: {error}")),
-    );
-    ledger.get(key)
+    )
 }
 
 struct Creator {
@@ -961,14 +953,8 @@ impl FirstMessageWorktreeDependencies for Creator {
             &request,
         );
         let phase = deps.phase.clone();
-        if let Ok(created) = &created {
-            // The first message waits for the worktree's setup, as it does in main.
-            let saved = w.stores.get_workspace(&created.workspace_id).ok().flatten();
-            if let Some(run) = saved.and_then(|workspace| w.setup.plan_saved(source_workspace_id, &workspace)) {
-                run.run();
-            }
-        }
         created
+            .inspect(|created| w.setup.set_up_saved(source_workspace_id, &created.workspace_id))
             .map(|created| WorktreeFromBaseResult {
                 branch: created.branch,
                 workspace_id: created.workspace_id,

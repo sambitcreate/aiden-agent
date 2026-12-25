@@ -15,7 +15,7 @@ use aiden_worktrees::ManagedWorktreeRecord;
 
 use crate::design_app_server::helpers::{self, allow_and_run, answers, canvas, seed_app, send_first_message, slash};
 use crate::follow_through_lifecycle::alive;
-use crate::worktree_setup_hooks::{git, hook_log, launch_with_repository, logging, save_setup_hook};
+use crate::managed_worktree::setup_hooks::{git, hook_log, launch_with_repository, logging, save_setup_hook};
 
 /// A worktree on `branch` as the window makes it, set up and listed.
 fn make_worktree(app: &mut AppHarness, branch: &str) -> (String, PathBuf) {

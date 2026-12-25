@@ -154,8 +154,16 @@ impl WorktreeSetup {
         Some(SetupRun { setup: self.clone(), input, stop, held })
     }
 
-    /// [`Self::plan`] for a managed worktree saved as `workspace`.
-    pub fn plan_saved(&self, source_workspace_id: &str, workspace: &Value) -> Option<SetupRun> {
+    /// Sets up the worktree saved as `workspace_id` and waits: a first message goes out in a worktree
+    /// that is ready, as in main.
+    pub fn set_up_saved(&self, source_workspace_id: &str, workspace_id: &str) {
+        let saved = self.0.stores.get_workspace(workspace_id).ok().flatten();
+        if let Some(run) = saved.and_then(|workspace| self.plan_saved(source_workspace_id, &workspace)) {
+            run.run();
+        }
+    }
+
+    fn plan_saved(&self, source_workspace_id: &str, workspace: &Value) -> Option<SetupRun> {
         let managed = workspace.get("managedWorktree")?;
         let text = |record: &Value, key: &str| record.get(key).and_then(Value::as_str).map(str::to_owned);
         self.plan(NewWorktree {

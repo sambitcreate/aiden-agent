@@ -35,14 +35,13 @@ use aiden_subagent_tools::background::foreground_retry::{
 };
 use aiden_subagent_tools::background::launch::{
     BackgroundCustomAgent, BackgroundLaunchFn, BackgroundSubagentExecutionV2, BackgroundSubagentLaunchInputV2,
-    BackgroundSubagentPreparedLaunchV2, LiveSubagentWorkspace, ResolvedSubagentModel, ResolvedSubagentModelRuntime,
-    ResolvedSubagentProvider, safe_background_task_preview,
+    BackgroundSubagentPreparedLaunchV2, ResolvedSubagentModel, ResolvedSubagentModelRuntime, ResolvedSubagentProvider,
+    safe_background_task_preview,
 };
 use aiden_subagent_tools::background::retry_resume::{
     BackgroundRetryChatRecord, BackgroundRetryResumeAdapter, BackgroundRetryResumeDependencies, BackgroundRunScope,
     create_background_retry_resume_adapter,
 };
-use aiden_subagent_tools::file_mutation::workspace_write::WorkspaceRecord;
 use aiden_subagents::authority_v2::SubagentAuthorityV2;
 use aiden_subagents::background_runtime::{
     AcceptBackgroundRunInput, BackgroundChildCompletion, BackgroundChildDriver, BackgroundLifecycleHooks,
@@ -71,6 +70,14 @@ use aiden_subagents::wire::{
 use aiden_transcript_core::subagent_transcript::SubagentTranscriptEntry;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
+
+#[path = "subagents_ui/run_contracts.rs"]
+mod run_contracts;
+#[path = "subagents_ui/run_workspace.rs"]
+mod run_workspace;
+
+use run_contracts::RunContracts;
+use run_workspace::{current_workspace, live_workspace_from_record, workspace_admission, worktree_record};
 
 use super::super::turn_permission::{lower, saved_permission};
 use super::super::{AppEvent, DesktopSubagentRuntime, SubagentsEvent, UiEvent, now_ms};
@@ -670,11 +677,8 @@ pub(crate) struct DesktopBackgroundHost {
     store_is_v2: bool,
     /// Notified whenever a run turns terminal or needs attention.
     settled: Arc<tokio::sync::Notify>,
-    /// TS `getOutputSchemaForRun`: launched runs' output schemas, in memory only, scoped to the
-    /// launching chat and workspace.
-    output_schemas: aiden_subagents::background_runtime::BackgroundOutputSchemaMemory,
-    /// TS `getAcceptanceSpecForRun`: launched runs' acceptance specs with their policy digest.
-    acceptance_specs: aiden_subagents::background_runtime::BackgroundAcceptanceMemory,
+    /// TS `getOutputSchemaForRun` and `getAcceptanceSpecForRun`.
+    contracts: RunContracts,
     /// The installed foreground retry preparation (control `retry` of a foreground run).
     foreground_retry: OnceLock<(aiden_subagents::control_v2::RetryPreparationHandler, Arc<SubagentControlMainV2>)>,
     /// The coordinator's driver: finalizes each settled run's allocated worktree.
@@ -741,32 +745,6 @@ pub(crate) fn host_for(runtime: &Arc<DesktopSubagentRuntime>) -> Arc<DesktopBack
 pub(crate) fn existing_host(runtime: &DesktopSubagentRuntime) -> Option<Arc<DesktopBackgroundHost>> {
     let key = std::ptr::from_ref(runtime) as usize;
     hosts().lock().unwrap_or_else(PoisonError::into_inner).iter().find(|(k, _)| *k == key).map(|(_, h)| Arc::clone(h))
-}
-
-/// TS `validateWorkspace: assertManagedWorktreeAdmission` of a re-run or a detach.
-fn workspace_admission(
-    runtime: &Weak<DesktopSubagentRuntime>,
-) -> Arc<dyn Fn(LiveSubagentWorkspace) -> BoxFuture<'static, Result<(), String>> + Send + Sync> {
-    let runtime = runtime.clone();
-    Arc::new(move |workspace: LiveSubagentWorkspace| {
-        let runtime = runtime.clone();
-        Box::pin(async move {
-            let runtime = runtime.upgrade().ok_or_else(|| aiden_worktrees::UNAVAILABLE.to_owned())?;
-            runtime.subagent_tools.validate_workspace(&workspace.id, workspace.folder_path.as_deref()).await
-        })
-    })
-}
-
-fn live_workspace_from_record(record: &WorkspaceRecord) -> LiveSubagentWorkspace {
-    LiveSubagentWorkspace {
-        id: record.id.clone(),
-        name: record.name.clone(),
-        folder_path: record.folder_path.clone(),
-        permission: super::workspace_permission_str(record.permission).to_owned(),
-        managed_worktree: record.managed_worktree.clone(),
-        created_at: record.updated_at,
-        updated_at: record.updated_at,
-    }
 }
 
 /// The fallback identity when the model runtime cannot resolve the pair (no Pi runtime yet):
@@ -1022,7 +1000,7 @@ impl BackgroundBridgeRuntime for DesktopBridgeRuntime {
     }
 
     fn output_schema_for_run(&self, run_id: &str, scope: &BackgroundRunScope) -> Option<serde_json::Value> {
-        self.host.upgrade()?.output_schemas.get(run_id, &scope.chat_id, &scope.workspace_id)
+        self.host.upgrade()?.contracts.output_schema(run_id, scope)
     }
 
     fn acceptance_spec_for_run(
@@ -1030,7 +1008,7 @@ impl BackgroundBridgeRuntime for DesktopBridgeRuntime {
         run_id: &str,
         scope: &BackgroundRunScope,
     ) -> Option<(String, Option<serde_json::Value>)> {
-        self.host.upgrade()?.acceptance_specs.get(run_id, &scope.chat_id, &scope.workspace_id)
+        self.host.upgrade()?.contracts.acceptance_spec(run_id, scope)
     }
 }
 
@@ -1154,8 +1132,7 @@ impl DesktopBackgroundHost {
                 retry_resume,
                 store_is_v2,
                 settled,
-                output_schemas: aiden_subagents::background_runtime::BackgroundOutputSchemaMemory::new(),
-                acceptance_specs: aiden_subagents::background_runtime::BackgroundAcceptanceMemory::new(),
+                contracts: RunContracts::default(),
                 foreground_retry: OnceLock::new(),
                 worktree_driver,
                 live_authorities,
@@ -1257,16 +1234,11 @@ impl DesktopBackgroundHost {
             worktree_enabled: Some(env_flag(aiden_subagents::feature_flag::subagent_worktree_enabled)),
             structured_output_enabled: env_flag(aiden_subagents::feature_flag::subagent_structured_output_enabled),
             acceptance_gates_enabled: env_flag(aiden_subagents::feature_flag::subagent_acceptance_gates_enabled),
-            resolve_output_schema: Some({
-                let me = me_schema;
-                Arc::new(move |run_id: &str, scope: &BackgroundRunScope| {
-                    me.upgrade()?.output_schemas.get(run_id, &scope.chat_id, &scope.workspace_id)
-                })
-            }),
+            resolve_output_schema: Some(Arc::new(move |run_id: &str, scope: &BackgroundRunScope| {
+                me_schema.upgrade()?.contracts.output_schema(run_id, scope)
+            })),
             resolve_acceptance_spec: Some(Arc::new(move |run_id: &str, scope: &BackgroundRunScope| {
-                let me = me_acceptance.upgrade()?;
-                let (digest, spec) = me.acceptance_specs.get(run_id, &scope.chat_id, &scope.workspace_id)?;
-                Some((spec, digest))
+                me_acceptance.upgrade()?.contracts.acceptance_spec(run_id, scope).map(|(digest, spec)| (spec, digest))
             })),
             // Each helper reads the live switch as it starts (`DesktopSubagentTools::lsp_prepass`).
             resolve_lsp_prepass_enabled: None,
@@ -1351,17 +1323,7 @@ impl DesktopBackgroundHost {
             custom_agent_name: input.prepared.custom_agent_name.clone(),
             custom_agent_digest: input.prepared.custom_agent_digest.clone(),
         };
-        if let Some(schema) = output_schema {
-            let authority = &input.prepared.authority;
-            self.output_schemas.remember(&run_id, &authority.chat_id, &authority.workspace_id, schema);
-        }
-        // TS `rememberAcceptanceSpec` on every gated launch, a re-run included.
-        if let Some(digest) = &input.prepared.acceptance_policy_digest {
-            let authority = &input.prepared.authority;
-            let spec = input.execution.request.as_ref().and_then(|request| request.acceptance.clone());
-            let entry = (digest.clone(), spec);
-            self.acceptance_specs.remember(&run_id, &authority.chat_id, &authority.workspace_id, entry);
-        }
+        self.contracts.remember(&run_id, &input, output_schema);
         self.launches.lock().unwrap_or_else(PoisonError::into_inner).insert(run_id.clone(), input);
         match self.worktree_driver.launch_with_manifest(&self.coordinator, accept, metadata, worktree_owner).await {
             Ok(_) => {
@@ -1372,8 +1334,7 @@ impl DesktopBackgroundHost {
             }
             Err(err) => {
                 self.launches.lock().unwrap_or_else(PoisonError::into_inner).remove(&run_id);
-                self.output_schemas.forget(&run_id);
-                self.acceptance_specs.forget(&run_id);
+                self.contracts.forget_run(&run_id);
                 Err(err)
             }
         }
@@ -1430,16 +1391,14 @@ impl DesktopBackgroundHost {
         )
         .await;
         // TS `chatDeleted`: the chat's retained output schemas and owed notices go with it.
-        self.output_schemas.forget_chat(chat_id);
-        self.acceptance_specs.forget_chat(chat_id);
+        self.contracts.forget_chat(chat_id);
         self.notices.chat_deleted(chat_id).await;
     }
 
     /// TS `backgroundSubagentMain.workspaceRevoked(workspaceId)`: stops and ends every background run
     /// of the workspace, a queued or waiting one too, which has no child to abort.
     pub(crate) async fn workspace_revoked(&self, workspace_id: &str) -> Result<(), String> {
-        self.output_schemas.forget_workspace(workspace_id);
-        self.acceptance_specs.forget_workspace(workspace_id);
+        self.contracts.forget_workspace(workspace_id);
         self.coordinator.workspace_revoked(workspace_id).await.map(drop)
     }
 
@@ -2017,29 +1976,11 @@ impl DesktopBackgroundHost {
                     registry.get_pending_for_run(&scope.chat_id, &scope.workspace_id, run_id).is_some()
                 }) as Arc<dyn Fn(&BackgroundRunScope, &str) -> bool + Send + Sync>
             }),
-            current_workspace: Some({
-                let (runtime, root) = (Arc::downgrade(hooks.runtime), workspace_root.map(std::path::Path::to_path_buf));
-                Arc::new(move |workspace_id: String| {
-                    let found = runtime.upgrade().and_then(|rt| {
-                        rt.subagent_tools.workspace_object(&workspace_id)?;
-                        rt.subagent_tools.resolve_workspace_record(&workspace_id, root.as_deref())
-                    });
-                    Box::pin(async move { found.as_ref().map(live_workspace_from_record) })
-                })
-            }),
+            current_workspace: Some(current_workspace(&Arc::downgrade(hooks.runtime), workspace_root)),
             validate_workspace: Some(workspace_admission(&Arc::downgrade(hooks.runtime))),
             chat_exists: None,
             worktree_manager: Some(Arc::new(DesktopRunWorktreeManager { runtime: Arc::downgrade(hooks.runtime) })),
-            worktree_record: Some({
-                let manager = hooks.runtime.subagent_tools.worktree_manager();
-                Arc::new(move |run_id: String| {
-                    let manager = manager.clone();
-                    Box::pin(async move {
-                        let record = manager?.get_record(&run_id).await.ok().flatten()?;
-                        Some(record.managed_worktree.info())
-                    })
-                })
-            }),
+            worktree_record: Some(worktree_record(hooks.runtime)),
             // TS `detachRuntimeChild: (scope, runId) => subagentRuntimeRegistry.detachToBackground(scope, runId)`:
             // the live child leaves the parent run's lane, so the parent's end no longer aborts it.
             detach_runtime_child: {

@@ -115,7 +115,7 @@ pub struct DesktopRemoteDeps {
     /// The window's Git service: the host feed reads repository identities from its status cache.
     pub git: Arc<aiden_git::GitService>,
     /// The WorktreeSetup hooks of a worktree a phone makes.
-    pub worktree_setup: crate::worktree_setup::WorktreeSetup,
+    pub worktree_setup: crate::worktree_delete::setup::WorktreeSetup,
     /// The host family (Git's executable/protocol family for workspace summaries).
     pub platform: Platform,
     /// Where the app's stores and window report what paired devices may be showing.
@@ -1914,7 +1914,7 @@ pub type WindowQuestionAnswer = Arc<dyn Fn(&str, &Value) -> AskOutcome + Send + 
 struct DesktopNewWorktreeDeps {
     stores: Arc<aiden_config::PortableConfigStores>,
     git: Arc<aiden_git::GitService>,
-    setup: crate::worktree_setup::WorktreeSetup,
+    setup: crate::worktree_delete::setup::WorktreeSetup,
     user_data: PathBuf,
     ids: Arc<dyn IdSource>,
     clock: Arc<dyn Clock>,

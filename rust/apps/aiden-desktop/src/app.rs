@@ -372,7 +372,7 @@ pub struct Services {
     /// and mutation epochs are shared.
     pub git: Arc<aiden_git::GitService>,
     /// The WorktreeSetup hooks of every managed worktree the app makes.
-    pub worktree_setup: crate::worktree_setup::WorktreeSetup,
+    pub worktree_setup: crate::worktree_delete::setup::WorktreeSetup,
     /// Headless browser service (CEF sidecar started only on explicit use).
     pub browser: Arc<aiden_browser::engine::BrowserService>,
     /// Local workspace HTML/PDF preview file server (lazy loopback server started only on preview).
@@ -1098,7 +1098,7 @@ impl Services {
         subagent_tools.set_home_dir(paths.home.clone());
         // NOTE O-subcore8: the subagent worktree manager shares the app's Git service (`git` below).
         let shared_git = Arc::new(crate::workspace_folder::git_service_from_env(env));
-        let worktree_setup = crate::worktree_setup::WorktreeSetup::new(
+        let worktree_setup = crate::worktree_delete::setup::WorktreeSetup::new(
             crate::chat_hooks::open(&paths.user_data, &paths.home, &env.env_snapshot),
             Arc::clone(&stores),
             Arc::clone(&shared_git),
