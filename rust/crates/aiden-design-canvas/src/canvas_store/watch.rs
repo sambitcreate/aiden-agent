@@ -1057,6 +1057,18 @@ fn resolve_lexical_path(path: &Path) -> PathBuf {
 
 // ── Default native OS WatchBackend (notify::recommended_watcher) ──
 
+/// Ends an OS watcher on a thread of its own, so that closing never waits for an event: on macOS the end waits for the
+/// event that is being delivered, and that event may want a lock that the closer holds. A watcher may therefore
+/// deliver an event after its close, and its listener has to know that by itself.
+pub(crate) fn end_os_watcher(watcher: &Mutex<Option<notify::RecommendedWatcher>>) {
+    let taken = watcher.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(taken) = taken {
+        let ended = std::thread::Builder::new().name("end-folder-watch".to_owned()).spawn(move || drop(taken));
+        // Without a thread the watcher was dropped here already.
+        drop(ended);
+    }
+}
+
 struct NativeWatchHandle {
     closed: Arc<AtomicBool>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
@@ -1065,7 +1077,7 @@ struct NativeWatchHandle {
 impl WatchHandle for NativeWatchHandle {
     fn close(&self) {
         self.closed.store(true, Ordering::Release);
-        drop(self.watcher.lock().unwrap_or_else(|e| e.into_inner()).take());
+        end_os_watcher(&self.watcher);
     }
 }
 

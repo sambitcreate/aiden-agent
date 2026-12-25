@@ -125,7 +125,7 @@ fn chunks_are_whole_characters_and_arrive_before_the_command_ends() {
     let dir = tempfile::tempdir().unwrap();
     let mut options = options(
         "printf '\\360\\237'; sleep 0.06; printf '\\232\\200\\n'; echo err-line >&2; \
-         while [ ! -e seen ]; do sleep 0.01; done; echo second",
+         while [ ! -e seen ] && [ -d \"$PWD\" ]; do sleep 0.01; done; echo second",
     );
     options.cwd = dir.path().to_owned();
     let chunks = std::cell::RefCell::new(Vec::new());

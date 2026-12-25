@@ -2777,11 +2777,20 @@ mod desktop_updater_tests {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let base = format!("http://127.0.0.1:{port}");
+        // It ends when `serving` is dropped, by a failed assertion too: another connection to end a
+        // waiting `accept` may never reach it.
+        let (serving, ended) = std::sync::mpsc::channel::<()>();
+        listener.set_nonblocking(true).expect("nonblocking");
         let srv = std::thread::spawn(move || {
             // Serve up to 6 requests so any unbounded loop would exceed 4.
-            for _ in 0..6 {
-                let _nb = listener.set_nonblocking(false);
-                let Ok((mut stream, _)) = listener.accept() else { break };
+            while req_count_srv.load(Ordering::SeqCst) < 6 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    match ended.recv_timeout(Duration::from_millis(5)) {
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                        _ => break,
+                    }
+                };
+                stream.set_nonblocking(false).expect("blocking");
                 let _rt = stream.set_read_timeout(Some(Duration::from_millis(500)));
                 let mut reader = BufReader::new(stream.try_clone().expect("clone"));
                 let mut req_line = String::new();
@@ -2826,21 +2835,13 @@ mod desktop_updater_tests {
             4,
             "must execute initial origin->CDN 403 plus at most one re-resolve origin->CDN 403"
         );
-        // Unblock remaining accept iterations cleanly.
-        for _ in 0..2 {
-            let _conn = std::net::TcpStream::connect(("127.0.0.1", port));
-        }
-        let _joined = srv.join();
+        drop(serving);
+        srv.join().expect("the server ends");
 
         // 2. In-flight stalled HTTP request must cancel promptly when CancellationToken fires.
+        // The system connects a client before anyone accepts it, so this one waits for its answer.
         let stall_listener = TcpListener::bind("127.0.0.1:0").expect("bind stall");
         let stall_port = stall_listener.local_addr().expect("addr").port();
-        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
-        let stall_srv = std::thread::spawn(move || {
-            if let Ok((_stream, _)) = stall_listener.accept() {
-                let _done = done_rx.recv_timeout(Duration::from_secs(5));
-            }
-        });
         let cancel_stall = CancellationToken::new();
         let cancel_trigger = cancel_stall.clone();
         let (res_tx, res_rx) = std::sync::mpsc::channel();
@@ -2864,8 +2865,6 @@ mod desktop_updater_tests {
         cancel_trigger.cancel();
         let outcome = res_rx.recv_timeout(Duration::from_secs(1)).expect("in-flight HTTP must cancel promptly");
         assert_eq!(outcome, Err(UpdateTransportError::Cancelled));
-        let _sent = done_tx.send(());
-        let _joined = stall_srv.join();
     }
 
     #[test]
