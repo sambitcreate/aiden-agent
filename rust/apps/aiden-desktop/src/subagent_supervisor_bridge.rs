@@ -13,7 +13,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use aiden_agent_core::AgentToolResult;
-use aiden_pi_ai::{AssistantMessageEvent, Content, Message, MessageContent, Tool, UserMessage};
+use aiden_pi_ai::{AssistantMessageEvent, Content, Message, MessageContent, SimpleStreamOptions, Tool, UserMessage};
 use aiden_subagent_tools::child_harness::{SubagentChildHarness, SubagentChildHarnessSpec};
 use aiden_subagent_tools::file_mutation::workspace_write::{
     SubagentWorkspaceWriteApprovalBrokerV2, WorkspacePermission, WorkspaceWriteBeforeToolCallContext,
@@ -250,12 +250,12 @@ impl aiden_agent_core::StreamFn for DesktopChildStream {
         let tools: Vec<Tool> = aiden_pi_ai::transcript::current_tools(&request.messages);
         let messages: Vec<Message> =
             request.messages.into_iter().filter(|message| !matches!(message, Message::System(_))).collect();
-        let (mut stream, abort) = crate::subagent_inference::stream_helper_call_for_chat(
+        let (mut stream, abort) = crate::subagent_inference::stream_helper_call(
             &pi,
             Some(&self.chat_id),
             &self.provider_id,
             &self.model_id,
-            request.reasoning.as_deref(),
+            &SimpleStreamOptions { reasoning: request.reasoning.clone(), ..SimpleStreamOptions::default() },
             system_prompt,
             messages,
             tools,

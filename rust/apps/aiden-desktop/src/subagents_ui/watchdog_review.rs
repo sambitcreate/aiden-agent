@@ -125,13 +125,15 @@ fn caller(pi: PiRuntime, now_ms: Arc<dyn Fn() -> i64 + Send + Sync>) -> Watchdog
                 ..SimpleStreamOptions::default()
             };
             // TS wraps the Watchdog's stream with the same inference isolation.
-            let (mut stream, abort) = crate::subagent_inference::stream_one_off_helper_call(
+            let (mut stream, abort) = crate::subagent_inference::stream_helper_call(
                 &pi,
+                None,
                 &req.provider_id,
                 &req.model_id,
                 &options,
                 req.system_prompt,
                 messages,
+                Vec::new(),
             )?;
             let reader = tokio::task::spawn_blocking(move || {
                 let mut last = None;

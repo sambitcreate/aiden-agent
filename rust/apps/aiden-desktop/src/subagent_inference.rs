@@ -13,8 +13,8 @@ use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
 use aiden_pi_ai::{
-    AbortHandle, AssistantMessage, AssistantMessageEvent, Content, Context, EventStream, Message, StopReason, Tool,
-    ToolCall,
+    AbortHandle, AssistantMessage, AssistantMessageEvent, CacheRetention, Content, Context, EventStream, Message,
+    SimpleStreamOptions, StopReason, Tool, ToolCall,
 };
 use aiden_subagents::inference_in_process::{
     InProcessProviderRequest, InProcessProviderStreamFn, in_process_inference_owner, in_process_start_request,
@@ -25,70 +25,32 @@ use tokio_util::sync::CancellationToken;
 
 use crate::turns::generation::PiRuntime;
 
-/// One helper model call: the same stream [`PiRuntime::stream_child_with_thinking`] returns, but
-/// carried through the inference owner and its in-process worker.
+/// One model call of a helper, carried through the inference owner and its in-process worker, with
+/// the `reasoning`, `max_tokens` and `cache_retention` of `options`. For a chat's helper child
+/// (`chat_id`) the worker's provider request goes through [`PiRuntime::stream_child_for_chat`] (TS
+/// registry `childStreamOptions`: usage-limit wait, chat spending recheck and the chat's spending
+/// meter), which takes only the `reasoning`.
+#[allow(clippy::too_many_arguments, reason = "the request and the owning chat")]
 pub(crate) fn stream_helper_call(
-    pi: &PiRuntime,
-    provider_id: &str,
-    model_id: &str,
-    thinking_level: Option<&str>,
-    system_prompt: String,
-    messages: Vec<Message>,
-    tools: Vec<Tool>,
-) -> Result<(EventStream, AbortHandle), String> {
-    stream_helper_call_for_chat(pi, None, provider_id, model_id, thinking_level, system_prompt, messages, tools)
-}
-
-/// [`stream_helper_call`] for a chat's helper child: the worker's provider request goes through
-/// [`PiRuntime::stream_child_for_chat`] (TS registry `childStreamOptions`: usage-limit wait,
-/// chat spending recheck and the chat's spending meter).
-#[allow(clippy::too_many_arguments, reason = "stream_helper_call plus the owning chat")]
-pub(crate) fn stream_helper_call_for_chat(
     pi: &PiRuntime,
     chat_id: Option<&str>,
     provider_id: &str,
     model_id: &str,
-    thinking_level: Option<&str>,
+    options: &SimpleStreamOptions,
     system_prompt: String,
     messages: Vec<Message>,
     tools: Vec<Tool>,
-) -> Result<(EventStream, AbortHandle), String> {
-    let mut options = serde_json::Map::new();
-    if let Some(level) = thinking_level.filter(|level| *level != "off") {
-        options.insert("reasoning".to_owned(), Value::String(level.to_owned()));
-    }
-    stream_through_owner(pi, chat_id, provider_id, model_id, options, system_prompt, messages, tools)
-}
-
-/// A helper call that runs once (the Watchdog's review): no tools, `maxTokens` and no prompt cache.
-pub(crate) fn stream_one_off_helper_call(
-    pi: &PiRuntime,
-    provider_id: &str,
-    model_id: &str,
-    options: &aiden_pi_ai::SimpleStreamOptions,
-    system_prompt: String,
-    messages: Vec<Message>,
 ) -> Result<(EventStream, AbortHandle), String> {
     let mut wire = serde_json::Map::new();
     if let Some(level) = options.reasoning.as_deref().filter(|level| *level != "off") {
         wire.insert("reasoning".to_owned(), json!(level));
     }
-    wire.insert("maxTokens".to_owned(), json!(options.max_tokens));
-    wire.insert("cacheRetention".to_owned(), json!("none"));
-    stream_through_owner(pi, None, provider_id, model_id, wire, system_prompt, messages, Vec::new())
-}
-
-#[allow(clippy::too_many_arguments, reason = "stream_helper_call_for_chat with its shaped options")]
-fn stream_through_owner(
-    pi: &PiRuntime,
-    chat_id: Option<&str>,
-    provider_id: &str,
-    model_id: &str,
-    options: serde_json::Map<String, Value>,
-    system_prompt: String,
-    messages: Vec<Message>,
-    tools: Vec<Tool>,
-) -> Result<(EventStream, AbortHandle), String> {
+    if let Some(limit) = options.max_tokens {
+        wire.insert("maxTokens".to_owned(), json!(limit));
+    }
+    if options.cache_retention == Some(CacheRetention::None) {
+        wire.insert("cacheRetention".to_owned(), json!("none"));
+    }
     let model = pi.child_model_value(provider_id, model_id)?;
     let context = serde_json::to_value(Context {
         system_prompt: Some(system_prompt),
@@ -99,7 +61,7 @@ fn stream_through_owner(
     static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let request_id =
         format!("helper-{}-{}", std::process::id(), NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-    let request = in_process_start_request(&request_id, model.clone(), context, Value::Object(options));
+    let request = in_process_start_request(&request_id, model.clone(), context, Value::Object(wire));
 
     let owner = in_process_inference_owner(pi_provider(
         pi.clone(),
@@ -173,12 +135,12 @@ fn pi_provider(
             None => pi.stream_side_call(
                 &provider_id,
                 &model_id,
-                aiden_pi_ai::SimpleStreamOptions {
+                SimpleStreamOptions {
                     reasoning,
                     max_tokens: request.options.get("maxTokens").and_then(Value::as_f64),
                     cache_retention: (request.options.get("cacheRetention").and_then(Value::as_str) == Some("none"))
-                        .then_some(aiden_pi_ai::CacheRetention::None),
-                    ..aiden_pi_ai::SimpleStreamOptions::default()
+                        .then_some(CacheRetention::None),
+                    ..SimpleStreamOptions::default()
                 },
                 context.system_prompt.unwrap_or_default(),
                 context.messages,
