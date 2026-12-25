@@ -38,6 +38,7 @@ impl CliBots {
         if let Err(error) = self.spending.forget_bot(bot_id) {
             eprintln!("aiden: Bot {bot_id} spending cleanup: {error}");
         }
+        self.deliveries.forget_bot(bot_id)?;
         self.host.forget(bot_id);
         let deleted = bot_id.to_owned();
         self.with_application(move |application| application.delete_bot(&deleted)).await?;

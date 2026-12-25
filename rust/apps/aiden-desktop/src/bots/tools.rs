@@ -100,10 +100,8 @@ use aiden_bots::commitments::BotCommitmentStore;
 use aiden_bots::connection_dismissals::BotConnectionDismissalStore;
 use aiden_bots::connection_setup::{ConnectionSetupWindows, FocusHistory, connection_setup_target};
 use aiden_bots::delivery::log::{BotDeliveryPublication, FnPublication};
-use aiden_bots::delivery::{BotDeliveryClass, BotDeliveryGateDeps, counted_today, create_bot_delivery_gate};
 use aiden_bots::delivery::{
-    BotDeliveryDecision, BotDeliveryFunnel, BotDeliveryFunnelDeps, BotDeliveryFunnelGate, BotDeliveryGateInput,
-    BotDeliveryInput, BotDeliveryLog,
+    BotDeliveryClass, BotDeliveryFunnel, BotDeliveryFunnelDeps, BotDeliveryInput, BotDeliveryLog, StoredBotDeliveryGate,
 };
 use aiden_bots::health::{BotHealthReport, BotHealthTrigger, run_bot_health_checks};
 use aiden_bots::health_preflight::PreflightIssueAction;
@@ -187,8 +185,6 @@ use aiden_bots::skills::{BotSkillAddedChange, BotSkillProposalDeps, BotSkillProp
 use aiden_bots::suggest_connection::{BotConnectionReadinessDeps, connection_source_id_for, is_bot_connection_ready};
 use aiden_bots::suggestion_budget::BotSuggestionBudget as BotsSuggestionBudget;
 use aiden_bots::tool_authority::bot_mcp_live_tool_matches_grant;
-use aiden_bots::types::BotInterruptions;
-use aiden_bots::types::default_bot_interruptions;
 use aiden_bots::wake_ups::wake_up_tool_declaration;
 use aiden_bots::workspace_chats::places::{
     BotChatPlace, BotChatPlaceApproval, BotChatPlaceStore, FileBotChatPlaceStorage, ManagedWorktreeInfo, WorkspaceRef,
@@ -1504,6 +1500,8 @@ pub struct DesktopBotServices {
     runtime_slot: RuntimeSlot,
     /// The app's web search with the person's saved keys; `None` when it is off or nothing is ready.
     pub web_search: OnceLock<BotWebSearch>,
+    /// Where the messages paired phones should hear about go.
+    pub push_sink: crate::remote_api::push::BotPushSink,
     /// The app's started chats, once it is running.
     child_chats: OnceLock<Arc<DesktopChildChats>>,
     /// The workspaces each Bot may start chats in.
@@ -1565,44 +1563,6 @@ struct DesktopPlanRunEndPort {
 impl BotPlanRunEndPort for DesktopPlanRunEndPort {
     fn end_runs(&self, bot_id: &str, reason: BotPlanEndReason) -> Result<(), PlanError> {
         self.plans.end_runs(bot_id, reason).wait()
-    }
-}
-
-struct DesktopDeliveryGate {
-    bot_store: Arc<BotStore>,
-    log: BotDeliveryLog,
-}
-
-impl BotDeliveryGateDeps for DesktopDeliveryGate {
-    fn settings(&self, bot_id: &str) -> Result<BotInterruptions, String> {
-        let bot = self.bot_store.get(bot_id).map_err(|e| e.to_string())?;
-        Ok(bot.and_then(|bot| bot.interruptions).unwrap_or_else(default_bot_interruptions))
-    }
-
-    fn sent_today(&self, bot_id: &str, day_start: i64, now: i64) -> Result<u32, String> {
-        Ok(counted_today(&self.log.list(bot_id).map_err(|e| e.to_string())?, day_start, now))
-    }
-
-    fn time_zone(&self) -> String {
-        system_timezone()
-    }
-}
-
-impl BotDeliveryFunnelGate for DesktopDeliveryGate {
-    fn decide(&self, input: &BotDeliveryInput, now: i64) -> Result<BotDeliveryDecision, String> {
-        // The gate reads the settings, the day's count and the time zone itself.
-        let unread = default_bot_interruptions();
-        create_bot_delivery_gate(
-            self,
-            &BotDeliveryGateInput {
-                settings: &unread,
-                class: input.class,
-                bot_id: &input.bot_id,
-                now,
-                time_zone: "",
-                sent_today: 0,
-            },
-        )
     }
 }
 
@@ -1923,9 +1883,15 @@ impl DesktopBotServices {
         let mac_focused = Arc::clone(&window_focused);
         let mac_navigation = Arc::clone(&navigation);
         let (front_focused, front_chat) = (Arc::clone(&window_focused), Arc::clone(&chat_in_front));
+        let push_sink = crate::remote_api::push::BotPushSink::default();
+        let delivery_push = push_sink.clone();
         let delivery_funnel = Arc::new(BotDeliveryFunnel::new(BotDeliveryFunnelDeps {
             log: delivery_log.clone(),
-            gate: Arc::new(DesktopDeliveryGate { bot_store: Arc::clone(&ctx.bot_store), log: delivery_log }),
+            gate: Arc::new(StoredBotDeliveryGate {
+                bots: Arc::clone(&ctx.bot_store),
+                log: delivery_log,
+                time_zone: system_timezone,
+            }),
             mac: Arc::new(move |input: &BotDeliveryInput| {
                 // A routine keeps its own banner; everything else waits while a window has focus.
                 let routine = input.routine_task.as_ref().filter(|_| input.class == BotDeliveryClass::RoutineResult);
@@ -1976,7 +1942,8 @@ impl DesktopBotServices {
             bot_name: Some(Arc::new(move |bot_id| {
                 bots_for_delivery_name.get(bot_id).map(|b| b.map(|b| b.name)).map_err(|e| e.to_string())
             })),
-            // A Bot's message lands silently in the chat the person is already looking at.
+            push: Some(Arc::new(move |input| delivery_push.deliver(input))),
+            // No banner for a message in the chat the person is already looking at.
             in_front: Some(Arc::new(move |bot_id| {
                 Ok(front_focused.load(Ordering::SeqCst) && locked(&front_chat).as_deref() == Some(bot_id))
             })),
@@ -2713,6 +2680,7 @@ impl DesktopBotServices {
             chat_in_front,
             runtime_slot,
             web_search: OnceLock::new(),
+            push_sink,
             child_chats: OnceLock::new(),
             chat_place_store,
             workspace_chat_cards,

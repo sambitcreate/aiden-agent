@@ -12,6 +12,7 @@ use aiden_profile::{HostProbe, RuntimeProfileId};
 use aiden_remote_host::HostResult;
 use aiden_remote_host::state::StateDependencies;
 use aiden_remote_host::util::BoxFut;
+use aiden_remote_server::push::RelaySender;
 use aiden_remote_server::server::{BindMode, RunningServer};
 use aiden_server::host::{Host, HostOpenError, HostOptions};
 use sha2::Digest as _;
@@ -154,6 +155,7 @@ impl Profile {
             identity_clock: None,
             tls_refresh_interval: aiden_server::host::TLS_REFRESH_INTERVAL,
             port_candidates: None,
+            push_sender: Arc::new(RelaySender::from_env(&aiden_core::EnvSnapshot::empty())),
         }
     }
 

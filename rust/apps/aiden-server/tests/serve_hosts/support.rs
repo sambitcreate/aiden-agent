@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aiden_bots::application_service::BotApplicationService;
+use aiden_bots::capability::shared::BOT_FULL_ACCESS_NOTICE_VERSION;
 use aiden_bots::capability::store::BotCapabilityStore;
 use aiden_chats::store::ChatStore;
 use aiden_core::{EnvSnapshot, SystemClock};
@@ -21,6 +22,7 @@ use aiden_remote_host::streams::StreamService;
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_server::access::{BonjourInput, BonjourPublisher, NoTailscale};
 use aiden_remote_server::chats::TurnRunner;
+use aiden_remote_server::push::PushSender;
 use aiden_remote_server::server::BindMode;
 use aiden_server::daemon_turns::DaemonChats;
 use aiden_server::serve_hosts::{CliAppsCommandOutput, CliBackgroundSubagents, cli_workspace_upsert};
@@ -248,6 +250,36 @@ pub async fn start_host(
     no_remote: bool,
     analytics_env: EnvSnapshot,
 ) -> (TestServeHost, Option<Client>) {
+    start_host_alerting(fixture, no_remote, analytics_env, None).await
+}
+
+/// The person accepts full access and makes a Bot, as with `aiden bots create`, and durable Bots are on.
+pub async fn create_durable_bot(
+    host: &TestServeHost,
+    fixture: &ServeFixture,
+    name: &str,
+    instructions: &str,
+) -> String {
+    let accepted = serde_json::json!({
+        "version": BOT_FULL_ACCESS_NOTICE_VERSION, "decision": "continue_full", "confirmedForeground": true,
+    });
+    let _ = host.bots.acknowledge_notice(&accepted).unwrap();
+    let file = fixture.agent_dir.join("new-bot.json");
+    let avatar = serde_json::json!({ "version": 1, "shape": "wisp", "color": "lilac" });
+    let bot = serde_json::json!({ "name": name, "instructions": instructions, "avatar": avatar });
+    std::fs::write(&file, serde_json::json!({ "bot": bot }).to_string()).unwrap();
+    let bot = host.bots.command(&["create".to_owned(), file.to_string_lossy().into_owned()]).await.unwrap();
+    let _ = host.bots.command(&["enable-durable".to_owned()]).await.unwrap();
+    bot["id"].as_str().unwrap().to_owned()
+}
+
+/// [`start_host`], sending phone alerts through `push_sender`.
+pub async fn start_host_alerting(
+    fixture: &ServeFixture,
+    no_remote: bool,
+    analytics_env: EnvSnapshot,
+    push_sender: Option<Arc<dyn PushSender>>,
+) -> (TestServeHost, Option<Client>) {
     let logs = Arc::clone(&fixture.logs);
     let env = analytics_env
         .with("HOME", fixture.home.to_string_lossy().as_ref())
@@ -264,6 +296,7 @@ pub async fn start_host(
         bind_mode: Some(BindMode::Loopback),
         mcp_port: Some(0),
         state_deps: Some(Arc::new(FastDigest(AtomicU64::new(1)))),
+        push_sender,
         start_analytics: true,
         ..ServeOptions::default()
     };

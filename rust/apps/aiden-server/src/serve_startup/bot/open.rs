@@ -3,6 +3,7 @@
 
 use aiden_bots::application_service::{AppChat, AppInventoryLease, AppInventoryLeasePort};
 
+use super::super::deliveries::CliBotDeliveries;
 use super::super::*;
 use super::authority::{InventoryFiles, ServeBotAuthority, ServeBotAuthorityDeps, forget_old_limits};
 use super::inventory::{CliBotInventory, CliBotSkills, blocking_here, cli_bot_catalog};
@@ -178,6 +179,7 @@ impl CliBots {
             inventory_leases: Arc::clone(&inventory_leases),
             files: Arc::clone(&files),
         });
+        let deliveries = Arc::new(CliBotDeliveries::new(agent_dir, &bot_store, Arc::clone(&clock)));
         let initially_durable = matches!(read_durable_bot_marker(agent_dir), Ok(Some(ref s)) if s == "enabled");
         let stopping = CancellationToken::new();
         authority.watch(stopping.clone());
@@ -205,6 +207,7 @@ impl CliBots {
             pending_approvals: Arc::default(),
             bot_service,
             host,
+            deliveries,
             routine_host: Mutex::default(),
             stopping,
             device_sse_cancels: Arc::default(),
