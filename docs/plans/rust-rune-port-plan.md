@@ -983,12 +983,13 @@ Each is recorded in its ledger `excludedCases` or the area spec; report detail i
   `/until`, `/visualize`) are read only from what a person sends in the composer: what an app, a
   visual or a suggested goal says is always words, and is quoted when it waits in the composer.
   (`IMPL-P1-VISUALS-MCP-APPS`)
-- **Credential redaction, intended differences:** Rust masks more than Electron: every spelling of a
-  credential's name (`aiden-shared/src/credential_names.rs`, one rule for text, helper text, live
-  command output, JSON names and connector settings), values in the forms that ordinary tools print
-  (`credential/value.rs`, `credential/pairs.rs`) and on several lines, whole cookie and authorization headers,
-  and more encodings of a registered secret. Logs keep the kind of a provider's failure, not
-  its words. The full list is in `.orch/ELECTRON-DEFECTS.md`.
+- **Credential redaction, intended differences:** Rust hides all that Electron hides
+  (`aiden-shared/src/credential/floor.rs`, checked against the output of Electron's functions) and more:
+  spellings of a credential's name that Electron does not know (`credential_names.rs`), values in the forms
+  that ordinary tools print and on several lines (`credential/extra.rs`), whole cookie and authorization
+  headers, and more encodings of a registered secret. These rules read settings, flags and headers, not
+  source code. Logs keep the kind of a provider's failure, not its words. The full list is in
+  `.orch/ELECTRON-DEFECTS.md`.
 - **Helpers, intended differences:** the open approval card of a background helper stays, in the
   window and on paired phones, for as long as the helper waits (30 minutes at most), also when it
   outlives its chat's turn or is first shown after it; Electron cancels it with the turn. A
