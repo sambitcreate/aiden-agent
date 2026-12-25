@@ -1361,14 +1361,7 @@ impl App {
         crate::step_recaps::install();
         let services = Services::new(&paths, &env);
         services.bots.runtime.attach_child_chats(&services.child_chats);
-        let hooks = {
-            let hooks_root = paths.user_data.join("hooks");
-            aiden_tools::coding::add_protected_agent_config_roots(std::slice::from_ref(&hooks_root));
-            // `process.env`: hook commands inherit it, and `AIDEN_HOOKS=0` turns hooks off.
-            let mut deps = aiden_hooks::HookServiceDeps::new(hooks_root, paths.home.clone());
-            deps.env = env.env_snapshot.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
-            aiden_hooks::HookService::new(deps)
-        };
+        let hooks = crate::chat_hooks::service(&paths, &env);
         crate::mcp_apps::attach(&services, &paths, Arc::clone(&env.clock), &hooks);
         // NOTE Fix-H1-live: the phone relay reads saved settings and the Google credential.
         {
