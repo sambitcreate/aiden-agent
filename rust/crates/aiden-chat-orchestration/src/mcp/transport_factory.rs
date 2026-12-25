@@ -16,6 +16,7 @@ use aiden_mcp::server::{McpServer, McpTransport};
 use aiden_mcp::status_events::McpLiveStatusRegistry;
 use aiden_mcp::transport::{McpStdioTransportOptions, StdioTransport};
 
+use super::cli_config::CliConfig;
 use super::closing::StdioServers;
 use super::{ManagerCredentialDeps, provider_auth};
 
@@ -37,8 +38,8 @@ pub(super) struct TransportFactory {
     pub(super) http_fetch: Arc<dyn McpFetch>,
     pub(super) status_registry: McpLiveStatusRegistry,
     pub(super) stdio: Arc<StdioServers>,
-    /// The servers of `aiden-mcp.json`, which have no Settings page: messages name the command.
-    pub(super) cli: bool,
+    /// Set for the servers of `aiden-mcp.json`.
+    pub(super) cli: Option<CliConfig>,
 }
 
 impl TransportFactory {
@@ -70,11 +71,8 @@ impl TransportFactory {
         assert_mcp_preset_server(resolved, &McpPresetHost::current()).map_err(McpError::io)?;
         // Browser sign-in attaches the background provider (stored tokens, refreshed); a server
         // without a stored sign-in is not contacted and never opens a browser from a turn.
-        if resolved.oauth {
+        if resolved.oauth && self.cli.is_none() {
             let Some(oauth) = self.oauth.clone() else {
-                if self.cli {
-                    return Err(McpError::io(format!("Sign in with aiden mcp login {}.", resolved.id)));
-                }
                 return Err(McpError::io("Authorize this server in Settings → Connectors before connecting."));
             };
             if !oauth.sign_in_state(resolved).authorized {
@@ -90,6 +88,9 @@ impl TransportFactory {
             options.service_headers.set(name.clone(), value.clone());
         }
         options.is_current = Some(Arc::clone(&is_current));
+        if let Some(cli) = self.cli.as_ref().filter(|_| resolved.oauth) {
+            return Ok(McpHttpTransport::with_auth(url, McpFetchPolicy::new(options)?, cli.sign_ins.auth(resolved)));
+        }
         if resolved.auth_provider.is_some() {
             // `mcpProviderAuthenticatedFetch`: the provider's saved key, only for a granted
             // connection, re-resolved on every request; a refusal is final (no browser, no retry).

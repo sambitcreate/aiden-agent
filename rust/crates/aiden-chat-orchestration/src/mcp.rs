@@ -8,6 +8,7 @@
 //! - the person's own `status` (`mcp:status`) or `test_draft` (`mcp:testDraft`), which may also run
 //!   a command they just typed.
 
+mod cli_config;
 mod closing;
 pub mod controls;
 pub mod provider_auth;
@@ -30,7 +31,7 @@ use aiden_mcp::approvals::McpStdioApprovalStore;
 use aiden_mcp::assistant::{McpWorkspace, assistant_mcp_server_inventory_json, without_workspace_disabled_mcp_servers};
 use aiden_mcp::config_lease::{McpConfigurationLease, McpConfigurationLeaseRegistry};
 use aiden_mcp::connection::{ConnectionBounds, ConnectionCacheOptions, Current, GenerationBoundConnectionCache};
-use aiden_mcp::credentials::{McpConnectionCredentialDependencies, mcp_credential_connection_snapshot};
+use aiden_mcp::credentials::McpConnectionCredentialDependencies;
 use aiden_mcp::discovery::{
     DiscoveryServer, MCP_DISCOVERY_DEADLINES, MCP_RECENT_FAILURE_MS, MCP_TOOL_CALL_TIMEOUT_MS, McpBuiltToolsMemo,
     McpConnectionActivity, McpPrewarmer, McpRecentFailures, McpServerDiscoveryResult, Settled, mcp_request_deadline,
@@ -65,6 +66,8 @@ use aiden_tools::tool_output_store::ToolOutputError;
 use async_trait::async_trait;
 use futures_util::future::BoxFuture;
 
+pub use self::cli_config::CliMcpSignIns;
+use self::cli_config::{CliConfig, connection_key};
 use self::closing::{McpClosings, StdioServers};
 use self::reconnect::LiveClientReconnector;
 use self::tool_catalogs::{McpToolCatalogs, public_tool_summaries, shows_resources};
@@ -276,10 +279,8 @@ pub struct McpManager {
     idle_sweep: Arc<Mutex<IdleSweepSlot>>,
     diagnostics_writer: Mutex<Option<McpDiagnosticsWriter>>,
     diagnostics: OnceLock<McpDiagnosticsReporter>,
-    /// `aiden serve`: the servers come from `aiden-mcp.json`, which only `aiden mcp add` writes,
-    /// so a configured local command is the person's own and runs without a device approval
-    /// (`createCliMcpPool`). The desktop always requires its device launch approval.
-    config_approves_launch: bool,
+    /// Set when the servers are those of `aiden-mcp.json` ([`McpManager::with_cli_config`]).
+    cli: Option<CliConfig>,
     /// Where sealed connector values and preset keys live (`secrets`).
     secrets: Arc<Mutex<Option<Arc<dyn controls::McpSecretStore>>>>,
     /// Browser sign-in for remote servers (`mcp-oauth.ts`); without it an OAuth server is refused.
@@ -342,6 +343,14 @@ impl McpConnectionCredentialDependencies for ManagerCredentialDeps {
         // only here, for the connection; a marker without a store is refused, never sent.
         match &self.secrets {
             Some(store) => controls::resolve_stored_field_secrets(store.as_ref(), server),
+            // `aiden mcp login` keeps the client secret, and its sign-ins read it.
+            None if !self.enforce_launch_rules && {
+                let sent = McpServer { oauth_client_secret: None, ..server.clone() };
+                aiden_mcp::secrets::mcp_field_secret_markers(&sent).is_empty()
+            } =>
+            {
+                Ok(server.clone())
+            }
             None if aiden_mcp::secrets::mcp_field_secret_markers(server).is_empty() => Ok(server.clone()),
             None => Err("This connector’s saved values are in secure storage, which isn’t available here.".to_owned()),
         }
@@ -475,7 +484,7 @@ impl McpManager {
             idle_sweep: Arc::new(Mutex::new(IdleSweepSlot::default())),
             diagnostics_writer: Mutex::new(None),
             diagnostics: OnceLock::new(),
-            config_approves_launch: false,
+            cli: None,
             secrets: Arc::new(Mutex::new(None)),
             oauth: Arc::new(Mutex::new(None)),
             provider_auth: Arc::new(Mutex::new(None)),
@@ -703,7 +712,7 @@ impl McpManager {
         ManagerCredentialDeps {
             approvals: Arc::clone(&self.approvals),
             approve_draft: false,
-            enforce_launch_rules: !self.config_approves_launch,
+            enforce_launch_rules: self.cli.is_none(),
             secrets: lock(&self.secrets).clone(),
             is_current: None,
         }
@@ -719,16 +728,8 @@ impl McpManager {
             http_fetch: self.http_fetch(),
             status_registry: self.status_registry.clone(),
             stdio: Arc::clone(&self.stdio),
-            cli: self.config_approves_launch,
+            cli: self.cli.clone(),
         }
-    }
-
-    /// For `aiden serve` only: local servers listed in its own `aiden-mcp.json` (written only by
-    /// `aiden mcp add`) run without the desktop's device launch approval, as in `createCliMcpPool`.
-    #[must_use]
-    pub fn with_cli_config_launches(mut self) -> Self {
-        self.config_approves_launch = true;
-        self
     }
 
     /// Where MCP degraded/recovered events go (`mcpDiagnostics`). Without a writer they are
@@ -1127,7 +1128,7 @@ impl McpManager {
             status_registry: self.status_registry.clone(),
             approvals: Arc::clone(&self.approvals),
             env: self.env.clone(),
-            config_approves_launch: self.config_approves_launch,
+            cli: self.cli.clone(),
             secrets: Arc::clone(&self.secrets),
             oauth: Arc::clone(&self.oauth),
             provider_auth: Arc::clone(&self.provider_auth),
@@ -1238,7 +1239,7 @@ impl McpManager {
 
     async fn connect_or_reuse(&self, server: &McpServer) -> Result<(Arc<McpClient>, u64), McpError> {
         self.assert_open()?;
-        let snapshot = aiden_json::to_string(&mcp_credential_connection_snapshot(server));
+        let snapshot = connection_key(self.cli.as_ref(), server).await?;
         if let Some(found) = self.reusable(&server.id, &snapshot) {
             self.activity.touch(&server.id);
             self.schedule_idle_sweep();
@@ -2281,6 +2282,7 @@ impl AgentTool for LiveMcpAgentTool {
                             &discovered,
                             async {
                                 let inventory = current.await?;
+                                recorder.assert_listed(&called).await?;
                                 if called.auth_provider.is_none() {
                                     recorder.record_live_inventory(&called, generation, &lease, &client, &inventory);
                                     recorder.recent_failures.clear(&called.id);

@@ -73,6 +73,9 @@ fn question_countdown(s: &mut App, tx: &mut Tx) -> bool {
     let next = (left > 0).then_some(left);
     let changed = next.map(|ms| (ms + 999) / 1000) != s.composer_snap.question_ms_left.map(|ms| (ms + 999) / 1000);
     s.composer_snap.question_ms_left = next;
+    if left == 0 && s.composer_snap.expiry.is_none() {
+        s.services.extensions.expire_due_questions();
+    }
     if left > 0 {
         let to_next_second = match left % 1000 {
             0 => 1000,

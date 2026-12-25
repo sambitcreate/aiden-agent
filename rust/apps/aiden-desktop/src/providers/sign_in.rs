@@ -125,3 +125,11 @@ pub(crate) fn invalidate_owner(app: &mut App, next_document_id: Option<&str>) {
     super::codex_sign_in::forget_surface(app);
     super::account_sign_in::forget_surface(app);
 }
+
+/// A refresh that nobody waits for any more may be storing the only valid refresh token: the last
+/// step of quitting waits for that write.
+pub(crate) fn finish_credential_writes(store: &aiden_secrets::pi_store::EncryptedPiCredentialStore) {
+    if !store.finish_writes(std::time::Duration::from_secs(5)) {
+        eprintln!("aiden: a provider credential was not saved before quitting");
+    }
+}
