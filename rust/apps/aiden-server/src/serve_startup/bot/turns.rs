@@ -18,8 +18,6 @@ use super::snapshot::name_of;
 
 /// How a turn that waits for the person refuses unattended messages.
 const WAITS_FOR_RESUME: &str = "Bot turn was interrupted. Resume or dismiss before sending a new message.";
-/// What a Bot without a model answers.
-pub(in crate::serve_startup) const NO_BOUND_MODEL: &str = "has no bound model";
 /// A turn is between two states for less than this.
 const SETTLING: Duration = Duration::from_millis(50);
 /// How long whoever waits for an answer goes without looking again.
@@ -197,7 +195,7 @@ impl CliBots {
     /// ones before it (`send` in `bot-session-service.ts:1360-1520`).
     pub(crate) async fn accept(self: &Arc<Self>, bot_id: &str, input: BotSendInput) -> Result<Accepted, BotSendError> {
         self.host.bind(self);
-        let bot = self.durable_bot(bot_id)?;
+        self.durable_bot(bot_id)?;
         let request_id = input.request_id.clone();
         if let Some(request_id) = request_id.as_deref()
             && let Some(submission_id) = self.bot_service.submission_for_request(bot_id, request_id).await?
@@ -206,7 +204,7 @@ impl CliBots {
             self.answer_queued(bot_id).await;
             return Ok(Accepted { submission_id, deduped: true });
         }
-        self.may_work(bot_id, &bot, run_id_of(request_id.as_deref()))?;
+        self.may_work(bot_id, run_id_of(request_id.as_deref()))?;
         self.answer_queued(bot_id).await;
         let sent = self.bot_service.try_send(bot_id, input).await.map_err(|failure| send_refusal(bot_id, failure))?;
         Ok(Accepted { submission_id: sent.submission_id, deduped: sent.deduped })
@@ -219,8 +217,8 @@ impl CliBots {
         request_id: &str,
     ) -> Result<(), BotSendError> {
         self.host.bind(self);
-        let bot = self.durable_bot(bot_id)?;
-        self.may_work(bot_id, &bot, run_id_of(Some(request_id)))
+        self.durable_bot(bot_id)?;
+        self.may_work(bot_id, run_id_of(Some(request_id)))
     }
 
     /// Whether the message sent as `request_id` ended without an answer because someone stopped it.
@@ -237,28 +235,30 @@ impl CliBots {
             && self.outcome(bot_id, &submission_id).await == Ok(TurnEnd::Dismissed)
     }
 
-    fn durable_bot(&self, bot_id: &str) -> Result<Value, BotSendError> {
+    fn durable_bot(&self, bot_id: &str) -> Result<(), BotSendError> {
         if self.stopping.is_cancelled() {
             return Err(STOPPING.to_owned().into());
         }
         let bot = self.get_bot(bot_id)?.filter(|_| !self.host.is_closing(bot_id));
-        bot.ok_or_else(|| "This Bot no longer exists.".to_owned().into())
+        bot.map(drop).ok_or_else(|| "This Bot no longer exists.".to_owned().into())
     }
 
     /// Refuses a turn the Bot may not or can not run, in the words the CLI uses.
-    fn may_work(&self, bot_id: &str, bot: &Value, run: Option<&str>) -> Result<(), BotSendError> {
+    fn may_work(&self, bot_id: &str, run: Option<&str>) -> Result<(), BotSendError> {
         if self.is_paused(bot_id)? {
             return Err(paused_refusal(bot_id));
         }
-        self.verify_bot_authority(bot_id)?;
+        // Refuse at once if the Bot has no model, and never fall back to another.
+        if !self.has_model(bot_id)? {
+            let message =
+                format!("Bot {bot_id} has no bound model. Configure a provider and model for this Bot before sending.");
+            return Err(BotSendError { reason: Some("needs_model"), message });
+        }
+        let admitted = self.authority.admit(bot_id)?;
         if let Some(message) = self.spending_refusal(bot_id, run)? {
             return Err(BotSendError { reason: Some("spending_limit"), message });
         }
-        // Refuse at once if the Bot has no bound model, and never fall back to another.
-        self.resolve_bound_bot_model(bot_id, bot).map(|_| ()).map_err(|message| BotSendError {
-            reason: message.contains(NO_BOUND_MODEL).then_some("needs_model"),
-            message,
-        })
+        self.admitted_model(&admitted, &admitted.authority().provider).map(drop).map_err(Into::into)
     }
 
     /// Answers the messages waiting for `bot_id` when nothing else will: the server took them and
@@ -393,7 +393,7 @@ impl CliBots {
         request_id: Option<&str>,
     ) -> Result<Option<String>, BotSendError> {
         self.host.bind(self);
-        let bot = self.durable_bot(bot_id)?;
+        self.durable_bot(bot_id)?;
         let conversation = self.bot_service.conversation(bot_id).await?;
         let failed = |error: aiden_bot_runtime::durable_harness::DurableError| error.to_string();
         let first = conversation.placed_inputs().map_err(failed)?.first().copied();
@@ -404,7 +404,7 @@ impl CliBots {
             _ => None,
         };
         if let Some(waiting) = &waiting {
-            self.may_work(bot_id, &bot, run_id_of(Some(&name_of(waiting))))?;
+            self.may_work(bot_id, run_id_of(Some(&name_of(waiting))))?;
         } else if self.is_paused(bot_id)? {
             return Err(paused_refusal(bot_id));
         }

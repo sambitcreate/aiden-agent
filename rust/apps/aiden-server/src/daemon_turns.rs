@@ -3462,8 +3462,8 @@ pub struct DaemonBotRuntime {
     pub instructions: String,
     /// Custom Bot tools.
     pub tools: Vec<DaemonCustomTool>,
-    /// Authority revalidation callback invoked before effects and provider calls.
-    pub revalidate_before_effect: Arc<dyn Fn() -> BoxFut<'static, Result<(), String>> + Send + Sync>,
+    /// Whether the Bot of the chat with this id may still act. Asked before effects and provider calls.
+    pub revalidate_before_effect: Arc<dyn Fn(String) -> BoxFut<'static, Result<(), String>> + Send + Sync>,
 }
 
 /// Event sink callback invoked synchronously whenever [`DaemonTurnOwnerClient::send`] delivers
@@ -5495,6 +5495,7 @@ impl DaemonChats {
             let ws_id = workspace.id.clone();
             let ws_folder = workspace.folder_path.clone();
             let state_dir = self.state_dir.clone();
+            let chat_id = params.chat_id.clone();
             let run_c = Arc::clone(run);
             let owner_c = owner.clone();
             Box::pin(async move {
@@ -5502,7 +5503,7 @@ impl DaemonChats {
                     return Err("Generation authority was revoked.".to_owned());
                 }
                 if let Some(bot) = bot_rt {
-                    (bot.revalidate_before_effect)().await?;
+                    (bot.revalidate_before_effect)(chat_id).await?;
                     if run_c.stop_requested() || owner_c.is_destroyed() {
                         return Err("Generation authority was revoked.".to_owned());
                     }
@@ -6359,7 +6360,7 @@ impl DaemonChats {
             return Err("Generation cancelled.".to_owned());
         }
         if let Some(bot) = bot_runtime {
-            (bot.revalidate_before_effect)().await?;
+            (bot.revalidate_before_effect)(params.chat_id.clone()).await?;
             if run.stop_requested() || owner.is_destroyed() {
                 return Err("Generation cancelled.".to_owned());
             }

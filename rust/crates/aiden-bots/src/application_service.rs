@@ -284,9 +284,17 @@ pub struct AppBotAccessUpdate {
     /// Custom selection when `access_mode == "custom"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom: Option<BotCustomSelection>,
-    /// Optional companion vision model `(provider_id, model_id)`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vision_model: Option<(String, String)>,
+    /// The companion vision model `(provider_id, model_id)`: `None` keeps the saved one, `Some(None)`
+    /// takes it away.
+    #[serde(skip)]
+    pub vision_model: Option<Option<(String, String)>>,
+}
+
+/// The `visionModel` of a `BotAccessUpdate` in JSON. One without names binds to no model.
+pub fn vision_model_choice(update: &Value) -> Option<Option<(String, String)>> {
+    let chosen = update.get("visionModel")?;
+    let name = |key: &str| chosen.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+    Some((!chosen.is_null()).then(|| (name("providerId"), name("modelId"))))
 }
 
 /// Chat access update command (`BotChatAccessUpdate`).
@@ -3307,8 +3315,11 @@ fn serialize_bot_access_update(access: &AppBotAccessUpdate) -> Result<Value, Bot
             serde_json::to_value(custom).map_err(|e| BotApplicationError::Other(e.to_string()))?,
         );
     }
-    if let Some((provider_id, model_id)) = &access.vision_model {
-        map.insert("visionModel".into(), serde_json::json!({ "providerId": provider_id, "modelId": model_id }));
+    if let Some(vision_model) = &access.vision_model {
+        let chosen = vision_model
+            .as_ref()
+            .map(|(provider_id, model_id)| serde_json::json!({ "providerId": provider_id, "modelId": model_id }));
+        map.insert("visionModel".into(), chosen.unwrap_or(Value::Null));
     }
     Ok(Value::Object(map))
 }
@@ -3357,7 +3368,7 @@ fn resolve_vision_model_binding(
     access: &AppBotAccessUpdate,
     snapshot: Option<&BotCapabilityCatalogSnapshot>,
 ) -> Result<Option<BoundBotProviderModel>, BotApplicationError> {
-    let Some((provider_id, model_id)) = &access.vision_model else {
+    let Some(Some((provider_id, model_id))) = &access.vision_model else {
         return Ok(None);
     };
     let Some(full_snapshot) = snapshot else {

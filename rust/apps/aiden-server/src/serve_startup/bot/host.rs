@@ -25,15 +25,17 @@ use aiden_bot_runtime::import_serve_session;
 use aiden_bot_runtime::session_compaction::DEFAULT_BOT_IDLE_COMPACTION;
 use aiden_bot_runtime::tools::to_aiden;
 use aiden_bots::ingress::{bot_ingress_allows_tool, bot_ingress_refusal};
+use aiden_bots::managed_workspace::BotManagedWorkspaceCore;
 use aiden_bots::memory::prompt::{render_bot_memory_section, with_bot_memory_edits};
 use aiden_bots::memory::service::{BotMemoryRuntime, create_bot_memory_service};
 use aiden_bots::memory::store::FileBotMemoryStore;
 use aiden_bots::memory::tool::with_bot_memory_ingress;
 use aiden_bots::system_prompt::bot_routine_guidance;
+use aiden_subagents::supervisor::SubagentReplyClock;
 use tokio::sync::{Notify, broadcast};
 
 use super::super::*;
-use super::turns::NO_BOUND_MODEL;
+use super::inventory::blocking_here;
 
 pub(in crate::serve_startup) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
@@ -43,8 +45,8 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The messages a turn answers, and the helper it asks.
-type TurnHelper = (Vec<String>, Arc<BotSubagentTool>);
+/// The messages a turn answers, and the hour its helpers share.
+type TurnClock = (Vec<String>, Arc<SubagentReplyClock>);
 
 /// What the durable Bots of one server share.
 pub(in crate::serve_startup) struct BotHost {
@@ -60,8 +62,11 @@ pub(in crate::serve_startup) struct BotHost {
     extensions: Mutex<HashMap<String, BotExtensionRuntimeHandle>>,
     /// Whose turn each Bot answers now, for what it spends.
     answering: Mutex<HashMap<String, Vec<Option<String>>>>,
-    /// The helpers of each Bot's current turn.
-    helpers: Mutex<HashMap<String, TurnHelper>>,
+    /// The helpers' clock of each Bot's current turn.
+    reply_clocks: Mutex<HashMap<String, TurnClock>>,
+    /// Whether the model each Bot answers with reads images.
+    image_inputs: Mutex<HashMap<String, bool>>,
+    managed_workspace: Arc<BotManagedWorkspaceCore>,
     /// Bots that are being deleted.
     closing: Mutex<HashSet<String>>,
     /// Told whenever a Bot's conversation or state changed.
@@ -73,7 +78,11 @@ pub(in crate::serve_startup) struct BotHost {
 }
 
 impl BotHost {
-    pub(in crate::serve_startup) fn new(agent_dir: &Path) -> Arc<Self> {
+    pub(in crate::serve_startup) fn new(
+        agent_dir: &Path,
+        mcp: CliMcpPool,
+        managed_workspace: Arc<BotManagedWorkspaceCore>,
+    ) -> Arc<Self> {
         let memory_files = Arc::new(FileBotMemoryStore::new(agent_dir));
         Arc::new(Self {
             agent_dir: agent_dir.to_path_buf(),
@@ -81,11 +90,13 @@ impl BotHost {
             memory: create_bot_memory_service(Arc::clone(&memory_files) as _),
             memory_files,
             models: create_bot_runtime_models(),
-            mcp: CliMcpPool::new(agent_dir),
+            mcp,
             registries: Mutex::default(),
             extensions: Mutex::default(),
             answering: Mutex::default(),
-            helpers: Mutex::default(),
+            reply_clocks: Mutex::default(),
+            image_inputs: Mutex::default(),
+            managed_workspace,
             closing: Mutex::default(),
             changed: Notify::new(),
             events: broadcast::channel(128).0,
@@ -123,25 +134,21 @@ impl BotHost {
         locked(&self.registries).remove(bot_id);
         locked(&self.extensions).remove(bot_id);
         locked(&self.answering).remove(bot_id);
-        locked(&self.helpers).remove(bot_id);
+        locked(&self.reply_clocks).remove(bot_id);
+        locked(&self.image_inputs).remove(bot_id);
     }
 
-    /// The helper of the turn that answers `run`, made once.
-    pub(in crate::serve_startup) fn helper(
-        &self,
-        bot_id: &str,
-        run: &[String],
-        make: impl FnOnce() -> BotSubagentTool,
-    ) -> Arc<BotSubagentTool> {
-        let mut helpers = locked(&self.helpers);
-        if let Some((of, helper)) = helpers.get(bot_id)
-            && of == run
+    /// The hour the helpers of the turn that answers `run` share.
+    pub(in crate::serve_startup) fn reply_clock(&self, bot_id: &str, run: Vec<String>) -> Arc<SubagentReplyClock> {
+        let mut clocks = locked(&self.reply_clocks);
+        if let Some((of, clock)) = clocks.get(bot_id)
+            && *of == run
         {
-            return Arc::clone(helper);
+            return Arc::clone(clock);
         }
-        let helper = Arc::new(make());
-        helpers.insert(bot_id.to_owned(), (run.to_vec(), Arc::clone(&helper)));
-        helper
+        let clock = Arc::new(SubagentReplyClock::new());
+        clocks.insert(bot_id.to_owned(), (run, Arc::clone(&clock)));
+        clock
     }
 
     fn registry(&self, bot_id: &str) -> DurableRegistry {
@@ -176,8 +183,31 @@ impl BotHost {
         if let Err(error) = import_serve_session(&session, &old) {
             eprintln!("aiden: the old conversation of Bot {bot_id} could not be brought over: {error}");
         }
+        self.bring_over_folder(bot_id);
         self.memory.begin_session(bot_id);
         Ok(())
+    }
+
+    /// Moves what a Bot made in the folder an earlier version of this server gave it to the one every
+    /// app uses. A name that is taken there stays where it was.
+    fn bring_over_folder(&self, bot_id: &str) {
+        // It was named after the id itself.
+        if bot_id.contains('/') || bot_id.starts_with('.') {
+            return;
+        }
+        let old = self.agent_dir.join("bots").join(bot_id).join("workspace");
+        let Ok(entries) = fs::read_dir(&old) else { return };
+        let Ok(home) = self.managed_workspace.resolve(bot_id) else { return };
+        for entry in entries.flatten() {
+            let to = Path::new(&home.home_path).join(entry.file_name());
+            if fs::symlink_metadata(&to).is_err()
+                && let Err(error) = fs::rename(entry.path(), &to)
+            {
+                eprintln!("aiden: a file of Bot {bot_id} stays in its old folder: {error}");
+            }
+        }
+        // Only when nothing is left in it.
+        drop(fs::remove_dir(&old));
     }
 
     /// Whether `bot_id` has a conversation, brought over yet or not.
@@ -338,8 +368,7 @@ fn extension_config(bots: &Arc<CliBots>, bot_id: &str) -> BotExtensionRuntimeCon
     let allows = with_bot_memory_ingress(Arc::new(bot_ingress_allows_tool));
     config.turn_allows = Some(Arc::new(move |name, request_ids| {
         let ids: Vec<Option<&str>> = request_ids.iter().map(Option::as_deref).collect();
-        // `subagents` is the server's name for main's `subagent`.
-        allows(if name == "subagents" { "subagent" } else { name }, &ids)
+        allows(name, &ids)
     }));
     config.turn_refusal = Some(Arc::new(|name, request_ids| {
         bot_ingress_refusal(name, &request_ids.iter().map(Option::as_deref).collect::<Vec<_>>())
@@ -353,7 +382,7 @@ fn extension_config(bots: &Arc<CliBots>, bot_id: &str) -> BotExtensionRuntimeCon
     let of = bots_of.clone();
     config.image_input = Some(Arc::new(move |bot_id| {
         let (bots, bot_id) = (of(), bot_id.to_owned());
-        Box::pin(async move { bots?.reads_images(&bot_id) })
+        Box::pin(async move { Ok(locked(&bots?.host.image_inputs).get(&bot_id).copied().unwrap_or(false)) })
     }));
     let of = bots_of.clone();
     config.spending = Some(BotSpendingHooks {
@@ -427,13 +456,18 @@ fn provider_messages(saved: Vec<Value>, model: &aiden_pi_ai::Model) -> Result<Ve
 impl CliBots {
     /// The model `bot_id` is bound to now, ready for its next turn. None when it has none.
     fn durable_model(self: &Arc<Self>, bot_id: &str) -> Result<Option<DurableModelRef>, String> {
-        let bot = self.get_bot(bot_id)?.ok_or_else(|| "This Bot no longer exists.".to_owned())?;
-        self.verify_bot_authority(bot_id)?;
-        let (provider, model_id) = match self.resolve_bound_bot_model(bot_id, &bot) {
-            Ok((provider, model_id, _)) => (provider, model_id),
-            Err(error) if error.contains(NO_BOUND_MODEL) => return Ok(None),
-            Err(error) => return Err(error),
-        };
+        if self.bot_store.get(bot_id).map_err(|error| error.to_string())?.is_none() {
+            return Err("This Bot no longer exists.".to_owned());
+        }
+        if !self.has_model(bot_id)? {
+            return Ok(None);
+        }
+        let admitted = self.authority.admit(bot_id)?;
+        let bound = &admitted.authority().provider;
+        let resolved = self.admitted_model(&admitted, bound)?;
+        let reads_images = resolved.model.input.iter().any(|input| input == "image");
+        locked(&self.host.image_inputs).insert(bot_id.to_owned(), reads_images);
+        let (provider, model_id) = (bound.source_provider_id.clone(), bound.source_model_id.clone());
         let stream = ServeModelStream { bots: Arc::downgrade(self), bot_id: bot_id.to_owned() };
         let runtime = BotModelRuntime {
             model: BotModelSpec::new(provider.as_str(), model_id.as_str(), HashMap::new()),
@@ -443,10 +477,10 @@ impl CliBots {
         Ok(Some(DurableModelRef { provider, model_id }))
     }
 
-    fn reads_images(&self, bot_id: &str) -> Result<bool, String> {
-        let bot = self.get_bot(bot_id)?.ok_or_else(|| "This Bot no longer exists.".to_owned())?;
-        let (_, _, resolved) = self.resolve_bound_bot_model(bot_id, &bot)?;
-        Ok(resolved.model.input.iter().any(|input| input == "image"))
+    /// Whether the person chose a model for `bot_id`. A Bot never falls back to another.
+    pub(in crate::serve_startup) fn has_model(&self, bot_id: &str) -> Result<bool, String> {
+        let model = blocking_here(|| self.capability_store.get_bot_model_authority(bot_id));
+        Ok(model.map_err(|error| error.to_string())?.is_some())
     }
 
     /// Why `bot_id` may not spend more, for its month or for the routine `run`.
@@ -465,7 +499,7 @@ impl CliBots {
         if !matches!(self.get_bot(bot_id), Ok(Some(_))) {
             return Err("bot_missing");
         }
-        self.verify_bot_authority(bot_id).map(|_| ()).map_err(|_| "access_changed")
+        self.authority.admit(bot_id).map(drop).map_err(|_| "access_changed")
     }
 
     /// What every durable Bot is told (`packages/cli/src/bots.ts:711-716`, `bot-durable.ts:385-389`).
@@ -473,14 +507,14 @@ impl CliBots {
         let bot = self.get_bot(bot_id)?.ok_or_else(|| "This Bot no longer exists.".to_owned())?;
         let name = bot.get("name").and_then(Value::as_str).unwrap_or(bot_id);
         let instructions = bot.get("instructions").and_then(Value::as_str).unwrap_or("").trim();
-        let folder = self.bot_working_dir(bot_id)?;
+        let admitted = self.authority.admit(bot_id)?;
         Ok(vec![
             format!(
                 "You are {name}. Follow these Bot instructions within the granted tools and access:\n{instructions}"
             ),
             format!(
                 "Working directory: {}. Use only the offered tools within their granted locations.",
-                folder.display()
+                admitted.authority().working_directory
             ),
             bot_routine_guidance(offered),
         ])
@@ -494,18 +528,17 @@ impl CliBots {
         request: DurableModelRequest,
         signal: &BotSignal,
     ) -> Result<AssistantMessage, String> {
-        let bot = self.get_bot(bot_id)?.ok_or_else(|| "This Bot no longer exists.".to_owned())?;
-        self.verify_bot_authority(bot_id)?;
-        let (provider_id, model_id, resolved) = self.resolve_bound_bot_model(bot_id, &bot)?;
-        if provider_id != model.provider || model_id != model.model_id {
+        let admitted = self.authority.admit(bot_id)?;
+        let bound = &admitted.authority().provider;
+        if bound.source_provider_id != model.provider || bound.source_model_id != model.model_id {
             return Err("The Bot model changed.".to_owned());
         }
+        let resolved = self.admitted_model(&admitted, bound)?;
+        admitted.revalidate()?;
         let registry = locked(&self.host.registries).get(bot_id).cloned().ok_or(STOPPING)?;
-        let withheld = !self.bot_may_script(bot_id)?;
         let declared: Vec<Tool> = request
             .tool_names
             .iter()
-            .filter(|name| !(withheld && *name == aiden_bot_runtime::bot_extension::BOT_CODEMODE_TOOL_NAME))
             .filter_map(|name| registry.tool(name))
             .map(|tool| Tool {
                 name: tool.name,
@@ -520,11 +553,27 @@ impl CliBots {
             tools: (!declared.is_empty()).then_some(declared),
         };
         let priced = resolved.model.clone();
-        let mut message = self.ask_model(resolved, context, signal).await?;
+        // The answer stops with the turn, and with the access the Bot was admitted with.
+        let asking = BotSignal::new();
+        let mut message = {
+            let answer = self.ask_model(resolved, context, SimpleStreamOptions::default(), "chat", &asking);
+            tokio::pin!(answer);
+            tokio::select! {
+                answer = &mut answer => answer?,
+                () = signal.cancelled() => {
+                    asking.abort(signal.reason_or("This operation was aborted"));
+                    answer.await?
+                }
+                () = admitted.ended() => {
+                    asking.abort(admitted.signal().reason());
+                    answer.await?
+                }
+            }
+        };
         let cost = compute_bot_message_cost_usd(&message, &priced);
         if message.stop_reason != StopReason::Aborted {
-            let local = matches!(provider_id.as_str(), "ollama" | "lmstudio");
-            let auth_type = self.provider_auth_type(&provider_id);
+            let local = matches!(model.provider.as_str(), "ollama" | "lmstudio");
+            let auth_type = self.provider_auth_type(&model.provider);
             let run = self.host.routine_run(bot_id);
             self.spending.record_request(bot_id, run.as_deref(), cost, local, auth_type.as_deref())?;
         }
@@ -537,16 +586,18 @@ impl CliBots {
         &self,
         resolved: ResolvedCliRuntime,
         context: Context,
+        options: SimpleStreamOptions,
+        purpose: &'static str,
         signal: &BotSignal,
     ) -> Result<AssistantMessage, String> {
-        let options = SimpleStreamOptions { api_key: resolved.api_key.clone(), ..SimpleStreamOptions::default() };
+        let options = SimpleStreamOptions { api_key: resolved.api_key.clone(), ..options };
         let abort = AbortHandle::new();
         let stopped = abort.clone();
         let listener = signal.add_listener(move || stopped.abort());
         let dir = self.agent_dir.clone();
         let answered = tokio::task::spawn_blocking(move || {
             let message = resolved.stream_simple(&context, &options, abort, None, None)?;
-            let _ignored = record_usages(&dir, "chat", std::slice::from_ref(&message));
+            let _ignored = record_usages(&dir, purpose, std::slice::from_ref(&message));
             Ok(message)
         });
         let answered = answered.await.map_err(|error| error.to_string());

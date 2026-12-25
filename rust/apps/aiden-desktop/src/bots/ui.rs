@@ -4152,7 +4152,7 @@ fn save_bot_access(
                 provider_id: only_web_search.then_some(provider_id),
                 model_id: only_web_search.then_some(model_id),
                 custom: (!only_web_search).then_some(custom),
-                vision_model: photo_model, // none keeps the saved one
+                vision_model: photo_model.map(Some), // none keeps the saved one
             },
         })
         .map_err(|e| e.to_string())?;

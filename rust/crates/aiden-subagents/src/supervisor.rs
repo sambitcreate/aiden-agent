@@ -81,6 +81,8 @@ pub trait SupervisorHealthMetricsSink: Send + Sync {
 pub struct SupervisorStopHookEvent {
     pub event: String,
     pub agent_id: String,
+    /// The helper's kind of work (`agent_type`).
+    pub role: SubagentRole,
     pub label: String,
     pub status: String,
     pub session_id: String,
@@ -1472,6 +1474,7 @@ impl SubagentSupervisor {
         stop_hooks.on_subagent_stop(SupervisorStopHookEvent {
             event: "SubagentStop".to_owned(),
             agent_id: run_id.to_owned(),
+            role: result.role,
             label: result.label.clone(),
             status: status.to_owned(),
             session_id: self.config.chat_id.clone(),

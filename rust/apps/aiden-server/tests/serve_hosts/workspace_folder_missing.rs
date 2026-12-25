@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use aiden_bots::capability::shared::BOT_FULL_ACCESS_NOTICE_VERSION;
 use aiden_core::{Clock, EnvSnapshot, SystemClock};
 use aiden_fake_provider::{E2E_MODEL_ID, LM_STUDIO_PROVIDER_ID, ScriptedCall, ToolScenario};
 use aiden_json::{Object, Value, json};
@@ -1132,17 +1133,17 @@ async fn serve_host_starts_scheduler_firing_due_task_and_wires_bot_routine_execu
 
     // Also verify the live Bot routine executor is attached to `host.scheduler` (M-4).
     // Routines run only on durable Bots (schedules.ts:653).
-    host.bots.acknowledge_notice(true).unwrap();
-    let bot = host
-        .bots
-        .create_bot(&serde_json::json!({
-            "name": "Routine Bot",
-            "instructions": "Summarize alerts concisely.",
-            "providerId": LM_STUDIO_PROVIDER_ID,
-            "model": E2E_MODEL_ID,
-        }))
-        .await
-        .unwrap();
+    let accepted = serde_json::json!({
+        "version": BOT_FULL_ACCESS_NOTICE_VERSION, "decision": "continue_full", "confirmedForeground": true,
+    });
+    let _ = host.bots.acknowledge_notice(&accepted).unwrap();
+    let bot_file = fixture.agent_dir.join("routine-bot.json");
+    let avatar = serde_json::json!({ "version": 1, "shape": "wisp", "color": "lilac" });
+    let instructions = "Summarize alerts concisely.";
+    let bot = serde_json::json!({ "name": "Routine Bot", "instructions": instructions, "avatar": avatar });
+    std::fs::write(&bot_file, serde_json::json!({ "bot": bot }).to_string()).unwrap();
+    let create = ["create".to_owned(), bot_file.to_string_lossy().into_owned()];
+    let bot = host.bots.command(&create).await.unwrap();
     let bot_id = bot["id"].as_str().unwrap().to_owned();
     host.bots.command(&["enable-durable".to_owned()]).await.unwrap();
     let bot_task = host

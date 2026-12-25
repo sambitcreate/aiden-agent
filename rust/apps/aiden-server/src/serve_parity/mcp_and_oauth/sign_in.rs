@@ -7,6 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use aiden_mcp::server::McpServer;
+use aiden_mcp_oauth::cleanup::mcp_authority_connection_snapshot;
 use aiden_mcp_oauth::identity::mcp_oauth_binding_for_server as binding_for_server;
 use aiden_mcp_oauth::session::{
     ClientInformation, McpOAuthSession, OAuthTokens, mcp_oauth_sign_in_state, session_matches_mcp_binding,
@@ -17,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::credentials::{InsightCredentials, with_credential_writer_lease};
 use super::super::state::http_request;
-use super::super::{now_ms, sha256_hex, sj_to_aj};
+use super::super::{aj_to_sj, now_ms, sha256_hex, sj_to_aj};
 use super::{discover_oauth_metadata, resolve_client_secret, validate_oauth_endpoint};
 
 /// Where the stored session keeps the address that renews its tokens. Main finds it again instead.
@@ -230,7 +231,6 @@ pub async fn mcp_credential_signature(agent_dir: &Path, server: &Value) -> Resul
     } else {
         Value::Null
     };
-    let connection =
-        ["transport", "url", "headers", "authServerMetadataUrl", "oauthClientId"].map(|key| server.get(key));
-    Ok(sha256_hex(json!({ "connection": connection, "oauth": sign_in }).to_string().as_bytes()))
+    let connection = mcp_authority_connection_snapshot(&McpServer::from_value(&sj_to_aj(server))).to_value();
+    Ok(sha256_hex(json!({ "connection": aj_to_sj(&connection), "oauth": sign_in }).to_string().as_bytes()))
 }

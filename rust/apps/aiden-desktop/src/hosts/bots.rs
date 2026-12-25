@@ -35,7 +35,7 @@ fn access_for_service(access: BotAccessUpdate) -> AppBotAccessUpdate {
         provider_id: access.provider_id,
         model_id: access.model_id,
         custom: None,
-        vision_model: access.vision_model.map(|model| (model.provider_id, model.model_id)),
+        vision_model: access.vision_model.map(|model| Some((model.provider_id, model.model_id))),
     }
 }
 

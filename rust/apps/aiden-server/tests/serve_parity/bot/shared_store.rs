@@ -20,6 +20,7 @@ use aiden_server::serve_parity::state::atomic_json;
 use serde_json::{Value, json};
 
 use crate::serve_parity::bot::routine_turns::{Host, Reply, remember};
+use crate::serve_parity::bot::setup::{bot_folder, managed_home};
 use crate::serve_parity::support::temp_dir;
 
 /// A message of the person as an earlier version of this server saved it, with the Bot's answer.
@@ -43,7 +44,7 @@ pub fn old_queued(id: &str, text: &str) -> Value {
 
 impl Host {
     pub fn bot_dir(&self) -> PathBuf {
-        self.dir.join("bots").join(&self.bot_id)
+        bot_folder(&self.dir, &self.bot_id)
     }
 
     /// Where an earlier version of this server kept the conversation.
@@ -116,7 +117,7 @@ fn other_app(dir: &Path, replies: &[&'static str]) -> BotSessionService {
 
 /// rust-only: A2-14.1. A Bot on `aiden serve` goes on with the conversation another app had with it, and
 /// that app finds what the server added, in one `session.sqlite` (bot-durable.ts:300, harness-host.ts)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn serve_and_the_other_apps_share_one_conversation() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
@@ -154,10 +155,11 @@ async fn serve_and_the_other_apps_share_one_conversation() {
 
 /// rust-only: A2-14.2. Both memory files another app wrote reach the Bot's prompt, and what the Bot saves
 /// goes into the same files within their limits (bot-memory/files.ts:39, store.ts:165)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn serve_and_the_other_apps_share_one_memory() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
+    std::fs::create_dir_all(host.bot_dir()).unwrap();
     let desktop = create_bot_memory_service(Arc::new(FileBotMemoryStore::new(&host.dir)));
     for (target, text) in [("user", "Lives in Oslo."), ("memory", "Plans a trip to Rome.")] {
         let edit = json!({ "target": target, "operations": [{ "action": "add", "content": text }] });
@@ -191,7 +193,7 @@ async fn serve_and_the_other_apps_share_one_memory() {
 
 /// rust-only: the conversation and memory an earlier version of this server kept are there after the
 /// update, once, also for the model; both old files stay as they were
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_older_servers_conversation_and_memory_come_along_once() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
@@ -199,8 +201,11 @@ async fn an_older_servers_conversation_and_memory_come_along_once() {
         old_exchange("before", "My cat is Miso.", "Hello, Miso.").to_vec(),
         json!({ "completedRequestIds": ["before"] }),
     );
-    let old_memory = host.bot_dir().join("memory.md");
-    std::fs::create_dir_all(host.bot_dir()).unwrap();
+    // Those versions named the folder after the id itself.
+    let old_folder = host.dir.join("bots").join(&host.bot_id);
+    let old_memory = old_folder.join("memory.md");
+    std::fs::create_dir_all(old_folder.join("workspace")).unwrap();
+    std::fs::write(old_folder.join("workspace").join("plan.txt"), "Paint the shed.").unwrap();
     std::fs::write(&old_memory, "Likes tea.\n\nWrites short mails.\n").unwrap();
     let old = |file: &Path| std::fs::read(file).unwrap();
     let (session_before, memory_before) = (old(&host.old_session_file()), old(&old_memory));
@@ -221,12 +226,14 @@ async fn an_older_servers_conversation_and_memory_come_along_once() {
     assert_eq!(memory.matches("Likes tea.").count(), 1, "{memory}");
     assert_eq!(old(&host.old_session_file()), session_before);
     assert_eq!(old(&old_memory), memory_before);
+    let plan = managed_home(&host.dir, &host.bot_id).join("plan.txt");
+    assert_eq!(std::fs::read_to_string(plan).unwrap(), "Paint the shed.", "its files are in the folder it has now");
     bots.stop().await;
     host.close().await;
 }
 
 /// rust-only: a conversation nobody can read takes neither the Bot nor the file away
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_old_conversation_does_not_stop_the_bot() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
@@ -240,7 +247,7 @@ async fn a_damaged_old_conversation_does_not_stop_the_bot() {
 
 /// rust-only: a paired device watching the Bot sees its turn begin, fail and be answered
 /// (`/bots/:id/session/events`), and the provider's words are not in the conversation
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_watching_phone_sees_each_turn_begin_and_end() {
     use aiden_remote_proto::Capability;
 

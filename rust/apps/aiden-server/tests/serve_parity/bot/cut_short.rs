@@ -104,7 +104,7 @@ async fn an_edit_keeps_the_fire_that_waits_for_the_bot() {
 /// first call keeps its result and never runs again; the second only waited for the person, who is asked
 /// again (tool-adapter.ts, `run_single_tool` in the shared durable harness). A new message instead tells
 /// the model the second was interrupted
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_finished_call_is_never_made_twice() {
     for how in ["resume", "next message"] {
         let tmp = temp_dir();

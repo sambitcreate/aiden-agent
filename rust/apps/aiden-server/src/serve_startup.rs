@@ -23,7 +23,7 @@ use aiden_bot_runtime::bot_session_service::BotSessionService;
 use aiden_bots::application_service::{
     AppBotAccessUpdate, AppBotBinding, AppCatalogPort, AppCatalogSnapshot, AppChatAccessUpdate, AppRetainedProvider,
     BotApplicationDeps, BotApplicationError, BotApplicationService, BotCapabilityStoreAppPort,
-    CreateBotApplicationInput, CreateBotChatInput, UpdateBotAccessInput,
+    CreateBotApplicationInput, CreateBotChatInput, UpdateBotAccessInput, vision_model_choice,
 };
 use aiden_bots::capability::abort::BotAbortSignal;
 use aiden_bots::capability::catalog_main::{
@@ -34,16 +34,12 @@ use aiden_bots::capability::contracts::{
     BootstrapMarkerPhase, BotCapabilityBootstrapMarker, BotCapabilityBootstrapMarkerState, BotCapabilityRollbackAnchor,
 };
 use aiden_bots::capability::errors::BotCapabilityUnavailableError;
-use aiden_bots::capability::incarnation_store::{
-    BotCapabilityIncarnationStore as _, StoreIncarnationAdapter, create_bot_capability_incarnation_store,
-};
+use aiden_bots::capability::incarnation_store::{StoreIncarnationAdapter, create_bot_capability_incarnation_store};
 use aiden_bots::capability::inventory_ports::{BotCapabilityInventoryPortDeps, create_bot_capability_inventory_ports};
 use aiden_bots::capability::inventory_support::{
     AppSettings as BotAppSettings, BotApprovedLocationInput, ProviderConfig,
 };
-use aiden_bots::capability::shared::{
-    BOT_FULL_ACCESS_NOTICE_VERSION, BotCustomSelection, CapabilityError, bot_capability_facts_fingerprint,
-};
+use aiden_bots::capability::shared::{BotCustomSelection, CapabilityError, bot_capability_facts_fingerprint};
 use aiden_bots::capability::state_checkpoint::{
     BotCapabilityInitialBootstrapDisposition, BotCapabilityStateCheckpointOptions,
     create_bot_capability_state_checkpoint,
@@ -54,35 +50,26 @@ use aiden_bots::capability::store_core::{
 };
 use aiden_bots::capability_key_store::BotCapabilityOpaqueKeyStore;
 use aiden_bots::file_tool_router::{
-    BotFileToolAccess, BotFileToolLocation, BotFileToolProtectedRoot, BotFileToolRouterOptions,
-    PinnedWorkspaceRootIdentity, build_bot_file_tools,
+    BotFileToolLocation, BotFileToolProtectedRoot, BotFileToolRouterOptions, PinnedWorkspaceRootIdentity,
+    build_bot_file_tools,
 };
 use aiden_bots::lifecycle_journal::{FileBotLifecycleJournalOptions, create_bot_lifecycle_journal};
-use aiden_bots::managed_workspace::{
-    BotManagedWorkspaceIncarnation, FileBotManagedWorkspaceStorageOptions, create_bot_managed_workspace_service,
-};
+use aiden_bots::managed_workspace::{FileBotManagedWorkspaceStorageOptions, create_bot_managed_workspace_service};
 use aiden_bots::mcp_inventory::{
-    BotMcpIncarnationRow, BotMcpInventoryDeps, BotMcpRemoteTool, BotMcpScopeCache, BotMcpScopeCacheOptions,
-    resolve_bot_mcp_inventory,
+    BotMcpIncarnationRow, BotMcpInventoryDeps, BotMcpScopeCache, BotMcpScopeCacheOptions, resolve_bot_mcp_inventory,
 };
 use aiden_bots::mutation_gate::BotMutationGate;
 use aiden_bots::pause_store::{BotPauseOrigin, BotPauseStore};
 use aiden_bots::proactive::{BotWaitStore, BotWaitStoreOptions};
 use aiden_bots::routine_notes::BotRoutineNotesStore;
-use aiden_bots::runtime_authority::{
-    BotRuntimeChatPolicyStamp, BotRuntimeEffectiveAuthority, BotRuntimeFileAuthority, BotRuntimeFileAuthorityMode,
-    BotRuntimeManagedHomeAuthority, BotRuntimeMcpToolAuthority, BotRuntimePolicyStamp, BotRuntimeProviderAuthority,
-    BotRuntimeShellAuthority,
-};
+use aiden_bots::runtime_authority::{BotRuntimeEffectiveAuthority, BotRuntimeMcpToolAuthority};
 use aiden_bots::runtime_inventory_lease::BotRuntimeInventoryLeaseRegistry;
 use aiden_bots::skill_inventory::{BotSkillInventoryDeps, DiscoveredSkillInput, resolve_bot_capability_skills};
 use aiden_bots::tool_authority::{
-    BotAgentTool, BotToolAdmissionPort, bot_mcp_live_tool_grant_facts, bot_mcp_live_tool_matches_grant,
-    protect_admitted_bot_tool,
+    BotAgentTool, BotToolAdmissionPort, bot_mcp_live_tool_matches_grant, protect_admitted_bot_tool,
 };
 use aiden_bots::types::{BotCreateInput, BotDefinition, BotUpdateInput};
 use aiden_bots::{BotStore, BotStoreOptions};
-use aiden_chat_orchestration::mcp::McpManager;
 use aiden_chat_orchestration::scheduled_checks::mcp_binding_details;
 use aiden_chats::read_markers::ChatReadMarkerStore;
 use aiden_chats::store::{ChatStore, Subscription as ChatSubscription};
@@ -97,8 +84,8 @@ use aiden_mcp_server::{
     AidenMcpToolDependencies, AidenMcpToolRunner, RegistryMcpStateStore, RemoteMcpServices,
 };
 use aiden_pi_ai::{
-    AbortHandle, AssistantMessage, Content, Context, ImageContent, Message, MessageContent, SimpleStreamOptions,
-    StopReason, Tool, UserMessage,
+    AbortHandle, AssistantMessage, Content, Context, Message, MessageContent, SimpleStreamOptions, StopReason, Tool,
+    UserMessage,
 };
 use aiden_profile::{HostProbe as _, RealHost};
 use aiden_remote_host::approved_roots::{AddFolderOptions, ApprovedRootService};
@@ -186,10 +173,9 @@ use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use aiden_subagents::background_runtime::BackgroundManagementAction;
 use aiden_subagents::capability_profile::SUBAGENT_READ_TOOL_NAMES;
 use aiden_subagents::child_runtime::AssembledChildTool;
-use aiden_subagents::contracts::{SubagentTaskResult, SubagentTaskStatus};
+use aiden_subagents::contracts::SubagentTaskResult;
 use aiden_subagents::escalation_v2::SubagentEscalationBlockingKind;
-use aiden_subagents::supervisor::BOT_SUBAGENT_LIMIT_REACHED_RESULT;
-use aiden_subagents::wire::{SubagentContextModeV2, SubagentRole, SubagentRunSnapshotV2};
+use aiden_subagents::wire::SubagentRunSnapshotV2;
 use aiden_tools::coding::{CodingToolsOptions, build_pinned_coding_tools};
 use aiden_tools::seam::{ToolCall as SpecToolCall, ToolContent as SpecToolContent, ToolSpec};
 use aiden_tools::web::serve_web_search_tool;
@@ -224,7 +210,7 @@ use crate::serve_analytics::{
 use crate::serve_hosts::{
     CLI_APPS_TOKEN_STDERR_WARNING, CliAppsCommandOutput, CliBackgroundSubagents, CliBackgroundSubagentsOptions,
     CliBotRoutineExecutorFn, CliChatNoticePoster, CliChatProgressPort, CliRemoteQuestionChat, CliSubagentBudgets,
-    CliSubagentRunInput, answer_cli_remote_agent_question, load_cli_mcp_servers_for_pool, run_cli_subagent,
+    CliSubagentRunInput, answer_cli_remote_agent_question, run_cli_subagent,
 };
 use crate::serve_lifetime::{
     ALLOWED_DAEMON_COMMANDS, CONTROL_COMMAND_TIMEOUT, CONTROL_IDLE_TIMEOUT, CONTROL_MAX_CLIENTS,
@@ -235,14 +221,16 @@ use crate::serve_lifetime::{
     start_daemon, stop_daemon,
 };
 use crate::serve_parity::bots_and_subagents::{CliBotAvatars, CliBotSpending};
-use crate::serve_parity::daemon_hooks_remote::daemon_approval_summary;
 use crate::serve_parity::mcp_and_oauth::{CliMcpPool, McpAgentToolHandle};
 use crate::stopping::{self, Surfaces};
 
 mod bot;
 mod routine_host;
 
-use bot::host::{BotHost, PENDING_PURGE, open_bot_service};
+use aiden_bot_runtime::bot_approvals::BotApprovalPrompt;
+use bot::authority::ServeBotAuthority;
+use bot::host::{BotHost, open_bot_service};
+use bot::inventory::{CliBotCatalog, CliBotSkills};
 use routine_host::CliRoutineHost;
 
 /// Usage string for `aiden serve` (`SERVE_USAGE` in `serve-command.ts`).
@@ -1212,22 +1200,6 @@ pub(crate) fn ensure_private_dir_0700(dir: &Path) -> Result<(), String> {
     builder.create(dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
     drop(fs::set_permissions(dir, fs::Permissions::from_mode(0o700)));
     Ok(())
-}
-
-/// Whether a Bot's grant names its access itself instead of leaving it to the Bot's access policy.
-fn is_explicit_grant(grant: &Value) -> bool {
-    const NAMED: [&str; 9] = [
-        "anchorGeneration",
-        "updatedAt",
-        "shell",
-        "botHome",
-        "fullMac",
-        "approvedLocations",
-        "approvalRequired",
-        "approvalTools",
-        "readOnly",
-    ];
-    NAMED.iter().any(|name| grant.get(name).is_some())
 }
 
 struct ExclusiveLockGuard(fs::File);
@@ -2513,197 +2485,10 @@ impl BotCapabilityBootstrapMarker for CliBotBootstrapMarker {
     }
 }
 
-#[derive(Clone)]
-struct CliBotCatalogAdapter {
-    service: Arc<BotCapabilityCatalogMainService>,
-}
-
-impl AppCatalogPort for CliBotCatalogAdapter {
-    fn snapshot(
-        &self,
-        audience_id: &str,
-        bot_id: Option<&str>,
-        retained_bindings: &[AppBotBinding],
-        retained_providers: &[AppRetainedProvider],
-    ) -> Result<AppCatalogSnapshot, BotApplicationError> {
-        let bindings = retained_bindings
-            .iter()
-            .map(AppBotBinding::to_bound)
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
-        let retained: Vec<BotRetainedProvider> = retained_providers
-            .iter()
-            .map(|r| BotRetainedProvider {
-                source_provider_id: r.source_provider_id.clone(),
-                source_model_id: r.source_model_id.clone(),
-            })
-            .collect();
-        self.service
-            .snapshot(&CatalogSnapshotInput {
-                audience_id,
-                retained_bindings: Some(&bindings),
-                retained_providers: Some(&retained),
-                signal: None,
-                bot_id,
-            })
-            .map(AppCatalogSnapshot::from_capability_snapshot)
-            .map_err(|e| BotApplicationError::Other(e.to_string()))
-    }
-
-    fn snapshot_for_runtime(
-        &self,
-        bot_id: Option<&str>,
-        retained_bindings: &[AppBotBinding],
-        retained_providers: &[AppRetainedProvider],
-    ) -> Result<AppCatalogSnapshot, BotApplicationError> {
-        self.snapshot("cli:runtime", bot_id, retained_bindings, retained_providers)
-    }
-
-    fn bind_custom(
-        &self,
-        audience_id: &str,
-        bot_id: Option<&str>,
-        selection: &BotCustomSelection,
-        catalog_revision: &str,
-        snapshot: &AppCatalogSnapshot,
-    ) -> Result<AppBotBinding, BotApplicationError> {
-        let bound = self
-            .service
-            .bind_custom(&BindCustomInput {
-                audience_id,
-                selection,
-                catalog_revision,
-                retained_bindings: None,
-                signal: None,
-                bot_id,
-                snapshot: snapshot.full_snapshot.as_ref(),
-            })
-            .map_err(|e| BotApplicationError::Other(e.to_string()))?;
-        AppBotBinding::from_bound(&bound)
-    }
-
-    fn reconcile(
-        &self,
-        binding: &AppBotBinding,
-        audience_id: &str,
-        bot_id: &str,
-        snapshot: &AppCatalogSnapshot,
-    ) -> Result<String, BotApplicationError> {
-        let bound = binding
-            .to_bound()?
-            .ok_or_else(|| BotApplicationError::Other("This Bot's saved access could not be read.".to_owned()))?;
-        self.service
-            .reconcile(
-                &bound,
-                &ReconcileCatalogInput { audience_id, bot_id, signal: None, snapshot: snapshot.full_snapshot.as_ref() },
-            )
-            .map(|r| r.state)
-            .map_err(|e| BotApplicationError::Other(e.to_string()))
-    }
-}
-
-/// Reads configured providers from `<agentDir>/models.json` and `<agentDir>/config.json` for Bot
-/// catalog discovery and model availability checks.
-fn load_cli_bot_providers(agent_dir: &Path) -> Vec<ProviderConfig> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for file_name in ["models.json", "config.json"] {
-        let Ok(Some(doc)) = read_json::<Value>(&agent_dir.join(file_name)) else {
-            continue;
-        };
-        if let Some(arr) = doc.get("providers").and_then(Value::as_array) {
-            for item in arr {
-                let Some(obj) = item.as_object() else { continue };
-                let Some(id) = obj.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-                    continue;
-                };
-                if !seen.insert(id.to_owned()) {
-                    continue;
-                }
-                let mut models = Vec::new();
-                if let Some(dm) = obj.get("defaultModel").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-                    models.push(dm.to_owned());
-                }
-                if let Some(list) = obj.get("models").and_then(Value::as_array) {
-                    for m in list {
-                        let m_id = m.as_str().or_else(|| m.get("id").and_then(Value::as_str));
-                        if let Some(mid) = m_id.filter(|s| !s.trim().is_empty())
-                            && !models.iter().any(|existing| existing == mid)
-                        {
-                            models.push(mid.to_owned());
-                        }
-                    }
-                }
-                if models.is_empty() {
-                    continue;
-                }
-                let needs_key = obj.get("needsKey").and_then(Value::as_bool).unwrap_or(false);
-                let has_key = obj
-                    .get("hasKey")
-                    .and_then(Value::as_bool)
-                    .or_else(|| obj.get("apiKey").and_then(Value::as_str).map(|s| !s.trim().is_empty()))
-                    .unwrap_or(!needs_key);
-                out.push(ProviderConfig {
-                    id: id.to_owned(),
-                    label: obj.get("label").and_then(Value::as_str).unwrap_or(id).to_owned(),
-                    kind: obj.get("kind").and_then(Value::as_str).unwrap_or("openai").to_owned(),
-                    deployment: obj.get("deployment").and_then(Value::as_str).map(str::to_owned),
-                    base_url: obj.get("baseUrl").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                    models,
-                    model_metadata: HashMap::new(),
-                    needs_key: Some(needs_key),
-                    has_key: Some(has_key),
-                    is_builtin: obj.get("isBuiltin").and_then(Value::as_bool),
-                });
-            }
-        } else if let Some(map) = doc.get("providers").and_then(Value::as_object) {
-            for (id, item) in map {
-                if id.is_empty() || !seen.insert(id.clone()) {
-                    continue;
-                }
-                let Some(obj) = item.as_object() else { continue };
-                let mut models = Vec::new();
-                if let Some(list) = obj.get("models").and_then(Value::as_array) {
-                    for m in list {
-                        let m_id = m.as_str().or_else(|| m.get("id").and_then(Value::as_str));
-                        if let Some(mid) = m_id.filter(|s| !s.trim().is_empty())
-                            && !models.iter().any(|existing| existing == mid)
-                        {
-                            models.push(mid.to_owned());
-                        }
-                    }
-                }
-                if models.is_empty() {
-                    continue;
-                }
-                out.push(ProviderConfig {
-                    id: id.clone(),
-                    label: obj.get("label").and_then(Value::as_str).unwrap_or(id).to_owned(),
-                    kind: obj.get("api").and_then(Value::as_str).unwrap_or("openai").to_owned(),
-                    deployment: None,
-                    base_url: obj.get("baseUrl").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                    models,
-                    model_metadata: HashMap::new(),
-                    needs_key: Some(false),
-                    has_key: Some(true),
-                    is_builtin: None,
-                });
-            }
-        }
-    }
-    out
-}
-
 fn parse_bot_access_update_value(value: &Value) -> Result<AppBotAccessUpdate, String> {
     let mode = value.get("accessMode").or_else(|| value.get("mode")).and_then(Value::as_str).unwrap_or("");
     let catalog_revision = value.get("catalogRevision").and_then(Value::as_str).unwrap_or("").to_owned();
-    let vision_model = value.get("visionModel").and_then(|v| {
-        let pid = v.get("providerId").and_then(Value::as_str)?;
-        let mid = v.get("modelId").and_then(Value::as_str)?;
-        Some((pid.to_owned(), mid.to_owned()))
-    });
+    let vision_model = vision_model_choice(value);
     match mode {
         "full" => Ok(AppBotAccessUpdate {
             access_mode: "full".to_owned(),
@@ -2734,191 +2519,6 @@ fn parse_bot_access_update_value(value: &Value) -> Result<AppBotAccessUpdate, St
             })
         }
         _ => Err("Bot access must specify accessMode \"full\" or \"custom\".".to_owned()),
-    }
-}
-
-struct CliRemoteBotPort {
-    app: BotApplicationService,
-    chats: Arc<ChatStore>,
-    initialized: OnceCell<()>,
-}
-
-impl CliRemoteBotPort {
-    async fn ensure_init(&self) -> Result<(), BotServiceError> {
-        let app = self.app.clone();
-        self.initialized
-            .get_or_try_init(|| async move {
-                tokio::task::spawn_blocking(move || app.initialize())
-                    .await
-                    .map_err(|e| BotServiceError::Host(HostError::msg(e.to_string())))?
-                    .map_err(BotServiceError::from)
-            })
-            .await
-            .copied()
-    }
-}
-
-impl BotApplicationPort for CliRemoteBotPort {
-    fn list(&self) -> BoxFut<'_, Result<Vec<BotDefinition>, BotServiceError>> {
-        Box::pin(async move {
-            self.ensure_init().await?;
-            let app = self.app.clone();
-            tokio::task::spawn_blocking(move || app.list())
-                .await
-                .map_err(|e| BotServiceError::Host(HostError::msg(e.to_string())))?
-                .map_err(BotServiceError::from)
-        })
-    }
-
-    fn get<'a>(&'a self, bot_id: &'a str) -> BoxFut<'a, Result<Option<BotDefinition>, BotServiceError>> {
-        let bot_id = bot_id.to_owned();
-        Box::pin(async move {
-            self.ensure_init().await?;
-            let app = self.app.clone();
-            tokio::task::spawn_blocking(move || app.get(&bot_id))
-                .await
-                .map_err(|e| BotServiceError::Host(HostError::msg(e.to_string())))?
-                .map_err(BotServiceError::from)
-        })
-    }
-
-    fn create_bot<'a>(
-        &'a self,
-        audience_id: &'a str,
-        bot: BotCreateInput,
-        access: Option<aiden_json::Value>,
-    ) -> BoxFut<'a, Result<BotDefinition, BotServiceError>> {
-        let audience_id = audience_id.to_owned();
-        Box::pin(async move {
-            self.ensure_init().await?;
-            let parsed_access = access
-                .as_ref()
-                .map(|v| parse_bot_access_update_value(&aiden_json_to_serde(v)))
-                .transpose()
-                .map_err(|_| BotServiceError::CapabilityValidation)?;
-            let app = self.app.clone();
-            tokio::task::spawn_blocking(move || {
-                app.create_bot(CreateBotApplicationInput {
-                    audience_id,
-                    bot_id: None,
-                    bot,
-                    preset_id: None,
-                    source: None,
-                    access: parsed_access,
-                    grant_full_web_search: false,
-                })
-            })
-            .await
-            .map_err(|e| BotServiceError::Host(HostError::msg(e.to_string())))?
-            .map_err(BotServiceError::from)
-        })
-    }
-
-    fn update_bot(&self, input: BotUpdateInput) -> BoxFut<'_, Result<BotDefinition, BotServiceError>> {
-        Box::pin(async move {
-            self.ensure_init().await?;
-            let app = self.app.clone();
-            tokio::task::spawn_blocking(move || app.update_bot(&input))
-                .await
-                .map_err(|e| BotServiceError::Host(HostError::msg(e.to_string())))?
-                .map_err(BotServiceError::from)
-        })
-    }
-
-    fn create_chat(&self, input: BotChatCreate) -> BoxFut<'_, Result<aiden_json::Object, BotServiceError>> {
-        Box::pin(async move {
-            self.ensure_init().await?;
-            let app = self.app.clone();
-            let chats = Arc::clone(&self.chats);
-            let created = tokio::task::spawn_blocking(move || {
-                app.create_chat(&CreateBotChatInput {
-                    audience_id: input.audience_id,
-                    bot_id: input.bot_id,
-                    provider_id: input.provider_id,
-                    model: input.model,
-                    chat_id: None,
-                    assert_current: None,
-                })
-            })
-            .await
-            .map_err(|e| BotServiceError::Host(HostError::msg(e.to_string())))?
-            .map_err(BotServiceError::from)?;
-            let stored = chats
-                .get(&created.id)
-                .map_err(|e| BotServiceError::Host(HostError::msg(e.to_string())))?
-                .ok_or(BotServiceError::Unavailable)?;
-            Ok(stored)
-        })
-    }
-
-    fn canonical_chat<'a>(
-        &'a self,
-        bot_id: &'a str,
-    ) -> BoxFut<'a, Result<Option<aiden_json::Object>, BotServiceError>> {
-        let bot_id = bot_id.to_owned();
-        Box::pin(async move {
-            self.ensure_init().await?;
-            let chats = Arc::clone(&self.chats);
-            let list = chats.list(None).map_err(|e| BotServiceError::Host(HostError::msg(e.to_string())))?;
-            Ok(list.into_iter().find(|c| c.get("botId").and_then(aiden_json::Value::as_str) == Some(bot_id.as_str())))
-        })
-    }
-
-    fn capability_catalog<'a>(
-        &'a self,
-        audience_id: &'a str,
-        bot_id: Option<&'a str>,
-    ) -> BoxFut<'a, Result<aiden_json::Value, BotServiceError>> {
-        let audience_id = audience_id.to_owned();
-        let bot_id = bot_id.map(str::to_owned);
-        Box::pin(async move {
-            self.ensure_init().await?;
-            let app = self.app.clone();
-            let cat = tokio::task::spawn_blocking(move || app.capability_catalog(&audience_id, bot_id.as_deref()))
-                .await
-                .map_err(|e| BotServiceError::Host(HostError::msg(e.to_string())))?
-                .map_err(BotServiceError::from)?;
-            let raw = serde_json::to_string(&cat).map_err(|e| BotServiceError::Host(HostError::msg(e.to_string())))?;
-            aiden_json::parse(&raw).map_err(|e| BotServiceError::Host(HostError::msg(e.to_string())))
-        })
-    }
-
-    fn bot_access<'a>(&'a self, bot_id: &'a str) -> BoxFut<'a, Result<aiden_json::Value, BotServiceError>> {
-        let bot_id = bot_id.to_owned();
-        Box::pin(async move {
-            self.ensure_init().await?;
-            let app = self.app.clone();
-            let view = tokio::task::spawn_blocking(move || app.bot_access(&bot_id))
-                .await
-                .map_err(|e| BotServiceError::Host(HostError::msg(e.to_string())))?
-                .map_err(BotServiceError::from)?;
-            let raw = serde_json::to_string(&view).map_err(|e| BotServiceError::Host(HostError::msg(e.to_string())))?;
-            aiden_json::parse(&raw).map_err(|e| BotServiceError::Host(HostError::msg(e.to_string())))
-        })
-    }
-
-    fn update_bot_access(&self, change: BotAccessChange) -> BoxFut<'_, Result<aiden_json::Value, BotServiceError>> {
-        Box::pin(async move {
-            self.ensure_init().await?;
-            let access = parse_bot_access_update_value(&aiden_json_to_serde(&change.access))
-                .map_err(|_| BotServiceError::CapabilityValidation)?;
-            let app = self.app.clone();
-            let view = tokio::task::spawn_blocking(move || {
-                app.update_bot_access(&UpdateBotAccessInput {
-                    audience_id: change.audience_id,
-                    bot_id: change.bot_id,
-                    expected_revision: change.expected_revision,
-                    access,
-                    refuse_drifted_grants: None,
-                    no_wider_than_full: change.no_wider_than_full,
-                })
-            })
-            .await
-            .map_err(|e| BotServiceError::Host(HostError::msg(e.to_string())))?
-            .map_err(BotServiceError::from)?;
-            let raw = serde_json::to_string(&view).map_err(|e| BotServiceError::Host(HostError::msg(e.to_string())))?;
-            aiden_json::parse(&raw).map_err(|e| BotServiceError::Host(HostError::msg(e.to_string())))
-        })
     }
 }
 
@@ -3297,22 +2897,6 @@ impl CliBotSignals {
     }
 }
 
-/// Deep-cloned immutable fork context snapshot for a durable Bot turn or subagent.
-#[derive(Debug, Clone)]
-pub struct DurableBotToolContext {
-    /// Owning Bot id.
-    pub bot_id: String,
-    /// Deep-cloned conversation entries snapshot.
-    pub messages: Vec<Value>,
-    /// Deep-cloned attachment references snapshot.
-    pub attachments: Vec<Value>,
-}
-
-/// Builds an immutable deep-cloned tool context snapshot for a Bot turn.
-pub fn cli_durable_bot_tool_context(bot_id: &str, messages: &[Value], attachments: &[Value]) -> DurableBotToolContext {
-    DurableBotToolContext { bot_id: bot_id.to_owned(), messages: messages.to_vec(), attachments: attachments.to_vec() }
-}
-
 /// Capabilities exposed by CLI Remote Bot sessions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CliRemoteBotSessionCapabilities {
@@ -3330,218 +2914,11 @@ pub struct CliRemoteBotSessionCapabilities {
     pub supports_activity: bool,
 }
 
-/// Shared 60-minute wall-clock budget for all subagent helpers launched during one Bot turn
-/// (`BOT_SUBAGENT_BUDGET_MS` in `packages/cli/src/bot-subagents.ts`).
-pub const BOT_SUBAGENT_BUDGET_MS: i64 = 60 * 60 * 1_000;
-
-fn clone_assembled_child_tool(t: &AssembledChildTool) -> AssembledChildTool {
-    AssembledChildTool {
-        name: t.name.clone(),
-        label: t.label.clone(),
-        description: t.description.clone(),
-        parameters: t.parameters.clone(),
-        execute: Arc::clone(&t.execute),
-    }
-}
-
-/// Live Bot subagent tool (`createBotSubagentTool` in `packages/cli/src/bot-subagents.ts`):
-/// - Filters parent tools strictly to read-only [`SUBAGENT_READ_TOOL_NAMES`] (`read_file`,
-///   `list_dir`, `glob`, `grep`); helpers can NEVER mutate files or run shell commands.
-/// - Shares a single 60-minute [`aiden_core::Clock`] budget across all helper calls in one Bot turn.
-/// - Revalidates Bot authority before launching and before every child tool call.
-/// - Delegates execution directly to live [`run_cli_subagent`].
-#[derive(Clone)]
-pub struct BotSubagentTool {
-    turn_started_ms: i64,
-    clock: Arc<dyn aiden_core::Clock>,
-    agent_dir: PathBuf,
-    workspace_root: PathBuf,
-    model_provider: String,
-    model_id: String,
-    model_override: Option<aiden_pi_ai::Model>,
-    stream_fn: Option<Arc<dyn aiden_agent_core::StreamFn>>,
-    read_tools: Arc<Vec<AssembledChildTool>>,
-    revalidate: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
-    env: HashMap<String, String>,
-}
-
-impl BotSubagentTool {
-    /// Creates a new live Bot subagent tool scoped to one Bot turn starting at `clock.now_ms()`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new<R>(
-        clock: Arc<dyn aiden_core::Clock>,
-        agent_dir: PathBuf,
-        workspace_root: PathBuf,
-        model_provider: String,
-        model_id: String,
-        model_override: Option<aiden_pi_ai::Model>,
-        stream_fn: Option<Arc<dyn aiden_agent_core::StreamFn>>,
-        parent_tools: Vec<AssembledChildTool>,
-        revalidate_before_effect: R,
-        env: HashMap<String, String>,
-    ) -> Self
-    where
-        R: Fn() -> Result<(), String> + Send + Sync + 'static,
-    {
-        let turn_started_ms = clock.now_ms();
-        let read_tools: Vec<AssembledChildTool> =
-            parent_tools.into_iter().filter(|tool| SUBAGENT_READ_TOOL_NAMES.contains(&tool.name.as_str())).collect();
-        Self {
-            turn_started_ms,
-            clock,
-            agent_dir,
-            workspace_root,
-            model_provider,
-            model_id,
-            model_override,
-            stream_fn,
-            read_tools: Arc::new(read_tools),
-            revalidate: Arc::new(revalidate_before_effect),
-            env,
-        }
-    }
-
-    /// Returns the names of tools available to this Bot's subagent helpers (read-only only).
-    pub fn exposed_tool_names(&self) -> Vec<String> {
-        self.read_tools.iter().map(|t| t.name.clone()).collect()
-    }
-
-    /// Runs one helper investigation against the shared 60-minute Bot turn clock, returning
-    /// [`BOT_SUBAGENT_LIMIT_REACHED_RESULT`] with zero provider calls once the budget is exhausted.
-    pub async fn invoke(
-        &self,
-        prompt: &str,
-        fork_messages: Vec<Message>,
-        cancel: CancellationToken,
-    ) -> Result<SubagentTaskResult, String> {
-        (self.revalidate)()?;
-        let elapsed = self.clock.now_ms().saturating_sub(self.turn_started_ms);
-        if elapsed >= BOT_SUBAGENT_BUDGET_MS {
-            return Ok(SubagentTaskResult {
-                role: SubagentRole::Scout,
-                label: "Bot helper".to_owned(),
-                status: SubagentTaskStatus::TimedOut,
-                summary: BOT_SUBAGENT_LIMIT_REACHED_RESULT.to_owned(),
-                summary_truncated: None,
-                warning: Some(BOT_SUBAGENT_LIMIT_REACHED_RESULT.to_owned()),
-                structured_output: None,
-                structured_output_status: None,
-                structured_output_source: None,
-                output_schema_digest: None,
-                acceptance_status: None,
-                acceptance_blockers: None,
-                lsp_blocker_count: None,
-                lsp_blockers: None,
-                usage: None,
-                watchdog_status: None,
-                changed_files: None,
-            });
-        }
-        let remaining_ms = (BOT_SUBAGENT_BUDGET_MS - elapsed) as u64;
-        let reval = Arc::clone(&self.revalidate);
-        let cancel_for_tool = cancel.clone();
-        let before_tool: crate::serve_hosts::CliSubagentBeforeToolFn = Arc::new(move |_name, _id, _args| {
-            let reval = Arc::clone(&reval);
-            let cancel = cancel_for_tool.clone();
-            Box::pin(async move {
-                if cancel.is_cancelled() {
-                    return Err("Bot helper cancelled.".to_owned());
-                }
-                reval()
-            })
-        });
-        let output = run_cli_subagent(CliSubagentRunInput {
-            agent_dir: self.agent_dir.clone(),
-            config_dir: None,
-            home_dir: None,
-            workspace_root: self.workspace_root.clone(),
-            role: SubagentRole::Scout,
-            label: "Bot helper".to_owned(),
-            task: prompt.to_owned(),
-            runtime_provider_id: Some(self.model_provider.clone()),
-            model_provider: self.model_provider.clone(),
-            model_id: self.model_id.clone(),
-            context_mode: if fork_messages.is_empty() {
-                SubagentContextModeV2::Fresh
-            } else {
-                SubagentContextModeV2::Fork
-            },
-            initial_messages: fork_messages,
-            workspace_read: !self.read_tools.is_empty(),
-            workspace_write: false,
-            shell: false,
-            permission: "read-only".to_owned(),
-            acceptance_attestation_required: false,
-            custom_agent: None,
-            output_schema: None,
-            v2_authority: None,
-            current_v2_authority: None,
-            memory_store: None,
-            memory_scope_key: None,
-            memory_agent_name: None,
-            response_model_verification: Some(crate::serve_hosts::CliSubagentModelVerifyOptions {
-                enabled: false,
-                aliases: Default::default(),
-            }),
-            budgets: CliSubagentBudgets { deadline_ms: remaining_ms, ..CliSubagentBudgets::default() },
-            tools: self.read_tools.iter().map(clone_assembled_child_tool).collect(),
-            before_tool: Some(before_tool),
-            cancel,
-            steer_rx: None,
-            safe_boundary: None,
-            transcript: None,
-            stream_fn: self.stream_fn.clone(),
-            model_override: self.model_override.clone(),
-            env: self.env.clone(),
-        })
-        .await;
-        Ok(output.result)
-    }
-}
-
-/// Convenience constructor matching `createBotSubagentTool` (`packages/cli/src/bot-subagents.ts`).
-#[allow(clippy::too_many_arguments)]
-pub fn create_bot_subagent_tool<R>(
-    clock: Arc<dyn aiden_core::Clock>,
-    agent_dir: PathBuf,
-    workspace_root: PathBuf,
-    model_provider: String,
-    model_id: String,
-    model_override: Option<aiden_pi_ai::Model>,
-    stream_fn: Option<Arc<dyn aiden_agent_core::StreamFn>>,
-    parent_tools: Vec<AssembledChildTool>,
-    revalidate_before_effect: R,
-    env: HashMap<String, String>,
-) -> BotSubagentTool
-where
-    R: Fn() -> Result<(), String> + Send + Sync + 'static,
-{
-    BotSubagentTool::new(
-        clock,
-        agent_dir,
-        workspace_root,
-        model_provider,
-        model_id,
-        model_override,
-        stream_fn,
-        parent_tools,
-        revalidate_before_effect,
-        env,
-    )
-}
-
 #[derive(Debug, Clone)]
 struct PendingBotApproval {
-    wait_id: String,
-    bot_id: String,
-    summary: String,
+    prompt: BotApprovalPrompt,
     created_at: i64,
     responder: Arc<Mutex<Option<tokio::sync::oneshot::Sender<bool>>>>,
-}
-
-fn pin_dir_identity(path: &Path) -> Option<PinnedWorkspaceRootIdentity> {
-    let meta = fs::metadata(path).ok()?;
-    Some(PinnedWorkspaceRootIdentity { device: meta.dev().to_string(), inode: meta.ino().to_string() })
 }
 
 fn compute_bot_message_cost_usd(msg: &AssistantMessage, model: &aiden_pi_ai::Model) -> f64 {
@@ -3558,66 +2935,6 @@ fn compute_bot_message_cost_usd(msg: &AssistantMessage, model: &aiden_pi_ai::Mod
         + cache_write * model.cost.cache_write)
         / 1_000_000.0;
     if computed.is_finite() && computed > 0.0 { computed } else { 0.0 }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_durable_bot_admission(
-    bot_id: &str,
-    working_dir: &Path,
-    provider_id: &str,
-    model_id: &str,
-    shell_enabled: bool,
-    bot_home: bool,
-    access_mode: &str,
-    revalidate: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
-) -> BotToolAdmissionPort {
-    let inc = pin_dir_identity(working_dir)
-        .unwrap_or(PinnedWorkspaceRootIdentity { device: "0".to_owned(), inode: "0".to_owned() });
-    let authority = BotRuntimeEffectiveAuthority {
-        audience_id: CLI_BOT_OWNER_AUDIENCE_ID.to_owned(),
-        bot_id: bot_id.to_owned(),
-        chat_id: format!("durable:{bot_id}"),
-        access_mode: access_mode.to_owned(),
-        bot_policy: BotRuntimePolicyStamp { revision: "live".to_owned(), epoch: "epoch:1".to_owned() },
-        chat_policy: BotRuntimeChatPolicyStamp {
-            mode: "inherit".to_owned(),
-            revision: "live".to_owned(),
-            epoch: "epoch:1".to_owned(),
-        },
-        catalog_revision: "live".to_owned(),
-        provider: BotRuntimeProviderAuthority {
-            source_provider_id: provider_id.to_owned(),
-            source_model_id: model_id.to_owned(),
-            connection_fingerprint: String::new(),
-            provider_exact_fingerprint: String::new(),
-            model_fingerprint: String::new(),
-            model_exact_fingerprint: String::new(),
-        },
-        vision_provider: None,
-        files: BotRuntimeFileAuthority {
-            mode: if bot_home { BotRuntimeFileAuthorityMode::Scoped } else { BotRuntimeFileAuthorityMode::Off },
-            bot_home,
-            full_mac: None,
-            approved_locations: Vec::new(),
-        },
-        shell: BotRuntimeShellAuthority { enabled: shell_enabled, shell_fingerprint: None, exact_fingerprint: None },
-        connections: Vec::new(),
-        skills: Vec::new(),
-        other_capabilities: Vec::new(),
-        managed_home: BotRuntimeManagedHomeAuthority {
-            bot_id: bot_id.to_owned(),
-            workspace_id: format!("bot:{bot_id}"),
-            created_at: 0,
-            incarnation: BotManagedWorkspaceIncarnation { device: inc.device, inode: inc.inode },
-        },
-        working_directory: working_dir.to_string_lossy().into_owned(),
-    };
-    BotToolAdmissionPort {
-        authority,
-        signal: BotAbortSignal::new(),
-        revalidate_before_effect: revalidate,
-        release: Arc::new(|| {}),
-    }
 }
 
 async fn execute_spec_tool_protected(
@@ -3671,73 +2988,6 @@ async fn execute_spec_tool_protected(
     result
 }
 
-fn sanitize_bot_capability_public_text(raw: &str, max_chars: usize, fallback: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .map(|ch| {
-            let cp = ch as u32;
-            if cp <= 0x1f
-                || (0x7f..=0x9f).contains(&cp)
-                || (0x202a..=0x202e).contains(&cp)
-                || (0x2066..=0x2069).contains(&cp)
-            {
-                ' '
-            } else {
-                ch
-            }
-        })
-        .collect();
-    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    let truncated: String = collapsed.chars().take(max_chars).collect();
-    let trimmed = truncated.trim();
-    let unsafe_like = trimmed.contains("://")
-        || trimmed.contains("~/")
-        || trimmed.contains("/Users/")
-        || trimmed.contains("/Volumes/")
-        || trimmed.contains("/private/")
-        || trimmed.contains("/var/")
-        || trimmed.contains("/tmp/")
-        || trimmed.contains("/home/")
-        || trimmed.contains("/etc/")
-        || trimmed.contains("-----BEGIN ")
-        || trimmed.to_ascii_lowercase().contains("bearer ")
-        || trimmed.to_ascii_lowercase().contains("api_key")
-        || trimmed.to_ascii_lowercase().contains("access_token")
-        || trimmed.to_ascii_lowercase().contains("refresh_token")
-        || trimmed.to_ascii_lowercase().contains("password:")
-        || trimmed.to_ascii_lowercase().contains("password=");
-    if trimmed.is_empty() || unsafe_like { fallback.to_owned() } else { trimmed.to_owned() }
-}
-
-fn read_live_approved_roots_from_disk(agent_dir: &Path) -> Vec<Value> {
-    let remote_file = agent_dir.join("remote.json");
-    let Ok(Some(doc)) = read_json::<Value>(&remote_file) else {
-        return Vec::new();
-    };
-    doc.get("approvedRoots").and_then(Value::as_array).cloned().unwrap_or_default()
-}
-
-fn approved_root_scope_fingerprint(root: &Value, live_identity: Option<&PinnedWorkspaceRootIdentity>) -> String {
-    let device = root
-        .get("device")
-        .cloned()
-        .filter(|v| !v.is_null())
-        .or_else(|| live_identity.map(|id| Value::String(id.device.clone())))
-        .unwrap_or(Value::Null);
-    let inode = root
-        .get("inode")
-        .cloned()
-        .filter(|v| !v.is_null())
-        .or_else(|| live_identity.map(|id| Value::String(id.inode.clone())))
-        .unwrap_or(Value::Null);
-    let policy_revision = root.get("policyRevision").cloned().unwrap_or(Value::Null);
-    bot_capability_facts_fingerprint(&json!({
-        "device": device,
-        "inode": inode,
-        "policyRevision": policy_revision,
-    }))
-}
-
 /// Live production CLI Bots service backing both `aiden serve` and Remote/CLI commands.
 pub struct CliBots {
     agent_dir: PathBuf,
@@ -3750,12 +3000,18 @@ pub struct CliBots {
     managed_workspace: Arc<aiden_bots::managed_workspace::BotManagedWorkspaceCore>,
     pauses: Arc<BotPauseStore>,
     spending: CliBotSpending,
-    avatars: CliBotAvatars,
+    avatars: Arc<CliBotAvatars>,
+    /// The one way a Bot gets to act.
+    authority: ServeBotAuthority,
+    /// What this computer offers its Bots.
+    catalog: CliBotCatalog,
+    skills: CliBotSkills,
     fence: LegacyBotChatFence,
     signals: CliBotSignals,
     clock: Arc<dyn aiden_core::Clock>,
     durable_latched: Arc<AtomicBool>,
     inventory_leases: Arc<BotRuntimeInventoryLeaseRegistry>,
+    inventory_files: Arc<bot::authority::InventoryFiles>,
     daemon_chats: Arc<DaemonChats>,
     chat_store: Arc<ChatStore>,
     pending_approvals: Arc<Mutex<HashMap<String, PendingBotApproval>>>,
@@ -3767,439 +3023,12 @@ pub struct CliBots {
     /// Ends the server's own Bot work.
     stopping: CancellationToken,
     device_sse_cancels: Arc<Mutex<HashMap<String, Vec<CancellationToken>>>>,
+    /// The one gate the shared application changes a Bot behind.
+    mutation_gate: BotMutationGate,
     initialized: OnceCell<()>,
 }
 
 impl CliBots {
-    /// Creates a new live [`CliBots`] service rooted at `agent_dir` using the system clock.
-    pub fn create(agent_dir: &Path, daemon_chats: Arc<DaemonChats>, env: &EnvSnapshot) -> Result<Self, String> {
-        Self::create_with_clock(agent_dir, daemon_chats, env, Arc::new(SystemClock::new()))
-    }
-
-    /// Creates a new live [`CliBots`] service with an explicit [`aiden_core::Clock`].
-    pub fn create_with_clock(
-        agent_dir: &Path,
-        daemon_chats: Arc<DaemonChats>,
-        env: &EnvSnapshot,
-        clock: Arc<dyn aiden_core::Clock>,
-    ) -> Result<Self, String> {
-        let chat_store = Arc::clone(&daemon_chats.chat_store);
-        let bot_service_dir = agent_dir.join("bot-service");
-        ensure_private_dir_0700(&bot_service_dir)?;
-        ensure_private_dir_0700(&agent_dir.join("bots"))?;
-        ensure_private_dir_0700(&agent_dir.join("authority"))?;
-
-        let bot_store_dir = bot_service_dir.clone();
-        let clock_for_store = Arc::clone(&clock);
-        let bot_store = Arc::new(BotStore::new(
-            BotStoreOptions::new(move || bot_store_dir.clone()).with_now(move || clock_for_store.now_ms()),
-        ));
-        let key_store = Arc::new(BotCapabilityOpaqueKeyStore::at(bot_service_dir.clone()));
-
-        let bot_store_for_inspect = Arc::clone(&bot_store);
-        let chat_store_for_inspect = Arc::clone(&chat_store);
-        let bot_dir_for_checkpoint = bot_service_dir.clone();
-        let checkpoint = create_bot_capability_state_checkpoint(BotCapabilityStateCheckpointOptions {
-            root: Arc::new(move || Ok(bot_dir_for_checkpoint.clone())),
-            key_store: BotCapabilityOpaqueKeyStore::at(bot_service_dir.clone()),
-            anchor: Arc::new(CliBotRollbackAnchor::new(agent_dir)),
-            bootstrap_marker: Arc::new(CliBotBootstrapMarker::new(agent_dir)),
-            inspect_initial_bootstrap: Arc::new(move || {
-                let Ok(bot_ids) = bot_store_for_inspect.stored_ids() else {
-                    return BotCapabilityInitialBootstrapDisposition::Deny;
-                };
-                let Ok(chats) = chat_store_for_inspect.list(None) else {
-                    return BotCapabilityInitialBootstrapDisposition::Deny;
-                };
-                let bot_chats: Vec<String> = chats
-                    .iter()
-                    .filter_map(|c| c.get("botId").and_then(aiden_json::Value::as_str).map(str::to_owned))
-                    .collect();
-                if bot_ids.is_empty() && bot_chats.is_empty() {
-                    return BotCapabilityInitialBootstrapDisposition::Clean;
-                }
-                if bot_chats.iter().all(|bid| bot_ids.contains(bid)) {
-                    BotCapabilityInitialBootstrapDisposition::Legacy
-                } else {
-                    BotCapabilityInitialBootstrapDisposition::Deny
-                }
-            }),
-            before_head_write: None,
-            after_head_write: None,
-        });
-
-        let bot_dir_for_cap = bot_service_dir.clone();
-        let capability_store = Arc::new(BotCapabilityStore::new(
-            BotCapabilityStoreOptions::new(move || bot_dir_for_cap.clone()).with_checkpoint(checkpoint),
-        ));
-
-        let bot_dir_for_ws = bot_service_dir.clone();
-        let managed_workspace = Arc::new(create_bot_managed_workspace_service(
-            FileBotManagedWorkspaceStorageOptions {
-                root: Box::new(move || bot_dir_for_ws.clone()),
-                sync_directory: None,
-            },
-            None,
-            None,
-        ));
-        let bot_dir_for_journal = bot_service_dir.clone();
-        let lifecycle_journal = Arc::new(create_bot_lifecycle_journal(FileBotLifecycleJournalOptions {
-            root: Box::new(move || bot_dir_for_journal.clone()),
-            now: Some(Box::new(|| SystemClock::new().now_ms())),
-            on_durability_warning: None,
-            sync_directory: None,
-        }));
-        let mutation_gate = BotMutationGate::new();
-        let inventory_leases = Arc::new(BotRuntimeInventoryLeaseRegistry::new());
-        let incarnations = Arc::new(create_bot_capability_incarnation_store(Arc::new(StoreIncarnationAdapter(
-            Arc::clone(&capability_store),
-        ))));
-
-        let clock = Arc::new(SystemClock::new());
-        let mcp_json_path = agent_dir.join("aiden-mcp.json");
-        let mcp_manager = Arc::new(
-            McpManager::new(
-                {
-                    let p = mcp_json_path.clone();
-                    Arc::new(move || load_cli_mcp_servers_for_pool(&p))
-                },
-                agent_dir.join("mcp-stdio-approvals.json"),
-                env.clone(),
-                Arc::clone(&clock) as Arc<dyn aiden_core::Clock>,
-            )
-            .with_cli_config_launches(),
-        );
-        let mcp_scope_cache = BotMcpScopeCache::new(BotMcpScopeCacheOptions {
-            now: {
-                let c = Arc::clone(&clock);
-                Arc::new(move || c.now_ms())
-            },
-            generation: {
-                let leases = Arc::clone(&inventory_leases);
-                Arc::new(move || leases.revision())
-            },
-            ..BotMcpScopeCacheOptions::default()
-        });
-
-        let key_store_for_ports = Arc::clone(&key_store);
-        let cap_for_notice = Arc::clone(&capability_store);
-        let providers_dir = agent_dir.to_path_buf();
-        let providers_env = env.clone();
-        let key_store_for_sig = Arc::clone(&key_store);
-        let mcp_json_for_list = mcp_json_path.clone();
-        let mcp_json_for_scopes = mcp_json_path;
-        let mcp_key_store = Arc::clone(&key_store);
-        let mcp_incarnations = Arc::clone(&incarnations);
-        let mcp_mgr_for_scopes = Arc::clone(&mcp_manager);
-        let skills_key_store = Arc::clone(&key_store);
-        let skills_managed_ws = Arc::clone(&managed_workspace);
-        let skills_agent_dir = agent_dir.to_path_buf();
-        let skills_home_dir = aiden_profile::home_dir(env).unwrap_or_else(|| agent_dir.to_path_buf());
-        let rt_handle = tokio::runtime::Handle::current();
-        let roots_dir = agent_dir.to_path_buf();
-        let web_search_file = agent_dir.join("web-search.json");
-        let web_search_env: Vec<(String, String)> = env.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
-
-        let inv_ports = create_bot_capability_inventory_ports(BotCapabilityInventoryPortDeps {
-            load_opaque_selection_key: Some(Arc::new(move || {
-                key_store_for_ports.load().map_err(|e| CapabilityError::Message(e.to_string()))
-            })),
-            load_notice_status: Some(Arc::new(move |audience_id: &str| cap_for_notice.notice_status(audience_id))),
-            list_providers: Some(Arc::new(move || {
-                let mut out = load_cli_bot_providers(&providers_dir);
-                let mut seen: HashSet<String> = out.iter().map(|p| p.id.clone()).collect();
-                if let Ok(rt) = CliModelRuntime::open_with_env(&providers_dir, providers_env.clone()) {
-                    for p in rt.list_available_providers() {
-                        if seen.insert(p.id.clone()) && !p.models.is_empty() {
-                            out.push(ProviderConfig {
-                                id: p.id,
-                                label: p.label,
-                                kind: p.kind,
-                                deployment: p.deployment,
-                                base_url: p.base_url,
-                                models: p.models,
-                                model_metadata: HashMap::new(),
-                                needs_key: Some(p.needs_key),
-                                has_key: Some(p.has_key),
-                                is_builtin: p.is_builtin,
-                            });
-                        }
-                    }
-                }
-                Ok(out)
-            })),
-            provider_credential_signature: Some(Arc::new(move |provider, _signal| {
-                let key = key_store_for_sig.load().map_err(|e| CapabilityError::Message(e.to_string()))?;
-                let mut hasher = Sha256::new();
-                hasher.update(&key);
-                hasher.update(provider.id.as_bytes());
-                if !provider.base_url.is_empty() {
-                    hasher.update(provider.base_url.as_bytes());
-                }
-                let digest: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-                Ok(Some(digest))
-            })),
-            list_mcp_servers: Some(Arc::new(move || Ok(load_cli_mcp_servers_for_pool(&mcp_json_for_list)))),
-            inspect_mcp_scopes: Some(Arc::new(move |signal| {
-                let servers_path = mcp_json_for_scopes.clone();
-                let key_store = Arc::clone(&mcp_key_store);
-                let incarnations = Arc::clone(&mcp_incarnations);
-                let mcp_mgr = Arc::clone(&mcp_mgr_for_scopes);
-                let deps = BotMcpInventoryDeps {
-                    list_servers: Arc::new(move || Ok(load_cli_mcp_servers_for_pool(&servers_path))),
-                    credential_signature: Arc::new(move |server, _sig| {
-                        let key = key_store.load().map_err(|e| e.to_string())?;
-                        let mut hasher = Sha256::new();
-                        hasher.update(&key);
-                        hasher.update(server.id.as_bytes());
-                        if let Some(url) = &server.url {
-                            hasher.update(url.as_bytes());
-                        }
-                        if let Some(cmd) = &server.command {
-                            hasher.update(cmd.as_bytes());
-                        }
-                        for a in &server.args {
-                            hasher.update(a.as_bytes());
-                        }
-                        for (k, v) in &server.headers {
-                            hasher.update(k.as_bytes());
-                            hasher.update(v.as_bytes());
-                        }
-                        for (k, v) in &server.env {
-                            hasher.update(k.as_bytes());
-                            hasher.update(v.as_bytes());
-                        }
-                        Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
-                    }),
-                    inspect_tools: Arc::new(move |server, sig| {
-                        if sig.aborted() {
-                            return Err(sig.reason());
-                        }
-                        let turn = mcp_mgr.turn_tools(Some(std::slice::from_ref(&server.id)), None, false);
-                        let tools: Vec<BotMcpRemoteTool> = turn
-                            .metadata
-                            .into_iter()
-                            .filter_map(|meta| {
-                                let desc = meta.descriptor?;
-                                Some(BotMcpRemoteTool {
-                                    name: desc.name,
-                                    description: desc.description,
-                                    input_schema: desc.input_schema,
-                                    output_schema: desc.output_schema,
-                                    annotations: desc.annotations,
-                                    execution: desc.execution,
-                                })
-                            })
-                            .collect();
-                        if tools.is_empty() {
-                            let status = mcp_mgr.status(&server.id);
-                            if !status.connected {
-                                return Err(status
-                                    .error
-                                    .unwrap_or_else(|| format!("MCP server '{}' is not connected.", server.id)));
-                            }
-                        }
-                        Ok(tools)
-                    }),
-                    reconcile_incarnations: Arc::new(move |entries| {
-                        let inputs: Vec<BotCapabilityIncarnationInput> = entries
-                            .iter()
-                            .map(|(source_id, sig)| BotCapabilityIncarnationInput {
-                                source_id: source_id.clone(),
-                                credential_signature: sig.clone(),
-                            })
-                            .collect();
-                        let rows = incarnations
-                            .reconcile_namespace(BotCapabilityIncarnationNamespace::Mcp, &inputs, None)
-                            .map_err(|e| e.to_string())?;
-                        Ok(rows
-                            .into_iter()
-                            .map(|r| BotMcpIncarnationRow {
-                                source_id: r.source_id,
-                                resource_incarnation: r.resource_incarnation,
-                                credential_incarnation: r.credential_incarnation,
-                            })
-                            .collect())
-                    }),
-                    deadline_ms: None,
-                    scope_cache: Some(mcp_scope_cache.clone()),
-                    report_failure: None,
-                };
-                resolve_bot_mcp_inventory(signal, &deps).map_err(CapabilityError::Message)
-            })),
-            list_skills: Some(Arc::new(move |target| {
-                let key_store = Arc::clone(&skills_key_store);
-                let managed_ws = Arc::clone(&skills_managed_ws);
-                let agent_dir = skills_agent_dir.clone();
-                let home_dir = skills_home_dir.clone();
-                let rt = rt_handle.clone();
-                let target_bot = target.map(str::to_owned);
-                let load_bot_home_path = target_bot.clone().map(|bot_id| {
-                    let ws = Arc::clone(&managed_ws);
-                    Box::new(move || ws.resolve(&bot_id).map(|r| r.home_path).map_err(|e| e.to_string()))
-                        as Box<dyn Fn() -> Result<String, String> + Send + Sync>
-                });
-                let deps = BotSkillInventoryDeps {
-                    is_enabled: None,
-                    load_identity_key: Box::new(move || key_store.load().map_err(|e| e.to_string())),
-                    list_configured: Box::new(|| Ok(Vec::new())),
-                    bot_id: target_bot,
-                    load_bot_home_path,
-                    discover: Box::new(move |workspace| {
-                        let items = tokio::task::block_in_place(|| {
-                            rt.block_on(aiden_skills::discover_skill_candidates_in(
-                                workspace.map(Path::new),
-                                &home_dir,
-                                &agent_dir,
-                                &aiden_skills::NoSkillDiscoveryHooks,
-                            ))
-                        });
-                        let want_workspace = workspace.is_some();
-                        let mut found = Vec::new();
-                        for skill in items {
-                            let is_ws = skill.source == aiden_skills::SkillSource::Workspace;
-                            if is_ws != want_workspace {
-                                continue;
-                            }
-                            found.push(DiscoveredSkillInput {
-                                id: skill.path.clone(),
-                                name: skill.name,
-                                description: skill.description,
-                                instructions: skill.instructions,
-                                source: if want_workspace { "workspace".to_owned() } else { "global".to_owned() },
-                                path: skill.path,
-                                model_invocable: skill.model_invocable,
-                                user_invocable: skill.user_invocable,
-                            });
-                        }
-                        Ok(found)
-                    }),
-                    is_home_skill_approved: None,
-                    on_unapproved_home_skills: None,
-                };
-                resolve_bot_capability_skills(&deps)
-                    .map(|rows| {
-                        rows.into_iter()
-                            .map(|s| aiden_bots::capability::inventory_support::BotResolvedSkill {
-                                source_id: s.source_id,
-                                label: sanitize_bot_capability_public_text(&s.label, 80, "skill"),
-                                description: sanitize_bot_capability_public_text(&s.description, 240, ""),
-                                instructions: s.instructions,
-                                available: s.available,
-                                incarnation_partition: Some(s.incarnation_partition),
-                            })
-                            .collect()
-                    })
-                    .map_err(CapabilityError::Message)
-            })),
-            // Live per-request read from `<agentDir>/remote.json` (never a stale startup snapshot).
-            list_approved_locations: Some(Arc::new(move || {
-                let roots = read_live_approved_roots_from_disk(&roots_dir);
-                Ok(roots
-                    .into_iter()
-                    .filter_map(|root| {
-                        let source_id = root.get("id").and_then(Value::as_str)?.to_owned();
-                        let label = root.get("label").and_then(Value::as_str).unwrap_or(&source_id).to_owned();
-                        let device = root.get("device").cloned().unwrap_or(Value::Null);
-                        let inode = root.get("inode").cloned().unwrap_or(Value::Null);
-                        let policy_revision = root.get("policyRevision").cloned().unwrap_or(Value::Null);
-                        Some(BotApprovedLocationInput {
-                            source_id,
-                            label,
-                            description: None,
-                            available: true,
-                            scope_fingerprint: bot_capability_facts_fingerprint(&json!({
-                                "device": device,
-                                "inode": inode,
-                                "policyRevision": policy_revision,
-                            })),
-                        })
-                    })
-                    .collect())
-            })),
-            incarnations: Some(incarnations),
-            get_settings: Some(Arc::new(|| Ok(BotAppSettings::default()))),
-            web_search_availability: Some(Arc::new(move || {
-                Ok(serve_web_search_tool(&web_search_file, &web_search_env).is_some())
-            })),
-            subagents_available: Some(Arc::new(|| true)),
-            ..BotCapabilityInventoryPortDeps::default()
-        });
-
-        let leases_for_snap = Arc::clone(&inventory_leases);
-        let catalog_main = Arc::new(BotCapabilityCatalogMainService::new(
-            Arc::new(inv_ports),
-            BotCatalogMainHooks {
-                on_runtime_snapshot: Some(Arc::new(move |bot_id, snapshot| {
-                    let scope = bot_id.map_or_else(|| "global".to_owned(), |id| format!("bot:{id}"));
-                    leases_for_snap.publish_fingerprint(&scope, &snapshot.catalog.revision);
-                })),
-                ..BotCatalogMainHooks::default()
-            },
-        ));
-        let catalog = CliBotCatalogAdapter { service: catalog_main };
-
-        let application = BotApplicationService::new(BotApplicationDeps {
-            bot_store: Arc::new(BotStoreAdapter::new(Arc::clone(&bot_store))),
-            chat_store: Arc::new(ChatStoreAdapter::new(Arc::clone(&chat_store))),
-            capability_store: Arc::new(BotCapabilityStoreAppPort::new(Arc::clone(&capability_store))),
-            catalog: Arc::new(catalog),
-            managed_workspace: Arc::new(ManagedWorkspaceAdapter::new(Arc::clone(&managed_workspace))),
-            lifecycle_journal: Arc::new(LifecycleJournalAdapter::new(lifecycle_journal)),
-            migration_seal: Arc::new(FileMigrationSealAdapter::new(agent_dir)),
-            mutation_gate,
-            inventory_leases: None,
-            approved_folders: None,
-            model_thinking_levels: None,
-            delete_chat_with_effects: None,
-            delete_bot_photo: None,
-            forget_bot_approval_rules: None,
-            delete_bot_browser_profile: None,
-            legacy_transcript_wipe: None,
-            known_preset_ids: HashSet::new(),
-            capture_analytics_reporter: None,
-            mint_bot_id: None,
-            mint_chat_id: None,
-            mint_operation_id: None,
-        });
-        let host = BotHost::new(agent_dir);
-        let bot_service = open_bot_service(&host, Arc::clone(&bot_store), clock.clone())?;
-        // The one record of paused Bots.
-        let pauses = bot_service.pause_store();
-        let spending = CliBotSpending::new(agent_dir);
-        let avatars = CliBotAvatars::new(agent_dir);
-        let initially_durable = matches!(read_durable_bot_marker(agent_dir), Ok(Some(ref s)) if s == "enabled");
-
-        let this = Self {
-            agent_dir: agent_dir.to_path_buf(),
-            env: env.clone(),
-            application,
-            bot_store,
-            capability_store,
-            managed_workspace,
-            pauses,
-            spending,
-            avatars,
-            fence: LegacyBotChatFence::new(),
-            signals: CliBotSignals::new(),
-            clock,
-            durable_latched: Arc::new(AtomicBool::new(initially_durable)),
-            inventory_leases,
-            daemon_chats,
-            chat_store,
-            pending_approvals: Arc::default(),
-            bot_service,
-            host,
-            routine_host: Mutex::default(),
-            stopping: CancellationToken::new(),
-            device_sse_cancels: Arc::default(),
-            initialized: OnceCell::new(),
-        };
-        // Ensure independent rollback anchor exists with mode 0600 on startup.
-        let _ignored = this.current_anchor();
-        Ok(this)
-    }
-
     /// Initializes the underlying `BotApplicationService` and capability store once.
     pub async fn ensure_init(&self) -> Result<(), String> {
         let app = self.application.clone();
@@ -4214,34 +3043,8 @@ impl CliBots {
             .copied()
     }
 
-    fn notice_file(&self) -> PathBuf {
-        self.agent_dir.join("authority").join("bot-notice.json")
-    }
-
-    fn anchor_file(&self) -> PathBuf {
-        self.agent_dir.join("authority").join("bot-anchor.json")
-    }
-
-    fn grants_file(&self) -> PathBuf {
-        self.agent_dir.join("authority").join("bot-grants.json")
-    }
-
-    fn bot_meta_file(&self) -> PathBuf {
-        self.agent_dir.join("bot-service").join("bot-meta.json")
-    }
-
     fn messages_file(&self) -> PathBuf {
         self.agent_dir.join("bots").join("bot-messages.json")
-    }
-
-    fn bot_workspace_dir(&self, bot_id: &str) -> PathBuf {
-        self.agent_dir.join("bots").join(bot_id).join("workspace")
-    }
-
-    fn mcp_config_fingerprint(&self) -> String {
-        let raw = fs::read(self.agent_dir.join("aiden-mcp.json")).unwrap_or_default();
-        let digest = Sha256::digest(&raw);
-        digest.iter().map(|b| format!("{b:02x}")).collect()
     }
 
     /// Returns whether durable Bot sessions are active (latched once observed enabled).
@@ -4297,542 +3100,6 @@ impl CliBots {
             supports_attachments: false,
             supports_activity: false,
         }
-    }
-
-    /// Returns whether the server owner's one-shot Bot access notice is currently acknowledged.
-    pub fn is_notice_acknowledged(&self) -> bool {
-        if let Ok(Some(doc)) = read_json::<Value>(&self.notice_file())
-            && let Some(ack) = doc.get("acknowledged").and_then(Value::as_bool)
-        {
-            return ack;
-        }
-        self.capability_store
-            .notice_status(CLI_BOT_OWNER_AUDIENCE_ID)
-            .ok()
-            .map(|st| {
-                let val = st.to_value();
-                val.get("acceptedDecision").and_then(Value::as_str) == Some("continue_full")
-                    || val.get("requiresAcknowledgement").and_then(Value::as_bool) == Some(false)
-            })
-            .unwrap_or(false)
-    }
-
-    /// Revokes a paired device's Bot notice acknowledgement in protected capability storage.
-    pub fn revoke_bot_notice_audience(
-        &self,
-        device_id: &str,
-    ) -> Result<bool, aiden_bots::capability::shared::CapabilityError> {
-        self.capability_store.initialize()?;
-        self.capability_store.revoke_notice_audience(device_id)
-    }
-
-    /// Persists the server owner's Bot access notice acknowledgement (or revocation).
-    pub fn acknowledge_notice(&self, acknowledged: bool) -> Result<Value, String> {
-        let p = self.notice_file();
-        if let Some(parent) = p.parent() {
-            ensure_private_dir_0700(parent)?;
-        }
-        let doc = json!({
-            "version": BOT_FULL_ACCESS_NOTICE_VERSION,
-            "acknowledged": acknowledged,
-            "updatedAt": self.clock.now_ms(),
-        });
-        atomic_json(&p, &doc)?;
-        #[cfg(unix)]
-        {
-            let _ignored = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
-        }
-        let _ignored = if acknowledged {
-            let ack = json!({ "version": BOT_FULL_ACCESS_NOTICE_VERSION, "decision": "acknowledged" });
-            self.capability_store.acknowledge_notice(CLI_BOT_OWNER_AUDIENCE_ID, &ack, None, false).map(|_| ())
-        } else {
-            self.capability_store.revoke_notice_audience(CLI_BOT_OWNER_AUDIENCE_ID).map(|_| ())
-        };
-        Ok(doc)
-    }
-
-    /// Reads (or initializes to 1) the independent monotonic rollback anchor (`authority/bot-anchor.json`).
-    pub fn current_anchor(&self) -> Result<u64, String> {
-        let p = self.anchor_file();
-        if let Some(parent) = p.parent() {
-            ensure_private_dir_0700(parent)?;
-        }
-        let mut doc = read_json::<Value>(&p)?.unwrap_or_else(|| json!({}));
-        if let Some(generation) = doc.get("generation").and_then(Value::as_u64) {
-            return Ok(generation);
-        }
-        if let Some(obj) = doc.as_object_mut() {
-            obj.insert("generation".to_owned(), Value::Number(1u64.into()));
-            obj.insert("updatedAt".to_owned(), Value::Number(self.clock.now_ms().into()));
-        } else {
-            doc = json!({ "generation": 1u64, "updatedAt": self.clock.now_ms() });
-        }
-        atomic_json(&p, &doc)?;
-        #[cfg(unix)]
-        {
-            let _ignored = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
-        }
-        Ok(1)
-    }
-
-    /// Monotonically bumps the rollback anchor generation (`authority/bot-anchor.json` mode `0600`).
-    pub fn bump_anchor(&self) -> Result<u64, String> {
-        let cur = self.current_anchor()?;
-        let next = cur + 1;
-        let p = self.anchor_file();
-        let mut doc = read_json::<Value>(&p)?.unwrap_or_else(|| json!({}));
-        if let Some(obj) = doc.as_object_mut() {
-            obj.insert("generation".to_owned(), Value::Number(next.into()));
-            obj.insert("updatedAt".to_owned(), Value::Number(self.clock.now_ms().into()));
-        } else {
-            doc = json!({ "generation": next, "updatedAt": self.clock.now_ms() });
-        }
-        atomic_json(&p, &doc)?;
-        #[cfg(unix)]
-        {
-            let _ignored = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
-        }
-        Ok(next)
-    }
-
-    /// Reads and verifies `bot_id`'s authority grant (owner notice acknowledged, rollback anchor
-    /// valid, and MCP configuration fingerprint unchanged when MCP servers are granted).
-    pub fn verify_bot_authority(&self, bot_id: &str) -> Result<Value, String> {
-        if !self.is_notice_acknowledged() {
-            return Err("Bot access notice must be acknowledged (`aiden bots acknowledge`).".to_owned());
-        }
-        let current_anchor = self.current_anchor()?;
-        let all = read_json::<Value>(&self.grants_file())?.unwrap_or_else(|| json!({}));
-        let Some(grant) = all.get(bot_id) else {
-            return Ok(json!({ "customTools": [], "folders": [] }));
-        };
-        if let Some(grant_gen) = grant.get("anchorGeneration").and_then(Value::as_u64)
-            && grant_gen > current_anchor
-        {
-            return Err("Bot authority anchor rollback detected; grants refused.".to_owned());
-        }
-        if let Some(expected_fp) = grant.get("mcpFingerprint").and_then(Value::as_str)
-            && grant.get("mcpServers").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
-            && expected_fp != self.mcp_config_fingerprint()
-        {
-            return Err("MCP configuration changed; Bot authority lease invalidated.".to_owned());
-        }
-        Ok(grant.clone())
-    }
-
-    fn merge_bot_meta(&self, mut bot_val: Value) -> Value {
-        let Some(id) = bot_val.get("id").and_then(Value::as_str).map(ToOwned::to_owned) else {
-            return bot_val;
-        };
-        let meta = read_json::<Value>(&self.bot_meta_file()).ok().flatten().unwrap_or_else(|| json!({}));
-        if let (Some(dst), Some(extra)) = (bot_val.as_object_mut(), meta.get(&id).and_then(Value::as_object)) {
-            for (k, v) in extra {
-                if !dst.contains_key(k) || k == "botMessaging" {
-                    dst.insert(k.clone(), v.clone());
-                }
-            }
-        }
-        bot_val
-    }
-
-    /// Reads one Bot definition merged with its CLI metadata.
-    pub fn get_bot(&self, bot_id: &str) -> Result<Option<Value>, String> {
-        let Some(def) = self.bot_store.get(bot_id).map_err(|e| e.to_string())? else {
-            return Ok(None);
-        };
-        let mut val = serde_json::to_value(&def).map_err(|e| e.to_string())?;
-        // Mirror BotDefinition messaging flags into `botMessaging` if present.
-        if let Some(obj) = val.as_object_mut() {
-            let receive = def.accepts_bot_messages != Some(false);
-            let send = def.messages_other_bots != Some(false);
-            obj.entry("botMessaging".to_owned()).or_insert_with(|| json!({ "receive": receive, "send": send }));
-        }
-        Ok(Some(self.merge_bot_meta(val)))
-    }
-
-    /// Lists all Bot definitions merged with CLI metadata.
-    pub fn list_bots(&self) -> Result<Vec<Value>, String> {
-        let defs = self.bot_store.list().map_err(|e| e.to_string())?;
-        let mut out = Vec::with_capacity(defs.len());
-        for def in defs {
-            let mut val = serde_json::to_value(&def).map_err(|e| e.to_string())?;
-            if let Some(obj) = val.as_object_mut() {
-                let receive = def.accepts_bot_messages != Some(false);
-                let send = def.messages_other_bots != Some(false);
-                obj.entry("botMessaging".to_owned()).or_insert_with(|| json!({ "receive": receive, "send": send }));
-            }
-            out.push(self.merge_bot_meta(val));
-        }
-        Ok(out)
-    }
-
-    /// Creates a Bot via `BotStore` + CLI metadata + private Bot workspace directory.
-    pub async fn create_bot(&self, input: &Value) -> Result<Value, String> {
-        let mut normalized = input.clone();
-        if let Some(obj) = normalized.as_object_mut() {
-            if obj.get("instructions").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty()) {
-                obj.insert("instructions".to_owned(), Value::String("Help briefly.".to_owned()));
-            }
-            if !obj.contains_key("avatar") {
-                obj.insert("avatar".to_owned(), json!({ "version": 1, "shape": "wisp", "color": "lilac" }));
-            }
-            if let Some(bm) = obj.get("botMessaging").and_then(Value::as_object).cloned() {
-                if let Some(send) = bm.get("send").and_then(Value::as_bool) {
-                    obj.insert("messagesOtherBots".to_owned(), Value::Bool(send));
-                }
-                if let Some(recv) = bm.get("receive").and_then(Value::as_bool) {
-                    obj.insert("acceptsBotMessages".to_owned(), Value::Bool(recv));
-                }
-            }
-        }
-        let aj_in = serde_to_aiden_json(&normalized);
-        let def = if let Some(explicit_id) = input.get("id").and_then(Value::as_str) {
-            self.bot_store.create_value_with_id(explicit_id, &aj_in).map_err(|e| e.to_string())?
-        } else {
-            self.bot_store.create_value(&aj_in).map_err(|e| e.to_string())?
-        };
-        if self.managed_workspace.resolve(&def.id).is_err()
-            && let Ok(reservation) = self.managed_workspace.reserve(&def.id)
-        {
-            let _ignored = self.managed_workspace.provision(&def.id, Some(&reservation));
-        }
-        // Keep `BotCapabilityStore` synchronized with `BotStore` so `GET /bots/{id}` and reopen
-        // audits always see a consistent policy (including bound model) for every Bot!
-        if self.capability_store.get_bot_policy(&def.id).is_err() {
-            let app = self.application.clone();
-            let cap = Arc::clone(&self.capability_store);
-            let bid = def.id.clone();
-            let bound_provider = input
-                .get("providerId")
-                .or_else(|| input.get("provider"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .map(ToOwned::to_owned);
-            let bound_model =
-                input.get("model").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(ToOwned::to_owned);
-            let create_policy_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
-                let catalog = app.capability_catalog(CLI_BOT_OWNER_AUDIENCE_ID, None).map_err(|e| e.to_string())?;
-                let mut full_access = json!({
-                    "accessMode": "full",
-                    "catalogRevision": catalog.revision,
-                    "confirmedForeground": true,
-                });
-                let model_binding = bound_provider.zip(bound_model).map(|(p, m)| {
-                    if let Some(obj) = full_access.as_object_mut() {
-                        obj.insert("providerId".to_owned(), Value::String(p.clone()));
-                        obj.insert("modelId".to_owned(), Value::String(m.clone()));
-                    }
-                    let connection_fingerprint =
-                        aiden_bots::capability::shared::bot_capability_facts_fingerprint(&json!({ "providerId": p }));
-                    let provider_exact_fingerprint = aiden_bots::capability::shared::bot_capability_facts_fingerprint(
-                        &json!({ "connectionFingerprint": connection_fingerprint }),
-                    );
-                    let model_fingerprint = aiden_bots::capability::shared::bot_capability_facts_fingerprint(
-                        &json!({ "providerId": p, "modelId": m }),
-                    );
-                    let model_exact_fingerprint =
-                        aiden_bots::capability::shared::bot_capability_facts_fingerprint(&json!({
-                            "connectionFingerprint": connection_fingerprint,
-                            "modelFingerprint": model_fingerprint,
-                        }));
-                    aiden_bots::capability::bindings::BoundBotProviderModel {
-                        provider_option: aiden_bots::capability::shared::BotCapabilityOption {
-                            id: p.clone(),
-                            label: p.clone(),
-                            description: None,
-                            available: true,
-                        },
-                        model_option: aiden_bots::capability::shared::BotModelOption {
-                            id: m.clone(),
-                            label: m.clone(),
-                            available: true,
-                            supports_images: Some(false),
-                        },
-                        source_provider_id: p.clone(),
-                        source_model_id: m.clone(),
-                        connection_fingerprint,
-                        provider_exact_fingerprint,
-                        model_fingerprint,
-                        model_exact_fingerprint,
-                    }
-                });
-                cap.create_bot_policy(&aiden_bots::capability::store::StoreCreateBotPolicyInput {
-                    bot_id: &bid,
-                    catalog: &catalog,
-                    access: &full_access,
-                    binding: None,
-                    model_binding: model_binding.as_ref(),
-                    vision_model_binding: None,
-                    assert_current: None,
-                })
-                .map_err(|e| e.to_string())?;
-                Ok(())
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-            create_policy_res?;
-        }
-        let _ignored = ensure_private_dir_0700(&self.bot_workspace_dir(&def.id));
-
-        let mut meta = read_json::<Value>(&self.bot_meta_file())?.unwrap_or_else(|| json!({}));
-        let mut extra = Map::new();
-        for key in ["providerId", "model", "botMessaging", "customTools", "allowedTools", "accessMode", "workspaceId"] {
-            if let Some(v) = input.get(key) {
-                extra.insert(key.to_owned(), v.clone());
-            }
-        }
-        if !extra.contains_key("providerId")
-            && let Some(p) = input.get("provider")
-        {
-            extra.insert("providerId".to_owned(), p.clone());
-        }
-        if let Some(obj) = meta.as_object_mut() {
-            obj.insert(def.id.clone(), Value::Object(extra));
-        }
-        atomic_json(&self.bot_meta_file(), &meta)?;
-        if let Some(access) = input.get("access") {
-            let _ = self.update_access(&def.id, access).await?;
-        }
-        self.get_bot(&def.id)?.ok_or_else(|| "Created Bot disappeared.".to_owned())
-    }
-
-    /// Updates a Bot via `BotStore` + CLI metadata merge.
-    pub async fn update_bot(&self, bot_id: &str, patch: &Value) -> Result<Value, String> {
-        let existing =
-            self.bot_store.get(bot_id).map_err(|e| e.to_string())?.ok_or_else(|| format!("Bot {bot_id} not found."))?;
-        let mut update_obj = serde_json::to_value(&existing).map_err(|e| e.to_string())?;
-        if let (Some(dst), Some(src)) = (update_obj.as_object_mut(), patch.as_object()) {
-            for (k, v) in src {
-                dst.insert(k.clone(), v.clone());
-            }
-            if let Some(bm) = src.get("botMessaging").and_then(Value::as_object) {
-                if let Some(send) = bm.get("send").and_then(Value::as_bool) {
-                    dst.insert("messagesOtherBots".to_owned(), Value::Bool(send));
-                }
-                if let Some(recv) = bm.get("receive").and_then(Value::as_bool) {
-                    dst.insert("acceptsBotMessages".to_owned(), Value::Bool(recv));
-                }
-            }
-            dst.insert("id".to_owned(), Value::String(bot_id.to_owned()));
-            if !dst.contains_key("expectedRevision") {
-                dst.insert("expectedRevision".to_owned(), Value::String(existing.revision.clone()));
-            }
-        }
-        let _def = self.bot_store.update_value(&serde_to_aiden_json(&update_obj)).map_err(|e| e.to_string())?;
-        let mut meta = read_json::<Value>(&self.bot_meta_file())?.unwrap_or_else(|| json!({}));
-        let entry = meta
-            .as_object_mut()
-            .ok_or_else(|| "Invalid bot-meta.json".to_owned())?
-            .entry(bot_id.to_owned())
-            .or_insert_with(|| json!({}));
-        if let Some(eobj) = entry.as_object_mut() {
-            for key in ["providerId", "model", "customTools", "allowedTools", "accessMode", "workspaceId"] {
-                if let Some(v) = patch.get(key) {
-                    eobj.insert(key.to_owned(), v.clone());
-                }
-            }
-            if let Some(bm_patch) = patch.get("botMessaging").and_then(Value::as_object) {
-                let cur =
-                    eobj.entry("botMessaging".to_owned()).or_insert_with(|| json!({ "receive": true, "send": true }));
-                if let Some(cur_obj) = cur.as_object_mut() {
-                    if let Some(send) = bm_patch.get("send").and_then(Value::as_bool) {
-                        cur_obj.insert("send".to_owned(), Value::Bool(send));
-                    }
-                    if let Some(receive) = bm_patch.get("receive").and_then(Value::as_bool) {
-                        cur_obj.insert("receive".to_owned(), Value::Bool(receive));
-                    }
-                }
-            }
-        }
-        atomic_json(&self.bot_meta_file(), &meta)?;
-        self.get_bot(bot_id)?.ok_or_else(|| format!("Bot {bot_id} not found."))
-    }
-
-    /// Updates `bot_id`'s capability grants (folders, approved locations, custom tools, MCP
-    /// servers with captured per-tool grant facts, webSearch) and bumps the independent rollback
-    /// anchor.
-    pub async fn update_access(&self, bot_id: &str, grant: &Value) -> Result<Value, String> {
-        let anchor = self.bump_anchor()?;
-        let mcp_fp = self.mcp_config_fingerprint();
-        let mut stored = grant.clone();
-
-        // Capture exact per-tool MCP grant facts at grant time unless explicitly supplied.
-        if stored.get("mcpToolGrants").is_none()
-            && let Some(mcp_ids) = stored
-                .get("mcpServers")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect::<HashSet<_>>())
-            && !mcp_ids.is_empty()
-        {
-            let custom_allow: HashSet<String> = stored
-                .get("customTools")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
-                .unwrap_or_default();
-            let mcp_pool = CliMcpPool::new(&self.agent_dir);
-            let mut per_server = Map::new();
-            for srv in mcp_pool.offered_servers().await {
-                let sid = srv.get("id").and_then(Value::as_str).unwrap_or("");
-                if !mcp_ids.contains(sid) {
-                    continue;
-                }
-                if let Ok(handles) = mcp_pool.agent_tools(&srv).await {
-                    let mut server_tools = Map::new();
-                    for handle in handles {
-                        if !custom_allow.is_empty()
-                            && !custom_allow.contains(&handle.name)
-                            && !custom_allow.contains(&handle.remote_descriptor.name)
-                        {
-                            continue;
-                        }
-                        if let Some(facts) = bot_mcp_live_tool_grant_facts(&handle.remote_descriptor)
-                            && let Ok(facts_val) = serde_json::to_value(&facts)
-                        {
-                            server_tools.insert(handle.remote_descriptor.name.clone(), facts_val);
-                        }
-                    }
-                    if !server_tools.is_empty() {
-                        per_server.insert(sid.to_owned(), Value::Object(server_tools));
-                    }
-                }
-            }
-            mcp_pool.close().await;
-            if let Some(obj) = stored.as_object_mut() {
-                obj.insert("mcpToolGrants".to_owned(), Value::Object(per_server));
-            }
-        }
-
-        // Capture `scopeFingerprint` (device, inode, policyRevision) for each granted approved location.
-        if let Some(approved_arr) = stored.get("approvedLocations").and_then(Value::as_array).cloned()
-            && !approved_arr.is_empty()
-        {
-            let mut fps: Map<String, Value> =
-                stored.get("approvedLocationFingerprints").and_then(Value::as_object).cloned().unwrap_or_default();
-            let live_roots = read_live_approved_roots_from_disk(&self.agent_dir);
-            for item in &approved_arr {
-                let (loc_id_opt, explicit_fp) = match item {
-                    Value::String(s) => (Some(s.as_str()), None),
-                    Value::Object(o) => {
-                        (o.get("id").and_then(Value::as_str), o.get("scopeFingerprint").and_then(Value::as_str))
-                    }
-                    _ => (None, None),
-                };
-                let Some(loc_id) = loc_id_opt.filter(|s| !s.trim().is_empty()) else {
-                    continue;
-                };
-                if let Some(fp) = explicit_fp {
-                    fps.insert(loc_id.to_owned(), Value::String(fp.to_owned()));
-                } else if !fps.contains_key(loc_id)
-                    && let Some(candidate) =
-                        live_roots.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(loc_id))
-                {
-                    let live_id = candidate
-                        .get("path")
-                        .and_then(Value::as_str)
-                        .and_then(|p| fs::canonicalize(p).ok())
-                        .and_then(|c| pin_dir_identity(&c));
-                    let fp = approved_root_scope_fingerprint(candidate, live_id.as_ref());
-                    fps.insert(loc_id.to_owned(), Value::String(fp));
-                }
-            }
-            if let Some(obj) = stored.as_object_mut() {
-                obj.insert("approvedLocationFingerprints".to_owned(), Value::Object(fps));
-            }
-        }
-
-        if let Some(obj) = stored.as_object_mut() {
-            obj.insert("anchorGeneration".to_owned(), Value::Number(anchor.into()));
-            obj.insert("mcpFingerprint".to_owned(), Value::String(mcp_fp));
-            obj.insert("updatedAt".to_owned(), Value::Number(self.clock.now_ms().into()));
-        }
-        let mut all = read_json::<Value>(&self.grants_file())?.unwrap_or_else(|| json!({}));
-        if let Some(obj) = all.as_object_mut() {
-            obj.insert(bot_id.to_owned(), stored.clone());
-        }
-        atomic_json(&self.grants_file(), &all)?;
-        #[cfg(unix)]
-        {
-            let _ignored = fs::set_permissions(self.grants_file(), fs::Permissions::from_mode(0o600));
-        }
-        Ok(stored)
-    }
-
-    /// Creates a legacy Bot chat under [`LegacyBotChatFence`] (refused once durable Bots are
-    /// active or switching).
-    pub async fn create_bot_chat(&self, bot_id: &str, input: &Value) -> Result<Value, String> {
-        self.assert_legacy_chat_allowed()?;
-        let _guard = self.fence.enter_shared().await?;
-        let ws_id = input.get("workspaceId").and_then(Value::as_str).unwrap_or("bot-workspace");
-        let provider = input.get("providerId").and_then(Value::as_str);
-        let model = input.get("model").and_then(Value::as_str);
-        let created = self
-            .chat_store
-            .create(aiden_chats::store::NewChat {
-                workspace_id: Some(ws_id.to_owned()),
-                bot_id: Some(bot_id.to_owned()),
-                provider_id: provider.map(ToOwned::to_owned),
-                model: model.map(ToOwned::to_owned),
-                ..aiden_chats::store::NewChat::default()
-            })
-            .map_err(|e| e.to_string())?;
-        if let Some(chat_id) = created.get("id").and_then(aiden_json::Value::as_str).map(ToOwned::to_owned)
-            && let Ok(policy) = self.capability_store.get_bot_policy(bot_id)
-        {
-            let app = self.application.clone();
-            let cap = Arc::clone(&self.capability_store);
-            let bid = bot_id.to_owned();
-            let rev = policy.revision;
-            let _ignored = tokio::task::spawn_blocking(move || {
-                if let Ok(catalog) = app.capability_catalog(CLI_BOT_OWNER_AUDIENCE_ID, None) {
-                    let _ignored = cap.create_chat_policy(&aiden_bots::capability::store::StoreCreateChatPolicyInput {
-                        chat_id: &chat_id,
-                        bot_id: &bid,
-                        expected_bot_policy_revision: &rev,
-                        catalog: &catalog,
-                        custom: None,
-                        assert_current: None,
-                    });
-                }
-            })
-            .await;
-        }
-        Ok(aiden_json_to_serde(&aiden_json::Value::Object(created)))
-    }
-
-    /// Deletes a Bot. First it takes no message and plans nothing more, then its turn ends, and only
-    /// then is what it had removed (bot-session-service.ts:1985-2005). A deletion that fails part-way is
-    /// finished at the next start.
-    pub async fn delete_bot(self: &Arc<Self>, bot_id: &str) -> Result<(), String> {
-        self.host.bind(self);
-        self.host.close(bot_id);
-        self.stop_old_chats(bot_id).await;
-        let deleted = self.bot_service.delete_bot(bot_id).await;
-        self.bot_changed(bot_id);
-        deleted
-    }
-
-    /// Removes what a deleted Bot had besides its folder and conversation.
-    async fn erase_bot(self: &Arc<Self>, bot_id: &str) -> Result<(), String> {
-        self.forget_routines(bot_id).await?;
-        let _ignored = self.bot_store.delete(bot_id);
-        let _ignored = self.capability_store.delete_bot_authority(bot_id);
-        let _ignored = self.managed_workspace.delete_home(bot_id);
-        let _ignored = self.avatars.delete_bot(bot_id);
-        let _ignored = self.bump_anchor();
-        self.host.forget(bot_id);
-        drop(fs::remove_file(self.host.old_session(bot_id)));
-        if let Ok(Some(mut grants)) = read_json::<Value>(&self.grants_file())
-            && let Some(obj) = grants.as_object_mut()
-        {
-            obj.remove(bot_id);
-            let _ignored = atomic_json(&self.grants_file(), &grants);
-        }
-        let purge_dir = self.agent_dir.join("bots").join(PENDING_PURGE);
-        let _ignored = ensure_private_dir_0700(&purge_dir);
-        let purge_file = purge_dir.join(format!("{bot_id}.json"));
-        let _ignored = atomic_json(&purge_file, &json!({ "botId": bot_id, "deletedAt": self.clock.now_ms() }));
-        let _ignored = self.purge_messages_for_bot(bot_id);
-        Ok(())
     }
 
     /// Returns whether `bot_id` is currently paused (fails closed on corrupt `bot-pauses.json`).
@@ -4949,6 +3216,12 @@ impl CliBots {
         })
     }
 
+    /// Whether `bot_id` may message the other Bots.
+    fn may_message_bots(&self, bot_id: &str) -> Result<bool, String> {
+        let bot = self.bot_store.get(bot_id).map_err(|error| error.to_string())?;
+        Ok(self.global_bot_messaging_enabled() && bot.is_some_and(|bot| bot.messages_other_bots != Some(false)))
+    }
+
     /// Sends a Bot-to-Bot message (`message_bot` tool), enforcing global & per-Bot switches,
     /// pauses, spending limits, recipient existence, self-message refusal, and max 3-hop depth.
     pub async fn send_bot_message(
@@ -4984,19 +3257,11 @@ impl CliBots {
         if from_bot_id == to_bot_id {
             return Err("switched_off: A Bot cannot message itself.".to_owned());
         }
-        let sender_can_send = sender
-            .get("messagesOtherBots")
-            .and_then(Value::as_bool)
-            .or_else(|| sender.get("botMessaging").and_then(|bm| bm.get("send")).and_then(Value::as_bool))
-            .unwrap_or(true);
+        let sender_can_send = sender.get("messagesOtherBots").and_then(Value::as_bool).unwrap_or(true);
         if !sender_can_send {
             return Err(format!("switched_off: Bot {from_bot_id} is not allowed to send messages to other Bots."));
         }
-        let recip_can_recv = recipient
-            .get("acceptsBotMessages")
-            .and_then(Value::as_bool)
-            .or_else(|| recipient.get("botMessaging").and_then(|bm| bm.get("receive")).and_then(Value::as_bool))
-            .unwrap_or(true);
+        let recip_can_recv = recipient.get("acceptsBotMessages").and_then(Value::as_bool).unwrap_or(true);
         if !recip_can_recv {
             return Err(format!("switched_off: Bot {to_bot_id} does not accept messages from other Bots."));
         }
@@ -5068,216 +3333,10 @@ impl CliBots {
         Ok(res)
     }
 
-    /// Resolves a Bot's EXPLICITLY BOUND `(provider_id, model_id, ResolvedCliRuntime)` with bound
-    /// live authority revalidation. REFUSES (never falls back to another provider/model!) when no
-    /// model is bound.
-    fn resolve_bound_bot_model(
-        &self,
-        bot_id: &str,
-        bot: &Value,
-    ) -> Result<(String, String, ResolvedCliRuntime), String> {
-        let mut bound: Option<(String, String)> = None;
-        if let Ok(Some(auth)) = self.capability_store.get_bot_model_authority(bot_id)
-            && !auth.binding.source_provider_id.trim().is_empty()
-            && !auth.binding.source_model_id.trim().is_empty()
-        {
-            bound = Some((auth.binding.source_provider_id, auth.binding.source_model_id));
-        }
-        if bound.is_none()
-            && let (Some(p), Some(m)) = (
-                bot.get("providerId").or_else(|| bot.get("provider")).and_then(Value::as_str),
-                bot.get("model").and_then(Value::as_str),
-            )
-            && !p.trim().is_empty()
-            && !m.trim().is_empty()
-        {
-            bound = Some((p.trim().to_owned(), m.trim().to_owned()));
-        }
-        if bound.is_none()
-            && let Ok(Some(chat)) = self.application.get_canonical_chat(bot_id)
-            && let (Some(p), Some(m)) = (chat.provider_id, chat.model)
-            && !p.trim().is_empty()
-            && !m.trim().is_empty()
-        {
-            bound = Some((p.trim().to_owned(), m.trim().to_owned()));
-        }
-        let Some((provider_id, model_id)) = bound else {
-            return Err(format!(
-                "Bot {bot_id} has no bound model. Configure a provider and model for this Bot before sending."
-            ));
-        };
-
-        // Resolve provider transport & live credentials via `CliModelRuntime` (handles models.json,
-        // auth.json including locked OAuth refresh, Anthropic Messages, OpenAI Responses, OpenAI
-        // Completions, Google, and environment variables).
-        let runtime = CliModelRuntime::open_with_env(&self.agent_dir, self.env.clone())?;
-        let reval = self.make_authority_revalidator(bot_id);
-        runtime.bind_authority(reval);
-        let resolved = runtime.resolve_runtime_for_provider_or_custom(&provider_id, &model_id)?;
-        Ok((provider_id, model_id, resolved))
-    }
-
-    fn make_authority_revalidator(&self, bot_id: &str) -> Arc<dyn Fn() -> Result<(), String> + Send + Sync> {
-        let agent_dir = self.agent_dir.clone();
-        let pauses = Arc::clone(&self.pauses);
-        let bot_id_owned = bot_id.to_owned();
-        Arc::new(move || {
-            if pauses.get(&bot_id_owned).map_err(|e| e.to_string())?.is_some() {
-                return Err(format!("paused_by_person: Bot {bot_id_owned} is paused."));
-            }
-            let notice_file = agent_dir.join("authority").join("bot-notice.json");
-            let notice_ok = read_json::<Value>(&notice_file)
-                .ok()
-                .flatten()
-                .and_then(|v| v.get("acknowledged").and_then(Value::as_bool))
-                .unwrap_or(false);
-            if !notice_ok {
-                return Err("Bot access notice must be acknowledged (`aiden bots acknowledge`).".to_owned());
-            }
-            let anchor_file = agent_dir.join("authority").join("bot-anchor.json");
-            let current_anchor = read_json::<Value>(&anchor_file)
-                .ok()
-                .flatten()
-                .and_then(|v| v.get("generation").and_then(Value::as_u64))
-                .unwrap_or(1);
-            let grants_file = agent_dir.join("authority").join("bot-grants.json");
-            let all = read_json::<Value>(&grants_file)?.unwrap_or_else(|| json!({}));
-            if let Some(grant) = all.get(&bot_id_owned) {
-                if let Some(grant_gen) = grant.get("anchorGeneration").and_then(Value::as_u64)
-                    && grant_gen > current_anchor
-                {
-                    return Err("Bot authority anchor rollback detected; grants refused.".to_owned());
-                }
-                if let Some(expected_fp) = grant.get("mcpFingerprint").and_then(Value::as_str)
-                    && grant.get("mcpServers").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
-                {
-                    let mcp_raw = fs::read_to_string(agent_dir.join("aiden-mcp.json")).unwrap_or_default();
-                    let mut hasher = Sha256::new();
-                    hasher.update(mcp_raw.as_bytes());
-                    let actual_fp: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-                    if expected_fp != actual_fp {
-                        return Err("MCP configuration changed; Bot authority lease invalidated.".to_owned());
-                    }
-                }
-            }
-            Ok(())
-        })
-    }
-
     fn provider_auth_type(&self, provider_id: &str) -> Option<String> {
         let auth_doc = read_json::<Value>(&self.agent_dir.join("auth.json")).ok().flatten()?;
         let entry = auth_doc.get("entries").and_then(|e| e.get(provider_id)).or_else(|| auth_doc.get(provider_id))?;
         entry.get("type").and_then(Value::as_str).map(ToOwned::to_owned)
-    }
-
-    /// Builds a [`DaemonBotRuntime`] for legacy Bot chat turns on [`DaemonChats`].
-    pub fn daemon_bot_runtime(self: &Arc<Self>) -> DaemonBotRuntime {
-        let bots = Arc::clone(self);
-        DaemonBotRuntime {
-            managed_workspace_id: "bot-workspace".to_owned(),
-            instructions: String::new(),
-            tools: Vec::new(),
-            revalidate_before_effect: Arc::new(move || {
-                let bots = Arc::clone(&bots);
-                Box::pin(async move {
-                    if !bots.is_notice_acknowledged() {
-                        return Err("Bot access notice must be acknowledged (`aiden bots acknowledge`).".to_owned());
-                    }
-                    bots.assert_legacy_chat_allowed()
-                })
-            }),
-        }
-    }
-
-    fn chat_bots_port(self: &Arc<Self>) -> ChatBots {
-        let bots_exists = Arc::clone(self);
-        let bots_auth = Arc::clone(self);
-        let bots_preflight = Arc::clone(self);
-        let bots_durable = Arc::clone(self);
-        let pauses = Arc::clone(&self.pauses);
-        let chats_lookup = Arc::clone(&self.chat_store);
-        ChatBots {
-            exists: Some(Arc::new(move |bot_id: &str| {
-                bots_exists.bot_store.get(bot_id).map(|b| b.is_some()).map_err(|e| HostError::msg(e.to_string()))
-            })),
-            audience: Some(Arc::new(|_device_id: &str| CLI_BOT_OWNER_AUDIENCE_ID.to_owned())),
-            durable_sessions: Some(Arc::new(move || bots_durable.assert_legacy_chat_allowed().is_err())),
-            paused: Some(Arc::new(move |bot_id: String| {
-                let pauses = Arc::clone(&pauses);
-                Box::pin(
-                    async move { pauses.get(&bot_id).map(|r| r.is_some()).map_err(|e| HostError::msg(e.to_string())) },
-                )
-            })),
-            bot_of_chat: Some(Arc::new(move |chat_id: String| {
-                let store = Arc::clone(&chats_lookup);
-                Box::pin(async move {
-                    let chat = store.get(&chat_id).map_err(|e| HostError::msg(e.to_string()))?;
-                    Ok(chat.and_then(|c| c.get("botId").and_then(aiden_json::Value::as_str).map(str::to_owned)))
-                })
-            })),
-            retained_authorizer: Some(Arc::new(move |req: RetainedBotChatRequest| {
-                let bots = Arc::clone(&bots_auth);
-                Box::pin(async move {
-                    if !bots.is_notice_acknowledged() {
-                        return Ok(false);
-                    }
-                    if req.access == ChatAccess::Write && bots.assert_legacy_chat_allowed().is_err() {
-                        return Ok(false);
-                    }
-                    let bot_exists = bots.bot_store.get(&req.bot_id).ok().flatten().is_some();
-                    Ok(bot_exists)
-                })
-            })),
-            turn_preflight: Some(Arc::new(move |req: BotTurnAuthorityRequest| {
-                let bots = Arc::clone(&bots_preflight);
-                Box::pin(async move {
-                    if !bots.is_notice_acknowledged() || bots.assert_legacy_chat_allowed().is_err() {
-                        return Ok(false);
-                    }
-                    if bots.is_paused(&req.bot_id).unwrap_or(true) {
-                        return Ok(false);
-                    }
-                    Ok(true)
-                })
-            })),
-            ..ChatBots::default()
-        }
-    }
-
-    fn remote_bot_service(
-        self: &Arc<Self>,
-        clock: Arc<dyn aiden_core::Clock>,
-        random: Arc<dyn aiden_remote_crypto::RandomSource>,
-    ) -> Result<Arc<AidenRemoteBotService>, String> {
-        let ledger = IdempotencyLedger::new(
-            None,
-            LedgerOptions::new(
-                Arc::new(move || clock.now_ms()),
-                Arc::new(move || format!("op_{}", random.bytes(24).map(|b| b64url(&b)).unwrap_or_default())),
-            ),
-        )
-        .map_err(|e| format!("{e:?}"))?;
-        let port = Arc::new(CliRemoteBotPort {
-            app: self.application.clone(),
-            chats: Arc::clone(&self.chat_store),
-            initialized: OnceCell::new(),
-        });
-        struct CliBotMessagingSwitch(Arc<CliBots>);
-        impl BotMessagingSwitch for CliBotMessagingSwitch {
-            fn enabled(&self) -> BoxFut<'_, HostResult<bool>> {
-                Box::pin(async move { Ok(self.0.global_bot_messaging_enabled()) })
-            }
-            fn set_enabled(&self, value: bool) -> BoxFut<'_, HostResult<bool>> {
-                Box::pin(async move {
-                    self.0.set_global_bot_messaging(value).map_err(HostError::msg)?;
-                    Ok(value)
-                })
-            }
-        }
-        let mut options = BotServiceOptions::new(port);
-        options.idempotency = Some(ledger);
-        options.messaging = Some(Arc::new(CliBotMessagingSwitch(Arc::clone(self))));
-        Ok(Arc::new(AidenRemoteBotService::new(options)))
     }
 
     fn remote_bot_sessions(self: &Arc<Self>) -> Arc<dyn RemoteBotSessionHost> {
@@ -5312,358 +3371,6 @@ impl CliBots {
             eprintln!("aiden: the Bot sessions did not close cleanly: {error}");
         }
         self.host.mcp.close().await;
-    }
-
-    /// Executes a `bots <subcommand>` control operation.
-    pub async fn command(self: &Arc<Self>, args: &[String]) -> Result<Value, String> {
-        let action = args.first().map_or("list", String::as_str);
-        let id = args.get(1).map(String::as_str);
-        let input_arg = args.get(2).map(String::as_str);
-        let audience_id = CLI_BOT_OWNER_AUDIENCE_ID;
-        self.ensure_init().await?;
-        match action {
-            "enable-durable" => self.enable_durable().await,
-            "session" => {
-                if !self.is_durable_enabled() {
-                    return Err("Run bots enable-durable, then restart the daemon.".to_owned());
-                }
-                let Some(bot_id) = id.filter(|s| !s.is_empty()) else {
-                    return Err("Usage: bots session <bot-id>".to_owned());
-                };
-                self.durable_session_snapshot(bot_id).await
-            }
-            "send" => {
-                if !self.is_durable_enabled() {
-                    return Err("Usage: bots send <bot-id> <JSON file with text and requestId>".to_owned());
-                }
-                let Some(bot_id) = id.filter(|s| !s.is_empty()) else {
-                    return Err("Usage: bots send <bot-id> <JSON file with text and requestId>".to_owned());
-                };
-                let raw: Value =
-                    require_json_file(input_arg, "Usage: bots send <bot-id> <JSON file with text and requestId>")?;
-                let obj = raw.as_object().ok_or_else(|| "Bot send payload must be a JSON object.".to_owned())?;
-                for key in obj.keys() {
-                    if !matches!(key.as_str(), "text" | "requestId" | "attachments") {
-                        return Err(format!("Bot send payload contains unsupported fields ({key})."));
-                    }
-                }
-                let text = obj
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| "Bot send requires non-empty text.".to_owned())?;
-                let request_id = obj.get("requestId").and_then(Value::as_str);
-                if let Some(rid) = request_id
-                    && (rid.starts_with("routine:") || rid.starts_with("botreply:"))
-                {
-                    return Err("Reserved request id prefix is not allowed for CLI bots send.".to_owned());
-                }
-                let attachments = obj.get("attachments").and_then(Value::as_array).cloned();
-                self.send_durable(bot_id, text, request_id, attachments).await
-            }
-            "resume" => {
-                if !self.is_durable_enabled() {
-                    return Err("Provide a Bot id and request UUID.".to_owned());
-                }
-                let (Some(bot_id), Some(req_id)) = (id.filter(|s| !s.is_empty()), input_arg.filter(|s| !s.is_empty()))
-                else {
-                    return Err("Provide a Bot id and request UUID.".to_owned());
-                };
-                self.resume_durable(bot_id, Some(req_id)).await
-            }
-            "dismiss" => {
-                if !self.is_durable_enabled() {
-                    return Err("Provide a Bot id and request UUID.".to_owned());
-                }
-                let (Some(bot_id), Some(req_id)) = (id.filter(|s| !s.is_empty()), input_arg.filter(|s| !s.is_empty()))
-                else {
-                    return Err("Provide a Bot id and request UUID.".to_owned());
-                };
-                self.dismiss_durable(bot_id, Some(req_id)).await
-            }
-            "stop" => {
-                if !self.is_durable_enabled() {
-                    return Err("Durable sessions are not enabled.".to_owned());
-                }
-                let Some(bot_id) = id.filter(|s| !s.is_empty()) else {
-                    return Err("Usage: bots stop <bot-id>".to_owned());
-                };
-                self.stop_bot_active_turns(bot_id).await;
-                Ok(json!({ "botId": bot_id, "stopped": true }))
-            }
-            "delete" => {
-                if !self.is_durable_enabled() {
-                    return Err("Durable sessions are not enabled.".to_owned());
-                }
-                let Some(bot_id) = id.filter(|s| !s.is_empty()) else {
-                    return Err("Usage: bots delete <bot-id>".to_owned());
-                };
-                self.delete_bot(bot_id).await?;
-                Ok(json!({ "botId": bot_id, "deleted": true }))
-            }
-            "approvals" => {
-                let guard = self.pending_approvals.lock().unwrap_or_else(PoisonError::into_inner);
-                let items: Vec<Value> = guard
-                    .values()
-                    .filter(|p| id.is_none_or(|bid| p.bot_id == bid))
-                    .map(|p| {
-                        json!({
-                            "waitId": p.wait_id,
-                            "botId": p.bot_id,
-                            "summary": p.summary,
-                            "createdAt": p.created_at,
-                        })
-                    })
-                    .collect();
-                if let Some(bot_id) = id.filter(|s| !s.is_empty()) {
-                    Ok(json!({ "botId": bot_id, "pending": items }))
-                } else {
-                    Ok(Value::Array(items))
-                }
-            }
-            "approve" => {
-                if !self.is_durable_enabled() {
-                    return Err("Usage: bots approve <wait-id> allow|deny".to_owned());
-                }
-                let Some(wait_id) = id.filter(|s| !s.is_empty()) else {
-                    return Err("Usage: bots approve <wait-id> allow|deny".to_owned());
-                };
-                let allow = match input_arg {
-                    Some("allow") => true,
-                    Some("deny") => false,
-                    _ => return Err("Usage: bots approve <wait-id> allow|deny".to_owned()),
-                };
-                let pending = self.pending_approvals.lock().unwrap_or_else(PoisonError::into_inner).remove(wait_id);
-                let Some(item) = pending else {
-                    return Err(format!("No pending Bot approval with id {wait_id}."));
-                };
-                if let Some(tx) = item.responder.lock().unwrap_or_else(PoisonError::into_inner).take() {
-                    let _ignored = tx.send(allow);
-                }
-                Ok(json!({ "waitId": wait_id, "decision": if allow { "allow" } else { "deny" } }))
-            }
-            "list" => {
-                let list = self.list_bots()?;
-                Ok(Value::Array(list))
-            }
-            "get" => {
-                let Some(bot_id) = id.filter(|s| !s.is_empty()) else {
-                    return Err("Usage: bots get <bot-id>".to_owned());
-                };
-                Ok(self.get_bot(bot_id)?.unwrap_or(Value::Null))
-            }
-            "catalog" => {
-                let app = self.application.clone();
-                let bot_id = id.map(str::to_owned);
-                let cat = tokio::task::spawn_blocking(move || app.capability_catalog(audience_id, bot_id.as_deref()))
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| e.to_string())?;
-                serde_json::to_value(cat).map_err(|e| e.to_string())
-            }
-            "notice" => {
-                let cap = Arc::clone(&self.capability_store);
-                let status = tokio::task::spawn_blocking(move || cap.notice_status(audience_id))
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| e.to_string())?;
-                Ok(status.to_value())
-            }
-            "acknowledge" => {
-                let Some(arg) = id.filter(|s| !s.is_empty()) else {
-                    return Err("Usage: bots acknowledge acknowledge|keep-review-first|<JSON>".to_owned());
-                };
-                let (decision, cap_decision) = match arg {
-                    "acknowledge" | "continue_full" | "acknowledged" => {
-                        ("acknowledged".to_owned(), "continue_full".to_owned())
-                    }
-                    "keep-review-first" | "keep_review_first" | "customize_first" => {
-                        ("keep_review_first".to_owned(), "customize_first".to_owned())
-                    }
-                    raw_json => {
-                        let parsed: Value = serde_json::from_str(raw_json).map_err(|_| {
-                            "Argument is not valid JSON. Usage: bots acknowledge acknowledge|keep-review-first|<JSON>"
-                                .to_owned()
-                        })?;
-                        match parsed.get("decision").and_then(Value::as_str) {
-                            Some("keep_review_first" | "keep-review-first" | "customize_first") => {
-                                ("keep_review_first".to_owned(), "customize_first".to_owned())
-                            }
-                            _ => ("acknowledged".to_owned(), "continue_full".to_owned()),
-                        }
-                    }
-                };
-                let ack_bool = decision == "acknowledged";
-                let _ = self.acknowledge_notice(ack_bool)?;
-                let cap = Arc::clone(&self.capability_store);
-                let keep_review = decision == "keep_review_first";
-                let ack = json!({
-                    "version": BOT_FULL_ACCESS_NOTICE_VERSION,
-                    "decision": cap_decision,
-                    "confirmedForeground": true,
-                });
-                let status =
-                    tokio::task::spawn_blocking(move || cap.acknowledge_notice(audience_id, &ack, None, keep_review))
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map_err(|e| e.to_string())?;
-                Ok(status.to_value())
-            }
-            "create" => {
-                let raw: Value = require_json_file(id, "Usage: bots create <JSON file with bot and optional access>")?;
-                if let Some(bot_val) = raw.get("bot").cloned() {
-                    let bot: BotCreateInput =
-                        serde_json::from_value(bot_val).map_err(|e| format!("Invalid Bot configuration: {e}"))?;
-                    let access = raw.get("access").map(parse_bot_access_update_value).transpose()?;
-                    let app = self.application.clone();
-                    let created = tokio::task::spawn_blocking(move || {
-                        app.create_bot(CreateBotApplicationInput {
-                            audience_id: audience_id.to_owned(),
-                            bot_id: None,
-                            bot,
-                            preset_id: None,
-                            source: None,
-                            access,
-                            grant_full_web_search: false,
-                        })
-                    })
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| e.to_string())?;
-                    // Persist explicit provider/model metadata if supplied alongside `bot`.
-                    if let Some(bot_obj) = raw.get("bot").and_then(Value::as_object) {
-                        let mut meta = read_json::<Value>(&self.bot_meta_file())?.unwrap_or_else(|| json!({}));
-                        let mut extra = Map::new();
-                        if let Some(p) = bot_obj.get("providerId").or_else(|| bot_obj.get("provider")) {
-                            extra.insert("providerId".to_owned(), p.clone());
-                        }
-                        if let Some(m) = bot_obj.get("model") {
-                            extra.insert("model".to_owned(), m.clone());
-                        }
-                        if !extra.is_empty()
-                            && let Some(mobj) = meta.as_object_mut()
-                        {
-                            mobj.insert(created.id.clone(), Value::Object(extra));
-                            let _ignored = atomic_json(&self.bot_meta_file(), &meta);
-                        }
-                    }
-                    serde_json::to_value(created).map_err(|e| e.to_string())
-                } else {
-                    self.create_bot(&raw).await
-                }
-            }
-            "update" => {
-                let update: BotUpdateInput = require_json_file(id, "Usage: bots update <JSON file>")?;
-                let app = self.application.clone();
-                let updated = tokio::task::spawn_blocking(move || app.update_bot(&update))
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| e.to_string())?;
-                serde_json::to_value(updated).map_err(|e| e.to_string())
-            }
-            "access" => {
-                let Some(bot_id) = id.filter(|s| !s.is_empty()).map(str::to_owned) else {
-                    return Err("Usage: bots access <bot-id> [JSON file]".to_owned());
-                };
-                if let Some(file) = input_arg {
-                    let raw: Value = require_json_file(Some(file), "Usage: bots access <bot-id> <JSON file>")?;
-                    let expected_revision = raw
-                        .get("expectedRevision")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| "expectedRevision is required.".to_owned())?
-                        .to_owned();
-                    let access_val = raw.get("access").ok_or_else(|| "access object is required.".to_owned())?;
-                    let access = parse_bot_access_update_value(access_val)?;
-                    let app = self.application.clone();
-                    let updated = tokio::task::spawn_blocking(move || {
-                        app.update_bot_access(&UpdateBotAccessInput {
-                            audience_id: audience_id.to_owned(),
-                            bot_id,
-                            expected_revision,
-                            access,
-                            refuse_drifted_grants: None,
-                            no_wider_than_full: false,
-                        })
-                    })
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| e.to_string())?;
-                    serde_json::to_value(updated).map_err(|e| e.to_string())
-                } else {
-                    let app = self.application.clone();
-                    let view = tokio::task::spawn_blocking(move || app.bot_access(&bot_id))
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map_err(|e| e.to_string())?;
-                    serde_json::to_value(view).map_err(|e| e.to_string())
-                }
-            }
-            "chat" => {
-                let Some(bot_id) = id.filter(|s| !s.is_empty()).map(str::to_owned) else {
-                    return Err("Usage: bots chat <bot-id> <JSON file>".to_owned());
-                };
-                let raw: Value = require_json_file(input_arg, "Usage: bots chat <bot-id> <JSON file>")?;
-                let provider_id = raw.get("providerId").and_then(Value::as_str).map(str::to_owned);
-                let model = raw.get("model").and_then(Value::as_str).map(str::to_owned);
-                let app = self.application.clone();
-                let chat = tokio::task::spawn_blocking(move || {
-                    app.create_chat(&CreateBotChatInput {
-                        audience_id: audience_id.to_owned(),
-                        bot_id,
-                        provider_id,
-                        model,
-                        chat_id: None,
-                        assert_current: None,
-                    })
-                })
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string())?;
-                serde_json::to_value(chat).map_err(|e| e.to_string())
-            }
-            "chat-access" => {
-                let raw: Value = require_json_file(id, "Usage: bots chat-access <JSON file>")?;
-                let bot_id =
-                    raw.get("botId").and_then(Value::as_str).ok_or_else(|| "botId is required.".to_owned())?.to_owned();
-                let chat_id = raw
-                    .get("chatId")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "chatId is required.".to_owned())?
-                    .to_owned();
-                let expected_revision = raw
-                    .get("expectedRevision")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "expectedRevision is required.".to_owned())?
-                    .to_owned();
-                let access: AppChatAccessUpdate =
-                    serde_json::from_value(raw.get("access").cloned().ok_or_else(|| "access is required.".to_owned())?)
-                        .map_err(|e| format!("Invalid chat access update: {e}"))?;
-                let app = self.application.clone();
-                let updated = tokio::task::spawn_blocking(move || {
-                    app.update_chat_access(audience_id, &bot_id, &chat_id, &expected_revision, &access)
-                })
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string())?;
-                serde_json::to_value(updated).map_err(|e| e.to_string())
-            }
-            "pause" => {
-                let Some(bot_id) = id.filter(|s| !s.is_empty()) else {
-                    return Err("Usage: bots pause <bot-id>".to_owned());
-                };
-                self.pause_bot(bot_id, BotPauseOrigin::Cli).await
-            }
-            "unpause" => {
-                let Some(bot_id) = id.filter(|s| !s.is_empty()) else {
-                    return Err("Usage: bots unpause <bot-id>".to_owned());
-                };
-                self.unpause_bot(bot_id).await
-            }
-            _ => Err(
-                "Usage: bots list|get|catalog|notice|acknowledge|create|update|access|chat|chat-access|pause|unpause|enable-durable|session|send|resume|dismiss|stop|delete|approvals|approve"
-                    .to_owned(),
-            ),
-        }
     }
 }
 
@@ -5894,17 +3601,12 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
     ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
         Box::pin(async move {
             let allow = decision == "allow";
-            let pending =
-                self.bots.pending_approvals.lock().unwrap_or_else(PoisonError::into_inner).remove(approval_id);
-            let Some(item) = pending else {
+            if !self.bots.answer_approval(approval_id, allow) {
                 return Err(HostError::service(
                     aiden_remote_proto::ErrorCode::NotFound,
                     "This approval is no longer pending.",
                     404,
                 ));
-            };
-            if let Some(tx) = item.responder.lock().unwrap_or_else(PoisonError::into_inner).take() {
-                let _ignored = tx.send(allow);
             }
             Ok(aiden_json::json!({ "approvalId": approval_id, "decision": decision }))
         })
@@ -6359,26 +4061,7 @@ struct StateApprovedRootsPort {
 
 impl aiden_remote_host::browser::ApprovedRootsPort for StateApprovedRootsPort {
     fn approved_roots(&self) -> HostResult<Vec<aiden_remote_host::handles::ApprovedRootView>> {
-        // Read live approved roots directly from `<agentDir>/remote.json` without `block_in_place`.
-        let roots = read_live_approved_roots_from_disk(&self.agent_dir);
-        Ok(roots
-            .into_iter()
-            .filter_map(|v| {
-                let parsed = aiden_json::parse(&v.to_string()).ok()?;
-                let obj = parsed.as_object()?;
-                let r = aiden_remote_host::state::ApprovedRoot::from_object(obj)?;
-                Some(aiden_remote_host::handles::ApprovedRootView {
-                    id: r.id,
-                    label: r.label,
-                    folder_path: r.folder_path,
-                    device: r.device,
-                    inode: r.inode,
-                    policy_revision: r.policy_revision,
-                    created_at: r.created_at,
-                    bots_only: r.bots_only,
-                })
-            })
-            .collect())
+        bot::inventory::approved_roots(&self.agent_dir).map_err(HostError::msg)
     }
 
     fn approval_store(&self) -> PathBuf {
@@ -6683,8 +4366,11 @@ pub(crate) fn build_cli_remote_schedule_port(
             Self: 'async_trait,
         {
             Box::pin(async move {
-                load_cli_mcp_servers_for_pool(&self.agent_dir.join("aiden-mcp.json"))
-                    .into_iter()
+                CliMcpPool::new(&self.agent_dir)
+                    .offered_servers()
+                    .await
+                    .iter()
+                    .map(|server| aiden_mcp::server::McpServer::from_value(&serde_to_aiden_json(server)))
                     .map(|s| AppMcpServer {
                         id: s.id,
                         name: s.name,
@@ -7210,6 +4896,35 @@ async fn revoke_device_runtime(
     Ok(revoked)
 }
 
+/// The record of the changes phones asked this server for (`operations` in
+/// `packages/cli/src/remote.ts:372-378`). It is written before and after each change.
+fn open_remote_operations(
+    agent_dir: &Path,
+    options: &LedgerOptions,
+) -> Result<(IdempotencyLedger, aiden_remote_host::operations::durable::PersistLedger), String> {
+    let file = agent_dir.join("remote-operations.json");
+    let saved = read_json::<Value>(&file)?.map(|saved| serde_to_aiden_json(&saved));
+    let ledger = IdempotencyLedger::new(saved.as_ref(), options.clone())
+        .map_err(|code| format!("Aiden could not restore its operation ledger ({}).", code.as_str()))?;
+    let (asked, written) = (AtomicU64::new(0), Arc::new(Mutex::new(0_u64)));
+    let persist: aiden_remote_host::operations::durable::PersistLedger = Arc::new(move |snapshot| {
+        let (file, written) = (file.clone(), Arc::clone(&written));
+        let turn = asked.fetch_add(1, Ordering::SeqCst) + 1;
+        let write = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let mut written = written.lock().unwrap_or_else(PoisonError::into_inner);
+            // A later record holds everything an earlier one does.
+            if turn < *written {
+                return Ok(());
+            }
+            atomic_json(&file, &aiden_json_to_serde(&snapshot))?;
+            *written = turn;
+            Ok(())
+        });
+        Box::pin(async move { write.await.map_err(|error| HostError::msg(error.to_string()))?.map_err(HostError::msg) })
+    });
+    Ok((ledger, persist))
+}
+
 struct CliRemoteDeps {
     workspaces: Arc<CliWorkspaceRuntime>,
     daemon_chats: Arc<DaemonChats>,
@@ -7647,7 +5362,19 @@ impl CliRemote {
             .with_bots(bots.chat_bots_port()),
         );
 
-        let remote_bots = bots.remote_bot_service(Arc::clone(&clock), Arc::clone(&random))?;
+        // One record of what phones asked for, so that no service carries out a repeated request again.
+        let ledger_ids = Arc::clone(&random);
+        let ledger_options = LedgerOptions::new(
+            Arc::clone(&now_fn),
+            Arc::new(move || format!("op_{}", ledger_ids.bytes(24).map(|b| b64url(&b)).unwrap_or_default())),
+        );
+        let (ledger, persist_ledger) = open_remote_operations(agent_dir, &ledger_options)?;
+        let remote_bots = bots.remote_bot_service(bot::remote::RemoteBotDeps {
+            ledger: ledger.clone(),
+            persist: Arc::clone(&persist_ledger),
+            streams: streams.clone(),
+            models: Arc::clone(&models_port),
+        });
 
         let host_feed = Arc::new(HostFeedService::new(HostFeedOptions {
             source: Arc::new(aiden_remote_host::workspace_application::ClosureHostFeedSource::new({
@@ -8055,21 +5782,7 @@ impl CliRemote {
             }),
         );
 
-        let ledger = IdempotencyLedger::new(
-            None,
-            LedgerOptions::new(
-                {
-                    let c = Arc::clone(&clock);
-                    Arc::new(move || c.now_ms())
-                },
-                {
-                    let r = Arc::clone(&random);
-                    Arc::new(move || format!("op_{}", r.bytes(24).map(|b| b64url(&b)).unwrap_or_default()))
-                },
-            ),
-        )
-        .map_err(|e| format!("{e:?}"))?;
-
+        let bot_files = bots.remote_bot_files(&instance_id);
         let browser_clock = Arc::clone(&clock);
         let browser = Arc::new(RemoteWorkspaceBrowserService::new(BrowserOptions {
             instance_id,
@@ -8087,7 +5800,7 @@ impl CliRemote {
             selection: Some(Arc::clone(&browser) as Arc<dyn aiden_remote_host::workspaces::WorkspaceSelectionPort>),
             clone: None,
             idempotency: ledger,
-            persist_idempotency: None,
+            persist_idempotency: Some(persist_ledger),
             approval_mode: Arc::new(|| ApprovalMode::Ask),
             notify_changed: Some(Arc::clone(&workspaces_changed)),
             git_summaries: None,
@@ -8219,6 +5932,7 @@ impl CliRemote {
             memory_settings: Some(memory_settings),
             bots: RemoteBotsExtensions {
                 bots: Some(remote_bots),
+                files: Some(bot_files),
                 sessions: bots.is_durable_enabled().then(|| bots.remote_bot_sessions()),
                 needs_you: Some({
                     let signals = bots.signals().clone();
