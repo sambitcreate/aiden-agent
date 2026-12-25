@@ -2,27 +2,12 @@
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use aiden_json::{Value, json};
 use aiden_server::daemon_turns::atomic_json;
-
-/// Two lists of servers that nobody has reconciled: the old `mcp.json` beside `aiden-mcp.json`. The
-/// server of the new one writes the returned file when it is started.
-pub fn unreconciled_servers(agent_dir: &Path) -> PathBuf {
-    let started = agent_dir.join("server-started");
-    let command = format!(": > '{}'", started.display());
-    let server = |id: &str| {
-        json!([{
-            "id": id, "name": id, "enabled": true, "transport": "stdio", "command": "/bin/sh", "args": ["-c", command.as_str()],
-        }])
-    };
-    atomic_json(&agent_dir.join("mcp.json"), &server("old")).unwrap();
-    atomic_json(&agent_dir.join("aiden-mcp.json"), &server("current")).unwrap();
-    started
-}
 
 /// How it treats its clients.
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -1,12 +1,13 @@
 //! What a serve turn hands the model and keeps: the files of a message, whole tool results, and the
 //! visuals of a reply that did not finish (`packages/cli/src/daemon-chats.ts`, `daemon-forks.ts`).
 
+use std::path::{Path, PathBuf};
+
 use aiden_chats::store::AppendMeta;
 use aiden_core::EnvSnapshot;
 use aiden_json::{Value, json};
 use aiden_server::daemon_turns::{atomic_json, create_daemon_chat, shared_cli_mcp_manager};
 
-use super::http_mcp::unreconciled_servers;
 use super::support::{
     BeginTurnOpts, DaemonFixture, FixtureOptions, answer, assistant_messages, begin_turn, call_tool, call_tools,
     hang_after, reply,
@@ -117,6 +118,21 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         assert!(sent.contains(part), "{part}: {sent}");
     }
     f.daemon.stop().await;
+}
+
+/// Two lists of servers that nobody has reconciled: the old `mcp.json` beside `aiden-mcp.json`. The
+/// server of the new one writes the returned file when it is started.
+pub fn unreconciled_servers(agent_dir: &Path) -> PathBuf {
+    let started = agent_dir.join("server-started");
+    let command = format!(": > '{}'", started.display());
+    let server = |id: &str| {
+        json!([{
+            "id": id, "name": id, "enabled": true, "transport": "stdio", "command": "/bin/sh", "args": ["-c", command.as_str()],
+        }])
+    };
+    atomic_json(&agent_dir.join("mcp.json"), &server("old")).unwrap();
+    atomic_json(&agent_dir.join("aiden-mcp.json"), &server("current")).unwrap();
+    started
 }
 
 /// rust-only: with an old `mcp.json` that can't be moved over, neither a chat nor what scheduled runs
