@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use aiden_shared::bots::secret_service_errors::bot_secret_service_guidance;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -106,8 +107,10 @@ impl fmt::Display for CapabilityError {
 impl std::error::Error for CapabilityError {}
 
 impl From<BotCapabilityUnavailableError> for CapabilityError {
+    /// A keyring that can't be used becomes its fixed, safe guidance here, so the way out reaches
+    /// the person through every caller that only passes the text on.
     fn from(error: BotCapabilityUnavailableError) -> Self {
-        Self::Unavailable(error.message)
+        Self::Unavailable(bot_secret_service_guidance(error.reason).map_or(error.message, str::to_owned))
     }
 }
 

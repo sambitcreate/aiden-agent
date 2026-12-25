@@ -632,6 +632,8 @@ fn text_of(result: &aiden_agent_core::tool::AgentToolResult) -> String {
 fn a_bots_browser_keeps_its_own_sign_ins_masks_secret_fields_honours_holds_and_is_cleared_on_delete() {
     let mut app = AppHarness::launch(Options::default().with_platform(Platform::MacOs));
     app.finish_lm_studio_onboarding();
+    // Startup refuses a Bot without saved access, so this one is added once it is over.
+    app.state().services.bots.runtime.app_service.initialize().expect("Bots start");
     app.state()
         .services
         .bots

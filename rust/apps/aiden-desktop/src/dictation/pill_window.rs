@@ -1,0 +1,55 @@
+//! The dictation pill's window: its state, its Rune spec and what it draws.
+
+use std::sync::Arc;
+
+use super::{PILL_HEIGHT, PILL_WIDTH, PILL_WINDOW_KEY, PillAppearanceSync, PillBridge, PillCommand};
+
+/// The pill window's title. Hyprland's window rules match it.
+const PILL_WINDOW_TITLE: &str = "Aiden Dictation";
+
+/// The pill window's state: a mirror of the main app's [`DictationPillState`].
+pub struct PillWindow {
+    bridge: Arc<PillBridge>,
+    /// NOTE S-final3: Retry's hover and keyboard focus, which reveal its "Retry" label.
+    retry_hover: bool,
+    retry_focus: bool,
+}
+
+fn pill_placeholder() -> PillWindow {
+    unreachable!("PillWindow is always constructed through its init")
+}
+
+/// The Rune spec for the pill: a hidden, non-activating, borderless 280×56 panel.
+pub fn pill_window_spec(bridge: Arc<PillBridge>) -> rune::WindowSpec<PillWindow> {
+    let mut spec = rune::AppSpec::new(PILL_WINDOW_TITLE, (PILL_WIDTH, PILL_HEIGHT), pill_placeholder, pill_view);
+    spec.min_size = Some((0.0, 0.0));
+    let mut app = rune::App::new(spec).init(move || PillWindow { bridge, retry_hover: false, retry_focus: false });
+    app = app.frame_latency(1).prewarm_effects(rune::PrewarmEffects::NONE).release_gpu_when_closed();
+    let opts = rune::WindowOptions::launcher_panel().macos(|native| native.shadow(false));
+    rune::WindowSpec::from_app(PILL_WINDOW_KEY, app).options(opts)
+}
+
+fn pill_view(w: &PillWindow, _cx: &mut rune::Cx<PillWindow>) -> rune::El {
+    let (mut state, look) = {
+        let shared = w.bridge.lock();
+        let applied = shared.appearance.as_ref().and_then(PillAppearanceSync::applied);
+        let look = applied.map_or_else(
+            || aiden_feature_settings::Look::fallback(false),
+            |applied| aiden_feature_settings::Look::applied(applied, applied.reduce_motion),
+        );
+        (shared.state.clone(), look)
+    };
+    state.retry_revealed = w.retry_hover || w.retry_focus;
+    aiden_feature_voice::pill::dictation_pill_view_with_reveal(
+        &state,
+        |w: &mut PillWindow| w.bridge.send(PillCommand::Stop),
+        |w: &mut PillWindow| w.bridge.send(PillCommand::Retry),
+        |w: &mut PillWindow| w.bridge.send(PillCommand::Dismiss),
+        |w: &mut PillWindow, reveal| match reveal {
+            aiden_feature_voice::pill::RetryReveal::Hover(on) => w.retry_hover = on,
+            aiden_feature_voice::pill::RetryReveal::Focus(on) => w.retry_focus = on,
+        },
+        &look.p,
+        &look.t,
+    )
+}

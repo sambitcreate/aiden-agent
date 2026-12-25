@@ -138,8 +138,9 @@ pub fn key_store(user_data: PathBuf, platform: Platform, env: &EnvSnapshot) -> A
 
 /// `secureStorage`: the one Electron-compatible Safe Storage both credential files encrypt with.
 pub fn secure_storage(app_name: &str, platform: Platform, env: &EnvSnapshot) -> SecureStorage {
-    let keyring = system_keyring(platform);
-    let linux_backend = LinuxBackend::select(env, env.get("ELECTRON_USE_PASSWORD_STORE"));
+    let session_bus = if platform == Platform::Linux { aiden_secrets::linux_session_bus_address(env) } else { None };
+    let keyring = system_keyring(platform, session_bus);
+    let linux_backend = LinuxBackend::select(env, env.get(crate::launch::PASSWORD_STORE_VALUE));
     let cipher = ElectronSafeStorage::new(platform, linux_backend, SafeStorageNames::new(app_name), keyring)
         .with_item_creation(true);
     SecureStorage::new(platform, Arc::new(cipher))
