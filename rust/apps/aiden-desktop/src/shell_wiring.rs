@@ -2,6 +2,8 @@
 //! app_navigation, readiness, history, drafts}`, `aiden_composer_core::type_focus`,
 //! `core::native_ipc`, and `core::transcript_images`) into [`App`].
 
+mod window_asks;
+
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
@@ -211,6 +213,10 @@ pub struct ShellCores {
     /// `maximize`/`unmaximize` events): the drawn controls follow `app:window-state`
     /// (`window.maximized`), which only a native change re-reads.
     pub native_maximized_seen: bool,
+    /// The native window's full-screen state as last observed by `poll`.
+    pub native_full_screen_seen: bool,
+    /// Window changes a chat asked for, for the next event to carry out.
+    pub(crate) window_asks: Vec<aiden_shell::window_controls::WindowAction>,
     pub app_navigation: AidenAppNavigation,
     pub readiness: RendererReadinessGate,
     pub guarded_history: GuardedHistory,
@@ -367,6 +373,8 @@ impl ShellCores {
             window: WindowStateSnapshot::default(),
             window_controls: WindowControlsTracker::new(),
             native_maximized_seen: false,
+            native_full_screen_seen: false,
+            window_asks: Vec::new(),
             app_navigation: AidenAppNavigation::new(),
             readiness: RendererReadinessGate::new(),
             guarded_history: GuardedHistory::new("/"),
@@ -700,7 +708,7 @@ impl App {
         match outcome {
             OpenOutcome::Done(result) => Ok(result),
             OpenOutcome::Pending(request) => {
-                let status = if self.modal_open() {
+                let status = if self.modal_open() || self.held_by_open_work() {
                     "blocked"
                 } else {
                     self.navigate(Route::parse(&request.path));
@@ -825,9 +833,8 @@ impl App {
                 self.shell_cores.pending_traversals.insert(id, direction as isize);
             }
             TraversalOutcome::Blocked | TraversalOutcome::Superseded => {
-                if self.environment_ui.file_dirty {
-                    self.environment_ui.unsaved_nav_warning = true;
-                }
+                // `environmentWorkBlockedReason` (history-nav.tsx).
+                self.held_by_open_work();
             }
         }
     }

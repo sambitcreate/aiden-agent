@@ -27,6 +27,7 @@ use aiden_subagents::effect_v2::{
     DurableSubagentEffectOwnerV2, FinishDurableSubagentEffectV2Input, McpToolCallNotSentError,
     PrepareDurableSubagentEffectV2Input,
 };
+use aiden_subagents::safe_text::is_safe_subagent_identifier;
 use aiden_subagents::wire::{SubagentContextModeV2, SubagentExecutionModeV2};
 use async_trait::async_trait;
 use tokio::sync::watch;
@@ -173,6 +174,9 @@ fn hook(f: impl Fn(&Controls) + Send + Sync + 'static) -> Option<Hook> {
     Some(Arc::new(f))
 }
 
+/// A UUID that makes no safe identifier: part of it could hide encoded text.
+const REFUSED_UUID: &str = "00000000-0000-4000-8000-00000000001f";
+
 /// TS `harness(workspace, options)`.
 #[derive(Default, Clone)]
 struct Options {
@@ -195,6 +199,7 @@ struct Options {
     on_authorized_workspace_read: Option<Hook>,
     implementer_run_grant: bool,
     parent_permission: Option<WorkspacePermission>,
+    refused_uuid_first: bool,
 }
 
 struct Journal {
@@ -211,7 +216,11 @@ fn fire(hook: Option<&Hook>, controls: &Controls) {
 
 #[async_trait]
 impl SubagentMcpMutationJournalV2 for Journal {
-    async fn prepare_effect(&self, _: PrepareDurableSubagentEffectV2Input) -> Result<(), String> {
+    async fn prepare_effect(&self, input: PrepareDurableSubagentEffectV2Input) -> Result<(), String> {
+        // `SubagentRunStoreV2::prepare_effect` refuses such an input.
+        if !is_safe_subagent_identifier(&input.effect_id) {
+            return Err("Invalid durable subagent V2 effect preparation.".to_owned());
+        }
         self.transitions.lock().unwrap().push("prepared".to_owned());
         Ok(())
     }
@@ -313,6 +322,7 @@ fn harness(fx: &Fixture, options: Options) -> Run {
     let shell_controls = Arc::clone(&controls);
     let shell_folder = fx.folder();
     let clock = Arc::clone(&controls.clock);
+    let refused_uuid_first = AtomicBool::new(options.refused_uuid_first);
     let gate = SubagentShellBrokerV2::new(SubagentShellBrokerV2Input {
         authority: granted.clone(),
         child_id: "child-shell".to_owned(),
@@ -394,7 +404,12 @@ fn harness(fx: &Fixture, options: Options) -> Run {
         pre_granted_run_grant: None,
         registry: Some(Arc::clone(&registry)),
         now: Some(Arc::new(move || clock.load(Ordering::SeqCst))),
-        random_uuid: Some(Arc::new(move || format!("shell-effect-{}", allocated.fetch_add(1, Ordering::SeqCst) + 1))),
+        random_uuid: Some(Arc::new(move || {
+            if refused_uuid_first.swap(false, Ordering::SeqCst) {
+                return REFUSED_UUID.to_owned();
+            }
+            format!("shell-effect-{}", allocated.fetch_add(1, Ordering::SeqCst) + 1)
+        })),
         platform: None,
     })
     .unwrap();
@@ -459,6 +474,17 @@ async fn exact_multiline_approval_is_durable_before_one_helper_dispatch() {
     assert_eq!(run.raw_calls(), 1);
     assert!(result.text.contains("Untrusted stdout"), "{}", result.text);
     assert_eq!(run.transitions(), ["prepared", "authorized", "dispatch_started", "completed"]);
+}
+
+/// Not in main (`subagent-shell.ts:429` takes any UUID): the command would be refused before its card.
+#[tokio::test]
+async fn a_random_id_that_the_journal_refuses_is_replaced_before_the_card() {
+    let fx = fixture();
+    let run = harness(&fx, Options { refused_uuid_first: true, ..Options::default() });
+    assert_eq!(run.gate.before_tool_call(call(SHELL_COMMAND, "call-shell"), None).await, None);
+    assert_eq!(run.prompts.lock().unwrap().len(), 1);
+    run.dispatch().await.unwrap();
+    assert_eq!(run.raw_calls(), 1);
 }
 
 /// ts: implementer Ask grants shell once for two commands and Full requires no card

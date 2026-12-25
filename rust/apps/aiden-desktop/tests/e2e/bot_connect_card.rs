@@ -15,6 +15,8 @@ use aiden_bots::types::BotCreateInput;
 use aiden_core::Platform;
 use aiden_desktop::bots::runtime::DESKTOP_AUDIENCE_ID;
 use aiden_e2e::{AppHarness, Options};
+use aiden_feature_settings::SettingsHost as _;
+use aiden_feature_settings::mcp::{McpHostCall, McpSaveOptions};
 use aiden_json::Value;
 use aiden_mcp::fetch_policy::{FetchResponse, FetchSend, McpFetch};
 use aiden_mcp::presets::{McpPresetHost, server_from_preset};
@@ -99,30 +101,37 @@ pub(crate) fn bot_with_card(app: &AppHarness, bot_id: &str, name: &str) {
         .find_map(|p| p.models.first().map(|m| (p.id.clone(), m.id.clone())))
         .expect("a configured model");
     let home = catalog.file_scopes.iter().find(|scope| scope.kind == BotFileScopeKind::BotHome).expect("Bot home");
+    let access = AppBotAccessUpdate {
+        access_mode: "custom".to_owned(),
+        catalog_revision: catalog.revision.clone(),
+        confirmed_foreground: None,
+        web_search_enabled: None,
+        provider_id: None,
+        model_id: None,
+        vision_model: None,
+        custom: Some(BotCustomSelection {
+            provider_id,
+            model_id,
+            file_scope_ids: vec![home.id.clone()],
+            shell_enabled: false,
+            connection_ids: Vec::new(),
+            skill_ids: Vec::new(),
+            other_capability_ids: Vec::new(),
+        }),
+    };
+    bot_with_access_and_card(app, bot_id, name, Some(access));
+}
+
+/// A Bot whose chat holds a saved Connect card. Without `access` it may use every connection.
+fn bot_with_access_and_card(app: &AppHarness, bot_id: &str, name: &str, access: Option<AppBotAccessUpdate>) {
+    let runtime = &app.state().services.bots.runtime;
     runtime
         .app_service
         .create_bot(CreateBotApplicationInput {
             audience_id: DESKTOP_AUDIENCE_ID.to_owned(),
             bot_id: Some(bot_id.to_owned()),
             bot: BotCreateInput::new(name, "Keeps my notes tidy").description("Keeps my notes tidy"),
-            access: Some(AppBotAccessUpdate {
-                access_mode: "custom".to_owned(),
-                catalog_revision: catalog.revision.clone(),
-                confirmed_foreground: None,
-                web_search_enabled: None,
-                provider_id: None,
-                model_id: None,
-                vision_model: None,
-                custom: Some(BotCustomSelection {
-                    provider_id,
-                    model_id,
-                    file_scope_ids: vec![home.id.clone()],
-                    shell_enabled: false,
-                    connection_ids: Vec::new(),
-                    skill_ids: Vec::new(),
-                    other_capability_ids: Vec::new(),
-                }),
-            }),
+            access,
             grant_full_web_search: false,
             preset_id: None,
             source: None,
@@ -204,4 +213,67 @@ fn not_now_settles_the_connect_card_and_grants_nothing() {
         a.button("Connect Notion").is_none() && a.button("Not now for Notion").is_none()
     });
     assert!(connections(&app, "bot-quiet").is_empty(), "Not now grants nothing");
+}
+
+/// rust-only: main v0.74's "a pending connect card ignores unchanged streaming frames and updates via refreshConnectCards mid-reply"
+///
+/// Notion is set up in Settings while the chat is open: the connection's live status turns the card
+/// Connected, with no new message in the chat.
+#[test]
+fn an_open_connect_card_reads_connected_once_the_app_is_set_up() {
+    let mut app = launch();
+    bot_with_access_and_card(&app, "bot-late", "Late Keeper", None);
+    open_bot(&mut app, "Late Keeper");
+    app.wait_until("the card asks to connect Notion", |a| a.role("group", "Connect Notion").is_some());
+
+    connect_notion(&app);
+    let mcp = &app.state().services.mcp;
+    let server = mcp.configured_servers().into_iter().next().expect("Notion is saved");
+    mcp.status_registry().connected(&server.id);
+    app.wait_until("the card reads Connected", |a| a.role("group", "Notion").is_some() && a.has_text("Connected"));
+    assert!(app.button("Connect Notion").is_none());
+}
+
+/// rust-only: main calls refreshConnectCards after every connector save (mcp-server-save.ts:208) and after a removal or a sign-out
+///
+/// The app has no live connection when each change is made, so no status event follows it: the change
+/// itself has to reach the card.
+#[test]
+fn an_open_connect_card_follows_an_app_that_is_turned_off_signed_out_or_removed_in_settings() {
+    let mut app = launch();
+    connect_notion(&app);
+    bot_with_access_and_card(&app, "bot-open", "Open Keeper", None);
+    open_bot(&mut app, "Open Keeper");
+    let connected = |a: &AppHarness| a.role("group", "Notion").is_some() && a.has_text("Connected");
+    app.wait_until("the card reads Connected", connected);
+    let server = app.state().services.mcp.configured_servers().into_iter().next().expect("Notion is saved");
+
+    // Drops what the last connection left behind, and lets the refresh that this causes pass.
+    let no_connection = |app: &mut AppHarness| {
+        app.state().services.mcp.status_registry().forget(&server.id);
+        app.try_wait_until(300, &|_| false);
+    };
+    let set_enabled = |app: &mut AppHarness, enabled: bool| {
+        let mut next = server.clone();
+        next.enabled = enabled;
+        app.h.update(|s, _| {
+            assert!(matches!(s.mcp_save(&next, McpSaveOptions::default()), McpHostCall::Ready(Ok(_))));
+        });
+    };
+    let asks = |a: &AppHarness| a.role("group", "Connect Notion").is_some();
+    no_connection(&mut app);
+    set_enabled(&mut app, false);
+    app.wait_until("the card asks again once Notion is off", asks);
+    set_enabled(&mut app, true);
+    app.wait_until("the card reads Connected again", connected);
+    no_connection(&mut app);
+    app.h.update(|s, _| s.mcp_sign_out(&server.id).expect("sign out"));
+    app.wait_until("the card asks again after the sign-out", asks);
+
+    connect_notion(&app);
+    app.h.update(|s, _| s.services.bots.runtime.refresh_connect_cards());
+    app.wait_until("Notion is back", connected);
+    no_connection(&mut app);
+    app.h.update(|s, _| s.mcp_remove(&server.id).expect("remove"));
+    app.wait_until("the card asks again after the removal", asks);
 }

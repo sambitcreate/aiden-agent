@@ -28,7 +28,7 @@ use aiden_analytics::time::calendar_day;
 use aiden_analytics::transport::{
     LogTransport, PostError, PostHogPoster, PostHogTransport, PostSignal, ServiceTransport, UreqPoster,
 };
-use aiden_core::{Clock as _, EnvSnapshot, IdSource, RandomIds, SystemClock};
+use aiden_core::{Clock as _, EnvSnapshot, IdSource, RandomIds, SystemClock, spawn_lock::SpawnLocked as _};
 use aiden_json::{Object, Value};
 use aiden_remote_host::pairing::set_phone_paired_reporter;
 use regex::Regex;
@@ -617,9 +617,9 @@ fn os_major() -> i64 {
     *OS_MAJOR.get_or_init(|| {
         // Matches `apps/aiden-desktop/src/analytics_wiring.rs`: macOS product major; elsewhere kernel major.
         let output = if cfg!(target_os = "macos") {
-            std::process::Command::new("sw_vers").arg("-productVersion").output()
+            std::process::Command::new("sw_vers").arg("-productVersion").output_locked()
         } else {
-            std::process::Command::new("uname").arg("-r").output()
+            std::process::Command::new("uname").arg("-r").output_locked()
         };
         let text = output.ok().and_then(|output| String::from_utf8(output.stdout).ok()).unwrap_or_default();
         let digits: String = text.trim().chars().take_while(char::is_ascii_digit).collect();

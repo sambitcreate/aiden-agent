@@ -113,27 +113,21 @@ pub fn detect_system_clock_format(env: &aiden_core::EnvSnapshot) -> ClockFormat 
     *OS_CLOCK.get_or_init(|| {
         #[cfg(target_os = "macos")]
         {
-            if let Ok(out) =
-                std::process::Command::new("defaults").args(["read", "-g", "AppleICUForce24HourTime"]).output()
-                && out.status.success()
-                && String::from_utf8_lossy(&out.stdout).trim() == "1"
-            {
+            let read = |key: &str| {
+                let mut defaults = std::process::Command::new("defaults");
+                let limit = std::time::Duration::from_secs(2);
+                aiden_core::run_bounded_command(defaults.args(["read", "-g", key]), limit, 64 * 1024).ok()
+            };
+            if read("AppleICUForce24HourTime").is_some_and(|value| value.trim() == "1") {
                 return ClockFormat::Hour24;
             }
-            if let Ok(out) =
-                std::process::Command::new("defaults").args(["read", "-g", "AppleICUForce12HourTime"]).output()
-                && out.status.success()
-                && String::from_utf8_lossy(&out.stdout).trim() == "1"
-            {
+            if read("AppleICUForce12HourTime").is_some_and(|value| value.trim() == "1") {
                 return ClockFormat::Hour12;
             }
-            if let Ok(out) = std::process::Command::new("defaults").args(["read", "-g", "AppleLocale"]).output()
-                && out.status.success()
+            if let Some(locale) = read("AppleLocale")
+                && !locale.trim().is_empty()
             {
-                let locale = String::from_utf8_lossy(&out.stdout);
-                if !locale.trim().is_empty() {
-                    return ClockFormat::from_locale(locale.trim());
-                }
+                return ClockFormat::from_locale(locale.trim());
             }
         }
         locale_env.as_deref().map_or(ClockFormat::Hour12, ClockFormat::from_locale)
@@ -147,10 +141,13 @@ pub fn detect_system_locale(env: &aiden_core::EnvSnapshot) -> Option<String> {
     static OS_LOCALE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     let system = OS_LOCALE.get_or_init(|| {
         #[cfg(target_os = "macos")]
-        if let Ok(out) = std::process::Command::new("defaults").args(["read", "-g", "AppleLocale"]).output()
-            && out.status.success()
         {
-            return language_tag(&String::from_utf8_lossy(&out.stdout));
+            let mut defaults = std::process::Command::new("defaults");
+            let limit = std::time::Duration::from_secs(2);
+            let read = aiden_core::run_bounded_command(defaults.args(["read", "-g", "AppleLocale"]), limit, 64 * 1024);
+            if let Ok(locale) = read {
+                return language_tag(&locale);
+            }
         }
         None
     });
@@ -745,7 +742,7 @@ pub fn step_inbox_chat(app: &mut App, previous: bool) -> bool {
     );
     let target = if previous { targets.previous } else { targets.next };
     if let Some(id) = target {
-        app.navigate(Route::Chat { chat_id: id });
+        app.go_to(Route::Chat { chat_id: id });
     }
     true
 }

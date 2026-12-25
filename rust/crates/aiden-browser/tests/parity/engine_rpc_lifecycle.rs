@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use aiden_browser::engine::{BrowserEngine, BrowserEngineError, SidecarBrowserEngine};
+use aiden_browser::engine::{BrowserEngine, BrowserEngineError, PageIcon, SidecarBrowserEngine};
 use serde_json::json;
 
 /// A stub engine binary running `body` as its shell script.
@@ -68,6 +68,82 @@ fn each_new_engine_process_reports_a_new_process_generation() {
     engine.shutdown();
 }
 
+/// Everybody who waited for the engine that died learns it, and the last of them may do so when another
+/// one has started a new engine already.
+#[test]
+fn an_engine_that_died_does_not_take_the_next_one_along() {
+    let (_dir, bin) = stub(
+        r#"if [ -e "$0.died" ]; then
+  while IFS= read -r line; do id=${line#*\"id\":}; printf '{"id":%s,"result":{}}\n' "${id%%,*}"; done
+else
+  for n in 1 2 3 4 5 6 7 8; do IFS= read -r line; done
+  : > "$0.died"
+fi"#,
+    );
+    let engine = SidecarBrowserEngine::with_binary(bin).with_rpc_timeout(Duration::from_secs(20));
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let died = engine.interact("t", "evaluate", json!({})).expect_err("the first engine died");
+                assert!(matches!(died, BrowserEngineError::ProcessCrashed(_)), "{died:?}");
+                engine.interact("t", "evaluate", json!({})).expect("the second engine answers");
+            });
+        }
+    });
+    assert_eq!(engine.process_generation(), 2, "the second engine was left alone");
+    engine.shutdown();
+}
+
+/// Another page has its own rules for pictures, and a tab's next page counts its documents afresh.
+#[test]
+fn only_the_document_that_named_an_icon_is_asked_for_it() {
+    let update = |tab: &str, document: u64, icon: serde_json::Value| {
+        let mut params = json!({ "tabId": tab, "url": "https://a.test/", "committedNavigation": document });
+        params.as_object_mut().expect("an object").extend(icon.as_object().expect("an object").clone());
+        format!("printf '%s\\n' '{}'\n", json!({ "event": "tab_update", "params": params }))
+    };
+    let named = |document: u64| json!({ "favicon": "https://a.test/icon.png", "faviconDocument": document });
+    let script = [
+        update("open", 2, named(2)),
+        update("moved on", 1, named(1)),
+        update("moved on", 2, named(1)),
+        update("new page", 1, named(1)),
+        update("new page", 1, json!({ "favicon": null, "faviconDocument": 0 })),
+        update("older engine", 3, json!({ "favicon": "https://a.test/icon.png" })),
+        r#"read -r _; printf '{"id":1,"result":{}}\n'; read -r _"#.to_owned(),
+    ];
+    let (_dir, bin) = stub(&script.concat());
+    let engine = SidecarBrowserEngine::with_binary(bin).with_rpc_timeout(Duration::from_secs(5));
+    engine.interact("open", "evaluate", json!({})).expect("the updates came before the reply");
+    let document = |tab: &str| engine.page_icon(tab).map(|icon| icon.document);
+    assert_eq!((document("open"), document("older engine")), (Some(2), Some(3)));
+    assert_eq!((document("moved on"), document("new page")), (None, None));
+    assert!(engine.page_favicon("moved on").is_some(), "the strip keeps the address meanwhile");
+    engine.shutdown();
+}
+
+/// An engine that nobody asked for would run empty until Aiden quits.
+#[test]
+fn a_favicon_does_not_start_an_engine() {
+    // The first request, for an icon, never gets to an engine.
+    let (_dir, bin) = stub(r#"read -r _; printf '{"id":2,"result":{}}\n'"#);
+    let engine = SidecarBrowserEngine::with_binary(bin).with_rpc_timeout(Duration::from_secs(5));
+    let icon = PageIcon { url: "https://a.test/icon.png".to_owned(), document: 1 };
+    let not_running = |engine: &SidecarBrowserEngine| {
+        let error = engine.favicon_image("t", &icon).expect_err("no engine");
+        assert!(matches!(error, BrowserEngineError::ProcessCrashed(_)), "{error:?}");
+    };
+    not_running(&engine);
+    assert_eq!(engine.process_generation(), 0);
+
+    // This one answers a request and dies, which the next request notices.
+    engine.interact("t", "evaluate", json!({})).expect("the first request");
+    not_running(&engine);
+    not_running(&engine);
+    assert_eq!(engine.process_generation(), 1, "a new engine was started for a favicon");
+    engine.shutdown();
+}
+
 /// Exit code 40 is the engine that left without `cef::shutdown` because DevTools did not close in time.
 #[test]
 fn an_engine_that_was_asked_to_quit_may_end_with_any_code() {
@@ -123,5 +199,64 @@ fn only_an_engine_given_the_os_keychain_is_allowed_to_use_it() {
     let engine = SidecarBrowserEngine::with_binary(bin).with_rpc_timeout(Duration::from_secs(5)).with_os_keychain();
     let asked = engine.interact("t", "evaluate", json!({})).expect("the stub answers");
     assert_eq!(asked["mockKeychain"], "");
+    engine.shutdown();
+}
+
+/// Emptying a cache on a busy disk outlasts the 10 s one command gets: the host asks until it is done,
+/// but not for ever. The stub's cache clear times out `slow` times.
+fn slow_cache_engine(slow: u32) -> (tempfile::TempDir, SidecarBrowserEngine) {
+    let (dir, bin) = stub(&format!(
+        r#"asked=0
+while IFS= read -r line; do
+  id=${{line#*'"id":'}}; id=${{id%%,*}}
+  reply='"result":{{"tabId":"t","url":"","title":""}}'
+  case "$line" in *Network.clearBrowserCache*)
+    asked=$((asked + 1))
+    [ $asked -le {slow} ] && reply='"error":"CDP Network.clearBrowserCache timed out"';;
+  esac
+  printf '{{"id":%d,%s}}\n' "$id" "$reply"
+done"#
+    ));
+    (dir, SidecarBrowserEngine::with_binary(bin).with_rpc_timeout(Duration::from_secs(5)))
+}
+
+#[test]
+fn a_cache_that_takes_longer_than_one_command_to_empty_is_waited_for() {
+    use aiden_browser::engine::BrowsingData;
+    let (_dir, engine) = slow_cache_engine(3);
+    engine.clear_browsing_data("default", BrowsingData::Cache).expect("done at the fourth ask");
+    engine.shutdown();
+    let (_dir, engine) = slow_cache_engine(100);
+    let error = engine.clear_browsing_data("default", BrowsingData::Cache).expect_err("it never ends");
+    assert!(error.to_string().contains("timed out"), "{error}");
+    engine.shutdown();
+}
+
+/// Without the partition the engine cannot tell a saved profile from a private one.
+#[test]
+fn every_cookie_request_names_its_profile_and_partition() {
+    let log = tempfile::NamedTempFile::new().expect("log");
+    let (_dir, bin) = stub(&format!(
+        r#"while IFS= read -r line; do
+  printf '%s\n' "$line" >> '{}'
+  id=${{line#*'"id":'}}; id=${{id%%,*}}
+  printf '{{"id":%d,"result":{{"imported":1}}}}\n' "$id"
+done"#,
+        log.path().display()
+    ));
+    let engine = SidecarBrowserEngine::with_binary(bin).with_rpc_timeout(Duration::from_secs(5));
+    assert_eq!(engine.import_cookies("profile-work", vec![json!({ "name": "k" })]).expect("import"), 1);
+    engine.cookies_list(None).expect("list");
+    engine.cookies_delete(None, None).expect("delete");
+    let asked = std::fs::read_to_string(log.path()).expect("log");
+    let asked: Vec<serde_json::Value> =
+        asked.lines().map(|line| serde_json::from_str(line).expect("request")).collect();
+    let named: Vec<_> = asked
+        .iter()
+        .filter(|request| request["method"].as_str().is_some_and(|method| method.contains("cookie")))
+        .map(|request| (request["params"]["profileId"].clone(), request["params"]["partition"].clone()))
+        .collect();
+    let of = |id: &str| (json!(id), json!(aiden_browser::core_helpers::browser_partition(id, false)));
+    assert_eq!(named, [of("profile-work"), of("default"), of("default")]);
     engine.shutdown();
 }

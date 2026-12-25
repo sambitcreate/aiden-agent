@@ -1384,7 +1384,8 @@ impl GitService {
                     worktree_inode: identity_dir.inode,
                 });
                 let relative = repo.cwd.strip_prefix(&repo.top_level).unwrap_or(Path::new("")).to_path_buf();
-                let workspace_path = entry.path.join(relative);
+                // `path.join`: joining nothing adds no slash, which would make it another folder by its text.
+                let workspace_path: PathBuf = entry.path.join(relative).components().collect();
                 if !workspace_path.is_dir() {
                     return Err(GitError::new(
                         GitErrorCode::CommandFailed,
@@ -1554,6 +1555,7 @@ impl GitService {
             None,
             None,
             cancel,
+            &mut || {},
         ) {
             Ok(Some(journal)) => journal,
             Ok(None) => return Some("The managed worktree deletion journal could not be verified.".to_owned()),
@@ -2458,6 +2460,7 @@ impl GitService {
         policy: Option<&DeletionPolicy>,
         hooks: Option<&ManagedRestoreHooks>,
         cancel: Option<&CancelToken>,
+        on_destructive_mutation: &mut dyn FnMut(),
     ) -> Result<Option<WorktreeRemovalJournal>, GitError> {
         let token = self.validated_token(ownership_token)?;
         let git_dir = self.validated_git_dir(repo, worktree_git_dir)?;
@@ -2543,6 +2546,9 @@ impl GitService {
             return Ok(Some(journal));
         }
         let mut moved_this_call = false;
+        if checkout_quarantined || admin_quarantined {
+            on_destructive_mutation();
+        }
         let durable_before = journal.phase == "checkout_cleanup_started" && journal.checkout_manifest_digest.is_some();
         if path_exists(worktree_path) && !checkout_quarantined && !durable_before {
             // The recoverability guard runs on the captured checkout before it is renamed, so a
@@ -2560,6 +2566,9 @@ impl GitService {
                 self.run_restore_status_hook(hooks, worktree_path);
             }
             if !self.checkout_root_matches(worktree_path, checkout_device, checkout_inode) {
+                // Another folder took its place while Git looked at it: nothing may start there.
+                // Electron looks after its own move, so it reports this as begun as well.
+                on_destructive_mutation();
                 return Err(GitError::new(
                     GitErrorCode::CommandFailed,
                     "The managed worktree changed identity at the deletion boundary and was preserved for review.",
@@ -2581,6 +2590,7 @@ impl GitService {
                 )
             })?;
             moved_this_call = true;
+            on_destructive_mutation();
             if let Some(parent) = removal.checkout.parent() {
                 let _ignored = sync_directory(parent);
             }
@@ -2892,6 +2902,8 @@ impl GitService {
                 .map_err(|error| ManagedDeleteError { error, destructive_mutation_attempted: false })?;
             let removal = RemovalPaths::for_worktree(worktree_path, &git_dir, &token);
             self.enqueue_mutation(&repo.common_dir, || {
+                // A journal says that an earlier deletion began, also one that can't be read.
+                destructive = path_exists(&removal.journal);
                 let journal_pending = self
                     .read_journal(&removal.journal)
                     .map_err(|error| ManagedDeleteError { error, destructive_mutation_attempted: false })?;
@@ -2900,9 +2912,6 @@ impl GitService {
                     || path_exists(&removal.git_dir)
                     || path_exists(&removal.git_dir_authorization)
                     || journal_pending.is_some();
-                if journal_pending.is_some() {
-                    destructive = true;
-                }
                 if recovery_pending {
                     if let Some(journal) = &journal_pending {
                         self.assert_journal_matches(&removal, journal, worktree_path, &git_dir, &token)
@@ -2928,8 +2937,9 @@ impl GitService {
                             Some(&policy),
                             None,
                             cancel,
+                            &mut || destructive = true,
                         )
-                        .map_err(|error| ManagedDeleteError { error, destructive_mutation_attempted: true })?;
+                        .map_err(|error| ManagedDeleteError { error, destructive_mutation_attempted: false })?;
                     let branch_deleted = self
                         .delete_branch_ref_if_matches(&repo, branch, created_from_head, cancel)
                         .map_err(|error| ManagedDeleteError { error, destructive_mutation_attempted: true })?;
@@ -3043,8 +3053,9 @@ impl GitService {
                         Some(&policy),
                         None,
                         cancel,
+                        &mut || destructive = true,
                     )
-                    .map_err(|error| ManagedDeleteError { error, destructive_mutation_attempted: true })?;
+                    .map_err(|error| ManagedDeleteError { error, destructive_mutation_attempted: false })?;
                 let branch_deleted = self
                     .delete_branch_ref_if_matches(&repo, branch, created_from_head, cancel)
                     .map_err(|error| ManagedDeleteError { error, destructive_mutation_attempted: true })?;
@@ -3493,6 +3504,7 @@ impl GitService {
                         None,
                         Some(&hooks),
                         cancel,
+                        &mut || {},
                     );
                     if let Err(removal_error) = removal {
                         let returned =

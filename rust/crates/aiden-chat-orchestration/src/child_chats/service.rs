@@ -869,14 +869,14 @@ impl ChildChats {
                     let now_waiting = state == StreamState::WaitingForApproval
                         || services.pending_approval(&audience, &run_id).is_some()
                         || services.pending_question(&audience, &run_id);
-                    let mut w = waiting_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Some(prev) = *w
-                        && prev != now_waiting
+                    // The listener may read the run again, which comes back here: hold no lock.
+                    let before =
+                        waiting_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).replace(now_waiting);
+                    if before.is_some_and(|before| before != now_waiting)
                         && let Some(cb) = &on_changed
                     {
                         cb(&link.lead_chat_id);
                     }
-                    *w = Some(now_waiting);
                     return;
                 };
                 *done_flag.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;

@@ -382,8 +382,7 @@ fn history_traversal_keeps_unsaved_file_edits_until_they_are_saved() {
 
     app.h.click(&tool_button_key(TopBarToolTab::Files));
     app.pump();
-    app.h.click(FILE_REFRESH_KEY);
-    app.pump();
+    app.click_key(FILE_REFRESH_KEY);
     app.click_button("notes.txt");
     app.pump();
     app.fill(FILE_EDITOR_KEY, "unsaved edit\n");

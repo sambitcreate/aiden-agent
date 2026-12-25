@@ -126,12 +126,9 @@ pub fn host_form_fill_support() -> FormFillSupport {
 fn host_macos_product_version() -> &'static str {
     static VERSION: OnceLock<String> = OnceLock::new();
     VERSION.get_or_init(|| {
-        std::process::Command::new("/usr/bin/sw_vers")
-            .arg("-productVersion")
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        let mut sw_vers = std::process::Command::new("/usr/bin/sw_vers");
+        aiden_core::run_bounded_command(sw_vers.arg("-productVersion"), std::time::Duration::from_secs(5), 4096)
+            .map(|version| version.trim().to_owned())
             .unwrap_or_default()
     })
 }

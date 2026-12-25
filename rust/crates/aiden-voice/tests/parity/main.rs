@@ -33,6 +33,7 @@ mod dictation_vad;
 mod dictation_vocabulary;
 mod dictation_voice_check;
 mod gemini_recorded_retry;
+mod history_stores;
 mod linux_dictation_portal;
 mod local_speech_catalog;
 mod local_speech_downloads;

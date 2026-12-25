@@ -286,7 +286,7 @@ impl MissingWorktreeGit for GitService {
         GitService::branch_exists(self, repository, branch).map_err(|error| error.to_string())
     }
     fn worktrees(&self, repository: &Path) -> Result<Vec<(PathBuf, Option<String>)>, String> {
-        let worktrees = self.list_worktrees(repository).map_err(|error| error.to_string())?;
+        let worktrees = self.list_worktrees(repository, None).map_err(|error| error.to_string())?;
         Ok(worktrees.into_iter().map(|entry| (entry.path, entry.branch)).collect())
     }
     fn deletion_pending(&self, worktree: &Path, git_dir: &Path, token: &str) -> Result<bool, String> {
@@ -474,6 +474,9 @@ pub fn change_folder_to(s: &mut App, workspace_id: &str, folder: &Path) {
 /// "Continue in a new chat" menu item action: forks the current chat's messages into
 /// `dest_workspace_id` and carries over the unsent composer draft + attachments.
 pub fn continue_in_new_chat(s: &mut App, dest_workspace_id: &str, tx: &mut Tx) {
+    if s.held_by_open_work() {
+        return;
+    }
     s.workspace_folder.continue_menu = None;
     let Some(source_chat_id) = s.open_chat_id().map(str::to_owned) else {
         return;
@@ -559,6 +562,9 @@ pub fn continue_in_new_chat(s: &mut App, dest_workspace_id: &str, tx: &mut Tx) {
 /// "New chat in main checkout" button action: opens a fresh draft in `main_workspace_id` with
 /// the unsent message, running in the main checkout (not a new worktree).
 pub fn new_chat_in_main_checkout(s: &mut App, main_workspace_id: &str, tx: &mut Tx) {
+    if s.held_by_open_work() {
+        return;
+    }
     let unsent_text = s.composer.edit.text.clone();
     let unsent_attachments = s.composer.attachments.clone();
     s.workspace_folder.missing = None;

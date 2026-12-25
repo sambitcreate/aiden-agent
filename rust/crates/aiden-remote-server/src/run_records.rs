@@ -78,13 +78,14 @@ impl RunRecorders {
         self.journal.as_ref()
     }
 
-    /// `recordRunBegin(registry, streamId, chatId, owner)`.
+    /// `recordRunBegin(registry, streamId, chatId, owner)`. The journal first: a run that the
+    /// attention registry lists can be published to in both.
     pub fn begin(&self, stream_id: &str, chat_id: &str, origin: RunRecordOrigin) {
-        if let Some(registry) = &self.attention {
-            registry.begin(stream_id, chat_id, origin.attention());
-        }
         if let Some(registry) = &self.journal {
             registry.begin(stream_id, chat_id, origin.journal());
+        }
+        if let Some(registry) = &self.attention {
+            registry.begin(stream_id, chat_id, origin.attention());
         }
     }
 

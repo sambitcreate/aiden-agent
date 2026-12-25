@@ -18,9 +18,14 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
+mod clear_data;
+mod favicons;
 mod html_snapshot;
+mod requests;
 mod tab_residency;
 
+pub use clear_data::{BrowsingData, PrivateSessionPart};
+pub use favicons::PageIcon;
 pub use html_snapshot::{HtmlSnapshotOutput, HtmlSnapshotRequest};
 pub use tab_residency::{TabStep, TabSweep};
 
@@ -484,15 +489,22 @@ pub trait BrowserEngine: Send + Sync {
         None
     }
 
-    /// NOTE O-browser13: the page's favicon URL (`page-favicon-updated`), if it named one.
+    /// NOTE O-browser13: the last favicon URL named in the tab's page (`page-favicon-updated`), perhaps
+    /// by an earlier document.
     fn page_favicon(&self, _tab_id: &str) -> Option<String> {
         None
     }
 
-    /// NOTE O-browser13: the favicon at `url` as PNG bytes, downloaded through `tab_id`'s own
-    /// request context (the tab strip's `<img src={tab.favicon}>`). An error is the `<img>`'s
-    /// onError: the strip keeps its globe.
-    fn favicon_image(&self, _tab_id: &str, _url: &str) -> Result<Vec<u8>, BrowserEngineError> {
+    /// The favicon to load through the open document: none while [`page_favicon`](Self::page_favicon)
+    /// is an earlier one's.
+    fn page_icon(&self, _tab_id: &str) -> Option<PageIcon> {
+        None
+    }
+
+    /// NOTE O-browser13: `icon` as PNG bytes, downloaded through `tab_id`'s own request context (the
+    /// tab strip's `<img src={tab.favicon}>`). An error is the `<img>`'s onError: the strip keeps its
+    /// globe. Never starts the engine.
+    fn favicon_image(&self, _tab_id: &str, _icon: &PageIcon) -> Result<Vec<u8>, BrowserEngineError> {
         Err(BrowserEngineError::SidecarUnavailable("This browser engine has no favicons.".to_owned()))
     }
 
@@ -528,6 +540,13 @@ pub trait BrowserEngine: Send + Sync {
     /// `session.clearCache()` in `profile_delete`). An error keeps the profile.
     fn clear_profile_data(&self, _profile_id: &str) -> Result<(), BrowserEngineError> {
         Ok(())
+    }
+
+    /// Clears what sites kept in `profile_id` (`clear_cookies`) or its cache (`clear_cache`), with
+    /// its pages open. Starts the engine: only the person's menu asks. Takes as long as the disk
+    /// needs, so not for the UI thread.
+    fn clear_browsing_data(&self, _profile_id: &str, _data: BrowsingData) -> Result<(), BrowserEngineError> {
+        Err(BrowserEngineError::SidecarUnavailable("This browser engine cannot clear browsing data.".to_owned()))
     }
 
     /// Shut down the sidecar process cleanly (e.g. on app exit).
@@ -663,27 +682,6 @@ pub trait BrowserEngine: Send + Sync {
     }
 }
 
-/// A part of a private session [`BrowserEngine::clear_private_session`] clears.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PrivateSessionPart {
-    /// `session.clearStorageData()`: cookies, local storage, IndexedDB, service workers.
-    Storage,
-    /// `session.clearCache()`: the HTTP cache.
-    Cache,
-    /// `session.clearAuthCache()`: HTTP Basic/NTLM credentials.
-    Auth,
-}
-
-impl PrivateSessionPart {
-    fn wire(self) -> &'static str {
-        match self {
-            Self::Storage => "storage",
-            Self::Cache => "cache",
-            Self::Auth => "auth",
-        }
-    }
-}
-
 /// A tab's scheduling as the engine applies it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -731,8 +729,8 @@ pub struct SidecarBrowserEngine {
     frames: Arc<Mutex<HashMap<String, EngineFrame>>>,
     find_states: Arc<Mutex<HashMap<String, EngineFindState>>>,
     page_updates: Arc<Mutex<HashMap<String, EnginePageUpdate>>>,
-    /// NOTE O-browser13: each tab's favicon URL (`page-favicon-updated`).
-    favicons: Arc<Mutex<HashMap<String, String>>>,
+    /// NOTE O-browser13: each tab's favicon (`page-favicon-updated`).
+    favicons: Arc<Mutex<HashMap<String, PageIcon>>>,
     profile_dir: Option<PathBuf>,
     ephemeral: bool,
     /// Extra switches for the sidecar process ([`SidecarBrowserEngine::with_engine_args`]).
@@ -1015,6 +1013,9 @@ impl SidecarBrowserEngine {
                                                 }
                                                 entry.0 = crashed;
                                                 let crashes = entry.1;
+                                                let number =
+                                                    |key: &str| val.get(key).and_then(serde_json::Value::as_u64);
+                                                let committed_navigation = number("committedNavigation").unwrap_or(0);
                                                 let update = EnginePageUpdate {
                                                     info: EnginePageInfo {
                                                         url: text("url").unwrap_or_default(),
@@ -1027,25 +1028,17 @@ impl SidecarBrowserEngine {
                                                     crashed,
                                                     crashes,
                                                     seq: page_seq,
-                                                    navigation_sequence: val
-                                                        .get("navigationSequence")
-                                                        .and_then(serde_json::Value::as_u64)
-                                                        .unwrap_or(0),
-                                                    committed_navigation: val
-                                                        .get("committedNavigation")
-                                                        .and_then(serde_json::Value::as_u64)
-                                                        .unwrap_or(0),
+                                                    navigation_sequence: number("navigationSequence").unwrap_or(0),
+                                                    committed_navigation,
                                                 };
+                                                // An older engine does not say which document named it.
+                                                let document =
+                                                    number("faviconDocument").unwrap_or(committed_navigation);
+                                                favicons::note(&favicons_bg, tab_id, text("favicon"), document);
                                                 pages_bg
                                                     .lock()
                                                     .unwrap_or_else(|e| e.into_inner())
                                                     .insert(tab_id.to_owned(), update);
-                                                if let Some(favicon) = text("favicon") {
-                                                    favicons_bg
-                                                        .lock()
-                                                        .unwrap_or_else(|e| e.into_inner())
-                                                        .insert(tab_id.to_owned(), favicon);
-                                                }
                                             }
                                         }
                                         "guest_message" => {
@@ -1124,6 +1117,8 @@ impl SidecarBrowserEngine {
                     }
                 })
                 .map_err(|e| BrowserEngineError::Protocol(e.to_string()))?;
+            // They were the old process's pages'.
+            self.favicons.lock().unwrap_or_else(|e| e.into_inner()).clear();
             *guard = Some(SidecarProcess { child, stdin, waiters });
             self.generation.fetch_add(1, Ordering::SeqCst);
         }
@@ -1143,67 +1138,6 @@ impl SidecarBrowserEngine {
         writeln!(proc.stdin, "{line}")
             .and_then(|()| proc.stdin.flush())
             .map_err(|err| BrowserEngineError::ProcessCrashed(err.to_string()))
-    }
-
-    fn rpc(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, BrowserEngineError> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = std::sync::mpsc::channel();
-        let waiters = {
-            let mut guard =
-                self.process.lock().map_err(|_| BrowserEngineError::Protocol("sidecar lock poisoned".to_owned()))?;
-            let proc = self.ensure_process(&mut guard)?;
-            proc.waiters.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
-            let req = SidecarRequest { id, method: method.to_owned(), params };
-            let line = serde_json::to_string(&req).map_err(|e| BrowserEngineError::Protocol(e.to_string()))?;
-            if let Err(err) = writeln!(proc.stdin, "{line}").and_then(|()| proc.stdin.flush()) {
-                proc.waiters.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-                drop(proc.child.kill());
-                drop(proc.child.wait());
-                *guard = None;
-                return Err(BrowserEngineError::ProcessCrashed(err.to_string()));
-            }
-            Arc::clone(&proc.waiters)
-        };
-        match rx.recv_timeout(self.rpc_timeout) {
-            Ok(Ok(val)) => Ok(val),
-            Ok(Err(BrowserEngineError::ProcessCrashed(msg))) => {
-                self.stop_process();
-                Err(BrowserEngineError::ProcessCrashed(msg))
-            }
-            Ok(Err(other)) => Err(other),
-            Err(_) => {
-                // Nobody waits any more: a late reply is dropped and the waiter does not linger.
-                waiters.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-                Err(BrowserEngineError::Timeout(u64::try_from(self.rpc_timeout.as_millis()).unwrap_or(u64::MAX)))
-            }
-        }
-    }
-
-    /// Ends the running process, if any; it was asked to go, so any exit code is a normal end. The
-    /// next request may start a new one, unless [`BrowserEngine::shutdown`] closed the engine.
-    fn stop_process(&self) {
-        if let Ok(mut guard) = self.process.lock()
-            && let Some(mut proc) = guard.take()
-        {
-            // Ask for a clean exit first: the engine closes its tabs, flushes the cookie stores of
-            // its on-disk partitions and shuts CEF down. A stuck or crashed engine is killed.
-            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-            let request = SidecarRequest { id, method: "shutdown".to_owned(), params: serde_json::json!({}) };
-            if let Ok(line) = serde_json::to_string(&request)
-                && writeln!(proc.stdin, "{line}").and_then(|()| proc.stdin.flush()).is_ok()
-            {
-                use aiden_core::Clock as _;
-                let clock = aiden_core::SystemClock::new();
-                while clock.monotonic() < Duration::from_secs(3) {
-                    if matches!(proc.child.try_wait(), Ok(Some(_))) {
-                        return;
-                    }
-                    std::thread::park_timeout(Duration::from_millis(20));
-                }
-            }
-            drop(proc.child.kill());
-            drop(proc.child.wait());
-        }
     }
 
     /// Create the page of a tab (`create_page`); with `wait` answer once it loaded.
@@ -1255,6 +1189,21 @@ impl Drop for SidecarBrowserEngine {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+/// A snapshot worker that has answered shuts Chromium down and removes its throwaway profile, which
+/// takes seconds on a busy computer; one that is stuck there is killed.
+fn end_answered_worker(mut child: Child) {
+    use aiden_core::Clock as _;
+    let clock = aiden_core::SystemClock::new();
+    while clock.monotonic() < Duration::from_secs(30) {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::park_timeout(Duration::from_millis(50));
+    }
+    drop(child.kill());
+    drop(child.wait());
 }
 
 /// Keys the engine maps by name (`keys.rs` `named_key`), never as typed text.
@@ -1515,7 +1464,7 @@ impl BrowserEngine for SidecarBrowserEngine {
         let timeout = Duration::from_millis(request.timeout_ms.max(1));
         match rx.recv_timeout(timeout) {
             Ok(Ok(line)) if !line.trim().is_empty() => {
-                drop(child.wait());
+                std::thread::spawn(move || end_answered_worker(child));
                 let val: serde_json::Value =
                     serde_json::from_str(line.trim()).map_err(|e| BrowserEngineError::Protocol(e.to_string()))?;
                 HtmlSnapshotOutput::from_reply(&val)
@@ -1728,36 +1677,35 @@ impl BrowserEngine for SidecarBrowserEngine {
     }
 
     fn page_favicon(&self, tab_id: &str) -> Option<String> {
-        self.favicons.lock().ok()?.get(tab_id).cloned()
+        self.favicons.lock().ok()?.get(tab_id).map(|icon| icon.url.clone())
     }
 
-    fn favicon_image(&self, tab_id: &str, url: &str) -> Result<Vec<u8>, BrowserEngineError> {
-        use base64::Engine as _;
-        let value = self.interact(tab_id, "favicon_image", serde_json::json!({ "url": url }))?;
-        value
-            .get("data")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
-            .ok_or_else(|| BrowserEngineError::CommandFailed("The favicon did not load.".to_owned()))
+    fn page_icon(&self, tab_id: &str) -> Option<PageIcon> {
+        self.open_page_icon(tab_id)
+    }
+
+    fn favicon_image(&self, tab_id: &str, icon: &PageIcon) -> Result<Vec<u8>, BrowserEngineError> {
+        self.load_favicon(tab_id, icon)
     }
 
     fn cookies_list(&self, url: Option<&str>) -> Result<serde_json::Value, BrowserEngineError> {
         if !self.is_running() {
             return Ok(serde_json::json!([]));
         }
-        self.rpc("cookies_list", serde_json::json!({ "url": url }))
+        self.rpc("cookies_list", clear_data::of_profile("default", serde_json::json!({ "url": url })))
     }
 
     fn cookies_set(&self, cookie: serde_json::Value) -> Result<(), BrowserEngineError> {
         if !self.is_running() {
             return Ok(());
         }
-        let _ = self.rpc("cookies_set", cookie)?;
+        let _ = self.rpc("cookies_set", clear_data::of_profile("default", cookie))?;
         Ok(())
     }
 
     fn import_cookies(&self, profile_id: &str, cookies: Vec<serde_json::Value>) -> Result<usize, BrowserEngineError> {
-        let reply = self.rpc("cookies_set", serde_json::json!({ "profileId": profile_id, "cookies": cookies }))?;
+        let cookies = clear_data::of_profile(profile_id, serde_json::json!({ "cookies": cookies }));
+        let reply = self.rpc("cookies_set", cookies)?;
         Ok(reply.get("imported").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize)
     }
 
@@ -1765,7 +1713,8 @@ impl BrowserEngine for SidecarBrowserEngine {
         if !self.is_running() {
             return Ok(());
         }
-        let _ = self.rpc("cookie_delete", serde_json::json!({ "url": url, "name": name }))?;
+        let cookie = clear_data::of_profile("default", serde_json::json!({ "url": url, "name": name }));
+        let _ = self.rpc("cookie_delete", cookie)?;
         Ok(())
     }
 
@@ -1911,14 +1860,16 @@ impl BrowserEngine for SidecarBrowserEngine {
         Ok(reply.get("open").and_then(serde_json::Value::as_bool).unwrap_or(false))
     }
 
+    fn clear_browsing_data(&self, profile_id: &str, data: BrowsingData) -> Result<(), BrowserEngineError> {
+        self.clear_sites_or_cache(profile_id, data)
+    }
+
+    fn clear_profile_data(&self, profile_id: &str) -> Result<(), BrowserEngineError> {
+        self.erase_profile(profile_id)
+    }
+
     fn clear_private_session(&self, profile_id: &str, part: PrivateSessionPart) -> Result<(), BrowserEngineError> {
-        // A stopped engine kept nothing: private sessions live in memory only.
-        if !self.is_running() {
-            return Ok(());
-        }
-        let _ =
-            self.rpc("private_session_clear", serde_json::json!({ "profileId": profile_id, "part": part.wire() }))?;
-        Ok(())
+        self.clear_private_part(profile_id, part)
     }
 }
 
@@ -1945,6 +1896,7 @@ pub const BROWSER_RECORDING_LIMIT: std::time::Duration = std::time::Duration::fr
 pub struct BrowserService {
     engine: Mutex<Arc<dyn BrowserEngine>>,
     inner: Mutex<BrowserServiceInner>,
+    deleting: clear_data::DeletingProfiles,
     /// `<userData>/browser/state.json` (`BrowserService.storagePath`); `None` keeps preferences in memory.
     storage: Option<PathBuf>,
     /// Per tab: `tab.queue` (`BrowserActionQueue`), serializing page actions with human-input preemption.
@@ -2186,6 +2138,7 @@ impl BrowserService {
                 next_tab_seq: 1,
                 next_profile_seq: 1,
             }),
+            deleting: clear_data::DeletingProfiles::default(),
             storage: None,
             action_queues: Mutex::new(HashMap::new()),
             show_events: Mutex::new(Vec::new()),
@@ -2583,21 +2536,6 @@ impl BrowserService {
         for (workspace_id, tab_id) in remaining {
             drop(self.close_tab(&workspace_id, &tab_id));
         }
-    }
-
-    /// Delete a Bot's browser data (`clearBotProfile`): close its tabs (in its managed workspace
-    /// and wherever its profile is open), clear the profile's storage/cache/auth through the
-    /// engine, and forget the workspace admission. Idempotent, and works after a restart with
-    /// no tabs.
-    pub fn clear_bot_profile(&self, bot_id: &str) -> Result<(), BrowserEngineError> {
-        let profile_id =
-            crate::bot_profile::bot_browser_profile_id(bot_id).map_err(BrowserEngineError::CommandFailed)?;
-        self.close_bot_tabs(bot_id);
-        let cleared = self.engine().clear_profile_data(&profile_id);
-        if cleared.is_ok() {
-            crate::bot_workspaces::forget_bot_browser_workspace(bot_id);
-        }
-        cleared
     }
 
     /// The Bot-facing projection of a workspace's browser state: a held tab hides the person's
@@ -3419,6 +3357,7 @@ impl BrowserService {
                 }
                 selected
             };
+            self.deleting.refuse(&pid)?;
             (format!("tab-{seq}"), pid, guard.defaults.clone())
         };
 
@@ -3442,12 +3381,16 @@ impl BrowserService {
         } else {
             create()?
         };
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(refused) = self.still_open_to(&guard, workspace_id, &resolved_profile) {
+            drop(guard);
+            drop(self.engine().close_page(&tab_id));
+            return Err(refused);
+        }
         // `new BrowserBackgroundThrottling(view.webContents)`, then `this.hide(tab)` unless shown.
         let throttling = self.tab_throttling(&tab_id);
         crate::scheduling::lock(&self.throttling).insert(tab_id.clone(), throttling);
         let mut visibility = vec![(tab_id.clone(), show)];
-
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let ws = guard.workspaces.entry(workspace_id.to_owned()).or_default();
         ws.revision += 1;
         // NOTE O-browser14: `activateTab` on a shown create: a floating previous page hands its
@@ -3853,6 +3796,7 @@ impl BrowserService {
 
     /// Rename a custom profile (`action: "profile_rename"`).
     pub fn rename_profile(&self, profile_id: &str, name: &str) -> Result<(), String> {
+        self.deleting.refuse(profile_id).map_err(|e| e.to_string())?;
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(profile) = guard.profiles.iter_mut().find(|p| p.id == profile_id) else {
             return Err("Browser profile not found.".to_owned());
@@ -3995,43 +3939,6 @@ impl BrowserService {
             ws.revision += 1;
         }
         self.build_state(&guard, workspace_id)
-    }
-
-    /// Delete a custom profile (`action: "profile_delete"`): built-in profiles are refused, its
-    /// tabs close, then its storage and cache are erased; only then is it forgotten (and the
-    /// default profile falls back to `default`). A failed erase keeps the profile and returns the
-    /// engine's message, which the panel shows.
-    pub fn delete_profile(&self, workspace_id: &str, profile_id: &str) -> Result<BrowserState, String> {
-        let tabs: Vec<(String, String)> = {
-            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(profile) = guard.profiles.iter().find(|p| p.id == profile_id) else {
-                return Err("Browser profile not found.".to_owned());
-            };
-            if !profile.id.starts_with("profile-") {
-                return Err("Built-in profiles cannot be deleted.".to_owned());
-            }
-            guard
-                .workspaces
-                .iter()
-                .flat_map(|(ws, w)| {
-                    w.tabs.iter().filter(|t| t.profile_id == profile_id).map(|t| (ws.clone(), t.id.clone()))
-                })
-                .collect()
-        };
-        for (ws, tab) in tabs {
-            drop(self.close_tab(&ws, &tab));
-        }
-        self.engine().clear_profile_data(profile_id).map_err(|e| e.to_string())?;
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.profiles.retain(|p| p.id != profile_id);
-        if guard.defaults.profile_id == profile_id {
-            guard.defaults.profile_id = "default".to_owned();
-        }
-        for ws in guard.workspaces.values_mut() {
-            ws.revision += 1;
-        }
-        self.save(&guard);
-        Ok(self.build_state(&guard, workspace_id))
     }
 
     /// Stop loading an active tab (`action: "stop"`).

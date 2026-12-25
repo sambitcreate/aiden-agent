@@ -98,6 +98,9 @@ struct TestDeps {
     broadcasts: StdMutex<Vec<StorageBroadcastKind>>,
     limits: StorageScanBudgetLimits,
     git_hold: StdMutex<Option<Arc<Notify>>>,
+    git_fails_for: StdMutex<Option<String>>,
+    reading: AtomicUsize,
+    most_reading: AtomicUsize,
     held_git_reads: AtomicUsize,
     on_remove_worktree: StdMutex<Option<RemoveHook>>,
     on_remove_chat: StdMutex<Option<RemoveHook>>,
@@ -164,9 +167,12 @@ impl StorageServiceDependencies for TestDeps {
     async fn worktree_git_state(
         &self,
         _repository_path: &Path,
-        _worktree_path: &Path,
+        worktree_path: &Path,
         _branch: &str,
     ) -> Result<WorktreeGitState, String> {
+        if self.git_fails_for.lock().unwrap().as_deref().is_some_and(|id| worktree_path.ends_with(id)) {
+            return Err("no such branch".to_owned());
+        }
         let hold = self.git_hold.lock().unwrap().clone();
         if let Some(notify) = hold {
             self.held_git_reads.fetch_add(1, Ordering::SeqCst);
@@ -179,7 +185,12 @@ impl StorageServiceDependencies for TestDeps {
         Ok(WorktreeGitState { uncommitted: cfg.uncommitted, unpushed: cfg.unpushed })
     }
     async fn read_transcript(&self, file_path: &Path, _max_bytes: usize) -> Option<Vec<u8>> {
-        tokio::fs::read(file_path).await.ok()
+        let reading = self.reading.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most_reading.fetch_max(reading, Ordering::SeqCst);
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let bytes = tokio::fs::read(file_path).await.ok();
+        self.reading.fetch_sub(1, Ordering::SeqCst);
+        bytes
     }
     async fn clear_logs(&self) -> Result<(), String> {
         self.cleared_logs.fetch_add(1, Ordering::SeqCst);
@@ -268,6 +279,9 @@ async fn make_harness(opts: HarnessOptions) -> Harness {
         broadcasts: StdMutex::new(Vec::new()),
         limits: opts.limits.unwrap_or(StorageScanBudgetLimits { max_entries: 100_000, max_duration_ms: 10_000 }),
         git_hold: StdMutex::new(None),
+        git_fails_for: StdMutex::new(None),
+        reading: AtomicUsize::new(0),
+        most_reading: AtomicUsize::new(0),
         held_git_reads: AtomicUsize::new(0),
         on_remove_worktree: StdMutex::new(None),
         on_remove_chat: StdMutex::new(None),
@@ -1357,4 +1371,86 @@ fn picture_hashes_read_once_per_transcript() {
     assert_eq!(hashes.len(), 1);
     assert!(hashes.contains(&hash));
     assert!(image_hashes(r#""sha256": "short""#).is_empty());
+}
+
+/// rust-only: main v0.74's "a spent scan budget still measures every chat and marks skipped Git probes unchecked"
+#[tokio::test]
+async fn spent_scan_budget_still_measures_every_chat_and_marks_skipped_git_unchecked() {
+    let mut files: HashMap<String, usize> = (0..20).map(|i| (format!("logs/{i}.log"), 10)).collect();
+    files.insert("chats/chat-a.json".to_owned(), 5_000);
+    files.insert("chats/chat-b.json".to_owned(), 9_000);
+    let h = make_harness(HarnessOptions {
+        workspaces: vec![workspace("ws-a"), workspace("ws-b")],
+        worktrees_in_profile: true,
+        chats: vec![chat("chat-a"), chat("chat-b")],
+        profile_files: files,
+        limits: Some(StorageScanBudgetLimits { max_entries: 2, max_duration_ms: 60_000 }),
+        ..Default::default()
+    })
+    .await;
+    let report = h.service.refresh().await;
+    assert!(report.scan.truncated);
+    let reasons: Vec<_> = report.worktrees.iter().map(|tree| tree.protection_reason).collect();
+    assert_eq!(reasons, vec![Some(StorageProtectionReason::UncheckedGitState); 2]);
+    for (id, file) in [("chat-a", "chats/chat-a.json"), ("chat-b", "chats/chat-b.json")] {
+        let thread = report.threads.iter().find(|thread| thread.chat_id == id).unwrap();
+        assert_eq!(thread.bytes, allocated(&h.root, &[file]).await);
+    }
+    assert_eq!(h.deps.most_reading.load(Ordering::SeqCst), 0, "no transcript is read once the budget is spent");
+    h.service.dispose().await;
+}
+
+/// rust-only: main v0.74's "a time budget expiring during the batch Git probe aborts its signal deterministically"
+#[tokio::test]
+async fn time_budget_expiring_during_the_git_probe_leaves_the_worktrees_unchecked() {
+    let h = make_harness(HarnessOptions {
+        workspaces: vec![workspace("ws-a")],
+        worktrees_in_profile: true,
+        limits: Some(StorageScanBudgetLimits { max_entries: 100_000, max_duration_ms: 300 }),
+        ..Default::default()
+    })
+    .await;
+    *h.deps.git_hold.lock().unwrap() = Some(Arc::new(Notify::new()));
+    let report = tokio::time::timeout(std::time::Duration::from_secs(30), h.service.refresh()).await.unwrap();
+    assert!(report.scan.truncated);
+    assert_eq!(report.worktrees[0].protection_reason, Some(StorageProtectionReason::UncheckedGitState));
+    assert!(report.worktrees[0].protected);
+    h.service.dispose().await;
+}
+
+/// rust-only: main v0.74's "a failed interior batch Git probe stays unknown-git-state without dropping neighbours"
+#[tokio::test]
+async fn failed_interior_git_probe_stays_unknown_without_dropping_neighbours() {
+    let h = make_harness(HarnessOptions {
+        workspaces: vec![workspace("ws-a"), workspace("ws-b"), workspace("ws-c")],
+        worktrees_in_profile: true,
+        ..Default::default()
+    })
+    .await;
+    *h.deps.git_fails_for.lock().unwrap() = Some("ws-b".to_owned());
+    let report = h.service.refresh().await;
+    assert!(!report.scan.truncated);
+    let mut reasons: Vec<_> =
+        report.worktrees.iter().map(|tree| (tree.workspace_id.as_str(), tree.protection_reason)).collect();
+    reasons.sort_unstable_by_key(|(id, _)| *id);
+    assert_eq!(reasons, [("ws-a", None), ("ws-b", Some(StorageProtectionReason::UnknownGitState)), ("ws-c", None)]);
+    h.service.dispose().await;
+}
+
+/// rust-only: main v0.74's "transcript reads are bounded by in-flight bytes as well as concurrency"
+#[tokio::test]
+async fn transcript_reads_are_bounded_by_count_and_by_bytes() {
+    for (bytes, most) in [(1_000, 16), (4 * 1024 * 1024, 4)] {
+        let ids: Vec<String> = (0..24).map(|i| format!("chat-{i}")).collect();
+        let h = make_harness(HarnessOptions {
+            chats: ids.iter().map(|id| chat(id)).collect(),
+            profile_files: ids.iter().map(|id| (format!("chats/{id}.json"), bytes)).collect(),
+            ..Default::default()
+        })
+        .await;
+        h.service.refresh().await;
+        let reached = h.deps.most_reading.load(Ordering::SeqCst);
+        assert!((2..=most).contains(&reached), "{reached} reads of {bytes} bytes at once");
+        h.service.dispose().await;
+    }
 }

@@ -3,6 +3,7 @@
 //!
 //! Downloads are only ever triggered by explicit user action from pinned URLs.
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -745,7 +746,7 @@ impl SpeechModelManager {
         }
         fs::create_dir_all(&unpack).map_err(|err| disk_failure_message(errno_code_name(&err)))?;
 
-        let output = Command::new("tar").arg("-xjf").arg(part_path).arg("-C").arg(&unpack).output();
+        let output = Command::new("tar").arg("-xjf").arg(part_path).arg("-C").arg(&unpack).output_locked();
 
         let output = match output {
             Ok(out) => out,

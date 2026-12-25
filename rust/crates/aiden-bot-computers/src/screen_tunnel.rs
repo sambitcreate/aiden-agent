@@ -256,23 +256,23 @@ impl SshVncTunnelOpener {
         on_exit: &Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Arc<dyn GuestVncTunnel>, Attempt> {
         let unavailable = || start_failed("Aiden couldn't open the computer's screen tunnel.");
-        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        let port = aiden_core::spawn_lock::with_spawn_lock(|| std::net::TcpListener::bind(("127.0.0.1", 0)))
             .and_then(|listener| listener.local_addr())
             .map_err(|_| Attempt::Failed(unavailable()))?
             .port();
         // Aiden's own port for as long as ssh listens on it, so a live app frame never reaches it.
         let registration = register_listening_port(port);
         let args = guest_ssh_tunnel_args(target, &self.paths, port, remote_socket).map_err(Attempt::Failed)?;
-        let mut child = Command::new(&self.ssh_command)
-            .args(args)
+        let mut ssh = Command::new(&self.ssh_command);
+        ssh.args(args)
             .env_clear()
             .envs(&self.env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|_| Attempt::Failed(unavailable()))?;
+            .kill_on_drop(true);
+        let mut child =
+            aiden_core::spawn_lock::with_spawn_lock(|| ssh.spawn()).map_err(|_| Attempt::Failed(unavailable()))?;
         let signed_in = CancelToken::new();
         let stderr = Arc::new(Mutex::new(Vec::new()));
         if let Some(pipe) = child.stdout.take() {

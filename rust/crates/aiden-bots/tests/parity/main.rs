@@ -76,6 +76,8 @@ mod bot_rules_decide;
 mod bot_rules_mcp_action;
 mod bot_rules_prompt;
 mod bot_rules_store;
+#[path = "bot_rules/tool.rs"]
+mod bot_rules_tool;
 mod bot_runtime_authority;
 mod bot_runtime_inventory_lease;
 mod bot_runtime_inventory_publication;
@@ -96,5 +98,8 @@ mod bot_workspace_chats_places;
 mod bot_workspace_chats_tool;
 mod browser_bot_profile;
 mod capability_support;
+mod listeners {
+    mod issues;
+}
 mod routine_replays;
 mod scheduled_bot_routines;

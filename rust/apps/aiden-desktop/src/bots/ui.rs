@@ -98,7 +98,7 @@ use aiden_feature_bots_pages::routines::{
     bot_routines_view_with_edits,
 };
 use aiden_feature_bots_pages::transcript_rows::BotTranscriptRow;
-use aiden_feature_bots_pages::wake_ups::{BotWakeUpRoutine, bot_routines_with_wake_ups_list, bot_self_wake_ups_switch};
+use aiden_feature_bots_pages::wake_ups::{BotWakeUpRoutine, bot_self_wake_ups_switch, bot_wake_ups_list};
 use aiden_feature_browser::{BrowserPanelVariant as FeatureBrowserVariant, browser_hold_notice};
 use aiden_feature_transcript::mcp_app_frame::McpAppCalls;
 use aiden_feature_transcript::mcp_app_view;
@@ -1003,10 +1003,12 @@ impl BotsUiState {
         }
     }
 
-    /// Select a Bot for the active chat pane and sync its basic metadata.
-    pub fn open_bot(&mut self, bot: Option<&BotDefinition>, bot_id: &str) {
+    /// Select a Bot for the active chat pane and sync its basic metadata. Returns whether another
+    /// Bot was open before.
+    pub fn open_bot(&mut self, bot: Option<&BotDefinition>, bot_id: &str) -> bool {
         self.active_bot_id = Some(bot_id.to_owned());
-        if !self.chat_pane.bot_id.is_empty() && self.chat_pane.bot_id != bot_id {
+        let changed = !self.chat_pane.bot_id.is_empty() && self.chat_pane.bot_id != bot_id;
+        if changed {
             // Another Bot's conversation, draft and cards never show under this one's name.
             self.chat_pane = BotChatPaneState::default();
             self.chat_edits = BotChatPaneEdits::default();
@@ -1021,6 +1023,10 @@ impl BotsUiState {
             self.advanced_saved_notice = false;
             self.chat_places_view = None;
             self.advanced.chat_places_summary = bot_chat_places_summary(None);
+            self.routines.clear();
+            self.routines_load_error = false;
+            self.wake_ups.clear();
+            self.cancelled_wake_ups.clear();
         }
         self.chat_pane.bot_id = bot_id.to_owned();
         self.chat_header.bot_id = bot_id.to_owned();
@@ -1057,7 +1063,18 @@ impl BotsUiState {
             let journal = super::chat_sync::resume_journal_at(&self.resume_journal_path);
             self.chat_pane.attach_resume_journal_store(journal);
         }
+        changed
     }
+}
+
+/// Opens a Bot's chat and follows it. A panel left open by another Bot reads its tab again for this one.
+pub(crate) fn show_bot(app: &mut App, bot_id: &str) {
+    let bot = app.services.bots.get_bot(bot_id).ok().flatten();
+    if app.bots_ui.open_bot(bot.as_ref(), bot_id) && app.bots_ui.panel_open {
+        let tab = app.bots_ui.panel_tab.clone();
+        load_bot_panel(app, &tab);
+    }
+    app.services.bots.watch_bot(bot_id);
 }
 
 impl BotModelPickerHost for App {
@@ -1815,7 +1832,8 @@ fn bot_side_panel_view(
             body = body
                 .child(bot_routines_view_with_edits::<App>(
                     bot_name,
-                    Some(&s.bots_ui.routines),
+                    (!s.bots_ui.routines_load_error || !s.bots_ui.routines.is_empty()).then_some(&s.bots_ui.routines),
+                    s.bots_ui.wake_ups.iter().any(|it| !s.bots_ui.cancelled_wake_ups.contains(&it.id)),
                     s.bots_ui.routines_load_error,
                     &s.bots_ui.fixing_routines,
                     s.bots_ui.routine_editor.as_ref(),
@@ -1829,6 +1847,26 @@ fn bot_side_panel_view(
                     }),
                     Rc::new(|app: &mut App, (routine_id, routine_name): (String, String)| {
                         open_routine_model_dialog(app, &routine_id, &routine_name);
+                    }),
+                    p,
+                    t,
+                ))
+                .children(bot_wake_ups_list::<App>(
+                    &s.bots_ui.wake_ups,
+                    now_ms,
+                    &s.bots_ui.cancelled_wake_ups,
+                    &s.bots_ui.fixing_routines,
+                    Rc::new(|app: &mut App, id: String| {
+                        let shown = app.bots_ui.wake_ups.iter().find(|it| it.id == id);
+                        if let Some((bot_id, updated_at)) = shown.map(|it| (it.bot_id.clone(), it.updated_at))
+                            && app.bots_ui.cancelled_wake_ups.insert(id.clone())
+                        {
+                            app.services.bots.delete_routine_async(&bot_id, id, updated_at);
+                            app.sync();
+                        }
+                    }),
+                    Rc::new(|app: &mut App, id: String| {
+                        handle_bot_routines_action(app, BotRoutinesAction::FixWithAiden(id));
                     }),
                     p,
                     t,
@@ -1867,28 +1905,6 @@ fn bot_side_panel_view(
                             }
                         }
                         app.sync();
-                    }),
-                    p,
-                    t,
-                ))
-                .child(bot_routines_with_wake_ups_list::<App>(
-                    &s.bots_ui.wake_ups,
-                    now_ms,
-                    &s.bots_ui.cancelled_wake_ups,
-                    Rc::new(|app: &mut App, routine_id: String| {
-                        if let Some(routine) =
-                            app.bots_ui.routines.iter().find(|routine| routine.id == routine_id).cloned()
-                        {
-                            app.bots_ui.routine_editor =
-                                Some(RoutineEditorDraft::from_existing(&routine, local_today(app)));
-                            app.bots_ui.routine_editor_edits.sync(app.bots_ui.routine_editor.as_ref());
-                        }
-                        app.sync();
-                    }),
-                    Rc::new(|app: &mut App, wake_up_id: String| {
-                        if let Some(bot_id) = app.bots_ui.active_bot_id.clone() {
-                            app.services.bots.cancel_wake_up_async(&bot_id, wake_up_id);
-                        }
                     }),
                     p,
                     t,
@@ -2201,19 +2217,22 @@ fn handle_bot_routines_action(app: &mut App, action: BotRoutinesAction) {
             }
         }
         BotRoutinesAction::FixWithAiden(id) => {
-            let routine = app.bots_ui.routines.iter().find(|routine| routine.id == id).cloned();
-            if let Some(routine) = routine.filter(|_| app.bots_ui.fixing_routines.insert(id.clone())) {
-                let done = format!("Asked {} to fix {}.", app.bots_ui.chat_pane.bot_name, routine.name);
-                let error = routine.last_error.as_deref();
+            let routines = app.bots_ui.routines.iter().map(|it| (&it.id, &it.bot_id, &it.name, &it.last_error));
+            let wake_ups = app.bots_ui.wake_ups.iter().map(|it| (&it.id, &it.bot_id, &it.name, &it.last_error));
+            let failed = routines.chain(wake_ups).find(|(found, ..)| **found == id);
+            let failed = failed.map(|(_, bot_id, name, error)| (bot_id.clone(), name.clone(), error.clone()));
+            // Its own Bot is asked, whichever one is open: the error may hold that Bot's private data.
+            if let Some((bot_id, name, error)) = failed.filter(|_| app.bots_ui.fixing_routines.insert(id.clone())) {
+                let done = format!("Asked {} to fix {name}.", app.bots_ui.chat_pane.bot_name);
                 let prompt =
-                    aiden_feature_scheduled::task_view::build_fix_bot_routine_prompt(&id, &routine.name, error);
+                    aiden_feature_scheduled::task_view::build_fix_bot_routine_prompt(&id, &name, error.as_deref());
                 // The routine's name and error are not the person's words, so the Bot can't act on them
                 // as if they were.
                 let repair = BotRoutineRepairInput { routine_id: id.clone() };
                 let mut request = BotSendInput::new(prompt);
                 request.request_id = Some(repair.request_id(&app.env.ids.uuid()));
                 request.routine_repair = Some(repair);
-                app.services.bots.fix_routine_async(&routine.bot_id, id, request, done);
+                app.services.bots.fix_routine_async(&bot_id, id, request, done);
             }
         }
         BotRoutinesAction::Delete(id) => {
@@ -4044,7 +4063,7 @@ fn save_bot_access(
                 provider_id: only_web_search.then_some(provider_id),
                 model_id: only_web_search.then_some(model_id),
                 custom: (!only_web_search).then_some(custom),
-                vision_model: photo_model, // none keeps the saved one
+                vision_model: photo_model.map(Some), // none keeps the saved one
             },
         })
         .map_err(|e| e.to_string())?;
@@ -4336,14 +4355,14 @@ pub(crate) fn run_effects(app: &mut App, effects: Vec<BotChatEffect>) {
                 let granted = app.services.bots.runtime.connect_cards().grant(&bot_id, &plugin_id);
                 if granted.is_ok() {
                     app.services.bots.runtime.services.announce_settings_change(&bot_id);
-                    app.services.bots.refresh_live_async(&bot_id);
+                    app.services.bots.refresh_connect_cards_async(&bot_id);
                 }
                 app.bots_ui.chat_pane.on_connection_result(granted);
             }
             BotChatEffect::DismissConnection { bot_id, plugin_id } => {
                 let dismissed = app.services.bots.runtime.connect_cards().dismiss(&bot_id, &plugin_id);
                 if dismissed.is_ok() {
-                    app.services.bots.refresh_live_async(&bot_id);
+                    app.services.bots.refresh_connect_cards_async(&bot_id);
                 }
                 app.bots_ui.chat_pane.on_connection_result(dismissed);
             }
@@ -6254,6 +6273,7 @@ fn remote_bot_chat_route_view(s: &App, host_id: &str, bot_id: &str) -> El {
 #[cfg(test)]
 mod tests {
     mod bot_composer;
+    mod bot_switch;
     mod remote_bot_composer;
     mod remote_bot_offline;
 
@@ -6382,6 +6402,18 @@ mod tests {
             h.update(|s, _| {
                 s.bots_ui.panel_tab = (*tab).to_owned();
                 if *tab == "routines" {
+                    s.bots_ui.wake_ups = vec![BotWakeUpRoutine {
+                        id: "wake-1".to_owned(),
+                        bot_id: "bot-ui-test".to_owned(),
+                        name: "Wake-up".to_owned(),
+                        prompt: "Check the oven.".to_owned(),
+                        enabled: true,
+                        next_run_at: None,
+                        pending_fire_count: 0,
+                        last_result: None,
+                        last_error: None,
+                        updated_at: 1,
+                    }];
                     s.bots_ui.routine_model_dialog = Some(BotRoutineModelDialogState {
                         routine_name: "Morning check".to_owned(),
                         settings: None,
@@ -6406,7 +6438,7 @@ mod tests {
             assert!(h.by_label(&format!("Bot panel: {tab}")).is_none(), "tab `{tab}` must not render placeholder text");
             if *tab == "routines" {
                 assert!(h.by_key("bot-event-routines").is_some());
-                assert!(h.by_key("bot-routines-list").is_some());
+                assert!(h.by_key("bot-wake-ups-list").is_some());
                 assert!(h.by_key("bot-routine-model-dialog").is_some());
             }
         }

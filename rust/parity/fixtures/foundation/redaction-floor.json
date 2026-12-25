@@ -3275,6 +3275,9 @@
       "report": "[REDACTED CONTROL-SPLIT TEXT]"
     },
     {
+      "text": "error: botToken=q7Zp0xW3vN8mT2: refused"
+    },
+    {
       "text": "tool --credentials /q7Zp0xW3vN8",
       "report": "tool --credentials [REDACTED ABSOLUTE PATH]"
     },
@@ -4158,6 +4161,14 @@
       "stderr": "Authorization uses Bearer [redacted]<br>and more, or Bearer [redacted]<sub2>",
       "helper": "Authorization uses Bearer [REDACTED]<br>and more, or Bearer [REDACTED]<sub2>",
       "report": "Authorization uses Bearer [REDACTED]<br>and more, or Bearer [REDACTED]<sub2>"
+    },
+    {
+      "text": "match key { token: base64Url: 1, Key::Sha256Hex: 2 }",
+      "diagnostic": "match key { token: [redacted] 1, Key::Sha256Hex: 2 }",
+      "command": "match key { token: [REDACTED] 1, Key::Sha256Hex: 2 }",
+      "stderr": "match key { token: [redacted] 1, Key::Sha256Hex: 2 }",
+      "helper": "match key { token: [REDACTED]",
+      "report": "match key { token: [REDACTED]"
     },
     {
       "text": "exports.rememberX509Credential = exports.findX509OAuthError = void 0;"

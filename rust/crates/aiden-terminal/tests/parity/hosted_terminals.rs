@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use aiden_core::{Clock, Platform, SystemClock};
 use aiden_terminal::helper::{Config, Trust};
-use aiden_terminal::pty::{DetachedPty, Hosting};
+use aiden_terminal::pty::{DetachedPty, Hosting, close_from_elsewhere};
 use aiden_terminal::sessions::{MAX_TERMINAL_SESSIONS, WORKSPACE_EXIT_TIMEOUT, WorkspaceSessions};
 use aiden_terminal::{LocalPty, PtySpec, TerminalPhase};
 
@@ -163,6 +163,26 @@ fn a_shell_keeps_running_while_another_workspace_is_on_screen() {
     app.quit(vec![pane], false);
 }
 
+/// rust-only: main's `attach` gives `snapshot` the saved history and the helper's screen
+/// (terminal.ts:1077), so a chat that reads a terminal gets what it printed out of sight too.
+#[test]
+fn what_a_hidden_shell_printed_can_be_read_as_text() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = App::launch(temp.path());
+    let mut pane = app.open();
+    let [started, go, done] = ["started", "go", "done"].map(|name| temp.path().join(name));
+    pane.write_input(
+        b"touch started; while [ ! -e go ] && [ -d \"$PWD\" ]; do sleep 0.1; done; echo $((50 + 1))-hidden; sleep 1; touch done\r",
+    );
+    eventually("the job", || started.exists());
+    app.hosting.detach([pane]);
+    fs::write(&go, "").unwrap();
+    eventually("the job to end", || done.exists());
+    let pane = app.resume_only();
+    eventually("the text", || pane.output_snapshot(8_192).text.contains("51-hidden"));
+    app.quit(vec![pane], false);
+}
+
 /// rust-only: main #1159 "reattach merges persisted scrollback ahead of checkpoint without duplicating overlap or wiping scrollback"
 #[test]
 fn terminals_come_back_after_an_update_restarts_the_app() {
@@ -170,7 +190,7 @@ fn terminals_come_back_after_an_update_restarts_the_app() {
     let app = App::launch(temp.path());
     let mut pane = app.open();
     let go = temp.path().join("go");
-    pane.write_input(b"while [ ! -e go ]; do sleep 1; done; echo $((50 + 1))-between\r");
+    pane.write_input(b"while [ ! -e go ] && [ -d \"$PWD\" ]; do sleep 1; done; echo $((50 + 1))-between\r");
     eventually("the job", || pane.foreground_command().as_deref() == Some("sleep"));
     let shell = pane.shell_pid().unwrap();
     app.quit(vec![pane], true);
@@ -249,7 +269,7 @@ fn a_shell_that_ended_out_of_sight_does_not_come_back() {
     let mut app = App::launch(temp.path());
     let mut pane = app.open();
     let shell = pane.shell_pid().unwrap();
-    pane.write_input(b"while [ ! -e go ]; do sleep 0.05; done; exit\r");
+    pane.write_input(b"while [ ! -e go ] && [ -d \"$PWD\" ]; do sleep 0.05; done; exit\r");
     wait_for(&pane, "-e go");
     app.hosting.detach([pane]);
     assert_eq!(app.hosting.workspaces().count(), 1);

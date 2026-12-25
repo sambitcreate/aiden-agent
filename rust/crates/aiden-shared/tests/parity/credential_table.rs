@@ -783,6 +783,7 @@ pub const CREDENTIALS: &[Case] = &[
     ("tool-100", "password: $(q7Zp0xW3vN8mT2", &["q7Zp0", "xW3vN8"], &[]),
     ("tool-101", "password: {{q7Zp0xW3vN8mT2}}", &["q7Zp0", "xW3vN8"], &[]),
     ("bearer-goes-on", "ssecret :\tBearer q7Zp0<xW3vN8", &["q7Zp0", "xW3vN8"], &["ssecret"]),
+    ("error-colon", "error: botToken=q7Zp0xW3vN8mT2: refused", &["q7Zp0", "xW3vN8"], &["error", "refused"]),
     ("flag-credentials", "tool --credentials /q7Zp0xW3vN8", &["q7Zp0", "xW3vN8"], &["tool"]),
     ("xml-page-token", "<next_page_token>/q7Zp0xW3vN8</next_page_token>", &["q7Zp0", "xW3vN8"], &[]),
 ];
@@ -1010,6 +1011,7 @@ pub const ORDINARY: &[(&str, &str)] = &[
     ("tool-ordinary-75", "SyntaxError: Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON"),
     ("tool-ordinary-76", "token: expected 2 found 3"),
     ("bearer-tag", "Authorization uses Bearer token123<br>and more, or Bearer abcd<sub2>"),
+    ("map-colon", "match key { token: base64Url: 1, Key::Sha256Hex: 2 }"),
     ("dotted-names", "exports.rememberX509Credential = exports.findX509OAuthError = void 0;"),
     ("quoted-word", "password 'secret' could look similar to:"),
     ("credentials-file", "tool --credentials ./keys/sa-9Ab.json --port 8080"),

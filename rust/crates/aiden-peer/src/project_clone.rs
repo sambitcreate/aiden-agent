@@ -70,11 +70,14 @@ impl PeerProjectGit for SystemPeerProjectGit {
             cmd.env_remove(key);
         }
         cmd.env("GIT_TERMINAL_PROMPT", "0").env("GIT_OPTIONAL_LOCKS", "0");
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let output = tokio::time::timeout(std::time::Duration::from_secs(5), cmd.output())
-            .await
-            .map_err(|_| "git timed out".to_owned())?
-            .map_err(|e| e.to_string())?;
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            aiden_core::spawn_lock::with_spawn_lock(|| cmd.output()),
+        )
+        .await
+        .map_err(|_| "git timed out".to_owned())?
+        .map_err(|e| e.to_string())?;
         if !output.status.success() {
             return Err("git failed".to_owned());
         }

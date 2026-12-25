@@ -71,7 +71,7 @@ pub fn deep_link_navigation_blocked_reason(app: &App) -> Option<&'static str> {
     if app.environment_ui.git_busy {
         return Some(DEEP_LINK_BLOCKED_GIT_BUSY);
     }
-    if app.environment_ui.file_dirty {
+    if app.file_holds() {
         return Some(DEEP_LINK_BLOCKED_UNSAVED_FILE);
     }
     if app.create_images.ui.saving() || app.design_pane.shell.sync.design_saving() {

@@ -162,7 +162,7 @@ async fn bind_one(options: &ListenerOptions, addr: SocketAddr) -> std::io::Resul
     }
     let mut tries_left = options.port_wait.as_millis() / PORT_RETRY.as_millis();
     loop {
-        match TcpListener::bind(addr).await {
+        match aiden_core::spawn_lock::bind_nonblocking(addr).and_then(TcpListener::from_std) {
             Err(error) if error.kind() == std::io::ErrorKind::AddrInUse && tries_left > 0 => {
                 tries_left -= 1;
                 tokio::time::sleep(PORT_RETRY).await;

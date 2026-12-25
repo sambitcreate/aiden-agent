@@ -1,17 +1,19 @@
 //! Which tools a Bot may use, and which need the person's approval
 //! (`main/services/bot-runtime/bot-tool-policy.ts`).
 
+pub use aiden_composio::service_tool::composio_service_call_requires_foreground;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use aiden_bots::file_tool_router::BOT_FILE_TOOL_NAMES;
 use aiden_bots::ingress::{
-    bot_ingress_allows_tool_with_peer as ingress_bot_ingress_allows_tool_with_peer,
+    SELF_READOUT_TOOL_NAMES, bot_ingress_allows_tool_with_peer as ingress_bot_ingress_allows_tool_with_peer,
     bot_run_unattended as ingress_bot_run_unattended, bot_turn_attended as ingress_bot_turn_attended, bot_turn_of,
 };
 use aiden_bots::mcp_inventory::{BotMcpRemoteTool, bot_composio_service_descriptor};
 use aiden_bots::open_work::BOT_OPEN_WORK_TOOL;
 use aiden_bots::proactive::{BOT_AWAIT_EVENT_TOOL_NAME, BOT_ROUTINE_NO_UPDATE_TOOL_NAME};
+use aiden_bots::rules::tool::BOT_LIST_RULES_TOOL_NAME;
 use aiden_bots::runtime_authority::{BotRuntimeEffectiveAuthority, BotRuntimeMcpToolAuthority};
 use aiden_bots::suggest_connection::SUGGEST_CONNECTION_TOOL_NAME;
 use aiden_bots::types::{BOT_ROUTINES_TOOL_NAME, UPDATE_BOT_TOOL_NAME};
@@ -91,7 +93,7 @@ const UNATTENDED_WITHHELD_EXTRA: [&str; 11] = [
     "browser_wait_for",
     "browser_recording_start",
     "browser_recording_stop",
-    "browser_recording_start",
+    "browser_close",
 ];
 
 fn unattended_withheld(name: &str) -> bool {
@@ -421,7 +423,8 @@ pub async fn bot_tool_verdict_with_peer(
                 "bot_memory",
                 SUGGEST_CONNECTION_TOOL_NAME,
             ]
-            .contains(&name))
+            .contains(&name)
+            || SELF_READOUT_TOOL_NAMES.contains(&name))
     {
         return Ok(BotToolVerdict::deny(
             "Peer work cannot request person approval, change routines or person memory, sign in, create wake-ups or spawn subagents.",
@@ -459,6 +462,13 @@ pub async fn bot_tool_verdict_with_peer(
     }
     if name == UPDATE_BOT_TOOL_NAME {
         return Ok(BotToolVerdict::allow());
+    }
+    if SELF_READOUT_TOOL_NAMES.contains(&name) {
+        let what = if name == BOT_LIST_RULES_TOOL_NAME { "Rules" } else { "Usage" };
+        return Ok(verdict(
+            !turn.bot_message && !turn.retired_ingress && !turn.chat_bridge,
+            &format!("{what} readout is unavailable on this Bot turn."),
+        ));
     }
     if name == WEB_SEARCH_TOOL {
         return Ok(verdict(has_capability(facts, "web"), "Web search is off for this Bot."));
@@ -619,7 +629,7 @@ pub async fn bot_tool_verdict_with_peer(
         }
         if (turn.routine || turn.retired_ingress || turn.peer || turn.chat_bridge)
             && let Some(args) = args
-            && aiden_composio::service_tool::composio_service_call_requires_foreground(args)
+            && composio_service_call_requires_foreground(args)
         {
             let raw = match &facts.mcp_tool_descriptor {
                 Some(decode) => decode(name)?,

@@ -12,13 +12,7 @@ impl BotChatPaneState {
         self.app_sends.insert(request_id.clone());
         self.echo_send(&request_id, text, self.is_running());
         self.content_changed();
-        BotChatEffect::Send {
-            bot_id: self.bot_id.clone(),
-            text: text.to_owned(),
-            request_id,
-            queue: false,
-            photos: 0,
-        }
+        BotChatEffect::Send { bot_id: self.bot_id.clone(), text: text.to_owned(), request_id, queue: false, photos: 0 }
     }
 
     /// The same words and photos sent again after a failure replay under the first request id.

@@ -316,7 +316,7 @@ async fn timeout_cancellation_output_floods_and_held_pipes_clean_the_occupied_gr
     );
     assert!(run("(sleep 30) & printf done", 2_000).await.cleanup_confirmed);
     assert_eq!(
-        run("(trap '' TERM; while true; do sleep 1; done) & wait", 30).await.outcome,
+        run("(trap '' TERM; while kill -0 $PPID; do sleep 1; done) & wait", 30).await.outcome,
         SubagentShellOutcome::TimedOut
     );
 

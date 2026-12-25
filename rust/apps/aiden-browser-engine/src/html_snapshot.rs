@@ -124,10 +124,9 @@ pub fn run_html_snapshot() -> i32 {
     let (pump_tx, _pump_rx) = std::sync::mpsc::channel::<i64>();
     let profile = Profile::open(true);
     let downloads_dir = profile.root.join("downloads");
-    let _cef = CefRuntime::initialize(profile, pump_tx);
+    let cef = CefRuntime::initialize(profile, pump_tx);
 
     let result = capture_once(&req, downloads_dir);
-    drop(_cef);
 
     let out = match result {
         Ok(Snapshot { png, width, height, errors }) => json!({
@@ -141,6 +140,8 @@ pub fn run_html_snapshot() -> i32 {
     let mut stdout = std::io::stdout();
     writeln!(stdout, "{out}").ok();
     stdout.flush().ok();
+    // Only now: it takes seconds on a busy computer, and the host's time limit runs until the answer.
+    drop(cef);
     0
 }
 

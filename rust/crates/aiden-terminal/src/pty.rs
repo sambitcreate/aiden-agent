@@ -14,6 +14,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::{Clock, Platform};
 
 use crate::foreground::{
@@ -30,8 +31,9 @@ mod hosting;
 mod in_helper;
 mod ingest;
 mod processes;
+mod tail;
 
-pub use hosting::{EndTerminals, Hosting};
+pub use hosting::{EndTerminals, EndWorkspace, Hosting, close_from_elsewhere};
 pub use in_helper::DetachedPty;
 use in_helper::HostedShell;
 use ingest::Ingest;
@@ -41,6 +43,8 @@ use processes::{
     signal_processes,
 };
 pub use processes::{foreground_command_name, parse_foreground_command_from_ps, parse_pty_device, stty_resize_args};
+use tail::OutputTail;
+pub use tail::{OUTPUT_KEPT_CHARS, OUTPUT_TAIL_CHARS, OutputSnapshot};
 
 /// How often the tab's foreground program is read (`FOREGROUND_POLL_MS`).
 pub const FOREGROUND_POLL_MS: u64 = 1_000;
@@ -99,20 +103,16 @@ struct SharedSession {
     laid_out: bool,
     /// The PTY's terminal device (`/dev/ttys003`, `/dev/pts/3`), once found.
     tty: Option<String>,
-    /// The last [`OUTPUT_TAIL_CHARS`] characters of decoded output, for the browser's
-    /// printed-server discovery (`observeTerminalOutput`).
-    output_tail: String,
-    /// Characters ever appended to `output_tail`.
-    output_total: u64,
+    /// The newest decoded output.
+    output: OutputTail,
 }
-
-/// How much decoded PTY output a session keeps for observers (`tail.slice(-8_192)`).
-pub const OUTPUT_TAIL_CHARS: usize = 8_192;
 
 /// One running local PTY session with its own `VtScreen`.
 pub struct LocalPty {
     pub id: usize,
     pub workspace_id: String,
+    /// The folder its shell starts in.
+    pub cwd: PathBuf,
     pub resolved_shell: String,
     pub preferred_shell_skipped: bool,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
@@ -259,8 +259,7 @@ impl LocalPty {
             foreground: ForegroundTracker::default(),
             shell_pid: None,
             laid_out: false,
-            output_tail: String::new(),
-            output_total: 0,
+            output: OutputTail::restored(&restored),
             tty: None,
         }));
         // `script(1)` runs `/bin/sh` itself on non-macOS, so it must not pick up a user `$SHELL`
@@ -271,6 +270,7 @@ impl LocalPty {
         Self {
             id,
             workspace_id,
+            cwd: cwd.to_path_buf(),
             resolved_shell,
             preferred_shell_skipped,
             stdin: Arc::new(Mutex::new(None)),
@@ -460,14 +460,13 @@ impl LocalPty {
     /// Output decoded since `seen` (a previous call's running count), at most the kept tail, and
     /// the new running count. `None` when nothing new arrived.
     pub fn output_since(&self, seen: u64) -> Option<(String, u64)> {
-        let guard = lock(&self.shared);
-        if guard.output_total == seen {
-            return None;
-        }
-        let fresh = usize::try_from(guard.output_total.saturating_sub(seen)).unwrap_or(usize::MAX);
-        let kept = guard.output_tail.chars().count();
-        let text: String = guard.output_tail.chars().skip(kept.saturating_sub(fresh)).collect();
-        Some((text, guard.output_total))
+        lock(&self.shared).output.since(seen)
+    }
+
+    /// The newest `max_chars` characters shown here, an earlier session's restored output included
+    /// (`terminalService.snapshot`).
+    pub fn output_snapshot(&self, max_chars: usize) -> OutputSnapshot {
+        lock(&self.shared).output.snapshot(max_chars)
     }
 
     pub fn revision(&self) -> u64 {
@@ -613,20 +612,6 @@ impl CloseCheck for LiveCloseCheck<'_> {
 
     fn is_open(&self) -> bool {
         !lock(self.shared).exited
-    }
-}
-
-/// Appends decoded output to the session's bounded tail.
-fn append_output_tail(session: &mut SharedSession, text: &str) {
-    if text.is_empty() {
-        return;
-    }
-    session.output_tail.push_str(text);
-    session.output_total += text.chars().count() as u64;
-    let kept = session.output_tail.chars().count();
-    if kept > OUTPUT_TAIL_CHARS {
-        let cut = session.output_tail.char_indices().nth(kept - OUTPUT_TAIL_CHARS).map_or(0, |(i, _)| i);
-        session.output_tail.drain(..cut);
     }
 }
 
@@ -912,7 +897,14 @@ fn set_pty_size(root_pid: u32, shared: &Mutex<SharedSession>, cols: u16, rows: u
         }
     };
     let args = stty_resize_args(Platform::current(), &tty, cols, rows);
-    drop(Command::new("stty").args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status());
+    drop(
+        Command::new("stty")
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status_locked(),
+    );
 }
 
 #[cfg(test)]

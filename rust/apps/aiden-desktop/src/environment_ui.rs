@@ -7,10 +7,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-pub mod file_open;
+pub mod files;
+pub mod launcher;
 
 use aiden_icons::lucide;
 use aiden_json::{Object, Value};
@@ -27,7 +26,6 @@ use aiden_shell_core::environment_panel::{
     parse_environment_panel_tab, restore_environment_chat_navigation, reveal_browser_for_chat,
     save_environment_chat_tabs, save_environment_review_mode,
 };
-use aiden_shell_core::history::BlockerId;
 use aiden_shell_core::route::Route;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
@@ -95,6 +93,10 @@ pub const WORKTREE_CANCEL_KEY: &str = "branch-create-cancel";
 pub const WORKTREE_CREATE_KEY: &str = "branch-create-submit";
 pub const FILE_EDITOR_KEY: &str = "file-editor-input";
 pub const FILE_SAVE_KEY: &str = "file-save-btn";
+/// "Wrap long lines".
+pub const FILE_WRAP_KEY: &str = "file-wrap-btn";
+/// "Back to files" in a narrow panel.
+pub const FILE_BACK_KEY: &str = "file-back-btn";
 /// NOTE O-browser12: the Files editor's "Open in Browser" (HTML and PDF files).
 pub const FILE_OPEN_IN_BROWSER_KEY: &str = "file-open-in-browser-btn";
 pub const FILE_REFRESH_KEY: &str = "files-refresh-btn";
@@ -366,8 +368,6 @@ pub struct FileSaveError {
     /// The file changed since it was opened, so only reloading it can help.
     pub changed_on_disk: bool,
     pub message: String,
-    /// Reload was pressed: the edits go only once that is confirmed.
-    pub confirming_reload: bool,
 }
 
 /// All Environment / Quick View / Files editor / Context / Workspace settings UI state owned by [`App`].
@@ -423,9 +423,8 @@ pub struct EnvironmentUi {
     pub new_branch_name: TextEdit,
     /// Files tab state.
     pub files_workspace_folder: Option<PathBuf>,
-    pub files_list: Vec<String>,
-    /// The workspace file index the Files tree shows (`useFileIndex`), sorted like the panel.
-    pub files_index: Vec<aiden_remote_host::workspace_files::WorkspaceFileEntry>,
+    /// The search, the listings and what other folders left behind.
+    pub files: files::session::FilesUi,
     /// Expanded directory paths of the Files tree (`expanded`).
     pub files_expanded: BTreeSet<String>,
     pub open_file: Option<String>,
@@ -438,9 +437,9 @@ pub struct EnvironmentUi {
     pub file_save_error: Option<FileSaveError>,
     pub file_dirty: bool,
     pub file_saved_notice: bool,
-    pub unsaved_nav_warning: bool,
-    pub nav_blocker_id: Option<BlockerId>,
-    pub dirty_flag: Arc<AtomicBool>,
+    /// The New tab page shows every tool ("More tools…"), and its address field holds focus.
+    pub launcher_more: bool,
+    pub launcher_url_focused: bool,
     /// Workspace settings dialog state.
     pub workspace_settings_open: bool,
     pub workspace_settings_workspace_id: Option<String>,
@@ -488,8 +487,7 @@ impl Default for EnvironmentUi {
             create_name_focused: false,
             new_branch_name: TextEdit::default(),
             files_workspace_folder: None,
-            files_list: Vec::new(),
-            files_index: Vec::new(),
+            files: files::session::FilesUi::default(),
             files_expanded: BTreeSet::new(),
             open_file: None,
             file_editor: TextEdit::default(),
@@ -499,9 +497,8 @@ impl Default for EnvironmentUi {
             file_save_error: None,
             file_dirty: false,
             file_saved_notice: false,
-            unsaved_nav_warning: false,
-            nav_blocker_id: None,
-            dirty_flag: Arc::new(AtomicBool::new(false)),
+            launcher_more: false,
+            launcher_url_focused: false,
             workspace_settings_open: false,
             workspace_settings_workspace_id: None,
             workspace_settings_ui: aiden_feature_settings::workspace_settings::WorkspaceSettingsUi::default(),
@@ -556,6 +553,7 @@ impl EnvironmentUi {
             }
         }
         self.active_tab = tab;
+        self.launcher_more = false;
     }
 
     /// Restores persisted Environment and Quick View open/width/tab state from `rust-ui-state.json`.
@@ -682,11 +680,11 @@ pub fn github_repository_url(canonical_key: &str) -> Option<String> {
 }
 
 fn run_git(folder: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git").arg("-C").arg(folder).args(args).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    // The window waits for some of these, so Git has the time limit of a display read.
+    let limit = std::time::Duration::from_millis(aiden_git::service::DEFAULT_READ_TIMEOUT_MS);
+    let mut git = Command::new("git");
+    let text = aiden_core::run_bounded_command(git.arg("-C").arg(folder).args(args), limit, 64 * 1024 * 1024).ok()?;
+    Some(text.trim().to_owned())
 }
 
 fn parse_numstat(output: &str) -> (usize, usize) {
@@ -776,43 +774,6 @@ pub(crate) fn expand_file_ancestors(path: &str, expanded: &mut BTreeSet<String>)
         parent.push_str(part);
         expanded.insert(parent.clone());
     }
-}
-
-/// The tree rows `visibleEntries` shows: an entry whose every ancestor is expanded.
-fn visible_file_entries<'a>(
-    entries: &'a [aiden_remote_host::workspace_files::WorkspaceFileEntry],
-    expanded: &BTreeSet<String>,
-) -> Vec<&'a aiden_remote_host::workspace_files::WorkspaceFileEntry> {
-    entries
-        .iter()
-        .filter(|entry| {
-            let mut current = String::new();
-            entry.parent_path.is_empty()
-                || entry.parent_path.split('/').all(|ancestor| {
-                    if !current.is_empty() {
-                        current.push('/');
-                    }
-                    current.push_str(ancestor);
-                    expanded.contains(&current)
-                })
-        })
-        .collect()
-}
-
-fn list_workspace_files(folder: &Path) -> Vec<String> {
-    let Ok(read_dir) = std::fs::read_dir(folder) else {
-        return Vec::new();
-    };
-    let mut names = Vec::new();
-    for entry in read_dir.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name == ".git" {
-            continue;
-        }
-        names.push(name);
-    }
-    names.sort();
-    names
 }
 
 /// What was open before design mode took the panel's room (`SavedWorkbench`), kept across a
@@ -1328,6 +1289,7 @@ impl App {
             self.refresh_workspace_git_probe();
             self.environment_ui.tools_open = true;
             self.environment_ui.active_tab = EnvironmentTab::NewTab;
+            self.environment_ui.launcher_more = false;
             if self.environment_ui.open_tabs.is_empty() {
                 self.environment_ui.open_tabs.push(EnvironmentTab::NewTab);
             }
@@ -1381,7 +1343,7 @@ impl App {
             self.environment_ui.tools_opener = opener;
         }
         if env_tab == EnvironmentTab::Files {
-            self.refresh_workspace_files();
+            self.show_files();
         }
         if env_tab == EnvironmentTab::Browser {
             let ws = self.active_browser_workspace_id();
@@ -1505,88 +1467,26 @@ impl App {
         tx.focus(target, true);
     }
 
-    /// Refreshes the Files panel directory listing and reloads the open (or failed-to-open) file
-    /// from disk when not dirty so agent `write_file`/`edit_file` calls appear live.
+    /// Lists the workspace's files again, now if Files is on screen and otherwise when it comes
+    /// back, and reads the open file again unless it has unsaved edits, so an agent's
+    /// `write_file`/`edit_file` calls appear live.
     pub fn refresh_workspace_files(&mut self) {
-        let Some(folder) = self.active_environment_folder() else {
-            self.environment_ui.files_list.clear();
-            self.environment_ui.files_index.clear();
-            return;
-        };
-        let folder_changed = self.environment_ui.files_workspace_folder.as_deref() != Some(folder.as_path());
-        self.environment_ui.files_workspace_folder = Some(folder.clone());
-        self.environment_ui.files_list = list_workspace_files(&folder);
-        // A failed scan keeps the last index, as the panel keeps `index.data` on a refresh error.
-        if let Ok(index) = aiden_remote_host::workspace_files::list_workspace_files(&folder) {
-            self.environment_ui.files_index = index.entries;
-        }
-        if folder_changed {
-            self.environment_ui.files_expanded.clear();
-            self.environment_ui.open_file = None;
-            self.environment_ui.file_load_error = None;
-            self.environment_ui.file_save_error = None;
-            self.environment_ui.file_dirty = false;
-            self.environment_ui.file_saved_notice = false;
-            self.environment_ui.unsaved_nav_warning = false;
-            self.update_file_nav_blocker(false);
-            return;
+        self.sync_files_folder();
+        let Some(folder) = self.environment_ui.files_workspace_folder.clone() else { return };
+        if self.files_on_screen() {
+            self.list_folder(&folder);
+        } else if let Some(index) = self.environment_ui.files.indexes.get_mut(&folder) {
+            index.invalidate();
         }
         self.refresh_open_workspace_file(&folder);
     }
 
-    pub fn save_open_workspace_file(&mut self) {
-        let Some(name) = self.environment_ui.open_file.clone() else { return };
-        let Some(folder) = self.active_environment_folder() else {
-            return;
-        };
-        let written = aiden_remote_host::workspace_files::write_workspace_file_installing(
-            &folder,
-            &name,
-            &self.environment_ui.file_editor.text,
-            &self.environment_ui.file_version,
-            None,
-            None,
-        );
-        match written {
-            Ok((document, _)) => {
-                self.environment_ui.file_saved_content = document.content;
-                self.environment_ui.file_version = document.version;
-                self.environment_ui.file_load_error = None;
-                self.environment_ui.file_save_error = None;
-                self.environment_ui.file_dirty = false;
-                self.environment_ui.file_saved_notice = true;
-                self.environment_ui.unsaved_nav_warning = false;
-                self.update_file_nav_blocker(false);
-                if let Some(warning) = document.warning {
-                    self.toast_now(crate::app::ToastKind::Warning, &warning, None);
-                }
-            }
-            Err(error) => {
-                self.environment_ui.file_saved_notice = false;
-                self.environment_ui.file_save_error = Some(FileSaveError {
-                    changed_on_disk: error.code
-                        == aiden_remote_host::workspace_files::WorkspaceFileErrorCode::ChangedOnDisk,
-                    message: error.message,
-                    confirming_reload: false,
-                });
-            }
-        }
-    }
-
-    pub fn update_file_nav_blocker(&mut self, dirty: bool) {
-        self.environment_ui.dirty_flag.store(dirty, Ordering::SeqCst);
-        if dirty && self.environment_ui.nav_blocker_id.is_none() {
-            let flag = Arc::clone(&self.environment_ui.dirty_flag);
-            let id = self.add_navigation_blocker(Box::new(move |_| {
-                if flag.load(Ordering::SeqCst) {
-                    aiden_shell_core::history::BlockerDecision::Block
-                } else {
-                    aiden_shell_core::history::BlockerDecision::Allow
-                }
-            }));
-            self.environment_ui.nav_blocker_id = Some(id);
-        } else if !dirty && let Some(id) = self.environment_ui.nav_blocker_id.take() {
-            self.remove_navigation_blocker(id);
+    /// Files came on screen: a listing younger than half a minute still stands.
+    fn show_files(&mut self) {
+        self.sync_files_folder();
+        self.list_folder_if_stale();
+        if let Some(folder) = self.environment_ui.files_workspace_folder.clone() {
+            self.refresh_open_workspace_file(&folder);
         }
     }
 
@@ -1687,7 +1587,7 @@ impl App {
                     if started.is_some() {
                         self.new_chat(Some(id));
                     } else {
-                        aiden_feature_composer::ComposerHost::select_workspace(self, id);
+                        self.enter_workspace(id);
                     }
                 }
                 self.refresh_workspace_git_probe();
@@ -1785,6 +1685,7 @@ impl App {
     /// Syncs `ShellUi::docked_right_panel` and `TopBarData` Git/access info.
     pub fn sync_environment_ui(&mut self) {
         self.sync_environment_navigation();
+        self.sync_files_folder();
         let cw = self.environment_container_width();
         self.shell.docked_right_panel = self.environment_ui.is_docked(cw);
         if let Some(ws) = self.top_bar_workspace_entry().cloned() {
@@ -2099,84 +2000,6 @@ fn device_tab_menu(s: &App, tab: &StripTab, key: &str, highlighted: Option<usize
     menu::<App>("device-tab-menu", &tab.key, &entries, highlighted, handlers, &motion, p, t)
 }
 
-fn launcher_view(s: &App, p: &Pal, t: &Type, reduced: bool) -> El {
-    let tool_btn = |key: &'static str, name: &'static str, glyph: &'static rune::Icon, tab: EnvironmentTab| {
-        Button::new(key, name)
-            .variant(Variant::Transparent)
-            .size(Size::Small)
-            .icon(glyph)
-            .reduced(reduced)
-            .on_press(move |s: &mut App, tx| {
-                // "+ → Device" opens the device picker; choosing a device there adds its tab.
-                if tab == EnvironmentTab::Devices {
-                    s.devices.open_picker();
-                }
-                s.open_environment_tab(tab, tx);
-            })
-            .build(p, t)
-    };
-    let url_input = text_input(&s.browser.launcher_url, t.small)
-        .key(crate::browser::LAUNCHER_URL_KEY)
-        .role("textbox")
-        .label("Open a URL")
-        .single_line()
-        .placeholder("Open a URL", p.text3)
-        .caret(p.text, p.list_selection)
-        .w_full()
-        .h(32.0)
-        .px(10.0)
-        .py(7.0)
-        .radius(RADII.control)
-        .fill(p.input)
-        .border(1.0, p.border_field)
-        .color(p.text)
-        .on_edit(|s: &mut App| &mut s.browser.launcher_url)
-        .on_submit(|s: &mut App, tx| s.browser_open_from_launcher(tx));
-    let mut panel = col()
-        .key("environment-new-tab-panel")
-        .role("tabpanel")
-        .label("New tab")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .padding(16.0)
-        .gap(12.0)
-        .child(url_input);
-    if let Some(err) = &s.browser.launcher_error {
-        panel = panel.child(
-            text(err.clone()).key("environment-launcher-alert").role("alert").font(t.small).color(p.status[1].ink),
-        );
-    }
-    let mut tools = vec![
-        tool_btn("env-launch-files", "Files", &lucide::FOLDER, EnvironmentTab::Files),
-        tool_btn("env-launch-browser", "Browser", &lucide::GLOBE, EnvironmentTab::Browser),
-        tool_btn("env-launch-context", "Context", &lucide::APP_WINDOW, EnvironmentTab::Context),
-        tool_btn("env-launch-terminal", "Terminal", &lucide::TERMINAL, EnvironmentTab::Terminal),
-    ];
-    if s.artifacts_tab.launcher_offers_artifacts() {
-        tools.push(tool_btn("env-launch-artifacts", "Artifacts", &lucide::LAYERS, EnvironmentTab::Artifacts));
-    }
-    if s.devices.devices_enabled() {
-        tools.push(tool_btn("env-launch-devices", "Device", &lucide::SMARTPHONE, EnvironmentTab::Devices));
-    }
-    // Lay out tools in balanced rows of up to 3 so 6 tools form a 3×2 grid instead of 5 + 1 orphan.
-    let mut tool_grid = col().w_full().gap(8.0);
-    let mut iter = tools.into_iter();
-    loop {
-        let mut r = row().w_full().gap(8.0);
-        let mut count = 0;
-        for btn in iter.by_ref().take(3) {
-            r = r.child(btn);
-            count += 1;
-        }
-        if count == 0 {
-            break;
-        }
-        tool_grid = tool_grid.child(r);
-    }
-    panel.child(text("Open a tool").font(t.small_strong).color(p.text2)).child(tool_grid)
-}
-
 /// The tab the panel shows: a stored one whose capability is off gives way to the last tab that is
 /// available, or the launcher, and stays stored.
 pub fn presented_environment_tab(s: &App) -> EnvironmentTab {
@@ -2265,6 +2088,7 @@ fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
         preferred_width: f64::from(s.environment_ui.width),
         container_width: f64::from(vw),
         floating: !docked,
+        floating_above: crate::terminal::height_under_chat(s),
         bounds: environment_layout::ENVIRONMENT_PANEL_WIDTH_BOUNDS,
         on_resize: Rc::new(|s: &mut App, change| s.resize_environment(change)),
         strip,
@@ -2292,8 +2116,8 @@ fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
 fn environment_view(s: &App, active: EnvironmentTab, p: &Pal, t: &Type, reduced: bool) -> El {
     let tabpanel = |key: &'static str| col().key(key).w_full().grow(1.0).min_h(0.0);
     match active {
-        EnvironmentTab::NewTab => launcher_view(s, p, t, reduced),
-        EnvironmentTab::Files => files_tab_body(s),
+        EnvironmentTab::NewTab => launcher::launcher_view(s, p, t, reduced),
+        EnvironmentTab::Files => files::tree::files_tab_body(s),
         EnvironmentTab::Review => crate::git_review_ui::review_tab_body(s),
         EnvironmentTab::Browser => tabpanel("environment-browser-panel").child(aiden_feature_browser::browser_panel(s)),
         EnvironmentTab::Context => context_tab_body(s, p, t),
@@ -2303,207 +2127,6 @@ fn environment_view(s: &App, active: EnvironmentTab, p: &Pal, t: &Type, reduced:
         EnvironmentTab::Artifacts => crate::artifacts_ui::artifacts_panel(s),
         EnvironmentTab::Devices => crate::devices::devices_tab_view(s),
     }
-}
-
-fn files_tab_body(s: &App) -> El {
-    let (p, t, m) = kit(s);
-    let refresh = Button::<App>::new(FILE_REFRESH_KEY, "Refresh files")
-        .variant(Variant::Bar)
-        .size(Size::Small)
-        .reduced(m.reduced)
-        .on_press(|s: &mut App, _| s.refresh_workspace_files())
-        .build(&p, &t);
-
-    let mut tree = col()
-        .key("environment-files-tree")
-        .role("region")
-        .label("Workspace files")
-        .w(180.0)
-        .min_w(0.0)
-        .h_full()
-        .padding(8.0)
-        .gap(4.0)
-        .child(refresh);
-
-    for entry in visible_file_entries(&s.environment_ui.files_index, &s.environment_ui.files_expanded) {
-        use aiden_remote_host::workspace_files::WorkspaceFileKind;
-        let path = entry.path.clone();
-        let directory = entry.kind == WorkspaceFileKind::Directory;
-        let expanded = directory && s.environment_ui.files_expanded.contains(&entry.path);
-        let selected = s.environment_ui.open_file.as_deref() == Some(entry.path.as_str());
-        let icon = if directory {
-            if expanded { &lucide::FOLDER_OPEN } else { &lucide::FOLDER }
-        } else if entry.symbolic {
-            &lucide::LINK_2
-        } else {
-            &lucide::FILE
-        };
-        let chevron =
-            el().w(16.0).h(16.0).items_center().justify_center().a11y_hidden().children(directory.then(|| {
-                rune::icon(if expanded { &lucide::CHEVRON_DOWN } else { &lucide::CHEVRON_RIGHT }, 12.0).color(p.text3)
-            }));
-        let mut row_el = row()
-            .key(format!("file-row-{}", entry.path))
-            .role("button")
-            .label(entry.name.clone())
-            .focusable(true)
-            .w_full()
-            .h(28.0)
-            .items_center()
-            .gap(4.0)
-            .pr(6.0)
-            .pl(4.0 + entry.depth as f32 * 12.0)
-            .radius(RADII.control)
-            .fill(if selected { p.list_selection } else { rune::Color::TRANSPARENT })
-            .child(chevron)
-            .child(rune::icon(icon, 14.0).color(p.text3).a11y_hidden())
-            .child(text(entry.name.clone()).font(t.small).color(if selected { p.text } else { p.text2 }).truncate());
-        if directory {
-            row_el = row_el.expanded(expanded).on_press(move |s: &mut App| {
-                if !s.environment_ui.files_expanded.remove(&path) {
-                    s.environment_ui.files_expanded.insert(path.clone());
-                }
-            });
-        } else if entry.kind == WorkspaceFileKind::Symlink {
-            row_el = row_el.disabled(true).opacity(0.45);
-        } else {
-            row_el = row_el.on_press(move |s: &mut App, tx: &mut Tx| s.open_workspace_file(&path, tx));
-        }
-        tree = tree.child(row_el);
-    }
-
-    let mut editor_pane =
-        col().key("environment-files-editor-pane").grow(1.0).min_w(0.0).h_full().padding(12.0).gap(8.0);
-    if let Some(open_name) = &s.environment_ui.open_file {
-        // NOTE O-browser12: files-panel.tsx "Open in Browser" (HTML and PDF): the person's
-        // `open_file` of the saved file through the browser file service.
-        let lower = open_name.to_ascii_lowercase();
-        let open_in_browser = [".htm", ".html", ".pdf"].iter().any(|ext| lower.ends_with(ext)).then(|| {
-            let path = open_name.clone();
-            Button::<App>::new(FILE_OPEN_IN_BROWSER_KEY, "Open in Browser")
-                .variant(Variant::Bar)
-                .size(Size::Small)
-                .icon(&lucide::GLOBE)
-                .icon_only()
-                .reduced(m.reduced)
-                .on_press(move |s: &mut App, tx| {
-                    let ws = s.active_browser_workspace_id();
-                    let chat = s.active_browser_chat_id();
-                    if let Err(err) = s.preview_workspace_file(&ws, &path, chat.as_deref(), tx) {
-                        let message =
-                            if err.is_empty() { "Could not open this file in Browser.".to_owned() } else { err };
-                        s.toast_error_now(&message, None);
-                    }
-                })
-                .build(&p, &t)
-                .description(if s.environment_ui.file_dirty {
-                    "Open the saved file in Browser"
-                } else {
-                    "Open in Browser"
-                })
-        });
-        if let Some(error) = &s.environment_ui.file_load_error {
-            let retry_name = open_name.clone();
-            let presentation = aiden_feature_bots::bot_panel::workspace_file_open_error_presentation(error);
-            editor_pane = editor_pane
-                .child(text("File unavailable").font(t.small_strong).color(p.text))
-                .child(text(error.clone()).key("env-file-open-error").font(t.small).color(p.text2).wrap())
-                .children(presentation.guidance.map(|guidance| text(guidance).font(t.small).color(p.text3).wrap()));
-            if presentation.retryable {
-                editor_pane = editor_pane.child(
-                    Button::<App>::new("env-file-retry", "Try again")
-                        .size(Size::Small)
-                        .reduced(m.reduced)
-                        .on_press(move |s: &mut App, tx| s.load_workspace_file(&retry_name, tx))
-                        .build(&p, &t),
-                );
-            }
-            editor_pane = editor_pane.children(open_in_browser);
-        } else {
-            let editor = text_input(&s.environment_ui.file_editor, t.code)
-                .key(FILE_EDITOR_KEY)
-                .role("textbox")
-                .label(format!("Edit {open_name}"))
-                .w_full()
-                .grow(1.0)
-                .min_h(120.0)
-                .color(p.text)
-                .padding(8.0)
-                .radius(RADII.control)
-                .fill(p.control)
-                .on_edit(|s: &mut App| &mut s.environment_ui.file_editor);
-            let save = Button::<App>::new(FILE_SAVE_KEY, "Save")
-                .size(Size::Small)
-                .reduced(m.reduced)
-                .on_press(|s: &mut App, _| s.save_open_workspace_file())
-                .build(&p, &t);
-            editor_pane =
-                editor_pane.child(editor).child(row().items_center().gap(8.0).child(save).children(open_in_browser));
-            if let Some(error) = &s.environment_ui.file_save_error {
-                editor_pane = editor_pane.child(file_save_error(error, open_name, m.reduced, &p, &t));
-            }
-            if s.environment_ui.file_saved_notice {
-                editor_pane = editor_pane.child(text("Saved").font(t.small).color(p.text2));
-            }
-            if s.environment_ui.unsaved_nav_warning {
-                editor_pane =
-                    editor_pane.child(text("Save or discard the open file's edits first").font(t.small).color(p.text));
-            }
-        }
-    } else {
-        editor_pane = editor_pane.child(text("Select a file to view or edit.").font(t.small).color(p.text2));
-    }
-
-    row()
-        .key("environment-files-panel")
-        .role("tabpanel")
-        .label("Files")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(tree)
-        .child(el().w(1.0).h_full().fill(p.separator))
-        .child(editor_pane)
-}
-
-/// The failed save: Retry, or for a file that changed on disk Reload, which asks before it drops
-/// the edits.
-fn file_save_error(error: &FileSaveError, name: &str, reduced: bool, p: &Pal, t: &Type) -> El {
-    let button = |key: &str, label: &str| {
-        Button::<App>::new(key, label).variant(Variant::Transparent).size(Size::Small).reduced(reduced)
-    };
-    let message = if error.confirming_reload {
-        "Reload from disk? Reloading replaces the unsaved editor contents with the current file on disk.".to_owned()
-    } else {
-        error.message.clone()
-    };
-    let confirming = |confirming: bool| {
-        move |s: &mut App, _: &mut Tx| {
-            if let Some(error) = &mut s.environment_ui.file_save_error {
-                error.confirming_reload = confirming;
-            }
-        }
-    };
-    let actions = if !error.changed_on_disk {
-        vec![button("env-file-save-retry", "Retry").on_press(|s: &mut App, _| s.save_open_workspace_file())]
-    } else if error.confirming_reload {
-        let name = name.to_owned();
-        vec![
-            button("env-file-reload-cancel", "Cancel").on_press(confirming(false)),
-            button("env-file-reload-confirm", "Reload file")
-                .on_press(move |s: &mut App, tx| s.load_workspace_file(&name, tx)),
-        ]
-    } else {
-        vec![button("env-file-reload", "Reload").on_press(confirming(true))]
-    };
-    row()
-        .key("env-file-save-error")
-        .role("alert")
-        .label(message.clone())
-        .items_center()
-        .gap(8.0)
-        .child(text(message).font(t.small).color(p.support[1].fill).wrap().grow(1.0).min_w(0.0))
-        .children(actions.into_iter().map(|action| action.build(p, t)))
 }
 
 fn context_tab_body(s: &App, p: &Pal, t: &Type) -> El {
@@ -3022,7 +2645,7 @@ impl App {
             }
         });
         self.close_workspace_settings();
-        App::navigate(self, aiden_shell_core::route::Route::Settings { section: Some(section.id().to_owned()) });
+        self.go_to(Route::Settings { section: Some(section.id().to_owned()) });
         // Arriving starts a visit with no way back but the app; this one leads back to the dialog.
         if matches!(self.route(), aiden_shell_core::route::Route::Settings { .. }) {
             self.settings_ui.workspace_return = return_ctx;

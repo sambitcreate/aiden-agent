@@ -70,9 +70,14 @@ impl WorktreeServiceError {
         Self { preserved: true, ..Self::with_code(code, message) }
     }
 
-    /// `GitManagedWorktreeDeleteError`.
+    /// `GitManagedWorktreeDeleteError`, which has the code of its cause.
     pub fn managed_delete(message: impl Into<String>, attempted: bool, cause: Option<WorktreeServiceError>) -> Self {
-        Self { destructive_mutation_attempted: Some(attempted), cause: cause.map(Box::new), ..Self::new(message) }
+        Self {
+            code: cause.as_ref().and_then(|cause| cause.code.clone()),
+            destructive_mutation_attempted: Some(attempted),
+            cause: cause.map(Box::new),
+            ..Self::new(message)
+        }
     }
 
     fn snapshot_cleanup(cause: WorktreeServiceError) -> Self {
@@ -523,7 +528,8 @@ pub trait WorkspaceWorktreeDependencies {
     /// `designGrants.revokeRoot`.
     fn revoke_design_grants(&mut self, _workspace_root: &Path) {}
     /// `beginWorkspaceMutation` (the returned finisher is [`Self::finish_workspace_mutation`]).
-    fn begin_workspace_mutation(&mut self, workspace_id: &str);
+    /// Refused while another change holds the workspace; nothing may be touched then.
+    fn begin_workspace_mutation(&mut self, workspace_id: &str) -> ServiceResult<()>;
     /// The finisher `beginWorkspaceMutation` returned.
     fn finish_workspace_mutation(&mut self, workspace_id: &str);
     /// `workspaceIsChanging`.
@@ -1103,7 +1109,7 @@ impl<D: WorkspaceWorktreeDependencies> WorkspaceWorktreeApplicationService<D> {
         let Some(managed) = ManagedWorktreeRecord::from_workspace(workspace) else {
             return Err("This workspace is not an Aiden-managed worktree.".into());
         };
-        self.dependencies.begin_workspace_mutation(workspace_id);
+        self.dependencies.begin_workspace_mutation(workspace_id)?;
         let mut follow_through = false;
         let mut committed = false;
         let outcome =
@@ -1373,9 +1379,14 @@ impl<D: WorkspaceWorktreeDependencies> WorkspaceWorktreeApplicationService<D> {
         }
         let (workspace, cancel) = self.dependencies.environment_run_record(owner, workspace_id)?;
         // Taken before anything else: the admission has just checked that no other change holds it.
-        self.dependencies.begin_workspace_mutation(workspace_id);
-        let result = self.restore_admitted(&workspace, &cancel);
-        self.dependencies.finish_workspace_mutation(workspace_id);
+        let result = match self.dependencies.begin_workspace_mutation(workspace_id) {
+            Ok(()) => {
+                let restored = self.restore_admitted(&workspace, &cancel);
+                self.dependencies.finish_workspace_mutation(workspace_id);
+                restored
+            }
+            Err(refused) => Err(refused),
+        };
         self.dependencies.environment_settled(workspace_id);
         result
     }

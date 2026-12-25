@@ -4,8 +4,7 @@
 use aiden_json::Value;
 use aiden_remote_host::HostResult;
 use aiden_remote_host::chats::{
-    ChatReadInputs, bounded_scalar_prefix, chat_read_etag, chat_revision, messages_window_end, project_chat_at,
-    project_messages_window_at,
+    ChatReadInputs, bounded_scalar_prefix, chat_read_etag, messages_window_end, project_messages_window_at,
 };
 use aiden_remote_proto::Capability;
 
@@ -87,9 +86,9 @@ impl ChatService {
     pub fn get_conditional(&self, chat_id: &str, reader: &ConditionalReader) -> HostResult<ConditionalRead> {
         let chat = self.chat(chat_id)?;
         let title_pending = self.title_pending(chat_id);
-        let revision = chat_revision(&chat);
+        let revision = self.projections.revision(&chat);
         let etag = chat_read_etag(&chat, &revision, reader.inputs(title_pending, None));
-        let value = if reader.holds(&etag) { None } else { Some(project_chat_at(&chat, title_pending, &revision)?) };
+        let value = if reader.holds(&etag) { None } else { Some(self.projections.project(&chat, title_pending)?) };
         Ok(ConditionalRead { etag, value })
     }
 
@@ -105,7 +104,7 @@ impl ChatService {
         let chat = self.chat(chat_id)?;
         let end = messages_window_end(&chat, before)?;
         let title_pending = self.title_pending(chat_id);
-        let revision = chat_revision(&chat);
+        let revision = self.projections.revision(&chat);
         let etag = chat_read_etag(&chat, &revision, reader.inputs(title_pending, Some((before, limit))));
         let value = if reader.holds(&etag) {
             None

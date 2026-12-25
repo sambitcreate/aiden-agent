@@ -24,19 +24,16 @@ use crate::codemode_triggers::{
 };
 use crate::connector_trigger::{ConnectorCheckOutcome, ConnectorWatchBaseline, TaskConnectorSource};
 use crate::failure_text::mask_failure_text;
-use crate::link_trigger::{
-    LinkAdmission, LinkEmitOutcome, LinkLogOptions, TaskLinkWebhook, TaskLinkWebhookDeps, signature_matches,
-};
+use crate::link_trigger::{LinkAdmission, LinkEmitOutcome, LinkLogOptions, TaskLinkWebhook, TaskLinkWebhookDeps};
 use crate::mcp_events::{McpEventSubscribe, McpEventSubscription, McpEvents};
 use crate::script::{BoundScriptRunOptions, run_bound_scheduled_script, run_scheduled_script};
 use crate::trigger::{
-    ScheduledTaskLinkFilter, ScheduledTaskTrigger, ScheduledTaskWatchSource, TRIGGER_MIN_GAP_MS, TRIGGER_PER_DAY_LIMIT,
-    is_private_watch_address,
+    ScheduledTaskTrigger, ScheduledTaskWatchSource, TRIGGER_MIN_GAP_MS, TRIGGER_PER_DAY_LIMIT, is_private_watch_address,
 };
 use crate::trigger_book::{
     AppendLogOptions, DayCount, EventReceipt, Mutation, SCHEDULED_TASK_TRIGGERS_FILE, ScheduledTaskTriggerStore,
     TASK_TRIGGER_PAYLOAD_CHARS, TaskLinkLogEntry, TriggerBookPersistence, TriggerBookTasks, WATCH_SNAPSHOT_CHARS,
-    WatchState, is_trigger_task,
+    WatchState,
 };
 use crate::types::{ScheduledRun, ScheduledRunResult, ScheduledScriptBinding, ScheduledTask};
 use drop_card::{DropReason, drop_card};
@@ -62,16 +59,6 @@ const DIFF_CONTEXT_LINES: usize = 2;
 const LOG_BROADCAST_MS: u64 = 2_000;
 /// Above this many old×new lines in the changed middle, list removed then added lines.
 const DIFF_CELLS: usize = 250_000;
-
-/// Pure-Rust HMAC-SHA256 for webhook signature verification (`sha256=<hex>`).
-pub fn verify_webhook_hmac_sha256(secret: &str, body: &[u8], header: &str) -> bool {
-    signature_matches(secret, body, Some(header))
-}
-
-/// Evaluate whether a JSON webhook payload matches all configured link filters.
-pub fn webhook_matches_filters(payload: &serde_json::Value, filters: &[ScheduledTaskLinkFilter]) -> bool {
-    crate::link_trigger::link_filters_match(payload, filters)
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WatchFetchOutcome {
@@ -1814,11 +1801,6 @@ pub fn file_trigger_store(
         tasks,
         now,
     ))
-}
-
-/// Whether a task is a trigger task the runtime owns (re-exported for hosts).
-pub fn owns_trigger_task(task: &ScheduledTask) -> bool {
-    is_trigger_task(task)
 }
 
 #[cfg(test)]

@@ -654,7 +654,8 @@ pub(crate) fn is_key_word(word: &str) -> bool {
     }
     let head = word.bytes().take_while(|byte| byte.is_ascii_alphanumeric() || b"_$!".contains(byte)).count();
     let tail = &word[head..];
-    let code = word.contains('(') || tail == ":";
+    // `key: base64Url:`, but `error: botToken=q7Zp0xW3vN8mT2: refused`.
+    let code = word.contains('(') || (tail == ":" && head < 12);
     match tail.bytes().next() {
         Some(b'(' | b'[') => mixes_digits(tail),
         Some(b'.' | b':') => !code && word.split(['.', ':']).any(is_opaque),

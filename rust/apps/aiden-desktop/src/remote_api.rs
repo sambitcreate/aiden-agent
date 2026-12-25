@@ -81,6 +81,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub struct DesktopRemoteDeps {
     /// The window's workspace service: a phone's change stops the same things the window's does.
     pub workspaces: Arc<aiden_remote_host::workspace_service::WorkspaceService>,
+    /// The window's unsaved files: a phone can't remove a workspace that holds one.
+    pub unsaved_files: Arc<crate::environment_ui::files::session::UnsavedFiles>,
     /// `workspaceMutationGate`, the one the window's workspace changes hold.
     pub workspace_mutations: Arc<aiden_skills::workspace_gate::WorkspaceMutationGate>,
     /// The desktop's chat store (the same files the window reads and writes).
@@ -102,6 +104,10 @@ pub struct DesktopRemoteDeps {
     pub fork_summaries: Arc<crate::quit::LateSlot<aiden_chat_orchestration::fork_summary::ForkSummaryService>>,
     /// `chatTitleService`: a phone's first turn gets a model-generated title (set in `start`).
     pub titles: Arc<crate::quit::LateSlot<aiden_chat_orchestration::title::ChatTitleService>>,
+    /// The cards of helpers, workflow stages and ACP agents, which no generation gate holds.
+    pub helper_cards: Arc<crate::turns::acp::DesktopAcpApprovals>,
+    /// The helpers of a phone's turn belong to its run, like those of the window's turns.
+    pub helpers: Arc<crate::subagents_ui::DesktopSubagentRuntime>,
     /// Chat → bound workspace folder for the coding tools.
     pub tool_folders: Arc<Mutex<HashMap<String, PathBuf>>>,
     /// Chat → (workspace, folder) for the prompt.
@@ -164,6 +170,19 @@ pub struct DesktopRemoteDeps {
     pub chat_delete_guard: aiden_remote_server::chat_deletion::ChatDeleteGuard,
     /// Shared attachment store across workspace chats and Bot sessions (revoked on device unlink).
     pub attachments: Arc<aiden_remote_host::attachments::AttachmentStore>,
+}
+
+impl DesktopRemoteDeps {
+    /// Answers a card that a helper, workflow stage or ACP agent waits on, if it is one, and
+    /// closes its Inbox row.
+    fn answer_helper_card(&self, approval_id: &str, decision: RunDecision, resolution: &'static str) -> bool {
+        if !self.helper_cards.resolve(approval_id, decision) {
+            return false;
+        }
+        self.run_records.approval_resolved(approval_id, resolution);
+        self.ui.try_send(UiEvent::App(AppEvent::PendingAttentionChanged));
+        true
+    }
 }
 
 /// The started generation service a phone turn registers with.
@@ -270,6 +289,9 @@ impl DesktopRemoteMirror {
         }
         if let GenerationEventBody::ApprovalWithdrawn { approval_id, .. } = &event.body {
             self.deps.run_records.resolve_attention(approval_id);
+            // The phone's stream lets go of a card that was answered here or withdrawn.
+            let withdrawn = aiden_json::json!({ "approvalId": approval_id.as_str() });
+            route.controller.owner.send("chat:approval-withdrawn", &withdrawn).ok();
             self.deps.ui.try_send(UiEvent::App(AppEvent::PendingAttentionChanged));
         }
         if terminal {
@@ -396,6 +418,7 @@ impl DesktopRemoteRuntime {
             Some(cache),
             crate::remote_workspaces::DesktopWorkspaceHooks {
                 workspaces: Some(Arc::clone(&self.deps.workspaces)),
+                unsaved_files: Arc::clone(&self.deps.unsaved_files),
                 chats: Some(Arc::clone(&self.deps.chats)),
                 // TS `notifyChanged: () => broadcast("workspaces:changed")`: the host feed
                 // re-reads its workspaces and the window reloads its sidebar and chat list
@@ -897,6 +920,10 @@ impl DesktopRemoteRuntime {
     /// authority. A phone run stops under its Remote owner; a window or owed run under the
     /// window's renderer owner (the same owner its `Stop` uses).
     fn cancel_host_run(&self, stream_id: &str) -> bool {
+        // The run of a helper's waiting card: Stop refuses the card.
+        if self.deps.helper_cards.stop_card_run(stream_id) {
+            return true;
+        }
         let Some(engine) = self.engine() else { return false };
         if let Some(route) = self.mirror.route(stream_id) {
             return engine.commands.send(AgentCommand::Cancel {
@@ -1042,12 +1069,12 @@ impl DesktopRemoteRuntime {
 
     /// Whether `approval_id` belongs to a run tracked in `owed_runs` (no owning window).
     fn is_owed_turn_approval(&self, approval_id: &str) -> bool {
-        self.deps.host_runs.run_for_prompt(approval_id).is_some_and(|run_id| self.deps.owed_runs.contains(&run_id))
+        self.deps.owed_runs.owns_prompt(&self.deps.host_runs, approval_id)
     }
 
     /// Whether `prompt_id` is a question belonging to a run tracked in `owed_runs` (no owning window).
     fn is_owed_turn_question(&self, prompt_id: &str) -> bool {
-        self.deps.host_runs.run_for_prompt(prompt_id).is_some_and(|run_id| self.deps.owed_runs.contains(&run_id))
+        self.deps.owed_runs.owns_prompt(&self.deps.host_runs, prompt_id)
     }
 
     /// `llmClient.answerOwedTurnQuestion`: verifies `has_owed_turn_question` (matching chat and
@@ -1115,12 +1142,18 @@ impl DesktopRemoteRuntime {
         {
             return false;
         }
-        let Some(engine) = self.engine() else { return false };
         let resolution = if decision == ApprovalDecision::Allow { "allow" } else { "deny" };
         let decision = match decision {
             ApprovalDecision::Allow => RunDecision::Allow { scope: run_scope(scope) },
             ApprovalDecision::Deny => RunDecision::Deny,
         };
+        // A helper's card is answered only for the chat whose run asked it.
+        if self.deps.host_runs.run_for_prompt(approval_id).is_some()
+            && self.deps.answer_helper_card(approval_id, decision, resolution)
+        {
+            return true;
+        }
+        let Some(engine) = self.engine() else { return false };
         let settled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = Arc::clone(&settled);
         engine.service.handle(AgentCommand::Approve {
@@ -1161,6 +1194,9 @@ impl DesktopRemoteRuntime {
             ApprovalDecision::Allow => RunDecision::Allow { scope: run_scope(scope) },
             ApprovalDecision::Deny => RunDecision::Deny,
         };
+        if self.deps.answer_helper_card(approval_id, decision, resolution) {
+            return true;
+        }
         let settled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = Arc::clone(&settled);
         engine.service.handle(AgentCommand::Approve {
@@ -1256,6 +1292,11 @@ impl DesktopRemoteRuntime {
                 lock(&engine).as_ref().map(|engine| engine.service.clone())
             }))
         });
+        // A background helper's card waits for the helper, not for the phone's turn it is shown with.
+        stream_options.outlives_stream = Some({
+            let cards = Arc::clone(&self.deps.helper_cards);
+            Arc::new(move |approval_id: &str| cards.outlives_turn(approval_id))
+        });
         // `POST /questions/{id}/respond`: settles a phone turn's `ask_user_question` prompt.
         stream_options.respond_question = Some({
             let extensions = Arc::clone(&self.deps.extensions);
@@ -1277,7 +1318,12 @@ impl DesktopRemoteRuntime {
         let on_deleted: aiden_remote_server::chat_deletion::OnChatDeleted = {
             let (sessions, effects, ui) =
                 (Arc::clone(&self.deps.sessions), Arc::clone(&self.deps.effects), self.deps.ui.clone());
+            let (helpers, runtime) = (Arc::clone(&self.deps.helpers), tokio::runtime::Handle::current());
             Arc::new(move |chat_id: &str| {
+                // Before the phone hears that the chat is gone: what a helper asked is refused by then.
+                if !runtime.block_on(helpers.stop_chat_helpers(chat_id)) {
+                    eprintln!("aiden: a helper of a deleted chat did not stop in time");
+                }
                 if let Err(error) = effects.delete_chat(chat_id) {
                     eprintln!("aiden: could not delete the chat's tool effects: {error}");
                 }
@@ -1772,9 +1818,7 @@ impl RemoteTurnRoutes for DesktopRemoteTurns {
     }
 
     fn register(&self, start: &TurnStart, controller: Arc<RemoteGenerationOwnerController>) {
-        // `recordRunBegin(registry, streamId, chatId, owner)` with a remote owner.
-        self.deps.run_records.begin(&start.stream_id, &start.chat_id, RunRecordOrigin::Remote);
-        self.deps.progress_events.begin(&start.chat_id, &start.stream_id);
+        // The route comes first: whoever finds the run in a journal can tell whose it is.
         self.mirror.insert_route(
             start.stream_id.clone(),
             Route {
@@ -1784,6 +1828,10 @@ impl RemoteTurnRoutes for DesktopRemoteTurns {
                 model: start.model_id.clone(),
             },
         );
+        // `recordRunBegin(registry, streamId, chatId, owner)` with a remote owner.
+        self.deps.run_records.begin(&start.stream_id, &start.chat_id, RunRecordOrigin::Remote);
+        self.deps.progress_events.begin(&start.chat_id, &start.stream_id);
+        self.deps.helpers.register_turn(&start.chat_id, &start.stream_id, &start.provider_id, &start.model_id);
         // The open window follows the phone's run live (its saved message shows at once).
         self.deps.ui.try_send(UiEvent::App(AppEvent::RemoteTurnStarted {
             chat_id: start.chat_id.clone(),
@@ -1791,6 +1839,7 @@ impl RemoteTurnRoutes for DesktopRemoteTurns {
             provider_id: start.provider_id.clone(),
             model: start.model_id.clone(),
         }));
+        self.deps.helper_cards.run_began(&start.chat_id);
     }
 
     fn forget(&self, stream_id: &str) {
@@ -1863,6 +1912,10 @@ impl TurnRunner for DesktopRemoteTurns {
             ApprovalDecision::Allow => RunDecision::Allow { scope: run_scope(scope) },
             ApprovalDecision::Deny => RunDecision::Deny,
         };
+        // The phone's stream service already matched the card to one of this phone's own runs.
+        if self.deps.answer_helper_card(approval_id, decision, resolution) {
+            return true;
+        }
         let sent = engine.commands.send(AgentCommand::Approve {
             approval_id: approval_id.to_owned(),
             owner: GenerationOwner { kind: GenerationOwnerKind::Remote, id: owner_document_id.to_owned() },

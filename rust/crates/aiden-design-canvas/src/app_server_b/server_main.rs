@@ -3293,13 +3293,7 @@ impl DesignAppServers {
             self.inner.deps.limits.ready_cap_ms,
             Box::new(move || srv_cap.fire_not_ready(&key_cap, &job_cap, watch_gen)),
         );
-        let srv_idle = self.clone();
-        let key_idle = key.to_owned();
-        let job_idle = job_id.to_owned();
-        let idle_timer = self.inner.deps.timers.set(
-            self.inner.deps.limits.ready_idle_ms,
-            Box::new(move || srv_idle.fire_not_ready(&key_idle, &job_idle, watch_gen)),
-        );
+        let idle_timer = self.set_idle_timer(key, job_id, watch_gen);
 
         {
             let mut guard = self.lock_state();
@@ -3403,55 +3397,43 @@ impl DesignAppServers {
         }
     }
 
-    fn note_output(&self, key: &str, job_id: &str, watch_gen: u64, output_bytes: usize) {
-        let rearm = {
-            let mut guard = self.lock_state();
-            let Some(entry) = guard.entries.get_mut(key) else {
-                return;
-            };
-            let Some(ref mut watch) = entry.server else {
-                return;
-            };
-            if watch.job_id != job_id
-                || watch.watch_gen != watch_gen
-                || watch.running
-                || watch.output_bytes == output_bytes
-            {
-                return;
-            }
-            watch.output_bytes = output_bytes;
-            if watch.settle_tx.is_some() {
-                let old = watch.idle_timer.take();
-                Some(old)
-            } else {
-                None
+    fn set_idle_timer(&self, key: &str, job_id: &str, watch_gen: u64) -> u64 {
+        let (srv, key, job_id) = (self.clone(), key.to_owned(), job_id.to_owned());
+        let idle_over = move || {
+            // The poll notes output only once its socket read is back, which can take longer than this wait.
+            let printed = srv.inner.deps.jobs.get_design(&job_id).map(|view| view.output_bytes);
+            if !printed.is_some_and(|bytes| srv.note_output(&key, &job_id, watch_gen, bytes)) {
+                srv.fire_not_ready(&key, &job_id, watch_gen);
             }
         };
-        if let Some(old) = rearm {
-            if let Some(h) = old {
-                self.inner.deps.timers.clear(h);
-            }
-            let srv = self.clone();
-            let k = key.to_owned();
-            let jid = job_id.to_owned();
-            let new_timer = self
-                .inner
-                .deps
-                .timers
-                .set(self.inner.deps.limits.ready_idle_ms, Box::new(move || srv.fire_not_ready(&k, &jid, watch_gen)));
+        self.inner.deps.timers.set(self.inner.deps.limits.ready_idle_ms, Box::new(idle_over))
+    }
+
+    /// New output while starting restarts the inactivity timer; returns whether it did.
+    fn note_output(&self, key: &str, job_id: &str, watch_gen: u64, output_bytes: usize) -> bool {
+        let of_this_start = |watch: &&mut ServerWatch| {
+            watch.job_id == job_id && watch.watch_gen == watch_gen && !watch.running && watch.settle_tx.is_some()
+        };
+        {
             let mut guard = self.lock_state();
-            if let Some(e) = guard.entries.get_mut(key)
-                && let Some(ref mut w) = e.server
-                && w.job_id == job_id
-                && w.watch_gen == watch_gen
-                && w.settle_tx.is_some()
-            {
-                w.idle_timer = Some(new_timer);
-            } else {
-                drop(guard);
-                self.inner.deps.timers.clear(new_timer);
-            }
+            let watch = guard.entries.get_mut(key).and_then(|e| e.server.as_mut()).filter(of_this_start);
+            let Some(watch) = watch.filter(|watch| watch.output_bytes != output_bytes) else {
+                return false;
+            };
+            watch.output_bytes = output_bytes;
         }
+        let timer = self.set_idle_timer(key, job_id, watch_gen);
+        let replaced = {
+            let mut guard = self.lock_state();
+            match guard.entries.get_mut(key).and_then(|e| e.server.as_mut()).filter(of_this_start) {
+                Some(watch) => watch.idle_timer.replace(timer),
+                None => Some(timer),
+            }
+        };
+        if let Some(replaced) = replaced {
+            self.inner.deps.timers.clear(replaced);
+        }
+        true
     }
 
     fn job_changed(&self, view: DesignJobView) {

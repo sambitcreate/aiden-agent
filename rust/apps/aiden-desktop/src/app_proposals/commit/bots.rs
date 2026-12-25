@@ -130,7 +130,7 @@ pub fn grant(s: &mut App, change: &Approved) -> Committed {
     if outcome == "already_allowed" {
         return done(format!("Bot already has access to \"{}\".", server.name));
     }
-    bots.refresh_live_async(bot_id);
+    bots.refresh_connect_cards_async(bot_id);
     s.sync();
     done(format!("Granted \"{}\" to the Bot.", server.name))
 }

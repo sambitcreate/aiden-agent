@@ -169,7 +169,7 @@ impl DeviceProcessRunner for SystemProcessRunner {
         }
         cmd.stdin(if options.stdin.is_some() { Stdio::piped() } else { Stdio::null() });
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = match cmd.spawn() {
+        let mut child = match aiden_core::spawn_lock::spawn(&mut cmd) {
             Ok(child) => child,
             Err(error) => {
                 return Ok(DeviceCommandResult { stdout: String::new(), stderr: error.to_string(), code: 127 });

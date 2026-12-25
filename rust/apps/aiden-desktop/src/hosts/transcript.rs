@@ -170,7 +170,7 @@ impl TranscriptActions for App {
         }
         match action {
             ProviderFailureAction::OpenProviders => {
-                App::navigate(self, Route::Settings { section: Some("providers".to_owned()) });
+                self.go_to(Route::Settings { section: Some("providers".to_owned()) });
             }
             ProviderFailureAction::TryAgain | ProviderFailureAction::Continue => {
                 let Some(follow_up) = action.follow_up() else { return };
@@ -594,6 +594,9 @@ impl TranscriptHost for App {
     }
     fn math_typesetter(&self) -> Option<std::rc::Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>> {
         Some(std::rc::Rc::clone(&self.markdown_math))
+    }
+    fn message_cards(&self, message: &aiden_protocol::ChatMessage) -> Vec<El> {
+        crate::app_proposals::message_cards(self, message)
     }
     fn fork_summary_slot(&self, after_message_id: &str) -> Option<El> {
         if let Some(slot) = crate::remote_chat::fork_summary_slot(self, after_message_id) {

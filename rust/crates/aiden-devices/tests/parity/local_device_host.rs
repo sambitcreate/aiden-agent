@@ -1878,7 +1878,7 @@ impl Drop for DaemonFixture {
 
 fn start_fixture(script: &Path) -> DaemonFixture {
     let child = Command::new("/bin/sh")
-        .args(["-c", "while :; do sleep 1; done", &script.to_string_lossy()])
+        .args(["-c", "while kill -0 $PPID; do sleep 1; done", &script.to_string_lossy()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

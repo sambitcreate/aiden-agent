@@ -189,7 +189,7 @@ impl Named {
                     hide(indent.blanks..end);
                 }
                 self.awaited = Awaited::Block(0);
-                Some(self).filter(|_| inside)
+                inside.then_some(self)
             }
             Awaited::Word => {
                 let word = reader.word_end(indent.blanks);
@@ -208,7 +208,7 @@ impl Named {
                     hide(indent.text..indent.text + value.len());
                 }
                 self.awaited = Awaited::List;
-                Some(self).filter(|_| is_item)
+                is_item.then_some(self)
             }
             Awaited::Pair => {
                 let label = line[indent.text..].trim_start_matches(['"', '\'']);
@@ -217,7 +217,7 @@ impl Named {
                 if !["value", "val", "secretvalue", "secret_value"].iter().any(|known| name.eq_ignore_ascii_case(known))
                 {
                     let waits = is_setting && !is_item && self.lines <= MAX_PAIR_LINES;
-                    return Some(self).filter(|_| waits);
+                    return waits.then_some(self);
                 }
                 let behind = line.len() - label.len() + length;
                 let value = line[behind..].trim_start_matches(['"', '\'', ' ', '\t', ':', '=']);

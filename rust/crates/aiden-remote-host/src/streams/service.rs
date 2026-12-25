@@ -32,7 +32,10 @@ use crate::operations::{
 use crate::state::StateRegistry;
 use crate::util::{BoxFut, b64url, sha256};
 
+mod helper_cards;
 mod persist;
+
+pub use helper_cards::OutlivesStream;
 
 /// `TERMINAL_RETENTION_MS`.
 pub const TERMINAL_RETENTION_MS: i64 = 24 * 60 * 60 * 1_000;
@@ -132,6 +135,8 @@ pub struct StreamOptions {
     /// Override for a device approval's lifetime (`None` uses `APPROVAL_LIFETIME_MS`); only router
     /// contract tests set it, to reproduce TS's fake `expiresAt`. Chat audiences keep 30 minutes.
     pub approval_lifetime_ms: Option<i64>,
+    /// The approvals whose asker works on when the stream's turn ends (`None`: none does).
+    pub outlives_stream: Option<OutlivesStream>,
     /// Override for approval `canAllow` policy (`None` uses the host rule).
     pub approval_can_allow: Option<ApprovalCanAllow>,
     /// The app's steer/follow-up admission (`None`: the route answers not-available).
@@ -157,6 +162,7 @@ impl StreamOptions {
             notify_approval_changed: None,
             is_chat_audience: Arc::new(|device_id: &str| device_id.starts_with("chat:")),
             approval_lifetime_ms: None,
+            outlives_stream: None,
             approval_can_allow: None,
             submit_input: None,
             respond_question: None,
@@ -1520,9 +1526,10 @@ impl StreamService {
             let mut state = lock(&self.shared);
             for (id, approval) in &state.approvals {
                 if approval.device_id == device_id {
-                    denials.push((id.clone(), approval.owner_document_id.clone(), approval.chat_id.clone()));
+                    denials.push((id.clone(), approval.clone()));
                 }
             }
+            state.approvals.retain(|_, approval| approval.device_id != device_id);
             for stream in state.streams.values_mut() {
                 if stream.device_id == device_id {
                     stream.revoked = true;
@@ -1534,11 +1541,10 @@ impl StreamService {
                 }
             }
         }
-        for (id, document, chat) in denials {
-            (self.shared.options.approve)(&id, ApprovalDecision::Deny, &document, None);
-            lock(&self.shared).approvals.shift_remove(&id);
+        for (id, approval) in self.shared.refused_with_stream(denials) {
+            (self.shared.options.approve)(&id, ApprovalDecision::Deny, &approval.owner_document_id, None);
             if let Some(notify) = &self.shared.options.notify_approval_changed {
-                notify(&chat);
+                notify(&approval.chat_id);
             }
         }
         let revoked_questions: Vec<(String, Question)> = {
@@ -1822,7 +1828,7 @@ impl Shared {
             (document, (denials, questions))
         };
         let (denials, questions) = denials;
-        for (id, approval) in denials {
+        for (id, approval) in this.refused_with_stream(denials) {
             (this.options.approve)(&id, ApprovalDecision::Deny, &approval.owner_document_id, None);
             if let Some(notify) = &this.options.notify_approval_changed {
                 notify(&approval.chat_id);
@@ -1853,6 +1859,12 @@ impl Shared {
                 && approval.scopes.as_ref().is_some_and(|o| o.contains(s))
         });
         let resolved = (this.options.approve)(approval_id, decision, &approval.owner_document_id, effective);
+        Self::approval_settled(this, &approval, resolved);
+        resolved
+    }
+
+    /// The stream goes on without `approval`: the next prompt that waits on it shows.
+    fn approval_settled(this: &Arc<Self>, approval: &Approval, resolved: bool) {
         let (live, next, next_question) = {
             let state = lock(this);
             let live = state.streams.get(&approval.stream_id).is_some_and(|s| !s.state.is_terminal());
@@ -1909,7 +1921,6 @@ impl Shared {
         if let Some(notify) = &this.options.notify_approval_changed {
             notify(&approval.chat_id);
         }
-        resolved
     }
 
     fn require_question(this: &Arc<Self>, device_id: &str, prompt_id: &str) -> HostResult<Question> {
@@ -2094,6 +2105,10 @@ impl Shared {
         if channel == "chat:questionnaire" {
             return Self::publish_question(this, stream_id, document_id, payload);
         }
+        if channel == "chat:approval-withdrawn" {
+            Self::retire_approval(this, stream_id, &bounded_text(payload.get("approvalId"), 128));
+            return Ok(());
+        }
         if channel == "chat:approval" {
             let approval_id = bounded_text(payload.get("approvalId"), 128);
             if approval_id.is_empty() {
@@ -2123,7 +2138,9 @@ impl Shared {
                 let s = state.streams.get(stream_id).ok_or_else(inactive)?;
                 (s.device_id.clone(), s.chat_id.clone())
             };
-            let lifetime = if (this.options.is_chat_audience)(&device_id) {
+            let lifetime = if this.outlives_stream(&approval_id) {
+                helper_cards::HELPER_CARD_LIFETIME_MS
+            } else if (this.options.is_chat_audience)(&device_id) {
                 CHAT_AUDIENCE_PROMPT_LIFETIME_MS
             } else {
                 this.options.approval_lifetime_ms.unwrap_or(APPROVAL_LIFETIME_MS)
@@ -2218,6 +2235,7 @@ impl Shared {
         let boundary;
         {
             let mut state = lock(this);
+            let (payload, next) = this.state_with_helper_cards(&state, stream_id, event_type, payload, next);
             let Some(stream) = state.streams.get_mut(stream_id) else { return };
             if stream.state.is_terminal() {
                 return;

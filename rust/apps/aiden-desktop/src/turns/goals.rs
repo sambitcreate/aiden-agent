@@ -8,8 +8,7 @@
 //! the bar and the suggested-goal card, and the check processes the loop asks for.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -358,19 +357,6 @@ impl App {
         }
     }
 
-    /// `closeWorkspaceFollowThrough`: stops every check and background job running in
-    /// `workspace_id`; their goals hear "stopped before it finished" and pause.
-    pub fn drain_checks_for_workspace(&mut self, workspace_id: &str) -> Result<(), String> {
-        let checks = Arc::clone(&self.goals.checks);
-        self.goals.engine.links.block_on(checks.interrupt_workspace(workspace_id));
-        let stopped = self
-            .services
-            .background_jobs
-            .stop_workspace(workspace_id, aiden_chat_orchestration::background_jobs::JobEndReason::AccessChanged);
-        self.sync();
-        stopped
-    }
-
     /// Changes a workspace's folder access through `workspaceApplicationService.update`: replies,
     /// checks, background jobs, terminals and pages there stop first, and once the change is saved
     /// its chats' pull request follows end and their active goals pause.
@@ -433,110 +419,6 @@ impl App {
         }
         // Retries any check a crash left whose end could not be confirmed.
         self.services.background_jobs.confirm_chat_checks_stopped(chat_id)
-    }
-
-    /// Creates a managed git worktree under `<userData>/worktrees/<branch>` (`git:createWorktree`).
-    pub fn create_managed_worktree(
-        &mut self,
-        parent_workspace_id: &str,
-        branch: &str,
-    ) -> Result<(String, PathBuf), String> {
-        let parent = self
-            .services
-            .stores
-            .get_workspace(parent_workspace_id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "The parent workspace does not exist.".to_owned())?;
-        let parent_folder = parent
-            .get("folderPath")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "The parent workspace has no folder.".to_owned())?;
-        let worktrees_root = self.paths.user_data.join("worktrees");
-        std::fs::create_dir_all(&worktrees_root).map_err(|e| e.to_string())?;
-        let target = worktrees_root.join(branch);
-        let out = Command::new("git")
-            .args(["-C", parent_folder, "worktree", "add", "-b", branch])
-            .arg(&target)
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
-        }
-        let head = Command::new("git")
-            .args(["-C", parent_folder, "rev-parse", "HEAD"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "HEAD".to_owned());
-        let id = self.env.ids.uuid();
-        let saved =
-            self.services.stores.add_folder_workspace(&id, &target, Some(branch), "full").map_err(|e| e.to_string())?;
-        let mut ws = saved.as_object().cloned().unwrap_or_default();
-        let mut mw = Object::new();
-        crate::worktree_delete::record_root_source(&self.services.stores, parent_workspace_id, &mut mw);
-        mw.insert("repositoryPath", Value::String(parent_folder.into()));
-        mw.insert("worktreePath", Value::String(target.to_string_lossy().into_owned().into()));
-        mw.insert("branch", Value::String(branch.into()));
-        mw.insert("createdFromHead", Value::String(head.into()));
-        ws.insert("managedWorktree", Value::Object(mw));
-        self.services.stores.save_workspace(&Value::Object(ws), None).map_err(|e| e.to_string())?;
-        self.reload_workspaces();
-        self.sync();
-        Ok((id, target))
-    }
-
-    /// Deletes a managed git worktree, draining running checks first (`git:deleteManagedWorktree`).
-    pub fn delete_managed_worktree(&mut self, worktree_id: &str, force: bool) -> Result<(), String> {
-        let ws = self
-            .services
-            .stores
-            .get_workspace(worktree_id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "The managed worktree does not exist.".to_owned())?;
-        let folder = ws
-            .get("folderPath")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "The managed worktree has no folder.".to_owned())?
-            .to_owned();
-        let parent_folder = ws
-            .get("managedWorktree")
-            .and_then(|mw| mw.get("repositoryPath"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-
-        // Always drain running checks before checking ignored files or mutating Git.
-        self.drain_checks_for_workspace(worktree_id)?;
-
-        if !force {
-            let status = Command::new("git")
-                .args(["-C", &folder, "status", "--ignored", "--porcelain"])
-                .output()
-                .map_err(|e| e.to_string())?;
-            let stdout = String::from_utf8_lossy(&status.stdout);
-            if stdout.lines().any(|line| line.starts_with("!! ")) {
-                return Err("This worktree contains ignored files that would be removed.".to_owned());
-            }
-        }
-        if let Some(parent_folder) = parent_folder {
-            let mut args = vec!["-C", parent_folder.as_str(), "worktree", "remove"];
-            if force {
-                args.push("--force");
-            }
-            args.push(&folder);
-            let out = Command::new("git").args(&args).output().map_err(|e| e.to_string())?;
-            if !out.status.success() {
-                return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
-            }
-        }
-        self.services.stores.remove_workspace(worktree_id).map_err(|e| e.to_string())?;
-        // `removeWorkspace`: the workspace's saved artifacts go with its record.
-        crate::artifacts_ui::remove_workspace_artifacts(&self.paths.user_data, worktree_id);
-        crate::worktree_delete::forget_worktree_rules(self, worktree_id);
-        self.reload_workspaces();
-        self.sync();
-        Ok(())
     }
 
     /// Withdraws any pending `ask_user_question` when the chat pane unmounts (e.g. navigating to Settings)

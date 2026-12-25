@@ -226,6 +226,12 @@ impl DesktopImages {
         self.services.as_ref().and_then(|services| Some((&services.handle, services.studio.as_ref()?)))
     }
 
+    /// The studio's services and the runtime they need, while the studio is on.
+    pub(crate) fn services(&self) -> Result<(Handle, CreateImagesRuntime), String> {
+        let (handle, studio) = self.studio().ok_or(UNAVAILABLE)?;
+        Ok((handle.clone(), studio.runtime.clone()))
+    }
+
     /// The `imageWorkflows` handlers with this document as the one that asks, while the studio is on.
     pub fn channels(&self) -> Option<(Handle, Arc<CreateImagesHandlers>, CreateImagesOwner)> {
         let (handle, studio) = self.studio()?;
@@ -782,7 +788,7 @@ fn lifecycle_guard(s: &App) -> LifecycleGuard {
     let design = &s.design_pane.shell.sync;
     guard.set(
         CloseGuardSurface::Editor,
-        GuardPatch { git_busy: Some(s.environment_ui.git_busy), ..held(s.environment_ui.file_dirty, false) },
+        GuardPatch { git_busy: Some(s.environment_ui.git_busy), ..held(!s.unsaved_files().is_empty(), false) },
     );
     guard.set(
         CloseGuardSurface::Images,
@@ -930,9 +936,7 @@ fn close_prompt(s: &App) -> Option<CloseGuardPrompt> {
             buttons: vec!["Keep Aiden Open"],
         }),
         Closing::Saving { .. } => Some(close_guard_saving_prompt(&sources, CloseGuardAction::Close)),
-        Closing::Discard(_) => {
-            Some(close_guard_discard_prompt(&sources, s.environment_ui.open_file.as_deref(), CloseGuardAction::Close))
-        }
+        Closing::Discard(_) => Some(close_guard_discard_prompt(&sources, &s.unsaved_files(), CloseGuardAction::Close)),
         Closing::Requests(_, in_flight) => {
             let prompt = image_run_quit_confirmation(*in_flight)?;
             Some(CloseGuardPrompt {
