@@ -147,6 +147,7 @@ Every `AGENTS.md` network and privacy rule applies unchanged before, during, and
      done
      ```
 
+   - A `.rust` file from an earlier return is replaced. Keep a copy first if you still want it.
    - The model then remembers the chat up to its first message on the Rust server. What was said later is still in the chat a person reads, and is gone only from what the model is told. Forking the chat on the npm server instead gives a new chat whose model knows every visible message, but no tool results.
    - A chat that began on the Rust server has no older file. The npm server lists and shows it; fork it there to go on.
    - Deleting a chat on the Rust server deletes its `.npm-backup` and `.rust` files too. The npm server doesn't know them: after deleting a chat there, delete them yourself.
