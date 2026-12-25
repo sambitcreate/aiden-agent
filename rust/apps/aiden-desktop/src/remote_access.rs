@@ -866,11 +866,10 @@ impl DesktopRemoteHost {
                 if self.config.platform == Platform::MacOs { LanPlatform::Darwin } else { LanPlatform::Other };
             let reader = || -> BoxFut<'static, Result<String, String>> {
                 Box::pin(async {
-                    let output = std::process::Command::new("/usr/sbin/scutil")
-                        .args(["--get", "LocalHostName"])
-                        .output()
-                        .map_err(|e| e.to_string())?;
-                    String::from_utf8(output.stdout).map_err(|e| e.to_string())
+                    let mut scutil = std::process::Command::new("/usr/sbin/scutil");
+                    scutil.args(["--get", "LocalHostName"]);
+                    aiden_core::run_bounded_command(&mut scutil, std::time::Duration::from_secs(2), 64 * 1024)
+                        .map_err(|_| "The computer's name could not be read.".to_owned())
                 })
             };
             runtime.block_on(lan_hostnames(platform, &unix_name, &reader))

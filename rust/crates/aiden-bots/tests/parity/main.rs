@@ -99,5 +99,8 @@ mod bot_workspace_chats_places;
 mod bot_workspace_chats_tool;
 mod browser_bot_profile;
 mod capability_support;
+mod listeners {
+    mod issues;
+}
 mod routine_replays;
 mod scheduled_bot_routines;

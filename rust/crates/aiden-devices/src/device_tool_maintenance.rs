@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use crate::device_toolchain::device_node_environment;
 
@@ -62,11 +62,15 @@ function pruneTools(root, specs, flat, keepPrevious) {
   return withToolMaintenance(root, () => {
     const scan = require('node:child_process').spawnSync('ps', ['-ax', '-o', 'command='], { encoding: 'utf8', timeout: 10000 });
     if (scan.status !== 0 || !scan.stdout) throw Error('Could not list running processes, so no helper versions were removed.');
+    const removing = '.removing-';
     const removed = [];
     for (const [name, required] of specs) {
       const parent = flat ? root : maintenancePath.join(root, name);
       let names;
       try { names = maintenanceFs.readdirSync(parent); } catch { continue; }
+      for (const item of names) {
+        if (item.startsWith(removing)) maintenanceFs.rmSync(maintenancePath.join(parent, item), { recursive: true, force: true });
+      }
       const completed = [];
       for (const item of names) {
         const version = flat ? (item.startsWith(name + '@') ? item.slice(name.length + 1) : '') : item;
@@ -84,7 +88,9 @@ function pruneTools(root, specs, flat, keepPrevious) {
         : undefined;
       for (const { version, directory } of completed) {
         if (version === required || version === previous || scan.stdout.includes(directory + maintenancePath.sep)) continue;
-        maintenanceFs.rmSync(directory, { recursive: true, force: true });
+        const aside = maintenancePath.join(parent, removing + maintenancePath.basename(directory));
+        maintenanceFs.renameSync(directory, aside);
+        maintenanceFs.rmSync(aside, { recursive: true, force: true });
         removed.push(name + '@' + version);
       }
     }
@@ -133,6 +139,11 @@ pub fn tool_maintenance_program(
     )
 }
 
+/// The script removes old helper versions; one that takes longer does not end. Main stops it after 60
+/// seconds. Stopped half-way, a version is already out of use under `.removing-`, and the next run
+/// deletes the rest of it.
+const NODE_SCRIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 pub fn run_node_script(node_path: &Path, script: &str) -> ToolMaintenanceResult {
     let mut env: HashMap<String, String> = HashMap::new();
     env.insert("PATH".to_string(), "/usr/bin:/bin:/usr/sbin:/sbin".to_string());
@@ -141,10 +152,9 @@ pub fn run_node_script(node_path: &Path, script: &str) -> ToolMaintenanceResult 
     cmd.args(["-e", script]);
     cmd.env_clear();
     cmd.envs(node_env);
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    match cmd.output() {
+    match aiden_core::bounded_output(&mut cmd, NODE_SCRIPT_TIMEOUT, 16 * 1024 * 1024) {
         Ok(out) => ToolMaintenanceResult {
-            code: out.status.code().unwrap_or(1),
+            code: out.status.map_or(124, |status| status.code().unwrap_or(1)),
             stdout: String::from_utf8_lossy(&out.stdout).to_string(),
             stderr: String::from_utf8_lossy(&out.stderr).to_string(),
         },

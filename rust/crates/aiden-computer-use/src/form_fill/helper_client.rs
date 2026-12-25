@@ -706,7 +706,8 @@ impl HelperSpawner for ProcessHelperSpawner {
             .stderr(std::process::Stdio::null());
         let mut child = {
             let _guard = runtime.enter();
-            tokio::process::Command::from(command).spawn().map_err(|e| e.to_string())?
+            let mut command = tokio::process::Command::from(command);
+            aiden_core::spawn_lock::with_spawn_lock(|| command.spawn()).map_err(|e| e.to_string())?
         };
         let stdin = child.stdin.take().map(|pipe| pipe.into_owned_fd()).transpose().map_err(|e| e.to_string())?;
         let stdin = stdin.map(std::process::ChildStdin::from);

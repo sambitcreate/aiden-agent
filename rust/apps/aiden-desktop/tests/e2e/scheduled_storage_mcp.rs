@@ -6,6 +6,7 @@
 use aiden_core::Clock as _;
 use aiden_e2e::{AppHarness, Options};
 use aiden_feature_scheduled::{ScheduledSettingsHost, ScheduledViewHost};
+use aiden_worktrees::git_remover::remove_directory;
 
 use crate::terminal::hosting::{app_executable, is_running, open_terminal, show_workspace};
 
@@ -69,32 +70,40 @@ fn git(cwd: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-/// A managed worktree under `<profile>/worktrees/<name>` on branch `aiden/<name>`, saved as a
-/// workspace the way New worktree saves one (`managedWorktree`).
+/// A worktree Aiden made on branch `aiden/<name>`, saved as a workspace the way New worktree saves
+/// one. Clean-up deletes it through the worktree service (`storage-usage-main.ts:88`), which refuses a
+/// folder without Aiden's own marks (`git.ts`, "no verifiable Aiden ownership marker").
 fn seed_managed_worktree(app: &mut AppHarness, repo: &std::path::Path, name: &str) -> (String, std::path::PathBuf) {
-    let path = app.paths().user_data.join("worktrees").join(name);
-    std::fs::create_dir_all(path.parent().expect("worktrees root")).expect("create worktrees root");
+    let root = app.paths().user_data.join("worktrees");
+    std::fs::create_dir_all(&root).expect("create worktrees root");
     let branch = format!("aiden/{name}");
-    git(repo, &["worktree", "add", "-b", &branch, &path.to_string_lossy(), "main"]);
-    let head = git(&path, &["rev-parse", "HEAD"]);
+    let made = app
+        .state()
+        .services
+        .git
+        .create_managed_worktree(repo, &root, &branch, None)
+        .unwrap_or_else(|error| panic!("create {name}: {}", error.message));
     let id = format!("storage-worktree-{name}");
-    let folder = path.to_string_lossy().into_owned();
-    let repository = repo.to_string_lossy().into_owned();
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
     let workspace = aiden_json::json!({
         "id": id.as_str(),
         "name": name,
-        "folderPath": folder.as_str(),
+        "folderPath": text(&made.workspace_path),
         "permission": "full",
         "createdAt": app.state().now() as f64,
         "managedWorktree": {
-            "repositoryPath": repository.as_str(),
-            "worktreePath": folder.as_str(),
+            "repositoryPath": text(&made.repository_path),
+            "worktreePath": text(&made.path),
             "branch": branch.as_str(),
-            "createdFromHead": head.as_str(),
+            "createdFromHead": made.created_from_head.as_str(),
+            "worktreeGitDir": text(&made.worktree_git_dir),
+            "ownershipToken": made.ownership_token.as_str(),
+            "worktreeDevice": made.worktree_device as f64,
+            "worktreeInode": made.worktree_inode as f64,
         },
     });
     app.state().services.stores.save_workspace(&workspace, None).expect("save the worktree workspace");
-    (id, path)
+    (id, made.path)
 }
 
 fn chat_ids(app: &AppHarness) -> Vec<String> {
@@ -158,6 +167,94 @@ fn storage_keeps_every_worktree_while_terminals_may_still_arrive() {
     open_storage(&mut app);
     app.wait_until("the reason it is kept", |a| a.has_text_containing("A terminal is open in it"));
     assert!(app.button("Remove maybe-in-use").is_none(), "it cannot be removed");
+}
+
+/// Aiden's own Git, with `remove` in place of what takes a worktree's folder away.
+fn remove_directories_with(
+    app: &mut AppHarness,
+    remove: impl Fn(&aiden_git::managed::RemovalRequest<'_>) -> Result<(), aiden_git::managed::ManagedRemoverError>
+    + Send
+    + Sync
+    + 'static,
+) {
+    app.h.update(|s, _| {
+        let git = aiden_desktop::workspace_folder::git_service_from_env(&s.env);
+        s.services.git = std::sync::Arc::new(git.with_worktree_directory_remover(std::sync::Arc::new(remove)));
+    });
+}
+
+/// rust-only: a large worktree takes its time to go. In main the window is another process
+/// (`storage-usage-main.ts:88`), so the person goes on meanwhile.
+#[test]
+fn the_window_goes_on_while_storage_removes_a_worktree() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut app = AppHarness::launch(Options::default().with_workspace("Website"));
+    app.finish_lm_studio_onboarding();
+    let repo = pushed_repository(&app);
+    let (id, folder) = seed_managed_worktree(&mut app, &repo, "large");
+    app.h.update(|s, _| s.reload_workspaces());
+    app.clock.advance(20 * 24 * 60 * 60 * 1_000);
+    open_storage(&mut app);
+    app.wait_until("the idle worktree", |a| a.button("Remove large").is_some());
+    app.click_button("Remove large");
+    app.wait_until("the review", |a| a.starting_with("button", "Remove 1 \u{b7} ").is_some());
+    let removing = std::sync::Arc::new(AtomicBool::new(false));
+    let (go_on, held) = std::sync::mpsc::channel::<()>();
+    let (began, held) = (std::sync::Arc::clone(&removing), std::sync::Mutex::new(held));
+    remove_directories_with(&mut app, move |request| {
+        began.store(true, Ordering::SeqCst);
+        // A window that waits for this fails its test instead of hanging it.
+        drop(held.lock().expect("the gate").recv_timeout(std::time::Duration::from_secs(20)));
+        remove_directory(request)
+    });
+    app.click_starting("button", "Remove 1 \u{b7} ");
+    app.wait_until("the removal", |_| removing.load(Ordering::SeqCst));
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Providers);
+    let known = |app: &AppHarness| app.state().services.stores.get_workspace(&id).expect("workspaces").is_some();
+    assert!(known(&app), "it is still being removed while the person looks at another page");
+    go_on.send(()).expect("the removal goes on");
+    app.wait_until("the worktree to go", |app| !known(app) && !folder.exists());
+}
+
+/// rust-only: a clean-up that stops half-way (a quit, a crash, a stuck disk) is finished at the next
+/// launch, as the sidebar's own delete is: no half-deleted folder and no project without files stay.
+#[test]
+fn a_storage_removal_stopped_half_way_is_finished_at_the_next_launch() {
+    use aiden_worktrees::remover::native::{PauseAction, with_pauses};
+    let mut app = AppHarness::launch(Options::default().with_workspace("Website"));
+    app.finish_lm_studio_onboarding();
+    let repo = pushed_repository(&app);
+    std::fs::write(repo.join("SECOND.md"), "second\n").expect("second file");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "second"]);
+    git(&repo, &["push"]);
+    let (id, folder) = seed_managed_worktree(&mut app, &repo, "stopped");
+    app.h.update(|s, _| s.reload_workspaces());
+    app.clock.advance(20 * 24 * 60 * 60 * 1_000);
+    open_storage(&mut app);
+    app.wait_until("the idle worktree", |a| a.button("Remove stopped").is_some());
+    app.click_button("Remove stopped");
+    app.wait_until("the review", |a| a.starting_with("button", "Remove 1 \u{b7} ").is_some());
+    remove_directories_with(&mut app, |request| {
+        let stop_after_the_first = |pause: &str, entry: &str| match (pause, entry) {
+            ("AIDEN_REMOVER_TEST_PAUSE_AFTER_UNLINK", "README.md") => PauseAction::Kill,
+            _ => PauseAction::Continue,
+        };
+        with_pauses(stop_after_the_first, || remove_directory(request))
+    });
+    app.click_starting("button", "Remove 1 \u{b7} ");
+    app.wait_until("the outcome", |a| a.has_text_containing("It remains quarantined for retry."));
+    let known = |app: &AppHarness| app.state().services.stores.get_workspace(&id).expect("workspaces").is_some();
+    assert!(known(&app), "the worktree is still known, so the deletion can be finished");
+    let left = || -> Vec<String> {
+        let entries = std::fs::read_dir(folder.parent().expect("its parent")).expect("worktrees").flatten();
+        entries.map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
+    };
+    assert!(left().iter().any(|name| name.starts_with(".aiden-")), "{:?}", left());
+
+    let app = app.relaunch();
+    assert!(!known(&app), "{:?}", left());
+    assert_eq!(left(), Vec::<String>::new());
 }
 
 /// What an app leaves when it restarts for an update, with a helper that does not answer.

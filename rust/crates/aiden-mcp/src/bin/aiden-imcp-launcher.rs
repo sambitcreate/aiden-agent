@@ -16,6 +16,7 @@
 //! Deviation from Swift: the launcher cannot attach a `LaunchCodeRequirement` to the exec (that
 //! needs Foundation), so a replacement between the check and the exec is caught only by the check.
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -43,7 +44,7 @@ fn satisfies(path: &Path, identifier: &str) -> bool {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .status_locked()
         .is_ok_and(|status| status.success())
 }
 

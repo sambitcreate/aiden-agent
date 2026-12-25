@@ -17,7 +17,6 @@ use aiden_schedule::connector_trigger::{
     ConnectorWatchBinding, ConnectorWatchConnection, ConnectorWatchItem, ConnectorWatchToolAuthority,
     TaskConnectorPorts, TaskConnectorSource, TaskConnectorTriggers, connector_trigger_for_save, save_connector_task,
 };
-use aiden_schedule::link_listener::LinkListener;
 use aiden_schedule::link_trigger::{LinkAdmission, link_filters_match, signature_matches};
 use aiden_schedule::script::{ScriptLookupInput, assert_scheduled_script_binding, bind_scheduled_script};
 use aiden_schedule::tool::{ToolMcpServer, ToolMcpServerDetails};

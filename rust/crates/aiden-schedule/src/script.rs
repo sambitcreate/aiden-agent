@@ -11,6 +11,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::watch;
@@ -554,7 +555,7 @@ fn os_send_group_signal(pgid: u32, sig: &str) -> bool {
         .arg(format!("-{pgid}"))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .status_locked()
         .is_ok_and(|s| s.success())
 }
 
@@ -682,7 +683,8 @@ pub async fn run_scheduled_script(
         cmd.process_group(0);
     }
 
-    let mut child = cmd.spawn().map_err(|e| format!("Failed to start scheduled script {program}: {e}"))?;
+    let mut child = aiden_core::spawn_lock::with_spawn_lock(|| cmd.spawn())
+        .map_err(|e| format!("Failed to start scheduled script {program}: {e}"))?;
     let pgid = child.id().unwrap_or(0);
 
     let stdout_pipe = child.stdout.take();

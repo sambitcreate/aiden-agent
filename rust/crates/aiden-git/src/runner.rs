@@ -9,6 +9,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use aiden_core::Clock;
+use aiden_core::spawn_lock::SpawnLocked as _;
 
 use crate::cancel::{CancelToken, cancelled};
 use crate::env::Environment;
@@ -115,7 +116,7 @@ fn signal_group(pgid: u32, signal: &str) -> bool {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .status_locked()
         .is_ok_and(|status| status.success())
 }
 

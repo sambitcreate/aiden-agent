@@ -6,7 +6,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::time::Duration;
 
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 
 const CONNECT_WAIT_MS: u64 = 250;
 
@@ -35,7 +35,7 @@ async fn answers(addr: SocketAddr) -> bool {
 }
 
 async fn listen_once(ip: std::net::IpAddr, port: u16) -> Option<u16> {
-    let listener = TcpListener::bind(SocketAddr::new(ip, port)).await.ok()?;
+    let listener = aiden_core::spawn_lock::bind_nonblocking(SocketAddr::new(ip, port)).ok()?;
     let bound = listener.local_addr().ok()?.port();
     drop(listener);
     Some(bound)

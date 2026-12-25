@@ -896,7 +896,7 @@ fn spawn_avahi(
     for (k, v) in env.iter() {
         cmd.env(k, v);
     }
-    cmd.spawn()
+    aiden_core::spawn_lock::with_spawn_lock(|| cmd.spawn())
 }
 
 impl BonjourPublisher for CliBonjourPublisher {
@@ -1292,13 +1292,9 @@ pub async fn clean_up_retired_insights(agent_dir: &Path) {
 
 /// Reads the macOS Bonjour local hostname via `scutil --get LocalHostName` (2 s timeout).
 async fn read_macos_local_hostname() -> Result<String, String> {
-    let run = TokioCommand::new("scutil")
-        .args(["--get", "LocalHostName"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output();
-    let output = timeout(Duration::from_secs(2), run)
+    let mut scutil = TokioCommand::new("scutil");
+    scutil.args(["--get", "LocalHostName"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let output = timeout(Duration::from_secs(2), aiden_core::spawn_lock::with_spawn_lock(|| scutil.output()))
         .await
         .map_err(|_| "scutil timed out".to_owned())?
         .map_err(|e| format!("scutil failed: {e}"))?;
@@ -6701,7 +6697,7 @@ async fn serve_owned(
         {
             drop(fs::remove_file(&socket_path));
         }
-        let listener = UnixListener::bind(&socket_path)
+        let listener = aiden_core::spawn_lock::with_spawn_lock(|| UnixListener::bind(&socket_path))
             .map_err(|err| format!("Cannot bind control socket {}: {err}", socket_path.display()))?;
         socket_bound = true;
         fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600))

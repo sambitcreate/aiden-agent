@@ -727,10 +727,7 @@ impl RemoteAccessService {
         };
         let _live = self.queue().await;
         (settings.save)(accept).await.map_err(AccessError::msg)?;
-        *lock(&self.inner.accept_pairing_requests) = Some(accept);
-        if !accept && let Some(requests) = lock(&self.inner.pairing_requests).clone() {
-            requests.cancel_open();
-        }
+        self.sync_accept_pairing_requests(accept);
         if let Some(notify) = &settings.notify_changed {
             notify();
         }
@@ -739,12 +736,16 @@ impl RemoteAccessService {
 
     /// `listPairingRequests()`: promises waiting for a decision, oldest first.
     pub fn list_pairing_requests(&self) -> Vec<PairingRequestPrompt> {
-        lock(&self.inner.pairing_requests).as_ref().map_or_else(Vec::new, |requests| requests.list())
+        // Listing closes a request that is due, and the host then lists again: hold no lock.
+        let requests = lock(&self.inner.pairing_requests).clone();
+        requests.map_or_else(Vec::new, |requests| requests.list())
     }
 
     /// Cancel every open connection request (the setting was turned off).
     pub fn cancel_open_pairing_requests(&self) {
-        if let Some(requests) = lock(&self.inner.pairing_requests).clone() {
+        // Each closed request calls the host, which lists again on this thread: hold no lock.
+        let requests = lock(&self.inner.pairing_requests).clone();
+        if let Some(requests) = requests {
             requests.cancel_open();
         }
     }
@@ -862,12 +863,9 @@ impl RemoteAccessService {
             let weak = Arc::downgrade(&self.inner);
             Arc::new(move || {
                 let Some(inner) = weak.upgrade() else { return };
-                if let Some(requests) = lock(&inner.pairing_requests).clone() {
-                    requests.cancel_open();
-                }
-                if let Some(settings) = lock(&inner.pairing_request_settings).as_ref()
-                    && let Some(notify) = &settings.notify_pairing_changed
-                {
+                let settings = lock(&inner.pairing_request_settings).clone();
+                RemoteAccessService { inner }.cancel_open_pairing_requests();
+                if let Some(notify) = settings.and_then(|settings| settings.notify_pairing_changed) {
                     notify();
                 }
             }) as Arc<dyn Fn() + Send + Sync>
