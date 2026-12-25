@@ -106,7 +106,7 @@ rust/crates/aiden-bots/tests/parity/bot_issues_service.rs 1522
 rust/crates/aiden-bots/tests/parity/bot_messages_courier.rs 2322
 rust/crates/aiden-bots/tests/parity/bot_plans_plans.rs 1536
 rust/crates/aiden-bots/tests/parity/scheduled_bot_routines.rs 3117
-rust/crates/aiden-browser/src/engine.rs 5433
+rust/crates/aiden-browser/src/engine.rs 5434
 rust/crates/aiden-browser/src/files.rs 2001
 rust/crates/aiden-chat-orchestration/src/background_jobs.rs 1968
 rust/crates/aiden-chat-orchestration/src/generation/context.rs 1921
