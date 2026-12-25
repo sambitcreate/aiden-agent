@@ -6,14 +6,19 @@
 //! - [`commit`]: applying an approved card;
 //! - [`card`]: the cards and their answers;
 //! - [`remote`]: the cards on paired phones;
+//! - [`review`]: what an approval card for one of them says, and holds the call to;
+//! - [`turn`]: what one turn refuses, and what its cards pinned;
 //! - [`window`]: how a worker reaches the window.
 
 mod card;
 mod commit;
 mod host;
+mod pins;
 mod ports;
 mod remote;
+mod review;
 mod tools;
+mod turn;
 mod window;
 
 #[cfg(test)]
@@ -32,19 +37,20 @@ use aiden_remote_host::progress_events::ChatProgressEvents;
 use crate::app::App;
 use commit::Approved;
 use host::Host;
-use ports::GitPins;
+use review::ToolReviews;
 
 pub use card::{AppProposalsUi, proposal_cards, sign_in_finished};
-pub use ports::git_approval;
 pub use remote::{RemoteCards, controls_enabled};
-pub use tools::{AppToolsTurn, DESKTOP_ONLY_TOOL_NAMES, build_app_tools};
+pub use review::{app_tool_approval, start_tool_review};
+pub use tools::{AppToolsTurn, build_app_tools};
+pub use turn::DESKTOP_ONLY_TOOL_NAMES;
 pub use window::{Window, WindowTask};
 
 /// The app's one proposal service and what its tools and commits run through.
 pub struct DesktopAppProposals {
     pub service: Arc<AppProposalService>,
     host: Arc<Host>,
-    pins: Arc<GitPins>,
+    reviews: Arc<ToolReviews>,
     /// The cards each chat's running reply has shown, until its message is saved.
     shown: Mutex<HashMap<String, Vec<ProposalRef>>>,
 }
@@ -85,8 +91,14 @@ impl DesktopAppProposals {
             let window = host.window.clone();
             service.register(kind, Arc::new(move |context| commit_on(&window, kind, context)));
         }
-        let pins = GitPins::open(Arc::clone(&s.services.git), &s.services.chat_workspaces);
-        Self { service, host, pins, shown: Mutex::default() }
+        let git = Arc::clone(&s.services.git);
+        let reviews = ToolReviews::open(git, host.window.clone(), &s.services.chat_workspaces);
+        Self { service, host, reviews, shown: Mutex::default() }
+    }
+
+    /// Why `chat_id`'s running turn cannot run `tool_name`, though it declares it.
+    pub fn turn_refusal(&self, chat_id: &str, tool_name: &str) -> Option<String> {
+        self.reviews.turn(chat_id)?.refusal(tool_name)
     }
 
     fn lock_shown(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<ProposalRef>>> {

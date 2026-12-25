@@ -301,12 +301,13 @@ async fn workspace_browser_access_overrides_global_defaults_and_inherit_follows_
     rejects(h.call("browser_snapshot", json!({ "includeImage": false })).await, "disabled");
 }
 
+// v0.74 renamed it to 15 operations and added `browser_close` (browser-tools.test.ts:157).
 /// ts: exposes the complete 14-operation reference browser surface
 #[test]
-fn exposes_the_complete_14_operation_reference_browser_surface() {
+fn exposes_the_complete_15_operation_reference_browser_surface() {
     let h = harness(HarnessOptions::default());
     assert_eq!(h.tools.iter().map(|t| t.name()).collect::<Vec<_>>(), BROWSER_TOOL_NAMES.to_vec());
-    assert_eq!(h.tools.len(), 14);
+    assert_eq!(h.tools.len(), 15);
     for tool in &h.tools {
         assert_eq!(tool.parameters().get("additionalProperties"), Some(&Value::Bool(false)));
     }
@@ -341,6 +342,7 @@ async fn a_bot_s_browser_has_no_page_scripts_or_recording_and_opens_web_pages_on
         vec![
             "browser_status",
             "browser_open",
+            "browser_close",
             "browser_navigate",
             "browser_resize",
             "browser_set_appearance",
@@ -798,4 +800,51 @@ async fn stopping_a_recording_gives_the_model_the_saved_file_and_the_step_only_a
         async move { Ok(BrowserToolCommandResult { recording, ..BrowserToolCommandResult::state(state) }) }
     });
     assert_eq!(browser.call("browser_recording_stop", json!({})).await.unwrap().details, None);
+}
+
+/// A port whose `close` drops the tab and shows the next one, as the app does.
+fn closing_harness() -> Harness {
+    let browser = harness(HarnessOptions::default());
+    let port = Arc::clone(&browser.port);
+    browser.set_handler(move |command, _| {
+        let mut state = port.state();
+        let mut opened = None;
+        if command["action"] == "create" {
+            state.tabs.push(tab("created"));
+            opened = Some("created".to_owned());
+        } else if command["action"] == "close" {
+            state.tabs.retain(|tab| command["tabId"] != tab.id.as_str());
+            state.active_tab_id = state.tabs.first().map(|tab| tab.id.clone());
+        }
+        *port.state.lock().unwrap() = Some(state.clone());
+        async move { Ok(BrowserToolCommandResult { tab_id: opened, ..BrowserToolCommandResult::state(state) }) }
+    });
+    browser
+}
+
+/// port: "browser_close closes the selected or targeted tab and clears selection cleanly"
+#[tokio::test]
+async fn closing_a_named_tab_answers_with_what_is_left() {
+    let browser = closing_harness();
+    let closed = browser.call("browser_close", json!({ "tabId": "first" })).await.unwrap();
+    assert_eq!(
+        output(&closed),
+        json!({ "closed": true, "tabId": "first", "activeTabId": "second", "remainingTabs": 1 })
+    );
+}
+
+/// port: "browser_close needs a tabId for a tab the tools did not open"
+#[tokio::test]
+async fn without_a_tab_id_only_the_tab_the_tools_opened_closes() {
+    let browser = closing_harness();
+    rejects(browser.call("browser_close", json!({})).await, "Pass tabId");
+    assert_eq!(browser.calls().len(), 0);
+    browser.call("browser_open", json!({ "reuseExistingTab": false })).await.unwrap();
+    browser.call("browser_close", json!({})).await.unwrap();
+    assert_eq!(
+        browser.calls().iter().map(|call| call["action"].clone()).collect::<Vec<_>>(),
+        [json!("create"), json!("close")]
+    );
+    // Never the person's next tab.
+    rejects(browser.call("browser_close", json!({})).await, "No current browser tab");
 }

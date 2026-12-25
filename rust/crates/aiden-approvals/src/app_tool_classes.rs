@@ -1,7 +1,8 @@
 //! Which calls of the tools that operate Aiden itself wait for the person
 //! (the `…RequiresApproval` classifiers in `git-manage-tool.ts`,
-//! `github/pull-request-tool.ts`, `chat-manage-tool.ts`, `mcp-manage-tool.ts`
-//! and `bot-bridge-tool.ts`).
+//! `github/pull-request-tool.ts`, `chat-manage-tool.ts`, `mcp-manage-tool.ts`,
+//! `bot-bridge-tool.ts`, `terminal-panel-tool.ts`, `voice-control-tool.ts` and
+//! `aiden-utility-tools.ts`).
 
 use aiden_json::Value;
 
@@ -15,6 +16,12 @@ pub const AIDEN_MANAGE_CHATS_TOOL_NAME: &str = "aiden_manage_chats";
 pub const AIDEN_MANAGE_MCP_TOOL_NAME: &str = "aiden_manage_mcp";
 /// `aiden_bots`.
 pub const AIDEN_BOTS_TOOL_NAME: &str = "aiden_bots";
+/// `terminal_panel`.
+pub const TERMINAL_PANEL_TOOL_NAME: &str = "terminal_panel";
+/// `aiden_voice`.
+pub const AIDEN_VOICE_TOOL_NAME: &str = "aiden_voice";
+/// `create_images_studio`.
+pub const CREATE_IMAGES_STUDIO_TOOL_NAME: &str = "create_images_studio";
 
 /// How a call that changes something is approved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +56,11 @@ pub fn app_tool_approval(tool_name: &str, args: &Value) -> Option<AppToolApprova
         // A test signs in with the server's saved credentials.
         (AIDEN_MANAGE_MCP_TOOL_NAME, "test") => Some(Explicit),
         (AIDEN_BOTS_TOOL_NAME, "message" | "resume") => Some(Explicit),
+        // A terminal's output can hold secrets, and typing into one runs commands.
+        (TERMINAL_PANEL_TOOL_NAME, "open" | "read" | "send" | "close") => Some(Mutate),
+        (AIDEN_VOICE_TOOL_NAME, "search_dictation_history") => Some(Mutate),
+        // Image requests are paid.
+        (CREATE_IMAGES_STUDIO_TOOL_NAME, "run_workflow") => Some(Explicit),
         _ => None,
     }
 }

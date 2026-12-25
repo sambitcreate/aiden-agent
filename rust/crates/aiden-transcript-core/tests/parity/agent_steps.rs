@@ -79,6 +79,8 @@ fn all_browser_actions_have_readable_activity_labels() {
         ["browser", "Loading browser tools", "Loaded browser tools"],
         ["browser_status", "Checking browser", "Checked browser"],
         ["browser_open", "Opening browser", "Opened browser"],
+        // rust-only: main has no words for it (agent-steps.ts).
+        ["browser_close", "Closing browser tab", "Closed browser tab"],
         ["browser_navigate", "Navigating browser", "Navigated browser"],
         ["browser_resize", "Resizing browser", "Resized browser"],
         ["browser_set_appearance", "Setting browser appearance", "Set browser appearance"],
