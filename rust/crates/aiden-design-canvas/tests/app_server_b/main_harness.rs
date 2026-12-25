@@ -202,6 +202,8 @@ pub struct FakeJobs {
     pub full: AtomicBool,
     pub procs: Mutex<HashMap<u32, FakeProc>>,
     pub root_fails: Mutex<RootFailMode>,
+    /// The socket read does not come back.
+    pub sockets_hang: AtomicBool,
     pub order: Arc<Mutex<Vec<String>>>,
     listeners: Arc<Mutex<Vec<(u64, JobChangeCb)>>>,
     next_listener: AtomicUsize,
@@ -230,6 +232,7 @@ impl FakeJobs {
             full: AtomicBool::new(false),
             procs: Mutex::new(procs),
             root_fails: Mutex::new(RootFailMode::None),
+            sockets_hang: AtomicBool::new(false),
             order,
             listeners: Arc::new(Mutex::new(Vec::new())),
             next_listener: AtomicUsize::new(1),
@@ -352,6 +355,9 @@ impl DesignAppJobs for FakeJobs {
         roots: BTreeMap<String, u32>,
     ) -> BoxFuture<'static, BTreeMap<String, JobSockets>> {
         self.socket_calls.lock().unwrap().push(job_ids.clone());
+        if self.sockets_hang.load(Ordering::Relaxed) {
+            return Box::pin(std::future::pending());
+        }
         let mut answers = BTreeMap::new();
         {
             let sock_map = self.sockets.lock().unwrap();

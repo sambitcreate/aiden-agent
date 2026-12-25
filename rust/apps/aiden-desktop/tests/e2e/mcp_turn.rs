@@ -305,7 +305,7 @@ fn a_relaunched_app_shows_kept_tools_before_the_connector_is_up_and_a_chat_can_c
         command: Some("/bin/sh".to_owned()),
         args: vec![
             "-c".to_owned(),
-            r#"echo start >> "$1"; while [ ! -e "$3" ]; do sleep 0.05; done; exec "$2""#.to_owned(),
+            r#"echo start >> "$1"; while [ ! -e "$3" ] && [ -e "$1" ]; do sleep 0.05; done; exec "$2""#.to_owned(),
             "sh".to_owned(),
             starts.to_string_lossy().into_owned(),
             bin.to_string_lossy().into_owned(),

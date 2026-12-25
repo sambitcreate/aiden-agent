@@ -1242,7 +1242,7 @@ async fn a_cancelled_clone_settles_only_after_git_helpers_that_ignore_sigterm_ar
     std::fs::write(
         &slow_git,
         format!(
-            "#!/bin/sh\nsh -c 'trap \"\" TERM; echo $$ > \"{}\"; while :; do sleep 0.05; done' >/dev/null 2>&1 &\nwait\n",
+            "#!/bin/sh\nsh -c 'trap \"\" TERM; echo $$ > \"{0}\"; while [ -e \"{0}\" ]; do sleep 0.05; done' >/dev/null 2>&1 &\nwait\n",
             helper_pid_file.display()
         ),
     )

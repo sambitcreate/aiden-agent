@@ -559,9 +559,9 @@ async fn chatty_server_survives_idle_timer_until_hard_cap() {
     let began = tokio::time::Instant::now();
     let status = h.start(None).await;
     let took = began.elapsed();
-    match status.problem {
+    match &status.problem {
         Some(DesignAppProblem::NotReady { tail }) => assert!(tail.contains("compiling")),
-        other => panic!("expected NotReady, got {other:?}"),
+        _ => panic!("expected NotReady, got after {} ms {status:?}", took.as_millis()),
     }
     assert!(took >= Duration::from_millis(7_500), "stopped after {} ms, before hard cap", took.as_millis());
     h.cleanup().await;
