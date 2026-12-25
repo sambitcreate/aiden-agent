@@ -471,6 +471,29 @@ pub fn change_folder_to(s: &mut App, workspace_id: &str, folder: &Path) {
     s.sync();
 }
 
+/// The unsent message on its way to a new chat. The old chat keeps its own draft, so the new one
+/// gets a message box of its own that remembers who wrote the text.
+struct UnsentDraft {
+    text: String,
+    typed: bool,
+    attachments: Vec<aiden_protocol::Attachment>,
+}
+
+impl UnsentDraft {
+    fn of(s: &App) -> Self {
+        Self {
+            text: s.composer.edit.text.clone(),
+            typed: s.composer.is_typed(),
+            attachments: s.composer.attachments.clone(),
+        }
+    }
+
+    fn put_in(self, s: &mut App) {
+        s.composer.put_back(&self.text, self.typed);
+        s.composer.attachments = self.attachments;
+    }
+}
+
 /// "Continue in a new chat" menu item action: forks the current chat's messages into
 /// `dest_workspace_id` and carries over the unsent composer draft + attachments.
 pub fn continue_in_new_chat(s: &mut App, dest_workspace_id: &str, tx: &mut Tx) {
@@ -478,9 +501,7 @@ pub fn continue_in_new_chat(s: &mut App, dest_workspace_id: &str, tx: &mut Tx) {
     let Some(source_chat_id) = s.open_chat_id().map(str::to_owned) else {
         return;
     };
-    // Preserve unsent draft text and attachments.
-    let unsent = s.composer.edit.clone();
-    let unsent_attachments = s.composer.attachments.clone();
+    let unsent = UnsentDraft::of(s);
 
     let source_doc = match s.services.chats.get(&source_chat_id) {
         Ok(Some(doc)) => doc,
@@ -550,8 +571,7 @@ pub fn continue_in_new_chat(s: &mut App, dest_workspace_id: &str, tx: &mut Tx) {
     s.reload_chats();
     s.navigate(Route::Chat { chat_id: new_chat_id });
     // Carry over the unsent message and its attachments to the new chat's composer.
-    s.composer.edit = unsent;
-    s.composer.attachments = unsent_attachments;
+    unsent.put_in(s);
     s.sync();
     tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
 }
@@ -559,8 +579,7 @@ pub fn continue_in_new_chat(s: &mut App, dest_workspace_id: &str, tx: &mut Tx) {
 /// "New chat in main checkout" button action: opens a fresh draft in `main_workspace_id` with
 /// the unsent message, running in the main checkout (not a new worktree).
 pub fn new_chat_in_main_checkout(s: &mut App, main_workspace_id: &str, tx: &mut Tx) {
-    let unsent = s.composer.edit.clone();
-    let unsent_attachments = s.composer.attachments.clone();
+    let unsent = UnsentDraft::of(s);
     s.workspace_folder.missing = None;
     s.workspace_folder.continue_menu = None;
     s.workspace_folder.draft_worktree_mode = false;
@@ -571,8 +590,7 @@ pub fn new_chat_in_main_checkout(s: &mut App, main_workspace_id: &str, tx: &mut 
     if let Err(error) = s.set_draft_git_mode(aiden_shell_core::drafts::git_memory::ChatDraftGitMode::Checkout) {
         s.toast_error_now(&error.to_string(), None);
     }
-    s.composer.edit = unsent;
-    s.composer.attachments = unsent_attachments;
+    unsent.put_in(s);
     s.sync();
     tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
 }

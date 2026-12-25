@@ -88,7 +88,7 @@ Commands like `/goal` and `/until` act on the computer, and `/until` runs a shel
 - Prompts from the prompt history and from **Edit in fork** are words, because the chat does not record who wrote them. One that Send would run as a command is shown as a quote (`> /goal ...`). What an app or a visual stages is quoted whenever its first word begins with `/` and is not a path.
 - A Bot chat's command list follows the same rule.
 
-The record is `TypedText` in `rust/crates/aiden-ui/src/typed_text.rs`. It is closed by default: code that writes to a message box and says nothing makes the text words. Drafts are kept in memory only, so a restart leaves none.
+The record is `TypedText` in `rust/crates/aiden-ui/src/typed_text.rs`. It is closed by default: code that writes to a message box and says nothing makes the text words. A draft that goes on in another chat's box is copied with its authorship and gets a record of its own, so what the person does in one box says nothing about the other. A deletion leaves the text the person's only when the record describes the text the box held just before it. Drafts are kept in memory only, so a restart leaves none.
 
 ## Desktop question countdown
 

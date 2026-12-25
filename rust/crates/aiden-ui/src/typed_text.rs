@@ -5,7 +5,8 @@
 //! The rule is closed by default. A box counts as typed only while it holds exactly what the person
 //! last left in it, so code that writes to a box and says nothing makes its text somebody else's.
 //! The record follows the [`TextEdit`] itself: a box put aside for another chat and taken out again
-//! is still the same one.
+//! is still the same one. A clone counts as the same box too, so a draft that goes on in a second
+//! box gets a [`TextEdit`] of its own.
 
 use std::collections::HashSet;
 use std::hash::{BuildHasher as _, RandomState};
@@ -37,6 +38,24 @@ fn blank(edit: &TextEdit) -> bool {
     edit.text.trim().is_empty()
 }
 
+/// Whether `edit` held the text of `left` until its last change, which `cause` brought. It did not
+/// when other code wrote to it since, or when `left` is a clone that went its own way.
+fn held(edit: &TextEdit, left: &TextEdit, cause: Option<InputCause>) -> bool {
+    match edit.last_edit().filter(|last| last.new_hash == edit.text_fingerprint().1) {
+        Some(last) => last.prev_hash == left.text_fingerprint().1,
+        // Several places changed at once, as when a selection is dragged elsewhere.
+        None => {
+            let mut before = edit.clone();
+            if cause == Some(InputCause::Undo) {
+                before.redo();
+            } else {
+                before.undo();
+            }
+            before.text == left.text
+        }
+    }
+}
+
 impl TypedText {
     /// Whether the person wrote what `edit` holds. A blank box holds nobody's words.
     #[must_use]
@@ -53,15 +72,10 @@ impl TypedText {
     pub fn changed(&mut self, edit: &TextEdit, cause: Option<InputCause>, by_person: bool) {
         let hash = self.hasher.hash_one(&edit.text);
         let known = self.boxes.iter().position(|known| known.left.same_model(edit)).map(|at| self.boxes.remove(at));
-        let (before, mut texts) = match known {
-            Some(known) => (known.typed, known.texts),
-            // The first change of a box somebody else filled, or of an empty one.
-            None => {
-                let mut start = edit.clone();
-                start.undo();
-                (blank(&start), HashSet::new())
-            }
-        };
+        // Without a record of the text before this change, that text is somebody else's.
+        let (before, mut texts) = known
+            .filter(|known| held(edit, &known.left, cause))
+            .map_or_else(Default::default, |known| (known.typed, known.texts));
         let typed = blank(edit)
             || by_person
                 && match cause {
@@ -202,6 +216,69 @@ mod tests {
 
         record.keep(&replaced);
         assert!(record.is_typed(&replaced), "unless the app says that they are");
+    }
+
+    fn delete(record: &mut TypedText, edit: &mut TextEdit, range: (usize, usize), cause: InputCause) {
+        edit.set_selection(range.0, range.1);
+        edit.insert("");
+        record.changed(edit, Some(cause), true);
+    }
+
+    #[test]
+    fn a_change_of_one_clone_says_nothing_about_the_other() {
+        for cause in [InputCause::Delete, InputCause::Cut] {
+            let mut record = TypedText::default();
+            let mut edit = TextEdit::new("> /until npm test");
+            // The same text goes on in a second box, where the person types something else, or
+            // only adds to it.
+            for (selected, typed) in [((0, edit.text.len()), "thanks"), ((edit.text.len(), edit.text.len()), "!")] {
+                let mut clone = edit.clone();
+                clone.set_selection(selected.0, selected.1);
+                enter(&mut record, &mut clone, typed, InputCause::Typed, true);
+                assert!(record.is_typed(&clone));
+                delete(&mut record, &mut edit, (0, 1), cause);
+                assert!(!record.is_typed(&edit), "{cause:?} after {typed:?}: {:?}", edit.text);
+            }
+            // Nor do the words of the clone come back as the person's by undo.
+            let mut clone = edit.clone();
+            clone.set_caret(clone.text.len());
+            enter(&mut record, &mut clone, "?", InputCause::Typed, true);
+            delete(&mut record, &mut clone, (edit.text.len(), edit.text.len() + 1), cause);
+            enter(&mut record, &mut clone, "!", InputCause::Typed, true);
+            enter(&mut record, &mut edit, "x", InputCause::Drop, true);
+            edit.undo();
+            record.changed(&edit, Some(InputCause::Undo), true);
+            assert!(!record.is_typed(&edit), "undo after {cause:?}: {:?}", edit.text);
+        }
+    }
+
+    #[test]
+    fn deleting_and_line_breaks_leave_a_typed_text_the_persons() {
+        let (mut record, mut edit) = (TypedText::default(), TextEdit::new(""));
+        for word in ["/goal", " Ship", " itt"] {
+            enter(&mut record, &mut edit, word, InputCause::Typed, true);
+        }
+        for _ in 0..3 {
+            let end = edit.text.len();
+            delete(&mut record, &mut edit, (end - 1, end), InputCause::Delete);
+            assert!(record.is_typed(&edit), "{:?}", edit.text);
+        }
+        for _ in 0..2 {
+            enter(&mut record, &mut edit, "\n", InputCause::LineBreak, true);
+            assert!(record.is_typed(&edit), "{:?}", edit.text);
+        }
+        delete(&mut record, &mut edit, (5, 10), InputCause::Cut);
+        assert!(record.is_typed(&edit), "{:?}", edit.text);
+    }
+
+    #[test]
+    fn a_deletion_in_a_text_the_app_wrote_over_leaves_it_somebody_elses() {
+        let (mut record, mut edit) = (TypedText::default(), TextEdit::new(""));
+        enter(&mut record, &mut edit, "/goal", InputCause::Typed, true);
+        edit.text.push_str(" ship itt");
+        let end = edit.text.len();
+        delete(&mut record, &mut edit, (end - 1, end), InputCause::Delete);
+        assert!(!record.is_typed(&edit));
     }
 
     #[test]

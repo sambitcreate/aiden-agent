@@ -3597,6 +3597,7 @@ impl App {
         if let Some(sent) = aiden_feature_composer::detach_pending_send(self) {
             self.detached_sends.insert(sent.chat_id.clone(), sent);
         }
+        self.composer.part_dictation_draft();
         let edit = std::mem::take(&mut self.composer.edit);
         let attachments = std::mem::take(&mut self.composer.attachments);
         let previous = std::mem::replace(&mut self.composer_owner, owner.clone());

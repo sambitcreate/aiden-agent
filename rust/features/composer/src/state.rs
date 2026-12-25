@@ -413,6 +413,19 @@ impl ComposerState {
         self.put_back(text, typed);
     }
 
+    /// The message box went aside with its chat. What dictation kept of it may come back in another
+    /// chat's box, so it becomes a box of its own with the same authorship.
+    pub fn part_dictation_draft(&mut self) {
+        if let Some(before) = &mut self.before_dictation {
+            let typed = self.typed.is_typed(before);
+            *before = TextEdit::new(&before.text);
+            before.set_caret(before.text.len());
+            if typed {
+                self.typed.keep(before);
+            }
+        }
+    }
+
     /// Puts `text` in the message box with the caret after it. `typed` says that the person wrote
     /// all of it before.
     pub fn put_back(&mut self, text: &str, typed: bool) {

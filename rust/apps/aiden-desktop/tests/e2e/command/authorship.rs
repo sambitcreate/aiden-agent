@@ -525,6 +525,107 @@ fn a_typed_command_runs_after_a_chat_switch() {
     assert!(goal_set(&mut app), "draft {:?}", app.state().composer.edit.text);
 }
 
+/// A draft carried on in a new chat because its folder is missing is in two message boxes. Each knows
+/// who wrote its own text, whatever the person does in the other.
+#[test]
+fn a_draft_carried_to_a_new_chat_stays_words_in_both() {
+    let mut app = launched();
+    app.resize((1280.0, 900.0));
+    let folder = app.workspace_dir().to_path_buf();
+    let second = app.root().join("another-workspace");
+    std::fs::create_dir_all(&second).expect("a second folder");
+    app.send("Hello");
+    app.wait_until("idle", |a| a.state().turns.live.is_empty() && a.button("Stop generating").is_none());
+    app.with_app(move |s| {
+        aiden_desktop::workspaces::create(s, "Another workspace", Some(&second)).expect("a second workspace");
+        s.reload_workspaces();
+        s.sync();
+    });
+    app.pump();
+    let (ran, command) = until(&app);
+    let provider = live_tools(&app);
+    live_types(&mut app, &provider, &format!("> {command}"));
+    provider.close();
+
+    let moved = folder.with_file_name("moved-away");
+    std::fs::rename(&folder, &moved).expect("the folder goes away");
+    app.click_button("Send message");
+    app.wait_until("the notice", |a| a.role("status", "Workspace folder missing").is_some());
+    let old_chat = app.state().open_chat_id().expect("the chat").to_owned();
+    app.click_button("Continue in a new chat");
+    app.click_role("menuitem", "Another workspace");
+    app.wait_until("the new chat", |a| a.state().open_chat_id().is_some_and(|id| id != old_chat));
+    assert_eq!(app.state().composer.edit.text, format!("> {command}"));
+    assert!(!app.state().composer.is_typed(), "the new chat's box holds Live's words");
+    app.h.focus(COMPOSER_INPUT_KEY);
+    app.press("mod+a");
+    app.type_text("thanks");
+    assert!(app.state().composer.is_typed());
+
+    std::fs::rename(&moved, &folder).expect("the folder is back");
+    open_chat(&mut app, &old_chat);
+    app.h.focus(COMPOSER_INPUT_KEY);
+    for key in ["Home", "Delete", "Delete"] {
+        app.press(key);
+    }
+    assert_eq!(app.state().composer.edit.text, command);
+    assert!(!app.state().composer.is_typed(), "nothing was typed in the old chat");
+    words(&app, &command, "Read as words.");
+    app.click_button("Send message");
+    app.wait_for_reply("Read as words.");
+    settle(&mut app, &ran);
+    let goal = app.state().goal_for(&app.state().composer_chat_id());
+    assert!(!ran.exists() && goal.is_none(), "{}", state(&app, &ran));
+}
+
+/// Both ways to carry a draft on keep who wrote it, and what is typed in the new box says nothing
+/// about the old one.
+#[test]
+fn a_carried_draft_keeps_who_wrote_it() {
+    use aiden_desktop::workspace_folder::{continue_in_new_chat, new_chat_in_main_checkout};
+    let text = "/goal Ship itt";
+    for main_checkout in [false, true] {
+        for typed in [false, true] {
+            let case = format!("main checkout: {main_checkout}, typed: {typed}");
+            let mut app = launched();
+            app.send("Hello");
+            app.wait_until("idle", |a| a.state().turns.live.is_empty() && a.button("Stop generating").is_none());
+            let old_chat = app.state().open_chat_id().expect("the chat").to_owned();
+            app.h.focus(COMPOSER_INPUT_KEY);
+            if typed {
+                app.type_text(text);
+            } else {
+                app.with_app(|s| s.composer.put_back(text, false));
+                app.pump();
+            }
+            let workspace = app.state().workspaces.first().expect("a workspace").id.clone();
+            app.h.update(move |s, tx| {
+                if main_checkout {
+                    new_chat_in_main_checkout(s, &workspace, tx);
+                } else {
+                    continue_in_new_chat(s, &workspace, tx);
+                }
+            });
+            app.pump();
+            assert_ne!(app.state().open_chat_id(), Some(old_chat.as_str()), "{case}");
+            assert_eq!(
+                (app.state().composer.edit.text.as_str(), app.state().composer.is_typed()),
+                (text, typed),
+                "{case}"
+            );
+            app.type_text("!");
+            assert_eq!(app.state().composer.edit.text, format!("{text}!"), "{case}: the caret is after the draft");
+
+            open_chat(&mut app, &old_chat);
+            app.h.focus(COMPOSER_INPUT_KEY);
+            app.press("End");
+            app.press("Backspace");
+            assert_eq!(app.state().composer.edit.text, "/goal Ship it", "{case}");
+            assert_eq!(app.state().composer.is_typed(), typed, "{case}, back in the old chat");
+        }
+    }
+}
+
 /// Live presses Send on a command the person typed: nothing runs, and the draft waits for the person.
 #[test]
 fn live_does_not_send_a_command_the_person_typed() {
@@ -637,11 +738,14 @@ fn set_by_another_program(app: &mut AppHarness, text: &str) {
     app.pump();
 }
 
-/// Text dropped on the message box.
+/// Text dropped on the message box. Rune takes a drop as an action of a frame, which is not always
+/// the next one, so this waits until the text is there.
 fn drop_text(app: &mut AppHarness, text: &str) {
+    app.wait_until("the message box", |a| a.h.by_key(COMPOSER_INPUT_KEY).is_some_and(|node| a.hittable(&node)));
     let at = app.h.by_key(COMPOSER_INPUT_KEY).expect("the message box").center();
+    let before = app.state().composer.edit.text.clone();
     app.h.rt.drop_text(text, Some(at));
-    app.pump();
+    app.wait_until("the dropped text", |a| a.state().composer.edit.text != before);
 }
 
 /// A command dropped on the empty message box, or written there by another program, is words when
