@@ -75,12 +75,7 @@ pub fn description(s: &App, target: &RemoveTarget) -> String {
         target.name,
         target.folder.as_deref().unwrap_or(&target.name)
     );
-    let open_folder = s.environment_ui.files_workspace_folder.as_deref();
-    if s.environment_ui.file_dirty
-        && open_folder.is_some()
-        && open_folder == target.folder.as_deref().map(AsRef::as_ref)
-    {
-        let file = s.environment_ui.open_file.as_deref().unwrap_or("the open file");
+    if let Some(file) = target.folder.as_deref().and_then(|folder| s.environment_ui.unsaved_file_in(folder.as_ref())) {
         text.push_str(&format!(" The unsaved edit to {file} will be discarded."));
     }
     if s.design_pane.has_refused_canvas(&target.id) {
@@ -147,8 +142,9 @@ fn commit(s: &mut App, tx: &mut Tx) {
         return;
     };
     if is_active(s, &target.id) {
-        // `enterWorkspace(remaining[0].id, true)`.
-        aiden_shell::host::SidebarHost::new_chat(s, Some(&remaining), tx);
+        // `enterWorkspace(remaining[0].id, true)`: the dialog already named the unsaved edit.
+        s.new_chat(Some(&remaining));
+        tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
         if is_active(s, &target.id) {
             return;
         }
@@ -157,6 +153,9 @@ fn commit(s: &mut App, tx: &mut Tx) {
     match service.remove(&target.id, Default::default()) {
         Ok(()) => {
             s.design_pane.discard_refused_canvas(&target.id);
+            if let Some(folder) = &target.folder {
+                s.forget_files_of(folder.as_ref());
+            }
             close(s);
         }
         Err(error) => {

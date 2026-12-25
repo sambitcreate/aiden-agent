@@ -168,7 +168,7 @@ impl TranscriptActions for App {
         }
         match action {
             ProviderFailureAction::OpenProviders => {
-                App::navigate(self, Route::Settings { section: Some("providers".to_owned()) });
+                self.go_to(Route::Settings { section: Some("providers".to_owned()) });
             }
             ProviderFailureAction::TryAgain | ProviderFailureAction::Continue => {
                 let Some(follow_up) = action.follow_up() else { return };

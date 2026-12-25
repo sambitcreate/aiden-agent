@@ -120,6 +120,12 @@ fn the_workspace_terminal_hosts_libghostty_vt_instead_of_xterm_js() {
     let tabs = app.state().services.browser.get_state(&workspace_id);
     assert!(format!("{tabs:?}").contains("https://example.com/docs"), "Aiden's browser has the page: {tabs:?}");
 
+    // Aiden's browser came up in the Environment, which floats over the chat here and not over the
+    // terminal under it (chat-layout.tsx, environment-panel.tsx).
+    let panel = app.role("complementary", "Environment work surface").expect("the Environment").info.rect;
+    let drawer = app.h.by_key(TERMINAL_DRAWER_KEY).expect("the drawer").info.rect;
+    assert!(panel[1] + panel[3] <= drawer[1], "{panel:?} ends above {drawer:?}");
+
     // Clear empties the screen and its scrollback (`CSI 3J CSI 2J CSI H`).
     app.with_app(|s| {
         s.terminal.panes[0].with_screen_mut(|vt| {

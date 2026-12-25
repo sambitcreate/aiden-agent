@@ -183,6 +183,9 @@ impl QuickChatHost for App {
     }
 
     fn qc_expand_to_main(&mut self, req: QuickChatExpandRequest) -> QuickChatExpandResult {
+        if self.held_by_open_work() {
+            return QuickChatExpandResult { ok: false };
+        }
         // Run through the canonical `QuickChatHandlerCore` + `DesktopHandoffTicketStore`.
         let tickets = Arc::new(Mutex::new(DesktopHandoffTicketStore::new()));
         let nav_target = Arc::new(Mutex::new(None::<String>));

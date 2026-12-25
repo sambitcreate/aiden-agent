@@ -81,6 +81,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub struct DesktopRemoteDeps {
     /// The window's workspace service: a phone's change stops the same things the window's does.
     pub workspaces: Arc<aiden_remote_host::workspace_service::WorkspaceService>,
+    /// The window's unsaved files: a phone can't remove a workspace that holds one.
+    pub unsaved_files: Arc<crate::environment_ui::files::session::UnsavedFiles>,
     /// `workspaceMutationGate`, the one the window's workspace changes hold.
     pub workspace_mutations: Arc<aiden_skills::workspace_gate::WorkspaceMutationGate>,
     /// The desktop's chat store (the same files the window reads and writes).
@@ -416,6 +418,7 @@ impl DesktopRemoteRuntime {
             Some(cache),
             crate::remote_workspaces::DesktopWorkspaceHooks {
                 workspaces: Some(Arc::clone(&self.deps.workspaces)),
+                unsaved_files: Arc::clone(&self.deps.unsaved_files),
                 chats: Some(Arc::clone(&self.deps.chats)),
                 // TS `notifyChanged: () => broadcast("workspaces:changed")`: the host feed
                 // re-reads its workspaces and the window reloads its sidebar and chat list
