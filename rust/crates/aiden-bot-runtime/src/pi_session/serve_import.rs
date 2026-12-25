@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
+use aiden_bots::open_work::provenance::entry_continues_turn;
 use aiden_fs::{WriteAtomic, write_file_atomic};
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::Serialize;
@@ -415,8 +416,11 @@ fn text_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
+/// Whether this message starts a turn. What a Stop hook asked for goes on with the turn before it.
 fn is_input(entry: &Value) -> bool {
+    let said = text_of(entry, "content").unwrap_or_default();
     text_of(entry, "role") == Some("user")
+        && !entry_continues_turn(text_of(entry, "kind").unwrap_or_default(), entry.get("data"), said)
 }
 
 /// Whether the model reads this entry; a card or notice it does not.

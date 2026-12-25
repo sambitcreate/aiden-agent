@@ -4,6 +4,8 @@ use aiden_bot_runtime::durable_harness::{
     DurableConversation, EntryRecord, EntryScanOrder, SYSTEM_ENTRY_KIND, SubmissionRecord,
 };
 
+use aiden_bots::open_work::provenance::entry_continues_turn;
+
 use super::super::*;
 
 /// How many entries are read at once.
@@ -120,21 +122,41 @@ impl CliBots {
     }
 }
 
-/// A message whose turn only failed gives its place to the same message sent again. What a turn did
-/// before it failed stays.
+/// A message whose turn only failed gives its place to the same message sent again, with what the turn
+/// answered before a Stop hook made it go on. A turn that used tools stays.
 fn leave_out_resent(entries: &mut Vec<EntryRecord>, resent: &HashSet<u64>) {
-    let failed = |entry: Option<&EntryRecord>| {
-        entry.and_then(|entry| entry.model.first()).is_some_and(|reply| reply["stopReason"] == "error")
-    };
     let mut at = 0;
     while let Some(entry) = entries.get(at) {
-        // What only the model reads may stand between the message and its reply.
-        let reply = (at + 1..entries.len()).find(|next| entries[*next].kind != SYSTEM_ENTRY_KIND);
-        match reply.filter(|reply| resent.contains(&entry.id) && failed(entries.get(*reply))) {
-            Some(reply) => drop(entries.drain(at..=reply)),
+        let failed = resent.contains(&entry.id).then(|| only_failed(&entries[at + 1..])).flatten();
+        match failed {
+            Some(reply) => drop(entries.drain(at..=at + 1 + reply)),
             None => at += 1,
         }
     }
+}
+
+/// Where the failed reply is, when the turn that wrote `after` did nothing but answer and fail.
+fn only_failed(after: &[EntryRecord]) -> Option<usize> {
+    for (index, entry) in after.iter().enumerate() {
+        // What only the model reads may stand between the message and its reply.
+        if entry.kind == SYSTEM_ENTRY_KIND {
+            continue;
+        }
+        let shown = shown_entry(entry, None);
+        if shown["stopReason"] == "error" {
+            return Some(index);
+        }
+        if !by_hook(&shown) && (shown["role"] != "assistant" || !shown["toolCalls"].is_null()) {
+            return None;
+        }
+    }
+    None
+}
+
+/// Whether a Stop hook wrote this message. It belongs to the turn of the message before it.
+pub(super) fn by_hook(entry: &Value) -> bool {
+    let said = entry["content"].as_str().unwrap_or_default();
+    entry_continues_turn(entry["kind"].as_str().unwrap_or_default(), entry.get("data"), said)
 }
 
 fn snapshot_of(

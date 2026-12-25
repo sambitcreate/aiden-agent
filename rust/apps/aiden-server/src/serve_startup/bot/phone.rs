@@ -8,6 +8,7 @@ use aiden_bot_runtime::live_projection::bot_failed_turn_id;
 use aiden_bots::open_work::provenance::words_to_retry;
 use serde_json::{Value, json};
 
+use super::snapshot::by_hook;
 use crate::serve_parity::iso_utc;
 
 /// The saved conversation without what a phone must not get.
@@ -19,7 +20,8 @@ pub(in crate::serve_startup) fn phone_view(mut session: Value) -> Value {
         let Some(Value::Array(entries)) = doc.get_mut(key) else { continue };
         let mut shown = Vec::with_capacity(entries.len());
         for mut entry in std::mem::take(entries) {
-            if entry["role"] == "user" {
+            // A Stop hook's words belong to the turn of the message before them.
+            if entry["role"] == "user" && !by_hook(&entry) {
                 asked = retry_text(&entry);
             }
             if entry["stopReason"] != "error" {

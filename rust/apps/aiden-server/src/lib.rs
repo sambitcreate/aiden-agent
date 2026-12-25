@@ -5,6 +5,9 @@
 
 #![forbid(unsafe_code)]
 
+mod bot {
+    pub(crate) mod hooks;
+}
 pub mod bot_routines_proactive;
 pub mod catalog;
 pub mod cli;

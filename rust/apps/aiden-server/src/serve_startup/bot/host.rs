@@ -36,6 +36,7 @@ use aiden_subagents::supervisor::SubagentReplyClock;
 use tokio::sync::{Notify, broadcast};
 
 use super::super::*;
+use super::hooks::person_hooks;
 use super::inventory::blocking_here;
 use super::old_folder::{bring_over_folder, old_folder};
 
@@ -383,6 +384,7 @@ fn extension_config(bots: &Arc<CliBots>, bot_id: &str) -> BotExtensionRuntimeCon
         Box::pin(async move { Ok(locked(&bots?.host.image_inputs).get(&bot_id).copied().unwrap_or(false)) })
     }));
     let of = bots_of.clone();
+    config.hooks = Some(person_hooks(bots));
     config.spending = Some(BotSpendingHooks {
         refusal: Arc::new(move |bot_id, request_ids| {
             let (bots, bot_id, ids) = (of(), bot_id.to_owned(), request_ids.to_vec());

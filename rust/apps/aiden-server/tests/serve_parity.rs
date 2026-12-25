@@ -14,6 +14,7 @@ mod serve_parity {
         pub mod access_files;
         pub mod cut_short;
         pub mod erase;
+        pub mod hooks;
         pub mod limits;
         pub mod outside_words;
         pub mod phone_errors;

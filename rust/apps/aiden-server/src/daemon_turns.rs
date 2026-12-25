@@ -96,6 +96,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+use crate::bot::hooks::{BotTurnHooks, HookedCall};
 use crate::daemon_memory::{MemoryWriteGate, TurnMemory, is_memory_write_tool, memory_store, stored_turn_message};
 pub use crate::generation_watchdog::{
     GENERATION_WATCHDOG_INACTIVITY_MS, GENERATION_WATCHDOG_MAX_DURATION_MS, GenerationWatchdog, WatchdogExpiry,
@@ -3454,6 +3455,8 @@ pub struct DaemonBotRuntime {
     pub managed_workspace_id: String,
     /// What the Bot of the chat with this id is told, appended to the system prompt.
     pub instructions: Arc<dyn Fn(String) -> BoxFut<'static, Result<String, String>> + Send + Sync>,
+    /// The folder the Bot of the chat with this id works in. Its hooks run there.
+    pub working_directory: Arc<dyn Fn(String) -> BoxFut<'static, Result<PathBuf, String>> + Send + Sync>,
     /// Custom Bot tools.
     pub tools: Vec<DaemonCustomTool>,
     /// Whether the Bot of the chat with this id may still act. Asked before effects and provider calls.
@@ -4196,6 +4199,7 @@ struct ToolCallContext<'a, F> {
     pinned_workspace: Option<&'a CanonicalDirectoryIdentity>,
     bot_runtime: Option<&'a DaemonBotRuntime>,
     surface_hooks: Option<&'a SurfaceHooks>,
+    bot_hooks: Option<&'a BotTurnHooks>,
     coding_tools: &'a [ToolSpec],
     extra_agent_tools: &'a [Arc<dyn AgentTool>],
     memory_writes: Option<&'a MemoryWriteGate>,
@@ -5663,13 +5667,23 @@ impl DaemonChats {
             declared_tools.push(advisor_declaration());
         }
 
+        // A Bot's chat runs the person's global hooks and the Bot's own, for its tools only. Nobody answers
+        // a card there.
+        let bot_hooks = match (&bot_runtime, chat.get("botId").and_then(Value::as_str), self.hook_service()) {
+            (Some(bots), Some(bot_id), Some(service)) => {
+                let folder = (bots.working_directory)(params.chat_id.clone()).await?;
+                Some(BotTurnHooks::new(service, bot_id, folder))
+            }
+            _ => None,
+        };
         // Build surface hooks if HookService is active
         let hook_target = WorkspaceChatHookTarget {
             chat_id: params.chat_id.clone(),
             workspace_root: workspace_root_opt.as_ref().map(|p| p.to_string_lossy().into_owned()),
         };
         let report_hooks = self.hook_reporter(stream_id, &params.chat_id, owner, run);
-        let hook_dispatch: Option<turn_prompt::HookDispatch> = lock(&self.hook_service).clone().map(|service| {
+        let service = self.hook_service().filter(|_| !is_bot_chat);
+        let hook_dispatch: Option<turn_prompt::HookDispatch> = service.map(|service| {
             let dispatcher = service.dispatcher().clone();
             Arc::new(move || Arc::new(dispatcher.clone()) as Arc<dyn HookDispatcher>) as turn_prompt::HookDispatch
         });
@@ -6024,6 +6038,7 @@ impl DaemonChats {
                         pinned_workspace: pinned_workspace.as_ref(),
                         bot_runtime: bot_runtime.as_ref(),
                         surface_hooks: surface_hooks.as_ref(),
+                        bot_hooks: bot_hooks.as_ref(),
                         coding_tools: &coding_tools,
                         extra_agent_tools: &extra_agent_tools,
                         memory_writes: memory_writes.as_ref(),
@@ -6306,6 +6321,7 @@ impl DaemonChats {
             pinned_workspace,
             bot_runtime,
             surface_hooks,
+            bot_hooks,
             coding_tools,
             extra_agent_tools,
             memory_writes,
@@ -6333,17 +6349,45 @@ impl DaemonChats {
             let Some(tool) = bot.tools.iter().find(|t| t.name == tc.name) else {
                 return Ok(ToolCallExecution::err("This tool is outside the Bot capability grant.".to_owned()));
             };
-            let res = (tool.execute)(tc.id.clone(), args_val.clone(), run.cancel.clone()).await;
-            return match res {
-                Ok(text) => Ok(ToolCallExecution::ok(text)),
-                Err(e) => {
-                    if run.stop_requested() {
-                        Err("Generation cancelled.".to_owned())
-                    } else {
-                        Ok(ToolCallExecution::err(e))
-                    }
+            let args = to_serde_json(args_val);
+            let call = HookedCall { id: &tc.id, name: &tc.name, args: &args };
+            let tell = |notices: Vec<String>| {
+                if !notices.is_empty() {
+                    let status = json!({ "streamId": stream_id, "phase": "hook_messages", "messages": notices });
+                    send("chat:status", status);
                 }
             };
+            let (mut addition, mut stop_turn) = (None, false);
+            if let Some(hooks) = bot_hooks {
+                let Ok(before) = hooks.before(call, &run.cancel).await else {
+                    return Err("Generation cancelled.".to_owned());
+                };
+                tell(before.notices);
+                (addition, stop_turn) = (before.addition, before.stop);
+                if let Some(why) = before.blocked {
+                    return Ok(ToolCallExecution { stop_turn, ..ToolCallExecution::err(why) });
+                }
+                (bot.revalidate_before_effect)(params.chat_id.clone()).await?;
+            }
+            let ran = (tool.execute)(tc.id.clone(), args_val.clone(), run.cancel.clone()).await;
+            if ran.is_err() && run.stop_requested() {
+                return Err("Generation cancelled.".to_owned());
+            }
+            let is_error = ran.is_err();
+            let mut told = vec![ran.unwrap_or_else(|error| error)];
+            told.extend(addition);
+            if let Some(hooks) = bot_hooks {
+                let after = hooks.after(call, &told[0], is_error, &run.cancel).await;
+                tell(after.notices);
+                told.extend(after.addition);
+                stop_turn |= after.stop;
+            }
+            return Ok(ToolCallExecution {
+                content: vec![Content::text(told.join("\n\n"))],
+                details: None,
+                is_error,
+                stop_turn,
+            });
         }
 
         // Workspace access check

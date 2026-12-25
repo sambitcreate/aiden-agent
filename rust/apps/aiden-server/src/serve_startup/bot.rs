@@ -7,6 +7,7 @@ pub(super) mod authority;
 pub(super) mod command;
 pub(super) mod erase;
 pub(super) mod helper;
+mod hooks;
 pub(super) mod host;
 pub(super) mod inventory;
 mod old_folder;

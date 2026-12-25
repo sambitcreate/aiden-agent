@@ -379,6 +379,25 @@ impl SqliteDurableStorage {
         self.entry(&lock(&self.conn), known, id)
     }
 
+    /// Append an answer and `next`, a user message the turn goes on with. With a message waiting for
+    /// the Bot, only the answer. Returns the answer's entry and whether the turn goes on.
+    pub(super) fn append_answer_and_ask(
+        &self,
+        conversation_id: &str,
+        message: Value,
+        next: &str,
+    ) -> Result<(EntryRecord, bool), DurableError> {
+        let known = self.known(conversation_id)?;
+        let (id, goes_on) = self.write(|commit| commit.save_answer_and_ask(known, message, next))?;
+        Ok((self.entry(&lock(&self.conn), known, id)?, goes_on))
+    }
+
+    /// The task that owns the running turn.
+    pub(super) fn running_task(&self, conversation_id: &str) -> Result<Option<u64>, DurableError> {
+        let known = self.known(conversation_id)?;
+        pi_session::running_task(&lock(&self.conn), known)
+    }
+
     /// Get a tool call ready to be answered.
     pub(super) fn open_call(
         &self,

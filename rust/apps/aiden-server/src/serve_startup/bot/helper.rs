@@ -24,10 +24,8 @@ use futures_util::future::BoxFuture;
 
 use super::super::*;
 use super::authority::AdmittedBot;
+use crate::bot::hooks::log_hook_lines;
 use crate::daemon_turns::acquire_lease;
-
-/// The largest part of a hook's line that goes to the log.
-const HOOK_LINE_CHARS: usize = 500;
 
 /// What a helper works with.
 pub struct BotHelperDeps {
@@ -254,12 +252,7 @@ struct BotStopHooks(SurfaceHooks);
 
 fn stop_hooks(deps: &BotHelperDeps, service: Arc<HookService>) -> BotStopHooks {
     let bot_id = deps.bot_id.clone();
-    let report = Arc::new(move |lines: Vec<String>| {
-        for line in lines {
-            let line: String = line.replace(['\r', '\n'], " ").chars().take(HOOK_LINE_CHARS).collect();
-            eprintln!("aiden: Bot {bot_id} hook: {line}");
-        }
-    });
+    let report = Arc::new(move |lines: Vec<String>| log_hook_lines(&bot_id, &lines));
     let dispatcher = Arc::new(move || Arc::new(service.dispatcher().clone()) as Arc<dyn HookDispatcher>);
     BotStopHooks(bot_surface_hooks(&deps.bot_id, &deps.working_directory.to_string_lossy(), dispatcher, Some(report)))
 }

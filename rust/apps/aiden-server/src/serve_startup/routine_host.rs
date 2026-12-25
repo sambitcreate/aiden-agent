@@ -361,8 +361,7 @@ impl CliBots {
 fn routine_ran(bots: &CliBots, ran: &BotRoutineHookEvent) {
     let Some(service) = bots.daemon_chats.hook_service() else { return };
     observe_bot_routine_hooks(&service, &ran.event, &ran.cwd, &ran.payload, |bot_id, lines| {
-        for line in lines {
-            let line: String = line.replace(['\r', '\n'], " ").chars().take(500).collect();
+        for line in aiden_hooks::hook_lines_for_log(&lines) {
             eprintln!("aiden: Bot {bot_id} routine hook: {line}");
         }
     });

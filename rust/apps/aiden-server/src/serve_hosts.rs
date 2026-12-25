@@ -1941,7 +1941,7 @@ impl CliBackgroundSubagents {
                     run_worktree_setup_hooks_with_result(&input, dispatcher).await
                 })
             });
-            for notice in &result.notices {
+            for notice in &aiden_hooks::hook_lines_for_log(&result.notices) {
                 if let Some(sink) = &hook_notice_sink {
                     sink(notice);
                 } else {

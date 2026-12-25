@@ -1,7 +1,7 @@
 //! Owner request extraction for the Auto approval judge
 //! (`main/services/bot-runtime/bot-owner-request.ts`).
 
-use aiden_bots::open_work::provenance::input_holds_others_words;
+use aiden_bots::open_work::provenance::{input_from_answer_hook, input_holds_others_words};
 use aiden_bots::proactive::BOT_OPEN_WAITS_HEADER;
 use aiden_bots::routine_notes::BOT_ROUTINE_NOTES_HEADER;
 use aiden_bots::scheduled_routines::bot_routine_prompt_of;
@@ -58,11 +58,14 @@ pub fn bot_run_started_by_owner(request_ids: Option<&[Option<&str>]>) -> bool {
 
 /// The owner's own words in one input, or `None` when the input carries anyone else's.
 ///
-/// Unlike main, that covers a peer's or a desktop chat's text saved under the person's kind, and the
-/// same text sent again with Retry.
+/// Unlike main, that covers a peer's, a desktop chat's or a Stop hook's text saved under the person's
+/// kind, and the same text sent again with Retry.
 pub fn owner_words_of(input: &BotRunInputForJudge) -> Option<String> {
     let turn = bot_turn_of_request(input.request_id.as_deref());
-    if !owner_request_id(input.request_id.as_deref()) || input_holds_others_words(input.data.as_ref(), &input.text) {
+    if !owner_request_id(input.request_id.as_deref())
+        || input_holds_others_words(input.data.as_ref(), &input.text)
+        || input_from_answer_hook(input.data.as_ref(), &input.text)
+    {
         return None;
     }
     if input.kind == BOT_ROUTINE_INPUT_KIND {
