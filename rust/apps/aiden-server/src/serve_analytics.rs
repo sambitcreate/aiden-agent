@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Once, OnceLock, mpsc};
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_analytics::build_config::{ANALYTICS_BUILD_CONFIG, AnalyticsBuildConfig};
 use aiden_analytics::consent::{
     AnalyticsState, BlockReason, DEFAULT_ANALYTICS_STATE, SendStatus, analytics_send_status, disable_analytics,
@@ -617,9 +618,9 @@ fn os_major() -> i64 {
     *OS_MAJOR.get_or_init(|| {
         // Matches `apps/aiden-desktop/src/analytics_wiring.rs`: macOS product major; elsewhere kernel major.
         let output = if cfg!(target_os = "macos") {
-            std::process::Command::new("sw_vers").arg("-productVersion").output()
+            std::process::Command::new("sw_vers").arg("-productVersion").output_locked()
         } else {
-            std::process::Command::new("uname").arg("-r").output()
+            std::process::Command::new("uname").arg("-r").output_locked()
         };
         let text = output.ok().and_then(|output| String::from_utf8(output.stdout).ok()).unwrap_or_default();
         let digits: String = text.trim().chars().take_while(char::is_ascii_digit).collect();

@@ -11,6 +11,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use aiden_core::spawn_lock::SpawnLocked as _;
 
 static ASIDE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -745,7 +746,7 @@ impl SpeechModelManager {
         }
         fs::create_dir_all(&unpack).map_err(|err| disk_failure_message(errno_code_name(&err)))?;
 
-        let output = Command::new("tar").arg("-xjf").arg(part_path).arg("-C").arg(&unpack).output();
+        let output = Command::new("tar").arg("-xjf").arg(part_path).arg("-C").arg(&unpack).output_locked();
 
         let output = match output {
             Ok(out) => out,

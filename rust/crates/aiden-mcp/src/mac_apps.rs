@@ -2,6 +2,7 @@
 //! installed and whether it is open. Aiden never installs, updates or quits the app, and opens it
 //! only when the person chooses Open in Settings → Connectors.
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use async_trait::async_trait;
 
 use crate::catalog::ConnectorCatalogEntry;
@@ -180,7 +181,7 @@ fn check_trusted_imcp_server(file: &std::path::Path) -> bool {
             .arg(file)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .status()
+            .status_locked()
             .is_ok_and(|status| status.success()),
         None => false,
     }
@@ -214,7 +215,7 @@ fn run(file: &str, args: &[&str]) -> bool {
         .args(args)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .output()
+        .output_locked()
         .is_ok_and(|output| output.status.success())
 }
 
@@ -251,7 +252,7 @@ impl McpMacAppProbe for SystemMacAppProbe {
             .args(["-extract", key.as_str(), "raw", "-o", "-", &plist])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
-            .output()
+            .output_locked()
             .ok()?;
         if !output.status.success() {
             return None;
@@ -267,7 +268,7 @@ impl McpMacAppProbe for SystemMacAppProbe {
             .arg("-u")
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .output()
+            .output_locked()
             .ok()
             .filter(|output| output.status.success())
             .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())

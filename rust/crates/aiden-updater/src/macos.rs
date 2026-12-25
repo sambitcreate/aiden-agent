@@ -8,6 +8,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use crate::feed::{MAX_UPDATE_ASSET_BYTES, verify_file_sha512_and_size};
 
 /// Aiden's pinned Apple Developer ID team identifier (`scripts/computer-use-signing-pins.mjs`).
@@ -78,7 +79,7 @@ pub struct MacOsCommandResult {
 
 /// Run `file` with fixed `args` directly (no shell), `LC_ALL=C`.
 pub fn run_macos_command(file: &Path, args: &[String]) -> MacOsCommandResult {
-    match Command::new(file).args(args).env("LC_ALL", "C").output() {
+    match Command::new(file).args(args).env("LC_ALL", "C").output_locked() {
         Ok(out) => MacOsCommandResult {
             code: out.status.code(),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),

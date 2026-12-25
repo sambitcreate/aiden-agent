@@ -9,6 +9,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::{Clock as _, EnvSnapshot, SystemClock};
 use aiden_json::Value;
 use aiden_remote_host::util::BoxFut;
@@ -379,7 +380,7 @@ pub fn lookup_user_by_uid(uid: u32) -> Result<SystemUserInfo, String> {
             .args(["-q", "user", "-a", "uid", &uid_str])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
-            .output()
+            .output_locked()
         {
             Ok(output) if output.status.success() => {
                 let stdout = String::from_utf8_lossy(&output.stdout);
@@ -400,7 +401,7 @@ pub fn lookup_user_by_uid(uid: u32) -> Result<SystemUserInfo, String> {
                 .args(["passwd", &uid_str])
                 .stdin(Stdio::null())
                 .stderr(Stdio::null())
-                .output()
+                .output_locked()
             {
                 Ok(output) => {
                     if output.status.success() {
@@ -1457,8 +1458,13 @@ pub fn stdout_terminal_columns() -> Option<usize> {
     {
         use std::os::fd::AsFd as _;
         if let Ok(owned) = stdout.as_fd().try_clone_to_owned()
-            && let Ok(output) =
-                std::process::Command::new("stty").arg("size").stdin(Stdio::from(owned)).stderr(Stdio::null()).output()
+            && let Ok(stty) = std::process::Command::new("stty")
+                .arg("size")
+                .stdin(Stdio::from(owned))
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn_locked()
+            && let Ok(output) = stty.wait_with_output()
             && output.status.success()
             && let Some(cols) = parse_stty_size_columns(&String::from_utf8_lossy(&output.stdout))
         {

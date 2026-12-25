@@ -1048,7 +1048,7 @@ impl TailscaleCommandRunner for SystemTailscaleRunner {
             } else if force {
                 command.env("TAILSCALE_BE_CLI", "1");
             }
-            let output = tokio::time::timeout(Duration::from_secs(15), command.output())
+            let output = tokio::time::timeout(Duration::from_secs(15), aiden_core::spawn_lock::with_spawn_lock(|| command.output()))
                 .await
                 .map_err(|_| "ETIMEDOUT".to_owned())?
                 .map_err(|error| error.to_string())?;

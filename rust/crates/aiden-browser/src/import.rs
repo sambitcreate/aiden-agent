@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aes::Aes128;
 use cbc::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
 use sha2::{Digest, Sha256};
@@ -679,7 +680,7 @@ fn chromium_def(browser: &str) -> Option<&'static ChromiumDef> {
 pub fn chromium_encryption_key(source: &BrowserImportSource, platform: &str) -> Result<Vec<u8>, String> {
     let def = chromium_def(&source.browser);
     let output = |program: &str, args: &[&str]| -> Option<String> {
-        let out = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output().ok()?;
+        let out = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output_locked().ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     };
     let strip = |s: &str| s.strip_suffix('\n').map(|s| s.strip_suffix('\r').unwrap_or(s)).unwrap_or(s).to_owned();
@@ -711,7 +712,7 @@ pub fn running_browsers(platform: &str) -> HashSet<String> {
     let stdout = std::process::Command::new(program)
         .args(args)
         .stdin(std::process::Stdio::null())
-        .output()
+        .output_locked()
         .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
         .unwrap_or_default();
     running_browsers_in(&stdout)

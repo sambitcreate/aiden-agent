@@ -11,6 +11,7 @@ use std::process::Command;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::EnvSnapshot;
 use aiden_remote_host::state::TailscaleOwnership;
 use aiden_remote_host::util::BoxFut;
@@ -148,12 +149,12 @@ pub fn system_host_with_env(env: &EnvSnapshot) -> Result<ServiceHost, String> {
     let xdg_config_home = env.get("XDG_CONFIG_HOME").filter(|value| !value.is_empty()).map(PathBuf::from);
     let run: ServiceRunner = Arc::new(|command, args| {
         if command == "sudo" {
-            return match Command::new(command).args(args).status() {
+            return match Command::new(command).args(args).status_locked() {
                 Ok(status) => CommandOutput { status: status.code(), stdout: String::new(), stderr: String::new() },
                 Err(error) => CommandOutput { status: None, stdout: String::new(), stderr: error.to_string() },
             };
         }
-        match Command::new(command).args(args).output() {
+        match Command::new(command).args(args).output_locked() {
             Ok(output) => CommandOutput {
                 status: output.status.code(),
                 stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

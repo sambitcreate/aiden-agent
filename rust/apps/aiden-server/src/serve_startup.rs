@@ -1317,13 +1317,9 @@ pub async fn clean_up_retired_insights(agent_dir: &Path) {
 
 /// Reads the macOS Bonjour local hostname via `scutil --get LocalHostName` (2 s timeout).
 async fn read_macos_local_hostname() -> Result<String, String> {
-    let run = TokioCommand::new("scutil")
-        .args(["--get", "LocalHostName"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output();
-    let output = timeout(Duration::from_secs(2), run)
+    let mut scutil = TokioCommand::new("scutil");
+    scutil.args(["--get", "LocalHostName"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let output = timeout(Duration::from_secs(2), aiden_core::spawn_lock::with_spawn_lock(|| scutil.output()))
         .await
         .map_err(|_| "scutil timed out".to_owned())?
         .map_err(|e| format!("scutil failed: {e}"))?;
