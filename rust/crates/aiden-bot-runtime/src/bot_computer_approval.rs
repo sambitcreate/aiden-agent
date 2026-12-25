@@ -10,9 +10,14 @@ use serde_json::Value;
 use crate::tools::{BotLiveApproval, BotToolCallCheck};
 
 const ELEMENT_CLICKS: [&str; 3] = ["click", "double_click", "right_click"];
-const TEXT_ENTRY_ROLES: [&str; 6] = ["textfield", "textarea", "searchfield", "combobox", "textbox", "searchbox"];
+const TEXT_ENTRY_ROLES: [&str; 7] =
+    ["textfield", "textarea", "searchfield", "combobox", "textbox", "searchbox", "passwordtext"];
 
 fn takes_text(element: Option<&aiden_bot_computers::computer_tool::BotComputerElement>) -> bool {
+    // A computer that says whether an element can be edited knows better than its role does.
+    if let Some(editable) = element.and_then(|element| element.editable) {
+        return editable;
+    }
     let role: String = element
         .and_then(|element| element.role.as_deref())
         .unwrap_or("")

@@ -3,17 +3,19 @@
 use std::rc::Rc;
 
 use aiden_bot_computers::shared::{
-    BotComputerController, BotComputerPointer, BotComputerRunState, BotComputerStatus, BotComputerViewerRequest,
+    BOT_COMPUTER_SHARED_ID, BotComputerController, BotComputerPointer, BotComputerRunState, BotComputerStatus,
+    BotComputerViewerRequest,
 };
 use aiden_feature_bots_pages::browser_tab::{
     BotBrowserTabInfo, BotBrowserTabState, BotPanelTab, bot_browser_activity_card_for,
 };
 use aiden_feature_bots_pages::computer_tab::{
-    BotComputerTabAction, BotComputerTabState, bot_computer_activity_card, bot_computer_tab_view,
+    BotComputerFloatPlace, BotComputerInput, BotComputerTabAction, BotComputerTabState, bot_computer_activity_card,
+    bot_computer_float_view, bot_computer_tab_view,
 };
-use rune::{Cx, El, col};
+use rune::{Cx, El, col, el};
 
-use super::{all_text, has_role_name, kit, mount_with};
+use super::{all_text, has_role_name, kit, mount_with, subtree_text};
 
 const VM: &str = "aiden-bot-0123456789abcdef";
 
@@ -25,12 +27,30 @@ fn make_computer(
     BotComputerStatus {
         bot_id: "bot-1".to_owned(),
         vm_name: VM.to_owned(),
+        computer_id: VM.to_owned(),
+        computer_name: "Planner's computer".to_owned(),
+        shared: false,
         state,
-        base_build: "25G83".to_owned(),
+        base_build: "20261123-2671".to_owned(),
         outdated: false,
         last_used_at: None,
         controller,
         activity: activity.map(str::to_owned),
+        active_bot_id: None,
+        queue_position: None,
+    }
+}
+
+/// The computer other Bots use too, whose turn it is, and Planner's place in line.
+fn shared_computer(active: Option<&str>, place: Option<usize>, activity: Option<&str>) -> BotComputerStatus {
+    BotComputerStatus {
+        vm_name: "aiden-vm-shared".to_owned(),
+        computer_id: BOT_COMPUTER_SHARED_ID.to_owned(),
+        computer_name: "Shared computer".to_owned(),
+        shared: true,
+        active_bot_id: active.map(str::to_owned),
+        queue_position: place,
+        ..make_computer(BotComputerRunState::Running, BotComputerController::Bot, activity)
     }
 }
 
@@ -39,6 +59,7 @@ struct State {
     take_over_calls: usize,
     give_back_calls: usize,
     pointer_polls: usize,
+    inputs: Vec<BotComputerInput>,
 }
 
 fn view(s: &State, _: &mut Cx<State>) -> El {
@@ -65,7 +86,9 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
             }
             BotComputerTabAction::FloatOverChat => st.tab.float_over_chat(),
             BotComputerTabAction::DockInPanel => st.tab.dock_in_panel(),
-            BotComputerTabAction::ScreenInput => {
+            BotComputerTabAction::CloseFloating => st.tab.close_floating(),
+            BotComputerTabAction::ScreenInput(input) => {
+                st.inputs.push(input);
                 st.tab.on_screen_input();
                 if let Some(c) = st.tab.computer.as_mut()
                     && c.controller != BotComputerController::Person
@@ -75,15 +98,14 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
             }
             BotComputerTabAction::ReconnectScreen => st.tab.reconnect_stream(),
         });
-    if s.tab.active_tab == BotPanelTab::Computer {
-        bot_computer_tab_view(&s.tab, cb, &p, &t)
+    let float = BotComputerFloatPlace { rect: [40.0, 300.0, 480.0, 336.0], chrome: 36.0, place: None };
+    let floating = bot_computer_float_view(&s.tab, cb.clone(), float, el(), &p, &t);
+    let panel = if s.tab.active_tab == BotPanelTab::Computer {
+        bot_computer_tab_view(&s.tab, cb, el(), &p, &t)
     } else {
-        col().child(bot_computer_activity_card(&s.tab, cb.clone(), &p, &t)).child(if s.tab.floating {
-            bot_computer_tab_view(&s.tab, cb, &p, &t)
-        } else {
-            rune::el()
-        })
-    }
+        bot_computer_activity_card(&s.tab, cb, &p, &t)
+    };
+    col().child(panel).children(floating)
 }
 
 fn make_state(supported: bool, panel_open: bool, saved_tab: BotPanelTab) -> State {
@@ -92,6 +114,7 @@ fn make_state(supported: bool, panel_open: bool, saved_tab: BotPanelTab) -> Stat
         take_over_calls: 0,
         give_back_calls: 0,
         pointer_polls: 0,
+        inputs: Vec::new(),
     }
 }
 
@@ -303,14 +326,15 @@ fn overview_view(s: &OverviewState, _: &mut Cx<OverviewState>) -> El {
             BotComputerTabAction::OpenComputerCard => st.computer.open_from_activity(),
             BotComputerTabAction::BackToActivity => st.computer.back_to_activity(),
             BotComputerTabAction::StartComputer => st.computer.start(),
-            BotComputerTabAction::TakeOver | BotComputerTabAction::ScreenInput => st.computer.on_screen_input(),
+            BotComputerTabAction::TakeOver | BotComputerTabAction::ScreenInput(_) => st.computer.on_screen_input(),
             BotComputerTabAction::GiveBack => {}
             BotComputerTabAction::FloatOverChat => st.computer.float_over_chat(),
             BotComputerTabAction::DockInPanel => st.computer.dock_in_panel(),
+            BotComputerTabAction::CloseFloating => st.computer.close_floating(),
             BotComputerTabAction::ReconnectScreen => st.computer.reconnect_stream(),
         });
     if s.computer.active_tab == BotPanelTab::Computer {
-        bot_computer_tab_view(&s.computer, comp_cb, &p, &t)
+        bot_computer_tab_view(&s.computer, comp_cb, el(), &p, &t)
     } else {
         let browser_cb: aiden_feature_bots_pages::SimpleCallback<OverviewState> = Rc::new(|st: &mut OverviewState| {
             st.opened_browser += 1;
@@ -385,7 +409,7 @@ fn escape_docks_the_floating_screen_and_a_hidden_document_pauses_then_re_grants_
     h.click("bot-computer-float-btn");
     h.settle();
     assert!(h.state().tab.floating);
-    h.focus("bot-computer-float-bot-1");
+    h.focus("bot-computer-dock");
     h.press("Escape");
     h.settle();
     assert!(!h.state().tab.floating);
@@ -459,4 +483,106 @@ fn a_computer_that_started_after_a_failed_start_shows_its_screen() {
     let h = mount_with(st, view);
     assert!(has_role_name(&h, "button", "Take over"));
     assert!(!all_text(&h).contains("Not enough free memory."));
+}
+
+/// main: on the shared computer the Activity card names that computer and says when the Bot is waiting its turn
+#[test]
+fn on_the_shared_computer_the_activity_card_names_that_computer_and_says_when_the_bot_is_waiting_its_turn() {
+    let mut st = make_state(true, true, BotPanelTab::Activity);
+    st.tab.on_computer_status(Some(shared_computer(None, None, None)));
+    let mut h = mount_with(st, view);
+    assert!(has_role_name(&h, "button", "Shared computer · Running"), "other Bots use it too: {}", all_text(&h));
+
+    h.update(|s, _| {
+        s.tab.on_computer_status(Some(shared_computer(Some("bot-2"), Some(1), Some("Ben is using Chromium"))))
+    });
+    h.settle();
+    assert!(has_role_name(&h, "button", "Shared computer · Waiting its turn (#1)"), "{}", all_text(&h));
+    assert!(!all_text(&h).contains("Ben is using Chromium"), "another Bot's activity is not this Bot's");
+}
+
+/// main: a shared computer shows its name badge and a live queue banner when another Bot holds it
+#[test]
+fn a_shared_computer_shows_its_name_badge_and_a_live_queue_banner_when_another_bot_holds_it() {
+    let mut st = make_state(true, true, BotPanelTab::Computer);
+    st.tab.bot_names =
+        [("bot-1", "Planner"), ("bot-2", "Researcher")].map(|(id, name)| (id.to_owned(), name.to_owned())).into();
+    st.tab.on_computer_status(Some(shared_computer(Some("bot-2"), Some(1), None)));
+    let mut h = mount_with(st, view);
+    assert_eq!(subtree_text(&h, "bot-computer-name"), "Shared computer");
+    assert_eq!(subtree_text(&h, "bot-computer-queue"), "Waiting for Researcher on Shared computer (queue #1)");
+    assert_eq!(subtree_text(&h, "bot-computer-read-only"), "Researcher is using it · Click or type to take over");
+    assert!(has_role_name(
+        &h,
+        "application",
+        "Shared computer screen. Researcher is using it; click or type here to take over."
+    ));
+
+    for (active, place, message) in [
+        (Some("bot-9"), Some(2), "Waiting for another Bot on Shared computer (queue #2)"),
+        (None, Some(1), "Queued on Shared computer (#1)"),
+        (Some("bot-2"), None, "Researcher is using Shared computer"),
+        (Some("bot-1"), None, ""),
+    ] {
+        h.update(|s, _| s.tab.on_computer_status(Some(shared_computer(active, place, None))));
+        h.settle();
+        assert_eq!(subtree_text(&h, "bot-computer-queue"), message);
+    }
+
+    h.update(|s, _| {
+        s.tab.on_computer_status(Some(BotComputerStatus {
+            controller: BotComputerController::Person,
+            ..shared_computer(None, None, None)
+        }))
+    });
+    h.settle();
+    assert!(all_text(&h).contains("You're using Shared computer"));
+    assert_eq!(subtree_text(&h, "bot-computer-queue"), "");
+}
+
+/// rust-only: what the person does on the screen reaches the computer as main's stream client sends it
+/// (`use-device-stream.ts`, `use-device-screen-wheel.ts`): points across the picture, keys with what is
+/// held, and a wheel the DOM's way round. Tab and Command shortcuts stay with Aiden.
+#[test]
+fn clicks_keys_and_wheel_on_the_screen_are_handed_over() {
+    let mut st = make_state(true, true, BotPanelTab::Computer);
+    st.tab.on_computer_status(Some(make_computer(BotComputerRunState::Running, BotComputerController::Person, None)));
+    let mut h = mount_with(st, view);
+    let key = format!("bot-computer-screen-{VM}");
+    let screen = h.by_key(&key).expect("screen");
+    assert!((screen.info.rect[2] / screen.info.rect[3] - 1.6).abs() < 0.02, "1440 by 900 until a frame says otherwise");
+    let (x, y) = screen.center();
+    h.rt.pointer_down(x, y);
+    h.rt.pointer_up(x, y);
+    h.settle();
+    let sent = h.state().inputs.clone();
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [
+                BotComputerInput::Pointer { phase: "begin", x, y },
+                ..,
+                BotComputerInput::Pointer { phase: "end", .. }
+            ] if (x - 0.5).abs() < 0.01 && (y - 0.5).abs() < 0.01
+        ),
+        "{sent:?}"
+    );
+
+    h.update(|s, _| s.inputs.clear());
+    h.rt.wheel_event(rune::WheelEvent::new(0.0, -30.0).at(x, y));
+    h.settle();
+    let sent = h.state().inputs.clone();
+    assert!(
+        matches!(sent.as_slice(), [BotComputerInput::Wheel { x, dy, .. }] if *dy > 0.0 && (x - 0.5).abs() < 0.01),
+        "{sent:?}"
+    );
+
+    h.update(|s, _| s.inputs.clear());
+    h.focus(&key);
+    for press in ["Escape", "ctrl+c", "cmd+c", "Tab"] {
+        h.press(press);
+    }
+    h.settle();
+    let key = |code: &str, ctrl| BotComputerInput::Key { code: code.to_owned(), ctrl, alt: false, shift: false };
+    assert_eq!(h.state().inputs, [key("Escape", false), key("text:c", true)]);
 }

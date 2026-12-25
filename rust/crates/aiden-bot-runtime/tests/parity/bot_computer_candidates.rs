@@ -8,6 +8,7 @@ use aiden_agent_core::tool::ToolUpdates;
 use aiden_bot_computers::bounded_process::CancelToken;
 use aiden_bot_computers::computer_tool::{BotComputerToolState, ScreenOpenError};
 use aiden_bot_computers::control::{BOT_COMPUTER_GIVE_BACK_NOTE, BotComputerControlRegistry};
+use aiden_bot_computers::lease::ComputerLease;
 use aiden_bot_computers::shared::{BotComputerController, BotComputerPointer, BotComputerRunState, BotComputerStatus};
 use aiden_bot_computers::types::{
     BotComputerConnection, BotComputerError, BotComputerErrorCode, BotComputerGuestCommandResult, BotComputerScreen,
@@ -50,16 +51,29 @@ struct Host {
 
 #[async_trait::async_trait]
 impl BotComputerHostServices for Host {
+    async fn acquire_lease(
+        &self,
+        _bot_id: &str,
+        _cancel: Option<CancelToken>,
+        _on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
+    ) -> Result<Option<ComputerLease>, BotComputerError> {
+        Ok(None)
+    }
     async fn computer(&self, bot_id: &str) -> BotResult<Option<BotComputerStatus>> {
         Ok(Some(BotComputerStatus {
             bot_id: bot_id.to_owned(),
             vm_name: "aiden-bot".to_owned(),
+            computer_id: "bot-1".to_owned(),
+            computer_name: "Research".to_owned(),
+            shared: false,
             state: BotComputerRunState::Stopped,
             base_build: String::new(),
             outdated: false,
             last_used_at: None,
             controller: self.control.controller(bot_id),
             activity: None,
+            active_bot_id: None,
+            queue_position: None,
         }))
     }
     async fn ensure_running(
@@ -252,17 +266,30 @@ enum ReadingBehavior {
 
 #[async_trait::async_trait]
 impl BotComputerHostServices for ReadingHost {
+    async fn acquire_lease(
+        &self,
+        _bot_id: &str,
+        _cancel: Option<CancelToken>,
+        _on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
+    ) -> Result<Option<ComputerLease>, BotComputerError> {
+        Ok(None)
+    }
     async fn computer(&self, bot_id: &str) -> BotResult<Option<BotComputerStatus>> {
         match self.behavior {
             ReadingBehavior::One => Ok(Some(BotComputerStatus {
                 bot_id: bot_id.to_owned(),
                 vm_name: "aiden-bot".to_owned(),
+                computer_id: "bot-1".to_owned(),
+                computer_name: "Research".to_owned(),
+                shared: false,
                 state: BotComputerRunState::Running,
                 base_build: String::new(),
                 outdated: false,
                 last_used_at: None,
                 controller: BotComputerController::Bot,
                 activity: None,
+                active_bot_id: None,
+                queue_position: None,
             })),
             ReadingBehavior::None => Ok(None),
             ReadingBehavior::Error => Err(BotError::new("the computer's state can't be read")),
@@ -396,6 +423,14 @@ struct Busy {
 
 #[async_trait::async_trait]
 impl BotComputerHostServices for Busy {
+    async fn acquire_lease(
+        &self,
+        _bot_id: &str,
+        _cancel: Option<CancelToken>,
+        _on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
+    ) -> Result<Option<ComputerLease>, BotComputerError> {
+        Ok(None)
+    }
     async fn computer(&self, _bot_id: &str) -> BotResult<Option<BotComputerStatus>> {
         Ok(None)
     }
