@@ -786,17 +786,20 @@ impl McpOAuthProvider {
             &refresh_token,
             Some(&resource),
             Duration::from_secs(30),
-        );
+        )
+        .map_err(|failure| failure.from_guessed_address(discovery.is_guessed()));
         let tokens = match result {
             Ok(tokens) => tokens,
             Err(failure) => {
                 // `transientStatus` + `mapAuthorizationError`: a network failure, 408, 429 or a 5xx
-                // keeps the sign-in, unless the server named the grant or client dead.
+                // keeps the sign-in, unless the server named the grant or client dead. So does any
+                // other answer of an address that was only guessed (not in main).
                 let status = failure.status().unwrap_or(0);
-                let dead_grant =
-                    matches!(failure.code(), Some("invalid_grant" | "invalid_client" | "unauthorized_client"));
-                let transient = !dead_grant
-                    && (failure.kind() == &FailureKind::Network || matches!(status, 408 | 429) || status >= 500);
+                let transient = !failure.names_dead_grant()
+                    && (failure.is_from_guessed_address()
+                        || failure.kind() == &FailureKind::Network
+                        || matches!(status, 408 | 429)
+                        || status >= 500);
                 if transient {
                     let cause = McpOAuthRefreshUnavailableError::new(explain_mcp_oauth_failure(&failure).message);
                     return Err(BackgroundAuthError::RefreshUnavailable(cause));

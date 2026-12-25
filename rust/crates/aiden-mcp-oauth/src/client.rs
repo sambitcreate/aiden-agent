@@ -107,24 +107,32 @@ pub struct McpOAuthFailure {
     http_status: Option<u16>,
     /// The server named the OAuth error itself, in its answer's body.
     named: bool,
+    /// The address that answered was only guessed: the server describes itself nowhere.
+    guessed: bool,
 }
 
 impl McpOAuthFailure {
     /// A plain failure with `message`.
     pub fn plain(message: impl Into<String>) -> Self {
-        Self { kind: FailureKind::Message, message: message.into(), http_status: None, named: false }
+        Self { kind: FailureKind::Message, message: message.into(), http_status: None, named: false, guessed: false }
     }
 
     /// A network failure.
     pub fn network(message: impl Into<String>) -> Self {
-        Self { kind: FailureKind::Network, message: message.into(), http_status: None, named: false }
+        Self { kind: FailureKind::Network, message: message.into(), http_status: None, named: false, guessed: false }
     }
 
     /// A registration refusal.
     pub fn registration(status: u16, body: impl Into<String>) -> Self {
         let body = body.into();
         let message = format!("Registration failed (HTTP {status}).");
-        Self { kind: FailureKind::Registration { status, body }, message, http_status: Some(status), named: false }
+        Self {
+            kind: FailureKind::Registration { status, body },
+            message,
+            http_status: Some(status),
+            named: false,
+            guessed: false,
+        }
     }
 
     /// An OAuth error document (`code`, and the bounded description as the message).
@@ -134,6 +142,7 @@ impl McpOAuthFailure {
             message: message.into(),
             http_status: None,
             named: false,
+            guessed: false,
         }
     }
 
@@ -144,6 +153,7 @@ impl McpOAuthFailure {
             message: "OAuth metadata issuer does not match the selected authorization server.".to_owned(),
             http_status: None,
             named: false,
+            guessed: false,
         }
     }
 
@@ -175,15 +185,32 @@ impl McpOAuthFailure {
         self
     }
 
+    /// Mark an answer of an address Aiden only `guessed` ([`DiscoveryState::is_guessed`]).
+    #[must_use]
+    pub fn from_guessed_address(mut self, guessed: bool) -> Self {
+        self.guessed = guessed;
+        self
+    }
+
+    /// Whether the address that answered was only guessed.
+    pub fn is_from_guessed_address(&self) -> bool {
+        self.guessed
+    }
+
+    /// Whether the grant or the client is dead, which only the authorization server can say.
+    pub fn names_dead_grant(&self) -> bool {
+        matches!(self.code(), Some("invalid_grant" | "invalid_client" | "unauthorized_client"))
+    }
+
     /// Whether this answer to a refresh ends the stored sign-in, as Pi's `authorizeMcp` and
     /// `refusedRedirect` decide: the grant or the client is dead, or the server refused without
     /// naming an OAuth error. Any other named error, and a server that is unavailable, keep it.
+    /// Unlike in main, so does a refusal without an OAuth error from an address that was only
+    /// guessed: it may be the wrong address, or a server that hides everything for a moment.
     pub fn ends_sign_in(&self) -> bool {
-        match self.code() {
-            Some("invalid_grant" | "invalid_client" | "unauthorized_client") => true,
-            Some(_) => !self.named && matches!(self.http_status, Some(400..=407 | 409..=428 | 430..=499)),
-            None => false,
-        }
+        let undocumented_refusal =
+            self.code().is_some() && !self.named && matches!(self.http_status, Some(400..=407 | 409..=428 | 430..=499));
+        self.names_dead_grant() || (undocumented_refusal && !self.guessed)
     }
 
     /// The OAuth `error` code, when the failure carries one.

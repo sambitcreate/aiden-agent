@@ -160,6 +160,12 @@ pub struct DiscoveryState {
 }
 
 impl DiscoveryState {
+    /// Whether the addresses of [`Self::authorization_server`] are only Pi's fallback: the server
+    /// had no document at any place it may describe itself.
+    pub fn is_guessed(&self) -> bool {
+        self.authorization_server_metadata.is_none()
+    }
+
     /// Where the authorization server is asked: as its document says, or, when it has none, at the
     /// addresses Pi falls back to (`flow.js`: `/authorize`, `/token` and `/register` of its origin).
     ///

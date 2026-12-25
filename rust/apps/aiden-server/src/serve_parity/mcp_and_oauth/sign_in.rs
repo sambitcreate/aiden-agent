@@ -266,7 +266,8 @@ struct Renewal {
 impl Renewal {
     /// Finds the authorization server and asks it for new tokens. Blocks.
     fn send(&self) -> Result<OAuthTokens, McpOAuthFailure> {
-        let Discovered { http, authority, resource } = discover(&self.server, self.resource_metadata_url.clone())?;
+        let Discovered { http, authority, guessed, resource } =
+            discover(&self.server, self.resource_metadata_url.clone())?;
         refresh_tokens(
             &http,
             &authority.token_endpoint,
@@ -276,6 +277,7 @@ impl Renewal {
             resource.as_deref(),
             OAUTH_REQUEST_TIMEOUT,
         )
+        .map_err(|failure| failure.from_guessed_address(guessed))
     }
 }
 
@@ -283,6 +285,8 @@ impl Renewal {
 struct Discovered {
     http: UreqHttp,
     authority: AuthorizationServerMetadata,
+    /// The server has no metadata document, so its addresses are a guess.
+    guessed: bool,
     /// The `resource` the tokens are for, when the connector describes one.
     resource: Option<String>,
 }
@@ -306,7 +310,7 @@ fn discover(server: &McpServer, resource_metadata_url: Option<String>) -> Result
     let found = discover_mcp_oauth(&http, &options)?;
     let resource = select_resource(service_url, found.resource_metadata.as_ref())?;
     let authority = found.authorization_server()?;
-    Ok(Discovered { http, authority, resource })
+    Ok(Discovered { http, authority, guessed: found.is_guessed(), resource })
 }
 
 /// The authorization server a person signs in to for `server`.

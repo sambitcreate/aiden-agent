@@ -31,6 +31,8 @@ struct Known {
 }
 
 const DESCRIBED: (&str, &str) = ("", "/.well-known/oauth-authorization-server");
+/// No place the server may describe itself at.
+const NOWHERE: (&str, &str) = ("", "nowhere");
 const PUBLIC: Known = Known { id: "registered", secret: None, method: "none", resource: false, described: DESCRIBED };
 
 /// An authorization server that describes itself, and renews a sign-in only for its client.
@@ -262,7 +264,7 @@ async fn a_turn_renews_as_the_client_the_sign_in_was_made_with() {
         described: ("/realms/acme", "/realms/acme/.well-known/openid-configuration"),
         ..PUBLIC
     };
-    let undescribed = Known { described: ("", "nowhere"), ..known("registered", Some("s"), "client_secret_basic") };
+    let undescribed = Known { described: NOWHERE, ..known("registered", Some("s"), "client_secret_basic") };
     let second_place = Known { described: ("", "/.well-known/openid-configuration"), ..PUBLIC };
     let cases = [
         ("registered, public", registered(None, None), PUBLIC),
@@ -272,7 +274,7 @@ async fn a_turn_renews_as_the_client_the_sign_in_was_made_with() {
         ("registered, for one resource", registered(None, None), Known { resource: true, ..PUBLIC }),
         ("registered, described below the issuer's path", registered(None, None), realm),
         ("registered, refused at the first place", registered(None, None), second_place),
-        ("registered, not described", registered(None, None), Known { described: ("", "nowhere"), ..PUBLIC }),
+        ("registered, not described", registered(None, None), Known { described: NOWHERE, ..PUBLIC }),
         ("registered, with a secret, not described", registered(Some("s"), None), undescribed),
         ("the entry's, by header", None, known("own-client", Some("own secret"), basic)),
         ("the entry's, in the form", None, known("own-client", Some("own secret"), post)),
@@ -320,27 +322,36 @@ async fn a_sign_in_without_a_client_is_kept_and_not_sent() {
 }
 
 /// rust-only: only an answer that ends the sign-in ends it, whatever its status is; after any other
-/// one the sign-in stays, and its token is used until the connector refuses it
+/// one the sign-in stays, and its token is used until the connector refuses it. A refusal without an
+/// OAuth error ends it only at an address the server itself named: a guessed one may be wrong.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sign_in_that_cannot_be_renewed_says_what_to_do() {
     let f = DaemonFixture::new(FixtureOptions::default()).await;
     let mcp = Watched::start();
     let error = |code: &str| json!({ "error": code });
     let cases = [
-        (503, json!({}), true),
-        (429, json!({}), true),
-        (400, error("invalid_request"), true),
-        (400, error("temporarily_unavailable"), true),
-        (400, error("invalid_target"), true),
-        (400, error("Something else!"), true),
-        (400, error("invalid_grant"), false),
-        (200, error("invalid_grant"), false),
-        (503, error("invalid_client"), false),
-        (400, error("unauthorized_client"), false),
-        (403, json!({}), false),
+        (503, json!({}), DESCRIBED, true),
+        (429, json!({}), DESCRIBED, true),
+        (400, error("invalid_request"), DESCRIBED, true),
+        (400, error("temporarily_unavailable"), DESCRIBED, true),
+        (400, error("invalid_target"), DESCRIBED, true),
+        (400, error("Something else!"), DESCRIBED, true),
+        (400, error("invalid_grant"), DESCRIBED, false),
+        (200, error("invalid_grant"), DESCRIBED, false),
+        (503, error("invalid_client"), DESCRIBED, false),
+        (400, error("unauthorized_client"), DESCRIBED, false),
+        (403, json!({}), DESCRIBED, false),
+        (403, json!({}), NOWHERE, true),
+        (404, json!({}), NOWHERE, true),
+        (429, json!({}), NOWHERE, true),
+        (200, json!("<html>"), NOWHERE, true),
+        (404, error("not_found"), NOWHERE, true),
+        (400, error("invalid_grant"), NOWHERE, false),
+        (401, error("invalid_client"), NOWHERE, false),
     ];
-    for (index, (status, answer, kept)) in cases.into_iter().enumerate() {
-        let what = format!("{status} {answer:?}");
+    for (index, (status, answer, described, kept)) in cases.into_iter().enumerate() {
+        let what = format!("{status} {answer:?} {described:?}");
+        mcp.authority().knows(Known { described, ..PUBLIC });
         mcp.accept(&["current"]);
         mcp.authority().renews_with(status, answer);
         // Due for a renewal, which fails: a token that still holds is used.
@@ -367,6 +378,7 @@ async fn a_sign_in_that_cannot_be_renewed_says_what_to_do() {
         let told = told(&f, &format!("refused-{index}"), steps).await;
         assert!(told[0].contains("echoed"), "{what}: {told:?}");
         assert_eq!(told[1].contains("Sign in with aiden mcp login web."), !kept, "{what}: {}", told[1]);
+        assert_eq!(told[1].contains("renew the sign-in for this MCP server right now"), kept, "{what}: {}", told[1]);
         assert!(!told[1].contains("one-refresh"), "{what}: {}", told[1]);
         let after = saved(&f.dir, &id).await;
         if kept {
