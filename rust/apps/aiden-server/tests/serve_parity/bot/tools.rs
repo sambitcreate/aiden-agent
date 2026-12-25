@@ -2,8 +2,11 @@
 //! (`packages/cli/src/bot-durable.ts`, `main/services/bot-runtime`).
 
 use aiden_bot_runtime::bot_tool_assembly::bot_image_reference;
+use aiden_core::EnvSnapshot;
 use aiden_hooks::{HookScope, HookService, HookServiceDeps};
+use aiden_server::daemon_turns::DaemonChats;
 use aiden_server::serve_parity::state::{atomic_json, read_json_value};
+use aiden_server::serve_startup::CliBots;
 use base64::Engine as _;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -11,7 +14,7 @@ use std::sync::Arc;
 use crate::serve_parity::bot::planning::{daily, say};
 use crate::serve_parity::bot::routine_hooks::{hook, told};
 use crate::serve_parity::bot::routine_turns::{Host, Reply};
-use crate::serve_parity::bot::setup::{Ticked, custom_access, managed_home, save_access, tick};
+use crate::serve_parity::bot::setup::{Ticked, catalog, custom_access, managed_home, save_access, tick};
 use crate::serve_parity::bot::shared_store::old_exchange;
 use crate::serve_parity::support::{make_solid_png_1x1, temp_dir};
 
@@ -180,4 +183,20 @@ async fn a_helpers_end_runs_the_persons_hook_in_the_bots_folder() {
     let mut kept = std::fs::read_dir(history).unwrap().map(|entry| entry.unwrap().path());
     assert!(kept.any(|path| path.is_dir()), "the helper's conversation is kept");
     host.close().await;
+}
+
+/// `subagentsEnabled` (main/services/subagents/feature-flag.ts:35-39, packages/cli/src/bots.ts:387): the
+/// owner's switch takes helpers off what a Bot can be given.
+#[tokio::test(flavor = "multi_thread")]
+async fn helpers_are_not_offered_while_they_are_switched_off() {
+    for (switch, offered) in [("0", false), ("1", true)] {
+        let tmp = temp_dir();
+        let env = EnvSnapshot::from_pairs([("AIDEN_SUBAGENTS_ENABLED".to_owned(), switch.to_owned())]);
+        let bots = Arc::new(CliBots::create(tmp.path(), DaemonChats::new(tmp.path()), &env).unwrap());
+        let offers = catalog(&bots).await;
+        let rows = offers["otherCapabilities"].as_array().unwrap();
+        let helpers = rows.iter().find(|row| row["label"] == "Subagents");
+        assert_eq!(helpers.is_some_and(|row| row["available"] == true), offered, "{offers}");
+        bots.stop().await;
+    }
 }

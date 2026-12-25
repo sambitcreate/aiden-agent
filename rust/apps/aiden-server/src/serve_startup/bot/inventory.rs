@@ -13,8 +13,10 @@ use aiden_bots::mcp_inventory::{BotMcpServer, project_bot_composio_inventory};
 use aiden_remote_host::handles::ApprovedRootView;
 use aiden_remote_host::state::ApprovedRoot;
 use aiden_subagents::authority_v2::SubagentMcpScopeV2;
+use aiden_subagents::feature_flag::subagents_enabled;
 
 use super::super::*;
+use super::authority::InventoryFiles;
 use crate::serve_parity::mcp_and_oauth::{mcp_credential_signature, report_mcp_unavailable};
 
 /// How long one reading of the inventory serves a turn's checks (`runtimeReuse`, `bots.ts:392`).
@@ -163,6 +165,7 @@ pub(in crate::serve_startup) struct CliBotInventory<'a> {
     pub(in crate::serve_startup) capability_store: Arc<BotCapabilityStore>,
     pub(in crate::serve_startup) managed_workspace: Arc<BotManagedWorkspaceCore>,
     pub(in crate::serve_startup) inventory_leases: Arc<BotRuntimeInventoryLeaseRegistry>,
+    pub(in crate::serve_startup) inventory_files: Arc<InventoryFiles>,
     pub(in crate::serve_startup) mcp: CliMcpPool,
     pub(in crate::serve_startup) clock: Arc<dyn aiden_core::Clock>,
 }
@@ -178,6 +181,7 @@ pub(in crate::serve_startup) fn cli_bot_catalog(inventory: &CliBotInventory<'_>)
     let mcp = inventory.mcp.clone();
     let runtime = tokio::runtime::Handle::current();
     let (roots_dir, web_search_file) = (agent_dir.to_path_buf(), agent_dir.join("web-search.json"));
+    let subagents = subagents_enabled(&env.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect());
     let web_search_env: Vec<(String, String)> = env.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
     let skills = CliBotSkills::new(agent_dir, env, Arc::clone(key_store), Arc::clone(&inventory.managed_workspace));
     let ports = create_bot_capability_inventory_ports(BotCapabilityInventoryPortDeps {
@@ -208,10 +212,10 @@ pub(in crate::serve_startup) fn cli_bot_catalog(inventory: &CliBotInventory<'_>)
         web_search_availability: Some(Arc::new(move || {
             Ok(serve_web_search_tool(&web_search_file, &web_search_env).is_some())
         })),
-        subagents_available: Some(Arc::new(|| true)),
+        subagents_available: Some(Arc::new(move || subagents)),
         ..BotCapabilityInventoryPortDeps::default()
     });
-    let (published, revised) = (Arc::clone(&inventory.inventory_leases), Arc::clone(&inventory.inventory_leases));
+    let (published, files) = (Arc::clone(&inventory.inventory_leases), Arc::clone(&inventory.inventory_files));
     let clock = Arc::clone(&inventory.clock);
     let hooks = BotCatalogMainHooks {
         on_runtime_snapshot: Some(Arc::new(move |bot_id, snapshot| {
@@ -219,7 +223,7 @@ pub(in crate::serve_startup) fn cli_bot_catalog(inventory: &CliBotInventory<'_>)
             published.publish_fingerprint(&scope, &snapshot.catalog.revision);
         })),
         runtime_reuse: Some(BotRuntimeSnapshotReuse {
-            revision: Arc::new(move || i64::try_from(revised.revision()).unwrap_or(i64::MAX)),
+            revision: Arc::new(move || files.revision()),
             ttl_ms: SNAPSHOT_REUSE_MS,
             now: Some(Arc::new(move || clock.now_ms())),
         }),

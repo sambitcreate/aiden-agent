@@ -91,7 +91,7 @@ async fn a_phone_sees_what_each_bot_does_and_deletes_one() {
     let (status, answer) = phone.ask("DELETE", &path, None, &[("if-match", &revision)]).await;
     assert_eq!(status, 204, "{answer}");
     let ended = tokio::time::timeout(std::time::Duration::from_secs(10), working).await.expect("its turn ended");
-    assert!(ended.unwrap().is_err(), "its turn was cut short");
+    assert_eq!(ended.unwrap().unwrap()["status"], "dismissed");
     let left: Vec<String> = phone.bots().await.into_iter().map(|(name, _)| name).collect();
     assert_eq!(left, ["Eve"]);
     assert!(!home.exists() && !bot_folder(&host.dir, &host.bot_id).exists(), "its files are gone");

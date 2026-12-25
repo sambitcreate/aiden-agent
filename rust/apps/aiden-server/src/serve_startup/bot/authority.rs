@@ -28,6 +28,9 @@ const WATCH_EVERY: Duration = Duration::from_secs(1);
 /// The files that say what this computer can offer a Bot. main watches them (`bots.ts:433-451`).
 const INVENTORY_FILES: [&str; 5] = ["auth.json", "models.json", "aiden-mcp.json", "web-search.json", "remote.json"];
 
+/// The sign-ins of the connections (`InsightCredentials`).
+const SIGN_INS_FILE: &str = "credentials/insights.json";
+
 /// How often work in progress looks whether its admission ended.
 const LOOK_AGAIN: Duration = Duration::from_millis(250);
 
@@ -38,6 +41,7 @@ pub(in crate::serve_startup) struct InventoryFiles {
     agent_dir: PathBuf,
     leases: Arc<BotRuntimeInventoryLeaseRegistry>,
     seen: Mutex<[(Stamp, String); INVENTORY_FILES.len()]>,
+    sign_ins: Mutex<(Stamp, i64)>,
 }
 
 impl InventoryFiles {
@@ -46,7 +50,8 @@ impl InventoryFiles {
             let file = agent_dir.join(name);
             (stamp(&file), meaning(name, &file))
         });
-        Self { agent_dir: agent_dir.to_path_buf(), leases, seen: Mutex::new(seen) }
+        let sign_ins = Mutex::new((stamp(&agent_dir.join(SIGN_INS_FILE)), 0));
+        Self { agent_dir: agent_dir.to_path_buf(), leases, seen: Mutex::new(seen), sign_ins }
     }
 
     /// A lease on what this computer offers now. What changed before is seen first, so that it does not
@@ -54,6 +59,17 @@ impl InventoryFiles {
     pub(in crate::serve_startup) fn lease(&self) -> BotRuntimeInventoryLease {
         self.check();
         self.leases.acquire()
+    }
+
+    /// Changes when an earlier reading of the inventory may be out of date. Unlike main it also changes
+    /// when a connection signed in: main goes on for up to three seconds with another person's account.
+    pub(in crate::serve_startup) fn revision(&self) -> i64 {
+        let now = stamp(&self.agent_dir.join(SIGN_INS_FILE));
+        let mut sign_ins = self.sign_ins.lock().unwrap_or_else(PoisonError::into_inner);
+        if sign_ins.0 != now {
+            *sign_ins = (now, sign_ins.1 + 1);
+        }
+        i64::try_from(self.leases.revision()).unwrap_or(i64::MAX).saturating_add(sign_ins.1)
     }
 
     fn check(&self) {

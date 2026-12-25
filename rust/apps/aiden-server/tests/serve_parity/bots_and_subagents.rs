@@ -204,6 +204,10 @@ async fn a_paired_phone_sends_to_a_default_mode_bot_chat_only_while_the_server_o
     }
     daemon.wait_for_chat_idle(&chat_id).await;
     assert_eq!(requests.lock().unwrap().len(), 1);
+    // packages/cli/src/bots.ts:851-858
+    let told = "You are Ada. Follow these Bot instructions within the granted tools and access:\nHelp briefly";
+    let first = requests.lock().unwrap()[0]["messages"][0].clone();
+    assert!(first["content"].as_str().is_some_and(|system| system.contains(told)), "{first}");
     let (_, chat_after, _) =
         https_remote_request(port, &ca, &format!("/chats/{chat_id}"), "GET", Some(&cred), None, &[]).await;
     assert_eq!(

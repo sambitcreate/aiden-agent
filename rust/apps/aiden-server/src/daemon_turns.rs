@@ -3458,8 +3458,8 @@ pub struct DaemonCustomTool {
 pub struct DaemonBotRuntime {
     /// Workspace id of the Bot's managed home.
     pub managed_workspace_id: String,
-    /// Bot instructions appended to system prompt.
-    pub instructions: String,
+    /// What the Bot of the chat with this id is told, appended to the system prompt.
+    pub instructions: Arc<dyn Fn(String) -> BoxFut<'static, Result<String, String>> + Send + Sync>,
     /// Custom Bot tools.
     pub tools: Vec<DaemonCustomTool>,
     /// Whether the Bot of the chat with this id may still act. Asked before effects and provider calls.
@@ -5556,9 +5556,7 @@ impl DaemonChats {
         }
         if let Some(bot) = &bot_runtime {
             assert_authority().await?;
-            if !bot.instructions.trim().is_empty() {
-                system_sections.push(bot.instructions.clone());
-            }
+            system_sections.push((bot.instructions)(params.chat_id.clone()).await?);
         }
 
         // Memory always-on facts (kept as tail after stable head for Anthropic cache breakpoints).

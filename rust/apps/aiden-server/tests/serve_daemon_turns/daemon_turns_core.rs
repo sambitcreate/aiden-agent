@@ -809,7 +809,7 @@ async fn a_stop_during_any_bot_authority_check_before_the_prompt_keeps_the_provi
         let chat_c = chat_id.clone();
         f.daemon.set_bots(DaemonBotRuntime {
             managed_workspace_id: "bot-workspace".to_owned(),
-            instructions: "Be brief.".to_owned(),
+            instructions: Arc::new(|_| Box::pin(async { Ok("Be brief.".to_owned()) })),
             tools: Vec::new(),
             revalidate_before_effect: Arc::new(move |_| {
                 let c = checks.fetch_add(1, Ordering::SeqCst) + 1;
@@ -869,7 +869,7 @@ async fn a_stop_during_a_bot_tools_authority_check_keeps_the_tool_from_running()
     let daemon_c = Arc::clone(&f.daemon);
     f.daemon.set_bots(DaemonBotRuntime {
         managed_workspace_id: "bot-workspace".to_owned(),
-        instructions: "Be brief.".to_owned(),
+        instructions: Arc::new(|_| Box::pin(async { Ok("Be brief.".to_owned()) })),
         tools: vec![probe],
         revalidate_before_effect: Arc::new(move |_| {
             let s = stopping_c.load(Ordering::SeqCst);
@@ -944,7 +944,7 @@ async fn a_stop_during_a_tool_batch_shows_each_unfinished_call_as_stopped_and_th
     };
     f.daemon.set_bots(DaemonBotRuntime {
         managed_workspace_id: "bot-workspace".to_owned(),
-        instructions: "Be brief.".to_owned(),
+        instructions: Arc::new(|_| Box::pin(async { Ok("Be brief.".to_owned()) })),
         tools: vec![slow, after],
         revalidate_before_effect: Arc::new(|_| Box::pin(async { Ok(()) })),
     });
@@ -1823,7 +1823,7 @@ async fn stale_session_lock_recovers_and_mid_turn_panic_releases_chat_lock() {
     };
     f.daemon.set_bots(DaemonBotRuntime {
         managed_workspace_id: "bot-workspace".to_owned(),
-        instructions: "Be brief.".to_owned(),
+        instructions: Arc::new(|_| Box::pin(async { Ok("Be brief.".to_owned()) })),
         tools: vec![panicking_tool],
         revalidate_before_effect: Arc::new(|_| Box::pin(async { Ok(()) })),
     });

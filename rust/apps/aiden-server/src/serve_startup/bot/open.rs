@@ -125,6 +125,7 @@ impl CliBots {
             capability_store: Arc::clone(&capability_store),
             managed_workspace: Arc::clone(&managed_workspace),
             inventory_leases: Arc::clone(&inventory_leases),
+            inventory_files: Arc::clone(&files),
             mcp: mcp.clone(),
             clock: Arc::clone(&clock),
         });
