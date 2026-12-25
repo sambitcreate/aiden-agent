@@ -145,6 +145,24 @@ fn pausing_or_deleting_a_bot_ends_its_memory_review() {
     }
 }
 
+/// rust-only: a memory review that a pause put off comes after the unpause, without another reply
+#[test]
+fn unpausing_a_bot_takes_up_its_memory_review_again() {
+    let mut app = launch(Options::default().empty());
+    create_bot(&app, SENDER);
+    open(&mut app, SENDER);
+    say_notes(&mut app, SENDER);
+    pause(&mut app, SENDER);
+    let reviewed = |app: &AppHarness| {
+        app.provider.requests().iter().any(|sent| format!("{:?}", sent.body).contains("Conversation to review"))
+    };
+    assert!(!reviewed(&app), "the pause came before the review");
+
+    app.state().services.bots.unpause_bot_async(SENDER);
+    // A review starts ten real seconds after the Bot is free.
+    assert!(app.try_wait_until(60_000, &reviewed), "no review after the unpause");
+}
+
 /// rust-only: unpausing a Bot lists the routines that came due meanwhile in its chat, and runs none
 #[test]
 fn unpausing_a_bot_lists_the_routines_it_skipped() {

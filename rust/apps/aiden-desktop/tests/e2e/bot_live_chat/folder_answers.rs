@@ -109,6 +109,23 @@ fn folder_answers_from_the_window_and_a_phone_are_counted() {
     assert!(told.contains("You can already read and change Receipts"), "{told}");
 }
 
+/// rust-only: a folder put in place of the one on the card gets no access, for this task or for good
+#[test]
+fn a_folder_replaced_while_its_card_waits_is_not_allowed() {
+    let (mut app, bot) = asking_for_receipts();
+    let folder = app.paths().home.join("Documents").join("Receipts");
+    for always_allow in [false, true] {
+        let prompt = format!("Sort them, for good: {always_allow}.");
+        let told = answered(&mut app, &bot, &prompt, |app| {
+            std::fs::rename(&folder, folder.with_file_name(format!("Kept {always_allow}"))).expect("move it away");
+            std::fs::create_dir(&folder).expect("another folder in its place");
+            if always_allow { always(app) } else { app.click_key("bcp-access-once") }
+        });
+        assert!(told.contains("Access changed while this request was waiting."), "{told}");
+        assert!(app.state().services.bots.allowances().expect("the allowances").is_empty());
+    }
+}
+
 /// rust-only: a crash between saving a folder and writing its answer down loses nothing: the next start completes
 /// the record. A folder the person took back stays taken back
 #[test]

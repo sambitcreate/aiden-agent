@@ -143,7 +143,7 @@ async fn a_turn_ends_when_the_bots_access_changes() {
 }
 
 /// Pause, Stop and access taken away end a command that is running already, and nothing follows it
-/// (`pauseBot`, `bots.ts:267-283`; rust-only: main lets a running call end after its access changed).
+/// (`pauseBot`, `bots.ts:267-283`; `daemon-chats.ts:556-558`).
 #[tokio::test(flavor = "multi_thread")]
 async fn what_ends_a_turn_ends_the_command_it_runs() {
     for how in ["pause", "stop", "access"] {
