@@ -326,6 +326,30 @@ async fn a_run_prints_only_the_answer_exits_0_and_leaves_nothing_behind() {
     sandbox.assert_nothing_left();
 }
 
+/// rust-only: what `aiden run` starts may open as many files as main's children can, whose Node
+/// raises the limit macOS gives an app before anything runs. `serve` starts through the same `main`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_and_its_commands_are_not_held_to_a_low_open_file_limit() {
+    let sandbox = Sandbox::new(vec![run_shell("ulimit -Sn > limit.txt"), reply("Done.")]);
+    let direct = sandbox.command(&[&["run"], &MODEL[..]].concat());
+    let direct = direct.as_std();
+    let mut limited = Command::new("/bin/sh");
+    limited.args(["-c", "ulimit -Sn 256; exec \"$0\" \"$@\""]).arg(direct.get_program()).args(direct.get_args());
+    for (name, value) in direct.get_envs() {
+        match value {
+            Some(value) => limited.env(name, value),
+            None => limited.env_remove(name),
+        };
+    }
+    limited.current_dir(&sandbox.work).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = limited.kill_on_drop(true).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"Look at the limit.").await.unwrap();
+    let ended = finish(child).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let limit = fs::read_to_string(sandbox.work.join("limit.txt")).unwrap();
+    assert!(limit.trim().parse::<u64>().unwrap() > 256, "the raised limit reaches the command: {limit}");
+}
+
 /// rust-only: #1231: --json prints the session, its messages and one final result
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn json_prints_the_session_its_messages_and_one_final_result() {
