@@ -613,7 +613,8 @@ impl DesktopExtensions {
 
         Arc::new_cyclic(|this: &Weak<Self>| {
             let publisher = this.clone();
-            let coordinator = AskUserQuestionCoordinator::new(
+            let withdrawer = this.clone();
+            let coordinator = AskUserQuestionCoordinator::with_clock(
                 Arc::new(move |prompt: &AskUserQuestionPrompt| {
                     let this = publisher.upgrade().ok_or_else(|| "The desktop window closed.".to_owned())?;
                     let chat_id = lock(&this.stream_chats)
@@ -656,6 +657,9 @@ impl DesktopExtensions {
                     if interrupted_wait_settled(by == AskUserQuestionSettledBy::Owner, response.timed_out, quitting) {
                         waits_for_settles.forget(prompt_id, None);
                     }
+                    if let Some(this) = withdrawer.upgrade().filter(|_| response.timed_out) {
+                        this.ui.send(UiEvent::Turns(Event::QuestionExpired { prompt_id: prompt_id.to_owned() }));
+                    }
                     let outcome = if response.timed_out {
                         "expired"
                     } else if response.cancelled {
@@ -666,6 +670,7 @@ impl DesktopExtensions {
                     records_for_settles.question_resolved(prompt_id, outcome);
                 })),
                 None,
+                Arc::clone(&deps.clock),
             );
             let genui_root = deps.user_data.clone();
             let generative_ui_artifacts = Arc::new(GenerativeUiArtifactStore::new(GenerativeUiArtifactStoreOptions {
@@ -824,8 +829,19 @@ impl DesktopExtensions {
     }
 
     /// Settles a pending questionnaire from the desktop composer (`ComposerHost::answer_question`).
-    pub fn respond_question(&self, prompt_id: &str, response: &AskUserQuestionResponse) -> bool {
-        self.coordinator.respond(prompt_id, &response_value(response), DESKTOP_OWNER_DOCUMENT_ID)
+    pub fn respond_question(
+        &self,
+        prompt_id: &str,
+        response: &AskUserQuestionResponse,
+    ) -> aiden_extensions::ask_user_question::AskUserQuestionRespondOutcome {
+        self.coordinator.respond_with_outcome(prompt_id, &response_value(response), DESKTOP_OWNER_DOCUMENT_ID)
+    }
+
+    /// Lets the agent go on from every question whose time is up on the app's clock. The card's
+    /// countdown calls it at zero, so the card and the agent agree even when the coordinator's own
+    /// timer stood still while the computer slept.
+    pub fn expire_due_questions(&self) {
+        self.coordinator.expire_due_prompts();
     }
 
     /// `remote:getPendingQuestion`: a paired phone's turn's unsettled question on `chat_id`, which
@@ -852,6 +868,7 @@ impl DesktopExtensions {
             answers: Vec::new(),
         };
         self.respond_question(prompt_id, &cancelled)
+            != aiden_extensions::ask_user_question::AskUserQuestionRespondOutcome::Rejected
     }
 
     /// Returns the latest composer [`TodoSnapshotView`] for `chat_id`, if any tasks exist.
