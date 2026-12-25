@@ -46,12 +46,18 @@ fn device(id: &str, platform: &str, key: [u8; 32], grants: &[&str], show_text: b
     }
 }
 
-fn phone(id: &str) -> PushDevice {
+pub(super) fn phone(id: &str) -> PushDevice {
     device(id, "ios", [3; 32], &EVERY_GRANT, true)
 }
 
 /// The paired phones, and the token each clear named.
-struct Phones(Mutex<Vec<PushDevice>>, Mutex<Vec<Option<String>>>);
+pub(super) struct Phones(Mutex<Vec<PushDevice>>, Mutex<Vec<Option<String>>>);
+
+impl Phones {
+    pub(super) fn of(phones: Vec<PushDevice>) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(phones), Mutex::default()))
+    }
+}
 
 impl PushRegistry for Phones {
     fn list_push_devices(&self) -> BoxFut<'_, HostResult<Vec<PushDevice>>> {
@@ -114,7 +120,7 @@ struct Host {
 }
 
 fn host(phones: Vec<PushDevice>, relay: Relay) -> Host {
-    let phones = Arc::new(Phones(Mutex::new(phones), Mutex::default()));
+    let phones = Phones::of(phones);
     let relay = Arc::new(relay);
     let service = PushService::new(PushServiceDeps {
         registry: phones.clone(),

@@ -1618,16 +1618,10 @@ pub async fn serve_plain(router: Router) -> aiden_remote_server::server::Running
     .unwrap();
     let tls = aiden_remote_tls::server_config(&identity).unwrap();
     let options = aiden_remote_server::server::ListenerOptions {
-        port: 0,
         bind: aiden_remote_server::server::BindMode::Loopback,
-        tls: aiden_remote_server::server::TlsConfigCell::new(tls),
         max_connections: 32,
-        request_timeout: Duration::from_secs(30),
-        keep_alive_timeout: Duration::from_secs(30),
-        bind_refusal: None,
         plaintext: true,
-        admit: None,
-        accept_stripped_base_path: false,
+        ..aiden_remote_server::server::ListenerOptions::new(0, tls)
     };
     let listener = aiden_remote_server::server::bind(&options).await.unwrap();
     aiden_remote_server::server::serve(Arc::new(router), listener, &options).unwrap()

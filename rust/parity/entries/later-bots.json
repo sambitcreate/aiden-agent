@@ -1308,6 +1308,12 @@
         "milestone": "n/a",
         "naCategory": "removed-feature",
         "reason": "Telegram Bot delivery channel was removed per origin/main #1124 (B-31); away digest Mac banner retry is covered by Rust-only tests in bot_delivery_funnel.rs."
+      },
+      {
+        "title": "a message for a Bot whose chat is in front of the person pings nowhere and does not count toward the day",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "main v0.74 (#1130) replaced this case: a chat in front skips only the computer's banner and paired phones still hear the message (funnel.test.ts:117-162 at f50cd3847e), ported in bot_delivery_funnel.rs as rust-only until main is merged."
       }
     ],
     "portedAgainst": {
