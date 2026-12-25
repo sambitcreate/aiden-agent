@@ -491,6 +491,54 @@ async fn a_database_saved_under_a_narrower_text_filter_loads_with_its_text_filte
     assert_eq!(persisted_db(&state).snapshots.len(), 2);
 }
 
+/// Lines of a helper's answer as Electron v0.74 saves them (its filter leaves each as it is). This
+/// app's names are wider, and one such line once made the whole history unreadable.
+#[tokio::test]
+async fn a_foreground_run_electron_saved_loads_and_a_new_run_can_be_saved() {
+    let lines = [
+        "The deploy script sets DB_PASS=[REDACTED ENVIRONMENT VALUE]",
+        "Set botToken=[REDACTED ENVIRONMENT VALUE] in .env",
+        "The config has botToken: [REDACTED].",
+        "OPENAI_KEY: [REDACTED ENVIRONMENT VALUE]",
+        "SESSION_KEY=[REDACTED ENVIRONMENT VALUE]",
+        "smtp_pass: the value is read once",
+        "The CLI takes --secret foo and --pass bar.",
+        "chatSecret: randomBytes(32),",
+    ];
+    for line in lines {
+        let mut saved_run = sample_snapshot();
+        saved_run.state = SubagentRunStateV2::Failed;
+        saved_run.finished_at = Some(saved_run.updated_at);
+        saved_run.label = line.to_owned();
+        saved_run.task_preview = line.to_owned();
+        saved_run.activity = Some(line.to_owned());
+        saved_run.latest_text = Some(line.to_owned());
+        saved_run.terminal_markdown = Some(format!("All 12 tests pass.\n{line}\nDone."));
+        saved_run.error = Some(line.to_owned());
+        saved_run.warnings = vec!["A plain warning.".to_owned(), line.to_owned()];
+        let mut manifest = sample_manifest();
+        manifest.task = line.to_owned();
+        let state = state_from(&empty_db(vec![saved_run], vec![manifest]), false);
+        let store = make_store(Arc::clone(&state), Arc::new(AtomicI64::new(20)), 512);
+        store.initialize().await.unwrap_or_else(|error| panic!("{line}: {error}"));
+        let shown = store.get("run-1").await.unwrap().expect("the saved run");
+        let answer = shown.terminal_markdown.expect("its answer");
+        assert!(answer.starts_with("All 12 tests pass.\n") && answer.ends_with("\nDone."), "{answer}");
+        assert_eq!(shown.warnings[0], "A plain warning.");
+
+        let mut next = sample_snapshot();
+        next.run_id = "run-2".to_owned();
+        let mut manifest = sample_manifest();
+        manifest.run_id = "run-2".to_owned();
+        manifest.authority = Some(sample_authority("run-2", "chat-1", "grant-2", SubagentExecutionModeV2::Foreground));
+        store.upsert(next, manifest).await.unwrap_or_else(|error| panic!("{line}: {error}"));
+        let raw = state.lock().unwrap().contents.clone().unwrap();
+        let saved = serde_json::from_str(&raw).unwrap();
+        let saved = parse_mutable_subagent_run_database_v2(&saved).expect("the saved file passes the strict check");
+        assert_eq!(saved.snapshots.len(), 2);
+    }
+}
+
 /// ts: run reservations reject an over-cap batch before any queued snapshot is written
 #[tokio::test]
 async fn run_reservations_reject_an_over_cap_batch_before_any_queued_snapshot_is_written() {

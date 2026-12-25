@@ -899,9 +899,9 @@ fn parse_durable_v2_bytes(bytes: &[u8]) -> Result<MutableSubagentRunDatabaseV2, 
     let parse = || {
         let raw = std::str::from_utf8(bytes).ok().filter(|raw| raw.len() <= MAX_SUBAGENT_RUN_STORE_BYTES)?;
         assert_unique_json_object_keys(raw).ok()?;
-        let mut parsed = parse_v2_records(&serde_json::from_str(raw).ok()?)?;
-        crate::stored_text::filter_saved_text(&mut parsed);
-        validate_mutable_subagent_run_database_v2(&parsed).map(|()| parsed)
+        let mut saved = serde_json::from_str(raw).ok()?;
+        crate::stored_text::filter_saved_database(&mut saved);
+        parse_mutable_subagent_run_database_v2(&saved)
     };
     parse().ok_or_else(|| {
         SubagentRunStoreError("Subagent V2 storage contains unreadable evidence and was preserved.".to_owned())

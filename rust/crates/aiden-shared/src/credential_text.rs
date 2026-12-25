@@ -162,7 +162,18 @@ fn replace_with_boundary(
 /// Finds the next `name:` or `name =` that owns a credential, from an offset.
 pub(crate) type FindPrefix = fn(&str, usize) -> Option<std::ops::Range<usize>>;
 
-/// The names of `SENSITIVE_FIELD`.
+/// Every name of `SENSITIVE_FIELD`, as main reads it.
+fn main_prefix(value: &str, mut search: usize) -> Option<std::ops::Range<usize>> {
+    loop {
+        let prefix = COMPLETE_ASSIGNED_PREFIX.find_at(value, search)?;
+        if !prev_byte_is_ident(value, prefix.start()) && !PUBLIC_TOKEN_PREFIX.is_match(prefix.as_str()) {
+            return Some(prefix.range());
+        }
+        search = next_char_boundary(value, prefix.start());
+    }
+}
+
+/// The names of `SENSITIVE_FIELD` without the ones a reader needs.
 fn listed_prefix(value: &str, mut search: usize) -> Option<std::ops::Range<usize>> {
     loop {
         let prefix = COMPLETE_ASSIGNED_PREFIX.find_at(value, search)?;
@@ -189,11 +200,21 @@ fn named_prefix(value: &str, mut search: usize) -> Option<std::ops::Range<usize>
         let found = next_credential_assignment(value, search)?;
         let quoted = found.name.start > search && value.as_bytes()[found.name.start - 1] == b'"';
         let prefix = found.name.start - usize::from(quoted)..found.value;
-        if !PUBLIC_TOKEN_PREFIX.is_match(&value[prefix.clone()]) {
+        if !PUBLIC_TOKEN_PREFIX.is_match(&value[prefix.clone()]) && !is_masked_value(&value[found.value..]) {
             return Some(prefix);
         }
         search = found.value;
     }
+}
+
+/// Whether the line starts with a mask and nothing else is left on it. Electron reads a saved
+/// helper text only if it would mask it the same way, so its longer words stay as they are.
+fn is_masked_value(value: &str) -> bool {
+    let line = value.split(['\r', '\n']).next().unwrap_or_default();
+    ["[REDACTED ENVIRONMENT VALUE]", "[REDACTED]"]
+        .iter()
+        .find_map(|mask| line.strip_prefix(mask))
+        .is_some_and(|rest| rest.chars().all(|ch| ch.is_ascii_punctuation() || ch.is_whitespace()))
 }
 
 fn connection_string_prefix(value: &str, mut search: usize) -> Option<std::ops::Range<usize>> {
@@ -475,6 +496,16 @@ pub fn sanitize_credential_text(value: &str) -> String {
     }
     let bare = redact_bare_credential_tokens(&sanitized, "[REDACTED CREDENTIAL]");
     REDACTED_BRACKET_TRAIL.replace_all(&bare, "$1").into_owned()
+}
+
+/// Also masks what [`sanitize_credential_text`] leaves readable although main masks it
+/// (`next_page_token=...`, `token => token.id`). Electron refuses a file of helper runs with such a
+/// text in it.
+pub fn mask_every_listed_assignment(value: &str) -> String {
+    if !value.contains([':', '=']) || !ASSIGNMENT_SECRET_HINT.is_match(value) {
+        return value.to_owned();
+    }
+    redact_assigned_secret_lines(&redact_block_scalars(value, main_prefix, "[REDACTED]"), main_prefix, true)
 }
 
 #[cfg(test)]

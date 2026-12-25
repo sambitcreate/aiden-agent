@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
+use aiden_shared::credential_names::is_credential_name;
 use aiden_shared::credential_text::{
     is_json_property_prefix, redact_multiline_credential_blocks, redacted_json_value_end,
     sanitize_credential_text as redact_credential_shapes, strip_redacted_json_assignments,
@@ -12,6 +13,8 @@ use aiden_shared::credential_text::{
 use base64::Engine as _;
 use icu_normalizer::ComposingNormalizerBorrowed;
 use regex::Regex;
+
+use crate::stored_text::{as_electron_masks, indented_block_end};
 
 static ANSI_ESCAPE_RE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[()][0-2A-Z])").ok());
@@ -1423,15 +1426,8 @@ fn environment_value_end(value: &str, start: usize) -> usize {
         }
         return bytes.len();
     }
-    let mut end = start;
-    while end < bytes.len() {
-        let b = bytes[end];
-        if b == b'\r' || b == b'\n' {
-            break;
-        }
-        end += 1;
-    }
-    end
+    let end = value[start..].find(['\r', '\n']).map_or(value.len(), |at| start + at);
+    indented_block_end(value, end)
 }
 
 fn redact_environment_assignments(value: &str) -> String {
@@ -1472,7 +1468,7 @@ fn redact_environment_assignments(value: &str) -> String {
             continue;
         }
         let val_slice = &value[value_start..value_end];
-        if val_slice.trim() == "[REDACTED ENVIRONMENT VALUE]" || val_slice.trim() == "[REDACTED]" {
+        if val_slice.trim() == "[REDACTED ENVIRONMENT VALUE]" {
             continue;
         }
         // Keep bare all-caps prose labels like `JSON: ...` or `TASK: ...` only if followed by a
@@ -1480,7 +1476,7 @@ fn redact_environment_assignments(value: &str) -> String {
         if !is_tight_equals
             && name.len() >= 2
             && name.bytes().all(|b| b.is_ascii_uppercase())
-            && !is_secret_block_label(name)
+            && !(is_secret_block_label(name) || is_credential_name(name))
             && !delim.contains('=')
             && !val_slice.trim().is_empty()
             && !looks_like_opaque_token_line(val_slice.trim())
@@ -2092,8 +2088,11 @@ fn renderer_markdown_is_unsafe(value: &str) -> bool {
 
 /// `RENDERED_REDACTED_ASSIGNMENT` (case-insensitive `[A-Z][A-Z0-9_]{0,63}` already covers every
 /// `SENSITIVE_FIELD` spelling without separators; the lookbehind becomes a captured boundary).
-static RENDERED_REDACTED_ASSIGNMENT_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"(?i)(^|[^A-Za-z0-9])[A-Z][A-Z0-9_]{0,63}\s*[:=]\s*\[?REDACTED(?: [A-Z-]+)*\]?").ok());
+static RENDERED_REDACTED_ASSIGNMENT_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    // Also `"botToken": [REDACTED]` and `--token [REDACTED]`: the rest of the line is not their value.
+    let owner = r#"(?:[A-Z][A-Z0-9_]{0,63}["'`]?\s*[:=]\s*|--[A-Z][A-Z0-9_-]{0,63}[ \t]+)"#;
+    Regex::new(&format!(r"(?i)(^|[^A-Za-z0-9]){owner}\[?REDACTED(?: [A-Z-]+)*\]?")).ok()
+});
 /// `RENDERED_REDACTION_PLACEHOLDER`.
 static RENDERED_REDACTION_PLACEHOLDER_RE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"\[?REDACTED(?: [A-Z-]+)*\]?").ok());
@@ -2148,7 +2147,7 @@ fn sanitize_with_policy(value: &str, hide_paths: bool) -> String {
         no_ansi.clone()
     };
     let pass = |text: &str| {
-        let safe = redact_secret_named_same_line_values(&sanitize_credentials_only(text));
+        let safe = as_electron_masks(&redact_secret_named_same_line_values(&sanitize_credentials_only(text)));
         if hide_paths { sanitize_paths(&safe) } else { safe }
     };
     // Blocks first: the credential pass would take the first line of a block and leave the rest.
@@ -2205,10 +2204,11 @@ pub fn sanitize_subagent_snapshot_text(value: &str) -> String {
         no_ansi.clone()
     };
     let pem_and_blocks = redact_sensitive_next_line_blocks(&redact_multiline_credential_blocks(&spaced), true);
-    let mut safe = redact_quoted_and_setting_named_values(&redact_secret_named_same_line_values(&sanitize_variant(
-        &pem_and_blocks,
-        true,
-    )));
+    let pass = |text: &str| {
+        let named = redact_secret_named_same_line_values(&sanitize_variant(text, true));
+        as_electron_masks(&redact_quoted_and_setting_named_values(&named))
+    };
+    let mut safe = pass(&pem_and_blocks);
     // Also redact wrapped secret tails on subsequent lines (skipping path-redacted lines).
     if safe.contains('\n') {
         let lines: Vec<&str> = safe.split('\n').collect();
@@ -2234,6 +2234,10 @@ pub fn sanitize_subagent_snapshot_text(value: &str) -> String {
                 if (start..start + width).any(|idx| reads_as_prose_line(&out_lines[idx])) {
                     continue;
                 }
+                // A mask closes its line: what follows is not the rest of it.
+                if (start..start + width - 1).any(|idx| ends_in_credential_redaction(&out_lines[idx])) {
+                    continue;
+                }
                 let joined: String = out_lines[start..start + width].concat();
                 if sanitize_credentials_only(&joined) != joined {
                     for idx in start..start + width {
@@ -2248,9 +2252,7 @@ pub fn sanitize_subagent_snapshot_text(value: &str) -> String {
         safe = out_lines.join("\n");
     }
     for _ in 0..2 {
-        let next = redact_quoted_and_setting_named_values(&redact_secret_named_same_line_values(&sanitize_variant(
-            &safe, true,
-        )));
+        let next = pass(&safe);
         if next == safe {
             break;
         }
