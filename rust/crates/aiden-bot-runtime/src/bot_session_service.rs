@@ -56,10 +56,12 @@ use crate::harness_host::{
 use crate::tools::{BotToolCall, BotToolCandidate, BotToolReplay};
 
 mod input_origin;
+mod peer_work;
 mod stop;
 
 pub use input_origin::{BotChatBridgeInput, BotRoutineRepairInput};
 use input_origin::{check_provenance, input_entry, is_quiet_request, verified_peer};
+pub use peer_work::BotPeerWork;
 pub use stop::{BotStopOutcome, BotStopTarget};
 
 /// Durable transcript entry kind for Bot lifecycle notices (`BOT_NOTICE_ENTRY_KIND`).
@@ -402,6 +404,11 @@ pub trait BotSessionExecution: Send + Sync {
     fn prepare_registry(&self, bot_id: &str);
 }
 
+/// Why a Bot may not spend more. The request ids are those of the running turn, and empty for a message that
+/// is not taken yet.
+pub type BotSpendingRefusal =
+    Arc<dyn Fn(String, Vec<Option<String>>) -> BoxFuture<Result<Option<String>, String>> + Send + Sync>;
+
 /// Host callbacks of [`create_bot_session_service_with_hooks`]. Each one left out keeps the TS default.
 #[derive(Clone, Default)]
 pub struct BotSessionServiceHooks {
@@ -409,8 +416,8 @@ pub struct BotSessionServiceHooks {
     /// authority refused the model, so a routine records the typed reason.
     pub resolve_model:
         Option<Arc<dyn Fn(String) -> BoxFuture<Result<Option<DurableModelRef>, BotModelFailure>> + Send + Sync>>,
-    /// The refusal to show when this Bot's month is over its spending limit.
-    pub spending_refusal: Option<Arc<dyn Fn(String) -> BoxFuture<Result<Option<String>, String>> + Send + Sync>>,
+    /// The refusal to show when this Bot's month, or the routine run it serves, is over its spending limit.
+    pub spending_refusal: Option<BotSpendingRefusal>,
     /// Check, at Resume, that the Bot may still do the interrupted work. `Err` names why not
     /// (`access_changed` or `bot_missing`), and nothing runs.
     pub readmit: Option<Arc<dyn Fn(String) -> BoxFuture<Result<(), String>> + Send + Sync>>,
@@ -426,6 +433,8 @@ pub struct BotSessionServiceHooks {
     pub on_resumed: Option<BotNotify>,
     /// A running reply was stopped, or an interrupted one dismissed.
     pub on_stopped: Option<BotNotify>,
+    /// Work between Bots, which a Stop or Dismiss of the turn behind it also stops.
+    pub peer_work: Option<Arc<dyn BotPeerWork>>,
     /// A person's own message was accepted (counted once).
     pub on_person_message: Option<Arc<dyn Fn(&str, &DurableModelRef) + Send + Sync>>,
     /// A failure that does not change the command's outcome.
@@ -625,8 +634,10 @@ pub fn create_bot_session_service_with_hooks(
         let registry = base_registry(bot_id);
         if let Some(refusal) = spending_refusal.clone() {
             let bot_id = bot_id.to_owned();
-            registry.on_before_request(Arc::new(move |_, request, _| {
-                let refusal = refusal(bot_id.clone());
+            registry.on_before_request(Arc::new(move |conversation, request, _| {
+                let running = conversation.running_inputs().into_iter();
+                let rows = running.map(|id| conversation.submission_by_id(id).ok().flatten());
+                let refusal = refusal(bot_id.clone(), rows.map(|row| row.and_then(|row| row.request_id)).collect());
                 Box::pin(async move { refusal.await?.map_or(Ok(request), Err) })
             }));
         }
@@ -1099,6 +1110,7 @@ impl ServiceInner {
         conversation: &DurableConversation,
         submission_id: &str,
     ) -> Outcome<()> {
+        self.dismiss_peer_work(bot_id, conversation, submission_id).await?;
         conversation.abort().await.map_err(BotSessionFailure::plain)?;
         write_notice(conversation, json!({ "notice": "interrupted", "submissionId": submission_id }))?;
         lock(&self.blocked).remove(bot_id);
@@ -1333,7 +1345,8 @@ impl BotSessionService {
         assert_current()?;
         inner.assert_not_paused(bot_id)?;
         if let Some(spending_refusal) = &inner.hooks.spending_refusal
-            && let Some(refusal) = spending_refusal(bot_id.to_owned()).await.map_err(BotSessionFailure::plain)?
+            && let Some(refusal) =
+                spending_refusal(bot_id.to_owned(), Vec::new()).await.map_err(BotSessionFailure::plain)?
         {
             return Err(BotSessionFailure::with(Reason::SpendingLimit, refusal));
         }

@@ -458,7 +458,8 @@ impl BotPeerWakeTimers for TokioPeerTimers {
             if ms > 0 {
                 tokio::time::sleep(Duration::from_millis(ms)).await;
             }
-            callback();
+            // A round waits for the replies it stops, and those run on this runtime's one worker.
+            drop(tokio::task::spawn_blocking(callback).await);
             drop(lock(&waiting).remove(&handle));
         });
         tasks.insert(handle, task);

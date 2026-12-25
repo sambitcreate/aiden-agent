@@ -284,6 +284,8 @@ pub struct McpManager {
     secrets: Arc<Mutex<Option<Arc<dyn controls::McpSecretStore>>>>,
     /// Browser sign-in for remote servers (`mcp-oauth.ts`); without it an OAuth server is refused.
     oauth: OAuthSlot,
+    /// Hears a connector's sign-in granted, replaced or removed (never a token refresh).
+    grant_changed: Arc<OnceLock<Arc<dyn Fn() + Send + Sync>>>,
     /// Provider-key sharing (`mcp-provider-auth.ts`); without it an `authProvider` server is refused.
     provider_auth: Arc<Mutex<Option<Arc<provider_auth::McpProviderAuthService>>>>,
     /// The durable pending-credential-cleanup journal (`mcp-credential-cleanup.ts`); without it a
@@ -478,6 +480,7 @@ impl McpManager {
             config_approves_launch: false,
             secrets: Arc::new(Mutex::new(None)),
             oauth: Arc::new(Mutex::new(None)),
+            grant_changed: Arc::default(),
             provider_auth: Arc::new(Mutex::new(None)),
             cleanup_journal: Mutex::new(None),
             config_safe: Mutex::new(None),
@@ -572,8 +575,16 @@ impl McpManager {
         client_version: String,
     ) -> aiden_mcp_oauth::app::McpOAuthServicesOptions {
         let leases = self.leases.clone();
+        let grant_changed = Arc::clone(&self.grant_changed);
         aiden_mcp_oauth::app::McpOAuthServicesOptions {
-            store,
+            store: Arc::new(aiden_mcp_oauth::grant_fence::GrantFencedStore::new(
+                store,
+                Arc::new(move || {
+                    if let Some(changed) = grant_changed.get() {
+                        changed();
+                    }
+                }),
+            )),
             status: Arc::new(self.status_registry.clone()),
             open_browser,
             // `withMcpConfigurationPublication`: leases before and after the credential write.
@@ -585,6 +596,12 @@ impl McpManager {
             }),
             client_version,
         }
+    }
+
+    /// `changed` runs before and after a connector's sign-in is granted, replaced or removed, not when
+    /// its token is refreshed. The first listener wins.
+    pub fn on_grant_changed(&self, changed: Arc<dyn Fn() + Send + Sync>) {
+        drop(self.grant_changed.set(changed));
     }
 
     /// Install prepared OAuth services, replacing earlier ones (tests rebind the loopback).

@@ -803,6 +803,7 @@ impl Services {
             stores.clone(),
             provider_book.clone(),
             ui.clone(),
+            &remote_changes.bot_inventory,
         );
         // `createConfigStore(...).ensureSeeded()` over the real key store: a deferred migration
         // leaves the profile read-only, and a keychain failure defers only key migration.
@@ -1129,6 +1130,7 @@ impl Services {
         let late_ui = ui.clone();
         env.opener
             .on_late_failure(Box::new(move |message| late_ui.send(UiEvent::App(AppEvent::OpenFailed { message }))));
+        bots.runtime.follow_inventory_changes(&remote_changes.bot_inventory, &mcp);
         bots.runtime.set_mcp_manager(Arc::clone(&mcp));
         let design_mode_enabled = env.env_snapshot.get("AIDEN_DESIGN_MODE").map(str::trim) != Some("0");
         let design_live_enabled = design_mode_enabled

@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+mod source;
+
 use crate::capability::abort::BotAbortSignal;
 use crate::peers::authority::{
     BotPeerDeliveryAuthority, BotPeerExecutionBinding, BotPeerInputOrigin, BotPeerReturnModelRef, BotPeerSourceFacts,
@@ -1090,6 +1092,9 @@ struct LeaseEntry {
     pairs: HashSet<String>,
     generations: HashMap<String, u64>,
     bots: HashSet<String>,
+    root_id: String,
+    /// The request being run and those it came from.
+    branches: HashSet<String>,
 }
 
 /// Main-owned Bot peer messaging service (`BotPeerService`).
@@ -1434,15 +1439,6 @@ impl PeerServiceInner {
                     l.signal.abort("The named Bot pair authority changed.");
                     break;
                 }
-            }
-        }
-    }
-
-    fn abort_bot_leases(&self, bot_id: &str) {
-        let leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
-        for l in leases.iter() {
-            if l.bots.contains(bot_id) {
-                l.signal.abort("An owning Bot paused or retired this peer work.");
             }
         }
     }
@@ -2947,6 +2943,7 @@ impl BotPeerService {
         let (st, _) = self.inner.load().map_err(|e| e.message)?;
         let mut pairs = HashSet::new();
         let mut generations = HashMap::new();
+        let mut branches = HashSet::new();
         if binding.kind != "return" {
             pairs.insert(binding.pair_id.clone());
             generations.insert(binding.pair_id.clone(), binding.pair_generation);
@@ -2963,6 +2960,7 @@ impl BotPeerService {
                 pairs.insert(a.pair_id.clone());
                 generations.insert(a.pair_id.clone(), a.pair_generation);
             }
+            branches.insert(a.id.clone());
             bots.insert(a.sender.bot_id.clone());
             bots.insert(a.recipient.bot_id.clone());
             anc = a.parent_exchange_id.as_deref().and_then(|pid| st.exchanges.iter().find(|r| r.id == pid));
@@ -2975,6 +2973,8 @@ impl BotPeerService {
             pairs,
             generations,
             bots,
+            root_id: binding.root_id.clone(),
+            branches,
         });
         let me1 = self.inner.clone();
         let sig1 = signal.clone();

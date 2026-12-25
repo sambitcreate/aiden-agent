@@ -216,9 +216,9 @@ fn access_cards_keep_their_scope_visible_and_wait_for_the_hosts_answer() {
     open_bot_chat_via_ui(&mut app, "Planner");
 
     // 1. Register a real pending folder access request on `runtime.services.access_requests`.
-    // Passing a mismatched `inventory_revision` makes the first `Always` attempt fail cleanly in
-    // `DesktopAccessRequestPort::answer` (non-stale error), leaving the card open for retry with
-    // `Allow once` while the real `live_projection` drives the UI.
+    // Its grant names another folder than the card, so the host refuses the first `Always`
+    // (`bot-access-authorization.ts:192-207`), leaving the card open for a retry with `Allow once`
+    // while the real `live_projection` drives the UI.
     let policy_rev =
         app.state().services.bots.runtime.capability_store.get_bot_policy(&bot_id).expect("bot policy").revision;
     let rx_1 = spawn_access_request(
@@ -241,9 +241,9 @@ fn access_cards_keep_their_scope_visible_and_wait_for_the_hosts_answer() {
                 identity: Some(taxes_identity.clone()),
                 root_id: None,
                 choices: vec![BotAccessChoice::NotNow, BotAccessChoice::Always, BotAccessChoice::Once],
-                inventory_revision: Some("0".repeat(64)),
+                inventory_revision: Some(bot_access_root_inventory_revision(&[], &taxes_path)),
             },
-            grant: Some(BotAccessGrant { folder_path: taxes_path.clone(), root_id: None }),
+            grant: Some(BotAccessGrant { folder_path: format!("{taxes_path}/Other"), root_id: None }),
             owner: Some(fresh_owner()),
             signal: None,
         },
@@ -278,14 +278,14 @@ fn access_cards_keep_their_scope_visible_and_wait_for_the_hosts_answer() {
     app.pump();
 
     // Open "More ways to allow" and click "Always for this folder" through the real UI button ->
-    // `bots:answerAccessRequest`. The stale inventory revision fails in `grant_bot_folder`,
-    // surfaces an error toast, keeps the card open, and re-enables "Allow once".
+    // `bots:answerAccessRequest`. The host saves nothing, an error toast says so, the card stays open
+    // and "Allow once" works again.
     app.click_key("bcp-access-more");
     app.wait_until("Always menuitem visible", |a| a.h.by_key("bcp-access-always").is_some());
     app.click_key("bcp-access-always");
 
     app.wait_until("host failure surfaces toast and re-enables Allow once", |a| {
-        a.has_text_containing("The approved folders changed. Ask for access again.")
+        a.has_text_containing("That answer doesn't match the card.")
             && !is_key_disabled(a, "bcp-access-once")
     });
     assert!(
@@ -391,7 +391,9 @@ fn access_cards_keep_their_scope_visible_and_wait_for_the_hosts_answer() {
     let decision_3 =
         rx_3.recv_timeout(Duration::from_secs(5)).expect("future folder request settled").expect("Always succeeded");
     assert_eq!(decision_3.choice, BotAccessChoice::Always);
-    assert_eq!(decision_3.saved_for_future, Some(true), "Always persists folder grant for future runs");
+    // Only a folder saved for a turn that can no longer use it says "saved for future"
+    // (`bot-access-authorization.ts:207-216`); this turn goes on with it.
+    assert_eq!(decision_3.saved_for_future, None);
 
     let updated_policy =
         app.state().services.bots.runtime.capability_store.get_bot_policy(&bot_id).expect("updated bot policy");

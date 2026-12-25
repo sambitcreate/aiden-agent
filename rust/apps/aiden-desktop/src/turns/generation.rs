@@ -61,6 +61,9 @@ use futures_util::StreamExt as _;
 use crate::app::{UiEvent, UiSender};
 use crate::turns::Event;
 
+mod usage_waits;
+use usage_waits::run_usage_limited_attempts;
+
 struct UiRecipient {
     ui: UiSender,
     owner: GenerationOwner,
@@ -1035,105 +1038,6 @@ impl PiRuntime {
     }
 }
 
-impl PiRuntime {
-    /// TS `SubagentRuntimeRegistry.childStreamOptions` for a chat's helper: its requests wait out
-    /// provider usage limits as the parent chat's would (the wait is the chat's), the chat's
-    /// spending limit is checked again before every send (also after Retry now), and each
-    /// response's cost counts toward the chat (`createSpendingMeter({ owner: chat })`).
-    #[allow(clippy::too_many_arguments, reason = "mirrors stream_child_with_thinking plus the owning chat")]
-    pub fn stream_child_for_chat(
-        &self,
-        chat_id: &str,
-        provider_id: &str,
-        model_id: &str,
-        thinking_level: Option<&str>,
-        system_prompt: String,
-        messages: Vec<Message>,
-        tools: Vec<aiden_pi_ai::Tool>,
-    ) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String> {
-        let Some(bridge) = self.usage_limits.clone().filter(|_| !chat_id.is_empty()) else {
-            return self.stream_child_with_thinking(
-                provider_id,
-                model_id,
-                thinking_level,
-                system_prompt,
-                messages,
-                tools,
-            );
-        };
-        let resolved = resolve_model_runtime_with(&self.dependencies(None), provider_id, model_id, None, None)?;
-        let model = resolved.model.clone();
-        let local = aiden_provider_prefs::helpers::is_local_provider_deployment(
-            resolved.provider.deployment.as_deref(),
-            Some(resolved.provider.base_url.as_str()),
-        );
-        let meter = aiden_limits::meter::SpendingMeter::new(aiden_limits::meter::SpendingMeterOptions {
-            spending: bridge.limits.spending.clone(),
-            owner: aiden_limits::spending_core::SpendingOwner::chat(chat_id),
-            counts: Box::new(move || Ok(!local)),
-            refuse: false,
-        });
-        let (tx, rx) = std::sync::mpsc::channel::<AssistantMessageEvent>();
-        let abort = self.stream_shutdown.new_abort();
-        let gate_abort = aiden_limits::usage_limit_gate::AbortSignal::new();
-        let active_abort: Arc<Mutex<Option<AbortHandle>>> = Arc::new(Mutex::new(None));
-        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        {
-            // pi's `AbortSignal` is a flag: watch it while the request (or its wait) is open.
-            let abort = abort.clone();
-            let gate_abort = gate_abort.clone();
-            let active_abort = Arc::clone(&active_abort);
-            let finished = Arc::clone(&finished);
-            tokio::spawn(async move {
-                while !abort.is_aborted() && !finished.load(std::sync::atomic::Ordering::Acquire) {
-                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                }
-                if abort.is_aborted() {
-                    gate_abort.abort();
-                    if let Some(handle) = active_abort.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
-                        handle.abort();
-                    }
-                }
-            });
-        }
-        let runtime = self.clone();
-        let chat_id = chat_id.to_owned();
-        let provider_id = provider_id.to_owned();
-        let model_id = model_id.to_owned();
-        let thinking_level = thinking_level.map(str::to_owned);
-        std::thread::spawn(move || {
-            run_usage_limited_attempts(
-                runtime,
-                bridge,
-                model,
-                chat_id,
-                gate_abort,
-                active_abort,
-                |event| {
-                    if let AssistantMessageEvent::Done { message, .. }
-                    | AssistantMessageEvent::Error { error: message, .. } = &event
-                    {
-                        meter.count(Some(message.usage.cost.total));
-                    }
-                    tx.send(event).is_ok()
-                },
-                |attempt_runtime| {
-                    attempt_runtime.stream_child_with_thinking(
-                        &provider_id,
-                        &model_id,
-                        thinking_level.as_deref(),
-                        system_prompt.clone(),
-                        messages.clone(),
-                        tools.clone(),
-                    )
-                },
-            );
-            finished.store(true, std::sync::atomic::Ordering::Release);
-        });
-        Ok((aiden_pi_ai::EventStream::new(rx, abort.clone()), abort))
-    }
-}
-
 /// A standalone completion's own stream options (`completeSimple`'s `cacheRetention`, `maxTokens`).
 #[derive(Default)]
 struct CompleteOptions {
@@ -1214,7 +1118,7 @@ impl StreamFn for PiRuntime {
                     runtime,
                     bridge,
                     model,
-                    chat_id,
+                    aiden_generation_core::contracts::UsageOwner::Chat(chat_id),
                     gate_abort,
                     active_abort,
                     |event| tx.send(event).is_ok(),
@@ -1234,118 +1138,6 @@ impl StreamFn for PiRuntime {
             let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|e| (e, rx)) });
             Ok(stream.boxed())
         })
-    }
-}
-
-/// TS `withUsageLimitWait(streamFn, limits)` with the chat's `beforeSendRefusal`: one request
-/// that waits out a provider usage limit on the shared gate (owner = the chat), rechecks the
-/// chat's spending limit before every send (including after Retry now), and forwards the
-/// answer's events through `send` (false once the reader is gone). `attempt` sends one request.
-#[allow(clippy::too_many_arguments, reason = "the TS closure's captured state, passed whole")]
-fn run_usage_limited_attempts(
-    runtime: PiRuntime,
-    bridge: Arc<UsageLimitWaitBridge>,
-    model: Model,
-    chat_id: String,
-    gate_abort: aiden_limits::usage_limit_gate::AbortSignal,
-    active_abort: Arc<Mutex<Option<aiden_pi_ai::AbortHandle>>>,
-    send: impl Fn(AssistantMessageEvent) -> bool,
-    attempt: impl Fn(&PiRuntime) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String>,
-) {
-    use aiden_generation_core::contracts::{UsageLimitWaitView, UsageOwner};
-    use aiden_limits::usage_limit_stream::{
-        ResponseRecorder, UsageLimitStreamOptions, stream_waiting_out_usage_limits, terminal_message,
-    };
-
-    let owner = UsageOwner::Chat(chat_id.clone());
-    let provider_label = bridge.limits.provider_label_for(&model.provider);
-    // `usage-limits:changed` -> the live row's "Waiting for …". A request without a chat shows none.
-    let show: Arc<dyn Fn(Event) + Send + Sync> = {
-        let (ui, has_chat) = (bridge.ui.clone(), !chat_id.is_empty());
-        Arc::new(move |event| {
-            if has_chat {
-                ui.send(UiEvent::Turns(event));
-            }
-        })
-    };
-    let cleared = || Event::UsageLimitCleared { chat_id: chat_id.clone() };
-    let now: Arc<dyn Fn() -> f64 + Send + Sync> = {
-        let clock = Arc::clone(&bridge.clock);
-        Arc::new(move || clock.now_ms() as f64)
-    };
-    let limits = UsageLimitStreamOptions {
-        gate: bridge.limits.gate.clone(),
-        owner: owner.clone(),
-        provider_label: provider_label.clone(),
-        max_wait_ms: {
-            let limits = bridge.limits.clone();
-            Arc::new(move || limits.max_wait_ms())
-        },
-        before_send_refusal: (!chat_id.is_empty()).then(|| {
-            let (limits, show, chat_id) = (bridge.limits.clone(), Arc::clone(&show), chat_id.clone());
-            let check: Arc<dyn Fn() -> Option<String> + Send + Sync> = Arc::new(move || {
-                let spending = limits.check_spending_refusal(&owner)?;
-                show(Event::UsageLimitSpendingRefused { chat_id: chat_id.clone(), spending: spending.clone() });
-                Some(crate::turns::spending_refusal(&spending))
-            });
-            check
-        }),
-        now: Arc::clone(&now),
-        random: Arc::new(|| {
-            let digits: String =
-                aiden_core::IdSource::uuid(&aiden_core::RandomIds).chars().filter(|c| *c != '-').take(12).collect();
-            u64::from_str_radix(&digits, 16).map_or(0.5, |bits| bits as f64 / (1u64 << 48) as f64)
-        }),
-        zone: Arc::new(crate::turns::limits::IanaLocalZone::system()),
-        on_held: {
-            let (show, chat_id) = (Arc::clone(&show), chat_id.clone());
-            Some(Arc::new(move |wait: aiden_limits::usage_limit_gate::UsageLimitWait| {
-                show(Event::UsageLimitWaiting {
-                    chat_id: chat_id.clone(),
-                    wait: UsageLimitWaitView {
-                        owner: wait.owner,
-                        provider_label: wait.provider_label,
-                        model_id: wait.model_id,
-                        next_try_at: wait.next_try_at,
-                        reset_at: wait.reset_at,
-                        trying: wait.trying,
-                    },
-                });
-            }))
-        },
-        on_wait: None,
-        on_give_up: None,
-        mark_failure: Some(aiden_compaction::mark_usage_limit_failure),
-    };
-
-    let mut call = |recorder: &ResponseRecorder| {
-        let recorder = recorder.clone();
-        let mut attempt_runtime = runtime.clone();
-        attempt_runtime.client = attempt_runtime
-            .client
-            .with_response_observer(Arc::new(move |status, headers| recorder.record(status, &headers)));
-        let (events, abort) = attempt(&attempt_runtime)?;
-        *active_abort.lock().unwrap_or_else(PoisonError::into_inner) = Some(abort.clone());
-        if gate_abort.aborted() {
-            abort.abort();
-        }
-        Ok(events)
-    };
-    let mut opened = false;
-    let mut forward = |event: AssistantMessageEvent| {
-        if !std::mem::replace(&mut opened, true) {
-            show(cleared());
-        }
-        let sent = send(event);
-        if !sent && let Some(abort) = active_abort.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
-            abort.abort();
-        }
-        sent
-    };
-    let outcome = stream_waiting_out_usage_limits(&model, Some(&gate_abort), &mut call, &limits, &mut forward);
-    if let Err(error) = outcome {
-        let error = terminal_message(&model, aiden_pi_ai::StopReason::Error, &error, now());
-        forward(AssistantMessageEvent::Error { reason: aiden_pi_ai::StopReason::Error, error });
     }
 }
 

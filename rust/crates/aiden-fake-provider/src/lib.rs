@@ -147,6 +147,8 @@ struct ScenarioSlot {
 #[derive(Debug, Default)]
 struct Inner {
     requests: Vec<CapturedRequest>,
+    /// What each full completion says it cost, in USD.
+    billed: Option<f64>,
     holding: bool,
     /// Held completions wait before their first chunk instead of after it.
     silent: bool,
@@ -384,6 +386,12 @@ impl FakeProvider {
         Ok(())
     }
 
+    /// Each full completion from now on ends by reporting this cost, as OpenRouter bills one. Aiden
+    /// reads it only from a host named `openrouter.ai`, so the `/openrouter.ai` path serves the same API.
+    pub fn bill_completions(&self, usd: f64) {
+        self.shared.lock().billed = Some(usd);
+    }
+
     /// `failCompletions`.
     pub fn fail_completions(&self, prompt: &str, count: u32, status: u16) -> Result<(), FakeProviderError> {
         if prompt.trim().is_empty() || count < 1 || status < 400 || status == 429 || status > 599 {
@@ -560,6 +568,7 @@ fn route(shared: &Shared, stream: &mut TcpStream, request: http::Request) -> io:
         body,
     };
     let (method, url) = (request.method.as_str(), request.url.as_str());
+    let url = url.strip_prefix("/openrouter.ai").unwrap_or(url);
     let listed = &shared.listed_models;
     let field = |model: &Value, key: &str| model.as_object().and_then(|o| o.get(key)).cloned().unwrap_or(Value::Null);
     let listing = match (method, url) {
@@ -863,6 +872,12 @@ fn send_completion(
         wait_for_release();
     }
     stream.write_all(chunk(COMPLETION_ID, json!({}), Some(reason)).as_bytes())?;
+    let billed = shared.lock().billed;
+    if let Some(usd) = billed {
+        let usage = json!({ "prompt_tokens": 8, "completion_tokens": 2, "cost": usd, "is_byok": false });
+        let bill = json!({ "id": COMPLETION_ID, "model": E2E_MODEL_ID, "choices": [], "usage": usage });
+        stream.write_all(format!("data: {}\n\n", aiden_json::to_string(&bill)).as_bytes())?;
+    }
     stream.write_all(DONE.as_bytes())?;
     stream.flush()
 }

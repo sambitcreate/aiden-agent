@@ -144,6 +144,8 @@ pub fn provider_messages(saved: &[Value], model: &Model) -> Result<Vec<Message>,
 
 /// One provider request of a Bot turn.
 pub struct BotProviderRequest {
+    /// The Bot whose budget pays; its requests wait out usage limits under its name.
+    pub bot_id: String,
     pub provider_id: String,
     pub model_id: String,
     pub thinking_level: Option<String>,
@@ -239,7 +241,8 @@ pub async fn stream_bot_request(
                         constrained_sampling: None,
                     })
                     .collect();
-                let (mut stream, abort) = match pi.stream_child_with_thinking(
+                let (mut stream, abort) = match pi.stream_child_for_bot(
+                    &request.bot_id,
                     &request.provider_id,
                     &request.model_id,
                     request.thinking_level.as_deref(),
@@ -321,6 +324,7 @@ pub async fn stream_bot_request(
 
 struct DesktopBotTransport {
     pi: PiRuntime,
+    bot_id: String,
     authority: BotAbortSignal,
     expected_provider: String,
     expected_model: String,
@@ -333,7 +337,7 @@ impl BotExecutionTransport for DesktopBotTransport {
         signal: BotSignal,
     ) -> BoxFuture<Result<AssistantMessage, BotExecutionError>> {
         let pi = self.pi.clone();
-        let authority = self.authority.clone();
+        let (authority, bot_id) = (self.authority.clone(), self.bot_id.clone());
         let expected_provider = self.expected_provider.clone();
         let expected_model = self.expected_model.clone();
         Box::pin(async move {
@@ -346,6 +350,7 @@ impl BotExecutionTransport for DesktopBotTransport {
             .map_err(|message| BotExecutionError::new(BotExecutionErrorKind::InvalidOperation, message))?;
             let partial = request.partial;
             let provider_request = BotProviderRequest {
+                bot_id,
                 provider_id: request.provider,
                 model_id: request.model_id,
                 thinking_level: Some(request.thinking_level),
@@ -721,6 +726,7 @@ impl DesktopBotExecutionPort {
             );
             let transport: Arc<dyn BotExecutionTransport> = Arc::new(DesktopBotTransport {
                 pi: pi.clone(),
+                bot_id: claim.root.bot_id.clone(),
                 authority: match &lease {
                     Some(lease) => BotAbortSignal::any(&[admission.signal.clone(), lease.0.signal.clone()]),
                     None => admission.signal.clone(),

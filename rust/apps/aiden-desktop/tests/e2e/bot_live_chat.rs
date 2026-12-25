@@ -2,10 +2,15 @@
 
 mod composer;
 mod hooks;
+mod key_change;
 mod keyring;
+mod limits;
 mod outside_content;
+mod pause_and_stop;
 mod peer_open_work;
+mod person_answers;
 mod settings_links;
+mod spent_once;
 mod unknown_cost;
 
 pub(crate) use outside_content::saved_inputs;

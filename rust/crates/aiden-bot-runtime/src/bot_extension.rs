@@ -64,7 +64,7 @@ use crate::durable_harness::{
     ASSISTANT_ENTRY_KIND, BeforeToolCallDecision, DurableConversation, DurableExtension, DurableModelRequest,
     DurableRegistry, DurableSection, DurableTool, EntryRecord, EntryScanOrder, TOOL_INTERRUPTED,
     TOOL_RESULT_ENTRY_KIND, TOOL_STARTED_MEMO, ToolExecutionApi, ToolExecutionResult, ToolReplay, TurnAnswer,
-    WeakDurableConversation, WeakDurableRegistry,
+    USER_ENTRY_KIND, WeakDurableConversation, WeakDurableRegistry,
 };
 use crate::error::{BotError, BotResult, BotSignal};
 use crate::proactive::context_read::conversation_outside_input;
@@ -766,6 +766,7 @@ impl Extension {
             bot_id: self.config.bot_id.clone(),
             wait_id,
             tool_call_id: call.call_id.clone(),
+            tool_name: call.tool_name.clone(),
             action: action.clone(),
             why,
             rule: rule.clone(),
@@ -1390,7 +1391,8 @@ struct Runtime {
     executed_approvals: Mutex<HashMap<String, ExecutedApproval>>,
     /// Keyed by conversation and tool task.
     execution_authorizations: Mutex<HashMap<String, ExecutionAuthorization>>,
-    processed_assistant: Mutex<HashSet<String>>,
+    /// The answers `spending` has heard; `None` until this runtime's first look at the chat.
+    processed_assistant: Mutex<Option<HashSet<String>>>,
     conversations: Mutex<HashMap<String, WeakDurableConversation>>,
     nested: Mutex<HashMap<String, NestedContext>>,
     current_candidates: Mutex<Vec<BotToolCandidate>>,
@@ -2215,6 +2217,7 @@ impl Runtime {
             bot_id: self.config.bot_id.clone(),
             wait_id,
             tool_call_id: call.call_id.clone(),
+            tool_name: call.tool_name.clone(),
             action: action.clone(),
             why,
             rule: rule.clone(),
@@ -3762,12 +3765,19 @@ impl Runtime {
         entries: &[EntryRecord],
     ) {
         let Some(spending) = self.config.spending.clone() else { return };
+        let key_of = |entry: &EntryRecord| format!("{}:{}", conversation.id(), entry.id);
+        // A chat opened again: what came before its newest input was recorded back then. The
+        // newest turn may have been cut short before its answer was.
+        lock(&self.processed_assistant).get_or_insert_with(|| {
+            let newest = entries.iter().rposition(|entry| entry.kind == USER_ENTRY_KIND).unwrap_or_default();
+            entries[..newest].iter().filter(|entry| entry.kind == ASSISTANT_ENTRY_KIND).map(key_of).collect()
+        });
         for entry in entries {
             if entry.kind != ASSISTANT_ENTRY_KIND {
                 continue;
             }
-            let key = format!("{}:{}", conversation.id(), entry.id);
-            if lock(&self.processed_assistant).contains(&key) {
+            let key = key_of(entry);
+            if lock(&self.processed_assistant).as_ref().is_some_and(|heard| heard.contains(&key)) {
                 continue;
             }
             if let Some(message_json) = entry.model.first()
@@ -3775,7 +3785,7 @@ impl Runtime {
             {
                 let _ = (spending.record)(&self.config.bot_id, request_ids, &message).await;
             }
-            lock(&self.processed_assistant).insert(key);
+            lock(&self.processed_assistant).get_or_insert_default().insert(key);
         }
     }
 
@@ -4166,7 +4176,7 @@ pub async fn install_bot_extension_runtime(
         context_marks: Mutex::new(HashMap::new()),
         executed_approvals: Mutex::new(HashMap::new()),
         execution_authorizations: Mutex::new(HashMap::new()),
-        processed_assistant: Mutex::new(HashSet::new()),
+        processed_assistant: Mutex::new(None),
         conversations: Mutex::new(HashMap::new()),
         nested: Mutex::new(HashMap::new()),
         current_candidates: Mutex::new(Vec::new()),

@@ -155,6 +155,7 @@ impl BotToolAuthority {
 type McpToolsFn = Arc<dyn Fn() -> BotResult<BTreeMap<String, BotRuntimeMcpToolAuthority>> + Send + Sync>;
 type SkillNamesFn = Arc<dyn Fn() -> BotResult<BTreeSet<String>> + Send + Sync>;
 type SkillKeyFn = Arc<dyn Fn(&str) -> BotResult<Option<String>> + Send + Sync>;
+type ServerFn = Arc<dyn Fn(&str) -> BotResult<Option<String>> + Send + Sync>;
 type DescriptorFn = Arc<dyn Fn(&str) -> BotResult<Option<BotMcpRemoteTool>> + Send + Sync>;
 
 /// Everything the policy needs about one Bot, read fresh for each decision.
@@ -176,6 +177,8 @@ pub struct BotToolFacts {
     pub skill_tool_key_for: Option<SkillKeyFn>,
     /// Live tools/list entry of a granted MCP tool.
     pub mcp_tool_descriptor: Option<DescriptorFn>,
+    /// The server a granted MCP tool runs on.
+    pub mcp_tool_server: Option<ServerFn>,
 }
 
 impl BotToolFacts {
@@ -190,6 +193,7 @@ impl BotToolFacts {
             skill_tool_names: Arc::new(|| Ok(BTreeSet::new())),
             skill_tool_key_for: None,
             mcp_tool_descriptor: None,
+            mcp_tool_server: None,
         }
     }
 
@@ -220,6 +224,12 @@ impl BotToolFacts {
     /// Set the live descriptor closure.
     pub fn with_mcp_tool_descriptor(mut self, descriptor: DescriptorFn) -> Self {
         self.mcp_tool_descriptor = Some(descriptor);
+        self
+    }
+
+    /// Set the closure that names a tool's server.
+    pub fn with_mcp_tool_server(mut self, server: ServerFn) -> Self {
+        self.mcp_tool_server = Some(server);
         self
     }
 }

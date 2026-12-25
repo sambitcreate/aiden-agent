@@ -74,8 +74,18 @@ pub struct StoreHooks {
     pub after_portable_write_publish: Option<CacheFence<Value>>,
     /// After a published write of `<userData>/config.json`, which holds the workspaces.
     pub after_local_write_publish: Option<CacheFence<Value>>,
+    /// `beforeSettingsExternalCacheCommit`.
+    pub before_settings_external_cache_commit: Option<CacheFence<Value>>,
     /// `beforeSettingsWritePublish`.
     pub before_settings_write_publish: Option<CacheFence<Value>>,
+    /// `afterSettingsWritePublish`.
+    pub after_settings_write_publish: Option<CacheFence<Value>>,
+    /// `beforeProviderModelExternalCacheCommit`.
+    pub before_model_cache_external_commit: Option<CacheFence<Value>>,
+    /// `beforeProviderModelWritePublish`.
+    pub before_model_cache_write_publish: Option<CacheFence<Value>>,
+    /// `afterProviderModelWritePublish`.
+    pub after_model_cache_write_publish: Option<CacheFence<Value>>,
     /// `beforeLocalProtectedPublish`.
     pub before_local_protected_publish: Option<Hook>,
     /// `beforeLegacyArchive`: a test seam between publishing the split and archiving the source.
@@ -171,7 +181,9 @@ impl PortableConfigStores {
                 reload_before_write: true,
                 reject_corrupt_write: true,
                 reject_external_changes: true,
+                before_external_cache_commit: hooks.before_settings_external_cache_commit.clone(),
                 before_write_publish: hooks.before_settings_write_publish.clone(),
+                after_write_publish: hooks.after_settings_write_publish.clone(),
                 ..base()
             },
         );
@@ -201,6 +213,9 @@ impl PortableConfigStores {
             DataStoreOptions {
                 normalize: Some(Arc::new(normalize_provider_model_cache_shape)),
                 preserve_corrupt_file: false,
+                before_external_cache_commit: hooks.before_model_cache_external_commit.clone(),
+                before_write_publish: hooks.before_model_cache_write_publish.clone(),
+                after_write_publish: hooks.after_model_cache_write_publish.clone(),
                 ..base()
             },
         );

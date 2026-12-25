@@ -33,6 +33,7 @@ use crate::bot_input_entry::{
 use crate::bot_owner_request::{EVENT_TRIGGER_BLOCK_MARKER, bot_run_started_by_owner};
 use crate::bot_session_service::BOT_NOTICE_ENTRY_KIND;
 use crate::bot_tool_policy::{BotToolFacts, bot_turn_of_request};
+use crate::connector_identity::serving_connection;
 use crate::durable_harness::{DurableConversation, EntryRecord, EntryScanOrder};
 use crate::tools::{BotToolCall, BotToolCandidate, BotToolReplay, arguments_to_serde, text_result, to_aiden};
 
@@ -221,8 +222,7 @@ pub fn routine_call_approved_read(
         .and_then(|a| a.get("destructiveHint"))
         .and_then(aiden_json::Value::as_bool)
         == Some(true);
-    let connection =
-        authority.connections.iter().find(|conn| conn.tools.iter().any(|tool| tool.tool_id == grant.tool_id));
+    let Ok(connection) = serving_connection(facts, authority, tool_name, grant) else { return false };
     routine_approved_read_call_allowed(
         Some(&approved),
         Some(args),

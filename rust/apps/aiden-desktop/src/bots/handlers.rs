@@ -31,20 +31,15 @@ use aiden_bot_handlers::bot_photo::{BotPhotoBotLookup, BotPhotoHandlerDeps};
 use aiden_bot_handlers::bot_routine_models::{BotRoutineModelInvocation, BotRoutineModelSettingsPort};
 use aiden_bot_handlers::ipc::{BotHandlerRegistry, IpcResult, RendererDocumentOwner, from_serde_value, to_serde_value};
 use aiden_bot_routine_events::connector_types::BotConnectorWatchError;
-use aiden_bot_runtime::bot_access_requests::{
-    BotAccessAnswerOutcome, BotAccessAuthorizationReceipt, BotAccessAuthorize, BotAccessRequestPrompt,
-};
-use aiden_bot_runtime::bot_approvals::AssertCurrent;
+use aiden_bot_runtime::bot_access_requests::BotAccessAnswerOutcome;
 use aiden_bot_runtime::bot_handoff_open::{BotHandoffOpenFrom, BotHandoffOpeners, open_bot_handoff};
-use aiden_bot_runtime::bot_run_access::{BotRunAccessGrant, RunAccessIdentity, RunAccessOwner};
-use aiden_bot_runtime::contracts::{BOT_RUN_ACCESS_MAX_AGE_MS, BotAccessAuthorization, BotAccessChoice};
-use aiden_bot_runtime::error::{BotError, BotResult};
-use aiden_bots::application_service::BotApplicationError;
+
+use aiden_bot_runtime::contracts::BotAccessChoice;
+use aiden_bot_runtime::error::BotError;
 use aiden_bots::avatar_store::BotAvatarApplicationAdapter;
 use aiden_bots::bot_store::BotStore;
 use aiden_bots::capability::abort::BotAbortSignal;
-use aiden_bots::file_tool_router::BotFileToolAccess;
-use aiden_bots::folder_grant_journal::{BotFolderGrantInput, FolderIdentity};
+
 use aiden_bots::health::{BotHealthReport, BotHealthTrigger};
 use aiden_bots::issues::service::BotIssueService;
 use aiden_bots::issues::store::{BotIssue as StoredBotIssue, BotIssueAction as StoredBotIssueAction};
@@ -64,7 +59,7 @@ use aiden_bots::scheduled_routines::{
     BotRoutineDeleteInput, BotRoutineRunNowInput, parse_bot_routine_create, parse_bot_routine_update,
 };
 use aiden_bots::types::BotDefinition;
-use aiden_core::{Clock as _, Platform};
+use aiden_core::Platform;
 use aiden_json::{Value, json};
 use aiden_shared::bots::access_requests::BotAccessChoice as SharedAccessChoice;
 use aiden_shared::bots::issues::{BotIssue as SharedBotIssue, BotIssueAction as SharedBotIssueAction, bot_issue_of};
@@ -74,7 +69,7 @@ use super::bubbles::DesktopBotBubbles;
 use super::peers::DesktopBotPeersService;
 use super::remote_lists::{resume_status_value, routine_model_directory};
 use super::routine_events::{DesktopBotEventRoutinesHandlerPort, host_for_profile};
-use super::runtime::{DESKTOP_AUDIENCE_ID, DesktopBotRuntime};
+use super::runtime::DesktopBotRuntime;
 use crate::app::UiSender;
 
 /// Resolve `BotPlatformCapabilities` for the desktop's OS & arch (`hostPlatformCapabilities`).
@@ -252,87 +247,6 @@ struct DesktopAccessRequestPort {
     runtime: Arc<DesktopBotRuntime>,
 }
 
-fn access_answer_invalid() -> BotError {
-    BotError::new("That answer doesn’t match the card.")
-}
-
-fn access_answer_stale() -> BotError {
-    BotError::stale("This access request is no longer active. Ask again.")
-}
-
-fn access_owner_current(owner: &aiden_bot_runtime::bot_access_requests::BotAccessOwner, now: i64) -> BotResult<()> {
-    if owner.signal.aborted() || owner.deadline < 0 || now >= owner.deadline {
-        return Err(access_answer_stale());
-    }
-    Ok(())
-}
-
-impl DesktopAccessRequestPort {
-    async fn validate_owner(
-        clock: &dyn aiden_core::Clock,
-        owner: &Option<aiden_bot_runtime::bot_access_requests::BotAccessOwner>,
-    ) -> BotResult<()> {
-        let Some(owner) = owner.as_ref() else {
-            return Err(access_answer_stale());
-        };
-        access_owner_current(owner, clock.now_ms())?;
-        let validate: AssertCurrent = owner.validate.clone();
-        validate().await?;
-        access_owner_current(owner, clock.now_ms())
-    }
-
-    fn revalidate(runtime: &Arc<DesktopBotRuntime>, bot_id: &str, expected_revision: &str) -> BotResult<()> {
-        let policy = runtime.capability_store.get_bot_policy(bot_id).map_err(|e| BotError::new(e.to_string()))?;
-        if policy.revision != expected_revision {
-            return Err(BotError::stale("This Bot's access changed. Ask for access again."));
-        }
-        let chat_id =
-            super::execution_port::canonical_chat_id(&runtime.app_service, bot_id).map_err(BotError::stale)?;
-        let admission =
-            runtime.authority.admit(DESKTOP_AUDIENCE_ID, bot_id, &chat_id).map_err(|e| BotError::stale(e.message))?;
-        let checked = admission.revalidate_before_effect();
-        admission.release();
-        checked.map_err(|e| BotError::stale(e.message))
-    }
-
-    fn record_once_grant(
-        runtime: &DesktopBotRuntime,
-        prompt: &BotAccessRequestPrompt,
-        choice: BotAccessChoice,
-        policy_revision: &str,
-    ) -> BotResult<Option<BotAccessAuthorizationReceipt>> {
-        let now = runtime.tool_ctx.clock.now_ms();
-        let auth: &BotAccessAuthorization = &prompt.authorization;
-        let grant = BotRunAccessGrant {
-            request_ids: auth.request_ids.clone(),
-            target: prompt.target,
-            key: if prompt.target == aiden_bot_runtime::contracts::BotAccessTarget::WholeMac {
-                "whole_mac".to_owned()
-            } else {
-                auth.root.clone()
-            },
-            root: auth.root.clone(),
-            label: prompt.label.clone(),
-            identity: auth
-                .identity
-                .as_ref()
-                .map(|identity| RunAccessIdentity { device: identity.device.clone(), inode: identity.inode.clone() }),
-            policy_revision: policy_revision.to_owned(),
-            access: BotFileToolAccess::Write,
-            owner: RunAccessOwner { kind: "access".to_owned(), id: prompt.wait_id.clone() },
-            expires_at: now.saturating_add(BOT_RUN_ACCESS_MAX_AGE_MS),
-            granted_at: now,
-        };
-        runtime.services.run_access.grant(&prompt.bot_id, grant).map_err(|e| BotError::new(e.message()))?;
-        Ok(Some(BotAccessAuthorizationReceipt {
-            saved_for_future: None,
-            hint: None,
-            effective_choice: Some(choice),
-            tally: None,
-        }))
-    }
-}
-
 fn runtime_access_choice(choice: SharedAccessChoice) -> BotAccessChoice {
     match choice {
         SharedAccessChoice::Once => BotAccessChoice::Once,
@@ -349,83 +263,9 @@ impl BotAccessRequestHandlerPort for DesktopAccessRequestPort {
         wait_id: &str,
         choice: SharedAccessChoice,
     ) -> IpcResult<BotAccessRequestAnswerResponse> {
-        let choice = runtime_access_choice(choice);
-        let runtime = Arc::clone(&self.runtime);
-        let requests = Arc::clone(&runtime.services.access_requests);
-        let wait_for_grant = wait_id.to_owned();
-        let expected_bot_id = bot_id.to_owned();
-        let runtime_for_answer = Arc::clone(&runtime);
-        let authorize: BotAccessAuthorize = Arc::new(move |prompt: BotAccessRequestPrompt, choice| {
-            let runtime = Arc::clone(&runtime_for_answer);
-            let wait_id = wait_for_grant.clone();
-            let bot_id = expected_bot_id.clone();
-            Box::pin(async move {
-                if !prompt.choices.contains(&choice) {
-                    return Err(access_answer_invalid());
-                }
-                let auth = prompt.authorization.clone();
-                if auth.request_ids.is_empty()
-                    || !auth.choices.contains(&choice)
-                    || auth.target != prompt.target
-                    || prompt.bot_id != bot_id
-                {
-                    return Err(access_answer_invalid());
-                }
-                if choice == BotAccessChoice::Always
-                    && (auth.target != aiden_bot_runtime::contracts::BotAccessTarget::Folder
-                        || prompt.target != aiden_bot_runtime::contracts::BotAccessTarget::Folder
-                        || prompt.grant.is_none())
-                {
-                    return Err(access_answer_invalid());
-                }
-                Self::validate_owner(runtime.tool_ctx.clock.as_ref(), &prompt.owner).await?;
-                Self::revalidate(&runtime, &prompt.bot_id, &auth.policy_revision)?;
-                if choice == BotAccessChoice::NotNow {
-                    return Ok(None);
-                }
-                if choice == BotAccessChoice::Once {
-                    return Self::record_once_grant(&runtime, &prompt, choice, &auth.policy_revision);
-                }
-                // Always: persist the folder grant through the real Bot application service.
-                let identity = auth.identity.clone().ok_or_else(access_answer_invalid)?;
-                let owner = prompt.owner.clone().ok_or_else(access_answer_stale)?;
-                let owner_for_grant = owner.clone();
-                let clock_for_grant = Arc::clone(&runtime.tool_ctx.clock);
-                let owner_assert = move || -> Result<(), BotApplicationError> {
-                    access_owner_current(&owner_for_grant, clock_for_grant.now_ms())
-                        .map_err(|e| BotApplicationError::AccessRequestStale(e.message().to_owned()))
-                };
-                let input = BotFolderGrantInput {
-                    audience_id: DESKTOP_AUDIENCE_ID.to_owned(),
-                    bot_id: prompt.bot_id.clone(),
-                    folder_path: auth.root.clone(),
-                    root_id: auth.root_id.clone(),
-                    expected_revision: auth.policy_revision.clone(),
-                    expected_inventory_revision: auth.inventory_revision.clone(),
-                    expected_identity: FolderIdentity { device: identity.device, inode: identity.inode },
-                    operation_id: wait_id.clone(),
-                    approval_tally: None,
-                };
-                runtime
-                    .app_service
-                    .grant_bot_folder(input, Some(&owner_assert))
-                    .map_err(|error| BotError::new(error.to_string()))?;
-                Self::validate_owner(runtime.tool_ctx.clock.as_ref(), &Some(owner)).await?;
-                let new_revision = runtime
-                    .capability_store
-                    .get_bot_policy(&prompt.bot_id)
-                    .map_err(|e| BotError::new(e.to_string()))?
-                    .revision;
-                Self::revalidate(&runtime, &prompt.bot_id, &new_revision)?;
-                let receipt = Self::record_once_grant(&runtime, &prompt, choice, &new_revision)?;
-                Ok(receipt.map(|mut receipt| {
-                    receipt.saved_for_future = Some(true);
-                    receipt
-                }))
-            })
-        });
-        let outcome =
-            requests.answer(bot_id, wait_id, choice, authorize, None).await.map_err(|e| e.message().to_owned())?;
+        let answers = &self.runtime.services.access_answers;
+        let outcome = answers.answer(bot_id, wait_id, runtime_access_choice(choice)).await;
+        let outcome = outcome.map_err(|error| error.message().to_owned())?;
         match outcome {
             BotAccessAnswerOutcome::Answered => {
                 Ok(BotAccessRequestAnswerResponse { answered: true, saved_for_future: None })
