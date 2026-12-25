@@ -92,7 +92,8 @@ pub type ViewerScreenProvider = Arc<
 /// Options for [`start_bot_computer_viewer_hub`] (`BotComputerViewerHubOptions`).
 pub struct BotComputerViewerHubOptions {
     pub key: String,
-    pub bot_for_vm: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    /// The Bots whose Computer tab may show a VM, first come first. Several may share one.
+    pub bots_for_vm: Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>,
     pub screen: ViewerScreenProvider,
     pub control: Arc<dyn ViewerControlPort>,
     pub touch: Arc<dyn Fn(&str) + Send + Sync>,
@@ -108,14 +109,14 @@ pub struct BotComputerViewerHubOptions {
 impl BotComputerViewerHubOptions {
     pub fn new(
         key: impl Into<String>,
-        bot_for_vm: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+        bots_for_vm: Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>,
         screen: ViewerScreenProvider,
         control: Arc<dyn ViewerControlPort>,
         touch: Arc<dyn Fn(&str) + Send + Sync>,
     ) -> Self {
         Self {
             key: key.into(),
-            bot_for_vm,
+            bots_for_vm,
             screen,
             control,
             touch,
@@ -261,7 +262,8 @@ struct FrameTimer {
 
 struct Device {
     vm_name: String,
-    bot_id: String,
+    /// The Bot this screen is shown and used for; see [`HubShared::active_bot`].
+    bot_id: Mutex<String>,
     abort: CancelToken,
     screen: tokio::sync::Mutex<Option<Arc<dyn BotComputerLiveScreen>>>,
     mjpeg_clients: Mutex<HashMap<u64, Arc<MjpegClient>>>,
@@ -324,7 +326,7 @@ enum InputJob {
 
 pub(crate) struct HubShared {
     key: String,
-    bot_for_vm: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    bots_for_vm: Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>,
     screen: ViewerScreenProvider,
     control: Arc<dyn ViewerControlPort>,
     touch: Arc<dyn Fn(&str) + Send + Sync>,
@@ -393,11 +395,10 @@ impl HubShared {
         if !DEVICE_ID_RE.is_match(vm_name) {
             return None;
         }
-        let bot_id = (self.bot_for_vm)(vm_name)?;
+        let bot_id = (self.bots_for_vm)(vm_name).into_iter().next()?;
         let mut devices = self.devices.lock().unwrap();
-        if let Some(existing) = devices.get(vm_name)
-            && existing.bot_id == bot_id
-        {
+        // Bots that share a computer share its screen: one opening it never cuts off another.
+        if let Some(existing) = devices.get(vm_name) {
             return Some(Arc::clone(existing));
         }
         // Checked under the lock `close()` empties the list with, so a request that was still being
@@ -405,10 +406,9 @@ impl HubShared {
         if self.closed.load(Ordering::SeqCst) {
             return None;
         }
-        let replaced = devices.remove(vm_name);
         let created = Arc::new(Device {
             vm_name: vm_name.to_owned(),
-            bot_id,
+            bot_id: Mutex::new(bot_id),
             abort: CancelToken::new(),
             screen: tokio::sync::Mutex::new(None),
             mjpeg_clients: Mutex::new(HashMap::new()),
@@ -424,19 +424,42 @@ impl HubShared {
             screen_ready: AtomicBool::new(false),
         });
         devices.insert(vm_name.to_owned(), Arc::clone(&created));
-        drop(devices);
-        if let Some(replaced) = replaced {
-            Self::end(&replaced);
-        }
         Some(created)
     }
 
+    /// The Bot to act for: the one so far, or the next that may still show this computer.
+    fn active_bot(&self, device: &Device) -> String {
+        let bots = (self.bots_for_vm)(&device.vm_name);
+        let mut bot_id = device.bot_id.lock().unwrap();
+        if !bots.contains(&bot_id)
+            && let Some(next) = bots.into_iter().next()
+        {
+            *bot_id = next;
+        }
+        bot_id.clone()
+    }
+
+    fn shows(&self, device: &Device, bot_id: &str) -> bool {
+        *device.bot_id.lock().unwrap() == bot_id
+            || (self.bots_for_vm)(&device.vm_name).iter().any(|shown| shown == bot_id)
+    }
+
+    fn person_has(&self, device: &Device) -> bool {
+        self.control.controller(&self.active_bot(device)) == BotComputerController::Person
+    }
+
+    fn touch(&self, device: &Device) {
+        (self.touch)(&self.active_bot(device));
+    }
+
+    fn devices_of(&self, bot_id: &str) -> Vec<Arc<Device>> {
+        // Copied out first, so no lock is held while the owner is asked who shares a computer.
+        let devices: Vec<Arc<Device>> = self.devices.lock().unwrap().values().cloned().collect();
+        devices.into_iter().filter(|device| self.shows(device, bot_id)).collect()
+    }
+
     fn viewers(&self, bot_id: &str) -> usize {
-        let devices: Vec<Arc<Device>> = {
-            let map = self.devices.lock().unwrap();
-            map.values().filter(|d| d.bot_id == bot_id).cloned().collect()
-        };
-        devices.iter().map(|d| self.viewer_count(d)).sum()
+        self.devices_of(bot_id).iter().map(|device| self.viewer_count(device)).sum()
     }
 }
 
@@ -451,7 +474,7 @@ async fn open_screen(shared: &Arc<HubShared>, device: &Arc<Device>) -> Result<Ar
         end_device(shared, device);
         return Err("The computer's screen was closed.".to_owned());
     }
-    let opened = (shared.screen)(device.bot_id.clone(), device.abort.clone()).await.map_err(|err| err.message)?;
+    let opened = (shared.screen)(shared.active_bot(device), device.abort.clone()).await.map_err(|err| err.message)?;
     if opened.closed() {
         end_device(shared, device);
         return Err("The computer's screen was closed.".to_owned());
@@ -600,14 +623,13 @@ fn viewers_changed(device: &Arc<Device>, shared: &Arc<HubShared>) {
             if keep.is_none() { Some(keep.insert(CancelToken::new()).clone()) } else { None }
         };
         if let Some(token) = first {
-            (shared.touch)(&device.bot_id);
-            let bot_id = device.bot_id.clone();
-            let touch = Arc::clone(&shared.touch);
+            shared.touch(device);
+            let (device, shared) = (Arc::clone(device), Arc::clone(shared));
             let interval = shared.keep_alive_ms.max(1);
             tokio::spawn(async move {
                 loop {
                     tokio::select! {
-                        () = tokio::time::sleep(Duration::from_millis(interval)) => touch(&bot_id),
+                        () = tokio::time::sleep(Duration::from_millis(interval)) => shared.touch(&device),
                         () = token.cancelled() => break,
                     }
                 }
@@ -626,7 +648,7 @@ fn viewers_changed(device: &Arc<Device>, shared: &Arc<HubShared>) {
     }
     *device.latest.lock().unwrap() = None;
     device.dirty.store(true, Ordering::SeqCst);
-    (shared.touch)(&device.bot_id);
+    shared.touch(device);
 }
 
 fn watch_device(device: &Arc<Device>, shared: &Arc<HubShared>, screen: &Arc<dyn BotComputerLiveScreen>) {
@@ -771,7 +793,7 @@ pub async fn start_bot_computer_viewer_hub(
     });
     let shared = Arc::new(HubShared {
         key: options.key,
-        bot_for_vm: options.bot_for_vm,
+        bots_for_vm: options.bots_for_vm,
         screen: options.screen,
         control: options.control,
         touch: options.touch,
@@ -797,9 +819,7 @@ pub async fn start_bot_computer_viewer_hub(
         if shared.control.controller(bot_id) != BotComputerController::Bot {
             return;
         }
-        let devices: Vec<Arc<Device>> =
-            shared.devices.lock().unwrap().values().filter(|device| device.bot_id == bot_id).cloned().collect();
-        for device in devices {
+        for device in shared.devices_of(bot_id) {
             let inputs: Vec<Arc<InputClient>> = device.inputs.lock().unwrap().values().cloned().collect();
             for input in inputs {
                 release_held(&device, &input, &shared);
@@ -1116,7 +1136,7 @@ async fn handle_upgrade(mut stream: TcpStream, req: HttpRequest, shared: Arc<Hub
     }
     input_state.closed.store(true, Ordering::SeqCst);
     device.inputs.lock().unwrap().remove(&input_id);
-    if shared.is_current(&device) && shared.control.controller(&device.bot_id) == BotComputerController::Person {
+    if shared.is_current(&device) && shared.person_has(&device) {
         release_held(&device, &input, &shared);
     }
     viewers_changed(&device, &shared);
@@ -1152,10 +1172,10 @@ fn release_held(device: &Arc<Device>, input: &Arc<InputClient>, shared: &Arc<Hub
 }
 
 fn person_drives(device: &Arc<Device>, shared: &Arc<HubShared>) -> bool {
-    if shared.control.controller(&device.bot_id) == BotComputerController::Person {
+    if shared.person_has(device) {
         return true;
     }
-    shared.control.take_over(&device.bot_id, BotComputerTakeOverSource::Input);
+    shared.control.take_over(&shared.active_bot(device), BotComputerTakeOverSource::Input);
     false
 }
 
@@ -1166,7 +1186,7 @@ fn input_touched(device: &Arc<Device>, shared: &Arc<HubShared>) {
         return;
     }
     device.last_input_touch_at.store(at, Ordering::SeqCst);
-    (shared.touch)(&device.bot_id);
+    shared.touch(device);
 }
 
 fn handle_message(
@@ -1214,9 +1234,7 @@ fn handle_message(
                 input.swallow_touch.store(false, Ordering::SeqCst);
             }
             return;
-        } else if !input.touching.load(Ordering::SeqCst)
-            || shared.control.controller(&device.bot_id) != BotComputerController::Person
-        {
+        } else if !input.touching.load(Ordering::SeqCst) || !shared.person_has(device) {
             input.touching.store(false, Ordering::SeqCst);
             return;
         } else if phase == Some("end") {
@@ -1379,10 +1397,6 @@ pub trait ViewerGrantHost: Send + Sync {
         start: bool,
         cancel: Option<CancelToken>,
     ) -> Result<BotComputerViewerGrant, BotComputerError>;
-    async fn grant_base(&self) -> Result<BotComputerViewerGrant, BotComputerError>;
-    fn base_connection(&self) -> Option<crate::types::BotComputerConnection> {
-        None
-    }
 }
 
 /// Mint a grant token (base64url 32 random bytes).

@@ -358,7 +358,7 @@ async fn lagging_cursor_reconnect_on_a_live_stream_stays_connection_local_withou
     let now = Arc::new(AtomicI64::new(5_000));
     let writes: Arc<Mutex<Vec<Value>>> = Arc::default();
     let mut options = StreamOptions::new(clock(now.clone()), Arc::new(|_, _| true), Arc::new(|_, _, _, _| true));
-    options.persist_coalesce_ms = 0;
+    options.persist_coalesce_ms = Some(0);
     options.persist = Some(Arc::new({
         let writes = writes.clone();
         move |write| {

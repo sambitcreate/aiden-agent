@@ -1232,9 +1232,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(frame) = crate::browser_floating::overlay(s, cx) {
         root = root.child(frame);
     }
-    if let Some(mini) = crate::devices::mini_player_overlay(s) {
-        root = root.child(mini);
-    }
+    let players = [crate::devices::mini_player_overlay(s), crate::bots::computer_screen::float_overlay(s)];
+    root = root.children(players.into_iter().flatten());
     for surface in crate::environment_ui::environment_surfaces(s, cx) {
         root = root.child(surface);
     }

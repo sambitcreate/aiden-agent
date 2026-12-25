@@ -296,6 +296,29 @@ async fn script_inventory_isolates_invalid_and_failing_entries() {
     assert_eq!(inv[0].name, "good.sh · Global .aiden/scripts");
 }
 
+/// rust-only: a script choice lives ten minutes in memory, so main answers a later retry of a
+/// create that worked with "expired" (`main/services/aiden-remote-schedules.ts:723` reads the body
+/// before the recorded request). The retry gets the task it made.
+#[tokio::test]
+async fn a_retried_script_task_is_answered_after_its_script_choice_expired() {
+    let app = FakeRemoteApp::new();
+    let now = Arc::new(std::sync::atomic::AtomicI64::new(100));
+    let clock = Arc::clone(&now);
+    let svc = AidenRemoteScheduleService::new(app.clone(), Some(Arc::new(move || clock.load(Ordering::SeqCst))), None);
+    let script = svc.scripts("device-1", None).await.unwrap().remove(0);
+    let body = json!({
+        "name": "Clean up", "schedule": "0 8 * * *", "timezone": "UTC", "mode": "script", "permission": "full",
+        "scriptId": script.id, "confirmedForeground": true,
+    });
+    let created = svc.create("device-1", "script-key-123456", &body).await.unwrap();
+    now.fetch_add(24 * 60 * 60 * 1_000, Ordering::SeqCst);
+    let again = svc.create("device-1", "script-key-123456", &body).await.unwrap();
+    assert_eq!(again.id, created.id);
+    assert_eq!(app.tasks.lock().unwrap().len(), 1);
+    let expired = svc.create("device-1", "script-key-654321", &body).await.unwrap_err();
+    assert_eq!(expired.code, "handle_expired", "a new request still needs a current choice");
+}
+
 /// ts: scheduled task run retries reuse one accepted run and history is bounded and redacted
 #[tokio::test]
 async fn run_retries_reuse_accepted_run_and_history_is_redacted() {
