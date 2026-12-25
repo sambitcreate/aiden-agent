@@ -158,13 +158,23 @@ impl Commit<'_> {
 
     /// Save an input and start a turn for it, in one step.
     pub(crate) fn start_input(&mut self, conversation: i64, input: &SubmitInput) -> Result<i64, DurableError> {
+        self.start_saved_input(conversation, input, sent_message(&input.content))
+    }
+
+    /// [`Self::start_input`] for an input another store already kept as `message`.
+    pub(super) fn start_saved_input(
+        &mut self,
+        conversation: i64,
+        input: &SubmitInput,
+        message: Value,
+    ) -> Result<i64, DurableError> {
         self.place_writes(conversation)?;
         let entry = self.append_entry(
             conversation,
             EntryDraft::new(
                 input.entry_kind.as_deref().unwrap_or(USER_ENTRY_KIND),
                 input.entry_data.clone(),
-                vec![sent_message(&input.content)],
+                vec![message],
             ),
         )?;
         let mut record = submission(input, "placed");

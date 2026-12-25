@@ -43,6 +43,9 @@ use crate::wire::{
     SubagentRunState, SubagentTranscriptUpdateV1,
 };
 
+mod stage_child;
+pub use stage_child::{SupervisorStageAgent, SupervisorStageBinding, SupervisorStageRun, SupervisorStageUsage};
+
 pub const DEFAULT_TREE_DEADLINE_MS: u64 = 86_400_000;
 pub const BOT_TREE_DEADLINE_MS: u64 = 60 * 60_000;
 /// How long a settled turn waits for its helpers' last transcript saves.
@@ -998,6 +1001,10 @@ pub trait SupervisorHooks: Send + Sync {
         Box::pin(async { Err("Custom subagents are unavailable for this run.".to_owned()) })
     }
 
+    /// A workflow stage was prepared outside [`Self::prepare_run_v2`]: its child runs through
+    /// [`Self::run_child`] under this grant, in this folder, and publishes as this run.
+    fn stage_prepared(&self, _stage: &SupervisorStageBinding) {}
+
     /// The detach record additions for one prepared foreground run. Default: the supervisor's
     /// workspace root, no worktree, no custom agent.
     fn detach_details(&self, _identity: &SubagentRunIdentity) -> SupervisorDetachDetails {
@@ -1114,6 +1121,8 @@ pub struct SubagentSupervisor {
     /// Parent run ids whose nested batch failed projection durability (TS `abortTree(reason)`);
     /// every other nested failure is the helper's tool error only.
     nested_projection_failures: std::sync::Mutex<HashSet<String>>,
+    /// Workflow stages between their preparation and their settled result.
+    stages: std::sync::Mutex<HashMap<String, stage_child::PreparedStage>>,
 }
 
 /// Resolves a child model's wire API (`anthropic-messages`, `openai-responses`, ...) from its
@@ -1148,6 +1157,7 @@ impl SubagentSupervisor {
             parent_cancelled: AtomicBool::new(false),
             tree_leases: Arc::default(),
             nested_projection_failures: std::sync::Mutex::new(HashSet::new()),
+            stages: std::sync::Mutex::new(HashMap::new()),
             tree_sealed_expired: AtomicBool::new(false),
             time_limit: SubagentTimeLimit::Chat,
             cancellation_grace_ms: crate::child_runtime::DEFAULT_SUBAGENT_CANCELLATION_GRACE_MS,
@@ -1752,21 +1762,7 @@ impl SubagentSupervisor {
             // 2. Validate per-child model / effort overrides BEFORE preparing or projecting.
             let mut resolved_models: Vec<ResolvedSupervisorChildModel> = Vec::with_capacity(task_count);
             for task in &request.tasks {
-                if let Some(ref selector) = self.model_selector {
-                    let resolved = selector.select(task.clone()).await?;
-                    resolved_models.push(resolved);
-                } else {
-                    if task.model.is_some() || task.effort.is_some() {
-                        return Err("Model and effort overrides are not available for this response.".to_owned());
-                    }
-                    resolved_models.push(ResolvedSupervisorChildModel {
-                        provider_id: self.config.provider_id.clone(),
-                        model_id: self.config.model_id.clone(),
-                        thinking_level: self.config.thinking_level.clone(),
-                        selection_source: SubagentModelSelectionSource::Inherited,
-                        context_window: None,
-                    });
-                }
+                resolved_models.push(self.select_child_model(task).await?);
             }
 
             // 3. Check shared reply tree deadline.
@@ -2531,6 +2527,7 @@ impl SubagentSupervisor {
                 let workspace_root = slot.prep.workspace_root.clone().unwrap_or_else(|| self.workspace_root.clone());
                 let workspace_root_for_accept = workspace_root.clone();
                 let permission = self.permission.clone();
+                let inherited_ceiling = self.inherited_ceiling.clone();
                 let tdh = tree_deadline_hit.clone();
                 let sch = shared_ceiling_hit.clone();
                 let budget_ref = self.tree_budget.clone();
@@ -2774,7 +2771,10 @@ impl SubagentSupervisor {
                         steer_slot: steer_slot.clone(),
                         custom_agent: slot.custom_agent.as_ref().map(|(agent, _, _, _)| agent.clone()),
                         watchdog: watchdog_ctrl.as_ref().and_then(|c| c.child_hook.clone()),
-                        read_tool_ceiling: slot.custom_agent.as_ref().map(|(_, ceiling, _, _)| ceiling.clone()),
+                        // TS `inheritedCeiling: narrowed?.readToolCeiling ?? this.input.inheritedCeiling`.
+                        read_tool_ceiling: Some(
+                            slot.custom_agent.as_ref().map_or(inherited_ceiling, |(_, ceiling, _, _)| ceiling.clone()),
+                        ),
                         // TS `customAgentAllowedWriteTools: narrowed.allowedWriteTools`.
                         allowed_write_tools: slot.custom_agent.as_ref().and_then(|(_, _, _, write)| write.clone()),
                         // TS `resolveAgentProfileContext({ agentName: customName ?? role,

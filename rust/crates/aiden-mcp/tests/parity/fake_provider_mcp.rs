@@ -52,7 +52,9 @@ impl FakeProviderMcpServer {
         )
     }
 
-    /// Start with `tools`; when `open`, no sign-in is needed.
+    /// Start with `tools`; when `open`, no sign-in is needed. A call of a tool named `silent_…` is
+    /// received, then the service hangs up without an answer; one named `plain_…` leaves out the
+    /// optional `isError`.
     pub fn start_serving(tools: Value, open: bool) -> Arc<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind the fake MCP service");
         let port = listener.local_addr().expect("addr").port();
@@ -133,8 +135,18 @@ impl FakeProviderMcpServer {
                         .unwrap_or_default()
                         .to_owned();
                     let text = format!("{name} answered");
+                    let hangs_up = name.starts_with("silent_");
+                    let leaves_out_is_error = name.starts_with("plain_");
                     self.calls.lock().unwrap_or_else(PoisonError::into_inner).push(name);
-                    aiden_json::json!({ "content": [{"type": "text", "text": text}] })
+                    if hangs_up {
+                        return;
+                    }
+                    let content = aiden_json::json!([{"type": "text", "text": text}]);
+                    if leaves_out_is_error {
+                        aiden_json::json!({ "content": content })
+                    } else {
+                        aiden_json::json!({ "content": content, "isError": false })
+                    }
                 }
                 _ => aiden_json::json!({}),
             };

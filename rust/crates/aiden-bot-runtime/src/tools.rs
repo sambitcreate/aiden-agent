@@ -11,6 +11,8 @@ use aiden_json::Object;
 use crate::durable_harness::EntryRecord;
 use crate::error::{BotError, BotResult, BotSignal};
 
+pub mod host;
+
 /// How a crash recovery may replay a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BotToolReplay {

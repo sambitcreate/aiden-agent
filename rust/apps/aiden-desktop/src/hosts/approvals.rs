@@ -27,11 +27,7 @@ impl ApprovalsHost for App {
             .is_some_and(|owner| owner.kind == GenerationOwnerKind::Remote);
         // An owed turn's card is a host card in TS (no window owns the run): the window answers it
         // through `remote:respondApprovalFromHost` → `decideOwedTurnApproval`, with its checks.
-        let is_owed = self
-            .services
-            .host_runs
-            .run_for_prompt(&reply.approval_id)
-            .is_some_and(|run_id| self.services.owed_runs.contains(&run_id));
+        let is_owed = self.services.owed_runs.owns_prompt(&self.services.host_runs, &reply.approval_id);
         if is_remote || is_owed {
             // `remote:respondApprovalFromHost`: route paired-phone approvals through
             // `StreamService::respond_approval_from_host` so chat-id, expiry, and scope checks
@@ -49,9 +45,7 @@ impl ApprovalsHost for App {
             };
             // The card's own chat: the open chat's card, else the background chat whose card
             // holds this approval (`chat-pane.tsx` answers with the pane's `chatId`).
-            let holds = |state: &ApprovalsState| {
-                state.pending.as_ref().is_some_and(|pending| pending.approval_id == reply.approval_id)
-            };
+            let holds = |state: &ApprovalsState| state.waits_for(&reply.approval_id);
             let chat_id = if holds(&self.approvals) {
                 self.open_chat_id().map(str::to_owned)
             } else {
@@ -71,12 +65,7 @@ impl ApprovalsHost for App {
                 // (wrong chat, expired, or already answered); `decideApproval` drops a remote
                 // card and toasts the error instead of keeping it for a retry.
                 for state in std::iter::once(&mut self.approvals).chain(self.approvals_by_chat.values_mut()) {
-                    if holds(state) {
-                        state.pending = None;
-                        state.pending_count = 0;
-                        state.ui.menu_open = false;
-                        state.reply.present("");
-                    }
+                    state.drop_unavailable(&reply.approval_id);
                 }
                 self.toast_error_now("This approval is no longer available.", None);
             }

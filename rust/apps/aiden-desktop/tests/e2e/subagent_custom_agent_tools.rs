@@ -169,11 +169,14 @@ fn run_gated_background_implementer(permission: &str, upfront_cards: &[&str], ga
         })
         .expect("enqueue scenario");
     app.send_with_button(prompt);
-    // Ask: one upfront card per lane (write, then shell) before the run detaches.
+    // Ask: one upfront card per lane (write, then shell) before the run detaches. The card names
+    // the grant and its button (chat-approval-card.tsx:630 and :796).
     for card in upfront_cards {
-        app.wait_until("upfront run-grant card", |a| a.has_text_containing(card) && a.button("Allow once").is_some());
+        app.wait_until("upfront run-grant card", |a| {
+            a.has_text_containing(card) && a.button("Allow for run").is_some()
+        });
         assert!(offered_tools(&app, marker).is_none(), "the child waits for the upfront grant");
-        app.click_button("Allow once");
+        app.click_button("Allow for run");
     }
     app.wait_until("child model request sent", |a| offered_tools(a, marker).is_some());
     let tools = offered_tools(&app, marker).expect("child request");
@@ -237,7 +240,7 @@ fn background_implementer_acceptance_runs_the_verify_command_and_settles_accepte
 fn background_implementer_under_ask_shows_one_upfront_card_per_lane_before_the_child_starts() {
     run_gated_background_implementer(
         "ask",
-        &["Allow background writes for Tidy and verify", "Allow background shell commands for Tidy and verify"],
+        &["Allow writes for Tidy and verify", "Allow shell for Tidy and verify"],
         false,
     );
 }
@@ -279,16 +282,16 @@ fn background_verify_command_under_ask_waits_in_needs_attention_for_its_card() {
         .expect("enqueue scenario");
     app.send_with_button(prompt);
     app.wait_until("upfront write card", |a| {
-        a.has_text_containing("Allow background writes for Tidy and verify") && a.button("Allow once").is_some()
+        a.has_text_containing("Allow writes for Tidy and verify") && a.button("Allow for run").is_some()
     });
     // The parent's follow-up completion (after the launch result) stays open, so the parent
     // turn is live while the background child verifies (TS publishes the card on its stream).
     let parent_follow_up = app.provider.enqueue_streamed_reply(prompt).expect("enqueue parent follow-up");
-    app.click_button("Allow once");
+    app.click_button("Allow for run");
     app.wait_until("upfront shell card", |a| {
-        a.has_text_containing("Allow background shell commands for Tidy and verify") && a.button("Allow once").is_some()
+        a.has_text_containing("Allow shell for Tidy and verify") && a.button("Allow for run").is_some()
     });
-    app.click_button("Allow once");
+    app.click_button("Allow for run");
     app.wait_until("child model request sent", |a| offered_tools(a, marker).is_some());
     child.push("Tidied the notes.");
     child.finish(false);
@@ -302,7 +305,8 @@ fn background_verify_command_under_ask_waits_in_needs_attention_for_its_card() {
     };
     // The verify command's card: the run waits in needs-attention instead of failing closed.
     let waits = app.try_wait_until(20_000, &|a| {
-        a.has_text_containing("Run acceptance verification command for Tidy and verify")
+        a.has_text_containing("Tidy and verify wants to run a full-host command")
+            && a.has_text_containing("echo ok")
             && a.button("Allow once").is_some()
             && run_of(&rt).is_some_and(|r| r.snapshot.state == SubagentRunStateV2::NeedsAttention)
     });
