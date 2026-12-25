@@ -19,6 +19,7 @@ use aiden_json::{Object, Value};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::inspected::InspectedJournals;
 use crate::session_migration::{
     MIGRATION_RECEIPT_SUFFIX, PI084_BACKUP_SUFFIX, V3_BACKUP_SUFFIX, current_journal_header_owns_chat,
     is_completed_empty_migration, is_disposable_pi084_backup, journal_header_owns_chat, migrate_pi_session_journal,
@@ -101,6 +102,7 @@ pub struct PiCompactionSessionStore {
     opening: Mutex<BTreeSet<String>>,
     quarantined: Arc<Mutex<BTreeMap<String, Arc<Quarantine>>>>,
     index_mutation: tokio::sync::Mutex<()>,
+    inspected: InspectedJournals,
 }
 
 fn safe_session_id(chat_id: &str) -> bool {
@@ -216,10 +218,6 @@ pub fn inspect_journal_history(path: &Path) -> Result<JournalInspection, StoreEr
     Ok(JournalInspection { chat_id, has_body })
 }
 
-fn chat_of_file(path: &Path) -> Option<String> {
-    inspect_journal_history(path).ok().map(|inspection| inspection.chat_id)
-}
-
 fn journal_files(root: &Path) -> Result<Vec<PathBuf>, StoreError> {
     let mut out = Vec::new();
     let mut directories = vec![root.to_path_buf()];
@@ -277,6 +275,7 @@ impl PiCompactionSessionStore {
             opening: Mutex::new(BTreeSet::new()),
             quarantined: Arc::new(Mutex::new(BTreeMap::new())),
             index_mutation: tokio::sync::Mutex::new(()),
+            inspected: InspectedJournals::default(),
         }
     }
     /// A store whose inspection reads `read_only_root` and whose open path is `root`.
@@ -295,6 +294,7 @@ impl PiCompactionSessionStore {
             opening: Mutex::new(BTreeSet::new()),
             quarantined: Arc::new(Mutex::new(BTreeMap::new())),
             index_mutation: tokio::sync::Mutex::new(()),
+            inspected: InspectedJournals::default(),
         }
     }
 
@@ -508,7 +508,7 @@ impl PiCompactionSessionStore {
             if !name.ends_with(".jsonl") {
                 continue;
             }
-            let Ok(inspection) = inspect_journal_history(&path) else { continue };
+            let Ok(inspection) = self.inspected.inspect(&path) else { continue };
             if inspection.chat_id == chat_id
                 && let Ok(metadata) = fs::metadata(&path)
             {
@@ -721,7 +721,9 @@ impl PiCompactionSessionStore {
             for path in index.chats.get(chat_id).cloned().unwrap_or_default() {
                 paths.insert(PathBuf::from(path));
             }
-            for path in journal_files(&root)? {
+            let files = journal_files(&root)?;
+            self.inspected.keep_only(&files);
+            for path in files {
                 let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 let base = name
                     .strip_suffix(".v3-backup")
@@ -729,9 +731,9 @@ impl PiCompactionSessionStore {
                     .or_else(|| name.strip_suffix(".migration-v1.json"));
                 let owned = if let Some(base) = base {
                     let base = path.with_file_name(base);
-                    chat_of_file(&base).as_deref() == Some(chat_id)
+                    self.inspected.owner(&base).as_deref() == Some(chat_id)
                 } else {
-                    chat_of_file(&path).as_deref() == Some(chat_id)
+                    self.inspected.owner(&path).as_deref() == Some(chat_id)
                 };
                 if owned {
                     paths.insert(path);
@@ -826,7 +828,7 @@ impl PiCompactionSessionStore {
                     if !indexed.ends_with(".jsonl") {
                         return Ok(true);
                     }
-                    match inspect_journal_history(&candidate) {
+                    match self.inspected.inspect(&candidate) {
                         Ok(history) => {
                             if history.chat_id != chat_id
                                 || (history.has_body && !is_completed_empty_migration(&candidate, chat_id, &root)?)
@@ -856,7 +858,7 @@ impl PiCompactionSessionStore {
                 }
                 continue;
             }
-            let inspection = match inspect_journal_history(&path) {
+            let inspection = match self.inspected.inspect(&path) {
                 Ok(inspection) => inspection,
                 Err(StoreError::Io(error)) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
@@ -894,8 +896,10 @@ impl PiCompactionSessionStore {
             return Ok(());
         }
         let mut owned: BTreeSet<String> = BTreeSet::new();
-        for path in journal_files(&root)? {
-            if let Some(chat) = chat_of_file(&path) {
+        let files = journal_files(&root)?;
+        self.inspected.keep_only(&files);
+        for path in files {
+            if let Some(chat) = self.inspected.owner(&path) {
                 owned.insert(chat);
             }
         }

@@ -9,6 +9,7 @@ use aiden_bot_runtime::durable_harness::TOOL_INTERRUPTED;
 use aiden_schedule::store::ScheduleStoreGate;
 use aiden_schedule::types::{ScheduledRunResult, ScheduledTask};
 use aiden_server::serve_parity::state::{atomic_json, read_json_value};
+use aiden_server::serve_startup::CliScheduler;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -89,6 +90,66 @@ async fn an_edit_keeps_the_fire_that_waits_for_the_bot() {
             task.pending_routine_fires.is_some_and(|fires| !fires.is_empty())
         };
         until("the fire is settled", async || !owed().await).await;
+        let runs = serve.scheduler.store.runs(TASK, 10).await;
+        let done: Vec<&str> = runs
+            .iter()
+            .filter(|run| run.result == ScheduledRunResult::Success)
+            .map(|run| run.output.as_str())
+            .collect();
+        assert_eq!(done, if keeps { vec!["Digest."] } else { vec![] }, "{runs:?}");
+        assert_eq!(host.asked(), asked, "the Bot answers it once");
+        serve.stop().await;
+    }
+}
+
+/// rust-only: the same for a routine that comes due by itself while the Bot answers (`run` of the
+/// routine host, not a fire replayed after a restart): a Bot that changes the routine in the turn before
+/// still answers that fire once, and turning the routine off takes it back
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_keeps_a_fire_that_came_due_while_the_bot_answered() {
+    for keeps in [true, false] {
+        let tmp = temp_dir();
+        let host = Host::open(tmp.path()).await;
+        let edit = if keeps { json!({ "name": "Morning digest" }) } else { json!({ "enabled": false }) };
+        let mut update = json!({ "action": "update", "id": TASK });
+        update.as_object_mut().unwrap().extend(edit.as_object().unwrap().clone());
+        let due = Arc::new(Notify::new());
+        host.script([
+            Reply::After(Arc::clone(&due), Box::new(Reply::Call("routines", update))),
+            Reply::Say("Changed."),
+            Reply::Say("Digest."),
+        ]);
+        // Due a second ago, so it runs as soon as the scheduler starts.
+        let due_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() - 1_000;
+        let mut task = serde_json::to_value(host.task()).unwrap();
+        task["nextRunAt"] = json!(u64::try_from(due_at).unwrap());
+        atomic_json(&host.dir.join("schedules.json"), &json!({ "version": 1, "tasks": [task] })).unwrap();
+        let scheduler = CliScheduler::open(host.dir.clone());
+        host.bots.attach_scheduler(&scheduler);
+        let changed = host.say("Change my digest.");
+        host.wait_asked(1).await;
+        scheduler.start().await.unwrap();
+        host.wait_queued(1).await;
+        due.notify_one();
+        assert_eq!(ends(changed).await.unwrap()["reply"], "Changed.");
+        let asked = if keeps { 3 } else { 2 };
+        until("the Bot is done", async || {
+            let session = host.status().await;
+            host.asked() >= asked && session["status"] == "idle" && session["queued"].is_null()
+        })
+        .await;
+        let task = scheduler.store.get(TASK).await.unwrap();
+        assert_eq!((task.name == "Morning digest", task.enabled), (keeps, keeps), "{}", host.last_asked());
+        scheduler.stop_and_settle().await;
+        host.bots.stop().await;
+
+        // What the edit cut off is recorded when the fire is looked at again.
+        let serve = host.serve().await;
+        until("the fire is settled", async || {
+            let task = serve.scheduler.store.get(TASK).await.unwrap();
+            task.pending_routine_fires.is_none_or(|fires| fires.is_empty())
+        })
+        .await;
         let runs = serve.scheduler.store.runs(TASK, 10).await;
         let done: Vec<&str> = runs
             .iter()

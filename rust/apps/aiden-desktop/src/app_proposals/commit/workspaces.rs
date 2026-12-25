@@ -7,6 +7,7 @@ use aiden_worktrees::WorktreeFromBaseRequest;
 
 use super::{Approved, Committed, done, strings, workspace_record};
 use crate::app::App;
+use crate::app_proposals::host::Host;
 
 /// Saves one list of a workspace's record and shows the change.
 pub fn update(s: &mut App, id: &str, field: &str, list: Vec<String>) -> Result<(), String> {
@@ -62,9 +63,11 @@ fn base36(mut number: u64) -> String {
     }
 }
 
-pub fn create_worktree(s: &mut App, change: &Approved) -> Committed {
+/// `workspace.worktree.create`. Checking a project out can take minutes, so not on the window's thread.
+pub fn create_worktree(host: &Host, change: &Approved) -> Committed {
     let source = change.need("sourceWorkspaceId")?;
     let (branch, name) = (change.text("branch"), change.text("name"));
+    let (worktrees, window) = (host.worktrees.clone(), host.window.clone());
     let created = if let Some(base) = change.text("baseRef") {
         let request = WorktreeFromBaseRequest {
             branch_name: branch.map(str::to_owned),
@@ -72,26 +75,32 @@ pub fn create_worktree(s: &mut App, change: &Approved) -> Committed {
             requested_name: name.map(str::to_owned),
             ..WorktreeFromBaseRequest::new(base, false)
         };
-        crate::worktree_delete::create_worktree_from_base(s, source, request)
+        worktrees.create_from_base(window, source, request)
     } else {
-        let now = u64::try_from(s.env.clock.now_ms()).unwrap_or_default();
+        let now = u64::try_from(host.clock.now_ms()).unwrap_or_default();
         let branch = branch.map_or_else(|| format!("worktree-{}", base36(now)), str::to_owned);
-        crate::worktree_delete::create_named_worktree(s, source, &branch, name)
+        worktrees.create(window, source, &branch, name)
     };
     let created = created.map_err(|error| error.to_string())?;
-    s.reload_workspaces();
-    s.sync();
+    reload(host);
     let name = created.get("name").and_then(Value::as_str).unwrap_or_default();
     done(format!("Created managed git worktree \"{name}\"."))
 }
 
-pub fn remove_worktree(s: &mut App, change: &Approved) -> Committed {
+/// `workspace.worktree.remove`, off the window's thread like [`create_worktree`].
+pub fn remove_worktree(host: &Host, change: &Approved) -> Committed {
     let id = change.need("workspaceId")?;
-    crate::worktree_delete::remove(s, id, false).map_err(|error| error.to_string())?;
-    s.reload_workspaces();
-    s.reload_chats();
-    s.sync();
+    host.worktrees.clone().remove(host.window.clone(), id, false).map_err(|error| error.to_string())?;
+    reload(host);
     done("Removed managed git worktree.")
+}
+
+fn reload(host: &Host) {
+    host.window.post(|s| {
+        s.reload_workspaces();
+        s.reload_chats();
+        s.sync();
+    });
 }
 
 pub fn toggle(s: &mut App, change: &Approved) -> Committed {

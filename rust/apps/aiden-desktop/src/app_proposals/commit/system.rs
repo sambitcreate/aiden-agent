@@ -7,6 +7,7 @@ use aiden_json::{Object, Value};
 use aiden_keymap::commands::CommandId;
 use aiden_keymap::overrides::KeybindingMutation;
 use aiden_limits::spending::parse_spending_limits_settings;
+use aiden_updater::{AppUpdateRestartRefusal, AppUpdateRestartResult};
 use aiden_web::search::registry::{
     CredentialKind, CredentialMode, ProviderConfig, Selection, WebSearchSettings, web_search_provider_definition,
 };
@@ -14,6 +15,8 @@ use aiden_web::search::rollout::WebSearchRolloutMutation as Fence;
 
 use super::{Approved, Committed, done};
 use crate::app::App;
+use crate::app_proposals::host::Host;
+use crate::hosts::settings::restart_refusal;
 use crate::hosts::web_search;
 
 pub fn spending(s: &mut App, change: &Approved) -> Committed {
@@ -154,22 +157,59 @@ fn fixed_selection(provider: &str, with_key: bool) -> Result<Selection, String> 
         .map(|settings| settings.selection)
 }
 
+const RESTART_BUSY: &str = "Aiden is busy shutting down or checking active tasks. Try again in a moment.";
+const RESTART_NOT_READY: &str = "No matching downloaded update is ready to install right now.";
+
 /// Checks that the update can be installed. The restart itself starts once the card's answer is
 /// saved (`super::super::after_approval`), so Aiden never quits with the card still open.
 pub fn restart(s: &mut App, change: &Approved) -> Committed {
     let version = change.text("expectedVersion").map(str::trim).filter(|version| !version.is_empty());
     let version = version.ok_or("Missing target update version.")?;
-    if s.environment_ui.git_busy {
-        return Err("Aiden is busy shutting down or checking active tasks. Try again in a moment.".to_owned());
+    match restart_refusal(s) {
+        Some(AppUpdateRestartRefusal::Busy) => return Err(RESTART_BUSY.to_owned()),
+        Some(_) => return Err(RESTART_NOT_READY.to_owned()),
+        None => {}
     }
-    let updater = &s.services.updater;
-    let downloaded = updater.snapshot().to_value();
-    let ready =
-        updater.can_install_downloaded_update() && downloaded.get("version").and_then(Value::as_str) == Some(version);
-    if !ready {
-        return Err("No matching downloaded update is ready to install right now.".to_owned());
+    if s.services.updater.snapshot().to_value().get("version").and_then(Value::as_str) != Some(version) {
+        return Err(RESTART_NOT_READY.to_owned());
     }
     done("Restarting Aiden safely to finish installing the update.")
+}
+
+/// [`restart`] for a Linux package. It is installed here first, behind the system's password
+/// prompt, so closing that prompt fails the card instead of leaving it "Restarting". `None` for
+/// any other build.
+pub fn install_package_update(host: &Host, change: &Approved) -> Option<Committed> {
+    let asked = change.clone();
+    let checked = host.window.call(move |s| {
+        let service = s.services.updater.app_service().filter(|_| s.services.updater.is_linux_package_install());
+        let Some(service) = service.cloned() else { return Ok(None) };
+        if s.settings_ui.update_watch.restarting {
+            return Err(RESTART_BUSY.to_owned());
+        }
+        let ready = restart(s, &asked)?;
+        s.settings_ui.update_watch.restarting = true;
+        Ok(Some((service, s.post_exit_update.clone(), ready)))
+    });
+    let (service, post_exit, ready) = match checked {
+        Ok(Some(checked)) => checked,
+        Ok(None) => return None,
+        Err(error) => return Some(Err(error)),
+    };
+    let result = service.install_update_with_relaunch(false);
+    if result == AppUpdateRestartResult::Accepted {
+        post_exit.arm_relaunch_executable(std::env::current_exe().unwrap_or_default());
+        return Some(Ok(ready));
+    }
+    host.window.post(|s| s.settings_ui.update_watch.restarting = false);
+    Some(Err(match result {
+        AppUpdateRestartResult::Refused(AppUpdateRestartRefusal::InstallCancelled) => {
+            "Update installation was cancelled."
+        }
+        AppUpdateRestartResult::Refused(AppUpdateRestartRefusal::Busy) => RESTART_BUSY,
+        _ => RESTART_NOT_READY,
+    }
+    .to_owned()))
 }
 
 #[cfg(test)]

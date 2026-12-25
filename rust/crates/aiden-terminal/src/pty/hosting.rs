@@ -19,6 +19,12 @@ const ADOPTION_PAUSE: Duration = Duration::from_secs(1);
 /// The part of a quit that waits, for a thread of its own.
 pub type EndTerminals = Box<dyn FnOnce() + Send>;
 
+/// The part of closing a workspace's shells that waits, at most this long.
+pub type EndWorkspace = Box<dyn FnOnce(Duration) -> Result<(), String> + Send>;
+
+/// How often a thread that closes a workspace asks whether its shells have all arrived.
+const ARRIVAL_PAUSE: Duration = Duration::from_millis(50);
+
 /// Tells the app that shells may have arrived.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -210,11 +216,18 @@ impl Hosting {
         if missing {
             return Err(AUDIT_FAILED.to_owned());
         }
-        if let Some(helper) = &self.helper {
-            let strays = strays(helper, Some(workspace_id), left(), sessions).map_err(|_| AUDIT_FAILED.to_owned())?;
-            strays.into_iter().for_each(|shell| shell.close(sessions));
+        end_workspace(self.helper.as_ref(), workspace_id, left(), sessions)
+    }
+
+    /// [`Self::close_and_wait`] without the wait, for [`close_from_elsewhere`]. `None` while shells
+    /// of the workspace may still arrive, which end as they do.
+    pub fn close_to_wait(&mut self, workspace_id: &str, sessions: &WorkspaceSessions) -> Option<EndWorkspace> {
+        self.close_known(workspace_id, sessions);
+        if self.may_arrive(workspace_id) {
+            return None;
         }
-        sessions.wait_for_workspace(workspace_id, left())
+        let (helper, workspace, sessions) = (self.helper.clone(), workspace_id.to_owned(), sessions.clone());
+        Some(Box::new(move |limit| end_workspace(helper.as_ref(), &workspace, limit, &sessions)))
     }
 
     /// Ends every shell, or with `restarting` leaves the helper's to the next app. All of it waits,
@@ -263,6 +276,41 @@ impl Hosting {
             }
         }
     }
+}
+
+/// [`Hosting::close_and_wait`] on a thread of its own. `close` has the terminals' owner call
+/// [`Hosting::close_to_wait`], and keep picking up what arrives in between.
+///
+/// # Errors
+/// What `close` fails with, or why the shells are not known to have ended.
+pub fn close_from_elsewhere(mut close: impl FnMut() -> Result<Option<EndWorkspace>, String>) -> Result<(), String> {
+    let clock = SystemClock::new();
+    let deadline = clock.monotonic() + WORKSPACE_EXIT_TIMEOUT;
+    loop {
+        let end = close()?;
+        let left = deadline.saturating_sub(clock.monotonic());
+        match end {
+            Some(end) => return end(left),
+            None if left.is_zero() => return Err(AUDIT_FAILED.to_owned()),
+            None => pause(ARRIVAL_PAUSE.min(left)),
+        }
+    }
+}
+
+/// Ends what the helper alone knows of the workspace, and waits for its shells and their jobs.
+fn end_workspace(
+    helper: Option<&Arc<PtyHelper>>,
+    workspace_id: &str,
+    limit: Duration,
+    sessions: &WorkspaceSessions,
+) -> Result<(), String> {
+    let clock = SystemClock::new();
+    let deadline = clock.monotonic() + limit;
+    if let Some(helper) = helper {
+        let strays = strays(helper, Some(workspace_id), limit, sessions).map_err(|_| AUDIT_FAILED.to_owned())?;
+        strays.into_iter().for_each(|shell| shell.close(sessions));
+    }
+    sessions.wait_for_workspace(workspace_id, deadline.saturating_sub(clock.monotonic()))
 }
 
 /// Running shells of the helper that nothing in this app knows of.

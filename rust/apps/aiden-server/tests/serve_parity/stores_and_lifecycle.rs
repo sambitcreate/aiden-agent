@@ -100,6 +100,28 @@ async fn atomic_stores_serialize_mutations_protect_credentials_and_reject_conten
     assert_eq!(fs::read_to_string(&file).unwrap(), "broken");
 }
 
+/// rust-only: main v0.74 (#1114): two stores for one file take turns, and neither tells a paired
+/// client that another process owns it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_stores_of_one_process_take_turns_on_their_file() {
+    let dir = temp_dir();
+    let file = dir.path().join("workspaces.json");
+    let changes = (0..40).map(|i| {
+        let store = JsonStore::new(&file, json!([]));
+        tokio::spawn(async move {
+            let push = |draft: &mut serde_json::Value| {
+                draft.as_array_mut().unwrap().push(json!(i));
+                Ok(())
+            };
+            store.update(push).await
+        })
+    });
+    for change in changes.collect::<Vec<_>>() {
+        change.await.unwrap().unwrap();
+    }
+    assert_eq!(JsonStore::new(&file, json!([])).load().await.unwrap().as_array().unwrap().len(), 40);
+}
+
 /// ts: a stale CLI lease cannot be reclaimed by two processes
 #[tokio::test]
 async fn stale_cli_lease_cannot_be_reclaimed_by_two_processes() {

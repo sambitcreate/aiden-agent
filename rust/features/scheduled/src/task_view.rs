@@ -21,6 +21,7 @@ use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogLayer, MenuEntry, MenuHandlers, MenuItem, MenuTone, alert_dialog, dialog_footer,
     menu, menu_trigger,
 };
+use aiden_ui::components::skeleton::pulsing;
 use aiden_ui::components::text::{BadgeColor, badge, empty_state};
 use aiden_ui::pal::Tone;
 use aiden_ui::shape::ShapeExt;
@@ -955,8 +956,8 @@ pub fn render_scheduled_tasks_view<H: ScheduledViewHost>(host: &H, look: &Schedu
                     .child(
                         col()
                             .gap(8.0)
-                            .child(el().h(12.0).w(160.0).circle().fill(p.control))
-                            .child(el().h(10.0).w(224.0).circle().fill(p.control)),
+                            .child(pulsing(el().h(12.0).w(160.0).circle().fill(p.control)))
+                            .child(pulsing(el().h(10.0).w(224.0).circle().fill(p.control))),
                     ),
             );
         }

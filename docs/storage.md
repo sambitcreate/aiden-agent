@@ -55,6 +55,8 @@ A worktree is kept when:
 - the branch has commits no remote holds (`unpushed`). A branch with an upstream counts commits it is ahead by; a branch with no upstream counts the commits no remote-tracking ref contains. A count that fails is a failed Git read (`unknown-git-state`), never zero;
 - a scheduled task runs in it (`routine`).
 
+Rust port: a worktree whose Git state was not read because the scan ran out of time or was stopped has its own reason (`unchecked-git-state`, "Aiden didn’t check its Git state because the scan stopped early"), as in main v0.74. It is kept like any other unread state; Refresh reads it again.
+
 A chat is kept when:
 
 - another Aiden surface owns it, such as a Bot's conversation or a legacy feature-owned chat (`owned`);

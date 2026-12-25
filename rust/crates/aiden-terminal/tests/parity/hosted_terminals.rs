@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use aiden_core::{Clock, Platform, SystemClock};
 use aiden_terminal::helper::{Config, Trust};
-use aiden_terminal::pty::{DetachedPty, Hosting};
+use aiden_terminal::pty::{DetachedPty, Hosting, close_from_elsewhere};
 use aiden_terminal::sessions::{MAX_TERMINAL_SESSIONS, WORKSPACE_EXIT_TIMEOUT, WorkspaceSessions};
 use aiden_terminal::{LocalPty, PtySpec, TerminalPhase};
 
