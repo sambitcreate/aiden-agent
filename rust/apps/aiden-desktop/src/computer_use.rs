@@ -1310,7 +1310,7 @@ mod tests {
     /// A broker that records its arguments and runs until SIGTERM.
     const BROKER: &str = r#"printf '%s\n' "$@" > "$(dirname "$2")/broker.args"
 trap 'exit 0' TERM
-while :; do sleep 0.05; done"#;
+while [ -e "$0" ]; do sleep 0.05; done"#;
 
     fn launcher(dir: &Path, bridge_body: &str) -> ProcessBridgePairLauncher {
         let bridge = script(dir, "bridge", bridge_body);

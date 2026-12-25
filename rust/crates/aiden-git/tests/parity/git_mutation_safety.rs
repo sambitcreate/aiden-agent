@@ -74,7 +74,10 @@ fn a_timed_out_hook_receives_sigterm_before_sigkill() {
     write_hook(
         &repo,
         "pre-commit",
-        &format!("trap 'echo term > {}; exit 1' TERM\nwhile :; do sleep 0.05; done", shell_quote(&marker)),
+        &format!(
+            "trap 'echo term > {}; exit 1' TERM\nwhile [ -d \"$PWD\" ]; do sleep 0.05; done",
+            shell_quote(&marker)
+        ),
     );
     repo.write("README.md", "changed\n");
     let service = fixture_service(root, None, None)

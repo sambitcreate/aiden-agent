@@ -20,14 +20,15 @@ const CHORD: &str = "Command+Shift+D";
 const BEHAVIOR: &str = "shortcut-behavior-trigger";
 
 /// Settings → Voice & Speech with the dictation shortcut on and a portal helper that keeps its
-/// arguments in `args`, waits for the file `go`, then runs `answer`.
+/// arguments in `args`, waits for the file `go`, then runs `answer`. Whatever it waits for, it stops
+/// when `dir` is gone: nothing ends the helper of an app that a test simply drops.
 fn launched(dir: &Path, answer: &str) -> AppHarness {
     launched_with(dir, answer, Options::default())
 }
 
 fn launched_with(dir: &Path, answer: &str, options: Options) -> AppHarness {
     let helper = dir.join("portal-helper");
-    let wait = "while [ ! -e go ]; do sleep 0.02; done";
+    let wait = "while [ ! -e go ] && [ -d \"$PWD\" ]; do sleep 0.02; done";
     let script = format!("#!/bin/sh\ncd '{}'\nprintf '%s ' \"$@\" > args\n{wait}\n{answer}\n", dir.display());
     std::fs::write(&helper, script).expect("write the helper");
     std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).expect("make it executable");
@@ -100,8 +101,8 @@ fn shown_mode(app: &AppHarness) -> DictationActivationMode {
 /// file `end` ends its session while the shortcut is down.
 const PRESSES: &str = "echo '{\"type\":\"bound\",\"triggerDescription\":\"\"}'\n\
     for i in 1 2 3; do\n\
-    while [ ! -e down$i ]; do sleep 0.01; done\necho '{\"type\":\"activated\"}'\n\
-    while [ ! -e up$i ]; do [ -e end ] && exit; sleep 0.01; done\necho '{\"type\":\"deactivated\"}'\n\
+    while [ ! -e down$i ] && [ -d \"$PWD\" ]; do sleep 0.01; done\necho '{\"type\":\"activated\"}'\n\
+    while [ ! -e up$i ] && [ -d \"$PWD\" ]; do [ -e end ] && exit; sleep 0.01; done\necho '{\"type\":\"deactivated\"}'\n\
     done\nread -r _";
 
 /// The desktop took the shortcut over ([`PRESSES`]) and a voice provider is ready. Returns what is
@@ -252,7 +253,7 @@ fn the_desktop_takes_the_hold_shortcut_over_and_gives_it_back_when_its_session_e
     let mut app = launched(
         dir.path(),
         "echo '{\"type\":\"bound\",\"triggerDescription\":\"Ctrl+Shift+D\"}'\n\
-         while [ ! -e end ]; do sleep 0.02; done\necho '{\"type\":\"closed\"}'",
+         while [ ! -e end ] && [ -d \"$PWD\" ]; do sleep 0.02; done\necho '{\"type\":\"closed\"}'",
     );
     choose_hold(&mut app, dir.path());
     let args = std::fs::read_to_string(dir.path().join("args")).expect("the helper's arguments");
@@ -289,7 +290,7 @@ fn a_desktop_that_says_no_leaves_the_toggle_as_it_was() {
 #[test]
 fn changing_the_dictation_shortcut_ends_the_desktops_session() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let bound = "echo '{\"type\":\"bound\",\"triggerDescription\":\"\"}'\nread -r _\nwhile :; do sleep 0.05; done";
+    let bound = "echo '{\"type\":\"bound\",\"triggerDescription\":\"\"}'\nread -r _\nwhile [ -d \"$PWD\" ]; do sleep 0.05; done";
     let mut app = launched(dir.path(), bound);
     choose_hold(&mut app, dir.path());
     assert!(app.state().dictation.linux_portal().active());

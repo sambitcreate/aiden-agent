@@ -344,6 +344,8 @@ pub struct TabMeta {
     /// NOTE O-browser13: `page-favicon-updated`'s first `http(s):` or `data:image/` URL under
     /// 32,000 characters (`tab.state.favicon` in service.ts).
     pub favicon: Option<String>,
+    /// The document (`committed_navigation`) that named `favicon`.
+    pub favicon_document: u64,
     /// NOTE O-browser14: the main frame's renderer died and no new one is ready yet
     /// (`webContents.getOSProcessId() === 0`).
     pub renderer_dead: bool,
@@ -422,6 +424,15 @@ pub fn emit_nav(sink: &EventSink, tab_id: &str, m: &TabMeta, kind: &str, extra: 
         target.extend(native);
     }
     sink.emit("nav", params);
+}
+
+impl TabMeta {
+    /// `document` named `favicon`; whether that is news.
+    pub fn set_favicon(&mut self, favicon: String, document: u64) -> bool {
+        let news = self.favicon.as_ref() != Some(&favicon) || self.favicon_document != document;
+        (self.favicon, self.favicon_document) = (Some(favicon), document);
+        news
+    }
 }
 
 /// NOTE O-browser13: the favicon candidate service.ts keeps from `page-favicon-updated`.
@@ -714,8 +725,8 @@ wrap_display_handler! {
             let urls: Vec<String> = urls.clone().into_iter().collect();
             let Some(candidate) = favicon_candidate(urls) else { return };
             let mut m = self.meta.lock().unwrap_or_else(|e| e.into_inner());
-            if m.favicon.as_deref() != Some(candidate.as_str()) {
-                m.favicon = Some(candidate);
+            let document = m.committed_navigation;
+            if m.set_favicon(candidate, document) {
                 emit_tab_update(&self.sink, &self.tab_id, &m);
             }
         }
@@ -1682,13 +1693,14 @@ fn emit_tab_update(sink: &EventSink, tab_id: &str, m: &TabMeta) {
             "navigationSequence": m.navigation_sequence,
             "committedNavigation": m.committed_navigation,
             "favicon": m.favicon,
+            "faviconDocument": m.favicon_document,
         }),
     );
 }
 
-/// NOTE O-browser13: one favicon download's PNG bytes (or failure), filled by CEF's
-/// `DownloadImage` callback on the UI thread.
-pub type FaviconSlot = Arc<Mutex<Option<Result<Vec<u8>, String>>>>;
+/// NOTE O-browser13: one favicon download's PNG bytes (or its failure's HTTP status), filled by
+/// CEF's `DownloadImage` callback on the UI thread.
+pub type FaviconSlot = Arc<Mutex<Option<Result<Vec<u8>, i32>>>>;
 
 use cef::{DownloadImageCallback, ImplDownloadImageCallback, WrapDownloadImageCallback};
 
@@ -1719,8 +1731,7 @@ cef::wrap_download_image_callback! {
                     bytes
                 })
                 .filter(|bytes| !bytes.is_empty());
-            let result = png.ok_or_else(|| format!("The favicon did not load (HTTP {http_status_code})."));
-            *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+            *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(png.ok_or(http_status_code));
         }
     }
 }
