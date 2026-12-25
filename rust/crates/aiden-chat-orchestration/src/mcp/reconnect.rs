@@ -203,6 +203,7 @@ impl LiveClientReconnector {
             http_fetch,
             status_registry: self.status_registry.clone(),
             stdio: Arc::clone(&self.stdio),
+            cli: self.config_approves_launch,
         };
         let mut deps = ManagerCredentialDeps {
             approvals: Arc::clone(&self.approvals),

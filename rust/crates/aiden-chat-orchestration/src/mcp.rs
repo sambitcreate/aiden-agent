@@ -719,6 +719,7 @@ impl McpManager {
             http_fetch: self.http_fetch(),
             status_registry: self.status_registry.clone(),
             stdio: Arc::clone(&self.stdio),
+            cli: self.config_approves_launch,
         }
     }
 
@@ -1823,6 +1824,11 @@ fn schedule_idle_sweep_on(
 impl Drop for McpManager {
     fn drop(&mut self) {
         self.shutdown();
+        if let Some(runtime) = self.runtime.take() {
+            // Everything is closed. A thread the system still holds (a name lookup, a connect) must
+            // not hold up whoever drops this.
+            runtime.shutdown_background();
+        }
     }
 }
 

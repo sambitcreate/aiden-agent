@@ -10,6 +10,7 @@ mod serve_daemon_turns {
     pub mod daemon_turns_hooks_cache;
     pub mod daemon_turns_security;
     pub mod extensions;
+    pub mod http_mcp;
     pub mod memory_approvals;
     pub mod own_tools;
     pub mod provider_billing;

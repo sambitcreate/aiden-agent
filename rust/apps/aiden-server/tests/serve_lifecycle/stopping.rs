@@ -13,6 +13,7 @@ use tokio::io::AsyncReadExt as _;
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::e2e::{open_remote_https_request, pair_phone, remote_https_post_with_headers};
+use crate::http_mcp::{HttpMcp, Mcp};
 use crate::support::{ForegroundServer, Sandbox, is_process_running, parse_cli_json};
 
 const PARTIAL: &str = "The first half of the answer";
@@ -23,6 +24,8 @@ enum Answer {
     /// Says [`PARTIAL`] and never finishes.
     HalfAnswer,
     Run(String),
+    /// Answers in full once this connector has its event stream open.
+    Whole(HttpMcp),
 }
 
 fn start_model(answer: Answer) -> u16 {
@@ -60,6 +63,10 @@ fn serve_model(mut stream: TcpStream, answer: &Answer) -> std::io::Result<()> {
     stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")?;
     let (delta, finish) = match answer {
         _ if !is_turn => (json!({ "role": "assistant", "content": "Title" }), "stop"),
+        Answer::Whole(connector) => {
+            assert!(connector.wait_for_a_stream(), "the connector's stream is open");
+            (json!({ "role": "assistant", "content": "All of it" }), "stop")
+        }
         Answer::HalfAnswer => {
             stream.write_all(chunk(json!({ "role": "assistant", "content": PARTIAL }), Value::Null).as_bytes())?;
             stream.flush()?;
@@ -97,7 +104,11 @@ impl Working {
         sandbox.stop_server_on_drop();
         let project = sandbox.root_path.join("project");
         fs::create_dir_all(&project).unwrap();
-        let port = start_model(answer(&project));
+        let answer = answer(&project);
+        if let Answer::Whole(connector) = &answer {
+            connector.connect(&sandbox.agent_dir);
+        }
+        let port = start_model(answer);
         let model = json!({
             "id": "test", "name": "Test", "api": "openai-completions", "contextWindow": 32000, "maxTokens": 4096
         });
@@ -192,6 +203,22 @@ async fn stopping_in_the_middle_of_an_answer_keeps_what_arrived() {
     let answer = messages.last().unwrap();
     assert_eq!((answer["role"].as_str(), answer["content"].as_str()), (Some("assistant"), Some(PARTIAL)));
     assert!(answer.to_string().contains("application_shutdown"), "{answer}");
+}
+
+/// mcp.ts:947: a finished turn lets go of a remote connector that keeps its event stream open, and
+/// such a connector does not hold up the server's stop
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_connector_goes_with_its_turn_and_holds_up_no_stop() {
+    let connector = HttpMcp::start(Mcp::KeepsItsStreamOpen);
+    let mut working = Working::on(|_| Answer::Whole(connector.clone())).await;
+    working.until_the_phone_reads("All of it").await;
+    working.until("the connector's stream closes", || connector.open_streams() == 0).await;
+    let stopped = Instant::now();
+    working.server.send_sigterm();
+    let status = working.server.wait_exit().await;
+    assert!(status.success(), "{status}: {}", working.server.stderr());
+    assert!(stopped.elapsed() < Duration::from_secs(6), "it took {:?}", stopped.elapsed());
+    assert!(!working.server.stderr().contains("Stopping"), "{}", working.server.stderr());
 }
 
 /// serve.ts `finally`: a command that ignores the stop is killed before the server is gone

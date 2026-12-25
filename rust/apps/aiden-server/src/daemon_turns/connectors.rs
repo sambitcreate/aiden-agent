@@ -4,7 +4,6 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use aiden_agent_core::AgentTool;
@@ -19,26 +18,30 @@ use super::{DaemonChats, lock, read_json_optional};
 /// How long a turn's connectors may take to close. A local server still running then is killed.
 const CLOSE_BUDGET: Duration = Duration::from_secs(3);
 
-/// Connections that are still closing, so a process that is about to end can wait for them.
+/// How long an ending process waits for them: the budget, and a moment to kill what is left.
+const CLOSE_WAIT: Duration = Duration::from_secs(4);
+
+/// Connections that are still closing, so a process that is about to end can wait for them. Each
+/// token is cancelled once its connections are closed.
 #[derive(Debug, Default)]
-pub(super) struct ClosingConnectors(Mutex<Vec<JoinHandle<()>>>);
+pub(super) struct ClosingConnectors(Mutex<Vec<CancellationToken>>);
 
 impl ClosingConnectors {
-    fn add(&self, closing: JoinHandle<()>) {
+    fn add(&self, closed: CancellationToken) {
         let mut all = lock(&self.0);
-        all.retain(|closing| !closing.is_finished());
-        all.push(closing);
+        all.retain(|closed| !closed.is_cancelled());
+        all.push(closed);
     }
 
-    /// Waits until every connection is closed, which takes [`CLOSE_BUDGET`] at most.
+    /// Waits until every connection is closed, but never longer than [`CLOSE_WAIT`].
     pub(super) async fn wait(&self) {
         let all = std::mem::take(&mut *lock(&self.0));
-        let closed = tokio::task::spawn_blocking(move || {
-            for closing in all {
-                closing.join().ok();
+        let closed = async {
+            for closed in &all {
+                closed.cancelled().await;
             }
-        });
-        closed.await.ok();
+        };
+        tokio::time::timeout(CLOSE_WAIT, closed).await.ok();
     }
 }
 
@@ -58,23 +61,29 @@ impl OpenConnectors {
 impl Drop for OpenConnectors {
     fn drop(&mut self) {
         let manager = Arc::clone(&self.manager);
+        let closed = CancellationToken::new();
+        if let Some(all) = &self.closing {
+            all.add(closed.clone());
+        }
         // A thread of its own: closing blocks, and the turn's own thread must not.
-        let closing = std::thread::spawn(move || {
+        std::thread::spawn(move || {
+            // Told also when closing panics, and before the manager itself goes.
+            let _told = closed.drop_guard();
             manager.shutdown_within(CLOSE_BUDGET);
         });
-        if let Some(all) = &self.closing {
-            all.add(closing);
-        }
     }
 }
 
-fn parse_cli_mcp_servers(value: &Value) -> Vec<aiden_mcp::server::McpServer> {
-    if let Some(items) = value.as_array().or_else(|| value.get("servers").and_then(Value::as_array)) {
-        let mut wrapper = Object::new();
-        wrapper.insert("mcpServers", Value::Array(items.clone()));
-        return load_mcp_servers_from_value(&Value::Object(wrapper));
-    }
-    load_mcp_servers_from_value(value)
+/// The servers of an `aiden-mcp.json`: a list, or an object that holds one. `Err` for anything else,
+/// which main can't read as a list either (`withoutRetiredMcpServers`).
+fn parse_cli_mcp_servers(value: &Value) -> Result<Vec<aiden_mcp::server::McpServer>, String> {
+    let listed = |key: &str| value.get(key).and_then(Value::as_array);
+    let Some(items) = value.as_array().or_else(|| listed("servers")).or_else(|| listed("mcpServers")) else {
+        return Err("aiden-mcp.json does not hold a list of servers".to_owned());
+    };
+    let mut wrapper = Object::new();
+    wrapper.insert("mcpServers", Value::Array(items.clone()));
+    Ok(load_mcp_servers_from_value(&Value::Object(wrapper)))
 }
 
 /// Creates a shared [`McpManager`] pool bound to `<agentDir>/aiden-mcp.json` so daemon surfaces
@@ -85,7 +94,8 @@ pub fn shared_cli_mcp_manager(agent_dir: &Path, env: &EnvSnapshot) -> Arc<McpMan
     let mcp_path_c = mcp_path.clone();
     let manager = McpManager::new(
         Arc::new(move || {
-            read_json_optional(&mcp_path_c).ok().flatten().map(|v| parse_cli_mcp_servers(&v)).unwrap_or_default()
+            let value = read_json_optional(&mcp_path_c).ok().flatten();
+            value.and_then(|value| parse_cli_mcp_servers(&value).ok()).unwrap_or_default()
         }),
         agent_dir.join("mcp-stdio-approvals.json"),
         env.clone(),
@@ -98,8 +108,8 @@ pub fn shared_cli_mcp_manager(agent_dir: &Path, env: &EnvSnapshot) -> Arc<McpMan
 /// Connections for the servers in `<agentDir>/aiden-mcp.json`; `None` when none is on. `Err` when the
 /// list can't be read.
 pub(super) fn load_cli_mcp_manager(agent_dir: &Path, env: &EnvSnapshot) -> Result<Option<Arc<McpManager>>, String> {
-    let value = read_json_optional(&agent_dir.join("aiden-mcp.json"))?;
-    let any = value.is_some_and(|value| parse_cli_mcp_servers(&value).iter().any(|server| server.enabled));
+    let Some(value) = read_json_optional(&agent_dir.join("aiden-mcp.json"))? else { return Ok(None) };
+    let any = parse_cli_mcp_servers(&value)?.iter().any(|server| server.enabled);
     Ok(any.then(|| shared_cli_mcp_manager(agent_dir, env)))
 }
 
