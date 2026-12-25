@@ -10,7 +10,7 @@ use aiden_desktop::worktree_delete;
 use aiden_e2e::{AppHarness, E2E_MODEL_ID, E2E_WORKSPACE_ID, LM_STUDIO_PROVIDER_ID, Options};
 use aiden_json::Value;
 
-fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         let status = Command::new("/bin/kill").args(["-0", &pid.to_string()]).status();

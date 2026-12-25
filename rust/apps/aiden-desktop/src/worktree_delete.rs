@@ -545,6 +545,9 @@ impl<W> DesktopWorktrees<W> {
         if workspace.get("permission").and_then(Value::as_str) == Some("none") {
             return Err("This workspace does not allow local file access.".into());
         }
+        if let Some(record) = workspace.as_object() {
+            crate::worktree_send::assert_workspace_admission(record)?;
+        }
         let folder = workspace.get("folderPath").and_then(Value::as_str).unwrap_or_default();
         let folder_path = std::fs::canonicalize(folder).map_err(|error| error.to_string())?;
         Ok(ResolvedWorkspace { folder_path, workspace })

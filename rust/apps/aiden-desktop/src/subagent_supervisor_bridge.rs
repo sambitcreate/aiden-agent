@@ -2311,9 +2311,12 @@ fn generation_foreground_persistence(
                 let Some(runtime) = runtime.upgrade() else {
                     return Ok(None);
                 };
-                Ok(runtime.subagent_tools.resolve_workspace_record(&workspace_id, root.as_deref()).map(|ws| {
-                    aiden_subagent_tools::file_mutation::workspace_write::subagent_workspace_revision_v2(&ws)
-                }))
+                let tools = &runtime.subagent_tools;
+                let Some(ws) = tools.resolve_workspace_record(&workspace_id, root.as_deref()) else {
+                    return Ok(None);
+                };
+                tools.validate_workspace(&ws.id, ws.folder_path.as_deref()).await?;
+                Ok(Some(aiden_subagent_tools::file_mutation::workspace_write::subagent_workspace_revision_v2(&ws)))
             })
         })
     });

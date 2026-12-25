@@ -1779,6 +1779,12 @@ impl App {
         if let Some(source) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) {
             self.git_changed(&source);
         }
+        if self.workspace_by_id(&ready.id).is_none() {
+            // Deleted while its setup hooks ran.
+            self.refresh_workspace_git_probe();
+            self.sync();
+            return false;
+        }
         let moved_on =
             self.open_chat_id() != ready.chat.as_deref() || (ready.chat.is_none() && self.draft_id != ready.draft_id);
         // A person who went to another chat meanwhile stays there. A started chat stays where it is

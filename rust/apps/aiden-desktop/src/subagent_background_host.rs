@@ -742,6 +742,20 @@ pub(crate) fn existing_host(runtime: &DesktopSubagentRuntime) -> Option<Arc<Desk
     hosts().lock().unwrap_or_else(PoisonError::into_inner).iter().find(|(k, _)| *k == key).map(|(_, h)| Arc::clone(h))
 }
 
+/// TS `validateWorkspace: assertManagedWorktreeAdmission` of a re-run or a detach.
+fn workspace_admission(
+    runtime: &Weak<DesktopSubagentRuntime>,
+) -> Arc<dyn Fn(LiveSubagentWorkspace) -> BoxFuture<'static, Result<(), String>> + Send + Sync> {
+    let runtime = runtime.clone();
+    Arc::new(move |workspace: LiveSubagentWorkspace| {
+        let runtime = runtime.clone();
+        Box::pin(async move {
+            let runtime = runtime.upgrade().ok_or_else(|| aiden_worktrees::UNAVAILABLE.to_owned())?;
+            runtime.subagent_tools.validate_workspace(&workspace.id, workspace.folder_path.as_deref()).await
+        })
+    })
+}
+
 fn live_workspace_from_record(record: &WorkspaceRecord) -> LiveSubagentWorkspace {
     LiveSubagentWorkspace {
         id: record.id.clone(),
@@ -1205,7 +1219,7 @@ impl DesktopBackgroundHost {
                         .map(|r| live_workspace_from_record(&r))
                 })
             }),
-            validate_workspace: Arc::new(|_ws| Box::pin(async { Ok(()) })),
+            validate_workspace: workspace_admission(&runtime),
             resolve_runtime: {
                 let rt = runtime.clone();
                 Arc::new(move |(provider_id, model_id, _chat_id): (String, String, String)| {
@@ -2005,11 +2019,29 @@ impl DesktopBackgroundHost {
                     registry.get_pending_for_run(&scope.chat_id, &scope.workspace_id, run_id).is_some()
                 }) as Arc<dyn Fn(&BackgroundRunScope, &str) -> bool + Send + Sync>
             }),
-            current_workspace: None,
-            validate_workspace: None,
+            current_workspace: Some({
+                let (runtime, root) = (Arc::downgrade(hooks.runtime), workspace_root.map(std::path::Path::to_path_buf));
+                Arc::new(move |workspace_id: String| {
+                    let found = runtime.upgrade().and_then(|rt| {
+                        rt.subagent_tools.workspace_object(&workspace_id)?;
+                        rt.subagent_tools.resolve_workspace_record(&workspace_id, root.as_deref())
+                    });
+                    Box::pin(async move { found.as_ref().map(live_workspace_from_record) })
+                })
+            }),
+            validate_workspace: Some(workspace_admission(&Arc::downgrade(hooks.runtime))),
             chat_exists: None,
             worktree_manager: Some(Arc::new(DesktopRunWorktreeManager { runtime: Arc::downgrade(hooks.runtime) })),
-            worktree_record: None,
+            worktree_record: Some({
+                let manager = hooks.runtime.subagent_tools.worktree_manager();
+                Arc::new(move |run_id: String| {
+                    let manager = manager.clone();
+                    Box::pin(async move {
+                        let record = manager?.get_record(&run_id).await.ok().flatten()?;
+                        Some(record.managed_worktree.info())
+                    })
+                })
+            }),
             // TS `detachRuntimeChild: (scope, runId) => subagentRuntimeRegistry.detachToBackground(scope, runId)`:
             // the live child leaves the parent run's lane, so the parent's end no longer aborts it.
             detach_runtime_child: {
@@ -2032,7 +2064,7 @@ impl DesktopBackgroundHost {
                 let env_wt = hooks.runtime.subagent_tools.env_map().clone();
                 Arc::new(move || aiden_subagents::feature_flag::subagent_worktree_enabled(&env_wt))
             },
-            shell_binary: None,
+            shell_binary: Some(aiden_subagent_tools::shell::runner_io::SHELL_RUNNER_PROGRAM.into()),
             store_is_v2: self.store_is_v2,
             now: hooks.runtime.subagent_tools.now_fn(),
             random_uuid: {
@@ -2421,7 +2453,7 @@ fn foreground_retry_deps(
                 rt.subagent_tools.resolve_workspace_record(&workspace_id, None).map(|r| live_workspace_from_record(&r))
             })
         }),
-        validate_workspace: Arc::new(|_ws| Box::pin(async { Ok(()) })),
+        validate_workspace: workspace_admission(&weak),
         resolve_runtime: {
             let rt = weak.clone();
             Arc::new(move |(provider_id, model_id, _chat_id): (String, String, String)| {

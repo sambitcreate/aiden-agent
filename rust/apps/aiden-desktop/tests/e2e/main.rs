@@ -175,6 +175,7 @@ mod workspace_panel;
 mod workspace_settings;
 mod worktree_dialog;
 mod worktree_folder_deleted;
+mod worktree_setup_hooks;
 
 /// A snapshot/debug switch (`AIDEN_SNAP_DIR`, `AIDEN_SNAP_DARK`) read through
 /// [`aiden_core::EnvSnapshot`] rather than the ambient environment (`clippy.toml` disallows

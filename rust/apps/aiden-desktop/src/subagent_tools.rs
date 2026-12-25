@@ -36,7 +36,7 @@ use aiden_json::Value;
 use aiden_mcp::rpc::McpClient;
 use aiden_mcp::server::{McpServer, McpTransport};
 use aiden_subagent_tools::file_mutation::workspace_write::{
-    RequestApprovalFn as WorkspaceWriteRequestApprovalFn, SubagentWorkspaceWriteApprovalBrokerV2,
+    ManagedWorktreeInfo, RequestApprovalFn as WorkspaceWriteRequestApprovalFn, SubagentWorkspaceWriteApprovalBrokerV2,
     SubagentWorkspaceWriteApprovalBrokerV2Input, SubagentWorkspaceWriteToolBindingV2, WorkspaceOperationRegistry,
     WorkspacePermission, WorkspaceRecord, WorkspaceWriteToolDescriptor, create_subagent_workspace_write_tools,
 };
@@ -782,7 +782,52 @@ impl DesktopSubagentTools {
         workspace_id: &str,
         workspace_root: Option<&Path>,
     ) -> Option<WorkspaceRecord> {
-        resolve_workspace_record_in(&self.stores, workspace_id, workspace_root)
+        let mut record = resolve_workspace_record_in(&self.stores, workspace_id, workspace_root)?;
+        if record.managed_worktree.is_none()
+            && workspace_root.is_some()
+            && let Some(manager) = self.worktree_manager()
+            && let Some(folder) = record.folder_path.as_deref()
+        {
+            // TS `{...currentParent, folderPath, managedWorktree}`: the helper's own worktree. One
+            // that cannot be read is refused by `validate_workspace`.
+            record.managed_worktree =
+                manager.record_at(Path::new(folder)).ok().flatten().map(|owned| owned.managed_worktree.info());
+        }
+        Some(record)
+    }
+
+    /// TS `validateWorkspaceForRun`: whether a helper may still work in `folder` of the workspace.
+    /// Its saved record must still be there, and every worktree Aiden made must still be the one it
+    /// made: a removed or replaced folder is never written to.
+    ///
+    /// # Errors
+    /// When the workspace is gone, or a worktree is no longer available to Aiden.
+    pub async fn validate_workspace(&self, workspace_id: &str, folder: Option<&str>) -> Result<(), String> {
+        let saved = self
+            .workspace_object(workspace_id)
+            .ok_or_else(|| "Subagent parent workspace is no longer available.".to_owned())?;
+        let saved_folder = saved.get("folderPath").and_then(Value::as_str).map(PathBuf::from);
+        if let Some(folder) = folder.map(PathBuf::from)
+            && !saved_folder.is_some_and(|saved| same_folder(&saved, &folder))
+        {
+            self.worktree_manager()
+                .ok_or_else(|| aiden_worktrees::UNAVAILABLE.to_owned())?
+                .for_workspace(workspace_id)
+                .validate_allocated_worktree(&folder)
+                .await?;
+        }
+        tokio::task::spawn_blocking(move || crate::worktree_send::assert_workspace_admission(&saved))
+            .await
+            .map_err(|_| aiden_worktrees::UNAVAILABLE.to_owned())?
+    }
+
+    /// [`Self::validate_workspace`] for a broker, which asks before every step.
+    fn workspace_check(self: &Arc<Self>) -> aiden_subagent_tools::file_mutation::workspace_write::ValidateWorkspaceFn {
+        let tools = Arc::clone(self);
+        Arc::new(move |workspace| {
+            let tools = Arc::clone(&tools);
+            Box::pin(async move { tools.validate_workspace(&workspace.id, workspace.folder_path.as_deref()).await })
+        })
     }
 
     /// Creates a live [`SubagentWorkspaceWriteApprovalBrokerV2`] bound to `workspace` and desktop stores.
@@ -840,7 +885,7 @@ impl DesktopSubagentTools {
                 let root = ws_root_for_cur.clone();
                 Box::pin(async move { this.resolve_workspace_record(&ws_id, Some(&root)) })
             }),
-            validate_workspace: Arc::new(|_| Box::pin(async { Ok(()) })),
+            validate_workspace: self.workspace_check(),
             request_approval,
             binary: None,
             test_hooks: None,
@@ -920,7 +965,7 @@ impl DesktopSubagentTools {
                 let root = ws_root_for_cur.clone();
                 Box::pin(async move { this.resolve_workspace_record(&ws_id, Some(&root)) })
             }),
-            validate_workspace: Arc::new(|_| Box::pin(async { Ok(()) })),
+            validate_workspace: self.workspace_check(),
             request_approval,
             run_shell: None,
             binary: None,
@@ -962,7 +1007,7 @@ impl DesktopSubagentTools {
                 let root = ws_root_for_cur.clone();
                 Box::pin(async move { this.resolve_workspace_record(&ws_id, root.as_deref()) })
             }),
-            validate_workspace: Arc::new(|_| Box::pin(async { Ok(()) })),
+            validate_workspace: self.workspace_check(),
             request_approval,
             pre_granted_shell_run_grant,
             run_shell: None,
@@ -1077,7 +1122,7 @@ impl DesktopSubagentTools {
                 let root = ws_root.clone();
                 Box::pin(async move { this.resolve_workspace_record(&ws_id, root.as_deref()) })
             }),
-            validate_workspace: Arc::new(|_| Box::pin(async { Ok(()) })),
+            validate_workspace: self.workspace_check(),
             request_approval,
             journal: Arc::clone(&self.mcp_mutation_journal),
             registry: Arc::clone(&self.workspace_operations),
@@ -1431,6 +1476,27 @@ fn guidance_view(list: SubagentWatchdogGuidanceListResponse) -> WatchdogGuidance
     }
 }
 
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let canonical = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canonical(a) == canonical(b)
+}
+
+/// A saved workspace's `managedWorktree`, as helper grants and approval cards state it.
+fn managed_worktree_info(value: &Value) -> Option<ManagedWorktreeInfo> {
+    let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+    let number = |key: &str| value.get(key).and_then(Value::as_f64).map(|n| n.to_string());
+    Some(ManagedWorktreeInfo {
+        repository_path: text("repositoryPath")?,
+        worktree_path: text("worktreePath")?,
+        branch: text("branch")?,
+        worktree_git_dir: text("worktreeGitDir"),
+        ownership_token: text("ownershipToken"),
+        worktree_device: number("worktreeDevice"),
+        worktree_inode: number("worktreeInode"),
+        created_from_head: text("createdFromHead").unwrap_or_default(),
+    })
+}
+
 /// `resolveWorkspaceRecord` over the config stores: the workspace record subagents and the chat's
 /// side-call prefix ledger both state (`subagentWorkspaceRevisionV2(workspace)`).
 pub fn resolve_workspace_record_in(
@@ -1467,13 +1533,21 @@ pub fn resolve_workspace_record_in(
         .filter(|s| !s.is_empty())
         .unwrap_or(workspace_id)
         .to_owned();
+    let managed_worktree = ws
+        .filter(|w| {
+            w.get("folderPath")
+                .and_then(Value::as_str)
+                .is_some_and(|saved| same_folder(Path::new(saved), Path::new(&canonical)))
+        })
+        .and_then(|w| w.get("managedWorktree"))
+        .and_then(managed_worktree_info);
     let updated_at = ws.and_then(|w| w.get("updatedAt").and_then(Value::as_f64)).map_or(1, |v| v as i64);
     Some(WorkspaceRecord {
         id: workspace_id.to_owned(),
         name,
         folder_path: Some(canonical),
         permission,
-        managed_worktree: None,
+        managed_worktree,
         updated_at,
     })
 }

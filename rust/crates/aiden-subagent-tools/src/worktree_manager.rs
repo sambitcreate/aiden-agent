@@ -305,6 +305,21 @@ pub struct SubagentManagedWorktree {
 }
 
 impl SubagentManagedWorktree {
+    /// The worktree as a helper's workspace states it (`{...workspace, managedWorktree}`).
+    #[must_use]
+    pub fn info(&self) -> crate::file_mutation::workspace_write::ManagedWorktreeInfo {
+        crate::file_mutation::workspace_write::ManagedWorktreeInfo {
+            repository_path: self.repository_path.to_string_lossy().into_owned(),
+            worktree_path: self.worktree_path.to_string_lossy().into_owned(),
+            branch: self.branch.clone(),
+            worktree_git_dir: Some(self.worktree_git_dir.to_string_lossy().into_owned()),
+            ownership_token: Some(self.ownership_token.clone()),
+            worktree_device: Some(self.worktree_device.to_string()),
+            worktree_inode: Some(self.worktree_inode.to_string()),
+            created_from_head: self.created_from_head.clone(),
+        }
+    }
+
     fn admission(&self) -> ManagedWorktree {
         ManagedWorktree {
             repository_path: self.repository_path.clone(),
@@ -1367,11 +1382,17 @@ impl SubagentWorktreeManager {
 
     /// The registry record whose canonical worktree root is `worktree_root`.
     async fn record_for_root(&self, worktree_root: &Path) -> Result<Option<SubagentWorktreeRecord>, String> {
+        let (manager, root) = (self.clone(), worktree_root.to_path_buf());
+        blocking(&self.inner, move |_| manager.record_at(&root)).await
+    }
+
+    /// The registry record of the worktree at `worktree_root`, read on the calling thread.
+    ///
+    /// # Errors
+    /// When the registry cannot be read.
+    pub fn record_at(&self, worktree_root: &Path) -> Result<Option<SubagentWorktreeRecord>, String> {
         let root = std::fs::canonicalize(worktree_root).unwrap_or_else(|_| worktree_root.to_path_buf());
-        blocking(&self.inner, move |inner| {
-            Ok(inner.load()?.into_values().find(|record| record.managed_worktree.worktree_path == root))
-        })
-        .await
+        Ok(self.inner.load()?.into_values().find(|record| record.managed_worktree.worktree_path == root))
     }
 }
 
