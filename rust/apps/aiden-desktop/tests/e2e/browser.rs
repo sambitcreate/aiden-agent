@@ -17,6 +17,8 @@ struct OfflineEngine {
     /// The next `clear_profile_data` fails with this message (TS replaces the `browser:command`
     /// handler so the next `profile_delete` throws it).
     fail_next_clear: std::sync::Mutex<Option<String>>,
+    /// Every profile whose cookies or cache were cleared.
+    cleared: std::sync::Mutex<Vec<(String, aiden_browser::engine::BrowsingData)>>,
 }
 
 impl OfflineEngine {
@@ -106,8 +108,18 @@ impl aiden_browser::engine::BrowserEngine for OfflineEngine {
     fn capture_html_snapshot(
         &self,
         _req: &aiden_browser::engine::HtmlSnapshotRequest,
+        _signal: &aiden_genui_core::snapshot_core::CancelSignal,
     ) -> Result<aiden_browser::engine::HtmlSnapshotOutput, aiden_browser::engine::BrowserEngineError> {
         Err(aiden_browser::engine::BrowserEngineError::SidecarUnavailable("offline test engine".to_owned()))
+    }
+    fn clear_browsing_data(
+        &self,
+        profile_id: &str,
+        data: aiden_browser::engine::BrowsingData,
+    ) -> Result<(), aiden_browser::engine::BrowserEngineError> {
+        self.clear_profile_data(profile_id)?;
+        self.cleared.lock().unwrap_or_else(|e| e.into_inner()).push((profile_id.to_owned(), data));
+        Ok(())
     }
     fn clear_profile_data(&self, _profile_id: &str) -> Result<(), aiden_browser::engine::BrowserEngineError> {
         match self.fail_next_clear.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -290,6 +302,9 @@ fn deleting_a_browser_profile_asks_first_and_a_failure_shows_inside_browser_sett
     app.click_role("button", "Delete Work profile");
     app.wait_until("delete confirmation", |a| confirm(a).is_some());
     app.click_role("button", "Delete profile");
+    app.wait_until("the settings alert", |a| {
+        a.role("dialog", "Browser settings").is_some_and(|d| !a.within(&d.info.path, "alert").is_empty())
+    });
     let settings = app.role("dialog", "Browser settings").expect("settings stay open");
     let alert = app.within(&settings.info.path, "alert").into_iter().next().expect("settings alert");
     let prefix = format!("{}/", alert.info.path);
@@ -307,5 +322,60 @@ fn deleting_a_browser_profile_asks_first_and_a_failure_shows_inside_browser_sett
     app.click_role("button", "Delete Work profile");
     app.wait_until("delete confirmation", |a| confirm(a).is_some());
     app.click_role("button", "Delete profile");
-    app.wait_until("Work profile deleted", |a| !has_work(a));
+    app.wait_until("Work profile deleted", |a| !has_work(a) && confirm(a).is_none());
+}
+
+/// The browser menu names the page's profile and clears that profile only (`browser-panel.tsx`
+/// "Profile: …", Clear cookies, Clear cache); a failure shows in the panel.
+#[test]
+fn the_browser_menu_clears_the_pages_own_profile() {
+    use aiden_browser::engine::{BrowsingData, UserAction};
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    let engine = std::sync::Arc::new(OfflineEngine::default());
+    let installed = engine.clone();
+    app.h.update(move |s, tx| {
+        s.services.browser.set_engine_for_tests(installed);
+        s.reveal_browser_surface(tx);
+    });
+    let cleared = || engine.cleared.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let choose = |app: &mut AppHarness, item: &str| {
+        app.click_role("button", "Browser menu");
+        app.click_role("menuitem", item);
+        app.pump();
+    };
+
+    // Without a page: the default profile.
+    app.click_role("button", "Browser menu");
+    app.wait_until("the profile", |a| a.has_text("Profile: Default"));
+    app.press("Escape");
+    choose(&mut app, "Clear cookies");
+    app.wait_until("the cookies to go", |_| !cleared().is_empty());
+    assert_eq!(cleared(), [("default".to_owned(), BrowsingData::Sites)]);
+
+    app.h.update(|s, tx| {
+        s.services.browser.create_profile("Work").expect("profile_create");
+        let ws = s.active_browser_workspace_id();
+        let work =
+            s.services.browser.get_state(&ws).profiles.iter().find(|p| p.name == "Work").expect("Work").id.clone();
+        let opened = s
+            .services
+            .browser
+            .create_tab(UserAction::explicit(), &ws, Some("https://example.com/"), Some(&work), None, true)
+            .expect("open a page");
+        s.accept_browser_snapshot(opened.state);
+        s.reveal_browser_surface(tx);
+    });
+    app.click_role("button", "Browser menu");
+    app.wait_until("the page's profile", |a| a.has_text("Profile: Work"));
+    app.press("Escape");
+    choose(&mut app, "Clear cache");
+    app.wait_until("the cache to go", |_| cleared().len() == 2);
+    let last = cleared().pop().expect("cleared");
+    assert!(last.0.starts_with("profile-") && last.1 == BrowsingData::Cache, "{last:?}");
+
+    *engine.fail_next_clear.lock().unwrap_or_else(|e| e.into_inner()) = Some("The profile is busy.".to_owned());
+    choose(&mut app, "Clear cookies");
+    app.wait_until("the failure", |a| a.has_text_containing("The profile is busy."));
+    assert_eq!(cleared().len(), 2);
 }

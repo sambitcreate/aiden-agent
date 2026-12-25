@@ -84,6 +84,8 @@ pub struct QuickChatSnapshot {
     pub live_turns: BTreeMap<String, LiveTurnMirror>,
     pub turn_errors: BTreeMap<String, String>,
     pub pending_approvals: BTreeMap<String, PendingApprovalMirror>,
+    /// Why the main window can't leave its chat now (`navigationBlockedReason`).
+    pub main_held: Option<String>,
     pub generation: u64,
 }
 
@@ -331,6 +333,7 @@ impl QuickChatBridge {
             live_turns,
             turn_errors,
             pending_approvals,
+            main_held,
             ..
         } = next;
         let wake_handle = {
@@ -345,6 +348,7 @@ impl QuickChatBridge {
                 || g.snapshot.turn_errors != turn_errors
                 || g.snapshot.pending_approvals != pending_approvals
                 || g.snapshot.pointer_cursors != pointer_cursors
+                || g.snapshot.main_held != main_held
                 || match (&g.snapshot.look, &look) {
                     (Some((p, t, m)), Some((np, nt, nm))) => {
                         p.window_base != np.window_base
@@ -367,6 +371,7 @@ impl QuickChatBridge {
                 g.snapshot.live_turns = live_turns;
                 g.snapshot.turn_errors = turn_errors;
                 g.snapshot.pending_approvals = pending_approvals;
+                g.snapshot.main_held = main_held;
                 g.snapshot.generation = g.snapshot.generation.wrapping_add(1);
                 g.qc_app_handle.clone()
             } else {
@@ -995,6 +1000,11 @@ impl QuickChatHost for QuickChatWindow {
     }
 
     fn qc_expand_to_main(&mut self, req: QuickChatExpandRequest) -> QuickChatExpandResult {
+        // `app:navigate` answers "blocked" (root-view.tsx): the chat stays here, with its text.
+        if let Some(reason) = self.bridge.snapshot().main_held {
+            self.push_toast(aiden_ui::toast::ToastKind::Info, &reason);
+            return QuickChatExpandResult { ok: false };
+        }
         let tickets = self.bridge.tickets();
         let nav_target = Arc::new(Mutex::new(None::<String>));
         let nav_c = Arc::clone(&nav_target);
@@ -1392,7 +1402,7 @@ pub fn sync_main_bridge(s: &mut App) {
                 s.sync();
             }
             QuickChatMainCommand::OpenSettings { section } => {
-                s.navigate(Route::Settings { section: Some(section) });
+                s.go_to(Route::Settings { section: Some(section) });
                 s.sync();
             }
         }
@@ -1442,6 +1452,7 @@ pub fn sync_main_bridge(s: &mut App) {
         live_turns,
         turn_errors,
         pending_approvals,
+        main_held: aiden_feature_models::ModelsHost::settings_blocked_reason(s),
         generation: 0,
     });
 }

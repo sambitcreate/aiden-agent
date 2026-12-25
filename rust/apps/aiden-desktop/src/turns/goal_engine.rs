@@ -1180,7 +1180,7 @@ pub fn handle(s: &mut App, event: GoalEvent) {
             s.sync();
         }
         GoalEvent::OpenChat { chat_id } => {
-            s.navigate(aiden_shell_core::route::Route::Chat { chat_id });
+            s.go_to(aiden_shell_core::route::Route::Chat { chat_id });
             s.sync();
         }
         GoalEvent::Error { message } => s.toast_error_now(&message, None),

@@ -372,6 +372,14 @@ prompt marks are Rust additions the TS drawer does not have. Known gaps against 
 `script` path is unverified on a Linux host, and an unfocused terminal shows a solid rather than hollow cursor.
 Moving to `portable-pty`/ghostty later keeps the `LocalPty`/`VtScreen` API.
 
+**Browser menu, Clear cookies and Clear cache (v0.7).** Main calls `session.clearStorageData` and
+`session.clearCache`. The Rust host opens an empty page in the profile for as long as it takes and sends
+Chromium's `Storage.clearDataForOrigin` (origin `*`; cookies, local storage, IndexedDB, service workers) or
+`Network.clearBrowserCache` through the engine's `cdp` action, so no engine change is needed
+(`SidecarBrowserEngine::clear_browsing_data`). Deleting a profile erases its data the same way while the engine
+runs, and removes the profile's folder while it is stopped. Emptying a cache on a busy disk can outlast the
+engine's 10 s for one command, so the host asks again for up to a minute, on its own thread.
+
 ### 3.3 Key types
 
 ```rust

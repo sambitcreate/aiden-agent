@@ -14,6 +14,7 @@ use super::bundled_browser_engine;
 
 /// A page that asks for `/beat` as long as its script runs, and has a field to type in. Its icon
 /// is sent unless `icon_held`, which leaves the request open.
+#[derive(Clone)]
 struct Page {
     port: u16,
     loads: Arc<AtomicU64>,
@@ -33,47 +34,52 @@ impl Page {
             icons: Arc::default(),
             icon_held: Arc::default(),
         };
-        let (loads, beats, icons) = (Arc::clone(&page.loads), Arc::clone(&page.beats), Arc::clone(&page.icons));
-        let icon_held = Arc::clone(&page.icon_held);
+        let site = page.clone();
+        // Each connection has a thread: the browser opens some ahead and says nothing on them for a while.
         std::thread::spawn(move || {
-            use std::io::{Read, Write};
-            let mut held = Vec::new();
             for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { break };
-                let mut buf = [0u8; 2048];
-                let read = stream.read(&mut buf).unwrap_or_default();
-                let request = String::from_utf8_lossy(&buf[..read]);
-                if request.starts_with("GET /icon.png") {
-                    if icon_held.load(Ordering::SeqCst) {
-                        held.push(stream);
-                        icons.fetch_add(1, Ordering::SeqCst);
-                        continue;
-                    }
-                    let icon = crate::browser_favicon::png();
-                    let head = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        icon.len()
-                    );
-                    drop(stream.write_all(&[head.into_bytes(), icon].concat()));
-                    continue;
-                }
-                if request.starts_with("GET /beat") {
-                    beats.fetch_add(1, Ordering::SeqCst);
-                } else if request.starts_with("GET /article") {
-                    loads.fetch_add(1, Ordering::SeqCst);
-                }
-                let body = "<!doctype html><title>Residency fixture</title><link rel=icon href=/icon.png><input autofocus>\
-                    <script>setInterval(() => fetch('/beat', { cache: 'no-store' }), 100)</script>";
-                drop(stream.write_all(
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .as_bytes(),
-                ));
+                let Ok(stream) = stream else { break };
+                let site = site.clone();
+                std::thread::spawn(move || site.answer(stream));
             }
         });
         page
+    }
+
+    fn answer(&self, mut stream: std::net::TcpStream) {
+        use std::io::{Read, Write};
+        let mut buf = [0u8; 2048];
+        let read = stream.read(&mut buf).unwrap_or_default();
+        let request = String::from_utf8_lossy(&buf[..read]);
+        if request.starts_with("GET /icon.png") {
+            if self.icon_held.load(Ordering::SeqCst) {
+                self.icons.fetch_add(1, Ordering::SeqCst);
+                // Until the browser gives up.
+                drop(stream.read(&mut buf));
+                return;
+            }
+            let icon = crate::browser_favicon::png();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                icon.len()
+            );
+            drop(stream.write_all(&[head.into_bytes(), icon].concat()));
+            return;
+        }
+        if request.starts_with("GET /beat") {
+            self.beats.fetch_add(1, Ordering::SeqCst);
+        } else if request.starts_with("GET /article") {
+            self.loads.fetch_add(1, Ordering::SeqCst);
+        }
+        let body = "<!doctype html><title>Residency fixture</title><link rel=icon href=/icon.png><input autofocus>\
+            <script>setInterval(() => fetch('/beat', { cache: 'no-store' }), 100)</script>";
+        drop(stream.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        ));
     }
 
     fn url(&self) -> String {

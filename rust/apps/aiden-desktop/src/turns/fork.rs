@@ -48,6 +48,10 @@ fn fork_chat(
     if crate::turns::recovery::is_append_reconciliation_required(app, source_chat_id) {
         return Err(crate::turns::recovery::APPEND_RECONCILIATION_COPY.to_owned());
     }
+    // The copy opens in place of this chat.
+    if let Some(reason) = app.held_reason() {
+        return Err(reason);
+    }
     let route_at_start = app.route().clone();
     crate::turns::recovery::guard_image_recovery_copy(app, source_chat_id)?;
     if app.turns.live.contains_key(source_chat_id) {

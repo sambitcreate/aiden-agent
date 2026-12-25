@@ -1414,7 +1414,7 @@ fn run_dock_effect(app: &mut App, effect: LiveDockEffect) {
                 "computerUse" => SettingsSection::ComputerUse,
                 _ => SettingsSection::Providers,
             };
-            app.navigate(Route::Settings { section: Some(target.id().to_owned()) });
+            app.go_to(Route::Settings { section: Some(target.id().to_owned()) });
         }
         LiveDockEffect::Setup | LiveDockEffect::Start => {
             let controller_for_setup = app.live.controller.clone();
@@ -1587,7 +1587,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             "computerUse" => SettingsSection::ComputerUse,
             _ => SettingsSection::Providers,
         };
-        app.navigate(Route::Settings { section: Some(target.id().to_owned()) });
+        app.go_to(Route::Settings { section: Some(target.id().to_owned()) });
         changed = true;
     }
     changed
@@ -1659,7 +1659,7 @@ fn check_google(app: &mut App) {
 
 /// `navigationBlockedReason`: an unsaved file in the editor holds the window where it is.
 fn navigation_blocked(app: &App) -> bool {
-    app.environment_ui.file_dirty
+    app.file_holds()
 }
 
 /// The chat access notice's Settings button. Returns whether `action` was that button.
@@ -1796,7 +1796,7 @@ fn on_setup_action(app: &mut App, action: LiveSetupAction, _tx: &mut Tx) {
             };
             app.live.setup_privacy_open = false;
             spawn_with_wake(wake)(Box::pin(async move { controller.set_setup_open(false).await }));
-            app.navigate(Route::Settings { section: Some(target.id().to_owned()) });
+            app.go_to(Route::Settings { section: Some(target.id().to_owned()) });
         }
         LiveSetupAction::RequestMicrophone => {
             spawn_with_wake(wake)(Box::pin(async move {
@@ -2026,7 +2026,7 @@ fn on_live_settings_action(app: &mut App, action: AidenLiveSettingsAction) {
                 "geminiLive" => SettingsSection::GeminiLive,
                 _ => SettingsSection::Providers,
             };
-            app.navigate(Route::Settings { section: Some(target.id().to_owned()) });
+            app.go_to(Route::Settings { section: Some(target.id().to_owned()) });
         }
         AidenLiveSettingsAction::RequestMicrophone => {
             let controller = app.live.controller.clone();

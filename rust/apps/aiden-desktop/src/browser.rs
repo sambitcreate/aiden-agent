@@ -322,6 +322,30 @@ impl App {
         }
     }
 
+    /// Runs `erase` beside the UI: emptying a cache can take seconds. A failure shows in the panel.
+    fn erase_browsing_data(
+        &self,
+        deletes_profile: bool,
+        erase: impl FnOnce(&aiden_browser::engine::BrowserService) -> Result<(), String> + Send + 'static,
+    ) {
+        let (browser, ui) = (Arc::clone(&self.services.browser), self.services.ui.clone());
+        std::thread::spawn(move || {
+            let result = erase(&browser);
+            ui.send(crate::app::UiEvent::App(crate::app::AppEvent::BrowsingDataErased { deletes_profile, result }));
+        });
+    }
+
+    pub(crate) fn browsing_data_erased(&mut self, deletes_profile: bool, result: Result<(), String>) {
+        if deletes_profile {
+            self.browser.ui.profile_delete_ended(result.is_ok());
+        }
+        self.browser.ui.error = result.err();
+        if self.browser.ui.error.is_none() {
+            let ws = self.active_browser_workspace_id();
+            self.accept_browser_snapshot(self.services.browser.get_state(&ws));
+        }
+    }
+
     /// Pull any new BGRA frames painted by the CEF browser engine into per-tab Rune
     /// [`NativeSurface`] handles. Returns `true` when at least one new frame was pushed.
     pub fn pump_browser_frames(&mut self) -> bool {
@@ -879,13 +903,10 @@ impl BrowserHost for App {
             // success clears the panel error, a thrown error becomes it (BrowserSettings shows it).
             BrowserPanelCommand::ProfileDelete { profile_id } => {
                 let ws = self.active_browser_workspace_id();
-                match self.services.browser.delete_profile(&ws, &profile_id) {
-                    Ok(state) => {
-                        self.browser.ui.error = None;
-                        self.accept_browser_snapshot(state);
-                    }
-                    Err(err) => self.browser.ui.error = Some(err),
-                }
+                self.erase_browsing_data(true, move |browser| browser.delete_profile(&ws, &profile_id).map(drop));
+            }
+            BrowserPanelCommand::ClearBrowsingData { profile_id, data } => {
+                self.erase_browsing_data(false, move |browser| browser.clear_browsing_data(&profile_id, data));
             }
             BrowserPanelCommand::ProfileRename { profile_id, name } => {
                 match self.services.browser.rename_profile(&profile_id, &name) {
