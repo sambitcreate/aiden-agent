@@ -284,16 +284,22 @@ impl Session {
         Ok(())
     }
 
-    /// Takes a message whose turn only failed out of the conversation; it comes back as it is sent
-    /// again. What a turn did before it failed stays.
+    /// Takes a message whose turn only failed out of the conversation, with what it answered before a Stop
+    /// hook made it go on; it comes back as it is sent again. A turn that used tools stays.
     fn forget_failed(&mut self, submission_id: &str) {
         let entries = self.entries();
         let sent = entries.iter().rposition(|entry| entry["submissionId"].as_str() == Some(submission_id));
-        let Some(at) = sent.filter(|at| entries.get(at + 1).is_some_and(|reply| reply["stopReason"] == "error")) else {
+        let Some(at) = sent else { return };
+        let turn = entries[at + 1..].iter().take_while(|entry| entry["role"] != "user" || by_hook(entry));
+        let only_said =
+            |entry: &&Value| by_hook(entry) || (entry["role"] == "assistant" && entry["toolCalls"].is_null());
+        let said = turn.take_while(|entry| entry["stopReason"] != "error" && only_said(entry)).count();
+        let failed = at + 1 + said;
+        if entries.get(failed).is_none_or(|reply| reply["stopReason"] != "error") {
             return;
-        };
+        }
         let mut left = entries.to_vec();
-        left.drain(at..=at + 1);
+        left.drain(at..=failed);
         self.set("entries", left);
     }
 

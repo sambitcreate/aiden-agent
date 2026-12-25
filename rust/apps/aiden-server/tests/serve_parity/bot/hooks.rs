@@ -349,13 +349,17 @@ async fn a_turn_that_fails_after_a_stop_hook_offers_the_persons_words_again() {
     assert!(!seen.contains(r#""retryText":"check the pantry""#), "{seen}");
     remote.stop().await;
 
-    // More failures than the server keeps endings for: only the conversation still tells how it went.
-    for later in 0..65 {
-        let text = format!("Later {later}");
-        assert!(on.host.bots.send_durable(&on.host.bot_id, &text, Some(&text), None).await.is_err());
-    }
+    // The server keeps the last few endings; after that only the conversation tells how a turn went.
+    let file = on.host.dir.join("bot-service/sessions").join(format!("{}.json", on.host.bot_id));
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(saved.as_object_mut().unwrap().remove("endings").is_some());
+    std::fs::write(&file, saved.to_string()).unwrap();
     on.host.script([Reply::Say("Tea it is."), Reply::Say("Done.")]);
     assert_eq!(on.host.say("I like tea.").await.unwrap().unwrap()["reply"], "Tea it is.\nDone.");
+    let session = on.host.status().await;
+    let entries = session["entries"].as_array().unwrap().iter();
+    let said: Vec<&str> = entries.filter_map(|entry| entry["content"].as_str()).collect();
+    assert_eq!((said.len(), said[0], said[1]), (4, "I like tea.", "Tea it is."), "the failed turn gave way: {said:?}");
     on.host.close().await;
 }
 
