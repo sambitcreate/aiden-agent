@@ -539,7 +539,7 @@ struct CallbackServer {
 impl CallbackServer {
     /// `None` when the port cannot be used.
     fn start((host, port): &(String, u16), state: &str, done: Sender<Received>) -> Option<Self> {
-        let listener = TcpListener::bind((host.as_str(), *port)).ok()?;
+        let listener = aiden_core::spawn_lock::with_spawn_lock(|| TcpListener::bind((host.as_str(), *port))).ok()?;
         listener.set_nonblocking(true).ok()?;
         let stop = Arc::new(AtomicBool::new(false));
         let callback = Arc::new(Callback { state: state.to_owned(), done: Mutex::new(Some(done)) });

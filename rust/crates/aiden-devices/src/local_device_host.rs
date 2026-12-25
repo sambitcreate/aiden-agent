@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use crate::device_actions::DeviceCommandResult;
 use crate::device_toolchain::prepend_path_entries;
 use crate::shared::{DeviceHostStatus, DevicePlatform, DevicePlatformAvailability};
-use aiden_core::spawn_lock::SpawnLocked as _;
 
 pub const INITIAL_BACKOFF_MS: u64 = 1_000;
 pub const MAX_BACKOFF_MS: u64 = 30_000;
@@ -1472,7 +1471,7 @@ impl LocalDeviceHostDeps for SystemLocalDeviceHostDeps {
         cmd.env_clear();
         cmd.envs(env);
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        let child = cmd.spawn_locked().map_err(|e| HostPortError::Failed(e.to_string()))?;
+        let child = aiden_core::spawn_lock::spawn(&mut cmd).map_err(|e| HostPortError::Failed(e.to_string()))?;
         Ok(Arc::new(SystemHostChild { child: Mutex::new(child) }))
     }
     fn run_command(
@@ -1484,11 +1483,9 @@ impl LocalDeviceHostDeps for SystemLocalDeviceHostDeps {
         run_child_command(command, args, options)
     }
     fn reserve_port(&self) -> Result<u16, HostPortError> {
-        let listener = aiden_core::spawn_lock::with_spawn_lock(|| std::net::TcpListener::bind("127.0.0.1:0"))
-            .map_err(|e| HostPortError::Failed(e.to_string()))?;
-        let port = listener.local_addr().map_err(|e| HostPortError::Failed(e.to_string()))?.port();
-        drop(listener);
-        Ok(port)
+        let failed = |e: std::io::Error| HostPortError::Failed(e.to_string());
+        let listener = aiden_core::spawn_lock::bind_nonblocking("127.0.0.1:0").map_err(failed)?;
+        Ok(listener.local_addr().map_err(failed)?.port())
     }
     fn fetch(&self, url: &str, timeout_ms: u64, signal: &AbortSignal) -> Result<u16, String> {
         let parsed = url::Url::parse(url).map_err(|e| e.to_string())?;
@@ -1657,7 +1654,7 @@ fn run_command_unless(
         if cancelled.load(Ordering::SeqCst) {
             return Ok(refused());
         }
-        match cmd.spawn_locked() {
+        match aiden_core::spawn_lock::spawn(&mut cmd) {
             Ok(child) => {
                 pids.push(child.id());
                 child

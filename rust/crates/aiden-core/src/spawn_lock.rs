@@ -21,6 +21,7 @@
 //! `with_spawn_lock(|| command.output()).await` is right. `cargo xtask hygiene` refuses other
 //! starts and listeners in shipped code.
 
+use std::net::{TcpListener, ToSocketAddrs};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{Mutex, PoisonError};
 
@@ -35,6 +36,14 @@ pub fn with_spawn_lock<T>(operation: impl FnOnce() -> T) -> T {
 /// Spawn `command` without inheriting a descriptor that is still being created.
 pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
     with_spawn_lock(|| command.spawn())
+}
+
+/// A listener for an async runtime (`TcpListener::from_std(bind_nonblocking(address)?)`): binding
+/// does not wait, so it can hold the lock. The runtime's own `bind` cannot, as it is a future.
+pub fn bind_nonblocking(address: impl ToSocketAddrs) -> std::io::Result<TcpListener> {
+    let listener = with_spawn_lock(|| TcpListener::bind(address))?;
+    listener.set_nonblocking(true)?;
+    Ok(listener)
 }
 
 /// A start under the spawn lock, for builder chains (`Command::new(..).arg(..).spawn_locked()`).

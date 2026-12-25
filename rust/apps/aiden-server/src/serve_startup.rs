@@ -10434,7 +10434,7 @@ async fn serve_owned(
         {
             drop(fs::remove_file(&socket_path));
         }
-        let listener = UnixListener::bind(&socket_path)
+        let listener = aiden_core::spawn_lock::with_spawn_lock(|| UnixListener::bind(&socket_path))
             .map_err(|err| format!("Cannot bind control socket {}: {err}", socket_path.display()))?;
         socket_bound = true;
         fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600))

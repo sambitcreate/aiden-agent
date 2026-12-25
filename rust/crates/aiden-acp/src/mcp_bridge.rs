@@ -131,8 +131,8 @@ impl AcpMcpBridge {
         if let Some(existing) = self.running.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             return Ok(self.descriptor(&existing.url));
         }
-        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
-            .await
+        let listener = aiden_core::spawn_lock::bind_nonblocking(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .and_then(TcpListener::from_std)
             .map_err(|_| AcpHarnessError::new(AcpHarnessErrorCode::Spawn, "The tool bridge could not start."))?;
         let addr = listener
             .local_addr()

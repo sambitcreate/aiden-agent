@@ -18,6 +18,12 @@ impl Drop for Running {
     }
 }
 
+fn long_lived() -> Running {
+    let mut sleep = Command::new("/bin/sleep");
+    sleep.arg("60").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    Running(sleep.spawn_locked().unwrap())
+}
+
 /// Without the lock, one start in a few hundred leaves the short command's output open in the
 /// long-lived program, and its reader waits until that one ends.
 #[test]
@@ -31,20 +37,35 @@ fn the_reader_of_a_short_command_sees_its_end_while_a_long_one_starts() {
             done.send(Command::new("/bin/echo").arg("short").output_locked()).ok();
         });
         together.wait();
-        let long = Running(
-            Command::new("/bin/sleep")
-                .arg("60")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn_locked()
-                .unwrap(),
-        );
+        let long = long_lived();
         match answer.recv_timeout(Duration::from_secs(20)) {
             Ok(output) => assert_eq!(output.unwrap().stdout, b"short\n"),
             Err(RecvTimeoutError::Timeout) => panic!("round {round}: the output stays open in the long-lived program"),
             Err(RecvTimeoutError::Disconnected) => panic!("round {round}: the reader ended"),
         }
+        drop(long);
+    }
+}
+
+/// Without the lock, the long-lived program keeps the port taken after its owner let it go: a sign-in
+/// or the server could then not have it again.
+#[test]
+fn a_port_is_free_again_while_a_program_that_started_with_it_runs() {
+    let hold = |port: u16| aiden_core::spawn_lock::bind_nonblocking(("127.0.0.1", port));
+    for round in 0..2_000 {
+        let together = Arc::new(Barrier::new(2));
+        let barrier = Arc::clone(&together);
+        let bound = std::thread::spawn(move || {
+            barrier.wait();
+            hold(0)
+        });
+        together.wait();
+        let long = long_lived();
+        let listener = bound.join().unwrap().unwrap();
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        assert!(hold(port).is_ok(), "round {round}: the long-lived program holds the port");
         drop(long);
     }
 }

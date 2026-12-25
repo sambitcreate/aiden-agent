@@ -495,9 +495,11 @@ pub fn claim(user_data: &Path, options: ClaimOptions<'_>) -> Result<SingletonCla
     let cookie = cookie_from(options.ids);
     let socket_path = socket_dir.join(SOCKET_NAME);
     std::os::unix::fs::symlink(&cookie, socket_dir.join(COOKIE_NAME)).map_err(|e| cleanup_dir(e.into()))?;
-    let listener = UnixListener::bind(&socket_path).map_err(|e| cleanup_dir(e.into()))?;
+    let listener = aiden_core::spawn_lock::with_spawn_lock(|| UnixListener::bind(&socket_path))
+        .map_err(|e| cleanup_dir(e.into()))?;
     listener.set_nonblocking(true).map_err(|e| cleanup_dir(e.into()))?;
-    let (wake_rx, wake_tx) = UnixStream::pair().map_err(|e| cleanup_dir(e.into()))?;
+    let (wake_rx, wake_tx) =
+        aiden_core::spawn_lock::with_spawn_lock(UnixStream::pair).map_err(|e| cleanup_dir(e.into()))?;
     wake_rx.set_nonblocking(true).ok();
     let lock_content = format!("{}-{}", options.host.hostname(), options.host.pid());
     if let Err(e) = std::os::unix::fs::symlink(&lock_content, user_data.join(LOCK_NAME)) {
