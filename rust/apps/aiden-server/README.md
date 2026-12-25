@@ -94,6 +94,20 @@ the tool-effect journal and verification evidence it shares with Aiden Agent
 journals, Pi compaction sessions), and the v0.2 shared files (`logs/`, `tool-output-spills*`,
 `background-jobs/running.json`, `prompt-section-key`, the memory database). Debug builds assert this on exit.
 
+### Bots
+
+With durable Bots on (`aiden bots enable-durable`), each Bot lives in `bots/<encoded id>/`, in the
+files Aiden Agent and the npm CLI use: the conversation in `session.sqlite`, memory in `MEMORY.md`
+(the Bot's notes) and `USER.md` (what it knows about the person). Only one of these apps can have the
+profile open at a time.
+
+Earlier versions of this server kept the conversation in `bot-service/sessions/<id>.json` and one
+`memory.md` in the Bot's folder. The server brings each over once, when it first opens that Bot. It
+never changes or removes the old files. An unanswered message keeps waiting, a turn that was cut off
+waits for Resume, and a message sent again under the same request id is not answered twice. If the old
+conversation is damaged, the Bot starts without it, `serve.log` says so, and the import is tried again
+the next time the Bot is opened.
+
 ## Routes
 
 v0.1 wired `GET /health`, `POST /pairing/manual-bootstrap`, `POST /pairing/exchange`, `GET /server`,

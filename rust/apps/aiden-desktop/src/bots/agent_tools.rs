@@ -10,8 +10,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use aiden_agent_core::signal::CancelSignal;
-use aiden_agent_core::tool::{AgentTool, AgentToolResult, SpecTool, ToolFailure, ToolUpdates};
-use aiden_bot_runtime::bot_compaction::durable_to_memory_entry;
+use aiden_agent_core::tool::{AgentTool, AgentToolResult, SpecTool, ToolUpdates};
 use aiden_bot_runtime::bot_execution::bot_execution_runtime;
 use aiden_bot_runtime::bot_proactive_tools::{entry_brings_outside_content, extract_user_text};
 use aiden_bot_runtime::bot_session_service::BotSessionService;
@@ -19,12 +18,10 @@ use aiden_bot_runtime::bot_tool_assembly::{
     BotImageAttachment, VisionAnalysisAuthority, VisionDependencies, image_attachments_from_entries, inspect_image_tool,
 };
 use aiden_bot_runtime::durable_harness::{DurableConversation, EntryRecord};
-use aiden_bot_runtime::error::BotSignal;
 use aiden_bot_runtime::live_projection::{BOT_PEER_MESSAGE_ENTRY_KIND, BOT_SHARED_IMAGE_ENTRY_KIND};
+use aiden_bot_runtime::tools::host::{HostTool, Outcome, conversation, failed, off_thread};
 use aiden_bot_runtime::tools::{BotToolCall, BotToolCandidate, BotToolReplay, arguments_to_serde, to_aiden, to_serde};
 use aiden_bots::managed_workspace::BotManagedWorkspaceIncarnation;
-use aiden_bots::memory::recall::create_bot_recall_tool;
-use aiden_bots::memory::transcript::{ContentPart, MemoryTool, SubmissionRecord};
 use aiden_bots::messages::candidate::{MessageBotOfferDeps, message_bot_offer};
 use aiden_bots::messages::shared::BotMessageCancel;
 use aiden_bots::messages::tool::MessageBotToolCall;
@@ -45,97 +42,7 @@ use aiden_bots::skills::{BotSkillProposalService, execute_propose_skill_tool, pr
 use aiden_bots::workspace_chats::tool::{BotWorkspaceChatsCall, BotWorkspaceChatsDeps, BotWorkspaceChatsTool};
 use aiden_json::Object;
 use aiden_pi_ai::types::Content;
-use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
-
-type Outcome = Result<AgentToolResult, ToolFailure>;
-type Run = Arc<dyn Fn(String, Object, CancelSignal) -> BoxFuture<'static, Outcome> + Send + Sync>;
-
-/// One tool's declaration with the code a call runs.
-#[derive(Clone)]
-struct HostTool {
-    name: String,
-    label: String,
-    description: String,
-    parameters: aiden_json::Value,
-    run: Run,
-}
-
-impl HostTool {
-    /// The declaration alone: what a call without its conversation gets.
-    fn declared(name: &str, label: &str, description: &str, parameters: aiden_json::Value, refusal: &str) -> Self {
-        let refusal = refusal.to_owned();
-        Self {
-            name: name.to_owned(),
-            label: label.to_owned(),
-            description: description.to_owned(),
-            parameters,
-            run: Arc::new(move |_, _, _| {
-                let refusal = refusal.clone();
-                Box::pin(async move { Err(ToolFailure(refusal)) })
-            }),
-        }
-    }
-
-    fn running<F>(&self, run: impl Fn(String, Object, CancelSignal) -> F + Send + Sync + 'static) -> Arc<dyn AgentTool>
-    where
-        F: Future<Output = Outcome> + Send + 'static,
-    {
-        Arc::new(Self { run: Arc::new(move |id, args, signal| Box::pin(run(id, args, signal))), ..self.clone() })
-    }
-}
-
-#[async_trait::async_trait]
-impl AgentTool for HostTool {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn label(&self) -> &str {
-        &self.label
-    }
-
-    fn description(&self) -> &str {
-        &self.description
-    }
-
-    fn parameters(&self) -> &aiden_json::Value {
-        &self.parameters
-    }
-
-    async fn execute(&self, id: &str, arguments: Object, signal: CancelSignal, _updates: ToolUpdates) -> Outcome {
-        (self.run)(id.to_owned(), arguments, signal).await
-    }
-}
-
-fn failed(error: impl std::fmt::Display) -> ToolFailure {
-    ToolFailure(error.to_string())
-}
-
-fn stopped(signal: &BotSignal) -> ToolFailure {
-    ToolFailure(signal.reason_or("This operation was aborted"))
-}
-
-/// The calling conversation. A pause or delete holds the Bot's lane while it waits for this call to
-/// end, so the wait gives up as soon as the call is stopped.
-async fn conversation(
-    sessions: &BotSessionService,
-    bot_id: &str,
-    call: &BotToolCall,
-) -> Result<DurableConversation, ToolFailure> {
-    tokio::select! {
-        biased;
-        () = call.signal.cancelled() => Err(stopped(&call.signal)),
-        opened = sessions.conversation(bot_id) => opened.map_err(failed),
-    }
-}
-
-/// Runs a synchronous service call off the async workers: it may take file locks or wait for a lane.
-async fn off_thread<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, ToolFailure> {
-    tokio::task::spawn_blocking(work).await.map_err(failed)?.map_err(ToolFailure)
-}
 
 fn entry_appender(call: &BotToolCall) -> impl Fn(&str, Value) -> Result<(), String> + Send + Sync + Clone + 'static {
     let append = call.append_entry.clone();
@@ -143,72 +50,6 @@ fn entry_appender(call: &BotToolCall) -> impl Fn(&str, Value) -> Result<(), Stri
         let append = append.as_ref().ok_or_else(|| "The owning Bot conversation is unavailable.".to_owned())?;
         append(kind, data).map_err(|error| error.message().to_owned())
     }
-}
-
-/// `botRecallCandidate`: searches this Bot's own committed conversation.
-pub fn recall_candidate(bot_id: &str, sessions: &BotSessionService) -> BotToolCandidate {
-    let declaration =
-        create_bot_recall_tool(Arc::new(|| Ok(Vec::new())), Arc::new(|ids: &[String]| vec![None; ids.len()]))
-            .declaration();
-    let shape = HostTool::declared(
-        &declaration.name,
-        "Recall",
-        &declaration.description,
-        to_aiden(&declaration.parameters),
-        "Recall needs a Bot conversation.",
-    );
-    let (bot_id, sessions) = (bot_id.to_owned(), sessions.clone());
-    BotToolCandidate::bound(Arc::new(shape.clone()), Some(BotToolReplay::Safe), move |call| {
-        let (bot_id, sessions) = (bot_id.clone(), sessions.clone());
-        shape.running(move |id, arguments, _signal| {
-            let (bot_id, sessions, call) = (bot_id.clone(), sessions.clone(), call.clone());
-            async move {
-                let conversation = conversation(&sessions, &bot_id, &call).await?;
-                let params = arguments_to_serde(&arguments);
-                let output = off_thread(move || recall(&conversation, &id, &params)).await?;
-                Ok(output)
-            }
-        })
-    })
-}
-
-fn recall(conversation: &DurableConversation, id: &str, params: &Value) -> Result<AgentToolResult, String> {
-    let entries: Vec<_> =
-        conversation.all_entries().map_err(|e| e.to_string())?.iter().map(durable_to_memory_entry).collect();
-    let records = conversation.clone();
-    let tool: Arc<dyn MemoryTool> = create_bot_recall_tool(
-        Arc::new(move || Ok(entries.clone())),
-        Arc::new(move |ids: &[String]| {
-            ids.iter()
-                .map(|id| {
-                    let record = records.submission_by_request(id).ok().flatten()?;
-                    Some(SubmissionRecord {
-                        kind: record.sub_type,
-                        entry: record.entry.map(|entry| entry.to_string()),
-                        status: record.status,
-                        answer: record.answer.map(|entry| entry.to_string()),
-                    })
-                })
-                .collect()
-        }),
-    );
-    let signal = aiden_bots::memory::transcript::CancelSignal::new();
-    let output = tool.execute(id, params, &signal).map_err(|error| error.to_string())?;
-    let content = output
-        .content
-        .into_iter()
-        .map(|part| match part {
-            ContentPart::Text { text } => Content::text(text),
-            ContentPart::Thinking { thinking } => Content::text(thinking),
-            ContentPart::ToolCall { name, .. } => Content::text(name),
-        })
-        .collect();
-    Ok(AgentToolResult {
-        content,
-        details: serde_json::to_value(&output.details).ok().as_ref().map(to_aiden),
-        is_error: output.is_error.then_some(true),
-        ..AgentToolResult::default()
-    })
 }
 
 fn first_message_role(entry: &EntryRecord) -> Option<String> {

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use aiden_bot_runtime::bot_input_entry::BOT_PERSON_INPUT_KIND;
+use aiden_bots::pause_store::BotPauseOrigin;
 use aiden_core::EnvSnapshot;
 use aiden_schedule::types::{ScheduledRun, ScheduledRunResult};
 use aiden_server::serve_parity::state::{atomic_json, read_json_value};
@@ -12,6 +12,7 @@ use aiden_server::serve_startup::{RunningServe, ServeOptions, start_serve};
 use serde_json::{Value, json};
 
 use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK};
+use crate::serve_parity::bot::shared_store::{old_exchange, old_queued};
 use crate::serve_parity::support::temp_dir;
 
 pub const FIRE: &str = "routine:r-turn:1700000000000";
@@ -38,10 +39,6 @@ impl Host {
     pub async fn stop_bot(&self) {
         let _ = self.bots.command(&["stop".to_owned(), self.bot_id.clone()]).await.unwrap();
     }
-
-    pub fn session_file(&self) -> std::path::PathBuf {
-        self.dir.join("bot-service").join("sessions").join(format!("{}.json", self.bot_id))
-    }
 }
 
 impl Host {
@@ -54,7 +51,42 @@ impl Host {
     }
 }
 
-/// rust-only: messages sent while the Bot answers wait their turn, in order; a stop holds them until
+/// rust-only: a turn has no limit of steps, as in the npm CLI and the desktop app (bot-durable.ts:178-300
+/// sets none; this server ended a turn after 16), and every step is kept
+#[tokio::test]
+async fn a_bot_works_for_as_many_steps_as_it_needs() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    host.script((0..20).map(|_| Reply::Call("bot_recall", json!({ "query": "tea" }))));
+    host.script([Reply::Say("Found it.")]);
+    assert_eq!(host.say("Keep looking").await.unwrap().unwrap()["reply"], "Found it.");
+    let session = host.status().await;
+    assert_eq!(session["entries"].as_array().unwrap().len(), 1 + 20 * 2 + 1, "the message, each step, the answer");
+    host.close().await;
+}
+
+/// rust-only: Stop ends the turn for good and withdraws the messages behind it, so nothing waits for
+/// Resume, and the Bot answers the next one (packages/cli/src/bots.ts:909-911, bot-session-service.ts:300-310)
+#[tokio::test]
+async fn a_stopped_turn_is_over() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    host.script([Reply::Hold, Reply::Say("Three.")]);
+    let first = host.say("First");
+    host.wait_asked(1).await;
+    let second = host.say("Second");
+    host.wait_queued(1).await;
+    host.stop_bot().await;
+    assert_eq!(first.await.unwrap().unwrap()["status"], "dismissed");
+    assert_eq!(second.await.unwrap().unwrap()["status"], "dismissed");
+    let session = host.status().await;
+    assert_eq!((session["status"].as_str(), session["interruptedSubmission"].as_str()), (Some("idle"), None));
+    assert!(host.bots.resume_durable(&host.bot_id, None).await.is_err());
+    assert_eq!(host.say("Third").await.unwrap().unwrap()["reply"], "Three.");
+    host.close().await;
+}
+
+/// rust-only: messages sent while the Bot answers wait their turn, in order; a pause holds them until
 /// the person resumes, dismisses, or writes again (bot-session-service.ts:1369, 1452)
 #[tokio::test]
 async fn messages_to_a_busy_bot_wait_their_turn() {
@@ -67,13 +99,14 @@ async fn messages_to_a_busy_bot_wait_their_turn() {
     host.wait_queued(1).await;
     let third = host.say("Third");
     host.wait_queued(2).await;
-    host.stop_bot().await;
+    let _ = host.bots.pause_bot(&host.bot_id, BotPauseOrigin::Cli).await.unwrap();
     // Nobody waits on a message that can't move.
     assert_eq!(first.await.unwrap().unwrap()["status"], "interrupted");
     for held in [second, third] {
         assert_eq!(held.await.unwrap().unwrap()["status"], "queued");
     }
-    assert_eq!(host.asked(), 1, "a stopped Bot starts nothing");
+    let _ = host.bots.unpause_bot(&host.bot_id).await.unwrap();
+    assert_eq!(host.asked(), 1, "a Bot that was cut off starts nothing");
 
     host.script([Reply::Say("One."), Reply::Say("Two."), Reply::Say("Three."), Reply::Say("Four.")]);
     let resumed = host.bots.resume_durable(&host.bot_id, Some("resume")).await.unwrap();
@@ -90,7 +123,7 @@ async fn messages_to_a_busy_bot_wait_their_turn() {
     host.script([Reply::Hold]);
     let dropped = host.say("Dropped");
     host.wait_asked(6).await;
-    host.stop_bot().await;
+    host.cut_off().await;
     let _ = dropped.await.unwrap().unwrap();
     host.script([Reply::Say("Five.")]);
     assert_eq!(host.say("Fifth").await.unwrap().unwrap()["reply"], "Five.");
@@ -112,7 +145,7 @@ async fn resume_sends_the_messages_picture_again() {
         tokio::spawn(async move { bots.send_durable(&bot_id, "What is this?", None, Some(vec![picture])).await })
     };
     host.wait_asked(2).await;
-    host.stop_bot().await;
+    host.cut_off().await;
     let _ = sent.await.unwrap().unwrap();
     host.script([Reply::Say("A dot.")]);
     let resumed = host.bots.resume_durable(&host.bot_id, Some("resume")).await.unwrap();
@@ -153,22 +186,15 @@ async fn a_restarted_server_goes_on_with_messages_and_fires() {
     for answered in [false, true] {
         let tmp = temp_dir();
         let host = Host::open(tmp.path()).await;
-        host.script([Reply::Say("Hi.")]);
-        let _ = host.say("Hello").await.unwrap().unwrap();
-        if answered {
-            host.script([Reply::Say("Digest.")]);
-            let _ = host.bots.send_durable(&host.bot_id, "Write the digest.", Some(FIRE), None).await.unwrap();
-        }
         let _scheduler = host.scheduler();
         host.bots.stop().await;
 
         // What a crash leaves: a message on disk and a fire the scheduler claimed.
-        let mut session = read_json_value(&host.session_file(), Value::Null).unwrap();
-        session["queued"] = json!([{
-            "submissionId": "left", "entryId": "msg_left", "requestId": "left", "text": "Are you there?",
-            "kind": BOT_PERSON_INPUT_KIND, "createdAt": 1,
-        }]);
-        atomic_json(&host.session_file(), &session).unwrap();
+        let mut entries = old_exchange("Hello", "Hello", "Hi.").to_vec();
+        if answered {
+            entries.extend(old_exchange(FIRE, "Write the digest.", "Digest."));
+        }
+        host.leave_old_session(entries, json!({ "queued": [old_queued("left", "Are you there?")] }));
         let schedules = host.dir.join("schedules.json");
         let mut saved = read_json_value(&schedules, Value::Null).unwrap();
         saved["tasks"][0]["pendingRoutineFires"] = json!([{

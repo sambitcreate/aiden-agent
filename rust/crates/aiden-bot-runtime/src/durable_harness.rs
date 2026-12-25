@@ -22,6 +22,7 @@ use crate::pi_session::{CallPlace, Outcome, ResumePoint, ToolOutcome};
 mod identity;
 mod sqlite_memory;
 mod storage;
+mod submissions;
 mod weak;
 
 pub use storage::SqliteDurableStorage;
@@ -1339,11 +1340,6 @@ impl DurableConversation {
     /// Lookup a submission by request id.
     pub fn submission_by_request(&self, request_id: &str) -> Result<Option<SubmissionRecord>, DurableError> {
         self.inner.storage.submission_by_request(&self.inner.id, request_id)
-    }
-
-    /// Lookup a submission by durable id.
-    pub fn submission_by_id(&self, id: u64) -> Result<Option<SubmissionRecord>, DurableError> {
-        self.inner.storage.submission_by_id(id)
     }
 
     /// Snapshot the current windowed [`ConversationView`].

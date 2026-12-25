@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aiden_bot_runtime::bot_input_entry::BOT_PERSON_INPUT_KIND;
 use aiden_bot_runtime::durable_harness::TOOL_INTERRUPTED;
 use aiden_schedule::store::ScheduleStoreGate;
 use aiden_schedule::types::{ScheduledRunResult, ScheduledTask};
@@ -17,6 +16,7 @@ use tokio::sync::Notify;
 use crate::serve_parity::bot::planning::{daily, say};
 use crate::serve_parity::bot::queue::FIRE;
 use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK};
+use crate::serve_parity::bot::shared_store::{old_exchange, old_queued};
 use crate::serve_parity::support::temp_dir;
 
 /// Returns once `ready` says so.
@@ -34,32 +34,6 @@ async fn ends<T>(waiting: tokio::task::JoinHandle<T>) -> T {
     tokio::time::timeout(Duration::from_secs(10), waiting).await.expect("nobody waits for ever").unwrap()
 }
 
-impl Host {
-    /// Puts a message of the person in the Bot's queue, as a crash leaves it.
-    fn leave_message(&self, id: &str) {
-        let mut session = read_json_value(&self.session_file(), Value::Null).unwrap();
-        session["queued"] = json!([{
-            "submissionId": id, "entryId": format!("msg_{id}"), "requestId": id, "text": "Change my digest.",
-            "kind": BOT_PERSON_INPUT_KIND, "createdAt": 1,
-        }]);
-        atomic_json(&self.session_file(), &session).unwrap();
-    }
-
-    /// The conversations can be read, but nothing can be written.
-    fn refuse_writes(&self) {
-        let sessions = self.dir.join("bot-service").join("sessions");
-        let real = sessions.with_file_name("sessions-real");
-        std::fs::rename(&sessions, &real).unwrap();
-        std::os::unix::fs::symlink(&real, &sessions).unwrap();
-    }
-
-    fn allow_writes(&self) {
-        let sessions = self.dir.join("bot-service").join("sessions");
-        std::fs::remove_file(&sessions).unwrap();
-        std::fs::rename(sessions.with_file_name("sessions-real"), &sessions).unwrap();
-    }
-}
-
 /// rust-only: a fire waiting behind the person's message survives an edit of its routine made in that
 /// message's turn: the Bot answers it once and it is recorded. An edit that turns the routine off takes
 /// it back
@@ -68,11 +42,11 @@ async fn an_edit_keeps_the_fire_that_waits_for_the_bot() {
     for keeps in [true, false] {
         let tmp = temp_dir();
         let host = Host::open(tmp.path()).await;
-        host.script([Reply::Say("Hi.")]);
-        let _ = host.say("Hello").await.unwrap().unwrap();
         let _ = host.scheduler();
         host.bots.stop().await;
-        host.leave_message("left");
+        // What a crash leaves: a message on disk and a fire the scheduler claimed.
+        let entries = old_exchange("Hello", "Hello", "Hi.").to_vec();
+        host.leave_old_session(entries, json!({ "queued": [old_queued("left", "Change my digest.")] }));
         let schedules = host.dir.join("schedules.json");
         let mut saved = read_json_value(&schedules, Value::Null).unwrap();
         saved["tasks"][0]["pendingRoutineFires"] = json!([{
@@ -96,8 +70,8 @@ async fn an_edit_keeps_the_fire_that_waits_for_the_bot() {
         })
         .await;
         due.notify_one();
-        // Hello, then two requests of the edit, then the fire's own.
-        let asked = if keeps { 4 } else { 3 };
+        // Two requests of the edit, then the fire's own.
+        let asked = if keeps { 3 } else { 2 };
         until("the Bot is done", async || {
             let session = serve.bots.durable_session_snapshot(&host.bot_id).await.unwrap();
             host.asked() >= asked && session["status"] == "idle" && session["queued"].is_null()
@@ -126,9 +100,10 @@ async fn an_edit_keeps_the_fire_that_waits_for_the_bot() {
     }
 }
 
-/// rust-only: a turn stopped between two calls of one step goes on from there. The model gets the first
-/// call's result and is told the second was interrupted, and neither runs again (tool-adapter.ts and the
-/// shared durable harness do the same on the desktop). Dropping the turn keeps both in the conversation
+/// rust-only: a turn cut off between two calls of one step goes on from there, as on the desktop. The
+/// first call keeps its result and never runs again; the second only waited for the person, who is asked
+/// again (tool-adapter.ts, `run_single_tool` in the shared durable harness). A new message instead tells
+/// the model the second was interrupted
 #[tokio::test]
 async fn a_finished_call_is_never_made_twice() {
     for how in ["resume", "next message"] {
@@ -139,12 +114,16 @@ async fn a_finished_call_is_never_made_twice() {
         host.script([Reply::Calls(vec![("routines", daily("Brief")), ("srv-cal__list_events", json!({}))])]);
         let sent = host.say("Brief me each morning, and look at my day.");
         let _ = host.wait_approval().await;
-        host.stop_bot().await;
+        host.cut_off().await;
         assert_eq!(sent.await.unwrap().unwrap()["status"], "interrupted");
 
         host.script([Reply::Say("Both.")]);
         let answer = if how == "resume" {
-            host.bots.resume_durable(&host.bot_id, Some("resume")).await.unwrap()
+            let (bots, bot_id) = (Arc::clone(&host.bots), host.bot_id.clone());
+            let resumed = tokio::spawn(async move { bots.resume_durable(&bot_id, Some("resume")).await });
+            let wait_id = host.wait_approval().await;
+            let _ = host.bots.command(&["approve".into(), wait_id, "deny".into()]).await.unwrap();
+            ends(resumed).await.unwrap()
         } else {
             host.say("What did you do?").await.unwrap().unwrap()
         };
@@ -154,7 +133,8 @@ async fn a_finished_call_is_never_made_twice() {
         let results: Vec<String> = results.map(|message| message["content"].to_string()).collect();
         assert_eq!(results.len(), 2, "{how}: {request}");
         assert!(results[0].contains("Routine created and active"), "{how}: {results:?}");
-        assert!(results[1].contains(TOOL_INTERRUPTED), "{how}: {results:?}");
+        let second = if how == "resume" { "declined" } else { TOOL_INTERRUPTED };
+        assert!(results[1].contains(second), "{how}: {results:?}");
         assert_eq!(host.tasks().iter().filter(|task| task.name == "Brief").count(), 1, "{how}");
         assert!(calls.lock().unwrap().is_empty(), "{how}: nobody allowed the second call");
         host.close().await;
@@ -191,8 +171,8 @@ impl ScheduleStoreGate for Deletion {
 }
 
 /// rust-only: a Bot deleted in the middle of a turn plans nothing more, so no routine is left behind
-/// (bot-session-service.ts:1985-2005 closes the Bot first). When its routines can't be removed the Bot
-/// stays, and can be deleted later
+/// (bot-session-service.ts:1985-2005 closes the Bot first). When its routines can't be removed the
+/// deletion waits: the Bot takes nothing more, and deleting it again or a restart finishes it
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_bot_leaves_no_routine_behind() {
     let tmp = temp_dir();
@@ -220,60 +200,32 @@ async fn a_deleted_bot_leaves_no_routine_behind() {
     scheduler.store.set_gate(Some(held));
     let refused = host.bots.delete_bot(&host.bot_id).await.unwrap_err();
     assert!(refused.contains("The disk is full."), "{refused}");
-    host.script([Reply::Say("Still here.")]);
-    assert_eq!(host.say("Hello?").await.unwrap().unwrap()["reply"], "Still here.");
-    gate.refuse.store(false, Ordering::SeqCst);
-    host.bots.delete_bot(&host.bot_id).await.unwrap();
-    assert!(host.tasks().is_empty());
+    assert!(host.say("Hello?").await.unwrap().is_err());
+    assert_eq!((host.asked(), host.tasks().len()), (0, 1));
+    host.bots.stop().await;
+    let serve = host.serve().await;
+    until("the restarted server finishes it", async || host.tasks().is_empty()).await;
+    until("the Bot is gone", async || serve.bots.get_bot(&host.bot_id).unwrap().is_none()).await;
+    serve.stop().await;
     host.close().await;
 }
 
-/// rust-only: when the conversation can't be written, whoever waits for the answer is told so instead of
-/// waiting for ever, and the Bot goes on once it can be written again
+/// rust-only: when the conversation can't be opened, whoever sends a message or runs a routine is told so
+/// instead of waiting for ever, and the Bot goes on once it can be opened again
 #[tokio::test(flavor = "multi_thread")]
-async fn a_turn_that_cannot_be_saved_ends_with_an_error() {
+async fn a_conversation_that_cannot_be_opened_ends_with_an_error() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
     let scheduler = host.scheduler();
+    let session = host.bot_dir().join("session.sqlite");
+    std::fs::create_dir_all(&session).unwrap();
+    let _ = ends(host.say("Hello")).await.unwrap_err();
+    let run = tokio::spawn(async move { scheduler.run_now(TASK, None).await });
+    assert_eq!(ends(run).await.unwrap().result, ScheduledRunResult::Error);
+    assert_eq!(host.asked(), 0);
 
-    // The end of a turn, for a message and for a routine's run.
-    let answer = Arc::new(Notify::new());
-    let answered = || Reply::After(Arc::clone(&answer), Box::new(Reply::Say("Lost.")));
-    host.script([answered()]);
-    let sent = host.say("Hello");
-    host.wait_asked(1).await;
-    host.refuse_writes();
-    answer.notify_one();
-    let error = ends(sent).await.unwrap_err();
-    assert!(error.contains("Expected private directory"), "{error}");
-    host.allow_writes();
-
-    host.script([Reply::Say("Hi."), answered()]);
-    assert_eq!(host.say("Again").await.unwrap().unwrap()["reply"], "Hi.");
-    let run = {
-        let scheduler = Arc::clone(&scheduler);
-        tokio::spawn(async move { scheduler.run_now(TASK, None).await })
-    };
-    host.wait_asked(3).await;
-    host.refuse_writes();
-    answer.notify_one();
-    let run = ends(run).await.unwrap();
-    assert_eq!(run.result, ScheduledRunResult::Error, "{run:?}");
-    host.allow_writes();
-
-    // The start of a turn. The message is on disk, so sending it again waits for the same one.
-    host.script([say()]);
-    let _ = host.say("Go on").await.unwrap().unwrap();
-    host.leave_message("left");
-    host.refuse_writes();
-    let left = || {
-        let (bots, bot_id) = (Arc::clone(&host.bots), host.bot_id.clone());
-        tokio::spawn(async move { bots.send_durable(&bot_id, "Change my digest.", Some("left"), None).await })
-    };
-    let error = ends(left()).await.unwrap_err();
-    assert!(error.contains("Expected private directory"), "{error}");
-    host.allow_writes();
-    host.script([Reply::Say("Changed.")]);
-    assert_eq!(ends(left()).await.unwrap()["reply"], "Changed.");
+    std::fs::remove_dir(&session).unwrap();
+    host.script([Reply::Say("Hi.")]);
+    assert_eq!(ends(host.say("Hello")).await.unwrap()["reply"], "Hi.");
     host.close().await;
 }
