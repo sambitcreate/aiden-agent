@@ -9,8 +9,10 @@ use aiden_json::Value;
 use super::contract::{IdempotencyLedger, LedgerOptions, MAX_SNAPSHOT_BYTES};
 use crate::error::{HostError, HostResult};
 
-/// The operations ledger file.
+/// The desktop's operations ledger file.
 pub const OPERATIONS_FILE: &str = "aiden-remote-operations-v1.json";
+/// `aiden serve`'s operations ledger file (`packages/cli/src/remote.ts`).
+pub const SERVER_OPERATIONS_FILE: &str = "remote-operations.json";
 
 /// `aidenRemoteOperationStoreOptions()`: normalizes through a ledger, rejects unsafe writes.
 pub fn operation_store_options(ledger_options: LedgerOptions) -> DataStoreOptions<Value> {
@@ -41,8 +43,19 @@ pub fn open_operation_ledger(
     root: impl Into<PathBuf>,
     options: LedgerOptions,
 ) -> HostResult<(DataStore<Value>, IdempotencyLedger)> {
+    open_operation_ledger_file(root, OPERATIONS_FILE, false, options)
+}
+
+/// [`open_operation_ledger`] for the host's own `file_name`, `compact` for single-line JSON.
+pub(crate) fn open_operation_ledger_file(
+    root: impl Into<PathBuf>,
+    file_name: &str,
+    compact: bool,
+    options: LedgerOptions,
+) -> HostResult<(DataStore<Value>, IdempotencyLedger)> {
     let now = (options.now)();
-    let store = DataStore::at(OPERATIONS_FILE, empty_snapshot(now), root, operation_store_options(options.clone()));
+    let store_options = DataStoreOptions { compact, ..operation_store_options(options.clone()) };
+    let store = DataStore::at(file_name, empty_snapshot(now), root, store_options);
     let loaded = store.load().map_err(|e| HostError::msg(e.to_string()))?;
     let ledger = IdempotencyLedger::new(Some(&loaded), options)
         .map_err(|code| HostError::msg(format!("Aiden could not restore its operation ledger ({}).", code.as_str())))?;
