@@ -28,9 +28,17 @@ pub(super) fn remember_credential(file: &Path, id: &str, entry: &Value, credenti
     remember_stored_secrets(file, id, &stored_form(entry), secrets);
 }
 
+/// Marks the entry of a key as it is sent, with the environment variables of `$NAME` filled in.
+const FILLED_IN: &str = "#filled-in";
+
+/// Mask the key that the `configured` value of a provider in `models.json` stands for.
+pub(super) fn remember_filled_in_key(file: &Path, id: &str, configured: &str, key: &str) {
+    remember_stored_secrets(file, &format!("{id}{FILLED_IN}"), configured, [key]);
+}
+
 /// Mask the `apiKey` values of `models.json`; `providers` is its provider map.
 pub(super) fn remember_configured_keys(file: &Path, providers: Option<&Object>) {
-    let key_of = |id: &str| providers?.get(id)?.get("apiKey")?.as_str();
+    let key_of = |id: &str| providers?.get(id.strip_suffix(FILLED_IN).unwrap_or(id))?.get("apiKey")?.as_str();
     retain_stored_secrets(file, key_of);
     for id in providers.into_iter().flatten().map(|(id, _)| id) {
         if let Some(key) = key_of(id) {
