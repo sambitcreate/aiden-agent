@@ -18,7 +18,8 @@ use aiden_remote_host::ports::WorkspacesPort;
 use aiden_remote_host::scratch_workspace::ScratchDirectory;
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_host::workspace_service::{
-    FolderCreationOptions, FolderIdentity, MutationOptions, SaveGuard, WorkspaceHost, WorkspaceService,
+    ALREADY_REGISTERED, FolderCreationOptions, FolderIdentity, MutationOptions, SaveGuard, WorkspaceHost,
+    WorkspaceService,
 };
 use aiden_remote_host::workspaces::WorkspaceApplicationPort;
 use aiden_remote_host::{HostError, HostResult};
@@ -473,7 +474,7 @@ impl CliWorkspaceRuntime {
         Ok(self.list_records()?.into_iter().find(|w| w.id == id))
     }
 
-    /// `workspace add`: a folder that is already a workspace is that workspace.
+    /// `workspace add`: a folder that is already a workspace is refused (`createFromFolder`).
     fn add_folder(&self, raw_folder: &str) -> Result<CliWorkspaceRecord, String> {
         let resolved = if Path::new(raw_folder).is_absolute() {
             PathBuf::from(raw_folder)
@@ -492,8 +493,8 @@ impl CliWorkspaceRuntime {
         let id = cli_workspace_id(&folder_path);
         let now_ms = self.host.now();
         self.host.change(|list| {
-            if let Some(existing) = list.iter().find(|w| w.folder_path == folder_path || w.id == id) {
-                return Ok(existing.clone());
+            if list.iter().any(|w| w.folder_path == folder_path || w.id == id) {
+                return Err(ALREADY_REGISTERED.to_owned());
             }
             let record = CliWorkspaceRecord {
                 id,

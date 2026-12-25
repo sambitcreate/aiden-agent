@@ -553,7 +553,7 @@ impl GitApplication for RemoteGitApplication {
         self.with(device_id, workspace_id, |folder, cancel| git(self.git.comparison_diff(folder, input, Some(cancel))))
     }
     fn worktrees(&self, device_id: &str, workspace_id: &str) -> HostResult<Vec<WorktreeListEntry>> {
-        self.with(device_id, workspace_id, |folder, _| git(self.git.list_worktrees(folder)))
+        self.with(device_id, workspace_id, |folder, cancel| git(self.git.list_worktrees(folder, Some(cancel))))
     }
 }
 

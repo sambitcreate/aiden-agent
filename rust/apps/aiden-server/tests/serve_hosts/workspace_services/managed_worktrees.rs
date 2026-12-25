@@ -1,5 +1,6 @@
 //! `createCliRemoteWorktrees` as `aiden serve` wires it (`packages/cli/src/remote-worktrees.ts`).
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use aiden_json::{Value, json};
@@ -138,8 +139,8 @@ async fn a_managed_worktree_needs_the_right_the_confirmation_and_the_checkout_ai
     let listed = serving.get(&phone, &route("git/worktrees")).await;
     assert!(!aiden_json::to_string(&listed).contains(&id), "{}", aiden_json::to_string(&listed));
     let revision = text(&serving.listed(&phone, &id).await.unwrap(), &["revision"]).to_owned();
-    let (status, _) = remove(&serving, &phone, &id, "drop-worktree-000001", &revision).await;
-    assert_ne!(status, 202);
+    let answer = remove(&serving, &phone, &id, "drop-worktree-000001", &revision).await;
+    refused(answer, 409, "git_capability_denied");
     assert_eq!(std::fs::read_to_string(folder.join("private.txt")).unwrap(), "private\n");
     assert!(folder_of(&project, &id).is_some());
     serving.host.stop().await;
@@ -166,5 +167,70 @@ async fn a_removed_worktrees_reply_stops_before_its_folder_goes() {
     assert!(!folder.exists());
     let ended = serving.get(&phone, &format!("/streams/{stream}")).await;
     assert!(!["queued", "running"].contains(&text(&ended, &["state"])), "{}", aiden_json::to_string(&ended));
+    serving.host.stop().await;
+}
+
+/// `GitManagedWorktreeDeleteError` keeps Git's own code, so the phone hears a plain refusal. A 500
+/// would make it repeat the same, already answered request for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worktree_on_another_branch_is_kept_until_its_own_is_back() {
+    let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
+    let project = Project::new();
+    let serving = project.start().await;
+    let phone = serving.pair("Phone", None).await;
+    let (status, made) = create(&serving, &phone, "make-worktree-000001", "try-it").await;
+    assert_eq!(status, 202, "{}", aiden_json::to_string(&made));
+    let id = text(&made, &["result", "workspaceId"]).to_owned();
+    let branch = text(&made, &["result", "branch"]).to_owned();
+    let folder = folder_of(&project, &id).unwrap();
+    git(&folder, &["switch", "-c", "someone-elses"]);
+
+    let revision = text(&serving.listed(&phone, &id).await.unwrap(), &["revision"]).to_owned();
+    let answer = remove(&serving, &phone, &id, "drop-worktree-000001", &revision).await;
+    refused(answer, 409, "git_capability_denied");
+    assert_eq!(folder_of(&project, &id), Some(folder.clone()));
+    assert_eq!(git(&folder, &["branch", "--show-current"]), "someone-elses");
+
+    git(&folder, &["switch", &branch]);
+    let (status, removed) = remove(&serving, &phone, &id, "drop-worktree-000002", &revision).await;
+    assert_eq!(status, 202, "{}", aiden_json::to_string(&removed));
+    assert!(!folder.exists());
+    serving.host.stop().await;
+}
+
+/// `withWorkspaceScheduleRestoration`: a removal that moved nothing leaves the worktree's tasks on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_that_moved_nothing_leaves_the_worktrees_task_on() {
+    let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
+    let provider = fake_provider();
+    let project = Project::answered_by(Some(&provider.base_url()));
+    let serving = project.start().await;
+    let phone = serving.pair("Phone", None).await;
+    // Unattended work asks for full access, which the worktree takes over from its project.
+    serving.workspace(&project, &["access", WORKSPACE_ID, "full"]).await.unwrap();
+    let (status, made) = create(&serving, &phone, "make-worktree-000001", "try-it").await;
+    assert_eq!(status, 202, "{}", aiden_json::to_string(&made));
+    let id = text(&made, &["result", "workspaceId"]).to_owned();
+    let folder = folder_of(&project, &id).unwrap();
+    let task = serving.add_task(&phone, &id, "Sum up the day").await;
+
+    let revision = text(&serving.listed(&phone, &id).await.unwrap(), &["revision"]).to_owned();
+    // The checkout can't be moved out of a folder that takes no changes.
+    let parent = folder.parent().unwrap();
+    let writable = std::fs::metadata(parent).unwrap().permissions();
+    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let answer = remove(&serving, &phone, &id, "drop-worktree-000001", &revision).await;
+    std::fs::set_permissions(parent, writable).unwrap();
+    refused(answer, 409, "git_capability_denied");
+    assert_eq!(folder_of(&project, &id), Some(folder.clone()));
+
+    provider.enqueue_streamed_reply("Sum up the day").unwrap().push("One");
+    let (status, started) = serving.run_task(&phone, &task, "run-0000000000000001").await;
+    assert_eq!(status, 202, "{}", aiden_json::to_string(&started));
+    asked(&provider, &["Sum up the day"]).await;
+
+    let (status, removed) = remove(&serving, &phone, &id, "drop-worktree-000002", &revision).await;
+    assert_eq!(status, 202, "{}", aiden_json::to_string(&removed));
+    assert!(!folder.exists());
     serving.host.stop().await;
 }

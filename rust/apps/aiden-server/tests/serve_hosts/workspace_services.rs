@@ -144,6 +144,26 @@ impl Serving {
         text(&turn, &["streamId"]).to_owned()
     }
 
+    /// A scheduled task that sends `prompt` in workspace `id`; its id.
+    async fn add_task(&self, phone: &Phone, id: &str, prompt: &str) -> String {
+        let task = json!({
+            "name": "Summary", "schedule": "0 8 1 1 *", "timezone": "UTC", "mode": "llm", "permission": "read-only",
+            "prompt": prompt, "workspaceId": id, "providerId": LM_STUDIO_PROVIDER_ID, "modelId": E2E_MODEL_ID,
+            "confirmedForeground": true,
+        });
+        let (status, task) = self.change(phone, "/scheduled-tasks", "task-000000000000001", &task).await;
+        assert_eq!(status, 201, "{}", aiden_json::to_string(&task));
+        text(&task, &["id"]).to_owned()
+    }
+
+    /// Runs the phone's one scheduled task `id` now.
+    async fn run_task(&self, phone: &Phone, id: &str, key: &str) -> (u16, Value) {
+        let listed = self.get(phone, "/scheduled-tasks").await;
+        let revision = text(&listed.get("tasks").and_then(Value::as_array).unwrap()[0], &["revision"]).to_owned();
+        let headers = [("if-match", revision.as_str()), ("idempotency-key", key)];
+        self.send(phone, "POST", &format!("/scheduled-tasks/{id}/run"), &headers, Some(&confirmed(&[]))).await
+    }
+
     /// `aiden workspace …`, over the running server's control socket.
     async fn workspace(&self, project: &Project, args: &[&str]) -> Result<serde_json::Value, String> {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();

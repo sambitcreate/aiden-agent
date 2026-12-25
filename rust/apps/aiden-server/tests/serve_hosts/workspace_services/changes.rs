@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use aiden_core::EnvSnapshot;
-use aiden_fake_provider::{E2E_MODEL_ID, LM_STUDIO_PROVIDER_ID};
 use aiden_json::{Value, json};
 use aiden_remote_host::state::DeviceType;
 use aiden_remote_proto::Capability;
@@ -157,22 +156,8 @@ async fn closing_a_workspace_stops_its_reply_and_its_task_first() {
         provider.enqueue_streamed_reply(prompt).unwrap().push("One");
     }
     let stream = serving.answering(&phone, WORKSPACE_ID, "story-000000000001", "Tell a story").await;
-    let task = json!({
-        "name": "Summary", "schedule": "0 8 1 1 *", "timezone": "UTC", "mode": "llm", "permission": "read-only",
-        "prompt": "Sum up the day", "workspaceId": WORKSPACE_ID, "providerId": LM_STUDIO_PROVIDER_ID,
-        "modelId": E2E_MODEL_ID, "confirmedForeground": true,
-    });
-    let (status, task) = serving.change(&phone, "/scheduled-tasks", "task-000000000000001", &task).await;
-    assert_eq!(status, 201, "{}", aiden_json::to_string(&task));
-    let task = text(&task, &["id"]).to_owned();
-    let run = async |key: &str| {
-        let listed = serving.get(&phone, "/scheduled-tasks").await;
-        let revision = text(&listed.get("tasks").and_then(Value::as_array).unwrap()[0], &["revision"]).to_owned();
-        let headers = [("if-match", revision.as_str()), ("idempotency-key", key)];
-        let path = format!("/scheduled-tasks/{task}/run");
-        serving.send(&phone, "POST", &path, &headers, Some(&confirmed(&[]))).await
-    };
-    let (status, started) = run("run-0000000000000001").await;
+    let task = serving.add_task(&phone, WORKSPACE_ID, "Sum up the day").await;
+    let (status, started) = serving.run_task(&phone, &task, "run-0000000000000001").await;
     assert_eq!(status, 202, "{}", aiden_json::to_string(&started));
     asked(&provider, &["Tell a story", "Sum up the day"]).await;
 
@@ -184,7 +169,7 @@ async fn closing_a_workspace_stops_its_reply_and_its_task_first() {
 
     serving.workspace(&project, &["access", WORKSPACE_ID, "full"]).await.unwrap();
     let before = provider.requests().len();
-    let (status, again) = run("run-0000000000000002").await;
+    let (status, again) = serving.run_task(&phone, &task, "run-0000000000000002").await;
     assert_eq!(status, 202, "{}", aiden_json::to_string(&again));
     wait_until("the task to run again", || async { provider.requests().len() }, |now| *now > before).await;
     serving.host.stop().await;
@@ -269,6 +254,21 @@ async fn a_phone_adds_a_folder_it_picked_below_an_approved_one() {
     let id = text(&created, &["id"]);
     let files = serving.get(&phone, &format!("/workspaces/{id}/files")).await;
     assert_eq!(text(&files.get("entries").and_then(Value::as_array).unwrap()[0], &["displayPath"]), "hello.md");
+    serving.host.stop().await;
+}
+
+/// `createFromFolder`: the command refuses a folder that is a workspace already, as a phone's choice
+/// of it is refused, and changes nothing about it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_is_already_a_workspace_is_not_added_again() {
+    let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
+    let project = Project::new();
+    let serving = project.start().await;
+    let folder = project.folder().to_string_lossy().into_owned();
+    let before = serving.workspace(&project, &["list"]).await.unwrap();
+    let refused = serving.workspace(&project, &["add", &folder]).await.unwrap_err();
+    assert_eq!(refused, "That folder is already registered as an Aiden workspace.");
+    assert_eq!(serving.workspace(&project, &["list"]).await.unwrap(), before);
     serving.host.stop().await;
 }
 

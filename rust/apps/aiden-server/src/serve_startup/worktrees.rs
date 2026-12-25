@@ -473,3 +473,25 @@ impl WorkspaceWorktreeDependencies for Transaction<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use aiden_git::{GitError, GitErrorCode};
+
+    use super::*;
+
+    /// `mapGitError` over a `GitManagedWorktreeDeleteError`.
+    #[test]
+    fn a_refused_deletion_is_answered_by_gits_own_code() {
+        let answer = |code| {
+            let error = GitError::new(code, "Why");
+            let error = delete_error(ManagedDeleteError { error, destructive_mutation_attempted: false });
+            let refusal = refusal(&error, |_| panic!("an expected refusal is not logged"));
+            let refusal = refusal.as_service_error();
+            (refusal.status, refusal.code, refusal.retryable)
+        };
+        assert_eq!(answer(GitErrorCode::DirtyWorktree), (409, ErrorCode::OperationStale, false));
+        assert_eq!(answer(GitErrorCode::Aborted), (409, ErrorCode::OperationStale, true));
+        assert_eq!(answer(GitErrorCode::CommandFailed), (409, ErrorCode::GitCapabilityDenied, false));
+    }
+}
