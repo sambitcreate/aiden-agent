@@ -164,9 +164,10 @@ fn desktop_pairs_with_second_loopback_host_and_opens_remote_routes() {
 }
 
 /// NOTE O-peers2: the Add device sheet finds the other computer through the real LAN browse
-/// (`browseBonjour`: a private mDNS responder, here scoped to 127.0.0.1) and pairs by connection
-/// request. The window stays live while the other computer decides: the sheet shows "Compare
-/// codes" with the same match code the other computer shows, and pairs once it allows.
+/// (`browseBonjour`: a private mDNS responder, here scoped to 127.0.0.1 and to a service type of this
+/// test process, so that no real Aiden and no other test run is found) and pairs by connection
+/// request. The window stays live while the other computer decides: the sheet shows "Compare codes"
+/// with the same match code the other computer shows, and pairs once it allows.
 #[test]
 fn lan_discovery_finds_the_other_computer_and_a_connection_request_shows_its_match_code() {
     let _remote_ports = aiden_e2e::hold_remote_port_range();
@@ -198,14 +199,14 @@ fn lan_discovery_finds_the_other_computer_and_a_connection_request_shows_its_mat
     let snap_b = host_b.snapshot(Some(&host_rt));
     assert!(snap_b.status.running, "host B listener must be running");
 
-    // Mac B's `_aiden-agent._tcp` record, announced on loopback only.
+    // Mac B's record, announced on loopback only and under this process's own service type.
     let responder = mdns_sd::ServiceDaemon::new().expect("responder");
     responder.disable_interface(mdns_sd::IfKind::All).expect("scope");
     responder.enable_interface(mdns_sd::IfKind::LoopbackV4).expect("loopback");
     responder.set_multicast_loop_v4(true).expect("loop");
     let port = u16::try_from(snap_b.status.lan_port).expect("port");
     let info = mdns_sd::ServiceInfo::new(
-        aiden_peer::PEER_BONJOUR_SERVICE_TYPE,
+        &aiden_peer::loopback_test_service_type(),
         "Studio Mac [e2e]",
         // Not a valid DNS name for the probe (`normalizeDnsName` drops it), so discovery only
         // dials the 127.0.0.1 address and never resolves a `.local` name on the real network.
@@ -226,20 +227,27 @@ fn lan_discovery_finds_the_other_computer_and_a_connection_request_shows_its_mat
     app.click_key(PEER_ADD_DEVICE_BTN_KEY);
     app.wait_until("Add device", |a| a.has_text("Add device"));
 
-    // The browse finds Mac B on the local network and the probe lists it with Connect. The button
-    // names the computer it connects to: Mac B's host name, which is this test machine's.
-    let this_device = aiden_desktop::peers::peer_device_name(&aiden_profile::singleton::HostProbe::hostname(
-        &aiden_profile::singleton::RealHost,
-    ));
-    let connect = format!("Connect to {this_device}");
+    // The browse finds Mac B and the probe lists it, alone, with Connect. The button names Mac B as Mac
+    // B names itself: this test machine's host name, on a Mac without its ".local".
+    let connect = format!("Connect to {}", snap_b.display_name);
     app.wait_until("Mac B listed with Connect", |a| a.button(&connect).is_some());
+    let listed: Vec<_> = app
+        .h
+        .all_by_role("button")
+        .into_iter()
+        .filter(|n| n.name().is_some_and(|name| name.starts_with("Enter setup code for ")))
+        .collect();
+    assert_eq!(listed.len(), 1, "only Mac B is found: {}", app.h.tree());
     snap_both_themes(&mut app, "peers-add-device-found");
     app.click_button(&connect);
 
     // The click returned before Mac B answered: the sheet is waiting, then compares codes.
     app.wait_until("Mac B shows the request", |_| !host_b.pairing_request_prompts().is_empty());
     let prompt = host_b.pairing_request_prompts().remove(0);
-    // The request names this computer by its host name, never a fixed "This Mac".
+    // The request names this computer by its whole host name, never a fixed "This Mac".
+    let this_device = aiden_desktop::peers::peer_device_name(&aiden_profile::singleton::HostProbe::hostname(
+        &aiden_profile::singleton::RealHost,
+    ));
     assert_eq!(prompt.device_name, this_device);
     app.wait_until("Compare codes", |a| a.has_text("Compare codes"));
     let digits = prompt.match_code.chars().map(String::from).collect::<Vec<_>>().join(" ");
