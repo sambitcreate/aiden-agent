@@ -589,8 +589,14 @@ impl<D: DictationCoordinatorDeps> DictationCoordinator<D> {
         }
     }
 
-    /// Hotkey press.
+    /// Hotkey press happening now.
     pub fn press(&mut self) {
+        self.press_at(self.deps.now());
+    }
+
+    /// Hotkey press that reached the app at `pressed_at`, so a press that waited to be handled is
+    /// still measured from the key-down.
+    pub fn press_at(&mut self, pressed_at: u64) {
         if self.disposed {
             return;
         }
@@ -598,7 +604,6 @@ impl<D: DictationCoordinatorDeps> DictationCoordinator<D> {
             self.queued_press = true;
             return;
         }
-        let pressed_at = self.deps.now();
         self.clear_hide_timer();
         self.clear_release_timer();
         match self.stage {
@@ -686,12 +691,17 @@ impl<D: DictationCoordinatorDeps> DictationCoordinator<D> {
         }
     }
 
-    /// Hold-to-talk key release.
+    /// Hold-to-talk key release happening now.
     pub fn release(&mut self, expected_operation_id: Option<&str>) {
+        self.release_at(expected_operation_id, self.deps.now());
+    }
+
+    /// Hold-to-talk key release that reached the app at `released_at`: starting the microphone may
+    /// have held it up, and a tap must not read as a hold then.
+    pub fn release_at(&mut self, expected_operation_id: Option<&str>, released_at: u64) {
         if self.disposed {
             return;
         }
-        let released_at = self.deps.now();
         if let Some(expected) = expected_operation_id
             && self.operation_id.as_deref() != Some(expected)
         {

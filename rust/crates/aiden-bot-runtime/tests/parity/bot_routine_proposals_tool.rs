@@ -40,6 +40,8 @@ use aiden_web::transport::Lookup;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+mod repair;
+
 const BOT: &str = "bot-a";
 /// `Date.UTC(2026, 9, 9, 12)`.
 const NOW: i64 = 1_791_547_200_000;
@@ -216,7 +218,7 @@ impl Fixture {
         let mut cards: Vec<(String, String, Option<String>)> = Vec::new();
         for (kind, data) in self.appended.lock().unwrap().iter() {
             let text = |key: &str| data[key].as_str().map(str::to_owned);
-            let id = text("proposalId").unwrap();
+            let Some(id) = text("proposalId") else { continue };
             if kind == BOT_ROUTINE_PROPOSAL_ENTRY_KIND {
                 cards.push((id, "pending".to_owned(), None));
             } else if let Some(card) = cards.iter_mut().find(|card| card.0 == id) {
@@ -261,7 +263,8 @@ impl Fixture {
             write.lock().unwrap().push((kind.to_owned(), data));
             Ok(())
         }));
-        call.entries = Some(Arc::new(move || Ok(read.lock().unwrap().clone())));
+        // Newest first, as a real call reads them.
+        call.entries = Some(Arc::new(move || Ok(read.lock().unwrap().iter().rev().cloned().collect())));
         let tool = bot_routines_candidate(BOT, self.deps.clone()).bind_call(call);
         let result = tool
             .execute("call_1", to_aiden_object(args), CancelSignal::new(), ToolUpdates::new())

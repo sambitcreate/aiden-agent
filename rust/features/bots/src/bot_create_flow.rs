@@ -29,11 +29,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::Look;
 use crate::bot_avatar::{BotAvatarProps, BotAvatarSize, avatar_face_preview, bot_avatar};
-use crate::live_guard::live_guard_you;
 use crate::sprite::{
     BOT_AVATAR_FACE_HEX, BotAvatar as BotAvatarRecipe, BotAvatarColor, BotAvatarShape, BotAvatarState,
     DEFAULT_BOT_AVATAR,
 };
+use aiden_ui::live_guard::live_guard_you;
 
 // ---------------------------------------------------------------------------
 // Shared Bot types (`renderer/shared/bots.ts`, `bot-capabilities.ts`)

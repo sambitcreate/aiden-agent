@@ -32,13 +32,7 @@ fn seed_bot(app: &AppHarness, id: &str, name: &str, description: Option<&str>) {
     if let Some(description) = description {
         input = input.description(description);
     }
-    app.state()
-        .services
-        .bots
-        .runtime
-        .bot_store
-        .create_with_id(id, &input)
-        .unwrap_or_else(|e| panic!("seed Bot {id}: {e}"));
+    super::bots_starter::create_app_bot(app, id, input);
 }
 
 fn texts_under(app: &AppHarness, path: &str) -> Vec<String> {

@@ -3,12 +3,11 @@
 
 pub use aiden_feature_composer::COMPOSER_INPUT_KEY;
 use aiden_feature_providers::providers_overlays;
-use aiden_icons::lucide;
 use aiden_kernel::KernelHost;
 use aiden_keymap::accelerator::{KeyboardPlatform, pretty_accelerator_for_platform};
 use aiden_keymap::{CommandSurface, shortcut_sheet};
 use aiden_shell::split::{chat_shell, chat_shell_with_custom_sidebar, chat_shell_with_top_bar};
-use aiden_shell::top_bar_presence::CHOOSE_EDITOR_KEY;
+use aiden_shell::top_bar_presence::{CHOOSE_EDITOR_KEY, Editor};
 use aiden_shell_core::route::Route;
 use aiden_ui::components::button::{Button, Size};
 use aiden_ui::components::field::{Focus, ListSearch};
@@ -484,11 +483,7 @@ fn editor_menu(s: &App) -> Option<El> {
     let entries: Vec<MenuEntry> = editors
         .iter()
         .map(|editor| {
-            let glyph = if editor.id == "finder" || editor.id == "file-manager" {
-                &lucide::FOLDER
-            } else {
-                &lucide::APP_WINDOW
-            };
+            let glyph = Editor::new(&editor.id, &editor.label).glyph();
             MenuEntry::Item(MenuItem::new(&editor.id, &editor.label).icon(glyph))
         })
         .collect();
@@ -1214,7 +1209,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             s.design_pane.set_window_focused(focused);
             s.services.subagents.notifications.set_window_focused(focused);
             s.services.bots.runtime.services.set_window_focused(focused);
-            s.goals.engine.report_view(s.route(), focused);
+            s.report_goal_view();
             crate::bots::chat_sync::window_focus(s, focused);
             // `InboxView` `blur`/`focus`: an inactive window never holds the Inbox in place.
             s.shell.inbox_state.window_active = focused;

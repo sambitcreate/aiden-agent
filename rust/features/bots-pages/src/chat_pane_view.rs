@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::live_guard::live_guard_you;
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, ShapeExt, Type};
 use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, edit_access, el, row, text_input};
@@ -18,6 +19,7 @@ use crate::chat_pane::{
 };
 use crate::chat_pause::BotSessionState;
 use crate::remote_bot_session::{BotPendingAccessRequest, BotPlanView, RemoteBotHandoff};
+use crate::routine_change_card::{routine_change_card, suggestion_words};
 use crate::transcript_rows::BotTranscriptRow;
 use crate::turns::BotSkippedRoutineEntry;
 
@@ -131,7 +133,8 @@ pub(crate) fn card_group(
     for child in children {
         card = card.child(child);
     }
-    card
+    // `BotNoticeCard`'s `data-live-guard="you"`: the answer is the person's.
+    live_guard_you(card)
 }
 
 /// The message action menu (`Copy` / `Reply`) for one transcript message.
@@ -911,7 +914,7 @@ fn routine_proposal_view<S: 'static>(
     let name = json_str(proposal, "name").unwrap_or_default();
     let prompt = json_str(proposal, "prompt").unwrap_or_default();
     let when = proposal_when(proposal);
-    let label = format!("Routine suggestion: {name}");
+    let words = suggestion_words(proposal, &name);
     let receipt = state.proposal_receipts.get(&proposal_id);
     let effective_status = receipt.map(|(s, _)| s.as_str()).unwrap_or(status);
     let effective_routine = receipt.and_then(|(_, r)| r.clone()).or_else(|| routine_id.map(str::to_owned));
@@ -920,7 +923,7 @@ fn routine_proposal_view<S: 'static>(
         return text(format!("{name} · replaced by a newer suggestion"), t.small, p.text3);
     }
     if effective_status == "accepted" {
-        return text(format!("Added {name} · {when}"), t.small, p.text2);
+        return text(format!("{} {name} · {when}", words.accepted), t.small, p.text2);
     }
     if effective_status == "dismissed" {
         let why = state.proposal_why_not.get(&proposal_id).map(String::as_str);
@@ -953,16 +956,16 @@ fn routine_proposal_view<S: 'static>(
             return group;
         }
         let receipt_text = if why == Some("given") {
-            format!("Not added: {name}. Noted, thanks.")
+            format!("{}: {name}. Noted, thanks.", words.declined)
         } else {
-            format!("Not added: {name}")
+            format!("{}: {name}", words.declined)
         };
         let mut line = row().key(format!("bcp-proposal-receipt-{row_id}")).gap(6.0).items_center().child(text(
             receipt_text,
             t.small,
             p.text2,
         ));
-        if why == Some("offered") {
+        if why == Some("offered") && words.asks_why {
             let cb_why = cb.clone();
             let pid = proposal_id.clone();
             line = line.child(
@@ -989,7 +992,7 @@ fn routine_proposal_view<S: 'static>(
             .key(format!("bcp-folded-{entry_id}"))
             .gap(6.0)
             .items_center()
-            .child(text(format!("Waiting: {label}"), t.small, p.text2))
+            .child(text(format!("Waiting: {}", words.label), t.small, p.text2))
             .child(
                 button(
                     format!("bcp-show-{entry_id}"),
@@ -1002,10 +1005,13 @@ fn routine_proposal_view<S: 'static>(
                     p,
                     t,
                 )
-                .label(format!("Show {label}")),
+                .label(format!("Show {}", words.label)),
             );
     }
     let busy = state.proposal_busy.as_deref() == Some(proposal_id.as_str());
+    if proposal.get("change").is_some() {
+        return routine_change_card(row_id, proposal, busy, cb, p, t);
+    }
     let adding = busy;
     let cb_not = cb.clone();
     let pid = proposal_id.clone();
@@ -1035,7 +1041,7 @@ fn routine_proposal_view<S: 'static>(
     );
     card_group(
         format!("bcp-proposal-{row_id}"),
-        label,
+        words.label,
         vec![
             text("Add a routine?".to_owned(), t.strong, p.text),
             text(format!("{name} · {when}"), t.small, p.text),
@@ -2073,9 +2079,7 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
         } else if current.starts_with("plan:") {
             state.pending_plan().map(|plan| plan_card(state, plan, false, &on_action, p, t))
         } else if let Some(id) = current.strip_prefix("issue:") {
-            state
-                .open_issue(id)
-                .map(|issue| crate::interruptions_page::render_in_chat_issue_card(state, id, issue, &on_action, p, t))
+            state.open_issue(id).map(|issue| crate::issue_card::in_chat_issue_card(state, id, issue, &on_action, p, t))
         } else if let Some(id) = current.strip_prefix("change:") {
             state.held_change(id).map(|c| held_settings_card(state, id, c, &on_action, p, t))
         } else {
