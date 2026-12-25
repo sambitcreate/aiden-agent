@@ -67,6 +67,9 @@ impl IntervalScheduler for ThreadScheduler {
             while !stop.load(Ordering::SeqCst) {
                 #[allow(clippy::disallowed_methods, reason = "the real active-time scheduler thread")]
                 std::thread::sleep(tick);
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
                 ticks += 1;
                 if ticks >= ticks_per_check {
                     ticks = 0;

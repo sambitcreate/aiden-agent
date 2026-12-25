@@ -170,6 +170,7 @@ struct Config {
     run_directory: Option<PathBuf>,
     is_builtin_provider: Option<fn(&str) -> bool>,
     create_transport: Option<FactoryOverride>,
+    scheduler: Option<Box<dyn IntervalScheduler>>,
 }
 
 struct Harness {
@@ -214,7 +215,7 @@ fn harness(config: Config) -> Harness {
         clock: clock.clone(),
         ids: Arc::new(aiden_testkit::ids(0)),
         local_offset_ms: None,
-        scheduler: Box::new(Ticks(Arc::clone(&ticks))),
+        scheduler: config.scheduler.unwrap_or_else(|| Box::new(Ticks(Arc::clone(&ticks)))),
         log: None,
         on_sending_changed: None,
         read_state_sync: None,
@@ -1182,4 +1183,54 @@ fn shutdown_immediately_rejects_new_direct_feature_hooks_while_preserving_the_ex
     quit.wait();
     unbind();
     assert_eq!(h.count("terminal_opened"), 1);
+}
+
+/// The app's scheduler as it stands when the hourly check is due at the moment it is stopped: its
+/// thread runs the check, and `stop` waits for that thread.
+struct CheckDueWhenStopped(Callbacks);
+
+impl IntervalScheduler for CheckDueWhenStopped {
+    fn start(&self, callback: Box<dyn Fn() + Send + Sync>, _interval_ms: u64) {
+        self.0.lock().unwrap().push(callback);
+    }
+    fn stop(&self) {
+        let checks = std::mem::take(&mut *self.0.lock().unwrap());
+        assert_eq!(checks.len(), 1, "the check was running");
+        std::thread::spawn(move || checks.iter().for_each(|check| check())).join().unwrap();
+    }
+}
+
+/// `stop` on a service that is sending, on its own thread: a hang fails the test.
+fn stops_while_the_check_is_due(what: &str, stop: impl FnOnce(&AnalyticsService) + Send + 'static) -> Harness {
+    let h = harness(Config { scheduler: Some(Box::new(CheckDueWhenStopped(Arc::default()))), ..consented() });
+    h.service.start();
+    assert!(h.service.sends_error_details());
+    let service = h.service.clone();
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        stop(&service);
+        drop(done.send(()));
+    });
+    assert!(wait.recv_timeout(std::time::Duration::from_secs(10)).is_ok(), "{what} hangs");
+    h
+}
+
+/// No TS twin: Node has one thread, so its timer cannot run while consent changes.
+#[test]
+fn turning_usage_sharing_off_waits_for_the_hourly_check_without_holding_its_lock() {
+    let h = stops_while_the_check_is_due("turning usage sharing off", |service| {
+        assert!(!service.set_enabled(false, None).unwrap().enabled);
+    });
+    assert!(!h.service.sends_error_details());
+    let h = stops_while_the_check_is_due("the notice's Turn off", |service| {
+        assert!(!service.mark_notice_shown(Some(false), None).unwrap().enabled);
+    });
+    assert!(!h.service.sends_error_details());
+}
+
+#[test]
+fn quitting_waits_for_the_hourly_check_without_holding_its_lock() {
+    // `shutdown` waits on the thread that stops the check.
+    stops_while_the_check_is_due("shutting down", |service| service.shutdown(None));
+    stops_while_the_check_is_due("a clean exit", AnalyticsService::mark_clean_exit);
 }
