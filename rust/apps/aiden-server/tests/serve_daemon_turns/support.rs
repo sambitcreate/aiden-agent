@@ -20,10 +20,11 @@ use aiden_server::daemon_turns::{
     CLI_APP_TOPICS, CLI_COMMANDS, CliModelRuntime, CliWorkspace, DELETED_WORKING_DIRECTORY_MESSAGE,
     DaemonApprovalDecision, DaemonChats, DaemonChatsOptions, DaemonStoragePort, DaemonTurnLease, DaemonTurnOwnerClient,
     DaemonTurnStartParams, DiagnosticLogger, DiskDaemonStorage, SERVE_USAGE, WorkspaceAccess, acquire_lease,
-    atomic_json, cli_app_topic_snapshot, create_daemon_chat, migrate_aiden_mcp_config, read_json_optional,
-    resolve_cli_agent_dir, static_cli_answer, unknown_command_message, workspace_command, write_stdout_quiet_on_epipe,
+    atomic_json, cli_app_topic_snapshot, create_daemon_chat, read_json_optional, resolve_cli_agent_dir,
+    static_cli_answer, unknown_command_message, workspace_command, write_stdout_quiet_on_epipe,
 };
 use aiden_server::serve_lifetime::DaemonLaunchSpec;
+use aiden_server::serve_parity::mcp_and_oauth::migrate_aiden_mcp_config_once;
 use aiden_server::serve_startup::{ServeCommandContext, serve_command};
 use tokio::sync::Notify;
 
@@ -614,12 +615,9 @@ pub fn run_cli_harness_process(args: &[String]) -> i32 {
     let env = EnvSnapshot::capture_all();
     let agent_dir = resolve_cli_agent_dir(&env);
     std::fs::create_dir_all(&agent_dir).ok();
-    let mut warn = String::new();
-    if let Err(err) = migrate_aiden_mcp_config(&agent_dir, &mut warn) {
-        warn.push_str(&format!("aiden: MCP migration deferred ({err})\n"));
-    }
-    if !warn.is_empty() {
-        eprint!("{warn}");
+    match migrate_aiden_mcp_config_once(&agent_dir) {
+        Ok(warnings) => warnings.iter().for_each(|warning| eprintln!("{warning}")),
+        Err(error) => eprintln!("aiden: MCP migration deferred ({error})"),
     }
     let rest = &argv[1..];
     match argv[0] {

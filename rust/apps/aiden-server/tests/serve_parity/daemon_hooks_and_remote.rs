@@ -110,7 +110,7 @@ async fn run_real_daemon_turn(
 }
 
 fn branch_values(sm: &SessionManager) -> Vec<Value> {
-    sm.get_branch().into_iter().map(|e| serde_json::to_value(e).unwrap()).collect()
+    sm.get_branch().into_iter().cloned().collect()
 }
 
 struct FailingAssistantStorage {
@@ -791,7 +791,7 @@ fn todo_journal_message(details: &Value) -> Value {
 async fn cli_todo_restores_branch_local_checkpoints_after_restart_compaction_switching_and_clearing() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
-    let mut sm = SessionManager::in_memory(&dir);
+    let mut sm = SessionManager::in_memory(&dir).unwrap();
     let first = open_live_todo(&branch_values(&sm)).unwrap();
 
     let (_, d1) = exec_live_todo(&first, &json!({ "action": "create", "subject": "First checkpoint" })).await.unwrap();
@@ -829,7 +829,7 @@ async fn cli_todo_restores_branch_local_checkpoints_after_restart_compaction_swi
 
     // Switching to a new empty session starts fresh at id=1:
     let empty_dir = temp_dir();
-    let empty_sm = SessionManager::in_memory(empty_dir.path());
+    let empty_sm = SessionManager::in_memory(empty_dir.path()).unwrap();
     let fresh_rt = open_live_todo(&branch_values(&empty_sm)).unwrap();
     let (_, fresh) =
         exec_live_todo(&fresh_rt, &json!({ "action": "create", "subject": "New session only" })).await.unwrap();
@@ -852,7 +852,7 @@ async fn cli_todo_restores_branch_local_checkpoints_after_restart_compaction_swi
 async fn cli_todo_corrupt_newest_checkpoint_fails_closed_and_a_later_valid_session_recovers() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
-    let mut sm = SessionManager::in_memory(&dir);
+    let mut sm = SessionManager::in_memory(&dir).unwrap();
     let todo = open_live_todo(&branch_values(&sm)).unwrap();
     let (_, valid) = exec_live_todo(&todo, &json!({ "action": "create", "subject": "Good" })).await.unwrap();
     sm.append_message(todo_journal_message(&valid));
@@ -865,7 +865,7 @@ async fn cli_todo_corrupt_newest_checkpoint_fails_closed_and_a_later_valid_sessi
     // Corrupt newest checkpoint fails closed in `replay_todo_state_entries`:
     assert!(open_live_todo(&branch_values(&sm)).is_err());
 
-    let mut sm2 = SessionManager::in_memory(&dir);
+    let mut sm2 = SessionManager::in_memory(&dir).unwrap();
     sm2.append_message(todo_journal_message(&valid));
     let recovered_rt = open_live_todo(&branch_values(&sm2)).unwrap();
     let (_, recovered) = exec_live_todo(&recovered_rt, &json!({ "action": "list" })).await.unwrap();
@@ -878,13 +878,13 @@ async fn cli_todo_ignores_stale_asynchronous_restoration_after_a_newer_session_s
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
 
-    let mut old_sm = SessionManager::in_memory(&dir);
+    let mut old_sm = SessionManager::in_memory(&dir).unwrap();
     let t_old = open_live_todo(&[]).unwrap();
     let (_, d_old) = exec_live_todo(&t_old, &json!({ "action": "create", "subject": "Stale item" })).await.unwrap();
     old_sm.append_message(todo_journal_message(&d_old));
     let old_branch = branch_values(&old_sm);
 
-    let mut new_sm = SessionManager::in_memory(&dir);
+    let mut new_sm = SessionManager::in_memory(&dir).unwrap();
     let t_new = open_live_todo(&[]).unwrap();
     let (_, d_new) = exec_live_todo(&t_new, &json!({ "action": "create", "subject": "Fresh item" })).await.unwrap();
     new_sm.append_message(todo_journal_message(&d_new));
@@ -930,7 +930,7 @@ async fn cli_todo_ignores_stale_asynchronous_restoration_after_a_newer_session_s
 async fn real_sdk_binding_initializes_todo_before_tool_use_and_restores_it_on_a_resumed_session() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
-    let mut sm = SessionManager::create(&dir, &dir.join("sessions"));
+    let mut sm = SessionManager::create(&dir, &dir.join("sessions")).unwrap();
     let todo = open_live_todo(&branch_values(&sm)).unwrap();
     let (_, added) = exec_live_todo(&todo, &json!({ "action": "create", "subject": "Ship v0.6" })).await.unwrap();
     sm.append_message(todo_journal_message(&added));
