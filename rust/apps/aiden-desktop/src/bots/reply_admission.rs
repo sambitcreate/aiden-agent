@@ -23,6 +23,8 @@ pub(super) struct ReplyAdmission {
     /// `None` once released.
     held: Mutex<Option<Arc<BotRuntimeAuthorityAdmission>>>,
     first: Arc<BotRuntimeAuthorityAdmission>,
+    /// Calls that run side by side renew the admission one after the other.
+    renewing: Mutex<()>,
 }
 
 impl ReplyAdmission {
@@ -39,6 +41,7 @@ impl ReplyAdmission {
             admitted_at,
             held: Mutex::new(Some(Arc::clone(&first))),
             first,
+            renewing: Mutex::new(()),
         })
     }
 
@@ -53,6 +56,10 @@ impl ReplyAdmission {
 
     /// Whether the reply may take its next step.
     pub(super) fn revalidate(&self) -> Result<(), String> {
+        if self.current().revalidate_before_effect().is_ok() {
+            return Ok(());
+        }
+        let _one_at_a_time = self.renewing.lock().unwrap_or_else(PoisonError::into_inner);
         let before = self.current();
         let Err(refused) = before.revalidate_before_effect() else { return Ok(()) };
         if refused.classification != BotRuntimeAuthorityFailure::CapabilityChanged || self.lock().is_none() {
@@ -60,8 +67,7 @@ impl ReplyAdmission {
         }
         let Ok(next) = (self.admit)() else { return Err(refused.message) };
         let mut held = self.lock();
-        let same_reply = held.as_ref().is_some_and(|held| Arc::ptr_eq(held, &before));
-        if !same_reply
+        if held.is_none()
             || (self.configuration)() != self.admitted_at
             || !only_more_folders(&before.authority, &next.authority)
         {
@@ -93,4 +99,62 @@ fn only_more_folders(before: &BotRuntimeEffectiveAuthority, next: &BotRuntimeEff
     same.catalog_revision.clone_from(&before.catalog_revision);
     same.files.approved_locations.clone_from(had);
     same == *before && has.len() > had.len() && had.iter().all(|folder| has.contains(folder))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn authority(folders: &[&str], change: impl Fn(&mut Value)) -> BotRuntimeEffectiveAuthority {
+        let folder = |id: &&str| {
+            json!({
+                "id": id, "label": id, "path": format!("/tmp/{id}"), "access": "read",
+                "identity": { "device": "1", "inode": id }, "exactFingerprint": id
+            })
+        };
+        let mut value = json!({
+            "audienceId": "owner", "botId": "bot-a", "chatId": "bot-a", "accessMode": "custom",
+            "botPolicy": { "revision": folders.len().to_string(), "epoch": "e" },
+            "chatPolicy": { "mode": "inherit", "revision": "1", "epoch": "e" },
+            "catalogRevision": folders.len().to_string(),
+            "provider": {
+                "sourceProviderId": "p", "sourceModelId": "m", "connectionFingerprint": "c",
+                "providerExactFingerprint": "p", "modelFingerprint": "m", "modelExactFingerprint": "m"
+            },
+            "files": {
+                "mode": "folders", "botHome": true,
+                "approvedLocations": folders.iter().map(folder).collect::<Vec<_>>()
+            },
+            "shell": { "enabled": false }, "connections": [], "skills": [], "otherCapabilities": [],
+            "managedHome": {
+                "botId": "bot-a", "workspaceId": "w", "createdAt": 1, "incarnation": { "device": "1", "inode": "2" }
+            },
+            "workingDirectory": "/tmp/bot"
+        });
+        change(&mut value);
+        serde_json::from_value(value).expect("an authority")
+    }
+
+    /// rust-only: a reply goes on only when folders were added and nothing else is different
+    #[test]
+    fn only_added_folders_let_a_reply_go_on() {
+        let same = |_: &mut Value| {};
+        let before = authority(&["papers"], same);
+        assert!(only_more_folders(&before, &authority(&["papers", "photos"], same)));
+        assert!(only_more_folders(&before, &authority(&["photos", "papers"], same)));
+        assert!(!only_more_folders(&before, &authority(&["papers"], same)), "the change is somewhere else");
+        assert!(!only_more_folders(&before, &authority(&["photos", "music"], same)), "one was taken away");
+        let changes: [fn(&mut Value); 5] = [
+            |next| next["files"]["approvedLocations"][0]["identity"]["inode"] = json!("9"),
+            |next| next["shell"]["enabled"] = json!(true),
+            |next| next["accessMode"] = json!("full"),
+            |next| next["provider"]["connectionFingerprint"] = json!("other"),
+            |next| next["chatPolicy"]["revision"] = json!("2"),
+        ];
+        for (index, change) in changes.into_iter().enumerate() {
+            assert!(!only_more_folders(&before, &authority(&["papers", "photos"], change)), "change {index}");
+        }
+    }
 }

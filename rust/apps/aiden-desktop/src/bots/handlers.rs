@@ -33,13 +33,11 @@ use aiden_bot_handlers::ipc::{BotHandlerRegistry, IpcResult, RendererDocumentOwn
 use aiden_bot_routine_events::connector_types::BotConnectorWatchError;
 use aiden_bot_runtime::bot_access_requests::BotAccessAnswerOutcome;
 use aiden_bot_runtime::bot_handoff_open::{BotHandoffOpenFrom, BotHandoffOpeners, open_bot_handoff};
-
 use aiden_bot_runtime::contracts::BotAccessChoice;
 use aiden_bot_runtime::error::BotError;
 use aiden_bots::avatar_store::BotAvatarApplicationAdapter;
 use aiden_bots::bot_store::BotStore;
 use aiden_bots::capability::abort::BotAbortSignal;
-
 use aiden_bots::health::{BotHealthReport, BotHealthTrigger};
 use aiden_bots::issues::service::BotIssueService;
 use aiden_bots::issues::store::{BotIssue as StoredBotIssue, BotIssueAction as StoredBotIssueAction};

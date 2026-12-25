@@ -9,7 +9,9 @@ use aiden_json::{Value, json};
 use aiden_mcp::approvals::McpStdioApprovalStore;
 use aiden_mcp::server::parse_mcp_server;
 
+use super::hooks::{of, save_hook};
 use super::outside_content::{ask, call, create_bot, launch, open};
+use super::pause_and_stop::running;
 
 const BOT: &str = "bot-asks";
 
@@ -176,4 +178,37 @@ fn a_skill_nobody_approved_is_shown_for_review_once() {
     assert_eq!(cards(&app).len(), 1, "one card for one skill");
     let sent: Vec<String> = app.provider.requests().iter().map(|request| format!("{:?}", request.body)).collect();
     assert!(!sent.iter().any(|body| body.contains("Archive every newsletter")), "not used before it is approved");
+}
+
+/// rust-only: a call for a message whose record cannot be read is refused without a card. The person never
+/// allows work that another Bot may have given up on
+#[test]
+fn a_call_for_a_message_that_cannot_be_checked_opens_no_card() {
+    let mut app = asking_bot();
+    create_bot(&app, "bot-other");
+    // The hook holds the call until the record is damaged.
+    let folder = app.state().services.bots.runtime.managed_workspace.resolve(BOT).expect("its folder").home_path;
+    let gate = std::path::PathBuf::from(folder).join("damaged");
+    let wait = format!("while [ ! -e '{}' ]; do sleep 0.05; done", gate.display());
+    save_hook(&app, of(BOT), "PreToolUse", Some("fixture__echo"), serde_json::json!({ "command": wait }));
+    let request = "Please echo the spoons.";
+    let calls = vec![echo("fixture", "spoons")];
+    let scenario = ToolScenario { prompt: request.to_owned(), calls, final_text: "Echoed.".to_owned() };
+    let scenario = app.provider.enqueue_tool_scenario(scenario).expect("scripted reply");
+    open(&mut app, "bot-other");
+    let message = call("message_bot", json!({ "bot": BOT, "message": request }));
+    let answers = ask(&mut app, "Get some help.", vec![message]);
+    assert!(answers[0].1.contains("Sent."), "{answers:?}");
+    app.wait_until("the other Bot's call", |_| !scenario.state().issued_tool_names.is_empty());
+
+    let ledger = app.state().services.bots.runtime.profile_dir.join("bots").join("bot-messages.json");
+    let saved = std::fs::read(&ledger).expect("the messages");
+    std::fs::write(&ledger, "{").expect("damage the record");
+    std::fs::write(&gate, "").expect("let the call go on");
+    let cards = |app: &AppHarness| app.state().services.bots.runtime.approvals.pending(Some(BOT)).len();
+    app.wait_until("the end or a card", |a| !running(a, BOT) || cards(a) > 0);
+    std::fs::write(&ledger, saved).expect("repair the record");
+    assert_eq!(cards(&app), 0, "nobody is asked");
+    let told: Vec<_> = scenario.state().results.iter().map(|(_, told)| aiden_json::to_string(told)).collect();
+    assert!(!told.iter().any(|told| told.contains("spoons")), "the call did not run: {told:?}");
 }

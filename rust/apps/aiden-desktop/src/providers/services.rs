@@ -148,8 +148,8 @@ pub fn secure_storage(app_name: &str, platform: Platform, env: &EnvSnapshot) -> 
     SecureStorage::new(platform, Arc::new(cipher))
 }
 
-/// `pi-credential-store.ts`' production store over `secure`. v0.1 has no Bot runtime, so the
-/// grant-change fence has nothing to invalidate.
+/// `pi-credential-store.ts`' production store over `secure`. `fence_bots` runs around each changed
+/// sign-in, which ends the Bot replies that use it.
 pub fn pi_credential_store(
     user_data: &std::path::Path,
     secure: SecureStorage,

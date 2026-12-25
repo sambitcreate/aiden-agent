@@ -32,9 +32,10 @@ pub(crate) fn serving_connection<'a>(
         let server = server_of(tool_name)?;
         return Ok(authority.connections.iter().find(|connection| Some(&connection.source_id) == server.as_ref()));
     }
-    let mut owners = authority.connections.iter().filter(|connection| {
-        connection.tools.iter().any(|tool| tool.tool_id == grant.tool_id || tool.name == grant.name)
-    });
+    let mut owners = authority
+        .connections
+        .iter()
+        .filter(|connection| connection.tools.iter().any(|tool| tool.tool_id == grant.tool_id));
     let first = owners.next();
     Ok(if owners.next().is_none() { first } else { None })
 }
