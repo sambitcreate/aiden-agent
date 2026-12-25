@@ -415,7 +415,7 @@ fn only_the_recorded_agent_daemon_is_ever_signalled() {
     let stranger = dir.path().join("elsewhere/dist/src/daemon.js");
     for file in [&daemon, &stranger] {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, "while :; do sleep 0.1; done").unwrap();
+        fs::write(file, "while [ -e \"$0\" ]; do sleep 0.1; done").unwrap();
     }
     fs::create_dir_all(dir.path().join("agent-state")).unwrap();
     let record = |pid: u32, started: Option<&str>| {
