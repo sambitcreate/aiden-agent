@@ -45,6 +45,12 @@ fn ask(app: &mut AppHarness, prompt: &str, calls: Vec<ScriptedCall>, final_text:
     handle
 }
 
+/// Saving a page opens the Artifacts sheet, which lies over the right half of the approval card.
+fn close_the_sheet(app: &mut AppHarness) {
+    app.click_button("Close environment panel");
+    app.wait_until("the sheet closed", |a| a.role("complementary", "Environment work surface").is_none());
+}
+
 fn last_result(handle: &ToolScenarioHandle) -> String {
     aiden_json::to_string(&handle.state().results.last().expect("a tool result").1)
 }
@@ -64,6 +70,7 @@ fn save_plain_page(app: &mut AppHarness) -> String {
     app.wait_for_reply("Saved the page.");
     let listed = pages(app);
     assert_eq!(listed.len(), 1, "{:?}", handle.state().results);
+    close_the_sheet(app);
     listed[0].artifact.id.clone()
 }
 
@@ -108,6 +115,7 @@ fn a_page_with_commands_is_approved_on_the_card_that_names_them() {
         app.wait_for_reply("Saved the button.");
         let saved = pages(&app).remove(0);
         assert_eq!(saved.artifact.approved_digest.as_deref(), Some(saved.digest.as_str()), "Allow approved it");
+        close_the_sheet(&mut app);
 
         // A run of the approved button asks once more, for the exact command.
         let run = || vec![call(json!({ "operation": "run", "id": saved.artifact.id, "action": "mark" }))];
