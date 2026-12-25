@@ -1060,7 +1060,7 @@ async fn c8_sigterm_ignoring_grandchild_killed_by_delayed_sigkill_and_failed_ins
     std::fs::write(
         &script_sigterm,
         format!(
-            "#!/bin/sh\n/bin/sh -c 'trap \"\" TERM; sleep 60' &\ngc=$!\nprintf \"%s\\n\" \"$gc\" > \"{}\"\ntrap 'exit 0' TERM\nwhile true; do sleep 1; done\n",
+            "#!/bin/sh\n/bin/sh -c 'trap \"\" TERM; sleep 60' &\ngc=$!\nprintf \"%s\\n\" \"$gc\" > \"{}\"\ntrap 'exit 0' TERM\nwhile [ -e \"$0\" ]; do sleep 1; done\n",
             pid_file.display()
         ),
     )

@@ -252,7 +252,7 @@ fn a_job_that_ignores_the_polite_stop_is_forced_after_the_grace_period() {
     let dir = tempfile::tempdir().unwrap();
     let (jobs, _) = harness(dir.path());
     let jobs = jobs.with_stop_grace(Duration::from_millis(200));
-    let job = start(&jobs, dir.path(), "trap '' TERM; echo ready; while true; do sleep 0.1; done");
+    let job = start(&jobs, dir.path(), "trap '' TERM; echo ready; while [ -d \"$PWD\" ]; do sleep 0.1; done");
     eventually("the trap to be set", || output(&jobs, &job.id).contains("ready"));
     let clock = SystemClock::new();
     let began = clock.monotonic();
@@ -295,7 +295,7 @@ fn a_job_whose_output_passes_the_size_limit_is_stopped_and_the_chat_hears_why() 
     let dir = tempfile::tempdir().unwrap();
     let (jobs, ended) = harness(dir.path());
     let jobs = jobs.with_max_log_bytes(64 * 1024);
-    start(&jobs, dir.path(), "while true; do echo 0123456789012345678901234567890123456789; done");
+    start(&jobs, dir.path(), "while [ -d \"$PWD\" ]; do echo 0123456789012345678901234567890123456789; done");
     eventually("the output limit to stop the job", || ended.lock().unwrap().len() == 1);
     let (view, tail) = ended.lock().unwrap()[0].clone();
     assert_eq!(view.state, JobState::Stopped);

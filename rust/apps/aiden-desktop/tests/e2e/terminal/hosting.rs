@@ -192,7 +192,7 @@ fn a_tab_that_ends_under_its_close_question_takes_the_question_along() {
     let mut app = hosted();
     open_terminal(&mut app);
     app.h.focus(TERMINAL_INPUT_KEY);
-    app.type_text("while [ ! -e go ]; do sleep 0.2; done; exit");
+    app.type_text("while [ ! -e go ] && [ -d \"$PWD\" ]; do sleep 0.2; done; exit");
     app.press("Enter");
     app.wait_until("the program", |a| a.state().terminal.panes[0].foreground_command().is_some());
     let pane = app.state().terminal.panes[0].id;
