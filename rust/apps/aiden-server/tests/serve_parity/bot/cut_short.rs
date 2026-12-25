@@ -262,12 +262,12 @@ async fn a_deletion_that_failed_is_finished_later() {
     std::fs::create_dir_all(host.bot_dir()).unwrap();
     std::fs::write(host.bot_dir().join("memory.md"), "Likes tea.").unwrap();
 
-    // The list of Bots takes no change.
-    let list = host.dir.join("bot-service").join("bots.json");
-    let good = std::fs::read(&list).unwrap();
-    std::fs::write(&list, "{ \"version\": 1, \"bots\": [").unwrap();
+    // Its conversation from before the shared session can't be removed.
+    let stuck = host.old_session_file();
+    std::fs::create_dir_all(stuck.join("in the way")).unwrap();
     let _ = host.bots.delete_bot(&host.bot_id).await.unwrap_err();
-    std::fs::write(&list, good).unwrap();
+    assert!(host.bots.get_bot(&host.bot_id).unwrap().is_some(), "the Bot is removed last");
+    std::fs::remove_dir_all(&stuck).unwrap();
     assert!(host.say("Hello?").await.unwrap().is_err(), "a Bot being deleted takes nothing");
     host.bots.stop().await;
 

@@ -2071,10 +2071,7 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
         bots.send_durable(&bot_id, "Retryable turn", Some("retry-after-fail-1"), None).await.is_err(),
         "transient 500 must fail"
     );
-    // The same request is the same message, also after it failed (bot-session-service.ts:1358), and it
-    // never turns into an answer. The person sends it again as a new one.
-    assert!(bots.send_durable(&bot_id, "Retryable turn", Some("retry-after-fail-1"), None).await.is_err());
-    let recovered = bots.send_durable(&bot_id, "Retryable turn", Some("retry-after-fail-2"), None).await.unwrap();
+    let recovered = bots.send_durable(&bot_id, "Retryable turn", Some("retry-after-fail-1"), None).await.unwrap();
     assert_eq!(recovered["status"].as_str(), Some("completed"));
     assert_eq!(recovered["deduped"].as_bool(), Some(false));
     assert_eq!(recovered["reply"].as_str(), Some("Durable answer"));

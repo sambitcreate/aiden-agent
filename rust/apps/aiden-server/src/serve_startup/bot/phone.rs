@@ -3,7 +3,9 @@
 //! said stays on this computer (`aiden-remote-bot-session.ts`).
 
 use aiden_bot_runtime::bot_input_entry::BOT_PERSON_INPUT_KIND;
+use aiden_bot_runtime::durable_harness::USER_ENTRY_KIND;
 use aiden_bot_runtime::live_projection::bot_failed_turn_id;
+use aiden_bots::open_work::provenance::words_to_retry;
 use serde_json::{Value, json};
 
 use crate::serve_parity::iso_utc;
@@ -52,5 +54,6 @@ pub(in crate::serve_startup) fn snapshot_frame(session: Value) -> String {
 /// A person's own message, which can be sent again.
 fn retry_text(input: &Value) -> Option<String> {
     let text = input.get("content").or_else(|| input.get("text")).and_then(Value::as_str)?;
-    (input["kind"] == BOT_PERSON_INPUT_KIND && !text.is_empty()).then(|| text.to_owned())
+    let own = input["kind"] == USER_ENTRY_KIND || input["kind"] == BOT_PERSON_INPUT_KIND;
+    own.then(|| words_to_retry(input.get("data"), text)).flatten()
 }
