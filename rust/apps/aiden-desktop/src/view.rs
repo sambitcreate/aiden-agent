@@ -1303,7 +1303,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         root = root.child(layer(d));
     }
     // Files' "Discard unsaved edits?" before another file opens.
-    if let Some(d) = crate::workspace_file_open::dialog(s) {
+    if let Some(d) = crate::environment_ui::file_open::dialog(s) {
         root = root.child(layer(d));
     }
     // The sidebar's Remove “name” confirmation.

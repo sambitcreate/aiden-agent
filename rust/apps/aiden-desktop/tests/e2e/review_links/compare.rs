@@ -176,9 +176,10 @@ fn a_failed_refresh_keeps_the_last_comparison() {
     assert_eq!(listed_files(&app), ["feature.txt"]);
     assert!(!app.has_text("Branch refresh failed. Showing the last local branch list."));
 
-    // Git cannot list the branches at all, once the list it keeps for a second is old.
-    app.advance_clock(1_500);
+    // Git cannot list the branches at all. The service keeps a list for a second, and the app reads
+    // one by itself now and then, so the wait comes after the break.
     std::fs::write(dir.join(".git/packed-refs"), "not a ref\n").expect("break the refs");
+    app.advance_clock(1_500);
     app.click_button("Refresh branch comparison");
     app.wait_until("the branch warning", |a| a.has_text("Branch refresh failed. Showing the last local branch list."));
     assert_eq!(listed_files(&app), ["feature.txt"]);

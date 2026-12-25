@@ -10,6 +10,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub mod file_open;
+
 use aiden_icons::lucide;
 use aiden_json::{Object, Value};
 use aiden_shell::host::{GitInfo, TopBarToolTab, TopBarTools, WorkspaceChipAction, WorkspaceChipMenuInfo};
