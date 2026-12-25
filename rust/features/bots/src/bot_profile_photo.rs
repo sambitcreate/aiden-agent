@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize};
 use crate::Look;
 use crate::bot_avatar::{BotAvatarProps, BotAvatarSize, PhotoLoading, bot_avatar};
 use crate::bot_create_flow::{BotDefinition, LookChange, bot_look_picker, user_facing_error_message};
-use crate::live_guard::live_guard_you;
 use crate::sprite::{BotAvatar as BotAvatarRecipe, DEFAULT_BOT_AVATAR};
+use aiden_ui::live_guard::live_guard_you;
 
 // ---------------------------------------------------------------------------
 // Canonical photo / upload types

@@ -1,8 +1,8 @@
 //! port-of: renderer/components/bots/bot-issue-card.test.tsx
 
-use aiden_feature_bots::bot_issue_card::{
-    BOT_DISMISSED_UNKNOWN_COST_HINT, BotIssue, BotIssueAction, BotIssueCardHost, BotIssueKind, BotIssueSettingsSection,
-    bot_issue_card,
+use aiden_feature_bots_pages::issue_card::bot_issue_card::{
+    BOT_DISMISSED_UNKNOWN_COST_HINT, BotIssue, BotIssueAction, BotIssueAnswer, BotIssueCard, BotIssueKind,
+    BotIssueSettingsSection, bot_issue_card,
 };
 use aiden_rune_test::Harness;
 use rune::{Cx, El};
@@ -22,47 +22,29 @@ impl IssueHost {
     }
 }
 
-impl BotIssueCardHost for IssueHost {
-    fn issue(&self) -> &BotIssue {
-        &self.issue
-    }
-    fn issue_busy(&self) -> Option<&str> {
-        self.busy.as_deref()
-    }
-    fn set_issue_busy(&mut self, busy: Option<String>) {
-        self.busy = busy;
-    }
-    fn issue_act(&mut self, action: &BotIssueAction) -> Result<(), String> {
-        self.actions.push(action.clone());
-        Ok(())
-    }
-    fn issue_in_chat(&self) -> bool {
-        self.in_chat
-    }
-    fn issue_can_resume_run(&self) -> bool {
-        self.can_resume
-    }
-    fn issue_resume_run(&mut self) -> Result<(), String> {
-        self.resumed += 1;
-        Ok(())
-    }
-}
-
-fn view(host: &IssueHost, cx: &mut Cx<IssueHost>) -> El {
-    bot_issue_card(host, cx)
+fn view(host: &IssueHost, _: &mut Cx<IssueHost>) -> El {
+    let (p, t, _) = crate::kit();
+    let card = BotIssueCard {
+        key: "issue",
+        issue: &host.issue,
+        busy: host.busy.as_deref(),
+        in_chat: host.in_chat,
+        can_resume_run: host.can_resume,
+    };
+    let answer = |s: &mut IssueHost, answer| match answer {
+        BotIssueAnswer::Act(action) => s.actions.push(action),
+        BotIssueAnswer::ResumeRun => s.resumed += 1,
+    };
+    bot_issue_card(&card, answer, &p, &t)
 }
 
 fn sample_issue() -> BotIssue {
     BotIssue {
-        id: "5f0c1a2e-7b3d-4e9a-8c61-0d2e3f4a5b6c".to_owned(),
-        bot_id: "bot:ada".to_owned(),
         kind: BotIssueKind::RoutineFailed,
         dedupe_key: "routine:r1:failed".to_owned(),
         title: "Ada couldn’t finish your morning briefing".to_owned(),
         body: "The model was unavailable, so nothing ran.".to_owned(),
-        routine_id: Some("r1".to_owned()),
         actions: vec![BotIssueAction::KeepWaiting, BotIssueAction::StopRun],
-        created_at: 1_000,
     }
 }
 
@@ -144,6 +126,7 @@ fn an_access_issue_has_a_not_now_exit_that_sends_only_dismissal() {
     assert_eq!(h.state().actions, vec![BotIssueAction::DismissAccess]);
 }
 
+/// rust-only (a main v0.74 title): in-chat execution-cost cards replace the no-op Open chat button with Resume when interrupted or a hint when dismissed
 #[test]
 fn in_chat_execution_cost_cards_replace_open_chat_with_resume_or_dismissed_hint() {
     let mut cost_issue = sample_issue();

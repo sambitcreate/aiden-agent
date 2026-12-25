@@ -8,7 +8,10 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use aiden_core::{Clock, SystemClock};
-use aiden_tools::bounded_shell::{BoundedShellOptions, BoundedShellResult, run_bounded_shell_command};
+use aiden_tools::bounded_shell::{
+    BoundedShellHooks, BoundedShellOptions, BoundedShellResult, ShellOutputStream, run_bounded_shell_command,
+    run_bounded_shell_command_with,
+};
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
 fn options(command: &str) -> BoundedShellOptions {
@@ -113,6 +116,34 @@ fn the_deadline_still_stops_a_command_that_never_exits() {
     let result = run(&opts);
     assert!(result.timed_out);
     assert!(clock.monotonic() - started < Duration::from_secs(5));
+}
+
+// rust-only: main's "onChunk streams UTF-8 decoded stdout and stderr before process exit"
+#[test]
+fn chunks_are_whole_characters_and_arrive_before_the_command_ends() {
+    // The command ends only once the first line was seen, so it cannot arrive after the end.
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = options(
+        "printf '\\360\\237'; sleep 0.06; printf '\\232\\200\\n'; echo err-line >&2; \
+         while [ ! -e seen ]; do sleep 0.01; done; echo second",
+    );
+    options.cwd = dir.path().to_owned();
+    let chunks = std::cell::RefCell::new(Vec::new());
+    let on_chunk = |stream: ShellOutputStream, text: &str| {
+        chunks.borrow_mut().push((stream, text.to_owned()));
+        if text.contains('\n') && stream == ShellOutputStream::Stdout {
+            std::fs::write(dir.path().join("seen"), "").unwrap();
+        }
+    };
+    let hooks = BoundedShellHooks { on_chunk: Some(&on_chunk), ..BoundedShellHooks::default() };
+    let (result, _) = run_bounded_shell_command_with(&options, hooks).unwrap();
+    assert!(!result.timed_out);
+    assert_eq!((result.exit_code, result.stdout.as_str()), (Some(0), "\u{1F680}\nsecond\n"));
+    let of = |stream| -> String {
+        chunks.borrow().iter().filter(|(from, _)| *from == stream).map(|(_, text)| text.as_str()).collect()
+    };
+    assert_eq!(of(ShellOutputStream::Stdout), "\u{1F680}\nsecond\n");
+    assert_eq!(of(ShellOutputStream::Stderr), "err-line\n");
 }
 
 /// rust: a process that left the group (setsid) and still holds the output does not hold the

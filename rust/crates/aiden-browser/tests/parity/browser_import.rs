@@ -7,6 +7,7 @@ use aes::Aes128;
 use aiden_browser::import::{
     BrowserImportSource, ImportEngine, browser_cookie_scope, browser_import_sources, decrypt_browser_cookie,
     firefox_cookie_expiry, firefox_cookie_same_site, parse_safari_cookies, read_browser_cookie_database,
+    running_browsers_in,
 };
 use cbc::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use sha2::{Digest, Sha256};
@@ -247,4 +248,35 @@ fn macos_browser_discovery_keeps_application_support_regardless_of_linux_overrid
         &no_running_browsers(),
     );
     assert_eq!(paths(&sources), [expected]);
+}
+
+/// rust-only (a main v0.74 title): Linux discovers upstream Chromium alongside Chrome and tracks Chromium running state
+#[test]
+fn linux_discovers_upstream_chromium_alongside_chrome_and_tracks_chromium_running_state() {
+    let p = Profiles::new();
+    let chrome = p.add_profile(&p.chrome, "google-chrome");
+    let chromium = p.add_profile(&p.xdg, "chromium");
+    p.add_profile(&p.chrome, "chromium");
+    let running = running_browsers_in("/usr/lib/chromium/chromium\n/usr/bin/bash\n");
+    let sources = browser_import_sources(
+        "linux",
+        &p.home,
+        &env(&[("XDG_CONFIG_HOME", &p.xdg), ("CHROME_CONFIG_HOME", &p.chrome)]),
+        &running,
+    );
+    let found: Vec<_> = sources.into_iter().map(|source| (source.browser, source.path, source.running)).collect();
+    assert_eq!(found, [("Chrome".to_owned(), chrome, false), ("Chromium".to_owned(), chromium, true)]);
+}
+
+/// rust-only (a main v0.74 title): Linux default ~/.config/chromium and macOS Chromium profiles are discovered
+#[test]
+fn linux_default_config_chromium_and_macos_chromium_profiles_are_discovered() {
+    let p = Profiles::new();
+    let on_linux = p.add_profile(&p.home.join(".config"), "chromium");
+    let on_a_mac = p.add_profile(&p.home.join("Library/Application Support"), "Chromium");
+    for (platform, expected) in [("linux", on_linux), ("darwin", on_a_mac)] {
+        let sources = browser_import_sources(platform, &p.home, &HashMap::new(), &no_running_browsers());
+        let found: Vec<_> = sources.into_iter().map(|source| (source.browser, source.path)).collect();
+        assert_eq!(found, [("Chromium".to_owned(), expected)]);
+    }
 }

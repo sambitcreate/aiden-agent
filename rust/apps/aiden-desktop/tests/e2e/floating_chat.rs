@@ -3,7 +3,7 @@
 use aiden_desktop::quick_chat::state::QuickChatAttachment;
 use aiden_desktop::quick_chat::view::{
     ATTACH_DIALOG_KEY, ATTACH_WORKSPACE_BTN_KEY, ATTACHED_WORKSPACE_KEY, EXPAND_MODAL_KEY, INPUT_KEY, MINI_MODAL_KEY,
-    SEND_BTN_KEY, STARTER_BAR_KEY, STATUS_PILL_KEY, STOP_BTN_KEY, TARGET_CHIP_KEY,
+    SEND_BTN_KEY, STARTER_BAR_KEY, STARTER_CARD_KEY, STATUS_PILL_KEY, STOP_BTN_KEY, TARGET_CHIP_KEY,
 };
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, E2E_WORKSPACE_ID, Options};
 use aiden_keymap::CommandId;
@@ -449,6 +449,64 @@ fn open_qc_model_popover(app: &mut AppHarness) {
             )
     });
     app.pump();
+}
+
+/// port-of: main/windows/quick-chat-window-core.test.ts, renderer/quick-chat/floating-chat-app.test.tsx
+/// rust-only (a main v0.74 title): compact stage removes the transparent shadow gutter on Wayland tiling compositors
+#[test]
+fn e2e_quick_chat_card_is_the_whole_window_on_a_tiling_wayland_desktop() {
+    let open_on = |desktop: &str| {
+        let mut app = AppHarness::launch(
+            Options::default()
+                .with_platform(aiden_core::Platform::Linux)
+                .with_env("XDG_SESSION_TYPE", "wayland")
+                .with_env("XDG_CURRENT_DESKTOP", desktop),
+        );
+        app.finish_lm_studio_onboarding();
+        open_quick_chat(&mut app);
+        // The window takes its size on the next frame.
+        app.pump();
+        app
+    };
+    let window = |app: &AppHarness| app.quick_chat.state().bounds.map(|b| (b.width, b.height));
+
+    // Elsewhere the card keeps a transparent gutter for its shadow.
+    let gnome = open_on("GNOME");
+    let starter = QUICK_CHAT_STAGE_SIZES_STARTER;
+    assert_eq!(window(&gnome), Some((starter.width, starter.height)));
+    let card = qc_rect(&gnome, STARTER_CARD_KEY);
+    assert_eq!((card[0], card[2]), (56.0, 512.0));
+    assert!(card[1] > 0.0 && card[1] + card[3] < starter.height as f32, "{card:?}");
+    drop(gnome);
+
+    let mut app = open_on("Hyprland");
+    assert_eq!(window(&app), Some((512, 132)));
+    assert_eq!(qc_rect(&app, STARTER_CARD_KEY), [0.0, 0.0, 512.0, 132.0]);
+
+    assert!(app.quick_chat.click(TARGET_CHIP_KEY));
+    app.pump();
+    app.pump();
+    assert_eq!(window(&app), Some((512, 492)));
+    assert_eq!(qc_rect(&app, STARTER_CARD_KEY), [0.0, 360.0, 512.0, 132.0], "the card keeps its size");
+    snap(&mut app, "quick-chat-compact-popover");
+    assert!(app.quick_chat.click(TARGET_CHIP_KEY));
+    app.pump();
+    app.pump();
+
+    fill_and_enter(&mut app, "Hello from Hyprland");
+    snap(&mut app, "quick-chat-compact-starter");
+    app.wait_until("the conversation", |app| app.quick_chat.by_key(MINI_MODAL_KEY).is_some());
+    app.wait_until("the answer", |app| qc_text(app).contains(E2E_ASSISTANT_RESPONSE));
+    snap(&mut app, "quick-chat-compact-modal");
+    app.pump();
+    assert_eq!(qc_rect(&app, MINI_MODAL_KEY), [0.0, 0.0, 460.0, 592.0]);
+}
+
+/// Offscreen screenshot of the Quick Chat window for review when `AIDEN_SNAP_DIR` is set.
+fn snap(app: &mut AppHarness, name: &str) {
+    if let Some(dir) = crate::snap_env("AIDEN_SNAP_DIR") {
+        drop(app.quick_chat.snap_to(std::path::Path::new(&dir).join(format!("{name}.png"))));
+    }
 }
 
 fn qc_rect(app: &AppHarness, key: &str) -> [f32; 4] {

@@ -1157,6 +1157,7 @@ fn bots_home_index_view(s: &App, look: &aiden_feature_bots::Look) -> El {
                     .size(Size::Small)
                     .variant(Variant::Filled)
                     .on_press(|app: &mut App, _| {
+                        app.services.bots.retry_startup();
                         app.bots_ui.sidebar.load_bots();
                         app.sync();
                     })
@@ -7988,6 +7989,7 @@ mod tests {
             "shared PresetSetupState opens for OAuth preset"
         );
         assert!(h.by_role("dialog", "Set up Linear").is_some(), "shared PresetSetupDialog mounted at root");
+        assert!(h.state().modal_open(), "commands wait for it outside Settings too");
         assert!(
             h.by_role("button", "Sign in with Linear").is_some() || h.by_role("button", "Connect").is_some(),
             "shared OAuth sign-in action rendered in dialog"
@@ -7996,6 +7998,7 @@ mod tests {
         h.click_node(&cancel);
         h.settle();
         assert!(h.state().settings_ui.mcp.setup.is_none());
+        assert!(!h.state().modal_open());
 
         // Composio apps ("gmail", "slack") resolve to the Composio preset via `setup_entry`.
         for plugin_id in ["gmail", "slack"] {

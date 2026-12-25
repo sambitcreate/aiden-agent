@@ -14,6 +14,7 @@ use aiden_bots::open_work::provenance::words_to_retry;
 use aiden_bots::plans::model::{BotPlanStatus, BotPlanView};
 use aiden_bots::routine_proposals::{
     BOT_ROUTINE_PROPOSAL_ENTRY_KIND, BOT_ROUTINE_PROPOSAL_STATUS_ENTRY_KIND, BotRoutineProposalEntryData,
+    read_stored_card,
 };
 use aiden_bots::scheduled_routines::{BOT_ROUTINE_SILENT_TOKEN, bot_routine_prompt_of};
 use aiden_bots::settings_changes::model::{
@@ -1518,7 +1519,8 @@ fn memory_text_of(args: &Value) -> String {
 }
 
 fn routine_proposal_of(value: Option<&Value>) -> Option<BotRoutineProposalEntryData> {
-    let obj = value?.as_object()?;
+    let card = read_stored_card(value?)?;
+    let obj = card.as_object()?;
     for key in ["proposalId", "name", "prompt", "label"] {
         obj.get(key)?.as_str()?;
     }
@@ -1536,7 +1538,7 @@ fn routine_proposal_of(value: Option<&Value>) -> Option<BotRoutineProposalEntryD
     if has_trigger && (obj.contains_key("schedule") || obj.contains_key("timezone")) {
         return None;
     }
-    serde_json::from_value(value?.clone()).ok()
+    serde_json::from_value(card).ok()
 }
 
 fn routine_proposal_status_of(value: Option<&Value>) -> Option<BotRoutineProposalStatusEntryData> {

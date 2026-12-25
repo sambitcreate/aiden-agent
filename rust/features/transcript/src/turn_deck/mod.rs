@@ -40,7 +40,7 @@ use rune::{
     El, Key, KeyEvent, LiveRegion, ScrollPos, ScrollSpec, Transition, Tx, WheelEvent, col, el, icon, row, text,
 };
 
-use crate::activity_feed;
+use crate::activity_feed::{self, FeedSlots};
 use crate::attachments;
 use crate::bubble;
 use crate::callouts;
@@ -102,6 +102,18 @@ pub struct TurnDeckUi {
     pub outcome_shelf_expanded: BTreeSet<String>,
     /// Scrubber dot currently hovered or focused (displays peek tooltip).
     pub hovered_dot: Option<usize>,
+}
+
+const TRACE_FEED_SUFFIX: &str = "-trace-activity";
+
+/// The activity feed in card `card_id`'s work trace.
+pub(crate) fn trace_feed_key(card_id: &str) -> String {
+    format!("{card_id}{TRACE_FEED_SUFFIX}")
+}
+
+/// Whether `key` belongs to a work trace's activity feed.
+pub(crate) fn is_trace_key(key: &str) -> bool {
+    key.contains(TRACE_FEED_SUFFIX)
 }
 
 impl TurnDeckUi {
@@ -685,9 +697,12 @@ fn work_trace_popover<H: TranscriptHost + 'static>(
     if let Some(tl) = timeline
         && has_steps
     {
-        let feed_key = format!("{card_id}-trace-activity");
+        let feed_key = trace_feed_key(card_id);
         if let Some(model) = activity_feed::FeedModel::new(Some(tl), WorkDetailsMode::Verbose, true, Some(true)) {
-            body = body.child(activity_feed::view::<H>(&feed_key, &model, host.window_hidden(), theme));
+            let slots =
+                FeedSlots { command_outputs: Some(&host.transcript_ui().command_outputs), ..FeedSlots::default() };
+            body =
+                body.child(activity_feed::view_with_slots::<H>(&feed_key, &model, host.window_hidden(), theme, &slots));
         }
     }
 

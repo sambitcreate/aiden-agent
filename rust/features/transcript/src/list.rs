@@ -31,7 +31,7 @@ use aiden_transcript_core::activity::{
     AgentActivity, live_presentation_activity_visibility, resolve_visible_agent_activity,
 };
 
-use crate::activity_feed::{self, FeedModel};
+use crate::activity_feed::{self, FeedModel, FeedSlots};
 use crate::bubble::{self, ForkOffer};
 use crate::callouts;
 use crate::follow::ScrollPadding;
@@ -417,7 +417,9 @@ fn reply_view<H: TranscriptHost + 'static>(
         let choice = ui.activity_choice.get(&key).copied();
         FeedModel::new(timeline, snap.work_details, retain, choice).map(|m| {
             let lives = (m.disclosure && m.open).then(|| ui.sticky_lives_for(&key));
-            activity_feed::view_with_find_and_sticky::<H>(&key, &m, paused, theme, find, sticky_top, lives.as_ref())
+            let command_outputs = Some(&ui.command_outputs);
+            let slots = FeedSlots { find, sticky_top, sticky_lives: lives.as_ref(), command_outputs };
+            activity_feed::view_with_slots::<H>(&key, &m, paused, theme, &slots)
         })
     };
     let reasoning_row = |key: String, content: &str, active: bool, label: &str| -> El {
@@ -1704,7 +1706,8 @@ pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, mut tx: Option<&m
         || !ui.sticky_sections.is_empty()
         || !ui.sticky_lives.borrow().is_empty()
         || !ui.reveal.is_empty()
-        || !ui.code_previews.is_empty();
+        || !ui.code_previews.is_empty()
+        || !ui.command_outputs.is_empty();
     if has_retained {
         let present: Vec<String> = plan.rows.iter().map(|r| format!("{}-", r.key())).collect();
         let keep = |k: &String| present.iter().any(|p| k.starts_with(p.as_str()));
@@ -1714,6 +1717,7 @@ pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, mut tx: Option<&m
         ui.sticky_lives.borrow_mut().retain(|k, _| keep(k));
         ui.reveal.retain(|k, _| keep(k));
         ui.code_previews.retain(|(k, _)| keep(k));
+        ui.retain_command_outputs(keep);
     }
     // A gate no longer fed by a live stream keeps its released text but has nothing left to
     // time: a stale wake here would wake an idle window every frame.

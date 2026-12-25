@@ -126,6 +126,7 @@ impl GoalsState {
             &env.env_snapshot,
             &goals,
             kept_checks,
+            env.redirect.is_none(),
         );
         let follow_through = crate::follow_through::DesktopFollowThrough::new(
             Arc::clone(&services.background_jobs),

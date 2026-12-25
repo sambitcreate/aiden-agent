@@ -143,6 +143,31 @@ fn leaving_the_page_while_the_debounce_is_still_scheduled_flushes_the_pending_sa
     assert_eq!(h.state().appearance_saves.len(), 1, "leaving must not write the same edit twice");
 }
 
+/// A save that failed belongs to its page: leaving forgets it, and no later page tries it again or
+/// says that something still waits (which refuses appearance changes from the chat).
+#[test]
+fn a_failed_save_ends_with_the_page() {
+    let mut h = crate::mount_shell(FakeSettingsHost::new(SettingsSection::Appearance));
+    h.update(|s, _| s.fail_appearance_save = Some("The disk is full.".to_owned()));
+    assert!(h.click(&radio_key_of(THEME_GROUP_KEY, "slate")));
+    h.update(|s, _| {
+        s.now += appearance::SAVE_DEBOUNCE_MS;
+        appearance::tick(s);
+    });
+    let ui = &h.state().ui.appearance;
+    assert!(ui.save_error.is_some() && ui.pending_save.is_some(), "the page offers Retry");
+
+    // The disk has room again; only Retry may write the edit now.
+    h.update(|s, _| s.fail_appearance_save = None);
+    for section in [SettingsSection::Memory, SettingsSection::Appearance, SettingsSection::Memory] {
+        h.update(|s, tx| aiden_feature_settings::shell::open_section(s, section, tx));
+        h.settle();
+    }
+    let ui = &h.state().ui.appearance;
+    assert_eq!((&ui.save_error, &ui.pending_save), (&None, &None));
+    assert!(h.state().appearance_saves.is_empty());
+}
+
 /// A `RadioGroup` calls `onValueChange` on a change only: the card already chosen changes and saves
 /// nothing.
 #[test]

@@ -1718,7 +1718,8 @@ fn proposal_of(data: Option<&SjValue>) -> Option<SjValue> {
     let trigger = data.get("trigger").is_some_and(SjValue::is_object);
     let schedule =
         data.get("schedule").is_some_and(SjValue::is_object) && data.get("timezone").is_some_and(SjValue::is_string);
-    if trigger == schedule {
+    // A card that changes a routine shows what the routine does now, which the contract has no field for.
+    if trigger == schedule || data.get("change").is_some() {
         return None;
     }
     if trigger

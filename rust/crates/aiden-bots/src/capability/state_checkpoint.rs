@@ -450,12 +450,12 @@ impl CheckpointInner {
         let root = private_root(&(self.options.root)()?)?;
         let consumed_proof =
             self.consumed_marker_proof.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        let stored_anchor = self.options.anchor.load().map_err(|e| CapabilityError::Unavailable(e.message))?;
+        let stored_anchor = self.options.anchor.load().map_err(CapabilityError::from)?;
         let initial_marker = match &consumed_proof {
-            None => self.options.bootstrap_marker.load().map_err(|e| CapabilityError::Unavailable(e.message))?,
+            None => self.options.bootstrap_marker.load().map_err(CapabilityError::from)?,
             Some(proof) => {
                 if stored_anchor.is_none() {
-                    self.options.bootstrap_marker.load().map_err(|e| CapabilityError::Unavailable(e.message))?
+                    self.options.bootstrap_marker.load().map_err(CapabilityError::from)?
                 } else {
                     Some(BotCapabilityBootstrapMarkerState {
                         phase: BootstrapMarkerPhase::Consumed,
@@ -498,22 +498,16 @@ impl CheckpointInner {
                 key_proof: key_proof.clone(),
             };
             if initial_marker.is_none() {
-                self.options
-                    .bootstrap_marker
-                    .store(&pending_marker, None)
-                    .map_err(|e| CapabilityError::Unavailable(e.message))?;
+                self.options.bootstrap_marker.store(&pending_marker, None).map_err(CapabilityError::from)?;
             }
             let head = committed_for(state, &key)?;
             let anchor_value = head.signed_json();
-            self.options.anchor.store(&anchor_value, None).map_err(|e| CapabilityError::Unavailable(e.message))?;
+            self.options.anchor.store(&anchor_value, None).map_err(CapabilityError::from)?;
             let consumed = BotCapabilityBootstrapMarkerState {
                 phase: BootstrapMarkerPhase::Consumed,
                 key_proof: key_proof.clone(),
             };
-            self.options
-                .bootstrap_marker
-                .store(&consumed, Some(&pending_marker))
-                .map_err(|e| CapabilityError::Unavailable(e.message))?;
+            self.options.bootstrap_marker.store(&consumed, Some(&pending_marker)).map_err(CapabilityError::from)?;
             self.write(&root, &head)?;
             *self.consumed_marker_proof.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key_proof);
             return Ok(ReconcileResult { root, key, anchor_value });
@@ -545,26 +539,17 @@ impl CheckpointInner {
         let pending_marker =
             BotCapabilityBootstrapMarkerState { phase: BootstrapMarkerPhase::Pending, key_proof: key_proof.clone() };
         if initial_marker.is_none() {
-            self.options
-                .bootstrap_marker
-                .store(&pending_marker, None)
-                .map_err(|e| CapabilityError::Unavailable(e.message))?;
+            self.options.bootstrap_marker.store(&pending_marker, None).map_err(CapabilityError::from)?;
         }
         if publish_anchor {
-            self.options
-                .anchor
-                .store(&anchor_value, Some(&stored_anchor_value))
-                .map_err(|e| CapabilityError::Unavailable(e.message))?;
+            self.options.anchor.store(&anchor_value, Some(&stored_anchor_value)).map_err(CapabilityError::from)?;
         }
         if !initial_marker.as_ref().is_some_and(|marker| marker.phase == BootstrapMarkerPhase::Consumed) {
             let consumed = BotCapabilityBootstrapMarkerState {
                 phase: BootstrapMarkerPhase::Consumed,
                 key_proof: key_proof.clone(),
             };
-            self.options
-                .bootstrap_marker
-                .store(&consumed, Some(&pending_marker))
-                .map_err(|e| CapabilityError::Unavailable(e.message))?;
+            self.options.bootstrap_marker.store(&consumed, Some(&pending_marker)).map_err(CapabilityError::from)?;
         }
         let head_matches_existing = match &existing {
             Some(StateHead::Committed { sequence, digest, .. }) => match &head {
@@ -623,10 +608,7 @@ impl BotCapabilityStateCheckpoint for CheckpointInner {
             let result = publish()?;
             let committed = committed_for(next, &current.key)?;
             let anchor_value = committed.signed_json();
-            self.options
-                .anchor
-                .store(&anchor_value, Some(&current.anchor_value))
-                .map_err(|e| CapabilityError::Unavailable(e.message))?;
+            self.options.anchor.store(&anchor_value, Some(&current.anchor_value)).map_err(CapabilityError::from)?;
             self.write(&current.root, &committed)?;
             Ok(result)
         })();

@@ -230,6 +230,11 @@ fn assert_no_real_keychain_checkpoint(app: &AppHarness) {
 }
 
 fn seed_app_bot(app: &AppHarness, id: &str, name: &str) {
+    create_app_bot(app, id, BotCreateInput::new(name, format!("You are {name}.")));
+}
+
+/// Creates a Bot with its saved access, without which the Bots do not start again after a relaunch.
+pub(super) fn create_app_bot(app: &AppHarness, id: &str, bot: BotCreateInput) {
     app.state().services.bots.runtime.app_service.initialize().expect("initialize Bot application service");
     app.state()
         .services
@@ -239,7 +244,7 @@ fn seed_app_bot(app: &AppHarness, id: &str, name: &str) {
         .create_bot(aiden_bots::application_service::CreateBotApplicationInput {
             audience_id: "desktop:local".to_owned(),
             bot_id: Some(id.to_owned()),
-            bot: BotCreateInput::new(name, format!("You are {name}.")),
+            bot,
             access: None,
             grant_full_web_search: false,
             preset_id: None,

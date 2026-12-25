@@ -226,6 +226,45 @@ pub(crate) fn lexer_for_grammar(grammar: &'static str) -> Option<&'static str> {
 const LITERALS: [&str; 12] =
     ["true", "false", "null", "nil", "None", "True", "False", "undefined", "NULL", "TRUE", "FALSE", "nullptr"];
 
+/// The macros highlight.js's Rust grammar lists as `built_in` (`languages/rust.js`, `BUILTINS`).
+const RUST_BUILT_IN_MACROS: [&str; 35] = [
+    "assert",
+    "assert_eq",
+    "bitflags",
+    "bytes",
+    "cfg",
+    "col",
+    "concat",
+    "concat_idents",
+    "debug_assert",
+    "debug_assert_eq",
+    "env",
+    "eprintln",
+    "panic",
+    "file",
+    "format",
+    "format_args",
+    "include_bytes",
+    "include_str",
+    "line",
+    "local_data_key",
+    "module_path",
+    "option_env",
+    "print",
+    "println",
+    "select",
+    "stringify",
+    "try",
+    "unimplemented",
+    "unreachable",
+    "vec",
+    "write",
+    "writeln",
+    "macro_rules",
+    "assert_ne",
+    "debug_assert_ne",
+];
+
 fn is_word(s: &str) -> bool {
     s.chars().any(|c| c.is_alphanumeric() || c == '_')
 }
@@ -244,6 +283,9 @@ pub(crate) fn map_syntax_token(grammar: &str, kind: Syntax, text: &str, tag: boo
         Syntax::Number if LITERALS.contains(&text) => Some(SyntaxToken::Keyword),
         Syntax::Number => Some(SyntaxToken::Number),
         Syntax::Function if shell => Some(SyntaxToken::Number),
+        Syntax::Function if grammar == "rust" && RUST_BUILT_IN_MACROS.contains(&text.trim_end_matches('!')) => {
+            Some(SyntaxToken::Number)
+        }
         Syntax::Function | Syntax::Heading => Some(SyntaxToken::Title),
         Syntax::Property if data => Some(SyntaxToken::String),
         Syntax::Attribute if grammar == "xml" => Some(SyntaxToken::String),

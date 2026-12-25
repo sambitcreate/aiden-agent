@@ -32,7 +32,7 @@ use rune::{MenuItem, PopupAnchor, PopupItem, PopupMenu, Shortcut, Tx};
 use crate::app::App;
 use crate::core::shortcut_registration::{
     DesiredGlobalShortcut, RegisteredGlobalShortcut, ShortcutReconcileResult, ShortcutRegistrationPort,
-    reconcile_global_shortcuts,
+    can_bind_portal_dictation_shortcut, exclude_portal_dictation_shortcut, reconcile_global_shortcuts,
 };
 use crate::core::shortcut_transaction::ShortcutTransactionQueue;
 
@@ -497,8 +497,13 @@ pub fn rune_shortcut(accelerator: &str) -> Option<Shortcut> {
 #[derive(Default)]
 pub struct Menu {
     handle: Option<rune::AppHandle<App>>,
-    /// Chords the OS holds now: accelerator -> Rune's registration id.
-    registered: BTreeMap<String, rune::ShortcutId>,
+    /// Chords the OS holds now, with Rune's registration ids (none in a headless run, which asks
+    /// no OS).
+    held: BTreeMap<String, Option<rune::ShortcutId>>,
+    /// Every registration the last reconcile left in place, by command.
+    registered: BTreeMap<CommandId, RegisteredGlobalShortcut<CommandId>>,
+    /// The dictation chord the last reconcile applied; changing it gives up the desktop's one.
+    dictation_binding: Option<String>,
     /// The last reconcile result's shape, for the snapshot and tests.
     shortcut_status: BTreeMap<CommandId, bool>,
     /// Set whenever the app applied the shortcut settings (startup, a settings reload).
@@ -532,7 +537,7 @@ impl Menu {
     /// Whether the OS holds `accelerator` (the snapshot's global shortcut status).
     #[must_use]
     pub fn is_registered(&self, accelerator: &str) -> bool {
-        self.registered.contains_key(accelerator)
+        self.held.contains_key(accelerator)
     }
 
     /// Every command whose global registration succeeded last.
@@ -551,6 +556,12 @@ impl Menu {
     #[must_use]
     pub fn recording_suspended(&self) -> bool {
         self.recording_suspended
+    }
+
+    /// The desktop agreed to hold `binding`. The next reconcile compares the saved chord with it:
+    /// the chord may have changed while the desktop asked.
+    pub(crate) fn desktop_holds(&mut self, binding: Option<String>) {
+        self.dictation_binding = binding;
     }
 }
 
@@ -653,11 +664,18 @@ fn claim_globals(s: &mut App, overrides: &KeybindingOverrides) {
 /// `reconcileGlobalShortcuts` over the app's Rune registrations, without the ones refused so far.
 fn reconcile_globals(s: &mut App, overrides: &KeybindingOverrides) -> ShortcutReconcileResult<CommandId> {
     let bindings = effective_bindings(overrides, None);
-    // `RuntimeProfile.globalShortcutsEnabled`: production, or development with
-    // `AIDEN_DEV_GLOBAL_SHORTCUTS=1` (`main/runtime-profile-core.ts`).
-    let globals_enabled = (!aiden_profile::is_development_runtime(&s.env.env_snapshot, !cfg!(debug_assertions))
-        || s.env.env_snapshot.get("AIDEN_DEV_GLOBAL_SHORTCUTS").map(str::trim) == Some("1"))
-        && !s.menu.recording_suspended;
+    let globals_enabled = global_shortcuts_enabled(s) && !s.menu.recording_suspended;
+    let dictation_binding = bindings.get(CommandId::DictationToggle).map(str::to_owned);
+    // The desktop portal's hold shortcut stands in for the dictation toggle until the toggle is
+    // turned off, rebound or recorded over.
+    let portal_active = s.dictation.linux_portal().active();
+    let release_portal = portal_active
+        && (!can_bind_portal_dictation_shortcut(
+            global_shortcuts_enabled(s),
+            dictation_binding.as_deref(),
+            s.menu.recording_suspended,
+        ) || dictation_binding != s.menu.dictation_binding);
+    let portal_holds = (portal_active && !release_portal) || s.dictation.hold_bind_pending > 0;
     let desired: Vec<DesiredGlobalShortcut<CommandId>> = COMMANDS
         .iter()
         .filter(|definition| definition.global)
@@ -677,33 +695,48 @@ fn reconcile_globals(s: &mut App, overrides: &KeybindingOverrides) -> ShortcutRe
             DesiredGlobalShortcut { command_id: definition.id, accelerator, handler: definition.id }
         })
         .collect();
-    let current: BTreeMap<CommandId, RegisteredGlobalShortcut<CommandId>> = s
-        .menu
-        .registered
-        .keys()
-        .filter_map(|accelerator| {
-            COMMANDS.iter().find(|definition| {
-                definition.global
-                    && bindings.get(definition.id).and_then(normalize_accelerator).as_deref()
-                        == Some(accelerator.as_str())
-            })
-        })
-        .map(|definition| {
-            let accelerator = bindings.get(definition.id).unwrap_or_default().to_owned();
-            (definition.id, RegisteredGlobalShortcut { command_id: definition.id, accelerator, handler: definition.id })
+    let desired = exclude_portal_dictation_shortcut(&desired, portal_holds);
+    let mut port = RuneShortcutPort { handle: s.menu.handle.clone(), platform: s.env.platform, held: &mut s.menu.held };
+    let result = reconcile_global_shortcuts(&mut port, &s.menu.registered, &desired);
+    s.menu.registered.clone_from(&result.registered);
+    if release_portal {
+        s.dictation.linux_portal().close();
+        crate::dictation::hold_portal::session_ended(s);
+    }
+    s.menu.dictation_binding = dictation_binding;
+    s.menu.shortcut_status = desired
+        .iter()
+        .map(|item| {
+            let held_by_desktop = item.command_id == CommandId::DictationToggle && s.dictation.linux_portal().active();
+            (item.command_id, held_by_desktop || result.registered.contains_key(&item.command_id))
         })
         .collect();
-    let mut port = RuneShortcutPort { handle: s.menu.handle.clone(), registered: &mut s.menu.registered };
-    let result = reconcile_global_shortcuts(&mut port, &current, &desired);
-    s.menu.shortcut_status =
-        desired.iter().map(|item| (item.command_id, result.registered.contains_key(&item.command_id))).collect();
+    crate::hosts::voice::refresh_hold_shortcut(s);
     result
+}
+
+/// `RuntimeProfile.globalShortcutsEnabled`: production, or development with
+/// `AIDEN_DEV_GLOBAL_SHORTCUTS=1` (`main/runtime-profile-core.ts`).
+fn global_shortcuts_enabled(s: &App) -> bool {
+    !aiden_profile::is_development_runtime(&s.env.env_snapshot, !cfg!(debug_assertions))
+        || s.env.env_snapshot.get("AIDEN_DEV_GLOBAL_SHORTCUTS").map(str::trim) == Some("1")
+}
+
+/// Whether the desktop portal may take the dictation shortcut now.
+#[must_use]
+pub fn can_bind_dictation_portal(s: &App) -> bool {
+    can_bind_portal_dictation_shortcut(
+        global_shortcuts_enabled(s),
+        s.bindings().get(CommandId::DictationToggle),
+        s.menu.recording_suspended,
+    )
 }
 
 /// The registration port over Rune's global shortcuts (`AppHandle::register_shortcut`).
 struct RuneShortcutPort<'a> {
     handle: Option<rune::AppHandle<App>>,
-    registered: &'a mut BTreeMap<String, rune::ShortcutId>,
+    platform: aiden_core::Platform,
+    held: &'a mut BTreeMap<String, Option<rune::ShortcutId>>,
 }
 
 impl ShortcutRegistrationPort<CommandId> for RuneShortcutPort<'_> {
@@ -715,9 +748,12 @@ impl ShortcutRegistrationPort<CommandId> for RuneShortcutPort<'_> {
         let Some(handle) = &self.handle else {
             // Headless (`AppHarness`): there is no host to claim a chord; the reconcile still
             // runs and reports what it would own.
+            self.held.insert(accelerator.to_owned(), None);
             return true;
         };
-        let Ok(shortcut) = accelerator.parse::<Shortcut>() else { return false };
+        // `nativeAccelerator`: Command is Ctrl and Control is Super on Linux.
+        let native = aiden_keymap::electron_accelerator_for_platform(accelerator, self.platform);
+        let Some(shortcut) = rune_shortcut(&native) else { return false };
         let command = *handler;
         match handle.register_shortcut(shortcut, move |s: &mut App, tx: &mut Tx| {
             if command == CommandId::DictationToggle {
@@ -734,7 +770,7 @@ impl ShortcutRegistrationPort<CommandId> for RuneShortcutPort<'_> {
             crate::quick_chat::toggle(s, aiden_shell_core::quick_chat::QuickChatOpenSource::Hotkey);
         }) {
             Ok(id) => {
-                self.registered.insert(accelerator.to_owned(), id);
+                self.held.insert(accelerator.to_owned(), Some(id));
                 true
             }
             Err(_) => false,
@@ -742,7 +778,7 @@ impl ShortcutRegistrationPort<CommandId> for RuneShortcutPort<'_> {
     }
 
     fn unregister(&mut self, accelerator: &str) {
-        let Some(id) = self.registered.remove(accelerator) else { return };
+        let Some(Some(id)) = self.held.remove(accelerator) else { return };
         if let Some(handle) = &self.handle
             && let Err(error) = handle.unregister_shortcut(id)
         {
