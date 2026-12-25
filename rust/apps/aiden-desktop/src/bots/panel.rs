@@ -5,7 +5,6 @@
 
 use std::sync::Arc;
 
-use aiden_bot_computers::types::BotComputerStopReason;
 use aiden_bot_handlers::ipc::RendererDocumentOwner;
 use aiden_bot_runtime::bot_session_service::BotSendInput;
 use aiden_bots::scheduled_routines::{BotRoutineDeleteInput, BotRoutineRunNowInput, BotRoutineUpdateInput};
@@ -75,15 +74,6 @@ impl BotPanelPart {
             _ => &[],
         }
     }
-}
-
-/// One action on the Bot's own computer requested from the Computer section.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BotComputerTask {
-    Give,
-    Stop,
-    Reset,
-    Remove,
 }
 
 pub(super) const UNCONFIRMED_ANSWER: &str = "That answer could not be confirmed.";
@@ -248,7 +238,7 @@ impl DesktopBots {
         }
     }
 
-    async fn fresh_computer_status(self: &Arc<Self>) -> Result<Value, String> {
+    pub(super) async fn fresh_computer_status(self: &Arc<Self>) -> Result<Value, String> {
         if !self.runtime.bot_computers.supported() {
             return Ok(json!({ "supported": false }));
         }
@@ -514,25 +504,6 @@ impl DesktopBots {
         });
     }
 
-    /// Gives, stops, resets or removes a Bot's computer through the real Bot computers service.
-    pub fn bot_computer_task_async(self: &Arc<Self>, bot_id: &str, task: BotComputerTask) {
-        let bot_id = bot_id.to_owned();
-        self.run(|bots| async move {
-            let host = bots.runtime.bot_computers.host();
-            let result = match task {
-                BotComputerTask::Give => host.give(&bot_id).await.map(drop),
-                BotComputerTask::Stop => host.stop(&bot_id, BotComputerStopReason::Person).await,
-                BotComputerTask::Reset => host.reset(&bot_id).await.map(drop),
-                BotComputerTask::Remove => host.delete_for_bot(&bot_id).await,
-            };
-            if let Err(error) = &result {
-                bots.live.report(BotUiOutcome::Stop { result: Err(error.message.clone()) });
-            }
-            let status = bots.fresh_computer_status().await;
-            bots.live.report(BotUiOutcome::Panel { bot_id, part: BotPanelPart::Computer, result: status });
-        });
-    }
-
     /// Reads the Bot computers status again.
     pub fn bot_computer_refresh_async(self: &Arc<Self>, bot_id: &str) {
         let bot_id = bot_id.to_owned();
@@ -557,28 +528,6 @@ impl DesktopBots {
                 Err(error) => Err(error),
             };
             bots.live.report(BotUiOutcome::Panel { bot_id, part: BotPanelPart::Computer, result });
-        });
-    }
-
-    /// Requests a watch-only viewer grant for the live Computer screen (`start: false`).
-    pub fn viewer_grant_async(self: &Arc<Self>, bot_id: &str, start: bool) {
-        let bot_id = bot_id.to_owned();
-        self.run(|bots| async move {
-            let computers = Arc::clone(&bots.runtime.bot_computers);
-            let id = bot_id.clone();
-            let granted = tokio::task::spawn_blocking(move || computers.viewer_grant(&id, start))
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|result| result.map(drop));
-            if start {
-                let result = match granted {
-                    Ok(()) => bots.fresh_computer_status().await,
-                    Err(error) => Err(error),
-                };
-                bots.live.report(BotUiOutcome::Panel { bot_id, part: BotPanelPart::Computer, result });
-            } else if let Err(error) = granted {
-                bots.live.report(BotUiOutcome::Stop { result: Err(error) });
-            }
         });
     }
 
@@ -858,7 +807,7 @@ pub(super) fn land(app: &mut App, part: BotPanelPart, result: Result<Value, Stri
         app.bots_ui.routines_load_error = shown.is_err();
     }
     if part == BotPanelPart::Computer && shown.is_ok() {
-        super::ui::drain_computer_grants(app);
+        super::computer_screen::drain_starts(app);
     }
     if let Err(error) = shown {
         match part {
@@ -882,6 +831,7 @@ pub(super) fn land(app: &mut App, part: BotPanelPart, result: Result<Value, Stri
                     app.bots_ui.computer_tab.fail_start(error);
                 } else {
                     app.bots_ui.computer_section.status_error = true;
+                    super::computers::no_computers(app);
                 }
             }
             BotPanelPart::RoutineModelLoad => {
@@ -1015,24 +965,7 @@ fn show(app: &mut App, part: BotPanelPart, mut value: Value) -> Result<(), Strin
                 app.bots_ui.panel_tab = "browser".to_owned();
             }
         }
-        BotPanelPart::Computer => {
-            let supported = value.get("supported").and_then(Value::as_bool).unwrap_or(true);
-            app.bots_ui.computer_section.acting = false;
-            if !supported {
-                app.bots_ui.computer_section.supported = false;
-                app.bots_ui.computer_section.status = None;
-            } else if let Some(status) = value.get("status").filter(|status| !status.is_null()) {
-                let status: aiden_bot_computers::shared::BotComputersStatus = read(status)?;
-                app.bots_ui.computer_section.supported = true;
-                app.bots_ui.computer_section.status = Some(status.clone());
-                app.bots_ui.computer_section.status_error = false;
-                let bot_id = app.bots_ui.computer_section.bot_id.clone();
-                let computer = status.computers.iter().find(|computer| computer.bot_id == bot_id).cloned();
-                app.bots_ui.computer_tab.on_control_result(computer);
-            } else {
-                app.bots_ui.computer_section.status_error = false;
-            }
-        }
+        BotPanelPart::Computer => super::computers::land(app, &value)?,
         BotPanelPart::RoutineModelLoad => {
             let settings: Option<BotRoutineModelSettings> =
                 value.get("settings").filter(|v| !v.is_null()).and_then(|v| serde_json::from_value(v.clone()).ok());
@@ -1393,16 +1326,18 @@ mod tests {
         let computers = json!({
             "supported": true,
             "status": {
-                "setup": { "kind": "ready", "baseVersion": "26.6.2", "baseBuild": "25G83", "updateAvailable": false },
-                "settings": { "maxRunning": 2, "idleStopMinutes": 10 },
+                "setup": { "kind": "ready", "baseVersion": "13", "baseBuild": "20261123-2671", "updateAvailable": false },
+                "settings": { "maxRunning": 2, "idleStopMinutes": 10, "defaultComputerMode": "shared" },
                 "diskUsedBytes": 0,
+                "vms": [],
                 "computers": [],
                 "requirements": {
                     "downloadBytes": 1,
                     "baseDiskBytes": 1,
                     "setupFreeBytes": 1,
                     "memoryPerComputerBytes": 1,
-                    "baseVersion": "26.6.2"
+                    "baseVersion": "13",
+                    "maxRunningLimit": 2
                 }
             }
         });

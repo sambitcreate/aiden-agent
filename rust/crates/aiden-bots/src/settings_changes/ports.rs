@@ -1,10 +1,26 @@
 //! The read and write ports behind settings from chat, over the Bot and access stores
 //! (`main/services/bot-settings-changes/ports.ts`).
 
+use super::computer::{BotSettingsComputers, MovedBot};
 use super::model::{BotSettingsLook, BotSettingsModelRef, BotSettingsPatch, BotSettingsValues};
 use super::service::{BotSettingsChangeError, BotSettingsModelOption};
 use crate::capability::shared::{BotAccessUpdate, BotAccessView, BotCapabilityCatalog};
 use crate::types::{BotAvatarAppearance, BotDefinition, BotUpdateInput, default_bot_interruptions};
+
+/// The capability a custom-access Bot needs to run routines, by its label: its id is opaque.
+const BOT_SCHEDULES_CAPABILITY_LABEL: &str = "Schedules";
+
+/// Whether Bots, and this Bot, may run routines.
+pub trait BotSettingsSchedules: Send + Sync {
+    /// Whether this Bot may, and routines run at all.
+    fn granted(&self, bot_id: &str) -> Result<bool, String>;
+    /// Whether routines run at all (Scheduled tasks in Settings).
+    fn on_for_all(&self) -> Result<bool, String>;
+    /// Turns Scheduled tasks on; whether they were off.
+    fn turn_on_for_all(&self) -> Result<bool, String>;
+    /// Turns Scheduled tasks off again.
+    fn turn_off_for_all(&self) -> Result<(), String>;
+}
 
 /// The stores the ports read and write, already bound to the desktop audience.
 pub trait BotSettingsPortDeps: Send + Sync {
@@ -31,6 +47,14 @@ pub trait BotSettingsPortDeps: Send + Sync {
     fn update_bot(&self, input: BotUpdateInput) -> Result<String, BotSettingsChangeError>;
     /// Cancels every pending wake-up.
     fn cancel_wake_ups(&self, bot_id: &str) -> Result<(), String>;
+    /// The Bot computers; none where Bots can't have one.
+    fn computers(&self) -> Option<&dyn BotSettingsComputers> {
+        None
+    }
+    /// The schedules; none where routines can't be turned on from chat.
+    fn schedules(&self) -> Option<&dyn BotSettingsSchedules> {
+        None
+    }
     /// Tells open windows the Bot changed.
     fn broadcast_changed(&self, bot_id: &str);
 }
@@ -76,6 +100,8 @@ impl<D: BotSettingsPortDeps> BotSettingsPorts<D> {
             daily_check_ins: bot.self_wake_ups != Some(false),
             notifications: bot.interruptions.unwrap_or_else(default_bot_interruptions),
             model,
+            computer: self.deps.computers().map(|computers| computers.read(bot_id).unwrap_or_default()),
+            schedules: self.deps.schedules().map(|schedules| schedules.granted(bot_id).unwrap_or(false)),
         };
         Ok((values, revision))
     }
@@ -97,14 +123,22 @@ impl<D: BotSettingsPortDeps> BotSettingsPorts<D> {
             .collect())
     }
 
-    fn write_model(
+    /// Writes the model, and for a custom-access Bot the Schedules grant: full access already has
+    /// every capability.
+    fn write_access(
         &self,
         bot_id: &str,
-        model: &BotSettingsModelRef,
+        model: Option<&BotSettingsModelRef>,
+        schedules: bool,
         view: &BotAccessView,
     ) -> Result<(), BotSettingsChangeError> {
-        let catalog_revision = self.deps.capability_catalog(bot_id)?.revision;
-        let access = if view.access_mode == "full" {
+        let full = view.access_mode == "full";
+        if model.is_none() && (full || !schedules) {
+            return Ok(());
+        }
+        let catalog = self.deps.capability_catalog(bot_id)?;
+        let catalog_revision = catalog.revision;
+        let access = if let (true, Some(model)) = (full, model) {
             BotAccessUpdate::Full {
                 catalog_revision,
                 provider_id: Some(model.provider_id.clone()),
@@ -113,24 +147,50 @@ impl<D: BotSettingsPortDeps> BotSettingsPorts<D> {
                 vision_model: None,
             }
         } else {
-            let Some(custom) = view.custom.clone() else {
+            let Some(mut custom) = view.custom.clone() else {
                 return Err("This Bot's access could not be read.".to_owned().into());
             };
-            BotAccessUpdate::Custom {
-                catalog_revision,
-                custom: crate::capability::shared::BotCustomSelection {
-                    provider_id: model.provider_id.clone(),
-                    model_id: model.model_id.clone(),
-                    ..custom
-                },
-                vision_model: None,
+            if schedules {
+                let option =
+                    catalog.other_capabilities.iter().find(|option| option.label == BOT_SCHEDULES_CAPABILITY_LABEL);
+                let id = &option.ok_or("Schedules capability is not available for this Bot.".to_owned())?.id;
+                if !custom.other_capability_ids.contains(id) {
+                    custom.other_capability_ids.push(id.clone());
+                } else if model.is_none() {
+                    return Ok(());
+                }
             }
+            if let Some(model) = model {
+                custom.provider_id = model.provider_id.clone();
+                custom.model_id = model.model_id.clone();
+            }
+            BotAccessUpdate::Custom { catalog_revision, custom, vision_model: None }
         };
         self.deps.update_bot_access_refusing_drifted_grants(bot_id, &view.revision, access)
     }
 
-    /// Writes a patch while the Bot is still at `expected_revision`. A change is all or nothing: the
-    /// identity half goes first because it can be put back exactly when the model half is refused.
+    /// The access half: routines are turned on for all first, since the grant is only offered then, and
+    /// off again when the rest is refused.
+    fn write_access_and_schedules(
+        &self,
+        bot_id: &str,
+        model: Option<&BotSettingsModelRef>,
+        schedules: bool,
+        view: &BotAccessView,
+    ) -> Result<(), BotSettingsChangeError> {
+        let for_all = self.deps.schedules().filter(|_| schedules);
+        let turned_on = for_all.map_or(Ok(false), |for_all| for_all.turn_on_for_all())?;
+        let written = self.write_access(bot_id, model, schedules, view);
+        if let (Err(_), true, Some(for_all)) = (&written, turned_on, for_all) {
+            // The refusal is what the person needs to read, whether or not this worked.
+            drop(for_all.turn_off_for_all());
+        }
+        written
+    }
+
+    /// Writes a patch while the Bot is still at `expected_revision`. A change is all or nothing. The
+    /// computer goes first: making one is what fails most, and the Bot can be put back on the one it had.
+    /// The identity half is next because it can be put back exactly when the model half is refused.
     pub fn write(
         &self,
         bot_id: &str,
@@ -140,26 +200,46 @@ impl<D: BotSettingsPortDeps> BotSettingsPorts<D> {
         if patch.model == Some(None) {
             return Err("update_bot can't take a Bot's model away.".to_owned().into());
         }
+        if patch.schedules == Some(false) {
+            return Err("update_bot can't turn Schedules off from chat.".to_owned().into());
+        }
         let model = patch.model.as_ref().and_then(Option::as_ref);
-        let identity = BotSettingsPatch { model: None, ..patch.clone() } != BotSettingsPatch::default();
+        let schedules = patch.schedules == Some(true);
+        let identity = BotSettingsPatch { model: None, computer: None, schedules: None, ..patch.clone() }
+            != BotSettingsPatch::default();
         let (expected_bot, expected_access) = split_revision(expected_revision);
         // Both revisions are checked before anything is written: an edit to either since wins, whole.
         let bot = self.bot_of(bot_id)?;
         if bot.revision != expected_bot {
             return Err(BotSettingsChangeError::Conflict);
         }
-        let target = match model {
-            None => None,
-            Some(model) => {
-                let view = self.deps.get_bot_access(bot_id)?;
-                if view.revision != expected_access {
-                    return Err(BotSettingsChangeError::Conflict);
-                }
-                Some((model, view))
+        let access = if model.is_some() || schedules {
+            let view = self.deps.get_bot_access(bot_id)?;
+            if view.revision != expected_access {
+                return Err(BotSettingsChangeError::Conflict);
             }
+            Some(view)
+        } else {
+            None
+        };
+        let moved = match &patch.computer {
+            Some(Some(target)) => {
+                let computers =
+                    self.deps.computers().ok_or("Bot computers aren't available on this device.".to_owned())?;
+                Some(MovedBot::put_on(computers, bot_id, target)?)
+            }
+            _ => None,
         };
         let mut wrote = false;
-        let result = self.write_both(bot_id, patch, &bot, identity, target, &mut wrote);
+        let result = self.write_identity_and_access(bot_id, patch, &bot, identity, access.as_ref(), &mut wrote);
+        if let (Err(_), Some(moved)) = (&result, moved) {
+            wrote |= !moved.put_back();
+        }
+        // All of it is written by now: a wake-up that can't be cancelled is reported, not undone.
+        let result = match result {
+            Ok(()) if patch.daily_check_ins == Some(false) => self.deps.cancel_wake_ups(bot_id).map_err(Into::into),
+            result => result,
+        };
         // Whatever landed is shown, even when a later half was refused.
         if result.is_ok() || wrote {
             self.deps.broadcast_changed(bot_id);
@@ -167,13 +247,13 @@ impl<D: BotSettingsPortDeps> BotSettingsPorts<D> {
         result
     }
 
-    fn write_both(
+    fn write_identity_and_access(
         &self,
         bot_id: &str,
         patch: &BotSettingsPatch,
         bot: &BotDefinition,
         identity: bool,
-        target: Option<(&BotSettingsModelRef, BotAccessView)>,
+        access: Option<&BotAccessView>,
         wrote: &mut bool,
     ) -> Result<(), BotSettingsChangeError> {
         let base = BotUpdateInput {
@@ -212,8 +292,10 @@ impl<D: BotSettingsPortDeps> BotSettingsPorts<D> {
             })?);
             *wrote = true;
         }
-        if let Some((model, view)) = target {
-            if let Err(error) = self.write_model(bot_id, model, &view) {
+        if let Some(view) = access {
+            let model = patch.model.as_ref().and_then(Option::as_ref);
+            let written_access = self.write_access_and_schedules(bot_id, model, patch.schedules == Some(true), view);
+            if let Err(error) = written_access {
                 if let Some(revision) = written {
                     let restored = self.deps.update_bot(BotUpdateInput {
                         expected_revision: revision,
@@ -226,9 +308,6 @@ impl<D: BotSettingsPortDeps> BotSettingsPorts<D> {
                 return Err(error);
             }
             *wrote = true;
-        }
-        if identity && patch.daily_check_ins == Some(false) {
-            self.deps.cancel_wake_ups(bot_id)?;
         }
         Ok(())
     }

@@ -780,12 +780,18 @@ fn computer_status(bot_id: &str) -> BotComputerStatus {
     BotComputerStatus {
         bot_id: bot_id.to_owned(),
         vm_name: "aiden-bot-pc".to_owned(),
+        // The registry has no scopes here, so a Bot's computer goes by the Bot's id.
+        computer_id: bot_id.to_owned(),
+        computer_name: "Research".to_owned(),
+        shared: false,
         state: aiden_bot_computers::shared::BotComputerRunState::Stopped,
         base_build: String::new(),
         outdated: false,
         last_used_at: None,
         controller: BotComputerController::Bot,
         activity: None,
+        active_bot_id: None,
+        queue_position: None,
     }
 }
 

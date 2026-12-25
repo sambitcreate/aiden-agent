@@ -60,7 +60,7 @@ impl SettingsUi {
             self.approval_rules.adding.is_some(),
             self.app_controls.confirm_open,
             self.computer_use.enable_dialog.open,
-            self.bot_computers.confirm_remove.open,
+            self.bot_computers.dialog_open(),
             self.memory_pending_delete.is_some(),
             self.image_generation.setup.open,
             self.image_generation.confirm_remove.open,
@@ -105,7 +105,7 @@ impl SettingsUi {
         self.approval_rules.close_widening();
         self.app_controls.confirm_open = false;
         self.computer_use.enable_dialog.close(layers);
-        self.bot_computers.confirm_remove.close(layers);
+        self.bot_computers.close_dialogs(layers);
         self.memory_pending_delete = None;
         self.web_search.dialog = None;
         self.skills.editing = None;
@@ -137,8 +137,7 @@ impl SettingsUi {
         self.approval_model_menu_open = false;
         self.approval_rules.open_row_menu = None;
         self.app_controls.policy_open = false;
-        self.bot_computers.max_running_menu_open = false;
-        self.bot_computers.idle_stop_menu_open = false;
+        self.bot_computers.close_menus();
         self.subagents.open_menu = None;
         self.limits.open_menu = None;
         self.limits.menu_highlight = None;

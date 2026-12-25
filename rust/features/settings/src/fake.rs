@@ -226,10 +226,9 @@ pub struct FakeSettingsHost {
     pub image_generation_requests: Vec<(u64, crate::image_generation::ImageGenerationRequest)>,
     pub bot_computers_settings_patches: Vec<aiden_bot_computers::shared::BotComputersSettingsPatch>,
     pub bot_computers_settings_error: Option<String>,
-    pub bot_computers_base_screen_retry_error: Option<String>,
-    /// `botComputers:baseViewerGrant` outcome for the permissions step (`None` = unavailable,
-    /// `Some(Ok((host_id, device_id)))` = live screen granted, `Some(Err(msg))` = grant failed).
-    pub bot_computers_base_screen_grant: Option<Result<(String, String), String>>,
+    /// Every change the Bot computers page asked for, in order.
+    pub bot_computers_changes: Vec<crate::bot_computers::BotComputersChange>,
+    pub bot_computers_bot_names: std::collections::BTreeMap<String, String>,
     /// `bots:bubbles:state` `floatOverAppsAvailable` flag.
     pub bot_bubbles_float_over_apps_available: bool,
 }
@@ -363,8 +362,8 @@ impl FakeSettingsHost {
             image_generation_requests: Vec::new(),
             bot_computers_settings_patches: Vec::new(),
             bot_computers_settings_error: None,
-            bot_computers_base_screen_retry_error: None,
-            bot_computers_base_screen_grant: None,
+            bot_computers_changes: Vec::new(),
+            bot_computers_bot_names: std::collections::BTreeMap::new(),
             bot_bubbles_float_over_apps_available: false,
         };
         host.set_stored(Object::new());
@@ -1331,63 +1330,9 @@ impl SettingsHost for FakeSettingsHost {
         if let Some(Ok(st)) = &mut self.bot_computers_status {
             st.setup = aiden_bot_computers::shared::BotComputerSetupState::BuildingBase {
                 step: aiden_bot_computers::shared::BotComputerBuildStep::Create,
-                permissions: None,
             };
         }
         Ok(())
-    }
-
-    fn bot_computers_set_up_element_control(&mut self) -> Result<(), String> {
-        self.bot_computers_calls.push("set_up_element_control".to_owned());
-        if let Some(Ok(st)) = &mut self.bot_computers_status {
-            st.setup = aiden_bot_computers::shared::BotComputerSetupState::BuildingBase {
-                step: aiden_bot_computers::shared::BotComputerBuildStep::Permissions,
-                permissions: Some(aiden_bot_computers::shared::BotComputerGuestPermissions {
-                    accessibility: false,
-                    screen_recording: false,
-                }),
-            };
-        }
-        Ok(())
-    }
-
-    fn bot_computers_check_permissions(&mut self) -> Result<(), String> {
-        self.bot_computers_calls.push("check_permissions".to_owned());
-        Ok(())
-    }
-
-    fn bot_computers_skip_permissions(&mut self) -> Result<(), String> {
-        self.bot_computers_calls.push("skip_permissions".to_owned());
-        if let Some(Ok(st)) = &mut self.bot_computers_status {
-            st.setup = aiden_bot_computers::shared::BotComputerSetupState::Ready {
-                base_version: st.requirements.base_version.clone(),
-                base_build: "linux-v1".to_owned(),
-                update_available: false,
-                element_control: Some(false),
-                element_control_note: None,
-            };
-        }
-        Ok(())
-    }
-
-    fn bot_computers_retry_base_screen(&mut self) -> Result<(), String> {
-        self.bot_computers_calls.push("retry_base_screen".to_owned());
-        if let Some(err) = &self.bot_computers_base_screen_retry_error {
-            return Err(err.clone());
-        }
-        Ok(())
-    }
-
-    fn bot_computers_base_screen(&self, _look: &Look) -> crate::bot_computers::BotComputersBaseScreen {
-        match &self.bot_computers_base_screen_grant {
-            Some(Ok((host_id, device_id))) => crate::bot_computers::BotComputersBaseScreen::Live {
-                host_id: host_id.clone(),
-                device_id: device_id.clone(),
-                surface: None,
-            },
-            Some(Err(err)) => crate::bot_computers::BotComputersBaseScreen::Error(err.clone()),
-            None => crate::bot_computers::BotComputersBaseScreen::Unavailable,
-        }
     }
 
     fn bot_computers_retry_status(&mut self) {
@@ -1409,18 +1354,19 @@ impl SettingsHost for FakeSettingsHost {
             if let Some(idle) = patch.idle_stop_minutes {
                 st.settings.idle_stop_minutes = idle;
             }
+            if let Some(mode) = patch.default_computer_mode {
+                st.settings.default_computer_mode = mode;
+            }
         }
         Ok(())
     }
 
-    fn bot_computers_remove_everything(&mut self) -> Result<(), String> {
-        self.bot_computers_calls.push("remove_everything".to_owned());
-        if let Some(Ok(st)) = &mut self.bot_computers_status {
-            st.setup = aiden_bot_computers::shared::BotComputerSetupState::NotSetUp;
-            st.disk_used_bytes = 0;
-            st.computers.clear();
-        }
-        Ok(())
+    fn bot_computers_change(&mut self, change: crate::bot_computers::BotComputersChange) {
+        self.bot_computers_changes.push(change);
+    }
+
+    fn bot_computers_bot_names(&self) -> std::collections::BTreeMap<String, String> {
+        self.bot_computers_bot_names.clone()
     }
 
     fn bot_bubbles_float_over_apps_available(&self) -> bool {

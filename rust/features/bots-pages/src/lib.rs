@@ -58,6 +58,7 @@ pub mod remote_bot_session_follower;
 mod routine_change_card;
 pub mod routine_models;
 pub mod routines;
+pub mod shared_computers;
 pub mod spending_section;
 pub mod transcript_rows;
 pub mod turns;

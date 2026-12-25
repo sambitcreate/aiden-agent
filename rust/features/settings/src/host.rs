@@ -1421,27 +1421,6 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn bot_computers_update_base(&mut self) -> Result<(), String> {
         Err("Bot computers are unavailable.".to_owned())
     }
-    /// `botComputers:setUpElementControl`.
-    fn bot_computers_set_up_element_control(&mut self) -> Result<(), String> {
-        Err("Bot computers are unavailable.".to_owned())
-    }
-    /// `botComputers:checkPermissions`.
-    fn bot_computers_check_permissions(&mut self) -> Result<(), String> {
-        Ok(())
-    }
-    /// `botComputers:skipPermissions`.
-    fn bot_computers_skip_permissions(&mut self) -> Result<(), String> {
-        Ok(())
-    }
-    /// Retry connecting to the base computer's lent screen during permissions setup.
-    fn bot_computers_retry_base_screen(&mut self) -> Result<(), String> {
-        Ok(())
-    }
-    /// Current state of the base computer's lent live screen during the permissions step
-    /// (`botComputers:baseViewerGrant`).
-    fn bot_computers_base_screen(&self, _look: &Look) -> crate::bot_computers::BotComputersBaseScreen {
-        crate::bot_computers::BotComputersBaseScreen::Unavailable
-    }
     /// Retry reading `botComputers:status` after a failed status check.
     fn bot_computers_retry_status(&mut self) {}
     /// `botComputers:updateSettings`.
@@ -1451,9 +1430,12 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     ) -> Result<(), String> {
         Err("Bot computers are unavailable.".to_owned())
     }
-    /// `botComputers:removeEverything`.
-    fn bot_computers_remove_everything(&mut self) -> Result<(), String> {
-        Err("Bot computers are unavailable.".to_owned())
+    /// Starts a change that can take a while. The host does it off the UI thread and then calls
+    /// [`crate::bot_computers::change_finished`].
+    fn bot_computers_change(&mut self, _change: crate::bot_computers::BotComputersChange) {}
+    /// The names of the Bots a computer lists, by id.
+    fn bot_computers_bot_names(&self) -> std::collections::BTreeMap<String, String> {
+        std::collections::BTreeMap::new()
     }
 
     // ---- Bot Bubbles (Settings → Bots → Bubbles) ----

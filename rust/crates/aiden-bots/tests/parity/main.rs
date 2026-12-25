@@ -81,6 +81,7 @@ mod bot_runtime_authority;
 mod bot_runtime_inventory_lease;
 mod bot_runtime_inventory_publication;
 mod bot_runtime_tools_suggest_connection;
+mod bot_settings_changes_computer;
 mod bot_settings_changes_ports;
 mod bot_settings_changes_service;
 mod bot_settings_changes_tool;

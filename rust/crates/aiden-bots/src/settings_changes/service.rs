@@ -3,18 +3,21 @@
 //!
 //! In a run the owner started, a change applies at once and the chat shows a receipt with Undo. It is
 //! held on a card when any other run asks, when the conversation already read content from outside the
-//! chat, or when the change has the Bot reach out more on its own.
+//! chat, or when the change has the Bot reach out more on its own, use another computer or run on a
+//! schedule.
 //!
 //! Records live in `<profile>/bots/<dir>/settings-changes.json`, which Bot file tools cannot write.
 //! Undo is compare-and-swap: it restores the earlier values only while the settings still hold what
 //! the change set, and writes against the revision it read.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use aiden_core::{Clock, IdSource, RandomIds, SystemClock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::computer::BotSettingsComputers;
 use super::model::{
     BOT_SETTINGS_CHANGE_ENTRY_KIND, BOT_SETTINGS_CHANGE_STATUS_ENTRY_KIND, BOT_SETTINGS_UNDO_REFUSED_MESSAGE,
     BotSettingsChangeDecision, BotSettingsChangeEntryData, BotSettingsChangeMode, BotSettingsChangeStatus,
@@ -22,6 +25,7 @@ use super::model::{
     BotSettingsValues, bot_settings_held_title, bot_settings_line, bot_settings_patch_widens,
     bot_settings_receipt_label, changed_bot_settings_fields, parse_bot_settings_args, same_bot_settings_value,
 };
+use super::ports::BotSettingsSchedules;
 use crate::issues::store::bot_session_directory;
 use crate::json_file::{KeyedLocks, read_text, write_private_json};
 
@@ -168,6 +172,10 @@ pub struct BotSettingsChangeServiceOptions {
     pub models: ListModels,
     /// Writes the settings.
     pub write: WriteSettings,
+    /// The Bot computers; none where Bots can't have one.
+    pub computers: Option<Arc<dyn BotSettingsComputers>>,
+    /// Whether routines may run at all; none where that isn't known.
+    pub schedules: Option<Arc<dyn BotSettingsSchedules>>,
     /// Writes chat entries when a call brings no conversation of its own.
     pub append_entry: AppendEntry,
     /// The clock (epoch ms); the system clock when absent.
@@ -244,6 +252,14 @@ impl BotSettingsChangeService {
         }))
     }
 
+    /// Why a patch's computer can't be used, when it can't.
+    fn computer_refusal(&self, bot_id: &str, patch: &BotSettingsPatch) -> Result<Option<String>, String> {
+        match (&self.ports.computers, &patch.computer) {
+            (Some(computers), Some(Some(target))) => computers.refusal(bot_id, target),
+            _ => Ok(None),
+        }
+    }
+
     fn append(
         &self,
         bot_id: &str,
@@ -275,16 +291,22 @@ impl BotSettingsChangeService {
     ) -> Result<String, BotSettingsChangeError> {
         let (current, revision) = (self.ports.read)(bot_id)?;
         if raw.is_null() || raw.as_object().is_some_and(Map::is_empty) {
-            return Ok(json!({
+            let mut read = json!({
                 "settings": current,
                 "models": (self.ports.models)(bot_id)?,
                 "changes": BotSettingsField::ALL,
-                "note": "Change only what the person asked for. Access, tools, connections, other Bots, Bot messaging, the computer, approvals and spending are the person's to change in this Bot's settings.",
-            })
-            .to_string());
+                "note": "Change only what the person asked for. Access, tools, connections, other Bots, Bot messaging, Mac Computer Use (computerMode), approvals and spending are the person's to change in this Bot's settings.",
+            });
+            if let Some(Ok(computers)) = self.ports.computers.as_ref().map(|computers| computers.list(bot_id)) {
+                read["computers"] = json!(computers);
+            }
+            return Ok(read.to_string());
         }
         let patch = parse_bot_settings_args(raw, &current)?;
         if let Some(refusal) = self.model_refusal(bot_id, patch.model.as_ref())? {
+            return Err(refusal.into());
+        }
+        if let Some(refusal) = self.computer_refusal(bot_id, &patch)? {
             return Err(refusal.into());
         }
         let fields = changed_bot_settings_fields(&current, &patch);
@@ -300,8 +322,12 @@ impl BotSettingsChangeService {
                 .find(|option| option.is(model))
                 .map_or_else(|| model.model_id.clone(), |option| option.label.clone()),
         };
-        let lines: Vec<String> =
-            fields.iter().map(|field| bot_settings_line(*field, &current, &next, &model_label)).collect();
+        let global_schedules_off = patch.schedules.is_some()
+            && self.ports.schedules.as_ref().is_some_and(|schedules| schedules.on_for_all() == Ok(false));
+        let lines: Vec<String> = fields
+            .iter()
+            .map(|field| bot_settings_line(*field, &current, &next, &model_label, global_schedules_off))
+            .collect();
         let mut records = self.load(bot_id)?;
         // Words from outside the chat may be steering the Bot, and reaching out more on its own is the
         // person's call: both wait, like any run not theirs.
@@ -341,6 +367,7 @@ impl BotSettingsChangeService {
             lines: lines.clone(),
             previous_instructions: proposed.is_some().then(|| current.instructions.clone()),
             instructions: proposed,
+            computer: record.after.computer.clone().flatten(),
             held_reason: reason,
             undoable,
         };
@@ -363,6 +390,9 @@ impl BotSettingsChangeService {
         let why = match reason {
             BotSettingsHeldReason::NotOwner => "This run wasn't started by the person",
             BotSettingsHeldReason::OutsideContent => "This conversation has read content from outside the chat",
+            BotSettingsHeldReason::Widens if fields.contains(&BotSettingsField::Computer) => {
+                "Changing this Bot's computer is the person's call"
+            }
             BotSettingsHeldReason::Widens => "Reaching out more on your own is the person's call",
         };
         Ok(format!("{} {why}, so the change waits for them to apply it: {lines}.", bot_settings_held_title(&fields)))
@@ -415,8 +445,10 @@ impl BotSettingsChangeService {
                 // No model to go back to: Undo would leave the new one and still say Restored.
                 let no_model =
                     record.fields.contains(&BotSettingsField::Model) && !matches!(record.before.model, Some(Some(_)));
-                if record.undoable == Some(false) || no_model {
-                    return refuse("This change can't be undone here. Change the model in this Bot's settings.");
+                // Nor does chat ever turn routines off.
+                let schedules = record.fields.contains(&BotSettingsField::Schedules);
+                if record.undoable == Some(false) || no_model || schedules {
+                    return refuse("This change can't be undone here. Update it in this Bot's settings.");
                 }
                 let (current, revision) = (self.ports.read)(bot_id)?;
                 let after = record.after.onto(&current);
@@ -448,6 +480,9 @@ impl BotSettingsChangeService {
                 };
                 if self.model_refusal(bot_id, patch.model.as_ref())?.is_some() {
                     return refuse("That model isn't connected any more.");
+                }
+                if let Some(refusal) = self.computer_refusal(bot_id, &patch)? {
+                    return refuse(&refusal);
                 }
                 match (self.ports.write)(bot_id, &patch, &revision) {
                     Ok(()) => settle(BotSettingsChangeStatus::Applied),
