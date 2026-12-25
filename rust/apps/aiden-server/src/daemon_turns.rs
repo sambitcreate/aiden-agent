@@ -92,7 +92,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use crate::bot::hooks::{BotTurnHooks, HookedCall, Verdict};
+use crate::bot::hooks::{BotTurnHooks, HookedCall};
 use crate::daemon_memory::{MemoryWriteGate, TurnMemory, is_memory_write_tool, memory_store, stored_turn_message};
 pub use crate::generation_watchdog::{
     GENERATION_WATCHDOG_INACTIVITY_MS, GENERATION_WATCHDOG_MAX_DURATION_MS, GenerationWatchdog, WatchdogExpiry,
@@ -5248,7 +5248,7 @@ impl DaemonChats {
         // a card there.
         let bot_hooks = chat.get("botId").and_then(Value::as_str).filter(|_| is_bot_chat).map(|bot_id| {
             let folder = crate::serve_startup::bot_folder(&self.agent_dir, bot_id);
-            BotTurnHooks::new(self.hook_service(), bot_id, folder, false)
+            BotTurnHooks::new(self.hook_service(), bot_id, folder)
         });
         // Build surface hooks if HookService is active
         let hook_target = WorkspaceChatHookTarget {
@@ -5938,7 +5938,7 @@ impl DaemonChats {
                 };
                 tell(before.notices);
                 (addition, stop_turn) = (before.addition, before.stop);
-                if let Verdict::Ask(why) | Verdict::Block(why) = before.verdict {
+                if let Some(why) = before.blocked {
                     return Ok(ToolCallExecution { stop_turn, ..ToolCallExecution::err(why) });
                 }
                 (bot.revalidate_before_effect)().await?;

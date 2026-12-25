@@ -384,6 +384,15 @@ Aiden reads a server's annotations as the server states them:
 
 Grant connection tools only from servers you trust to describe them honestly.
 
+## What a Bot can read about itself
+
+Two read-only tools answer "what may you do?" and "what did you cost?":
+`bot_list_rules` gives the Bot's access, approval mode, abilities and the rules
+that apply to it, and `aiden_usage` gives its own spending this month and its
+own limit. A Bot never reads the person's totals, another Bot's spending or the
+global limits. Both are refused on turns another Bot, a Bot message or a
+desktop chat started, so what a Bot may do is not handed to whoever wrote to it.
+
 ## Rules in codemode scripts
 
 A Bot with connection, file, shell or lookup tools also gets `codemode`, which

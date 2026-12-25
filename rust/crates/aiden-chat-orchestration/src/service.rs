@@ -163,6 +163,12 @@ pub trait ToolCatalog: Send + Sync {
     fn begin_turn(&self, chat_id: &str, turn: &crate::unattended_turn::UnattendedTurn) {
         let _ = (chat_id, turn);
     }
+
+    /// Why the chat's running turn cannot run a tool it declares (`turnToolRefusals`), asked before
+    /// hooks, approvals and the call itself. The default refuses none.
+    fn call_refusal(&self, _chat_id: &str, _tool_name: &str) -> Option<String> {
+        None
+    }
 }
 
 /// What a [`ToolCatalog`] knows about the turn it builds tools for.
@@ -2812,9 +2818,10 @@ impl AgentHooks for ServiceHooks {
             .unattended_refusal
             .as_ref()
             .and_then(|refusal| refusal(&call.tool_call.name, &Value::Object(call.args.clone())));
-        if let Some(reason) = unattended_reason.or_else(|| {
-            deps.prompts.turn_tool_refusal(&self.chat_id).and_then(|refusal_fn| refusal_fn(&call.tool_call.name))
-        }) {
+        if let Some(reason) = unattended_reason
+            .or_else(|| deps.prompts.turn_tool_refusal(&self.chat_id).and_then(|refuse| refuse(&call.tool_call.name)))
+            .or_else(|| deps.tools.call_refusal(&self.chat_id, &call.tool_call.name))
+        {
             service.emit(
                 &self.owner,
                 &self.stream_id,

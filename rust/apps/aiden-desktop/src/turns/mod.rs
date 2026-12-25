@@ -1676,7 +1676,7 @@ impl App {
             lease.take(),
             // Quick Chat sends through `chat:send` too (`origin: "desktop"`).
             Some("desktop"),
-            Object::new(),
+            Object::from_iter([("quickChat", Value::Bool(true))]),
         );
         let stream_id = self.turns.live.get(chat_id).and_then(|l| l.stream_id.clone()).unwrap_or_default();
         Ok(stream_id)

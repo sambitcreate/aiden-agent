@@ -12,6 +12,7 @@ use aiden_approvals::coordinator::AbortSignal;
 use aiden_json::{Object, Value, json};
 use aiden_tools::seam::{ReplayPolicy, ToolError, ToolResult, ToolSpec};
 
+pub mod app_window;
 pub mod automation;
 pub mod bots;
 pub mod chats;
@@ -20,8 +21,12 @@ pub mod mcp;
 pub mod providers;
 pub mod pull_request;
 pub mod skill;
+pub mod studio;
 pub mod system;
+pub mod terminal_panel;
 pub mod turn;
+pub mod usage;
+pub mod voice;
 pub mod workspaces;
 
 pub use turn::ProposalTurn;
@@ -38,6 +43,11 @@ pub const APP_TOOL_SUMMARIES: &[(&str, &str)] = &[
     (skill::TOOL_NAME, skill::SUMMARY),
     (automation::TOOL_NAME, automation::SUMMARY),
     (system::TOOL_NAME, system::SUMMARY),
+    (usage::TOOL_NAME, usage::SUMMARY),
+    (app_window::TOOL_NAME, app_window::SUMMARY),
+    (voice::TOOL_NAME, voice::SUMMARY),
+    (terminal_panel::TOOL_NAME, terminal_panel::SUMMARY),
+    (studio::TOOL_NAME, studio::SUMMARY),
 ];
 
 /// The `load_tools` line of an app tool.
@@ -50,6 +60,7 @@ pub(crate) type Outcome = Result<ToolResult, String>;
 
 /// One call's arguments and its stop signal.
 pub(crate) struct Call<'a> {
+    pub id: &'a str,
     pub args: &'a Value,
     pub signal: Option<&'a AbortSignal>,
     cancelled: &'static str,
@@ -67,6 +78,12 @@ impl Call<'_> {
 
     pub fn flag(&self, name: &str) -> Option<bool> {
         self.args.get(name).and_then(Value::as_bool)
+    }
+
+    /// A whole number, kept inside `range`.
+    pub fn count(&self, name: &str, range: std::ops::RangeInclusive<usize>, default: usize) -> usize {
+        let asked = self.args.get(name).and_then(Value::as_i64);
+        asked.map_or(default, |asked| usize::try_from(asked).unwrap_or(0).clamp(*range.start(), *range.end()))
     }
 
     pub fn list(&self, name: &str) -> Option<Vec<String>> {
@@ -96,7 +113,7 @@ pub(crate) fn tool(declaration: Declaration, run: impl Fn(&Call<'_>) -> Outcome 
     let mut spec = ToolSpec::new(
         name,
         Arc::new(move |call, signal| {
-            let call = Call { args: &call.arguments, signal, cancelled };
+            let call = Call { id: &call.id, args: &call.arguments, signal, cancelled };
             call.check().and_then(|()| run(&call)).map_err(ToolError::new)
         }),
     );

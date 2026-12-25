@@ -8,5 +8,6 @@ pub mod mcp_action;
 pub mod mcp_support;
 pub mod prompt;
 pub mod store;
+pub mod tool;
 pub mod types;
 pub mod words;

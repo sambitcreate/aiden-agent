@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use aiden_json::Value;
 
-use crate::app_tool_classes::{AIDEN_GIT_TOOL_NAME, AppToolApproval, app_tool_approval};
+use crate::app_tool_classes::{AIDEN_GIT_TOOL_NAME, AppToolApproval, TERMINAL_PANEL_TOOL_NAME, app_tool_approval};
 use crate::approval_mode::{ApprovalMode, MacGrantClass};
 use crate::approval_rules::approval_rule_host_of;
 use crate::gate::{
@@ -78,6 +78,12 @@ pub fn file_write_rule_tool(tool_name: &str, args: &Value) -> Option<&'static st
     let saves = tool_name == GENERATE_IMAGE_TOOL
         && args.as_object().and_then(|o| o.get("savePath")).is_some_and(|v| v.as_str().is_some());
     saves.then_some(WRITE_FILE_TOOL)
+}
+
+/// The tool whose Settings → Approvals rule also covers this call (`terminalPanelRequiresApproval`
+/// in `llm-client.ts`): Block or Ask on `run_command` holds for the Terminal panel's shells too.
+pub fn shell_rule_tool(tool_name: &str, args: &Value) -> Option<&'static str> {
+    (tool_name == TERMINAL_PANEL_TOOL_NAME && app_tool_approval(tool_name, args).is_some()).then_some("run_command")
 }
 
 fn page_rule_rank(rule: PageRule) -> u8 {
@@ -288,7 +294,10 @@ pub fn workspace_mac_class(tool_name: &str, args: &Value) -> Option<MacGrantClas
         return Some(MacGrantClass::Shell);
     }
     // Git's changes can run the repository's hooks or a signing helper, so a files grant is not enough.
-    if tool_name == AIDEN_GIT_TOOL_NAME && app_tool_approval(tool_name, args).is_some() {
+    // A Terminal panel session is a shell.
+    if matches!(tool_name, AIDEN_GIT_TOOL_NAME | TERMINAL_PANEL_TOOL_NAME)
+        && app_tool_approval(tool_name, args).is_some()
+    {
         return Some(MacGrantClass::Shell);
     }
     if tool_name == DEVICE_SCREENSHOT_TOOL && device_tool_requires_approval(tool_name, args) {

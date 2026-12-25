@@ -253,6 +253,19 @@ pub enum StartRunError {
     TooManyRuns,
 }
 
+impl StartRunError {
+    /// Its name in `StartRunResponse`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Expired => "expired",
+            Self::Stale => "stale",
+            Self::ModelUnavailable => "model-unavailable",
+            Self::TooManyRuns => "too-many-runs",
+        }
+    }
+}
+
 /// `StartRunResponse`: the run id.
 pub type StartRunResponse = Result<String, StartRunError>;
 
