@@ -62,7 +62,7 @@ impl McpFetch for Notion {
 }
 
 /// Notion is connected in Aiden: its connector is saved and its browser sign-in is stored.
-fn connect_notion(app: &AppHarness) {
+pub(crate) fn connect_notion(app: &AppHarness) {
     let catalog = aiden_mcp::catalog::connector_catalog();
     let preset = catalog.iter().find(|entry| entry.id == "notion").expect("Notion");
     let server = server_from_preset(preset, None, &McpPresetHost::current()).expect("the Notion connector");
@@ -90,7 +90,7 @@ fn connect_notion(app: &AppHarness) {
 }
 
 /// A Bot with Custom access that names no connection, and a saved Connect card in its chat.
-fn bot_with_card(app: &AppHarness, bot_id: &str, name: &str) {
+pub(crate) fn bot_with_card(app: &AppHarness, bot_id: &str, name: &str) {
     let runtime = &app.state().services.bots.runtime;
     let catalog = runtime.capability_catalog_snapshot().expect("catalog").catalog;
     let (provider_id, model_id) = catalog
@@ -152,14 +152,14 @@ fn connections(app: &AppHarness, bot_id: &str) -> Vec<String> {
     access.custom.expect("custom access").connection_ids
 }
 
-fn open_bot(app: &mut AppHarness, name: &str) {
+pub(crate) fn open_bot(app: &mut AppHarness, name: &str) {
     app.click_role("button", "Bots");
     app.wait_until("Bots navigation", |a| a.role("navigation", "Bots").is_some());
     app.wait_until("the Bot is listed", |a| a.starting_with("button", name).is_some());
     app.click_starting("button", name);
 }
 
-fn launch() -> AppHarness {
+pub(crate) fn launch() -> AppHarness {
     let mut app = AppHarness::launch(Options::default().with_platform(Platform::MacOs));
     app.state().services.mcp.install_http_fetch(std::sync::Arc::new(Notion));
     app.resize((1280.0, 900.0));

@@ -1,5 +1,5 @@
 //! What a turn does differently for `aiden run`, whose chat and process end with it: the turn options
-//! `unattended`, `oneShot`, `commandTimeoutMs`, `thinkingLevel` and `onSessionEvent` of
+//! `unattended`, `oneShot`, `commandTimeoutMs` and `onSessionEvent` of
 //! `packages/cli/src/daemon-chats.ts`, which that command always sets together.
 
 use std::sync::Arc;
@@ -165,18 +165,13 @@ pub type TurnEventListener = Arc<dyn Fn(&TurnEvent) + Send + Sync>;
 pub struct OneShotTurn {
     /// `run_command`'s limit. The model is told it, and the inactivity limit waits for the command.
     pub command_timeout: Duration,
-    /// The thinking level to ask for. `None` asks for no thinking.
-    pub thinking_level: Option<String>,
     /// Hears every event of the session.
     pub on_event: TurnEventListener,
 }
 
 impl std::fmt::Debug for OneShotTurn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OneShotTurn")
-            .field("command_timeout", &self.command_timeout)
-            .field("thinking_level", &self.thinking_level)
-            .finish_non_exhaustive()
+        f.debug_struct("OneShotTurn").field("command_timeout", &self.command_timeout).finish_non_exhaustive()
     }
 }
 

@@ -29,6 +29,8 @@ use aiden_bots::memory::types::{BotMemoryError, BotMemoryReviewEntryData, BotMem
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+mod stop_hook_words;
+
 const BOT: &str = "bot-1";
 const REVIEW_PROMPT_MARKER: &str = "long-term memory up to date";
 

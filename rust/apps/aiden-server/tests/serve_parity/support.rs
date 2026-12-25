@@ -546,6 +546,14 @@ pub struct FakeOAuthOptions {
     pub initial_access_token: Option<String>,
     pub initial_refresh_token: Option<String>,
     pub use_oidc_only: bool,
+    /// The path of the issuer; with one, the server describes itself only as OpenID Connect Discovery has it.
+    pub issuer_path: &'static str,
+    /// What its first place of the metadata answers in place of the document.
+    pub first_place_answers: Option<u16>,
+    /// It has no metadata document at all.
+    pub undescribed: bool,
+    /// The path of the resource it says the connector is, in place of the connector's own.
+    pub other_resource: Option<&'static str>,
     pub omit_iss_in_authorize: bool,
     pub wrong_iss_in_authorize: Option<String>,
     pub before_refresh_response: Option<BeforeRefreshHook>,
@@ -631,16 +639,25 @@ impl FakeOAuthServer {
                                     .unwrap()
                             };
 
+                            let undescribed = opts_r.undescribed
+                                && (path.contains("openid-configuration") || path.contains("oauth-authorization"));
+                            if undescribed {
+                                return Ok::<_, std::convert::Infallible>(json_resp(404, json!({})));
+                            }
+                            let issuer = format!("{base_r}{}", opts_r.issuer_path);
                             if path == "/.well-known/oauth-protected-resource" {
-                                return Ok::<_, std::convert::Infallible>(json_resp(
+                                return Ok(json_resp(
                                     200,
                                     json!({
-                                        "resource": format!("{base_r}/mcp"),
-                                        "authorization_servers": [base_r],
+                                        "resource": format!("{base_r}{}", opts_r.other_resource.unwrap_or("/mcp")),
+                                        "authorization_servers": [issuer],
                                     }),
                                 ));
                             }
-                            if path == "/.well-known/oauth-authorization-server" {
+                            if path == "/.well-known/oauth-authorization-server" && opts_r.issuer_path.is_empty() {
+                                if let Some(status) = opts_r.first_place_answers {
+                                    return Ok(json_resp(status, json!({})));
+                                }
                                 if opts_r.use_oidc_only {
                                     return Ok(json_resp(404, json!({ "error": "not_found" })));
                                 }
@@ -651,18 +668,22 @@ impl FakeOAuthServer {
                                         "authorization_endpoint": format!("{base_r}/authorize"),
                                         "token_endpoint": format!("{base_r}/token"),
                                         "registration_endpoint": format!("{base_r}/register"),
+                                        "response_types_supported": ["code"],
+                                        "token_endpoint_auth_methods_supported": ["client_secret_post", "none"],
                                         "code_challenge_methods_supported": ["S256"],
                                     }),
                                 ));
                             }
-                            if path == "/.well-known/openid-configuration" {
+                            if path == format!("{}/.well-known/openid-configuration", opts_r.issuer_path) {
                                 return Ok(json_resp(
                                     200,
                                     json!({
-                                        "issuer": base_r,
+                                        "issuer": issuer,
                                         "authorization_endpoint": format!("{base_r}/authorize"),
                                         "token_endpoint": format!("{base_r}/token"),
                                         "registration_endpoint": format!("{base_r}/register"),
+                                        "response_types_supported": ["code"],
+                                        "token_endpoint_auth_methods_supported": ["client_secret_post", "none"],
                                         "code_challenge_methods_supported": ["S256"],
                                     }),
                                 ));
@@ -686,7 +707,7 @@ impl FakeOAuthServer {
                                 let state = params.get("state").cloned().unwrap_or_default();
                                 let mut target = format!("{redir}?code=test-auth-code&state={state}");
                                 if !opts_r.omit_iss_in_authorize {
-                                    let iss = opts_r.wrong_iss_in_authorize.clone().unwrap_or_else(|| base_r.clone());
+                                    let iss = opts_r.wrong_iss_in_authorize.clone().unwrap_or_else(|| issuer.clone());
                                     let encoded_iss: String =
                                         url::form_urlencoded::byte_serialize(iss.as_bytes()).collect();
                                     target.push_str(&format!("&iss={encoded_iss}"));

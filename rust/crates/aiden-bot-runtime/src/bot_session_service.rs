@@ -1305,6 +1305,11 @@ impl BotSessionService {
         let _lane = inner.lane(bot_id).await;
         let conversation = inner.open(bot_id).await?;
         let mut input = input;
+        if inner.hooks.execution.is_some() && input.when_busy.as_deref() == Some("steer") {
+            // Each message is bound to its own model choice, so it can't join a turn that is bound to
+            // another. Electron refuses it here; the message goes next instead.
+            input.when_busy = Some("followUp".to_owned());
+        }
         if (input.hidden || input.quiet || input.routine_label.is_some()) && input.request_id.is_none() {
             // The notice that hides or labels an input names it by request id.
             input.request_id = Some(uuid::Uuid::new_v4().to_string());

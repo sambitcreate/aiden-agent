@@ -979,15 +979,7 @@ impl McpOAuthAuthorizationFlow {
             }
         }
         if let Some(metadata) = &state.authorization_server_metadata {
-            for endpoint in [
-                Some(metadata.issuer.as_str()),
-                Some(metadata.authorization_endpoint.as_str()),
-                Some(metadata.token_endpoint.as_str()),
-                metadata.registration_endpoint.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            {
+            for endpoint in metadata.addresses() {
                 parse_mcp_oauth_endpoint_url(endpoint, self.service())?;
             }
             if !same_mcp_oauth_issuer(Some(&metadata.issuer), Some(&state.authorization_server_url)) {
