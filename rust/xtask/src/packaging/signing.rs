@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
-use super::helpers::{MACOS_BROWSER_ENGINE_APP, MACOS_MINIMAL_HELPERS, MACOS_SIGNED_HELPER_APPS};
+use super::helpers::{MACOS_BROWSER_ENGINE_APP, MACOS_MINIMAL_HELPERS, MACOS_SIGNED_HELPER_APPS, PTY_HELPER};
 use super::{AIDEN_SIGNING_TEAM_ID, CommandRunner, sha256_file_hex};
 
 /// Pinned `cua-driver` binary SHA-256 (`scripts/computer-use-signing-pins.mjs:22`).
-pub const CUA_DRIVER_BINARY_SHA256: &str = "92067848d0eeb9de76929fbd06a137af801b0ff6caedbb3109bd7a6cc84a1f9f";
+pub const CUA_DRIVER_BINARY_SHA256: &str = "000aa657665192698111adec176cd84f22cc46c29cf0feedab797609cd4756bf";
 /// Pinned `cua-driver` upstream signing identifier (`scripts/computer-use-signing-pins.mjs:23`).
 pub const CUA_DRIVER_SIGNING_IDENTIFIER: &str = "cua-driver";
 /// Pinned `cua-driver` upstream Apple Team ID (`scripts/computer-use-signing-pins.mjs:24`).
@@ -421,15 +421,19 @@ pub fn sign_macos_bundle_with_pins(
     // 1. Verify pinned third-party hashes/requirements/entitlements before touching anything.
     verify_pinned_vendors(app_bundle, pins, runner)?;
 
-    let sign_one = |target: &Path, entitlements: Option<&Path>| -> Result<(), String> {
+    let sign_as = |target: &Path, entitlements: Option<&Path>, identifier: Option<&str>| -> Result<(), String> {
         let mut args =
             vec!["--force".to_owned(), "--options".to_owned(), "runtime".to_owned(), "--timestamp".to_owned()];
         if let Some(plist) = entitlements {
             args.extend(["--entitlements".to_owned(), plist.to_string_lossy().into_owned()]);
         }
+        if let Some(identifier) = identifier {
+            args.extend(["--identifier".to_owned(), identifier.to_owned()]);
+        }
         args.extend(["--sign".to_owned(), identity.to_owned(), target.to_string_lossy().into_owned()]);
         run_checked(runner, CODESIGN_BIN, &args, &format!("codesign {}", target.display()))
     };
+    let sign_one = |target: &Path, entitlements: Option<&Path>| sign_as(target, entitlements, None);
 
     // 2. Sign CEF browser sidecar strictly inside-out when bundled (nested CEF dylibs,
     // Chromium Embedded Framework.framework, all Helper*.app bundles, then outer app).
@@ -460,8 +464,15 @@ pub fn sign_macos_bundle_with_pins(
     for name in MACOS_MINIMAL_HELPERS {
         let helper = helpers_dir.join(name);
         if helper.is_file() {
-            sign_one(&helper, Some(&minimal_entitlements))?;
+            // The app checks this one's name before it starts it.
+            sign_as(&helper, Some(&minimal_entitlements), (name == PTY_HELPER).then_some(PTY_HELPER))?;
         }
+    }
+    if require_developer_id {
+        let helper = helpers_dir.join(PTY_HELPER).to_string_lossy().into_owned();
+        let requirement = format!("-R={}", apple_requirement(PTY_HELPER, AIDEN_SIGNING_TEAM_ID));
+        let args = ["--verify".to_owned(), "--strict".to_owned(), requirement, helper];
+        run_checked(runner, CODESIGN_BIN, &args, "codesign --verify the terminal helper")?;
     }
     let sibling_imcp = app_bundle.join("Contents").join("MacOS").join("aiden-imcp-launcher");
     if sibling_imcp.is_file() {

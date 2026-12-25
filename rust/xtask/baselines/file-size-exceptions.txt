@@ -29,7 +29,7 @@ rust/apps/aiden-desktop/src/subagent_background_host.rs 2748
 rust/apps/aiden-desktop/src/subagent_supervisor_bridge.rs 2632
 rust/apps/aiden-desktop/src/subagents_ui.rs 3931
 rust/apps/aiden-desktop/src/turns/extensions.rs 1798
-rust/apps/aiden-desktop/src/turns/generation.rs 3053
+rust/apps/aiden-desktop/src/turns/generation.rs 3037
 rust/apps/aiden-desktop/src/turns/mod.rs 3414
 rust/apps/aiden-desktop/src/turns/tools.rs 3113
 rust/apps/aiden-desktop/src/worktree_send.rs 1916
@@ -127,9 +127,8 @@ rust/crates/aiden-chats/tests/parity/chat_application_service.rs 2922
 rust/crates/aiden-chats/tests/parity/chat_store_core.rs 2661
 rust/crates/aiden-compaction/tests/parity/pi_compaction_core.rs 2944
 rust/crates/aiden-compaction/tests/parity/pi_compaction_core_journal.rs 1592
-rust/crates/aiden-computer-use/src/controller.rs 2667
-rust/crates/aiden-computer-use/tests/parity/computer_use_foundation.rs 1966
-rust/crates/aiden-computer-use/tests/parity/computer_use_tool.rs 3533
+rust/crates/aiden-computer-use/tests/parity/computer_use_foundation.rs 1871
+rust/crates/aiden-computer-use/tests/parity/computer_use_tool.rs 2388
 rust/crates/aiden-design-canvas/src/app_frames/support.rs 1641
 rust/crates/aiden-design-canvas/src/app_server_a/server_core.rs 1640
 rust/crates/aiden-design-canvas/src/app_server_b/server_main.rs 4591
@@ -252,8 +251,7 @@ rust/crates/aiden-subagents/tests/parity/subagent_event_projector.rs 2171
 rust/crates/aiden-subagents/tests/parity/subagent_inference_process_core.rs 1534
 rust/crates/aiden-subagents/tests/parity/subagent_run_store_core.rs 2480
 rust/crates/aiden-subagents/tests/parity/subagent_supervisor.rs 5558
-rust/crates/aiden-terminal/src/pty.rs 1518
-rust/crates/aiden-terminal/src/vt.rs 2112
+rust/crates/aiden-terminal/src/vt.rs 1975
 rust/crates/aiden-tools/src/coding.rs 2186
 rust/crates/aiden-tools/tests/parity/coding_tools.rs 2628
 rust/crates/aiden-tts/src/service.rs 1572

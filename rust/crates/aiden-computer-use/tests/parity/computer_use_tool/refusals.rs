@@ -276,3 +276,43 @@ async fn a_mapped_refusal_preserves_the_full_recovery_hint_when_the_driver_text_
         assert!(err.to_string().contains(hint), "{err}");
     }
 }
+
+/// rust-only: #1245: 0.84.1 refusal codes map to actionable recovery errors with expected snapshot invalidation
+#[tokio::test]
+async fn refusal_codes_map_to_recovery_errors_with_the_expected_snapshot_invalidation() {
+    for (driver_code, expected_code, expected_text, keeps_capture) in [
+        ("app_unresponsive", "app_unresponsive", "did not respond", false),
+        ("security_prompt_protected", "security_prompt_protected", "security or consent prompt", true),
+        ("user_busy", "user_busy", "typing or dragging", true),
+        ("element_disabled", "element_disabled", "disables this control", true),
+        ("target_occluded", "target_occluded", "covers that target", false),
+        ("automation_consent_required", "permission_required", "automation_consent_required", true),
+        ("save_indeterminate", "execution_unknown", "save_indeterminate", false),
+        ("invalid_element_token", "stale_element", "no longer valid", false),
+        ("input_interrupted", "input_interrupted", "Focus left the target window", false),
+        ("foreground_unavailable", "foreground_unavailable", "foreground delivery", false),
+        ("primary_target_busy", "primary_target_busy", "busy with another input", true),
+        ("client_not_bound", "client_not_bound", "not bound for input", true),
+        ("stale_revision", "stale_revision", "UI tree changed", false),
+    ] {
+        let (h, err) = refuse_after_capture(driver_code, "click", &json!({ "action": "click", "element": 0 })).await;
+        assert_eq!(err.code(), Some(expected_code), "{driver_code}");
+        let message = err.to_string();
+        assert!(message.contains(expected_text), "{driver_code}: {message}");
+        assert!(message.contains(&format!("{driver_code} from driver")), "the driver's own hint survives: {message}");
+        assert_eq!(h.controller.lifecycle_state(), ControllerLifecycleState::Ready, "{driver_code}");
+        assert_eq!(capture_still_usable(&h.controller).await, keeps_capture, "{driver_code}");
+        h.controller.close().await;
+    }
+}
+
+/// `window_target_mismatch` (0.84.1) proves the pid and window no longer belong together.
+#[tokio::test]
+async fn a_window_target_mismatch_drops_the_active_window() {
+    let (h, err) =
+        refuse_after_capture("window_target_mismatch", "click", &json!({ "action": "click", "element": 0 })).await;
+    assert_eq!(err.code(), Some("target_unavailable"));
+    let next = h.controller.approval_for(&json!({ "action": "type", "text": "hi" }), None).await.unwrap_err();
+    assert_eq!(next.code(), Some("target_required"));
+    h.controller.close().await;
+}

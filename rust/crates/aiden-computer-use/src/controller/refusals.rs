@@ -3,18 +3,20 @@
 
 use aiden_json::{Object, Value};
 
-use super::{ComputerUseController, ControllerError, InternalDriverActionError, identifier, safe_string};
+use super::driver_result::{InternalDriverActionError, identifier, safe_string};
+use super::{ComputerUseController, ControllerError};
 use crate::access_gate::COMPUTER_USE_SETUP_REASON;
 use crate::safety::ComputerUseSafetyError;
 
 /// The most driver detail a refusal repeats to the model.
 const REFUSAL_DETAIL_MAX_CHARS: usize = 1_000;
 const DRIVER_REJECTED_PREFIX: &str = "cua-driver rejected the action: ";
-const WINDOW_TARGET_REFUSALS: [&str; 6] = [
+const WINDOW_TARGET_REFUSALS: [&str; 7] = [
     "ambiguous_window_target",
     "window_target_not_found",
     "window_id_not_found",
     "window_owner_pid_mismatch",
+    "window_target_mismatch",
     "desktop_coordinate_scope_required",
     "element_bounds_unavailable",
 ];
@@ -22,15 +24,82 @@ const WINDOW_TARGET_REFUSALS: [&str; 6] = [
 /// Since 0.37 macOS sends both `window_not_key` (including sibling-window `invoke_menu`) and
 /// `target_focus_unconfirmed` (`press_key`).
 const FOCUS_REFUSALS: [&str; 2] = ["window_not_key", "target_focus_unconfirmed"];
-const READINESS_REFUSALS: [&str; 3] =
-    ["windowserver_connection_invalid", "permission_required", "direct_capture_consent_required"];
+const READINESS_REFUSALS: [&str; 4] = [
+    "windowserver_connection_invalid",
+    "permission_required",
+    "direct_capture_consent_required",
+    "automation_consent_required",
+];
+
+/// A refusal whose answer is only a next step for the model.
+struct SimpleRefusal {
+    code: &'static str,
+    /// Whether the numbers and pixels captured before may describe another window state.
+    invalidates: bool,
+    advice: &'static str,
+}
+
+/// Refusals 0.84.1 added. All but `input_interrupted` prove the driver sent nothing.
+const SIMPLE_REFUSALS: [SimpleRefusal; 10] = [
+    SimpleRefusal {
+        code: "input_interrupted",
+        invalidates: true,
+        advice: "Focus left the target window while input was being delivered, so partial input may already have taken effect. Capture the window again and check before any retry, and never repeat it blindly.",
+    },
+    SimpleRefusal {
+        code: "stale_revision",
+        invalidates: true,
+        advice: "The window's UI tree changed since the previous capture, so cua-driver sent nothing. Capture the window again before acting.",
+    },
+    SimpleRefusal {
+        code: "app_unresponsive",
+        invalidates: true,
+        advice: "The target app did not respond in time, so cua-driver sent nothing. Wait briefly until it responds, then capture the window again before retrying.",
+    },
+    SimpleRefusal {
+        code: "security_prompt_protected",
+        invalidates: false,
+        advice: "That target is a system security or consent prompt, so cua-driver sent nothing. Do not click, type into, or work around it; tell the user what it asks and wait.",
+    },
+    SimpleRefusal {
+        code: "user_busy",
+        invalidates: false,
+        advice: "The user is currently typing or dragging, so cua-driver sent nothing to avoid flashing a window over theirs. Wait a few seconds and retry the same action.",
+    },
+    SimpleRefusal {
+        code: "primary_target_busy",
+        invalidates: false,
+        advice: "The target is currently busy with another input operation, so cua-driver sent nothing. Wait briefly and retry the action.",
+    },
+    SimpleRefusal {
+        code: "element_disabled",
+        invalidates: false,
+        advice: "The app currently disables this control, so cua-driver sent nothing. Capture the window again (it may enable after selecting a row or filling a required field), or use a menu item or shortcut instead.",
+    },
+    SimpleRefusal {
+        code: "target_occluded",
+        invalidates: true,
+        advice: "Another window or sheet of the same app covers that target, so cua-driver sent nothing. Capture the window again and handle the covering dialog or sheet first.",
+    },
+    SimpleRefusal {
+        code: "foreground_unavailable",
+        invalidates: true,
+        advice: "cua-driver could not confirm foreground delivery for this window, so nothing was sent. Capture the window again (or call list_windows) and check its state before retrying.",
+    },
+    SimpleRefusal {
+        code: "client_not_bound",
+        invalidates: false,
+        advice: "The target window's client is not bound for input by cua-driver, so nothing was sent. Capture a different window or choose another route.",
+    },
+];
 const FOREGROUND_REFUSALS: [&str; 2] = ["background_unavailable", "electron_main_process_unavailable"];
 
 impl ComputerUseController {
     pub(super) fn refusal_error(&self, error: InternalDriverActionError) -> ControllerError {
         let detail: String = error.message.chars().take(REFUSAL_DETAIL_MAX_CHARS).collect();
         let code = error.code.as_deref();
-        if error.execution_unknown || code == Some("foreground_partial_unknown") {
+        // Both codes: the action, or the save, may already have taken effect.
+        if error.execution_unknown || matches!(code, Some("foreground_partial_unknown" | "save_indeterminate")) {
             self.invalidate_active_target_snapshot();
             let suffix = code.map(|c| format!(" ({c})")).unwrap_or_default();
             return ComputerUseSafetyError::new(
@@ -41,7 +110,13 @@ impl ComputerUseController {
             )
             .into();
         }
-        if code == Some("stale_element_token") {
+        if let Some(refusal) = SIMPLE_REFUSALS.iter().find(|refusal| code == Some(refusal.code)) {
+            if refusal.invalidates {
+                self.invalidate_active_target_snapshot();
+            }
+            return ComputerUseSafetyError::new(refusal.code, format!("{} ({detail})", refusal.advice)).into();
+        }
+        if matches!(code, Some("stale_element_token" | "invalid_element_token")) {
             self.invalidate_active_target_snapshot();
             return ComputerUseSafetyError::new(
                 "stale_element",
@@ -163,7 +238,7 @@ pub(super) fn refusal_code(structured: Option<&Object>) -> Option<String> {
     )
 }
 
-/// Bounded recovery hint from `error.hint`, `refusal.hint`, or the top-level `hint` 0.38 sends.
+/// Bounded recovery hint from `error.hint`, `refusal.hint`, or the top-level `hint` the driver sends.
 pub(super) fn refusal_hint(structured: Option<&Object>) -> Option<String> {
     let s = structured?;
     let nested = |key: &str| s.get(key).and_then(Value::as_object).and_then(|o| o.get("hint"));

@@ -290,7 +290,9 @@ fn read_error_body_abortable(body: ureq::Body, abort: &AbortHandle) -> Option<St
             Err(RecvTimeoutError::Timeout) => {}
         }
     }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    // A server that repeats the key it refused must not get it into the error text, also not when
+    // the text is cut later.
+    Some(aiden_shared::redaction::redact_registered_secrets(&String::from_utf8_lossy(&bytes), "[redacted]"))
 }
 
 fn run_observed(

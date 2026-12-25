@@ -26,6 +26,7 @@ use aiden_updater::{
 };
 
 mod restart_asks;
+mod terminals;
 
 fn launched() -> AppHarness {
     let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));

@@ -1,27 +1,44 @@
 //! Linux XDG GlobalShortcuts portal session manager (`main/services/linux-dictation-portal.ts`).
 
-use std::path::Path;
+use aiden_core::EnvSnapshot;
 
 const DESKTOP_ENTRY: &str = "com.sambitcreate.aiden-agent.desktop";
 const MAX_LINE_BUFFER_BYTES: usize = 4096;
 const MAX_TRIGGER_DESC_LEN: usize = 256;
 
+const DEFAULT_XDG_DATA_DIRS: &str = "/usr/local/share:/usr/share";
+
+fn absolute_dir(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|dir| dir.starts_with('/'))
+}
+
+/// `linuxDictationDesktopEntryCandidates`: where the XDG base directories may hold Aiden's desktop
+/// entry, first match first. Relative entries are ignored, as the specification asks.
+fn linux_dictation_desktop_entry_candidates(env: &EnvSnapshot) -> Vec<String> {
+    let home = absolute_dir(env.get("HOME")).map(|home| format!("{}/.local/share", home.trim_end_matches('/')));
+    let mut dirs: Vec<String> =
+        absolute_dir(env.get("XDG_DATA_HOME")).map(str::to_owned).or(home).into_iter().collect();
+    let configured = env.get("XDG_DATA_DIRS").unwrap_or_default();
+    let configured = if configured.split(':').any(|dir| absolute_dir(Some(dir)).is_some()) {
+        configured
+    } else {
+        DEFAULT_XDG_DATA_DIRS
+    };
+    dirs.extend(configured.split(':').filter_map(|dir| absolute_dir(Some(dir))).map(str::to_owned));
+    let mut candidates = Vec::new();
+    for dir in dirs {
+        let candidate = format!("{}/applications/{DESKTOP_ENTRY}", dir.trim_end_matches('/'));
+        if !candidates.contains(&candidate) {
+            candidates.push(candidate);
+        }
+    }
+    candidates
+}
+
 /// Whether installed Linux desktop metadata is discoverable for the GlobalShortcuts portal.
 #[must_use]
-pub fn linux_dictation_desktop_entry_available<F>(home: Option<&str>, mut exists: F) -> bool
-where
-    F: FnMut(&str) -> bool,
-{
-    let mut candidates = vec![
-        format!("/usr/local/share/applications/{DESKTOP_ENTRY}"),
-        format!("/usr/share/applications/{DESKTOP_ENTRY}"),
-    ];
-    if let Some(h) = home
-        && Path::new(h).is_absolute()
-    {
-        candidates.push(format!("{h}/.local/share/applications/{DESKTOP_ENTRY}"));
-    }
-    candidates.iter().any(|c| exists(c))
+pub fn linux_dictation_desktop_entry_available(env: &EnvSnapshot, mut exists: impl FnMut(&str) -> bool) -> bool {
+    linux_dictation_desktop_entry_candidates(env).iter().any(|candidate| exists(candidate))
 }
 
 /// Events emitted by [`LinuxDictationPortal`].
@@ -35,21 +52,11 @@ pub enum PortalEvent {
     Lost,
 }
 
-/// Kill signal requested on the helper child process.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PortalKillSignal {
-    /// Graceful termination (`SIGTERM`).
-    Default,
-    /// Forced termination after grace period (`SIGKILL`).
-    SigKill,
-}
-
-/// Abstract helper process handle for [`LinuxDictationPortal`].
+/// Helper process handle for [`LinuxDictationPortal`].
 pub trait PortalChild {
-    /// Send a termination signal to the child.
-    fn kill(&mut self, signal: PortalKillSignal);
-    /// Whether the child has exited.
-    fn has_exited(&self) -> bool;
+    /// Ends the helper: asks it to stop, and kills this same process when it does not leave within
+    /// a second. The portal lets go of it here, so a later session is never ended by mistake.
+    fn stop(self);
 }
 
 /// Result of a pending `bind()` operation once settled.
@@ -74,7 +81,6 @@ pub struct LinuxDictationPortal<C: PortalChild> {
     buffer: String,
     bind_outcome: BindOutcome,
     child: Option<C>,
-    pending_escalation_generation: Option<u64>,
     events: Vec<PortalEvent>,
 }
 
@@ -95,7 +101,6 @@ impl<C: PortalChild> LinuxDictationPortal<C> {
             buffer: String::new(),
             bind_outcome: BindOutcome::Pending,
             child: None,
-            pending_escalation_generation: None,
             events: Vec::new(),
         }
     }
@@ -253,28 +258,8 @@ impl<C: PortalChild> LinuxDictationPortal<C> {
         if mark_cancelled && matches!(self.bind_outcome, BindOutcome::Pending) {
             self.bind_outcome = BindOutcome::Failed("Desktop shortcut setup was cancelled.".into());
         }
-        if let Some(child) = self.child.as_mut()
-            && !child.has_exited()
-        {
-            child.kill(PortalKillSignal::Default);
-            if !child.has_exited() {
-                self.pending_escalation_generation = Some(self.generation);
-                return;
-            }
+        if let Some(child) = self.child.take() {
+            child.stop();
         }
-        self.child = None;
-        self.pending_escalation_generation = None;
-    }
-
-    /// Escalate a still-running closed helper to `SIGKILL` after the 1-second grace period.
-    pub fn escalate_kill_if_still_running(&mut self) {
-        if self.pending_escalation_generation.is_some()
-            && let Some(child) = self.child.as_mut()
-            && !child.has_exited()
-        {
-            child.kill(PortalKillSignal::SigKill);
-        }
-        self.child = None;
-        self.pending_escalation_generation = None;
     }
 }

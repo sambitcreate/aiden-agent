@@ -16,7 +16,7 @@ use aiden_server::serve_startup::{
     CliBonjourPublisher, OutputSink, PairTransport, PairingBootstrapDisplay, PairingDisplay, PairingTerminalOptions,
     ServeCommandContext, StartupPairingOptions, TailscaleNodeInfo, TailscaleNodePort, TailscalePairingServicePort,
     TailscaleServiceStatus, begin_tailscale_pairing, clean_up_retired_insights, daemon_remote_summary,
-    render_pairing_terminal, render_qr_rows, serve_command, show_startup_pairing,
+    linux_mdns_install_hint, render_pairing_terminal, render_qr_rows, serve_command, show_startup_pairing,
 };
 use base64::Engine as _;
 use regex::Regex;
@@ -773,6 +773,8 @@ async fn linux_discovery_retries_avahi_warns_once_and_stops_when_remote_stops() 
     let warnings = warn_buf.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let matches = warnings.matches("avahi-publish-service exited").count();
     assert_eq!(matches, 1, "exit reported once, got {matches} in:\n{warnings}");
+    let hint = linux_mdns_install_hint(&fs::read_to_string("/etc/os-release").unwrap_or_default());
+    assert!(warnings.contains(&format!("Start it ({hint}), or pair")), "{warnings}");
 }
 
 /// Paired Remote client reads live workspaces over HTTPS, and `remote revoke` revokes its credential
@@ -842,6 +844,12 @@ async fn paired_remote_client_reads_workspaces_and_revoke_blocks_subsequent_requ
         devices.as_array().unwrap().iter().any(|d| d["id"].as_str() == Some(device_id.as_str())),
         "devices={devices}"
     );
+    // Only what `listDevices` projects: never the digests, the salt or the push registration the state file keeps.
+    let fields: Vec<&str> = devices[0].as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(fields, ["id", "name", "type", "clientVersion", "capabilities", "createdAt", "lastSeenAt"]);
+    assert_eq!(devices[0]["name"], json!("Test iPhone"));
+    assert_eq!(devices[0]["type"], json!("iphone"));
+    assert!(devices[0]["capabilities"].as_array().is_some_and(|granted| !granted.is_empty()));
 
     // `remote approve-root`, `remote roots`, and `remote remove-root` manage real approved roots.
     let approved_root = remote_daemon_command(
@@ -1059,4 +1067,19 @@ async fn retired_insights_cleanup_and_serve_command_analytics_lifecycle() {
         "expected server_started event in posted analytics bodies: {bodies:?}"
     );
     let _ = (out_buf, err_buf);
+}
+
+/// rust-only (a main v0.74 title): linuxMdnsInstallHint gives distro-aware Arch/Omarchy, Fedora, Debian, and fallback guidance
+#[test]
+fn the_mdns_install_hint_fits_the_distribution() {
+    let starts = |os_release: &str, command: &str| {
+        let hint = linux_mdns_install_hint(os_release);
+        assert!(hint.starts_with(&format!("`sudo {command} && sudo systemctl enable --now avahi-daemon`")), "{hint}");
+    };
+    starts("ID=omarchy\nID_LIKE=\"arch\"\n", "pacman -S avahi nss-mdns");
+    starts("NAME=Other\nID=other\nID_LIKE='something Arch'\n", "pacman -S avahi nss-mdns");
+    starts("ID=fedora\n", "dnf install avahi avahi-tools");
+    starts("ID=ubuntu\nID_LIKE=debian\n", "apt install avahi-daemon avahi-utils");
+    let fallback = linux_mdns_install_hint("");
+    assert!(fallback.contains("apt install avahi-daemon avahi-utils") && fallback.contains("pacman -S avahi nss-mdns"));
 }

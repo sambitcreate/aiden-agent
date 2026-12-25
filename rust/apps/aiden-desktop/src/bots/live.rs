@@ -36,6 +36,8 @@ fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// What became of something the chat asked the runtime to do.
 #[derive(Debug, Clone)]
 pub enum BotUiOutcome {
+    /// Bots started, or could not: the list reads them again.
+    Startup,
     Send {
         bot_id: String,
         request_id: Option<String>,
@@ -375,6 +377,7 @@ fn land(app: &mut App, outcome: BotUiOutcome) {
             (None, Ok(())) => {}
             (None, Err(error)) => app.toast_error_now(&error, None),
         },
+        BotUiOutcome::Startup => {}
         BotUiOutcome::Stop { result } => {
             if let Err(error) = result {
                 app.toast_error_now(&error, None);
@@ -620,6 +623,7 @@ fn pane_entry(entry: &LiveTranscriptEntry) -> Result<BotTranscriptEntry, String>
                 "id": issue.id,
                 "botId": issue.bot_id,
                 "kind": issue.kind.as_str(),
+                "dedupeKey": issue.dedupe_key,
                 "title": issue.title,
                 "body": issue.body,
                 "routineId": issue.routine_id,

@@ -15,6 +15,7 @@
 //!   belongs to, and the journaled provider save/remove that keeps the two in step.
 //! - [`pi_store`]: `main/services/pi-credential-store-core.ts` and the production wiring of
 //!   `main/services/pi-credential-store.ts` (`pi-provider-credentials.json`).
+//! - [`stored_secrets`]: registers what the stores read and save in the process's secret registry.
 //! - [`migration`] ports `main/services/legacy-pi-credential-migration-core.ts`.
 //!
 //! Nothing here reads the process environment, the clock or the network: platform, desktop
@@ -25,7 +26,7 @@
 mod durable;
 mod error;
 pub mod keyring;
-pub mod linux_password_store;
+mod linux_password_store;
 pub mod migration;
 pub mod node_base64;
 pub mod pi_store;
@@ -35,11 +36,13 @@ pub mod provider_keys;
 pub mod safe_storage;
 pub mod secret_map;
 pub mod secure_storage_core;
+pub mod stored_secrets;
 
 pub use error::SecretsError;
 pub use keyring::{
     KeyLookup, MemoryKeyring, SafeStorageKeyring, install_test_keyring, system_keyring, test_keyring_installed,
 };
+pub use linux_password_store::{linux_session_bus_address, resolve_linux_password_store};
 pub use safe_storage::{
     Cipher, ElectronSafeStorage, LinuxBackend, MemorySafeStorage, SafeStorage, SafeStorageNames, SecureStorage,
 };

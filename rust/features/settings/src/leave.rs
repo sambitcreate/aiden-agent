@@ -8,14 +8,13 @@ use crate::{SettingsHost, SettingsUi};
 /// Leaves the open section: for another one, or for the rest of the app. Safe to call again.
 pub fn leave_section(host: &mut dyn SettingsHost) {
     match host.settings_ui().section {
-        // Unsaved Appearance edits save at once.
-        SettingsSection::Appearance => crate::appearance::flush(host),
         // Shortcuts work again once nothing records one.
         SettingsSection::Shortcut => crate::shortcuts::release_recording(host),
         // A typed provider key is dropped.
         SettingsSection::ImageGeneration => crate::image_generation::leave(host),
         _ => {}
     }
+    leave_appearance(host);
     // A pairing code never outlives the page that shows it.
     crate::remote_access::close_open_pairing(host);
     crate::remote_access::peer_hosts::close_dialogs(host);
@@ -29,6 +28,18 @@ pub fn leave_section(host: &mut dyn SettingsHost) {
     ui.close_page_dialogs();
     ui.close_page_menus();
     ui.reset_folds();
+}
+
+/// The page closes: an edit that still waits for its quiet period saves now. A save that failed
+/// ends with the page and its Retry (both are state of the mounted `appearance-settings.tsx`), so
+/// the chat can change the appearance again and nothing is tried a second time.
+fn leave_appearance(host: &mut dyn SettingsHost) {
+    if host.settings_ui().appearance.save_due_ms.is_some() {
+        crate::appearance::flush(host);
+    }
+    let ui = &mut host.settings_ui_mut().appearance;
+    ui.pending_save = None;
+    ui.save_error = None;
 }
 
 impl SettingsUi {
@@ -68,6 +79,7 @@ impl SettingsUi {
             agents.reviewing_agent_id.is_some(),
             agents.inspecting_agent_id.is_some(),
             agents.reviewing_watchdog_id.is_some(),
+            agents.confirm_clear_memory,
             remote.setup_review.is_some(),
             remote.pairing.is_some(),
             remote.revoke_device.is_some(),
@@ -128,6 +140,8 @@ impl SettingsUi {
         self.bot_computers.max_running_menu_open = false;
         self.bot_computers.idle_stop_menu_open = false;
         self.subagents.open_menu = None;
+        self.limits.open_menu = None;
+        self.limits.menu_highlight = None;
         self.web_search.add_route_select_open = false;
         self.web_search.fixed_provider_select_open = false;
         self.mcp.overflow_open = false;

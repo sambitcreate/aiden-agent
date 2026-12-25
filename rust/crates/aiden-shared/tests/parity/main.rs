@@ -22,6 +22,7 @@ mod bot_rules;
 mod bot_sidebar_preferences;
 mod bot_sprite;
 mod chat_row_state;
+mod command_output_redaction;
 mod command_reading;
 mod computer_noun;
 mod follow_through;

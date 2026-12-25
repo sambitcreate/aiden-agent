@@ -33,6 +33,9 @@ const BLOCKED_KEY_COMBOS: [&[&str]; 11] = [
 const APPROVAL_PAYLOAD_MAX_CHARS: usize = 4_000;
 const MAX_VERIFY_PREDICATES: usize = 8;
 const FRAME_LIMIT: i64 = 100_000;
+const MAX_PID: i64 = 2_147_483_647;
+/// The most presses one approved key action may send.
+const MAX_KEY_REPEAT: i64 = 20;
 
 /// JavaScript's `\s` (and `String.prototype.trim`) set, which differs from Unicode `White_Space`:
 /// it includes U+FEFF and excludes U+0085.
@@ -128,7 +131,17 @@ fn modifier_rank(modifier: &str) -> usize {
 
 fn action_keys(action: &str) -> Option<&'static [&'static str]> {
     Some(match action {
-        "capture" => &["mode", "app", "pid", "window_id", "max_elements", "max_image_dimension", "changes_only"],
+        "capture" => &[
+            "mode",
+            "app",
+            "pid",
+            "window_id",
+            "max_elements",
+            "query",
+            "max_depth",
+            "max_image_dimension",
+            "changes_only",
+        ],
         "click" | "right_click" | "middle_click" => {
             &["element", "coordinate", "button", "modifiers", "delivery_mode", "bring_to_front", "capture_after"]
         }
@@ -148,10 +161,11 @@ fn action_keys(action: &str) -> Option<&'static [&'static str]> {
             &["direction", "amount", "element", "coordinate", "delivery_mode", "bring_to_front", "capture_after"]
         }
         "type" => &["text", "delivery_mode", "bring_to_front", "capture_after"],
-        "key" => &["keys", "delivery_mode", "bring_to_front", "capture_after"],
+        "key" => &["keys", "repeat", "delivery_mode", "bring_to_front", "capture_after"],
         "set_value" => &["element", "value", "capture_after"],
         "wait" => &["seconds"],
-        "list_apps" | "list_windows" => &[],
+        "list_apps" => &["running_only"],
+        "list_windows" => &["pid", "app", "on_screen_only"],
         "focus_app" => &["app", "raise_window", "capture_after"],
         "verify" => &["expect", "stable_samples", "timeout_ms", "include_screenshot"],
         "menu" => &["menu_path", "delivery_mode", "capture_after"],
@@ -166,6 +180,25 @@ fn is_safe_integer(value: &Value) -> Option<i64> {
         return None;
     }
     Some(n as i64)
+}
+
+fn normalize_pid(value: Option<&Value>) -> Result<Value, ComputerUseSafetyError> {
+    match value.and_then(is_safe_integer) {
+        Some(pid) if (1..=MAX_PID).contains(&pid) => Ok(Value::from(pid)),
+        _ => fail("invalid_target", "pid must be a positive 32-bit integer."),
+    }
+}
+
+/// Keeps a listing filter only when it is on.
+fn copy_filter(source: &Object, key: &str, target: &mut Object) -> Result<(), ComputerUseSafetyError> {
+    match source.get(key).map(Value::as_bool) {
+        None | Some(Some(false)) => Ok(()),
+        Some(Some(true)) => {
+            target.insert(key, Value::Bool(true));
+            Ok(())
+        }
+        Some(None) => fail(&format!("invalid_{key}"), format!("{key} must be a boolean.")),
+    }
 }
 
 fn menu_policy_title(title: &str) -> String {
@@ -543,7 +576,12 @@ pub fn normalize_computer_use_args(input: &Value) -> Result<Object, ComputerUseS
     };
     for (key, _) in source.iter() {
         if key != "action" && !allowed_keys.contains(&key.as_str()) {
-            return fail("irrelevant_argument", format!("{key} is not valid for {action}."));
+            let hint = if matches!(key.as_str(), "pid" | "window_id") && !matches!(action, "capture" | "list_windows") {
+                format!(" {action} targets the last captured window automatically.")
+            } else {
+                String::new()
+            };
+            return fail("irrelevant_argument", format!("{key} is not valid for {action}.{hint}"));
         }
     }
 
@@ -572,13 +610,11 @@ pub fn normalize_computer_use_args(input: &Value) -> Result<Object, ComputerUseS
                 return fail("invalid_target", "pid and window_id must be supplied together.");
             }
             if has_pid {
-                let Some(pid) = source.get("pid").and_then(is_safe_integer).filter(|n| *n > 0) else {
-                    return fail("invalid_target", "pid must be a positive integer.");
-                };
+                let pid = normalize_pid(source.get("pid"))?;
                 let Some(wid) = source.get("window_id").and_then(is_safe_integer).filter(|n| *n > 0) else {
                     return fail("invalid_target", "window_id must be a positive integer.");
                 };
-                result.insert("pid", Value::from(pid));
+                result.insert("pid", pid);
                 result.insert("window_id", Value::from(wid));
             }
             let max_elements = match nullish(source, "max_elements") {
@@ -589,6 +625,26 @@ pub fn normalize_computer_use_args(input: &Value) -> Result<Object, ComputerUseS
                 },
             };
             result.insert("max_elements", Value::from(max_elements));
+            if let Some(query_val) = source.get("query") {
+                let Some(query) =
+                    query_val.as_str().filter(|q| q.encode_utf16().count() <= 256 && !js_trim(q).is_empty())
+                else {
+                    return fail("invalid_query", "query must be a non-empty string of at most 256 characters.");
+                };
+                if mode == "vision" {
+                    return fail("invalid_query", "query needs mode som or ax, not vision.");
+                }
+                result.insert("query", Value::from(js_trim(query)));
+            }
+            if let Some(depth_val) = source.get("max_depth") {
+                let Some(depth) = is_safe_integer(depth_val).filter(|n| (1..=64).contains(n)) else {
+                    return fail("invalid_max_depth", "max_depth must be an integer from 1 through 64.");
+                };
+                if mode == "vision" {
+                    return fail("invalid_max_depth", "max_depth needs mode som or ax, not vision.");
+                }
+                result.insert("max_depth", Value::from(depth));
+            }
             if let Some(dim_val) = source.get("max_image_dimension") {
                 let Some(dim) = is_safe_integer(dim_val).filter(|n| (256..=4096).contains(n)) else {
                     return fail(
@@ -742,6 +798,14 @@ pub fn normalize_computer_use_args(input: &Value) -> Result<Object, ComputerUseS
             let mut joined = chord.modifiers;
             joined.push(chord.key);
             result.insert("keys", Value::from(joined.join("+")));
+            if let Some(repeat_val) = source.get("repeat") {
+                let Some(repeat) = is_safe_integer(repeat_val).filter(|n| (1..=MAX_KEY_REPEAT).contains(n)) else {
+                    return fail("invalid_repeat", "repeat must be an integer from 1 through 20.");
+                };
+                if repeat > 1 {
+                    result.insert("repeat", Value::from(repeat));
+                }
+            }
             apply_delivery(source, &mut result, None)?;
             copy_capture_after(source, &mut result);
         }
@@ -765,7 +829,19 @@ pub fn normalize_computer_use_args(input: &Value) -> Result<Object, ComputerUseS
             };
             result.insert("seconds", Value::from(seconds));
         }
-        "list_apps" | "list_windows" => {}
+        "list_apps" => copy_filter(source, "running_only", &mut result)?,
+        "list_windows" => {
+            if source.contains_key("pid") {
+                result.insert("pid", normalize_pid(source.get("pid"))?);
+            }
+            if let Some(app_val) = source.get("app") {
+                let Some(app) = app_val.as_str().map(js_trim).filter(|app| !app.is_empty()) else {
+                    return fail("invalid_app", "app must be a non-empty string.");
+                };
+                result.insert("app", Value::from(app));
+            }
+            copy_filter(source, "on_screen_only", &mut result)?;
+        }
         "verify" => {
             let Some(expect_arr) = source.get("expect").and_then(Value::as_array) else {
                 return fail(
@@ -835,7 +911,7 @@ pub fn normalize_computer_use_args(input: &Value) -> Result<Object, ComputerUseS
             apply_delivery(
                 source,
                 &mut result,
-                Some("menu activates the target app on macOS, so it is foreground-only."),
+                Some("menu interacts with the target app's menu bar on macOS, so it is foreground-only."),
             )?;
             copy_capture_after(source, &mut result);
         }
@@ -941,7 +1017,8 @@ pub fn summarize_computer_use_approval(args: &Value) -> Result<String, ComputerU
         }
         "key" => {
             let keys = normalized.get("keys").map(aiden_json::to_string).unwrap_or_default();
-            format!("press {keys}{foreground}{after}")
+            let times = normalized.get("repeat").and_then(Value::as_i64).map(|n| format!(" ×{n}")).unwrap_or_default();
+            format!("press {keys}{times}{foreground}{after}")
         }
         "set_value" => {
             let el = val_str(normalized.get("element"));

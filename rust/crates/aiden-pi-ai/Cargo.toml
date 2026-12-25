@@ -10,6 +10,7 @@ description = "Port of the pi-ai 1.8.0 subset: messages, `Model`, `ModelStream`,
 aiden-core.workspace = true
 aiden-json.workspace = true
 aiden-net-trust.workspace = true
+aiden-shared.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true

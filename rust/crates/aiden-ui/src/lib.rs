@@ -17,6 +17,7 @@ pub mod focus_return;
 pub mod image_budget;
 pub mod info_hint;
 pub mod layers;
+pub mod live_guard;
 pub mod modality;
 pub mod motion;
 pub mod pal;

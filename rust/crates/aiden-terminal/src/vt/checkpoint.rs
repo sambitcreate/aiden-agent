@@ -182,15 +182,11 @@ impl Writer {
                 }
                 self.out.extend(*intermediate);
             }
-            ParserState::Osc { buf, esc_seen } => {
+            ParserState::Osc { buf } => {
                 self.text("\x1b]");
                 self.out.extend_from_slice(buf);
-                self.out.extend(esc_seen.then_some(0x1b));
             }
-            ParserState::StringConsume { esc_seen } => {
-                self.text("\x1bP");
-                self.out.extend(esc_seen.then_some(0x1b));
-            }
+            ParserState::StringConsume => self.text("\x1bP"),
         }
     }
 }

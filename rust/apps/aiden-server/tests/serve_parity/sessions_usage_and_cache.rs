@@ -1,8 +1,11 @@
 //! port-of: packages/cli/tests/parity.test.mjs
 
 use std::fs;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use aiden_agent_runtime::journal::JournalSession;
+use aiden_agent_runtime::session::SessionPort as _;
 use aiden_server::serve_parity::sessions_usage_cache::{
     PromptCacheResponse, PromptCacheSessionEntry, PromptCacheTelemetry, PromptCacheUsage, SessionManager, UsageIoHooks,
     execute_cli_advisor_attempt, export_session, import_session, live_messages, message_text, pi_detect_cache_miss,
@@ -19,7 +22,7 @@ use super::support::temp_dir;
 #[test]
 fn portable_export_and_context_projection_include_only_active_branch() {
     let dir = temp_dir();
-    let mut mgr = SessionManager::in_memory(dir.path());
+    let mut mgr = SessionManager::in_memory(dir.path()).unwrap();
     let first = mgr.append_message(json!({ "role": "user", "content": "Keep this", "timestamp": 100 }));
     mgr.append_message(json!({ "role": "user", "content": "Abandoned secret", "timestamp": 200 }));
     mgr.branch(&first);
@@ -185,8 +188,8 @@ async fn turn_usage_batch_survives_transient_ledger_failure_without_losing_or_do
 }
 
 /// ts: portable chat import persists user-only conversations and never changes its source
-#[test]
-fn portable_chat_import_persists_user_only_conversations_and_never_changes_source() {
+#[tokio::test]
+async fn portable_chat_import_persists_user_only_conversations_and_never_changes_source() {
     let dir = temp_dir();
     let source = dir.path().join("source.aiden-chat.json");
     atomic_json(
@@ -199,7 +202,7 @@ fn portable_chat_import_persists_user_only_conversations_and_never_changes_sourc
     )
     .unwrap();
     let before = fs::read(&source).unwrap();
-    let result = import_session(&dir.path().join("agent"), dir.path(), &source).unwrap();
+    let result = import_session(&dir.path().join("agent"), dir.path(), &source).await.unwrap();
     assert_eq!(result["messages"], 1);
     let imported_path = std::path::PathBuf::from(result["path"].as_str().unwrap());
     assert_ne!(imported_path, source);
@@ -210,8 +213,8 @@ fn portable_chat_import_persists_user_only_conversations_and_never_changes_sourc
 }
 
 /// ts: portable chat import keeps assistant attachments through a CLI export round trip
-#[test]
-fn portable_chat_import_keeps_assistant_attachments_through_export_round_trip() {
+#[tokio::test]
+async fn portable_chat_import_keeps_assistant_attachments_through_export_round_trip() {
     let dir = temp_dir();
     let source = dir.path().join("source.aiden-chat.json");
     let target = dir.path().join("again.aiden-chat.json");
@@ -221,7 +224,7 @@ fn portable_chat_import_keeps_assistant_attachments_through_export_round_trip() 
         "kind": "image",
         "name": "Generated image.png",
         "mimeType": "image/png",
-        "size": 68,
+        "size": 70,
         "data": data
     });
     atomic_json(
@@ -240,7 +243,7 @@ fn portable_chat_import_keeps_assistant_attachments_through_export_round_trip() 
         }),
     )
     .unwrap();
-    let result = import_session(&dir.path().join("agent"), dir.path(), &source).unwrap();
+    let result = import_session(&dir.path().join("agent"), dir.path(), &source).await.unwrap();
     assert_eq!(result["messages"], 3);
     let imported_path = std::path::PathBuf::from(result["path"].as_str().unwrap());
     let mut imported = SessionManager::open(&imported_path).unwrap();
@@ -263,7 +266,7 @@ fn portable_chat_import_keeps_assistant_attachments_through_export_round_trip() 
 
     // Re-importing the CLI journal keeps the assistant's attachment, outside model context.
     let journal_before = fs::read(&imported_path).unwrap();
-    let again = import_session(&dir.path().join("agent"), dir.path(), &imported_path).unwrap();
+    let again = import_session(&dir.path().join("agent"), dir.path(), &imported_path).await.unwrap();
     assert_eq!(fs::read(&imported_path).unwrap(), journal_before);
     let reimported = SessionManager::open(std::path::Path::new(again["path"].as_str().unwrap())).unwrap();
     assert!(
@@ -281,9 +284,11 @@ fn portable_chat_import_keeps_assistant_attachments_through_export_round_trip() 
     let assistant_id = imported
         .get_branch()
         .into_iter()
-        .find(|e| e.entry_type == "message" && e.message.as_ref().and_then(|m| m["role"].as_str()) == Some("assistant"))
+        .find(|e| e["type"] == "message" && e["message"]["role"] == "assistant")
+        .unwrap()["id"]
+        .as_str()
         .unwrap()
-        .id;
+        .to_owned();
     imported.branch(&assistant_id);
     imported.append_message(json!({ "role": "user", "content": "Make it bigger", "timestamp": 400 }));
     let branched = dir.path().join("branched.aiden-chat.json");
@@ -296,21 +301,33 @@ fn portable_chat_import_keeps_assistant_attachments_through_export_round_trip() 
 }
 
 /// ts: desktop v4 import reads through the repository port into an independent CLI journal
-#[test]
-fn desktop_v4_import_reads_into_independent_cli_journal() {
+#[tokio::test]
+async fn desktop_v4_import_reads_into_independent_cli_journal() {
     let dir = temp_dir();
     let desktop_journal = dir.path().join("desktop-chat.jsonl");
-    let lines = [
-        json!({ "kind": "header", "v": 4, "id": "desktop-chat", "cwd": dir.path(), "metadata": { "title": "Desktop chat" } }).to_string(),
-        json!({ "message": { "role": "user", "content": "From desktop", "timestamp": 100 } }).to_string(),
-        json!({ "message": { "role": "system", "content": "", "sections": { "design-canvas-status": "Design canvas right now: The canvas has 1 frame." }, "timestamp": 101 } }).to_string(),
-    ];
-    fs::write(&desktop_journal, format!("{}\n", lines.join("\n"))).unwrap();
+    let session = JournalSession::create(
+        &desktop_journal,
+        "desktop-chat",
+        dir.path().display().to_string(),
+        100.0,
+        Some(aiden_json::parse(r#"{"title":"Desktop chat"}"#).unwrap()),
+        Arc::new(aiden_core::SystemClock::new()),
+        Arc::new(aiden_core::RandomIds),
+    )
+    .unwrap();
+    for message in [
+        json!({ "role": "user", "content": "From desktop", "timestamp": 100 }),
+        json!({ "role": "system", "content": "", "sections": { "design-canvas-status": "Design canvas right now: The canvas has 1 frame." }, "timestamp": 101 }),
+    ] {
+        session.append_message(&serde_json::from_value(message).unwrap()).await.unwrap();
+    }
+    drop(session);
     let before = fs::read(&desktop_journal).unwrap();
-    let imported = import_session(&dir.path().join("agent"), dir.path(), &desktop_journal).unwrap();
+    let imported = import_session(&dir.path().join("agent"), dir.path(), &desktop_journal).await.unwrap();
     assert_eq!(imported["messages"], 1);
     let opened = SessionManager::open(std::path::Path::new(imported["path"].as_str().unwrap())).unwrap();
     assert_eq!(opened.get_session_name().as_deref(), Some("Desktop chat"));
+    assert_eq!(message_text(&opened.build_session_context_messages()[0]["content"]), "From desktop");
     assert_eq!(fs::read(&desktop_journal).unwrap(), before);
 }
 

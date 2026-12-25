@@ -272,6 +272,26 @@ fn e2e_global_shortcuts_apply_from_settings_with_none_claimed_in_v0_1() {
     assert!(!app.state().menu.is_registered("Command+Shift+Space"));
 }
 
+/// A changed global shortcut lets go of its old chord at once, and a disabled one of its only chord.
+#[test]
+fn e2e_changing_a_global_shortcut_releases_the_old_chord() {
+    let mut app = AppHarness::launch(Options::default().with_env("AIDEN_DEV_GLOBAL_SHORTCUTS", "1"));
+    let held =
+        |app: &AppHarness| ["Command+Shift+Space", "Command+Alt+K"].map(|chord| app.state().menu.is_registered(chord));
+    assert_eq!(held(&app), [true, false]);
+    let mut save = |mutation| {
+        app.h.update(move |s, _| {
+            menu::save_keybinding_override(s, mutation).expect("the shortcut is saved");
+        });
+        held(&app)
+    };
+    let command_id = CommandId::QuickChatToggle;
+    let bind = KeybindingMutation::Bind { command_id, binding: "Command+Alt+K".to_owned(), replace: false };
+    assert_eq!(save(bind), [false, true]);
+    assert_eq!(save(KeybindingMutation::SetDisabled { command_id, disabled: true }), [false, false]);
+    assert_eq!(save(KeybindingMutation::Reset { command_id }), [true, false]);
+}
+
 fn text(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("could not read {}: {e}", path.display()))
 }

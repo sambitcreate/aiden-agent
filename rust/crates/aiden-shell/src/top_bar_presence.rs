@@ -8,7 +8,7 @@
 //! It also holds the generated-title reveal's view (`GeneratedTitleReveal` over
 //! `createChatTitleReveal`), which TS draws in the renamed chat's sidebar row, not the header.
 
-use aiden_icons::lucide;
+use aiden_icons::{Icon, lucide};
 use aiden_shell_core::title_reveal::{
     CHAT_TITLE_CHARACTER_DURATION_MS, CHAT_TITLE_FADE_OUT_MS, create_chat_title_reveal,
 };
@@ -91,6 +91,16 @@ impl Editor {
     pub fn new(id: &str, label: &str) -> Self {
         Self { id: id.to_owned(), label: label.to_owned() }
     }
+
+    /// The icon of an editor without artwork of its own (`EditorIcon`).
+    #[must_use]
+    pub fn glyph(&self) -> &'static Icon {
+        match self.id.as_str() {
+            "finder" | "file-manager" => &lucide::FOLDER,
+            "terminal" | "foot" | "ghostty" | "alacritty" | "kitty" | "wezterm" => &lucide::TERMINAL,
+            _ => &lucide::APP_WINDOW,
+        }
+    }
 }
 
 /// `usePreferredEditor`'s data: the folder `Open` opens, the discovered editors and the
@@ -149,8 +159,7 @@ pub fn open_in_editor_with_motion<S: 'static>(
         return None;
     }
     let preferred = access.preferred_editor()?;
-    let glyph =
-        if preferred.id == "finder" || preferred.id == "file-manager" { &lucide::FOLDER } else { &lucide::APP_WINDOW };
+    let glyph = preferred.glyph();
     let name = format!("Open workspace in {}", preferred.label);
     let open = Button::new(OPEN_IN_EDITOR_BUTTON_KEY, "Open")
         .variant(Variant::Bar)

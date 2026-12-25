@@ -46,6 +46,8 @@ mod chat_titles;
 mod chat_top_bar;
 mod chat_top_bar_presence;
 mod codex_sign_in;
+#[path = "command/output_live.rs"]
+mod command_output_live;
 mod command_palette;
 mod command_palette_contract;
 mod command_palette_modes;
@@ -57,6 +59,8 @@ mod compaction_preferences;
 mod composer_dictation;
 #[cfg(target_os = "macos")]
 mod computer_use_status_probe;
+#[path = "computer_use/turn_one.rs"]
+mod computer_use_turn_one;
 mod crash_reporting;
 mod custom_model_options;
 mod cut_off_reply;

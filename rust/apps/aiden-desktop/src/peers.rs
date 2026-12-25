@@ -1757,7 +1757,7 @@ pub fn parse_peer_route(pathname: &str) -> Option<PeerRoute> {
 fn remote_header_frame(app: &App) -> aiden_feature_peers::RemoteChatHeaderFrame {
     use aiden_shell::host::ShellUiAccess as _;
     let ui = app.ui();
-    let inset = ui.split.state().collapsed.then(|| aiden_shell::look::collapsed_header_inset_for(ui.window_chrome));
+    let inset = ui.collapsed_header_inset();
     let right = if ui.docked_right_panel {
         16.0
     } else {

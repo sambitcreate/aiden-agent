@@ -55,7 +55,7 @@ pub fn bring_window_forward(app: &mut App, tx: Option<&mut Tx>) {
     if let Some(tx) = tx {
         tx.unhide_app();
     }
-    app.navigation.main_window.bring_forward();
+    app.show_main_window();
 }
 
 /// Number of times an OS deep link asked the main window to open/raise (observability for tests).

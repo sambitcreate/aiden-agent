@@ -97,7 +97,12 @@ pub struct QuickChatRuntime {
     /// `chatApplicationService`: attaching goes through the same move the main window makes.
     pub chat_application:
         aiden_chats::application::ChatApplicationService<crate::chat_application::DesktopChatApplicationDeps>,
+    /// `shouldUseCompactQuickChatStage()`: on a Wayland tiling desktop the card is the whole window.
+    pub compact_stage: bool,
 }
+
+/// `QUICK_CHAT_WINDOW_TITLE`. Hyprland's window rules match it.
+pub const QUICK_CHAT_WINDOW_TITLE: &str = "Aiden Quick Chat";
 
 /// Commands sent from the Quick Chat window to the main `App`.
 #[derive(Debug, Clone)]
@@ -390,6 +395,10 @@ impl QuickChatBridge {
         self.lock().runtime.clone()
     }
 
+    fn compact_stage(&self) -> bool {
+        self.lock().runtime.as_ref().is_some_and(|runtime| runtime.compact_stage)
+    }
+
     fn window_handle(&self) -> Option<rune::WindowHandle> {
         self.lock().qc_window_handle.clone()
     }
@@ -462,8 +471,6 @@ pub struct QuickChatWindow {
     pub models: Arc<QuickChatModels>,
     /// The window's own Sonner stack (`<Toaster position="bottom-center" offset={16} />`).
     pub toasts: aiden_ui::toast::ToastStack,
-    /// Tight gutter-free stage dimensions for Wayland tiling compositors (`#1079`).
-    pub compact_stage: bool,
     last_generation: u64,
     turn_seen_live: bool,
     pending_turn_start: bool,
@@ -479,7 +486,6 @@ impl QuickChatWindow {
             bridge,
             bounds: None,
             toasts: aiden_ui::toast::ToastStack::new(),
-            compact_stage: false,
             last_generation: 0,
             turn_seen_live: false,
             pending_turn_start: false,
@@ -538,8 +544,11 @@ impl QuickChatWindow {
         self.suppress_blur_hide(DEFAULT_BLUR_SUPPRESS_MS);
         self.state.window_mode = resolve_quick_chat_mode_on_hide(self.state.window_mode);
         let work_area = self.bridge.work_area();
-        let bounds =
-            compute_quick_chat_initial_bounds_with_stage(work_area, self.state.window_mode, self.compact_stage);
+        let bounds = compute_quick_chat_initial_bounds_with_stage(
+            work_area,
+            self.state.window_mode,
+            self.bridge.compact_stage(),
+        );
         self.apply_bounds(bounds, tx);
         on_quick_chat_opened(self);
         self.mirror_window_meta();
@@ -608,12 +617,12 @@ impl QuickChatWindow {
                     current,
                     self.bridge.work_area_for(current),
                     decision.mode,
-                    self.compact_stage,
+                    self.bridge.compact_stage(),
                 ),
                 None => compute_quick_chat_initial_bounds_with_stage(
                     self.bridge.work_area(),
                     decision.mode,
-                    self.compact_stage,
+                    self.bridge.compact_stage(),
                 ),
             };
             self.apply_bounds(next_bounds, None);
@@ -716,11 +725,7 @@ impl QuickChatWindow {
     fn finish_turn_from_store(&mut self, chat_id: &str, turn_error: Option<&String>) {
         self.turn_seen_live = false;
         self.pending_turn_start = false;
-        self.state.streaming_text = None;
-        self.state.active_stream_id = None;
-        self.state.buffered_stream_text.clear();
-        self.state.stream_frame_dirty = false;
-        *self.state.approvals = crate::quick_chat::state::quick_chat_approvals();
+        self.state.clear_stream();
 
         let stored = self.bridge.runtime().and_then(|rt| rt.chats.get(chat_id).ok().flatten());
         if let Some(obj) = &stored {
@@ -755,7 +760,12 @@ pub fn window_spec(bridge: Arc<QuickChatBridge>) -> WindowSpec<QuickChatWindow> 
         min_size: Some((0.0, 0.0)),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..rune::AppSpec::new("Quick Chat", (initial.width as f32, initial.height as f32), placeholder_qc_init, view)
+        ..rune::AppSpec::new(
+            QUICK_CHAT_WINDOW_TITLE,
+            (initial.width as f32, initial.height as f32),
+            placeholder_qc_init,
+            view,
+        )
     };
     let app = rune::App::new(spec)
         .init(move || QuickChatWindow::new(bridge))
@@ -1241,6 +1251,10 @@ impl QuickChatHost for QuickChatWindow {
 
     fn qc_platform(&self) -> aiden_core::Platform {
         aiden_core::Platform::current()
+    }
+
+    fn qc_compact_stage(&self) -> bool {
+        self.bridge.compact_stage()
     }
 
     fn qc_now_ms(&self) -> i64 {

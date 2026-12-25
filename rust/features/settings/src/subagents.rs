@@ -894,8 +894,7 @@ pub(crate) fn host_viewport(host: &dyn SettingsHost) -> (f32, f32) {
 
 // ── Tab 1: Settings → Subagents → Models & Scope ──
 
-/// `roleOverrideStats`: how many roles and approved custom agents carry a real override
-/// (`cleanOverride`), and how many of those are locked.
+/// The custom agents the person approved, which models can be set for.
 fn approved_custom_agents(host: &dyn SettingsHost) -> Vec<SubagentAgentItem> {
     let agents = host.subagent_agents_list().agents;
     let approved =
@@ -903,6 +902,8 @@ fn approved_custom_agents(host: &dyn SettingsHost) -> Vec<SubagentAgentItem> {
     agents.into_iter().filter(approved).collect()
 }
 
+/// `roleOverrideStats`: how many roles and approved custom agents carry a real override
+/// (`cleanOverride`), and how many of those are locked.
 fn override_stats(current: &Object, approved_custom: &[SubagentAgentItem]) -> (usize, usize) {
     let builtin = BUILTIN_ROLES.iter().map(|(id, _, _)| ("roles", *id));
     let custom = approved_custom.iter().map(|agent| ("customAgents", agent.name.as_str()));

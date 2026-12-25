@@ -70,20 +70,12 @@ pub const QUICK_CHAT_STAGE_SIZES_STARTER_POPOVER: StageSize = StageSize { width:
 /// `QUICK_CHAT_STAGE_SIZES.modal`.
 pub const QUICK_CHAT_STAGE_SIZES_MODAL: StageSize = StageSize { width: 572, height: 700 };
 
-/// CLI flag passed to the renderer when Quick Chat uses a gutter-free compact stage on Wayland tiling compositors.
-pub const QUICK_CHAT_COMPACT_STAGE_ARGUMENT: &str = "--aiden-quick-chat-compact-stage";
 /// `QUICK_CHAT_COMPACT_STARTER_SIZE` / `QUICK_CHAT_COMPACT_STAGE_SIZES.starter`.
 pub const QUICK_CHAT_COMPACT_STAGE_SIZES_STARTER: StageSize = StageSize { width: 512, height: 132 };
 /// `QUICK_CHAT_COMPACT_STAGE_SIZES["starter-popover"]`.
 pub const QUICK_CHAT_COMPACT_STAGE_SIZES_STARTER_POPOVER: StageSize = StageSize { width: 512, height: 492 };
 /// `QUICK_CHAT_COMPACT_STAGE_SIZES.modal`.
 pub const QUICK_CHAT_COMPACT_STAGE_SIZES_MODAL: StageSize = StageSize { width: 460, height: 592 };
-
-/// Whether `argv` carries [`QUICK_CHAT_COMPACT_STAGE_ARGUMENT`].
-#[must_use]
-pub fn is_quick_chat_compact_stage_from_argv(argv: &[String]) -> bool {
-    argv.iter().any(|arg| arg == QUICK_CHAT_COMPACT_STAGE_ARGUMENT)
-}
 
 /// Whether Quick Chat runs as a Wayland window (`isWaylandQuickChat`, `#1079`).
 #[must_use]
@@ -682,8 +674,6 @@ mod compact_stage_tests {
             StageSize { width: 512, height: 492 }
         );
         assert_eq!(quick_chat_stage_size(QuickChatWindowMode::Modal, true), StageSize { width: 460, height: 592 });
-        assert!(is_quick_chat_compact_stage_from_argv(&[QUICK_CHAT_COMPACT_STAGE_ARGUMENT.to_owned()]));
-        assert!(!is_quick_chat_compact_stage_from_argv(&[]));
 
         let wa = RectBounds { x: 0, y: 0, width: 1920, height: 1080 };
         let initial = compute_quick_chat_initial_bounds_with_stage(wa, QuickChatWindowMode::Starter, true);

@@ -1,4 +1,4 @@
-//! Desktop settle notification helpers (`renderer/lib/goal-notification.ts`).
+//! Desktop settle notification helpers (`renderer/lib/goal-notification.ts`), read by the goal loop's owner.
 
 use crate::types::{GoalCause, GoalStatus, GoalView};
 
@@ -37,45 +37,4 @@ pub fn settled_goal_notification(goal: &GoalView) -> Option<GoalNotification> {
         detail
     };
     Some(GoalNotification { title: title.to_owned(), body })
-}
-
-pub fn goal_settle_notification(previous: Option<&GoalView>, next: Option<&GoalView>) -> Option<GoalNotification> {
-    let prev = previous?;
-    let next = next?;
-    if prev.id != next.id || prev.status != GoalStatus::Active || next.status == GoalStatus::Active {
-        return None;
-    }
-    settled_goal_notification(next)
-}
-
-pub fn window_shows_chat(focused: bool, pathname: &str, chat_id: &str) -> bool {
-    if !focused {
-        return false;
-    }
-    pathname == format!("/chat/{}", encode_uri_component(chat_id))
-}
-
-fn encode_uri_component(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.as_bytes() {
-        let b = *byte;
-        let unescaped =
-            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')');
-        if unescaped {
-            out.push(b as char);
-        } else {
-            out.push('%');
-            out.push(hex_upper(b >> 4));
-            out.push(hex_upper(b & 0x0f));
-        }
-    }
-    out
-}
-
-fn hex_upper(nibble: u8) -> char {
-    match nibble {
-        0..=9 => (b'0' + nibble) as char,
-        10..=15 => (b'A' + (nibble - 10)) as char,
-        _ => '0',
-    }
 }

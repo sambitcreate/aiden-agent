@@ -236,8 +236,8 @@ use crate::serve_hosts::{
 use crate::serve_lifetime::{
     ALLOWED_DAEMON_COMMANDS, CONTROL_COMMAND_TIMEOUT, CONTROL_IDLE_TIMEOUT, CONTROL_MAX_CLIENTS,
     CONTROL_MAX_REQUEST_BYTES, DEFAULT_STOP_TIMEOUT, DETACHED_SERVE_ENV, ExistingDirPolicy, ServeLifetime,
-    StartDaemonOptions, acquire_lease, assert_daemon_socket_path_fits, atomic_json, current_platform_name,
-    daemon_socket, daemon_status, ensure_private_directory, read_json, record_serve_mcp_groups,
+    ServeLogRotation, StartDaemonOptions, acquire_lease, assert_daemon_socket_path_fits, atomic_json,
+    current_platform_name, daemon_socket, daemon_status, ensure_private_directory, read_json, record_serve_mcp_groups,
     recover_stale_serve_lease, remote_daemon_command, remote_daemon_command_with_timeout, require_json_file,
     start_daemon, stop_daemon,
 };
@@ -725,6 +725,34 @@ pub fn render_pairing_terminal(pairing: &PairingDisplay, options: PairingTermina
 /// process-global file descriptors).
 pub type OutputSink = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// How to install and start an mDNS responder on the distribution `/etc/os-release` names
+/// (`linuxMdnsInstallHint`).
+#[must_use]
+pub fn linux_mdns_install_hint(os_release: &str) -> &'static str {
+    const ARCH: [&str; 5] = ["arch", "omarchy", "cachyos", "endeavouros", "manjaro"];
+    const RPM: [&str; 5] = ["fedora", "rhel", "centos", "rocky", "almalinux"];
+    const DEB: [&str; 4] = ["debian", "ubuntu", "pop", "linuxmint"];
+    let ids: Vec<String> = os_release
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("ID=").or_else(|| line.trim().strip_prefix("ID_LIKE=")))
+        .flat_map(|value| {
+            let value = value.strip_prefix(['"', '\'']).unwrap_or(value);
+            let value = value.strip_suffix(['"', '\'']).unwrap_or(value).to_lowercase();
+            value.split_whitespace().map(str::to_owned).collect::<Vec<_>>()
+        })
+        .collect();
+    let is_one_of = |family: &[&str]| ids.iter().any(|id| family.contains(&id.as_str()));
+    if is_one_of(&ARCH) {
+        "`sudo pacman -S avahi nss-mdns && sudo systemctl enable --now avahi-daemon`"
+    } else if is_one_of(&RPM) {
+        "`sudo dnf install avahi avahi-tools && sudo systemctl enable --now avahi-daemon`"
+    } else if is_one_of(&DEB) {
+        "`sudo apt install avahi-daemon avahi-utils && sudo systemctl enable --now avahi-daemon`"
+    } else {
+        "`sudo apt install avahi-daemon avahi-utils` on Debian/Ubuntu, or `sudo pacman -S avahi nss-mdns && sudo systemctl enable --now avahi-daemon` on Arch Linux / Omarchy"
+    }
+}
+
 /// Linux/macOS CLI Bonjour publisher (`bonjourPublisher` in `packages/cli/src/remote.ts`).
 ///
 /// On macOS (`"darwin"`), delegates to [`SystemBonjour`] (`/usr/bin/dns-sd`). On Linux, spawns
@@ -780,12 +808,14 @@ impl CliBonjourPublisher {
         let port_str = input.port.to_string();
         let instance_arg = format!("instance={}", input.instance_id);
 
+        let mdns_hint = linux_mdns_install_hint(&std::fs::read_to_string("/etc/os-release").unwrap_or_default());
+
         let initial_spawn = spawn_avahi(&display_name, &port_str, &instance_arg, &env);
         match initial_spawn {
             Err(err) => {
                 let line = if err.kind() == std::io::ErrorKind::NotFound {
                     format!(
-                        "aiden: avahi-publish-service is not installed, so phones will not discover this server. LAN pairing still needs {host} to resolve on the phone's network; if no mDNS responder answers for it, install one (`sudo apt install avahi-daemon avahi-utils`) or pair over Tailscale with `aiden remote pair tailscale`.\n"
+                        "aiden: avahi-publish-service is not installed, so phones will not discover this server. LAN pairing still needs {host} to resolve on the phone's network; if no mDNS responder answers for it, install one ({mdns_hint}) or pair over Tailscale with `aiden remote pair tailscale`.\n"
                     )
                 } else {
                     format!(
@@ -818,7 +848,7 @@ impl CliBonjourPublisher {
                                 .and_then(|s| s.code())
                                 .map_or_else(|| "null".to_owned(), |c| c.to_string());
                             warn(&format!(
-                                "aiden: avahi-publish-service exited (code {code}), usually because avahi-daemon is not running, so {host} may not resolve and phones cannot pair over LAN. Aiden keeps retrying every {}s. Start it (`sudo apt install avahi-daemon && sudo systemctl enable --now avahi-daemon`), or pair over Tailscale with `aiden remote pair tailscale`.\n",
+                                "aiden: avahi-publish-service exited (code {code}), usually because avahi-daemon is not running, so {host} may not resolve and phones cannot pair over LAN. Aiden keeps retrying every {}s. Start it ({mdns_hint}), or pair over Tailscale with `aiden remote pair tailscale`.\n",
                                 (retry_interval.as_millis() + 500) / 1_000
                             ));
                         }
@@ -5234,30 +5264,28 @@ impl CliBots {
                 .unwrap_or_default();
             let mcp_pool = CliMcpPool::new(&self.agent_dir);
             let mut per_server = Map::new();
-            if let Ok(servers) = mcp_pool.list_servers().await {
-                for srv in servers {
-                    let sid = srv.get("id").and_then(Value::as_str).unwrap_or("");
-                    if !mcp_ids.contains(sid) {
-                        continue;
+            for srv in mcp_pool.offered_servers().await {
+                let sid = srv.get("id").and_then(Value::as_str).unwrap_or("");
+                if !mcp_ids.contains(sid) {
+                    continue;
+                }
+                if let Ok(handles) = mcp_pool.agent_tools(&srv).await {
+                    let mut server_tools = Map::new();
+                    for handle in handles {
+                        if !custom_allow.is_empty()
+                            && !custom_allow.contains(&handle.name)
+                            && !custom_allow.contains(&handle.remote_descriptor.name)
+                        {
+                            continue;
+                        }
+                        if let Some(facts) = bot_mcp_live_tool_grant_facts(&handle.remote_descriptor)
+                            && let Ok(facts_val) = serde_json::to_value(&facts)
+                        {
+                            server_tools.insert(handle.remote_descriptor.name.clone(), facts_val);
+                        }
                     }
-                    if let Ok(handles) = mcp_pool.agent_tools(&srv).await {
-                        let mut server_tools = Map::new();
-                        for handle in handles {
-                            if !custom_allow.is_empty()
-                                && !custom_allow.contains(&handle.name)
-                                && !custom_allow.contains(&handle.remote_descriptor.name)
-                            {
-                                continue;
-                            }
-                            if let Some(facts) = bot_mcp_live_tool_grant_facts(&handle.remote_descriptor)
-                                && let Ok(facts_val) = serde_json::to_value(&facts)
-                            {
-                                server_tools.insert(handle.remote_descriptor.name.clone(), facts_val);
-                            }
-                        }
-                        if !server_tools.is_empty() {
-                            per_server.insert(sid.to_owned(), Value::Object(server_tools));
-                        }
+                    if !server_tools.is_empty() {
+                        per_server.insert(sid.to_owned(), Value::Object(server_tools));
                     }
                 }
             }
@@ -9265,8 +9293,8 @@ impl CliRemote {
                 Ok(aiden_json_to_serde(&st.to_value()))
             }
             "devices" => {
-                let doc = self.state.snapshot().await.map_err(|e| e.to_string())?;
-                Ok(aiden_json_to_serde(&doc.to_value()).get("devices").cloned().unwrap_or_else(|| json!([])))
+                let devices = self.state.list_devices().await.map_err(|e| e.to_string())?;
+                Ok(Value::Array(devices.iter().map(|device| aiden_json_to_serde(&device.to_value())).collect()))
             }
             "revoke" => {
                 let Some(id) = value.filter(|s| !s.is_empty()) else {
@@ -10048,6 +10076,7 @@ async fn serve_with_handles(
     let detached = env.get(DETACHED_SERVE_ENV) == Some("1");
     let mut lease = acquire_lease(&agent_dir.join("serve"), detached, options.test_hooks.owner_argv.clone())?;
     let mcp_watch = record_serve_mcp_groups(agent_dir);
+    let _log_rotation = ServeLogRotation::start(agent_dir);
 
     let outcome = serve_owned(agent_dir, shutdown, options, env, on_started).await;
 
