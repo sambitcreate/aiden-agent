@@ -358,3 +358,49 @@ fn the_context_meter_shows_in_a_chat_and_hides_while_that_chat_is_in_design_mode
         );
     }
 }
+
+/// A composer with every command, and `text` submitted in it.
+fn submitted(host: FakeComposerHost, text: &str) -> Harness<FakeComposerHost> {
+    let mut h = mount(FakeComposerHost { supports_argument_slash_commands: true, ..host });
+    h.focus(COMPOSER_INPUT_KEY);
+    h.type_text(text);
+    h.settle();
+    h.press("Enter");
+    h.settle();
+    h
+}
+
+/// rust-only (A2-3.5; `parseSubmittedSlashCommand` reads aliases, `slash-command-core.ts`): a
+/// command by its other name takes the words after it, and none of it is a message.
+#[test]
+fn an_alias_with_words_runs_its_command() {
+    for (text, command, argument) in [
+        ("/rename Trip to Kyoto", "name", "Trip to Kyoto"),
+        ("/side-question why?", "btw", "why?"),
+        ("/RENAME Trip", "name", "Trip"),
+    ] {
+        let h = submitted(FakeComposerHost::new(), text);
+        assert_eq!(h.state().slash_runs, [(command.to_owned(), argument.to_owned())], "{text}");
+        assert!(h.state().sent.is_empty(), "{text} is not a message");
+        assert_eq!(h.state().draft(), "", "{text} leaves the box");
+    }
+}
+
+/// rust-only (A2-3.5): `/generative-ui <prompt>` sends the prompt to be drawn, without its command.
+#[test]
+fn a_prompt_to_draw_is_sent_without_its_alias() {
+    let h = submitted(FakeComposerHost::new(), "/generative-ui a chart of rainfall");
+    let words: Vec<&str> = h.state().sent.iter().map(|(draft, _)| draft.text.as_str()).collect();
+    assert_eq!(words, ["a chart of rainfall"]);
+    assert_eq!(h.state().sent_visualize, [true]);
+}
+
+/// rust-only (A2-3.1; `attempt.handled` in `selectSlashResult`, `composer.tsx`): a command the app
+/// could not run keeps the person's words and says so.
+#[test]
+fn a_command_the_app_could_not_run_keeps_the_words() {
+    let host = FakeComposerHost { refused_slash_commands: vec!["name".to_owned()], ..FakeComposerHost::new() };
+    let h = submitted(host, "/rename Trip");
+    assert_eq!(h.state().draft(), "/rename Trip");
+    assert!(h.state().toasts.iter().any(|toast| toast == "That app action is unavailable right now."));
+}

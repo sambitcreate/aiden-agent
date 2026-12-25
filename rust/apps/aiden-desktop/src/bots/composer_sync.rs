@@ -289,6 +289,8 @@ pub(super) fn extras(
             state: &history.state,
             anchor: card,
             composer_width: history.composer_width,
+            // A Bot has one chat, so its messages do not open in a fork.
+            can_fork: false,
         };
         let pick = Rc::new(move |app: &mut App, id: &str, tx: &mut Tx| {
             if let Some(picked) = select_composer_history_entry(&self::entries(app), id) {
