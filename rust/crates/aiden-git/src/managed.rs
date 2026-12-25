@@ -24,6 +24,7 @@ use crate::cancel::CancelToken;
 use crate::error::{GitError, GitErrorCode};
 use crate::parse::parse_git_status;
 use crate::service::{GitService, RepositoryPaths, RunOptions};
+use crate::worktree_capacity::{check_worktree_allocation, create_private_directory};
 use crate::worktrees::is_valid_branch_name;
 
 /// The marker file Aiden writes inside a worktree's administrative directory.
@@ -1328,6 +1329,9 @@ impl GitService {
             if exists.exit_code == 0 {
                 return Err(GitError::new(GitErrorCode::InvalidRef, format!("Branch “{branch}” already exists.")));
             }
+            // Refused here, before anything is created, rather than by a full disk halfway.
+            let checkout_bytes = owner.managed_worktree_checkout_bytes(&repo.top_level, &created_from_head, cancel)?;
+            check_worktree_allocation(root, &repo.common_dir, checkout_bytes)?;
             let repository_name = repo
                 .top_level
                 .file_name()
@@ -1344,12 +1348,12 @@ impl GitService {
                 .trim_matches('-')
                 .to_owned();
             let branch_slug = if branch_slug.is_empty() { "branch".to_owned() } else { branch_slug };
-            std::fs::create_dir_all(root)
+            create_private_directory(root)
                 .map_err(|error| GitError::new(GitErrorCode::CommandFailed, format!("Aiden could not create the worktree root: {error}")))?;
             let managed_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
             let hash = hex_digest(&Sha256::digest(repo.common_dir.to_string_lossy().as_bytes()));
             let repository_root = managed_root.join(format!("{repository_name}-{}", &hash[..12]));
-            std::fs::create_dir_all(&repository_root)
+            create_private_directory(&repository_root)
                 .map_err(|error| GitError::new(GitErrorCode::CommandFailed, format!("Aiden could not create the worktree folder: {error}")))?;
             let token = random_ownership_token(owner.clock());
             let worktree_path = repository_root.join(format!("{branch_slug}-{}", &token[..8]));
@@ -3310,7 +3314,7 @@ impl GitService {
         // (no checkout filters, room on both volumes) before Git's record is touched or any file
         // is written.
         let checkout_bytes = self.managed_worktree_checkout_bytes(&repo.top_level, &head, cancel)?;
-        self.check_restore_capacity(root, &repo.common_dir, checkout_bytes)?;
+        check_worktree_allocation(root, &repo.common_dir, checkout_bytes)?;
         if let Some(hook) = hooks.after_checkout_measure.as_ref() {
             hook();
         }
@@ -3739,32 +3743,6 @@ impl GitService {
         let _ignored = std::fs::remove_file(&index);
         outcome?;
         Ok(bytes)
-    }
-
-    /// `checkWorktreeAllocation`: room for the checkout on the destination volume plus Git's
-    /// metadata share on the repository's, keeping a 512 MiB reserve.
-    fn check_restore_capacity(&self, root: &Path, common_dir: &Path, checkout_bytes: u64) -> Result<(), GitError> {
-        const RESERVE_BYTES: u64 = 512 * 1024 * 1024;
-        const METADATA_BYTES: u64 = 16 * 1024 * 1024;
-        let required = checkout_bytes.saturating_add(METADATA_BYTES);
-        let required = ((required as f64) * 1.25).ceil() as u64 + RESERVE_BYTES;
-        for directory in [root, common_dir] {
-            let available = rustix::fs::statvfs(directory)
-                .map(|stats| stats.f_bavail.saturating_mul(stats.f_frsize))
-                .map_err(|_| {
-                    GitError::new(
-                        GitErrorCode::CommandFailed,
-                        "Disk capacity could not be verified. Check that the worktree and repository volumes are available.",
-                    )
-                })?;
-            if available < required {
-                return Err(GitError::new(
-                    GitErrorCode::CommandFailed,
-                    format!("Not enough free disk space: {available} bytes available, {required} required."),
-                ));
-            }
-        }
-        Ok(())
     }
 }
 

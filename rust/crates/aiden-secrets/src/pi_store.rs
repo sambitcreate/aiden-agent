@@ -22,6 +22,7 @@ use aiden_core::{IdSource, RandomIds};
 use aiden_json::{Object, Value};
 
 use crate::durable::{read_regular_utf8, staged_path_for, sync_directory};
+use crate::stored_secrets::{credential_secrets, remember_stored_secrets, retain_stored_secrets};
 use crate::{AbortSignal, Cipher, SecretsError, node_base64};
 
 /// A Pi credential: `{ type: "api_key", key?, env? }` or
@@ -402,10 +403,24 @@ impl EncryptedPiCredentialStore {
     }
 
     fn read_document(&self) -> Result<CredentialDocument, SecretsError> {
-        match read_regular_utf8(&self.resolved_file_path()?) {
-            Ok(text) => parse_document(&text),
-            Err(e) if e.is_not_found() => Ok(CredentialDocument::default()),
-            Err(e) => Err(e),
+        let path = self.resolved_file_path()?;
+        let document = match read_regular_utf8(&path) {
+            Ok(text) => parse_document(&text)?,
+            Err(e) if e.is_not_found() => CredentialDocument::default(),
+            Err(e) => return Err(e),
+        };
+        Self::forget_changed_secrets(&path, &document);
+        Ok(document)
+    }
+
+    /// Stop masking what the credential file no longer holds.
+    fn forget_changed_secrets(path: &std::path::Path, document: &CredentialDocument) {
+        retain_stored_secrets(path, |id| document.get(id).map(|entry| entry.ciphertext.as_str()));
+    }
+
+    fn remember_secrets(&self, id: &str, entry: &StoredCredential, credential: &Credential) {
+        if let Ok(path) = self.resolved_file_path() {
+            remember_stored_secrets(&path, id, &entry.ciphertext, credential_secrets(credential));
         }
     }
 
@@ -433,6 +448,7 @@ impl EncryptedPiCredentialStore {
             }
             begin_publication()?;
             std::fs::rename(&temporary, &destination)?;
+            Self::forget_changed_secrets(&destination, document);
             if let Some(hook) = &self.options.after_write_publish {
                 hook(change);
             }
@@ -526,7 +542,10 @@ impl EncryptedPiCredentialStore {
         if let Some(s) = signal {
             s.throw_if_aborted()?;
         }
-        entry.map(|e| self.decrypt(&e)).transpose()
+        let Some(entry) = entry else { return Ok(None) };
+        let credential = self.decrypt(&entry)?;
+        self.remember_secrets(provider_id, &entry, &credential);
+        Ok(Some(credential))
     }
 
     /// `read`.
@@ -588,12 +607,13 @@ impl EncryptedPiCredentialStore {
             check()?;
             let mut document = this.read_document()?;
             check()?;
-            document.set(&id, encrypted);
+            document.set(&id, encrypted.clone());
             let change = PiCredentialWriteChange {
                 grant_changed: !same_pi_credential_grant(current.as_ref(), Some(&next)),
                 provider_id: Some(id.clone()),
             };
             this.write_document(&document, begin_publication, &change)?;
+            this.remember_secrets(&id, &encrypted, &next);
             Ok(Some(next))
         })
     }
