@@ -41,6 +41,17 @@ use aiden_tools::coding::{
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
+/// A reviewer's reply from `observed_model`.
+fn answer(observed_model: Option<&str>, text: &str) -> WatchdogModelResponse {
+    WatchdogModelResponse {
+        observed_model: observed_model.map(str::to_owned),
+        stop_reason: "stop".to_owned(),
+        text: text.to_owned(),
+        had_tool_calls: false,
+        message: None,
+    }
+}
+
 fn env_map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
     pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
 }
@@ -443,13 +454,7 @@ async fn run_subagent_watchdog_call_enforces_isolation_non_acp_spending_model_an
             Box::pin(async move {
                 ct.store(req.tools_count, Ordering::SeqCst);
                 cm.store(req.max_tokens as usize, Ordering::SeqCst);
-                Ok(WatchdogModelResponse {
-                    observed_model: Some("claude-sonnet-4".to_owned()),
-                    stop_reason: "stop".to_owned(),
-                    text: r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#.to_owned(),
-                    had_tool_calls: false,
-                    message: None,
-                })
+                Ok(answer(Some("claude-sonnet-4"), r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#))
             })
         }),
         signal: None,
@@ -487,13 +492,7 @@ async fn run_subagent_watchdog_call_enforces_isolation_non_acp_spending_model_an
             let ad = Arc::clone(&ad);
             Box::pin(async move {
                 ad.store(true, Ordering::SeqCst);
-                Ok(WatchdogModelResponse {
-                    observed_model: None,
-                    stop_reason: "stop".to_owned(),
-                    text: "{}".to_owned(),
-                    had_tool_calls: false,
-                    message: None,
-                })
+                Ok(answer(None, "{}"))
             })
         }),
         signal: None,
@@ -530,13 +529,7 @@ async fn run_subagent_watchdog_call_enforces_isolation_non_acp_spending_model_an
             let sd = Arc::clone(&sd);
             Box::pin(async move {
                 sd.store(true, Ordering::SeqCst);
-                Ok(WatchdogModelResponse {
-                    observed_model: Some("claude-sonnet-4".to_owned()),
-                    stop_reason: "stop".to_owned(),
-                    text: "{}".to_owned(),
-                    had_tool_calls: false,
-                    message: None,
-                })
+                Ok(answer(Some("claude-sonnet-4"), "{}"))
             })
         }),
         signal: None,
@@ -574,13 +567,7 @@ async fn run_subagent_watchdog_call_enforces_isolation_non_acp_spending_model_an
         record_spending: None,
         caller: Arc::new(|_, _| {
             Box::pin(async {
-                Ok(WatchdogModelResponse {
-                    observed_model: Some("wrong-cheaper-model".to_owned()),
-                    stop_reason: "stop".to_owned(),
-                    text: r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#.to_owned(),
-                    had_tool_calls: false,
-                    message: None,
-                })
+                Ok(answer(Some("wrong-cheaper-model"), r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#))
             })
         }),
         signal: None,
@@ -1295,13 +1282,7 @@ async fn run_subagent_watchdog_call_handles_late_rejection_and_post_completion_a
         record_spending: None,
         caller: Arc::new(|_, _| {
             Box::pin(async {
-                Ok(WatchdogModelResponse {
-                    observed_model: Some("claude-sonnet-4".to_owned()),
-                    stop_reason: "stop".to_owned(),
-                    text: r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#.to_owned(),
-                    had_tool_calls: false,
-                    message: None,
-                })
+                Ok(answer(Some("claude-sonnet-4"), r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#))
             })
         }),
         signal: Some(parent_token.clone()),

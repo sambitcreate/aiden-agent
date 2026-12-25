@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use aiden_config::PortableConfigStores;
 use aiden_core::Clock;
 use aiden_json::Value;
 use aiden_subagent_tools::web_proxy::{
@@ -21,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::DesktopSubagentTools;
 use super::child_grant::ChildGrant;
+use crate::turns::tools::WorkspaceTools;
 
 /// The chat's web search as it is set up now; `None` once the app is going away.
 pub type WebSearchSource = Arc<dyn Fn() -> Option<(ResolvedForegroundWebSearch, Arc<WebSearchService>)> + Send + Sync>;
@@ -161,8 +163,15 @@ impl SubagentWebProxyHostDependencies for SearchCall {
 }
 
 impl DesktopSubagentTools {
-    /// Gives helpers the chat's web search (set by the app once its tools exist).
-    pub fn set_web_search(&self, source: WebSearchSource) {
+    /// Gives helpers the chat's web search, over the settings and keys as they are at the call (the
+    /// app does this once its tools exist).
+    pub fn search_the_web_as_chats_do(&self, tools: &Arc<WorkspaceTools>, stores: &Arc<PortableConfigStores>) {
+        let (tools, stores) = (Arc::downgrade(tools), Arc::clone(stores));
+        let source: WebSearchSource = Arc::new(move || {
+            let tools = tools.upgrade()?;
+            let (settings, local) = (stores.settings.load().ok(), stores.local.load().ok());
+            Some(tools.web_search_service(settings.as_ref(), local.as_ref()))
+        });
         drop(self.web_search.source.set(source));
     }
 

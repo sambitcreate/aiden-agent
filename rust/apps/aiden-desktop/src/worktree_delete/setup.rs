@@ -20,7 +20,7 @@ use aiden_json::Value;
 use aiden_skills::workspace_gate::WorkspaceMutationGate;
 use tokio_util::sync::CancellationToken;
 
-use crate::app::{AppEvent, UiEvent, UiSender};
+use crate::app::{AppEvent, AppPaths, LaunchEnv, UiEvent, UiSender};
 use crate::app_proposals::WindowTask;
 use crate::quit::LateSlot;
 use crate::workspace_host::run_to_end;
@@ -79,11 +79,19 @@ impl std::fmt::Debug for SetupRun {
 }
 
 impl WorktreeSetup {
-    pub fn new(hooks: HookService, stores: Arc<PortableConfigStores>, git: Arc<GitService>, ui: UiSender) -> Self {
+    /// With the profile's hook service.
+    pub fn open(
+        paths: &AppPaths,
+        env: &LaunchEnv,
+        stores: &Arc<PortableConfigStores>,
+        git: &Arc<GitService>,
+        ui: &UiSender,
+    ) -> Self {
+        let ui = ui.clone();
         Self(Arc::new(Parts {
-            hooks,
-            stores,
-            git,
+            hooks: crate::chat_hooks::open(&paths.user_data, &paths.home, &env.env_snapshot),
+            stores: Arc::clone(stores),
+            git: Arc::clone(git),
             operations: Arc::new(WorkspaceOperationRegistry::new()),
             mutations: Arc::new(WorkspaceMutationGate::new()),
             ui,

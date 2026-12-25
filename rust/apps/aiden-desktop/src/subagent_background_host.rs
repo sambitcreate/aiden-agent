@@ -71,11 +71,14 @@ use aiden_transcript_core::subagent_transcript::SubagentTranscriptEntry;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
+#[path = "subagents_ui/background_model.rs"]
+mod background_model;
 #[path = "subagents_ui/run_contracts.rs"]
 mod run_contracts;
 #[path = "subagents_ui/run_workspace.rs"]
 mod run_workspace;
 
+use background_model::{background_child, background_child_model, child_thinking};
 use run_contracts::RunContracts;
 use run_workspace::{current_workspace, live_workspace_from_record, workspace_admission, worktree_record};
 
@@ -382,13 +385,7 @@ impl DesktopBackgroundDriver {
         };
         // TS background runtime `execution.createWatchdogController(...)` for depth-1 runs: the
         // child's mid-run checks.
-        let child_model = aiden_subagents::supervisor::ResolvedSupervisorChildModel {
-            provider_id: snapshot.provider_id.clone().unwrap_or_default(),
-            model_id: snapshot.model_id.clone(),
-            thinking_level: launch.execution.thinking_level.clone(),
-            selection_source: SubagentModelSelectionSource::Inherited,
-            context_window: None,
-        };
+        let child_model = background_child(snapshot, &launch.execution.thinking_level);
         let watchdog_controller = hooks
             .prepared_watchdog_controller(&identity, &request, &authority, &child_model)
             .map(aiden_subagent_tools::watchdog::runner::supervisor_watchdog_controller);
@@ -1613,14 +1610,8 @@ impl DesktopBackgroundHost {
                     effective_permission,
                 },
             )?;
-            let chosen =
-                crate::subagent_model_policy::background_child_model(&runtime.model_policies, &hooks.chat_id, task)
-                    .await?;
-            let chosen_runtime = match &chosen {
-                Some(model) => Some(resolve_model_runtime_on(runtime, &model.provider_id, &model.model_id)?),
-                None => None,
-            };
-            let child_runtime = chosen_runtime.as_ref().unwrap_or(child_runtime);
+            let chosen = background_child_model(runtime, &hooks.chat_id, task).await?;
+            let child_runtime = chosen.as_ref().map_or(child_runtime, |chosen| &chosen.runtime);
             let folder = live_ws.folder_path.clone().map(std::path::PathBuf::from);
             let is_git_repo = match (worktree_manager, folder.as_ref()) {
                 (Some(manager), Some(folder)) => manager.is_git_repository(folder).await,
@@ -1714,13 +1705,7 @@ impl DesktopBackgroundHost {
                 },
             )?;
             let issued_at = runtime.subagent_tools.now_ms();
-            // TS `resolvedModel?.selection.effort ?? input.thinkingLevel`: the parent turn's level.
-            let child_thinking = chosen.as_ref().map(|model| model.thinking_level.clone()).unwrap_or_else(|| {
-                let meta = runtime.chats.get_meta(&hooks.chat_id).ok().flatten();
-                meta.and_then(|meta| chat_meta_str(&meta, "thinkingLevel"))
-                    .filter(|level| aiden_subagents::model_selection::is_generation_thinking_level(level))
-                    .unwrap_or_else(|| "medium".to_owned())
-            });
+            let child_thinking = child_thinking(runtime, &hooks.chat_id, chosen.as_ref());
             let random_uuid = || aiden_core::IdSource::uuid(&aiden_core::RandomIds);
             let mut authority = aiden_subagents::authority_v2::create_subagent_authority_v2(
                 aiden_subagents::authority_v2::CreateSubagentAuthorityV2Input {
@@ -1835,7 +1820,7 @@ impl DesktopBackgroundHost {
                 "modelId": child_runtime.model.id,
                 "providerId": child_runtime.provider.id,
                 "thinkingLevel": child_thinking,
-                "modelSelection": chosen.as_ref().map_or(SubagentModelSelectionSource::Inherited, |m| m.selection_source),
+                "modelSelection": chosen.as_ref().map_or(SubagentModelSelectionSource::Inherited, |c| c.source),
                 "turns": 0,
                 "tools": 0,
                 "tokens": 0,

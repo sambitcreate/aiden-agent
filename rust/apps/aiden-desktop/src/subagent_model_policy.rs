@@ -155,29 +155,6 @@ impl DesktopSubagentModelPolicies {
     }
 }
 
-/// The model a background helper of the chat's turn runs on (`launchResolvedTasks`,
-/// `subagent-background-bridge.ts:566-586`): what the turn's policy picks for the task. `None`
-/// without a policy, which leaves the turn's own model and refuses a task that asks for another.
-pub(crate) async fn background_child_model(
-    policies: &DesktopSubagentModelPolicies,
-    chat_id: &str,
-    task: &SubagentTaskRequest,
-) -> Result<Option<ResolvedSupervisorChildModel>, String> {
-    let Some(binding) = policies.get(chat_id) else {
-        if task.model.is_some() || task.effort.is_some() {
-            return Err("Subagent model and effort overrides are not available for this response; omit them to use the current model.".to_owned());
-        }
-        return Ok(None);
-    };
-    let selector =
-        DesktopSubagentModelSelector { resolver: Arc::clone(&binding.resolver), signal: CancellationToken::new() };
-    let chosen = selector.select(task.clone()).await?;
-    if aiden_subagents::eligibility::is_acp_harness_provider(&chosen.provider_id) {
-        return Err("ACP harness providers cannot run background subagents.".to_owned());
-    }
-    Ok(Some(chosen))
-}
-
 /// `SubagentModelRuntimeLike` from a resolved provider and model.
 fn runtime_of(provider: &aiden_provider_prefs::types::Provider, model: &aiden_pi_ai::Model) -> SubagentModelRuntime {
     SubagentModelRuntime {

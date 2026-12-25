@@ -1099,12 +1099,7 @@ impl Services {
         subagent_tools.set_home_dir(paths.home.clone());
         // NOTE O-subcore8: the subagent worktree manager shares the app's Git service (`git` below).
         let shared_git = Arc::new(crate::workspace_folder::git_service_from_env(env));
-        let worktree_setup = crate::worktree_delete::setup::WorktreeSetup::new(
-            crate::chat_hooks::open(&paths.user_data, &paths.home, &env.env_snapshot),
-            Arc::clone(&stores),
-            Arc::clone(&shared_git),
-            ui.clone(),
-        );
+        let worktree_setup = crate::worktree_delete::setup::WorktreeSetup::open(paths, env, &stores, &shared_git, &ui);
         subagent_tools.install_worktree_manager(Arc::clone(&shared_git), worktree_setup.clone());
         let bot_computers = Arc::new(crate::bot_computers::DesktopBotComputers::new(
             paths.user_data.join("bot-computers"),
@@ -1949,12 +1944,7 @@ impl App {
             tools.web_search_for_turn(settings.as_ref(), local.as_ref()).1
         })));
         // So does a helper or workflow stage.
-        let (search_tools, search_stores) = (Arc::downgrade(&tools), Arc::clone(&s.stores));
-        s.subagents.subagent_tools.set_web_search(Arc::new(move || {
-            let tools = search_tools.upgrade()?;
-            let (settings, local) = (search_stores.settings.load().ok(), search_stores.local.load().ok());
-            Some(tools.web_search_service(settings.as_ref(), local.as_ref()))
-        }));
+        s.subagents.subagent_tools.search_the_web_as_chats_do(&tools, &s.stores);
         // NOTE D-remote-d: keep the computer awake while Aiden works (TS `startKeepAwake`), over
         // the host-run, usage-limit, goal, check and check-back services the window already runs.
         let keep_awake = crate::keep_awake::start(self);
