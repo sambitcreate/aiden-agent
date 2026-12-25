@@ -13,8 +13,8 @@ use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
 use aiden_pi_ai::{
-    AbortHandle, AssistantMessage, AssistantMessageEvent, CacheRetention, Content, Context, EventStream, Message,
-    SimpleStreamOptions, StopReason, Tool, ToolCall,
+    AbortHandle, AssistantMessage, AssistantMessageEvent, Content, Context, EventStream, Message, StopReason, Tool,
+    ToolCall,
 };
 use aiden_subagents::inference_in_process::{
     InProcessProviderRequest, InProcessProviderStreamFn, in_process_inference_owner, in_process_start_request,
@@ -25,23 +25,30 @@ use tokio_util::sync::CancellationToken;
 
 use crate::turns::generation::PiRuntime;
 
-/// Whose request a helper's model call is.
-pub(crate) enum HelperCall {
-    /// A helper of the chat, at this thinking level: its request goes through
-    /// [`PiRuntime::stream_child_for_chat`] (TS registry `childStreamOptions`: usage-limit wait,
-    /// chat spending recheck and the chat's spending meter).
-    OfChat { chat_id: String, thinking_level: Option<String> },
-    /// The Watchdog's one request, which writes no prompt cache; its caller counts the cost.
-    Alone { thinking_level: Option<String>, max_tokens: u32 },
-}
-
-/// One helper model call: the same stream [`PiRuntime`] returns, but carried through the inference
-/// owner and its in-process worker.
+/// One helper model call: the same stream [`PiRuntime::stream_child_with_thinking`] returns, but
+/// carried through the inference owner and its in-process worker.
 pub(crate) fn stream_helper_call(
     pi: &PiRuntime,
-    call: HelperCall,
     provider_id: &str,
     model_id: &str,
+    thinking_level: Option<&str>,
+    system_prompt: String,
+    messages: Vec<Message>,
+    tools: Vec<Tool>,
+) -> Result<(EventStream, AbortHandle), String> {
+    stream_helper_call_for_chat(pi, None, provider_id, model_id, thinking_level, system_prompt, messages, tools)
+}
+
+/// [`stream_helper_call`] for a chat's helper child: the worker's provider request goes through
+/// [`PiRuntime::stream_child_for_chat`] (TS registry `childStreamOptions`: usage-limit wait,
+/// chat spending recheck and the chat's spending meter).
+#[allow(clippy::too_many_arguments, reason = "stream_helper_call plus the owning chat")]
+pub(crate) fn stream_helper_call_for_chat(
+    pi: &PiRuntime,
+    chat_id: Option<&str>,
+    provider_id: &str,
+    model_id: &str,
+    thinking_level: Option<&str>,
     system_prompt: String,
     messages: Vec<Message>,
     tools: Vec<Tool>,
@@ -54,24 +61,20 @@ pub(crate) fn stream_helper_call(
     })
     .map_err(|_| "The isolated provider request could not be serialized.".to_owned())?;
     let mut options = serde_json::Map::new();
-    let (chat_id, thinking_level) = match call {
-        HelperCall::OfChat { chat_id, thinking_level } => (Some(chat_id), thinking_level),
-        HelperCall::Alone { thinking_level, max_tokens } => {
-            options.insert("maxTokens".to_owned(), json!(max_tokens));
-            options.insert("cacheRetention".to_owned(), json!("none"));
-            (None, thinking_level)
-        }
-    };
-    if let Some(level) = thinking_level.filter(|level| level != "off") {
-        options.insert("reasoning".to_owned(), Value::String(level));
+    if let Some(level) = thinking_level.filter(|level| *level != "off") {
+        options.insert("reasoning".to_owned(), Value::String(level.to_owned()));
     }
     static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let request_id =
         format!("helper-{}-{}", std::process::id(), NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let request = in_process_start_request(&request_id, model.clone(), context, Value::Object(options));
 
-    let owner =
-        in_process_inference_owner(pi_provider(pi.clone(), chat_id, provider_id.to_owned(), model_id.to_owned()));
+    let owner = in_process_inference_owner(pi_provider(
+        pi.clone(),
+        chat_id.map(str::to_owned),
+        provider_id.to_owned(),
+        model_id.to_owned(),
+    ));
     let signal = CancellationToken::new();
     let mut events = owner.stream(
         request,
@@ -113,17 +116,6 @@ pub(crate) fn stream_helper_call(
     Ok((EventStream::new(rx, abort.clone()), abort))
 }
 
-/// The options of [`stream_helper_call`], read back at the worker.
-fn options_of(wire: &Value) -> SimpleStreamOptions {
-    let uncached = wire.get("cacheRetention").and_then(Value::as_str) == Some("none");
-    SimpleStreamOptions {
-        reasoning: wire.get("reasoning").and_then(Value::as_str).map(str::to_owned),
-        max_tokens: wire.get("maxTokens").and_then(Value::as_f64),
-        cache_retention: uncached.then_some(CacheRetention::None),
-        ..SimpleStreamOptions::default()
-    }
-}
-
 /// The worker's provider: the request the owner shaped, decoded back into pi types and streamed
 /// by the model runtime; events go out as pi `AssistantMessageEvent` JSON with `partial` folded.
 fn pi_provider(
@@ -135,20 +127,25 @@ fn pi_provider(
     std::sync::Arc::new(move |request: InProcessProviderRequest| {
         let context: Context = serde_json::from_value(request.context.clone())
             .map_err(|_| "The isolated provider request could not be decoded.".to_owned())?;
-        let options = options_of(&request.options);
-        let system_prompt = context.system_prompt.unwrap_or_default();
-        let (messages, tools) = (context.messages, context.tools.unwrap_or_default());
+        let reasoning = request.options.get("reasoning").and_then(Value::as_str).map(str::to_owned);
         let (stream, abort) = match chat_id.as_deref() {
             Some(chat_id) => pi.stream_child_for_chat(
                 chat_id,
                 &provider_id,
                 &model_id,
-                options.reasoning.as_deref(),
-                system_prompt,
-                messages,
-                tools,
+                reasoning.as_deref(),
+                context.system_prompt.unwrap_or_default(),
+                context.messages,
+                context.tools.unwrap_or_default(),
             )?,
-            None => pi.stream_side_call(&provider_id, &model_id, options, system_prompt, messages, tools)?,
+            None => pi.stream_child_with_thinking(
+                &provider_id,
+                &model_id,
+                reasoning.as_deref(),
+                context.system_prompt.unwrap_or_default(),
+                context.messages,
+                context.tools.unwrap_or_default(),
+            )?,
         };
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
         let cancel = request.cancel.clone();

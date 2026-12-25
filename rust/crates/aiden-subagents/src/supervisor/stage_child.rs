@@ -84,7 +84,7 @@ impl SubagentSupervisor {
         let SupervisorStageBinding {
             identity, task, authority, model, custom_agent, record_acceptance_progress, ..
         } = binding;
-        let watchdog = self.hooks.create_watchdog_controller(&identity, &task, &authority, &model);
+        let watchdog = self.hooks.create_watchdog_controller(&identity, &task, &authority);
         let mut deps = self.hooks.acceptance_dependencies(&identity, &task, &authority);
         if deps.watchdog_boundary.is_none() {
             deps.watchdog_boundary = watchdog.as_ref().and_then(|watchdog| watchdog.boundary_runner.clone());

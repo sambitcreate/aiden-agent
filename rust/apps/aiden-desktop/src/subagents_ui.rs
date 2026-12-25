@@ -56,7 +56,6 @@ use crate::turns::generation::PiRuntime;
 // NOTE O-subcore3: the `subagent` task path is routed through SubagentSupervisor here.
 mod chat_removal;
 mod child_usage;
-mod child_watchdog;
 #[path = "subagent_supervisor_bridge.rs"]
 mod supervisor_bridge;
 // NOTE O-subcore5: run_pipeline / run_workflow / resume_workflow run through WorkflowSupervisor.

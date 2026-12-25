@@ -9,9 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aiden_pi_ai::{AssistantMessage, Content, StopReason};
 use aiden_subagents::eligibility::{can_dispatch_subagent_model, is_acp_harness_provider};
-use aiden_subagents::model_selection::{SubagentResponseModelVerification, verify_subagent_response_model};
 use aiden_subagents::wire::SubagentWorktreeSummary;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
@@ -38,19 +36,26 @@ pub struct WatchdogModelRequest {
     pub reasoning: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct WatchdogModelResponse {
+    pub observed_model: Option<String>,
+    pub stop_reason: String,
+    pub text: String,
+    pub had_tool_calls: bool,
+}
+
 pub type WatchdogModelCaller = Arc<
     dyn Fn(
             WatchdogModelRequest,
             CancellationToken,
-        ) -> Pin<Box<dyn Future<Output = Result<AssistantMessage, String>> + Send>>
+        ) -> Pin<Box<dyn Future<Output = Result<WatchdogModelResponse, String>> + Send>>
         + Send
         + Sync,
 >;
 
 pub type CheckSpendingRefusalFn =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send>> + Send + Sync>;
-/// Records one verified answer.
-pub type RecordUsageFn = Arc<dyn Fn(&AssistantMessage) + Send + Sync>;
+pub type RecordUsageFn = Arc<dyn Fn(WatchdogModelResponse) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubagentWatchdogCallOutcome {
@@ -72,7 +77,6 @@ pub struct RunSubagentWatchdogCallInput {
     pub recent_tool_events: Vec<SubagentWatchdogToolEventSummary>,
     pub trusted_watchdog_guidance: Option<String>,
     pub verify_response_model: bool,
-    /// `modelResponseAliases`: other names a provider may answer with, by `provider/model`.
     pub model_aliases: HashMap<String, Vec<String>>,
     pub check_spending_refusal: Option<CheckSpendingRefusalFn>,
     pub record_usage: Option<RecordUsageFn>,
@@ -82,11 +86,21 @@ pub struct RunSubagentWatchdogCallInput {
     pub timeout_ms: Option<u64>,
 }
 
-/// `extractAssistantTextAndToolFlag`.
-fn text_and_tool_flag(message: &AssistantMessage) -> (String, bool) {
-    let text =
-        message.content.iter().filter_map(|part| if let Content::Text(t) = part { Some(&*t.text) } else { None });
-    (text.collect(), message.content.iter().any(|part| matches!(part, Content::ToolCall(_))))
+fn verify_model_matches(
+    expected_model_id: &str,
+    observed_model: Option<&str>,
+    aliases: &HashMap<String, Vec<String>>,
+) -> Result<(), String> {
+    let Some(obs) = observed_model.filter(|s| !s.is_empty()) else {
+        return Err("Watchdog response omitted observed model id.".to_owned());
+    };
+    if obs == expected_model_id {
+        return Ok(());
+    }
+    if aliases.get(expected_model_id).is_some_and(|list| list.iter().any(|a| a == obs)) {
+        return Ok(());
+    }
+    Err(format!("Watchdog observed model {obs:?} did not match expected {expected_model_id:?}."))
 }
 
 /// `runSubagentWatchdogCall`.
@@ -148,7 +162,7 @@ pub async fn run_subagent_watchdog_call(input: RunSubagentWatchdogCallInput) -> 
     let sleep = tokio::time::sleep(Duration::from_millis(timeout_ms));
     tokio::pin!(sleep);
 
-    let message = tokio::select! {
+    let resp = tokio::select! {
         res = &mut fut => match res {
             Ok(r) => r,
             Err(e) => return SubagentWatchdogCallOutcome::Unavailable { reason: e },
@@ -166,30 +180,26 @@ pub async fn run_subagent_watchdog_call(input: RunSubagentWatchdogCallInput) -> 
         }
     };
 
-    if matches!(message.stop_reason, StopReason::Aborted | StopReason::Error) {
+    if resp.stop_reason == "aborted" || resp.stop_reason == "error" {
         return SubagentWatchdogCallOutcome::Unavailable {
             reason: "Watchdog provider call ended with an error.".to_owned(),
         };
     }
 
     if input.verify_response_model
-        && let SubagentResponseModelVerification::Failed { message: reason, .. } = verify_subagent_response_model(
-            &input.provider_id,
-            &input.model_id,
-            Some(&message.model),
-            Some(&input.model_aliases),
-        )
+        && let Err(reason) = verify_model_matches(&input.model_id, resp.observed_model.as_deref(), &input.model_aliases)
     {
         return SubagentWatchdogCallOutcome::Unavailable { reason };
     }
 
-    // Spending first: only a verified answer counts.
-    for record in [&input.record_spending, &input.record_usage].into_iter().flatten() {
-        record(&message);
+    if let Some(ref rec) = input.record_spending {
+        rec(resp.clone()).await;
+    }
+    if let Some(ref rec) = input.record_usage {
+        rec(resp.clone()).await;
     }
 
-    let (text, had_tool_calls) = text_and_tool_flag(&message);
-    match parse_subagent_watchdog_verdict(&text, had_tool_calls) {
+    match parse_subagent_watchdog_verdict(&resp.text, resp.had_tool_calls) {
         Ok(verdict) => SubagentWatchdogCallOutcome::Ok { verdict },
         Err(reason) => SubagentWatchdogCallOutcome::Unavailable { reason },
     }

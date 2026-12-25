@@ -6,6 +6,7 @@ use aiden_feature_settings::{
 };
 use aiden_json::Value;
 use aiden_settings_core::{AppSettings, SettingsCapabilities, SettingsPageId, section::SettingsLocation};
+use aiden_settings_service::settings::HelperSettings;
 use aiden_theme::{AppearanceConfig, AppearanceMode};
 use aiden_updater::{AppUpdateCheckOutcome, AppUpdateSnapshot, UpdateCapabilities};
 use rune::Tx;
@@ -1465,11 +1466,16 @@ impl SettingsHost for App {
     }
 
     fn set_subagent_models(&mut self, payload: Option<Value>) -> Result<(), String> {
-        subagent_sections::save_models(self, payload)
+        if let Some(value) = &payload {
+            let value = serde_json::to_value(value).map_err(|error| error.to_string())?;
+            aiden_subagents::model_selection::parse_subagent_model_settings_strict(&value)?;
+        }
+        self.save_helper_settings(HelperSettings::Models, payload)
     }
 
     fn set_subagent_watchdog(&mut self, payload: Option<Value>) -> Result<(), String> {
-        subagent_sections::save_watchdog(self, payload)
+        aiden_subagent_tools::watchdog::core::parse_subagent_watchdog_settings_strict(payload.as_ref())?;
+        self.save_helper_settings(HelperSettings::Watchdog, payload)
     }
 
     fn subagent_watchdog_guidance_list(&self) -> aiden_feature_settings::subagents::WatchdogGuidanceListView {
@@ -1678,6 +1684,21 @@ pub(crate) fn run_hooks_async<F: std::future::Future>(fut: F) -> F::Output {
 }
 
 impl App {
+    /// `settings:setSubagentModels` and `settings:setSubagentWatchdog`, with the choice already checked.
+    fn save_helper_settings(&mut self, setting: HelperSettings, chosen: Option<Value>) -> Result<(), String> {
+        let chosen = chosen.and_then(|value| value.as_object().cloned());
+        let saved = chosen.clone().map_or(Value::Null, Value::Object);
+        self.services.settings.replace_helper_settings(setting, chosen).map_err(|error| error.to_string())?;
+        self.reload_settings();
+        let patch = match setting {
+            HelperSettings::Models => aiden_json::json!({ "subagentModels": saved }),
+            HelperSettings::Watchdog => aiden_json::json!({ "subagentWatchdog": saved }),
+        };
+        self.broadcast_notification(crate::shell_wiring::SETTINGS_CHANGED_CHANNEL, &patch);
+        self.sync();
+        Ok(())
+    }
+
     /// `remote:addApprovedRoot` after the picker answered: approve the folder in the Remote
     /// inventory (canonical path, filesystem identity, overlap and home rules), then refresh the
     /// Settings page. A refusal is the message the person sees.
@@ -1891,7 +1912,6 @@ fn memory_facts(app: &App, workspace_id: &str) -> Result<Vec<MemoryFactView>, St
 }
 
 mod post_exit_update;
-mod subagent_sections;
 pub(crate) mod visit;
 
 /// Settings → Subagents backends on the desktop (NOTE R-subui).
