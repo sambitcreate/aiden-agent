@@ -334,11 +334,12 @@ impl Drop for ForegroundServer {
 /// Writes an executable POSIX shell wrapper that `exec`s the REAL built `aiden-server` binary
 /// (`CARGO_BIN_EXE_aiden-server`), forwarding `--port <first_port>` when `AIDEN_SERVE_TEST_PORTS`
 /// is set for `serve` start invocations so parallel lifecycle tests bind isolated ports.
+/// They run with `--no-bonjour`: a test's server is never announced to the network.
 pub fn write_cli_wrapper(path: &Path) -> PathBuf {
     let exe = Path::new(env!("CARGO_BIN_EXE_aiden-server"));
     let exe_str = exe.to_string_lossy().replace('\'', "'\\''");
     let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = \"serve\" ] && [ \"$2\" != \"stop\" ] && [ \"$2\" != \"status\" ] && [ \"$2\" != \"logs\" ] && [ -n \"$AIDEN_SERVE_TEST_PORTS\" ]; then\n  PORT=\"${{AIDEN_SERVE_TEST_PORTS%%,*}}\"\n  shift\n  exec '{exe_str}' serve --port \"$PORT\" \"$@\"\nfi\nexec '{exe_str}' \"$@\"\n"
+        "#!/bin/sh\nif [ \"$1\" = \"serve\" ] && [ \"$2\" != \"stop\" ] && [ \"$2\" != \"status\" ] && [ \"$2\" != \"logs\" ] && [ -n \"$AIDEN_SERVE_TEST_PORTS\" ]; then\n  PORT=\"${{AIDEN_SERVE_TEST_PORTS%%,*}}\"\n  shift\n  exec '{exe_str}' serve --port \"$PORT\" --no-bonjour \"$@\"\nfi\nexec '{exe_str}' \"$@\"\n"
     );
     fs::write(path, script).expect("write CLI wrapper");
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod CLI wrapper");

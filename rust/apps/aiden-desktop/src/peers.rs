@@ -529,7 +529,7 @@ impl DesktopPeersHost {
             browse: if remote.loopback_only() {
                 aiden_peer::create_loopback_test_browse()
             } else {
-                aiden_peer::create_mdns_peer_bonjour_browse(aiden_peer::MdnsBrowseInterfaces::All)
+                aiden_peer::create_mdns_peer_bonjour_browse()
             },
             local_instance_id,
             paired_ids: Arc::new(move || {
