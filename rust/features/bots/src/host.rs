@@ -11,7 +11,7 @@
 //! - Header / panel: [`crate::bot_panel::bot_panel_view`] over [`crate::bot_panel::BotPanelScreen`].
 //! - Profile photo / look: [`crate::bot_profile_photo::bot_profile_photo_view`].
 //! - Cards: [`crate::access_request_card`], [`crate::handoff_card`], [`crate::plan_card`],
-//!   [`crate::bot_issue_card`], [`crate::connect_card`], [`crate::wake_up_chip`],
+//!   [`crate::connect_card`], [`crate::wake_up_chip`],
 //!   [`crate::skill_proposal_card`], [`crate::routine_proposal_card`],
 //!   [`crate::settings_change_cards`] and [`crate::needs_you_slot`].
 //! - Bot model picker / look picker: [`crate::bot_model_picker`] and

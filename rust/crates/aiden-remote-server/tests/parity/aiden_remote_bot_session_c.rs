@@ -1,5 +1,7 @@
 //! port-of: main/services/aiden-remote-bot-session.test.ts
 
+mod routine_change_cards;
+
 use std::collections::HashMap;
 
 use aiden_bots::plans::model::{

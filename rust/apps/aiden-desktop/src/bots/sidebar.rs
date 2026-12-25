@@ -32,6 +32,7 @@ enum Ask {
     OpenBubble(String),
     BringBack(String),
     RemoteChat { host_id: String, bot_id: String, request_id: u64 },
+    Restart,
 }
 
 /// What the app last told the list.
@@ -72,6 +73,10 @@ impl SidebarLink {
 impl BotSidebarHost for SidebarLink {
     fn list_bots(&mut self, _request_id: u64) -> ListReply {
         ListReply::Ready(self.0.borrow().list.clone())
+    }
+
+    fn retry_startup(&mut self) {
+        self.ask(Ask::Restart);
     }
 
     fn live_summary(&mut self, bot_id: &str, _read_id: u64) -> SummaryReply {
@@ -206,6 +211,8 @@ fn shown_route(app: &App) -> String {
 pub(crate) fn refresh(app: &mut App, listed: Result<Vec<aiden_bots::types::BotDefinition>, String>) {
     super::ui::load_remote_seen(app);
     let route = shown_route(app);
+    // Without its services no Bot can act, so what went wrong replaces the names.
+    let locked_out = app.services.bots.startup_failed();
     let list = listed.map(|bots| bots.iter().map(row).collect::<Vec<_>>());
     let summaries: HashMap<String, BotLiveSummary> =
         app.bots_ui.feeds.summaries().map(|summary| (summary.bot_id.clone(), row_summary(summary))).collect();
@@ -253,6 +260,9 @@ pub(crate) fn refresh(app: &mut App, listed: Result<Vec<aiden_bots::types::BotDe
         sidebar.set_remote_data(remote);
     }
     if new_list {
+        if locked_out {
+            sidebar.bots_data = None;
+        }
         sidebar.load_bots();
     }
     for bot_id in changed {
@@ -331,6 +341,10 @@ fn settle(app: &mut App, tx: &mut Tx) {
 fn carry_out(app: &mut App, ask: Ask) {
     let heads = &app.services.bots.bubbles.service;
     let refused: Option<String> = match ask {
+        Ask::Restart => {
+            app.services.bots.retry_startup();
+            None
+        }
         Ask::Pause(bot_id) => {
             app.services.bots.pause_bot_async(&bot_id);
             None

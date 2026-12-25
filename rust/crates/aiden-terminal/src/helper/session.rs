@@ -18,8 +18,6 @@ use super::protocol::{CreatePty, ProcessInfo, StreamEvent, StreamFrame, read_str
 
 /// Pasted text goes in pieces, so one frame never holds all of it.
 const INPUT_FRAME_BYTES: usize = 64 * 1024;
-/// Output can race past the helper's buffer between a snapshot and the subscription to it.
-const ATTACH_TRIES: u32 = 3;
 
 /// What a session does with what its shell sends. Called on the session's thread, in order.
 pub trait Sink: Send {
@@ -33,8 +31,12 @@ pub trait Sink: Send {
     /// helper has already sent the others.
     fn output(&mut self, bytes: &[u8], answer: bool);
     fn exited(&mut self);
-    /// The shell never started, or is out of reach for good.
+    /// The shell never started, or went down with its helper.
     fn failed(&mut self, error: &HelperError);
+    /// The shell runs on, but nothing more will come from it here. Returns whether the session is
+    /// still held, so its owner can [`HelperSession::detach`] it to find the shell again. If not,
+    /// the shell is ended.
+    fn lost(&mut self, error: &HelperError) -> bool;
 }
 
 /// Which shell a session shows.
@@ -123,10 +125,8 @@ impl DetachedSession {
     pub fn close(self, gone: impl FnOnce() + Send + 'static) {
         let closing = move || {
             let helper = Arc::clone(&self.helper);
-            if let Some(session) = self.settle()
-                && helper.terminate(session.id).is_ok()
-            {
-                helper.wait_ended(session.id);
+            if let Some(session) = self.settle() {
+                helper.end(session.id);
             }
             gone();
         };
@@ -146,11 +146,11 @@ impl std::fmt::Debug for HelperSession {
 
 impl HelperSession {
     /// Starts or attaches in the background; `sink` hears how it went. `size` is the size the
-    /// window shows.
+    /// window shows. Without one a running shell keeps its own until [`Self::resize`].
     pub fn open(
         helper: Arc<PtyHelper>,
         start: Start,
-        size: (u16, u16),
+        size: Option<(u16, u16)>,
         mut sink: Box<dyn Sink>,
     ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
@@ -168,7 +168,7 @@ impl HelperSession {
             if let Err(error) = running.run(start, size, inputs, &mut *sink)
                 && !running.detached.load(Ordering::SeqCst)
             {
-                sink.failed(&error);
+                running.give_up(&error, &mut *sink);
             }
         })?;
         Ok(Self { shared, typed, output: Some(output) })
@@ -232,11 +232,15 @@ impl Typist {
     }
 }
 
+fn pty_size(process: &ProcessInfo) -> (u16, u16) {
+    process.pty.as_ref().map_or((80, 24), |pty| (pty.cols, pty.rows))
+}
+
 impl Shared {
     fn run(
         self: &Arc<Self>,
         start: Start,
-        size: (u16, u16),
+        size: Option<(u16, u16)>,
         inputs: Receiver<Typed>,
         sink: &mut dyn Sink,
     ) -> Result<(), HelperError> {
@@ -246,7 +250,7 @@ impl Shared {
                 *lock(&self.id) = Some(process.id);
                 sink.started(&process);
                 // Everything so far came before anyone was attached: the helper answered it.
-                let attachment = self.helper.attach(process.id, &self.attachment_id, 0)?;
+                let attachment = self.helper.attach(process.id, &self.attachment_id, 0, false)?;
                 sink.output(&attachment.replay, false);
                 self.read_past(&attachment);
                 attachment
@@ -260,10 +264,11 @@ impl Shared {
             }
         };
         let id = attachment.process.id;
+        let own_size = pty_size(&attachment.process);
         let typist = Arc::clone(self);
         let typing = std::thread::Builder::new().name("aiden-terminal-input".to_owned());
         typing
-            .spawn(move || typist.type_inputs(id, size, &inputs))
+            .spawn(move || typist.type_inputs(id, size, own_size, &inputs))
             .map_err(|error| HelperError::Spawn(error.to_string()))?;
         loop {
             if self.follow(attachment, sink) {
@@ -279,30 +284,31 @@ impl Shared {
         }
     }
 
-    /// Shows the shell from the helper's own screen.
+    /// Shows the shell from the helper's own screen. That screen has all the output the helper
+    /// got while nobody was attached; what it no longer keeps is missing from history only.
     fn reattach(&self, id: u64, sink: &mut dyn Sink) -> Result<Attachment, HelperError> {
-        let mut tries = 0;
-        loop {
-            tries += 1;
-            let snapshot = self.helper.snapshot(id)?;
-            let shown_to = snapshot.process.output_tail;
-            let read_to = self.read_to.load(Ordering::SeqCst).min(shown_to);
-            let attachment = self.helper.attach(id, &self.attachment_id, read_to)?;
-            let Some(missed) = shown_to.checked_sub(attachment.replay_from) else {
-                if tries < ATTACH_TRIES {
-                    continue;
+        let attachment = self.helper.attach(id, &self.attachment_id, self.read_to.load(Ordering::SeqCst), true)?;
+        sink.started(&attachment.process);
+        let (cols, rows) = pty_size(&attachment.process);
+        sink.restore(attachment.checkpoint.as_deref().unwrap_or_default(), cols, rows);
+        sink.missed(&attachment.replay);
+        self.read_past(&attachment);
+        Ok(attachment)
+    }
+
+    /// Tells `sink` how a session that cannot go on ends.
+    fn give_up(&self, error: &HelperError, sink: &mut dyn Sink) {
+        let id = *lock(&self.id);
+        match id {
+            Some(id) if self.helper.still_runs(id) => {
+                if !sink.lost(error) {
+                    self.helper.end(id);
+                    sink.exited();
                 }
-                return Err(HelperError::Connect("The terminal is writing too fast to catch up.".to_owned()));
-            };
-            let missed = usize::try_from(missed).unwrap_or(usize::MAX).min(attachment.replay.len());
-            let (missed, new) = attachment.replay.split_at(missed);
-            sink.started(&attachment.process);
-            let (cols, rows) = snapshot.process.pty.as_ref().map_or((80, 24), |pty| (pty.cols, pty.rows));
-            sink.restore(&snapshot.checkpoint, cols, rows);
-            sink.missed(missed);
-            sink.output(new, false);
-            self.read_past(&attachment);
-            return Ok(attachment);
+            }
+            // It ended before the window came back to it.
+            Some(_) if matches!(error, HelperError::Request(_)) => sink.exited(),
+            _ => sink.failed(error),
         }
     }
 
@@ -332,9 +338,12 @@ impl Shared {
         false
     }
 
-    fn type_inputs(&self, id: u64, mut size: (u16, u16), inputs: &Receiver<Typed>) {
-        // The window may have been resized while the shell started.
-        drop(self.helper.resize(id, &self.attachment_id, size));
+    fn type_inputs(&self, id: u64, shown: Option<(u16, u16)>, own: (u16, u16), inputs: &Receiver<Typed>) {
+        if let Some(size) = shown {
+            // The window may have been resized while the shell started.
+            drop(self.helper.resize(id, &self.attachment_id, size));
+        }
+        let mut size = shown.unwrap_or(own);
         for typed in inputs {
             // A refusal means the shell is gone or going, which the output side reports.
             drop(match typed {

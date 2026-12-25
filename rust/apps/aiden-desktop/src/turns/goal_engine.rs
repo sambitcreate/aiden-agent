@@ -10,7 +10,7 @@
 //! UI thread never blocks on the loop's async work (only `set`, whose awaits are thread-safe
 //! reads, is driven to completion from the UI thread).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
@@ -22,13 +22,13 @@ use aiden_core::{Clock, IdSource};
 use aiden_goals::{
     ActiveDocumentGuard, AgentNoticeV1, AppendNoticeOptions, ChatGenerationOwner, ClosedMidRound, GoalAnalyticsEvent,
     GoalChatInfo, GoalCheckInput, GoalCheckResult, GoalCheckRunner, GoalHandlers, GoalLoop, GoalLoopDeps, GoalLoopPort,
-    GoalProposalView, GoalProposals, GoalProposalsDeps, GoalProposalsPort, GoalRecordV1, GoalReviewOutcome,
-    GoalReviewerDeps, GoalRoundActivity, GoalRoundLease, GoalRoundMessage, GoalRoundStart, GoalRoundStarter,
-    GoalRoundStarterDeps, GoalRunSettled, GoalText, GoalTurnHooks, GoalView, GoalWindowDocument,
+    GoalNotification, GoalProposalView, GoalProposals, GoalProposalsDeps, GoalProposalsPort, GoalRecordV1,
+    GoalReviewOutcome, GoalReviewerDeps, GoalRoundActivity, GoalRoundLease, GoalRoundMessage, GoalRoundStart,
+    GoalRoundStarter, GoalRoundStarterDeps, GoalRunSettled, GoalText, GoalTurnHooks, GoalView, GoalWindowDocument,
     GoalWindowRoundRequest, GoalWindowRoundResult, GoalWindowRoundSettle, GoalWindowRounds, GoalWindowRoundsDeps,
     GoalWindowView, OwedTurnContext, OwedTurnStartOptions, OwedTurnStartParams, ReviewCallRequest, ReviewModelInfo,
     ReviewProviderInfo, ReviewUsageRecord, RoundStillCurrent, SideCallPrefix, StartTurnResult, TimerCancel,
-    WindowRoundOwner, WindowRoundPayload, goal_chat_refusal, goal_settle_notification, review_goal,
+    WindowRoundOwner, WindowRoundPayload, goal_chat_refusal, goal_view, review_goal, settled_goal_notification,
 };
 use aiden_json::{JsString, Object, Value};
 use aiden_pi_ai::AssistantMessage;
@@ -50,8 +50,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// What the goal loop's background work hands the UI thread.
 pub enum GoalEvent {
-    /// `chats:goal-changed`: re-render, and post the settle notification.
-    Changed { chat_id: String, goal: Option<Box<GoalView>> },
+    /// `chats:goal-changed`: re-render.
+    Changed,
     /// `chats:goal-proposal-changed`.
     ProposalChanged,
     /// `goal:window-round`: the loop offers this window a due round (`token`).
@@ -77,7 +77,7 @@ pub enum GoalEvent {
 impl std::fmt::Debug for GoalEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = match self {
-            Self::Changed { .. } => "Changed",
+            Self::Changed => "Changed",
             Self::ProposalChanged => "ProposalChanged",
             Self::WindowRound { .. } => "WindowRound",
             Self::StartRound { .. } => "StartRound",
@@ -182,6 +182,10 @@ struct Shared {
     kept_checks: Vec<serde_json::Value>,
     /// The round starter's appended notice, by chat, for its `start` (one lease per chat).
     appended: Mutex<HashMap<String, String>>,
+    /// Settle notifications shown, newest last.
+    notices: Mutex<Vec<GoalNotification>>,
+    /// Whether they reach the desktop: test runs only record them.
+    post_notices: bool,
 }
 
 impl Shared {
@@ -200,6 +204,17 @@ impl Shared {
 
     fn goal_loop(&self) -> Option<Arc<GoalLoop>> {
         lock(&self.goal_loop).upgrade()
+    }
+
+    fn show_notice(&self, chat_id: &str, notice: GoalNotification) {
+        use aiden_remote_host::pairing_requests::{PairingRequestNotificationContent, PairingRequestNotifierSystem};
+        let system = crate::notifications::SystemNotifications::new();
+        if self.post_notices && system.is_supported() {
+            let content = PairingRequestNotificationContent { title: notice.title.clone(), body: notice.body.clone() };
+            let (ui, chat_id) = (self.ui.clone(), chat_id.to_owned());
+            system.notify(&content, Arc::new(move || send(&ui, GoalEvent::OpenChat { chat_id: chat_id.clone() }))).ok();
+        }
+        lock(&self.notices).push(notice);
     }
 
     fn set_timer(&self, run: Box<dyn FnOnce() + Send>, ms: u64) -> TimerCancel {
@@ -258,8 +273,19 @@ impl GoalLoopDeps for LoopDeps {
         });
     }
 
-    fn on_change(&self, chat_id: &str, goal: Option<GoalView>) {
-        send(&self.0.ui, GoalEvent::Changed { chat_id: chat_id.to_owned(), goal: goal.map(Box::new) });
+    fn on_change(&self, _chat_id: &str, _goal: Option<GoalView>) {
+        send(&self.0.ui, GoalEvent::Changed);
+    }
+
+    /// `goalLoop.settled`: posted by the loop, so a goal that settles while no window is open
+    /// (Aiden Remote keeping the app alive) still says so.
+    fn settled(&self, goal: &GoalRecordV1) {
+        if self.0.window_rounds().is_some_and(|rounds| rounds.shows_focused(&goal.chat_id)) {
+            return;
+        }
+        if let Some(notice) = settled_goal_notification(&goal_view(goal)) {
+            self.0.show_notice(&goal.chat_id, notice);
+        }
     }
 
     async fn eligibility(&self, chat_id: &str) -> Option<String> {
@@ -880,10 +906,6 @@ pub struct GoalEngine {
     shared: Arc<Shared>,
     /// The last view the window reported (`chats:goal:view`).
     reported_view: Mutex<Option<GoalWindowView>>,
-    /// The bar's last goal per chat, for the settle notification.
-    pub(crate) last_views: BTreeMap<String, GoalView>,
-    /// Settle notifications shown (`title`, `body`), newest last.
-    pub notifications: Vec<(String, String)>,
 }
 
 /// Live engines (several app instances share one test process).
@@ -907,6 +929,7 @@ impl GoalEngine {
         env: &aiden_core::EnvSnapshot,
         saved: &[GoalRecordV1],
         kept_checks: Vec<serde_json::Value>,
+        post_notices: bool,
     ) -> Self {
         let links = Arc::new(GoalLinks::default());
         let checks = Arc::new(GoalCheckRunner::new(Arc::new(crate::follow_through::DesktopCheckDeps {
@@ -939,6 +962,8 @@ impl GoalEngine {
             checks: Arc::clone(&checks),
             kept_checks,
             appended: Mutex::default(),
+            notices: Mutex::default(),
+            post_notices,
         });
         let starter = Arc::new(GoalRoundStarter::new(Arc::new(StarterDeps(Arc::clone(&shared)))));
         let goal_loop = GoalLoop::new(Arc::new(LoopDeps(Arc::clone(&shared), Arc::clone(&starter))));
@@ -967,19 +992,7 @@ impl GoalEngine {
             proposals_list.push((Arc::downgrade(&services.chats), Arc::downgrade(&proposals)));
         }
         aiden_goals::install_goal_turn_hooks(Arc::new(DesktopGoalTurnHooks));
-        let last_views = BTreeMap::new();
-        Self {
-            goal_loop,
-            proposals,
-            window_rounds,
-            handlers,
-            links,
-            checks,
-            shared,
-            reported_view: Mutex::new(None),
-            last_views,
-            notifications: Vec::new(),
-        }
+        Self { goal_loop, proposals, window_rounds, handlers, links, checks, shared, reported_view: Mutex::new(None) }
     }
 
     /// `App::start`: the runtime, the generation service and the model runtime exist now.
@@ -1062,6 +1075,12 @@ impl GoalEngine {
         arg.insert("focused".into(), serde_json::Value::Bool(view.focused));
         arg.insert("chatId".into(), view.chat_id.map_or(serde_json::Value::Null, serde_json::Value::String));
         drop(self.invoke(aiden_goals::GOAL_VIEW_CHANNEL, serde_json::Value::Object(arg)));
+    }
+
+    /// The settle notifications shown, newest last.
+    #[must_use]
+    pub fn notifications(&self) -> Vec<GoalNotification> {
+        lock(&self.shared.notices).clone()
     }
 
     pub fn shutdown(&self) {
@@ -1154,26 +1173,7 @@ impl GoalTurnHooks for DesktopGoalTurnHooks {
 /// Handles a [`GoalEvent`] on the UI thread.
 pub fn handle(s: &mut App, event: GoalEvent) {
     match event {
-        GoalEvent::Changed { chat_id, goal } => {
-            let previous = s.goals.engine.last_views.get(&chat_id).cloned();
-            let next = goal.map(|g| *g);
-            // `notifyGoalSettled` (`#1080`): a goal that stops when no focused window shows that
-            // chat posts a desktop notification; clicking it opens that chat.
-            let shown = s.terminal.window_active && s.open_chat_id() == Some(chat_id.as_str());
-            if !shown && let Some(notification) = goal_settle_notification(previous.as_ref(), next.as_ref()) {
-                show_notification(s, &chat_id, &notification.title, &notification.body);
-            }
-            match next {
-                Some(view) => {
-                    s.goals.engine.last_views.insert(chat_id, view);
-                }
-                None => {
-                    s.goals.engine.last_views.remove(&chat_id);
-                }
-            }
-            s.sync();
-        }
-        GoalEvent::ProposalChanged => s.sync(),
+        GoalEvent::Changed | GoalEvent::ProposalChanged => s.sync(),
         GoalEvent::TranscriptChanged { chat_id } => {
             if s.transcript.chat_id == chat_id {
                 s.reload_transcript();
@@ -1210,22 +1210,16 @@ pub fn handle(s: &mut App, event: GoalEvent) {
     }
 }
 
-fn show_notification(s: &mut App, chat_id: &str, title: &str, body: &str) {
-    s.goals.engine.notifications.push((title.to_owned(), body.to_owned()));
-    // Tests run with a loopback redirect and never post a system notification.
-    if s.env.redirect.is_none() {
-        use aiden_remote_host::pairing_requests::{PairingRequestNotificationContent, PairingRequestNotifierSystem};
-        let system = crate::notifications::SystemNotifications::new();
-        if system.is_supported() {
-            let content = PairingRequestNotificationContent { title: title.to_owned(), body: body.to_owned() };
-            let ui = s.services.ui.clone();
-            let chat_id = chat_id.to_owned();
-            system.notify(&content, Arc::new(move || send(&ui, GoalEvent::OpenChat { chat_id: chat_id.clone() }))).ok();
+impl App {
+    /// Tells the goal loop which chat the window shows. A closed window shows none.
+    pub(crate) fn report_goal_view(&self) {
+        if self.shell_cores.window.destroyed {
+            self.goals.engine.report_view(&aiden_shell_core::route::Route::Home, false);
+        } else {
+            self.goals.engine.report_view(self.route(), self.terminal.window_active);
         }
     }
-}
 
-impl App {
     /// The round starter's `start` (`llmClient.start(streamId, goalRoundStartRequest(...))`): the
     /// saved round message (or, for a round with none, the chat's last prompt) runs as the turn's
     /// input under the lease `begin_chat_turn` took. `Ok(false)` leaves the lease to the starter.

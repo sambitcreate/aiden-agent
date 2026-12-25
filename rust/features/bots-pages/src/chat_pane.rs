@@ -396,26 +396,6 @@ impl BotAvatarPose {
     }
 }
 
-/// `botIssueActionLabel(action)`: the button's words.
-pub fn bot_issue_action_label(action: &serde_json::Value) -> &'static str {
-    let text = |key: &str| action.get(key).and_then(|value| value.as_str()).unwrap_or_default();
-    match text("kind") {
-        "open_settings" => match text("section") {
-            "access" => "Review access",
-            "connections" => "Open connections",
-            "providers" => "Open Providers",
-            _ => "Choose a model",
-        },
-        "resume_routine" => "Resume routine",
-        "stop_run" => "Stop run",
-        "keep_waiting" => "Keep waiting",
-        "open_chat" => "Open chat",
-        "allow_folder" => "Allow this folder",
-        "dismiss_access" => "Not now",
-        _ => "Open",
-    }
-}
-
 /// Approval Auto-mode offer eligibility.
 pub fn should_offer_auto_mode(
     approval_mode: &str,
@@ -3519,9 +3499,11 @@ impl BotChatPaneState {
                 effects.push(BotChatEffect::AllowMoreSpending { bot_id: self.bot_id.clone() });
             }
             BotChatPaneAction::AnswerIssue { issue_id, action } => {
-                if self.cards_busy.insert(BotCard::Issue { issue_id: issue_id.clone() }, String::new()).is_some() {
+                let card = BotCard::Issue { issue_id: issue_id.clone() };
+                if self.cards_busy.contains_key(&card) {
                     return effects;
                 }
+                self.cards_busy.insert(card, crate::issue_card::action_key(&action));
                 effects.push(BotChatEffect::AnswerIssue { bot_id: self.bot_id.clone(), issue_id, action });
             }
             BotChatPaneAction::AnswerCard { card, decision } => {

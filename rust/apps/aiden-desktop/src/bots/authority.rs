@@ -172,6 +172,14 @@ pub fn skips_capability_anchor(env: &EnvSnapshot) -> bool {
                 .any(|name| env.get(name).is_some()))
 }
 
+/// A program that stands in for the Linux Secret Service helper, on any platform. Debug builds only,
+/// like [`skips_capability_anchor`].
+const TEST_HELPER_ENV: &str = "AIDEN_BOT_CAPABILITY_TEST_HELPER";
+
+fn test_secret_service_helper(env: &EnvSnapshot) -> Option<String> {
+    env.get(TEST_HELPER_ENV).filter(|_| cfg!(debug_assertions)).map(str::to_owned)
+}
+
 /// The folder as it will resolve once it exists. The anchor is filed under this path, so it has to be
 /// the same on the first launch, before the folder is there, as on every later one.
 fn canonical_service_dir(service_dir: &Path) -> PathBuf {
@@ -189,24 +197,24 @@ fn canonical_service_dir(service_dir: &Path) -> PathBuf {
     }
 }
 
+/// Production options for `service_dir`'s account on `platform`.
+#[allow(clippy::disallowed_methods, reason = "the process environment is read once, where the authority is built")]
+fn authority_options(service_dir: &Path, platform: &str) -> BotAuthorityOptions {
+    let canonical = canonical_service_dir(service_dir);
+    let account = bot_capability_authority_account_for_canonical_root(&canonical.to_string_lossy())
+        .unwrap_or_else(|_| canonical.to_string_lossy().into_owned());
+    let options = BotAuthorityOptions::new(account);
+    if platform == "linux" { options.with_source_environment(std::env::vars().collect()) } else { options }
+}
+
 /// Build the production OS capability authorities (`Keychain` on macOS, `Secret Service` on Linux)
 /// for `service_dir` and `platform`.
-#[allow(clippy::disallowed_methods, reason = "the process environment is read once, where the authority is built")]
 pub fn build_bot_capability_authorities(
     service_dir: &Path,
     platform: &str,
     options_override: Option<BotAuthorityOptions>,
 ) -> BotAuthorities {
-    let options = options_override.unwrap_or_else(|| {
-        let canonical = canonical_service_dir(service_dir);
-        let account = bot_capability_authority_account_for_canonical_root(&canonical.to_string_lossy())
-            .unwrap_or_else(|_| canonical.to_string_lossy().into_owned());
-        let mut opts = BotAuthorityOptions::new(account);
-        if platform == "linux" {
-            opts = opts.with_source_environment(std::env::vars().collect());
-        }
-        opts
-    });
+    let options = options_override.unwrap_or_else(|| authority_options(service_dir, platform));
     create_bot_authorities(&options, platform)
 }
 
@@ -220,11 +228,13 @@ pub fn desktop_bot_capability_checkpoint(
     bot_store: Arc<BotStore>,
     env: &EnvSnapshot,
 ) -> Option<Arc<dyn BotCapabilityStateCheckpoint>> {
-    if skips_capability_anchor(env) {
+    let helper = test_secret_service_helper(env);
+    if helper.is_none() && skips_capability_anchor(env) {
         return None;
     }
-    let platform = current_capability_authority_platform();
-    let authorities = build_bot_capability_authorities(&service_dir, platform, None);
+    let platform = if helper.is_some() { "linux" } else { current_capability_authority_platform() };
+    let options = helper.map(|helper| authority_options(&service_dir, platform).with_helper(helper));
+    let authorities = build_bot_capability_authorities(&service_dir, platform, options);
     let root_dir = service_dir.clone();
     let key_store = BotCapabilityOpaqueKeyStore::at(service_dir);
     Some(create_bot_capability_state_checkpoint(BotCapabilityStateCheckpointOptions {

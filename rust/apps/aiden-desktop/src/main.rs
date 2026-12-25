@@ -2,6 +2,7 @@
 //! (or `--profile-dir` for tests and offscreen renders), the lease, and the Rune app.
 
 fn main() {
+    let open_files = aiden_core::raise_open_file_limit();
     // W4-4: cap glibc arenas (`mallopt(M_ARENA_MAX, 4)`) before worker threads spawn on Linux.
     // macOS strictly keeps `std::alloc::System` (`libmalloc`/`xzone_malloc`).
     #[cfg(target_os = "linux")]
@@ -34,6 +35,7 @@ fn main() {
         match aiden_desktop::launch::run_unwind_check() {
             Ok(report) => {
                 println!("unwind-check ok: {} frames, {} drops", report.frames, report.dropped);
+                println!("open files: {}", open_files.map_or("unlimited".to_owned(), |limit| limit.to_string()));
                 return;
             }
             Err(message) => {
@@ -44,6 +46,7 @@ fn main() {
     }
     let env = aiden_core::EnvSnapshot::capture(aiden_desktop::launch::ENV_NAMES);
     let platform = aiden_core::Platform::current();
+    let env = aiden_desktop::launch::with_linux_password_store(env, platform, &argv);
     let paths = match &args.profile_dir {
         Some(dir) => aiden_desktop::launch::test_profile(dir),
         None => match aiden_desktop::launch::resolve_paths(&env, platform) {
@@ -67,8 +70,8 @@ fn main() {
     // (debounced and on close), keeping stored x/y bounds since Rune exposes no window position.
     let window = aiden_desktop::ui_state::load_window_state(&paths.user_data);
     let launch = aiden_desktop::launch::launch_env(&env, platform, aiden_desktop::initial_window_size(&window));
-    let post_exit_update = aiden_desktop::PostExitUpdateSlot::new();
-    let post_exit_for_app = post_exit_update.clone();
+    let run = aiden_desktop::launch::run::AppRun::new(std::env::current_exe().ok(), &paths);
+    let run_for_app = run.clone();
     // Every quit step has its own time limit; this ends a quit that hangs outside them.
     let quit_ceiling = aiden_desktop::kernel_features::QuitCeiling::new(|running| {
         eprintln!("aiden: quitting took too long; ending without waiting for: {}", running.join(", "));
@@ -80,8 +83,7 @@ fn main() {
     rune::url_schemes([aiden_shared::deep_link::AIDEN_PROTOCOL_SCHEME]);
     let app = aiden_desktop::rune_app(
         move || {
-            let mut app = aiden_desktop::App::new(paths, launch);
-            app.attach_post_exit_update(post_exit_for_app);
+            let mut app = run_for_app.build(paths, launch);
             if let Some(ceiling) = app.kernel.slots.get_mut(&aiden_desktop::kernel_features::QUIT_CEILING) {
                 *ceiling = Some(quit_ceiling_for_app);
             }
@@ -102,9 +104,7 @@ fn main() {
     profile_lock.release();
     quit_ceiling.disarm();
     match run_result {
-        Ok(()) => {
-            post_exit_update.run_after_lease_release();
-        }
+        Ok(()) => run.finish(),
         Err(message) => {
             eprintln!("aiden: {message}");
             std::process::exit(1);

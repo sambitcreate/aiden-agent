@@ -6,19 +6,23 @@
 //! - [`IdSource`]: UUID v4 ids, with a seeded [`SequentialIds`] for tests.
 //! - [`Platform`], [`HostCapabilities`], [`HostIntegrations`]: what this build can do (D10).
 //! - [`Utf16Index`]: UTF-16 offsets (what TS stores on disk and on the wire) to byte offsets.
+//! - [`run_bounded_command`]: a short probe command with a deadline and an output limit.
 //! - [`EnvSnapshot`]: the immutable environment values Aiden reads, built only by apps.
 //! - [`loopback_ports`]: the ports Aiden's own services listen on.
 //! - [`QuitFence`]: set once a quit is final, so no service starts new work during teardown.
+//! - [`raise_open_file_limit`]: room for the files a long session has open, for every `main`.
 //! - [`Opener`]: every external open (URL, reveal) goes through it, so tests record instead.
 
 #![forbid(unsafe_code)]
 
 mod awake_timer;
+mod bounded_command;
 mod capabilities;
 mod clock;
 mod env;
 mod ids;
 pub mod loopback_ports;
+mod open_files;
 mod opener;
 mod platform;
 mod quit_fence;
@@ -31,10 +35,12 @@ pub use awake_timer::{
     DEFAULT_AWAKE_TIMER_OVERRUN_THRESHOLD_MS, DEFAULT_AWAKE_TIMER_SLICE_MS, detect_timer_overrun, is_timer_overrun,
     set_awake_timeout,
 };
+pub use bounded_command::{BoundedCommandError, run_bounded_command};
 pub use capabilities::{HostCapabilities, HostIntegrations};
 pub use clock::{Clock, FakeClock, SystemClock};
 pub use env::EnvSnapshot;
 pub use ids::{IdSource, RandomIds, SequentialIds};
+pub use open_files::raise_open_file_limit;
 pub use opener::{OpenRequest, Opener, RecordingOpener};
 pub use platform::Platform;
 pub use quit_fence::QuitFence;

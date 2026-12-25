@@ -52,11 +52,35 @@ fn turning_quiet_hours_off_shows_what_they_held_right_away() {
     assert!(app.scheduled.runtime.notifications.is_empty(), "held while it is quiet");
 
     assert!(app.scheduled_save_notification_settings(an_hour_from_now(false), 0));
+    wait_for_the_digest(&mut app);
+}
+
+/// Quiet hours made shorter end at their new time, also for what they already held. Main waits for
+/// the old end (`schedule-notification-gate.ts:211-214`; DECISIONS.md item 27).
+#[test]
+fn shorter_quiet_hours_show_what_they_held_at_the_new_end() {
+    let profile = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let clock = Arc::new(FakeClock::new(NOW));
+    let mut app = launch(profile.path(), &clock);
+    crate::schedule_runtime::start(&mut app, runtime.handle().clone());
+    assert!(app.scheduled_save_notification_settings(an_hour_from_now(true), 0));
+    show_run_notification(&mut app, &task("Build"), "Finished", None);
+
+    let shorter = ScheduledTaskQuietHours { end: local_time(NOW + 600_000), ..an_hour_from_now(true) };
+    assert!(app.scheduled_save_notification_settings(shorter, 0));
+    apply_ui_event(&mut app, ScheduleUiEvent::FlushDeferredNotifications);
+    assert!(app.scheduled.runtime.notifications.is_empty(), "still quiet for ten minutes");
+    clock.advance(600_000);
+    wait_for_the_digest(&mut app);
+}
+
+fn wait_for_the_digest(app: &mut App) {
     while app.scheduled.runtime.notifications.is_empty() {
         let next = app.services.events.recv_timeout(std::time::Duration::from_secs(10));
         let event = next.expect("the timer asks for what was held");
         if let UiEvent::App(AppEvent::Scheduled(event)) = event {
-            apply_ui_event(&mut app, event);
+            apply_ui_event(app, event);
         }
     }
     assert!(app.scheduled.runtime.notifications[0].1.contains("Finished"), "{:?}", app.scheduled.runtime.notifications);

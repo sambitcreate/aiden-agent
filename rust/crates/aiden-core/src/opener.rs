@@ -20,6 +20,9 @@ pub enum OpenRequest {
 pub trait Opener: Send + Sync {
     /// Open `request`. Errors carry a short human-readable reason.
     fn open(&self, request: OpenRequest) -> Result<(), String>;
+
+    /// Where a failure goes that [`Self::open`] could not wait for.
+    fn on_late_failure(&self, _report: Box<dyn Fn(String) + Send + Sync>) {}
 }
 
 /// An opener that records requests and opens nothing.

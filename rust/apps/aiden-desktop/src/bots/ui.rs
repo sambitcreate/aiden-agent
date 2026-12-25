@@ -1160,6 +1160,7 @@ fn bots_home_index_view(s: &App, look: &aiden_feature_bots::Look) -> El {
                     .size(Size::Small)
                     .variant(Variant::Filled)
                     .on_press(|app: &mut App, _| {
+                        app.services.bots.retry_startup();
                         app.bots_ui.sidebar.load_bots();
                         app.sync();
                     })

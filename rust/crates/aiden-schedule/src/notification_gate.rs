@@ -307,7 +307,7 @@ impl ScheduledNotificationGate {
         self.digest_due_at = self.deferred.iter().map(|item| item.deliver_after).min();
     }
 
-    /// Flush deferred quiet-hours notifications as a single morning digest if quiet hours ended.
+    /// Flush deferred quiet-hours notifications as a single digest once it is no longer quiet.
     pub fn flush_due(&mut self, policy: &NotificationGatePolicy, now_ms: i64) -> Option<ScheduledDigestDelivery> {
         if self.disposed || self.deferred.is_empty() {
             self.digest_due_at = None;
@@ -320,20 +320,11 @@ impl ScheduledNotificationGate {
             return None;
         }
         self.rollover_day(now_ms, &policy.time_zone);
-        // Quiet hours turned off release everything; otherwise each waits for its own window's end.
-        let off = policy
-            .quiet_hours
-            .as_ref()
-            .is_none_or(|q| !q.enabled || q.start == q.end || parse_hh_mm(&q.start).and(parse_hh_mm(&q.end)).is_none());
-        let (items, kept): (Vec<_>, Vec<_>) = self
-            .deferred
-            .drain(..)
-            .partition(|item: &DeferredScheduledNotification| off || item.deliver_after <= now_ms);
-        self.deferred = VecDeque::from(kept);
-        self.arm();
-        if items.is_empty() {
-            return None;
-        }
+        // It is not quiet now, so nothing waits any longer. Main keeps an item for the end that its
+        // quiet hours had when it came (`entry.deliverAfter <= now`), even after the person ended
+        // them earlier.
+        let items: Vec<DeferredScheduledNotification> = self.deferred.drain(..).collect();
+        self.digest_due_at = None;
         self.sent_today = self.sent_today.saturating_add(1);
         let chat_id = if items.len() == 1 { items[0].chat_id.clone() } else { None };
         let title = if items.len() == 1 { items[0].task_name.clone() } else { SCHEDULED_DIGEST_TITLE.to_owned() };
