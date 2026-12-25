@@ -157,7 +157,7 @@ pub trait ToolCatalog: Send + Sync {
 
     /// `enteredCanvasTools`: what this host tells the model on its own. Asked after
     /// [`ToolCatalog::prepare_turn_context`]. The default tells nothing.
-    fn turn_notes(&self) -> Option<Arc<dyn crate::turn_notes::TurnNotes>> {
+    fn turn_notes(&self) -> Option<Arc<dyn crate::request_notes::TurnNotes>> {
         None
     }
 
@@ -1983,7 +1983,7 @@ impl GenerationService {
             before_queued_user,
             input_visible_id: params.visible_message_id.clone(),
             on_journal_error: Some(pi_turn.journal_error_callback()),
-            durable_sections: crate::turn_notes::note_sections(),
+            durable_sections: crate::request_notes::note_sections(),
             compaction_reserve_tokens: compaction_input_reserve_tokens,
             runtime_identity: Some(PiRuntimeIdentity {
                 run_id: stream_id.clone(),
@@ -2327,7 +2327,7 @@ impl GenerationService {
             }
             let (notes, sent) = (service.0.deps.tools.turn_notes(), harness.agent().state().messages);
             if let Some(noted) =
-                crate::turn_notes::first_note(notes, &chat_for_lease, journal.as_ref(), sent, now).await
+                crate::request_notes::first_note(notes, &chat_for_lease, journal.as_ref(), sent, now).await
             {
                 harness.agent().set_messages(noted);
             }
@@ -2751,7 +2751,7 @@ impl AgentHooks for ServiceHooks {
         turn: &aiden_agent_core::CompletedTurn,
         signal: &CancelSignal,
     ) -> Result<Option<aiden_agent_core::TurnUpdate>, AgentError> {
-        let mut next = crate::turn_notes::with_current_agents_file(self.agents_refresher.as_ref(), &turn.context)?;
+        let mut next = crate::request_notes::with_current_agents_file(self.agents_refresher.as_ref(), &turn.context)?;
         if let Some(catalog) = self.service.upgrade().map(|inner| Arc::clone(&inner.deps.tools)) {
             next = catalog.prepare_turn_context(&self.chat_id, next);
             if let Some(notes) = catalog.turn_notes() {

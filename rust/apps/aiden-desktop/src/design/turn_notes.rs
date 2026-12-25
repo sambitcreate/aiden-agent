@@ -11,7 +11,7 @@ use aiden_agent_runtime::RuntimeExtension;
 use aiden_chat_orchestration::prompt::design_notes::{
     WrittenPageReport, with_canvas_status_note, with_design_inspect_note,
 };
-use aiden_chat_orchestration::turn_notes::TurnNotes;
+use aiden_chat_orchestration::request_notes::TurnNotes;
 use aiden_core::{Clock as _, SystemClock};
 use aiden_design_canvas::canvas_store::written_pages::{RouteWrittenFileSinks, route_written_file};
 use aiden_design_canvas::canvas_tools::inspect::{DESIGN_PAGE_INSPECT_WAIT_MS, WrittenInspectFn, WrittenPageInspector};
