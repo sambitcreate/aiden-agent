@@ -1723,14 +1723,6 @@ impl Prompt {
             tool_names: Vec::new(),
             no_workspace: inputs.no_workspace,
         };
-        let has_computer_use = tool_names.iter().any(|n| n == aiden_computer_use::contract::COMPUTER_USE_TOOL_NAME);
-        let append_cu_guidance = |mut prompt: String| {
-            if has_computer_use && !prompt.contains(aiden_computer_use::contract::COMPUTER_USE_AGENT_GUIDANCE) {
-                prompt.push_str("\n\n");
-                prompt.push_str(aiden_computer_use::contract::COMPUTER_USE_AGENT_GUIDANCE);
-            }
-            prompt
-        };
         // `allowOnDemandTools: !preparedBotContext` (no Bot turn runs here); the controller only
         // engages once `codemode` is declared, as in `chat-prompt-assembly.ts`.
         match assemble_workspace_prompt_with_memory(
@@ -1750,12 +1742,12 @@ impl Prompt {
                 meter.insert("skills", assembly.prompt_sections.skills.into());
                 meter.insert("memory", assembly.prompt_sections.memory.into());
                 meter.insert("bot-instructions", assembly.prompt_sections.bot_instructions.into());
-                (append_cu_guidance(assembly.system_prompt), Some(meter))
+                (assembly.system_prompt, Some(meter))
             }
             Err(_) => {
                 let base = build_workspace_chat_base_prompt(&WorkspaceChatBasePromptInput { tool_names, ..base_input });
                 self.stable_heads.lock().unwrap_or_else(PoisonError::into_inner).remember(chat_id, None);
-                (append_cu_guidance(base.system_prompt), None)
+                (base.system_prompt, None)
             }
         }
     }

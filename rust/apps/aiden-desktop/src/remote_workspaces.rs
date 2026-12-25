@@ -3,25 +3,23 @@
 //! extension seam.
 //!
 //! `GET /workspaces` reads through the cache so a phone sees the branch and uncommitted count the
-//! desktop's own list shows; `POST`/`PATCH`/`DELETE /workspaces` use the durable idempotency
-//! ledger in `<userData>/aiden-remote-workspaces-operations-v1.json`, so a retried phone request
-//! replays its recorded outcome instead of creating twice.
+//! desktop's own list shows; `POST`/`PATCH`/`DELETE /workspaces` and the Git changes record in the
+//! profile's shared operations ledger, so a retried phone request replays its recorded outcome
+//! instead of creating twice.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, IdSource};
 use aiden_json::{Object, Value};
-use aiden_remote_crypto::RandomSource;
 use aiden_remote_host::browser::{ApprovedRootsPort, BrowserOptions, RemoteWorkspaceBrowserService};
 use aiden_remote_host::files::{
     AidenRemoteFileService, WorkspaceEnvironmentService, WorkspaceEnvironmentStore, WorkspaceOwnerRegistry,
 };
 use aiden_remote_host::git::{RemoteGitOptions, RemoteGitService};
 use aiden_remote_host::handles::{ApprovedRootView, HandleStore, SystemFilesystem};
-use aiden_remote_host::operations::contract::{IdempotencyLedger, LedgerOptions};
-use aiden_remote_host::operations::durable::PersistLedger;
+use aiden_remote_host::operations::OperationLedger;
 use aiden_remote_host::ports::{WorkspaceManagementPort, WorkspacesPort};
 use aiden_remote_host::state::StateRegistry;
 use aiden_remote_host::util::BoxFut;
@@ -34,15 +32,8 @@ use aiden_remote_host::workspaces::{
 use aiden_remote_host::{HostError, HostResult};
 use aiden_worktrees::remote_git_cache::{RemoteWorkspaceGitCache, RemoteWorkspaceGitSummary};
 
-/// The file the workspace CRUD ledger is written to.
-pub const WORKSPACE_LEDGER_FILE: &str = "aiden-remote-workspaces-operations-v1.json";
-
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn io_error(context: &str, error: std::io::Error) -> HostError {
-    HostError::msg(format!("{context}: {error}"))
 }
 
 /// The Remote workspace surface over the shared [`WorkspaceService`].
@@ -288,9 +279,9 @@ impl DesktopRemoteWorkspaces {
         stores: Arc<PortableConfigStores>,
         ids: Arc<dyn IdSource>,
         clock: Arc<dyn Clock>,
-        random: Arc<dyn RandomSource>,
         home: PathBuf,
         user_data: PathBuf,
+        operations: &OperationLedger,
         instance_id: String,
         registry: Arc<StateRegistry>,
         runtime: tokio::runtime::Handle,
@@ -311,7 +302,6 @@ impl DesktopRemoteWorkspaces {
         }));
         let selection: Arc<dyn WorkspaceSelectionPort> = browser.clone();
         let settings = Arc::clone(&stores);
-        let ledger = load_workspace_ledger(&user_data, Arc::clone(&clock), Arc::clone(&random));
         let owners = Arc::new(WorkspaceOwnerRegistry::new());
         let application = Arc::new(match hooks.workspaces.clone() {
             Some(service) => DesktopWorkspaceApplication::over(service),
@@ -358,7 +348,6 @@ impl DesktopRemoteWorkspaces {
             git_service,
             Arc::clone(&owners),
         ));
-        let git_ledger = load_workspace_ledger(&user_data, Arc::clone(&clock), Arc::clone(&random));
         let remote_git = Arc::new(RemoteGitService::new(RemoteGitOptions {
             application: git_application,
             owners: Arc::clone(&owners),
@@ -374,8 +363,8 @@ impl DesktopRemoteWorkspaces {
                         .collect())
                 })
             },
-            idempotency: git_ledger,
-            persist_idempotency: Some(workspace_ledger_persister(&user_data)),
+            idempotency: operations.ledger.clone(),
+            persist_idempotency: Some(Arc::clone(&operations.persist)),
             now: Arc::clone(&now_ms),
             on_pushed: None,
         }));
@@ -384,8 +373,8 @@ impl DesktopRemoteWorkspaces {
             selection: Some(selection),
             supports_clone: hooks.clone.is_some(),
             clone: hooks.clone,
-            idempotency: ledger,
-            persist_idempotency: Some(workspace_ledger_persister(&user_data)),
+            idempotency: operations.ledger.clone(),
+            persist_idempotency: Some(Arc::clone(&operations.persist)),
             approval_mode: {
                 // Read on every projection so an approval-mode edit shows up at once.
                 Arc::new(move || desktop_approval_mode(&settings))
@@ -447,50 +436,6 @@ impl WorkspacesPort for DesktopWorkspaceReads {
             Err(error) => Err(error),
         }
     }
-}
-
-fn load_workspace_ledger(user_data: &Path, clock: Arc<dyn Clock>, random: Arc<dyn RandomSource>) -> IdempotencyLedger {
-    let snapshot = std::fs::read(user_data.join(WORKSPACE_LEDGER_FILE))
-        .ok()
-        .and_then(|bytes| aiden_json::parse_bytes(&bytes).ok());
-    let options = LedgerOptions::new(
-        {
-            let clock = Arc::clone(&clock);
-            Arc::new(move || clock.now_ms())
-        },
-        Arc::new(move || {
-            format!("op_{}", random.bytes(24).map(|bytes| aiden_remote_host::util::b64url(&bytes)).unwrap_or_default())
-        }),
-    );
-    // An unreadable ledger file falls back to an empty one; building an empty ledger cannot fail.
-    #[allow(clippy::expect_used)]
-    let ledger = IdempotencyLedger::new(snapshot.as_ref(), options).unwrap_or_else(|_| {
-        IdempotencyLedger::new(
-            None,
-            LedgerOptions::new(
-                {
-                    let clock = Arc::clone(&clock);
-                    Arc::new(move || clock.now_ms())
-                },
-                Arc::new(|| "op_workspaces_000000000000000000000".to_owned()),
-            ),
-        )
-        .expect("an empty ledger")
-    });
-    ledger
-}
-
-fn workspace_ledger_persister(user_data: &Path) -> PersistLedger {
-    let path = user_data.join(WORKSPACE_LEDGER_FILE);
-    Arc::new(move |snapshot: Value| {
-        let path = path.clone();
-        Box::pin(async move {
-            let bytes = aiden_json::to_string(&snapshot);
-            let temporary = path.with_extension("tmp");
-            std::fs::write(&temporary, bytes.as_bytes()).map_err(|error| io_error("workspace ledger", error))?;
-            std::fs::rename(&temporary, &path).map_err(|error| io_error("workspace ledger", error))
-        })
-    })
 }
 
 /// The approval mode the phone's access tier reads under (`settings.json`'s `approvalMode`).

@@ -1662,21 +1662,6 @@ wrap_client! {
     }
 }
 
-// The client of a tab's DevTools front-end (`webContents.openDevTools({mode:'detach'})`).
-// It is windowless like every engine page, so no OS window ever appears, and it only paints
-// into a render handler that streams nothing.
-wrap_client! {
-    pub struct DevToolsClient {
-        render: RenderHandler,
-    }
-
-    impl Client {
-        fn render_handler(&self) -> Option<RenderHandler> {
-            Some(self.render.clone())
-        }
-    }
-}
-
 /// NOTE O-browser13: `emit_tab_update` for the engine manager (favicon reads).
 pub fn emit_tab_update_pub(sink: &EventSink, tab_id: &str, m: &TabMeta) {
     emit_tab_update(sink, tab_id, m);

@@ -1758,6 +1758,7 @@ impl App {
                 &app.services.bots.runtime,
                 Some(Arc::clone(&app.services.limits.spending)),
                 Some(app.services.remote.attachment_store()),
+                &app.services.remote.operations().open_or_refuse(),
             ));
         }
         app.terminal.restore_height(&app.paths.user_data, app.viewport().1);
@@ -2007,6 +2008,8 @@ impl App {
                 todo_snapshots: s.todo_snapshots.clone(),
                 owed_runs: s.owed_runs.clone(),
                 attachments: s.remote.attachment_store(),
+                operations: s.remote.operations(),
+                spending: Arc::clone(&s.limits.spending),
             }));
         remote_runtime.set_provider_services(s.provider_services.clone());
         // NOTE D-remote-d: `/server/keep-awake` reads and applies this window's controller.
@@ -4304,6 +4307,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     if !s.navigation.is_deferring_side_effects() {
         changed |= crate::git_review_ui::poll(s, tx);
         changed |= crate::git_queries::poll(s, tx);
+        crate::github_pr::poll_current(s);
     }
     changed |= crate::worktree_send::poll(s, tx);
     // NOTE R-sched-A1: a scheduled turn that ended without a terminal event settles its run.
@@ -4350,7 +4354,12 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     changed |= crate::live::poll(s, tx);
     // NOTE Review-H1-devices-2: finished simulator work and device state changes.
     changed |= crate::devices::poll(s, tx);
-    changed |= s.services.bot_computers.poll();
+    let computers_changed = s.services.bot_computers.poll();
+    changed |= computers_changed;
+    changed |= crate::bots::computers::poll(s, computers_changed, tx);
+    while let Some(result) = s.services.bot_computers.take_finished() {
+        aiden_feature_settings::bot_computers::change_finished(s, result, tx);
+    }
     // NOTE G-browser2: pump live CEF BGRA frames into per-tab Rune NativeSurfaces.
     // NOTE O-browser3: plus engine tab_update events and a ~30 fps wake while the sidecar runs.
     changed |= s.browser_live_tick(tx);

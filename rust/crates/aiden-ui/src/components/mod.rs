@@ -8,6 +8,7 @@ pub mod command;
 pub mod controls;
 pub mod data;
 pub mod field;
+pub mod floating_player;
 pub mod marks;
 pub mod notice_card;
 pub mod overlay;

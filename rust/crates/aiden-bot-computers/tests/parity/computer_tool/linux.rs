@@ -105,7 +105,7 @@ impl ComputerToolHostPort for SharedHost {
     }
 }
 
-/// ts: Linux computer tool describes Linux/Chromium/LibreOffice and maps Command chords and click modifiers to Ctrl
+/// main: Linux computer tool describes Linux/Chromium/LibreOffice and maps Command chords and click modifiers to Ctrl
 #[tokio::test]
 async fn the_tool_describes_a_linux_computer_and_maps_command_to_ctrl() {
     let description = bot_computer_tool_description(true);
@@ -157,7 +157,7 @@ async fn the_tool_describes_a_linux_computer_and_maps_command_to_ctrl() {
     assert_eq!(click.1.get("modifier"), Some(&json!(["ctrl"])));
 }
 
-/// ts: computer tool acquires and releases the host FIFO lease around actions
+/// main: computer tool acquires and releases the host FIFO lease around actions
 #[tokio::test]
 async fn a_call_takes_the_bots_turn_first_and_gives_it_back_when_it_ends() {
     let control = BotComputerControlRegistry::new();
@@ -215,7 +215,7 @@ async fn a_turn_that_is_taken_away_stops_the_action_and_says_why() {
     assert_eq!(host.events().last().map(String::as_str), Some("touch"));
 }
 
-/// ts: another Bot mutating a shared VM invalidates the first Bot's cached capture coordinates
+/// main: another Bot mutating a shared VM invalidates the first Bot's cached capture coordinates
 #[tokio::test]
 async fn another_bot_acting_on_a_shared_computer_makes_the_first_bots_capture_stale() {
     let control = BotComputerControlRegistry::new();

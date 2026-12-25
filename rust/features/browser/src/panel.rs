@@ -1419,7 +1419,7 @@ fn browser_live_surface<H: BrowserHost>(tab_id: &str, surface: &rune::NativeSurf
                 },
                 tx,
             );
-            tx.live_only();
+            // The host says whether this changed the view: it may take the key for itself.
             true
         })
         .on_key_up(move |h: &mut H, ev: &KeyEvent, tx| {

@@ -14,9 +14,8 @@ rust/apps/aiden-desktop/src/design/ipc.rs 2869
 rust/apps/aiden-desktop/src/design/runtime.rs 3153
 rust/apps/aiden-desktop/src/devices.rs 4930
 rust/apps/aiden-desktop/src/dictation.rs 4140
-rust/apps/aiden-desktop/src/environment_ui.rs 3427
-rust/apps/aiden-desktop/src/git_review_ui.rs 1928
-rust/apps/aiden-desktop/src/github_pr.rs 1656
+rust/apps/aiden-desktop/src/environment_ui.rs 3330
+rust/apps/aiden-desktop/src/git_review_ui.rs 1536
 rust/apps/aiden-desktop/src/hosts/settings.rs 3003
 rust/apps/aiden-desktop/src/live.rs 2091
 rust/apps/aiden-desktop/src/peers.rs 2782
@@ -67,9 +66,6 @@ rust/crates/aiden-artifacts/src/tool.rs 1664
 rust/crates/aiden-artifacts/tests/parity/runner.rs 1736
 rust/crates/aiden-artifacts/tests/parity/tool.rs 1908
 rust/crates/aiden-artifacts/tests/parity/workspace_artifacts.rs 1647
-rust/crates/aiden-bot-computers/src/computer_tool.rs 1789
-rust/crates/aiden-bot-computers/src/host.rs 3809
-rust/crates/aiden-bot-computers/tests/parity/host.rs 3747
 rust/crates/aiden-bot-routine-events/src/connector_service.rs 1557
 rust/crates/aiden-bot-routine-events/src/connector_watch_composio_probe.rs 1710
 rust/crates/aiden-bot-routine-events/tests/parity/composio_calendar_contract.rs 2191
@@ -127,9 +123,8 @@ rust/crates/aiden-chats/tests/parity/chat_application_service.rs 2922
 rust/crates/aiden-chats/tests/parity/chat_store_core.rs 2661
 rust/crates/aiden-compaction/tests/parity/pi_compaction_core.rs 2944
 rust/crates/aiden-compaction/tests/parity/pi_compaction_core_journal.rs 1592
-rust/crates/aiden-computer-use/src/controller.rs 2667
-rust/crates/aiden-computer-use/tests/parity/computer_use_foundation.rs 1966
-rust/crates/aiden-computer-use/tests/parity/computer_use_tool.rs 3533
+rust/crates/aiden-computer-use/tests/parity/computer_use_foundation.rs 1871
+rust/crates/aiden-computer-use/tests/parity/computer_use_tool.rs 2388
 rust/crates/aiden-design-canvas/src/app_frames/support.rs 1641
 rust/crates/aiden-design-canvas/src/app_server_a/server_core.rs 1640
 rust/crates/aiden-design-canvas/src/app_server_b/server_main.rs 4591
