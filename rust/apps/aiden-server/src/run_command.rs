@@ -4,7 +4,6 @@
 
 use std::io::{IsTerminal as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::exit;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -128,12 +127,10 @@ impl Ending {
     }
 
     /// Ends the process now. Everything a normal end would do is skipped, and still no command, hook
-    /// or temporary state may be left behind. The commands go last: a run whose command has ended goes
-    /// on, and would write its state again.
+    /// or temporary state may be left behind.
     fn force(&self, code: i32) -> ! {
         self.temporary_state.remove().ok();
-        aiden_tools::running_groups::kill_running_groups();
-        exit(code)
+        aiden_tools::running_groups::exit_with_running_groups(code)
     }
 
     /// The first call stops the run in order, within [`STOP_GRACE`]. Returns whether it was the first.
