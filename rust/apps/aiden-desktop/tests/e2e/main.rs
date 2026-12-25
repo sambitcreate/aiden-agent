@@ -56,6 +56,7 @@ mod live_app_control;
 mod live_voice;
 // NOTE R-voice2: composer dictation guards (port of composer-dictation.test.tsx).
 mod compaction_preferences;
+mod composer_command_authorship;
 mod composer_dictation;
 #[cfg(target_os = "macos")]
 mod computer_use_status_probe;
@@ -154,6 +155,7 @@ mod skill_analytics;
 mod analytics_save_events;
 mod chat_transition_v0_3;
 mod chats_that_run_chats;
+mod check_script_secrets;
 mod quick_chat_approval;
 mod subagent_background;
 mod subagent_helper_chat;

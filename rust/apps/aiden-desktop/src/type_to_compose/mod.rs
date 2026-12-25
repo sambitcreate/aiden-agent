@@ -227,6 +227,7 @@ fn insert_into_composer(s: &mut App, text: &str, tx: &mut Tx) {
     let (next, caret) = insert_text_at_selection(&s.composer.edit.text, start..end, text);
     s.composer.edit.text = next;
     s.composer.edit.set_caret(caret);
+    s.composer.typed.changed(&s.composer.edit, Some(rune::InputCause::Typed), !s.composer.driven);
     s.composer.edit.focused = true;
     s.composer.send_error = None;
     tx.focus(COMPOSER_INPUT_KEY, false);

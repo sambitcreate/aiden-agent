@@ -7,9 +7,9 @@ use aiden_slash::core::{
     SlashSessionKind, SlashSessionTracker, SlashTriggerInput, complete_slash_command_token, consume_slash_token,
     derive_slash_session, dismiss_slash_session, failed_send_attachments, failed_send_draft, move_slash_selection,
     page_slash_selection, parse_submitted_slash_command_default as parse_submitted, quote_leading_command,
-    rank_slash_results, selected_skill_composer_reducer, selected_skill_status, slash_action_commit_is_current,
-    slash_action_draft_commit_is_current, slash_tab_accepts_selection, successful_send_attachment_remainder,
-    update_slash_session_tracker,
+    quote_submitted_command, rank_slash_results, selected_skill_composer_reducer, selected_skill_status,
+    slash_action_commit_is_current, slash_action_draft_commit_is_current, slash_tab_accepts_selection,
+    successful_send_attachment_remainder, update_slash_session_tracker,
 };
 
 /// `index.toString(36).padStart(43, "0")`.
@@ -449,7 +449,31 @@ fn a_draft_written_by_an_app_is_quoted_when_it_begins_with_a_command() {
             }
         }
     }
-    for words in ["Summarize card 9", "/tmp/report.txt is empty", "either/or", "/", "See /goal", ""] {
+    // Enter in the open palette completes a word that a command only begins with, so it is quoted too.
+    for begun in ["/setting", "/", "/se\npage", "\u{a0}/unt npm test", "/no-such-command"] {
+        assert!(quote_leading_command(begun).starts_with("> /"), "{begun:?}");
+    }
+    for words in ["Summarize card 9", "/tmp/report.txt is empty", "either/or", "/Users/ada", "See /goal", ""] {
         assert_eq!(quote_leading_command(words), words);
+    }
+}
+
+/// rust-only: a saved message may be the person's own, so only one that Send would run is quoted
+#[test]
+fn a_saved_message_is_quoted_only_when_send_would_run_it() {
+    for runs in ["/until npm test", "/Goal ship it", "/visualize\nsales by month", " \u{feff}/btw why"] {
+        let quoted = quote_submitted_command(runs);
+        assert!(quoted.starts_with("> /"), "{runs:?} became {quoted:?}");
+        assert!(parse_submitted(&quoted).is_none(), "{quoted:?}");
+    }
+    for words in [
+        "/settings",
+        "/settings page crashes on open",
+        "/setting",
+        "/tmp/report.txt is empty",
+        "Why does /goal stop?",
+        "",
+    ] {
+        assert_eq!(quote_submitted_command(words), words);
     }
 }

@@ -1199,7 +1199,7 @@ impl DesktopExtensions {
         // MCP apps render below the MCP tool call that declared one, in this computer's own chats
         // only. The extension adds no tool or prompt, so the cached prefix holds.
         let in_window = !is_bot && !assistant_mode && !assistant_chat && remote.is_none() && usage_source == "chat";
-        if in_window && let Some(apps) = self.mcp_apps.get() {
+        if in_window && let Some(apps) = self.mcp_apps() {
             out.push(apps.turn_extension(chat_id, &stream_id, Arc::clone(turn.public_tool_call_id)));
         }
 

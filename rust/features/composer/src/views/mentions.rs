@@ -10,8 +10,9 @@ use aiden_ui::components::overlay::{PopupMotion, popup_motion};
 use aiden_ui::{Motion, Pal, Type};
 use rune::{Align, El, LiveRegion, ScrollSpec, Side, Tx, col, el, icon, row, text};
 
+use super::commands::{slash_session, submitted_command};
 use super::shadows;
-use super::shell::{COMPOSER_INPUT_KEY, COMPOSER_KEY, slash_session, submits_slash_command};
+use super::shell::{COMPOSER_INPUT_KEY, COMPOSER_KEY};
 use crate::{ComposerHost, MentionFiles};
 
 /// Key of the `"Workspace files"` listbox inside the `@` mention picker.
@@ -86,7 +87,7 @@ pub(crate) fn mention_session(host: &dyn ComposerHost) -> Option<MentionSession>
         || !host.has_folder_access()
         || slash_session(host).is_some()
         // A slash command (/btw, /visualize, …) is sent without the chips, so `@` stays text there.
-        || submits_slash_command(host);
+        || submitted_command(host).is_some();
     let trigger = find_mention_trigger(&edit.text, edit.focus, blocked)?;
     if state.mention_dismissed_trigger == Some(trigger.start) {
         return None;
@@ -147,7 +148,8 @@ pub fn pick_mention(h: &mut dyn ComposerHost, trigger: &MentionTrigger, candidat
         let state = h.composer_mut();
         state.mentions = next_mentions;
         state.mentions_workspace = workspace;
-        state.edit = rune::TextEdit::new(&cleaned);
+        let typed = state.is_typed() && !state.driven;
+        state.put_back(&cleaned, typed);
         state.edit.set_caret(caret);
         state.mention_selected = None;
         state.mention_dismissed_trigger = None;

@@ -246,6 +246,8 @@ pub struct PendingSend {
     pub draft_attachments: Vec<Attachment>,
     /// Raw editor text before mention prefixing, restored on failed send.
     pub raw_text: String,
+    /// The text ran as a command, which only the person's own text does: restored, it is still theirs.
+    pub was_command: bool,
     /// Staged `@` mention chips, restored on failed send.
     pub mentions: Vec<aiden_composer_core::mentions::ComposerMention>,
     /// Revision after `SendStarted` cleared the selected skill, for `SendFailed` restoration.
@@ -278,6 +280,13 @@ pub struct PendingDesignCommentSave {
 pub struct ComposerState {
     /// The message box.
     pub edit: TextEdit,
+    /// Which text the person typed. Anything else in [`Self::edit`] is words: it is sent as it is
+    /// and opens and runs no command ([`Self::is_typed`]).
+    pub typed: aiden_ui::typed_text::TypedText,
+    /// The message box as it was when dictation into it began.
+    pub before_dictation: Option<TextEdit>,
+    /// The key being handled comes from Aiden Live, not from the person.
+    pub driven: bool,
     /// Attachments staged for the next send.
     pub attachments: Vec<Attachment>,
     /// The message box has focus.
@@ -385,4 +394,32 @@ pub struct ComposerState {
     pub design_attachment_seq: u64,
     /// Monotonic id counter for parked asynchronous `mark_design_comments_sent` saves.
     pub design_comment_save_seq: u64,
+}
+
+impl ComposerState {
+    /// Whether the person wrote the draft, so that it may open the palette and run a command.
+    #[must_use]
+    pub fn is_typed(&self) -> bool {
+        self.typed.is_typed(&self.edit)
+    }
+
+    /// Ends dictation with `text`, the draft with the spoken words in it. Speech starts no command,
+    /// but it may finish one: the draft is still the person's when its first word is one they typed.
+    pub fn finish_dictation(&mut self, text: &str) {
+        let typed = self.before_dictation.take().is_some_and(|before| {
+            let first = before.text.split_whitespace().next();
+            first.is_some() && first == text.split_whitespace().next() && self.typed.is_typed(&before)
+        });
+        self.put_back(text, typed);
+    }
+
+    /// Puts `text` in the message box with the caret after it. `typed` says that the person wrote
+    /// all of it before.
+    pub fn put_back(&mut self, text: &str, typed: bool) {
+        self.edit = TextEdit::new(text);
+        self.edit.set_caret(text.len());
+        if typed {
+            self.typed.keep(&self.edit);
+        }
+    }
 }

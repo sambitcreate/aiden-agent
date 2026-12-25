@@ -298,10 +298,7 @@ fn sending_design_off_turns_design_mode_off_and_any_other_word_after_design_is_r
     assert_eq!(h.state().draft(), "/design please", "the draft stays to fix");
     assert!(h.state().sent.is_empty(), "and it is not sent as a message");
 
-    h.update(|s, _| {
-        s.state.edit = rune::TextEdit::new("/design off");
-        s.state.edit.set_caret("/design off".len());
-    });
+    h.update(|s, _| s.state.put_back("/design off", true));
     h.settle();
     h.focus(COMPOSER_INPUT_KEY);
     h.press("Enter");

@@ -479,7 +479,7 @@ pub fn continue_in_new_chat(s: &mut App, dest_workspace_id: &str, tx: &mut Tx) {
         return;
     };
     // Preserve unsent draft text and attachments.
-    let unsent_text = s.composer.edit.text.clone();
+    let unsent = s.composer.edit.clone();
     let unsent_attachments = s.composer.attachments.clone();
 
     let source_doc = match s.services.chats.get(&source_chat_id) {
@@ -550,7 +550,7 @@ pub fn continue_in_new_chat(s: &mut App, dest_workspace_id: &str, tx: &mut Tx) {
     s.reload_chats();
     s.navigate(Route::Chat { chat_id: new_chat_id });
     // Carry over the unsent message and its attachments to the new chat's composer.
-    s.composer.edit = rune::TextEdit::new(&unsent_text);
+    s.composer.edit = unsent;
     s.composer.attachments = unsent_attachments;
     s.sync();
     tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
@@ -559,7 +559,7 @@ pub fn continue_in_new_chat(s: &mut App, dest_workspace_id: &str, tx: &mut Tx) {
 /// "New chat in main checkout" button action: opens a fresh draft in `main_workspace_id` with
 /// the unsent message, running in the main checkout (not a new worktree).
 pub fn new_chat_in_main_checkout(s: &mut App, main_workspace_id: &str, tx: &mut Tx) {
-    let unsent_text = s.composer.edit.text.clone();
+    let unsent = s.composer.edit.clone();
     let unsent_attachments = s.composer.attachments.clone();
     s.workspace_folder.missing = None;
     s.workspace_folder.continue_menu = None;
@@ -571,7 +571,7 @@ pub fn new_chat_in_main_checkout(s: &mut App, main_workspace_id: &str, tx: &mut 
     if let Err(error) = s.set_draft_git_mode(aiden_shell_core::drafts::git_memory::ChatDraftGitMode::Checkout) {
         s.toast_error_now(&error.to_string(), None);
     }
-    s.composer.edit = rune::TextEdit::new(&unsent_text);
+    s.composer.edit = unsent;
     s.composer.attachments = unsent_attachments;
     s.sync();
     tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);

@@ -1,0 +1,198 @@
+//! Who wrote the text in a message box: the person, or somebody else (Aiden Live, a connector's
+//! app, a visual, a saved message). Text of others may be sent as words, but it never runs one of
+//! Aiden's commands.
+//!
+//! The rule is closed by default. A box counts as typed only while it holds exactly what the person
+//! last left in it, so code that writes to a box and says nothing makes its text somebody else's.
+//! The record follows the [`TextEdit`] itself: a box put aside for another chat and taken out again
+//! is still the same one.
+
+use std::collections::HashSet;
+use std::hash::{BuildHasher as _, RandomState};
+
+use rune::{InputCause, TextEdit};
+
+/// Boxes remembered at once. The text of a forgotten one is words until the person types in it.
+const MAX_BOXES: usize = 64;
+
+/// What the person typed, for each message box they typed in.
+#[derive(Debug, Clone, Default)]
+pub struct TypedText {
+    boxes: Vec<TypedBox>,
+    hasher: RandomState,
+}
+
+#[derive(Debug, Clone)]
+struct TypedBox {
+    /// The box after its last change.
+    left: TextEdit,
+    /// The person wrote it.
+    typed: bool,
+    /// Every text the person left in this box since somebody else last changed it, so undo and
+    /// redo know whose words they bring back.
+    texts: HashSet<u64>,
+}
+
+fn blank(edit: &TextEdit) -> bool {
+    edit.text.trim().is_empty()
+}
+
+impl TypedText {
+    /// Whether the person wrote what `edit` holds. A blank box holds nobody's words.
+    #[must_use]
+    pub fn is_typed(&self, edit: &TextEdit) -> bool {
+        blank(edit)
+            || self.boxes.iter().any(|known| known.typed && known.left.same_model(edit) && known.left.text == edit.text)
+    }
+
+    /// `edit` changed through its field, as `cause` says. `by_person` is false for a key that
+    /// Aiden Live sent. Typing and pasting make the text the person's; deleting, moving or
+    /// correcting words leaves them whose they were, and undo brings back whose they were then.
+    pub fn changed(&mut self, edit: &TextEdit, cause: Option<InputCause>, by_person: bool) {
+        let hash = self.hasher.hash_one(&edit.text);
+        let known = self.boxes.iter().position(|known| known.left.same_model(edit)).map(|at| self.boxes.remove(at));
+        let (before, mut texts) = match known {
+            Some(known) => (known.typed, known.texts),
+            // The first change of a box somebody else filled, or of an empty one.
+            None => {
+                let mut start = edit.clone();
+                start.undo();
+                (blank(&start), HashSet::new())
+            }
+        };
+        let typed = blank(edit)
+            || by_person
+                && match cause {
+                    Some(InputCause::Typed | InputCause::ImeCommit | InputCause::Paste) => true,
+                    Some(InputCause::Undo | InputCause::Redo) => texts.contains(&hash),
+                    _ => before,
+                };
+        if !by_person {
+            texts.clear();
+        }
+        if typed {
+            texts.insert(hash);
+        }
+        self.remember(TypedBox { left: edit.view_snapshot(), typed, texts });
+    }
+
+    /// The app put the person's own words in `edit`: a command it finished for them, or a command
+    /// whose send failed.
+    pub fn keep(&mut self, edit: &TextEdit) {
+        self.boxes.retain(|known| !known.left.same_model(edit));
+        let texts = HashSet::from([self.hasher.hash_one(&edit.text)]);
+        self.remember(TypedBox { left: edit.view_snapshot(), typed: true, texts });
+    }
+
+    fn remember(&mut self, latest: TypedBox) {
+        if self.boxes.len() >= MAX_BOXES {
+            self.boxes.remove(0);
+        }
+        self.boxes.push(latest);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A box as its field leaves it after `text` came in for `cause`.
+    fn enter(record: &mut TypedText, edit: &mut TextEdit, text: &str, cause: InputCause, by_person: bool) {
+        edit.insert(text);
+        record.changed(edit, Some(cause), by_person);
+    }
+
+    #[test]
+    fn only_text_the_person_enters_is_theirs() {
+        for (cause, by_person, theirs) in [
+            (InputCause::Typed, true, true),
+            (InputCause::ImeCommit, true, true),
+            (InputCause::Paste, true, true),
+            (InputCause::Typed, false, false),
+            (InputCause::Paste, false, false),
+        ] {
+            let (mut record, mut edit) = (TypedText::default(), TextEdit::new(""));
+            enter(&mut record, &mut edit, "/until npm test", cause, by_person);
+            assert_eq!(record.is_typed(&edit), theirs, "{cause:?}, by the person: {by_person}");
+        }
+    }
+
+    #[test]
+    fn a_text_put_in_the_box_is_nobodys_until_the_person_types() {
+        let mut record = TypedText::default();
+        let mut edit = TextEdit::new("> /until npm test");
+        assert!(!record.is_typed(&edit));
+
+        // Taking the quote away with Home and Delete leaves the words somebody else's.
+        for _ in 0..2 {
+            edit.set_selection(0, 1);
+            edit.insert("");
+            record.changed(&edit, Some(InputCause::Delete), true);
+        }
+        assert_eq!(edit.text, "/until npm test");
+        assert!(!record.is_typed(&edit));
+        for cause in [None, Some(InputCause::Cut), Some(InputCause::Drop), Some(InputCause::Other)] {
+            record.changed(&edit, cause, true);
+            assert!(!record.is_typed(&edit), "{cause:?}");
+        }
+
+        edit.set_caret(edit.text.len());
+        enter(&mut record, &mut edit, " --all", InputCause::Typed, true);
+        assert!(record.is_typed(&edit));
+    }
+
+    #[test]
+    fn the_app_writing_over_typed_text_ends_that_it_is_typed() {
+        let (mut record, mut edit) = (TypedText::default(), TextEdit::new(""));
+        enter(&mut record, &mut edit, "/goal", InputCause::Typed, true);
+
+        let put_aside = edit.clone();
+        let replaced = TextEdit::new("/goal");
+        assert!(!record.is_typed(&replaced), "the same words in another box are not the person's");
+        assert!(record.is_typed(&put_aside), "the box itself comes back as it was");
+
+        edit.text.push_str(" ship it");
+        assert!(!record.is_typed(&edit), "nor are words written into the box");
+
+        record.keep(&replaced);
+        assert!(record.is_typed(&replaced), "unless the app says that they are");
+    }
+
+    #[test]
+    fn an_emptied_box_holds_nobodys_words() {
+        let (mut record, mut edit) = (TypedText::default(), TextEdit::new("/until npm test"));
+        edit.set_selection(0, edit.text.len());
+        edit.insert("");
+        record.changed(&edit, Some(InputCause::Delete), true);
+        assert!(record.is_typed(&edit));
+        enter(&mut record, &mut edit, "/copy", InputCause::Typed, true);
+        assert!(record.is_typed(&edit));
+    }
+
+    #[test]
+    fn undo_brings_back_whose_words_they_were() {
+        let mut record = TypedText::default();
+        let mut edit = TextEdit::new("/until npm test");
+        edit.set_caret(edit.text.len());
+        enter(&mut record, &mut edit, " x", InputCause::Typed, true);
+        assert!(record.is_typed(&edit));
+        edit.undo();
+        assert_eq!(edit.text, "/until npm test");
+        record.changed(&edit, Some(InputCause::Undo), true);
+        assert!(!record.is_typed(&edit), "undone, the words are the other's again");
+        edit.redo();
+        record.changed(&edit, Some(InputCause::Redo), true);
+        assert!(record.is_typed(&edit));
+    }
+
+    #[test]
+    fn many_boxes_do_not_grow_the_record() {
+        let mut record = TypedText::default();
+        for _ in 0..MAX_BOXES * 2 {
+            let mut edit = TextEdit::new("");
+            enter(&mut record, &mut edit, "/copy", InputCause::Typed, true);
+            assert!(record.is_typed(&edit));
+        }
+        assert_eq!(record.boxes.len(), MAX_BOXES);
+    }
+}

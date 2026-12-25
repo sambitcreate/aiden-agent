@@ -453,44 +453,19 @@ impl ComposerHost for App {
                     self.chat_copy_export.pending = Some(crate::chat_copy_export::PendingChatAction::ForkPicker(id));
                 }
             }
-            // `/goal [objective|pause|resume|clear]` (`composer.tsx` `goal:`): bare `/goal` shows
-            // the current goal; `pause`/`resume`/`clear` act on it; an objective is sent as the
-            // message its goal is set with.
+            // `/goal [pause|resume|clear]` (`composer.tsx` `goal:`): bare `/goal` shows the current
+            // goal. An objective is a message, which `send_with_command` sends.
             "goal" => {
-                let arg = argument.trim();
-                let raw = if arg.is_empty() { "/goal".to_owned() } else { format!("/goal {arg}") };
-                let Some(cmd) = aiden_goals::parse_goal_command(&raw) else { return };
-                let chat_id = self.composer_chat_id();
-                match cmd {
-                    aiden_goals::GoalCommand::Set { objective } => {
-                        if self.open_chat_busy() || queue::queued_count(self, &chat_id) > 0 {
-                            self.toast_now(
-                                aiden_ui::toast::ToastKind::Info,
-                                "Finish the current answer first, then set the goal.",
-                                None,
-                            );
-                            return;
-                        }
-                        let prepared = match crate::workspaces::prepare_no_workspace_send(self) {
-                            Ok(p) => p,
-                            Err(err) => {
-                                self.toast_error_now(&err, None);
-                                return;
-                            }
-                        };
-                        let attachments = std::mem::take(&mut self.composer.attachments);
-                        let skill = self.composer.skill_selection.selected.take();
-                        let chat_id = self.composer_chat_id();
-                        self.turns.next_goal = Some(objective.clone());
-                        if let Err(err) = self.send_message_with_skill(&objective, attachments, skill) {
-                            crate::workspaces::rollback_no_workspace_send(self, &chat_id, prepared);
-                            self.toast_error_now(&err, None);
-                        }
-                    }
-                    other => {
-                        // `goal_command` already surfaces `GoalCommand::Invalid` as an info toast.
-                        drop(self.goal_command(&chat_id, other));
-                    }
+                if let Some(command) = aiden_goals::parse_goal_command(&format!("/goal {argument}")) {
+                    // `goal_command` already says what is wrong.
+                    drop(self.goal_command(&self.composer_chat_id(), command));
+                }
+            }
+            "name" => {
+                if let Some(id) = self.open_chat_id().map(str::to_owned)
+                    && let Err(error) = aiden_shell::host::SidebarHost::rename_chat(self, &id, argument.trim())
+                {
+                    self.toast_error_now(&error, None);
                 }
             }
             // `/until <check>` (`composer.tsx` `followThrough: "until"`).

@@ -1674,10 +1674,13 @@ pub fn hear_user_input(app: &App, root: El) -> El {
     let root = root
         .on_any_press(|app: &mut App, _button, _at, _tx| {
             let answers_confirmation = std::mem::take(&mut app.live.answering);
+            app.composer.driven = false;
             user_input(app, "pointerdown", None, answers_confirmation);
         })
         .on_key_preview(|app: &mut App, key, tx| {
-            if app.live.live_keys > 0 {
+            // What this key does to a message box, or presses, is then Live's doing.
+            app.composer.driven = app.live.live_keys > 0;
+            if app.composer.driven {
                 app.live.live_keys -= 1;
             } else {
                 let answers_confirmation =

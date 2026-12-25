@@ -13,14 +13,10 @@ use aiden_composer_core::submission::BusySendMode;
 use aiden_icons::lucide;
 use aiden_protocol::chat_message_contract::MAX_CHAT_MESSAGE_CONTENT_BYTES;
 use aiden_shared::text_match::{byte_range, title_ranges};
-use aiden_slash::catalog::{
-    SLASH_COMMANDS, SkillCatalogEntry, SkillInvocationV1, SlashCommandDefinition, SlashCommandIcon,
-};
+use aiden_slash::catalog::{SLASH_COMMANDS, SkillCatalogEntry, SlashCommandDefinition, SlashCommandIcon};
 use aiden_slash::core::{
     SelectedSkillComposerAction, SelectedSkillInvocation, SelectedSkillStatus, SkillCatalogState, SlashResult,
-    SlashSession, SlashSessionKind, SlashTriggerInput, complete_slash_command_token, consume_slash_token,
-    derive_slash_session, rank_slash_results, selected_skill_composer_reducer, selected_skill_status,
-    slash_command_waits_for_argument,
+    SlashSession, SlashSessionKind, rank_slash_results, selected_skill_composer_reducer, selected_skill_status,
 };
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::{Density, Focus, textarea};
@@ -35,6 +31,10 @@ use aiden_ui::{FocusExt, Motion, Pal, Type};
 use rune::{Align, Cx, El, Key, KeyEvent, LiveRegion, Side, TextHighlight, Tx, col, el, icon, row, text, text_input};
 
 use super::approvals::approvals_chip;
+use super::commands::{
+    COMMAND_NEEDS_PERSON, CommandRun, active_commands_for, pick_command, pick_skill, run_command, slash_session,
+    submitted_command,
+};
 use super::headline::new_chat_headline;
 use super::history::{
     HISTORY_LIST_KEY, active_history_option_key, commit_history, detach_history, escape_history, history_popover,
@@ -51,12 +51,12 @@ use super::question::{ask_user_question_composer_within, focus_proxy};
 use super::sr_only;
 use super::{css_mix, kit, shadows};
 use crate::design::{
-    DesignCommentSendToken, DesignCommentTray, DesignModeControls, DesignModeSource, MarkDesignCommentsResult,
+    DesignCommentSendToken, DesignCommentTray, DesignModeControls, MarkDesignCommentsResult,
     design_comment_attachments, design_element_attachments, empty_design_chips_sentence,
     empty_design_comments_sentence,
 };
 use crate::state::PendingDesignCommentSave;
-use crate::{ComposerHost, ComposerSlot, SendCommand, SendMode, SubmittedDraft};
+use crate::{ComposerHost, ComposerSlot, SendMode, SubmittedDraft};
 
 /// The message box's key.
 pub const COMPOSER_INPUT_KEY: &str = "composer-input";
@@ -112,41 +112,6 @@ pub(crate) fn has_active_design_element_chips(h: &dyn ComposerHost) -> bool {
         && h.design_element_chip_store().is_some_and(|store| !store.borrow().chips(&h.snapshot().chat_id).is_empty())
 }
 
-/// The commands v0.1 runs (the rest of the catalog is hidden, D10), plus the v0.2/v0.3 ones a
-/// desktop host runs (`visualize`, `btw`, `clone`, `copy`, `export`, `fork`, `worktree`, `goal`,
-/// `until`, `follow`), plus `/design` when design mode is available for this chat.
-fn active_commands_for(h: &dyn ComposerHost) -> Vec<SlashCommandDefinition> {
-    if !h.surfaces().slash_commands {
-        return Vec::new();
-    }
-    let arg_cmds = h.supports_argument_slash_commands();
-    let design_offered = active_design_controls(h).is_some();
-    SLASH_COMMANDS
-        .iter()
-        .filter(|c| {
-            c.active_in_v0_1()
-                || (design_offered && c.name == "design")
-                || (arg_cmds
-                    && matches!(
-                        c.name,
-                        "visualize"
-                            | "btw"
-                            | "compact-LLM"
-                            | "compact-VCC"
-                            | "clone"
-                            | "copy"
-                            | "export"
-                            | "fork"
-                            | "worktree"
-                            | "goal"
-                            | "until"
-                            | "follow"
-                    ))
-        })
-        .copied()
-        .collect()
-}
-
 fn active_skill_catalog(h: &dyn ComposerHost) -> (Option<String>, Vec<SkillCatalogEntry>) {
     if let Some(host_skills) = h.host_skills() {
         let _ = h.read_local_skills(None);
@@ -156,45 +121,6 @@ fn active_skill_catalog(h: &dyn ComposerHost) -> (Option<String>, Vec<SkillCatal
         let skills = h.read_local_skills(scope.as_deref());
         (scope, skills)
     }
-}
-
-/// The palette's session for the current draft, unless Esc dismissed its token or prompt history
-/// suppressed palettes.
-/// Whether Send would run the draft as a slash command instead of sending it to the model.
-pub(crate) fn submits_slash_command(h: &dyn ComposerHost) -> bool {
-    let text = &h.composer().edit.text;
-    h.surfaces().slash_commands
-        && text.starts_with('/')
-        && aiden_slash::core::parse_submitted_slash_command(text, &active_commands_for(h)).is_some()
-}
-
-pub(crate) fn slash_session(h: &dyn ComposerHost) -> Option<SlashSession> {
-    let state = h.composer();
-    if h.slash_palette_blocked()
-        || state.history.open
-        || h.composer_history_blocked()
-        || state.history_palette_suppress.as_deref() == Some(state.edit.text.as_str())
-    {
-        return None;
-    }
-    let edit = &state.edit;
-    let session = derive_slash_session(&SlashTriggerInput {
-        draft: &edit.text,
-        selection_start: edit.anchor.min(edit.focus),
-        selection_end: edit.anchor.max(edit.focus),
-        composing: edit.is_composing() && edit.text.is_empty(),
-        tracker: None,
-    })?;
-    if !h.surfaces().slash_commands && session.kind != SlashSessionKind::Skill {
-        return None;
-    }
-    if session.kind == SlashSessionKind::Skill && !h.surfaces().slash_commands && h.host_skills().is_none() {
-        return None;
-    }
-    if h.composer().slash.dismissed.as_deref() == Some(session.token.as_str()) {
-        return None;
-    }
-    Some(session)
 }
 
 fn skill_source_label(source: &str) -> &'static str {
@@ -235,95 +161,6 @@ fn skill_rows(session: &SlashSession, skills: &[SkillCatalogEntry]) -> Vec<(Stri
                 .collect()
         })
         .unwrap_or_default()
-}
-
-fn pick_skill(h: &mut dyn ComposerHost, session: &SlashSession, skill: &SkillCatalogEntry, tx: &mut Tx) {
-    if !skill.available {
-        return;
-    }
-    let draft = h.composer().edit.text.clone();
-    let rest = consume_slash_token(&draft, session);
-    let workspace_id = h.host_skills().map(|hs| hs.scope_id).or_else(|| h.skill_workspace_id()).unwrap_or_default();
-    let selected = SelectedSkillInvocation {
-        workspace_id,
-        invocation: SkillInvocationV1 {
-            invocation_id: skill.invocation_id.clone(),
-            display_name: skill.name.clone(),
-            source: skill.source,
-        },
-    };
-    {
-        let state = h.composer_mut();
-        state.edit.text = rest.trim_start().to_owned();
-        state.edit.set_caret(state.edit.text.len());
-        state.skill_selection =
-            selected_skill_composer_reducer(&state.skill_selection, SelectedSkillComposerAction::Select(selected));
-        state.slash = crate::SlashUi::default();
-        state.client_send_blocked_reason = None;
-    }
-    tx.focus(COMPOSER_INPUT_KEY, false);
-}
-
-fn pick_command(h: &mut dyn ComposerHost, session: &SlashSession, command: &SlashCommandDefinition, tx: &mut Tx) {
-    if !h.slash_command_availability(command).available {
-        return;
-    }
-    let draft = h.composer().edit.text.clone();
-    // `submitComposerInstruction("btw")`: a side question carries no attachments, grabbed
-    // elements or skill.
-    if command.name == "btw" && !session.argument.trim().is_empty() {
-        let st = h.composer();
-        if !st.attachments.is_empty() || !st.grabbed_elements.is_empty() || st.skill_selection.selected.is_some() {
-            h.toast(
-                "Remove attachments, browser elements, and the selected skill before asking a side question.",
-                None,
-            );
-            return;
-        }
-    }
-    if command.name == "design" {
-        let checked = aiden_slash::actions::validate_slash_command_argument(command, &session.argument);
-        if !checked.valid {
-            let reason = checked.reason.unwrap_or_else(|| "That command argument is invalid.".to_owned());
-            h.toast(&reason, None);
-            return;
-        }
-        let on = checked.value.as_deref() != Some("off");
-        if h.set_design_mode(on, DesignModeSource::Slash) {
-            let next_text = draft.get(..session.token_start).unwrap_or("").to_owned();
-            let caret = next_text.len();
-            {
-                let state = h.composer_mut();
-                state.edit = rune::TextEdit::new(&next_text);
-                state.edit.set_caret(caret);
-                state.slash = crate::SlashUi::default();
-                state.send_error = None;
-                state.client_send_blocked_reason = None;
-            }
-            h.persist_draft(&next_text);
-        }
-        tx.focus(COMPOSER_INPUT_KEY, false);
-        return;
-    }
-    if slash_command_waits_for_argument(command) && session.argument.trim().is_empty() {
-        let (completed, caret) = complete_slash_command_token(&draft, session.token_start, command);
-        let state = h.composer_mut();
-        state.edit.text = completed;
-        state.edit.set_caret(caret);
-        state.slash.dismissed = Some(format!("/{}", command.name));
-        state.slash.selected = None;
-    } else if command.name == "visualize" && h.supports_argument_slash_commands() {
-        submit(h, tx);
-        return;
-    } else {
-        let rest = consume_slash_token(&draft, session);
-        let edit = &mut h.composer_mut().edit;
-        edit.text = rest.trim_start().to_owned();
-        edit.set_caret(edit.text.len());
-        h.composer_mut().slash = crate::SlashUi::default();
-        h.run_slash_command(command.name, session.argument.trim());
-    }
-    tx.focus(COMPOSER_INPUT_KEY, false);
 }
 
 /// What the composer says when another surface stages text into the draft.
@@ -377,8 +214,10 @@ pub fn deliver_draft(h: &mut dyn ComposerHost, delivery: DraftDelivery) {
     };
     {
         let state = h.composer_mut();
-        state.edit = rune::TextEdit::new(&text);
-        state.edit.set_caret(text.len());
+        if state.edit.text != text {
+            // Text that came from elsewhere makes the whole draft words.
+            state.put_back(&text, false);
+        }
         state.history_palette_suppress = None;
         state.client_send_blocked_reason = None;
     }
@@ -601,8 +440,8 @@ pub fn settle_send(h: &mut dyn ComposerHost, result: Result<(), String>, tx: &mu
             if let Some(pending) = pending {
                 let restored_text = aiden_slash::core::failed_send_draft(&pending.raw_text, &state.edit.text);
                 let caret = restored_text.len();
-                state.edit = rune::TextEdit::new(&restored_text);
-                state.edit.set_caret(caret);
+                let typed = pending.was_command && state.is_typed();
+                state.put_back(&restored_text, typed);
                 // The text comes back as it was left: an `@` in it doesn't open the picker.
                 state.mention_dismissed_trigger =
                     aiden_composer_core::mentions::find_mention_trigger(&restored_text, caret, false).map(|t| t.start);
@@ -823,6 +662,7 @@ fn finish_prepared_send(
             draft: submitted.clone(),
             draft_attachments: prepared.draft_attachments,
             raw_text: prepared.raw_text,
+            was_command: prepared.command.is_some(),
             mentions: prepared.mentions,
             optimistic_skill_revision,
             design_comment_send: comment_token,
@@ -879,10 +719,17 @@ pub fn settle_steer_outcome<H: ComposerHost, E: Into<String>>(
 /// Sends, queues or steers the draft (D9). Empty drafts, a stopping reply and a not-ready
 /// chat send nothing.
 pub fn submit(h: &mut dyn ComposerHost, tx: &mut Tx) {
-    submit_with_alternate(h, tx, false);
+    submit_with_alternate(h, tx, false, None);
 }
 
-fn submit_with_alternate(h: &mut dyn ComposerHost, tx: &mut Tx, alternate_busy: bool) {
+/// [`submit`], with the command `picked` in the palette, if one was, and Mod+Enter's other way of
+/// sending while a reply runs.
+pub(super) fn submit_with_alternate(
+    h: &mut dyn ComposerHost,
+    tx: &mut Tx,
+    alternate_busy: bool,
+    picked: Option<(SlashCommandDefinition, SlashSession)>,
+) {
     // `dictationPreviewing`: the live words on screen are not the draft yet, so nothing sends
     // until the final text replaces them. Without live words, typed text sends as in React.
     if h.voice_input().is_some_and(|v| v.previewing) {
@@ -894,7 +741,6 @@ fn submit_with_alternate(h: &mut dyn ComposerHost, tx: &mut Tx, alternate_busy: 
     }
     sync_design_chip_workspace(h);
     drop_foreign_mentions(h);
-    let snap = h.snapshot();
     let state = h.composer();
     let text = state.edit.text.clone();
     let attachments = state.attachments.clone();
@@ -915,19 +761,15 @@ fn submit_with_alternate(h: &mut dyn ComposerHost, tx: &mut Tx, alternate_busy: 
     {
         return;
     }
-    // `/design` and `/design off` run directly when design mode is available for this chat.
-    if h.surfaces().slash_commands {
-        let active_cmds = active_commands_for(h);
-        if let Some((command, session)) = aiden_slash::core::parse_submitted_slash_command(&text, &active_cmds)
-            .filter(|(command, _)| command.name == "design")
-        {
-            let avail = h.slash_command_availability(command);
-            if !avail.available {
-                let reason = avail.reason.unwrap_or_else(|| "That command is unavailable right now.".to_owned());
-                h.composer_mut().client_send_blocked_reason = Some(reason);
-                return;
-            }
-            pick_command(h, &session, command, tx);
+    let submitted = picked.or_else(|| submitted_command(h));
+    if let Some((command, session)) = &submitted {
+        if h.composer().driven {
+            h.composer_mut().client_send_blocked_reason = Some(COMMAND_NEEDS_PERSON.to_owned());
+            return;
+        }
+        // `/design` and `/design off` run directly when design mode is available for this chat.
+        if command.name == "design" {
+            let _ = run_command(h, command, session, tx);
             return;
         }
     }
@@ -942,175 +784,22 @@ fn submit_with_alternate(h: &mut dyn ComposerHost, tx: &mut Tx, alternate_busy: 
             }
         }
     }
-    // Argument slash commands (`/visualize <prompt>`) run on Send when enabled.
     let mut send_command = None;
     let mut final_text = if mentions.is_empty() { text.clone() } else { message_with_mentions(text.trim(), &mentions) };
-    if h.surfaces().slash_commands && h.supports_argument_slash_commands() {
-        let trimmed = final_text.trim();
-        if let Some(raw_arg) =
-            trimmed.strip_prefix("/until").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)).or_else(
-                || trimmed.strip_prefix("/done-when").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)),
-            )
-        {
-            // `slashCommandAvailability` first: it says why (no chat, no folder, access off).
-            if let Some(cmd) = SLASH_COMMANDS.iter().find(|c| c.name == "until") {
-                let avail = h.slash_command_availability(cmd);
-                if !avail.available {
-                    if let Some(reason) = avail.reason {
-                        h.composer_mut().send_error = Some(reason.clone());
-                        h.toast(&reason, None);
-                    }
-                    return;
-                }
-                let checked = aiden_slash::actions::validate_slash_command_argument(cmd, raw_arg);
-                if !checked.valid {
-                    let reason = checked.reason.unwrap_or_else(|| "That command argument is invalid.".to_owned());
-                    h.toast(&reason, None);
-                    return;
-                }
+    if let Some((command, session)) = &submitted {
+        match run_command(h, command, session, tx) {
+            CommandRun::Settled => return,
+            CommandRun::Send(sent_as, words) => {
+                send_command = Some(sent_as);
+                final_text = words;
             }
-            if !h.has_folder_access() {
-                h.composer_mut().send_error = Some("Turn on folder access for this chat first.".to_owned());
-                return;
-            }
-            let command = raw_arg.trim();
-            if command.is_empty() {
-                h.composer_mut().send_error = Some("Name the check to run, for example /until npm test.".to_owned());
-                h.toast("Add the check after /until, for example /until npm test.", None);
-                return;
-            }
-            let chat_id = h.snapshot().chat_id.clone();
-            match h.set_until_goal(&chat_id, command) {
-                Ok(()) => {
-                    let state = h.composer_mut();
-                    state.edit.clear();
-                    state.slash = crate::SlashUi::default();
-                    state.send_error = None;
-                }
-                // `followThrough`: `toast.error(error.message)` and the command stays in the draft.
-                Err(err) => {
-                    h.toast_error(&err, None);
-                    h.composer_mut().send_error = Some(err);
-                }
-            }
-            return;
-        }
-        if trimmed == "/follow" || trimmed == "/watch" {
-            if let Some(cmd) = SLASH_COMMANDS.iter().find(|c| c.name == "follow") {
-                let avail = h.slash_command_availability(cmd);
-                if !avail.available {
-                    if let Some(reason) = avail.reason {
-                        h.toast(&reason, None);
-                    }
-                    return;
-                }
-            }
-            let state = h.composer_mut();
-            state.edit.clear();
-            state.slash = crate::SlashUi::default();
-            state.send_error = None;
-            h.run_slash_command("follow", "");
-            return;
-        }
-        if let Some(raw_arg) =
-            trimmed.strip_prefix("/goal").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)).or_else(|| {
-                trimmed.strip_prefix("/keep-going").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace))
-            })
-        {
-            let mut arg = raw_arg.trim().to_owned();
-            if let Some(cmd) = SLASH_COMMANDS.iter().find(|c| c.name == "goal") {
-                let avail = h.slash_command_availability(cmd);
-                if !avail.available {
-                    if let Some(reason) = avail.reason {
-                        h.toast(&reason, None);
-                    }
-                    return;
-                }
-                let checked = aiden_slash::actions::validate_slash_command_argument(cmd, raw_arg);
-                if !checked.valid {
-                    let reason = checked.reason.unwrap_or_else(|| "That command argument is invalid.".to_owned());
-                    h.toast(&reason, None);
-                    return;
-                }
-                arg = checked.value.unwrap_or_default();
-            }
-            if arg.is_empty()
-                || arg.eq_ignore_ascii_case("pause")
-                || arg.eq_ignore_ascii_case("resume")
-                || arg.eq_ignore_ascii_case("clear")
-            {
-                let state = h.composer_mut();
-                state.edit.clear();
-                state.slash = crate::SlashUi::default();
-                state.send_error = None;
-                h.run_slash_command("goal", &arg);
-                return;
-            }
-            if snap.is_generating || !snap.queued.is_empty() {
-                h.toast("Finish the current answer first, then set the goal.", None);
-                return;
-            }
-            // `sendComposerPayload({ sendText: command.objective, goal })`.
-            final_text = arg;
-            send_command = Some(SendCommand::Goal);
-        } else if trimmed == "/worktree" || trimmed.starts_with("/worktree ") {
-            let raw_arg = trimmed.strip_prefix("/worktree").unwrap_or("");
-            let mut arg = raw_arg.trim().to_owned();
-            if let Some(cmd) = SLASH_COMMANDS.iter().find(|c| c.name == "worktree") {
-                let avail = h.slash_command_availability(cmd);
-                if !avail.available {
-                    if let Some(reason) = avail.reason {
-                        h.toast(&reason, None);
-                    }
-                    return;
-                }
-                // `validateSlashCommandArgument`: an invalid branch name stays in the draft.
-                let checked = aiden_slash::actions::validate_slash_command_argument(cmd, raw_arg);
-                if !checked.valid {
-                    let reason = checked.reason.unwrap_or_else(|| "That command argument is invalid.".to_owned());
-                    h.toast(&reason, None);
-                    return;
-                }
-                arg = checked.value.unwrap_or_default();
-            }
-            let state = h.composer_mut();
-            state.edit.clear();
-            state.slash = crate::SlashUi::default();
-            state.send_error = None;
-            h.run_slash_command("worktree", &arg);
-            tx.blur();
-            return;
-        } else if let Some((command, session)) =
-            aiden_slash::core::parse_submitted_slash_command(&text, &SLASH_COMMANDS)
-                .filter(|(command, _)| command.name == "btw")
-        {
-            // `parseSubmittedSlashCommand` → `selectSlashResult`: a typed `/btw <question>` runs
-            // the side question (`submitComposerInstruction("btw")`) instead of sending as text.
-            let avail = h.slash_command_availability(command);
-            if !avail.available {
-                let reason = avail.reason.unwrap_or_else(|| "That command is unavailable right now.".to_owned());
-                h.composer_mut().client_send_blocked_reason = Some(reason);
-                return;
-            }
-            pick_command(h, &session, command, tx);
-            return;
-        } else if trimmed == "/visualize" {
-            h.toast("Add what to visualize after /visualize, then send.", None);
-            return;
-        } else if let Some(rest) = trimmed.strip_prefix("/visualize ") {
-            let prompt = rest.trim();
-            if prompt.is_empty() {
-                h.toast("Add what to visualize after /visualize, then send.", None);
-                return;
-            }
-            final_text = prompt.to_owned();
-            send_command = Some(SendCommand::Visualize);
         }
     }
     if final_text.len() > MAX_CHAT_MESSAGE_CONTENT_BYTES {
         h.composer_mut().client_send_blocked_reason = Some("Message text exceeds the 1 MB limit.".to_owned());
         return;
     }
+    let snap = h.snapshot();
     let mode = if snap.is_generating {
         if snap.stopping {
             return;
@@ -1332,6 +1021,10 @@ fn shell_keys(h: &mut dyn ComposerHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 
     if !composing && let Some(session) = slash_session(h) {
+        // Aiden Live does not pick for the person: its keys never answer the open palette.
+        if h.composer().driven && matches!(ev.key, Key::Enter | Key::Tab) {
+            return true;
+        }
         match session.kind {
             SlashSessionKind::Command => {
                 let rows = slash_rows(&session, &active_commands_for(h));
@@ -1458,7 +1151,7 @@ fn shell_keys(h: &mut dyn ComposerHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         && !composing
         && h.snapshot().is_generating
     {
-        submit_with_alternate(h, tx, true);
+        submit_with_alternate(h, tx, true, None);
         return true;
     }
 
@@ -2796,9 +2489,10 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
                 detach_history(h);
             }
         })
-        .on_input_change(|h: &mut H, _tx: &mut Tx| {
+        .on_input_change(|h: &mut H, tx: &mut Tx| {
             let text_now = {
                 let state = h.composer_mut();
+                state.typed.changed(&state.edit, tx.input_cause(), !state.driven);
                 state.send_error = None;
                 state.client_send_blocked_reason = None;
                 if state.history_palette_suppress.as_deref() != Some(state.edit.text.as_str()) {

@@ -904,7 +904,8 @@ fn take_step(app: &mut App, bridge: &Bridge, mut act: Box<Act>, step: Step, tx: 
                 act.reply.send(Ok(result(status))).ok();
                 return;
             }
-            app.composer.edit = rune::TextEdit::new(&text);
+            // A model wrote this, so it is words: the box opens and runs no command for it.
+            app.composer.put_back(&text, false);
             ComposerHost::persist_draft(app, &text);
             app.sync();
             act.enter(Stage::Used { opens: false, scroll_from: None });
@@ -941,6 +942,7 @@ pub(super) fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let bridge = Arc::clone(&app.live.app_control_bridge);
     // Keys Live sent were heard as its handler ended. Any key from here on is the user's.
     app.live.live_keys = 0;
+    app.composer.driven = false;
     let mut changed = false;
     for (act, step) in std::mem::take(&mut *locked(&bridge.ready)) {
         changed = true;

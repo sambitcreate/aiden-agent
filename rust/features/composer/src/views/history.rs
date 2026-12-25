@@ -8,6 +8,7 @@ use aiden_composer_core::history::{
 };
 use aiden_composer_core::text::clipped_unicode;
 use aiden_icons::lucide;
+use aiden_slash::core::quote_submitted_command;
 use aiden_ui::components::overlay::{PopupMotion, popup_motion};
 use aiden_ui::{Motion, Pal, Type};
 use rune::{Align, El, LiveRegion, ScrollSpec, Side, Tx, col, el, icon, row, text};
@@ -52,15 +53,14 @@ pub fn reply_status_label(status: ReplyStatus) -> &'static str {
 }
 
 fn apply_history_move(h: &mut dyn ComposerHost, mv: HistoryMove, persist: bool, tx: &mut Tx) {
-    let text = mv.text;
-    let caret = text.len();
+    // The history does not say whether the person or an app wrote a prompt, so none is a command.
+    let text = quote_submitted_command(&mv.text).into_owned();
     let suppressed = if text.is_empty() { None } else { Some(text.clone()) };
     {
         let state = h.composer_mut();
         state.history = mv.state;
         state.history_palette_suppress = suppressed;
-        state.edit = rune::TextEdit::new(&text);
-        state.edit.set_caret(caret);
+        state.put_back(&text, false);
         state.send_error = None;
     }
     if persist {
@@ -191,12 +191,10 @@ pub fn unwind_blocked_history(h: &mut dyn ComposerHost) {
         return;
     }
     let mv = dismiss_composer_history(&h.composer().history);
-    let caret = mv.text.len();
     let state = h.composer_mut();
     state.history = mv.state;
     state.history_palette_suppress = None;
-    state.edit = rune::TextEdit::new(&mv.text);
-    state.edit.set_caret(caret);
+    state.put_back(&mv.text, false);
 }
 
 /// The prompt history popover above the composer (`composer-history-popover.tsx`): past prompts

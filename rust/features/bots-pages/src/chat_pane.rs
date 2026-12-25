@@ -825,6 +825,8 @@ pub enum BotVoiceInputState {
 #[derive(Debug, Clone, Default)]
 pub struct BotChatPaneEdits {
     pub composer: TextEdit,
+    /// Which text of [`Self::composer`] the person typed: only that opens the Bot's commands.
+    pub typed: aiden_ui::typed_text::TypedText,
     pub question_custom: TextEdit,
     pub find_query: TextEdit,
 }

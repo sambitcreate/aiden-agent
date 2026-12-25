@@ -28,6 +28,7 @@ pub mod space;
 pub mod toast;
 pub mod tooltip;
 pub mod typeahead;
+pub mod typed_text;
 pub mod typo;
 
 pub use focus::FocusExt;

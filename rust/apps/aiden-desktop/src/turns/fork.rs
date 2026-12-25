@@ -89,7 +89,7 @@ fn fork_chat(
         if !earlier_prompt {
             let draft_ws = crate::workspaces::sidebar_group_id(app, &source_workspace_id);
             app.new_chat(Some(&draft_ws));
-            app.composer.edit = rune::TextEdit::new(prompt_text);
+            prefill_prompt_text(app, &prompt_text);
             // `seedComposerAttachments` / `seedComposerGrabbedElements`.
             app.composer.attachments = prefill_attachments;
             app.composer.grabbed_elements = prefill_grabbed;
@@ -256,6 +256,12 @@ impl aiden_chats::fork::ChatForkCaller for DesktopForkCaller {
     }
 }
 
+/// Puts the prompt of Edit in fork in the message box. It may be an app's or a visual's, and the chat
+/// does not say, so it comes back as words.
+fn prefill_prompt_text(app: &mut App, prompt: &str) {
+    app.composer.put_back(&aiden_slash::core::quote_submitted_command(prompt), false);
+}
+
 /// Settles a finished `copyVisibleHistory`: the copy is listed, and it opens only while the person
 /// is still where they started it (`if (!mountedRef.current || chatIdRef.current !== sourceChatId)
 /// return;` in `chat-pane.tsx` `copyChat`), so a late copy never overrides newer navigation.
@@ -267,7 +273,7 @@ pub(crate) fn finish_copy(app: &mut App, copy: crate::turns::recovery::PendingCo
     }
     app.navigate(aiden_shell_core::route::Route::Chat { chat_id: copy.new_chat_id });
     if let Some(prompt) = copy.prefill_prompt {
-        app.composer.edit = rune::TextEdit::new(prompt);
+        prefill_prompt_text(app, &prompt);
         app.composer.attachments = copy.prefill_attachments;
         app.composer.grabbed_elements = copy.prefill_grabbed;
     }

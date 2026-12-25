@@ -353,6 +353,8 @@ pub struct PendingBtwStart {
     pub token: u64,
     pub previous_view: Option<BtwLiveView>,
     pub question: String,
+    /// The question came from `/btw` in the message box, so a refusal puts it back there.
+    pub typed_in_composer: bool,
 }
 
 /// Test-only seams for driving deterministic `chats:btwStart` refusals and held starts
@@ -440,17 +442,29 @@ pub fn apply_btw_start_settled(s: &mut App, chat_id: &str, token: u64, result: R
                     s.turns.btw.views.remove(chat_id);
                 }
             }
-            // Only restore the follow-up draft and toast if the person is still on this chat.
+            // Only restore the question and toast if the person is still on this chat.
             if s.open_chat_id() == Some(chat_id) {
-                let draft = s.turns.btw.drafts.entry(chat_id.to_owned()).or_default();
-                if draft.text.is_empty() {
-                    *draft = TextEdit::new(&pending.question);
+                if pending.typed_in_composer && s.composer.edit.text.is_empty() {
+                    put_back_in_composer(s, &pending.question);
+                } else {
+                    let draft = s.turns.btw.drafts.entry(chat_id.to_owned()).or_default();
+                    if draft.text.is_empty() {
+                        *draft = TextEdit::new(&pending.question);
+                    }
                 }
                 let msg = if error.is_empty() { "Couldn't ask the side question." } else { error.as_str() };
                 s.toast_error_now(msg, None);
             }
             s.sync();
         }
+    }
+}
+
+/// `sendComposerPayload`: a question that was not asked goes back to the empty message box, as the
+/// person typed it there.
+fn put_back_in_composer(s: &mut App, question: &str) {
+    if s.composer.edit.text.is_empty() {
+        s.composer.put_back(&format!("/btw {question}"), true);
     }
 }
 
@@ -462,6 +476,7 @@ pub fn start_btw_from_slash(s: &mut App, argument: &str) {
     let is_assistant_workspace = false;
     if let Some(reason) = btw_slash_blocked_reason(is_ordinary_chat, has_messages, is_assistant_workspace) {
         s.toast_error_now(reason, None);
+        put_back_in_composer(s, argument.trim());
         return;
     }
     let question = argument.trim().to_owned();
@@ -471,6 +486,9 @@ pub fn start_btw_from_slash(s: &mut App, argument: &str) {
     }
     if let Err(err) = BtwCardHost::btw_ask(s, question) {
         s.toast_error_now(&err, None);
+        put_back_in_composer(s, argument.trim());
+    } else if let Some(pending) = chat_id.and_then(|id| s.turns.btw.pending.get_mut(&id)) {
+        pending.typed_in_composer = true;
     }
 }
 
@@ -500,10 +518,10 @@ impl BtwCardHost for App {
         let previous_view = self.turns.btw.views.get(&chat_id).cloned();
         let has_history = previous_view.as_ref().is_some_and(|v| v.view.has_history);
 
-        self.turns
-            .btw
-            .pending
-            .insert(chat_id.clone(), PendingBtwStart { token, previous_view, question: question.clone() });
+        self.turns.btw.pending.insert(
+            chat_id.clone(),
+            PendingBtwStart { token, previous_view, question: question.clone(), typed_in_composer: false },
+        );
         self.turns.btw.views.insert(
             chat_id.clone(),
             BtwLiveView {

@@ -788,6 +788,9 @@ impl ComposerHost for FakeComposerHost {
         Ok(())
     }
     fn send_with_command(&mut self, draft: SubmittedDraft, mode: SendMode, command: SendCommand) -> Result<(), String> {
+        if let Some(reason) = self.fail_next_send.take() {
+            return Err(reason);
+        }
         self.sent_chats.push((self.snap.chat_id.clone(), draft.clone(), mode));
         self.sent.push((draft, mode));
         self.sent_commands.push(command);

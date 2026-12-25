@@ -2229,8 +2229,10 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
             .placeholder(placeholder, p.text2)
             .color(p.text)
             .on_edit(edit_access(move |s: &mut S| &mut edits_access(s).composer))
-            .on_input_change(move |s: &mut S, _tx| {
-                let value = edits_access(s).composer.text.clone();
+            .on_input_change(move |s: &mut S, tx| {
+                let edits = edits_access(s);
+                edits.typed.changed(&edits.composer, tx.input_cause(), true);
+                let value = edits.composer.text.clone();
                 cb_text(s, BotPaneText::Composer(value));
             })
             .on_key_preview(move |s: &mut S, ev: &KeyEvent, _tx: &mut Tx| {
