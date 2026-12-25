@@ -282,6 +282,11 @@ fn closing_dev_tools_leaves_every_page_running() {
         app.wait_until("Chromium is done with the window", |_| {
             real_engine.test_hook("test_windows", serde_json::json!({})).expect("its windows")["devTools"] == 0
         });
+        // Chromium decides whether to exit a little after the window is gone.
+        for _ in 0..10 {
+            app.pump();
+            std::thread::park_timeout(std::time::Duration::from_millis(25));
+        }
     };
 
     open_dev_tools(&mut app, &first);

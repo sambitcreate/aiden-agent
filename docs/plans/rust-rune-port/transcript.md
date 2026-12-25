@@ -811,7 +811,7 @@ silent change:
       a crash event. `dev_tools.rs` holds the application open from the first DevTools window on;
       an upgrade past 156.0.26 makes that hold unnecessary. Quitting closes the window and lets go
       of the hold before `cef::shutdown`, which would abort otherwise. If that takes more than
-      1.5 s, the engine saves its cookies and leaves without `cef::shutdown`.
+      1.5 s, the engine saves its cookies and leaves without `cef::shutdown`, with exit code 40.
     - **Picture in Picture** (O-browser9). "Open separate preview window" (Browser menu and
       the floating header) opens a real always-on-top 480×320 Rune window
       (`aiden_desktop::browser_pip`, `rune::open_window`) fed through the ported `PipFeed` and

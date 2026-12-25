@@ -31,6 +31,8 @@ use crate::handlers::{EventSink, TabRenderHandler, ViewRectState};
 /// The app ends an engine that is still there 3 s after it was asked to quit. Closing the windows and
 /// letting go of the hold gets half of that; `cef::shutdown` needs the rest.
 const LEAVING_LIMIT: Duration = Duration::from_millis(1500);
+/// What letting go of the hold gets at least, however long the cookies took.
+const RELEASE_MINIMUM: Duration = Duration::from_millis(200);
 /// How much longer cookies may take to reach the disk.
 const COOKIE_GRACE: Duration = Duration::from_millis(1000);
 /// Slices of work for what a close leaves behind in posted tasks.
@@ -155,10 +157,11 @@ pub fn release() -> bool {
     if !HELD.get() {
         return true;
     }
-    let leave_by = LEAVE_BY.get().unwrap_or_else(|| Instant::now() + LEAVING_LIMIT);
     if windows() > 0 {
         return false;
     }
+    let at_least = Instant::now() + RELEASE_MINIMUM;
+    let leave_by = LEAVE_BY.get().map_or(at_least, |leave_by| leave_by.max(at_least));
     let (done, released) = mpsc::channel();
     cef::post_task(cef::ThreadId::UI, Some(&mut ReleaseHold::new(done)));
     while released.try_recv().is_err() {

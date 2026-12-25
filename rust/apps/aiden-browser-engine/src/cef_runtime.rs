@@ -117,20 +117,25 @@ impl Drop for CefRuntime {
         }
         if !clean {
             eprintln!("aiden-browser-engine: DevTools did not close in time, leaving without cef::shutdown");
-            leave_now();
+            // A panic drops the runtime too, and keeps the code a Rust panic ends with.
+            leave_now(if std::thread::panicking() { 101 } else { LEFT_WITHOUT_SHUTDOWN });
         }
     }
 }
 
+/// The exit code of an engine that was asked to quit and left without `cef::shutdown`, its cookies
+/// saved. The app takes any end it asked for as a normal one; the code tells the two ways apart.
+const LEFT_WITHOUT_SHUTDOWN: i32 = 40;
+
 /// Ends the process at once: what a normal exit runs would find Chromium still working.
-fn leave_now() -> ! {
+fn leave_now(code: i32) -> ! {
     // SAFETY: `_exit` only ends the process; nothing after it runs.
     #[cfg(unix)]
     unsafe {
-        libc::_exit(0)
+        libc::_exit(code)
     }
     #[cfg(not(unix))]
-    std::process::exit(0)
+    std::process::exit(code)
 }
 
 /// NOTE O-browser9: the one Chromium switch the engine forwards from its own command line, a

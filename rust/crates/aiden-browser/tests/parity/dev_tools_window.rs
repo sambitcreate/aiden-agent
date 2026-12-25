@@ -10,6 +10,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
+use aiden_core::Clock as _;
 use serde_json::{Value, json};
 
 use crate::engine_partitions::cookie_site;
@@ -77,11 +78,24 @@ impl Engine {
         assert_eq!(self.call("devtools_open", &json!({ "tabId": tab }))["open"], json!(true));
     }
 
-    /// Asks the engine to quit, as the app does, and answers its exit code (`None`: it crashed).
-    /// Code 2 is Chromium's own limit on macOS, with or without DevTools: its teardown took over 10 s.
-    fn quit(mut self) -> Option<i32> {
+    /// Asks the engine to quit, as the app does, and answers how long that took. It must have shut
+    /// Chromium down. Other codes: none, it crashed; 40, it gave up on DevTools and left without
+    /// `cef::shutdown`; 2, Chromium's own limit on macOS, its teardown took over 10 s.
+    #[track_caller]
+    fn quit(mut self, what: &str) -> Duration {
+        let clock = aiden_core::SystemClock::new();
         self.send("shutdown", &json!({}));
-        self.process.wait().expect("wait").code()
+        let code = self.process.wait().expect("wait").code();
+        let took = clock.monotonic();
+        assert_eq!(code, Some(0), "{what}, after {took:?}");
+        took
+    }
+
+    /// [`Self::quit`] before the app would end the engine.
+    #[track_caller]
+    fn quit_in_time(self, what: &str) {
+        let took = self.quit(what);
+        assert!(took < Duration::from_secs(3), "{what}: quitting took {took:?}");
     }
 }
 
@@ -103,13 +117,19 @@ fn a_tests_engine_keeps_a_dev_tools_window_off_the_screen() {
     }
 
     engine.call("devtools_close", &json!({ "tabId": "a" }));
+    let clock = aiden_core::SystemClock::new();
     while engine.call("test_windows", &json!({}))["devTools"] != json!(0) {
+        assert!(clock.monotonic() < Duration::from_secs(10), "the window never closed");
         std::thread::park_timeout(Duration::from_millis(20));
     }
-    for tab in ["a", "b"] {
-        assert_eq!(engine.eval(tab, "1 + 1"), json!(2), "page {tab} still runs once the window is gone");
+    // Chromium decides whether to exit a little after the window is gone.
+    for _ in 0..10 {
+        for tab in ["a", "b"] {
+            assert_eq!(engine.eval(tab, "1 + 1"), json!(2), "page {tab} still runs once the window is gone");
+        }
+        std::thread::park_timeout(Duration::from_millis(50));
     }
-    assert_eq!(engine.quit(), Some(0));
+    engine.quit("DevTools closed before");
 }
 
 #[test]
@@ -123,18 +143,18 @@ fn an_engine_that_quits_with_dev_tools_open_ends_cleanly() {
         engine.open_page("a", &format!("{site}/set"));
         engine.open_dev_tools("a");
         std::thread::park_timeout(loading);
-        assert_eq!(engine.quit(), Some(0), "a lasting profile, DevTools open for {loading:?}");
+        engine.quit_in_time(&format!("a lasting profile, DevTools open for {loading:?}"));
         let mut engine = Engine::start(&profile, "--test-hooks");
         engine.open_page("a", &format!("{site}/read"));
         assert_eq!(engine.eval("a", "document.cookie"), json!("k=v1"), "the profile keeps its cookies");
-        assert_eq!(engine.quit(), Some(0), "without DevTools");
+        engine.quit("without DevTools");
 
         // `--ephemeral` alone has no test hooks; the engine above showed that this bundle hides windows.
         let mut engine = Engine::start(&profile, "--ephemeral");
         engine.open_page("a", &site);
         engine.call("devtools_open", &json!({ "tabId": "a" }));
         std::thread::park_timeout(loading);
-        assert_eq!(engine.quit(), Some(0), "a throwaway profile, DevTools open for {loading:?}");
+        engine.quit_in_time(&format!("a throwaway profile, DevTools open for {loading:?}"));
         let left = std::fs::read_dir(dir.path().join("profile-throwaway")).expect("the throwaway folder").count();
         assert_eq!(left, 0, "a throwaway profile is removed");
     }
