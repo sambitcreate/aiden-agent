@@ -14,7 +14,6 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use aiden_chats::ChatStore;
@@ -126,7 +125,6 @@ pub(crate) fn forward_snapshot(runtime: &DesktopSubagentRuntime, snapshot: &Suba
 
 /// TS `subagentPersistence` registration hooks for one foreground run.
 fn control_hooks(runtime: &Arc<DesktopSubagentRuntime>, chat_id: &str, run_id: &str) -> SubagentControlHooks {
-    let stop_rt = Arc::downgrade(runtime);
     let steer_rt = Arc::downgrade(runtime);
     let current_rt = Arc::downgrade(runtime);
     let publish_rt = Arc::downgrade(runtime);
@@ -142,11 +140,7 @@ fn control_hooks(runtime: &Arc<DesktopSubagentRuntime>, chat_id: &str, run_id: &
         // TS `stop`: aborts the child with the owner-stop reason; the registry fences the run
         // `stopped` and publishes that snapshot through `on_snapshot`.
         stop: Arc::new(move || {
-            let Some(runtime) = stop_rt.upgrade() else { return Ok(()) };
-            let flag = runtime.cancels.lock().unwrap_or_else(PoisonError::into_inner).get(&stop_run).cloned();
-            if let Some(cancel) = flag {
-                cancel.store(true, Ordering::SeqCst);
-            } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 let run_id = stop_run.clone();
                 handle.spawn(async move {
                     supervisor_bridge::stop_supervised_run(&run_id).await;

@@ -756,3 +756,46 @@ async fn launches_approved_custom_agent_through_subagent_supervisor_with_narrowe
     assert_eq!(read_tools, Some(vec!["read_file".to_owned()]));
     assert_eq!(max_turns, 3);
 }
+
+/// rust-only: a helper of a turn that itself may not search files is not offered the search either
+/// (TS `readToolCeiling: this.inheritedReadToolCeiling` for every task, custom agent or not).
+#[tokio::test]
+async fn an_ordinary_helper_reads_with_no_more_tools_than_its_turn_has() {
+    use aiden_subagents::supervisor::{SubagentSupervisor, SubagentSupervisorConfig, SupervisorPolicy};
+
+    let root = tempfile::tempdir().unwrap();
+    let (profile, home) = (root.path().join("profile"), root.path().join("home"));
+    let service = SubagentAgentsService::new(move || profile.clone(), move || home.clone());
+    let hooks = Arc::new(CustomAgentHooks { service, captured: std::sync::Mutex::new(None) });
+    let ceiling = vec!["read_file".to_owned(), "list_dir".to_owned()];
+    let supervisor = SubagentSupervisor::new(
+        SubagentSupervisorConfig {
+            generation_id: "gen-1".to_owned(),
+            chat_id: "chat-1".to_owned(),
+            workspace_id: "ws-1".to_owned(),
+            provider_id: "openai".to_owned(),
+            model_id: "gpt-4.1-mini".to_owned(),
+            thinking_level: "off".to_owned(),
+            default_execution: aiden_subagents::wire::SubagentExecutionModeV2::Foreground,
+            policy: SupervisorPolicy::default(),
+            clock: None,
+            now_f64: None,
+            uuid_fn: None,
+            projector: None,
+            health_metrics: None,
+            on_live_snapshots: None,
+            on_live_transcript: None,
+        },
+        hooks.clone(),
+    )
+    .with_workspace_root(root.path().to_string_lossy().into_owned(), true)
+    .with_inherited_ceiling(ceiling.clone());
+    let request = parse_subagent_tool_request(
+        &json!({ "tasks": [{ "role": "scout", "label": "Look", "task": "Look around" }] }),
+        &ParseSubagentToolRequestOptions::default(),
+    )
+    .expect("request parses");
+    supervisor.execute(request).await.expect("the helper runs");
+    let (_, read_tools, _) = hooks.captured.lock().unwrap().clone().expect("child ran");
+    assert_eq!(read_tools, Some(ceiling));
+}

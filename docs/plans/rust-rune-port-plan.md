@@ -972,6 +972,11 @@ Each is recorded in its ledger `excludedCases` or the area spec; report detail i
   app (`_meta.ui.visibility` without `model`); Electron hides those from chats only. A quit gives
   local servers 2 seconds to close, then kills what is left; Electron only sends SIGTERM.
   (`IMPL-P1-MCP-CATALOG-OAUTH`)
+- **Helpers, intended differences:** the open approval card of a background helper stays, in the
+  window and on paired phones, for as long as the helper waits (30 minutes at most), also when it
+  outlives its chat's turn or is first shown after it; Electron cancels it with the turn. A
+  connector's answer without `isError` is a success; Electron calls it "outcome unknown". The card
+  of a helper's web search names the search provider. (`IMPL-A2-HELPER-PERMISSIONS`)
 - **Analytics:** no Rust analytics transport yet (PostHog in distribution builds is v0.3,
   section 10), so approval-card events (`approval_shown`, `approval_answered`,
   `approval_mode_changed`) are not sent; consent is stored with a Noop transport. (`R-D-approvals`)

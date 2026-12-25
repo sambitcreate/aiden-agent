@@ -14,6 +14,8 @@ use aiden_e2e::{AppHarness, Options};
 use aiden_feature_settings::remote_access::{RemoteBeginPairingResult, RemotePairingTransport};
 use aiden_json::{Object, Value};
 
+use crate::remote_window_approval::authenticated;
+
 const API: &str = "/api/aiden/v1";
 
 fn launched() -> AppHarness {
@@ -179,6 +181,28 @@ fn pair(app: &mut AppHarness) -> (u32, String) {
     (port, text(&paired, "credential").to_owned())
 }
 
+/// The revision a phone names when it deletes the chat.
+pub(crate) fn chat_revision(port: u32, credential: &str, chat_id: &str) -> String {
+    let auth = authenticated(credential);
+    let (status, body) = request(&format!("https://127.0.0.1:{port}{API}/chats/{chat_id}"), "GET", &auth, None);
+    assert_eq!(status, 200, "chat read: {body}");
+    let chat = aiden_json::parse(body.trim()).expect("chat JSON");
+    chat.get("revision")
+        .or_else(|| chat.get("chat").and_then(|c| c.get("revision")))
+        .map(|r| match r {
+            Value::String(s) => s.to_string(),
+            other => aiden_json::to_string(other),
+        })
+        .unwrap_or_else(|| panic!("the chat has a revision: {body}"))
+}
+
+/// `DELETE /chats/{id}`.
+pub(crate) fn delete_from_phone(port: u32, credential: &str, chat_id: &str, revision: &str) -> (u16, String) {
+    let mut headers = authenticated(credential);
+    headers.push(("if-match".to_owned(), revision.to_owned()));
+    request(&format!("https://127.0.0.1:{port}{API}/chats/{chat_id}"), "DELETE", &headers, None)
+}
+
 #[test]
 fn deleting_a_chat_from_a_paired_phone_runs_its_session_end_hooks() {
     let _remote_ports = aiden_e2e::hold_remote_port_range();
@@ -187,26 +211,9 @@ fn deleting_a_chat_from_a_paired_phone_runs_its_session_end_hooks() {
     save_session_end_hook(&app, &marker);
     let chat_id = chat_with_a_turn(&mut app, "session-end-phone-delete", "Hello before the phone deletes me");
     let (port, credential) = pair(&mut app);
-    let auth = vec![
-        ("authorization".to_owned(), format!("Bearer {credential}")),
-        ("aiden-protocol-version".to_owned(), "1".to_owned()),
-    ];
-
-    let (status, body) = request(&format!("https://127.0.0.1:{port}{API}/chats/{chat_id}"), "GET", &auth, None);
-    assert_eq!(status, 200, "chat read: {body}");
-    let chat = aiden_json::parse(body.trim()).expect("chat JSON");
-    let revision = chat
-        .get("revision")
-        .or_else(|| chat.get("chat").and_then(|c| c.get("revision")))
-        .map(|r| match r {
-            Value::String(s) => s.to_string(),
-            other => aiden_json::to_string(other),
-        })
-        .unwrap_or_else(|| panic!("the chat has a revision: {body}"));
+    let revision = chat_revision(port, &credential, &chat_id);
     let found = queue_slow_work(&app, &chat_id);
-    let mut headers = auth.clone();
-    headers.push(("if-match".to_owned(), revision));
-    let (status, body) = request(&format!("https://127.0.0.1:{port}{API}/chats/{chat_id}"), "DELETE", &headers, None);
+    let (status, body) = delete_from_phone(port, &credential, &chat_id, &revision);
     assert_eq!(status, 204, "the phone deletes the chat: {body}");
     assert!(chat_is_gone(&app, &chat_id));
     assert_eq!(found.get(), Some(&true), "the queued work ran first, with the chat still there");
