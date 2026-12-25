@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_updater::AppUpdateService;
 
 /// Action executed in `main.rs` ONLY AFTER `rune_app(...).run()` completes protected shutdown
@@ -71,7 +72,7 @@ impl PostExitUpdateSlot {
                 false
             }
             Some(PostExitUpdateAction::RelaunchExecutable(executable)) => {
-                !executable.as_os_str().is_empty() && std::process::Command::new(executable).spawn().is_ok()
+                !executable.as_os_str().is_empty() && std::process::Command::new(executable).spawn_locked().is_ok()
             }
             Some(PostExitUpdateAction::Custom(action)) => {
                 action();

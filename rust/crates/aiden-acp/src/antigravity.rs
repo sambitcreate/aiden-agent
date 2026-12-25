@@ -831,11 +831,12 @@ impl AcpInstallerDependencies for AntigravityInstallerDeps {
             let dir = runtime_dir.to_path_buf();
             drop(
                 tokio::task::spawn_blocking(move || {
+                    use aiden_core::spawn_lock::SpawnLocked as _;
                     std::process::Command::new("/usr/bin/xattr")
                         .arg("-dr")
                         .arg("com.apple.quarantine")
                         .arg(dir)
-                        .output()
+                        .output_locked()
                 })
                 .await,
             );

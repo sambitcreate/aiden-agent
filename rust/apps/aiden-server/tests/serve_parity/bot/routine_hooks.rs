@@ -10,10 +10,11 @@ use aiden_schedule::types::ScheduledRunResult;
 use serde_json::{Value, json};
 
 use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK};
+use crate::serve_parity::bot::setup::managed_home;
 use crate::serve_parity::support::{ANALYTICS_REPORTER, temp_dir};
 
 /// Saves an owner's hook that writes what it is told to `<event>.json` in the folder it runs in.
-async fn hook(service: &HookService, event: &str, scope: HookScope) {
+pub async fn hook(service: &HookService, event: &str, scope: HookScope) {
     let saved = service.save_hook(HookProposalInput {
         scope,
         event: event.to_owned(),
@@ -29,7 +30,7 @@ async fn hook(service: &HookService, event: &str, scope: HookScope) {
     assert!(saved.await.unwrap().is_some(), "the {event} hook is saved");
 }
 
-async fn told(file: &Path) -> Value {
+pub async fn told(file: &Path) -> Value {
     let read = async {
         loop {
             if let Ok(text) = std::fs::read_to_string(file) {
@@ -43,7 +44,7 @@ async fn told(file: &Path) -> Value {
 
 /// rust-only: a routine's end runs the person's hooks in the Bot's folder with what happened, and is
 /// counted without its words (scheduled-bot-routines.ts:214-259, :788)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_routines_end_runs_the_persons_hooks_in_the_bots_folder_and_is_counted() {
     let _listening = ANALYTICS_REPORTER.lock().await;
     let counted: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
@@ -62,7 +63,7 @@ async fn a_routines_end_runs_the_persons_hooks_in_the_bots_folder_and_is_counted
     hook(&service, "RoutineRun", ada.clone()).await;
     hook(&service, "RoutineFailed", HookScope::Global).await;
     host.daemon.set_hook_service(Arc::new(service));
-    let folder = tmp.path().join("bots").join(&host.bot_id).join("workspace");
+    let folder = managed_home(tmp.path(), &host.bot_id);
     let scheduler = host.scheduler();
 
     host.script([Reply::Say("Digest.")]);

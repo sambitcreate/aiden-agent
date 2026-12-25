@@ -11,6 +11,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::{Clock, SystemClock};
 
 use crate::capability::errors::BotCapabilityUnavailableError;
@@ -70,7 +71,7 @@ pub(crate) fn run_bounded_process(
     let started = clock.monotonic();
     // One deadline for the whole call: output that keeps trickling in never extends it.
     let remaining = || request.timeout.saturating_sub(clock.monotonic().saturating_sub(started));
-    let mut child = command.spawn().map_err(|_| fail())?;
+    let mut child = command.spawn_locked().map_err(|_| fail())?;
     let Some(stdout) = child.stdout.take() else {
         terminate(&mut child);
         return Err(fail());

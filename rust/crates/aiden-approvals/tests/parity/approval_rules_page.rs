@@ -685,3 +685,37 @@ fn gate_a_rules_file_that_cant_be_read_asks_once_in_every_mode_and_an_unattended
 fn decision_outcome(decision: &GateDecision) -> &'static str {
     decision.outcome()
 }
+
+/// rust-only: Node has no lock to hold while it calls a listener.
+#[test]
+fn a_listener_may_stop_listening_while_it_is_told_of_a_change() {
+    let store = Arc::new(MemoryApprovalRuleStore::default());
+    let book = Arc::new(ApprovalRuleBook::with(store, Box::new(|| 1_786_000_000_000), Box::new(|| "id1".to_owned())));
+    let changes = Arc::new(AtomicUsize::new(0));
+    let (listening, counter) = (Arc::downgrade(&book), changes.clone());
+    let id = Arc::new(AtomicUsize::new(0));
+    let own = Arc::clone(&id);
+    let subscribed = book.on_change(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+        if let Some(book) = listening.upgrade() {
+            book.off_change(own.load(Ordering::SeqCst) as u64);
+        }
+    });
+    id.store(usize::try_from(subscribed).unwrap(), Ordering::SeqCst);
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for decision in [D::Allow, D::Block] {
+            book.add(&aiden_approvals::approval_rules::ApprovalRuleAddInput {
+                target: site("shop.example"),
+                decision,
+                owner: Some(MAC.clone()),
+                hand_off: false,
+                label: None,
+            })
+            .unwrap();
+        }
+        done.send(()).ok();
+    });
+    assert!(wait.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "the listener hangs");
+    assert_eq!(changes.load(Ordering::SeqCst), 1);
+}

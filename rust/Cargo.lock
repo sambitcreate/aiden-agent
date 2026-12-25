@@ -1013,6 +1013,7 @@ dependencies = [
 name = "aiden-devices"
 version = "0.1.0"
 dependencies = [
+ "aiden-core",
  "aiden-net-trust",
  "aiden-remote-tls",
  "base64",
@@ -1785,6 +1786,7 @@ dependencies = [
 name = "aiden-keep-awake"
 version = "0.1.0"
 dependencies = [
+ "aiden-core",
  "aiden-json",
  "pretty_assertions",
 ]

@@ -174,7 +174,7 @@ pub async fn run_bounded_process(
     let has_stdin = options.stdin.is_some() || stdin_file.is_some();
     cmd.stdin(if has_stdin { Stdio::piped() } else { Stdio::null() });
 
-    let mut child = cmd.spawn().map_err(|err| {
+    let mut child = aiden_core::spawn_lock::with_spawn_lock(|| cmd.spawn()).map_err(|err| {
         let msg = if err.kind() == std::io::ErrorKind::NotFound {
             format!("{command} is missing.")
         } else {
