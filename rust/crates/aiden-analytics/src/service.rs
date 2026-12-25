@@ -866,14 +866,13 @@ impl AnalyticsService {
             // this flush. Past that it is cancelled.
             inner.wait_startup(timeout / 3);
             inner.cancel_startup();
-            let transport = {
+            let (timer, transport) = {
                 let mut st = inner.lock();
-                if st.timer {
-                    inner.options.scheduler.stop();
-                    st.timer = false;
-                }
-                st.transport.take()
+                (std::mem::take(&mut st.timer), st.transport.take())
             };
+            if timer {
+                inner.options.scheduler.stop();
+            }
             if let Some(transport) = transport {
                 transport.shutdown(timeout);
             }
@@ -890,12 +889,7 @@ impl AnalyticsService {
 
     /// `markCleanExit`: the next launch is not a crash.
     pub fn mark_clean_exit(&self) {
-        let timer = {
-            let mut st = self.inner.lock();
-            let timer = st.timer;
-            st.timer = false;
-            timer
-        };
+        let timer = std::mem::take(&mut self.inner.lock().timer);
         if timer {
             self.inner.options.scheduler.stop();
         }
@@ -1171,12 +1165,11 @@ fn replay_pending_crash(
     pending.run_id.is_some() && pending.run_id.as_deref() == previous_run_id
 }
 
-fn stop_locked(inner: &Inner, st: &mut State) -> bool {
+/// Whether the hourly check was running and whether anything was sent. The caller stops the
+/// check once the lock is free: the check takes this lock, and stopping it waits for it.
+fn stop_locked(st: &mut State) -> (bool, bool) {
     st.generation += 1;
-    if st.timer {
-        inner.options.scheduler.stop();
-        st.timer = false;
-    }
+    let timer = std::mem::take(&mut st.timer);
     st.active_day = None;
     st.unclean_exit_owed = false;
     // A consent change cancels any activation still in flight (TS `stop()` clears `activation`).
@@ -1185,7 +1178,7 @@ fn stop_locked(inner: &Inner, st: &mut State) -> bool {
         transport.revoke_queue();
     }
     st.install_id = None;
-    st.core.take().is_some()
+    (timer, st.core.take().is_some())
 }
 
 fn turn_off(
@@ -1193,13 +1186,15 @@ fn turn_off(
     notice_answered: bool,
     is_current: Option<&dyn Fn() -> bool>,
 ) -> Result<(), StoreError> {
-    let (stopping, final_message, was_sending) = {
+    let (stopping, final_message, (timer, was_sending)) = {
         let mut st = inner.lock();
         let stopping = st.transport.clone();
         let final_message = st.core.as_ref().and_then(|core| core.prepare("analytics_disabled", Some(&Object::new())));
-        let was_sending = stop_locked(inner, &mut st);
-        (stopping, final_message, was_sending)
+        (stopping, final_message, stop_locked(&mut st))
     };
+    if timer {
+        inner.options.scheduler.stop();
+    }
     if was_sending {
         inner.sending_changed(false);
     }

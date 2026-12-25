@@ -17,6 +17,13 @@ use std::os::unix::fs::PermissionsExt;
 
 pub const ACP_RUN_MARKER_ENV: &str = "AIDEN_ACP_RUN";
 const MAX_ENTRIES: usize = 64;
+
+/// What `ps` prints, or `None` when it failed or did not answer in 5 s.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn ps(args: &[&str]) -> Option<String> {
+    aiden_core::run_bounded_command(Command::new("/bin/ps").args(args), Duration::from_secs(5), 4 * 1024 * 1024).ok()
+}
+
 const GROUP_EXIT_WAIT_MS: u64 = 1_000;
 
 static RE_MARKER: LazyLock<Regex> =
@@ -106,11 +113,7 @@ impl PidLedgerDependencies for SystemPidLedgerDependencies {
         }
         #[cfg(all(unix, not(target_os = "linux")))]
         {
-            let output = Command::new("/bin/ps").args(["-o", "command=", "-p", &pid.to_string()]).output().ok()?;
-            if !output.status.success() {
-                return None;
-            }
-            let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            let text = ps(&["-o", "command=", "-p", &pid.to_string()])?.trim().to_owned();
             (!text.is_empty()).then_some(text)
         }
         #[cfg(not(unix))]
@@ -169,13 +172,9 @@ impl PidLedgerDependencies for SystemPidLedgerDependencies {
         }
         #[cfg(all(unix, not(target_os = "linux")))]
         {
-            let Ok(output) = Command::new("/bin/ps").args(["-A", "-o", "pid=,pgid="]).output() else {
+            let Some(stdout) = ps(&["-A", "-o", "pid=,pgid="]) else {
                 return Vec::new();
             };
-            if !output.status.success() {
-                return Vec::new();
-            }
-            let stdout = String::from_utf8_lossy(&output.stdout);
             let mut members = Vec::new();
             for line in stdout.lines() {
                 let mut cols = line.split_whitespace();
@@ -208,15 +207,9 @@ impl PidLedgerDependencies for SystemPidLedgerDependencies {
         }
         #[cfg(all(unix, not(target_os = "linux")))]
         {
-            let Ok(output) =
-                Command::new("/bin/ps").args(["-E", "-ww", "-o", "command=", "-p", &pid.to_string()]).output()
-            else {
+            let Some(stdout) = ps(&["-E", "-ww", "-o", "command=", "-p", &pid.to_string()]) else {
                 return false;
             };
-            if !output.status.success() {
-                return false;
-            }
-            let stdout = String::from_utf8_lossy(&output.stdout);
             stdout.split_whitespace().any(|tok| tok == entry)
         }
         #[cfg(not(unix))]

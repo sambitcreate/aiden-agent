@@ -10,6 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::{Clock, SystemClock};
 
 const LISTEN_STATE: &str = "0A";
@@ -171,7 +172,7 @@ fn exec_bounded(file: &str, args: &[String], limits: ExecLimits) -> ExecResult {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_locked()
     {
         Ok(child) => child,
         Err(_) => return ExecResult::Err { reason: "error" },
@@ -253,7 +254,7 @@ fn fs_error_from_io(error: &std::io::Error) -> FsError {
     }
 }
 
-/// Safe Unix process existence check (`kill -0 <pid>`).
+/// Safe Unix process existence check (signal 0).
 pub fn process_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -264,22 +265,9 @@ pub fn process_alive(pid: u32) -> bool {
     }
     #[cfg(all(unix, not(target_os = "linux")))]
     {
-        match Command::new("/bin/kill")
-            .args(["-0", &pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-        {
-            Ok(out) => {
-                if out.status.success() {
-                    return true;
-                }
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                stderr.contains("Operation not permitted")
-            }
-            Err(_) => false,
-        }
+        let Some(pid) = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw) else { return false };
+        // Someone else's process is alive too.
+        matches!(rustix::process::test_kill_process(pid), Ok(()) | Err(rustix::io::Errno::PERM))
     }
     #[cfg(not(unix))]
     {

@@ -2,7 +2,7 @@
 //! address the person pastes when the browser cannot reach it.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -176,8 +176,7 @@ struct Server {
 
 impl Server {
     fn start(host: &str, port: u16, options: CallbackOptions, done: Sender<Received>) -> std::io::Result<Self> {
-        let listener = TcpListener::bind((host, port))?;
-        listener.set_nonblocking(true)?;
+        let listener = aiden_core::spawn_lock::bind_nonblocking((host, port))?;
         let port = listener.local_addr()?.port();
         let shown = options.redirect_host.unwrap_or(host);
         let shown = if shown.contains(':') { format!("[{shown}]") } else { shown.to_owned() };

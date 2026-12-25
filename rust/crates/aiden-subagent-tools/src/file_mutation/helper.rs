@@ -232,17 +232,26 @@ mod unix_ops {
         Ok((buf, st_after))
     }
 
+    /// A system tool on `path`; one that does not end in time has failed.
+    #[cfg(target_os = "macos")]
+    fn run_tool(tool: &str, args: &[&str], path: &Path) -> Result<aiden_core::BoundedOutput, HelperError> {
+        let mut command = std::process::Command::new(tool);
+        let output = aiden_core::bounded_output(
+            command.args(args).arg(path),
+            std::time::Duration::from_secs(10),
+            64 * 1024 * 1024,
+        )
+        .map_err(|_| HelperError::IoFailed)?;
+        if output.status.is_some() { Ok(output) } else { Err(HelperError::IoFailed) }
+    }
+
     #[cfg(target_os = "macos")]
     pub fn inspect_metadata_policy(path: &Path) -> Result<(BTreeMap<String, Vec<u8>>, bool), HelperError> {
         // Check ACL via `/bin/ls -lde`: it lists each ACL entry on its own line after the file's
         // line. The mode suffix alone is not enough: `@` (any xattr, which the kernel's own
         // `com.apple.provenance` now always is) hides the `+` that marks an ACL.
-        let ls_out = std::process::Command::new("/bin/ls")
-            .args(["-lde", "--"])
-            .arg(path)
-            .output()
-            .map_err(|_| HelperError::IoFailed)?;
-        if !ls_out.status.success() {
+        let ls_out = run_tool("/bin/ls", &["-lde", "--"], path)?;
+        if !ls_out.success() {
             return Err(HelperError::Conflict);
         }
         let listing = String::from_utf8_lossy(&ls_out.stdout);
@@ -252,16 +261,11 @@ mod unix_ops {
         let has_acl = mode_has_acl || lines.any(|line| !line.trim().is_empty());
 
         // List xattrs via `/usr/bin/xattr`.
-        let list_out =
-            std::process::Command::new("/usr/bin/xattr").arg(path).output().map_err(|_| HelperError::IoFailed)?;
+        let list_out = run_tool("/usr/bin/xattr", &[], path)?;
         let mut xattrs = BTreeMap::new();
         for name in String::from_utf8_lossy(&list_out.stdout).lines().map(str::trim).filter(|s| !s.is_empty()) {
-            let val_out = std::process::Command::new("/usr/bin/xattr")
-                .args(["-px", name])
-                .arg(path)
-                .output()
-                .map_err(|_| HelperError::IoFailed)?;
-            if !val_out.status.success() {
+            let val_out = run_tool("/usr/bin/xattr", &["-px", name], path)?;
+            if !val_out.success() {
                 return Err(HelperError::Conflict);
             }
             let hex: String = String::from_utf8_lossy(&val_out.stdout).split_whitespace().collect();
@@ -301,12 +305,7 @@ mod unix_ops {
                     use std::fmt::Write as _;
                     write!(&mut hex, "{b:02x}").ok();
                 }
-                let out = std::process::Command::new("/usr/bin/xattr")
-                    .args(["-wx", name, &hex])
-                    .arg(path)
-                    .output()
-                    .map_err(|_| HelperError::IoFailed)?;
-                if !out.status.success() {
+                if !run_tool("/usr/bin/xattr", &["-wx", name, &hex], path)?.success() {
                     return Err(HelperError::IoFailed);
                 }
             }

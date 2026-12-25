@@ -625,7 +625,7 @@ pub async fn default_run_bundled_npm_ci(input: BundledNpmRunInput) -> BundledNpm
         .stderr(Stdio::piped())
         .process_group(0);
 
-    let mut child = match cmd.spawn() {
+    let mut child = match aiden_core::spawn_lock::with_spawn_lock(|| cmd.spawn()) {
         Ok(c) => c,
         Err(err) => {
             if input.signal.is_cancelled() {
