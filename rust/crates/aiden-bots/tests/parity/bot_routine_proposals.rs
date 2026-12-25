@@ -10,7 +10,7 @@ use aiden_bots::routine_proposals::{
     BOT_ROUTINE_PROPOSALS_FILE, BotRoutineProposalInput, BotRoutineProposalRespondInput, BotRoutineProposalService,
     BotRoutineProposalServiceDeps, BotRoutineProposeResult, BotRoutineReviseResult, CreatedEventRoutineRef,
     CreatedRoutineRef, ProposalConversationEntry, ProposalEventRoutinesPort, ProposalScheduledRoutinesPort,
-    ProposalSuggestionBudgetPort, parse_bot_routine_proposal_respond,
+    ProposalSuggestionBudgetPort, RoutineChangeOutcome, RoutineDefinition, parse_bot_routine_proposal_respond,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -94,6 +94,19 @@ impl ProposalScheduledRoutinesPort for SchedPort {
             .iter()
             .find(|r| r.bot_id == bot_id && r.source_proposal_id == proposal_id)
             .map(|r| CreatedRoutineRef { id: r.id.clone() }))
+    }
+    // Cards that change a routine are tested over the real services, in aiden-bot-runtime.
+    fn definition(&self, _: &str, _: &str) -> Result<Option<RoutineDefinition>, String> {
+        Ok(None)
+    }
+    fn change(
+        &self,
+        _: &str,
+        _: &str,
+        _: &RoutineDefinition,
+        _: &RoutineDefinition,
+    ) -> Result<RoutineChangeOutcome, String> {
+        Ok(RoutineChangeOutcome::Gone)
     }
 }
 

@@ -29,6 +29,10 @@ use crate::scheduled_routines::parse_text;
 pub use crate::scheduled_routines::{BOT_ROUTINE_NAME_LIMIT, BOT_ROUTINE_PROMPT_LIMIT};
 use crate::suggestion_budget::BOT_SUGGESTION_LIMIT_MESSAGE;
 
+mod change;
+
+pub use change::{BotRoutineProposalChange, RoutineChangeOutcome, RoutineDefinition, RoutineRepair, read_stored_card};
+
 /// On-disk proposals filename (`BOT_ROUTINE_PROPOSALS_FILE`).
 pub const BOT_ROUTINE_PROPOSALS_FILE: &str = "routine-proposals.json";
 /// Conversation entry kind for a proposal card (`BOT_ROUTINE_PROPOSAL_ENTRY_KIND`).
@@ -82,7 +86,13 @@ pub struct BotRoutineProposalEntryData {
     /// Trigger JSON (mutually exclusive with `schedule`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<Value>,
+    /// The routine this card changes; without it, accepting adds a routine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<BotRoutineProposalChange>,
 }
+
+/// The card is gone, replaced or not this device's to answer.
+const NOT_AVAILABLE: &str = "This routine suggestion is no longer available.";
 
 /// Stored proposal record (`BotRoutineProposalRecord`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,15 +134,23 @@ pub struct BotRoutineProposalRecord {
     /// Optional decline reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decline_reason: Option<String>,
-    /// `"host"` when settled by host (never counts as a decline).
+    /// `"host"` when settled by host (never counts as a decline). A change the person turned down
+    /// has it too, with `turned_down`: the Electron app, which knows nothing of changes, would
+    /// count it against the Bot's own suggestions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_by: Option<String>,
+    /// The person turned this change down. Rust only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turned_down: Option<bool>,
     /// Replacement proposal ID when revised.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub superseded_by: Option<String>,
     /// Decided timestamp (ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_at: Option<i64>,
+    /// The routine this card changes; without it, accepting adds a routine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<BotRoutineProposalChange>,
     /// `Some(false)` when the Bot wrote it in a conversation that had read no outside content. Rust
     /// only: main keeps the field and never sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -166,6 +184,9 @@ impl BotRoutineProposalRecord {
                 fields.shift_remove(key);
             }
         }
+        if fields.get("turnedDown").is_some_and(|value| !value.is_boolean()) {
+            fields.shift_remove("turnedDown");
+        }
         if fields.get("readOutside").is_some_and(|value| !value.is_boolean()) {
             fields.shift_remove("readOutside");
         }
@@ -179,6 +200,19 @@ impl BotRoutineProposalRecord {
         serde_json::from_value(Value::Object(fields)).ok()
     }
 
+    /// When the person answered this card; nothing while it waits or when the host settled it.
+    fn answered_at(&self) -> Option<i64> {
+        let by_person = self.settled_by.as_deref() != Some("host") || self.turned_down == Some(true);
+        self.decided_at.filter(|_| by_person && self.status != "pending")
+    }
+
+    /// Whether this card is for the routine named `wanted` ([`normalized_proposal_name`]): by the
+    /// name it gives, or for a change by the one the routine had.
+    fn names(&self, wanted: &str) -> bool {
+        normalized_proposal_name(&self.name) == wanted
+            || self.change.as_ref().is_some_and(|change| normalized_proposal_name(&change.from.name) == wanted)
+    }
+
     /// When the routine would run, as its card says it (`botRoutineProposalWhen`).
     fn when(&self) -> String {
         match (&self.trigger, &self.timezone) {
@@ -188,7 +222,13 @@ impl BotRoutineProposalRecord {
     }
 
     /// A waiting proposal for `content` (`recordOf`).
-    fn waiting(proposal_id: String, content: ParsedContent, reason: Option<String>, created_at: i64) -> Self {
+    fn waiting(
+        proposal_id: String,
+        content: ParsedContent,
+        change: Option<BotRoutineProposalChange>,
+        reason: Option<String>,
+        created_at: i64,
+    ) -> Self {
         let (name, prompt, trigger, schedule, timezone, label) = match content {
             ParsedContent::Scheduled { name, prompt, schedule, timezone, label } => {
                 (name, prompt, None, Some(schedule), Some(timezone), label)
@@ -213,8 +253,10 @@ impl BotRoutineProposalRecord {
             routine_id: None,
             decline_reason: None,
             settled_by: None,
+            turned_down: None,
             superseded_by: None,
             decided_at: None,
+            change,
             read_outside: None,
         }
     }
@@ -230,6 +272,7 @@ impl BotRoutineProposalRecord {
             schedule: self.schedule.clone(),
             timezone: self.timezone.clone(),
             trigger: self.trigger.clone(),
+            change: self.change.clone(),
         }
     }
 }
@@ -296,6 +339,8 @@ pub struct BotRoutineProposalInput {
     pub requested: bool,
     /// Whether this is a host-queued follow-up.
     pub host_follow_up: bool,
+    /// The newest **Fix with Aiden** request in this conversation, as the app saved it.
+    pub repair: Option<RoutineRepair>,
     /// Whether the conversation it was written in had read outside content, when that is known.
     pub read_outside: Option<bool>,
 }
@@ -418,26 +463,23 @@ pub fn normalized_proposal_name(name: &str) -> String {
 
 /// Evaluate cooling-off and same-name decline backoff (`proposalBackoff`).
 pub fn proposal_backoff(records: &[BotRoutineProposalRecord], name: &str, now: i64) -> Option<ProposalBackoff> {
-    let mut settled: Vec<&BotRoutineProposalRecord> = records
-        .iter()
-        .filter(|r| r.status != "pending" && r.decided_at.is_some() && r.settled_by.as_deref() != Some("host"))
-        .collect();
-    settled.sort_by_key(|a| std::cmp::Reverse(a.decided_at.unwrap_or(0)));
+    let mut settled: Vec<(i64, &BotRoutineProposalRecord)> =
+        records.iter().filter_map(|record| Some((record.answered_at()?, record))).collect();
+    settled.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
 
-    let window = &settled[..settled.len().min(COOLING_WINDOW)];
-    let dismissed: Vec<&&BotRoutineProposalRecord> = window.iter().filter(|r| r.status == "dismissed").collect();
+    // Turning down a fix the person asked for says nothing about suggestions in general.
+    let window = settled.iter().filter(|(_, record)| record.change.is_none()).take(COOLING_WINDOW);
+    let dismissed: Vec<i64> = window.filter(|(_, record)| record.status == "dismissed").map(|(at, _)| *at).collect();
     if dismissed.len() >= COOLING_DISMISSALS {
-        let until = dismissed[0].decided_at.unwrap_or(0) + COOLING_MS;
+        let until = dismissed[0] + COOLING_MS;
         if until > now {
             return Some(ProposalBackoff::CoolingOff { until });
         }
     }
     let wanted = normalized_proposal_name(name);
-    let declined_same = settled.iter().any(|r| {
-        r.status == "dismissed"
-            && normalized_proposal_name(&r.name) == wanted
-            && now - r.decided_at.unwrap_or(0) < SAME_NAME_MS
-    });
+    let declined_same = settled
+        .iter()
+        .any(|(at, record)| record.status == "dismissed" && record.names(&wanted) && now - at < SAME_NAME_MS);
     if declined_same { Some(ProposalBackoff::DeclinedBefore) } else { None }
 }
 
@@ -530,6 +572,16 @@ pub trait ProposalScheduledRoutinesPort: Send + Sync {
     ) -> Result<CreatedRoutineRef, String>;
     /// Find an existing routine created from `proposal_id`.
     fn find_by_source_proposal(&self, bot_id: &str, proposal_id: &str) -> Result<Option<CreatedRoutineRef>, String>;
+    /// What this Bot's routine does now; nothing when it is gone or another Bot's.
+    fn definition(&self, bot_id: &str, routine_id: &str) -> Result<Option<RoutineDefinition>, String>;
+    /// Turn the routine from what a card showed into what the person accepted.
+    fn change(
+        &self,
+        bot_id: &str,
+        routine_id: &str,
+        from: &RoutineDefinition,
+        to: &RoutineDefinition,
+    ) -> Result<RoutineChangeOutcome, String>;
 }
 
 /// Event routines port for `BotRoutineProposalService`.
@@ -663,6 +715,16 @@ impl ParsedContent {
             Self::Triggered { name, prompt, trigger, .. } => json!([name, prompt, trigger]).to_string(),
         }
     }
+
+    fn definition(&self) -> Option<RoutineDefinition> {
+        let Self::Scheduled { name, prompt, schedule, timezone, .. } = self else { return None };
+        Some(RoutineDefinition {
+            name: name.clone(),
+            prompt: prompt.clone(),
+            schedule: schedule.clone(),
+            timezone: timezone.clone(),
+        })
+    }
 }
 
 /// Routine proposal service (`createBotRoutineProposalService`).
@@ -713,7 +775,15 @@ impl BotRoutineProposalService {
         write_private_json(&self.file_of(bot_id)?, &json!({ "version": 1, "proposals": kept }))
     }
 
-    fn created_from(&self, bot_id: &str, proposal_id: &str) -> Result<Option<CreatedRoutineRef>, String> {
+    fn created_from(
+        &self,
+        bot_id: &str,
+        record: &BotRoutineProposalRecord,
+    ) -> Result<Option<CreatedRoutineRef>, String> {
+        if record.change.is_some() {
+            return self.already_changed(bot_id, record);
+        }
+        let proposal_id = record.proposal_id.as_str();
         if let Some(r) = self.deps.routines.find_by_source_proposal(bot_id, proposal_id)? {
             return Ok(Some(r));
         }
@@ -749,7 +819,9 @@ impl BotRoutineProposalService {
         rec.status = status.to_owned();
         rec.routine_id = routine_id;
         rec.decline_reason = decline_reason;
-        rec.settled_by = by_host.then(|| "host".into());
+        let turned_down = !by_host && status == "dismissed" && rec.change.is_some();
+        rec.turned_down = turned_down.then_some(true);
+        rec.settled_by = (by_host || turned_down).then(|| "host".into());
         rec.superseded_by = superseded_by;
         rec.decided_at = Some((self.deps.now)());
         let next = rec.clone();
@@ -826,8 +898,7 @@ impl BotRoutineProposalService {
             if records[idx].status == "accepted" {
                 continue;
             }
-            let pid = records[idx].proposal_id.clone();
-            if let Some(created) = self.created_from(bot_id, &pid)? {
+            if let Some(created) = self.created_from(bot_id, &records[idx])? {
                 self.settle(bot_id, records, idx, CardAnswer::Accepted { routine_id: created.id }, append)?;
             }
         }
@@ -842,10 +913,8 @@ impl BotRoutineProposalService {
             return Err("Give a schedule or a trigger, not both.".into());
         }
         if let Some(schedule) = &input.schedule {
-            let name = parse_text(&json!(input.name), "routine name", BOT_ROUTINE_NAME_LIMIT)?;
-            let (schedule, label) = self.proposed_schedule(schedule)?;
-            let prompt = parse_text(&json!(input.prompt), "routine message", BOT_ROUTINE_PROMPT_LIMIT)?;
-            Ok(ParsedContent::Scheduled { name, prompt, schedule, timezone: (self.deps.default_timezone)(), label })
+            let timezone = (self.deps.default_timezone)();
+            self.scheduled_content(json!(input.name), json!(input.prompt), schedule, timezone)
         } else {
             let Some(ref ev) = self.deps.event_routines else {
                 return Err("Event routines aren't available here.".into());
@@ -866,6 +935,19 @@ impl BotRoutineProposalService {
         }
     }
 
+    fn scheduled_content(
+        &self,
+        name: Value,
+        prompt: Value,
+        schedule: &Value,
+        timezone: String,
+    ) -> Result<ParsedContent, String> {
+        let name = parse_text(&name, "routine name", BOT_ROUTINE_NAME_LIMIT)?;
+        let (schedule, label) = self.proposed_schedule(schedule)?;
+        let prompt = parse_text(&prompt, "routine message", BOT_ROUTINE_PROMPT_LIMIT)?;
+        Ok(ParsedContent::Scheduled { name, prompt, schedule, timezone, label })
+    }
+
     /// The canonical schedule and its label in this computer's timezone.
     fn proposed_schedule(&self, value: &Value) -> Result<(Value, String), String> {
         let schedule = parse_bot_routine_schedule(value)?;
@@ -873,9 +955,13 @@ impl BotRoutineProposalService {
         Ok((serde_json::to_value(&schedule).map_err(|error| error.to_string())?, label))
     }
 
-    fn shown_proposal(&self, bot_id: &str, proposal_id: &str) -> Result<ParsedContent, String> {
-        let not_found = || "This routine suggestion is no longer available.".to_owned();
-        let mut shown: HashMap<String, ParsedContent> = HashMap::new();
+    fn shown_proposal(
+        &self,
+        bot_id: &str,
+        proposal_id: &str,
+    ) -> Result<(ParsedContent, Option<BotRoutineProposalChange>), String> {
+        let not_found = || NOT_AVAILABLE.to_owned();
+        let mut shown = HashMap::new();
         for entry in (self.deps.conversation_entries)(bot_id)? {
             if entry.kind != BOT_ROUTINE_PROPOSAL_ENTRY_KIND {
                 continue;
@@ -884,6 +970,9 @@ impl BotRoutineProposalService {
             if obj.get("proposalId").and_then(Value::as_str) != Some(proposal_id) {
                 continue;
             }
+            // An unreadable change never falls back to adding a routine.
+            let card = read_stored_card(&entry.data).ok_or_else(not_found)?;
+            let Some(obj) = card.as_object() else { continue };
             let field = |key: &str| obj.get(key).unwrap_or(&Value::Null);
             let parse = || -> Result<ParsedContent, String> {
                 if let Some(trigger) = obj.get("trigger") {
@@ -902,7 +991,13 @@ impl BotRoutineProposalService {
                 Ok(ParsedContent::Scheduled { name, prompt, schedule, timezone, label })
             };
             let content = parse().map_err(|_| not_found())?;
-            shown.insert(content.key(), content);
+            let change: Option<BotRoutineProposalChange> = obj
+                .get("change")
+                .map(|change| serde_json::from_value(change.clone()))
+                .transpose()
+                .map_err(|_| not_found())?;
+            let changes = change.as_ref().map(|change| change.routine_id.clone());
+            shown.insert((content.key(), changes), (content, change));
         }
         if shown.len() != 1 {
             return Err(not_found());
@@ -916,11 +1011,8 @@ impl BotRoutineProposalService {
 
     /// Return up to 10 newest person-decided proposals (`recentDecisions`).
     pub fn recent_decisions(&self, bot_id: &str) -> Result<Vec<BotRoutineProposalDecisionSummary>, String> {
-        let mut records: Vec<BotRoutineProposalRecord> = self
-            .load(bot_id)?
-            .into_iter()
-            .filter(|r| r.status != "pending" && r.decided_at.is_some() && r.settled_by.as_deref() != Some("host"))
-            .collect();
+        let mut records: Vec<BotRoutineProposalRecord> =
+            self.load(bot_id)?.into_iter().filter(|record| record.answered_at().is_some()).collect();
         records.sort_by_key(|a| std::cmp::Reverse(a.decided_at.unwrap_or(0)));
         records.truncate(RECENT_DECISIONS_LIMIT);
         Ok(records
@@ -976,18 +1068,27 @@ impl BotRoutineProposalService {
     ) -> Result<BotRoutineProposeResult, String> {
         let lock = self.bot_lock(bot_id);
         let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let parsed = self
-            .parse_content(bot_id, &input)
-            .and_then(|content| Ok((content, clean_reason(input.reason.as_deref())?)));
+        let change = self.repaired(bot_id, &input)?;
+        let parsed = match &change {
+            Some(change) => self.parse_change(&input, change, &change.from),
+            None => self.parse_content(bot_id, &input),
+        };
+        let parsed = parsed.and_then(|content| Ok((content, clean_reason(input.reason.as_deref())?)));
         let (content, reason) = match parsed {
             Ok(parsed) => parsed,
             Err(error) => return Ok(BotRoutineProposeResult::Err { code: "invalid".into(), error, until: None }),
         };
         let mut recs = self.load(bot_id)?;
         self.reconcile(bot_id, &mut recs, append, entries)?;
-        let requested = self.asked_by_owner(bot_id, input.requested);
-        let found =
-            if input.host_follow_up { None } else { proposal_backoff(&recs, content.name(), (self.deps.now)()) };
+        // The person pressed the button that asks for a fix. It asks for this turn's card only: in a
+        // later turn a change is the Bot's own idea again.
+        let fix_asked = change.is_some() && input.repair.as_ref().is_some_and(|repair| repair.this_turn);
+        let requested = fix_asked || self.asked_by_owner(bot_id, input.requested);
+        let found = if input.host_follow_up || fix_asked {
+            None
+        } else {
+            proposal_backoff(&recs, content.name(), (self.deps.now)())
+        };
         let backoff = match found {
             Some(ProposalBackoff::DeclinedBefore) if requested => None,
             other => other,
@@ -1006,6 +1107,14 @@ impl BotRoutineProposalService {
                 until: None,
             });
         }
+        if change.as_ref().is_some_and(|change| Self::change_waits(&recs, change)) {
+            return Ok(BotRoutineProposeResult::Err {
+                code: "too_many_pending".into(),
+                error: "A card that changes this routine is already waiting for an answer. Use revise to replace it."
+                    .into(),
+                until: None,
+            });
+        }
         if waiting_records(&recs).len() >= BOT_ROUTINE_PROPOSAL_PENDING_LIMIT {
             return Ok(BotRoutineProposeResult::Err {
                 code: "too_many_pending".into(),
@@ -1016,6 +1125,7 @@ impl BotRoutineProposalService {
         let mut record = BotRoutineProposalRecord::waiting(
             (self.deps.new_id)(),
             content,
+            change,
             reason.filter(|reason| !reason.is_empty()),
             (self.deps.now)(),
         );
@@ -1025,7 +1135,7 @@ impl BotRoutineProposalService {
             let mut next = recs.clone();
             next.push(record.clone());
             self.save(bot_id, &next)?;
-            let proposal_val = serde_json::to_value(&proposal).map_err(|e| e.to_string())?;
+            let proposal_val = change::stored_card(&proposal)?;
             append(BOT_ROUTINE_PROPOSAL_ENTRY_KIND, proposal_val)?;
             Ok(true)
         };
@@ -1061,16 +1171,16 @@ impl BotRoutineProposalService {
     ) -> Result<BotRoutineReviseResult, String> {
         let lock = self.bot_lock(bot_id);
         let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let wanted = proposal_id.to_lowercase();
+        let mut recs = self.load(bot_id)?;
         let parsed = self
-            .parse_content(bot_id, &input)
+            .parse_revision(bot_id, &input, recs.iter().find(|record| record.proposal_id == wanted))
             .and_then(|content| Ok((content, clean_reason(input.reason.as_deref())?)));
-        let (content, reason) = match parsed {
+        let ((content, change), reason) = match parsed {
             Ok(parsed) => parsed,
             Err(error) => return Ok(BotRoutineReviseResult::Err { code: "invalid".into(), error }),
         };
-        let mut recs = self.load(bot_id)?;
         self.reconcile(bot_id, &mut recs, append, entries)?;
-        let wanted = proposal_id.to_lowercase();
         let Some(idx) = recs.iter().position(|r| r.proposal_id == wanted) else {
             return Ok(BotRoutineReviseResult::Err {
                 code: "not_found".into(),
@@ -1085,6 +1195,7 @@ impl BotRoutineProposalService {
         }
         let renamed = normalized_proposal_name(content.name()) != normalized_proposal_name(&recs[idx].name);
         if renamed
+            && change.is_none()
             && !self.asked_by_owner(bot_id, input.requested)
             && !input.host_follow_up
             && proposal_backoff(&recs, content.name(), (self.deps.now)()) == Some(ProposalBackoff::DeclinedBefore)
@@ -1098,7 +1209,8 @@ impl BotRoutineProposalService {
         let old_id = recs[idx].proposal_id.clone();
         // Only leaving the reason out keeps the old card's; an empty one clears it.
         let reason = reason.or_else(|| recs[idx].reason.clone()).filter(|reason| !reason.is_empty());
-        let mut new_rec = BotRoutineProposalRecord::waiting((self.deps.new_id)(), content, reason, (self.deps.now)());
+        let mut new_rec =
+            BotRoutineProposalRecord::waiting((self.deps.new_id)(), content, change, reason, (self.deps.now)());
         new_rec.revises = Some(old_id.clone());
         // Known clean only when both texts are: the Bot may have copied the old card.
         new_rec.read_outside =
@@ -1107,7 +1219,7 @@ impl BotRoutineProposalService {
         let proposal = new_rec.entry_data();
         recs.push(new_rec);
         self.save(bot_id, &recs)?;
-        let proposal_val = serde_json::to_value(&proposal).map_err(|e| e.to_string())?;
+        let proposal_val = change::stored_card(&proposal)?;
         if let Err(err) = append(BOT_ROUTINE_PROPOSAL_ENTRY_KIND, proposal_val) {
             recs.retain(|r| r.proposal_id != new_pid);
             self.save(bot_id, &recs)?;
@@ -1163,7 +1275,7 @@ impl BotRoutineProposalService {
             return refused("not_pending", "That suggestion was already answered and cannot be withdrawn.");
         }
         // An Add routine cut short after it saved the routine is an answer, not a card to take back.
-        if let Some(created) = self.created_from(bot_id, &wanted)? {
+        if let Some(created) = self.created_from(bot_id, &recs[idx])? {
             self.settle_quietly(bot_id, &mut recs, idx, CardAnswer::Accepted { routine_id: created.id }, append)?;
             return refused("not_pending", "That suggestion was already accepted and cannot be withdrawn.");
         }
@@ -1182,7 +1294,7 @@ impl BotRoutineProposalService {
 
         let pid = input.proposal_id.to_lowercase();
         let Some(idx) = recs.iter().position(|r| r.proposal_id == pid) else {
-            return Err("This routine suggestion is no longer available.".into());
+            return Err(NOT_AVAILABLE.into());
         };
         if recs[idx].status == "accepted" {
             return Ok(BotRoutineProposalRespondResult {
@@ -1191,7 +1303,7 @@ impl BotRoutineProposalService {
                 token: None,
             });
         }
-        if let Some(created) = self.created_from(&input.bot_id, &pid)? {
+        if let Some(created) = self.created_from(&input.bot_id, &recs[idx])? {
             let settled =
                 self.settle(&input.bot_id, &mut recs, idx, CardAnswer::Accepted { routine_id: created.id }, &append)?;
             return Ok(BotRoutineProposalRespondResult {
@@ -1201,7 +1313,7 @@ impl BotRoutineProposalService {
             });
         }
         if recs[idx].superseded_by.is_some() {
-            return Err("This routine suggestion is no longer available.".into());
+            return Err(NOT_AVAILABLE.into());
         }
         if recs[idx].status == "dismissed"
             && input.decision == "dismiss"
@@ -1239,7 +1351,23 @@ impl BotRoutineProposalService {
             });
         }
 
-        let shown = self.shown_proposal(&input.bot_id, &pid)?;
+        let (shown, change) = self.shown_proposal(&input.bot_id, &pid)?;
+        if let Some(change) = change {
+            let (answer, refused) = match self.apply_change(&input.bot_id, &change, &shown)? {
+                Ok(()) => (CardAnswer::Accepted { routine_id: change.routine_id }, None),
+                // It can never be accepted again, so it stops waiting for an answer.
+                Err(refused) => (CardAnswer::Dismissed { reason: None, by_host: true }, Some(refused)),
+            };
+            let settled = self.settle(&input.bot_id, &mut recs, idx, answer, &append)?;
+            return match refused {
+                Some(refused) => Err(refused),
+                None => Ok(BotRoutineProposalRespondResult {
+                    status: settled.status,
+                    routine_id: settled.routine_id,
+                    token: None,
+                }),
+            };
+        }
         match shown {
             ParsedContent::Triggered { name, prompt, trigger, .. } => {
                 let ev = self.deps.event_routines.as_ref().ok_or("Event routines aren't available here.")?;

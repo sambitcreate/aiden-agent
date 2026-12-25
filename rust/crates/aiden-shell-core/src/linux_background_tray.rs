@@ -53,11 +53,26 @@ pub fn linux_background_tray_menu_template() -> Vec<BackgroundTrayMenuItem> {
 }
 
 /// Platform tray handle seam used by [`LinuxBackgroundTrayController`].
-pub trait BackgroundTrayHandle: Send {
+pub trait BackgroundTrayHandle {
     fn set_tool_tip(&mut self, tool_tip: &str) -> Result<(), String>;
     fn set_context_menu(&mut self, items: &[BackgroundTrayMenuItem]) -> Result<(), String>;
     fn is_destroyed(&self) -> bool;
     fn destroy(&mut self) -> Result<(), String>;
+}
+
+impl BackgroundTrayHandle for Box<dyn BackgroundTrayHandle> {
+    fn set_tool_tip(&mut self, tool_tip: &str) -> Result<(), String> {
+        (**self).set_tool_tip(tool_tip)
+    }
+    fn set_context_menu(&mut self, items: &[BackgroundTrayMenuItem]) -> Result<(), String> {
+        (**self).set_context_menu(items)
+    }
+    fn is_destroyed(&self) -> bool {
+        (**self).is_destroyed()
+    }
+    fn destroy(&mut self) -> Result<(), String> {
+        (**self).destroy()
+    }
 }
 
 /// Lifecycle controller for the Linux background keep-alive tray.

@@ -1,14 +1,17 @@
 //! port-of: tests/e2e/linux-window-controls.spec.ts
 
+mod background_tray;
+
 use aiden_core::Platform;
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
 use aiden_e2e::{AppHarness, Options, read_json};
 use aiden_feature_settings::appearance::SAVE_DEBOUNCE_MS;
 use aiden_json::Value;
 use aiden_shared::window_chrome::WindowChrome;
-use aiden_shell::split::MAIN_MENU_KEY;
+use aiden_shell::split::{FORWARD_KEY, MAIN_MENU_KEY, TOGGLE_KEY};
 use aiden_shell::top_bar::{TITLE_KEY, TOP_BAR_KEY};
 use aiden_shell::window_controls::WINDOW_CONTROLS_KEY;
+use aiden_shell_core::route::Route;
 
 fn linux_options() -> Options {
     Options::default().with_platform(Platform::Linux)
@@ -215,13 +218,50 @@ fn the_window_controls_stay_on_top_of_setups_own_dialogs() {
 }
 
 /// ts: default to the system title bar
+///
+/// `#1079` (linux-window-controls.spec.ts:220-235 at v0.74): the desktop's menu bar is hidden there,
+/// and the main menu button opens the same menu.
 #[test]
 fn tiling_window_managers_default_to_the_system_title_bar() {
-    let mut app = AppHarness::launch(linux_options().with_env("XDG_CURRENT_DESKTOP", "sway"));
+    for session in [("XDG_CURRENT_DESKTOP", "sway"), ("HYPRLAND_INSTANCE_SIGNATURE", "sig")] {
+        let mut app = AppHarness::launch(linux_options().with_env(session.0, session.1));
+        app.finish_lm_studio_onboarding();
+        assert_eq!(app.state().window_chrome, WindowChrome::System);
+        assert!(app.role("group", "Window").is_none());
+        assert!(!app.state().menu_bar_visible());
+        assert!(rect_of(&app, MAIN_MENU_KEY)[0].round() < 20.0, "the main menu starts at the window's edge");
+        // On Linux Rune hands the menu to the app's hook, which draws it in the window.
+        app.h.rt.set_in_window_popup_menus(true);
+        app.h.rt.set_on_popup_menu(Some(aiden_desktop::on_popup_menu));
+        app.click_button("Main menu");
+        app.wait_until("the application menu", |a| a.role("menuitem", "File").is_some());
+    }
+}
+
+/// The headers that span the window make room for the whole leading cluster, the main menu button
+/// included, while the sidebar is collapsed (`renderer/components/split-view-inset.ts:13-15`).
+#[test]
+fn page_headers_clear_the_main_menu_button_on_tiling_window_managers() {
+    let options =
+        linux_options().with_env("XDG_CURRENT_DESKTOP", "sway").with_env("AIDEN_EXPERIMENTAL_CREATE_IMAGES", "1");
+    let mut app = AppHarness::launch(options);
     app.finish_lm_studio_onboarding();
-    assert_eq!(app.state().window_chrome, WindowChrome::System);
-    assert!(app.role("group", "Window").is_none());
-    assert!(app.state().menu_bar_visible());
+    for (location, title) in [("/profile", "Profile"), ("/images", "Images")] {
+        app.h.update(|s, _| s.navigate(Route::parse(location)));
+        app.wait_until(title, |a| a.role("heading", title).is_some());
+        if !app.state().shell.split.state().collapsed {
+            app.click_key(TOGGLE_KEY);
+        }
+        // Only the end of the slide counts: on its way the title passes the button.
+        app.h.settle();
+        let forward = rect_of(&app, FORWARD_KEY);
+        let heading = app.role("heading", title).expect("the page's title").info.rect;
+        assert!(forward[0] < 200.0, "the sidebar is collapsed: {forward:?}");
+        assert!(
+            heading[0] >= forward[0] + forward[2],
+            "{title}'s title {heading:?} sits under the forward button {forward:?}"
+        );
+    }
 }
 
 /// rust-only (`#1047` F2): Linux Aiden window controls never overlap "Skip provider" on Step 2.

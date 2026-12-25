@@ -25,7 +25,7 @@
 mod durable;
 mod error;
 pub mod keyring;
-pub mod linux_password_store;
+mod linux_password_store;
 pub mod migration;
 pub mod node_base64;
 pub mod pi_store;
@@ -40,6 +40,7 @@ pub use error::SecretsError;
 pub use keyring::{
     KeyLookup, MemoryKeyring, SafeStorageKeyring, install_test_keyring, system_keyring, test_keyring_installed,
 };
+pub use linux_password_store::{linux_session_bus_address, resolve_linux_password_store};
 pub use safe_storage::{
     Cipher, ElectronSafeStorage, LinuxBackend, MemorySafeStorage, SafeStorage, SafeStorageNames, SecureStorage,
 };

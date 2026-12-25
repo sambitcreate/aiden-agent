@@ -12,7 +12,7 @@ use aiden_profile::RuntimeProfileInput;
 use crate::app::{AppPaths, LaunchEnv};
 
 /// The variables the launch reads (and nothing else).
-pub const ENV_NAMES: [&str; 19] = [
+pub const ENV_NAMES: [&str; 36] = [
     "HOME",
     "XDG_CONFIG_HOME",
     "AIDEN_CONFIG_DIR",
@@ -35,7 +35,40 @@ pub const ENV_NAMES: [&str; 19] = [
     // Linux AppImage runtime mount/path facts (`app-updater-linux.ts`).
     "APPIMAGE",
     "APPDIR",
+    // The Linux session: the window frame (`window-chrome.ts`), the keyring
+    // (`linux-password-store.ts`), Quick Chat's stage, and the desktop bus.
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_DESKTOP",
+    "XDG_SESSION_TYPE",
+    "DESKTOP_SESSION",
+    "GNOME_DESKTOP_SESSION_ID",
+    "KDE_FULL_SESSION",
+    "KDE_SESSION_VERSION",
+    "HYPRLAND_INSTANCE_SIGNATURE",
+    "SWAYSOCK",
+    "I3SOCK",
+    "NIRI_SOCKET",
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    // Where installed desktop entries live (`linux-dictation-portal.ts`).
+    "XDG_DATA_HOME",
+    "XDG_DATA_DIRS",
+    "DISPLAY",
 ];
+
+/// The snapshot entry [`with_linux_password_store`] adds: never read from the environment.
+pub const PASSWORD_STORE_VALUE: &str = "--password-store";
+
+/// `applyLinuxPasswordStore`: resolves the keyring once, before anything encrypts, so every store
+/// opened in this launch uses the same one.
+#[must_use]
+pub fn with_linux_password_store(env: EnvSnapshot, platform: Platform, argv: &[String]) -> EnvSnapshot {
+    match aiden_secrets::resolve_linux_password_store(platform, &env, argv) {
+        Some(store) => env.with(PASSWORD_STORE_VALUE, store),
+        None => env,
+    }
+}
 
 /// The desktop's own arguments (Rune's tooling flags are parsed by Rune).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -204,7 +237,7 @@ pub fn launch_env(env: &EnvSnapshot, platform: Platform, viewport: (f32, f32)) -
         dark: false,
         viewport,
         version: env!("CARGO_PKG_VERSION").to_owned(),
-        opener: Arc::new(crate::links::SystemOpener),
+        opener: Arc::new(crate::links::SystemOpener::default()),
         redirect: None,
         transcript_image_allow_address: None,
     }
@@ -277,6 +310,39 @@ mod tests {
     fn unwind_check_unwinds_all_frames_and_drops_every_guard() {
         let report = run_unwind_check();
         assert_eq!(report, Ok(UnwindCheckReport { frames: UNWIND_CHECK_FRAMES, dropped: UNWIND_CHECK_EXPECTED_DROPS }));
+    }
+
+    /// A name left out of `ENV_NAMES` never reaches the app, and its Linux branch silently stays off.
+    #[test]
+    fn the_launch_snapshot_carries_the_linux_session() {
+        use aiden_core::{EnvSnapshot, Platform};
+        use aiden_shared::window_chrome::is_tiling_window_manager;
+
+        let launched = |pairs: &[(&str, &str)]| {
+            EnvSnapshot::from_pairs(pairs.iter().copied().filter(|(name, _)| super::ENV_NAMES.contains(name)))
+        };
+        for session in [
+            ("HYPRLAND_INSTANCE_SIGNATURE", "sig"),
+            ("SWAYSOCK", "/run/user/1000/sway.sock"),
+            ("NIRI_SOCKET", "/run/user/1000/niri.sock"),
+            ("I3SOCK", "/run/user/1000/i3.sock"),
+            ("XDG_CURRENT_DESKTOP", "Hyprland"),
+            ("XDG_SESSION_DESKTOP", "sway"),
+            ("DESKTOP_SESSION", "river"),
+        ] {
+            assert!(is_tiling_window_manager(&launched(&[session])), "{} is lost at launch", session.0);
+        }
+        let bus = "unix:path=/run/user/1000/bus,guid=0123456789abcdef0123456789abcdef";
+        let listed = format!("tcp:host=example;{bus}");
+        let address = aiden_secrets::linux_session_bus_address(&launched(&[("DBUS_SESSION_BUS_ADDRESS", &listed)]));
+        assert_eq!(address.as_deref(), Some(bus));
+        // A desktop Chromium knows needs no choice; the person's own choice always reaches the keyring.
+        let argv = ["aiden-agent".to_owned(), "--password-store=gnome-libsecret".to_owned()];
+        let hyprland = launched(&[("XDG_CURRENT_DESKTOP", "Hyprland")]);
+        let env = super::with_linux_password_store(hyprland.clone(), Platform::Linux, &argv);
+        assert_eq!(env.get(super::PASSWORD_STORE_VALUE), Some("gnome-libsecret"));
+        let mac = super::with_linux_password_store(hyprland, Platform::MacOs, &argv);
+        assert_eq!(mac.get(super::PASSWORD_STORE_VALUE), None);
     }
 
     #[test]
