@@ -4062,6 +4062,16 @@ for raw in iter(sys.stdin.readline, ""):
     print(json.dumps({"version": frame["version"], "kind": "result", "requestId": frame["requestId"], "loadMs": 1}), flush=True)
 "#;
 
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..20_000 {
+            if done() {
+                return;
+            }
+            std::thread::park_timeout(Duration::from_millis(1));
+        }
+        panic!("waited too long: {what}");
+    }
+
     /// local-speech.ts:308-318: a preload that comes while the files are going waits for them, so
     /// it cannot load a model that is half deleted.
     #[test]
@@ -4084,17 +4094,10 @@ for raw in iter(sys.stdin.readline, ""):
         voice.host.warm(spec, &path, None).unwrap();
 
         assert!(voice.start_delete(&id));
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while voice.host.held_model_id().is_some() {
-            assert!(std::time::Instant::now() < deadline, "the delete releases the model");
-            std::thread::yield_now();
-        }
+        wait_until("the delete releases the model", || voice.host.held_model_id().is_none());
         voice.host.warm(spec, &path, None).unwrap();
         assert!(!folder.exists(), "nothing was loaded before the delete was done");
-        while voice.deleting().contains(&id) {
-            assert!(std::time::Instant::now() < deadline, "the delete ends");
-            std::thread::yield_now();
-        }
+        wait_until("the delete ends", || !voice.deleting().contains(&id));
         assert_eq!(voice.take_finished_deletes(), [(id, Ok(()))]);
         voice.host.release();
     }

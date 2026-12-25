@@ -7,6 +7,7 @@ use std::net::TcpListener;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -33,13 +34,13 @@ enum Mode {
 struct ServerState {
     mode: Mode,
     requests: Vec<Option<String>>,
-    /// Stalled connections the app has closed.
-    closed: usize,
 }
 
 struct TestServer {
     url: String,
     state: Arc<Mutex<ServerState>>,
+    /// A message for each stalled connection the app closed.
+    dropped: Receiver<()>,
     stop: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
 }
@@ -47,11 +48,7 @@ struct TestServer {
 impl TestServer {
     /// Waits for the app to close the connection the server left hanging.
     fn assert_stalled_connection_closed(&self) {
-        let started = std::time::Instant::now();
-        while self.state.lock().unwrap().closed == 0 {
-            assert!(started.elapsed() < Duration::from_secs(10), "the download left its connection open");
-            thread::sleep(Duration::from_millis(5));
-        }
+        self.dropped.recv_timeout(Duration::from_secs(10)).expect("the download closes its connection");
     }
 }
 
@@ -71,8 +68,9 @@ impl Drop for TestServer {
 fn serve(bytes: Vec<u8>, initial_mode: Mode) -> TestServer {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local_addr");
-    let state = Arc::new(Mutex::new(ServerState { mode: initial_mode, requests: Vec::new(), closed: 0 }));
+    let state = Arc::new(Mutex::new(ServerState { mode: initial_mode, requests: Vec::new() }));
     let stop = Arc::new(AtomicBool::new(false));
+    let (closed, dropped) = channel();
     let state_clone = Arc::clone(&state);
     let stop_clone = Arc::clone(&stop);
 
@@ -87,6 +85,7 @@ fn serve(bytes: Vec<u8>, initial_mode: Mode) -> TestServer {
             let bytes_clone = bytes.clone();
             let st_clone = Arc::clone(&state_clone);
             let stop_conn = Arc::clone(&stop_clone);
+            let closed = closed.clone();
             thread::spawn(move || {
                 let mut req_buf = [0u8; 4096];
                 let Ok(n) = stream.read(&mut req_buf) else {
@@ -166,7 +165,7 @@ fn serve(bytes: Vec<u8>, initial_mode: Mode) -> TestServer {
                         matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
                     });
                     if !timed_out {
-                        st_clone.lock().unwrap().closed += 1;
+                        closed.send(()).ok();
                     }
                     let _ = &stop_conn;
                     return;
@@ -182,7 +181,7 @@ fn serve(bytes: Vec<u8>, initial_mode: Mode) -> TestServer {
         }
     });
 
-    TestServer { url: format!("http://{addr}/fixture.tar.bz2"), state, stop, handle: Some(handle) }
+    TestServer { url: format!("http://{addr}/fixture.tar.bz2"), state, dropped, stop, handle: Some(handle) }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

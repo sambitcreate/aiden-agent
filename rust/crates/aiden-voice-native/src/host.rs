@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_json::Object;
-use aiden_voice::budget::{VoiceSetupReason, voice_setup_message};
+use aiden_voice::budget::{LOAD_DEADLINE_MS, STATUS_DEADLINE_MS, VoiceSetupReason, voice_setup_message};
 use aiden_voice::local_speech::catalog::{SpeechModelFamily, SpeechModelSpec};
 use aiden_voice::local_speech::lane::{LaneAbortError, LaneTaskId, LocalSpeechLane};
 use aiden_voice::local_speech::model_state::{LocalSpeechModelState, LocalSpeechStateEvent};
@@ -33,9 +33,8 @@ use aiden_voice::local_speech::worker_wire::{
     transcribe_frame,
 };
 
-/// `ProcessDeadlines` defaults: status 15 s, load 120 s.
-const STATUS_DEADLINE: Duration = Duration::from_secs(15);
-const LOAD_DEADLINE: Duration = Duration::from_secs(120);
+const STATUS_DEADLINE: Duration = Duration::from_millis(STATUS_DEADLINE_MS);
+const LOAD_DEADLINE: Duration = Duration::from_millis(LOAD_DEADLINE_MS);
 /// How long an ended worker's last stderr lines are waited for: they are already in the pipe, but
 /// a program the worker started could still hold it open.
 const LAST_WORDS_WAIT: Duration = Duration::from_secs(1);

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use thiserror::Error;
 
-use crate::budget::{VoiceSetupReason, voice_setup_message};
+use crate::budget::{LOAD_DEADLINE_MS, STATUS_DEADLINE_MS, VoiceSetupReason, voice_setup_message};
 use crate::local_speech::catalog::SpeechModelSpec;
 use crate::local_speech::protocol::LOCAL_SPEECH_PROTOCOL_VERSION;
 
@@ -287,7 +287,7 @@ pub struct ProcessDeadlines {
 
 impl Default for ProcessDeadlines {
     fn default() -> Self {
-        Self { status_ms: 15_000, load_ms: 120_000, transcribe_override_ms: None }
+        Self { status_ms: STATUS_DEADLINE_MS, load_ms: LOAD_DEADLINE_MS, transcribe_override_ms: None }
     }
 }
 

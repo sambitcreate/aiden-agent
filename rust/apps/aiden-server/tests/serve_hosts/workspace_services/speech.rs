@@ -4,7 +4,7 @@
 //! that speaks the real worker protocol; no model is downloaded or run.
 
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -82,7 +82,7 @@ fn model_server() -> ModelServer {
                 Ok(Reply::Stall(body)) => {
                     let (mut open, closed) = (stream.try_clone().unwrap(), closed.clone());
                     std::thread::spawn(move || {
-                        open.read(&mut [0]).ok();
+                        std::io::copy(&mut open, &mut std::io::sink()).ok();
                         closed.send(()).ok();
                     });
                     ("200 OK", body, MODEL.len())
