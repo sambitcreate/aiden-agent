@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aiden_genui_core::snapshot_core::CancelSignal;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +23,7 @@ mod clear_data;
 mod favicons;
 mod html_snapshot;
 mod requests;
+mod snapshot_worker;
 mod tab_residency;
 
 pub use clear_data::{BrowsingData, PrivateSessionPart};
@@ -370,8 +372,13 @@ pub trait BrowserEngine: Send + Sync {
         params: serde_json::Value,
     ) -> Result<serde_json::Value, BrowserEngineError>;
 
-    /// Render an offline HTML visual guest document to PNG, abandoning it after `timeout_ms`.
-    fn capture_html_snapshot(&self, _request: &HtmlSnapshotRequest) -> Result<HtmlSnapshotOutput, BrowserEngineError> {
+    /// Render an offline HTML visual guest document to PNG. The caller ends one that takes too long by
+    /// aborting `signal`, which knows whether the browser that draws it is up yet.
+    fn capture_html_snapshot(
+        &self,
+        _request: &HtmlSnapshotRequest,
+        _signal: &CancelSignal,
+    ) -> Result<HtmlSnapshotOutput, BrowserEngineError> {
         Err(BrowserEngineError::SidecarUnavailable(
             "CEF sidecar binary is not bundled in this offline build".to_owned(),
         ))
@@ -1191,21 +1198,6 @@ impl Drop for SidecarBrowserEngine {
     }
 }
 
-/// A snapshot worker that has answered shuts Chromium down and removes its throwaway profile, which
-/// takes seconds on a busy computer; one that is stuck there is killed.
-fn end_answered_worker(mut child: Child) {
-    use aiden_core::Clock as _;
-    let clock = aiden_core::SystemClock::new();
-    while clock.monotonic() < Duration::from_secs(30) {
-        if !matches!(child.try_wait(), Ok(None)) {
-            return;
-        }
-        std::thread::park_timeout(Duration::from_millis(50));
-    }
-    drop(child.kill());
-    drop(child.wait());
-}
-
 /// Keys the engine maps by name (`keys.rs` `named_key`), never as typed text.
 fn is_named_key(key: &str) -> bool {
     matches!(
@@ -1433,58 +1425,17 @@ impl BrowserEngine for SidecarBrowserEngine {
         self.rpc("interact", serde_json::json!({ "tabId": tab_id, "action": action, "params": params }))
     }
 
-    fn capture_html_snapshot(&self, request: &HtmlSnapshotRequest) -> Result<HtmlSnapshotOutput, BrowserEngineError> {
+    fn capture_html_snapshot(
+        &self,
+        request: &HtmlSnapshotRequest,
+        signal: &CancelSignal,
+    ) -> Result<HtmlSnapshotOutput, BrowserEngineError> {
         let Some(bin) = &self.binary_path else {
             return Err(BrowserEngineError::SidecarUnavailable(
                 "aiden-browser-sidecar (CEF) is not present beside the executable".to_owned(),
             ));
         };
-        // Each HTML snapshot runs in an isolated one-shot worker so a runaway infinite-loop guest
-        // can be killed cleanly at `timeout_ms` without harming subsequent snapshots.
-        let mut cmd = Command::new(bin);
-        cmd.arg("--html-snapshot").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        if let Some(dir) = &self.profile_dir {
-            cmd.env("AIDEN_BROWSER_PROFILE", dir);
-        }
-        let mut child = aiden_core::spawn_lock::spawn(&mut cmd)
-            .map_err(|e| BrowserEngineError::SidecarUnavailable(e.to_string()))?;
-        let payload = serde_json::to_string(request).map_err(|e| BrowserEngineError::Protocol(e.to_string()))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            drop(writeln!(stdin, "{payload}"));
-        }
-        let stdout =
-            child.stdout.take().ok_or_else(|| BrowserEngineError::Protocol("missing snapshot stdout".to_owned()))?;
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            let res = reader.read_line(&mut line).map(|_| line);
-            drop(tx.send(res));
-        });
-        let timeout = Duration::from_millis(request.timeout_ms.max(1));
-        match rx.recv_timeout(timeout) {
-            Ok(Ok(line)) if !line.trim().is_empty() => {
-                std::thread::spawn(move || end_answered_worker(child));
-                let val: serde_json::Value =
-                    serde_json::from_str(line.trim()).map_err(|e| BrowserEngineError::Protocol(e.to_string()))?;
-                HtmlSnapshotOutput::from_reply(&val)
-            }
-            Ok(Ok(_)) => {
-                drop(child.kill());
-                drop(child.wait());
-                Err(BrowserEngineError::ProcessCrashed("empty snapshot response".to_owned()))
-            }
-            Ok(Err(err)) => {
-                drop(child.kill());
-                drop(child.wait());
-                Err(BrowserEngineError::ProcessCrashed(err.to_string()))
-            }
-            Err(_) => {
-                drop(child.kill());
-                drop(child.wait());
-                Err(BrowserEngineError::Timeout(request.timeout_ms))
-            }
-        }
+        snapshot_worker::capture(bin, self.profile_dir.as_deref(), request, signal)
     }
 
     fn stop_load(&self, tab_id: &str) -> Result<(), BrowserEngineError> {

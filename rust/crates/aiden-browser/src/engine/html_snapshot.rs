@@ -16,7 +16,7 @@ pub struct HtmlSnapshotRequest {
     pub column_width: u32,
     /// Outer canvas padding in CSS pixels (16).
     pub padding: u32,
-    /// Maximum capture duration before abandoning the runaway guest (6,000 ms).
+    /// How long the guest may take to settle and be drawn once the browser is up (6,000 ms).
     pub timeout_ms: u64,
 }
 

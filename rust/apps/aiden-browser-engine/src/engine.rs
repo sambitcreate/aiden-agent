@@ -1431,7 +1431,8 @@ impl EngineManager {
             let Some(candidate) = crate::handlers::favicon_candidate(urls) else { continue };
             let Some(tab) = self.tabs.get(&tab_id) else { continue };
             let mut m = tab.meta.lock().unwrap_or_else(|e| e.into_inner());
-            if m.set_favicon(candidate, document) {
+            // Another page opened meanwhile, and the links may be its own: they are read again for it.
+            if m.committed_navigation == document && m.set_favicon(candidate, document) {
                 crate::handlers::emit_tab_update_pub(&self.sink, &tab_id, &m);
             }
         }
