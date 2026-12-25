@@ -188,6 +188,12 @@ impl BotTurnRoutineTools {
         }
     }
 
+    /// Why this turn may not use `name` now.
+    pub(in crate::serve_startup) fn refuses(&self, name: &str) -> Result<Option<String>, String> {
+        let bots = self.host.bots.upgrade().ok_or("Aiden is stopping.")?;
+        Ok(self.refusal(&bots, name))
+    }
+
     /// Runs one call. The answer, and whether it is an error.
     pub(in crate::serve_startup) async fn call(
         &self,
