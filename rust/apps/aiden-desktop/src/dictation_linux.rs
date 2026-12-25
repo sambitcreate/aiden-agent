@@ -872,7 +872,7 @@ mod tests {
         let ended = portal_helper(
             dir.path(),
             "echo '{\"type\":\"bound\",\"triggerDescription\":\"\"}'\n\
-             while [ ! -e end ]; do sleep 0.05; done\necho '{\"type\":\"error\",\"code\":\"unavailable\"}'\nexit 2",
+             while [ ! -e end ] && [ -d \"$PWD\" ]; do sleep 0.05; done\necho '{\"type\":\"error\",\"code\":\"unavailable\"}'\nexit 2",
         );
         assert_eq!(bind(&host, &ended, &BTreeMap::new()), Ok(()));
         std::fs::write(dir.path().join("end"), "").expect("end the session");
@@ -889,13 +889,14 @@ mod tests {
         let bound = "echo $$ > pid\necho '{\"type\":\"bound\",\"triggerDescription\":\"\"}'";
         let polite = portal_helper(
             dir.path(),
-            &format!("trap 'echo closed > session; exit 0' TERM\n{bound}\nwhile :; do sleep 0.05; done"),
+            &format!("trap 'echo closed > session; exit 0' TERM\n{bound}\nwhile [ -d \"$PWD\" ]; do sleep 0.05; done"),
         );
         assert_eq!(bind(&host, &polite, &BTreeMap::new()), Ok(()));
         host.close();
         wait_until("the helper's own cleanup", || dir.path().join("session").exists());
 
-        let stubborn = portal_helper(dir.path(), &format!("trap '' TERM\n{bound}\nwhile :; do sleep 0.05; done"));
+        let stubborn =
+            portal_helper(dir.path(), &format!("trap '' TERM\n{bound}\nwhile [ -d \"$PWD\" ]; do sleep 0.05; done"));
         assert_eq!(bind(&host, &stubborn, &BTreeMap::new()), Ok(()));
         let pid = std::fs::read_to_string(dir.path().join("pid")).expect("the helper's pid");
         let pid = rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a live pid");
@@ -908,7 +909,10 @@ mod tests {
     fn oversized_portal_stdout_line_fails_closed_without_unbounded_buffering() {
         let dir = tempfile::tempdir().expect("temp dir");
         // Emit >4096 bytes with no newline and keep the pipe open: must fail closed promptly.
-        let flood = portal_helper(dir.path(), "head -c 8192 /dev/zero | tr '\\0' 'x'\nwhile :; do sleep 0.05; done");
+        let flood = portal_helper(
+            dir.path(),
+            "head -c 8192 /dev/zero | tr '\\0' 'x'\nwhile [ -d \"$PWD\" ]; do sleep 0.05; done",
+        );
         let host = LinuxPortalHost::with_platform_override(true, true, Some(flood));
         let err = bind(&host, host.helper_path.as_deref().expect("helper"), &BTreeMap::new());
         assert_eq!(err, Err("Invalid desktop shortcut response.".into()));
@@ -922,7 +926,7 @@ mod tests {
         // Helper waits for a file before answering `bound`, proving caller returns immediately.
         let slow = portal_helper(
             dir.path(),
-            "printf '%s ' \"$@\" > args\nwhile [ ! -e go ]; do sleep 0.02; done\necho '{\"type\":\"bound\",\"triggerDescription\":\"Super+D\"}'\nread -r _",
+            "printf '%s ' \"$@\" > args\nwhile [ ! -e go ] && [ -d \"$PWD\" ]; do sleep 0.02; done\necho '{\"type\":\"bound\",\"triggerDescription\":\"Super+D\"}'\nread -r _",
         );
         let host = Arc::new(LinuxPortalHost::with_platform_override(true, true, Some(slow)));
         let (done_tx, done_rx) = channel();
@@ -944,7 +948,7 @@ mod tests {
         assert_eq!(host.trigger_description(), None);
 
         // Closing while a second bind is pending cancels it immediately (well under timeout).
-        let stalled = portal_helper(dir.path(), "while :; do sleep 0.05; done");
+        let stalled = portal_helper(dir.path(), "while [ -d \"$PWD\" ]; do sleep 0.05; done");
         let host2 = Arc::new(LinuxPortalHost::with_platform_override(true, true, Some(stalled)));
         let (done2_tx, done2_rx) = channel();
         host2.start_bind_async_with(None, BTreeMap::new(), 60_000, move |res| {
@@ -989,7 +993,7 @@ mod tests {
         let helper = portal_helper(
             dir.path(),
             "echo '{\"type\":\"bound\",\"triggerDescription\":\"\"}'\n\
-             while [ ! -e press ]; do sleep 0.02; done\necho '{\"type\":\"activated\"}'\nread -r _",
+             while [ ! -e press ] && [ -d \"$PWD\" ]; do sleep 0.02; done\necho '{\"type\":\"activated\"}'\nread -r _",
         );
         let host = LinuxPortalHost::with_platform_override(true, true, None);
         let clock = Arc::new(aiden_core::FakeClock::new(1_000));

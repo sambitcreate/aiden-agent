@@ -134,7 +134,8 @@ async fn aiden_serve_in_terminal_shows_lan_pairing_code_server_waits_on() {
     let mut server = box_env.start_foreground_in_pty(&["serve"], 120, &[], "Setup code:").await;
 
     let setup_re = Regex::new(r"Setup code:\s+\S+").unwrap();
-    let nearby_re = Regex::new(r"Nearby address:\r?\nhttps://[^/\s]+:\d+/api/aiden/v1\r?\n").unwrap();
+    // A terminal under load can send the carriage return of a line end twice.
+    let nearby_re = Regex::new(r"Nearby address:\r*\nhttps://[^/\s]+:\d+/api/aiden/v1\r*\n").unwrap();
     let expiry_re = Regex::new(r"expires in [45]m").unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
