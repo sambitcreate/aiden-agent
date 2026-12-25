@@ -157,6 +157,8 @@ use aiden_remote_server::chats::{
 };
 use aiden_remote_server::devices::HostBots;
 use aiden_remote_server::features::ServerFeatureSupport;
+use aiden_remote_server::push::host::HostPush;
+use aiden_remote_server::push::{PushRoutes, PushSender, PushService, PushServiceDeps, RelaySender};
 use aiden_remote_server::router::{RouterExtensions, UsageSource};
 use aiden_remote_server::schedules::{SavedScheduleOperations, ScheduleServicePort};
 use aiden_remote_server::server::BindMode;
@@ -248,6 +250,7 @@ use crate::stopping::{self, Surfaces};
 
 mod bot_turn_run;
 mod bot_turns;
+mod deliveries;
 mod phone_session;
 mod routine_host;
 
@@ -4528,6 +4531,8 @@ pub struct CliBots {
     sessions_begun: Mutex<HashSet<String>>,
     pending_approvals: Arc<Mutex<HashMap<String, PendingBotApproval>>>,
     sessions: BotSessions,
+    /// What the Bots tell the person.
+    deliveries: Arc<deliveries::CliBotDeliveries>,
     /// Runs the Bots' routines once a scheduler is attached.
     routine_host: Mutex<Option<Arc<CliRoutineHost>>>,
     /// Ends the server's own Bot work.
@@ -4939,6 +4944,7 @@ impl CliBots {
         let active_durable_turns = ActiveBotTurns::default();
         let sessions = BotSessions::new(agent_dir, Arc::clone(&pauses), active_durable_turns.clone());
 
+        let deliveries = Arc::new(deliveries::CliBotDeliveries::new(agent_dir, &bot_store, Arc::clone(&clock) as _));
         let this = Self {
             agent_dir: agent_dir.to_path_buf(),
             env: env.clone(),
@@ -4961,6 +4967,7 @@ impl CliBots {
             pending_approvals: Arc::default(),
             sessions,
             routine_host: Mutex::default(),
+            deliveries,
             stopping: CancellationToken::new(),
             device_sse_cancels: Arc::default(),
             initialized: OnceCell::new(),
@@ -5589,6 +5596,7 @@ impl CliBots {
         let _ignored = self.capability_store.delete_bot_authority(bot_id);
         let _ignored = self.managed_workspace.delete_home(bot_id);
         let _ignored = self.pauses.forget_bot(bot_id);
+        let _ignored = self.deliveries.forget_bot(bot_id);
         let _ignored = self.avatars.delete_bot(bot_id);
         let _ignored = self.bump_anchor();
         self.sessions.forget(bot_id);
@@ -7819,6 +7827,7 @@ pub struct CliRemote {
     pub turn_runner: Arc<dyn TurnRunner>,
     host_feed: Arc<HostFeedService>,
     inbox_hints: InboxHints,
+    push: HostPush,
     host_runs: Arc<HostRunService>,
     progress: Arc<ChatProgressService>,
     daemon_chats: Arc<DaemonChats>,
@@ -7932,6 +7941,7 @@ struct RevokeDeviceDeps<'a> {
     owners: &'a Arc<WorkspaceOwnerRegistry>,
     host_feed: &'a Arc<HostFeedService>,
     inbox_hints: &'a InboxHints,
+    push: &'a HostPush,
     host_runs: &'a Arc<HostRunService>,
     progress: &'a Arc<ChatProgressService>,
     daemon_chats: &'a Arc<DaemonChats>,
@@ -7946,6 +7956,7 @@ async fn revoke_device_runtime(
 ) -> Result<bool, String> {
     deps.host_feed.revoke_device(device_id);
     deps.inbox_hints.service().revoke_device(device_id);
+    deps.push.service().revoke_device(device_id);
     deps.host_runs.revoke_device(device_id);
     deps.progress.revoke_device(device_id);
     deps.daemon_chats.release_device_attendance(device_id);
@@ -7964,6 +7975,7 @@ async fn revoke_device_runtime(
     .map_err(|e| e.to_string())?;
     deps.host_feed.revoke_device(device_id);
     deps.inbox_hints.service().revoke_device(device_id);
+    deps.push.service().revoke_device(device_id);
     deps.host_runs.revoke_device(device_id);
     deps.progress.revoke_device(device_id);
     deps.daemon_chats.release_device_attendance(device_id);
@@ -8009,6 +8021,8 @@ struct CliRemoteDeps {
     bind_mode: Option<BindMode>,
     mcp_port: Option<u16>,
     state_deps: Option<Arc<dyn StateDependencies>>,
+    /// `None`: the relay this build and `env` name, if any.
+    push_sender: Option<Arc<dyn PushSender>>,
     stderr: OutputSink,
 }
 
@@ -8027,6 +8041,7 @@ impl CliRemote {
             bind_mode,
             mcp_port,
             state_deps,
+            push_sender,
             stderr,
         } = deps_in;
         let clock: Arc<dyn aiden_core::Clock> = Arc::new(SystemClock::new());
@@ -8539,6 +8554,23 @@ impl CliRemote {
         }));
 
         let instance_id = state.snapshot().await.map_err(|e| e.to_string())?.instance_id;
+        // Alerts on phones whose app is closed (`docs/push.md`); off while no relay is set up.
+        let push = {
+            let service = PushService::new(PushServiceDeps {
+                registry: Arc::clone(&state) as _,
+                sender: push_sender.unwrap_or_else(|| Arc::new(RelaySender::from_env(env))),
+                random: Arc::clone(&random),
+                now: Arc::clone(&now_fn),
+                instance_id: instance_id.clone(),
+            });
+            let names = Arc::clone(&bots.bot_store);
+            let name = Arc::new(move |bot_id: &str| Some(names.get(bot_id).ok()??.name));
+            let listed = Arc::clone(&remote_chats) as _;
+            HostPush::new(service, listed, name, &instance_id, tokio::runtime::Handle::current())
+        };
+        let push_detach = push.follow_runs(&remote_run_journal);
+        bots.deliveries.set_push(Some(push.clone()));
+        let alerting = Arc::downgrade(&bots);
         let progress = Arc::new(
             ChatProgressService::new(
                 ChatProgressPorts {
@@ -8843,7 +8875,7 @@ impl CliRemote {
         let api_models = Arc::clone(&models_port);
         let api_usage = Arc::clone(&usage_source);
         let api_hints = inbox_hints.clone();
-        let workspace_api = memoize_workspace_api(Arc::new(move |_instance_id: String| {
+        let workspace_api = push.while_served(memoize_workspace_api(Arc::new(move |_instance_id: String| {
             let api_workspaces = Arc::clone(&api_workspaces);
             let api_chats = Arc::clone(&api_chats);
             let api_streams = api_streams.clone();
@@ -8864,7 +8896,7 @@ impl CliRemote {
                     })),
                 })
             })
-        }));
+        })));
 
         let health_platform = if cfg!(target_os = "macos") {
             "mac"
@@ -8933,6 +8965,7 @@ impl CliRemote {
             schedules: Some(schedule_port),
             host_feed_live: Some(Arc::clone(&host_feed)),
             inbox_hints: Some(Arc::clone(inbox_hints.service())),
+            push: Some(PushRoutes::new(push.service().clone())),
             host_runs: Some(Arc::clone(&host_runs) as Arc<dyn HostRunsPort>),
             progress_port: Some(Arc::new(CliChatProgressPort { service: Arc::clone(&progress) })),
             memory_settings: Some(memory_settings),
@@ -9018,6 +9051,7 @@ impl CliRemote {
                 let owners_c = Arc::clone(&owners);
                 let host_feed_c = Arc::clone(&host_feed);
                 let inbox_hints_c = inbox_hints.clone();
+                let push_c = push.clone();
                 let host_runs_c = Arc::clone(&host_runs);
                 let progress_c = Arc::clone(&progress);
                 let daemon_chats_c = Arc::clone(&daemon_chats);
@@ -9030,6 +9064,7 @@ impl CliRemote {
                     let owners_c = Arc::clone(&owners_c);
                     let host_feed_c = Arc::clone(&host_feed_c);
                     let inbox_hints_c = inbox_hints_c.clone();
+                    let push_c = push_c.clone();
                     let host_runs_c = Arc::clone(&host_runs_c);
                     let progress_c = Arc::clone(&progress_c);
                     let daemon_chats_c = Arc::clone(&daemon_chats_c);
@@ -9044,6 +9079,7 @@ impl CliRemote {
                                 owners: &owners_c,
                                 host_feed: &host_feed_c,
                                 inbox_hints: &inbox_hints_c,
+                                push: &push_c,
                                 host_runs: &host_runs_c,
                                 progress: &progress_c,
                                 daemon_chats: &daemon_chats_c,
@@ -9087,6 +9123,7 @@ impl CliRemote {
             turn_runner,
             host_feed,
             inbox_hints,
+            push,
             host_runs,
             progress,
             daemon_chats,
@@ -9095,7 +9132,13 @@ impl CliRemote {
             stderr,
             _triage_wake: Mutex::new(Some(triage_wake)),
             _chat_index_sub: Mutex::new(Some(chat_index_sub)),
-            _run_change_detach: Mutex::new(Some(run_change_detach)),
+            _run_change_detach: Mutex::new(Some(Box::new(move || {
+                run_change_detach();
+                push_detach();
+                if let Some(bots) = alerting.upgrade() {
+                    bots.deliveries.set_push(None);
+                }
+            }))),
         })
     }
 
@@ -9204,6 +9247,7 @@ impl CliRemote {
                 bind_mode: Some(BindMode::Loopback),
                 mcp_port: Some(0),
                 state_deps: None,
+                push_sender: None,
                 stderr,
             },
             env,
@@ -9238,6 +9282,7 @@ impl CliRemote {
                 owners: &self.owners,
                 host_feed: &self.host_feed,
                 inbox_hints: &self.inbox_hints,
+                push: &self.push,
                 host_runs: &self.host_runs,
                 progress: &self.progress,
                 daemon_chats: &self.daemon_chats,
@@ -9301,14 +9346,11 @@ impl CliRemote {
     /// Stops MCP and the Remote HTTPS listeners. The replies end in between: a connected phone still
     /// hears how its reply ended, and the streams are saved with that ending.
     pub async fn stop(&self) {
-        let replies = async {
-            // The MCP listener closes first, so no outside app starts a turn while the rest stops.
-            self.mcp.stop().await;
+        let quiet = || {
+            self.push.service().suspend();
             self.inbox_hints.service().close();
-            self.daemon_chats.stop().await;
         };
-        // Replies that do not end in time are named by whoever stops the chats themselves.
-        drop(tokio::time::timeout(stopping::CHATS, replies).await);
+        stopping::end_replies(self.mcp.stop(), quiet, self.daemon_chats.stop()).await;
         self.service.stop_and_settle().await;
     }
 
@@ -9381,6 +9423,7 @@ impl CliRemote {
                         owners: &self.owners,
                         host_feed: &self.host_feed,
                         inbox_hints: &self.inbox_hints,
+                        push: &self.push,
                         host_runs: &self.host_runs,
                         progress: &self.progress,
                         daemon_chats: &self.daemon_chats,
@@ -9880,6 +9923,8 @@ pub struct ServeOptions {
     pub mcp_port: Option<u16>,
     /// Optional [`StateDependencies`] override (e.g. fast digest for tests).
     pub state_deps: Option<Arc<dyn StateDependencies>>,
+    /// Optional sender of phone alerts (defaults to the built-in relay, which is off).
+    pub push_sender: Option<Arc<dyn PushSender>>,
     /// When `true`, starts server analytics inside `serve_owned` and flushes it on teardown.
     pub start_analytics: bool,
     #[doc(hidden)]
@@ -9909,6 +9954,7 @@ impl Default for ServeOptions {
             bind_mode: None,
             mcp_port: None,
             state_deps: None,
+            push_sender: None,
             start_analytics: false,
             test_hooks: ServeTestHooks::default(),
         }
@@ -10350,6 +10396,7 @@ async fn serve_owned(
                     bind_mode: options.bind_mode,
                     mcp_port: options.mcp_port,
                     state_deps: options.state_deps.clone(),
+                    push_sender: options.push_sender.clone(),
                     stderr: Arc::clone(&options.stderr),
                 },
                 env,

@@ -1977,6 +1977,12 @@ impl App {
                     .remote
                     .bots_host()
                     .map(|bots| crate::bots::remote_lists::RemoteBotFeed::new(&s.bots.runtime, bots)),
+                push_sender: s.remote.push_sender(&self.env.env_snapshot),
+                bot_push: s.bots.capabilities.bots.then(|| crate::remote_api::push::BotPushSources {
+                    bots: Arc::clone(&s.bots.runtime.bot_store),
+                    handoffs: Arc::clone(&s.bots.runtime.handoffs),
+                    sink: s.bots.runtime.services.push_sink.clone(),
+                }),
                 chats: s.chats.clone(),
                 providers: s.providers.clone(),
                 stores: s.stores.clone(),
