@@ -821,6 +821,7 @@ fn detachable_from_supervisor(
         // The child is already running on its resolved model; an unresolvable pair keeps ids.
         runtime: resolve_model_runtime_on(runtime, &run.provider_id, &run.model_id)
             .unwrap_or_else(|_| identity_model_runtime(&run.provider_id, &run.model_id)),
+        mark_detached: runtime.subagent_tools.moving_to_background(&run.run_id, run.mark_detached),
         run_id: run.run_id,
         group_id: run.group_id,
         authority: run.authority,
@@ -846,7 +847,6 @@ fn detachable_from_supervisor(
         wait_for_result: run.wait_for_result,
         steer: Some(run.steer),
         cancel: run.cancel,
-        mark_detached: run.mark_detached,
     }
 }
 
@@ -1766,11 +1766,11 @@ impl DesktopBackgroundHost {
                     effective_permission,
                     workspace: ws.clone(),
                     child_label: task.label.clone(),
-                    request_approval: Some(runtime.subagent_tools.write_approval_callback(CardAsker {
-                        chat_id: hooks.chat_id.clone(),
-                        stream_id: hooks.generation_id.clone(),
-                        background: false,
-                    })),
+                    request_approval: Some(
+                        runtime
+                            .subagent_tools
+                            .write_approval_callback(CardAsker::turn(&hooks.chat_id, &hooks.generation_id)),
+                    ),
                     run_signal: None,
                     now: Some(runtime.subagent_tools.now_fn()),
                 },

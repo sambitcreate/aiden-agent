@@ -8,6 +8,7 @@ pub mod recall;
 pub mod review;
 pub mod routing;
 pub mod scan;
+pub mod serve_import;
 pub mod service;
 pub mod store;
 pub mod support;

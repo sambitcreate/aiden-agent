@@ -49,6 +49,8 @@ pub struct UnattendedTurn {
     pub scheduled_run: bool,
     /// `options.workflowResumeGrant`: the one workflow this resume turn may resume.
     pub workflow_resume_grant: Option<String>,
+    /// The person asked in Quick Chat, an auxiliary window (`isAuxiliaryWindow`).
+    pub quick_chat: bool,
     /// `options.excludeToolNames`: tools this turn never declares.
     pub excluded_tool_names: BTreeSet<String>,
 }
@@ -71,6 +73,7 @@ impl UnattendedTurn {
                 .and_then(Value::as_str)
                 .filter(|id| !id.is_empty())
                 .map(str::to_owned),
+            quick_chat: extra.get("quickChat").and_then(Value::as_bool) == Some(true),
             excluded_tool_names: extra
                 .get("excludeToolNames")
                 .and_then(Value::as_array)

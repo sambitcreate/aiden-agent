@@ -600,6 +600,10 @@ impl App {
                 ui.send(crate::app::UiEvent::App(crate::app::AppEvent::PendingAttentionChanged));
             })),
         )
+        .with_waiting({
+            let helpers = Arc::clone(&self.services.acp_approvals);
+            Arc::new(move |prompt_id| helpers.outlives_turn(prompt_id))
+        })
     }
 
     /// `hostRunRegistry.begin({ runId, chatId, origin })` for a turn this window started; what the
@@ -614,6 +618,7 @@ impl App {
         // progress channel still needs to know the chat's current generation.
         self.services.progress_events.begin(chat_id, stream_id);
         self.pending_attention_recorder().run_began(chat_id);
+        self.services.acp_approvals.run_began(chat_id);
     }
 
     /// The card lifetimes of `chat-owed-turn-prompts.ts`: a card of a turn Aiden started itself
@@ -1678,7 +1683,7 @@ impl App {
             lease.take(),
             // Quick Chat sends through `chat:send` too (`origin: "desktop"`).
             Some("desktop"),
-            Object::new(),
+            Object::from_iter([("quickChat", Value::Bool(true))]),
         );
         let stream_id = self.turns.live.get(chat_id).and_then(|l| l.stream_id.clone()).unwrap_or_default();
         Ok(stream_id)

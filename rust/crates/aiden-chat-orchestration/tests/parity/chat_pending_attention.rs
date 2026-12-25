@@ -320,6 +320,22 @@ fn prompts_a_window_left_behind_stay_unavailable_until_the_chat_runs_again() {
     assert_eq!(fixture.dismissals.load(Ordering::SeqCst), 1);
 }
 
+/// Rust-only: the card of a helper in the background waits on when the window leaves its run.
+#[test]
+fn a_prompt_that_still_waits_is_not_unavailable_when_the_window_leaves() {
+    let fixture = Fixture::new(&["chat-a"]);
+    let recorder = fixture.recorder().with_waiting(Arc::new(|id| id == "helper-card"));
+    fixture.registry.begin("run-a", "chat-a", HostRunOrigin::Renderer);
+    fixture.registry.publish("run-a", "chat:approval", &approval("helper-card", "Send the mail"));
+    fixture.registry.publish("run-a", "chat:approval", &approval("approval-1", "Run npm test"));
+    recorder.run_detached("run-a");
+    fixture.registry.resolve_attention("approval-1", None);
+    fixture.registry.resolve_attention("helper-card", None);
+    let left = fixture.pending_ids(&["chat-a"]).unwrap();
+    let left = left.iter().find(|entry| title(entry.kind) == "detached").expect("the turn's own card is unavailable");
+    assert_eq!((left.summary.as_str(), left.count), ("Run npm test", 1));
+}
+
 /// ts: a prompt the run raises after its window left shows as Unavailable from when it was refused
 #[test]
 fn a_prompt_raised_after_its_window_left_shows_as_unavailable() {

@@ -17,6 +17,7 @@ const FIRE_AT: i64 = NOW + 2 * 3_600_000;
 fn wake_up_routine(id: &str, prompt: &str, enabled: bool, pending_fire_count: usize) -> BotWakeUpRoutine {
     BotWakeUpRoutine {
         id: id.to_owned(),
+        bot_id: "bot-1".to_owned(),
         name: "Wake-up".to_owned(),
         prompt: prompt.to_owned(),
         enabled,

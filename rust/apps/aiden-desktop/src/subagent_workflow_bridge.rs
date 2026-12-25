@@ -208,11 +208,7 @@ impl WorkflowSupervisorHooks for DesktopWorkflowHooks {
         let ws = tools
             .resolve_workspace_record(&self.scope.workspace_id, root.as_deref())
             .ok_or_else(|| "Workflow host command requires a workspace folder.".to_owned())?;
-        let approval = tools.shell_approval_callback(CardAsker {
-            chat_id: self.scope.chat_id.clone(),
-            stream_id: self.scope.generation_id.clone(),
-            background: false,
-        });
+        let approval = tools.shell_approval_callback(CardAsker::turn(&self.scope.chat_id, &self.scope.generation_id));
         tools
             .run_workflow_host_command(
                 ws,

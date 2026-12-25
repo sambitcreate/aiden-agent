@@ -163,14 +163,13 @@ impl SubagentWebProxyHostDependencies for SearchCall {
 }
 
 impl DesktopSubagentTools {
-    /// Gives helpers the chat's web search, over the settings and keys as they are at the call (the
-    /// app does this once its tools exist).
-    pub fn search_the_web_as_chats_do(&self, tools: &Arc<WorkspaceTools>, stores: &Arc<PortableConfigStores>) {
+    /// Helpers and workflow stages search the web with the same settings and saved keys as a chat (set
+    /// by the app once its `tools` exist).
+    pub fn follow_web_search(&self, tools: &Arc<WorkspaceTools>, stores: &Arc<PortableConfigStores>) {
         let (tools, stores) = (Arc::downgrade(tools), Arc::clone(stores));
         let source: WebSearchSource = Arc::new(move || {
-            let tools = tools.upgrade()?;
             let (settings, local) = (stores.settings.load().ok(), stores.local.load().ok());
-            Some(tools.web_search_service(settings.as_ref(), local.as_ref()))
+            Some(tools.upgrade()?.web_search_service(settings.as_ref(), local.as_ref()))
         });
         drop(self.web_search.source.set(source));
     }

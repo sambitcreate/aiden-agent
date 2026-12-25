@@ -29,7 +29,6 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
-use super::agent_tools::recall_candidate;
 use super::hooks::{approval_mode, prompt_rules};
 use super::learning::{bot_can_schedule, memory_tool_options};
 use super::pending_changes::PendingChanges;
@@ -87,6 +86,7 @@ use aiden_bot_runtime::live_projection::{
     SessionLiveProjectionDeps, create_bot_run_starts, create_bot_turn_intents, create_session_live_projection,
     wire_bot_live_turn_intents,
 };
+use aiden_bot_runtime::tools::host::recall_candidate;
 use aiden_bot_runtime::tools::{BotToolCandidate, BotToolReplay};
 use aiden_bots::application_service::{
     AppApprovedFoldersPort, AppBotStorePort, AppLifecycleJournalPort, BotApplicationDeps, BotApplicationError,

@@ -12,7 +12,7 @@ use aiden_terminal::pty::{EndWorkspace, PtySpec};
 use aiden_terminal::sessions::MAX_TERMINAL_SESSIONS;
 use rune::Tx;
 
-use super::{DrawerPhase, LocalPty, SpawnCtx, SplitDirection, TerminalState, history_file_path};
+use super::{DrawerPhase, LocalPty, SpawnCtx, SplitDirection, TerminalPlacement, TerminalState, history_file_path};
 use crate::app::App;
 
 /// The helper that came with the app at `exe`, or `None` in a build without one.
@@ -30,7 +30,7 @@ fn installed_helper(exe: &Path) -> Option<(PathBuf, Trust)> {
 impl TerminalState {
     /// The workspaces with a terminal, shown or not.
     pub(crate) fn workspaces(&self) -> impl Iterator<Item = &str> {
-        self.panes.iter().map(|pane| pane.workspace_id.as_str()).chain(self.hosting.workspaces())
+        self.all_panes().map(|pane| pane.workspace_id.as_str()).chain(self.hosting.workspaces())
     }
 
     /// Whether the last app's terminals are still being taken over, so any workspace may have one.
@@ -62,6 +62,7 @@ impl TerminalState {
         if self.workspace_id.as_deref() == Some(workspace_id) {
             self.leave_workspace();
         }
+        self.parked.retain(|pane| pane.workspace_id != workspace_id);
     }
 
     /// Opens a pane for each shell the workspace left running, ahead of any already there. Returns
@@ -87,12 +88,24 @@ impl TerminalState {
         (resumed, if left_out { admit_terminal_session(open + resumed) } else { Ok(()) })
     }
 
-    /// Adds the pane `open` makes, whose new shells run in the helper.
+    /// Adds the pane `open` makes.
     pub(super) fn add_pane(
         &mut self,
         ctx: &SpawnCtx,
         open: impl FnOnce(PtySpec<'_>, Arc<dyn Clock>, Arc<dyn Fn() + Send + Sync>) -> LocalPty,
     ) -> usize {
+        let pane = self.new_pane(ctx, open);
+        let id = pane.id;
+        self.panes.push(pane);
+        id
+    }
+
+    /// The pane `open` makes, shown nowhere yet. New shells run in the helper.
+    pub(super) fn new_pane(
+        &mut self,
+        ctx: &SpawnCtx,
+        open: impl FnOnce(PtySpec<'_>, Arc<dyn Clock>, Arc<dyn Fn() + Send + Sync>) -> LocalPty,
+    ) -> LocalPty {
         let id = self.next_id;
         self.next_id += 1;
         let wake = ctx.wake.clone();
@@ -112,8 +125,7 @@ impl TerminalState {
         if let Some(helper) = self.hosting.helper() {
             pty.use_helper(Arc::clone(helper));
         }
-        self.panes.push(pty);
-        id
+        pty
     }
 }
 
@@ -131,7 +143,8 @@ pub fn start_hosting(s: &mut App, exe: &Path) {
 /// hung up as closing its window does, or kept for the app an update restarts into.
 pub fn shutdown(s: &mut App) -> Option<TeardownWork> {
     let restarting = s.update_quit_requested && s.post_exit_update.is_armed();
-    let panes = std::mem::take(&mut s.terminal.panes);
+    let mut panes = std::mem::take(&mut s.terminal.panes);
+    panes.append(&mut s.terminal.parked);
     Some(s.terminal.hosting.shut_down(panes, restarting, &s.terminal.sessions))
 }
 
@@ -147,6 +160,7 @@ pub fn end_handed_over(user_data: &Path, exe: &Path) {
 /// terminals off screen, and coming back to one whose shells still run shows them again. Returns
 /// whether anything changed.
 pub(super) fn follow_workspace(s: &mut App, tx: &mut Tx) -> bool {
+    s.terminal.drop_ended_parked();
     let arrived = s.terminal.hosting.take_arrived(&s.terminal.sessions);
     let active = crate::hosts::active_workspace(s).map(|workspace| workspace.id.as_str());
     let moved = active != s.terminal.followed.as_deref();
@@ -168,7 +182,16 @@ pub(super) fn follow_workspace(s: &mut App, tx: &mut Tx) -> bool {
         s.terminal.find.close();
         s.terminal.hovered_link = None;
         s.terminal.leave_workspace();
+        if s.terminal.is_visible() && s.terminal.placement == TerminalPlacement::Side {
+            s.close_environment_terminal_tab(tx);
+        }
         s.terminal.phase = DrawerPhase::Closed;
+        changed = true;
+    }
+    if let Some(id) = &active
+        && s.terminal.has_parked(id)
+    {
+        s.terminal.enter_workspace(id);
         changed = true;
     }
     let waiting = |s: &App, id: &str| s.terminal.hosting.workspaces().any(|workspace| workspace == id);
@@ -178,7 +201,7 @@ pub(super) fn follow_workspace(s: &mut App, tx: &mut Tx) -> bool {
     }) else {
         return changed;
     };
-    s.terminal.workspace_id = Some(ctx.workspace_id.clone());
+    s.terminal.enter_workspace(&ctx.workspace_id);
     let was_empty = s.terminal.active_pane_id.is_none();
     let (resumed, refused) = s.terminal.resume_detached(&ctx);
     if let Err(message) = refused {

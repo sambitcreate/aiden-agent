@@ -8,16 +8,21 @@
 //! with the run the chat has at that moment or, between turns, with a small run of its own that
 //! ends with the card.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use aiden_chat_orchestration::host_runs::{HostRunRegistry, HostRunSummary};
-use aiden_generation_core::contracts::{ApprovalOutcome, ApprovalPrompt, GenerationEvent, GenerationEventBody};
+use aiden_chat_orchestration::owed_turn_approvals::OwedTurnRuns;
+use aiden_generation_core::contracts::{
+    ApprovalDecision, ApprovalOutcome, ApprovalPrompt, GenerationEvent, GenerationEventBody,
+};
 use aiden_remote_server::run_records::{RunRecordOrigin, RunRecorders};
+use tokio::sync::oneshot;
 
-use super::DesktopAcpApprovals;
+use super::{DesktopAcpApprovals, PendingCard};
 use crate::app::{AppEvent, UiEvent, UiSender};
+use crate::subagent_tools::approval_cards::CardAsker;
 use crate::turns::Event;
 
 /// The run of a card between two turns.
@@ -32,12 +37,23 @@ pub enum BackgroundCardChange {
     Closed { approval_id: String, outcome: ApprovalOutcome },
 }
 
+/// The open card of a helper that works in the foreground.
+#[derive(Clone)]
+pub(super) struct HelperCard {
+    helper_run: String,
+    ui: UiSender,
+    chat_id: String,
+    prompt: ApprovalPrompt,
+}
+
 struct BackgroundCard {
     ui: UiSender,
     chat_id: String,
     prompt: ApprovalPrompt,
     /// The run that carries the card now.
     run_id: Option<String>,
+    /// That run carries it as the card of its own helper, which it was until the helper was moved.
+    was_the_runs: bool,
 }
 
 enum Step {
@@ -55,6 +71,8 @@ struct Steps {
 struct Runs {
     live: Arc<HostRunRegistry>,
     records: RunRecorders,
+    /// The runs whose own cards have a lifetime, which a helper's card does not share.
+    owed: OwedTurnRuns,
 }
 
 #[derive(Default)]
@@ -62,6 +80,9 @@ pub(super) struct BackgroundCards {
     /// Numbers the cards' own runs.
     own_runs: AtomicU64,
     cards: Mutex<HashMap<String, BackgroundCard>>,
+    /// The runs of helpers that a person moved to the background. Read and written while `pending` is
+    /// held, so that no card falls between the two kinds.
+    moved: Mutex<HashSet<String>>,
     /// One at a time and in order, though runs end and helpers ask on many threads.
     steps: Mutex<Steps>,
     runs: OnceLock<Runs>,
@@ -73,9 +94,11 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl DesktopAcpApprovals {
     /// Connects the run journals (once, at start): a run that ends lets go of its cards.
-    pub fn attach_runs(self: &Arc<Self>, live: &Arc<HostRunRegistry>, records: RunRecorders) {
-        if self.background.runs.set(Runs { live: Arc::clone(live), records }).is_err() {
-            return;
+    pub fn attach_runs(self: &Arc<Self>, live: &Arc<HostRunRegistry>, records: RunRecorders) -> OwedTurnRuns {
+        let owed = OwedTurnRuns::new();
+        let runs = Runs { live: Arc::clone(live), records, owed: owed.clone() };
+        if self.background.runs.set(runs).is_err() {
+            return owed;
         }
         let cards = Arc::downgrade(self);
         // The registry lives as long as the app.
@@ -86,9 +109,18 @@ impl DesktopAcpApprovals {
                     // told no.
                     cards.release_stream(&run.run_id);
                 }
-                cards.run_changed(run, removed || run.state.is_terminal());
+                if removed || run.state.is_terminal() {
+                    cards.move_cards(|card| card.run_id.as_deref() == Some(&run.run_id));
+                }
             }
         })));
+        owed
+    }
+
+    /// The chat has a new run that both journals and, for a phone's turn, its stream know: the cards
+    /// that wait in the chat move to it.
+    pub fn run_began(&self, chat_id: &str) {
+        self.move_cards(|card| card.chat_id == chat_id);
     }
 
     /// Whether the card belongs to a helper that works on when its chat's turn ends.
@@ -118,12 +150,59 @@ impl DesktopAcpApprovals {
         })
     }
 
+    /// Lets `asker` wait for the answer to `prompt`. Returns whether it is a background helper now.
+    pub(super) fn register_helper_card(
+        &self,
+        ui: &UiSender,
+        asker: CardAsker,
+        answer: oneshot::Sender<ApprovalDecision>,
+        prompt: &ApprovalPrompt,
+    ) -> bool {
+        let CardAsker { chat_id, stream_id, background, helper_run } = asker;
+        let mut pending = lock(&self.pending);
+        let background =
+            background || helper_run.as_ref().is_some_and(|run| lock(&self.background.moved).contains(run));
+        let helper =
+            helper_run.map(|helper_run| HelperCard { helper_run, ui: ui.clone(), chat_id, prompt: prompt.clone() });
+        pending.insert(prompt.approval_id.clone(), PendingCard { answer, stream_id, background, helper });
+        background
+    }
+
+    /// The helper is a background helper from now on: its open cards and later ones stay.
+    pub fn moved_to_background(&self, helper_run: &str) {
+        let mut moved = Vec::new();
+        {
+            let mut pending = lock(&self.pending);
+            lock(&self.background.moved).insert(helper_run.to_owned());
+            for card in pending.values_mut().filter(|card| !card.background) {
+                let Some(open) = card.helper.as_ref().filter(|open| open.helper_run == helper_run) else { continue };
+                card.background = true;
+                moved.push(open.prompt.approval_id.clone());
+                // Before anyone can answer it: an answered card would come back otherwise.
+                let shown_with = Some(card.stream_id.clone());
+                self.add_background_card(&open.ui, open.chat_id.clone(), open.prompt.clone(), shown_with);
+            }
+        }
+        for id in moved {
+            self.step(Step::Place(id));
+        }
+    }
+
     /// Shows a background helper's card wherever the person may answer it.
     pub(super) fn open_background_card(&self, ui: &UiSender, chat_id: String, prompt: ApprovalPrompt) {
         let id = prompt.approval_id.clone();
-        lock(&self.background.cards)
-            .insert(id.clone(), BackgroundCard { ui: ui.clone(), chat_id, prompt, run_id: None });
+        self.add_background_card(ui, chat_id, prompt, None);
         self.step(Step::Place(id));
+    }
+
+    fn add_background_card(&self, ui: &UiSender, chat_id: String, prompt: ApprovalPrompt, run_id: Option<String>) {
+        let id = prompt.approval_id.clone();
+        if let Some(runs) = self.background.runs.get() {
+            runs.owed.insert_helper_card(&id);
+        }
+        let was_the_runs = run_id.is_some();
+        lock(&self.background.cards)
+            .insert(id, BackgroundCard { ui: ui.clone(), chat_id, prompt, run_id, was_the_runs });
     }
 
     /// Takes the card away everywhere. `false` when it is no background helper's card.
@@ -135,16 +214,9 @@ impl DesktopAcpApprovals {
         known
     }
 
-    fn run_changed(&self, run: &HostRunSummary, ended: bool) {
-        if run.run_id.starts_with(CARD_RUN_PREFIX) {
-            return;
-        }
-        let moving: Vec<String> = lock(&self.background.cards)
-            .iter()
-            .filter(|(_, card)| card.chat_id == run.chat_id)
-            .filter(|(_, card)| (card.run_id.as_deref() == Some(run.run_id.as_str())) == ended)
-            .map(|(id, _)| id.clone())
-            .collect();
+    fn move_cards(&self, which: impl Fn(&BackgroundCard) -> bool) {
+        let moving: Vec<String> =
+            lock(&self.background.cards).iter().filter(|(_, card)| which(card)).map(|(id, _)| id.clone()).collect();
         for id in moving {
             self.step(Step::Place(id));
         }
@@ -188,14 +260,14 @@ impl DesktopAcpApprovals {
 
     /// Records the card with the chat's current run.
     fn place(&self, id: &str) {
-        let Some((ui, chat_id, prompt, before)) = lock(&self.background.cards)
-            .get(id)
-            .map(|card| (card.ui.clone(), card.chat_id.clone(), card.prompt.clone(), card.run_id.clone()))
-        else {
+        let Some((ui, chat_id, prompt, before, was_the_runs)) = lock(&self.background.cards).get_mut(id).map(|card| {
+            let was_the_runs = std::mem::take(&mut card.was_the_runs);
+            (card.ui.clone(), card.chat_id.clone(), card.prompt.clone(), card.run_id.clone(), was_the_runs)
+        }) else {
             return;
         };
         let live = self.live_run(&chat_id);
-        if before.is_some() && before == live {
+        if before.is_some() && before == live && !was_the_runs {
             return;
         }
         let run_id = live.clone().unwrap_or_else(|| {
@@ -251,6 +323,9 @@ impl DesktopAcpApprovals {
             });
         }
         self.end_card_run(card.run_id.as_deref());
+        if let Some(runs) = self.background.runs.get() {
+            runs.owed.remove_helper_card(id);
+        }
         tell(&card.ui, card.chat_id, BackgroundCardChange::Closed { approval_id: id.to_owned(), outcome });
     }
 

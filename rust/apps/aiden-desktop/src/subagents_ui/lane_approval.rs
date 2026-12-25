@@ -66,12 +66,13 @@ impl LaunchApprovals {
 }
 
 impl DesktopSupervisorHooks {
-    /// Whose cards these helpers' cards are.
-    pub(super) fn card_asker(&self) -> CardAsker {
+    /// Whose cards the cards of the helper `run_id` are.
+    pub(super) fn card_asker(&self, run_id: &str) -> CardAsker {
         CardAsker {
             chat_id: self.chat_id.clone(),
             stream_id: self.generation_id.clone(),
             background: self.execution == SubagentExecutionModeV2::Background,
+            helper_run: Some(run_id.to_owned()),
         }
     }
 

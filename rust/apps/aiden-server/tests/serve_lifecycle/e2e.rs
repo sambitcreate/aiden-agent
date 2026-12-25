@@ -1348,8 +1348,9 @@ async fn real_binary_durable_bot_without_shell_grant_cannot_call_run_command() {
             .find(|m| m["role"] == "tool")
             .expect("round 2 must contain tool refusal message");
         assert!(
-            round2_tool_msg["content"].as_str().unwrap_or("").contains("not granted"),
-            "expected not-granted refusal, got: {round2_tool_msg}"
+            // The turn has only the tools the person granted (`currentTools` in bot-durable.ts:405-420).
+            round2_tool_msg["content"].as_str().unwrap_or("").contains("Unknown tool"),
+            "expected a refusal, got: {round2_tool_msg}"
         );
     }
     let bot_ws = box_env.agent_dir.join("bots").join(&bot_id).join("workspace");

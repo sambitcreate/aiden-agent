@@ -1086,6 +1086,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         cx.system_contrast(),
         cx.render_tier(),
     );
+    crate::kernel_features::observe_full_screen(s, cx.is_full_screen());
     // The root's size is the window's: the shell, Settings, onboarding and the toaster lay
     // out at it (`App::set_viewport` applies a change on the next poll).
     if let Some([w, h]) = cx.layout_size("app") {

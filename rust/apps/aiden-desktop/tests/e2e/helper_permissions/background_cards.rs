@@ -85,7 +85,10 @@ fn a_background_helpers_card_stays_through_the_next_turn() {
     let fake = add_connector(&app, &["send_mail"]);
     let child = start_background(&mut app, &["first mail"], None);
     app.wait_until("the turn ends", |a| a.has_text_containing(DONE) && a.button("Stop generating").is_none());
-    app.wait_until("the card", |a| allow_button(a).is_some() && waiting_runs(a) == 1);
+    app.wait_until("the card", |a| {
+        assert!(!child.state().completed, "the helper did not wait: {:?}", child.state().results);
+        allow_button(a).is_some() && waiting_runs(a) == 1
+    });
     let prompt = "Helper permissions: one more question.";
     scenario(&app, prompt, Vec::new(), "Answered in between.");
     app.send_with_button(prompt);

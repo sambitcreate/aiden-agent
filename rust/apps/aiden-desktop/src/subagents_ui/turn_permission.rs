@@ -8,12 +8,14 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use aiden_approvals::approval_mode::{ApprovalMode, MacGrantClass, effective_approval_mode, workspace_approval_policy};
 use aiden_approvals::run_approval::{ApprovalCeiling, with_approval_ceiling};
 use aiden_chat_orchestration::child_chats::links::ChatLinkStore;
+use aiden_config::PortableConfigStores;
 use aiden_json::Value;
 use aiden_subagent_tools::file_mutation::workspace_write::WorkspacePermission;
 use aiden_subagents::capability_profile::inherited_subagent_read_tool_ceiling;
 
 use super::DesktopSubagentRuntime;
 use super::supervisor_bridge::workspace_permission_str;
+use crate::turns::tools::WorkspaceTools;
 
 /// The limits of the chats' turns.
 #[derive(Default)]
@@ -64,9 +66,16 @@ pub(crate) fn saved_permission(permission: &str) -> WorkspacePermission {
 }
 
 impl DesktopSubagentRuntime {
-    /// Connects the record of chats that other chats started.
-    pub fn attach_started_chats(&self, links: Arc<ChatLinkStore>) {
-        drop(self.turn_permissions.links.set(links));
+    /// Connects what helpers share with chats: the record of chats that other chats started, whose
+    /// limit binds their helpers, and the chats' web search.
+    pub fn attach_chats(
+        &self,
+        links: &Arc<ChatLinkStore>,
+        tools: &Arc<WorkspaceTools>,
+        stores: &Arc<PortableConfigStores>,
+    ) {
+        drop(self.turn_permissions.links.set(Arc::clone(links)));
+        self.subagent_tools.follow_web_search(tools, stores);
     }
 
     /// Notes what the turn now starting in `chat_id` may do. A lead that allows more while the turn

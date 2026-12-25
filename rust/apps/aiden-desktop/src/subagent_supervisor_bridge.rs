@@ -614,6 +614,8 @@ impl DesktopSupervisorHooks {
         let child_id = input.identity.child_id.clone();
 
         let current = self.live_authorities();
+        // A helper's own helper goes to the background with it.
+        let asker = self.card_asker(auth.parent_run_id.as_ref().unwrap_or(&input.identity.run_id));
         // Every tool that reaches outside asks this before each call.
         let grant = ChildGrant::new(auth.clone(), current, input.consume_network_operation.clone());
 
@@ -621,7 +623,7 @@ impl DesktopSupervisorHooks {
         if auth.capabilities.workspace_write
             && let Some(ref ws) = ws
         {
-            let approval = tools.write_approval_callback(self.card_asker());
+            let approval = tools.write_approval_callback(asker.clone());
             let approval = self.lane_approval(&input.identity.run_id, approval, |d| Some(d.summary.clone()));
             // TS `preGrantedRunGrant: entry.runGrants.writeRunGrant` (background launches).
             let pre_granted =
@@ -644,7 +646,7 @@ impl DesktopSupervisorHooks {
         if auth.capabilities.shell
             && let Some(ref ws) = ws
         {
-            let approval = tools.shell_approval_callback(self.card_asker());
+            let approval = tools.shell_approval_callback(asker.clone());
             let approval = self.lane_approval(&input.identity.run_id, approval, |d| Some(d.summary.clone()));
             // TS `sharedShellGrant`: an implementer's shell approval also covers its acceptance
             // verify command (the host verifier holds the same grant).
@@ -728,7 +730,7 @@ impl DesktopSupervisorHooks {
         let outbound: Option<Arc<SubagentOutboundApprovalBrokerV2>> = if outbound_bindings.is_empty() {
             None
         } else {
-            let approval = tools.outbound_approval_callback(self.card_asker(), web.clone());
+            let approval = tools.outbound_approval_callback(asker.clone(), web.clone());
             let approval = self.lane_approval(&input.identity.run_id, approval, |d| Some(d.summary.clone()));
             let request: aiden_subagents::outbound_approval_v2::RequestOutboundApprovalFn =
                 Arc::new(move |prompt, cancel, owner| approval(prompt, cancel.unwrap_or_default(), owner));
@@ -791,7 +793,7 @@ impl DesktopSupervisorHooks {
                 .any(|s| s.tools.iter().any(|t| matches!(t, SubagentMcpToolScopeV2::Mutating { .. })));
             let mutation_broker: Option<Arc<SubagentMcpMutationBrokerV2>> = has_mutations
                 .then(|| {
-                    let approval = tools.mcp_mutation_approval_callback(self.card_asker());
+                    let approval = tools.mcp_mutation_approval_callback(asker.clone());
                     let approval = self.lane_approval(&input.identity.run_id, approval, |d| Some(d.summary.clone()));
                     tools
                         .create_mcp_mutation_broker(
@@ -958,7 +960,7 @@ impl DesktopSupervisorHooks {
         {
             // A Stop revokes the run's grant, so a verify command approved afterwards never runs.
             let current = self.live_authorities();
-            let approval = tools.shell_approval_callback(self.card_asker());
+            let approval = tools.shell_approval_callback(self.card_asker(run_id));
             let approval = self.lane_approval(run_id, approval, |d| Some(d.summary.clone()));
             let parent = Some(lower(ws.permission, self.parent_permission));
             // Read when the command runs: the helper mints its grant with its first command.

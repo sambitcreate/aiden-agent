@@ -376,7 +376,7 @@ impl DesktopSubagentCore {
 
     /// Runs an async future on the attached runtime or a short-lived current-thread runtime when
     /// invoked synchronously (e.g. from UI chat deletion or headless tests).
-    fn block_on<F, T>(&self, fut: F) -> Result<T, String>
+    pub(crate) fn block_on<F, T>(&self, fut: F) -> Result<T, String>
     where
         F: std::future::Future<Output = T> + Send,
         T: Send,
