@@ -1,6 +1,6 @@
 //! port-of: tests/e2e/bot-computer-tab.spec.ts
 //! Settings → Devices & Bots → Bot computers, and the Bot panel's Computer section, in the real app
-//! over [`crate::linux_computer_fakes`].
+//! over [`fakes`].
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 #![allow(clippy::disallowed_methods, reason = "how long a press holds the window is real time")]
@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use aiden_bot_computers::shared::{
     BOT_COMPUTER_SET_UP_OFF, BotComputerKind, BotComputerSetupState, BotComputerUnsupportedReason, BotComputersStatus,
 };
-use aiden_bot_computers::types::BOT_COMPUTER_LINUX_MIGRATION_BOT_NOTE;
+use aiden_bot_computers::types::{BOT_COMPUTER_LINUX_MIGRATION_BOT_NOTE, BotComputerStartReason};
 use aiden_bot_computers::vm_names::{BOT_COMPUTER_BASE_VM, BOT_COMPUTER_SHARED_VM, bot_computer_vm_name};
 use aiden_bots::application_service::CreateBotApplicationInput;
 use aiden_bots::settings_changes::{BotSettingsChangeContext, BotSettingsChangeDecision, BotSettingsChangeStatus};
@@ -27,7 +27,10 @@ use aiden_feature_settings::bot_computers::{
 use aiden_settings_core::SettingsSection;
 use serde_json::json;
 
-use crate::linux_computer_fakes::{Computers, IMAGE_BYTES, World};
+pub(crate) mod fakes;
+mod turns;
+
+use fakes::{Computers, IMAGE_BYTES, World, electron_state};
 
 const BOT_ID: &str = "bot-planner";
 
@@ -40,6 +43,14 @@ fn mac_app() -> AppHarness {
 
 fn open_page(app: &mut AppHarness) {
     crate::open_settings_section(app, SettingsSection::BotComputers);
+}
+
+/// Clicks `key` on a page that is longer than the window.
+pub(crate) fn click_down_the_page(app: &mut AppHarness, key: &'static str) {
+    app.h.update(move |_, tx| tx.scroll_into_view(key));
+    app.pump();
+    app.h.settle();
+    app.click_key(key);
 }
 
 fn status(app: &AppHarness) -> BotComputersStatus {
@@ -86,10 +97,10 @@ fn settings_offers_linux_sizes_and_choices_and_only_set_up_downloads() {
     assert!(app.button("Set up element control").is_none());
 
     app.click_role("combobox", "Default for new Bots");
-    app.click_role("option", "New computer for each Bot");
+    app.click_role("menuitemradio", "New computer for each Bot");
     app.wait_until("the new default", |a| a.has_text_containing("New computer for each Bot"));
     app.click_role("combobox", "Computers running at once");
-    app.click_role("option", "4 computers");
+    app.click_role("menuitemradio", "4 computers");
     app.wait_until("the new limit", |a| status(a).settings.max_running == 4);
     computers.calls.assert_untouched("looking and choosing");
 
@@ -118,7 +129,7 @@ fn a_named_computer_is_made_in_settings_and_remove_everything_empties_the_page()
     assert_eq!(status(&app).vms[0].kind, BotComputerKind::Dedicated);
     assert_eq!(computers.calls.lume("run").len(), started, "making one doesn't start it");
 
-    app.click_key(REMOVE_EVERYTHING_KEY);
+    click_down_the_page(&mut app, REMOVE_EVERYTHING_KEY);
     app.wait_until("the question", |a| a.h.by_key(REMOVE_CONFIRM_KEY).is_some());
     app.click_key(REMOVE_CONFIRM_KEY);
     app.wait_until("Set up again", |a| a.h.by_key(SET_UP_KEY).is_some());
@@ -182,13 +193,14 @@ fn a_bot_given_a_computer_joins_the_shared_one() {
     set_up(&mut app);
     let started = computers.calls.lume("run").len();
 
+    app.click_button("Back to app");
     app.click_role("button", "Bots");
     app.wait_until("Planner", |a| a.button("Planner").is_some());
     app.click_button("Planner");
     app.wait_until("Planner's chat", |a| a.role("textbox", "Message Planner").is_some());
     app.click_button("Planner settings");
     app.wait_until("Give a computer", |a| a.h.by_key(GIVE_KEY).is_some());
-    app.click_key(GIVE_KEY);
+    click_down_the_page(&mut app, GIVE_KEY);
     app.wait_until("Planner's computer", |a| status(a).computers.iter().any(|computer| computer.bot_id == BOT_ID));
 
     let shared = status(&app).vms.remove(0);
@@ -232,6 +244,38 @@ fn the_shipped_app_offers_no_set_up_and_downloads_nothing() {
     }
     let root = app.paths().user_data.join("bot-computers");
     assert!(!root.join("restore-images").exists() && !root.join("vms").exists(), "nothing was made in {root:?}");
+    service.shutdown();
+}
+
+/// A profile that Electron set up, opened by the app as it ships: the Bot keeps its computer in the
+/// list, and nothing starts it. (With no `vms` folder it never looks for Lume.)
+#[test]
+fn the_shipped_app_starts_no_computer_that_electron_set_up() {
+    let mut app = mac_app().relaunch_with(|profile| {
+        let root = profile.paths.user_data.join("bot-computers");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("state.json"), electron_state().to_string()).unwrap();
+    });
+    let service = Arc::clone(&app.state().services.bot_computers);
+    let off = only_set_up_is_off(&app);
+    assert_eq!((service.bot_has_computer(BOT_ID), service.base_ready()), (true, false));
+    let tools = service.tool_services();
+    let refused = service
+        .handle()
+        .unwrap()
+        .block_on(async move { tools.host.ensure_running(BOT_ID, BotComputerStartReason::Tool, None, None).await })
+        .err()
+        .expect("no start");
+    if off {
+        assert_eq!(refused.message, BOT_COMPUTER_SET_UP_OFF);
+        open_page(&mut app);
+        app.wait_until("Remove everything alone", |a| {
+            a.h.by_key(REMOVE_EVERYTHING_KEY).is_some() && a.h.by_key(NEW_COMPUTER_KEY).is_none()
+        });
+    }
+    let kept = std::fs::read_to_string(app.paths().user_data.join("bot-computers/state.json")).unwrap();
+    let (kept, saved): (serde_json::Value, _) = (serde_json::from_str(&kept).unwrap(), electron_state());
+    assert_eq!((&kept["vms"], &kept["assignments"]), (&saved["vms"], &saved["assignments"]));
     service.shutdown();
 }
 

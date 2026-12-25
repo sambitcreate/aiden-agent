@@ -73,9 +73,9 @@ pub enum BotComputerUnsupportedReason {
     SetUpOff,
 }
 
-/// Shown wherever Set up would otherwise be offered while it is turned off.
+/// Shown wherever Set up would otherwise be offered, and why a computer set up earlier stays off.
 pub const BOT_COMPUTER_SET_UP_OFF: &str =
-    "Bot computers are moving to Linux. This version of Aiden can't set them up yet, so it downloads nothing.";
+    "Bot computers are moving to Linux. This version of Aiden can't set up or start one yet, so it downloads nothing.";
 
 /// Setup state machine (`BotComputerSetupState`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

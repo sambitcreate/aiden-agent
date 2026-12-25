@@ -22,7 +22,6 @@ use crate::child_chats::DesktopChildChats;
 use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, SpecTool, ToolFailure, ToolUpdates};
 use aiden_approvals::model_complete::{ApprovalJudgeRuntime, JudgeStreams};
-use aiden_bot_computers::computer_tool::BotComputerToolState;
 use aiden_bot_routine_events::own_writes::bot_own_writes;
 use aiden_bot_runtime::bot_access_request_tool::{
     BotAccessRequestToolDeps, access_requests_fn, bot_access_request_candidate,
@@ -3293,11 +3292,11 @@ impl DesktopBotToolSources {
         let roots = self.ctx.profile_dir.clone();
         Ok(Arc::new(BotPlanAuthority::new(BotPlanAuthorityDeps {
             admit: Arc::new(move |bot_id| plan_admission(admit_ctx.admit(bot_id).map_err(PlanError::new)?)),
-            facts: Arc::new(move |_bot_id, admission| {
+            facts: Arc::new(move |bot_id, admission| {
                 let authority = runtime_authority_of(admission)?;
                 let locations = bot_file_locations(&authority, &facts_ctx.profile_dir).map_err(PlanError::new)?;
-                let has_computer =
-                    facts_ctx.bot_computers.supported() && Self::has_other_capability(&authority, "computer");
+                let has_computer = Self::has_other_capability(&authority, "computer")
+                    && facts_ctx.bot_computers.bot_has_computer(bot_id);
                 Ok(plans::BotToolFacts::new(
                     admission.authority.clone(),
                     facts_ctx.supports_images(&authority),
@@ -4018,7 +4017,8 @@ impl BotToolAssemblySources for DesktopBotToolSources {
         let authority = admission.authority().clone();
         let admission_authority = authority.clone();
         let file_locations = bot_file_locations(&authority, &self.ctx.profile_dir)?.len();
-        let has_computer = self.ctx.bot_computers.supported() && Self::has_other_capability(&authority, "computer");
+        let has_computer =
+            Self::has_other_capability(&authority, "computer") && self.ctx.bot_computers.bot_has_computer(bot_id);
         let catalog_ctx = self.ctx.clone();
         let catalog_bot = bot_id.to_owned();
         let catalog_authority = authority.clone();
@@ -4298,6 +4298,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
         // 5. Bot Computer tools (`computer`, `computer_shell`).
         if has_computer {
             let services_factory = self.ctx.bot_computers.tool_services();
+            let tool_state = self.ctx.bot_computers.tool_state();
             let name_for_comp = bot_name.clone();
             if let Ok(comp_candidates) = bot_computer_candidates(
                 bot_id,
@@ -4309,7 +4310,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                     routine: false,
                     unattended: false,
                     computers: Arc::new(move || services_factory.clone()),
-                    state: Arc::new(BotComputerToolState::new),
+                    state: Arc::new(move |_| Arc::clone(&tool_state)),
                     bot_name: Arc::new(move |_| {
                         let n = name_for_comp.clone();
                         Box::pin(async move { n })

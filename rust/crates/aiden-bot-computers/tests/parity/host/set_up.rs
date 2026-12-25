@@ -540,19 +540,66 @@ async fn set_up_turned_off_offers_downloads_and_builds_nothing() {
     .await;
 }
 
-/// rust-only: turning Set up off leaves a base that already exists, and its computers, working
+/// rust-only: while Set up is off, computers that Electron set up stay off on every path that starts,
+/// makes or changes one, what Electron saved stays as it was, and Remove everything still works
 #[tokio::test]
-async fn set_up_turned_off_keeps_an_existing_base_and_its_computers() {
-    with_host(Overrides::default(), |context| async move {
-        set_up(&context).await;
-        let downloads = context.fetches().len();
-        let host = context.relaunch_with(|overrides| overrides.set_up_off = true);
-        assert!(host.base_ready().await);
-        host.give("ada").await.unwrap();
-        host.ensure_running("ada", BotComputerStartReason::Tool, None).await.unwrap();
-        assert_eq!(host.update_base().await.unwrap_err().message, BOT_COMPUTER_SET_UP_OFF);
+async fn with_set_up_off_no_computer_electron_set_up_starts() {
+    with_host(Overrides { set_up_off: true, ..Default::default() }, |context| async move {
+        // Written by main's store.ts (f50cd3847e), with the element driver this build would use.
+        let saved = include_str!("../../fixtures/electron-linux-state.json").replace("0.38.0", CUA_DRIVER_VERSION);
+        let state: Value = serde_json::from_str(&saved).unwrap();
+        context.save(&state);
+        let vm_name = |id: &str| state["vms"][id]["vmName"].as_str().unwrap().to_owned();
+        let vms = [BOT_COMPUTER_BASE_VM.to_owned(), vm_name("shared"), vm_name("vm-research")];
+        for name in &vms {
+            context.leave_vm(name, "linux");
+        }
+        let host = &context.host;
+        host.reconcile().await.unwrap();
+
+        let off = BotComputerSetupState::Unsupported { reason: BotComputerUnsupportedReason::SetUpOff };
+        let status = host.status().await.unwrap();
+        assert_eq!((status.setup, status.vms.len(), status.computers.len()), (off, 2, 2));
+        assert!(!host.base_ready().await, "no Bot is offered a computer");
+
+        let (shared, own) = ("bot-planner", "bot-grocer");
+        let mut refused = Vec::new();
+        for bot_id in [shared, own] {
+            use BotComputerStartReason::{Routine, Tool, Viewer};
+            for reason in [Tool, Routine, Viewer] {
+                refused.push(host.ensure_running(bot_id, reason, None).await.map(drop));
+            }
+            refused.push(host.run_guest_command(bot_id, "ls", 1_000, 1_000, None).await.map(drop));
+            refused.push(host.give(bot_id).await.map(drop));
+            refused.push(host.reset(bot_id, true).await.map(drop));
+            refused.push(host.assign_computer(bot_id, BotComputerAssignTarget::New { name: None }).await.map(drop));
+        }
+        refused.push(host.assign_computer(own, BotComputerAssignTarget::Shared).await.map(drop));
+        refused.push(host.give("a-new-bot").await.map(drop));
+        refused.push(host.create_computer(Some("Another")).await.map(drop));
+        refused.push(host.reset_computer("vm-research", true).await.map(drop));
+        refused.push(host.set_up().await);
+        refused.push(host.update_base().await);
+        for (at, refused) in refused.into_iter().enumerate() {
+            let refused = refused.expect_err("a refusal");
+            assert_eq!(
+                (refused.code, refused.message.as_str()),
+                (BotComputerErrorCode::Unsupported, BOT_COMPUTER_SET_UP_OFF),
+                "step {at}"
+            );
+        }
+        let driver = host.guest_driver(shared).await.expect("the driver Electron installed");
+        assert!(driver.create_host(CancellationToken::new()).await.is_err());
+
+        assert!(context.ops().iter().all(|op| op == "ls"), "nothing was made or started: {:?}", context.ops());
+        assert!(context.ssh_calls().is_empty() && context.fetches().is_empty());
+        assert_eq!(context.saved(), state);
+
         host.remove_everything().await.unwrap();
-        assert_eq!(context.fetches().len(), downloads);
+        assert!(context.vm_names().is_empty(), "{:?}", context.vm_names());
+        let left = host.status().await.unwrap();
+        assert!(left.vms.is_empty() && left.computers.is_empty());
+        assert!(!context.ops().iter().any(|op| op == "run"));
     })
     .await;
 }

@@ -1,9 +1,10 @@
 //! port-of: renderer/components/settings/bot-computers-settings.test.tsx
 
 use aiden_bot_computers::shared::{
-    BotComputerController, BotComputerDefaultMode, BotComputerKind, BotComputerRunState, BotComputerSetupState,
-    BotComputerStatus, BotComputerUnsupportedReason, BotComputerVmStatus, BotComputersMigrationNotice,
-    BotComputersRequirements, BotComputersSettings, BotComputersSettingsPatch, BotComputersStatus,
+    BOT_COMPUTER_SET_UP_OFF, BotComputerController, BotComputerDefaultMode, BotComputerKind, BotComputerRunState,
+    BotComputerSetupState, BotComputerStatus, BotComputerUnsupportedReason, BotComputerVmStatus,
+    BotComputersMigrationNotice, BotComputersRequirements, BotComputersSettings, BotComputersSettingsPatch,
+    BotComputersStatus,
 };
 use aiden_feature_settings::bot_computers::{
     ANNOUNCEMENT_KEY, BotComputersChange, CANCEL_KEY, CREATE_DIALOG_KEY, CREATE_NAME_KEY, DELETE_DIALOG_KEY,
@@ -272,6 +273,30 @@ fn a_mac_older_than_macos_14_says_why_and_offers_nothing() {
     assert!(has_text(&h, "Bot computers need macOS 14 or later on this Mac."));
     assert!(h.by_key(SET_UP_KEY).is_none());
     assert!(h.by_role("combobox", "Computers running at once").is_none());
+}
+
+/// rust-only: with Set up off, computers an earlier Aiden set up can only be removed, and the
+/// question says there is no way back yet
+#[test]
+fn with_set_up_off_what_is_stored_can_only_be_removed() {
+    let off = BotComputerSetupState::Unsupported { reason: BotComputerUnsupportedReason::SetUpOff };
+    let mut stored = status(off.clone());
+    stored.disk_used_bytes = 9_000_000_000;
+    stored.vms = vec![vm("vm-1", "Research Linux", BotComputerRunState::Stopped)];
+    let mut h = mount(stored);
+    assert!(has_text(&h, BOT_COMPUTER_SET_UP_OFF));
+    for key in [SET_UP_KEY, UPDATE_BASE_KEY, NEW_COMPUTER_KEY] {
+        assert!(h.by_key(key).is_none(), "{key}");
+    }
+    h.click(REMOVE_EVERYTHING_KEY);
+    h.settle();
+    assert!(has_text(&h, "This version of Aiden can't set up new ones yet."));
+    h.click(REMOVE_CONFIRM_KEY);
+    h.settle();
+    assert_eq!(h.state().bot_computers_changes, [BotComputersChange::RemoveEverything]);
+    set_status(&mut h, status(off));
+    finish(&mut h, Ok(()));
+    assert!(h.by_key(REMOVE_EVERYTHING_KEY).is_none(), "nothing is left to remove");
 }
 
 /// ts: without the Bot computers capability the page asks main for nothing

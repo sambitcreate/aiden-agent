@@ -12,10 +12,10 @@ use std::rc::Rc;
 
 use aiden_bot_computers::shared::{
     BOT_COMPUTER_IDLE_STOP_CHOICES, BotComputerDefaultMode, BotComputerKind, BotComputerRunState,
-    BotComputerSetupState, BotComputerVmStatus, BotComputersRequirements, BotComputersSettingsPatch,
-    BotComputersStatus, approximate_bot_computer_bytes, bot_computer_max_running_choices, bot_computer_setup_busy,
-    bot_computer_setup_percent, bot_computer_setup_summary, bot_computers_migration_notice_text,
-    format_bot_computer_bytes,
+    BotComputerSetupState, BotComputerUnsupportedReason, BotComputerVmStatus, BotComputersRequirements,
+    BotComputersSettingsPatch, BotComputersStatus, approximate_bot_computer_bytes, bot_computer_max_running_choices,
+    bot_computer_setup_busy, bot_computer_setup_percent, bot_computer_setup_summary,
+    bot_computers_migration_notice_text, format_bot_computer_bytes,
 };
 use aiden_icons::lucide;
 use aiden_shared::js;
@@ -855,12 +855,19 @@ fn running_group<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
     group
 }
 
+fn set_up_off(status: &BotComputersStatus) -> bool {
+    status.setup == BotComputerSetupState::Unsupported { reason: BotComputerUnsupportedReason::SetUpOff }
+}
+
+fn something_stored(status: &BotComputersStatus) -> bool {
+    status.disk_used_bytes > 0 || !status.vms.is_empty() || !status.computers.is_empty()
+}
+
 fn storage_group<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatus, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
-    let has_anything = !matches!(status.setup, BotComputerSetupState::NotSetUp)
-        || status.disk_used_bytes > 0
-        || !status.vms.is_empty()
-        || !status.computers.is_empty();
+    let has_anything =
+        !matches!(status.setup, BotComputerSetupState::NotSetUp | BotComputerSetupState::Unsupported { .. })
+            || something_stored(status);
     let count = if status.vms.is_empty() { status.computers.len() } else { status.vms.len() };
     let description = match count {
         0 => "The base computer and any download in progress.".to_owned(),
@@ -1096,10 +1103,16 @@ fn dialogs<H: SettingsHost + 'static>(
     let page = ui(host);
     let mut open = Vec::new();
     if page.confirm_remove.open {
+        // There is no way back while Set up is off, so say so.
+        let description = if set_up_off(status) {
+            "Aiden stops and deletes every Bot's computer, the base computer, the Linux download and the keys it uses to reach them. Files in each Bot's Computer folder stay. This version of Aiden can't set up new ones yet."
+        } else {
+            "Aiden stops and deletes every Bot's computer, the base computer, the Linux download and the keys it uses to reach them. Files in each Bot's Computer folder stay. To use Bot computers again, choose Set up and download Debian Linux again."
+        };
         let ask = Confirm {
             key: REMOVE_DIALOG_KEY,
             title: "Remove every Bot computer?",
-            description: "Aiden stops and deletes every Bot's computer, the base computer, the Linux download and the keys it uses to reach them. Files in each Bot's Computer folder stay. To use Bot computers again, choose Set up and download Debian Linux again.",
+            description,
             confirm: "Remove everything",
             cancel: close_remove,
             accept: confirm_remove,
@@ -1196,7 +1209,11 @@ fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
         page = page.child(computers_group(host, status, &names, look));
     }
     if supported {
-        page = page.child(running_group(host, status, look)).child(storage_group(host, status, look));
+        page = page.child(running_group(host, status, look));
+    }
+    // What an earlier Aiden set up can still be removed while Set up is off.
+    if supported || (set_up_off(status) && something_stored(status)) {
+        page = page.child(storage_group(host, status, look));
     }
     page.children(dialogs(host, status, &names, look))
 }

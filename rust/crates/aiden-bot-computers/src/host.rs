@@ -459,9 +459,14 @@ impl BotComputerHostService {
         error(BotComputerErrorCode::NoComputer, format!("{} doesn't have a computer yet.", self.name(bot_id).await))
     }
 
+    /// Refuse to make, change or start a computer: where none can run, and while `set_up_off`. Every
+    /// start passes here, so computers that an earlier Aiden set up stay off too.
     fn ensure_supported(&self) -> Result<(), BotComputerError> {
         let support = (self.deps.support)();
         if support.ok {
+            if self.deps.set_up_off {
+                return Err(error(BotComputerErrorCode::Unsupported, BOT_COMPUTER_SET_UP_OFF));
+            }
             return Ok(());
         }
         Err(error(
@@ -476,8 +481,7 @@ impl BotComputerHostService {
     /// Refuse a clone while there is no base, or while Set up or Update base is making one.
     fn ensure_base(&self, state: &BotComputersState) -> Result<(), BotComputerError> {
         if !status::ready(state) {
-            let why = if self.deps.set_up_off { BOT_COMPUTER_SET_UP_OFF } else { NOT_SET_UP };
-            return Err(error(BotComputerErrorCode::NotSetUp, why));
+            return Err(error(BotComputerErrorCode::NotSetUp, NOT_SET_UP));
         }
         if self.inner.lock().unwrap().setup_task.is_some() {
             return Err(error(BotComputerErrorCode::Busy, BASE_BUSY));

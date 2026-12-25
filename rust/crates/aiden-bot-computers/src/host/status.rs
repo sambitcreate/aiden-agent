@@ -77,6 +77,9 @@ impl BotComputerHostService {
                 reason: support.reason.unwrap_or(BotComputerUnsupportedReason::Platform),
             };
         }
+        if self.deps.set_up_off {
+            return BotComputerSetupState::Unsupported { reason: BotComputerUnsupportedReason::SetUpOff };
+        }
         if let Some(setup) = self.inner.lock().unwrap().setup_state.clone() {
             return setup;
         }
@@ -87,9 +90,6 @@ impl BotComputerHostService {
                 base_build,
                 element_control: None,
             },
-            None if self.deps.set_up_off => {
-                BotComputerSetupState::Unsupported { reason: BotComputerUnsupportedReason::SetUpOff }
-            }
             None => BotComputerSetupState::NotSetUp,
         }
     }
@@ -197,7 +197,7 @@ impl BotComputerHostService {
     }
 
     pub async fn base_ready(&self) -> bool {
-        (self.deps.support)().ok && self.read_state().await.is_ok_and(|state| ready(&state))
+        self.ensure_supported().is_ok() && self.read_state().await.is_ok_and(|state| ready(&state))
     }
 
     /// One Bot's computer, if it has one.

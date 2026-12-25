@@ -74,6 +74,7 @@ use serde_json::{Value, json};
 
 use super::file_access::approved_location_inventory;
 use super::tools::BotHostEnv;
+use crate::bot_computers::DesktopBotComputers;
 use crate::turns::generation::{PiRuntime, ProviderBook};
 
 fn message(error: impl ToString) -> CapabilityError {
@@ -138,6 +139,7 @@ pub struct DesktopBotCatalogDeps {
     pub host_env: Arc<OnceLock<BotHostEnv>>,
     pub clock: Arc<dyn Clock>,
     pub env: EnvSnapshot,
+    pub bot_computers: Arc<DesktopBotComputers>,
 }
 
 /// The Bot capability catalog of this computer.
@@ -410,6 +412,7 @@ impl DesktopBotCatalog {
             host_env,
             clock,
             env,
+            bot_computers,
         } = deps;
         let user_data = service_dir.parent().map_or_else(|| service_dir.clone(), Path::to_path_buf);
         let key_store = Arc::new(BotCapabilityOpaqueKeyStore::at(service_dir));
@@ -712,6 +715,7 @@ impl DesktopBotCatalog {
                 };
                 Ok(allowed)
             })),
+            bot_computers_ready: Some(Arc::new(move || Ok(bot_computers.base_ready()))),
             ..BotCapabilityInventoryPortDeps::default()
         });
         let hooks = BotCatalogMainHooks {

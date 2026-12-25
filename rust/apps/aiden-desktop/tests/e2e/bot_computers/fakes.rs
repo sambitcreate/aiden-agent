@@ -32,6 +32,17 @@ fn debian_image() -> Vec<u8> {
     b"fake Debian disk image for the e2e test\n".repeat(64)
 }
 
+/// A command only the guest can answer, and its answer.
+pub(crate) const GUEST_COMMAND: &str = "cat /etc/debian_version";
+pub(crate) const GUEST_ANSWER: &str = "13.2 inside the guest";
+
+/// `state.json` as Electron's own `store.ts` writes it after Set up: a ready base, `bot-planner` on
+/// the shared computer and `bot-grocer` on one of its own.
+pub(crate) fn electron_state() -> Value {
+    let saved = include_str!("../../../../../crates/aiden-bot-computers/tests/fixtures/electron-linux-state.json");
+    serde_json::from_str(saved).unwrap()
+}
+
 /// What the app did to the outside world.
 #[derive(Default)]
 pub(crate) struct Calls {
@@ -62,11 +73,13 @@ pub(crate) struct World {
     /// Half the image arrives, then nothing until Cancel.
     pub(crate) download_stalls: bool,
     pub(crate) free_memory: u64,
+    /// As the app ships: no Set up, and no computer starts.
+    pub(crate) set_up_off: bool,
 }
 
 impl Default for World {
     fn default() -> Self {
-        Self { download_stalls: false, free_memory: 64 * GIB }
+        Self { download_stalls: false, free_memory: 64 * GIB, set_up_off: false }
     }
 }
 
@@ -96,6 +109,7 @@ impl Computers {
             lume_resolver: Arc::new(FakeResolver(Arc::clone(&calls))),
             lume_runner: Arc::clone(&lume) as _,
             support: Arc::new(HostSupport::supported),
+            set_up_off: world.set_up_off,
             secrets: Arc::new(MemorySecrets::default()),
             resources: Arc::new(FakeProbe { calls: Arc::clone(&calls), free_memory: world.free_memory }),
             fetcher: Some(Arc::new(FakeFetcher { calls: Arc::clone(&calls), stalls: world.download_stalls })),
@@ -394,7 +408,11 @@ impl ProcessRunner for FakeSsh {
         } else if command.ends_with("ssh-keyscan") {
             stdout = format!("{} {HOST_KEY}\n", args.last().unwrap());
         } else {
-            self.answer_folder_probe(args.last().map_or("", String::as_str));
+            let script = args.last().map_or("", String::as_str);
+            self.answer_folder_probe(script);
+            if script.contains(GUEST_COMMAND) {
+                stdout = format!("{GUEST_ANSWER}\n");
+            }
         }
         Ok(BoundedProcessResult {
             exit_code: Some(0),

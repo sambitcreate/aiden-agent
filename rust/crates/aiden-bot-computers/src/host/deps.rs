@@ -343,7 +343,9 @@ pub struct BotComputerHostDependencies {
     pub lume_resolver: Arc<dyn LumeResolver>,
     pub lume_runner: Arc<dyn LumeRunner>,
     pub support: Arc<dyn Fn() -> HostSupport + Send + Sync>,
-    /// Refuse Set up and Update base, so nothing is downloaded or built. What exists keeps working.
+    /// Refuse Set up and Update base, so nothing is downloaded or built, and refuse to make, change or
+    /// start a computer, so one that an earlier Aiden set up stays off. Status, stopping, deleting and
+    /// Remove everything keep working, and what is saved stays as it is.
     pub set_up_off: bool,
     pub bot_computer_dir: Arc<dyn BotComputerDirProvider>,
     pub bot_name: Option<Arc<dyn BotNameProvider>>,

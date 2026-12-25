@@ -130,7 +130,7 @@ use aiden_bots::routine_models::{
 use aiden_bots::rules::prompt::render_bot_rules_section;
 use aiden_bots::rules::store::{BotRuleStore, BotRuleStoreOptions};
 use aiden_bots::runtime_authority::BotRuntimeAuthorityResolver;
-use aiden_bots::runtime_inventory_lease::BotRuntimeInventoryLeaseRegistry;
+use aiden_bots::runtime_inventory_lease::{BotRuntimeInventoryLeaseRegistry, BotRuntimeInventoryMutation};
 use aiden_bots::scheduled_routines::ScheduleStore as BotScheduleStore;
 use aiden_bots::system_prompt::with_bot_persona;
 use aiden_browser::engine::BrowserService;
@@ -160,7 +160,7 @@ use super::tools::{
     BotHostEnv, BotStateChanges, DesktopBannerRecord, DesktopBannerSink, DesktopBotServices, DesktopBotToolContext,
     DesktopBotToolSources,
 };
-use crate::bot_computers::DesktopBotComputers;
+use crate::bot_computers::{BotRuntimeHooks, DesktopBotComputers};
 use crate::quit::LateSlot;
 use crate::remote_access::DesktopRemoteHost;
 use crate::turns::generation::{PiRuntime, ProviderBook};
@@ -489,9 +489,7 @@ fn bot_delete_effects(deps: BotDeleteDeps) -> Vec<BotDeleteEffect> {
             deps.issues.forget_bot(&bot_id)?;
             deps.allow_list.forget_bot(&bot_id).await.map_err(|e| e.to_string())?;
             deps.rule_store.forget_bot(&bot_id).map_err(|e| e.to_string())?;
-            if deps.bot_computers.supported() {
-                deps.bot_computers.host().delete_for_bot(&bot_id).await.map_err(|e| e.message)?;
-            }
+            deps.bot_computers.forget_bot(&bot_id).await?;
             deps.connection_dismissals.forget_bot(&bot_id).map_err(|e| e.to_string())?;
             deps.routine_models.forget_bot(&bot_id)?;
             // The workspaces it could start chats in, and the chats it started, which stop and stay.
@@ -985,6 +983,7 @@ impl DesktopBotRuntime {
         let models = create_bot_runtime_models();
         let model_stream = Arc::new(DesktopBotModelStream::new(Arc::clone(&pi_runtime)));
         let inventory_leases = Arc::new(BotRuntimeInventoryLeaseRegistry::new());
+        let leases_for_computers = Arc::clone(&inventory_leases);
         let host_env: Arc<OnceLock<BotHostEnv>> = Arc::default();
         let catalog = DesktopBotCatalog::new(DesktopBotCatalogDeps {
             service_dir: service_dir.clone(),
@@ -1000,6 +999,7 @@ impl DesktopBotRuntime {
             host_env: Arc::clone(&host_env),
             clock: Arc::clone(&clock),
             env: env.clone(),
+            bot_computers: Arc::clone(&bot_computers),
         });
 
         let models_for_delete = models.clone();
@@ -1727,8 +1727,14 @@ impl DesktopBotRuntime {
         drop(execution_peers.set(Arc::downgrade(&runtime)));
         runtime.services.set_banner_sink(Some(Arc::new(DesktopBotBannerSink { env: env.clone() })));
         runtime.services.set_peer_host(Some(super::peer_tool_host::peer_tool_host(&runtime)));
-        let notes = super::computers::MemoryMigrationNotes(Arc::clone(&runtime.memory));
-        runtime.bot_computers.reconcile(Arc::new(notes));
+        let bots = Arc::clone(&runtime.bot_store);
+        runtime.bot_computers.reconcile(BotRuntimeHooks {
+            inventory_changed: Arc::new(move || {
+                leases_for_computers.invalidate(BotRuntimeInventoryMutation::InventoryChanged);
+            }),
+            bot_name: Arc::new(move |bot_id| bots.get(bot_id).ok().flatten().map(|bot| bot.name)),
+            migration_notes: Arc::new(super::computers::MemoryMigrationNotes(Arc::clone(&runtime.memory))),
+        });
         runtime
     }
 

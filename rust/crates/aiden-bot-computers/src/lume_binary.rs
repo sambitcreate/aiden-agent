@@ -24,14 +24,14 @@ pub struct LumePins {
 }
 
 pub const LUME_PINS: LumePins = LumePins {
-    version: "0.6.1",
-    tag: "lume-v0.6.1",
+    version: "0.8.0",
+    tag: "lume-v0.8.0",
     bundle_identifier: "com.trycua.lume",
-    bundle_version: "0.6.1",
-    binary_sha256: "a369d63746690afe79626e357241df2f95b523e7f6f60ac9bc7665762abfc904",
-    binary_bytes: 21_425_024,
+    bundle_version: "0.8.0",
+    binary_sha256: "0a51a37a11b94f82f431f259cf4437f2b2fac52881b16c44de94e081c8e98955",
+    binary_bytes: 21_890_832,
     upstream_signing_team_id: "YCK386LBJ7",
-    archive_sha256: "2675b7981b7d3eb525cd27f40a385c986052eb71b3360c0b2579644725f1bad8",
+    archive_sha256: "65e695febc92284960b87ffabffaf5f1fba75c3a5bdf756439648abcaeeb0049",
 };
 
 /// Apple codesign designated requirement for Lume (`lumeSigningRequirement`).

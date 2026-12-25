@@ -7,10 +7,11 @@
 //! - Set up and Update base build/start the base computer only.
 
 use aiden_bot_computers::bounded_process::{BoundedProcessOptions, CancelToken, OverflowPolicy, run_bounded_process};
+use aiden_bot_computers::computer_tool::BotComputerToolState;
 use aiden_bot_computers::control::BotComputerControlRegistry;
 use aiden_bot_computers::guest_driver::SshGuestDriverHostFactory;
 use aiden_bot_computers::host::{
-    BotComputerDirProvider, BotComputerHostDependencies, BotComputerHostService, BotComputerSecrets,
+    BotComputerDirProvider, BotComputerHostDependencies, BotComputerHostService, BotComputerSecrets, BotNameProvider,
     DeleteComputerOptions, GuestDriverExecutableProvider, HostPlatformInfo, HostSupport, MigrationNoteWriter,
     SystemLumeResolver, SystemLumeRunner, SystemVncExposureProbe,
 };
@@ -27,7 +28,7 @@ use aiden_bot_computers::types::{
 };
 use aiden_bot_computers::viewer_main::{BotComputerViewer, BotComputerViewerDependencies};
 use aiden_bot_runtime::bot_computer_candidates::{
-    BotComputerHostServices, BotComputerSessionServices, BotComputerToolServices,
+    BotComputerHostServices, BotComputerSessionServices, BotComputerToolServices, bot_has_computer,
 };
 use aiden_bot_runtime::error::BotResult;
 use aiden_core::Platform;
@@ -233,23 +234,66 @@ pub fn bot_credential_boundary_script(selector: &str) -> String {
     aiden_browser::credential_boundary::browser_boundary_selectors_expression(selector)
 }
 
+/// A Bot's name by its id, or `None` when it is gone.
+pub type BotNames = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// What Bot computers ask of the Bot runtime, which starts after them.
+#[derive(Clone)]
+pub struct BotRuntimeHooks {
+    /// A ready base or Remove everything changed what Bots can be offered. Starting and stopping a
+    /// computer never does.
+    pub inventory_changed: Arc<dyn Fn() + Send + Sync>,
+    pub bot_name: BotNames,
+    pub migration_notes: Arc<dyn MigrationNoteWriter>,
+}
+
 #[derive(Default)]
-struct HostHooks {
-    on_setup_ready: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    on_removed: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    migration_notes: Mutex<Option<Arc<dyn MigrationNoteWriter>>>,
+struct HostHooks(Mutex<Option<BotRuntimeHooks>>);
+
+impl HostHooks {
+    fn get(&self) -> Option<BotRuntimeHooks> {
+        locked(&self.0).clone()
+    }
+
+    fn inventory_changed(&self) {
+        if let Some(hooks) = self.get() {
+            (hooks.inventory_changed)();
+        }
+    }
+
+    fn name(&self, bot_id: &str) -> String {
+        self.get().and_then(|hooks| (hooks.bot_name)(bot_id)).unwrap_or_else(|| "the Bot".to_owned())
+    }
+
+    /// Fills in what a host is told about Bots.
+    fn attach(self: &Arc<Self>, deps: &mut BotComputerHostDependencies) {
+        let (ready, removed) = (Arc::clone(self), Arc::clone(self));
+        deps.on_setup_ready = Some(Arc::new(move || ready.inventory_changed()));
+        deps.on_removed = Some(Arc::new(move || removed.inventory_changed()));
+        deps.bot_name = Some(Arc::clone(self) as Arc<dyn BotNameProvider>);
+        deps.migration_notes = Some(Arc::clone(self) as Arc<dyn MigrationNoteWriter>);
+    }
+}
+
+#[async_trait]
+impl BotNameProvider for HostHooks {
+    async fn bot_name(&self, bot_id: &str) -> Result<String, String> {
+        Ok(self.name(bot_id))
+    }
 }
 
 #[async_trait]
 impl MigrationNoteWriter for HostHooks {
     async fn write(&self, bot_id: &str, note: &str) -> Result<(), String> {
-        let writer = locked(&self.migration_notes).clone();
-        writer.ok_or_else(|| "Bot memory is not open yet.".to_owned())?.write(bot_id, note).await
+        let hooks = self.get().ok_or_else(|| "Bot memory is not open yet.".to_owned())?;
+        hooks.migration_notes.write(bot_id, note).await
     }
 }
 
 /// Set up downloads Debian and builds a base computer with it. Tests cover that lane with fakes
-/// only, so it stays off until a real Mac has run it once (docs/bot-computers.md).
+/// only, so it stays off until a real Mac has run it once (docs/bot-computers.md), and until a Bot's
+/// rules cover what it does on its computer. While it is off no computer starts either, not even one
+/// that Electron set up.
 const SET_UP_OFF: bool = true;
 /// Quit's whole budget for Bot computers (`shutdownBotComputers(4_000)` in `main/index.ts`).
 const SHUTDOWN_BUDGET: Duration = Duration::from_millis(4_000);
@@ -349,6 +393,9 @@ pub struct DesktopBotComputers {
     supported: RwLock<bool>,
     host: RwLock<BotComputerHostService>,
     pub control: BotComputerControlRegistry,
+    /// What every Bot last saw of a screen. One for the process: on a shared computer one Bot's click
+    /// makes what the others saw stale.
+    tool_state: Arc<BotComputerToolState>,
     activity: BotComputerActivity,
     pub sessions: RwLock<BotComputerSessionsRegistry>,
     viewer: RwLock<Arc<BotComputerViewer>>,
@@ -375,8 +422,6 @@ fn production_dependencies(
     let build = crate::computer_use::ComputerUseBuild::current(Platform::MacOs);
     let driver = Arc::new(VendoredGuestDriver { build });
     let notice_driver = Arc::clone(&driver);
-    let hooks_ready = Arc::clone(hooks);
-    let hooks_removed = Arc::clone(hooks);
     let mut deps = BotComputerHostDependencies::new(data_dir.to_path_buf());
     deps.lume_resolver = Arc::new(SystemLumeResolver::current());
     deps.lume_runner = Arc::new(SystemLumeRunner);
@@ -398,17 +443,7 @@ fn production_dependencies(
         )
     }));
     deps.guest_driver_host = Arc::new(SshGuestDriverHostFactory);
-    deps.on_setup_ready = Some(Arc::new(move || {
-        if let Some(callback) = locked(&hooks_ready.on_setup_ready).clone() {
-            callback();
-        }
-    }));
-    deps.on_removed = Some(Arc::new(move || {
-        if let Some(callback) = locked(&hooks_removed.on_removed).clone() {
-            callback();
-        }
-    }));
-    deps.migration_notes = Some(Arc::clone(hooks) as Arc<dyn MigrationNoteWriter>);
+    hooks.attach(&mut deps);
     deps.log = Some(Arc::new(log_line));
     // `process.env` in TS; the child environments allow only the locale, temp and user names.
     deps.env = aiden_core::EnvSnapshot::capture_all().iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
@@ -419,8 +454,10 @@ fn build_sessions(
     host: BotComputerHostService,
     control: BotComputerControlRegistry,
     activity: BotComputerActivity,
+    hooks: &Arc<HostHooks>,
 ) -> BotComputerSessionsRegistry {
-    let bot_name: Arc<dyn Fn(&str) -> String + Send + Sync> = Arc::new(|_| "The Bot".to_owned());
+    let names = Arc::clone(hooks);
+    let bot_name: Arc<dyn Fn(&str) -> String + Send + Sync> = Arc::new(move |bot_id| names.name(bot_id));
     BotComputerSessionsRegistry::new(Arc::new(host), control, Some(activity), Some(bot_name))
 }
 
@@ -428,6 +465,7 @@ fn build_viewer(
     host: BotComputerHostService,
     sessions: BotComputerSessionsRegistry,
     control: BotComputerControlRegistry,
+    hooks: &Arc<HostHooks>,
     data_dir: &Path,
 ) -> Arc<BotComputerViewer> {
     let log: Option<LogLine> = Some(Arc::new(log_line));
@@ -445,7 +483,7 @@ fn build_viewer(
         host: Arc::new(host),
         sessions: Arc::new(sessions),
         control: Arc::new(control),
-        bot_name: None,
+        bot_name: Some(Arc::clone(hooks) as Arc<dyn BotNameProvider>),
         allowed_origins: vec!["file://".to_owned()],
         log,
     }))
@@ -476,12 +514,13 @@ impl DesktopBotComputers {
         );
         #[allow(clippy::expect_used, reason = "fails only for a malformed restore-image pin, which is compiled in")]
         let host = BotComputerHostService::from_deps(deps).expect("production Bot computers host");
-        let sessions = build_sessions(host.clone(), control.clone(), activity.clone());
-        let viewer = build_viewer(host.clone(), sessions.clone(), control.clone(), &data_dir);
+        let sessions = build_sessions(host.clone(), control.clone(), activity.clone(), &hooks);
+        let viewer = build_viewer(host.clone(), sessions.clone(), control.clone(), &hooks, &data_dir);
         let service = Self {
             data_dir,
             supported: RwLock::new(supported),
             host: RwLock::new(host),
+            tool_state: BotComputerToolState::new(&control),
             control,
             activity,
             sessions: RwLock::new(sessions),
@@ -516,11 +555,11 @@ impl DesktopBotComputers {
         self.signal.changed.swap(false, Ordering::SeqCst)
     }
 
-    /// The startup check (`reconcileBotComputers`), once Bot memory can take the note a migrated Bot
-    /// gets. It deletes the macOS computers of earlier versions, stops computers an earlier launch
+    /// Connects the Bot runtime and does the startup check (`reconcileBotComputers`), which waits for
+    /// it because Bot memory takes the note a migrated Bot gets. The check deletes the macOS computers of earlier versions, stops computers an earlier launch
     /// left running and marks interrupted ones for Reset. It never starts one or downloads anything.
-    pub fn reconcile(&self, migration_notes: Arc<dyn MigrationNoteWriter>) {
-        *locked(&self.hooks.migration_notes) = Some(migration_notes);
+    pub fn reconcile(&self, hooks: BotRuntimeHooks) {
+        *locked(&self.hooks.0) = Some(hooks);
         if !self.supported() || !self.data_dir.exists() {
             return;
         }
@@ -596,22 +635,7 @@ impl DesktopBotComputers {
         let ok = supported && (deps.support)().ok;
         deps.control = Some(self.control.clone());
         deps.activity = Some(self.activity.clone());
-        let hooks_ready = Arc::clone(&self.hooks);
-        if deps.on_setup_ready.is_none() {
-            deps.on_setup_ready = Some(Arc::new(move || {
-                if let Some(callback) = locked(&hooks_ready.on_setup_ready).clone() {
-                    callback();
-                }
-            }));
-        }
-        let hooks_removed = Arc::clone(&self.hooks);
-        if deps.on_removed.is_none() {
-            deps.on_removed = Some(Arc::new(move || {
-                if let Some(callback) = locked(&hooks_removed.on_removed).clone() {
-                    callback();
-                }
-            }));
-        }
+        self.hooks.attach(&mut deps);
         #[allow(clippy::expect_used, reason = "fails only for a malformed restore-image pin, which is compiled in")]
         let host = BotComputerHostService::from_deps(deps).expect("Bot computers host");
         if let Ok(mut guard) = self.supported.write() {
@@ -621,8 +645,8 @@ impl DesktopBotComputers {
     }
 
     fn wire(&self, host: BotComputerHostService) {
-        let sessions = build_sessions(host.clone(), self.control.clone(), self.activity.clone());
-        let viewer = build_viewer(host.clone(), sessions.clone(), self.control.clone(), &self.data_dir);
+        let sessions = build_sessions(host.clone(), self.control.clone(), self.activity.clone(), &self.hooks);
+        let viewer = build_viewer(host.clone(), sessions.clone(), self.control.clone(), &self.hooks, &self.data_dir);
         if let Ok(mut guard) = self.host.write() {
             *guard = host.clone();
         }
@@ -635,16 +659,6 @@ impl DesktopBotComputers {
         self.follow(&host);
     }
 
-    /// What a ready base and Remove everything tell the Bot runtime (`onSetupReady`/`onRemoved`).
-    pub fn set_hooks(
-        &self,
-        on_setup_ready: Option<Arc<dyn Fn() + Send + Sync>>,
-        on_removed: Option<Arc<dyn Fn() + Send + Sync>>,
-    ) {
-        *locked(&self.hooks.on_setup_ready) = on_setup_ready;
-        *locked(&self.hooks.on_removed) = on_removed;
-    }
-
     pub fn host(&self) -> BotComputerHostService {
         self.host.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
@@ -655,6 +669,35 @@ impl DesktopBotComputers {
 
     pub fn supported(&self) -> bool {
         self.supported.read().map(|g| *g).unwrap_or(false)
+    }
+
+    /// Whether Bots can be offered a computer: a base is ready and starting is allowed. An unreadable
+    /// state counts as no. Asked for every turn, so a profile without Bot computers starts no thread.
+    pub fn base_ready(&self) -> bool {
+        let host = self.host();
+        self.supported()
+            && host.root().join("state.json").exists()
+            && self.run(async move { Ok(host.base_ready().await) }).unwrap_or(false)
+    }
+
+    /// Whether the Bot has a computer (`botHasComputer`).
+    pub fn bot_has_computer(&self, bot_id: &str) -> bool {
+        let (supported, services, bot_id) = (self.supported(), self.tool_services(), bot_id.to_owned());
+        supported
+            && self.run(async move { Ok(bot_has_computer(&bot_id, || true, || services.host).await) }).unwrap_or(false)
+    }
+
+    pub fn tool_state(&self) -> Arc<BotComputerToolState> {
+        Arc::clone(&self.tool_state)
+    }
+
+    /// Delete Bot: its computer goes, unless other Bots use it too. Later calls do nothing.
+    pub async fn forget_bot(&self, bot_id: &str) -> Result<(), String> {
+        self.tool_state.forget(bot_id);
+        if !self.supported() {
+            return Ok(());
+        }
+        self.host().delete_for_bot(bot_id).await.map_err(|error| error.message)
     }
 
     /// The service's runtime, started on first use; `None` once the app is quitting.
@@ -839,56 +882,6 @@ impl DesktopBotComputers {
         }
     }
 
-    /// Build the Bot's `computer` tool backed by this desktop Bot computer host, control registry,
-    /// and RFB sessions registry.
-    pub fn computer_tool(
-        &self,
-        bot_id: &str,
-        bot_name: &str,
-        routine: bool,
-    ) -> aiden_bot_computers::computer_tool::BotComputerTool {
-        let host = Arc::new(DesktopComputerToolHost {
-            host: Arc::new(self.host()),
-            sessions: Arc::new(self.sessions_snapshot()),
-        });
-        let state = aiden_bot_computers::computer_tool::BotComputerToolState::new(&self.control);
-        aiden_bot_computers::computer_tool::BotComputerTool::new(
-            bot_id,
-            bot_name,
-            host,
-            self.control.clone(),
-            state,
-            aiden_bot_computers::computer_tool::BotComputerToolTurn { routine, ..Default::default() },
-            None,
-        )
-    }
-
-    /// Build the Bot's `computer_shell` tool backed by this desktop Bot computer host and control
-    /// registry.
-    pub fn computer_shell_tool(
-        &self,
-        bot_id: &str,
-        bot_name: &str,
-        routine: bool,
-    ) -> aiden_bot_computers::computer_shell_tool::BotComputerShellTool {
-        let host = Arc::new(DesktopComputerToolHost {
-            host: Arc::new(self.host()),
-            sessions: Arc::new(self.sessions_snapshot()),
-        });
-        aiden_bot_computers::computer_shell_tool::BotComputerShellTool::new(
-            bot_id,
-            bot_name,
-            host,
-            self.control.clone(),
-            aiden_bot_computers::computer_shell_tool::ShellTurnOptions {
-                routine,
-                unattended: None,
-                give_back_budget: None,
-                unattended_wait_ms: None,
-            },
-        )
-    }
-
     /// Construct the IPC `BotComputerHandlers` over this desktop's real host, viewer, control
     /// registry, and sessions registry.
     pub fn handlers(
@@ -913,11 +906,12 @@ impl DesktopBotComputers {
         let slot = std::mem::replace(&mut *locked(&self.runtime), RuntimeSlot::Closed);
         let RuntimeSlot::Running(runtime) = slot else { return };
         let began = monotonic_now();
-        let (host, viewer) = (self.host(), self.viewer());
+        let (host, viewer, tool_state) = (self.host(), self.viewer(), self.tool_state());
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         runtime.spawn(async move {
             host.begin_quit();
-            if tokio::time::timeout(VIEWER_CLOSE_BUDGET, viewer.close()).await.is_err() {
+            let closed = async { tokio::join!(viewer.close(), tool_state.shutdown()) };
+            if tokio::time::timeout(VIEWER_CLOSE_BUDGET, closed).await.is_err() {
                 log_line("The viewer did not close in time.");
             }
             let left = SHUTDOWN_BUDGET.saturating_sub(began.elapsed());
@@ -1012,101 +1006,5 @@ impl BotComputerSessionServices for DesktopComputerToolHost {
 
     fn set_activity(&self, bot_id: &str, text: Option<&str>) {
         self.sessions.set_activity(bot_id, text);
-    }
-}
-
-#[async_trait]
-impl aiden_bot_computers::computer_tool::ComputerToolHostPort for DesktopComputerToolHost {
-    async fn acquire_lease(
-        &self,
-        bot_id: &str,
-        cancel: Option<CancelToken>,
-        on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
-    ) -> Result<Option<ComputerLease>, BotComputerError> {
-        self.host.acquire_lease(bot_id, cancel.as_ref(), on_progress).await.map(|lease| Some(lease.into()))
-    }
-
-    async fn ensure_running(
-        &self,
-        bot_id: &str,
-        reason: aiden_bot_computers::types::BotComputerStartReason,
-        cancel: Option<CancelToken>,
-        on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
-    ) -> Result<BotComputerConnection, BotComputerError> {
-        self.host.ensure_running_with_progress(bot_id, reason, cancel, on_progress).await
-    }
-
-    async fn screen(
-        &self,
-        bot_id: &str,
-        reason: aiden_bot_computers::types::BotComputerStartReason,
-        cancel: Option<CancelToken>,
-    ) -> Result<Arc<dyn BotComputerScreen>, aiden_bot_computers::computer_tool::ScreenOpenError> {
-        self.sessions
-            .screen(bot_id, cancel, reason)
-            .await
-            .map_err(aiden_bot_computers::computer_tool::ScreenOpenError::Bot)
-    }
-
-    fn running_connection(&self, bot_id: &str) -> Option<BotComputerConnection> {
-        self.host.running_connection(bot_id)
-    }
-
-    fn record_pointer(&self, bot_id: &str, pointer: aiden_bot_computers::types::BotComputerPointer) {
-        self.sessions.record_pointer(bot_id, pointer);
-    }
-
-    fn touch(&self, bot_id: &str) {
-        self.host.touch(bot_id);
-    }
-
-    fn set_activity(&self, bot_id: &str, text: Option<&str>) {
-        self.sessions.set_activity(bot_id, text);
-    }
-}
-
-#[async_trait]
-impl aiden_bot_computers::computer_shell_tool::ShellHostPort for DesktopComputerToolHost {
-    async fn acquire_lease(
-        &self,
-        bot_id: &str,
-        cancel: Option<CancelToken>,
-        on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
-    ) -> Result<Option<ComputerLease>, BotComputerError> {
-        self.host.acquire_lease(bot_id, cancel.as_ref(), on_progress).await.map(|lease| Some(lease.into()))
-    }
-
-    async fn ensure_running(
-        &self,
-        bot_id: &str,
-        reason: aiden_bot_computers::types::BotComputerStartReason,
-        cancel: Option<CancelToken>,
-    ) -> Result<BotComputerConnection, BotComputerError> {
-        self.host.ensure_running(bot_id, reason, cancel).await
-    }
-
-    async fn ensure_running_with_progress(
-        &self,
-        bot_id: &str,
-        reason: aiden_bot_computers::types::BotComputerStartReason,
-        cancel: Option<CancelToken>,
-        on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
-    ) -> Result<BotComputerConnection, BotComputerError> {
-        self.host.ensure_running_with_progress(bot_id, reason, cancel, on_progress).await
-    }
-
-    async fn run_guest_command(
-        &self,
-        bot_id: &str,
-        command: &str,
-        timeout_ms: u64,
-        max_output_bytes: usize,
-        cancel: CancelToken,
-    ) -> Result<aiden_bot_computers::types::BotComputerGuestCommandResult, BotComputerError> {
-        self.host.run_guest_command(bot_id, command, timeout_ms, max_output_bytes, Some(cancel)).await
-    }
-
-    fn touch(&self, bot_id: &str) {
-        self.host.touch(bot_id);
     }
 }

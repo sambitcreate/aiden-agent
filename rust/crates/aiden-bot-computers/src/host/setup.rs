@@ -15,8 +15,8 @@ use crate::lume_output::parse_lume_vm_list;
 use crate::resources::{ResourceNeeds, require_resources};
 use crate::restore_image_download::{RestoreImagePhase, RestoreImageProgress};
 use crate::shared::{
-    BOT_COMPUTER_SET_UP_OFF, BotComputerRunState, BotComputerSetupState, BotComputersSettings,
-    BotComputersSettingsPatch, parse_bot_computers_settings_patch,
+    BotComputerRunState, BotComputerSetupState, BotComputersSettings, BotComputersSettingsPatch,
+    parse_bot_computers_settings_patch,
 };
 use crate::store::{BotComputerGuestOs, BotComputersMacosMigrationRecord, BotComputersSetupRecord};
 use crate::types::{BOT_COMPUTER_SECRET_FAMILY, BotComputerError, BotComputerErrorCode, BotComputerStopReason};
@@ -48,7 +48,7 @@ impl BotComputerHostService {
 
     async fn set_up_or_update(&self) -> Result<(), BotComputerError> {
         if self.deps.set_up_off {
-            return Err(BotComputerError::new(BotComputerErrorCode::Unsupported, BOT_COMPUTER_SET_UP_OFF));
+            return self.ensure_supported();
         }
         while let Some(gate) = self.turns.everything() {
             turns::passed(gate).await;

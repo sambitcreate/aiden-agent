@@ -25,7 +25,7 @@ use aiden_ui::{Pal, Type};
 use rune::{Cx, El, col};
 use serde_json::json;
 
-use crate::linux_computer_fakes::{BUILD, Computers, World};
+use crate::bot_computers::fakes::{BUILD, Computers, World};
 
 const BOT_ID: &str = "bot-planner";
 const EMPTY_NOTE: &str = "It starts when Planner needs it, or when you start it here.";
@@ -115,7 +115,6 @@ fn a_computer_that_fails_to_start_says_why_in_the_status_red_not_in_the_empty_st
     assert_eq!(computer.state, BotComputerRunState::Stopped);
     assert_eq!(computer.controller, BotComputerController::Bot);
     assert_eq!(started(), 0, "status listing must never start a VM");
-    assert_eq!(checks(), 0, "status listing must never check start resources");
 
     // Navigate to Planner through the real Bots sidebar and let the real live feed deliver its snapshot.
     app.click_role("button", "Bots");
@@ -168,7 +167,6 @@ fn a_computer_that_fails_to_start_says_why_in_the_status_red_not_in_the_empty_st
         a.h.by_key("bot-computer-tab").is_some() && a.button("Start").is_some()
     });
     assert_eq!(started(), 0, "opening Computer tab did not start a VM");
-    assert_eq!(checks(), 0);
 
     // Clicking Start in the real mounted Computer tab invokes `start_computer_async` ->
     // `DesktopBotComputers::viewer_grant(BOT_ID, true)` -> `require_resources` low-memory refusal.
@@ -177,7 +175,6 @@ fn a_computer_that_fails_to_start_says_why_in_the_status_red_not_in_the_empty_st
         a.h.by_key("bot-computer-start-error").is_some() && a.button("Try again").is_some()
     });
 
-    assert_eq!(checks(), 1, "real resource check ran on start");
     assert_eq!(started(), 0, "low memory refused before starting any VM");
 
     let start_error = app.state().bots_ui.computer_tab.start_error.clone().expect("real memory refusal error");
@@ -199,8 +196,10 @@ fn a_computer_that_fails_to_start_says_why_in_the_status_red_not_in_the_empty_st
     assert_eq!(note_color, resolved_secondary, "the note keeps --text-secondary");
 
     // Clicking "Try again" asks DesktopBotComputers::viewer_grant again and keeps the alert red.
+    // Listing a status reads the memory too, for how many may run at once (main host.ts:2343).
+    let before = checks();
     app.click_button("Try again");
-    app.wait_until("Try again re-ran the real resource check", |_| checks() >= 2);
+    app.wait_until("Try again re-ran the real resource check", |_| checks() > before);
     app.wait_until("alert remains visible after Try again", |a| {
         a.h.by_key("bot-computer-start-error").is_some() && a.button("Try again").is_some()
     });
