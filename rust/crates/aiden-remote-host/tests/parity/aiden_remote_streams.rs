@@ -1031,7 +1031,7 @@ fn persistence_fixture(coalesce_ms: i64) -> Persisted {
     let archive_writes: Arc<Mutex<Vec<Value>>> = Arc::default();
     let archive = Arc::new(Mutex::new(empty_snapshot()));
     let mut options = plain(1_000);
-    options.persist_coalesce_ms = coalesce_ms;
+    options.persist_coalesce_ms = Some(coalesce_ms);
     options.persist = Some(Arc::new({
         let (writes, archive_writes) = (writes.clone(), archive_writes.clone());
         move |write| {

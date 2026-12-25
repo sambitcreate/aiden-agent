@@ -23,13 +23,13 @@ use crate::support::{App, Options};
 
 const NOW: i64 = 1_780_000_000_000;
 
-struct TriggerRouterApp {
+pub struct TriggerRouterApp {
     tasks: Mutex<HashMap<String, ScheduledTask>>,
     settings: Mutex<ScheduledTaskSettings>,
 }
 
 impl TriggerRouterApp {
-    fn new(tasks: Vec<ScheduledTask>) -> Arc<Self> {
+    pub fn new(tasks: Vec<ScheduledTask>) -> Arc<Self> {
         Arc::new(Self {
             tasks: Mutex::new(tasks.into_iter().map(|t| (t.id.clone(), t)).collect()),
             settings: Mutex::new(ScheduledTaskSettings::default()),

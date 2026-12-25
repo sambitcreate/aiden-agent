@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use aiden_json::{JsString, Object, Value};
 use aiden_remote_crypto::RandomSource;
 use aiden_remote_host::attachments::AttachmentStore;
-use aiden_remote_host::operations::{ActionError, IdempotencyLedger, LedgerError, LedgerOptions, OperationScope};
+use aiden_remote_host::operations::{ActionError, DurableOwner, IdempotencyLedger, LedgerOptions, OperationScope};
 use aiden_remote_host::ports::ModelsPort;
 use aiden_remote_host::streams::{StreamOwner, StreamService};
 use aiden_remote_host::util::BoxFut;
@@ -27,10 +27,13 @@ use aiden_remote_host::chats::{
     RunTimes, SummarySignals, revision_matches, safe_summary_metadata, safe_summary_rows, summarize_safe_rows,
 };
 pub mod conditional;
+mod media;
+mod operations;
 pub use aiden_remote_host::chats::{
     bounded_scalar_prefix, chat_revision, iso_time, project_chat, project_chat_with, project_message,
     project_messages_window, project_messages_window_with,
 };
+pub use media::{ChatBrowserRecordings, ChatVisualViewer, SpendingRefusal};
 
 /// `SUMMARY_CURSOR_TTL_MS`.
 pub const SUMMARY_CURSOR_TTL_MS: i64 = 5 * 60_000;
@@ -406,7 +409,7 @@ pub struct ChatService {
     deps: ChatServiceDeps,
     cursor_secret: Vec<u8>,
     snapshots: Mutex<VecDeque<Snapshot>>,
-    idempotency: IdempotencyLedger,
+    idempotency: DurableOwner,
     /// Chats whose turn admission is between the busy check and the runner's start. TS reserves
     /// the chat with `beginSurfaceGeneration` before the user message is appended; this set is
     /// that reservation, so two concurrent turns cannot both save a message.
@@ -560,30 +563,6 @@ impl Default for ChatBots {
             bot_of_chat: None,
         }
     }
-}
-
-/// `spendingRefusal({ id, botId })`: the refusal text while the chat or its Bot is over its limit.
-pub type SpendingRefusal =
-    Arc<dyn Fn(String, Option<String>) -> BoxFut<'static, HostResult<Option<String>>> + Send + Sync>;
-
-/// `options.visualViewer`.
-#[derive(Clone)]
-#[allow(clippy::type_complexity, reason = "one closure per TS option")]
-pub struct ChatVisualViewer {
-    /// `htmlFor(chatId, mediaId)`: the artifact's saved markup.
-    pub html_for: Arc<dyn Fn(String, String) -> BoxFut<'static, HostResult<Option<String>>> + Send + Sync>,
-    /// `render(source, appearance)`.
-    pub render: crate::workspace_artifacts::WorkspaceArtifactRenderFn,
-}
-
-/// `options.browserRecordings`.
-#[derive(Clone)]
-#[allow(clippy::type_complexity, reason = "one closure per TS option")]
-pub struct ChatBrowserRecordings {
-    /// `read(recordingId)`: its MIME type and bytes, or `None` once it is gone.
-    pub read: Arc<dyn Fn(String) -> BoxFut<'static, HostResult<Option<(String, Vec<u8>)>>> + Send + Sync>,
-    /// `namedByLiveRun(chatId, recordingId)`: a run of this chat that is still going showed it.
-    pub named_by_live_run: Option<Arc<dyn Fn(&str, &str) -> bool + Send + Sync>>,
 }
 
 /// `AIDEN_REMOTE_LEGACY_BOT_TURN_MESSAGE`: what an older Mac sees when it sends to a Bot through
@@ -1181,32 +1160,19 @@ fn remote_image_has_complete_trailer(bytes: &[u8], mime_type: &str) -> bool {
         && IEND.iter().enumerate().all(|(index, value)| bytes[bytes.len() - IEND.len() + index] == *value)
 }
 
-fn ledger_error(error: LedgerError) -> HostError {
-    match error {
-        LedgerError::Action(error) => error,
-        LedgerError::Contract(code) | LedgerError::Replayed(code) => ServiceError::new(
-            code.error_code(),
-            "This chat request cannot be safely repeated.",
-            if code == aiden_remote_host::operations::ContractCode::IdempotencyCapacity { 429 } else { 409 },
-        )
-        .into(),
-    }
-}
-
 impl ChatService {
     /// A service over `deps`. The summary cursor key is random per process, as in TS.
     pub fn new(deps: ChatServiceDeps) -> HostResult<Self> {
         let cursor_secret = deps.random.bytes(32).map_err(|_| HostError::msg("Aiden could not read randomness."))?;
         let now = Arc::clone(&deps.now);
         let uuid = Arc::clone(&deps.uuid);
-        let idempotency =
-            IdempotencyLedger::new(None, LedgerOptions::new(now, Arc::new(move || format!("op_chat_{}", uuid()))))
-                .map_err(|_| HostError::msg("Aiden could not prepare the chat ledger."))?;
+        let requests =
+            IdempotencyLedger::empty(LedgerOptions::new(now, Arc::new(move || format!("op_chat_{}", uuid()))));
         Ok(Self {
             deps,
             cursor_secret,
             snapshots: Mutex::new(VecDeque::new()),
-            idempotency,
+            idempotency: operations::unsaved_requests(requests),
             claims: Arc::default(),
             summary: None,
             image_artifacts: None,
@@ -1236,37 +1202,6 @@ impl ChatService {
     pub fn with_bots(mut self, bots: ChatBots) -> Self {
         self.bots = bots;
         self
-    }
-
-    /// Wires `spendingRefusal`.
-    #[must_use]
-    pub fn with_spending_refusal(mut self, refusal: SpendingRefusal) -> Self {
-        self.spending_refusal = Some(refusal);
-        self
-    }
-
-    /// Wires the phone's visual viewer (`chat-visual-viewer-v1`).
-    #[must_use]
-    pub fn with_visual_viewer(mut self, viewer: ChatVisualViewer) -> Self {
-        self.visual_viewer = Some(viewer);
-        self
-    }
-
-    /// Wires the in-app browser's recordings (revision 46).
-    #[must_use]
-    pub fn with_browser_recordings(mut self, recordings: ChatBrowserRecordings) -> Self {
-        self.browser_recordings = Some(recordings);
-        self
-    }
-
-    /// `supportsVisualViewer`.
-    pub fn supports_visual_viewer(&self) -> bool {
-        self.visual_viewer.is_some()
-    }
-
-    /// `supportsBrowserRecordings`.
-    pub fn supports_browser_recordings(&self) -> bool {
-        self.browser_recordings.is_some()
     }
 
     /// `botAudienceFor(deviceId)`.
@@ -1323,73 +1258,6 @@ impl ChatService {
             "This Bot is paused. Resume it to continue.",
             409,
         )))
-    }
-
-    /// `visualDocument(chatId, visualId, appearance)`: the phone viewer document for one visual a
-    /// message projects, with the same images the desktop draws it with.
-    pub async fn visual_document(
-        &self,
-        chat_id: &str,
-        visual_id: &str,
-        appearance: crate::workspace_artifacts::VisualViewerAppearance,
-    ) -> HostResult<String> {
-        use crate::workspace_artifacts::VisualViewerSource;
-        use aiden_remote_host::chats::{MessageVisual, message_visual, message_visual_images};
-        let Some(viewer) = &self.visual_viewer else { return Err(endpoint_unavailable()) };
-        let named = (1..=256).contains(&visual_id.len())
-            && visual_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'));
-        if !named {
-            return Err(HostError::service(ErrorCode::InvalidRequest, "The visual identifier is invalid.", 400));
-        }
-        let chat = self.chat(chat_id)?;
-        let unavailable = || HostError::service(ErrorCode::NotFound, "This visual is unavailable.", 404);
-        let messages = chat.get("messages").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-        let found = messages
-            .iter()
-            .filter_map(Value::as_object)
-            .find_map(|message| message_visual(message, visual_id).map(|visual| (message, visual)));
-        let Some((message, visual)) = found else { return Err(unavailable()) };
-        let source = match visual {
-            MessageVisual::Html { title, layout } => {
-                let html = (viewer.html_for)(chat_id.to_owned(), visual_id.to_owned()).await?;
-                let html = html.filter(|html| !html.is_empty()).ok_or_else(unavailable)?;
-                VisualViewerSource::Html { title, html, layout }
-            }
-            MessageVisual::Ui { title, layout, visual } => {
-                let stored = aiden_chats::message_fields::safe_stored_attachments(message.get("attachments"));
-                // Stored images carry no bytes in the chat; read them back first so the same
-                // eligibility rules as the desktop apply.
-                let images = message_visual_images(&visual, &self.with_image_bytes(stored.unwrap_or_default()));
-                VisualViewerSource::Ui { title, visual, attachments: images, layout }
-            }
-        };
-        (viewer.render)(source, appearance).await.map_err(|error| match error {
-            HostError::Service(_) => error,
-            _ => unavailable(),
-        })
-    }
-
-    /// `browserRecording(chatId, recordingId)`: the MIME type and bytes of a video one of this
-    /// chat's own timelines names, saved or still running, so a device that may read one chat
-    /// can't read another chat's recordings.
-    pub async fn browser_recording(&self, chat_id: &str, recording_id: &str) -> HostResult<(String, Vec<u8>)> {
-        let Some(recordings) = &self.browser_recordings else { return Err(endpoint_unavailable()) };
-        if !aiden_generation_core::recaps::is_browser_recording_id(Some(&recording_id.into())) {
-            return Err(HostError::service(ErrorCode::InvalidRequest, "The recording identifier is invalid.", 400));
-        }
-        let chat = self.chat(chat_id)?;
-        let unavailable =
-            || HostError::service(ErrorCode::NotFound, "This recording is no longer on your computer.", 404);
-        let named = chat.get("messages").and_then(Value::as_array).is_some_and(|messages| {
-            messages
-                .iter()
-                .filter_map(Value::as_object)
-                .any(|message| aiden_remote_host::chats::message_names_recording(message, recording_id))
-        });
-        if !named && !recordings.named_by_live_run.as_ref().is_some_and(|live| live(chat_id, recording_id)) {
-            return Err(unavailable());
-        }
-        (recordings.read)(recording_id.to_owned()).await.ok().flatten().ok_or_else(unavailable)
     }
 
     /// Wires the summary rows' live state, read markers and triage (the app's shared stores).
@@ -1533,7 +1401,7 @@ impl ChatService {
                 OperationScope::new(device_id, "POST /chats/{id}/turns", &resource, key)
             }
         };
-        self.idempotency.holds(&scope)
+        self.idempotency.ledger.holds(&scope)
     }
 
     /// `list(workspaceId?)`.
@@ -1954,15 +1822,6 @@ impl ChatService {
         Ok(Value::Object(out))
     }
 
-    async fn execute(
-        &self,
-        scope: OperationScope,
-        input: Value,
-        action: impl Future<Output = Result<Value, ActionError>>,
-    ) -> HostResult<Value> {
-        self.idempotency.execute(&scope, &input, action).await.map_err(ledger_error)
-    }
-
     /// `resolve(providerId?, modelId?)` over the projected catalog.
     pub fn resolve(
         &self,
@@ -2101,7 +1960,8 @@ impl ChatService {
                         selection.as_ref().map(|s| s.1.as_str()),
                         &create_options,
                     );
-                    if created.is_err()
+                    // A chat that may be there keeps its folder.
+                    if created.as_ref().is_err_and(|error| !operations::create_outcome_unknown(error))
                         && workspace_id != parsed.workspace_id
                         && let Some(no_workspace) = &self.no_workspace
                     {
@@ -2144,13 +2004,7 @@ impl ChatService {
             let chat = self.chat(chat_id).map_err(failed)?;
             let bot_id = str_of(&chat, "botId");
             self.refuse_if_bot_paused(bot_id.as_deref()).await?;
-            if let Some(refusal) = &self.spending_refusal
-                && let Some(line) = refusal(chat_id.to_owned(), bot_id.clone()).await.map_err(failed)?
-                && !line.is_empty()
-            {
-                // Nothing ran, so the same key runs once more is allowed.
-                return Err(ActionError::NotExecuted(HostError::service(ErrorCode::OperationStale, line, 409)));
-            }
+            self.refuse_if_over_spending_limit(chat_id, bot_id.as_deref()).await?;
             let requested_provider = parsed.provider_id.clone().or_else(|| str_of(&chat, "providerId"));
             let requested_model = parsed.model_id.clone().or_else(|| str_of(&chat, "model"));
             // A chat already pinned to a Google model keeps running under transcription-only Gemini.
@@ -2357,7 +2211,7 @@ impl ChatService {
             } else {
                 self.deps.store.append(chat_id, &message, &provider_id, &model_id)
             };
-            let saved = match appended {
+            let saved = match self.reconciled_append(chat_id, &message_id, appended) {
                 Ok(saved) => saved,
                 Err(error) => {
                     if let Some(taken) = &taken {
@@ -2365,7 +2219,9 @@ impl ChatService {
                         taken.commit();
                     }
                     self.deps.streams.mark_start_error(device_id, &stream_id).ok();
-                    return Err(ActionError::Failed(error));
+                    // Whether the message is in the chat is not known: the key never sends again.
+                    let unknown = operations::append_outcome_unknown(&error);
+                    return Err(if unknown { ActionError::UnknownOutcome } else { ActionError::Failed(error) });
                 }
             };
             if let Some(taken) = &taken {
@@ -2712,6 +2568,8 @@ pub enum ForkFailure {
     Fork(ForkErrorCode, String),
     /// Any other failure, including a caller check's own error.
     Host(HostError),
+    /// `ChatCreateReconciliationRequiredError`: the copy may be there although it failed.
+    Unreconciled,
 }
 
 impl From<HostError> for ForkFailure {
@@ -3194,11 +3052,10 @@ impl ChatService {
                 summary: parsed.summary.clone(),
                 continue_in: parsed.continue_in.clone(),
             };
-            let forked = forks.service.fork(&request, &caller).map_err(|failure| {
-                ActionError::Failed(match failure {
-                    ForkFailure::Fork(code, message) => fork_remote_error(code, message),
-                    ForkFailure::Host(error) => error,
-                })
+            let forked = forks.service.fork(&request, &caller).map_err(|failure| match failure {
+                ForkFailure::Fork(code, message) => ActionError::Failed(fork_remote_error(code, message)),
+                ForkFailure::Host(error) => ActionError::Failed(error),
+                ForkFailure::Unreconciled => ActionError::UnknownOutcome,
             })?;
             let forked_id = forked.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
             let prefill = caller.prefill();
@@ -3352,6 +3209,9 @@ impl StoreForks {
             return Err(ForkFailure::Host(error));
         }
         result.map_err(|error| {
+            if error.is_reconciliation_required() {
+                return ForkFailure::Unreconciled;
+            }
             let code = match error.code {
                 aiden_chats::fork::ChatForkErrorCode::Busy => ForkErrorCode::Busy,
                 aiden_chats::fork::ChatForkErrorCode::NotFound => ForkErrorCode::NotFound,

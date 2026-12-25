@@ -1179,8 +1179,8 @@ impl SidecarBrowserEngine {
         }
     }
 
-    /// Ends the running process, if any. The next request may start a new one, unless
-    /// [`BrowserEngine::shutdown`] closed the engine.
+    /// Ends the running process, if any; it was asked to go, so any exit code is a normal end. The
+    /// next request may start a new one, unless [`BrowserEngine::shutdown`] closed the engine.
     fn stop_process(&self) {
         if let Ok(mut guard) = self.process.lock()
             && let Some(mut proc) = guard.take()

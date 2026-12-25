@@ -20,7 +20,12 @@ pub struct CefRuntime {
 impl CefRuntime {
     pub fn initialize(profile: Profile, pump: Sender<i64>) -> Self {
         #[cfg(target_os = "macos")]
-        crate::mac_app::ensure_ns_application();
+        {
+            crate::mac_app::ensure_ns_application();
+            if started_by_a_test() {
+                crate::mac_app::keep_windows_off_screen();
+            }
+        }
 
         #[cfg(target_os = "macos")]
         let loader = {
@@ -101,17 +106,51 @@ impl CefRuntime {
 
 impl Drop for CefRuntime {
     fn drop(&mut self) {
-        cef::shutdown();
+        let clean = crate::dev_tools::release();
+        if clean {
+            // The engine's own part of a quit ends here (`dev_tools_window.rs` holds it to its time).
+            eprintln!("aiden-browser-engine: shutting Chromium down");
+            cef::shutdown();
+        }
         if self.profile.temporary {
+            // Without `cef::shutdown` Chromium may still write a cache file or two; the next throwaway
+            // engine removes those (`remove_dead_scratch`).
             std::fs::remove_dir_all(&self.profile.root).ok();
         }
+        if !clean {
+            eprintln!("aiden-browser-engine: DevTools did not close in time, leaving without cef::shutdown");
+            // A panic drops the runtime too, and keeps the code a Rust panic ends with.
+            leave_now(if std::thread::panicking() { 101 } else { LEFT_WITHOUT_SHUTDOWN });
+        }
     }
+}
+
+/// The exit code of an engine that was asked to quit and left without `cef::shutdown`, its cookies
+/// saved. The app takes any end it asked for as a normal one; the code tells the two ways apart.
+const LEFT_WITHOUT_SHUTDOWN: i32 = 40;
+
+/// Ends the process at once: what a normal exit runs would find Chromium still working.
+fn leave_now(code: i32) -> ! {
+    // SAFETY: `_exit` only ends the process; nothing after it runs.
+    #[cfg(unix)]
+    unsafe {
+        libc::_exit(code)
+    }
+    #[cfg(not(unix))]
+    std::process::exit(code)
 }
 
 /// NOTE O-browser9: the one Chromium switch the engine forwards from its own command line, a
 /// test's loopback `--host-resolver-rules=…` map (CEF gets only argv[0] on Unix).
 fn host_resolver_rules() -> Option<String> {
     std::env::args().find_map(|a| a.strip_prefix("--host-resolver-rules=").map(str::to_owned)).filter(|r| !r.is_empty())
+}
+
+/// Whether a test started this engine: the app passes neither flag. (Its own profile can also be a
+/// throwaway one, when another engine holds the lock, so the profile does not answer this.)
+#[cfg(target_os = "macos")]
+fn started_by_a_test() -> bool {
+    std::env::args().any(|arg| arg == "--ephemeral" || arg == "--test-hooks")
 }
 
 /// Whether this engine process was started with the test-only `--test-hooks` flag.

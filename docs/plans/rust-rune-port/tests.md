@@ -216,6 +216,8 @@ disallowed-methods = [
 - Randomness and ids: injected `IdSource`; tests use a seeded sequence.
 - Network: production HTTP agents are built through one constructor; tests get a loopback-only
   agent (`aiden_testkit::net::loopback_agent()`), which refuses any host but `127.0.0.1`/`::1`.
+  Local discovery browses and announces on loopback only, under a service type of the test process
+  (`aiden_peer::loopback_test_service_type()`): the system's responder repeats a real Aiden there.
   CI Linux runs the test binaries in an unprivileged network namespace (3.8) so a stray egress
   fails, which is the Rust analogue of AGENTS.md's privacy rule.
 - Opening things: every external open (URL, reveal in Finder) goes through an opener trait; the

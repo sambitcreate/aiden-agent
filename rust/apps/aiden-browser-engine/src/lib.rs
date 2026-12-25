@@ -15,6 +15,7 @@
 mod cef_runtime;
 mod cookies;
 mod design_scheme;
+mod dev_tools;
 mod diagnostics;
 mod engine;
 mod handlers;

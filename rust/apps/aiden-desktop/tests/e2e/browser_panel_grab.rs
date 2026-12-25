@@ -7,9 +7,11 @@
 //! is the unregistered one, and Shift+Cmd+G is a window key press with focus on the window root
 //! (React's window `keydown` listener): once as an auto-repeat (`tx.key_repeat()`, the event's
 //! `repeat`) and once as a fresh press.
+//! Two cases have no TS counterpart: keys pressed in the page, and closing DevTools.
 
 #![cfg(target_os = "macos")]
 
+use aiden_browser::engine::SidecarBrowserEngine;
 use aiden_desktop::browser_grab::GrabSource;
 use aiden_e2e::{AppHarness, Options};
 use aiden_feature_browser::BrowserHost as _;
@@ -109,16 +111,25 @@ fn chip_count(app: &AppHarness) -> usize {
         .count()
 }
 
-/// ts: Grab toolbar button toggles element grab, shows active status bar, delivers captures to composer, and cancels on Escape
-#[test]
-fn grab_toolbar_button_toggles_element_grab_shows_active_status_bar_delivers_captures_to_composer_and_cancels_on_escape()
- {
+/// The bundled engine, for a test that opens DevTools. An older bundle shows that window on the screen;
+/// it does not know `test_windows`, so the test fails here, before it opens one.
+pub(crate) fn engine_that_hides_dev_tools() -> std::sync::Arc<SidecarBrowserEngine> {
+    let engine = SidecarBrowserEngine::with_binary(bundled_browser_engine()).ephemeral().with_test_hooks();
+    engine
+        .test_hook("test_windows", serde_json::json!({}))
+        .expect("this Aiden Browser Engine.app is old: run `cargo xtask build-browser-engine --release`");
+    std::sync::Arc::new(engine)
+}
+
+/// The app with the fixture page open in the Environment's Browser tab, and that tab's id.
+fn app_on_the_page() -> (AppHarness, String) {
+    app_on_the_page_with(std::sync::Arc::new(SidecarBrowserEngine::with_binary(bundled_browser_engine()).ephemeral()))
+}
+
+fn app_on_the_page_with(engine: std::sync::Arc<SidecarBrowserEngine>) -> (AppHarness, String) {
     let url = serve();
     let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
     app.finish_lm_studio_onboarding();
-    let engine = std::sync::Arc::new(
-        aiden_browser::engine::SidecarBrowserEngine::with_binary(bundled_browser_engine()).ephemeral(),
-    );
     app.h.update(move |s, _| s.services.browser.set_engine_for_tests(engine));
     app.click_role("button", "Show Environment");
     let surface = app.role("complementary", "Environment work surface").expect("Environment work surface");
@@ -137,6 +148,14 @@ fn grab_toolbar_button_toggles_element_grab_shows_active_status_bar_delivers_cap
     let tab_id = app.h.state().visible_browser_state().active_tab_id.expect("the opened tab");
     app.wait_until("the page loads", |a| tab(a, &tab_id).is_some_and(|t| t.title == "Grab panel fixture"));
     app.wait_until("the tab is visible", |a| tab(a, &tab_id).and_then(|t| t.visible) == Some(true));
+    (app, tab_id)
+}
+
+/// ts: Grab toolbar button toggles element grab, shows active status bar, delivers captures to composer, and cancels on Escape
+#[test]
+fn grab_toolbar_button_toggles_element_grab_shows_active_status_bar_delivers_captures_to_composer_and_cancels_on_escape()
+ {
+    let (mut app, tab_id) = app_on_the_page();
 
     // Grab sits immediately right of the address form, before Annotate.
     let address = app
@@ -203,4 +222,83 @@ fn grab_toolbar_button_toggles_element_grab_shows_active_status_bar_delivers_cap
     shift_cmd_g(&mut app, false);
     app.wait_until("the shortcut starts grabbing", |a| grabbing(a, &tab_id));
     assert_eq!(session_source(&app), Some(GrabSource::Shortcut));
+}
+
+/// A key pressed in the page that the panel takes for itself changes the toolbar with that press.
+/// Rune's own check for a missed redraw is off, as it is in a shipped build: it would hide one.
+#[test]
+fn keys_the_panel_takes_from_the_page_update_the_toolbar_with_the_press() {
+    let (mut app, tab_id) = app_on_the_page();
+    app.wait_until("the page paints", |a| a.h.state().browser_surface(&tab_id).is_some());
+    app.h.rt.check_live_only(false);
+
+    app.h.focus(aiden_feature_browser::BROWSER_VIEWPORT_SLOT_KEY);
+    // A key that goes on to the page redraws nothing here: the page answers with its own frames.
+    let redrawn_nothing = app.h.rt.live_only_events();
+    app.h.press("x");
+    assert_eq!(app.h.rt.live_only_events(), redrawn_nothing + 1, "a key typed in the page is the page's");
+
+    app.press("Shift+Cmd+G");
+    assert!(grabbing(&app, &tab_id));
+    assert!(app.has_state("button", "Stop grabbing", "checked"), "the shortcut shows in the toolbar");
+    app.press("Escape");
+    assert!(!grabbing(&app, &tab_id));
+    assert!(app.button("Grab element").is_some(), "Escape shows in the toolbar");
+    assert!(!app.has_text_containing("Click an element to grab for chat"));
+
+    app.press("Cmd+.");
+    assert_eq!(app.h.state().browser.ui.annotation_picking.as_deref(), Some(tab_id.as_str()));
+    assert!(app.has_state("button", "Cancel annotation", "checked"), "the annotation shortcut shows in the toolbar");
+    app.press("Escape");
+    assert_eq!(app.h.state().browser.ui.annotation_picking, None);
+    assert!(app.button("Annotate").is_some(), "Escape shows in the toolbar");
+}
+
+/// Closing DevTools, or a tab with DevTools open, ends only that. Chromium counted the DevTools
+/// front-end as its last window and stopped every page of the engine, so Grab timed out.
+#[test]
+fn closing_dev_tools_leaves_every_page_running() {
+    let real_engine = engine_that_hides_dev_tools();
+    let (mut app, first) = app_on_the_page_with(std::sync::Arc::clone(&real_engine));
+    let url = tab(&app, &first).expect("the first tab").url;
+    app.h.update(|s, tx| s.on_browser_command(BrowserPanelCommand::Create { url: Some(url), profile_id: None }, tx));
+    let second = app.h.state().visible_browser_state().active_tab_id.expect("the second tab");
+    assert_ne!(first, second);
+    app.wait_until("the second page loads", |a| tab(a, &second).is_some_and(|t| t.title == "Grab panel fixture"));
+
+    let engine = app.h.state().services.browser.engine();
+    let answers = |tab_id: &str| {
+        let sum = aiden_browser::grab_runtime::grab_eval(engine.as_ref(), tab_id, "1 + 1", None);
+        sum.map(|sum| sum.as_i64()).map_err(|error| error.to_string())
+    };
+    let open_dev_tools = |app: &mut AppHarness, tab_id: &str| {
+        let command = BrowserPanelCommand::DevTools { tab_id: tab_id.to_owned() };
+        app.h.update(|s, tx| s.on_browser_command(command, tx));
+        app.wait_until("DevTools opens", |_| engine.dev_tools_open(tab_id).unwrap_or(false));
+    };
+
+    // `dev_tools_open` says no as soon as a window is asked to close; what follows needs it gone.
+    let gone = |app: &mut AppHarness| {
+        app.wait_until("Chromium is done with the window", |_| {
+            real_engine.test_hook("test_windows", serde_json::json!({})).expect("its windows")["devTools"] == 0
+        });
+        // Chromium decides whether to exit a little after the window is gone.
+        for _ in 0..10 {
+            app.pump();
+            std::thread::park_timeout(std::time::Duration::from_millis(25));
+        }
+    };
+
+    open_dev_tools(&mut app, &first);
+    engine.close_dev_tools(&first).expect("close DevTools");
+    gone(&mut app);
+    assert_eq!(answers(&first), Ok(Some(2)), "the inspected page");
+    assert_eq!(answers(&second), Ok(Some(2)), "another page");
+
+    open_dev_tools(&mut app, &second);
+    app.h.update(|s, tx| s.on_browser_command(BrowserPanelCommand::Close { tab_id: second.clone() }, tx));
+    app.pump();
+    assert!(tab(&app, &second).is_none());
+    gone(&mut app);
+    assert_eq!(answers(&first), Ok(Some(2)), "the page left after its neighbour closed");
 }
