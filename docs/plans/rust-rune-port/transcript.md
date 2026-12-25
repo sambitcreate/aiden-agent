@@ -803,8 +803,13 @@ silent change:
       loopback servers of the e2e and of the parity grab and partition tests now answer each
       connection on its own thread, as Node's `http` server does.
     - **DevTools.** `devtools_open`/`devtools_close`/`devtools_state` open the tab's DevTools
-      front-end windowless (no OS window). The engine's `isDevToolsOpened()` is for the grab
-      spec.
+      front-end. It asks for a windowless one, but CEF 156 opens its own window anyway; an engine
+      a test starts (`--ephemeral` or `--test-hooks`) keeps that window off the screen. The
+      engine's `isDevToolsOpened()` is for the grab spec.
+      Chromium counts that window as its only browser window. Before CEF 156.0.27 (CEF issue
+      4353), closing it, or the tab it inspects, therefore ended the renderer of every tab without
+      a crash event. `cef_runtime.rs` holds the application open for the engine's whole life; an
+      upgrade past 156.0.26 makes that hold unnecessary.
     - **Picture in Picture** (O-browser9). "Open separate preview window" (Browser menu and
       the floating header) opens a real always-on-top 480×320 Rune window
       (`aiden_desktop::browser_pip`, `rune::open_window`) fed through the ported `PipFeed` and

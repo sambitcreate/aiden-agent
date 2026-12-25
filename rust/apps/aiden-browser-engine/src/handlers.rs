@@ -1663,8 +1663,7 @@ wrap_client! {
 }
 
 // The client of a tab's DevTools front-end (`webContents.openDevTools({mode:'detach'})`).
-// It is windowless like every engine page, so no OS window ever appears, and it only paints
-// into a render handler that streams nothing.
+// CEF 156 shows it in a window of its own; the render handler here streams nothing.
 wrap_client! {
     pub struct DevToolsClient {
         render: RenderHandler,

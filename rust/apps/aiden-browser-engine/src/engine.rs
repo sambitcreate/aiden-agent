@@ -1196,9 +1196,9 @@ impl EngineManager {
         Ok(f(tab))
     }
 
-    /// `webContents.openDevTools({mode:'detach'})`: the tab's DevTools front-end opens as a
-    /// windowless page (never an OS window), so `has_dev_tools` reports it as TS's
-    /// `isDevToolsOpened()` does.
+    /// `webContents.openDevTools({mode:'detach'})`, reported by `has_dev_tools` as TS's
+    /// `isDevToolsOpened()` does. CEF 156 shows a window of its own whatever the window info asks for;
+    /// a test's engine keeps it off the screen (`mac_app::keep_windows_off_screen`).
     fn cmd_devtools_open(&mut self, params: Value) -> Result<Value, String> {
         let tab_id = params.get("tabId").and_then(Value::as_str).ok_or("missing tabId")?.to_owned();
         let tab = self.tabs.get(&tab_id).ok_or_else(|| format!("Unknown tab: {tab_id}"))?;

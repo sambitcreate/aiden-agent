@@ -5,8 +5,9 @@ use std::sync::mpsc::Sender;
 
 use cef::rc::Rc as _;
 use cef::{
-    App, BrowserProcessHandler, CefString, CommandLine, ImplApp, ImplBrowserProcessHandler, ImplCommandLine,
-    SchemeRegistrar, Settings, WrapApp, WrapBrowserProcessHandler, sys, wrap_app, wrap_browser_process_handler,
+    App, BrowserProcessHandler, CefString, CommandLine, ImplApp, ImplBrowserProcessHandler, ImplCommandLine, ImplTask,
+    SchemeRegistrar, Settings, Task, WrapApp, WrapBrowserProcessHandler, WrapTask, sys, wrap_app,
+    wrap_browser_process_handler, wrap_task,
 };
 
 use crate::profile::Profile;
@@ -20,7 +21,12 @@ pub struct CefRuntime {
 impl CefRuntime {
     pub fn initialize(profile: Profile, pump: Sender<i64>) -> Self {
         #[cfg(target_os = "macos")]
-        crate::mac_app::ensure_ns_application();
+        {
+            crate::mac_app::ensure_ns_application();
+            if started_by_a_test() {
+                crate::mac_app::keep_windows_off_screen();
+            }
+        }
 
         #[cfg(target_os = "macos")]
         let loader = {
@@ -81,6 +87,7 @@ impl CefRuntime {
 
         let ok = cef::initialize(Some(&main_args), Some(&settings), Some(&mut app), std::ptr::null_mut());
         assert_eq!(ok, 1, "cef::initialize failed");
+        stay_open_without_windows();
         #[cfg(target_os = "linux")]
         if let Some(mode) = crate::linux_sandbox::mode() {
             use std::io::Write as _;
@@ -99,8 +106,46 @@ impl CefRuntime {
     }
 }
 
+/// Keeps Chromium running when a DevTools window closes. That is the only kind of window this
+/// engine has that Chromium counts as a browser window, so closing one, or the tab it inspects,
+/// looked like the last window closing: Chromium began to exit and ended the renderer of every
+/// tab, without telling CEF. The pages stayed on screen, frozen, and no script answered again.
+///
+/// `CefRunMessageLoop` holds the application open against that; `CefDoMessageLoopWork`, which
+/// drives this engine, does not before CEF 156.0.27 (CEF issue 4353). With the external pump
+/// the call below runs one short slice of work and returns, and the hold stays.
+fn stay_open_without_windows() {
+    cef::run_message_loop();
+}
+
+// Ends what `stay_open_without_windows` began, and says so.
+wrap_task! {
+    struct ReleaseHold {
+        done: Sender<()>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            cef::quit_message_loop();
+            self.done.send(()).ok();
+        }
+    }
+}
+
+/// Chromium takes the hold back only inside its message loop, and CEF ignores the request once
+/// `cef::shutdown` has begun, so it runs here first. One slice of work may end before its turn.
+fn release_hold() {
+    let (done, released) = std::sync::mpsc::channel();
+    cef::post_task(cef::ThreadId::UI, Some(&mut ReleaseHold::new(done)));
+    let give_up = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while released.try_recv().is_err() && std::time::Instant::now() < give_up {
+        cef::do_message_loop_work();
+    }
+}
+
 impl Drop for CefRuntime {
     fn drop(&mut self) {
+        release_hold();
         cef::shutdown();
         if self.profile.temporary {
             std::fs::remove_dir_all(&self.profile.root).ok();
@@ -112,6 +157,13 @@ impl Drop for CefRuntime {
 /// test's loopback `--host-resolver-rules=…` map (CEF gets only argv[0] on Unix).
 fn host_resolver_rules() -> Option<String> {
     std::env::args().find_map(|a| a.strip_prefix("--host-resolver-rules=").map(str::to_owned)).filter(|r| !r.is_empty())
+}
+
+/// Whether a test started this engine: the app passes neither flag. (Its own profile can also be a
+/// throwaway one, when another engine holds the lock, so the profile does not answer this.)
+#[cfg(target_os = "macos")]
+fn started_by_a_test() -> bool {
+    std::env::args().any(|arg| arg == "--ephemeral" || arg == "--test-hooks")
 }
 
 /// Whether this engine process was started with the test-only `--test-hooks` flag.

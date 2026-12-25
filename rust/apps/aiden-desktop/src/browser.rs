@@ -1031,6 +1031,8 @@ impl BrowserHost for App {
                 }
                 let text = (!text.is_empty()).then_some(text.as_str());
                 drop(self.services.browser.send_key(&tab_id, &kind, &key, text, mods));
+                // The page answers with its own frames. A key taken above changed the toolbar instead.
+                tx.live_only();
             }
             BrowserPanelCommand::Find { tab_id, query, forward, match_case, next } => {
                 drop(self.services.browser.find_in_tab(&tab_id, &query, forward, match_case, next));
