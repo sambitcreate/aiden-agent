@@ -172,7 +172,7 @@ fn what_a_hidden_shell_printed_can_be_read_as_text() {
     let mut pane = app.open();
     let [started, go, done] = ["started", "go", "done"].map(|name| temp.path().join(name));
     pane.write_input(
-        b"touch started; while [ ! -e go ]; do sleep 0.1; done; echo $((50 + 1))-hidden; sleep 1; touch done\r",
+        b"touch started; while [ ! -e go ] && [ -d \"$PWD\" ]; do sleep 0.1; done; echo $((50 + 1))-hidden; sleep 1; touch done\r",
     );
     eventually("the job", || started.exists());
     app.hosting.detach([pane]);

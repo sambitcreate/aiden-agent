@@ -240,7 +240,7 @@ async fn hooks_hear_only_of_calls_aiden_allows() {
     let on = Hooked::open(tmp.path()).await;
     let (calendar, calls) = on.host.connect_calendar(&["list_events", "delete_event"]).await;
     let scheduler = on.host.scheduler();
-    let hold = r#"cat > heard.tmp && mv heard.tmp heard.json; while [ ! -e go ] && [ -d "$PWD" ]; do sleep 0.05; done"#;
+    let hold = r#"cat > heard.tmp && mv heard.tmp heard.json; while [ ! -e go ] && kill -0 $PPID; do sleep 0.05; done"#;
     on.own("PreToolUse", None, hold).await;
     let call = |name| Reply::Call(name, json!({}));
     on.host.script([call("srv-cal__delete_event"), call("srv-cal__list_events"), Reply::Say("Digest.")]);

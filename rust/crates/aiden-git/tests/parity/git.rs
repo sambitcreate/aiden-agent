@@ -72,7 +72,7 @@ fn the_workspace_summary_reader_lets_a_slow_git_status_finish() {
     let wrapper = write_script(
         &root.join("git-slow-status"),
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = status ]; then\n  echo started > '{0}'\n  while [ ! -f '{1}' ] && [ -f \"$0\" ]; do sleep 0.01; done\nfi\nexec git \"$@\"\n",
+            "#!/bin/sh\nif [ \"$1\" = status ]; then\n  echo started > '{0}'\n  while [ ! -f '{1}' ] && kill -0 $PPID; do sleep 0.01; done\nfi\nexec git \"$@\"\n",
             started.display(),
             release.display()
         ),

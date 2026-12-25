@@ -42,7 +42,12 @@ fn held() -> Held {
 /// at the same moment could otherwise inherit the pipe and keep it open.
 fn output_of(program: &str, args: &[&str]) -> std::io::Result<std::process::Output> {
     let mut command = std::process::Command::new(program);
-    command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.args(args);
+    finish(command)
+}
+
+fn finish(mut command: std::process::Command) -> std::io::Result<std::process::Output> {
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     aiden_core::spawn_lock::spawn(&mut command)?.wait_with_output()
 }
 
@@ -170,11 +175,9 @@ fn watch_a_simulator(app: &mut AppHarness, hub: &FakeDeviceBackend) {
 fn run_child(test: &str) {
     let dir = tempfile::tempdir().expect("marker dir");
     std::fs::write(dir.path().join(CHILD_MARKER), "").expect("write child marker");
-    let output = std::process::Command::new(std::env::current_exe().expect("current_exe"))
-        .args(["--exact", test, "--nocapture"])
-        .current_dir(dir.path())
-        .output()
-        .expect("spawn the child");
+    let mut command = std::process::Command::new(std::env::current_exe().expect("current_exe"));
+    command.args(["--exact", test, "--nocapture"]).current_dir(dir.path());
+    let output = finish(command).expect("spawn the child");
     let log = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert!(output.status.success(), "{test} failed:\n{log}");
     assert_eq!(std::fs::read_to_string(dir.path().join("finished")).unwrap_or_default(), "yes", "{test}:\n{log}");

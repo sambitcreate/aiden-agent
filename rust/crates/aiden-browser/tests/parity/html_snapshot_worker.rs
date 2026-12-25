@@ -26,10 +26,10 @@ fn the_worker_answers_before_it_shuts_chromium_down() {
     let mut worker = aiden_core::spawn_lock::spawn(&mut command).expect("start the worker");
     let request = json!({ "guestHtml": GUEST, "columnWidth": 720, "padding": 16, "timeoutMs": 60_000 });
     writeln!(worker.stdin.take().expect("stdin"), "{request}").expect("send the request");
-    assert!(worker.wait().expect("the worker ends").success());
-
+    let end = worker.wait().expect("the worker ends");
     let written = std::fs::read(&written).expect("what the worker wrote");
     let written = String::from_utf8_lossy(&written);
+    assert!(end.success(), "{end}: {}", written.chars().take(2_000).collect::<String>());
     let picture = written.find(r#""pngBase64""#).expect("a picture");
     let shutdown = written.find("aiden-browser-engine: shutting Chromium down").expect("a clean end");
     assert!(picture < shutdown, "the picture waited for Chromium to shut down");
