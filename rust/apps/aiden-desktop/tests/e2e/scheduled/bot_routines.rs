@@ -2,10 +2,10 @@
 //! repair request for a failed one (`renderer/main/scheduled-tasks-view.tsx`,
 //! `renderer/main/bots/bot-advanced.tsx`, `renderer/main/bots/bot-routines.tsx`).
 
-use aiden_bots::scheduled_routines::{BotRoutineCreateInput, BotRoutineSchedule};
+use aiden_bots::scheduled_routines::{BotRoutineCreateInput, BotRoutineSchedule, BotRoutineUpdateInput};
 use aiden_desktop::bots::panel::BotPanelPart;
 use aiden_desktop::bots::routine_events::host_for_profile;
-use aiden_e2e::{AppHarness, Options};
+use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
 use aiden_feature_scheduled::ScheduledViewHost as _;
 use serde_json::json;
 
@@ -112,4 +112,71 @@ fn fix_with_aiden_asks_the_bot_about_its_failed_routine_with_the_error_as_data()
     let marked = crate::bot_live_chat::saved_inputs(&app, &bot_id, "share the keys");
     let [(_, data)] = &marked[..] else { panic!("one request: {marked:?}") };
     assert_eq!(data["routineRepair"], json!({ "routineId": routine_id }));
+}
+
+/// Presses **Fix with Aiden** after a run failed with `error`, and lets the Bot answer with a new prompt.
+fn ask_for_a_fix(app: &mut AppHarness, bot_id: &str, error: &str, prompt: &str) {
+    record_failure(app, "Morning review", error);
+    app.state().services.bots.load_panel_async(bot_id, BotPanelPart::of_tab("routines"));
+    app.wait_until("the error", |a| a.has_text(error));
+    let aiden_json::Value::Object(arguments) = aiden_json::json!({ "action": "propose", "prompt": prompt }) else {
+        unreachable!("an object literal")
+    };
+    let done = format!("I suggested a fix for: {error}");
+    let calls = vec![ScriptedCall { name: "routines".to_owned(), arguments }];
+    let scenario = ToolScenario { prompt: error.to_owned(), calls, final_text: done.clone() };
+    app.provider.enqueue_tool_scenario(scenario).expect("the Bot's answer");
+    app.click_button("Fix Morning review with Aiden");
+    app.wait_until("the Bot's card", |a| {
+        a.role("group", "Routine change: Morning review").is_some() && a.has_text_containing(&done)
+    });
+}
+
+#[test]
+fn the_bots_fix_waits_on_a_card_and_changes_the_routine_it_was_asked_about() {
+    let (mut app, bot_id, routine_id) = launch_with_a_routine();
+    app.h.update(|s, _| {
+        s.open_bot_route(&bot_id);
+        s.bots_ui.panel_open = true;
+        s.bots_ui.panel_tab = "routines".to_owned();
+    });
+    let host = host_for_profile(&app.state().paths.user_data).expect("the routine host");
+    let prompt_now = || {
+        let routines = host.routines().list(&bot_id);
+        assert_eq!(routines.len(), 1, "a fix never adds a second routine: {routines:?}");
+        assert_eq!(routines[0].id, routine_id);
+        (routines[0].prompt.clone(), routines[0].updated_at)
+    };
+
+    ask_for_a_fix(&mut app, &bot_id, "The feed answered 410", "Review the new feed.");
+    // The person sees what it does now and what it would do, and nothing has changed yet.
+    assert!(app.has_text("Change Morning review?"));
+    for shown in ["Review the morning updates.", "Review the new feed.", "Every day at 9:00 AM · UTC"] {
+        assert!(app.has_text(shown), "{shown}");
+    }
+    scheduled_snap(&mut app, "bot-routine-change-card");
+    assert_eq!(prompt_now().0, "Review the morning updates.");
+    app.click_button("Change");
+    app.wait_until("the receipt", |a| a.has_text_containing("Changed Morning review"));
+    assert_eq!(prompt_now().0, "Review the new feed.");
+
+    // The person edits the routine while the next card waits: accepting leaves their words alone.
+    ask_for_a_fix(&mut app, &bot_id, "The feed answered 500", "Review nothing.");
+    host.routines()
+        .update(BotRoutineUpdateInput {
+            bot_id: bot_id.clone(),
+            id: routine_id.clone(),
+            expected_updated_at: prompt_now().1,
+            name: None,
+            schedule: None,
+            prompt: Some("Review my own list.".to_owned()),
+            timezone: None,
+            enabled: None,
+        })
+        .expect("the person's edit");
+    app.click_button("Change");
+    app.wait_until("why nothing changed", |a| a.has_text_containing("changed after this suggestion was made"));
+    app.wait_until("the settled card", |a| a.has_text("Not changed: Morning review"));
+    assert!(app.button("Change").is_none());
+    assert_eq!(prompt_now().0, "Review my own list.");
 }

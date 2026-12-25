@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use aiden_schedule::trigger::format_scheduled_task_trigger_label;
-use aiden_schedule::types::{ScheduledRunResult, ScheduledTaskMode, ScheduledTaskPermission};
+use aiden_schedule::types::{ScheduledRunResult, ScheduledTask, ScheduledTaskMode, ScheduledTaskPermission};
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
@@ -17,7 +17,9 @@ use aiden_ui::pal::Tone;
 use aiden_ui::shape::ShapeExt;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 
-use crate::host::{KeepAwakeStatusView, ScheduledLook, ScheduledSettingChange, ScheduledSettingsHost};
+use crate::host::{
+    KeepAwakeStatusView, ScheduledLook, ScheduledSettingChange, ScheduledSettingsHost, ScheduledSettingsPageState,
+};
 use crate::task_view::format_one_shot_schedule;
 
 /// `KEEP_AWAKE_REASON_KINDS` with `REASON_LABELS`, in order (the labels live in
@@ -580,11 +582,18 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
     root
 }
 
+/// The task whose removal the page asks about, while that task exists.
+#[must_use]
+pub fn removing_task(state: &ScheduledSettingsPageState) -> Option<&ScheduledTask> {
+    let id = state.removing_task_id.as_ref()?;
+    state.tasks.iter().find(|task| &task.id == id)
+}
+
 /// The Current tasks delete confirmation, mounted above the window by the desktop.
 pub fn overlays<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> Vec<El> {
     let (p, t) = (&look.p, &look.t);
     let st = host.scheduled_settings_state();
-    let Some(task) = st.removing_task_id.as_ref().and_then(|id| st.tasks.iter().find(|task| &task.id == id)) else {
+    let Some(task) = removing_task(st) else {
         return Vec::new();
     };
     let description = format!("“{}” and its run history will be removed.", task.name);

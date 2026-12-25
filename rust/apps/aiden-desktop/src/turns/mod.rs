@@ -7,6 +7,7 @@
 
 pub mod acp;
 pub mod btw;
+pub mod command_output;
 pub mod context_lifecycle;
 pub mod extensions;
 pub mod first_message;
@@ -2153,11 +2154,6 @@ impl App {
                 _ => {}
             },
             GenerationEventBody::ReasoningDelta { delta } => live.reasoning.push_str(delta.as_ref()),
-            GenerationEventBody::Timeline { ref timeline } => {
-                if let Ok(parsed) = aiden_json::from_value_ref::<GenerationTimeline>(timeline) {
-                    live.set_live_timeline(parsed);
-                }
-            }
             // Both local and paired-phone approvals appear on the desktop (TS `remote:getPendingApproval`
             // + `remote:respondApprovalFromHost`), keyed by their generation owner.
             GenerationEventBody::Approval(prompt) => {

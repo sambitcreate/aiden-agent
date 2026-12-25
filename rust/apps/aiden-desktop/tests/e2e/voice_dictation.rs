@@ -6,6 +6,9 @@
 //! History on disk; and the composer mic inserting at the caret. Only the OS boundary
 //! (`osascript` paste) is stood in for.
 
+#[cfg(unix)]
+mod hold_portal;
+
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
