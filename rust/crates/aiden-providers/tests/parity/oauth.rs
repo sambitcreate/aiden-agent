@@ -46,7 +46,7 @@ impl AuthHost for Person {
         }
         // Left unanswered: the prompt is withdrawn, or the whole sign-in ends.
         while !self.cancel.is_aborted() && !prompt.signal.as_ref().is_some_and(CancelToken::is_aborted) {
-            std::thread::sleep(Duration::from_millis(1));
+            std::thread::park_timeout(Duration::from_millis(1));
         }
         Err(AuthFailure::named("AbortError", "withdrawn"))
     }
@@ -251,7 +251,7 @@ fn claude_signs_in_through_the_browser_and_exchanges_its_code_with_pkce() {
         if let Some(page) = page.lock().unwrap().take() {
             break page;
         }
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::park_timeout(Duration::from_millis(1));
     };
     assert_eq!(&page[..url::Position::AfterPath], "https://claude.ai/oauth/authorize");
     assert_eq!(query(&page, "redirect_uri"), redirect_uri);
@@ -757,7 +757,7 @@ fn a_cancelled_sign_in_stops_waiting_for_the_browser_and_releases_the_port() {
     let cancel = person.cancel.clone();
     std::thread::spawn(move || {
         while TcpStream::connect(("127.0.0.1", port)).is_err() {
-            std::thread::sleep(Duration::from_millis(1));
+            std::thread::park_timeout(Duration::from_millis(1));
         }
         cancel.abort();
     });
