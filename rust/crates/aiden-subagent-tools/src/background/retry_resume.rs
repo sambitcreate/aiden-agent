@@ -88,13 +88,14 @@ pub struct BackgroundRetryChatRecord {
 /// A workspace's permission, lowered to a started chat's limit. Main re-runs a started chat's
 /// helpers with the workspace's own permission, above what the chat itself may do.
 pub(crate) fn permission_within(workspace: &str, limit: Option<&str>) -> String {
-    let lowest = [Some(workspace), limit].into_iter().flatten();
+    // Main refuses only `none`: a value it does not know (`read`) reads, but never writes.
     let rank = |permission: &str| match permission {
-        "full" => 2,
-        "ask" => 1,
-        _ => 0,
+        "none" => 0,
+        "ask" => 2,
+        "full" => 3,
+        _ => 1,
     };
-    ["none", "ask", "full"][lowest.map(rank).min().unwrap_or(0)].to_owned()
+    limit.filter(|limit| rank(limit) < rank(workspace)).unwrap_or(workspace).to_owned()
 }
 
 /// `{ chatId, workspaceId }`.

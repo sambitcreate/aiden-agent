@@ -64,7 +64,7 @@ use crate::subagent_tools::child_mcp_read::ChildMcpReadTools;
 // NOTE O-subcore6: desktop background runtime host (coordinator, lifecycle records, re-run/detach).
 #[path = "subagent_background_host.rs"]
 pub(super) mod background_host;
-#[path = "subagent_stage_runs.rs"]
+#[path = "subagents_ui/stage_runs.rs"]
 pub(super) mod stage_runs;
 
 /// TS `wrapBackgroundNeedsAttentionApproval` around one lane's interactive requester: a
@@ -2030,7 +2030,7 @@ fn new_supervisor(
     .with_workspace_revision(workspace_revision)
     // TS `inheritedCeiling: inheritedSubagentReadToolCeiling(options.excludeToolNames)`: the
     // turn's own excluded tools (a Bot's home-folder narrowing is Bots, v0.5).
-    .with_inherited_ceiling(background_host::turn_read_tools(&runtime, &scope.chat_id))
+    .with_inherited_ceiling(runtime.turn_read_tools(&scope.chat_id))
     // TS `readParentSideCallPrefix: () => chatSideCallPrefixes.latest(chatId)`.
     .with_parent_prefix_reader(Arc::new(move || {
         let chat_id = prefix_chat_id.clone();

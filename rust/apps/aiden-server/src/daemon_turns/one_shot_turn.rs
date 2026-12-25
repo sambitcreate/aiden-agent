@@ -7,9 +7,11 @@ use std::time::Duration;
 
 use aiden_agent_core::AgentMessage;
 use aiden_json::{Object, Value, json};
-use aiden_pi_ai::types::ToolCall;
+use aiden_pi_ai::types::{ToolCall, Usage};
 use aiden_shared::bots::routine_schedule::format_utc_iso_ms;
 use aiden_tools::seam::ToolSpec;
+
+use super::compaction::CompactionReason;
 
 /// One thing that happened in the turn's session, in order.
 #[derive(Debug, Clone)]
@@ -28,18 +30,72 @@ pub enum TurnEvent {
     /// A tool call starts.
     ToolStart(ToolCall),
     /// The history is about to be summarized.
-    CompactionStart,
+    CompactionStart {
+        /// Why.
+        reason: CompactionReason,
+    },
     /// The summary was written, or was not.
     CompactionEnd {
-        /// The summary, when one was written.
-        summary: Option<String>,
-        /// Context size before it.
-        tokens_before: f64,
+        /// Why it was needed.
+        reason: CompactionReason,
+        /// The request that did not fit is sent again.
+        will_retry: bool,
+        /// What was written, when something was.
+        written: Option<Box<WrittenCompaction>>,
         /// The turn was stopped meanwhile.
         aborted: bool,
         /// Why it failed.
         error: Option<String>,
     },
+    /// A request failed for a passing reason and is sent again after a wait.
+    RetryStart {
+        /// Which retry this is, from 1.
+        attempt: u32,
+        /// How many there may be.
+        max_attempts: u32,
+        /// How long it waits.
+        delay_ms: f64,
+        /// What the provider said.
+        error: String,
+    },
+    /// The retries ended: with a reply, or with the last error.
+    RetryEnd {
+        /// How many it took.
+        attempt: u32,
+        /// The error that remained.
+        error: Option<String>,
+    },
+}
+
+/// What one compaction came to (Pi's `CompactionResult`).
+#[derive(Debug, Clone)]
+pub struct WrittenCompaction {
+    /// The summary.
+    pub summary: String,
+    /// Context size before it.
+    pub tokens_before: f64,
+    /// Context size after it, by estimate.
+    pub tokens_after: f64,
+    /// What writing it used, when the provider said so.
+    pub usage: Option<Usage>,
+    /// The files the summarized part read and changed.
+    pub details: Option<Value>,
+}
+
+impl WrittenCompaction {
+    fn to_value(&self) -> Value {
+        let mut result = Object::new();
+        result.insert("summary", Value::from(self.summary.as_str()));
+        result.insert("tokensBefore", Value::from(self.tokens_before));
+        result.insert("estimatedTokensAfter", Value::from(self.tokens_after));
+        if let Some(usage) = self.usage.as_ref().and_then(|usage| aiden_json::to_value(usage).ok()) {
+            result.insert("usage", usage);
+        }
+        if let Some(details) = &self.details {
+            result.insert("details", details.clone());
+        }
+        Value::Object(result)
+    }
 }
 
 impl TurnEvent {
@@ -63,16 +119,33 @@ impl TurnEvent {
                 "toolName": call.name,
                 "args": Value::Object(call.arguments.clone()),
             }),
-            Self::CompactionStart => json!({ "type": "compaction_start", "reason": "threshold" }),
-            Self::CompactionEnd { summary, tokens_before, aborted, error } => {
+            Self::CompactionStart { reason } => json!({ "type": "compaction_start", "reason": reason.as_str() }),
+            Self::RetryStart { attempt, max_attempts, delay_ms, error } => json!({
+                "type": "auto_retry_start",
+                "attempt": attempt,
+                "maxAttempts": max_attempts,
+                "delayMs": delay_ms,
+                "errorMessage": error,
+            }),
+            Self::RetryEnd { attempt, error } => {
+                let mut event = Object::new();
+                event.insert("type", Value::from("auto_retry_end"));
+                event.insert("success", Value::Bool(error.is_none()));
+                event.insert("attempt", Value::from(*attempt));
+                if let Some(error) = error {
+                    event.insert("finalError", Value::from(error.as_str()));
+                }
+                Value::Object(event)
+            }
+            Self::CompactionEnd { reason, will_retry, written, aborted, error } => {
                 let mut event = Object::new();
                 event.insert("type", Value::from("compaction_end"));
-                event.insert("reason", Value::from("threshold"));
-                if let Some(summary) = summary {
-                    event.insert("result", json!({ "summary": summary, "tokensBefore": tokens_before }));
+                event.insert("reason", Value::from(reason.as_str()));
+                if let Some(written) = written {
+                    event.insert("result", written.to_value());
                 }
                 event.insert("aborted", Value::Bool(*aborted));
-                event.insert("willRetry", Value::Bool(false));
+                event.insert("willRetry", Value::Bool(*will_retry));
                 if let Some(error) = error {
                     event.insert("errorMessage", Value::from(error.as_str()));
                 }

@@ -11,6 +11,10 @@ A workspace chat can delegate up to four `scout`, `planner`, `reviewer`, or `imp
 
 A scout, planner or reviewer can also edit a file when you ask. Aiden requests workspace write access for that task and shows the exact change for approval. A file-edit request can leave shell access off. A follow-up goes through the current workspace permissions again.
 
+Only an implementer gets a grant for its whole foreground run. Every command and file change of another role asks by itself, with Full access too. In the background every role asks for its write and shell grants once, before it starts. Every web search and connector call asks each time, also in a workflow stage. The card shows the exact command, change, search or arguments; a phone that cannot show them can deny the call but not allow it. When a connector never answered an earlier try of the same call, the button says **Allow once after unknown outcome**: the action may already have happened. A call you deny costs the helper nothing of its network budget.
+
+A chat that another chat started can have a lower approval limit than its workspace. Its helpers and workflow stages keep to that limit. In the Rust app this also holds when a helper is run again.
+
 ## Token allowances and partial findings
 
 The batch divides its remaining token allowance equally among its initial helpers. The count includes the input, cached context and output that the provider reports for each model request. A desktop helper approaching its share gets one text-only turn to report what it found. When it reaches its share it stops, releases its slot and returns its available work. Other helpers can finish. Provider usage arrives after a request, so a large request can still reach the combined ceiling. In that case Aiden returns the completed and partial reports and marks any helpers that could not start.

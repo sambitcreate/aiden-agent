@@ -1277,14 +1277,20 @@ pub fn main() -> ExitCode {
     };
     let result = runtime.block_on(dispatch_v06(&agent_dir, &cwd, &argv, &env));
     let _ignored = std::io::stdout().flush();
-    let _ignored = std::io::stderr().flush();
-    match result {
-        Ok(code) => ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1)),
+    let code = match result {
+        Ok(code) => u8::try_from(code.clamp(0, 255)).unwrap_or(1),
         Err(message) => {
             eprintln!("{message}");
-            ExitCode::FAILURE
+            1
         }
+    };
+    let _ignored = std::io::stderr().flush();
+    if first == Some("run") {
+        // Its result is out, and everything it started was stopped. Dropping the runtime would still wait
+        // for blocking work the run gave up on, such as a connector that never answered.
+        std::process::exit(i32::from(code));
     }
+    ExitCode::from(code)
 }
 
 #[cfg(test)]

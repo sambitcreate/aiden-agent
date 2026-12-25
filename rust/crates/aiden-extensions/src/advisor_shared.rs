@@ -4,7 +4,7 @@ use aiden_json::Value;
 use serde::{Deserialize, Serialize};
 
 /// Non-off thinking levels allowed for advisor effort (`Exclude<GenerationThinkingLevel, "off">`).
-const VALID_EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh"];
+pub const ADVISOR_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// `AdvisorSelectionV1`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,7 +73,7 @@ pub fn parse_advisor_selection(value: &Value) -> Option<AdvisorSelectionV1> {
         None | Some(Value::Null) => None,
         Some(v) => {
             let s = v.as_str()?;
-            if !VALID_EFFORTS.contains(&s) {
+            if !ADVISOR_EFFORTS.contains(&s) {
                 return None;
             }
             Some(s.to_owned())

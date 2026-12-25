@@ -934,12 +934,70 @@ impl McpFetch for SystemFetch {
             if let Some(guard) = &self.guard {
                 guard.check(&request.url)?;
             }
-            let outcome = tokio::task::spawn_blocking(move || send_blocking(request)).await;
-            match outcome {
-                Ok(result) => result,
-                Err(_) => Err(McpError::io("fetch failed").with_class("TypeError")),
-            }
+            let signal = request.signal.clone();
+            let hangup = Hangup::default();
+            // Dropped before the answer is here (a deadline), or stopped by its signal: the request
+            // ends now, and its thread with it.
+            let unanswered = HangupOnDrop(Some(hangup.clone()));
+            let sending = tokio::task::spawn_blocking(move || send_blocking(request, hangup));
+            let outcome = tokio::select! {
+                outcome = sending => outcome,
+                reason = signal.cancelled() => return Err(reason),
+            };
+            unanswered.keep();
+            outcome.unwrap_or_else(|_| Err(McpError::io("fetch failed").with_class("TypeError")))
         })
+    }
+}
+
+/// Ends one request from outside the thread that is blocked on it. An MCP request has no deadline
+/// of its own, and a server keeps its event stream open for as long as it likes.
+#[derive(Clone, Default)]
+struct Hangup(Arc<Mutex<Line>>);
+
+#[derive(Default)]
+enum Line {
+    /// No connection yet.
+    #[default]
+    Idle,
+    /// The agent of this one request, which owns its connection.
+    Open(ureq::Agent),
+    Cut,
+}
+
+impl Hangup {
+    /// `false` when the request was ended before it had a connection.
+    fn open(&self, agent: &ureq::Agent) -> bool {
+        let mut line = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(*line, Line::Cut) {
+            return false;
+        }
+        *line = Line::Open(agent.clone());
+        true
+    }
+
+    /// Closes the connection; a read blocked on it returns at once.
+    fn cut(&self) {
+        let line = std::mem::replace(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner), Line::Cut);
+        if let Line::Open(agent) = line {
+            agent.shutdown();
+        }
+    }
+}
+
+struct HangupOnDrop(Option<Hangup>);
+
+impl HangupOnDrop {
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for HangupOnDrop {
+    fn drop(&mut self) {
+        if let Some(hangup) = &self.0 {
+            hangup.cut();
+        }
     }
 }
 
@@ -952,7 +1010,7 @@ fn fetch_failed(cause: McpError) -> McpError {
     McpError::io("fetch failed").with_class("TypeError").with_cause(cause)
 }
 
-fn send_blocking(request: FetchSend) -> Result<FetchResponse, McpError> {
+fn send_blocking(request: FetchSend, hangup: Hangup) -> Result<FetchResponse, McpError> {
     let target = Url::parse(&request.url).map_err(|_| fetch_failed(McpError::io("invalid URL")))?;
     if target.scheme() != "https" && target.scheme() != "http" {
         return Err(fetch_failed(McpError::io(format!("unsupported protocol {}:", target.scheme()))));
@@ -983,6 +1041,9 @@ fn send_blocking(request: FetchSend) -> Result<FetchResponse, McpError> {
             aiden_web::transport::PinnedResolver(sockets),
         )
     };
+    if !hangup.open(&agent) {
+        return Err(fetch_failed(McpError::io("This operation was aborted")));
+    }
     let response = agent.run(built).map_err(|error| match error {
         ureq::Error::Timeout(_) => {
             fetch_failed(McpError::io("Connect Timeout Error").with_errno("UND_ERR_CONNECT_TIMEOUT"))
@@ -1011,18 +1072,29 @@ fn send_blocking(request: FetchSend) -> Result<FetchResponse, McpError> {
     // it is read, never after the whole response sits in memory.
     #[allow(clippy::disallowed_methods, reason = "streams to the policy's own bound")]
     let reader: Box<dyn std::io::Read + Send + Sync> = Box::new(response.into_body().into_reader());
-    Ok(FetchResponse { status, status_text, headers, body: Some(ReaderBody::new(reader)) })
+    Ok(FetchResponse { status, status_text, headers, body: Some(ReaderBody::new(reader, hangup)) })
 }
 
 /// A response body read from the socket in bounded chunks on the blocking pool.
 struct ReaderBody {
     reader: Arc<Mutex<Option<Box<dyn std::io::Read + Send + Sync>>>>,
     cancelled: Arc<AtomicBool>,
+    hangup: Hangup,
 }
 
 impl ReaderBody {
-    fn new(reader: Box<dyn std::io::Read + Send + Sync>) -> Arc<Self> {
-        Arc::new(Self { reader: Arc::new(Mutex::new(Some(reader))), cancelled: Arc::new(AtomicBool::new(false)) })
+    fn new(reader: Box<dyn std::io::Read + Send + Sync>, hangup: Hangup) -> Arc<Self> {
+        Arc::new(Self {
+            reader: Arc::new(Mutex::new(Some(reader))),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            hangup,
+        })
+    }
+}
+
+impl Drop for ReaderBody {
+    fn drop(&mut self) {
+        self.hangup.cut();
     }
 }
 
@@ -1045,7 +1117,7 @@ impl FetchBody for ReaderBody {
                         other => break other,
                     }
                 };
-                // A cancel that arrived during the read closes the socket now.
+                // A cancel that arrived during the read ended it.
                 if cancelled.load(Ordering::SeqCst) {
                     *slot = None;
                     return Ok(None);
@@ -1072,7 +1144,8 @@ impl FetchBody for ReaderBody {
 
     fn cancel(&self, _reason: McpError) {
         self.cancelled.store(true, Ordering::SeqCst);
-        // Not mid-read: drop the reader (and its socket) at once.
+        // Ends a read that is waiting for the server.
+        self.hangup.cut();
         if let Ok(mut slot) = self.reader.try_lock() {
             *slot = None;
         }
@@ -1192,6 +1265,73 @@ mod tests {
             .expect("fetch");
         assert_eq!(response.status, 200);
         assert_eq!(response.text().await.expect("body"), "pinned");
+    }
+
+    /// Answers with `head`, then neither sends nor closes. The receiver hears when the client hangs up.
+    fn serve_silence(head: &'static str) -> (String, std::sync::mpsc::Receiver<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://127.0.0.1:{}/mcp", listener.local_addr().expect("addr").port());
+        let (gone, hung_up) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            let mut buffer = [0u8; 4096];
+            let Ok(_request) = stream.read(&mut buffer) else { return };
+            stream.write_all(head.as_bytes()).ok();
+            while stream.read(&mut buffer).is_ok_and(|read| read > 0) {}
+            gone.send(()).ok();
+        });
+        (url, hung_up)
+    }
+
+    const SOON: Duration = Duration::from_secs(5);
+
+    /// rust-only: an aborted request ends although its server never answers, as `fetch` does with its
+    /// signal, and leaves no thread behind
+    #[test]
+    fn an_abort_ends_a_request_its_server_never_answers() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("rt");
+        let (url, hung_up) = serve_silence("");
+        let signal = AbortSignal::new();
+        let mut request = FetchRequest::get(&url);
+        request.signal = Some(signal.clone());
+        let policy = McpFetchPolicy::new(McpFetchPolicyOptions::new(&url, SystemFetch::new())).expect("policy");
+        let reason = runtime.block_on(async {
+            let stop = async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                signal.abort(McpError::io("stopped"));
+            };
+            let (outcome, ()) = tokio::time::timeout(SOON, async { tokio::join!(policy.call(request), stop) })
+                .await
+                .expect("the request ends");
+            outcome.expect_err("aborted")
+        });
+        assert_eq!(reason.to_string(), "stopped");
+        hung_up.recv_timeout(SOON).expect("the server sees the client leave");
+        // Dropping a runtime waits for its blocked threads.
+        let (ended, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(runtime);
+            ended.send(()).ok();
+        });
+        wait.recv_timeout(SOON).expect("no thread is left behind");
+    }
+
+    /// rust-only: cancelling an open event stream ends the read that waits for its next event
+    #[tokio::test]
+    async fn a_cancel_ends_a_read_of_an_open_event_stream() {
+        let (url, hung_up) = serve_silence("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n");
+        let policy = McpFetchPolicy::new(McpFetchPolicyOptions::new(&url, SystemFetch::new())).expect("policy");
+        let body = policy.call(FetchRequest::get(&url)).await.expect("response").body.expect("body");
+        let cancel = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            body.cancel(McpError::io("stopped"));
+        };
+        tokio::time::timeout(SOON, async { tokio::join!(body.next_chunk(), cancel) })
+            .await
+            .expect("the read ends")
+            .0
+            .ok();
+        tokio::task::spawn_blocking(move || hung_up.recv_timeout(SOON).expect("the client left")).await.expect("wait");
     }
 
     #[tokio::test]
