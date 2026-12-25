@@ -40,9 +40,9 @@ impl ScheduleExecutionPort for Listing {
             let (core, id) = (self.core.get().and_then(Weak::upgrade).unwrap(), task.id.clone());
             let runtime = tokio::runtime::Handle::current();
             std::thread::spawn(move || runtime.block_on(core.pause(&id, ServiceMutationOptions::default())));
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
             while !self.looked.load(Ordering::SeqCst) {
-                assert!(std::time::Instant::now() < deadline, "the pause never cancelled the run");
+                assert!(tokio::time::Instant::now() < deadline, "the pause never cancelled the run");
                 std::thread::yield_now();
             }
         }

@@ -568,7 +568,8 @@ pub async fn read_system_tailscale_facts(
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .kill_on_drop(true);
-                let mut child = cmd.spawn().map_err(|error| error.to_string())?;
+                let mut child =
+                    aiden_core::spawn_lock::with_spawn_lock(|| cmd.spawn()).map_err(|error| error.to_string())?;
                 let mut stdout_pipe = child.stdout.take();
                 let mut stderr_pipe = child.stderr.take();
                 let read_stdout = async move {

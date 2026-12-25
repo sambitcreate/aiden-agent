@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::{Clock as _, EnvSnapshot, SystemClock};
 use aiden_json::{Object, Value};
 use aiden_remote_proto::ErrorCode;
@@ -540,7 +541,7 @@ pub(crate) async fn terminate_process_group(child: &mut std::process::Child) {
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
-                    .status(),
+                    .status_locked(),
             );
         };
         let group_alive = || {
@@ -551,7 +552,7 @@ pub(crate) async fn terminate_process_group(child: &mut std::process::Child) {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .status()
+                .status_locked()
                 .is_ok_and(|s| s.success())
         };
         let clock = SystemClock::new();
@@ -607,7 +608,7 @@ async fn run_git_clone_async(request: GitCloneRequest, options: &GitCloneRunnerO
         use std::os::unix::process::CommandExt as _;
         cmd.process_group(0);
     }
-    let mut child = match cmd.spawn() {
+    let mut child = match cmd.spawn_locked() {
         Ok(c) => c,
         Err(err) => {
             return GitCloneOutcome::Err { reason: GitCloneErrorReason::SpawnFailed, stderr_tail: err.to_string() };
@@ -1383,7 +1384,7 @@ fn check_git_ignores_env_file(repo: &Path, file_name: &str) -> bool {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .status_locked();
         if !status.is_ok_and(|s| s.success()) {
             return false;
         }

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::device_actions::DeviceCommandResult;
 use crate::device_toolchain::prepend_path_entries;
 use crate::shared::{DeviceHostStatus, DevicePlatform, DevicePlatformAvailability};
+use aiden_core::spawn_lock::SpawnLocked as _;
 
 pub const INITIAL_BACKOFF_MS: u64 = 1_000;
 pub const MAX_BACKOFF_MS: u64 = 30_000;
@@ -1471,7 +1472,7 @@ impl LocalDeviceHostDeps for SystemLocalDeviceHostDeps {
         cmd.env_clear();
         cmd.envs(env);
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        let child = cmd.spawn().map_err(|e| HostPortError::Failed(e.to_string()))?;
+        let child = cmd.spawn_locked().map_err(|e| HostPortError::Failed(e.to_string()))?;
         Ok(Arc::new(SystemHostChild { child: Mutex::new(child) }))
     }
     fn run_command(
@@ -1483,7 +1484,8 @@ impl LocalDeviceHostDeps for SystemLocalDeviceHostDeps {
         run_child_command(command, args, options)
     }
     fn reserve_port(&self) -> Result<u16, HostPortError> {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| HostPortError::Failed(e.to_string()))?;
+        let listener = aiden_core::spawn_lock::with_spawn_lock(|| std::net::TcpListener::bind("127.0.0.1:0"))
+            .map_err(|e| HostPortError::Failed(e.to_string()))?;
         let port = listener.local_addr().map_err(|e| HostPortError::Failed(e.to_string()))?.port();
         drop(listener);
         Ok(port)
@@ -1655,7 +1657,7 @@ fn run_command_unless(
         if cancelled.load(Ordering::SeqCst) {
             return Ok(refused());
         }
-        match cmd.spawn() {
+        match cmd.spawn_locked() {
             Ok(child) => {
                 pids.push(child.id());
                 child

@@ -35,7 +35,7 @@ pub use awake_timer::{
     DEFAULT_AWAKE_TIMER_OVERRUN_THRESHOLD_MS, DEFAULT_AWAKE_TIMER_SLICE_MS, detect_timer_overrun, is_timer_overrun,
     set_awake_timeout,
 };
-pub use bounded_command::{BoundedCommandError, bounded_output, run_bounded_command};
+pub use bounded_command::{BoundedCommandError, BoundedOutput, bounded_output, run_bounded_command};
 pub use capabilities::{HostCapabilities, HostIntegrations};
 pub use clock::{Clock, FakeClock, SystemClock};
 pub use env::EnvSnapshot;

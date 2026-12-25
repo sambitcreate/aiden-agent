@@ -13,6 +13,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::{Clock, SystemClock};
 
 const LISTEN_STATE: &str = "0A";
@@ -363,7 +364,7 @@ fn exec_bounded_raw(file: &str, args: &[String], limits: ExecLimits) -> BoundedE
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_locked()
     {
         Ok(child) => child,
         Err(_) => return BoundedExec { result: ExecResult::Err { reason: "error" }, partial_stdout: String::new() },

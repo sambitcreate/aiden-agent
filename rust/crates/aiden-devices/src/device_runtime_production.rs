@@ -272,7 +272,7 @@ impl DeviceRecorderDeps for SystemRecorderDeps {
             cmd.env_clear().envs(env);
         }
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        let child = cmd.spawn().map_err(|e| e.to_string())?;
+        let child = cmd.spawn_locked().map_err(|e| e.to_string())?;
         Ok(Box::new(SystemRecorderChild { child: Mutex::new(child), exited: Mutex::new(None) }))
     }
 
@@ -656,7 +656,7 @@ impl ProductionSshHost {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .spawn()
+                .spawn_locked()
                 .map_err(|e| HostPortError::Failed(e.to_string()))?;
             let started = monotonic_now();
             while started.elapsed() < Duration::from_secs(15) && matches!(child.try_wait(), Ok(None)) {
@@ -672,7 +672,7 @@ impl ProductionSshHost {
     }
 
     fn reserve_local_port() -> Option<u16> {
-        let listener = TcpListener::bind("127.0.0.1:0").ok()?;
+        let listener = aiden_core::spawn_lock::with_spawn_lock(|| TcpListener::bind("127.0.0.1:0")).ok()?;
         let port = listener.local_addr().ok()?.port();
         drop(listener);
         Some(port)

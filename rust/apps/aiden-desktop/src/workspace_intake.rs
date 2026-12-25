@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_feature_composer::{
     ComposerHost, WorkspaceCloneOutcome, WorkspaceClonePreview, WorkspaceCloneProgress, WorkspaceCloneRequest,
     WorkspaceEntry, WorkspacePathInspection,
@@ -378,7 +379,7 @@ fn kill_clone_group(child: &mut std::process::Child) {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .status_locked();
     }
     let _ignored = child.kill();
     let _ignored = child.wait();

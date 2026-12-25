@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use aiden_core::Platform;
+use aiden_core::spawn_lock::SpawnLocked as _;
 
 /// Maximum length of a reported foreground command name (`MAX_COMMAND_NAME_CHARS`).
 const MAX_COMMAND_NAME_CHARS: usize = 64;
@@ -233,7 +234,7 @@ pub(super) fn signal_processes(signal: &str, pids: &[i64]) {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status(),
+            .status_locked(),
     );
 }
 

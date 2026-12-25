@@ -21,6 +21,7 @@ pub use pill_window::{PillWindow, pill_window_spec};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_voice::local_speech::catalog::SpeechModelFamily;
 use aiden_voice::local_speech::downloads::{SpeechModelManager, SpeechModelManagerOptions};
 use aiden_voice::local_speech::live::{
@@ -641,7 +642,7 @@ fn spawn_watch_process(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn()
+        .spawn_locked()
         .map_err(|e| e.to_string())?;
     let child = Arc::new(Mutex::new(child));
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));

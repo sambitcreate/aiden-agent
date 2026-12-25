@@ -58,7 +58,7 @@ async fn a_listener_may_touch_the_run_that_told_it() {
     let (done, wait) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         remote.set_state(&run_id, StreamState::WaitingForApproval);
-        drop(done.send(()));
+        done.send(()).ok();
     });
     assert!(wait.recv_timeout(Duration::from_secs(5)).is_ok(), "the listener hangs");
     assert_eq!(heard.load(Ordering::SeqCst), before + 2, "it waits, and it goes on");

@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -413,7 +414,7 @@ const NODE_PROBE_MAX_BYTES: usize = 4_096;
 /// `max_bytes`, or is still running after `timeout` (it is then killed).
 fn probe_output(cmd: &mut Command, max_bytes: usize, timeout: Duration) -> Option<Vec<u8>> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = cmd.spawn().ok()?;
+    let mut child = cmd.spawn_locked().ok()?;
     let stdout = child.stdout.take()?;
     let (sender, output) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

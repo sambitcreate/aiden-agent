@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use aiden_core::Clock;
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_voice::paste::PasteDeliveryResult;
 use aiden_voice::paste_linux::{
     ClipboardKind, KEY_TOOL_TIMEOUT_MS, LinuxPasteDeps, LinuxPaster, LinuxRunOptions, LinuxRunResult, wl_copy_command,
@@ -42,7 +43,7 @@ fn run_tool(file: &str, args: &[String], options: &LinuxRunOptions, limit: usize
     if let Some(env) = &options.env {
         command.envs(env);
     }
-    let mut child = match command.spawn() {
+    let mut child = match command.spawn_locked() {
         Ok(child) => child,
         Err(error) => return LinuxRunResult::SpawnError(error.to_string()),
     };
@@ -215,7 +216,7 @@ impl LiveLinuxPasteDeps {
 /// exit is waited for and nothing is captured.
 fn run_clipboard_writer(path: &str, args: &[String], text: &str) -> bool {
     let Ok(mut child) =
-        Command::new(path).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        Command::new(path).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn_locked()
     else {
         return false;
     };
@@ -639,7 +640,7 @@ impl LinuxPortalHost {
                 return Err("Desktop shortcut setup was cancelled.".into());
             }
             let mut child = portal_helper_command(helper, preferred_trigger, environment)
-                .spawn()
+                .spawn_locked()
                 .map_err(|e| format!("Could not start Linux portal helper: {e}"))?;
             (child.stdout.take(), portal.begin_bind(|| Ok(SystemPortalChild(child))))
         };

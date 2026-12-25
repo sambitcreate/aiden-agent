@@ -354,13 +354,14 @@ impl WorkspaceClonePort for GitProjectClone {
                 .envs(self.env.iter().map(|(key, value)| (key.to_owned(), value.to_owned())))
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::piped());
+                .stderr(std::process::Stdio::null());
             // NOTE O-peers5: Git runs its transport helper (`git-remote-https`) as a child; Stop must
             // end the whole group (TS `execFile`'s abort sends SIGTERM, which Git forwards), or the
             // helper keeps the connection and the download alive after the clone was stopped.
             #[cfg(unix)]
             std::os::unix::process::CommandExt::process_group(&mut command, 0);
-            let mut child = command.spawn().map_err(|error| io_error("git clone", error))?;
+            let mut child = aiden_core::spawn_lock::with_spawn_lock(|| command.spawn())
+                .map_err(|error| io_error("git clone", error))?;
             loop {
                 if aborted() {
                     crate::workspace_intake::terminate_process_group(&mut child).await;
@@ -374,11 +375,6 @@ impl WorkspaceClonePort for GitProjectClone {
                 match child.try_wait() {
                     Ok(Some(status)) if status.success() => break,
                     Ok(Some(_)) => {
-                        let mut stderr = String::new();
-                        if let Some(mut pipe) = child.stderr.take() {
-                            use std::io::Read as _;
-                            pipe.read_to_string(&mut stderr).ok();
-                        }
                         return Err(HostError::service(
                             ErrorCode::WorkspaceUnavailable,
                             "Aiden could not clone this repository.",

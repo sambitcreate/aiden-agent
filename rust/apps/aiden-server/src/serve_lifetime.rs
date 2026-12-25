@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::{Clock as _, EnvSnapshot, SystemClock};
 use aiden_mcp::transport::list_observed_processes;
 use regex::Regex;
@@ -1484,7 +1485,7 @@ pub async fn start_daemon(
         command.env(k, v);
     }
 
-    let mut child = command.spawn().map_err(|e| format!("The daemon process could not be started: {e}"))?;
+    let mut child = command.spawn_locked().map_err(|e| format!("The daemon process could not be started: {e}"))?;
     let child_pid = child.id();
     let child_pid_i32 = i32::try_from(child_pid).unwrap_or(0);
     let socket = daemon_socket(agent_dir);

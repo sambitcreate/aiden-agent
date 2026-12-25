@@ -3,6 +3,7 @@
 //! the cue's length) is rendered to a WAV and handed to the system player, since Rune has no
 //! audio output: `afplay` on macOS; `pw-play`, `paplay` or `aplay` on Linux.
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_voice::sounds::{DictationCue, OscillatorConfig, cue_oscillator_config};
 use aiden_voice::wav_audio::encode_mono_int16_wav;
 
@@ -93,7 +94,7 @@ pub fn play_cue_with(dir: &std::path::Path, kind: DictationCue, player: Option<&
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn()
+        .spawn_locked()
     {
         std::thread::spawn(move || drop(child.wait()));
     }

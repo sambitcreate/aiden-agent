@@ -905,7 +905,7 @@ fn spawn_avahi(
     for (k, v) in env.iter() {
         cmd.env(k, v);
     }
-    cmd.spawn()
+    aiden_core::spawn_lock::with_spawn_lock(|| cmd.spawn())
 }
 
 impl BonjourPublisher for CliBonjourPublisher {

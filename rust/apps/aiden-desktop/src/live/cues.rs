@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_live::assistant_live_controller::LiveConnectionCue;
 
 use super::locked;
@@ -44,7 +45,7 @@ pub(super) fn play(user_data: &Path, cue: LiveConnectionCue, player: Option<&str
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn_locked()
         .ok()?;
     Some(Playing(Some(child)))
 }

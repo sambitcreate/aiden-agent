@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_live::assistant_live_controller::{
     AudioNodePort, CaptureContextPort, DisplayFrameSourcePort, MicrophoneStreamPort, MicrophoneTrackPort,
     PlaybackBufferPort, PlaybackContextPort, PlaybackSourcePort, WorkletMessage, WorkletPort,
@@ -657,7 +658,7 @@ fn screencapture(path: &Path) -> Result<(), String> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
+        .status_locked()
         .map_err(|error| error.to_string())?;
     if status.success() { Ok(()) } else { Err("The screen could not be captured.".to_owned()) }
 }
