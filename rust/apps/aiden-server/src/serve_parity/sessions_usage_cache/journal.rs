@@ -10,12 +10,12 @@ use aiden_fs::durable::{WriteAtomic, write_file_atomic};
 use aiden_remote_crypto::{OsRandom, RandomSource as _};
 use serde_json::{Value, json};
 
-use super::super::{iso_utc, now_ms};
+use super::super::{aj_to_sj, iso_utc, now_ms};
 
 const VERSION: u64 = 3;
 
 /// One message of the model's context, with the entry it is when it is one.
-pub(super) struct ContextMessage {
+pub(crate) struct ContextMessage {
     pub entry_id: Option<String>,
     pub message: Value,
 }
@@ -30,7 +30,7 @@ pub struct SessionManager {
     leaf: Option<String>,
 }
 
-pub(super) fn text<'v>(entry: &'v Value, key: &str) -> Option<&'v str> {
+pub(crate) fn text<'v>(entry: &'v Value, key: &str) -> Option<&'v str> {
     entry.get(key).and_then(Value::as_str)
 }
 
@@ -73,6 +73,24 @@ fn add_tree(entries: &mut [Value]) {
     }
 }
 
+/// One line. JavaScript also reads half of a character pair, which a cut in the middle of an emoji
+/// leaves; such a half goes, as Pi takes it out of what it sends (`sanitizeSurrogates`).
+fn read_line(line: &str) -> Option<Value> {
+    fn whole(value: &aiden_json::Value) -> Value {
+        match value {
+            aiden_json::Value::String(string) => {
+                Value::String(char::decode_utf16(string.to_utf16()).filter_map(Result::ok).collect())
+            }
+            aiden_json::Value::Array(items) => items.iter().map(whole).collect(),
+            aiden_json::Value::Object(fields) => {
+                Value::Object(fields.iter().map(|(key, value)| (key.to_owned(), whole(value))).collect())
+            }
+            plain => aj_to_sj(plain),
+        }
+    }
+    serde_json::from_str(line).ok().or_else(|| aiden_json::parse(line).ok().map(|value| whole(&value)))
+}
+
 fn time_of(entry: &Value) -> Value {
     json!(text(entry, "timestamp").and_then(parse_js_date))
 }
@@ -91,13 +109,19 @@ fn context_messages(entry: &Value) -> Vec<Value> {
             }
             vec![message]
         }
-        Some("custom_message") => vec![json!({
-            "role": "custom",
-            "customType": entry.get("customType"),
-            "content": entry.get("content").cloned().unwrap_or_else(|| json!([])),
-            "display": entry.get("display"),
-            "timestamp": time_of(entry),
-        })],
+        Some("custom_message") => {
+            let mut message = json!({
+                "role": "custom",
+                "customType": entry.get("customType"),
+                "content": entry.get("content").cloned().unwrap_or_else(|| json!([])),
+                "display": entry.get("display"),
+                "timestamp": time_of(entry),
+            });
+            if let Some(details) = entry.get("details") {
+                message["details"] = details.clone();
+            }
+            vec![message]
+        }
         Some("branch_summary") if text(entry, "summary").is_some_and(|summary| !summary.is_empty()) => vec![json!({
             "role": "branchSummary",
             "summary": entry.get("summary"),
@@ -169,7 +193,7 @@ impl SessionManager {
     /// # Errors
     /// Returns an error when the text is no Pi session.
     pub fn parse(journal: &str) -> Result<Self, String> {
-        let mut lines = journal.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok());
+        let mut lines = journal.lines().filter_map(read_line);
         let mut header = lines
             .find(|line| !line.is_null())
             .filter(|header| is(header, "session") && text(header, "id").is_some())
@@ -205,15 +229,24 @@ impl SessionManager {
         self.file.as_deref()
     }
 
-    pub(super) fn id(&self) -> &str {
+    pub(crate) fn header(&self) -> &Value {
+        &self.header
+    }
+
+    pub(crate) fn id(&self) -> &str {
         text(&self.header, "id").unwrap_or_default()
     }
 
-    pub(super) fn created_at(&self) -> Option<i64> {
+    /// The entry the next one goes after.
+    pub(crate) fn leaf(&self) -> Option<&str> {
+        self.leaf.as_deref()
+    }
+
+    pub(crate) fn created_at(&self) -> Option<i64> {
         text(&self.header, "timestamp").and_then(parse_js_date)
     }
 
-    pub(super) fn entries(&self) -> &[Value] {
+    pub(crate) fn entries(&self) -> &[Value] {
         &self.entries
     }
 
@@ -259,11 +292,16 @@ impl SessionManager {
 
     /// The entries from the first one to the current one.
     pub fn get_branch(&self) -> Vec<&Value> {
+        self.branch_to(self.leaf.as_deref())
+    }
+
+    /// The entries from the first one to `leaf`.
+    pub(crate) fn branch_to(&self, leaf: Option<&str>) -> Vec<&Value> {
         let by_id: HashMap<&str, &Value> =
             self.entries.iter().filter_map(|entry| Some((text(entry, "id")?, entry))).collect();
         let mut branch = Vec::new();
         let mut seen = HashSet::new();
-        let mut next = self.leaf.as_deref();
+        let mut next = leaf;
         while let Some(entry) = next.filter(|id| seen.insert(*id)).and_then(|id| by_id.get(id)) {
             branch.push(*entry);
             next = text(entry, "parentId");
@@ -278,9 +316,8 @@ impl SessionManager {
         text(named, "name").map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned)
     }
 
-    /// The current branch without what its last compaction summarized (`buildContextEntries`).
-    fn context_entries(&self) -> Vec<&Value> {
-        let branch = self.get_branch();
+    /// `branch` without what its last compaction summarized (`buildContextEntries`).
+    fn context_entries(branch: Vec<&Value>) -> Vec<&Value> {
         let Some(last) = branch.iter().rposition(|entry| is(entry, "compaction")) else { return branch };
         let first_kept = text(branch[last], "firstKeptEntryId");
         let kept = branch[..last]
@@ -291,8 +328,13 @@ impl SessionManager {
     }
 
     /// What the model sees of the current branch (`buildSessionContext`).
-    pub(super) fn context(&self) -> Vec<ContextMessage> {
-        let entries = self.context_entries();
+    pub(crate) fn context(&self) -> Vec<ContextMessage> {
+        Self::context_of(self.get_branch())
+    }
+
+    /// What the model sees of `branch`.
+    pub(crate) fn context_of(branch: Vec<&Value>) -> Vec<ContextMessage> {
+        let entries = Self::context_entries(branch);
         let edits: HashMap<&str, &Value> = entries
             .iter()
             .filter(|entry| is(entry, "context_edit"))

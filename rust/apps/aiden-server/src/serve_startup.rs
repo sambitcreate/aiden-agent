@@ -229,6 +229,7 @@ use crate::serve_parity::mcp_and_oauth::{CliMcpPool, McpAgentToolHandle};
 use crate::stopping::{self, Surfaces};
 
 mod bot;
+mod chat_workspaces;
 mod deliveries;
 mod routine_host;
 mod workspace_services;
@@ -3061,6 +3062,7 @@ struct PreCancelChats {
     store: Arc<ChatStore>,
     gate: Arc<aiden_chats::deletion::ChatDeletionGate>,
     daemon_chats: Arc<DaemonChats>,
+    workspaces: Arc<CliWorkspaceRuntime>,
     background_subagents: Arc<CliBackgroundSubagents>,
     effects: Arc<aiden_agent_runtime::effects::EffectStore>,
     agent_dir: PathBuf,
@@ -3097,7 +3099,7 @@ impl aiden_remote_server::chats::ChatBackend for PreCancelChats {
         provider_id: Option<&str>,
         model: Option<&str>,
     ) -> HostResult<aiden_json::Object> {
-        aiden_remote_server::chats::ChatBackend::create(self.store.as_ref(), workspace_id, provider_id, model)
+        self.create_with(workspace_id, provider_id, model, &aiden_remote_server::chats::ChatCreateOptions::default())
     }
 
     fn create_with(
@@ -3107,13 +3109,7 @@ impl aiden_remote_server::chats::ChatBackend for PreCancelChats {
         model: Option<&str>,
         options: &aiden_remote_server::chats::ChatCreateOptions,
     ) -> HostResult<aiden_json::Object> {
-        aiden_remote_server::chats::ChatBackend::create_with(
-            self.store.as_ref(),
-            workspace_id,
-            provider_id,
-            model,
-            options,
-        )
+        chat_workspaces::create(&self.store, &self.workspaces, workspace_id, (provider_id, model), options)
     }
 
     fn append(
@@ -3257,6 +3253,15 @@ impl aiden_remote_server::chats::ChatBackend for PreCancelChats {
             model,
             thinking_level,
         )
+    }
+
+    fn move_empty(&self, chat_id: &str, workspace_id: &str, revision: &str) -> HostResult<aiden_json::Object> {
+        let chats = chat_workspaces::MovableChats {
+            store: &self.store,
+            deletion: &self.gate,
+            is_busy: &|chat_id| self.daemon_chats.is_chat_busy(chat_id),
+        };
+        chat_workspaces::move_empty(&chats, &self.workspaces, chat_id, workspace_id, revision)
     }
 }
 
@@ -4534,6 +4539,7 @@ impl CliRemote {
             store: Arc::clone(&daemon_chats.chat_store),
             gate: Arc::clone(&daemon_chats.deletion),
             daemon_chats: Arc::clone(&daemon_chats),
+            workspaces: Arc::clone(&workspaces),
             background_subagents: Arc::clone(&background_subagents),
             effects: Arc::clone(&effects_for_delete),
             agent_dir: agent_dir.to_path_buf(),

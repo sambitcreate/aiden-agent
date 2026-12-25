@@ -786,6 +786,29 @@ pub fn create_empty_journal(path: &Path, header: &JournalHeader) -> Result<(), S
     Ok(())
 }
 
+/// A whole journal of the current format, for a session kept in another one: `values` as
+/// `(namespace, key, value)`, then `entries` as they are, with the branch at `tip`.
+pub fn journal_text(
+    header: &JournalHeader,
+    values: Vec<(&str, &str, Value)>,
+    entries: &[SessionEntry],
+    tip: Option<&str>,
+) -> Result<String, SessionError> {
+    let mut journal = transaction_line(vec![to_value(header)?]);
+    let mut seq = 1.0;
+    for (namespace, key, value) in values {
+        journal.push_str(&transaction_line(vec![value_write(seq, namespace, key, value)]));
+        seq += 1.0;
+    }
+    for entry in entries {
+        journal.push_str(&transaction_line(vec![entry_to_value(seq, entry)?]));
+        seq += 1.0;
+    }
+    let tip = tip.map_or(Value::Null, Value::from);
+    journal.push_str(&transaction_line(vec![value_write(seq, BRANCH_TIP_NAMESPACE, MAIN_LANE, tip)]));
+    Ok(journal)
+}
+
 /// `upgradeOldPiV4File`: keep exact old bytes as `<path>.pi084-backup` and publish a validated
 /// current-format journal. Only the header, entries, lanes, facts and record values are
 /// converted; the full operation audit history is preserved as `aiden.pi-legacy-record` values.
