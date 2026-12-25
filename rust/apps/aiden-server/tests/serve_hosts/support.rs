@@ -259,6 +259,18 @@ pub async fn start_host_alerting(
     analytics_env: EnvSnapshot,
     push_sender: Option<Arc<dyn PushSender>>,
 ) -> (TestServeHost, Option<Client>) {
+    let options = ServeOptions { push_sender, ..ServeOptions::default() };
+    start_host_with(fixture, no_remote, analytics_env, options).await
+}
+
+/// [`start_host`] with `options` of its own; what a test must never share with this computer
+/// (ports, Bonjour, Tailscale) stays the fixture's.
+pub async fn start_host_with(
+    fixture: &ServeFixture,
+    no_remote: bool,
+    analytics_env: EnvSnapshot,
+    options: ServeOptions,
+) -> (TestServeHost, Option<Client>) {
     let logs = Arc::clone(&fixture.logs);
     let env = analytics_env
         .with("HOME", fixture.home.to_string_lossy().as_ref())
@@ -275,9 +287,8 @@ pub async fn start_host_alerting(
         bind_mode: Some(BindMode::Loopback),
         mcp_port: Some(0),
         state_deps: Some(Arc::new(FastDigest(AtomicU64::new(1)))),
-        push_sender,
         start_analytics: true,
-        ..ServeOptions::default()
+        ..options
     };
     let running = start_serve(&fixture.agent_dir, options, &env).await.unwrap();
     let client = if let Some(ref remote) = running.remote {

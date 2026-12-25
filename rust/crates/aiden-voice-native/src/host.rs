@@ -4,6 +4,7 @@
 //! request; a crash or a missed deadline retries once in a fresh worker; and retiring the
 //! process is how native memory goes back to the OS.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
@@ -11,9 +12,10 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_json::Object;
 use aiden_voice::local_speech::catalog::{SpeechModelFamily, SpeechModelSpec};
 use aiden_voice::local_speech::lane::{LaneAbortError, LaneTaskId, LocalSpeechLane};
@@ -58,7 +60,7 @@ impl Worker {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
+            .spawn_locked()
             .map_err(|e| format!("The on-device transcription worker couldn't start: {e}"))?;
         let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
@@ -253,6 +255,10 @@ impl Drop for LaneGuard<'_> {
     }
 }
 
+/// Told about each worker crash during a transcription: the attempt (1 or 2) and the worker's last
+/// stderr lines, which never hold a transcript.
+pub type CrashListener = Box<dyn Fn(u32, &[String]) + Send + Sync>;
+
 /// Callback notified whenever [`LocalSpeechModelState`] emits a transition.
 pub type ModelStateListener = Box<dyn Fn(&LocalSpeechStateEvent) + Send>;
 
@@ -288,6 +294,8 @@ pub struct NativeSpeechHost {
     state: Mutex<HostState>,
     model_state: Mutex<ModelStateHub>,
     known_status: Mutex<HashMap<&'static str, NativeEngineStatus>>,
+    crashed: OnceLock<CrashListener>,
+    closed: AtomicBool,
 }
 
 impl NativeSpeechHost {
@@ -301,7 +309,26 @@ impl NativeSpeechHost {
             state: Mutex::new(HostState::default()),
             model_state: Mutex::new(ModelStateHub::default()),
             known_status: Mutex::new(HashMap::new()),
+            crashed: OnceLock::new(),
+            closed: AtomicBool::new(false),
         }
+    }
+
+    /// Tells `listener` about worker crashes (`onCrash`). Only the first listener is kept.
+    pub fn on_crash(&self, listener: impl Fn(u32, &[String]) + Send + Sync + 'static) {
+        self.crashed.set(Box::new(listener)).ok();
+    }
+
+    /// Ends the work in progress and the worker, for good: a server that stops does not wait for a
+    /// decode, and nothing starts another worker behind it.
+    pub fn shutdown(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        if let Some((_, active)) = &self.lane.lock().unwrap_or_else(PoisonError::into_inner).active_abort {
+            active.store(true, Ordering::SeqCst);
+        }
+        self.lane_cv.notify_all();
+        self.state().retire();
+        self.mark_model_unloaded();
     }
 
     /// Subscribe to [`LocalSpeechModelState`] transitions (`loading`, `ready`, `unloaded`, `failed`).
@@ -326,7 +353,7 @@ impl NativeSpeechHost {
         let aborted = external_abort.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
         let (id, immediate) = {
             let mut coord = self.lane.lock().unwrap_or_else(PoisonError::into_inner);
-            if aborted.load(Ordering::Relaxed) {
+            if aborted.load(Ordering::Relaxed) || self.closed.load(Ordering::SeqCst) {
                 return Err(LaneAbortError);
             }
             let (id, immediate) = coord.lane.enqueue();
@@ -338,7 +365,8 @@ impl NativeSpeechHost {
         if !immediate {
             let mut coord = self.lane.lock().unwrap_or_else(PoisonError::into_inner);
             while coord.lane.active_id() != Some(id) {
-                if coord.cancelled.remove(&id) || aborted.load(Ordering::Relaxed) {
+                let stopped = aborted.load(Ordering::Relaxed) || self.closed.load(Ordering::SeqCst);
+                if coord.cancelled.remove(&id) || stopped {
                     coord.lane.cancel(id);
                     return Err(LaneAbortError);
                 }
@@ -346,7 +374,7 @@ impl NativeSpeechHost {
                     self.lane_cv.wait_timeout(coord, Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner);
                 coord = next;
             }
-            if aborted.load(Ordering::Relaxed) {
+            if aborted.load(Ordering::Relaxed) || self.closed.load(Ordering::SeqCst) {
                 coord.lane.complete_active(id);
                 self.lane_cv.notify_all();
                 return Err(LaneAbortError);
@@ -412,7 +440,7 @@ impl NativeSpeechHost {
         let frame = status_frame(&request_id, gguf.then_some(family.as_str()));
         let result = state
             .acquire(&self.command)
-            .and_then(|worker| worker.request(frame, None, "status", STATUS_DEADLINE, None));
+            .and_then(|worker| worker.request(frame, None, "status", STATUS_DEADLINE, Some(&self.closed)));
         let status = match result {
             Ok(ProcessWorkerMessage::StatusResult { ready, error, .. }) => {
                 let status = NativeEngineStatus { ready, error };
@@ -558,6 +586,7 @@ impl NativeSpeechHost {
             let hub = self.model_state.lock().unwrap_or_else(PoisonError::into_inner);
             hub.state.request(request.spec.id)
         };
+        let crash_tail = RefCell::new(Vec::new());
         let outcome = run_with_crash_retry(
             |_attempt| {
                 self.prepare(&mut state, &target);
@@ -587,11 +616,16 @@ impl NativeSpeechHost {
                 if result.as_ref().is_err_and(ProcessClientError::is_crash) || lane.aborted.load(Ordering::Relaxed) {
                     state.retire();
                     self.mark_model_unloaded();
+                    crash_tail.borrow_mut().clone_from(&state.last_stderr);
                 }
                 result
             },
             || lane.aborted.load(Ordering::Relaxed),
-            |_error, _attempt| {},
+            |_error, attempt| {
+                if let Some(listener) = self.crashed.get() {
+                    listener(attempt, &crash_tail.borrow());
+                }
+            },
         );
         match &outcome {
             Ok(_) => {

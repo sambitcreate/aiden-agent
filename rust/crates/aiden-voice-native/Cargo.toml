@@ -7,6 +7,7 @@ publish.workspace = true
 description = "On-device speech engines behind the speech worker process: transcribe.cpp through its C ABI (the same libtranscribe the Electron app loads), the worker's stdio loop, and the parent-side worker supervisor."
 
 [dependencies]
+aiden-core.workspace = true
 aiden-json.workspace = true
 aiden-voice.workspace = true
 libloading.workspace = true

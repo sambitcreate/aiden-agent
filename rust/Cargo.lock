@@ -2421,6 +2421,9 @@ dependencies = [
  "aiden-subagents",
  "aiden-testkit",
  "aiden-tools",
+ "aiden-tts",
+ "aiden-voice",
+ "aiden-voice-native",
  "aiden-web",
  "aiden-worktrees",
  "async-trait",
@@ -2926,6 +2929,7 @@ dependencies = [
 name = "aiden-voice-native"
 version = "0.1.0"
 dependencies = [
+ "aiden-core",
  "aiden-json",
  "aiden-voice",
  "libloading 0.8.9",

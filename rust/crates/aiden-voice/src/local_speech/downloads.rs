@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -359,17 +360,53 @@ pub struct SpeechModelManager {
     settled: Condvar,
 }
 
-/// One running download: registered while it lives, so nothing starts or deletes the same model.
-struct Running<'a> {
-    manager: &'a SpeechModelManager,
-    id: &'a str,
+/// One accepted download. It is listed, and nothing else may start or delete its model, from the
+/// moment it exists until it is dropped; [`Self::run`] does the work.
+pub struct AcceptedDownload<M: Deref<Target = SpeechModelManager>> {
+    manager: M,
+    spec: DownloadModelSpec,
     part: PathBuf,
+    cancelled: Arc<AtomicBool>,
 }
 
-impl Drop for Running<'_> {
+impl<M: Deref<Target = SpeechModelManager>> AcceptedDownload<M> {
+    fn accept(manager: M, model_id: &str) -> Result<Self, String> {
+        let spec = manager.find_spec(model_id)?.clone();
+        let part = manager.partial_path(model_id);
+        if !locked(&ACTIVE).insert(part.clone()) {
+            return Err("This model is already downloading.".to_string());
+        }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        locked(&manager.cancels).insert(spec.id.clone(), Arc::clone(&cancelled));
+        manager.emit_progress(&spec.id, DownloadPhase::Download, 0, spec.bytes);
+        Ok(Self { manager, spec, part, cancelled })
+    }
+
+    /// Downloads, verifies and installs the model; blocks until that settles.
+    pub fn run(self) -> Result<(), String> {
+        let (manager, id) = (&*self.manager, self.spec.id.as_str());
+        match manager.download_model_inner(&self.spec, &self.part, &self.cancelled) {
+            Err(_) if self.cancelled.load(Ordering::SeqCst) => {
+                locked(&manager.states).remove(id);
+                Err(CANCELLED.to_string())
+            }
+            Err(message) => {
+                manager.record_failure(id, &message);
+                Err(message)
+            }
+            Ok(()) => {
+                locked(&manager.states).remove(id);
+                Ok(())
+            }
+        }
+    }
+}
+
+impl<M: Deref<Target = SpeechModelManager>> Drop for AcceptedDownload<M> {
     fn drop(&mut self) {
         locked(&ACTIVE).remove(&self.part);
-        locked(&self.manager.cancels).remove(self.id);
+        let mut cancels = locked(&self.manager.cancels);
+        cancels.remove(&self.spec.id);
         self.manager.settled.notify_all();
     }
 }
@@ -611,32 +648,13 @@ impl SpeechModelManager {
     /// Download, verify (SHA-256), extract/place, prune, and atomically install
     /// `model_id`. Manual-only: called only on explicit user action.
     pub fn download_model(&self, model_id: &str) -> Result<(), String> {
-        let spec = self.find_spec(model_id)?;
-        let part = self.partial_path(model_id);
-        if !locked(&ACTIVE).insert(part.clone()) {
-            return Err("This model is already downloading.".to_string());
-        }
-        let cancelled = Arc::new(AtomicBool::new(false));
-        locked(&self.cancels).insert(spec.id.clone(), Arc::clone(&cancelled));
-        let running = Running { manager: self, id: &spec.id, part };
+        AcceptedDownload::accept(self, model_id)?.run()
+    }
 
-        let result = self.download_model_inner(spec, &running.part, &cancelled);
-        let result = match result {
-            Err(_) if cancelled.load(Ordering::SeqCst) => {
-                locked(&self.states).remove(&spec.id);
-                Err(CANCELLED.to_string())
-            }
-            Err(message) => {
-                self.record_failure(&spec.id, &message);
-                Err(message)
-            }
-            Ok(()) => {
-                locked(&self.states).remove(&spec.id);
-                Ok(())
-            }
-        };
-        drop(running);
-        result
+    /// [`Self::download_model`] in two steps, for a caller that answers before the bytes arrive:
+    /// the download is listed when this returns, and the result's `run` does the work.
+    pub fn accept_download(self: &Arc<Self>, model_id: &str) -> Result<AcceptedDownload<Arc<Self>>, String> {
+        AcceptedDownload::accept(Arc::clone(self), model_id)
     }
 
     fn download_model_inner(
@@ -645,7 +663,6 @@ impl SpeechModelManager {
         part_path: &Path,
         cancelled: &AtomicBool,
     ) -> Result<(), String> {
-        self.emit_progress(&spec.id, DownloadPhase::Download, 0, spec.bytes);
         create_private_dir(&self.root.join(PARTIAL_DIR)).map_err(|err| disk_error(&err))?;
 
         let mut have = partial_download_bytes(part_path)?;
