@@ -1,6 +1,7 @@
 //! port-of: tests/e2e/environment-devices-agent.spec.ts
 
 use aiden_core::Platform;
+use aiden_desktop::environment_ui::launcher::LAUNCHER_MORE_KEY;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options, ScriptedCall, ToolScenario};
 use aiden_shell::top_bar::ENVIRONMENT_TOGGLE_KEY;
 
@@ -50,7 +51,8 @@ fn agent_access_admits_device_tools_pins_agent_device_on_path_asks_before_closin
 
     // Agent access is granted from the picker and installs agent-device, pins PATH and admits the tools.
     app.click_key(ENVIRONMENT_TOGGLE_KEY);
-    app.wait_until("launcher", |a| a.h.by_key("env-launch-devices").is_some());
+    app.wait_until("launcher", |a| a.h.by_key(LAUNCHER_MORE_KEY).is_some());
+    app.click_key(LAUNCHER_MORE_KEY);
     click_in_view(&mut app, "env-launch-devices");
     app.wait_until("devices panel", |a| a.h.by_key("environment-devices-panel").is_some());
     click_in_view(&mut app, "devices-enable-consent");

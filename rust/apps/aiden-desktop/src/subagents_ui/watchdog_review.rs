@@ -182,7 +182,7 @@ fn failure_log(
     generation_id: &str,
     reviewer: &Reviewer,
 ) -> Option<LogWatchdogFailureFn> {
-    let writer = runtime.run_writer()?;
+    let journal = Arc::clone(&runtime.run_writer()?.runtime_diagnostics);
     let (run_id, child_id) = (identity.run_id.clone(), identity.child_id.clone());
     let (generation_id, reviewer) = (generation_id.to_owned(), reviewer.clone());
     Some(Arc::new(move |code, detail| {
@@ -191,7 +191,7 @@ fn failure_log(
             WatchdogFailureCode::Runtime => ("policy", "unknown"),
             WatchdogFailureCode::InvalidMessage => ("policy", "invalid_message"),
         };
-        writer.runtime_diagnostics.write_failure(&SubagentRuntimeFailureRecord {
+        journal.write_failure(&SubagentRuntimeFailureRecord {
             diagnostic_id: create_subagent_diagnostic_id(),
             run_id: Some(run_id.clone()),
             generation_id: Some(generation_id.clone()),

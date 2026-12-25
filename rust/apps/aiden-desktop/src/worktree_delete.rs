@@ -127,12 +127,7 @@ pub fn dialog(s: &App) -> Option<El> {
         &t,
     );
     let mut description = description(target);
-    let open_folder = s.environment_ui.files_workspace_folder.as_deref();
-    if s.environment_ui.file_dirty
-        && open_folder.is_some()
-        && open_folder == target.folder.as_deref().map(AsRef::as_ref)
-    {
-        let file = s.environment_ui.open_file.as_deref().unwrap_or("the open file");
+    if let Some(file) = target.folder.as_deref().and_then(|folder| s.environment_ui.unsaved_file_in(folder.as_ref())) {
         description.push_str(&format!(" The unsaved edit to {file} will be discarded."));
     }
     if s.design_pane.has_refused_canvas(&target.id) {
@@ -169,8 +164,9 @@ pub fn commit(s: &mut App, tx: &mut Tx) {
     };
     s.worktree_delete.busy = true;
     if s.composer_snap.active_workspace_id.as_deref() == Some(target.id.as_str()) {
-        // `enterWorkspace(remaining[0].id, true)`.
-        aiden_shell::host::SidebarHost::new_chat(s, Some(&remaining), tx);
+        // `enterWorkspace(remaining[0].id, true)`: the dialog already named the unsaved edit.
+        s.new_chat(Some(&remaining));
+        tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
     }
     let result = remove(s, &target.id, false);
     s.worktree_delete.busy = false;
@@ -415,6 +411,8 @@ pub(crate) trait WorktreeWindow {
     fn close_git_watch(&mut self, workspace_id: &str);
     /// Takes down what still shows a workspace whose record is gone.
     fn close_panes(&mut self, workspace_id: &str);
+    /// The record is gone; the window still lists the workspace.
+    fn workspace_removed(&mut self, _workspace_id: &str) {}
     /// Reads the workspaces again.
     fn workspaces_changed(&mut self);
 }
@@ -428,6 +426,12 @@ impl WorktreeWindow for &mut App {
     }
     fn close_panes(&mut self, workspace_id: &str) {
         self.close_workspace_panes(workspace_id);
+    }
+    fn workspace_removed(&mut self, workspace_id: &str) {
+        // The question named the unsaved edit, so it goes without another word.
+        if let Some(folder) = self.workspace_by_id(workspace_id).and_then(|w| w.folder_path.clone()) {
+            self.forget_files_of(folder.as_ref());
+        }
     }
     fn workspaces_changed(&mut self) {
         self.reload_workspaces();
@@ -876,6 +880,7 @@ impl<W: WorktreeWindow> WorkspaceWorktreeDependencies for DesktopWorktrees<W> {
     fn remove_workspace(&mut self, workspace_id: &str) -> ServiceResult<()> {
         remove_record(&self.parts.stores, &self.parts.changes.host, &self.parts.user_data, workspace_id)
             .map_err(WorktreeServiceError::from)?;
+        self.window.workspace_removed(workspace_id);
         self.window.close_panes(workspace_id);
         Ok(())
     }

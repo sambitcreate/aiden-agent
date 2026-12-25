@@ -43,12 +43,22 @@ pub fn remove(s: &mut App, change: &Approved) -> Committed {
     if s.composer_snap.active_workspace_id.as_deref() == Some(id) {
         return Err("Open another workspace first, then remove this one.".to_owned());
     }
+    refuse_unsaved_edit(s, id)?;
     s.workspace_changes.service.remove(id, Default::default())?;
     s.design_pane.discard_refused_canvas(id);
     s.reload_workspaces();
     s.reload_chats();
     s.sync();
     done("Removed workspace record (files on disk untouched).")
+}
+
+/// The person's own Remove names an unsaved edit and asks; a proposal never takes one along.
+fn refuse_unsaved_edit(s: &App, id: &str) -> Result<(), String> {
+    let folder = s.workspace_by_id(id).and_then(|workspace| workspace.folder_path.as_deref());
+    match folder.and_then(|folder| s.environment_ui.unsaved_file_in(folder.as_ref())) {
+        Some(file) => Err(format!("Save or discard the unsaved edits to {file} first, then remove this workspace.")),
+        None => Ok(()),
+    }
 }
 
 /// `Date.now().toString(36)`.
@@ -92,6 +102,8 @@ pub fn create_worktree(host: &Host, change: &Approved) -> Committed {
 /// `workspace.worktree.remove`, off the window's thread like [`create_worktree`].
 pub fn remove_worktree(host: &Host, change: &Approved) -> Committed {
     let id = change.need("workspaceId")?;
+    let removed = id.to_owned();
+    host.window.call(move |s| refuse_unsaved_edit(s, &removed))?;
     host.worktrees.clone().remove(host.window.clone(), id, false).map_err(|error| error.to_string())?;
     reload(host);
     done("Removed managed git worktree.")

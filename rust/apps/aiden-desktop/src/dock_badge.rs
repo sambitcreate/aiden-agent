@@ -716,7 +716,7 @@ pub fn step_inbox_chat(app: &mut App, previous: bool) -> bool {
     );
     let target = if previous { targets.previous } else { targets.next };
     if let Some(id) = target {
-        app.navigate(Route::Chat { chat_id: id });
+        app.go_to(Route::Chat { chat_id: id });
     }
     true
 }

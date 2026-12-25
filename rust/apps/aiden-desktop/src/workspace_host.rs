@@ -422,6 +422,8 @@ pub struct DesktopWorkspaces {
     /// `chatWorkspaceMutationGate`: an empty chat moving against its first reply starting.
     pub chat_moves: ChatWorkspaceMutationGate,
     pub runtime: Arc<WorkspaceRuntime>,
+    /// The Files editor's unsaved files, kept current by the window.
+    pub unsaved: Arc<crate::environment_ui::files::session::UnsavedFiles>,
 }
 
 impl DesktopWorkspaces {
@@ -432,7 +434,15 @@ impl DesktopWorkspaces {
         let runtime = Arc::new(runtime);
         let host = DesktopWorkspaceHost::open(profile, Some(Arc::clone(&runtime)));
         let service = Arc::new(WorkspaceService::new(Arc::clone(&host) as Arc<dyn WorkspaceHost>));
-        Self { service, host, operations, mutations, chat_moves: ChatWorkspaceMutationGate::default(), runtime }
+        Self {
+            service,
+            host,
+            operations,
+            mutations,
+            chat_moves: ChatWorkspaceMutationGate::default(),
+            runtime,
+            unsaved: Arc::default(),
+        }
     }
 }
 

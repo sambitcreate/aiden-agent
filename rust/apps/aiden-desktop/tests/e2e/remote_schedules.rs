@@ -35,7 +35,7 @@ fn request(url: &str, method: &str, headers: &[(String, String)], body: Option<&
 }
 
 /// An authenticated GET.
-fn get(port: u32, path: &str, credential: &str) -> (u16, Value) {
+pub(crate) fn get(port: u32, path: &str, credential: &str) -> (u16, Value) {
     let (status, body) = request(
         &format!("https://127.0.0.1:{port}{API}{path}"),
         "GET",
@@ -65,7 +65,7 @@ fn post(port: u32, path: &str, credential: &str, key: &str, body: &Value) -> (u1
 }
 
 /// An authenticated mutation with an optional idempotency key and `If-Match` revision.
-fn mutate(
+pub(crate) fn mutate(
     port: u32,
     method: &str,
     path: &str,
@@ -87,13 +87,13 @@ fn mutate(
     (status, aiden_json::parse(text.trim()).unwrap_or(Value::Null))
 }
 
-fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+pub(crate) fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
 /// The desktop with one workspace, onboarded, Remote Access on (loopback only) and a phone paired
 /// through a real pairing window. Returns `(port, credential, device id)`.
-fn launch_and_pair() -> (AppHarness, u32, String, String) {
+pub(crate) fn launch_and_pair() -> (AppHarness, u32, String, String) {
     let mut app = AppHarness::launch(
         Options::default()
             .with_workspace("Aiden E2E workspace")

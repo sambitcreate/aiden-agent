@@ -70,12 +70,13 @@ impl App {
             self.open_chat_id() != ready.chat.as_deref() || (ready.chat.is_none() && self.draft_id != ready.draft_id);
         // A person who went to another chat meanwhile stays there. A started chat stays where it is
         // and a new one opens in the worktree; a new chat moves to the worktree itself
-        // (`moveNewChatToWorkspace`).
+        // (`moveNewChatToWorkspace`). No file edit is lost: one that was there refused the worktree,
+        // and the editor is read-only while the hooks run.
         if !moved_on {
             if ready.chat.is_some() {
                 self.new_chat(Some(&ready.id));
             } else {
-                aiden_feature_composer::ComposerHost::select_workspace(self, &ready.id);
+                self.enter_workspace(&ready.id);
             }
         }
         if ready.from == WorktreeForm::Slash {
