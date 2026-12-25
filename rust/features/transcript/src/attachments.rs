@@ -394,7 +394,7 @@ pub const IMAGE_MENU_KEY: &str = "transcript-image-context-menu";
 pub const IMAGE_FULL_VIEW_KEY: &str = "transcript-image-full-view";
 
 /// Opens the full view of an image and closes its context menu.
-fn open_full_view(h: &mut dyn TranscriptHost, image: ExpandedImage) {
+pub(crate) fn open_full_view(h: &mut dyn TranscriptHost, image: ExpandedImage) {
     let ui = h.transcript_ui_mut();
     ui.image_context_menu = None;
     ui.mermaid_lightbox = None;

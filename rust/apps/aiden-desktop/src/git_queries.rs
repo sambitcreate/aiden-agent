@@ -411,6 +411,7 @@ impl crate::app::App {
         self.git_queries.on_event("git:changed", Some(workspace_id), now);
         if self.top_bar_workspace_entry().map(|workspace| workspace.id.as_str()) == Some(workspace_id) {
             self.refresh_workspace_git_probe();
+            crate::git_review_ui::branches_changed(self);
             self.git_queries.clear_invalidated(workspace_id);
         }
         self.sync();
