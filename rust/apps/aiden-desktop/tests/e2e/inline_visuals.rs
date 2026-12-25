@@ -257,6 +257,11 @@ struct StubSidecar {
 
 impl StubSidecar {
     fn new(width: u32, height: u32) -> Self {
+        Self::starting(width, height, "")
+    }
+
+    /// The shell commands `start` run before the worker says its browser is up.
+    fn starting(width: u32, height: u32, start: &str) -> Self {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("stub sidecar dir");
         let img = image::RgbaImage::from_pixel(width, height, image::Rgba([0x0b, 0x7d, 0xe5, 0xff]));
@@ -271,7 +276,7 @@ impl StubSidecar {
             .expect("write response");
         let d = dir.path().display();
         let script = format!(
-            "#!/bin/sh\n[ \"$1\" = \"--html-snapshot\" ] || exit 2\necho $$ >> '{d}/pids.log'\nIFS= read -r line\nprintf '%s\\n' \"$line\" >> '{d}/requests.log'\ncase \"$line\" in\n  *'while (true)'*) exec sleep 60 ;;\nesac\ncat '{d}/response.json'\n"
+            "#!/bin/sh\n[ \"$1\" = \"--html-snapshot\" ] || exit 2\necho $$ >> '{d}/pids.log'\nIFS= read -r line\nprintf '%s\\n' \"$line\" >> '{d}/requests.log'\n{start}\necho '{{\"browserUp\":true}}'\ncase \"$line\" in\n  *'while (true)'*) exec sleep 60 ;;\nesac\ncat '{d}/response.json'\n"
         );
         let bin = dir.path().join("aiden-browser-sidecar");
         std::fs::write(&bin, script).expect("write stub");
@@ -366,8 +371,8 @@ fn render_artifact(title: &str, html: &str, wide: bool) -> ScriptedCall {
 /// Rust-only (the layout half is the real-engine case "snapshots run guest HTML offline and keep
 /// everything down to its last margin" below): the sidecar receives a self-contained
 /// guest document — CSP meta, a referenced host library inlined, no `aiden-genui://` loads — at
-/// the 720 px column (1024 px wide) inside 16 px padding with the 6 s budget, and its PNG is
-/// stored as the visual's reserved snapshot attachment.
+/// the 720 px column (1024 px wide) inside 16 px padding with the 6 s budget and 2 s of
+/// grace, and its PNG is stored as the visual's reserved snapshot attachment.
 #[test]
 fn html_visual_snapshots_hand_the_sidecar_an_offline_guest_document_and_store_its_png() {
     let stub = StubSidecar::new(752, 412);
@@ -406,7 +411,8 @@ fn html_visual_snapshots_hand_the_sidecar_an_offline_guest_document_and_store_it
         assert!(guest.contains("Content-Security-Policy"), "guest document carries its CSP");
         assert!(!guest.contains("aiden-genui://"), "host libraries are inlined, never fetched");
         assert_eq!(request["padding"], 16);
-        assert_eq!(request["timeoutMs"], 6_000);
+        // The app ends a drawing after 6 s; the worker's own limit is 2 s later, for when the app is gone.
+        assert_eq!(request["timeoutMs"], 6_000 + 2_000);
     }
     let libraries = requests.iter().find(|r| r["guestHtml"].as_str().is_some_and(|g| g.contains("probe"))).unwrap();
     assert_eq!(libraries["columnWidth"], 720);
@@ -623,6 +629,54 @@ fn a_runaway_visual_is_abandoned_at_the_snapshot_timeout_and_the_next_visual_sti
     for pid in &pids {
         assert!(!process_alive(pid), "snapshot worker {pid} must not outlive its capture");
     }
+}
+
+/// Rust-only: each visual starts a browser of its own, and what that takes is not the visual's time.
+#[test]
+fn a_browser_that_is_slow_to_start_does_not_cost_the_visual_its_snapshot() {
+    let stub = StubSidecar::starting(752, 412, "sleep 7");
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    let engine = stub.engine();
+    app.h.update(move |s, _| s.services.browser.set_engine_for_tests(engine));
+    draw_weekly_total(&mut app);
+
+    let watch = aiden_e2e::Stopwatch::start();
+    while !watch.passed(std::time::Duration::from_secs(30)) && snapshot_of_html(&app, "Weekly total").is_none() {
+        app.pump();
+        aiden_e2e::pause(std::time::Duration::from_millis(50));
+    }
+    assert!(snapshot_of_html(&app, "Weekly total").is_some(), "the snapshot is stored");
+}
+
+/// `disposeVisualSnapshots()` on quit.
+#[test]
+fn quitting_ends_the_browser_that_draws_a_snapshot() {
+    let stub = StubSidecar::starting(752, 412, "exec sleep 60");
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    let engine = stub.engine();
+    app.h.update(move |s, _| s.services.browser.set_engine_for_tests(engine));
+    draw_weekly_total(&mut app);
+    app.wait_until("the snapshot's browser", |_| !stub.requests().is_empty());
+
+    drop(app);
+    for pid in stub.pids() {
+        assert!(!process_alive(&pid), "snapshot worker {pid} must not outlive the app");
+    }
+}
+
+fn draw_weekly_total(app: &mut AppHarness) {
+    let prompt = "Snapshot start scenario: draw a visual.";
+    app.provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: prompt.to_owned(),
+            calls: vec![render_artifact("Weekly total", HTML, false)],
+            final_text: "The visual is drawn.".to_owned(),
+        })
+        .expect("enqueue scenario");
+    app.send(prompt);
+    app.wait_for_reply("The visual is drawn.");
 }
 
 fn kept_artifact_titles(app: &AppHarness, ws_id: &str) -> Vec<String> {
