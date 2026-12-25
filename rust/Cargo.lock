@@ -323,6 +323,7 @@ dependencies = [
  "aiden-fs",
  "aiden-json",
  "aiden-mcp-oauth",
+ "aiden-net-trust",
  "aiden-shared",
  "async-trait",
  "base64",
@@ -781,6 +782,7 @@ name = "aiden-core"
 version = "0.1.0"
 dependencies = [
  "pretty_assertions",
+ "rustix",
  "serde",
  "serde_json",
  "uuid",
@@ -2045,6 +2047,7 @@ dependencies = [
  "aiden-fake-provider",
  "aiden-json",
  "aiden-net-trust",
+ "aiden-shared",
  "aiden-testkit",
  "base64",
  "indexmap",
@@ -2393,6 +2396,7 @@ dependencies = [
  "aiden-json",
  "aiden-limits",
  "aiden-mcp",
+ "aiden-mcp-oauth",
  "aiden-mcp-server",
  "aiden-memory",
  "aiden-net-trust",
@@ -2758,8 +2762,13 @@ version = "0.1.0"
 dependencies = [
  "aiden-core",
  "aiden-fs",
+ "base64",
  "pretty_assertions",
+ "rustix",
+ "serde",
+ "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

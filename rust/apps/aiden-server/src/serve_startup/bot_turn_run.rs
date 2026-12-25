@@ -16,17 +16,19 @@ pub(super) struct DurableTurnError {
     pub(super) message: String,
     /// The provider refused or broke off, not Aiden.
     pub(super) model_error: bool,
+    /// What the model wrote before it broke off.
+    pub(super) partial_text: String,
 }
 
 impl DurableTurnError {
     fn of_model(message: String) -> Self {
-        Self { message, model_error: true }
+        Self { message, model_error: true, partial_text: String::new() }
     }
 }
 
 impl From<String> for DurableTurnError {
     fn from(message: String) -> Self {
-        Self { message, model_error: false }
+        Self { message, model_error: false, partial_text: String::new() }
     }
 }
 
@@ -379,11 +381,9 @@ impl CliBots {
 
         let mcp_pool = CliMcpPool::new(&self.agent_dir);
         let mut admitted_mcp: Vec<(McpAgentToolHandle, BotRuntimeMcpToolAuthority)> = Vec::new();
-        if !granted_mcp_ids.is_empty()
-            && (!stored_mcp_tool_grants.is_empty() || !stored_unscoped_mcp_grants.is_empty())
-            && let Ok(servers) = mcp_pool.list_servers().await
+        if !granted_mcp_ids.is_empty() && (!stored_mcp_tool_grants.is_empty() || !stored_unscoped_mcp_grants.is_empty())
         {
-            for srv in servers {
+            for srv in mcp_pool.offered_servers().await {
                 let sid = srv.get("id").and_then(Value::as_str).unwrap_or("");
                 if !granted_mcp_ids.contains(sid) {
                     continue;
@@ -857,7 +857,8 @@ impl CliBots {
                 }
                 if msg.stop_reason == StopReason::Error {
                     let error = msg.error_message.unwrap_or_else(|| "Bot model request failed.".to_owned());
-                    return Err(DurableTurnError::of_model(error));
+                    let partial_text = MessageContent::Blocks(msg.content).text("\n");
+                    return Err(DurableTurnError { partial_text, ..DurableTurnError::of_model(error) });
                 }
 
                 let mut round_text = String::new();

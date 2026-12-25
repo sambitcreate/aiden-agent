@@ -13,6 +13,7 @@ mod serve_parity {
         pub mod cut_short;
         pub mod hooks;
         pub mod outside_words;
+        pub mod phone_errors;
         pub mod planning;
         pub mod queue;
         pub mod routine_hooks;
@@ -21,13 +22,17 @@ mod serve_parity {
     }
     pub mod bots_and_subagents;
     pub mod cli_admin_and_credentials;
+    pub mod cli_data_safety;
     pub mod daemon_hooks_and_remote;
     pub mod generation_watchdog_sleep;
     pub mod mcp_and_oauth;
     pub mod mcp_secret_masking;
+    pub mod remote_restart;
     pub mod scheduled_checks;
     pub mod schedules_and_watchdog;
+    pub mod session_transfer;
     pub mod sessions_usage_and_cache;
+    pub mod stored_sign_in;
     pub mod stores_and_lifecycle;
     pub mod support;
 }

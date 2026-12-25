@@ -8,8 +8,6 @@ rust/apps/aiden-server/tests/serve_service/service_cases.rs tailnet 3
 rust/apps/aiden-sink/src/page.rs home-path 1
 rust/crates/aiden-analytics/tests/parity/analytics_sanitize.rs home-path 3
 rust/crates/aiden-analytics/tests/parity/diagnostics_contract.rs tailnet 2
-rust/crates/aiden-bot-computers/tests/parity/host.rs home-path 1
-rust/crates/aiden-bot-computers/tests/parity/store.rs home-path 2
 rust/crates/aiden-bot-runtime/tests/parity/bot_activity_detail.rs home-path 3
 rust/crates/aiden-bot-runtime/tests/parity/live_projection.rs home-path 2
 rust/crates/aiden-bots/tests/parity/bot_inbox_projection.rs home-path 1

@@ -6,13 +6,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aiden_hooks::{HookOrigin, HookProposalInput, HookScope, HookService, HookServiceDeps};
+use aiden_remote_proto::Capability;
 use aiden_schedule::service::ScheduledRunTrigger;
 use aiden_schedule::types::{ScheduledTaskInput, ScheduledTaskMode};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK};
-use crate::serve_parity::support::temp_dir;
+use crate::serve_parity::support::{https_remote_request, start_https_remote, temp_dir};
 
 /// A server with the person's hooks.
 struct Hooked {
@@ -324,6 +325,37 @@ async fn session_start_post_tool_use_and_stop_hooks_reach_the_turn() {
     on.host.script([Reply::Say("Hello."), Reply::Say("Still full.")]);
     on.say(&on.host.bot_id, "Hello", None).await;
     assert!(!on.last_asked().contains("The kitchen is closed."));
+    on.host.close().await;
+}
+
+/// rust-only: a turn that fails after a Stop hook made it go on is a failed turn of the person's
+/// message: a phone retries their words, and the message can still be sent again much later
+#[tokio::test]
+async fn a_turn_that_fails_after_a_stop_hook_offers_the_persons_words_again() {
+    let tmp = temp_dir();
+    let on = Hooked::open(tmp.path()).await;
+    on.own("Stop", None, "grep -q '\"stop_hook_active\":true' && exit 0; echo 'check the pantry' >&2; exit 2").await;
+    // Nothing is scripted after the first answer, so the provider answers 500.
+    on.host.script([Reply::Say("Noted.")]);
+    assert!(on.host.say("I like tea.").await.unwrap().is_err());
+
+    let remote = start_https_remote(&on.host.dir, on.host.daemon.clone(), Some(on.host.bots.clone())).await;
+    let access = vec![Capability::ChatRead, Capability::BotRead];
+    let (_, phone) = remote.issue_device("Phone", Some(access), true, false).await.unwrap();
+    let path = format!("/bots/{}/session", on.host.bot_id);
+    let (port, ca) = (remote.port().await, remote.ca_cert_path());
+    let (_, _, seen) = https_remote_request(port, &ca, &path, "GET", Some(&phone), None, &[]).await;
+    assert!(seen.contains("failed_turn") && seen.contains(r#""retryText":"I like tea.""#), "{seen}");
+    assert!(!seen.contains(r#""retryText":"check the pantry""#), "{seen}");
+    remote.stop().await;
+
+    // More failures than the server keeps endings for: only the conversation still tells how it went.
+    for later in 0..65 {
+        let text = format!("Later {later}");
+        assert!(on.host.bots.send_durable(&on.host.bot_id, &text, Some(&text), None).await.is_err());
+    }
+    on.host.script([Reply::Say("Tea it is."), Reply::Say("Done.")]);
+    assert_eq!(on.host.say("I like tea.").await.unwrap().unwrap()["reply"], "Tea it is.\nDone.");
     on.host.close().await;
 }
 

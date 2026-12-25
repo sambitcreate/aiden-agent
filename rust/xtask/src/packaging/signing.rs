@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
-use super::helpers::{MACOS_BROWSER_ENGINE_APP, MACOS_MINIMAL_HELPERS, MACOS_SIGNED_HELPER_APPS};
+use super::helpers::{MACOS_BROWSER_ENGINE_APP, MACOS_MINIMAL_HELPERS, MACOS_SIGNED_HELPER_APPS, PTY_HELPER};
 use super::{AIDEN_SIGNING_TEAM_ID, CommandRunner, sha256_file_hex};
 
 /// Pinned `cua-driver` binary SHA-256 (`scripts/computer-use-signing-pins.mjs:22`).
-pub const CUA_DRIVER_BINARY_SHA256: &str = "92067848d0eeb9de76929fbd06a137af801b0ff6caedbb3109bd7a6cc84a1f9f";
+pub const CUA_DRIVER_BINARY_SHA256: &str = "000aa657665192698111adec176cd84f22cc46c29cf0feedab797609cd4756bf";
 /// Pinned `cua-driver` upstream signing identifier (`scripts/computer-use-signing-pins.mjs:23`).
 pub const CUA_DRIVER_SIGNING_IDENTIFIER: &str = "cua-driver";
 /// Pinned `cua-driver` upstream Apple Team ID (`scripts/computer-use-signing-pins.mjs:24`).
@@ -24,9 +24,9 @@ pub const CUA_DRIVER_HELPER_EXECUTABLE: &str = "aiden-cua-broker";
 /// Pinned `lume.app` bundle identifier (`scripts/bot-computers-lume-pins.mjs:22`).
 pub const LUME_BUNDLE_IDENTIFIER: &str = "com.trycua.lume";
 /// Pinned `lume` binary SHA-256 (`scripts/bot-computers-lume-pins.mjs:25`).
-pub const LUME_BINARY_SHA256: &str = "a369d63746690afe79626e357241df2f95b523e7f6f60ac9bc7665762abfc904";
+pub const LUME_BINARY_SHA256: &str = "0a51a37a11b94f82f431f259cf4437f2b2fac52881b16c44de94e081c8e98955";
 /// Pinned `lume` binary exact size in bytes (`scripts/bot-computers-lume-pins.mjs:26`).
-pub const LUME_BINARY_BYTES: u64 = 21_425_024;
+pub const LUME_BINARY_BYTES: u64 = 21_890_832;
 /// Pinned `lume.app` upstream Apple Team ID (`scripts/bot-computers-lume-pins.mjs:27`).
 pub const LUME_SIGNING_TEAM_ID: &str = "YCK386LBJ7";
 /// Required entitlements preserved on upstream `lume.app` (`scripts/bot-computers-lume-pins.mjs:78-81`).
@@ -421,15 +421,19 @@ pub fn sign_macos_bundle_with_pins(
     // 1. Verify pinned third-party hashes/requirements/entitlements before touching anything.
     verify_pinned_vendors(app_bundle, pins, runner)?;
 
-    let sign_one = |target: &Path, entitlements: Option<&Path>| -> Result<(), String> {
+    let sign_as = |target: &Path, entitlements: Option<&Path>, identifier: Option<&str>| -> Result<(), String> {
         let mut args =
             vec!["--force".to_owned(), "--options".to_owned(), "runtime".to_owned(), "--timestamp".to_owned()];
         if let Some(plist) = entitlements {
             args.extend(["--entitlements".to_owned(), plist.to_string_lossy().into_owned()]);
         }
+        if let Some(identifier) = identifier {
+            args.extend(["--identifier".to_owned(), identifier.to_owned()]);
+        }
         args.extend(["--sign".to_owned(), identity.to_owned(), target.to_string_lossy().into_owned()]);
         run_checked(runner, CODESIGN_BIN, &args, &format!("codesign {}", target.display()))
     };
+    let sign_one = |target: &Path, entitlements: Option<&Path>| sign_as(target, entitlements, None);
 
     // 2. Sign CEF browser sidecar strictly inside-out when bundled (nested CEF dylibs,
     // Chromium Embedded Framework.framework, all Helper*.app bundles, then outer app).
@@ -460,8 +464,15 @@ pub fn sign_macos_bundle_with_pins(
     for name in MACOS_MINIMAL_HELPERS {
         let helper = helpers_dir.join(name);
         if helper.is_file() {
-            sign_one(&helper, Some(&minimal_entitlements))?;
+            // The app checks this one's name before it starts it.
+            sign_as(&helper, Some(&minimal_entitlements), (name == PTY_HELPER).then_some(PTY_HELPER))?;
         }
+    }
+    if require_developer_id {
+        let helper = helpers_dir.join(PTY_HELPER).to_string_lossy().into_owned();
+        let requirement = format!("-R={}", apple_requirement(PTY_HELPER, AIDEN_SIGNING_TEAM_ID));
+        let args = ["--verify".to_owned(), "--strict".to_owned(), requirement, helper];
+        run_checked(runner, CODESIGN_BIN, &args, "codesign --verify the terminal helper")?;
     }
     let sibling_imcp = app_bundle.join("Contents").join("MacOS").join("aiden-imcp-launcher");
     if sibling_imcp.is_file() {

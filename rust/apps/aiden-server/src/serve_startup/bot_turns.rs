@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::CliBots;
 use super::bot_turn_run::{DurableTurnError, DurableTurnParams};
+use super::phone_session::phone_view;
 use crate::active_bot_turns::{ActiveBotTurn, WAITS_FOR_RESUME, already_running};
 use crate::bot_sessions::{BotInput, Submission, TurnEnd};
 
@@ -101,22 +102,56 @@ impl CliBots {
     ) -> Result<Value, String> {
         let request_id = input.request_id.clone();
         let sent = self.accept(bot_id, input, if_idle)?;
-        self.answer(bot_id, &sent.submission_id, request_id.as_deref(), sent.deduped).await
+        self.answer(bot_id, &sent.submission_id, request_id.as_deref(), sent.deduped).await?
     }
 
+    /// Sends a phone's message. A turn that fails is part of the conversation, not of this request:
+    /// the phone finds it there with its Retry, and not why (aiden-remote-bot-session.ts:4032).
+    pub(super) async fn send_from_phone(
+        self: &Arc<Self>,
+        bot_id: &str,
+        text: &str,
+        key: &str,
+    ) -> Result<Value, String> {
+        let sent = self.accept(bot_id, BotInput::new(text, Some(key), self.clock.now_ms()), false)?;
+        let answer = self.answer(bot_id, &sent.submission_id, Some(key), sent.deduped).await?;
+        self.answer_for_phone(bot_id, &sent.submission_id, key, answer)
+    }
+
+    /// Goes on with an interrupted turn for a phone, whose failure is told the same way.
+    pub(super) async fn resume_from_phone(self: &Arc<Self>, bot_id: &str, key: &str) -> Result<Value, String> {
+        let answer = self.resume_and_answer(bot_id, Some(key)).await?;
+        self.answer_for_phone(bot_id, key, key, answer)
+    }
+
+    fn answer_for_phone(
+        &self,
+        bot_id: &str,
+        submission_id: &str,
+        key: &str,
+        answer: Result<Value, String>,
+    ) -> Result<Value, String> {
+        let mut answer = answer.unwrap_or_else(
+            |_| json!({ "status": "failed", "kind": "failed", "submissionId": submission_id, "requestId": key }),
+        );
+        answer["session"] = phone_view(self.sessions.snapshot(bot_id)?);
+        Ok(answer)
+    }
+
+    /// Waits until the message was answered. The inner error is why its turn failed.
     async fn answer(
         &self,
         bot_id: &str,
         submission_id: &str,
         request_id: Option<&str>,
         deduped: bool,
-    ) -> Result<Value, String> {
+    ) -> Result<Result<Value, String>, String> {
         let end = self.sessions.settled(bot_id, submission_id).await?;
         let (status, reply) = match end {
             Some(Submission::Completed { reply }) => ("completed", Some(reply)),
             Some(Submission::Interrupted) => ("interrupted", None),
             Some(Submission::Pending { .. }) => ("queued", None),
-            Some(Submission::Failed { error, .. }) => return Err(error),
+            Some(Submission::Failed { error, .. }) => return Ok(Err(error)),
             Some(Submission::Dismissed | Submission::Unknown) | None => ("dismissed", None),
         };
         let session = self.sessions.snapshot(bot_id).unwrap_or(Value::Null);
@@ -131,7 +166,7 @@ impl CliBots {
         if let Some(reply) = reply {
             answer["reply"] = json!(reply);
         }
-        Ok(answer)
+        Ok(Ok(answer))
     }
 
     /// Takes a message for `bot_id`. It is on disk when this returns, and the Bot answers it after
@@ -240,7 +275,9 @@ impl CliBots {
         let end = match ran {
             Ok(()) => TurnEnd::Completed,
             Err(_) if cut_short => TurnEnd::Interrupted,
-            Err(error) => TurnEnd::Failed { error: error.message, model_error: error.model_error },
+            Err(DurableTurnError { message, model_error, partial_text }) => {
+                TurnEnd::Failed { error: message, model_error, partial_text }
+            }
         };
         let now = self.clock.now_ms();
         let ended = self.sessions.update(bot_id, |session| {
@@ -285,12 +322,26 @@ impl CliBots {
     /// Goes on with an interrupted turn as the same message: its attachments, and for a routine its
     /// approved reads, run limit and refusals. Waits for the answer.
     pub async fn resume_durable(self: &Arc<Self>, bot_id: &str, request_id: Option<&str>) -> Result<Value, String> {
+        self.resume_and_answer(bot_id, request_id).await?
+    }
+
+    /// The inner error is why the turn failed.
+    async fn resume_and_answer(
+        self: &Arc<Self>,
+        bot_id: &str,
+        request_id: Option<&str>,
+    ) -> Result<Result<Value, String>, String> {
         let completed = |session: &crate::bot_sessions::Session| {
             request_id.is_some_and(|id| matches!(session.submission(id, false), Submission::Completed { .. }))
         };
         if self.sessions.read(bot_id, completed)? {
             let session = self.sessions.snapshot(bot_id)?;
-            return Ok(json!({ "deduped": true, "status": "completed", "requestId": request_id, "session": session }));
+            return Ok(Ok(json!({
+                "deduped": true,
+                "status": "completed",
+                "requestId": request_id,
+                "session": session,
+            })));
         }
         let submission_id = self.start_resume(bot_id, request_id).await?;
         self.answer(bot_id, &submission_id, request_id, false).await

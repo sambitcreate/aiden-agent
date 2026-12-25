@@ -61,7 +61,7 @@ fn start_server(state: Arc<Mutex<ServerState>>) -> String {
             std::thread::spawn(move || handle_conn(stream, state));
         }
     });
-    format!("http://127.0.0.1:{port}/UniversalMac_26.6.2_25G83_Restore.ipsw")
+    format!("http://127.0.0.1:{port}/debian-13-generic-arm64-25G83.raw")
 }
 
 fn handle_conn(mut stream: std::net::TcpStream, state: Arc<Mutex<ServerState>>) {
@@ -78,7 +78,7 @@ fn handle_conn(mut stream: std::net::TcpStream, state: Arc<Mutex<ServerState>>) 
         (st.mode, st.body.clone())
     };
     if mode == Mode::Redirect {
-        let _ = stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/elsewhere.ipsw\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let _ = stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/elsewhere.raw\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return;
     }
     let parsed_start = range
@@ -146,7 +146,7 @@ fn make_downloader(dir: &Path, url: String, body: &[u8], free_disk: u64) -> Rest
     RestoreImageDownloader::new(RestoreImageDownloaderOptions {
         dir: dir.to_path_buf(),
         image: RestoreImageSpec {
-            version: "26.6.2".to_owned(),
+            version: "13".to_owned(),
             build: "25G83".to_owned(),
             url,
             bytes: body.len() as u64,
@@ -174,7 +174,7 @@ async fn a_whole_download_is_verified_and_kept_under_its_build_name_owner_only()
     let p_cb = Arc::clone(&phases);
     let file = dl.download(Some(Arc::new(move |p| p_cb.lock().unwrap().push(p.phase)))).await.unwrap();
     assert_eq!(std::fs::read(&file).unwrap(), body);
-    assert_eq!(file.file_name().and_then(|s| s.to_str()), Some("UniversalMac_25G83_Restore.ipsw"));
+    assert_eq!(file.file_name().and_then(|s| s.to_str()), Some("debian-25G83.raw"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;

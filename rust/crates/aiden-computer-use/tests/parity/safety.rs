@@ -906,3 +906,95 @@ fn set_window_frame_needs_approval_and_bounds_integer_frame() {
         ),
     );
 }
+
+fn normalized(args: &Value) -> Value {
+    Value::Object(normalize_computer_use_args(args).unwrap())
+}
+
+/// rust-only: #1245: list_windows accepts pid/app filters, list_apps accepts running_only, and key accepts repeat
+#[test]
+fn list_windows_accepts_filters_list_apps_accepts_running_only_and_key_accepts_repeat() {
+    for (input, expected) in [
+        (
+            json!({ "action": "list_windows", "pid": 42, "app": "  Spark  " }),
+            json!({ "action": "list_windows", "pid": 42, "app": "Spark" }),
+        ),
+        (
+            json!({ "action": "list_apps", "running_only": true }),
+            json!({ "action": "list_apps", "running_only": true }),
+        ),
+        (json!({ "action": "list_apps", "running_only": false }), json!({ "action": "list_apps" })),
+        (
+            json!({ "action": "key", "keys": "down", "repeat": 1 }),
+            json!({ "action": "key", "keys": "down", "delivery_mode": "background" }),
+        ),
+        (
+            json!({ "action": "key", "keys": "down", "repeat": 8 }),
+            json!({ "action": "key", "keys": "down", "repeat": 8, "delivery_mode": "background" }),
+        ),
+    ] {
+        assert_eq!(normalized(&input), expected);
+    }
+    for (code, bad) in [
+        ("invalid_target", json!({ "action": "list_windows", "pid": 0 })),
+        ("invalid_app", json!({ "action": "list_windows", "app": "   " })),
+        ("invalid_running_only", json!({ "action": "list_apps", "running_only": "yes" })),
+    ] {
+        assert_safety_error(code, normalize_computer_use_args(&bad));
+    }
+    for repeat in [json!(0), json!(-1), json!(21), json!(1.5), json!("3")] {
+        let bad = json!({ "action": "key", "keys": "down", "repeat": repeat });
+        assert_safety_error("invalid_repeat", normalize_computer_use_args(&bad));
+    }
+    // The card a person reads says how many presses they allow.
+    let summary = summarize_computer_use_approval(&json!({ "action": "key", "keys": "down", "repeat": 8 })).unwrap();
+    assert_eq!(summary, "press \"down\" ×8");
+
+    let err = normalize_computer_use_args(&json!({ "action": "click", "element": 0, "pid": 42, "window_id": 7 }))
+        .unwrap_err();
+    assert_eq!(err.code, "irrelevant_argument");
+    assert!(err.message.ends_with("click targets the last captured window automatically."), "{}", err.message);
+    let err = normalize_computer_use_args(&json!({ "action": "list_windows", "window_id": 7 })).unwrap_err();
+    assert_eq!(err.message, "window_id is not valid for list_windows.");
+}
+
+/// rust-only: #1245: capture validates query, max_depth, and 32-bit pid cap; list_windows validates on_screen_only and pid cap
+#[test]
+fn capture_validates_query_max_depth_and_the_pid_cap_and_list_windows_validates_on_screen_only() {
+    const MAX_PID: i64 = 2_147_483_647;
+    assert_eq!(
+        normalized(&json!({
+            "action": "capture", "mode": "ax", "pid": MAX_PID, "window_id": 7,
+            "query": "  Save|Cancel  ", "max_depth": 12
+        })),
+        json!({
+            "action": "capture", "mode": "ax", "pid": MAX_PID, "window_id": 7, "max_elements": 100,
+            "query": "Save|Cancel", "max_depth": 12
+        })
+    );
+    assert_eq!(
+        normalized(&json!({ "action": "list_windows", "pid": MAX_PID, "on_screen_only": true })),
+        json!({ "action": "list_windows", "pid": MAX_PID, "on_screen_only": true })
+    );
+    assert_eq!(
+        normalized(&json!({ "action": "list_windows", "on_screen_only": false })),
+        json!({ "action": "list_windows" })
+    );
+    for (code, bad) in [
+        ("invalid_target", json!({ "action": "capture", "pid": MAX_PID + 1, "window_id": 7 })),
+        ("invalid_target", json!({ "action": "list_windows", "pid": MAX_PID + 1 })),
+        ("invalid_on_screen_only", json!({ "action": "list_windows", "on_screen_only": "yes" })),
+        ("invalid_query", json!({ "action": "capture", "mode": "vision", "query": "Save" })),
+        ("invalid_max_depth", json!({ "action": "capture", "mode": "vision", "max_depth": 4 })),
+    ] {
+        assert_safety_error(code, normalize_computer_use_args(&bad));
+    }
+    for query in [json!(""), json!("   "), json!("a".repeat(257)), json!("😀".repeat(129)), json!(42)] {
+        let bad = json!({ "action": "capture", "mode": "ax", "query": query });
+        assert_safety_error("invalid_query", normalize_computer_use_args(&bad));
+    }
+    for depth in [json!(0), json!(-1), json!(65), json!(1.5), json!("4")] {
+        let bad = json!({ "action": "capture", "mode": "som", "max_depth": depth });
+        assert_safety_error("invalid_max_depth", normalize_computer_use_args(&bad));
+    }
+}

@@ -113,6 +113,18 @@ pub(crate) fn by_hook(entry: &Value) -> bool {
     entry["data"].get(ANSWER_HOOK_INPUT_KEY).is_some()
 }
 
+/// The reply of a turn that failed. The model never reads it.
+fn failed_reply(partial_text: &str, error: &str, created_at: i64) -> Value {
+    json!({
+        "id": fresh_id("msg"),
+        "role": "assistant",
+        "content": partial_text,
+        "stopReason": "error",
+        "errorMessage": error,
+        "createdAt": created_at,
+    })
+}
+
 /// How a turn ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TurnEnd {
@@ -123,6 +135,8 @@ pub(crate) enum TurnEnd {
         error: String,
         /// The provider refused or broke off, not Aiden.
         model_error: bool,
+        /// What the model wrote before it broke off.
+        partial_text: String,
     },
 }
 
@@ -243,7 +257,12 @@ impl Session {
         let entries = self.entries();
         let sent = entries.iter().rposition(|entry| entry["submissionId"].as_str() == Some(submission_id));
         match sent {
-            Some(at) => Submission::Completed { reply: reply_of(&entries[at + 1..]) },
+            // Its ending is only kept for a while, but the conversation says how the turn went, though
+            // not whether the provider was at fault.
+            Some(at) => match failure_of(&entries[at + 1..]) {
+                Some(error) => Submission::Failed { error, model_error: false },
+                None => Submission::Completed { reply: reply_of(&entries[at + 1..]) },
+            },
             None if self.completed(submission_id) => Submission::Completed { reply: String::new() },
             None => Submission::Unknown,
         }
@@ -260,8 +279,22 @@ impl Session {
                 .collect();
             self.set("endings", left);
         }
+        self.forget_failed(&input.submission_id);
         self.append("queued", [serde_json::to_value(input).map_err(|e| e.to_string())?]);
         Ok(())
+    }
+
+    /// Takes a message whose turn only failed out of the conversation; it comes back as it is sent
+    /// again. What a turn did before it failed stays.
+    fn forget_failed(&mut self, submission_id: &str) {
+        let entries = self.entries();
+        let sent = entries.iter().rposition(|entry| entry["submissionId"].as_str() == Some(submission_id));
+        let Some(at) = sent.filter(|at| entries.get(at + 1).is_some_and(|reply| reply["stopReason"] == "error")) else {
+            return;
+        };
+        let mut left = entries.to_vec();
+        left.drain(at..=at + 1);
+        self.set("entries", left);
     }
 
     pub(crate) fn is_queued(&self, submission_id: &str) -> bool {
@@ -409,8 +442,11 @@ impl Session {
                 }
                 self.set("completedRequestIds", done);
             }
-            TurnEnd::Failed { error, model_error } => {
+            TurnEnd::Failed { error, model_error, partial_text } => {
                 let input = self.running_input(submission_id, now);
+                let mut done = answered_steps(self.list("runningEntries"), now);
+                done.push(failed_reply(partial_text, error, now));
+                self.set("runningEntries", done);
                 self.settle(&input, Some(json!({ "error": error, "modelError": model_error })), now);
             }
         }
@@ -443,14 +479,10 @@ impl Session {
         self.set("endings", endings.split_off(old));
     }
 
-    /// Moves the turn into the conversation with everything it did. Without an answer, a message
-    /// nothing was done for is left out, so it can be sent again.
+    /// Moves the turn into the conversation with everything it did, a failed answer included.
     fn settle(&mut self, input: &BotInput, ending: Option<Value>, now: i64) {
         let written = answered_steps(self.list("runningEntries"), now);
-        let dismissed = ending.as_ref().is_some_and(|ending| ending.get("error").is_none());
-        if ending.is_none() || dismissed || !written.is_empty() {
-            self.append("entries", std::iter::once(input.entry()).chain(written));
-        }
+        self.append("entries", std::iter::once(input.entry()).chain(written));
         if let Some(ending) = ending {
             self.keep_ending(&input.submission_id, ending);
         }
@@ -516,6 +548,13 @@ fn record_of(entry: &Value, id: u64, bot_id: &str) -> EntryRecord {
         model,
         created_at: entry["createdAt"].as_i64().unwrap_or_default(),
     }
+}
+
+/// The error a turn ended with, from what it wrote up to the next message.
+fn failure_of(entries: &[Value]) -> Option<String> {
+    let turn = entries.iter().take_while(|entry| entry["role"] != "user" || by_hook(entry));
+    let last = turn.filter(|entry| entry["role"] == "assistant").last()?;
+    (last["stopReason"] == "error").then(|| last["errorMessage"].as_str().unwrap_or_default().to_owned())
 }
 
 /// The text a turn answered with, from what it wrote up to the next message.

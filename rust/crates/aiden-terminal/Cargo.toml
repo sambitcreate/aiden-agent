@@ -9,6 +9,16 @@ description = "Pure safe Rust VT100/xterm screen grid, scrollback, DEC 2026 sync
 [dependencies]
 aiden-core.workspace = true
 aiden-fs.workspace = true
+base64.workspace = true
+rustix = { workspace = true, features = ["event", "pty", "termios"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+
+# Owns the terminals, so they outlive the app. Shipped in `Helpers/`.
+[[bin]]
+name = "aiden-pty"
+path = "src/helper/main.rs"
 
 [dev-dependencies]
 tempfile.workspace = true

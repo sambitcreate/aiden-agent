@@ -517,3 +517,34 @@ fn hostile_input_is_bounded_and_never_throws() {
     );
     assert_eq!(malformed.classes.len(), 0);
 }
+
+/// main: Linux AT-SPI password roles classify as credentials like AXSecureTextField
+#[test]
+fn linux_at_spi_password_roles_classify_as_credentials_like_ax_secure_text_field() {
+    let element = |role: &str, label: &str| Some(BotUiElement { role: Some(role.into()), label: Some(label.into()) });
+    let computer = |intent: &str, element: Option<BotUiElement>| {
+        let action = BotClassifiableAction::Computer {
+            action: "type".to_owned(),
+            intent: Some(intent.to_owned()),
+            app: Some("Chromium".to_owned()),
+            window_title: None,
+            element,
+        };
+        classify_bot_action(&action, &[]).has_class(BotActionClass::Credentials)
+    };
+    for role in ["password text", "password-text", "password_text", "ROLE_PASSWORD_TEXT", "PasswordText"] {
+        assert!(computer("Type into the field", element(role, "Field 1")), "computer {role}");
+        let action = BotClassifiableAction::ComputerUse {
+            action: "type".to_owned(),
+            app: Some("Chromium".to_owned()),
+            window_title: None,
+            element: None,
+            focused_element: element(role, "Field 1"),
+            secure_field_in_capture: None,
+            menu_path: None,
+            keys: None,
+        };
+        assert!(classify_bot_action(&action, &[]).has_class(BotActionClass::Credentials), "computer_use {role}");
+    }
+    assert!(!computer("Type the search query", element("entry", "Search")));
+}

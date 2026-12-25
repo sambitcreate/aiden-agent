@@ -55,9 +55,7 @@ const RESERVED_KEYS: [&str; 9] = [
     "isprototypeof",
     "propertyisenumerable",
 ];
-static COMPUTER_ID_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\A[a-z0-9][a-z0-9_-]{0,63}\z").expect("computer id regex"));
-static FORMATTING_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Cf}").expect("format character regex"));
+static FORMATTING_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\p{Cf}").ok());
 
 /// Whether a key read from a file names something Aiden could have written.
 pub fn is_safe_bot_computer_key(key: &str) -> bool {
@@ -66,7 +64,10 @@ pub fn is_safe_bot_computer_key(key: &str) -> bool {
 
 /// `parseBotComputerId`: a computer id as Aiden makes them.
 pub fn parse_bot_computer_id(value: &str) -> Result<String, String> {
-    if COMPUTER_ID_RE.is_match(value) && is_safe_bot_computer_key(value) {
+    let (first, rest) = value.as_bytes().split_first().map_or((b' ', &[][..]), |(first, rest)| (*first, rest));
+    let plain = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    let shaped = plain(first) && rest.len() < 64 && rest.iter().all(|&byte| plain(byte) || matches!(byte, b'_' | b'-'));
+    if shaped && is_safe_bot_computer_key(value) {
         Ok(value.to_owned())
     } else {
         Err("Invalid computer id.".to_owned())
@@ -79,7 +80,7 @@ pub fn parse_bot_computer_name(value: &str) -> Result<String, String> {
     if !(1..=64).contains(&name.encode_utf16().count()) {
         return Err("Computer name must be 1–64 characters.".to_owned());
     }
-    if FORMATTING_RE.is_match(name) {
+    if FORMATTING_RE.as_ref().is_none_or(|formatting| formatting.is_match(name)) {
         return Err("Computer name cannot contain formatting characters.".to_owned());
     }
     if name.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
@@ -109,5 +110,20 @@ pub fn parse_bot_computer_assign_target(value: &Value) -> Result<BotComputerAssi
         },
         Some("new") => Err("New computer target accepts only kind and optional name.".to_owned()),
         _ => Err("Computer target kind must be \"shared\", \"existing\", or \"new\".".to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_id_is_one_aiden_could_have_made() {
+        for id in ["shared", "a", "0-x_9", &"a".repeat(64)] {
+            assert_eq!(parse_bot_computer_id(id).as_deref(), Ok(id));
+        }
+        for id in ["", "-a", "_a", "A", "a.b", "../a", "a b", "é", "constructor", &"a".repeat(65)] {
+            assert!(parse_bot_computer_id(id).is_err(), "{id}");
+        }
     }
 }

@@ -8,13 +8,14 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use aiden_git::FileDiff as GitFileDiff;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::controls::{Choice, segmented};
+use aiden_ui::components::skeleton::pulsing;
 use aiden_ui::focus::FocusExt as _;
 use aiden_ui::{Pal, Type};
 use rune::{Color, El, Key, KeyEvent, Tx, col, el, row, text};
 use rune_kit::diff::{DiffMode, DiffState, DiffView, FileDiff, FoldRow};
 use rune_kit::syntax::{Syntax, SyntaxTheme};
 
-use super::REVIEW_DIFF_KEY;
+use super::{Button, REVIEW_DIFF_KEY, Size};
 use crate::app::App;
 use crate::hosts::kit;
 
@@ -22,6 +23,8 @@ use crate::hosts::kit;
 pub const REVIEW_DIFF_VIEW_KEY: &str = "git-review-diff-view";
 /// The Unified / Split choice above the diff.
 pub const REVIEW_DIFF_MODE_KEY: &str = "git-review-diff-mode";
+/// Reads a diff that failed again.
+const REVIEW_DIFF_RETRY_KEY: &str = "git-review-diff-retry";
 /// How many parsed patches Review keeps while it is open (the shown one included).
 pub const PARSED_DIFF_CAPACITY: usize = 8;
 /// The diff never collapses below this, so a long change list still leaves room to read it.
@@ -140,29 +143,47 @@ pub(super) fn release_when_hidden(s: &mut App, review_visible: bool) {
     }
 }
 
-/// The "File diff" region: the error, the loading line, a binary file's name, or the
-/// virtualised diff with its Unified / Split choice.
+/// `aria-label="Loading diff"`: six pulsing lines until the diff is read.
+fn loading_diff(p: &Pal) -> El {
+    let mut lines = col().role("status").label("Loading diff").w_full().gap(8.0).padding(16.0);
+    for width in [0.88, 0.7, 0.92, 0.56, 0.76, 0.82] {
+        lines = lines.child(pulsing(el().h(8.0).w_frac(width).radius(RADII.pill).fill(p.control)));
+    }
+    lines
+}
+
+/// The "File diff" region under the selected file's name: the error and its retry, a binary or
+/// textless change, or the virtualised diff with its Unified / Split choice.
 pub(super) fn diff_pane(s: &App) -> El {
     let (p, t, _) = kit(s);
-    let pane = col()
-        .key(REVIEW_DIFF_KEY)
-        .role("region")
-        .label("File diff")
-        .w_full()
-        .gap(8.0)
-        .radius(RADII.control)
-        .fill(p.control)
-        .padding(8.0);
+    let pane = col().key(REVIEW_DIFF_KEY).role("region").label("File diff").w_full().grow(1.0).min_h(DIFF_MIN_H);
     if let Some(error) = &s.git.diff_error {
-        return pane.child(text(error.clone()).font(t.small).color(p.support[2].fill));
+        return pane
+            .items_center()
+            .justify_center()
+            .gap(8.0)
+            .px(24.0)
+            .child(rune::icon(&aiden_icons::lucide::GIT_COMPARE_ARROWS, 20.0).color(p.text3).a11y_hidden())
+            .child(text(error.clone()).font(t.small).color(p.text2).wrap().align(rune::Align::Center))
+            .child(
+                Button::<App>::new(REVIEW_DIFF_RETRY_KEY, "Retry diff")
+                    .size(Size::Small)
+                    .on_press(|s: &mut App, _| super::panel::load_diff(s))
+                    .build(&p, &t),
+            );
     }
-    let Some(diff) = &s.git.diff else {
-        return pane.child(text("Loading diff\u{2026}").font(t.small).color(p.text2));
+    let Some(diff) = &s.git.diff else { return pane.child(loading_diff(&p)) };
+    let state = |title: &str, description: &str| {
+        aiden_ui::components::text::empty_state(title, Some(description.to_owned()), None, false, &p, &t)
     };
     if diff.binary {
-        return pane
-            .child(text("Binary file").font(t.small_strong).color(p.text))
-            .child(text(diff.path.clone()).font(t.small).color(p.text2));
+        return pane.child(state("Binary change", "Aiden can list this change, but there is no text diff to display."));
+    }
+    if s.git.diff_view.state().files().is_empty() {
+        return pane.child(state(
+            "No textual changes",
+            "The file state changed without a line-level diff. Refresh if the workspace is still changing.",
+        ));
     }
     let view = &s.git.diff_view;
     let choices = [
@@ -181,36 +202,40 @@ pub(super) fn diff_pane(s: &App) -> El {
         &p,
         &t,
     );
-    let mut pane =
-        pane.grow(1.0).min_h(DIFF_MIN_H).child(row().w_full().items_center().child(el().grow(1.0)).child(modes));
-    if view.state().files().is_empty() {
-        pane = pane.child(text("No line changes").font(t.small).color(p.text2));
-    } else {
-        let markdown = aiden_markdown::MarkdownTheme::new(&s.applied, s.applied.reduce_motion);
-        let diff_view = DiffView::new(|s: &App| &s.git.diff_view.state, |s: &mut App| &mut s.git.diff_view.state)
-            .key(REVIEW_DIFF_VIEW_KEY)
-            .fold_row(FoldRow::LineInfo)
-            .syntax_theme(syntax_theme(&markdown))
-            .code_font(markdown.code_font())
-            .scroll_bar(true)
-            .build(s, &diff_kit(&p, &t, s.shell.docked_right_panel));
+    let mut pane = pane.gap(8.0).px(8.0).py(8.0);
+    if diff.truncated {
+        let warning = p.status(aiden_ui::pal::Tone::Warning);
         pane = pane.child(
-            col()
-                .key("git-review-diff-body")
+            row()
+                .role("status")
                 .w_full()
-                .grow(1.0)
-                .min_h(0.0)
+                .px(12.0)
+                .py(8.0)
                 .radius(RADII.control)
-                .focusable(true)
-                .focus_inset(&p)
-                .on_key(diff_key)
-                .child(diff_view),
+                .fill(warning.surface)
+                .child(text("This large diff is truncated.").font(t.small).color(warning.ink)),
         );
     }
-    if diff.truncated {
-        pane = pane.child(text("Diff truncated by Aiden.").font(t.mini).color(p.text3));
-    }
-    pane
+    let markdown = aiden_markdown::MarkdownTheme::new(&s.applied, s.applied.reduce_motion);
+    let diff_view = DiffView::new(|s: &App| &s.git.diff_view.state, |s: &mut App| &mut s.git.diff_view.state)
+        .key(REVIEW_DIFF_VIEW_KEY)
+        .fold_row(FoldRow::LineInfo)
+        .syntax_theme(syntax_theme(&markdown))
+        .code_font(markdown.code_font())
+        .scroll_bar(true)
+        .build(s, &diff_kit(&p, &t, s.shell.docked_right_panel));
+    pane.child(row().w_full().items_center().child(el().grow(1.0)).child(modes)).child(
+        col()
+            .key("git-review-diff-body")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .radius(RADII.control)
+            .focusable(true)
+            .focus_inset(&p)
+            .on_key(diff_key)
+            .child(diff_view),
+    )
 }
 
 /// Keys while the diff has focus: `j`/`k` next and previous hunk, `]`/`[` next and previous
@@ -280,43 +305,6 @@ fn diff_kit(p: &Pal, t: &Type, docked: bool) -> rune_kit::Kit {
 fn over(base: Color, top: Color) -> Color {
     let mix = |under: f32, above: f32| under + (above - under) * top.a.clamp(0.0, 1.0);
     Color { r: mix(base.r, top.r), g: mix(base.g, top.g), b: mix(base.b, top.b), a: 1.0 }
-}
-
-impl App {
-    /// Opens Environment → Review focused on `focus_path` (or the first matching path in
-    /// `highlight_paths`), refreshing the reviewed snapshot if needed (`OutcomeShelf` diff pill).
-    pub fn git_review_focus(&mut self, focus_path: Option<&str>, highlight_paths: &[String], tx: &mut Tx) {
-        use aiden_transcript_core::turn_outcomes::normalize_workspace_relative_path;
-
-        self.open_environment_tab(crate::environment_ui::EnvironmentTab::Review, tx);
-        if self.git.review.is_none() {
-            self.git_review_refresh();
-        }
-        let target_norm = normalize_workspace_relative_path(focus_path);
-        let highlight_norms: Vec<String> =
-            highlight_paths.iter().filter_map(|p| normalize_workspace_relative_path(Some(p.as_str()))).collect();
-        let matched = self.git.review.as_ref().and_then(|review| {
-            if let Some(ref want) = target_norm
-                && let Some(found) = review.files.iter().find(|f| {
-                    normalize_workspace_relative_path(Some(f.path.as_str())).as_deref() == Some(want.as_str())
-                })
-            {
-                return Some(found.path.clone());
-            }
-            review
-                .files
-                .iter()
-                .find(|f| {
-                    let norm =
-                        normalize_workspace_relative_path(Some(f.path.as_str())).unwrap_or_else(|| f.path.clone());
-                    highlight_norms.iter().any(|h| h == &norm)
-                })
-                .map(|f| f.path.clone())
-        });
-        if let Some(path) = matched {
-            self.git_review_select(&path);
-        }
-    }
 }
 
 #[cfg(test)]

@@ -6,13 +6,14 @@ use std::time::Duration;
 
 use aiden_bot_runtime::bot_input_entry::BOT_PERSON_INPUT_KIND;
 use aiden_core::EnvSnapshot;
+use aiden_remote_proto::Capability;
 use aiden_schedule::types::{ScheduledRun, ScheduledRunResult};
 use aiden_server::serve_parity::state::{atomic_json, read_json_value};
 use aiden_server::serve_startup::{RunningServe, ServeOptions, start_serve};
 use serde_json::{Value, json};
 
 use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK};
-use crate::serve_parity::support::temp_dir;
+use crate::serve_parity::support::{https_remote_request, start_https_remote, temp_dir};
 
 pub const FIRE: &str = "routine:r-turn:1700000000000";
 
@@ -221,5 +222,73 @@ async fn a_charge_being_written_refuses_nobody() {
         assert_eq!(host.bots.spending().refusal(&host.bot_id, None, Some(FIRE)), Ok(None));
     }
     charges.join().unwrap();
+    host.close().await;
+}
+
+/// rust-only: a provider error keeps the message, what the turn did and a failed turn with its Retry; a
+/// phone never gets the error's text (live-projection.ts:1283-1300)
+#[tokio::test]
+async fn a_provider_error_stays_in_the_conversation_as_a_failed_turn() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    // Nothing is scripted after the call, so the provider answers 500.
+    host.script([Reply::Call("bot_recall", json!({ "query": "tea" }))]);
+    assert!(host.say("Find my tea").await.unwrap().unwrap_err().contains("no reply left"));
+    let roles = |session: &Value| -> Vec<String> {
+        session["entries"].as_array().unwrap().iter().map(|e| e["role"].as_str().unwrap_or("-").to_owned()).collect()
+    };
+    let kept = host.status().await;
+    assert_eq!(roles(&kept), ["user", "assistant", "toolResult", "assistant"]);
+    assert_eq!((&kept["status"], &kept["entries"][3]["stopReason"]), (&json!("idle"), &json!("error")));
+
+    let remote = start_https_remote(&host.dir, host.daemon.clone(), Some(host.bots.clone())).await;
+    let access = vec![Capability::ChatRead, Capability::ChatWrite, Capability::BotRead, Capability::BotWrite];
+    let (_, phone) = remote.issue_device("Phone", Some(access), true, false).await.unwrap();
+    let (port, ca) = (remote.port().await, remote.ca_cert_path());
+    let path = format!("/bots/{}/session", host.bot_id);
+    let (_, _, seen) = https_remote_request(port, &ca, &path, "GET", Some(&phone), None, &[]).await;
+    assert!(seen.contains("failed_turn") && seen.contains(r#""retryText":"Find my tea""#), "{seen}");
+    assert!(!seen.contains("no reply left"), "{seen}");
+    let path = format!("/bots/{}/messages", host.bot_id);
+    let key = [("idempotency-key", "5b0a2ab2-6d3f-4a67-9b2f-2f3f3f3f3f3f")];
+    let body = json!({ "text": "From the phone" });
+    let (status, answer, seen) = https_remote_request(port, &ca, &path, "POST", Some(&phone), Some(&body), &key).await;
+    assert_eq!((status / 100, &answer["status"]), (2, &json!("failed")), "{seen}");
+    assert!(!seen.contains("no reply left"), "{seen}");
+    remote.stop().await;
+
+    // The next request holds the message, not the failure.
+    host.script([Reply::Say("Green tea.")]);
+    assert_eq!(host.say("And now?").await.unwrap().unwrap()["reply"], "Green tea.");
+    let asked = host.asked.lock().unwrap().last().unwrap().clone();
+    assert!(asked.contains("Find my tea") && !asked.contains("no reply left"), "{asked}");
+
+    // The same request, sent again after it only failed, takes the failed one's place.
+    let _ = host.say("Again").await.unwrap().unwrap_err();
+    host.script([Reply::Say("Here.")]);
+    assert_eq!(host.say("Again").await.unwrap().unwrap()["reply"], "Here.");
+    let session = host.status().await;
+    let again = session["entries"].as_array().unwrap().iter().filter(|entry| entry["content"] == "Again").count();
+    assert_eq!(again, 1);
+    host.close().await;
+}
+
+/// rust-only: a message whose turn failed can still be sent again after many later ones failed too
+/// (bot-session-service.ts:1360: only an answered request is a repeat)
+#[tokio::test]
+async fn a_failed_message_can_be_sent_again_much_later() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    assert!(host.say("Early").await.unwrap().is_err());
+    for later in 0..65 {
+        let text = format!("Later {later}");
+        let sent = host.bots.send_durable(&host.bot_id, &text, Some(&text), None).await;
+        assert!(sent.is_err(), "{sent:?}");
+    }
+    host.script([Reply::Say("Here.")]);
+    assert_eq!(host.say("Early").await.unwrap().unwrap()["reply"], "Here.");
+    let session = host.status().await;
+    let early = session["entries"].as_array().unwrap().iter().filter(|entry| entry["content"] == "Early").count();
+    assert_eq!(early, 1, "the failed one gave way to the new one");
     host.close().await;
 }
