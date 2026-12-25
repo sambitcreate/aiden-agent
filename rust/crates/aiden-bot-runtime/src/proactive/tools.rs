@@ -33,8 +33,8 @@ use crate::bot_input_entry::{
 use crate::bot_owner_request::{EVENT_TRIGGER_BLOCK_MARKER, bot_run_started_by_owner};
 use crate::bot_session_service::BOT_NOTICE_ENTRY_KIND;
 use crate::bot_tool_policy::{BotToolFacts, bot_turn_of_request};
-use crate::connector_identity::serving_connection;
 use crate::durable_harness::{DurableConversation, EntryRecord, EntryScanOrder};
+use crate::tools::connector_identity::serving_connection;
 use crate::tools::{BotToolCall, BotToolCandidate, BotToolReplay, arguments_to_serde, text_result, to_aiden};
 
 /// Callback returning pre-approved read-only connector action slugs for `(bot_id, task_id)`.
