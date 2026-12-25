@@ -315,6 +315,15 @@ pub(crate) fn observe_full_screen(s: &App, full_screen: bool) {
     }
 }
 
+/// Applies a full-screen change the frame saw, during `poll`. Returns `true` when it did.
+pub(crate) fn apply_full_screen(s: &mut App) -> bool {
+    let observed = seen(s, |frame| frame.full_screen.get());
+    let Some(full) = observed.filter(|full| *full != s.shell_cores.native_full_screen_seen) else { return false };
+    s.shell_cores.native_full_screen_seen = full;
+    s.set_window_state(s.shell_cores.window.maximized, full);
+    true
+}
+
 /// Applies observed OS contrast / render-tier updates and optional Windfoil text-renderer changes
 /// during `poll`. Returns `true` when view state changed.
 pub(crate) fn sync_observed_system_and_renderer(s: &mut App, tx: &mut rune::Tx) -> bool {

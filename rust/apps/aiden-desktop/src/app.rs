@@ -4439,13 +4439,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         let ev = if tx.window_maximized() { "maximize" } else { "unmaximize" };
         s.sync_window_controls(ev, tx);
     }
-    if let Some(full) =
-        seen(s, |frame| frame.full_screen.get()).filter(|full| *full != s.shell_cores.native_full_screen_seen)
-    {
-        s.shell_cores.native_full_screen_seen = full;
-        s.set_window_state(s.shell_cores.window.maximized, full);
-        changed = true;
-    }
+    changed |= crate::kernel_features::apply_full_screen(s);
     let _ = s.shell_cores.app_navigation.tick(&*s.env.clock);
     let now = s.now();
     // `mainWindowState.save`: a size or maximized change is written after its debounce, and a
