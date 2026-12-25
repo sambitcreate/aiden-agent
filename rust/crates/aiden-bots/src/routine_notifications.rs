@@ -73,6 +73,7 @@ pub struct BotRoutineNotificationList {
 }
 
 /// Dependencies for `BotNotificationFeed`.
+#[derive(Clone)]
 pub struct BotNotificationFeedDeps {
     /// Durable delivery log.
     pub log: BotDeliveryLog,
@@ -105,6 +106,7 @@ pub fn redact_remote_text(text: &str, max_chars: usize) -> String {
 }
 
 /// Phone notification feed (`createBotNotificationFeed`).
+#[derive(Clone)]
 pub struct BotNotificationFeed {
     deps: BotNotificationFeedDeps,
 }

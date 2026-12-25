@@ -45,8 +45,8 @@ pub(super) struct CliRoutineHost {
     scheduler: Weak<CliScheduler>,
     store: ScheduleStore,
     executor: BotRoutineExecutor,
-    routines: BotRoutineService,
-    proposals: BotRoutineProposalService,
+    pub(super) routines: BotRoutineService,
+    pub(super) proposals: BotRoutineProposalService,
     wake_ups: BotWakeUps,
     waits: BotWaitStore,
     notes: BotRoutineNotesStore,
@@ -317,7 +317,7 @@ impl CliBots {
         scheduler.set_bot_routine_executor(self.bot_routine_executor());
     }
 
-    fn routine_host(&self) -> Option<Arc<CliRoutineHost>> {
+    pub(super) fn routine_host(&self) -> Option<Arc<CliRoutineHost>> {
         self.routine_host.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 

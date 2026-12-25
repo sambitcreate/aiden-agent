@@ -13,21 +13,25 @@ use serde_json::{Value, json};
 use crate::serve_parity::bot::routine_turns::{Host, Reply};
 use crate::serve_parity::bot::setup::{Ticked, bot_folder, managed_home, tick};
 use crate::serve_parity::bots_and_subagents::open_live_bots;
-use crate::serve_parity::support::{https_remote_request, make_solid_png_1x1, start_https_remote, temp_dir};
+use crate::serve_parity::support::{
+    HttpsSseStream, https_remote_request, make_solid_png_1x1, start_https_remote, temp_dir,
+};
 
-struct Phone {
-    remote: CliRemote,
+pub struct Phone {
+    pub remote: Arc<CliRemote>,
     port: u16,
     ca: PathBuf,
     credential: String,
 }
 
 impl Phone {
-    async fn pair(host: &Host) -> Self {
+    pub async fn pair(host: &Host) -> Self {
         let remote = start_https_remote(&host.dir, Arc::clone(&host.daemon), Some(Arc::clone(&host.bots))).await;
         let grants = vec![
+            Capability::ServerRead,
             Capability::BotRead,
             Capability::BotWrite,
+            Capability::ApprovalRespond,
             Capability::ChatRead,
             Capability::ChatWrite,
             Capability::FilesRead,
@@ -37,25 +41,45 @@ impl Phone {
         Self::on(remote, credential).await
     }
 
-    async fn on(remote: CliRemote, credential: String) -> Self {
+    pub async fn on(remote: impl Into<Arc<CliRemote>>, credential: String) -> Self {
+        let remote = remote.into();
         Self { port: remote.port().await, ca: remote.ca_cert_path(), remote, credential }
     }
 
-    async fn ask(&self, method: &str, path: &str, body: Option<Value>, headers: &[(&str, &str)]) -> (u16, Value) {
+    pub async fn ask(&self, method: &str, path: &str, body: Option<Value>, headers: &[(&str, &str)]) -> (u16, Value) {
         let credential = Some(self.credential.as_str());
         let (status, answer, _) =
             https_remote_request(self.port, &self.ca, path, method, credential, body.as_ref(), headers).await;
         (status, answer)
     }
 
-    async fn get(&self, path: &str) -> Value {
+    pub async fn get(&self, path: &str) -> Value {
         let (status, answer) = self.ask("GET", path, None, &[]).await;
         assert_eq!(status, 200, "{path}: {answer}");
         answer
     }
 
+    /// Asks for something to be done once, however often `key` is sent.
+    pub async fn post(&self, path: &str, key: &str, body: Value) -> (u16, Value) {
+        self.ask("POST", path, Some(body), &[("idempotency-key", key)]).await
+    }
+
+    /// Opens an event stream, after the event `last` it already had.
+    pub async fn events(&self, path: &str, last: Option<&str>) -> HttpsSseStream {
+        let events = HttpsSseStream::open_after(self.port, &self.ca, path, &self.credential, last).await.unwrap();
+        assert_eq!(events.status, 200, "{path}");
+        events
+    }
+
+    /// Says what else it understands, and returns what it was given.
+    pub async fn accept(&self, accepts: &[&str]) -> Vec<String> {
+        let (status, answer) = self.ask("POST", "/device/capabilities", Some(json!({ "accepts": accepts })), &[]).await;
+        assert_eq!(status, 200, "{answer}");
+        serde_json::from_value(answer["capabilities"].clone()).unwrap()
+    }
+
     /// The Bots it lists, by name.
-    async fn bots(&self) -> Vec<(String, Value)> {
+    pub async fn bots(&self) -> Vec<(String, Value)> {
         let list = self.get("/bots").await;
         let rows = list["bots"].as_array().unwrap().clone();
         rows.into_iter().map(|row| (row["name"].as_str().unwrap().to_owned(), row)).collect()

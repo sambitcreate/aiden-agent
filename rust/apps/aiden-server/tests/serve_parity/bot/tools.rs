@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use crate::serve_parity::bot::planning::{daily, say};
 use crate::serve_parity::bot::routine_hooks::{hook, told};
-use crate::serve_parity::bot::routine_turns::{Host, Reply};
+use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK};
 use crate::serve_parity::bot::setup::{Ticked, catalog, custom_access, managed_home, save_access, tick};
 use crate::serve_parity::bot::shared_store::old_exchange;
 use crate::serve_parity::support::{make_solid_png_1x1, temp_dir};
@@ -199,4 +199,60 @@ async fn helpers_are_not_offered_while_they_are_switched_off() {
         assert_eq!(helpers.is_some_and(|row| row["available"] == true), offered, "{offers}");
         bots.stop().await;
     }
+}
+
+/// Only a turn the person's own message started waits for their approval. A routine, a wake-up and another
+/// Bot's message are refused at once, and no card appears that could be answered for them
+/// (packages/cli/src/bot-durable.ts:576-644)
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_message_the_person_sent_waits_for_an_approval() {
+    let refusal = "This connection step needs the person to approve it, and nobody is watching a routine run.";
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    let scheduler = host.scheduler();
+    let (_calendar, calls) = host.connect_calendar(&["create_event"]).await;
+    let eve = host.add_bot("Eve").await;
+    let wake = json!({ "action": "set", "in_minutes": 30, "note": "Look at the build." });
+    let _ = host.ask("Look at it in half an hour.", vec![Reply::Call("wake_up", wake), say()]).await;
+    let wake_up = host.tasks().into_iter().find(|task| task.wake_up.is_some()).expect("the wake-up is scheduled").id;
+
+    // Every card anyone could have answered while the turns ran.
+    let shown = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let watching = {
+        let (bots, shown) = (Arc::clone(&host.bots), Arc::clone(&shown));
+        tokio::spawn(async move {
+            loop {
+                let open = bots.command(&["approvals".into()]).await.unwrap();
+                shown.lock().unwrap().extend(open.as_array().unwrap().iter().cloned());
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+        })
+    };
+    for who in ["a routine", "a wake-up", "another Bot"] {
+        host.script([Reply::Call("srv-cal__create_event", json!({})), say()]);
+        let asked = host.asked();
+        let turn = async {
+            match who {
+                "a routine" => drop(scheduler.run_now(TASK, None).await.unwrap()),
+                "a wake-up" => drop(scheduler.run_now(&wake_up, None).await.unwrap()),
+                // Its sender hears the answer in a turn of its own.
+                _ => return (host.message_from(&eve, "Book it.").await, 3),
+            }
+            (host.last_asked(), 2)
+        };
+        let turn = tokio::time::timeout(std::time::Duration::from_secs(10), turn);
+        let (read, steps) = turn.await.expect("nobody is waited for");
+        assert_eq!(host.asked(), asked + steps, "{who}");
+        assert!(read.contains(refusal), "{who}: {read}");
+    }
+    assert_eq!(*shown.lock().unwrap(), Vec::<Value>::new());
+    assert_eq!(*calls.lock().unwrap(), Vec::<Value>::new(), "nothing was booked");
+
+    host.script([Reply::Call("srv-cal__create_event", json!({})), say()]);
+    let sent = host.say("Book it.");
+    host.allow_next().await;
+    assert_eq!(sent.await.unwrap().unwrap()["status"], "completed");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    watching.abort();
+    host.close().await;
 }

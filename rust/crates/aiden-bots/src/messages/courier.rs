@@ -502,13 +502,14 @@ impl CourierCore {
         loop {
             let action = {
                 let mut state = self.lock();
-                state.pending.pop_front()
+                let action = state.pending.pop_front();
+                // With the lock held: an action queued from now on finds nobody draining, and runs.
+                state.draining = action.is_some();
+                action
             };
-            let Some(action) = action else { break };
+            let Some(action) = action else { return };
             self.run_action(action);
         }
-        let mut state = self.lock();
-        state.draining = false;
     }
 
     fn run_action(&self, action: Action) {

@@ -20,11 +20,8 @@ use aiden_bot_runtime::bot_tool_assembly::{
 use aiden_bot_runtime::durable_harness::{DurableConversation, EntryRecord};
 use aiden_bot_runtime::live_projection::{BOT_PEER_MESSAGE_ENTRY_KIND, BOT_SHARED_IMAGE_ENTRY_KIND};
 use aiden_bot_runtime::tools::host::{HostTool, Outcome, conversation, failed, off_thread};
-use aiden_bot_runtime::tools::{BotToolCall, BotToolCandidate, BotToolReplay, arguments_to_serde, to_aiden, to_serde};
+use aiden_bot_runtime::tools::{BotToolCall, BotToolCandidate, BotToolReplay, arguments_to_serde, to_aiden};
 use aiden_bots::managed_workspace::BotManagedWorkspaceIncarnation;
-use aiden_bots::messages::candidate::{MessageBotOfferDeps, message_bot_offer};
-use aiden_bots::messages::shared::BotMessageCancel;
-use aiden_bots::messages::tool::MessageBotToolCall;
 use aiden_bots::open_work::host_origin::{RoutineOriginLookupPorts, create_bot_open_work_routine_origin};
 use aiden_bots::open_work::provenance::{BotRoutineInputOrigin, BotToolCallEntry, BotToolCallSubmission};
 use aiden_bots::open_work::service::BotOpenWorkService;
@@ -268,63 +265,6 @@ pub fn share_image_candidate(authority: &BotRuntimeEffectiveAuthority) -> BotToo
             )
         })))))
     })
-}
-
-/// `botMessageOffer`: `message_bot`, when the person's switch and this Bot's own setting allow it.
-pub fn message_bot_offer_candidate(
-    bot_id: &str,
-    deps: &MessageBotOfferDeps,
-) -> Result<Option<BotToolCandidate>, String> {
-    let Some(offer) = message_bot_offer(bot_id, deps)? else {
-        return Ok(None);
-    };
-    let shape = HostTool::declared(
-        offer.tool.name(),
-        offer.tool.label(),
-        offer.tool.description(),
-        offer.tool.parameters(),
-        "The owning Bot run is unavailable.",
-    );
-    let bind = offer.bind;
-    Ok(Some(BotToolCandidate::bound(Arc::new(shape.clone()), Some(BotToolReplay::Safe), move |call| {
-        let bind = Arc::clone(&bind);
-        shape.running(move |_id, arguments, _signal| {
-            let (bind, call) = (Arc::clone(&bind), call.clone());
-            async move {
-                let cancel = BotMessageCancel::new();
-                let stop = cancel.clone();
-                let listener = call.signal.add_listener(move || stop.cancel());
-                if call.signal.aborted() {
-                    cancel.cancel();
-                }
-                let signal = call.signal.clone();
-                let result = off_thread(move || {
-                    let (memo_call, ids_call) = (call.clone(), call.clone());
-                    let tool = bind(MessageBotToolCall {
-                        memo: Arc::new(move |name, candidate| {
-                            memo_call
-                                .require_memo(name, to_serde(candidate))
-                                .map(|value| to_aiden(&value))
-                                .map_err(|e| e.message().to_owned())
-                        }),
-                        run_request_ids: Arc::new(move || ids_call.request_ids().map_err(|e| e.message().to_owned())),
-                        signal: Some(cancel),
-                        task_id: call.task_id.clone(),
-                    });
-                    tool.execute(&aiden_json::Value::Object(arguments))
-                })
-                .await;
-                signal.remove_listener(listener);
-                let result = result?;
-                Ok(AgentToolResult {
-                    content: result.content.into_iter().map(|part| Content::text(part.text)).collect(),
-                    details: Some(result.details),
-                    is_error: result.is_error.then_some(true),
-                    ..AgentToolResult::default()
-                })
-            }
-        })
-    })))
 }
 
 /// One bounded message a Bot asks its approved-peer host to send (`botPeerCandidate` send).

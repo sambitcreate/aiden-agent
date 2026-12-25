@@ -398,6 +398,8 @@ struct Claim {
 }
 
 struct Waiting {
+    /// Which request this was, counted from the first.
+    sequence: u64,
     request: BotApprovalRequest,
     prompt: Mutex<Option<BotApprovalPrompt>>,
     controller: BotSignal,
@@ -545,6 +547,7 @@ impl Inner {
         state.attempt_sequence += 1;
         let attempt_id = format!("{}:{}", input.wait_id, state.attempt_sequence);
         let waiting = Arc::new(Waiting {
+            sequence: state.attempt_sequence,
             request: input.clone(),
             prompt: Mutex::new(None),
             controller: BotSignal::new(),
@@ -898,11 +901,12 @@ impl BotApprovals {
         lock(&self.inner.state).waiting.get(id).is_some_and(|current| Arc::ptr_eq(current, state))
     }
 
-    /// Cards waiting on the person.
+    /// Cards waiting on the person, the oldest first: a surface that shows one card shows that one.
     pub fn pending(&self, bot_id: Option<&str>) -> Vec<BotApprovalPrompt> {
-        lock(&self.inner.state)
-            .waiting
-            .values()
+        let mut waiting: Vec<Arc<Waiting>> = lock(&self.inner.state).waiting.values().cloned().collect();
+        waiting.sort_by_key(|state| state.sequence);
+        waiting
+            .iter()
             .filter_map(|state| {
                 let prompt = lock(&state.prompt).clone()?;
                 (bot_id.is_none() || Some(prompt.bot_id.as_str()) == bot_id).then_some(prompt)

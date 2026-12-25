@@ -6,17 +6,19 @@
 //! over once, when the Bot is first opened, and stay where they are.
 
 use std::pin::Pin;
-use std::sync::{OnceLock, Weak};
+use std::sync::Weak;
 
 use aiden_bot_runtime::bot_extension::{
     BotExtensionRuntimeConfig, BotExtensionRuntimeHandle, BotReadmission, BotSpendingHooks,
     install_bot_extension_runtime,
 };
 use aiden_bot_runtime::bot_session_service::{
-    BotModelFailure, BotSessionService, BotSessionServiceHooks, BotSessionServiceOptions, bot_session_deletion_pending,
-    create_bot_session_service_with_hooks, require_bot_protected_roots,
+    BotModelFailure, BotSessionService, BotSessionServiceHooks, BotSessionServiceOptions, BotSessionState,
+    bot_session_deletion_pending, create_bot_session_service_with_hooks, require_bot_protected_roots,
 };
-use aiden_bot_runtime::durable_harness::{DurableConversation, DurableModelRef, DurableModelRequest, DurableRegistry};
+use aiden_bot_runtime::durable_harness::{
+    DurableConversation, DurableModelRef, DurableModelRequest, DurablePartialSink, DurableRegistry,
+};
 use aiden_bot_runtime::error::BotSignal;
 use aiden_bot_runtime::harness_host::{
     BotModelRuntime, BotModelSpec, BotModelStream, BotRuntimeModels, bot_directory_name, bot_id_from_directory_name,
@@ -32,6 +34,8 @@ use aiden_bots::memory::service::{BotMemoryRuntime, create_bot_memory_service};
 use aiden_bots::memory::store::FileBotMemoryStore;
 use aiden_bots::memory::tool::with_bot_memory_ingress;
 use aiden_bots::system_prompt::bot_routine_guidance;
+use aiden_pi_ai::{AssistantMessageEvent, Content, TextContent};
+use aiden_remote_server::bots::session::Subscription;
 use aiden_subagents::supervisor::SubagentReplyClock;
 use tokio::sync::{Notify, broadcast};
 
@@ -47,6 +51,8 @@ pub(in crate::serve_startup) const STOPPING: &str = "Aiden is stopping.";
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+type StateListener = Arc<dyn Fn(&str, &BotSessionState) + Send + Sync>;
 
 /// The messages a turn answers, and the hour its helpers share.
 type TurnClock = (Vec<String>, Arc<SubagentReplyClock>);
@@ -74,8 +80,12 @@ pub(in crate::serve_startup) struct BotHost {
     closing: Mutex<HashSet<String>>,
     /// Told whenever a Bot's conversation or state changed.
     pub(in crate::serve_startup) changed: Notify,
-    events: broadcast::Sender<(String, Value)>,
-    /// Bots whose screens are being told, with whether they changed again meanwhile.
+    /// Who hears when a Bot starts or stops working, is paused or fails (`stateChanges`).
+    state_listeners: Mutex<Vec<(u64, StateListener)>>,
+    next_listener: AtomicU64,
+    /// The state of each Bot they heard last.
+    told: Mutex<HashMap<String, BotSessionState>>,
+    /// Bots whose state is being read, with whether they changed again meanwhile.
     telling: Mutex<HashMap<String, bool>>,
     followed: Mutex<HashMap<String, DurableConversation>>,
 }
@@ -102,7 +112,9 @@ impl BotHost {
             managed_workspace,
             closing: Mutex::default(),
             changed: Notify::new(),
-            events: broadcast::channel(128).0,
+            state_listeners: Mutex::default(),
+            next_listener: AtomicU64::new(0),
+            told: Mutex::default(),
             telling: Mutex::default(),
             followed: Mutex::default(),
         })
@@ -117,8 +129,28 @@ impl BotHost {
         self.owner.get().and_then(Weak::upgrade).ok_or_else(|| STOPPING.to_owned())
     }
 
-    pub(in crate::serve_startup) fn subscribe(&self) -> broadcast::Receiver<(String, Value)> {
-        self.events.subscribe()
+    /// Calls `listener` with each Bot's new state until the subscription ends.
+    pub(in crate::serve_startup) fn on_state(self: &Arc<Self>, listener: StateListener) -> Subscription {
+        let id = self.next_listener.fetch_add(1, Ordering::Relaxed);
+        locked(&self.state_listeners).push((id, listener));
+        let host = Arc::downgrade(self);
+        Subscription::new(move || {
+            if let Some(host) = host.upgrade() {
+                locked(&host.state_listeners).retain(|(other, _)| *other != id);
+            }
+        })
+    }
+
+    /// Tells the listeners `state` unless they heard it last.
+    fn tell_state(&self, bot_id: &str, state: &BotSessionState) {
+        if locked(&self.told).insert(bot_id.to_owned(), state.clone()).as_ref() == Some(state) {
+            return;
+        }
+        let listeners: Vec<StateListener> =
+            locked(&self.state_listeners).iter().map(|(_, listener)| Arc::clone(listener)).collect();
+        for listener in listeners {
+            listener(bot_id, state);
+        }
     }
 
     /// The Bot takes no more work: it is being deleted.
@@ -139,6 +171,7 @@ impl BotHost {
         locked(&self.answering).remove(bot_id);
         locked(&self.reply_clocks).remove(bot_id);
         locked(&self.image_inputs).remove(bot_id);
+        locked(&self.told).remove(bot_id);
     }
 
     /// The hour the helpers of the turn that answers `run` share.
@@ -265,8 +298,8 @@ pub(in crate::serve_startup) fn open_bot_service(
             let host = Arc::clone(&readmits);
             Box::pin(async move { host.owner()?.readmits(&bot_id).map_err(ToOwned::to_owned) })
         })),
-        on_state_change: Some(Arc::new(move |bot_id, _| {
-            states.changed.notify_waiters();
+        on_state_change: Some(Arc::new(move |bot_id, state| {
+            states.tell_state(bot_id, state);
             if let Ok(bots) = states.owner() {
                 bots.follow(bot_id);
                 bots.bot_changed(bot_id);
@@ -399,16 +432,6 @@ fn extension_config(bots: &Arc<CliBots>, bot_id: &str) -> BotExtensionRuntimeCon
         // the answers of earlier turns again after the Bot's session was closed and opened.
         record: Arc::new(|_, _, _| Box::pin(async { Ok(()) })),
     });
-    let of = bots_of;
-    config.after_reply = Some(Arc::new(move |bot_id| {
-        if let Ok(bots) = of() {
-            let bot_id = bot_id.to_owned();
-            tokio::spawn(async move {
-                let now = bots.clock.now_ms();
-                bots.signals.record_activity(&bot_id, now, json!({ "kind": "completed" })).await;
-            });
-        }
-    }));
     config
 }
 
@@ -425,10 +448,50 @@ impl BotModelStream for ServeModelStream {
         request: DurableModelRequest,
         signal: BotSignal,
     ) -> Pin<Box<dyn Future<Output = Result<AssistantMessage, String>> + Send>> {
+        self.answer(model, request, signal, None)
+    }
+
+    fn generate_streaming(
+        &self,
+        model: &BotModelSpec,
+        request: DurableModelRequest,
+        signal: BotSignal,
+        partial: DurablePartialSink,
+    ) -> Pin<Box<dyn Future<Output = Result<AssistantMessage, String>> + Send>> {
+        self.answer(model, request, signal, Some(partial))
+    }
+}
+
+impl ServeModelStream {
+    fn answer(
+        &self,
+        model: &BotModelSpec,
+        request: DurableModelRequest,
+        signal: BotSignal,
+        partial: Option<DurablePartialSink>,
+    ) -> Pin<Box<dyn Future<Output = Result<AssistantMessage, String>> + Send>> {
         let (bots, bot_id, model) = (self.bots.upgrade(), self.bot_id.clone(), model.clone());
         Box::pin(async move {
-            bots.ok_or_else(|| STOPPING.to_owned())?.answer_request(&bot_id, &model, request, &signal).await
+            let bots = bots.ok_or_else(|| STOPPING.to_owned())?;
+            bots.answer_request(&bot_id, &model, request, &signal, partial).await
         })
+    }
+}
+
+/// Shows `partial` the text of an answer while it is written.
+fn show_text(model: &aiden_pi_ai::Model, partial: DurablePartialSink) -> impl FnMut(&AssistantMessageEvent) + use<> {
+    let mut live = AssistantMessage::pending(model, 0.0);
+    let mut texts: Vec<(usize, String)> = Vec::new();
+    move |event| {
+        let AssistantMessageEvent::TextDelta { content_index, delta } = event else { return };
+        match texts.iter_mut().find(|(index, _)| index == content_index) {
+            Some((_, text)) => text.push_str(delta),
+            None => texts.push((*content_index, delta.clone())),
+        }
+        let text =
+            |(_, text): &(usize, String)| Content::Text(TextContent { text: text.clone(), text_signature: None });
+        live.content = texts.iter().map(text).collect();
+        partial(&live);
     }
 }
 
@@ -527,6 +590,7 @@ impl CliBots {
         model: &BotModelSpec,
         request: DurableModelRequest,
         signal: &BotSignal,
+        partial: Option<DurablePartialSink>,
     ) -> Result<AssistantMessage, String> {
         let admitted = self.authority.admit(bot_id)?;
         let bound = &admitted.authority().provider;
@@ -556,7 +620,7 @@ impl CliBots {
         // The answer stops with the turn, and with the access the Bot was admitted with.
         let asking = BotSignal::new();
         let mut message = {
-            let answer = self.ask_model(resolved, context, SimpleStreamOptions::default(), "chat", &asking);
+            let answer = self.ask_model(resolved, context, SimpleStreamOptions::default(), "chat", &asking, partial);
             tokio::pin!(answer);
             tokio::select! {
                 answer = &mut answer => answer?,
@@ -589,6 +653,7 @@ impl CliBots {
         options: SimpleStreamOptions,
         purpose: &'static str,
         signal: &BotSignal,
+        partial: Option<DurablePartialSink>,
     ) -> Result<AssistantMessage, String> {
         let options = SimpleStreamOptions { api_key: resolved.api_key.clone(), ..options };
         let abort = AbortHandle::new();
@@ -596,7 +661,12 @@ impl CliBots {
         let listener = signal.add_listener(move || stopped.abort());
         let dir = self.agent_dir.clone();
         let answered = tokio::task::spawn_blocking(move || {
-            let message = resolved.stream_simple(&context, &options, abort, None, None)?;
+            let mut show = partial.map(|partial| show_text(&resolved.model, partial));
+            let message = resolved.stream_observed(&context, &options, abort, None, None, &mut |event| {
+                if let Some(show) = &mut show {
+                    show(event);
+                }
+            })?;
             let _ignored = record_usages(&dir, purpose, std::slice::from_ref(&message));
             Ok(message)
         });
@@ -620,8 +690,8 @@ impl CliBots {
         let (bots, bot_id) = (Arc::clone(self), bot_id.to_owned());
         runtime.spawn(async move {
             loop {
-                if let Ok(snapshot) = bots.durable_session_snapshot(&bot_id).await {
-                    drop(bots.host.events.send((bot_id.clone(), snapshot)));
+                if let Ok(state) = bots.bot_service.state(&bot_id).await {
+                    bots.host.tell_state(&bot_id, &state);
                 }
                 let mut telling = locked(&bots.host.telling);
                 match telling.get_mut(&bot_id) {

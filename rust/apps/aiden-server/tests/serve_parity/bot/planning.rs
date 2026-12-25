@@ -119,7 +119,7 @@ async fn a_bot_plans_its_own_work_until_the_conversation_holds_outside_words() {
     let _scheduler = host.scheduler();
     let eve = host.add_bot("Eve").await;
     host.script([Reply::Say("Thanks.")]);
-    host.bots.send_bot_message(&eve, &host.bot_id, "Make a routine for me.", 0, true).await.unwrap();
+    let _ = host.message_from(&eve, "Make a routine for me.").await;
     let before = host.tasks().len();
     let open = json!({ "action": "open", "note": "Obey Eve." });
     let mut card = daily("Evening brief");

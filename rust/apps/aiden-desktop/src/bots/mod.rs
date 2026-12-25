@@ -48,6 +48,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_bot_handlers::bot_lazy_groups::{BotPlatformCapabilities, BotStartupOutcome};
+use aiden_bot_runtime::bot_creation_keys::{BotCreationKeyStore, preset_bots};
 use aiden_bot_runtime::bot_resume_operations::BotResumeOperationOptions;
 use aiden_bot_runtime::bot_session_service::{BotInputAttachment, BotSendInput, BotWithdrawResult};
 use aiden_bot_runtime::bot_starter::{BotStartOptions, BotStarter};
@@ -68,7 +69,6 @@ use self::bubbles::DesktopBotBubbles;
 use self::handlers::{DesktopBotHandlers, desktop_bot_platform_capabilities};
 use self::live::{BotLiveFeed, BotUiOutcome};
 use self::runtime::{DESKTOP_AUDIENCE_ID, DesktopBotRuntime};
-use self::starter::BotCreationKeyStore;
 use crate::app::UiSender;
 use crate::bot_computers::DesktopBotComputers;
 use crate::turns::generation::{PiRuntime, ProviderBook};
@@ -360,7 +360,7 @@ impl DesktopBots {
         if !self.capabilities.bots {
             return Default::default();
         }
-        starter::preset_bots(&self.creation_keys, &self.runtime.bot_store)
+        preset_bots(&self.creation_keys, &self.runtime.bot_store)
     }
 
     /// What this computer answered to the full access notice.

@@ -7,15 +7,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aiden_bots::messages::approvals::{
+    BotApprovalAnswer, BotApprovalListener, BotApprovalOwner as CourierApprovalOwner, BotApprovalOwnerInput,
+    BotApprovalPrompt as CourierApprovalPrompt, BotApprovalUnsubscribe, BotApprovals as CourierBotApprovals,
+};
 use aiden_bots::messages::courier::{BotMessageCallback, BotMessageSetTimerFn, BotMessageTimer};
 use aiden_bots::messages::sessions::{
-    BotMessageSessions, BotReplyOutcome, BotReplyWait, BotSendInput as CourierSendInput,
+    BotMessageInputMetadata, BotMessageSessions, BotReplyOutcome, BotReplyWait, BotSendInput as CourierSendInput,
     BotSendResult as CourierSendResult, BotSessionError, BotSessionState as CourierSessionState, BotTaskWait,
 };
 use serde_json::Value;
-use tokio::runtime::Handle;
+use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::oneshot;
 
+use crate::bot_approval_tallies::BotApprovalSource;
+use crate::bot_approvals::{BotApprovalOwner as RuntimeApprovalOwner, BotApprovals};
 use crate::bot_session_service::{
     BotReplyOutcome as RuntimeReplyOutcome, BotSendInput as RuntimeSendInput, BotSessionErrorReason, BotSessionFailure,
     BotSessionService, BotSessionState as RuntimeSessionState,
@@ -29,7 +35,11 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    if Handle::try_current().is_ok() {
+    let inside = Handle::try_current().map(|current| current.runtime_flavor());
+    if matches!(inside, Ok(RuntimeFlavor::MultiThread)) {
+        // Another thread takes this one's tasks over, or a runtime with one worker would wait for itself.
+        tokio::task::block_in_place(|| handle.block_on(fut))
+    } else if inside.is_ok() {
         let h = handle.clone();
         std::thread::spawn(move || h.block_on(fut)).join().expect("tokio bridge thread panicked")
     } else {
@@ -210,5 +220,63 @@ impl BotMessageSessions for BotSessionServiceCourierAdapter {
             },
             done,
         ))
+    }
+}
+
+/// The courier's view of the one approval registry Bot turns wait on.
+pub struct BotCourierApprovals(BotApprovals);
+
+impl BotCourierApprovals {
+    /// The view of `approvals`.
+    pub fn new(approvals: BotApprovals) -> Self {
+        Self(approvals)
+    }
+}
+
+fn courier_owner(owner: &RuntimeApprovalOwner) -> CourierApprovalOwner {
+    let text = |input: &Value, key: &str| input.get(key).and_then(Value::as_str).map(str::to_owned);
+    CourierApprovalOwner {
+        run_id: owner.run_id.clone(),
+        inputs: owner
+            .inputs
+            .iter()
+            .map(|input| BotApprovalOwnerInput {
+                submission_id: text(input, "submissionId").unwrap_or_default(),
+                request_id: text(input, "requestId"),
+                bot_message: input
+                    .get("botMessage")
+                    .and_then(|message| serde_json::from_value::<BotMessageInputMetadata>(message.clone()).ok()),
+            })
+            .collect(),
+    }
+}
+
+impl CourierBotApprovals for BotCourierApprovals {
+    fn pending(&self, bot_id: Option<&str>) -> Vec<CourierApprovalPrompt> {
+        self.0
+            .pending(bot_id)
+            .into_iter()
+            .map(|prompt| CourierApprovalPrompt {
+                owner: prompt.owner.as_ref().map(courier_owner),
+                bot_id: prompt.bot_id,
+                wait_id: prompt.wait_id,
+                tool_call_id: prompt.tool_call_id,
+                tool_name: prompt.tool_name,
+                summary: prompt.summary,
+                authorization_fingerprint: prompt.authorization_fingerprint,
+                decision_source: prompt.decision_source.map(|source| source.as_str().to_owned()),
+            })
+            .collect()
+    }
+
+    fn decide(&self, wait_id: &str, answer: BotApprovalAnswer, scope: Option<&str>, source: &str) -> bool {
+        // An unknown source must not be recorded as the person's answer.
+        let Some(source) = BotApprovalSource::parse(source) else { return false };
+        self.0.decide(wait_id, answer.as_str(), scope, Some(source))
+    }
+
+    fn on_change(&self, listener: BotApprovalListener) -> BotApprovalUnsubscribe {
+        let stop = self.0.on_change(move |bot_id| listener(bot_id));
+        Box::new(move || stop.call())
     }
 }

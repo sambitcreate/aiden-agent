@@ -34,8 +34,6 @@ use aiden_bot_runtime::bot_allow_target::bot_approval_target_of;
 use aiden_bot_runtime::bot_approval_judge::{
     BotApprovalJudge, BotApprovalJudgeDeps, BotJudgeRuntime, create_bot_approval_judge,
 };
-use aiden_bot_runtime::bot_approval_tallies::BotApprovalSource;
-use aiden_bot_runtime::bot_approvals::BotApprovalOwner as RuntimeApprovalOwner;
 use aiden_bot_runtime::bot_approvals::BotApprovals;
 use aiden_bot_runtime::bot_attention::{BotAttentionDeps, BotAttentionPayload, BotAttentionStop, wire_bot_attention};
 use aiden_bot_runtime::bot_browser_handoff::{
@@ -58,7 +56,9 @@ use aiden_bot_runtime::bot_handoff_notifications::{
 };
 use aiden_bot_runtime::bot_handoff_tool::{BotHandoffDeps, BotHandoffTargets, bot_handoff_candidate};
 use aiden_bot_runtime::bot_handoffs::BotHandoffs;
-use aiden_bot_runtime::bot_message_sessions::{BotSessionServiceCourierAdapter, tokio_bot_message_timer};
+use aiden_bot_runtime::bot_message_sessions::{
+    BotCourierApprovals, BotSessionServiceCourierAdapter, tokio_bot_message_timer,
+};
 use aiden_bot_runtime::bot_owner_request::{BotRunInputForJudge, owner_request_of};
 use aiden_bot_runtime::bot_plan_tools::{
     BotPlanToolDeps, BotPlansToolPort, bot_plan_validate_with_authority, plan_step_candidate, propose_plan_candidate,
@@ -91,6 +91,7 @@ use aiden_bot_runtime::error::BotError;
 use aiden_bot_runtime::error::BotSignal;
 use aiden_bot_runtime::live_projection::{BotLiveRunObservation, SessionBotLiveProjection};
 use aiden_bot_runtime::tool_adapter::{AdaptOptions, AdaptedAgentTool, adapt_aiden_tool};
+use aiden_bot_runtime::tools::host::message_bot_offer_candidate;
 use aiden_bot_runtime::tools::{BotLiveApproval, arguments_to_serde};
 use aiden_bot_runtime::tools::{BotToolCandidate, BotToolReplay};
 use aiden_bots::application_service::BotApplicationService;
@@ -130,10 +131,6 @@ use aiden_bots::memory::transcript::MemoryConversation;
 use aiden_bots::memory::{
     BotMemoryApplyOptions, BotMemoryApplyResult, BotMemoryError, BotMemoryOperation, BotMemoryTarget, BotMemoryView,
 };
-use aiden_bots::messages::approvals::{
-    BotApprovalAnswer, BotApprovalListener, BotApprovalOwner as CourierApprovalOwner, BotApprovalOwnerInput,
-    BotApprovalPrompt as CourierApprovalPrompt, BotApprovalUnsubscribe, BotApprovals as CourierBotApprovals,
-};
 use aiden_bots::messages::candidate::{MessageBotOfferBot, MessageBotOfferDeps};
 use aiden_bots::messages::courier::{BotMessageCourier, BotMessageCourierDeps};
 use aiden_bots::messages::courier::{BotMessageDeliveryInput, BotMessageStateListener};
@@ -141,7 +138,6 @@ use aiden_bots::messages::framing::{bot_message_input_text, bot_reply_input_text
 use aiden_bots::messages::ledger::{BotMessageLedger, BotMessageLedgerOptions, create_bot_message_ledger};
 use aiden_bots::messages::lifecycle::{BotMessageLifecycle, BotMessageLifecycleOptions};
 use aiden_bots::messages::roster::{BotRosterDeps, BotRosterSpendingError, project_bot_message_roster};
-use aiden_bots::messages::sessions::BotMessageInputMetadata;
 use aiden_bots::messages::shared::bot_messaging_enabled;
 use aiden_bots::messages::tool::MessageBotToolDeps;
 use aiden_bots::open_work::host_origin::bot_routine_task_id_of;
@@ -214,8 +210,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::agent_tools;
 use super::agent_tools::{
-    append_to_call, json_candidate, message_bot_offer_candidate, open_work_candidate, share_image_candidate,
-    update_bot_candidate,
+    append_to_call, json_candidate, open_work_candidate, share_image_candidate, update_bot_candidate,
 };
 use super::authority::DesktopBotCatalog;
 use super::execution_issues::execution_issue_options;
@@ -1387,57 +1382,6 @@ fn preflight_action(action: PreflightIssueAction) -> BotIssueAction {
     }
 }
 
-/// The courier's view of the one approval registry Bot turns wait on.
-struct CourierApprovals(Arc<BotApprovals>);
-
-fn courier_owner(owner: &RuntimeApprovalOwner) -> CourierApprovalOwner {
-    let text = |input: &Value, key: &str| input.get(key).and_then(Value::as_str).map(str::to_owned);
-    CourierApprovalOwner {
-        run_id: owner.run_id.clone(),
-        inputs: owner
-            .inputs
-            .iter()
-            .map(|input| BotApprovalOwnerInput {
-                submission_id: text(input, "submissionId").unwrap_or_default(),
-                request_id: text(input, "requestId"),
-                bot_message: input
-                    .get("botMessage")
-                    .and_then(|message| serde_json::from_value::<BotMessageInputMetadata>(message.clone()).ok()),
-            })
-            .collect(),
-    }
-}
-
-impl CourierBotApprovals for CourierApprovals {
-    fn pending(&self, bot_id: Option<&str>) -> Vec<CourierApprovalPrompt> {
-        self.0
-            .pending(bot_id)
-            .into_iter()
-            .map(|prompt| CourierApprovalPrompt {
-                owner: prompt.owner.as_ref().map(courier_owner),
-                bot_id: prompt.bot_id,
-                wait_id: prompt.wait_id,
-                tool_call_id: prompt.tool_call_id,
-                tool_name: prompt.tool_name,
-                summary: prompt.summary,
-                authorization_fingerprint: prompt.authorization_fingerprint,
-                decision_source: prompt.decision_source.map(|source| source.as_str().to_owned()),
-            })
-            .collect()
-    }
-
-    fn decide(&self, wait_id: &str, answer: BotApprovalAnswer, scope: Option<&str>, source: &str) -> bool {
-        // An unknown source must not be recorded as the person's answer.
-        let Some(source) = BotApprovalSource::parse(source) else { return false };
-        self.0.decide(wait_id, answer.as_str(), scope, Some(source))
-    }
-
-    fn on_change(&self, listener: BotApprovalListener) -> BotApprovalUnsubscribe {
-        let stop = self.0.on_change(move |bot_id| listener(bot_id));
-        Box::new(move || stop.call())
-    }
-}
-
 /// Live background Bot services owned by [`super::runtime::DesktopBotRuntime`].
 pub struct DesktopBotServices {
     pub access_requests: Arc<BotAccessRequests>,
@@ -2220,7 +2164,7 @@ impl DesktopBotServices {
                         exists.get(bot_id).map(|b| b.is_some()).map_err(|e| e.to_string())
                     })),
                     enabled: Arc::new(move || switch.bots_may_message()),
-                    approvals: Arc::new(CourierApprovals(Arc::clone(&ctx.approvals))),
+                    approvals: Arc::new(BotCourierApprovals::new((*ctx.approvals).clone())),
                     on_state_change: Arc::new(move |listener| changes.subscribe(listener)),
                     deliver: Some(Arc::new(move |input: BotMessageDeliveryInput| {
                         funnel

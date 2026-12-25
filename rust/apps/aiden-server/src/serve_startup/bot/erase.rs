@@ -33,7 +33,7 @@ impl CliBots {
     /// version of this server gave it. An error keeps the deletion pending, for the next start to finish.
     pub(in crate::serve_startup) async fn erase_bot(self: &Arc<Self>, bot_id: &str) -> Result<(), String> {
         self.ensure_init().await?;
-        self.purge_messages_for_bot(bot_id)?;
+        self.forget_messages(bot_id)?;
         self.forget_routines(bot_id).await?;
         if let Err(error) = self.spending.forget_bot(bot_id) {
             eprintln!("aiden: Bot {bot_id} spending cleanup: {error}");

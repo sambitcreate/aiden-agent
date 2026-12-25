@@ -2,23 +2,22 @@
 //! short, drop it, or stop. The conversations themselves run in `BotSessionService`, as in the desktop
 //! app and the npm CLI (`packages/cli/src/bots.ts:890-930`).
 
-use aiden_bot_runtime::bot_input_entry::BotMessageInputMetadata;
 use aiden_bot_runtime::bot_session_service::{
     BotInputAttachment, BotReplyOutcome, BotSendInput, BotSessionErrorReason, BotSessionFailure, BotStopTarget,
     BotWithdrawResult,
 };
 use aiden_bot_runtime::durable_harness::SubmissionRecord;
 use aiden_bot_runtime::error::BotSignal;
-use aiden_bots::messages::shared::{BOT_MESSAGE_LIMITS, bot_message_request_id};
 use tokio::time::sleep;
 
 use super::super::*;
 use super::host::STOPPING;
-use super::phone::phone_view;
 use super::snapshot::name_of;
 
 /// How a turn that waits for the person refuses unattended messages.
 const WAITS_FOR_RESUME: &str = "Bot turn was interrupted. Resume or dismiss before sending a new message.";
+/// What whoever waits for an answer is told when it could not be saved. The turn waits for Resume.
+const NOT_SAVED: &str = "The Bot's answer could not be saved. Resume to try again.";
 /// A turn is between two states for less than this.
 const SETTLING: Duration = Duration::from_millis(50);
 /// How long whoever waits for an answer goes without looking again.
@@ -129,69 +128,11 @@ impl CliBots {
         self.send_and_wait(bot_id, input).await
     }
 
-    /// Sends another Bot's message, named by its delivery, and waits for the answer.
-    pub(in crate::serve_startup) async fn deliver_bot_message(
-        self: &Arc<Self>,
-        to_bot_id: &str,
-        (from_bot_id, from_name): (&str, &str),
-        text: &str,
-        hop: u8,
-    ) -> Result<Value, String> {
-        let delivery_id = uuid::Uuid::new_v4().to_string();
-        let framed = aiden_bots::messages::framing::bot_message_input_text(from_name, hop, text);
-        let mut input = BotSendInput::new(framed);
-        input.request_id = Some(bot_message_request_id(from_bot_id, hop, &delivery_id));
-        let expires = self.clock.now_ms().saturating_add(BOT_MESSAGE_LIMITS.window_ms);
-        input.bot_message = Some(BotMessageInputMetadata {
-            kind: "request".to_owned(),
-            delivery_id,
-            bot_id: from_bot_id.to_owned(),
-            bot_name: from_name.to_owned(),
-            text: text.to_owned(),
-            deadline: expires.unsigned_abs(),
-        });
-        input.idle_only = true;
-        input.if_not_interrupted = true;
-        self.send_and_wait(to_bot_id, input).await
-    }
-
     /// Sends `input` and waits until its turn ends, or it can't go on until the person acts.
     async fn send_and_wait(self: &Arc<Self>, bot_id: &str, input: BotSendInput) -> Result<Value, String> {
         let request_id = input.request_id.clone();
         let sent = self.accept(bot_id, input).await?;
         self.answer(bot_id, &sent.submission_id, request_id.as_deref(), sent.deduped).await?
-    }
-
-    /// Sends a phone's message. A turn that fails is part of the conversation, not of this request:
-    /// the phone finds it there with its Retry, and not why (aiden-remote-bot-session.ts:4032).
-    pub(in crate::serve_startup) async fn send_from_phone(
-        self: &Arc<Self>,
-        bot_id: &str,
-        text: &str,
-        key: &str,
-    ) -> Result<Value, String> {
-        let mut input = BotSendInput::new(text);
-        input.request_id = Some(key.to_owned());
-        let sent = self.accept(bot_id, input).await?;
-        let answer = self.answer(bot_id, &sent.submission_id, Some(key), sent.deduped).await?;
-        self.answer_for_phone(bot_id, key, answer).await
-    }
-
-    /// Goes on with an interrupted turn for a phone, whose failure is told the same way.
-    pub(in crate::serve_startup) async fn resume_from_phone(
-        self: &Arc<Self>,
-        bot_id: &str,
-        key: &str,
-    ) -> Result<Value, String> {
-        let answer = self.resume_and_answer(bot_id, Some(key)).await?;
-        self.answer_for_phone(bot_id, key, answer).await
-    }
-
-    async fn answer_for_phone(&self, bot_id: &str, key: &str, answer: Result<Value, String>) -> Result<Value, String> {
-        let mut answer = answer
-            .unwrap_or_else(|_| json!({ "status": "failed", "kind": "failed", "submissionId": key, "requestId": key }));
-        answer["session"] = phone_view(self.durable_session_snapshot(bot_id).await?);
-        Ok(answer)
     }
 
     /// Waits until the message was answered. The inner error is why its turn failed.
@@ -341,6 +282,7 @@ impl CliBots {
         if let Err(error) = self.bot_service.initialize().await {
             eprintln!("aiden: some Bot sessions could not be checked: {error}");
         }
+        self.follow_messages();
         self.answer_unsaved().await;
     }
 
@@ -358,7 +300,7 @@ impl CliBots {
         submission_id: &str,
     ) -> Result<TurnEnd, String> {
         let id: u64 = submission_id.parse().map_err(|_| "This reply is no longer tracked.".to_owned())?;
-        let mut held = false;
+        let (mut held, mut ran) = (false, false);
         loop {
             let changed = self.host.changed.notified();
             tokio::pin!(changed);
@@ -380,9 +322,18 @@ impl CliBots {
             let placed = conversation.placed_inputs().map_err(|error| error.to_string())?;
             let stuck = conversation.running_inputs().is_empty() && (!placed.is_empty() || self.is_paused(bot_id)?);
             if stuck && held {
+                if let Some(cause) = conversation.last_failure().filter(|_| ran && record.status == "placed") {
+                    eprintln!("aiden: the answer of Bot {bot_id} could not be saved: {cause}");
+                    // An answer that is on disk was only not marked as the end of its turn.
+                    return match self.outcome(bot_id, submission_id).await? {
+                        TurnEnd::Interrupted => Err(NOT_SAVED.to_owned()),
+                        end => Ok(end),
+                    };
+                }
                 return Ok(if record.status == "placed" { TurnEnd::Interrupted } else { TurnEnd::Queued });
             }
             held = stuck;
+            ran |= !stuck;
             if stuck {
                 sleep(SETTLING).await;
                 continue;
