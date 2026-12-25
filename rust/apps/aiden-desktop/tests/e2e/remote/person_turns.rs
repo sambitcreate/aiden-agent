@@ -5,12 +5,13 @@
 //! Loopback only (`AIDEN_REMOTE_LOOPBACK_ONLY=1`, curl `-k`); never the real Keychain.
 
 use aiden_chats::TriagePatch;
-use aiden_e2e::{AppHarness, ScriptedCall, ToolScenario};
+use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
 use aiden_fake_provider::StreamedReplyController;
 use aiden_json::{Value, json};
 use aiden_transcript_core::activity::ToolActivityState;
 
 use super::local_host_adapter::{create_chat, launch_and_pair, open_chat, phone_turn, post};
+use crate::owed_turn_approval::start_owed_turn_for;
 
 fn lead_calls(app: &AppHarness, prompt: &str, call: &Value, reply: &str) {
     calls_tool(app, prompt, "child_chats", call, reply);
@@ -216,6 +217,45 @@ fn a_started_chat_the_phone_steered_is_the_persons() {
     held.push("The links work.");
     held.finish(false);
     wait_for_the_end(&mut app, &started);
+}
+
+/// `screenedPromptAnswersPerson`: the turn a started chat's run owed it makes the chat the person's
+/// when they wrote what was not read, and leaves it the lead's when that was a helper's news.
+#[test]
+fn a_started_chats_owed_turn_is_the_persons_only_for_their_own_message() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    let task = "Started from the lead: sort the photos.";
+    let first = app.provider.enqueue_streamed_reply(task).expect("enqueue the started chat");
+    let (_lead, started) = start_a_chat(&mut app, task);
+    first.push("They are sorted.");
+    first.finish(false);
+    wait_for_the_end(&mut app, &started);
+
+    let took_over = |a: &AppHarness| a.state().services.child_chats.links.get(&started).expect("a link").took_over_at;
+    assert_eq!(took_over(&app), None);
+    let news = json!({
+        "version": 1, "source": "subagent", "tone": "success",
+        "title": "Background helper finished", "summary": "The scans are sorted.",
+    });
+    for (id, text, notice) in
+        [("owed-news", "The scans are sorted.", Some(news)), ("owed-mine", "Now the videos.", None)]
+    {
+        let mut input = json!({ "id": id, "role": "user", "content": text, "createdAt": 2.0 });
+        let is_mine = notice.is_none();
+        if let (Some(notice), Some(input)) = (notice, input.as_object_mut()) {
+            input.insert("notice", notice);
+        }
+        let reply = app.provider.enqueue_streamed_reply(text).expect("enqueue the owed turn");
+        start_owed_turn_for(&app, &started, &input);
+        reply.push("Read it.");
+        app.wait_until("the owed turn", |a| {
+            a.state().turns.live.get(&started).is_some_and(|live| live.text.contains("Read it."))
+        });
+        reply.finish(false);
+        wait_for_the_end(&mut app, &started);
+        assert_eq!(took_over(&app).is_some(), is_mine, "{id}");
+    }
 }
 
 /// `addEventListener("abort", finish)` in the bridge's `wait`: a Stop ends a reply that waits for a

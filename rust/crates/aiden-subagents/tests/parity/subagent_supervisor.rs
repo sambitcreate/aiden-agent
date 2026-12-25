@@ -3111,25 +3111,20 @@ async fn subagent_call_while_guidance_waits_launches_nothing() {
     let sup = SubagentSupervisor::new(
         cfg,
         FnHooks::new(move |child| {
-            let l2 = l2.clone();
-            Box::pin(async move {
-                l2.fetch_add(1, Ordering::AcqRel);
-                Ok(completed_res(&child.request.label, child.request.role))
-            })
+            l2.fetch_add(1, Ordering::AcqRel);
+            Box::pin(async move { Ok(completed_res(&child.request.label, child.request.role)) })
         }),
     );
     let p2 = pending.clone();
     sup.observe_pending_user_guidance(Arc::new(move || p2.load(Ordering::Acquire)));
 
-    let stopped = sup.execute(scout_req(&["Late"])).await.unwrap();
-    assert!(matches_in_order(&stopped, &["Status: interrupted", "user sent new guidance"]));
-    assert_eq!(launched.load(Ordering::Acquire), 0);
-
     // `launchBackgroundBatch` comes after the check too.
-    let mut apart = scout_req(&["Apart"]);
-    apart.execution = Some(SubagentExecutionModeV2::Background);
-    let stopped = sup.execute(apart).await.expect("no background batch is asked for");
-    assert!(matches_in_order(&stopped, &["Status: interrupted", "user sent new guidance"]));
+    for execution in [None, Some(SubagentExecutionModeV2::Background)] {
+        let request = SubagentToolRequest { execution, ..scout_req(&["Late"]) };
+        let stopped = sup.execute(request).await.unwrap();
+        assert!(matches_in_order(&stopped, &["Status: interrupted", "user sent new guidance"]));
+    }
+    assert_eq!(launched.load(Ordering::Acquire), 0);
 
     pending.store(false, Ordering::Release);
     let next = sup.execute(scout_req(&["Next"])).await.unwrap();
