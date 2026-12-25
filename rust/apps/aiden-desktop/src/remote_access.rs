@@ -7,7 +7,7 @@
 //! - Stops listeners and Bonjour cleanly on quit (`stop_and_settle()`).
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use aiden_core::{Clock, Platform};
 use aiden_feature_settings::remote_access::{
@@ -39,6 +39,7 @@ use aiden_remote_server::access::{
     AccessStatus, BonjourFailure, BonjourInput, BonjourPublisher, RemoteAccessOptions, RemoteAccessService,
     ServedIdentity, SetupReview, SystemBonjour,
 };
+use aiden_remote_server::push::{PushSender, RelaySender};
 use aiden_remote_server::router::{RequestLog, RouterExtensions};
 use aiden_remote_server::server::BindMode;
 use aiden_remote_server::sse::SseTiming;
@@ -211,6 +212,7 @@ pub struct DesktopRemoteHost {
     /// Shared one-use Remote attachment store used across workspace chats and Bot sessions so
     /// capacity caps and device revocation apply uniformly.
     attachments: Arc<aiden_remote_host::attachments::AttachmentStore>,
+    push_sender: OnceLock<Arc<dyn PushSender>>,
     /// The phone requests this profile has handled, read when the first Remote service needs it.
     operations: Arc<aiden_remote_host::operations::ProfileOperations>,
 }
@@ -262,6 +264,7 @@ impl DesktopRemoteHost {
             bots: Arc::default(),
             app_cards: Mutex::default(),
             attachments,
+            push_sender: OnceLock::new(),
             operations,
         }
     }
@@ -544,6 +547,16 @@ impl DesktopRemoteHost {
         runtime.is_some_and(|runtime| runtime.respond_question_from_host(chat_id, prompt_id, response))
     }
 
+    /// What sends paired phones' alerts, for the life of the app.
+    pub fn push_sender(&self, env: &aiden_core::EnvSnapshot) -> Arc<dyn PushSender> {
+        Arc::clone(self.push_sender.get_or_init(|| Arc::new(RelaySender::from_env(env))))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_push_sender_for_test(&self, sender: Arc<dyn PushSender>) {
+        assert!(self.push_sender.set(sender).is_ok(), "set before the app starts");
+    }
+
     #[cfg(test)]
     pub(crate) fn runtime_for_test(&self) -> Option<Arc<crate::remote_api::DesktopRemoteRuntime>> {
         self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone()
@@ -654,9 +667,7 @@ impl DesktopRemoteHost {
             }
         }
         let applied = runtime.block_on(init.service.set_enabled(enabled)).map_err(|e| e.to_string());
-        if let Some(read_aloud) = &read_aloud
-            && (enabled || applied.is_err())
-        {
+        if let Some(read_aloud) = read_aloud.filter(|_| enabled || applied.is_err()) {
             read_aloud.resume();
         }
         applied?;
@@ -907,14 +918,18 @@ impl DesktopRemoteHost {
         };
         // The desktop's own chats, streams, workspaces, models, usage and turn runner (built
         // once per Remote instance and shared across listener restarts).
-        let workspace_api = self
-            .runtime
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .map(|runtime| runtime.workspace_api(Arc::clone(&registry)));
+        let desktop_runtime = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let workspace_api = desktop_runtime.as_ref().map(|runtime| runtime.workspace_api(Arc::clone(&registry)));
         // NOTE R-sched-B: the MCP tools read the same memoized API.
         *self.mcp_api.lock().unwrap_or_else(PoisonError::into_inner) = workspace_api.clone();
+        let instance_id =
+            runtime.block_on(registry.snapshot()).map(|doc| doc.instance_id).unwrap_or_else(|_| names.endpoint.clone());
+        // `/device/push*`: alerts while the phone app is closed (contract revision 76). Only the
+        // listeners' API turns them on: reading it for MCP or Settings must not.
+        let push = desktop_runtime
+            .as_ref()
+            .map(|runtime| runtime.push(registry.clone(), &instance_id, runtime_handle.clone()));
+        let workspace_api = workspace_api.zip(push).map(|(api, push)| push.host.while_served(api));
         let clock = Arc::clone(&self.config.clock);
         let tailscale =
             aiden_remote_server::tailscale::TailscaleController::new(
@@ -965,9 +980,6 @@ impl DesktopRemoteHost {
         // `pairingRequestSettings`, and the service owns the request lifecycle (TS
         // `new AidenRemotePairingRequestService`), including revocation through the desktop's
         // runtime transaction.
-        let instance_id =
-            runtime.block_on(registry.snapshot()).map(|doc| doc.instance_id).unwrap_or_else(|_| names.endpoint.clone());
-        let remote_instance_id = instance_id.clone();
         // The pairing-request notifier needs the live service: fill this slot once both exist.
         let notifier_slot: Arc<Mutex<Option<Arc<PairingRequestNotifier>>>> = Arc::new(Mutex::new(None));
         let changed_slot = Arc::clone(&notifier_slot);
@@ -1014,9 +1026,8 @@ impl DesktopRemoteHost {
         });
         // Serve `/pairing/requests*`, the workspace CRUD/browser and the workspace read
         // projection (with cached Git summaries) from this desktop host.
-        let desktop_runtime = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let remote_workspaces = desktop_runtime.as_ref().map(|runtime| {
-            runtime.remote_workspaces(remote_instance_id.clone(), Arc::clone(&registry), runtime_handle.clone())
+            runtime.remote_workspaces(instance_id.clone(), Arc::clone(&registry), runtime_handle.clone())
         });
         let mut extensions = RouterExtensions::default();
         if let Some(workspaces) = remote_workspaces {
@@ -1034,8 +1045,9 @@ impl DesktopRemoteHost {
             extensions.host_feed_live = Some(runtime.host_feed());
             // `GET /inbox/events`: what changed, for paired phones (contract revision 74).
             extensions.inbox_hints = Some(runtime.inbox_hints(runtime_handle.clone()));
+            extensions.push = push.map(|push| Arc::clone(&push.routes));
             extensions.progress = vec![aiden_remote_proto::Capability::TasksRead];
-            let progress = runtime.chat_progress_service(Arc::clone(&registry), remote_instance_id.clone());
+            let progress = runtime.chat_progress_service(Arc::clone(&registry), instance_id.clone());
             extensions.progress_port =
                 Some(Arc::new(aiden_remote_server::progress_events_sse::ServiceProgressPort { service: progress }));
             // `/memory/settings` and `POST /providers`, as the TS desktop host serves them.
@@ -1393,107 +1405,4 @@ pub fn tick(s: &mut crate::app::App, tx: &mut rune::Tx, now: i64) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use aiden_analytics::diagnostic_health::{DiagnosticHealth, HealthOptions};
-    use aiden_analytics::diagnostic_journal::{Journal, JournalOptions, JournalProfile};
-    use aiden_core::FakeClock;
-
-    fn entry(route: &'static str, status: u16, latency_ms: i64) -> RequestLog {
-        RequestLog {
-            request_id: "req_1".to_owned(),
-            route,
-            method: "GET".to_owned(),
-            route_path: Some("/chats/:chatId".to_owned()),
-            status,
-            latency_ms,
-            device_id_suffix: Some("abcdefgh".to_owned()),
-            error_code: None,
-        }
-    }
-
-    #[test]
-    fn remote_requests_feed_the_health_aggregate_and_production_failures_reach_the_journal() {
-        let root = aiden_testkit::TempRoot::new();
-        let now = aiden_analytics::diagnostic_contract::ms_from_iso("2026-08-27T12:00:00.000Z").unwrap();
-        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(now));
-        let journal = Arc::new(Journal::open(JournalOptions::new(
-            root.path().join("logs/aiden.log"),
-            JournalProfile::Production,
-            Arc::clone(&clock),
-        )));
-        let health = Arc::new(DiagnosticHealth::open(HealthOptions::new(
-            root.path().join("logs/diagnostic-health.json"),
-            clock,
-        )));
-        let diagnostics =
-            RemoteDiagnostics { journal: Arc::clone(&journal), health: Arc::clone(&health), production: true };
-        record_remote_request(&diagnostics, &entry("chatsList", 200, 12), now);
-        record_remote_request(&diagnostics, &entry("chatsList", 503, 40), now);
-        record_remote_request(&diagnostics, &entry("botFiles", 200, 2_500), now);
-
-        let remote = health.snapshot().get("days").and_then(aiden_json::Value::as_array).and_then(|days| {
-            days[0].get("counts").and_then(aiden_json::Value::as_array).and_then(|counts| counts.first().cloned())
-        });
-        let remote = remote.expect("a remote count");
-        assert_eq!(remote.get("success2xx"), Some(&aiden_json::Value::from(2)));
-        assert_eq!(remote.get("serverError5xx"), Some(&aiden_json::Value::from(1)));
-        assert_eq!(remote.get("slow"), Some(&aiden_json::Value::from(1)));
-
-        assert!(journal.flush(None));
-        let log = std::fs::read_to_string(root.path().join("logs/aiden.log")).unwrap();
-        let lines: Vec<&str> = log.lines().filter(|line| line.contains("\"area\":\"remote\"")).collect();
-        assert_eq!(lines.len(), 2, "{log}");
-        assert!(lines[0].contains("\"remote-request-failed\"") && lines[0].contains("\"statusClass\":\"5xx\""));
-        assert!(lines[0].contains("\"routeCategory\":\"chats\""), "{}", lines[0]);
-        assert!(lines[1].contains("\"remote-request-slow\"") && lines[1].contains("\"routeCategory\":\"files\""));
-        assert!(!log.contains("abcdefgh"), "no device suffix reaches the journal");
-    }
-
-    #[test]
-    fn development_remote_requests_count_without_journal_events() {
-        let root = aiden_testkit::TempRoot::new();
-        let now = aiden_analytics::diagnostic_contract::ms_from_iso("2026-08-27T12:00:00.000Z").unwrap();
-        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(now));
-        let journal = Arc::new(Journal::open(JournalOptions::new(
-            root.path().join("logs/aiden-dev.log"),
-            JournalProfile::Development,
-            Arc::clone(&clock),
-        )));
-        let health = Arc::new(DiagnosticHealth::open(HealthOptions::new(
-            root.path().join("logs/diagnostic-health.json"),
-            clock,
-        )));
-        let diagnostics =
-            RemoteDiagnostics { journal: Arc::clone(&journal), health: Arc::clone(&health), production: false };
-        record_remote_request(&diagnostics, &entry("chatsList", 404, 3_000), now);
-        assert!(journal.flush(None));
-        assert!(
-            !std::fs::read_to_string(root.path().join("logs/aiden-dev.log"))
-                .unwrap_or_default()
-                .contains("\"area\":\"remote\""),
-            "development writes no remote request events"
-        );
-        assert_eq!(health.snapshot().get("days").and_then(aiden_json::Value::as_array).map(Vec::len), Some(1));
-    }
-
-    #[test]
-    fn route_categories_match_the_ts_buckets() {
-        for (route, category) in [
-            ("health", "health"),
-            ("pairingStart", "pairing"),
-            ("botFiles", "files"),
-            ("botsList", "bots"),
-            ("workspaceFiles", "workspaces"),
-            ("attachmentUpload", "files"),
-            ("gitStatus", "git"),
-            ("schedulesList", "schedules"),
-            ("usageSummary", "usage"),
-            ("speechTranscribe", "speech"),
-            ("approvalRespond", "chats"),
-            ("unknown", "unknown"),
-        ] {
-            assert_eq!(remote_route_category(route), category, "{route}");
-        }
-    }
-}
+mod tests;

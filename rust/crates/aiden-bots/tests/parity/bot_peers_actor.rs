@@ -1090,6 +1090,7 @@ impl FunnelHarness {
             peer_pending: Some(Arc::new(move |bot, root| s3.retain_final_publication(bot, root))),
             bot_name: None,
             in_front: None,
+            push: None,
         })
     }
 
