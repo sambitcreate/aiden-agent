@@ -58,23 +58,20 @@ impl PostExitUpdateSlot {
         *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    /// Execute the armed post-exit action once `ProfileLease` has been dropped.
+    /// Execute the armed post-exit action once `ProfileLease` has been dropped. Returns whether
+    /// another app starts because of it.
     pub fn run_after_lease_release(&self) -> bool {
         let action = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
         match action {
             Some(PostExitUpdateAction::InstallAndRelaunch(service)) => {
-                let _ = service.install_update_with_relaunch(true);
-                true
+                service.install_update_with_relaunch(true) == aiden_updater::AppUpdateRestartResult::Accepted
             }
             Some(PostExitUpdateAction::InstallOnly(service)) => {
                 let _ = service.install_downloaded_update_without_relaunch();
-                true
+                false
             }
             Some(PostExitUpdateAction::RelaunchExecutable(executable)) => {
-                if !executable.as_os_str().is_empty() {
-                    drop(std::process::Command::new(executable).spawn());
-                }
-                true
+                !executable.as_os_str().is_empty() && std::process::Command::new(executable).spawn().is_ok()
             }
             Some(PostExitUpdateAction::Custom(action)) => {
                 action();

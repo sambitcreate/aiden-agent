@@ -48,6 +48,9 @@ fn become_shell(args: &[std::ffi::OsString]) -> String {
     if let Err(error) = session {
         return format!("Could not take the terminal: {error}");
     }
+    if let Err(error) = aiden_terminal::signals::restore_for_exec() {
+        eprintln!("Ctrl+C may not work here: {error}");
+    }
     format!("{}: {}", program.to_string_lossy(), Command::new(program).args(args).exec())
 }
 

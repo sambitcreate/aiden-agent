@@ -15,7 +15,7 @@ pub const WORKSPACE_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 const STILL_EXITING: &str = "A terminal process is still exiting. Wait for it to stop, then retry worktree removal.";
 const UNVERIFIABLE: &str = "A terminal started without a verifiable process identity. Keep this worktree for manual \
                             inspection; Aiden cannot safely remove it in this session.";
-const AUDIT_FAILED: &str =
+pub(crate) const AUDIT_FAILED: &str =
     "Aiden could not verify terminal jobs. Keep this worktree and try again after checking its processes.";
 const JOB_RUNNING: &str = "A terminal job is still running. Stop it, then retry worktree removal.";
 
