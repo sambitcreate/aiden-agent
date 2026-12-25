@@ -81,7 +81,8 @@ async fn a_phone_reaches_nothing_outside_the_project_and_no_protected_file() {
         refused(save(&serving, &phone, &id, "[]\n", text(&document, &["version"])).await, 403, "capability_denied");
     }
     assert_eq!(std::fs::read_to_string(project.folder().join(".aiden/hooks.json")).unwrap(), "{}\n");
-    refused(serving.send(&phone, "GET", &route("files/..%2F..%2Fprivate.txt"), &[], None).await, 404, "not_found");
+    let climbing = serving.send(&phone, "GET", &route("files/..%2F..%2Fprivate.txt"), &[], None).await;
+    refused(climbing, 400, "invalid_request");
     serving.host.stop().await;
 }
 
@@ -115,7 +116,6 @@ async fn a_file_link_works_only_for_its_phone_while_that_phone_and_the_folder_ar
     project.serve.add_workspace(WORKSPACE_ID, "project", project.folder(), "ask");
 
     serving.host.revoke_device(&phone.device_id).await.unwrap();
-    let (status, _) = serving.send(&phone, "GET", &route("files"), &[], None).await;
-    assert_eq!(status, 401);
+    refused(serving.send(&phone, "GET", &route("files"), &[], None).await, 403, "credential_revoked");
     serving.host.stop().await;
 }

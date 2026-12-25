@@ -253,6 +253,14 @@ impl WorkspaceOwnerRegistry {
             owner.destroy();
         }
     }
+
+    /// Stops the running operations of every device: the host is stopping.
+    pub fn revoke_all(&self) {
+        let owners = std::mem::take(&mut *lock(&self.owners));
+        for owner in owners.into_values() {
+            owner.destroy();
+        }
+    }
 }
 
 /// The workspace the environment service resolved.

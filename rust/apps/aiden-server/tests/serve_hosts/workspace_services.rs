@@ -18,6 +18,12 @@ mod files;
 #[path = "workspace_services/git.rs"]
 mod git;
 
+#[path = "workspace_services/managed_worktrees.rs"]
+mod managed_worktrees;
+
+#[path = "workspace_services/changes.rs"]
+mod changes;
+
 /// Runs Git the way a person in a terminal would, without this Mac's own settings.
 fn git(folder: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -114,6 +120,20 @@ impl Serving {
         let (status, value) = self.send(phone, "POST", path, &[], Some(body)).await;
         assert_eq!(status, 200, "{path}: {}", aiden_json::to_string(&value));
         value
+    }
+
+    /// `aiden workspace …`, over the running server's control socket.
+    async fn workspace(&self, project: &Project, args: &[&str]) -> Result<serde_json::Value, String> {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        let env = EnvSnapshot::default().with("HOME", project.serve.home.to_string_lossy().as_ref());
+        aiden_server::serve_startup::workspace_admin_command(&project.serve.agent_dir, &args, &env).await
+    }
+
+    /// The workspace `id` as `GET /workspaces` lists it.
+    async fn listed(&self, phone: &Phone, id: &str) -> Option<Value> {
+        let listed = self.get(phone, "/workspaces").await;
+        let rows = listed.get("workspaces").and_then(Value::as_array).unwrap();
+        rows.iter().find(|row| text(row, &["id"]) == id).cloned()
     }
 
     async fn change(&self, phone: &Phone, path: &str, key: &str, body: &Value) -> (u16, Value) {

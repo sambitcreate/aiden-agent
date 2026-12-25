@@ -479,6 +479,24 @@ impl RemoteGitApplication {
     }
 }
 
+impl RemoteGitApplication {
+    /// The ref a phone means: its person types a branch as they know it (`main`, `origin/main`).
+    fn full_branch_name(
+        &self,
+        folder: &Path,
+        named: &str,
+        cancel: &CancelToken,
+    ) -> Result<String, aiden_git::GitError> {
+        if named.starts_with("refs/") {
+            return Ok(named.to_owned());
+        }
+        let known = self.git.branches(folder, Some(cancel))?;
+        let has = |branches: &[String]| branches.iter().any(|branch| branch == named);
+        let remote = !has(&known.branches) && has(&known.remote_branches);
+        Ok(format!("refs/{}/{named}", if remote { "remotes" } else { "heads" }))
+    }
+}
+
 fn git<T>(result: Result<T, aiden_git::GitError>) -> HostResult<T> {
     result.map_err(|error| map_git_error(&error))
 }
@@ -521,7 +539,10 @@ impl GitApplication for RemoteGitApplication {
         self.with(device_id, workspace_id, |folder, cancel| git(self.git.push(folder, input, Some(cancel))))
     }
     fn compare(&self, device_id: &str, workspace_id: &str, base_ref: &str) -> HostResult<Comparison> {
-        self.with(device_id, workspace_id, |folder, cancel| git(self.git.compare(folder, base_ref, Some(cancel))))
+        self.with(device_id, workspace_id, |folder, cancel| {
+            let base = git(self.full_branch_name(folder, base_ref, cancel))?;
+            git(self.git.compare(folder, &base, Some(cancel)))
+        })
     }
     fn comparison_diff(
         &self,

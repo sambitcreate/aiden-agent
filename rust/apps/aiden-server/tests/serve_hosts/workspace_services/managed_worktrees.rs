@@ -1,0 +1,145 @@
+//! `createCliRemoteWorktrees` as `aiden serve` wires it (`packages/cli/src/remote-worktrees.ts`).
+
+use std::path::{Path, PathBuf};
+
+use aiden_json::{Value, json};
+use aiden_remote_proto::Capability;
+
+use super::{Phone, Project, Serving, confirmed, git, refused, route, text};
+use crate::support::{HOST_ANALYTICS_LOCK, WORKSPACE_ID};
+
+/// The folder of workspace `id`, from the server's own records: a phone never learns it.
+fn folder_of(project: &Project, id: &str) -> Option<PathBuf> {
+    let saved = std::fs::read_to_string(project.serve.agent_dir.join("workspaces.json")).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let rows = saved.as_array().or_else(|| saved["workspaces"].as_array()).unwrap();
+    rows.iter().find(|row| row["id"] == id).map(|row| PathBuf::from(row["folderPath"].as_str().unwrap()))
+}
+
+fn worktree_input(branch: &str) -> Value {
+    confirmed(&[("branch", branch), ("name", "Try it")])
+}
+
+async fn create(serving: &Serving, phone: &Phone, key: &str, branch: &str) -> (u16, Value) {
+    serving.change(phone, &route("git/worktrees"), key, &worktree_input(branch)).await
+}
+
+async fn remove(serving: &Serving, phone: &Phone, id: &str, key: &str, revision: &str) -> (u16, Value) {
+    let headers = [("idempotency-key", key), ("if-match", revision)];
+    let path = format!("/workspaces/{id}/git/managed-worktree");
+    serving.send(phone, "DELETE", &path, &headers, Some(&confirmed(&[]))).await
+}
+
+/// Saves a hook that writes what it was told to `record`.
+async fn save_setup_hook(project: &Project, record: &Path) {
+    let agent_dir = &project.serve.agent_dir;
+    let hooks =
+        aiden_hooks::HookService::new(aiden_hooks::HookServiceDeps::new(agent_dir.join("hooks"), agent_dir.clone()));
+    hooks.load().await.unwrap();
+    let command = format!("cat > '{}' && printf '%s' '{{\"systemMessage\":\"worktree is ready\"}}'", record.display());
+    hooks
+        .save_hook(aiden_hooks::HookProposalInput {
+            scope: aiden_hooks::HookScope::Global,
+            event: "WorktreeSetup".to_owned(),
+            matcher: None,
+            handler: Some(serde_json::json!({ "type": "command", "command": command })),
+            name: Some("Set up".to_owned()),
+            existing_id: None,
+            delete: false,
+            origin: aiden_hooks::HookOrigin::Owner,
+        })
+        .await
+        .unwrap();
+    hooks.flush().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_makes_uses_and_removes_a_managed_worktree() {
+    let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
+    let project = Project::new();
+    let told = project.serve.root.path().join("hook.json");
+    save_setup_hook(&project, &told).await;
+    let serving = project.start().await;
+    let phone = serving.pair("Phone", None).await;
+
+    let (status, made) = create(&serving, &phone, "make-worktree-000001", "try-it").await;
+    assert_eq!(status, 202, "{}", aiden_json::to_string(&made));
+    let id = text(&made, &["result", "workspaceId"]).to_owned();
+    let branch = text(&made, &["result", "branch"]).to_owned();
+    let folder = folder_of(&project, &id).unwrap();
+    assert_eq!(git(&folder, &["branch", "--show-current"]), branch);
+    // `ensureWorktreeRoot`: the server's own private folder, never inside the project.
+    assert!(folder.starts_with(std::fs::canonicalize(project.serve.agent_dir.join("worktrees")).unwrap()));
+
+    let hook: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&told).unwrap()).unwrap();
+    assert_eq!(hook["session_id"], id);
+    assert!(project.serve.log_text().contains("worktree is ready"), "{}", project.serve.log_text());
+
+    // The same request again makes no second one.
+    assert_eq!(create(&serving, &phone, "make-worktree-000001", "try-it").await, (202, made));
+    let listed = serving.get(&phone, &route("git/worktrees")).await;
+    let rows = listed.get("result").and_then(|result| result.get("worktrees")).and_then(Value::as_array).unwrap();
+    let rows: Vec<_> =
+        rows.iter().map(|row| (text(row, &["id"]), row.get("managed").and_then(Value::as_bool).unwrap())).collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows.contains(&(WORKSPACE_ID, false)) && rows.contains(&(id.as_str(), true)), "{rows:?}");
+
+    // It is a workspace like any other.
+    let files = serving.get(&phone, &format!("/workspaces/{id}/files")).await;
+    assert!(!files.get("entries").and_then(Value::as_array).unwrap().is_empty());
+    let row = serving.listed(&phone, &id).await.unwrap();
+    assert_eq!(row.get("isManagedWorktree"), Some(&Value::Bool(true)));
+    let revision = text(&row, &["revision"]).to_owned();
+
+    // Only the worktree route removes it: the record alone would leave the checkout behind.
+    let (status, _) =
+        serving.send(&phone, "DELETE", &format!("/workspaces/{id}"), &[("if-match", &revision)], None).await;
+    assert_eq!(status, 409);
+    refused(remove(&serving, &phone, &id, "drop-worktree-stale1", "\"old\"").await, 409, "revision_conflict");
+    assert!(folder.exists());
+
+    let (status, removed) = remove(&serving, &phone, &id, "drop-worktree-000001", &revision).await;
+    assert_eq!(status, 202, "{}", aiden_json::to_string(&removed));
+    assert!(!folder.exists());
+    assert_eq!(folder_of(&project, &id), None);
+    assert_eq!(remove(&serving, &phone, &id, "drop-worktree-000001", &revision).await, (202, removed));
+    assert!(serving.listed(&phone, &id).await.is_none());
+    serving.host.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_managed_worktree_needs_the_right_the_confirmation_and_the_checkout_aiden_made() {
+    let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
+    let project = Project::new();
+    let serving = project.start().await;
+    let phone = serving.pair("Phone", None).await;
+    let reader = serving
+        .pair("Reader", Some(vec![Capability::ServerRead, Capability::WorkspaceRead, Capability::GitRead]))
+        .await;
+
+    refused(create(&serving, &reader, "make-worktree-reader", "no").await, 403, "capability_denied");
+    let unasked = json!({ "branch": "no", "name": "No", "confirmedForeground": false });
+    let answer = serving.change(&phone, &route("git/worktrees"), "make-worktree-asked1", &unasked).await;
+    refused(answer, 409, "permission_confirmation_required");
+    refused(create(&serving, &phone, "make-worktree-badref", "..").await, 400, "invalid_request");
+    assert_eq!(git(project.folder(), &["worktree", "list"]).lines().count(), 1);
+
+    let (status, made) = create(&serving, &phone, "make-worktree-000001", "try-it").await;
+    assert_eq!(status, 202, "{}", aiden_json::to_string(&made));
+    let id = text(&made, &["result", "workspaceId"]).to_owned();
+    // Another folder stands where the worktree was: nothing in it is read, listed or removed.
+    let folder = folder_of(&project, &id).unwrap();
+    std::fs::rename(&folder, project.serve.root.path().join("moved")).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("private.txt"), "private\n").unwrap();
+    let (status, _) = serving.send(&phone, "GET", &format!("/workspaces/{id}/files"), &[], None).await;
+    assert_ne!(status, 200);
+    let listed = serving.get(&phone, &route("git/worktrees")).await;
+    assert!(!aiden_json::to_string(&listed).contains(&id), "{}", aiden_json::to_string(&listed));
+    let revision = text(&serving.listed(&phone, &id).await.unwrap(), &["revision"]).to_owned();
+    let (status, _) = remove(&serving, &phone, &id, "drop-worktree-000001", &revision).await;
+    assert_ne!(status, 202);
+    assert_eq!(std::fs::read_to_string(folder.join("private.txt")).unwrap(), "private\n");
+    assert!(folder_of(&project, &id).is_some());
+    serving.host.stop().await;
+}

@@ -69,9 +69,19 @@ async fn a_phone_makes_switches_and_compares_branches() {
     let (_, (status, _)) = commit(&serving, &phone, "commit-idea-00000001", "Idea").await;
     assert_eq!(status, 202);
 
+    // rust-only: both phones send the branch as their person typed it; Electron takes full refs only.
+    for base in ["refs/heads/main", "origin/main", "main"] {
+        let compared = serving.read(&phone, &route("git/compare"), &json!({ "baseRef": base })).await;
+        let files = compared.get("result").and_then(|result| result.get("files")).and_then(Value::as_array).unwrap();
+        assert_eq!(files.iter().map(|file| text(file, &["displayPath"])).collect::<Vec<_>>(), ["idea.md"], "{base}");
+    }
+    for unknown in ["elsewhere", "--output=stolen", "HEAD"] {
+        let body = json!({ "baseRef": unknown });
+        let answer = serving.send(&phone, "POST", &route("git/compare"), &[], Some(&body)).await;
+        refused(answer, 409, "git_capability_denied");
+    }
     let compared = serving.read(&phone, &route("git/compare"), &json!({ "baseRef": "main" })).await;
     let files = compared.get("result").and_then(|result| result.get("files")).and_then(Value::as_array).unwrap();
-    assert_eq!(text(&files[0], &["displayPath"]), "idea.md");
     let ask = json!({
         "comparisonId": text(&compared, &["result", "comparisonId"]), "fileId": text(&files[0], &["id"]),
     });
