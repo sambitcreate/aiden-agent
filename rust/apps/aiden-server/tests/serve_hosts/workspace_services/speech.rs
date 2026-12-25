@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use aiden_server::serve_startup::ServeOptions;
 use aiden_server::speech::{SpeechParts, speech_command};
-use aiden_voice::local_speech::catalog::ArchiveFormat;
+use aiden_voice::local_speech::catalog::{ArchiveFormat, speech_model};
 use aiden_voice_native::SpeechWorkerCommand;
 
 use super::*;
@@ -39,7 +39,9 @@ for raw in iter(sys.stdin.readline, ""):
             sys.stderr.flush()
             os._exit(3)
         if text == "hang":
+            open(answer + ".busy", "w").close()
             sys.stdin.read()
+            os._exit(0)
         reply.update(text=text, language=None, decodeMs=1)
     sys.stdout.write(json.dumps(reply) + "\n")
     sys.stdout.flush()
@@ -236,7 +238,7 @@ async fn a_paired_phone_downloads_selects_uses_and_deletes_the_servers_speech_mo
 
 /// `await speech.stop()` (packages/cli/src/remote.ts:894).
 #[tokio::test(flavor = "multi_thread")]
-async fn stopping_the_server_ends_a_download_and_a_dictation_and_the_partial_resumes() {
+async fn stopping_the_server_ends_a_download_and_a_dictation() {
     let dictation = Dictation::new();
     let serving = dictation.serve().await;
     let phone = serving.pair("Phone", None).await;
@@ -254,7 +256,30 @@ async fn stopping_the_server_ends_a_download_and_a_dictation_and_the_partial_res
     let (code, _) = serving.send(&phone, "DELETE", &format!("/speech/models/{ID}"), &[], None).await;
     assert_eq!(code, 200);
     assert!(!partial.exists());
-    serving.host.stop().await;
+
+    let (spec, model) = (speech_model(ID).unwrap(), dictation.project.serve.agent_dir.join("voice-models").join(ID));
+    std::fs::create_dir_all(&model).unwrap();
+    for (_, file) in spec.files {
+        std::fs::write(model.join(file), b"").unwrap();
+    }
+    std::fs::write(&dictation.answer, "hang").unwrap();
+    let busy = dictation.answer.with_extension("txt.busy");
+    let Serving { host, client } = serving;
+    let auth = format!("Bearer {}", phone.credential);
+    let headers =
+        [("authorization", auth.as_str()), ("aiden-protocol-version", "1"), ("content-type", "application/json")];
+    let body = aiden_json::to_string(&recording(ID));
+    let speaking = client.send("POST", "/api/aiden/v1/speech/transcriptions", &headers, Some(body.as_bytes()));
+    let stopping = async {
+        while !busy.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::timeout(Duration::from_secs(10), host.stop()).await.expect("the server stops during a decode");
+    };
+    tokio::select! {
+        () = stopping => {}
+        answer = speaking => panic!("a stopped decode is not a transcript: {}", answer.status),
+    }
 }
 
 /// `speechCommand`: the same models, choice and worker from a terminal.

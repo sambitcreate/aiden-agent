@@ -136,6 +136,11 @@ fn a_paired_phone_downloads_selects_uses_and_deletes_this_computers_speech_model
         request(&mut app, &runtime, "the model is selected", async move { s.select(&selection).await }).unwrap();
     assert_eq!(status.selected_model_id.as_deref(), Some(id.as_str()));
     assert!(model(&status, &id).download.is_none());
+    // The id comes from the phone's request, and a folder outside the models is not one.
+    let s = Arc::clone(&speech);
+    let refused = request(&mut app, &runtime, "the refusal", async move { s.delete_model("..").await }).unwrap_err();
+    assert_eq!(refused.to_string(), "That speech model is unavailable.");
+    assert!(user_data.join("settings.json").exists() && user_data.join("voice-models").join(&id).is_dir());
     app.wait_until("the window follows the phone's choice", |a| {
         a.state().services.settings.get_raw().unwrap().get("localVoiceModel").and_then(|v| v.as_str()) == Some(&id)
             && a.state().voice_ui.local_voice.in_use().is_some_and(|m| m.id == id)
