@@ -1268,6 +1268,7 @@
     "milestone": "v0.3",
     "status": "ported",
     "rust": [
+      "rust/apps/aiden-desktop/src/dictation_linux.rs",
       "rust/crates/aiden-voice/tests/parity/linux_dictation_portal.rs"
     ],
     "portedAgainst": {

@@ -108,6 +108,8 @@ pub enum UiEvent {
 pub enum AppEvent {
     /// A transcript image load requested by clicking "Load image" finished.
     TranscriptImageLoaded { src: String, result: Result<rune::Image, Option<String>> },
+    /// The next output of a running command, for the open panel `subscription`.
+    CommandOutput { subscription: u64, frame: aiden_shared::command_output::CommandOutputFrame },
     /// A chat's prompt-cache countdown, last refresh or last miss changed.
     PromptCacheChanged,
     /// A stored chat's title changed (`chats:metadata-updated` reveal trigger).
@@ -121,6 +123,8 @@ pub enum AppEvent {
     ExternalEditorsLoaded { editors: Vec<ResolvedExternalEditor> },
     /// NOTE V7-6: a folder could not be opened in an editor (`workspaces:openInEditor` rejected).
     ExternalEditorOpenFailed { label: String, message: String },
+    /// Something a person asked to see outside Aiden did not open, after the request was answered.
+    OpenFailed { message: String },
     /// NOTE V7-10: the Profile page's snapshot was drawn, as a PNG (`crate::profile_page`).
     ProfileSnapshotDrawn { result: Result<Vec<u8>, String> },
     /// A connector's live status changed (`mcp:statusChanged`, pushed by the status registry).
@@ -464,6 +468,8 @@ pub struct Services {
     pub subagent_tools: Arc<crate::subagent_tools::DesktopSubagentTools>,
     /// Chat background jobs registry shared between `WorkspaceTools` and `keep_awake`.
     pub background_jobs: Arc<aiden_chat_orchestration::background_jobs::BackgroundJobs>,
+    /// Live output of running commands, for open transcript panels (`commandOutputHub`).
+    pub command_output: Arc<crate::turns::command_output::LiveCommandOutput>,
     /// Computer Use & Form Fill service (macOS desktop control + form fill artifact store).
     pub computer_use: Arc<crate::computer_use::DesktopComputerUse>,
     /// Apple Foundation Models: the on-device connection chat titles and Settings share.
@@ -1120,6 +1126,9 @@ impl Services {
             ui.clone(),
         );
         bots.set_opener(Arc::clone(&env.opener));
+        let late_ui = ui.clone();
+        env.opener
+            .on_late_failure(Box::new(move |message| late_ui.send(UiEvent::App(AppEvent::OpenFailed { message }))));
         bots.runtime.set_mcp_manager(Arc::clone(&mcp));
         let design_mode_enabled = env.env_snapshot.get("AIDEN_DESIGN_MODE").map(str::trim) != Some("0");
         let design_live_enabled = design_mode_enabled
@@ -1267,6 +1276,7 @@ impl Services {
                 Arc::new(crate::workspace_folder::git_service_from_env(env)),
                 ui.clone(),
             ),
+            command_output: Arc::new(crate::turns::command_output::LiveCommandOutput::new(ui.clone())),
             background_jobs: Arc::new(
                 aiden_chat_orchestration::background_jobs::BackgroundJobs::new(paths.user_data.clone())
                     .with_clock(env.clock.clone())
@@ -1585,14 +1595,20 @@ impl App {
             dictation_pill: aiden_feature_voice::pill::DictationPillState::default(),
             dictation: crate::dictation::DictationRuntime::new(
                 &paths.user_data,
-                &paths.home,
+                &env.env_snapshot,
                 env.clock.clone(),
                 env.platform,
+                services.ui.clone(),
             ),
             tts: crate::tts::DesktopTtsState::new(&paths.user_data, &services, &env),
             // NOTE Fix-H1-live: real LiveDesktop over production seams (lazy until Start/Choose).
             live: crate::live::LiveDesktop::new(&paths.user_data, &services, &env),
-            devices: crate::devices::DesktopDevicesState::new(&paths, env.platform, &env.env_snapshot),
+            devices: crate::devices::DesktopDevicesState::new(
+                &paths,
+                env.platform,
+                &env.env_snapshot,
+                Arc::clone(&env.opener),
+            ),
             onboarding_ui: OnboardingUi { open: false, ..OnboardingUi::default() },
             models_ui: ModelsUi::default(),
             slider_settings_ui: aiden_feature_models::slider_settings::SliderSettingsUi::default(),
@@ -1807,6 +1823,12 @@ impl App {
             clock: Arc::clone(&self.env.clock),
             workspaces: Arc::clone(&self.workspace_changes.service),
             chat_application: self.chat_application(),
+            // `--ozone-platform` chooses a window system for Chromium; the session decides here.
+            compact_stage: aiden_shell_core::quick_chat::should_use_compact_quick_chat_stage(
+                self.env.platform,
+                &self.env.env_snapshot,
+                None,
+            ),
         }
     }
 
@@ -2072,6 +2094,7 @@ impl App {
                     // NOTE O-subui6: a chat-only started-chat ceiling states No Access.
                     child_links: Some(Arc::clone(&s.child_chats.links)),
                 },
+                command_output: Arc::clone(&s.command_output),
                 design: Arc::clone(&s.design),
                 chats: s.chats.clone(),
                 workspaces: s.chat_workspaces.clone(),
@@ -2598,7 +2621,7 @@ impl App {
         // NOTE Fix-H1-devices: the Devices tab follows the open chat.
         self.devices.ui.active_chat_id = Some(self.composer_chat_id());
         // NOTE S-final2: `chats:goal:view`: the window reports which chat it shows.
-        self.goals.engine.report_view(self.route(), self.terminal.window_active);
+        self.report_goal_view();
         self.goals.engine.links.set_live(self.turns.live.keys());
         // NOTE S-final3: the sidebar update banner's flags follow the updater snapshot.
         aiden_feature_settings::update_banner::sync_update_banner(self);
@@ -3793,6 +3816,9 @@ impl App {
                 AppEvent::AppleRenameFinished { chat_id, result } => {
                     crate::foundation_models::finish_apple_rename(self, &chat_id, result);
                 }
+                AppEvent::CommandOutput { subscription, frame } => {
+                    return self.transcript_ui.apply_command_output_frame(subscription, &frame);
+                }
                 AppEvent::PromptCacheChanged => self.sync(),
                 AppEvent::MentionFilesListed { root, files } => self.mention_files_listed(root, files),
                 AppEvent::WorkspaceLineCounts { folder, additions, deletions } => {
@@ -3801,6 +3827,7 @@ impl App {
                 AppEvent::ExternalEditorOpenFailed { label, message } => {
                     self.toast_error_now(&format!("Couldn't open this workspace in {label}."), Some(&message));
                 }
+                AppEvent::OpenFailed { message } => self.toast_error_now(&message, None),
                 AppEvent::ProfileSnapshotDrawn { result } => crate::profile_page::snapshot_drawn(self, result, tx),
                 AppEvent::ExternalEditorsLoaded { editors } => {
                     self.external_editors.editors = editors;
@@ -4774,9 +4801,11 @@ impl aiden_agent_runtime::RuntimeExtension for DesignModePromptExtension {
 }
 
 /// Prompt wrapper that contributes the Design Mode system prompt section as a [`RuntimeExtension`]
-/// when design mode is active for the chat (`design_mode_prompt_section_for_turn`).
+/// when design mode is active for the chat (`design_mode_prompt_section_for_turn`), and hears of the
+/// turn's commands for their live output.
 struct DesignPromptSource {
     inner: Prompt,
+    command_output: Arc<crate::turns::command_output::LiveCommandOutput>,
     design: Arc<crate::design::DesktopDesignRuntime>,
     chats: Arc<ChatStore>,
     workspaces: Arc<Mutex<HashMap<String, (String, PathBuf)>>>,
@@ -4901,6 +4930,15 @@ impl aiden_chat_orchestration::PromptSource for DesignPromptSource {
 
     fn on_tool_call_stream(&self, chat_id: &str, event: aiden_chat_orchestration::service::ToolCallStreamEvent) {
         self.inner.on_tool_call_stream(chat_id, event);
+    }
+
+    fn on_command_run(
+        &self,
+        chat_id: &str,
+        stream_id: &str,
+        event: aiden_chat_orchestration::service::CommandRunEvent<'_>,
+    ) {
+        self.command_output.on_command_run(chat_id, stream_id, event);
     }
 }
 

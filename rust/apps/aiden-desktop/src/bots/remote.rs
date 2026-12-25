@@ -928,9 +928,8 @@ impl ProposalsPort for DesktopRemoteProposalsPort {
                 reason: None,
                 settled_by: None,
             };
-            let result =
-                blocking(move || proposals.respond(req)).await.map_err(|e| ProposalsError::message(e.to_string()))?;
-            match result {
+            let answer = blocking(move || proposals.respond_remotely(req)).await;
+            match answer.map_err(|e| ProposalsError::message(e.to_string()))? {
                 Ok(answer) => Ok(ProposalRespondResult { status: answer.status, routine_id: answer.routine_id }),
                 Err(message) if message.contains("no longer available") => {
                     Err(ProposalsError::code("routine_proposal_not_found", message))

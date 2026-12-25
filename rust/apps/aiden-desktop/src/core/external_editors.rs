@@ -2,7 +2,7 @@
 //! `renderer/lib/editor-preference.ts`).
 
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -26,6 +26,87 @@ pub struct ExternalEditorDefinition {
     pub linux_executables: &'static [&'static str],
     pub linux_flatpaks: &'static [&'static str],
     pub priority: u32,
+}
+
+/// A Linux terminal, or a program that runs in one: found only on `PATH` ([`LinuxTerminal`],
+/// [`TERMINAL_PROGRAMS`]), never as a macOS app or a Flatpak.
+const fn terminal_program(id: &'static str, label: &'static str, priority: u32) -> ExternalEditorDefinition {
+    ExternalEditorDefinition {
+        id,
+        label,
+        bundle_ids: &[],
+        application_names: &[],
+        linux_executables: &[],
+        linux_flatpaks: &[],
+        priority,
+    }
+}
+
+/// `LINUX_TERMINAL_TUI_EXECUTABLES`: editors that run inside the preferred terminal.
+const TERMINAL_PROGRAMS: &[&str] = &["nvim", "yazi"];
+
+/// A Linux terminal (`LinuxTerminalId`), in the order Aiden prefers them (`LINUX_TERMINAL_ORDER`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinuxTerminal {
+    /// The desktop's own choice, through `xdg-terminal-exec`.
+    Default,
+    Foot,
+    Ghostty,
+    Alacritty,
+    Kitty,
+    WezTerm,
+}
+
+impl LinuxTerminal {
+    const ALL: [Self; 6] = [Self::Default, Self::Foot, Self::Ghostty, Self::Alacritty, Self::Kitty, Self::WezTerm];
+
+    /// Its editor id.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Default => "terminal",
+            Self::Foot => "foot",
+            Self::Ghostty => "ghostty",
+            Self::Alacritty => "alacritty",
+            Self::Kitty => "kitty",
+            Self::WezTerm => "wezterm",
+        }
+    }
+
+    fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|terminal| terminal.id() == id)
+    }
+
+    const fn executable(self) -> &'static str {
+        match self {
+            Self::Default => "xdg-terminal-exec",
+            other => other.id(),
+        }
+    }
+
+    /// `buildLinuxTerminalArguments`: opens the terminal in `folder`, running `command` if any.
+    #[must_use]
+    pub fn arguments(self, folder: &Path, command: &[&OsStr]) -> Vec<OsString> {
+        let (mut arguments, separator) = match self {
+            Self::Default => (vec![joined("--dir=", folder)], "--"),
+            Self::Foot => (vec!["--working-directory".into(), folder.into()], "--"),
+            Self::Ghostty => (vec![joined("--working-directory=", folder)], "-e"),
+            Self::Alacritty => (vec!["--working-directory".into(), folder.into()], "-e"),
+            Self::Kitty => (vec!["--directory".into(), folder.into()], "--"),
+            Self::WezTerm => (vec!["start".into(), "--cwd".into(), folder.into()], "--"),
+        };
+        if !command.is_empty() {
+            arguments.push(separator.into());
+            arguments.extend(command.iter().map(OsString::from));
+        }
+        arguments
+    }
+}
+
+fn joined(option: &str, folder: &Path) -> OsString {
+    let mut argument = OsString::from(option);
+    argument.push(folder);
+    argument
 }
 
 /// Ordered editor catalog (`EXTERNAL_EDITOR_DEFINITIONS`).
@@ -80,7 +161,7 @@ pub const EXTERNAL_EDITOR_DEFINITIONS: &[ExternalEditorDefinition] = &[
         label: "Antigravity",
         bundle_ids: &["com.google.antigravity", "com.google.antigravity-ide"],
         application_names: &["Antigravity", "Antigravity IDE"],
-        linux_executables: &[],
+        linux_executables: &["antigravity"],
         linux_flatpaks: &[],
         priority: 40,
     },
@@ -287,10 +368,18 @@ pub const EXTERNAL_EDITOR_DEFINITIONS: &[ExternalEditorDefinition] = &[
         label: "T3 Code",
         bundle_ids: &["com.t3tools.t3code"],
         application_names: &["T3 Code", "T3 Code (Alpha)"],
-        linux_executables: &[],
+        linux_executables: &["t3-code", "t3code"],
         linux_flatpaks: &[],
         priority: 91,
     },
+    terminal_program("nvim", "Neovim", 95),
+    terminal_program("yazi", "Yazi", 96),
+    terminal_program("terminal", "Terminal", 100),
+    terminal_program("foot", "Foot", 101),
+    terminal_program("ghostty", "Ghostty", 102),
+    terminal_program("alacritty", "Alacritty", 103),
+    terminal_program("kitty", "Kitty", 104),
+    terminal_program("wezterm", "WezTerm", 105),
     ExternalEditorDefinition {
         id: "finder",
         label: "Finder",
@@ -328,9 +417,27 @@ pub struct LinuxFlatpakInstallation {
 /// How an external editor launches a workspace folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditorLaunch {
-    Bundle { bundle_id: String },
-    Executable { executable_path: PathBuf },
-    Flatpak { executable_path: PathBuf, application_id: String },
+    Bundle {
+        bundle_id: String,
+    },
+    Executable {
+        executable_path: PathBuf,
+    },
+    Flatpak {
+        executable_path: PathBuf,
+        application_id: String,
+    },
+    /// A terminal, opened in the folder.
+    Terminal {
+        terminal: LinuxTerminal,
+        executable_path: PathBuf,
+    },
+    /// A program run in a terminal, on the folder.
+    TerminalProgram {
+        terminal: LinuxTerminal,
+        terminal_path: PathBuf,
+        executable_path: PathBuf,
+    },
     FileManager,
 }
 
@@ -483,48 +590,56 @@ pub fn resolve_installed_linux_editors(
     search_paths: &[PathBuf],
     flatpak: Option<&LinuxFlatpakInstallation>,
 ) -> Vec<ResolvedExternalEditor> {
+    let terminal_path = |terminal: LinuxTerminal| find_linux_executable(&[terminal.executable()], search_paths);
+    let preferred_terminal = LinuxTerminal::ALL.into_iter().find_map(|t| terminal_path(t).map(|path| (t, path)));
     let mut resolved = Vec::new();
     for def in EXTERNAL_EDITOR_DEFINITIONS {
-        if def.linux_executables.is_empty() {
-            continue;
-        }
-        let mut matched = None;
-        'paths: for root in search_paths {
-            if !root.is_absolute() {
-                continue;
-            }
-            for exec in def.linux_executables {
-                let candidate = root.join(exec);
-                if is_executable_file(&candidate) {
-                    matched = Some(ResolvedExternalEditor {
-                        id: def.id.to_owned(),
-                        label: def.label.to_owned(),
-                        app_path: candidate.clone(),
-                        launch: EditorLaunch::Executable { executable_path: candidate },
-                    });
-                    break 'paths;
-                }
-            }
-        }
-        if matched.is_none()
-            && let Some(fp) = flatpak
-            && let Some(app_id) = def.linux_flatpaks.iter().find(|id| fp.application_ids.contains(**id))
-        {
-            matched = Some(ResolvedExternalEditor {
+        let found = if TERMINAL_PROGRAMS.contains(&def.id) {
+            preferred_terminal.as_ref().and_then(|(terminal, terminal_path)| {
+                let path = find_linux_executable(&[def.id], search_paths)?;
+                let launch = EditorLaunch::TerminalProgram {
+                    terminal: *terminal,
+                    terminal_path: terminal_path.clone(),
+                    executable_path: path.clone(),
+                };
+                Some((path, launch))
+            })
+        } else if let Some(terminal) = LinuxTerminal::from_id(def.id) {
+            terminal_path(terminal)
+                .map(|path| (path.clone(), EditorLaunch::Terminal { terminal, executable_path: path }))
+        } else {
+            find_linux_executable(def.linux_executables, search_paths)
+                .map(|path| (path.clone(), EditorLaunch::Executable { executable_path: path }))
+                .or_else(|| {
+                    let flatpak = flatpak?;
+                    let id = def.linux_flatpaks.iter().find(|id| flatpak.application_ids.contains(**id))?;
+                    let launch = EditorLaunch::Flatpak {
+                        executable_path: flatpak.executable_path.clone(),
+                        application_id: (*id).to_owned(),
+                    };
+                    Some((flatpak.executable_path.clone(), launch))
+                })
+        };
+        if let Some((app_path, launch)) = found {
+            resolved.push(ResolvedExternalEditor {
                 id: def.id.to_owned(),
                 label: def.label.to_owned(),
-                app_path: fp.executable_path.clone(),
-                launch: EditorLaunch::Flatpak {
-                    executable_path: fp.executable_path.clone(),
-                    application_id: (*app_id).to_owned(),
-                },
+                app_path,
+                launch,
             });
-        }
-        if let Some(editor) = matched {
-            resolved.push(editor);
         }
     }
     resolved
+}
+
+/// `findLinuxExecutable`: the first directory holding any of `names` wins. Relative directories are
+/// skipped, so a workspace can never supply its own launcher.
+fn find_linux_executable(names: &[&str], search_paths: &[PathBuf]) -> Option<PathBuf> {
+    search_paths
+        .iter()
+        .filter(|root| root.is_absolute())
+        .flat_map(|root| names.iter().map(move |name| root.join(name)))
+        .find(|candidate| is_executable_file(candidate))
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -653,8 +768,8 @@ pub fn discover_external_editors(platform: Platform, env: &EnvSnapshot) -> Vec<R
 pub trait EditorLauncher {
     /// Runs `program` with exactly `args`, never through a shell. A bundle launch (`wait`) reports
     /// the launcher's own failure; an editor started directly may live until it is closed, so only
-    /// its start is checked.
-    fn launch(&self, program: &Path, args: &[&OsStr], wait: bool) -> std::io::Result<()>;
+    /// its start is checked. `cwd` is the folder the program starts in, or Aiden's own.
+    fn launch(&self, program: &Path, args: &[&OsStr], cwd: Option<&Path>, wait: bool) -> std::io::Result<()>;
 }
 
 /// The real launcher: child processes with no standard streams.
@@ -662,9 +777,12 @@ pub trait EditorLauncher {
 pub struct SystemEditorLauncher;
 
 impl EditorLauncher for SystemEditorLauncher {
-    fn launch(&self, program: &Path, args: &[&OsStr], wait: bool) -> std::io::Result<()> {
+    fn launch(&self, program: &Path, args: &[&OsStr], cwd: Option<&Path>, wait: bool) -> std::io::Result<()> {
         let mut command = Command::new(program);
         command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
         #[cfg(unix)]
         {
             // `detached: true`: the editor outlives Aiden and its signals.
@@ -691,6 +809,7 @@ pub fn launch_application_bundle(
     launcher.launch(
         Path::new("/usr/bin/open"),
         &[OsStr::new("-b"), OsStr::new(bundle_id), folder_path.as_os_str()],
+        None,
         true,
     )
 }
@@ -729,12 +848,18 @@ pub fn open_folder_in_external_editor(
     let Some(editor) = (deps.editors)().into_iter().find(|editor| editor.id == editor_id) else {
         let supported = matches!(editor_id, "finder" | "file-manager")
             || !definition.linux_executables.is_empty()
-            || !definition.linux_flatpaks.is_empty();
+            || !definition.linux_flatpaks.is_empty()
+            || TERMINAL_PROGRAMS.contains(&editor_id)
+            || LinuxTerminal::from_id(editor_id).is_some();
         return Err(if deps.platform == Platform::Linux && !supported {
             format!("Opening {} from Aiden is not supported on Linux.", definition.label)
         } else {
             format!("{} is no longer installed.", definition.label)
         });
+    };
+    let in_terminal = |program: &Path, arguments: Vec<OsString>| {
+        let arguments: Vec<&OsStr> = arguments.iter().map(OsString::as_os_str).collect();
+        deps.launcher.launch(program, &arguments, Some(&folder), false)
     };
     let failed = |error: &dyn std::fmt::Display| format!("Could not open workspace in {}: {error}", editor.label);
     match &editor.launch {
@@ -743,12 +868,19 @@ pub fn open_folder_in_external_editor(
             launch_application_bundle(bundle_id, &folder, deps.launcher).map_err(|error| failed(&error))
         }
         EditorLaunch::Executable { executable_path } => {
-            deps.launcher.launch(executable_path, &[folder.as_os_str()], false).map_err(|error| failed(&error))
+            deps.launcher.launch(executable_path, &[folder.as_os_str()], None, false).map_err(|error| failed(&error))
         }
         EditorLaunch::Flatpak { executable_path, application_id } => deps
             .launcher
-            .launch(executable_path, &[OsStr::new("run"), OsStr::new(application_id), folder.as_os_str()], false)
+            .launch(executable_path, &[OsStr::new("run"), OsStr::new(application_id), folder.as_os_str()], None, false)
             .map_err(|error| failed(&error)),
+        EditorLaunch::Terminal { terminal, executable_path } => {
+            in_terminal(executable_path, terminal.arguments(&folder, &[])).map_err(|error| failed(&error))
+        }
+        EditorLaunch::TerminalProgram { terminal, terminal_path, executable_path } => {
+            in_terminal(terminal_path, terminal.arguments(&folder, &[executable_path.as_os_str(), folder.as_os_str()]))
+                .map_err(|error| failed(&error))
+        }
     }
 }
 

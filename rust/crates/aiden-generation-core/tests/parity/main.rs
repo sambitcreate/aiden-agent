@@ -12,6 +12,7 @@ mod support;
 
 mod chat_thinking_level_reconcile;
 mod chat_workspace_authority;
+mod command_output_hub;
 mod compaction;
 mod generation_delta_coalescer;
 mod generation_messages;

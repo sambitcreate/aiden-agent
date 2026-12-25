@@ -21,8 +21,8 @@ pub mod surface;
 
 pub use accelerator::{
     KeyboardEventLike, KeyboardPlatform, NavigatorLike, accelerator_from_keyboard_event,
-    aria_key_shortcut_for_platform, detected_keyboard_platform, electron_accelerator_for_platform, matches_accelerator,
-    normalize_accelerator, pretty_accelerator_for_platform,
+    accelerator_to_xdg_portal_trigger, aria_key_shortcut_for_platform, detected_keyboard_platform,
+    electron_accelerator_for_platform, matches_accelerator, normalize_accelerator, pretty_accelerator_for_platform,
 };
 pub use built_in_keys::{BUILT_IN_KEYS, BuiltInKey, BuiltInKeySection, OTHER_MODELS_SHORTCUT, v0_1_built_in_keys};
 pub use command::{

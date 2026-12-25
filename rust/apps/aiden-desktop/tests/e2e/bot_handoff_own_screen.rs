@@ -258,6 +258,6 @@ fn a_step_on_the_bots_own_browser_opens_in_the_bots_browser_not_the_persons_and_
     assert_eq!(played.error, None, "{played:?}");
     assert_eq!(played.issued_tool_names, vec!["hand_off".to_owned()]);
     assert!(app.state().services.bots.runtime.handoffs.pending(Some(bot_id)).is_empty());
-    assert!(app.role("group", "Grocer needs you").is_none());
+    app.wait_until("the card is gone", |a| a.role("group", "Grocer needs you").is_none());
     assert!(app.opener.requests().is_empty(), "person's external browser still never opened");
 }
