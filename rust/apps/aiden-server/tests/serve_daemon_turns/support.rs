@@ -20,10 +20,11 @@ use aiden_server::daemon_turns::{
     CLI_APP_TOPICS, CLI_COMMANDS, CliModelRuntime, CliWorkspace, DELETED_WORKING_DIRECTORY_MESSAGE,
     DaemonApprovalDecision, DaemonChats, DaemonChatsOptions, DaemonStoragePort, DaemonTurnLease, DaemonTurnOwnerClient,
     DaemonTurnStartParams, DiagnosticLogger, DiskDaemonStorage, SERVE_USAGE, WorkspaceAccess, acquire_lease,
-    atomic_json, cli_app_topic_snapshot, create_daemon_chat, migrate_aiden_mcp_config, read_json_optional,
-    resolve_cli_agent_dir, static_cli_answer, unknown_command_message, workspace_command, write_stdout_quiet_on_epipe,
+    atomic_json, cli_app_topic_snapshot, create_daemon_chat, read_json_optional, resolve_cli_agent_dir,
+    static_cli_answer, unknown_command_message, workspace_command, write_stdout_quiet_on_epipe,
 };
 use aiden_server::serve_lifetime::DaemonLaunchSpec;
+use aiden_server::serve_parity::mcp_and_oauth::migrate_aiden_mcp_config_once;
 use aiden_server::serve_startup::{ServeCommandContext, serve_command};
 use tokio::sync::Notify;
 
@@ -290,6 +291,31 @@ pub fn hang_after(text: &str) -> StepFn {
         let mut buf = [0u8; 16];
         stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
         stream.read_exact(&mut buf).ok();
+    })
+}
+
+/// One whole reply: its message, why it ended and what the provider counted.
+pub fn answer(message: Value, finish: &'static str, usage: Value) -> StepFn {
+    Box::new(move |stream, _, _| {
+        write_sse_headers(stream);
+        let counted = json!({ "id": "test", "object": "chat.completion.chunk", "choices": [], "usage": usage });
+        let body = [
+            openai_chunk(message, None),
+            openai_chunk(json!({}), Some(finish)),
+            format!("data: {}\n\ndata: [DONE]\n\n", aiden_json::to_string(&counted)),
+        ];
+        stream.write_all(body.concat().as_bytes()).ok();
+        stream.flush().ok();
+    })
+}
+
+/// The provider refuses the request with an HTTP `status`, such as `"529 Overloaded"`.
+pub fn fail(status: &'static str, message: &'static str) -> StepFn {
+    Box::new(move |stream, _, _| {
+        let body = aiden_json::to_string(&json!({ "error": { "message": message } }));
+        let head = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}", body.len());
+        stream.write_all(format!("{head}\r\nConnection: close\r\n\r\n{body}").as_bytes()).ok();
+        stream.flush().ok();
     })
 }
 
@@ -605,12 +631,9 @@ pub fn run_cli_harness_process(args: &[String]) -> i32 {
     let env = EnvSnapshot::capture_all();
     let agent_dir = resolve_cli_agent_dir(&env);
     std::fs::create_dir_all(&agent_dir).ok();
-    let mut warn = String::new();
-    if let Err(err) = migrate_aiden_mcp_config(&agent_dir, &mut warn) {
-        warn.push_str(&format!("aiden: MCP migration deferred ({err})\n"));
-    }
-    if !warn.is_empty() {
-        eprint!("{warn}");
+    match migrate_aiden_mcp_config_once(&agent_dir) {
+        Ok(warnings) => warnings.iter().for_each(|warning| eprintln!("{warning}")),
+        Err(error) => eprintln!("aiden: MCP migration deferred ({error})"),
     }
     let rest = &argv[1..];
     match argv[0] {
@@ -836,6 +859,8 @@ pub struct BeginTurnOpts {
     pub approvals_unavailable: bool,
     /// The owner allows every memory card as it arrives (`approvingOwnerFor`).
     pub approve_memory: bool,
+    /// What the chat stores with the message beside its text.
+    pub stored: Value,
 }
 
 impl Default for BeginTurnOpts {
@@ -851,6 +876,7 @@ impl Default for BeginTurnOpts {
             turn_id: None,
             approvals_unavailable: false,
             approve_memory: false,
+            stored: json!({}),
         }
     }
 }
@@ -882,10 +908,12 @@ pub async fn begin_turn(
     let lease = daemon
         .begin_chat_turn(chat_id, &stream_id, &owner.document_id)
         .ok_or_else(|| "the turn was not admitted".to_owned())?;
-    let user_msg = json!({ "role": "user", "content": opts.text });
+    let mut user_msg = opts.stored.as_object().cloned().unwrap_or_default();
+    user_msg.insert("role", Value::from("user"));
+    user_msg.insert("content", Value::from(opts.text.as_str()));
     daemon
         .chat_store
-        .append_message(chat_id, &user_msg, aiden_chats::store::AppendMeta::default())
+        .append_message(chat_id, &Value::Object(user_msg), aiden_chats::store::AppendMeta::default())
         .map_err(|e| e.to_string())?;
     lease.settle_async_work();
     let started = daemon

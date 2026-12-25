@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use aiden_core::EnvSnapshot;
 use aiden_json::{Object, Value};
+use rustix::event::{PollFd, PollFlags, poll};
+use rustix::io::Errno;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -190,23 +192,42 @@ async fn read_task(cancel: &CancellationToken) -> Result<Option<String>, String>
 /// One write, and who waits for it to be taken.
 type Write = (String, Option<oneshot::Sender<bool>>);
 
+/// Writes all of `text` to standard output, however slowly it is read. The pipe may not wait for its
+/// reader by itself: whoever started the run can have made it non-blocking.
+fn write_out(mut text: &[u8]) -> rustix::io::Result<()> {
+    let stdout = std::io::stdout();
+    while !text.is_empty() {
+        match rustix::io::write(&stdout, text) {
+            Ok(written) => text = &text[written..],
+            Err(Errno::INTR) => {}
+            Err(Errno::AGAIN) => {
+                rustix::io::retry_on_intr(|| poll(&mut [PollFd::new(&stdout, PollFlags::OUT)], None))?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// Standard output on a thread of its own, so a slow reader never holds up the turn or a signal.
 struct Output(mpsc::Sender<Write>);
 
 impl Output {
-    /// `closed` runs once, when the reader is gone.
+    /// `closed` runs once, when the reader is gone or the output cannot be written.
     fn start(closed: impl FnOnce() + Send + 'static) -> Self {
         let (sender, writes) = mpsc::channel::<Write>();
         std::thread::spawn(move || {
             let mut closed = Some(closed);
             for (text, taken) in writes {
-                if closed.is_some() {
-                    let mut stdout = std::io::stdout().lock();
-                    if stdout.write_all(text.as_bytes()).and_then(|()| stdout.flush()).is_err()
-                        && let Some(closed) = closed.take()
-                    {
-                        closed();
+                if closed.is_some()
+                    && let Err(error) = write_out(text.as_bytes())
+                    && let Some(closed) = closed.take()
+                {
+                    // A reader that left needs no message.
+                    if error != Errno::PIPE {
+                        note(&format!("The output could not be written: {error}"));
                     }
+                    closed();
                 }
                 if let Some(taken) = taken {
                     taken.send(closed.is_some()).ok();

@@ -1391,6 +1391,9 @@ fn server_chat_skills(
 /// entries or Mac app connectors (those are set up in Aiden Agent on a Mac). A file that cannot
 /// be read as a list of valid servers yields none, as `aiden serve` then registers no MCP tools.
 fn cli_mcp_servers(path: &std::path::Path) -> Vec<aiden_mcp::server::McpServer> {
+    if !path.parent().is_some_and(crate::serve_parity::mcp_and_oauth::mcp_files_ready) {
+        return Vec::new();
+    }
     let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
     let Ok(document) = aiden_json::parse(&text) else { return Vec::new() };
     let Some(entries) = aiden_config::without_retired_mcp_servers(&document).as_array().cloned() else {

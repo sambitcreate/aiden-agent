@@ -235,8 +235,8 @@ use crate::serve_hosts::{
 use crate::serve_lifetime::{
     ALLOWED_DAEMON_COMMANDS, CONTROL_COMMAND_TIMEOUT, CONTROL_IDLE_TIMEOUT, CONTROL_MAX_CLIENTS,
     CONTROL_MAX_REQUEST_BYTES, DEFAULT_STOP_TIMEOUT, DETACHED_SERVE_ENV, ExistingDirPolicy, ServeLifetime,
-    StartDaemonOptions, acquire_lease, assert_daemon_socket_path_fits, atomic_json, current_platform_name,
-    daemon_socket, daemon_status, ensure_private_directory, read_json, record_serve_mcp_groups,
+    ServeLogRotation, StartDaemonOptions, acquire_lease, assert_daemon_socket_path_fits, atomic_json,
+    current_platform_name, daemon_socket, daemon_status, ensure_private_directory, read_json, record_serve_mcp_groups,
     recover_stale_serve_lease, remote_daemon_command, remote_daemon_command_with_timeout, require_json_file,
     start_daemon, stop_daemon,
 };
@@ -247,8 +247,10 @@ use crate::stopping::{self, Surfaces};
 
 mod bot_turn_run;
 mod bot_turns;
+mod phone_session;
 mod routine_host;
 
+use phone_session::{phone_view, snapshot_frame};
 use routine_host::{BotTurnRoutineTools, CliRoutineHost};
 
 /// Usage string for `aiden serve` (`SERVE_USAGE` in `serve-command.ts`).
@@ -3706,6 +3708,10 @@ fn session_entry_to_pi_message(
     supports_images: bool,
 ) -> Option<Message> {
     let role = entry.get("role").and_then(Value::as_str)?;
+    // pi-ai leaves failed replies out of the next request too.
+    if entry["stopReason"] == "error" {
+        return None;
+    }
     let ts = entry.get("createdAt").and_then(Value::as_f64).unwrap_or(0.0);
     match role {
         "user" => {
@@ -5258,30 +5264,28 @@ impl CliBots {
                 .unwrap_or_default();
             let mcp_pool = CliMcpPool::new(&self.agent_dir);
             let mut per_server = Map::new();
-            if let Ok(servers) = mcp_pool.list_servers().await {
-                for srv in servers {
-                    let sid = srv.get("id").and_then(Value::as_str).unwrap_or("");
-                    if !mcp_ids.contains(sid) {
-                        continue;
+            for srv in mcp_pool.offered_servers().await {
+                let sid = srv.get("id").and_then(Value::as_str).unwrap_or("");
+                if !mcp_ids.contains(sid) {
+                    continue;
+                }
+                if let Ok(handles) = mcp_pool.agent_tools(&srv).await {
+                    let mut server_tools = Map::new();
+                    for handle in handles {
+                        if !custom_allow.is_empty()
+                            && !custom_allow.contains(&handle.name)
+                            && !custom_allow.contains(&handle.remote_descriptor.name)
+                        {
+                            continue;
+                        }
+                        if let Some(facts) = bot_mcp_live_tool_grant_facts(&handle.remote_descriptor)
+                            && let Ok(facts_val) = serde_json::to_value(&facts)
+                        {
+                            server_tools.insert(handle.remote_descriptor.name.clone(), facts_val);
+                        }
                     }
-                    if let Ok(handles) = mcp_pool.agent_tools(&srv).await {
-                        let mut server_tools = Map::new();
-                        for handle in handles {
-                            if !custom_allow.is_empty()
-                                && !custom_allow.contains(&handle.name)
-                                && !custom_allow.contains(&handle.remote_descriptor.name)
-                            {
-                                continue;
-                            }
-                            if let Some(facts) = bot_mcp_live_tool_grant_facts(&handle.remote_descriptor)
-                                && let Ok(facts_val) = serde_json::to_value(&facts)
-                            {
-                                server_tools.insert(handle.remote_descriptor.name.clone(), facts_val);
-                            }
-                        }
-                        if !server_tools.is_empty() {
-                            per_server.insert(sid.to_owned(), Value::Object(server_tools));
-                        }
+                    if !server_tools.is_empty() {
+                        per_server.insert(sid.to_owned(), Value::Object(server_tools));
                     }
                 }
             }
@@ -6293,7 +6297,7 @@ impl SseCursor for CliBotSessionSseCursor {
         loop {
             match self.rx.try_recv() {
                 Ok((bid, snap)) if bid == self.bot_id => {
-                    frames.push(format!("event: snapshot\ndata: {snap}\n\n"));
+                    frames.push(snapshot_frame(snap));
                 }
                 Ok(_) => {}
                 Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
@@ -6331,7 +6335,7 @@ impl SseCursor for CliBotSessionSseCursor {
                     msg = self.rx.recv() => {
                         match msg {
                             Ok((bid, snap)) if bid == self.bot_id => {
-                                self.pending.push(format!("event: snapshot\ndata: {snap}\n\n"));
+                                self.pending.push(snapshot_frame(snap));
                                 return true;
                             }
                             Ok(_) => continue,
@@ -6369,7 +6373,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
     ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
         Box::pin(async move {
             let snap = self.bots.durable_session_snapshot(bot_id).await.map_err(HostError::msg)?;
-            Ok(serde_to_aiden_json(&snap))
+            Ok(serde_to_aiden_json(&phone_view(snap)))
         })
     }
 
@@ -6395,7 +6399,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
                 .push(cancel.clone());
             Ok(Box::new(CliBotSessionSseCursor {
                 bot_id: bot_id.to_owned(),
-                initial: Some(format!("event: snapshot\ndata: {snap}\n\n")),
+                initial: Some(snapshot_frame(snap)),
                 pending: Vec::new(),
                 rx,
                 cancel,
@@ -6414,7 +6418,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
     ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
         Box::pin(async move {
             let text = body.get("text").and_then(aiden_json::Value::as_str).unwrap_or("");
-            let res = self.bots.send_durable(bot_id, text, Some(key), None).await.map_err(HostError::msg)?;
+            let res = self.bots.send_from_phone(bot_id, text, key).await.map_err(HostError::msg)?;
             Ok(serde_to_aiden_json(&res))
         })
     }
@@ -6429,7 +6433,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
         _routine_models: bool,
     ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
         Box::pin(async move {
-            let res = self.bots.resume_durable(bot_id, Some(key)).await.map_err(HostError::msg)?;
+            let res = self.bots.resume_from_phone(bot_id, key).await.map_err(HostError::msg)?;
             Ok(serde_to_aiden_json(&res))
         })
     }
@@ -6443,7 +6447,8 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
         _handoffs: bool,
     ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
         Box::pin(async move {
-            let res = self.bots.dismiss_durable(bot_id, Some(key)).await.map_err(HostError::msg)?;
+            let mut res = self.bots.dismiss_durable(bot_id, Some(key)).await.map_err(HostError::msg)?;
+            res["session"] = phone_view(res["session"].take());
             Ok(serde_to_aiden_json(&res))
         })
     }
@@ -6459,7 +6464,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
         Box::pin(async move {
             let _ = self.bots.stop_bot_active_turns(bot_id).await;
             let snap = self.bots.durable_session_snapshot(bot_id).await.map_err(HostError::msg)?;
-            Ok(serde_to_aiden_json(&snap))
+            Ok(serde_to_aiden_json(&phone_view(snap)))
         })
     }
 
@@ -9180,8 +9185,8 @@ impl CliRemote {
                 Ok(aiden_json_to_serde(&st.to_value()))
             }
             "devices" => {
-                let doc = self.state.snapshot().await.map_err(|e| e.to_string())?;
-                Ok(aiden_json_to_serde(&doc.to_value()).get("devices").cloned().unwrap_or_else(|| json!([])))
+                let devices = self.state.list_devices().await.map_err(|e| e.to_string())?;
+                Ok(Value::Array(devices.iter().map(|device| aiden_json_to_serde(&device.to_value())).collect()))
             }
             "revoke" => {
                 let Some(id) = value.filter(|s| !s.is_empty()) else {
@@ -9959,6 +9964,7 @@ async fn serve_with_handles(
     let detached = env.get(DETACHED_SERVE_ENV) == Some("1");
     let mut lease = acquire_lease(&agent_dir.join("serve"), detached, options.test_hooks.owner_argv.clone())?;
     let mcp_watch = record_serve_mcp_groups(agent_dir);
+    let _log_rotation = ServeLogRotation::start(agent_dir);
 
     let outcome = serve_owned(agent_dir, shutdown, options, env, on_started).await;
 

@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write as _;
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::Arc;
@@ -20,9 +21,16 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::process::{Child, Command};
 
-use super::support::{MockProviderServer, StepFn, call_tool, hang_after, reject, reply, reply_at_context};
+use super::support::{MockProviderServer, StepFn, call_tool, fail, hang_after, reject, reply, reply_at_context};
+
+mod connectors;
+mod guards;
+mod output;
 
 const MODEL: [&str; 4] = ["--provider", "fake", "--model", "plain"];
+/// How long a stopped run may take when a connector does not answer: its own 3 s limit, and room for a
+/// busy machine.
+const CLOSES: Duration = Duration::from_secs(8);
 const JSON: [&str; 5] = ["--provider", "fake", "--model", "plain", "--json"];
 
 /// The value at a `/`-separated path of object keys; `Null` when a key is missing.
@@ -37,6 +45,11 @@ async fn until(mut condition: impl FnMut() -> bool, label: &str) {
         }
     });
     assert!(waited.await.is_ok(), "Timed out waiting for {label}.");
+}
+
+/// A folder only this user can open, which the profile must be.
+fn private_dir(dir: &Path) {
+    fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
 }
 
 /// A profile, a task folder and a temp root of their own, so anything a run leaves behind shows.
@@ -103,7 +116,7 @@ impl Sandbox {
         let root = fs::canonicalize(guard.path()).unwrap();
         let [home, agent_dir, work, temp] = ["home", "agent", "work", "tmp"].map(|name| {
             let dir = root.join(name);
-            fs::create_dir(&dir).unwrap();
+            private_dir(&dir);
             dir
         });
         let provider = MockProviderServer::start(false);
@@ -361,6 +374,33 @@ async fn json_prints_the_session_its_messages_and_one_final_result() {
     );
 }
 
+/// rust-only: #1231: a passing provider failure is retried, which --json shows, and one that lasts fails the run
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_retries_a_passing_provider_failure_and_fails_on_a_lasting_one() {
+    let settings = json!({ "retry": { "maxRetries": 1, "baseDelayMs": 1 } });
+    let retries = |run: &Ended| -> Vec<(String, Value)> {
+        let records = run.lines();
+        let kinds =
+            records.iter().map(|line| (at(line, "type").as_str().unwrap().to_owned(), at(line, "success").clone()));
+        kinds.filter(|(kind, _)| kind.starts_with("auto_retry")).collect()
+    };
+    let started = ("auto_retry_start".to_owned(), Value::Null);
+
+    let passing = Sandbox::new(vec![fail("529 Overloaded", "Overloaded"), reply("It works.")]);
+    atomic_json(&passing.agent_dir.join("settings.json"), &settings).unwrap();
+    let run = passing.run(&JSON).await;
+    assert_eq!((run.code, run.last().1.as_str()), (Some(0), "completed"), "{}", run.stderr);
+    assert_eq!(retries(&run), [started.clone(), ("auto_retry_end".to_owned(), Value::Bool(true))]);
+    assert_eq!(passing.provider.request_bodies().len(), 2);
+
+    let lasting = Sandbox::new(vec![fail("529 Overloaded", "Overloaded"), fail("529 Overloaded", "Overloaded")]);
+    atomic_json(&lasting.agent_dir.join("settings.json"), &settings).unwrap();
+    let run = lasting.run(&JSON).await;
+    assert_eq!((run.code, run.last().2), (Some(1), 1));
+    assert_eq!(retries(&run), [started, ("auto_retry_end".to_owned(), Value::Bool(false))]);
+    assert_eq!(lasting.provider.request_bodies().len(), 2);
+}
+
 /// rust-only: #1231: a run that does not finish its answer exits 1 and says why
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_that_does_not_finish_its_answer_exits_1_and_says_why() {
@@ -449,6 +489,13 @@ async fn thinking_reaches_the_provider_and_help_needs_no_task() {
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     assert_eq!(at(&sandbox.request(1), "reasoning_effort").as_str(), Some("low"));
 
+    // What it says about this very model comes first.
+    let own = json!({ "defaultThinkingLevel": "low", "modelThinkingLevels": { "fake/thinker": "high" } });
+    atomic_json(&sandbox.agent_dir.join("settings.json"), &own).unwrap();
+    let ended = sandbox.run(&["--provider=fake", "--model=thinker"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert_eq!(at(&sandbox.request(2), "reasoning_effort").as_str(), Some("high"));
+
     let help = finish(sandbox.start_with(&["--help"], Start { task: None, ..Start::default() }).await).await;
     assert_eq!(help.code, Some(0));
     assert!(help.stdout.starts_with("Usage: aiden run --provider"), "{}", help.stdout);
@@ -516,10 +563,8 @@ async fn sigterm_while_the_run_waits_for_its_task() {
     let sandbox = Sandbox::new(Vec::new());
     let mut child = sandbox.start_with(&JSON, Start { task: None, ..Start::default() }).await;
     let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(b"Half a task").await.unwrap();
-    let pid = i32::try_from(child.id().unwrap()).unwrap();
-    let caught = || u64::from_str_radix(&ps(pid, "caught"), 16).unwrap_or(0);
-    until(|| caught() & (1 << (15 - 1)) != 0, "the run to listen for signals").await;
+    // More than a pipe holds, so the write ends only once the run is reading.
+    stdin.write_all(&vec![b'a'; 1024 * 1024]).await.unwrap();
     send(&child, Signal::TERM);
     let ended = finish(child).await;
     assert_eq!(ended.code, Some(143), "{}", ended.stderr);
@@ -624,7 +669,7 @@ async fn a_signal_while_an_mcp_server_connects_still_ends_in_order() {
     });
     let _open = connected.await.expect("the connection");
     send(&child, Signal::TERM);
-    let ended = finish(child).await;
+    let ended = tokio::time::timeout(CLOSES, finish(child)).await.expect("the run waits for no connector");
     assert_eq!(ended.code, Some(143), "{}", ended.stderr);
     assert_eq!(ended.last(), cancelled(143));
     assert_eq!(ended.stderr, "", "a server the person stopped waiting for is not a problem");
@@ -680,6 +725,10 @@ async fn a_full_context_is_summarized_before_a_stop_hooks_next_request() {
         .filter_map(|line| at(line, "type").as_str().filter(|kind| kind.starts_with("compaction_")))
         .collect();
     assert_eq!(compactions, ["compaction_start", "compaction_end"]);
+    let written = lines.iter().find_map(|line| line.get("result")).unwrap();
+    assert_eq!(at(written, "usage/input").as_f64(), Some(10.0), "what the summary cost: {written:?}");
+    let size = |key: &str| at(written, key).as_f64().unwrap();
+    assert!(size("estimatedTokensAfter") > 0.0 && size("estimatedTokensAfter") < size("tokensBefore"), "{written:?}");
     let last = aiden_json::to_string(&sandbox.request(3));
     assert!(last.contains("A summary.") && last.contains("Check it once more."), "{last}");
 }
@@ -850,7 +899,7 @@ async fn a_run_sends_no_analytics_with_consent_on_file() {
 async fn runs_work_beside_a_server_on_the_same_profile_and_beside_each_other() {
     let sandbox = Sandbox::new(Vec::new());
     let other = sandbox.root.join("other");
-    fs::create_dir(&other).unwrap();
+    private_dir(&other);
     let started: Ended = sandbox.command(&["serve", "--daemon", "--no-remote"]).output().await.unwrap().into();
     assert_eq!(started.code, Some(0), "{}", started.stderr);
     let first = sandbox.start(&MODEL).await;

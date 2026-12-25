@@ -32,8 +32,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::daemon_turns::{
     CliModelRuntime, CliWorkspace, DaemonChats, DaemonChatsOptions, DaemonTurnOwnerClient, DaemonTurnStartParams,
-    OneShotTurn, TurnEvent, TurnEventListener, WorkspaceAccess, assistant_text, create_daemon_chat, raw_env_pairs,
-    read_json_optional, save_cli_workspaces,
+    OneShotTurn, TurnEvent, TurnEventListener, WorkspaceAccess, assistant_text, create_daemon_chat, model_settings_key,
+    raw_env_pairs, read_json_optional, save_cli_workspaces,
 };
 use crate::serve_startup::{cli_hooks_root, protect_cli_hook_store, stop_cli_hooks};
 
@@ -198,7 +198,12 @@ fn check_model(request: &OneShotRequest) -> Result<Option<String>, String> {
         }
         None => {
             let settings = read_json_optional(&request.agent_dir.join("settings.json")).ok().flatten();
-            let saved = settings.as_ref().and_then(|s| s.get("defaultThinkingLevel")).and_then(Value::as_str);
+            let saved = settings.as_ref().and_then(|settings| {
+                let own = settings.get("modelThinkingLevels").and_then(|all| all.get(&model_settings_key(&model)));
+                own.and_then(Value::as_str)
+                    .filter(|level| !level.is_empty())
+                    .or_else(|| settings.get("defaultThinkingLevel").and_then(Value::as_str))
+            });
             clamp_thinking_level(&model, saved.unwrap_or(DEFAULT_THINKING_LEVEL))
         }
     };

@@ -220,7 +220,7 @@ async fn permissions_prompt_flag_forwarded() {
 #[test]
 fn guest_driver_ready_requires_pinned_version() {
     assert!(guest_driver_ready(Some(CUA_DRIVER_VERSION)));
-    assert!(!guest_driver_ready(Some("0.0.1-old")));
+    assert!(!guest_driver_ready(Some("0.38.0")));
     assert!(!guest_driver_ready(None));
 }
 

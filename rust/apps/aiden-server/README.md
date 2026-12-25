@@ -46,11 +46,49 @@ last (shared `<aidenConfigDir>/memory/memory-v1.sqlite`, gated by `memoryEnabled
 is not read yet, so the prompt omits it. Turns also get the v0.2 tools: `web_search`/`web_fetch`
 (`<agentDir>/web-search.json`), `background_job` (a command's leftovers become jobs; running jobs
 are recovered at startup), lazy MCP servers from the portable config (never started at launch or
-listing; no MCP OAuth in serve, as in TS), and the extensions (`ask_user_question` over the
+listing), and the extensions (`ask_user_question` over the
 stream, todo, btw, advisor, `display_image`, the `AGENTS.md` refresher). Each run is owned by the paired device through
 `createRemoteChatGenerationOwner` (a hashed `remote:` document id, never the device id).
 
-Logs carry only the route category, status class, latency and error code.
+Logs carry only the route category, status class, latency and error code. `serve.log` keeps 10 MiB;
+what was in it before is in `serve.log.1`. Every key the server reads (stored providers, web search,
+images, voice and the environment) is masked in command output, provider errors and logs, also one
+without a known shape.
+
+## Commands on the agent folder
+
+These read and write `<agentDir>` in the formats of main's `packages/cli`:
+
+- `provider import <models.json>` adds to the configured providers, checks the result before it is
+  saved and prints only the ids. `remote devices` prints the public fields of each phone.
+- `worktree create|remove` uses the registry the desktop app uses (`managed-worktrees.json`) and
+  never removes changes that are not committed. `create` first checks that the disk has room, and
+  makes its folders open to you only.
+- `mcp preset <id>` and `mcp add` save the server and print `{"saved":"<id>"}`. At startup an old
+  `mcp.json` moves into `aiden-mcp.json` only when every server in it is valid and none differs;
+  else both files stay, no MCP server is used, and `serve` asks you to reconcile the two files. It
+  looks again at the next chat, Bot turn or scheduled run, so no restart is needed.
+- `mcp login <id>` signs in one server entry. The sign-in counts only for that entry's address,
+  authorization server and client id; after another of them changes, sign in again.
+- `search <words>` lists the sessions, imported ones too, whose title and first message have every
+  word. `export <session.jsonl> [file]` writes the current branch as `.aiden-chat.json`.
+  `import <file>` reads such a file, a Pi journal, or a chat journal of the desktop app, at most
+  64 MiB, and writes a new Pi journal under `sessions/import-<id>/`. Neither changes its source.
+
+## Run one task
+
+`aiden-server run --provider <id> --model <id> < task.md` works as
+[`aiden run`](../../../packages/cli/README.md#run-one-task) does, with these differences:
+
+- With `--json` a retried provider failure also prints `auto_retry_start` and `auto_retry_end`.
+- The version in the `--json` session header is that of the Rust journal, 4.
+- An `apiKey` in `models.json` can name a variable (`$NAME` or `${NAME}`), but not a command
+  (`!command`), and a provider's `headers` and a model's `compat` are not read yet.
+- A connector with a browser sign-in is reported and left out of a turn (here and in `aiden serve`),
+  also after `aiden mcp login`: turns do not use saved sign-ins yet.
+- `compaction_end` carries the summary, the token counts and what the summary cost, but no
+  `firstKeptEntryId`.
+- The model's instructions do not point to engine documentation, because the Rust app ships none.
 
 ## The Electron lease caveat
 

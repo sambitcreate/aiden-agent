@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
 use crate::contract::{CuaDriverError, CuaDriverToolInfo};
+use crate::state_machine::TargetPlatform;
 
 /// Maximum outgoing MCP client message size (1 MiB).
 pub const CUA_DRIVER_MAX_CLIENT_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -37,6 +38,11 @@ pub trait CuaDriverSessionLike: Send + Sync {
     /// Returns whether `tool` advertises `capability`.
     fn supports(&self, tool: &str, capability: &str) -> bool {
         self.tool_catalog().get(tool).is_some_and(|info| info.capabilities.contains(capability))
+    }
+    /// The system this driver controls, when the session knows it. `None` leaves the controller to
+    /// read it from the catalog.
+    fn platform(&self) -> Option<TargetPlatform> {
+        None
     }
     /// Invokes a driver tool and returns the raw MCP `CallToolResult` JSON value.
     async fn call_tool(&self, name: &str, args: Object, options: CuaDriverCallOptions)
