@@ -14,9 +14,10 @@ use std::sync::Arc;
 
 use aiden_config::PortableConfigStores;
 use aiden_json::{Object, Value as JsonValue};
+use aiden_remote_host::operations::OperationLedger;
 use aiden_remote_host::ports::SchedulesPort;
 use aiden_remote_server::catalog::RemoteModels;
-use aiden_remote_server::schedules::ScheduleServicePort;
+use aiden_remote_server::schedules::{SavedScheduleOperations, ScheduleServicePort};
 use aiden_schedule::application::{
     AppMcpServer, AppWorkspaceInfo, LifecycleSaveOptions, ScheduledTaskAppDeps, ScheduledTaskApplicationService,
 };
@@ -383,9 +384,12 @@ pub fn desktop_schedules_port(
     home: PathBuf,
     models: RemoteModels,
     keep_awake: RemoteKeepAwakeHost,
+    operations: &OperationLedger,
 ) -> Arc<dyn SchedulesPort> {
     let deps = Arc::new(DesktopScheduleAppDeps { stores, ui, home });
     let app = ScheduledTaskApplicationService::new(Arc::clone(&deps) as Arc<dyn ScheduledTaskAppDeps>);
     let port = Arc::new(DesktopRemoteScheduleApp { app, deps, models });
-    Arc::new(ScheduleServicePort::new(AidenRemoteScheduleService::new(port, None, Some(keep_awake))))
+    let service = AidenRemoteScheduleService::new(port, None, Some(keep_awake))
+        .with_operations(Arc::new(SavedScheduleOperations::new(operations)));
+    Arc::new(ScheduleServicePort::new(service))
 }

@@ -137,7 +137,7 @@ async fn read_capped<R: tokio::io::AsyncRead + Unpin>(
 
 /// `terminateDirectChild`: TERM, a grace period, then KILL. `child` is not reaped until its `wait`
 /// returns here, so its pid can never belong to another process.
-async fn terminate(child: &mut Child, kill_now: bool) {
+pub(crate) async fn terminate(child: &mut Child, kill_now: bool) {
     if !kill_now
         && let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()).and_then(rustix::process::Pid::from_raw)
         && rustix::process::kill_process(pid, rustix::process::Signal::TERM).is_ok()

@@ -103,6 +103,9 @@ pub struct BotDeliveryFunnelDeps {
     pub gate: Arc<dyn BotDeliveryFunnelGate>,
     /// Send to Mac banner.
     pub mac: Arc<dyn Fn(&BotDeliveryInput) -> Result<(), String> + Send + Sync>,
+    /// Alerts paired phones (`push`), also when the banner is skipped because the Bot's chat is in
+    /// front of the person. Best effort: it never holds up or fails a delivery.
+    pub push: Option<Arc<dyn Fn(&BotDeliveryInput) + Send + Sync>>,
     /// Clock (ms).
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
     /// Optional peer final ownership check.
@@ -243,6 +246,14 @@ impl FunnelInner {
             self.settled(row)?;
             return Ok(BotDeliveryOutcome::Suppressed);
         }
+        if let Some(push) = &self.deps.push {
+            push(&input);
+        }
+        if row.banner_suppressed {
+            self.deps.log.mark_sent(&row.bot_id, &row.id, at, pub_ref).map_err(|e| e.to_string())?;
+            self.settled(row)?;
+            return Ok(BotDeliveryOutcome::Suppressed);
+        }
         (self.deps.mac)(&input)?;
         self.deps.log.mark_sent(&row.bot_id, &row.id, at, pub_ref).map_err(|e| e.to_string())?;
         self.settled(row)?;
@@ -296,14 +307,12 @@ impl FunnelInner {
     }
 
     fn record(&self, input: &BotDeliveryInput, at: i64) -> Result<(BotDeliveryRow, bool), String> {
-        let mut quiet = input.quiet == Some(true) || input.routine_task.as_ref().is_some_and(|t| !t.notify);
-        if !quiet
-            && let Some(ref in_front) = self.deps.in_front
-            && in_front(&input.bot_id).unwrap_or(false)
-        {
-            quiet = true;
-        }
-        let decision = if quiet { BotDeliveryDecision::Now } else { self.deps.gate.decide(input, at)? };
+        let quiet = input.quiet == Some(true) || input.routine_task.as_ref().is_some_and(|t| !t.notify);
+        // An unknown answer means not in front: the person is told.
+        let banner_suppressed =
+            !quiet && self.deps.in_front.as_ref().is_some_and(|in_front| in_front(&input.bot_id).unwrap_or(false));
+        let decision =
+            if quiet || banner_suppressed { BotDeliveryDecision::Now } else { self.deps.gate.decide(input, at)? };
         if let BotDeliveryDecision::Suppress { ref digest_key, .. } = decision {
             let roots = if input.class == BotDeliveryClass::PeerResult
                 && let Some(ref rid) = input.request_id
@@ -352,6 +361,7 @@ impl FunnelInner {
                         deliver_after,
                         suppressed,
                         quiet,
+                        banner_suppressed,
                         peer_root_ids,
                         ..BotDeliveryRow::default()
                     },
@@ -368,12 +378,16 @@ impl FunnelInner {
         for row in &retained {
             let ready = row.suppressed
                 || row.quiet
+                || row.banner_suppressed
                 || (row.sent_at.is_some()
                     && match row.covered_by.as_deref() {
                         None => true,
                         Some(cov) => retained.iter().any(|d| d.dedupe_key == cov && d.sent_at.is_some()),
                     });
             if ready {
+                if row.banner_suppressed && row.sent_at.is_none() {
+                    self.deps.log.mark_sent(bot_id, &row.id, at, None).ok();
+                }
                 self.settled(row)?;
             }
         }

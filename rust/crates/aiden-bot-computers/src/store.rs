@@ -1,4 +1,6 @@
-//! Durable atomic Bot-computers state store (`main/services/bot-computers/store.ts`).
+//! What Bot computers record between launches (`main/services/bot-computers/store.ts`): the
+//! computers, which Bot uses which, the base they are made from, and the removal of the older macOS
+//! ones.
 
 use aiden_core::{Clock as _, SystemClock};
 use indexmap::IndexMap;
@@ -9,196 +11,353 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use tokio::sync::Mutex;
 
-use crate::shared::{BOT_COMPUTER_IDLE_STOP_CHOICES, BotComputersSettings};
-use crate::vm_names::is_aiden_vm_name;
+use crate::shared::{
+    BOT_COMPUTER_IDLE_STOP_CHOICES, BOT_COMPUTER_MAX_RUNNING_CHOICES, BOT_COMPUTER_SHARED_DEFAULT_NAME,
+    BOT_COMPUTER_SHARED_ID, BotComputerDefaultMode, BotComputerKind, BotComputersSettings, is_safe_bot_computer_key,
+    parse_bot_computer_id, parse_bot_computer_name,
+};
+use crate::vm_names::{BOT_COMPUTER_BASE_VM, BOT_COMPUTER_SHARED_VM, is_aiden_vm_name};
 
-/// Guest driver record stored on the base and copied to cloned Bot computers.
+/// The guest driver a base passed its readiness probe with, and so every computer made from it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotComputerGuestDriverRecord {
     pub version: String,
+    /// The guest user's home and uid the driver was installed under.
     pub home: String,
     pub uid: u32,
 }
 
-/// One Bot's computer record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One Linux computer (`BotComputerVmRecord`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotComputerVmRecord {
+    pub id: String,
+    pub name: String,
+    pub kind: BotComputerKind,
+    pub vm_name: String,
+    /// Empty when its macOS computer was removed and no Linux one has been made yet.
+    pub base_build: String,
+    pub created_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<u64>,
+    /// Copied from the base when this computer was made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guest_driver: Option<BotComputerGuestDriverRecord>,
+    /// Its macOS computer was removed; the Bot keeps "has a computer" and gets a Linux one once
+    /// there is a base.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub migrated_from_macos: bool,
+    /// The Bot an older `aiden-bot-*` computer was made for, whose folder it keeps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legacy_owner_bot_id: Option<String>,
+}
+
+/// One Bot's computer, as `computers` mirrors it for older versions (`BotComputerRecord`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotComputerRecord {
     pub vm_name: String,
     pub base_build: String,
     pub created_at: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_used_at: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub guest_driver: Option<BotComputerGuestDriverRecord>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub migrated_from_macos: bool,
 }
 
-/// Persisted setup state.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+impl From<&BotComputerVmRecord> for BotComputerRecord {
+    fn from(vm: &BotComputerVmRecord) -> Self {
+        Self {
+            vm_name: vm.vm_name.clone(),
+            base_build: vm.base_build.clone(),
+            created_at: vm.created_at,
+            last_used_at: vm.last_used_at,
+            guest_driver: vm.guest_driver.clone(),
+            migrated_from_macos: vm.migrated_from_macos,
+        }
+    }
+}
+
+/// The guest OS of a base. macOS bases recorded none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BotComputerGuestOs {
+    Linux,
+}
+
+/// The base every computer is cloned from (`BotComputersSetupRecord`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotComputersSetupRecord {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guest_os: Option<BotComputerGuestOs>,
+    /// The Debian build the base was made from; unset until a base is ready.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub base_build: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub base_version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The verified disk image waiting to become a base, so a failed build retries without a
+    /// download. The key is from when it was a macOS `.ipsw`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ipsw_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Set when the base's guest driver passed its probe; unset keeps every computer on VNC input.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub guest_driver: Option<BotComputerGuestDriverRecord>,
 }
 
-/// Root persisted state file (`<userData>/bot-computers/state.json`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The one-time removal of macOS computers (`BotComputersMacosMigrationRecord`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotComputersMacosMigrationRecord {
+    /// Set once every macOS computer, installer and password is gone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<u64>,
+    pub freed_bytes: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub notice_dismissed: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pending_secret_cleanup: bool,
+    /// Bots that still need [`crate::types::BOT_COMPUTER_LINUX_MIGRATION_BOT_NOTE`] in their memory.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pending_migration_notes: Vec<String>,
+}
+
+/// `<userData>/bot-computers/state.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotComputersState {
     pub version: u32,
     pub settings: BotComputersSettings,
     pub setup: BotComputersSetupRecord,
+    /// By computer id: `"shared"`, or a dedicated computer's own.
+    pub vms: IndexMap<String, BotComputerVmRecord>,
+    /// Bot id to computer id. Every computer id here is in `vms`.
+    pub assignments: IndexMap<String, String>,
+    /// `assignments` and `vms` as older versions read them. [`Self::sync_projection`] owns it.
     pub computers: IndexMap<String, BotComputerRecord>,
-    /// The file holds what Aiden's Linux Bot computers record, which this version can't run yet.
-    #[serde(skip)]
-    pub linux_computers: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub macos_migration: Option<BotComputersMacosMigrationRecord>,
 }
 
 const STATE_VERSION: u32 = 1;
+const DEDICATED_NAME: &str = "Dedicated computer";
+
+impl Default for BotComputersState {
+    fn default() -> Self {
+        Self {
+            version: STATE_VERSION,
+            settings: BotComputersSettings::default(),
+            setup: BotComputersSetupRecord::default(),
+            vms: IndexMap::new(),
+            assignments: IndexMap::new(),
+            computers: IndexMap::new(),
+            macos_migration: None,
+        }
+    }
+}
+
+impl BotComputersState {
+    /// The computer a Bot uses.
+    pub fn computer_of(&self, bot_id: &str) -> Option<&BotComputerVmRecord> {
+        self.vms.get(self.assignments.get(bot_id)?)
+    }
+
+    /// Every Bot on a computer.
+    pub fn bots_on(&self, computer_id: &str) -> Vec<String> {
+        self.assignments.iter().filter(|(_, id)| *id == computer_id).map(|(bot_id, _)| bot_id.clone()).collect()
+    }
+
+    fn id_of_vm(&self, vm_name: &str) -> Option<String> {
+        self.vms.values().find(|vm| vm.vm_name == vm_name).map(|vm| vm.id.clone())
+    }
+
+    /// Rebuild `computers`, dropping assignments to a computer that is gone
+    /// (`syncBotComputersProjection`).
+    pub fn sync_projection(&mut self) {
+        let vms = &self.vms;
+        self.assignments.retain(|bot_id, id| is_safe_bot_computer_key(bot_id) && vms.contains_key(id));
+        self.computers =
+            self.assignments.iter().map(|(bot_id, id)| (bot_id.clone(), BotComputerRecord::from(&vms[id]))).collect();
+    }
+
+    /// `computers` names one VM per Bot: all there was before `vms`, and all that is left when an
+    /// older version rewrote the file.
+    fn add_older_entries(&mut self, input: &Map<String, Value>) {
+        let mut dedicated = 0;
+        for (bot_id, raw) in entries(input, "computers") {
+            let Some(entry) = raw.as_object().filter(|_| bot_id_ok(bot_id) && !self.assignments.contains_key(bot_id))
+            else {
+                continue;
+            };
+            let Some(vm_name) = entry.get("vmName").and_then(Value::as_str) else {
+                continue;
+            };
+            let shared = vm_name == BOT_COMPUTER_SHARED_VM;
+            let own_id = if shared { BOT_COMPUTER_SHARED_ID } else { vm_name };
+            let Some(mut computer) = parse_vm(own_id, BotComputerKind::Dedicated, entry) else {
+                continue;
+            };
+            let id = self.id_of_vm(vm_name).unwrap_or_else(|| {
+                if !shared {
+                    dedicated += 1;
+                    if dedicated > 1 {
+                        computer.name = format!("{DEDICATED_NAME} {dedicated}");
+                    }
+                    computer.legacy_owner_bot_id = Some(bot_id.clone());
+                }
+                self.vms.insert(own_id.to_owned(), computer);
+                own_id.to_owned()
+            });
+            self.assignments.insert(bot_id.clone(), id);
+        }
+    }
+}
 
 /// Whether the file's `version` is one this code doesn't know, so it must not be written.
 fn unknown_version(input: &Map<String, Value>) -> bool {
     input.get("version").is_some_and(|version| version.as_u64() != Some(u64::from(STATE_VERSION)))
 }
 
-/// Whether a version of Aiden with Linux Bot computers has written this file. It adds these keys on
-/// its first launch, even when they are empty, and deletes the macOS computers it finds. A Debian
-/// build or an `aiden-vm-*` name still says so after an older version dropped the keys.
-fn has_linux_computers(input: &Map<String, Value>) -> bool {
-    let setup = |key: &str| input.get("setup").and_then(|setup| setup.get(key));
-    let linux_vm = |entry: &Value| {
-        entry.get("vmName").and_then(Value::as_str).is_some_and(|name| name.starts_with("aiden-vm-"))
-            || entry.get("migratedFromMacos").is_some()
-    };
-    unknown_version(input)
-        || ["vms", "assignments", "macosMigration"].iter().any(|key| input.contains_key(*key))
-        || input.get("settings").is_some_and(|settings| settings.get("defaultComputerMode").is_some())
-        || setup("guestOs").is_some()
-        || setup("baseBuild").and_then(Value::as_str).is_some_and(|build| LINUX_BUILD_RE.is_match(build))
-        || input.get("computers").and_then(Value::as_object).is_some_and(|all| all.values().any(linux_vm))
-}
-
-/// Empty default state (`emptyBotComputersState`).
-pub fn empty_bot_computers_state() -> BotComputersState {
-    BotComputersState {
-        version: STATE_VERSION,
-        settings: BotComputersSettings::default(),
-        setup: BotComputersSetupRecord::default(),
-        computers: IndexMap::new(),
-        linux_computers: false,
-    }
-}
-
-/// A Debian image's build (`20261123-2671`); macOS builds look like `25G83`.
-static LINUX_BUILD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d{8}-\d+$").expect("Linux build regex"));
 static DRIVER_VERSION_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\d{1,4}\.\d{1,4}\.\d{1,6}$").expect("driver version regex"));
 static DRIVER_HOME_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^/(?:Users|home)/[A-Za-z0-9._-]{1,64}$").expect("driver home regex"));
 
-pub(crate) fn text(value: Option<&Value>, limit: usize) -> Option<String> {
-    let s = value?.as_str()?;
-    if s.is_empty() || s.len() > limit { None } else { Some(s.to_owned()) }
+fn text(value: Option<&Value>, limit: usize) -> Option<String> {
+    value?.as_str().filter(|s| (1..=limit).contains(&s.len())).map(str::to_owned)
 }
 
-pub(crate) fn parse_guest_driver(value: Option<&Value>) -> Option<BotComputerGuestDriverRecord> {
+fn entries<'a>(input: &'a Map<String, Value>, key: &str) -> impl Iterator<Item = (&'a String, &'a Value)> {
+    input.get(key).and_then(Value::as_object).into_iter().flatten()
+}
+
+fn bot_id_ok(bot_id: &str) -> bool {
+    bot_id.len() <= 200 && is_safe_bot_computer_key(bot_id)
+}
+
+fn parse_guest_driver(value: Option<&Value>) -> Option<BotComputerGuestDriverRecord> {
     let obj = value?.as_object()?;
-    let version = obj.get("version")?.as_str()?;
-    let home = obj.get("home")?.as_str()?;
-    let uid = obj.get("uid")?.as_u64()?;
-    if !DRIVER_VERSION_RE.is_match(version) {
-        return None;
-    }
-    if !DRIVER_HOME_RE.is_match(home) {
-        return None;
-    }
-    if uid > 9_999_999 {
-        return None;
-    }
-    Some(BotComputerGuestDriverRecord { version: version.to_owned(), home: home.to_owned(), uid: uid as u32 })
+    Some(BotComputerGuestDriverRecord {
+        version: obj.get("version")?.as_str().filter(|s| DRIVER_VERSION_RE.is_match(s))?.to_owned(),
+        home: obj.get("home")?.as_str().filter(|s| DRIVER_HOME_RE.is_match(s))?.to_owned(),
+        uid: obj.get("uid")?.as_u64().filter(|uid| *uid <= 9_999_999).and_then(|uid| u32::try_from(uid).ok())?,
+    })
 }
 
-/// Parse persisted state, keeping valid fields and dropping invalid/foreign entries (`parseBotComputersState`).
+/// Only the shared computer has the shared VM, and nothing has the base.
+fn vm_name_fits(id: &str, vm_name: &str) -> bool {
+    is_aiden_vm_name(vm_name)
+        && vm_name != BOT_COMPUTER_BASE_VM
+        && (id == BOT_COMPUTER_SHARED_ID) == (vm_name == BOT_COMPUTER_SHARED_VM)
+}
+
+/// What `vms` and the older `computers` entries both hold, under the computer's default name.
+fn parse_vm(id: &str, kind: BotComputerKind, entry: &Map<String, Value>) -> Option<BotComputerVmRecord> {
+    let shared = id == BOT_COMPUTER_SHARED_ID;
+    Some(BotComputerVmRecord {
+        id: id.to_owned(),
+        name: if shared { BOT_COMPUTER_SHARED_DEFAULT_NAME } else { DEDICATED_NAME }.to_owned(),
+        kind: if shared { BotComputerKind::Shared } else { kind },
+        vm_name: text(entry.get("vmName"), 64).filter(|vm_name| vm_name_fits(id, vm_name))?,
+        base_build: entry.get("baseBuild")?.as_str().filter(|build| build.len() <= 32)?.to_owned(),
+        created_at: entry.get("createdAt")?.as_u64()?,
+        last_used_at: entry.get("lastUsedAt").and_then(Value::as_u64),
+        guest_driver: parse_guest_driver(entry.get("guestDriver")),
+        migrated_from_macos: entry.get("migratedFromMacos") == Some(&Value::Bool(true)),
+        legacy_owner_bot_id: None,
+    })
+}
+
+fn parse_migration(value: Option<&Value>) -> Option<BotComputersMacosMigrationRecord> {
+    let input = value?.as_object()?;
+    let completed_at = match input.get("completedAt") {
+        Some(at) => Some(at.as_u64()?),
+        None => None,
+    };
+    let flag = |key: &str| input.get(key) == Some(&Value::Bool(true));
+    let mut pending_migration_notes: Vec<String> = Vec::new();
+    for bot_id in input.get("pendingMigrationNotes").and_then(Value::as_array).into_iter().flatten() {
+        if let Some(bot_id) = bot_id.as_str().filter(|bot_id| bot_id_ok(bot_id))
+            && !pending_migration_notes.iter().any(|known| known == bot_id)
+        {
+            pending_migration_notes.push(bot_id.to_owned());
+        }
+    }
+    Some(BotComputersMacosMigrationRecord {
+        completed_at,
+        freed_bytes: input.get("freedBytes")?.as_u64()?,
+        notice_dismissed: flag("noticeDismissed"),
+        pending_secret_cleanup: flag("pendingSecretCleanup"),
+        pending_migration_notes,
+    })
+}
+
+/// Read what is valid and leave out the rest, so one bad entry never hides every computer
+/// (`parseBotComputersState`).
 pub fn parse_bot_computers_state(value: &Value) -> BotComputersState {
-    let mut state = empty_bot_computers_state();
+    let mut state = BotComputersState::default();
     let Some(input) = value.as_object() else {
         return state;
     };
-    state.linux_computers = has_linux_computers(input);
     if let Some(settings) = input.get("settings").and_then(Value::as_object) {
-        if let Some(mr) = settings.get("maxRunning").and_then(Value::as_u64)
-            && (1..=4).contains(&mr)
-        {
-            state.settings.max_running = mr as u8;
+        let max_running = settings.get("maxRunning").and_then(Value::as_u64).and_then(|v| u8::try_from(v).ok());
+        if let Some(max) = max_running.filter(|max| BOT_COMPUTER_MAX_RUNNING_CHOICES.contains(max)) {
+            state.settings.max_running = max;
         }
-        if let Some(idle) = settings.get("idleStopMinutes").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok())
-            && BOT_COMPUTER_IDLE_STOP_CHOICES.contains(&idle)
-        {
+        let idle = settings.get("idleStopMinutes").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
+        if let Some(idle) = idle.filter(|idle| BOT_COMPUTER_IDLE_STOP_CHOICES.contains(idle)) {
             state.settings.idle_stop_minutes = idle;
+        }
+        if settings.get("defaultComputerMode").and_then(Value::as_str) == Some("dedicated") {
+            state.settings.default_computer_mode = BotComputerDefaultMode::Dedicated;
         }
     }
     if let Some(setup) = input.get("setup").and_then(Value::as_object) {
-        let base_build = text(setup.get("baseBuild"), 32);
-        let base_version = text(setup.get("baseVersion"), 32);
-        let ipsw_path = text(setup.get("ipswPath"), 4096);
-        if let Some(b) = &base_build {
-            state.setup.base_build = Some(b.clone());
-        }
-        if let Some(v) = base_version {
-            state.setup.base_version = Some(v);
-        }
-        if let Some(p) = ipsw_path
-            && Path::new(&p).is_absolute()
-        {
-            state.setup.ipsw_path = Some(p);
-        }
-        if base_build.is_some()
-            && let Some(driver) = parse_guest_driver(setup.get("guestDriver"))
-        {
-            state.setup.guest_driver = Some(driver);
+        let linux = setup.get("guestOs").and_then(Value::as_str) == Some("linux");
+        state.setup = BotComputersSetupRecord {
+            guest_os: linux.then_some(BotComputerGuestOs::Linux),
+            base_build: text(setup.get("baseBuild"), 32),
+            base_version: text(setup.get("baseVersion"), 32),
+            ipsw_path: text(setup.get("ipswPath"), 4096).filter(|path| Path::new(path).is_absolute()),
+            guest_driver: parse_guest_driver(setup.get("guestDriver")),
+        };
+        if state.setup.base_build.is_none() {
+            state.setup.guest_driver = None;
         }
     }
-    if let Some(computers) = input.get("computers").and_then(Value::as_object) {
-        for (bot_id, raw) in computers {
-            if bot_id.is_empty() || bot_id.len() > 200 {
-                continue;
-            }
-            let Some(entry) = raw.as_object() else {
-                continue;
-            };
-            let Some(vm_name) = text(entry.get("vmName"), 64) else {
-                continue;
-            };
-            if !is_aiden_vm_name(&vm_name) {
-                continue;
-            }
-            let Some(base_build) = entry.get("baseBuild").and_then(Value::as_str).filter(|s| s.len() <= 32) else {
-                continue;
-            };
-            let Some(created_at) = entry.get("createdAt").and_then(Value::as_u64) else {
-                continue;
-            };
-            let last_used_at = entry.get("lastUsedAt").and_then(Value::as_u64);
-            let guest_driver = parse_guest_driver(entry.get("guestDriver"));
-            state.computers.insert(
-                bot_id.clone(),
-                BotComputerRecord {
-                    vm_name,
-                    base_build: base_build.to_owned(),
-                    created_at,
-                    last_used_at,
-                    guest_driver,
-                },
-            );
+    for (id, raw) in entries(input, "vms") {
+        let Some(entry) = raw.as_object().filter(|_| parse_bot_computer_id(id).is_ok()) else {
+            continue;
+        };
+        let kind = match entry.get("kind").and_then(Value::as_str) {
+            Some("shared") => BotComputerKind::Shared,
+            Some("dedicated") => BotComputerKind::Dedicated,
+            _ => continue,
+        };
+        let Some(mut vm) = parse_vm(id, kind, entry) else {
+            continue;
+        };
+        if state.id_of_vm(&vm.vm_name).is_some() {
+            continue;
+        }
+        if let Some(name) = entry.get("name").and_then(Value::as_str).and_then(|n| parse_bot_computer_name(n).ok()) {
+            vm.name = name;
+        }
+        vm.legacy_owner_bot_id =
+            text(entry.get("legacyOwnerBotId"), 200).filter(|bot_id| is_safe_bot_computer_key(bot_id));
+        state.vms.insert(id.clone(), vm);
+    }
+    for (bot_id, id) in entries(input, "assignments") {
+        if let Some(id) = id.as_str().filter(|id| bot_id_ok(bot_id) && state.vms.contains_key(*id)) {
+            state.assignments.insert(bot_id.clone(), id.to_owned());
         }
     }
+    state.add_older_entries(input);
+    state.sync_projection();
+    state.macos_migration = parse_migration(input.get("macosMigration"));
     state
 }
 
@@ -220,6 +379,13 @@ fn apply_changes(raw: &mut Value, before: Option<&Value>, after: &Value) {
     } else if before != Some(after) {
         *raw = after.clone();
     }
+}
+
+/// Replaces a file only the person may read: flushed before the swap, so a power cut leaves the old
+/// one or the new one whole, and nothing staged stays behind when it fails.
+pub(crate) fn write_private_file(path: &Path, data: &[u8]) -> Result<(), String> {
+    let options = aiden_fs::durable::WriteAtomic { mode: Some(0o600), mkdir_mode: Some(0o700), ..Default::default() };
+    aiden_fs::durable::write_file_atomic(path, data, options).map_err(|error| error.to_string())
 }
 
 /// Serialized, atomic JSON store (`createBotComputersStore`).
@@ -257,25 +423,9 @@ impl BotComputersStore {
     }
 
     fn save_sync(&self, state: &Value) -> Result<(), String> {
-        if let Some(parent) = self.file.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-            }
-        }
         let mut json = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
         json.push('\n');
-        let tmp = self.file.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
-        std::fs::write(&tmp, json.as_bytes()).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-        }
-        std::fs::rename(&tmp, &self.file).map_err(|e| e.to_string())?;
-        Ok(())
+        write_private_file(&self.file, json.as_bytes())
     }
 
     /// The file for a change. One from an unknown version is refused: its fields may mean
@@ -290,15 +440,16 @@ impl BotComputersStore {
 
     pub async fn read(&self) -> Result<BotComputersState, String> {
         let _guard = self.lock.lock().await;
-        Ok(self.load_raw(false)?.map_or_else(empty_bot_computers_state, |raw| parse_bot_computers_state(&raw)))
+        Ok(self.load_raw(false)?.map_or_else(BotComputersState::default, |raw| parse_bot_computers_state(&raw)))
     }
 
     pub async fn update(&self, change: impl FnOnce(&mut BotComputersState)) -> Result<BotComputersState, String> {
         let _guard = self.lock.lock().await;
         let raw = self.load_for_change()?;
-        let mut state = raw.as_ref().map_or_else(empty_bot_computers_state, parse_bot_computers_state);
+        let mut state = raw.as_ref().map_or_else(BotComputersState::default, parse_bot_computers_state);
         let before = serde_json::to_value(&state).map_err(|e| e.to_string())?;
         change(&mut state);
+        state.sync_projection();
         let after = serde_json::to_value(&state).map_err(|e| e.to_string())?;
         let mut saved = raw.unwrap_or_else(|| after.clone());
         apply_changes(&mut saved, Some(&before), &after);
@@ -306,37 +457,10 @@ impl BotComputersStore {
         Ok(parse_bot_computers_state(&saved))
     }
 
-    /// Take a deleted Bot off its Linux computer. The computer stays listed in `vms`: other Bots
-    /// may use it, and a version that runs Linux computers can delete it.
-    pub async fn forget_linux_assignment(&self, bot_id: &str) -> Result<(), String> {
-        let _guard = self.lock.lock().await;
-        let Some(mut raw) = self.load_for_change()? else {
-            return Ok(());
-        };
-        let before = raw.clone();
-        for key in ["assignments", "computers"] {
-            if let Some(entries) = raw.get_mut(key).and_then(Value::as_object_mut) {
-                entries.shift_remove(bot_id);
-            }
-        }
-        if let Some(migration) = raw.get_mut("macosMigration").and_then(Value::as_object_mut)
-            && let Some(notes) = migration.get_mut("pendingMigrationNotes").and_then(Value::as_array_mut)
-        {
-            notes.retain(|note| note.as_str() != Some(bot_id));
-            if notes.is_empty() {
-                migration.shift_remove("pendingMigrationNotes");
-            }
-        }
-        if raw == before { Ok(()) } else { self.save_sync(&raw) }
-    }
-
-    /// Forget everything (Remove everything). Linux computers this version can't delete keep their
-    /// records.
+    /// Forget everything (Remove everything).
     pub async fn clear(&self) -> Result<(), String> {
         let _guard = self.lock.lock().await;
-        if self.load_for_change()?.as_ref().and_then(Value::as_object).is_some_and(has_linux_computers) {
-            return Err("Linux Bot computers are still recorded.".to_owned());
-        }
-        self.save_sync(&serde_json::to_value(empty_bot_computers_state()).map_err(|e| e.to_string())?)
+        self.load_for_change()?;
+        self.save_sync(&serde_json::to_value(BotComputersState::default()).map_err(|e| e.to_string())?)
     }
 }

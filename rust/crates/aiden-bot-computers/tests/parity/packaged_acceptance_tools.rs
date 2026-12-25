@@ -17,6 +17,7 @@ use aiden_bot_computers::types::{
 };
 use async_trait::async_trait;
 use serde_json::json;
+use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -49,6 +50,28 @@ impl BotComputerScreen for FakeAcceptanceScreen {
 struct FakeAcceptanceHost {
     control: BotComputerControlRegistry,
     took_over: AtomicBool,
+    guest: tempfile::TempDir,
+}
+
+/// A stand-in guest: a home with `~/Shared`, and Linux's `uname`, `id` and scoped `sudo`.
+fn guest() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    std::fs::create_dir_all(root.path().join("home/Shared")).unwrap();
+    std::fs::create_dir(&bin).unwrap();
+    for (name, script) in [
+        ("uname", "[ \"$1\" = -sm ] && echo 'Linux aarch64'"),
+        ("id", "[ \"$1\" = -un ] && printf '%s\\n' \"${FAKE_SUDO_USER:-lume}\""),
+        (
+            "sudo",
+            "while [ \"$1\" != -- ]; do [ \"$1\" = -u ] && export FAKE_SUDO_USER=\"$2\"; shift; done\nshift; exec \"$@\"",
+        ),
+    ] {
+        let path = bin.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    root
 }
 
 #[async_trait]
@@ -114,15 +137,27 @@ impl ShellHostPort for FakeAcceptanceHost {
     async fn run_guest_command(
         &self,
         _bot_id: &str,
-        _command: &str,
+        command: &str,
         _timeout_ms: u64,
         _max_output_bytes: usize,
         _cancel: CancelToken,
     ) -> Result<BotComputerGuestCommandResult, BotComputerError> {
+        // The guest's own shell, run here as its user with the stand-ins in front.
+        assert!(command.contains("/usr/bin/sudo -n -H -u 'aiden-bot' -- /bin/sh -c "), "{command}");
+        let bin = self.guest.path().join("bin");
+        let home = self.guest.path().join("home");
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &command.replace("/usr/bin/sudo", &bin.join("sudo").display().to_string())])
+            .current_dir(&home)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .unwrap();
         Ok(BotComputerGuestCommandResult {
-            exit_code: Some(0),
-            stdout: "ok\n".to_owned(),
-            stderr: String::new(),
+            exit_code: output.status.code(),
+            stdout: String::from_utf8(output.stdout).unwrap(),
+            stderr: String::from_utf8(output.stderr).unwrap(),
             timed_out: false,
             truncated: false,
         })
@@ -134,7 +169,8 @@ impl ShellHostPort for FakeAcceptanceHost {
 #[tokio::test]
 async fn acceptance_calls_work_against_real_computer_tools() {
     let control = BotComputerControlRegistry::new();
-    let host = Arc::new(FakeAcceptanceHost { control: control.clone(), took_over: AtomicBool::new(false) });
+    let host =
+        Arc::new(FakeAcceptanceHost { control: control.clone(), took_over: AtomicBool::new(false), guest: guest() });
     let state = BotComputerToolState::new(&control);
     let computer = BotComputerTool::new(
         "bot-1",
@@ -148,7 +184,7 @@ async fn acceptance_calls_work_against_real_computer_tools() {
     let shell = BotComputerShellTool::new(
         "bot-1",
         "Bot",
-        host,
+        host.clone(),
         control.clone(),
         ShellTurnOptions { routine: false, unattended: None, unattended_wait_ms: None, give_back_budget: None },
     );
@@ -185,9 +221,10 @@ async fn acceptance_calls_work_against_real_computer_tools() {
     let c4 = script.next_call(None, true, true, Some(&json!({"imageMime": r3.image_mime}))).unwrap();
     assert_eq!(c4["tool"], "computer_shell");
     let r4 = shell.execute(c4["params"]["command"].as_str().unwrap(), None).await.unwrap();
-    assert!(!r4.is_error);
-    assert_eq!(r4.text, "ok");
+    assert!(!r4.is_error, "text: {}", r4.text);
+    assert_eq!(r4.text, "user:aiden-bot\nLinux aarch64\nacct_001");
 
     let done = script.next_call(None, true, true, Some(&json!({"text": r4.text}))).unwrap();
     assert_eq!(done["type"], "done");
+    script.verify_shared_file(&host.guest.path().join("home/Shared")).unwrap();
 }

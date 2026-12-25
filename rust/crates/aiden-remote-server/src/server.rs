@@ -31,6 +31,11 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a stop waits for open responses.
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a saved port may stay taken before it counts as another program's: a child process that
+/// starts just as this computer's own listener closes keeps the port for a few milliseconds.
+pub const SAVED_PORT_WAIT: Duration = Duration::from_secs(1);
+/// The pause between two tries for such a port.
+const PORT_RETRY: Duration = Duration::from_millis(10);
 /// The pause after a failed `accept()` before the loop tries again.
 const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
 
@@ -52,6 +57,8 @@ pub struct ListenerOptions {
     pub port: u16,
     /// Bind mode.
     pub bind: BindMode,
+    /// How long to keep trying a port that is taken.
+    pub port_wait: Duration,
     /// The TLS configuration (`aiden_remote_tls::server_config`), read at every handshake so a
     /// renewed leaf is served without restarting the listener.
     pub tls: TlsConfigCell,
@@ -88,6 +95,7 @@ impl ListenerOptions {
         Self {
             port,
             bind: BindMode::Wildcard,
+            port_wait: Duration::ZERO,
             tls: TlsConfigCell::new(tls),
             max_connections: MAX_CONNECTIONS,
             request_timeout: REQUEST_TIMEOUT,
@@ -152,7 +160,16 @@ async fn bind_one(options: &ListenerOptions, addr: SocketAddr) -> std::io::Resul
     if let Some(error) = options.bind_refusal.as_ref().and_then(|refuse| refuse(addr)) {
         return Err(error);
     }
-    TcpListener::bind(addr).await
+    let mut tries_left = options.port_wait.as_millis() / PORT_RETRY.as_millis();
+    loop {
+        match TcpListener::bind(addr).await {
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse && tries_left > 0 => {
+                tries_left -= 1;
+                tokio::time::sleep(PORT_RETRY).await;
+            }
+            bound => return bound,
+        }
+    }
 }
 
 /// `EAFNOSUPPORT` (47 on macOS and the BSDs, 97 on Linux, 10047 on Windows) or `EADDRNOTAVAIL`.

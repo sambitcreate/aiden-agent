@@ -21,6 +21,7 @@ use aiden_remote_host::streams::StreamService;
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_server::access::{BonjourInput, BonjourPublisher, NoTailscale};
 use aiden_remote_server::chats::TurnRunner;
+use aiden_remote_server::push::PushSender;
 use aiden_remote_server::server::BindMode;
 use aiden_server::daemon_turns::DaemonChats;
 use aiden_server::serve_hosts::{CliAppsCommandOutput, CliBackgroundSubagents, cli_workspace_upsert};
@@ -248,6 +249,16 @@ pub async fn start_host(
     no_remote: bool,
     analytics_env: EnvSnapshot,
 ) -> (TestServeHost, Option<Client>) {
+    start_host_alerting(fixture, no_remote, analytics_env, None).await
+}
+
+/// [`start_host`], sending phone alerts through `push_sender`.
+pub async fn start_host_alerting(
+    fixture: &ServeFixture,
+    no_remote: bool,
+    analytics_env: EnvSnapshot,
+    push_sender: Option<Arc<dyn PushSender>>,
+) -> (TestServeHost, Option<Client>) {
     let logs = Arc::clone(&fixture.logs);
     let env = analytics_env
         .with("HOME", fixture.home.to_string_lossy().as_ref())
@@ -264,6 +275,7 @@ pub async fn start_host(
         bind_mode: Some(BindMode::Loopback),
         mcp_port: Some(0),
         state_deps: Some(Arc::new(FastDigest(AtomicU64::new(1)))),
+        push_sender,
         start_analytics: true,
         ..ServeOptions::default()
     };

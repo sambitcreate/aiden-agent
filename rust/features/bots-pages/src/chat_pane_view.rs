@@ -20,6 +20,7 @@ use crate::chat_pane::{
 use crate::chat_pause::BotSessionState;
 use crate::remote_bot_session::{BotPendingAccessRequest, BotPlanView, RemoteBotHandoff};
 use crate::routine_change_card::{routine_change_card, suggestion_words};
+use crate::shared_computers::{held_change_lines, held_title, opens_on_computer, widens_reason};
 use crate::transcript_rows::BotTranscriptRow;
 use crate::turns::BotSkippedRoutineEntry;
 
@@ -455,6 +456,8 @@ fn handoff_card<S: 'static>(
     };
     let on_bot_screen = handoff.kind == "action" && handoff.target.is_some();
     let on_computer = sign_in && handoff.target.as_deref() == Some("computer");
+    let shared =
+        (handoff.target.as_deref() == Some("computer")).then(|| state.computers.shared(&state.bot_id)).flatten();
     let opens = if sign_in {
         handoff.open_url.is_some()
     } else if on_bot_screen {
@@ -559,14 +562,7 @@ fn handoff_card<S: 'static>(
             children.push(text(format!("Opens {host}"), t.small, p.text3));
         }
         if on_bot_screen && handoff.target.as_deref() == Some("computer") {
-            children.push(text(
-                format!(
-                    "Opens on {}’s own computer, with you in control. {} waits until you answer.",
-                    state.bot_name, state.bot_name
-                ),
-                t.small,
-                p.text3,
-            ));
+            children.push(text(opens_on_computer(&state.bot_name, shared.as_ref(), false), t.small, p.text3));
         } else if on_bot_screen && !sign_in && handoff.target.as_deref() == Some("browser") {
             let at_host = host.as_ref().map(|h| format!(" at {h}")).unwrap_or_default();
             children.push(text(
@@ -585,13 +581,16 @@ fn handoff_card<S: 'static>(
         if sign_in {
             children.push(text(
                 if on_computer {
-                    format!("Opens on {}’s own computer, with you in control. {} waits until you answer, and never sees your password.", state.bot_name, state.bot_name)
+                    opens_on_computer(&state.bot_name, shared.as_ref(), true)
                 } else {
                     format!("Opens in {}’s own browser. {} never sees your password.", state.bot_name, state.bot_name)
                 },
                 t.small,
                 p.text3,
             ));
+        }
+        if let Some(shared) = &shared {
+            children.push(text(shared.disclosure(), t.small, p.text3));
         }
     }
     children.push(row().gap(8.0).children(actions));
@@ -2681,19 +2680,24 @@ fn held_settings_card<S: 'static>(
     let sending = state.card_busy(&card);
     let busy = sending.is_some();
     let fields = string_list(change, "fields");
-    let title =
-        if fields.iter().any(|field| field == "instructions") { "Update instructions?" } else { "Update settings?" };
+    let title = held_title(&fields);
     let reason = match json_str(change, "heldReason").as_deref() {
         Some("outside_content") => format!(
             "{name} asked to change its settings after this chat read content from outside it, like a web page or an app's data."
         ),
-        Some("widens") => format!("{name} asked to reach out to you more on its own."),
+        Some("widens") => widens_reason(name, &fields),
         _ => format!("{name} asked to change its settings in a run you didn't start."),
     };
     let mut children = vec![text(title.to_owned(), t.strong, p.text), text(reason, t.small, p.text2)];
-    let other: Vec<String> = string_list(change, "lines").into_iter().filter(|line| line != "Instructions").collect();
-    if !other.is_empty() {
-        children.push(text(other.join(" · "), t.small, p.text2));
+    let held = held_change_lines(change, &state.bot_id, state.computers.known(), &state.computers.bot_names);
+    if !held.lines.is_empty() {
+        children.push(text(held.lines.join(" · "), t.small, p.text2));
+    }
+    if held.waiting {
+        children.push(text("Loading computer details…".to_owned(), t.small, p.text2).role("status"));
+    }
+    if let Some(warning) = held.shared_warning {
+        children.push(text(warning, t.small, p.text2));
     }
     let instructions = json_str(change, "instructions");
     if let Some(proposed) = &instructions {
@@ -2726,8 +2730,17 @@ fn held_settings_card<S: 'static>(
         ));
     }
     let apply = if sending == Some("apply") { "Applying…" } else { "Apply" };
-    actions =
-        actions.child(card_button("bcp-held-apply".to_owned(), apply, Variant::Accent, busy, &card, "apply", cb, p, t));
+    actions = actions.child(card_button(
+        "bcp-held-apply".to_owned(),
+        apply,
+        Variant::Accent,
+        busy || held.waiting,
+        &card,
+        "apply",
+        cb,
+        p,
+        t,
+    ));
     children.push(actions);
     card_group("bcp-held-settings", title, children, p, t)
 }

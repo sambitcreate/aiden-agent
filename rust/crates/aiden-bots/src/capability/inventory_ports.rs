@@ -404,7 +404,7 @@ fn ordinary_inventory(
         (
             "computer",
             "Bot computer",
-            "Use its own computer, a macOS virtual machine apart from your Mac that you can watch and take over. Give it one in its profile.",
+            "Use a computer, a Linux virtual machine apart from your Mac (shared with other Bots or its own) that you can watch and take over. Give it one in its profile.",
             bot_computers_ready,
         ),
         (

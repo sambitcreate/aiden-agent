@@ -1399,13 +1399,6 @@ impl SettingsHost for App {
     fn bot_computers_status(&self) -> Option<Result<aiden_bot_computers::shared::BotComputersStatus, String>> {
         let live = self.services.bot_computers.status_snapshot();
         if let Some(Ok(status)) = live {
-            let waiting = matches!(
-                status.setup,
-                aiden_bot_computers::shared::BotComputerSetupState::BuildingBase { permissions: Some(_), .. }
-            );
-            if !waiting {
-                self.services.bot_computers.forget_base_screen();
-            }
             return Some(Ok(status));
         }
         if let Some(retried) = self.settings_ui.bot_computers.retried_status.clone() {
@@ -1425,42 +1418,6 @@ impl SettingsHost for App {
 
     fn bot_computers_update_base(&mut self) -> Result<(), String> {
         self.services.bot_computers.update_base()
-    }
-
-    fn bot_computers_set_up_element_control(&mut self) -> Result<(), String> {
-        self.services.bot_computers.set_up_element_control()
-    }
-
-    fn bot_computers_check_permissions(&mut self) -> Result<(), String> {
-        self.services.bot_computers.check_permissions()
-    }
-
-    fn bot_computers_skip_permissions(&mut self) -> Result<(), String> {
-        self.services.bot_computers.skip_permissions()
-    }
-
-    fn bot_computers_retry_base_screen(&mut self) -> Result<(), String> {
-        self.services.bot_computers.forget_base_screen();
-        self.sync();
-        Ok(())
-    }
-
-    fn bot_computers_base_screen(
-        &self,
-        look: &aiden_feature_settings::Look,
-    ) -> aiden_feature_settings::bot_computers::BotComputersBaseScreen {
-        use aiden_feature_settings::bot_computers::BotComputersBaseScreen;
-
-        use crate::bot_computers::BaseScreenLoan;
-        match self.services.bot_computers.base_screen() {
-            BaseScreenLoan::Idle | BaseScreenLoan::Asking => BotComputersBaseScreen::Connecting,
-            BaseScreenLoan::Lent { host_id, device_id } => BotComputersBaseScreen::Live {
-                surface: self.services.bot_computers.base_screen_surface(&host_id, &device_id, look),
-                host_id,
-                device_id,
-            },
-            BaseScreenLoan::Refused(error) => BotComputersBaseScreen::Error(error),
-        }
     }
 
     fn bot_computers_retry_status(&mut self) {
@@ -1488,9 +1445,13 @@ impl SettingsHost for App {
         self.services.bot_computers.update_settings(patch)
     }
 
-    fn bot_computers_remove_everything(&mut self) -> Result<(), String> {
+    fn bot_computers_change(&mut self, change: aiden_feature_settings::bot_computers::BotComputersChange) {
         self.settings_ui.bot_computers.retried_status = None;
-        self.services.bot_computers.remove_everything()
+        self.services.bot_computers.change(change);
+    }
+
+    fn bot_computers_bot_names(&self) -> std::collections::BTreeMap<String, String> {
+        crate::bots::computers::bot_names(self)
     }
 
     fn bot_bubbles_float_over_apps_available(&self) -> bool {
