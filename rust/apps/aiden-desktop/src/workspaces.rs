@@ -243,6 +243,21 @@ pub fn set_active_draft_workspace(s: &mut App, workspace_id: &str) {
     s.sync_current_draft(Some(workspace_id));
 }
 
+impl App {
+    /// Moves the draft to workspace `id` and remembers it as the last one used. What a person picks
+    /// comes through `ComposerHost::select_workspace`, which open work can hold back.
+    pub fn enter_workspace(&mut self, id: &str) {
+        set_active_draft_workspace(self, id);
+        if !self.workspaces.iter().any(|w| w.id == id && w.no_workspace) {
+            let patch = aiden_json::json!({ "lastWorkspaceId": id });
+            if self.services.settings.set(&patch).is_ok() {
+                self.reload_settings();
+            }
+        }
+        self.sync();
+    }
+}
+
 /// Switches the active draft to the `Chats` group's `No workspace` home (without persisting
 /// `lastWorkspaceId`, matching TS `chooseNoWorkspace`).
 pub fn choose_no_workspace(s: &mut App) {

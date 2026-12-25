@@ -144,9 +144,10 @@ pub fn run() -> i32 {
             match loop_rx.try_recv() {
                 Ok(LoopEvent::Request(req)) => {
                     let (outcome, keep_running) = manager.handle_rpc(&req.method, req.params);
-                    // NOTE O-browser14: a load's reply waits for the load; other commands go on.
-                    if let Some(load) = manager.take_deferred() {
-                        manager.defer(req.id, load);
+                    // NOTE O-browser14: a load's reply waits for the load, a DevTools command's for the
+                    // command; other requests go on.
+                    if let Some(waits_for) = manager.take_deferred() {
+                        manager.defer(req.id, waits_for);
                         manager.start_queued_loads();
                         continue;
                     }
@@ -205,8 +206,8 @@ pub fn run() -> i32 {
                 match ev {
                     LoopEvent::Request(req) => {
                         let (outcome, keep_running) = manager.handle_rpc(&req.method, req.params);
-                        if let Some(load) = manager.take_deferred() {
-                            manager.defer(req.id, load);
+                        if let Some(waits_for) = manager.take_deferred() {
+                            manager.defer(req.id, waits_for);
                             manager.start_queued_loads();
                             continue;
                         }
