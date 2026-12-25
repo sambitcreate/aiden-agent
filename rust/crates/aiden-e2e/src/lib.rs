@@ -308,6 +308,8 @@ pub fn pause(duration: Duration) {
 #[must_use = "the range is only held while the guard lives"]
 pub fn hold_remote_port_range() -> std::sync::MutexGuard<'static, ()> {
     static RANGE: Mutex<()> = Mutex::new(());
+    // The holder of the range may be about to launch, which waits for the seams.
+    assert!(!HOLDS_PROCESS_SEAMS.get(), "take the port range before the process seams");
     RANGE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

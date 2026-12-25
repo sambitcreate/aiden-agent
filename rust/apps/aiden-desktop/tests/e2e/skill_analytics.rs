@@ -87,8 +87,8 @@ fn a_desktop_skill_turn_reports_skill_used_with_only_its_source() {
 /// paired phone runs here counts once, as one from the composer does.
 #[test]
 fn a_phones_skill_turn_is_counted_once() {
-    let _seams = aiden_e2e::hold_process_seams();
     let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let _seams = aiden_e2e::hold_process_seams();
     let options = Options::default()
         .with_workspace("Aiden E2E workspace")
         .with_env("AIDEN_ANALYTICS_DEBUG", "1")
