@@ -11,6 +11,7 @@ use aiden_agent_core::tool::{AgentTool, AgentToolResult, ToolFailure, ToolUpdate
 use aiden_bot_computers::bounded_process::CancelToken;
 use aiden_bot_computers::computer_shell_tool::{
     BOT_COMPUTER_SHELL_TOOL_DESCRIPTION, BotComputerShellTool, ShellHostPort, ShellTurnOptions,
+    bot_computer_shell_parameters_schema,
 };
 use aiden_bot_computers::computer_tool::{
     BotComputerTool, BotComputerToolState, BotComputerToolTurn, ComputerToolHostPort, ScreenOpenError,
@@ -19,6 +20,7 @@ use aiden_bot_computers::computer_tool::{
 use aiden_bot_computers::control::{
     BOT_COMPUTER_UNATTENDED_WAIT_MS, BotComputerControlRegistry, BotComputerGiveBackBudget, SharedGiveBackBudget,
 };
+use aiden_bot_computers::lease::ComputerLease;
 use aiden_bot_computers::shared::BotComputerPointer;
 use aiden_bot_computers::types::{
     BotComputerConnection, BotComputerError, BotComputerGuestCommandResult, BotComputerScreen, BotComputerStartReason,
@@ -76,6 +78,13 @@ fn computer_result_to_agent(result: aiden_bot_computers::computer_tool::Computer
 #[async_trait::async_trait]
 pub trait BotComputerHostServices: Send + Sync {
     async fn computer(&self, bot_id: &str) -> BotResult<Option<BotComputerStatus>>;
+    /// Waits for the Bot's turn on a computer it may share. `None` when turns aren't taken.
+    async fn acquire_lease(
+        &self,
+        bot_id: &str,
+        cancel: Option<CancelToken>,
+        on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
+    ) -> Result<Option<ComputerLease>, BotComputerError>;
     async fn ensure_running(
         &self,
         bot_id: &str,
@@ -123,6 +132,14 @@ struct CompositeToolHost {
 
 #[async_trait::async_trait]
 impl ComputerToolHostPort for CompositeToolHost {
+    async fn acquire_lease(
+        &self,
+        bot_id: &str,
+        cancel: Option<CancelToken>,
+        on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
+    ) -> Result<Option<ComputerLease>, BotComputerError> {
+        self.host.acquire_lease(bot_id, cancel, on_progress).await
+    }
     async fn ensure_running(
         &self,
         bot_id: &str,
@@ -163,6 +180,14 @@ struct CompositeShellHost {
 
 #[async_trait::async_trait]
 impl ShellHostPort for CompositeShellHost {
+    async fn acquire_lease(
+        &self,
+        bot_id: &str,
+        cancel: Option<CancelToken>,
+        on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
+    ) -> Result<Option<ComputerLease>, BotComputerError> {
+        self.host.acquire_lease(bot_id, cancel, on_progress).await
+    }
     async fn ensure_running(
         &self,
         bot_id: &str,
@@ -170,6 +195,15 @@ impl ShellHostPort for CompositeShellHost {
         cancel: Option<CancelToken>,
     ) -> Result<BotComputerConnection, BotComputerError> {
         self.host.ensure_running(bot_id, reason, cancel, None).await
+    }
+    async fn ensure_running_with_progress(
+        &self,
+        bot_id: &str,
+        reason: BotComputerStartReason,
+        cancel: Option<CancelToken>,
+        on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
+    ) -> Result<BotComputerConnection, BotComputerError> {
+        self.host.ensure_running(bot_id, reason, cancel, on_progress).await
     }
     async fn run_guest_command(
         &self,
@@ -295,7 +329,8 @@ impl RunContext {
                 give_back_budget: None,
             },
         )
-        .with_give_back_budget(shell_budget);
+        .with_give_back_budget(shell_budget)
+        .with_tool_state(Arc::clone(&self.state));
         let shell_adapter: Arc<dyn AgentTool> = Arc::new(ShellExec { tool: Arc::new(shell) });
         let turn = Arc::new(BuiltTurn { computer, shell: shell_adapter });
         built.by_kind.insert((routine, unattended_extra), Arc::clone(&turn));
@@ -365,17 +400,8 @@ impl AgentTool for ShellExec {
         BOT_COMPUTER_SHELL_TOOL_DESCRIPTION
     }
     fn parameters(&self) -> &aiden_json::Value {
-        static PARAMS: std::sync::LazyLock<aiden_json::Value> = std::sync::LazyLock::new(|| {
-            to_aiden(&json!({
-                "type": "object",
-                "properties": {
-                    "command": { "type": "string", "minLength": 1, "maxLength": 8000 },
-                    "description": { "type": "string", "minLength": 1, "maxLength": 200 },
-                },
-                "required": ["command", "description"],
-                "additionalProperties": false,
-            }))
-        });
+        static PARAMS: std::sync::LazyLock<aiden_json::Value> =
+            std::sync::LazyLock::new(|| to_aiden(&bot_computer_shell_parameters_schema()));
         &PARAMS
     }
     async fn execute(
@@ -565,15 +591,7 @@ pub async fn bot_computer_candidates(
         });
     }
     let description = BOT_COMPUTER_SHELL_TOOL_DESCRIPTION.to_owned();
-    let parameters = to_aiden(&json!({
-        "type": "object",
-        "properties": {
-            "command": { "type": "string", "minLength": 1, "maxLength": 8000 },
-            "description": { "type": "string", "minLength": 1, "maxLength": 200 },
-        },
-        "required": ["command", "description"],
-        "additionalProperties": false,
-    }));
+    let parameters = to_aiden(&bot_computer_shell_parameters_schema());
     let bound_context = Arc::clone(&context);
     let offered_context = Arc::clone(&context);
     let declaration: Arc<dyn AgentTool> = Arc::new(DeclaredTool {

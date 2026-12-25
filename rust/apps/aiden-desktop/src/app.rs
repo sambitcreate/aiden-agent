@@ -1767,6 +1767,7 @@ impl App {
                 &app.services.bots.runtime,
                 Some(Arc::clone(&app.services.limits.spending)),
                 Some(app.services.remote.attachment_store()),
+                &app.services.remote.operations().open_or_refuse(),
             ));
         }
         app.terminal.restore_height(&app.paths.user_data, app.viewport().1);
@@ -1979,6 +1980,12 @@ impl App {
                     .remote
                     .bots_host()
                     .map(|bots| crate::bots::remote_lists::RemoteBotFeed::new(&s.bots.runtime, bots)),
+                push_sender: s.remote.push_sender(&self.env.env_snapshot),
+                bot_push: s.bots.capabilities.bots.then(|| crate::remote_api::push::BotPushSources {
+                    bots: Arc::clone(&s.bots.runtime.bot_store),
+                    handoffs: Arc::clone(&s.bots.runtime.handoffs),
+                    sink: s.bots.runtime.services.push_sink.clone(),
+                }),
                 chats: s.chats.clone(),
                 providers: s.providers.clone(),
                 stores: s.stores.clone(),
@@ -2016,6 +2023,8 @@ impl App {
                 todo_snapshots: s.todo_snapshots.clone(),
                 owed_runs: s.owed_runs.clone(),
                 attachments: s.remote.attachment_store(),
+                operations: s.remote.operations(),
+                spending: Arc::clone(&s.limits.spending),
             }));
         remote_runtime.set_provider_services(s.provider_services.clone());
         // NOTE D-remote-d: `/server/keep-awake` reads and applies this window's controller.
@@ -4364,7 +4373,12 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     changed |= crate::live::poll(s, tx);
     // NOTE Review-H1-devices-2: finished simulator work and device state changes.
     changed |= crate::devices::poll(s, tx);
-    changed |= s.services.bot_computers.poll();
+    let computers_changed = s.services.bot_computers.poll();
+    changed |= computers_changed;
+    changed |= crate::bots::computers::poll(s, computers_changed, tx);
+    while let Some(result) = s.services.bot_computers.take_finished() {
+        aiden_feature_settings::bot_computers::change_finished(s, result, tx);
+    }
     // NOTE G-browser2: pump live CEF BGRA frames into per-tab Rune NativeSurfaces.
     // NOTE O-browser3: plus engine tab_update events and a ~30 fps wake while the sidecar runs.
     changed |= s.browser_live_tick(tx);

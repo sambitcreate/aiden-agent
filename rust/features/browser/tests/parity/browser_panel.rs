@@ -21,6 +21,8 @@ struct PanelHarness {
     docked: usize,
     /// The Environment sidebar shows the Browser tab (floating cases).
     sidebar: bool,
+    /// The live page, once it has painted.
+    surface: Option<rune::NativeSurface>,
 }
 
 impl BrowserHost for PanelHarness {
@@ -37,8 +39,19 @@ impl BrowserHost for PanelHarness {
         let applied = aiden_theme::apply(&AppearanceConfig::default(), SystemAppearance::default());
         (Pal::new(&applied), Type::of(&applied), true)
     }
-    fn on_browser_command(&mut self, command: BrowserPanelCommand, _tx: &mut Tx) {
+    /// Like the app: Escape from the page ends annotating, any other key goes on to the page.
+    fn on_browser_command(&mut self, command: BrowserPanelCommand, tx: &mut Tx) {
+        if let BrowserPanelCommand::Key { key, .. } = &command {
+            if key == "Escape" {
+                self.ui.annotation_picking = None;
+            } else {
+                tx.live_only();
+            }
+        }
         self.commands.push(command);
+    }
+    fn browser_surface(&self, _tab_id: &str) -> Option<&rune::NativeSurface> {
+        self.surface.as_ref()
     }
     fn on_browser_command_sync(&mut self, command: BrowserPanelCommand) {
         self.commands.push(command);
@@ -107,7 +120,7 @@ fn with_tab() -> PanelHarness {
     state.tabs = vec![tab.clone()];
     let mut ui = BrowserUiState::default();
     ui.sync_viewport_fields(Some(&tab));
-    PanelHarness { state: Some(state), ui, commands: Vec::new(), docked: 0, sidebar: false }
+    PanelHarness { state: Some(state), ui, commands: Vec::new(), docked: 0, sidebar: false, surface: None }
 }
 
 /// ts: device controls expose all reference presets, dimensions, aspect lock and rotation
@@ -186,7 +199,14 @@ fn checkbox_checked(h: &Harness<PanelHarness>, name: &str) -> bool {
 #[test]
 fn a_failed_first_browser_state_read_replaces_the_endless_spinner_with_try_again() {
     let loading = Harness::mount(
-        PanelHarness { state: None, ui: BrowserUiState::default(), commands: Vec::new(), docked: 0, sidebar: false },
+        PanelHarness {
+            state: None,
+            ui: BrowserUiState::default(),
+            commands: Vec::new(),
+            docked: 0,
+            sidebar: false,
+            surface: None,
+        },
         panel_view,
         (900.0, 700.0),
         false,
@@ -197,7 +217,7 @@ fn a_failed_first_browser_state_read_replaces_the_endless_spinner_with_try_again
     let failed_ui =
         BrowserUiState { error: Some("Browser state is unavailable.".to_owned()), ..BrowserUiState::default() };
     let mut failed = Harness::mount(
-        PanelHarness { state: None, ui: failed_ui, commands: Vec::new(), docked: 0, sidebar: false },
+        PanelHarness { state: None, ui: failed_ui, commands: Vec::new(), docked: 0, sidebar: false, surface: None },
         panel_view,
         (900.0, 700.0),
         false,
@@ -426,4 +446,22 @@ fn annotation_keeps_selected_text_and_offers_keyboard_accessible_element_selecti
     ] {
         assert!(h.by_name(label).is_some(), "{label}");
     }
+}
+
+/// A key pressed in the page that the host takes for itself redraws the panel with that press. Rune's
+/// own check for a missed redraw is off, as it is in a shipped build: it would hide one.
+#[test]
+fn a_page_key_the_host_takes_redraws_the_panel() {
+    let mut host = with_tab();
+    host.surface = Some(rune::NativeSurface::new());
+    host.ui.annotation_picking = Some("tab".to_owned());
+    let mut h = Harness::mount(host, panel_view, (900.0, 700.0), false);
+    h.rt.check_live_only(false);
+    h.settle();
+    assert!(h.by_role("button", "Cancel annotation").is_some());
+
+    h.focus(aiden_feature_browser::BROWSER_VIEWPORT_SLOT_KEY);
+    h.press("Escape");
+    assert_eq!(h.state().ui.annotation_picking, None, "the host took the key");
+    assert!(h.by_role("button", "Annotate").is_some(), "the toolbar shows it");
 }

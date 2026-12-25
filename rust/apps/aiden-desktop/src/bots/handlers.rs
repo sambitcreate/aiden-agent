@@ -12,9 +12,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use aiden_bot_computers::handlers::{BotComputerHandlers, BotExistsLookup, StatusBroadcaster};
-use aiden_bot_computers::types::{
-    BotComputerConnection, BotComputerError, BotComputerGuestCommandResult, BotComputerStartReason, BotComputerStatus,
-};
 use aiden_bot_handlers::BotHandlers;
 use aiden_bot_handlers::bot_access_requests::{BotAccessRequestAnswerResponse, BotAccessRequestHandlerPort};
 use aiden_bot_handlers::bot_browser::BotBrowserHandlerPort;
@@ -38,9 +35,6 @@ use aiden_bot_runtime::bot_access_requests::{
     BotAccessAnswerOutcome, BotAccessAuthorizationReceipt, BotAccessAuthorize, BotAccessRequestPrompt,
 };
 use aiden_bot_runtime::bot_approvals::AssertCurrent;
-use aiden_bot_runtime::bot_computer_handoff::{
-    BotComputerHandoffDeps, BotComputerHandoffHost, BotComputerHandoffOpener, create_bot_computer_handoff_opener,
-};
 use aiden_bot_runtime::bot_handoff_open::{BotHandoffOpenFrom, BotHandoffOpeners, open_bot_handoff};
 use aiden_bot_runtime::bot_run_access::{BotRunAccessGrant, RunAccessIdentity, RunAccessOwner};
 use aiden_bot_runtime::contracts::{BOT_RUN_ACCESS_MAX_AGE_MS, BotAccessAuthorization, BotAccessChoice};
@@ -140,68 +134,15 @@ impl BotFileHandlerPort for DesktopBotFilePort {
     }
 }
 
-type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
-
-/// The Bot's own computer, for a card that names it.
-struct DesktopComputerHandoffHost(aiden_bot_computers::host::BotComputerHostService);
-
-impl BotComputerHandoffHost for DesktopComputerHandoffHost {
-    fn computer(&self, bot_id: &str) -> BoxFuture<'static, Option<BotComputerStatus>> {
-        let (host, bot_id) = (self.0.clone(), bot_id.to_owned());
-        Box::pin(async move { host.computer(&bot_id).await })
-    }
-
-    fn ensure_running(
-        &self,
-        bot_id: &str,
-        reason: BotComputerStartReason,
-    ) -> BoxFuture<'static, Result<BotComputerConnection, BotComputerError>> {
-        let (host, bot_id) = (self.0.clone(), bot_id.to_owned());
-        Box::pin(async move { host.ensure_running(&bot_id, reason, None).await })
-    }
-
-    fn run_guest_command(
-        &self,
-        bot_id: &str,
-        command: &str,
-        timeout_ms: u64,
-        max_output_bytes: usize,
-    ) -> BoxFuture<'static, Result<BotComputerGuestCommandResult, BotComputerError>> {
-        let (host, bot_id, command) = (self.0.clone(), bot_id.to_owned(), command.to_owned());
-        Box::pin(async move { host.run_guest_command(&bot_id, &command, timeout_ms, max_output_bytes, None).await })
-    }
-}
-
 /// Opens a waiting card where it belongs (`bot-handoff-open-main.ts`).
 struct DesktopBotHandoffOpenPort {
     runtime: Arc<DesktopBotRuntime>,
     opener: Arc<OnceLock<Arc<dyn aiden_core::Opener>>>,
-    /// Kept between cards: it remembers whose screen it took over, to give it back.
-    computer: OnceLock<BotComputerHandoffOpener>,
 }
 
 impl DesktopBotHandoffOpenPort {
     fn new(runtime: Arc<DesktopBotRuntime>, opener: Arc<OnceLock<Arc<dyn aiden_core::Opener>>>) -> Self {
-        Self { runtime, opener, computer: OnceLock::new() }
-    }
-
-    fn computer_opener(&self) -> Option<BotComputerHandoffOpener> {
-        let computers = &self.runtime.bot_computers;
-        if !computers.supported() {
-            return None;
-        }
-        let opener = self.computer.get_or_init(|| {
-            create_bot_computer_handoff_opener(BotComputerHandoffDeps {
-                host: Arc::new(DesktopComputerHandoffHost(computers.host())),
-                control: computers.tool_services().control,
-                handoffs: (*self.runtime.handoffs).clone(),
-                enabled: true,
-                on_error: Some(Arc::new(|error| {
-                    eprintln!("[bots] A sign-in couldn't open on the Bot's computer: {error}");
-                })),
-            })
-        });
-        Some(Arc::clone(opener))
+        Self { runtime, opener }
     }
 }
 
@@ -240,7 +181,7 @@ impl BotHandoffOpenPort for DesktopBotHandoffOpenPort {
             let hold = hold.to_owned();
             Box::pin(async move { opener(b_id, w_id, url, hold, None).await })
         }));
-        if let Some(computer) = self.computer_opener() {
+        if let Some(computer) = self.runtime.computer_handoff_opener() {
             openers.bot_computer = Some(Arc::new(move |b_id: &str, w_id: &str, url: Option<&str>| {
                 computer(b_id.to_owned(), w_id.to_owned(), url.map(str::to_owned))
             }));
@@ -1714,10 +1655,15 @@ mod tests {
             BotComputerSshEndpoint, BotComputerStartReason, BotComputerStatus, BotComputerTakeOverSource,
             BotComputerVncEndpoint,
         };
+        use aiden_bot_runtime::bot_computer_handoff::{
+            BotComputerHandoffDeps, BotComputerHandoffHost, create_bot_computer_handoff_opener,
+        };
         use aiden_bot_runtime::bot_handoffs::BotHandoffRequest;
         use aiden_bot_runtime::contracts::{BotHandoffKind, BotHandoffSource, BotHandoffTarget, HandoffOpenUrl};
         use aiden_core::OpenRequest;
         use std::sync::Mutex;
+
+        type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
         struct FakeComputerHost {
             started: Mutex<Vec<(String, BotComputerStartReason)>>,
@@ -1729,14 +1675,20 @@ mod tests {
                 let bot_id = bot_id.to_owned();
                 Box::pin(async move {
                     Some(BotComputerStatus {
+                        // Nothing assigned this Bot a computer, so control goes by the Bot's id.
+                        computer_id: bot_id.clone(),
                         bot_id,
                         vm_name: "aiden-bot-test".to_owned(),
+                        computer_name: "Research".to_owned(),
+                        shared: false,
                         state: BotComputerRunState::Stopped,
                         base_build: "v1".to_owned(),
                         outdated: false,
                         last_used_at: None,
                         controller: BotComputerController::Bot,
                         activity: None,
+                        active_bot_id: None,
+                        queue_position: None,
                     })
                 })
             }

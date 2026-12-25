@@ -18,39 +18,39 @@ use std::time::Duration;
 
 use aiden_agent_core::{
     AgentError, AgentMessage, AgentTool, AssistantEventStream, CancelSignal, SpecTool, StreamFn, StreamRequest,
-    ToolUpdates, convert_to_llm, tool_declaration,
+    ToolUpdates, convert_to_llm, tool_declaration, truncated_tool_call_text,
 };
 use aiden_agent_runtime::journal::JournalSession;
 use aiden_agent_runtime::session::{EntryKind, SessionPort};
+use aiden_agent_runtime::side_call_prefix::{SideCallPrefix, SideCallReplayOptions, side_call_model_key};
 use aiden_approvals::coordinator::{
     AbortSignal as ApprovalAbortSignal, ApprovalOutcome, ApprovalRequest, ToolApprovalCoordinator, ToolApprovalPrompt,
 };
 use aiden_approvals::text::utf16_len;
 use aiden_chat_orchestration::admission::{ChatTurnAdmission, ChatTurnAdmissionOptions, ChatTurnLease};
 use aiden_chat_orchestration::host_runs::{HostRunOrigin, HostRunPromptResolution, HostRunRegistry, HostRunSummary};
-use aiden_chat_orchestration::mcp::{McpManager, load_mcp_servers_from_value};
+use aiden_chat_orchestration::mcp::McpManager;
 use aiden_chat_orchestration::owner::remote_device_document_prefix;
 use aiden_chats::deletion::{ChatDeletionGate, OwnedChatDeletionRelease};
 use aiden_chats::store::{AppendMeta, ChatStore, ChatStoreOptions, NewChat};
-use aiden_compaction::engine::DEFAULT_COMPACTION_SETTINGS;
+use aiden_compaction::engine::{DEFAULT_COMPACTION_SETTINGS, FileOps, Preparation, SummaryRetryPolicy};
 use aiden_core::{Clock, EnvSnapshot, IdSource, RandomIds, SystemClock};
+use aiden_extensions::advisor_shared::AdvisorSelectionV1;
 use aiden_extensions::agents_instructions_notice::{AgentsInstructionNotice, AgentsInstructionScope};
 use aiden_extensions::rpiv_todo::{create_todo_extension_runtime, replay_todo_state_entries};
 use aiden_generation_core::prompt_cache::with_prompt_cache_breakpoints_payload;
 use aiden_generation_core::timeline::GenerationTimelineProjector;
-use aiden_genui_core::aiden_ui::compile::{CompileAumOptions, compile_aum};
-use aiden_genui_core::aiden_ui::fallback_text::FallbackTextOptions;
-use aiden_genui_core::aiden_ui::types::{AIDEN_UI_CATALOG_VERSION, AIDEN_UI_LIMITS, ChatUiVisualV1};
+use aiden_genui_core::aiden_ui::types::ChatUiVisualV1;
 use aiden_hooks::config::tool_call_idempotency_key;
 use aiden_hooks::service::HookService;
 use aiden_hooks::surface::{
-    SurfaceHookTarget, SurfaceHooks, hook_ask_text, hook_block_text, hook_post_tool_additions, hook_stop_continuation,
-    hook_tool_payload,
+    HookLinesReporter, SurfaceHookTarget, SurfaceHooks, hook_ask_text, hook_block_text, hook_post_tool_additions,
+    hook_stop_continuation, hook_tool_payload,
 };
-use aiden_hooks::types::{HookEvent, HookPayload, HookPermissionDecision};
+use aiden_hooks::types::{HookDispatcher, HookEvent, HookPayload, HookPermissionDecision};
 use aiden_hooks::workspace_chat::{
-    MAX_STOP_HOOK_CONTINUATIONS, WorkspaceChatHookTarget, hook_context_message, hook_notice_lines,
-    hook_turn_context_text, workspace_chat_hook_scopes,
+    MAX_STOP_HOOK_CONTINUATIONS, WorkspaceChatHookTarget, hook_context_message, hook_notice_lines, hook_stop_message,
+    workspace_chat_hook_scopes,
 };
 use aiden_json::{Object, Value, json};
 use aiden_limits::persistence::StoreSeams;
@@ -69,8 +69,8 @@ use aiden_pi_ai::prompt_cache_lifetimes::PromptCacheConfig;
 use aiden_pi_ai::transport::{Client, PayloadFn, prepare_with_payload, stream_simple_with_payload};
 use aiden_pi_ai::types::{
     API_ANTHROPIC_MESSAGES, API_GOOGLE_GENERATIVE_AI, API_OPENAI_COMPLETIONS, AssistantMessage, CacheRetention,
-    Content, Context, ImageContent, Message, MessageContent, Model, ModelCost, SimpleStreamOptions, StopReason,
-    SystemMessage, Tool, ToolCall, ToolResultMessage, Usage, UserMessage,
+    Content, Context, Message, MessageContent, Model, ModelCost, SimpleStreamOptions, StopReason, SystemMessage, Tool,
+    ToolCall, ToolResultMessage, Usage, UserMessage,
 };
 use aiden_pi_ai::{AbortHandle, AssistantMessageEvent};
 use aiden_provider_prefs::types::{Provider, ProviderModelMetadata};
@@ -80,7 +80,6 @@ use aiden_providers::pi_remote_catalog::{Credential, oauth_credential};
 use aiden_remote_crypto::{OsRandom, RandomSource, open_aes_gcm, seal_aes_gcm};
 use aiden_remote_host::chats::project_chat;
 use aiden_remote_host::ports::ModelsPort;
-use aiden_remote_host::visuals::{ServerArtifactsOptions, ServerArtifactsTools};
 use aiden_remote_server::catalog::RemoteModels;
 use aiden_shared::redaction::redact_diagnostic_text;
 use aiden_tools::bounded_shell::agent_run_command_env;
@@ -89,7 +88,7 @@ use aiden_tools::coding::{
     is_environment_secret_path, is_protected_agent_config_path, summarize_tool_call,
 };
 use aiden_tools::model_file_policy::{ProtectedPathFinalKind, is_protected_credential_path};
-use aiden_tools::seam::{ToolCall as SpecToolCall, ToolSpec};
+use aiden_tools::seam::{ToolCall as SpecToolCall, ToolContent, ToolSpec};
 use aiden_tools::web::serve_web_search_tool;
 use base64::Engine as _;
 use rustix::fs::{FlockOperation, flock};
@@ -103,21 +102,40 @@ pub use crate::generation_watchdog::{
     WatchdogHold,
 };
 use crate::serve_lifetime::{ServeLease, acquire_lease as acquire_serve_lease};
-use crate::serve_parity::mcp_and_oauth::mcp_files_ready;
 
 mod compaction;
+mod config_value;
+mod connectors;
 mod instructions;
 mod one_shot_turn;
+mod own_tools;
+mod recovery;
 pub(crate) mod stored_keys;
+mod summary;
+mod system_prompt;
+mod turn_prompt;
 
-use compaction::TurnCompaction;
-pub use compaction::{CachedSessionPrefix, CompactionInput, compact_without_memory_facts};
+pub use compaction::CompactionReason;
+use compaction::{TurnCompaction, last_prompt_tokens, message_to_agent, prompt_tokens};
+use config_value::resolve_config_value;
+pub use connectors::shared_cli_mcp_manager;
+use connectors::{ClosingConnectors, OpenConnectors, load_cli_mcp_manager};
 pub use instructions::read_cli_agents_instructions;
 use instructions::read_limited_agents_instructions;
-pub use one_shot_turn::{OneShotTurn, TurnEvent, TurnEventListener};
+pub use one_shot_turn::{OneShotTurn, TurnEvent, TurnEventListener, WrittenCompaction};
+pub use own_tools::{AdvisorQuestion, run_advisor_consultation};
+use own_tools::{OwnToolCall, advisor_declaration};
+pub(crate) use recovery::model_settings_key;
+use recovery::{NextStep, Recovery, RecoverySettings};
+pub use summary::{CachedSessionPrefix, CompactionInput, WrittenSummary, compact_without_memory_facts};
+use system_prompt::workspace_prompt;
+use turn_prompt::{Intake, copied_prompt, turn_prompt};
 
 /// Boxed async future helper.
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Whether a turn may still act: not stopped, and its folder and access as they were.
+type AuthorityCheck<'a> = dyn Fn() -> BoxFut<'static, Result<(), String>> + Send + Sync + 'a;
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1265,11 +1283,13 @@ impl DaemonGenerationRun {
 
     /// Binds the current HTTP stream's `AbortHandle`.
     pub fn set_abort_handle(&self, handle: Option<AbortHandle>) {
-        let already = self.stop_requested();
-        if already && let Some(h) = &handle {
-            h.abort();
+        // Stored first: a stop that lands in between then finds either this handle or its own mark.
+        *lock(&self.abort_handle) = handle.clone();
+        if self.stop_requested()
+            && let Some(handle) = handle
+        {
+            handle.abort();
         }
-        *lock(&self.abort_handle) = handle;
     }
 
     /// Records the first cancellation origin and withdraws authority immediately.
@@ -1301,6 +1321,11 @@ impl DaemonGenerationRun {
     /// Updates persistence state.
     pub fn set_persistence(&self, state: DaemonGenerationPersistence) {
         *lock(&self.persistence) = state;
+    }
+
+    /// Whether the turn is over and its places are free again.
+    fn released(&self) -> bool {
+        self.settled.load(Ordering::SeqCst)
     }
 
     /// Marks physical release complete and wakes every `wait_for_idle` waiter.
@@ -1936,7 +1961,8 @@ pub struct DaemonSettingsManager {
     cache_warming: CacheWarmingMode,
     transport: CodexTransport,
     packages: Vec<String>,
-    keep_recent_tokens: u64,
+    /// The profile's `settings.json`.
+    settings: Option<Value>,
 }
 
 impl DaemonSettingsManager {
@@ -1959,15 +1985,8 @@ impl DaemonSettingsManager {
                 _ => CacheWarmingMode::Idle,
             })
             .unwrap_or(CacheWarmingMode::Idle);
-        let keep_recent_tokens = agent_settings
-            .as_ref()
-            .and_then(|v| v.get("compaction"))
-            .and_then(|c| c.get("keepRecentTokens"))
-            .and_then(Value::as_f64)
-            .map(|n| n as u64)
-            .unwrap_or(20_000);
         let _ = cwd;
-        Self { cache_warming, transport, packages: Vec::new(), keep_recent_tokens }
+        Self { cache_warming, transport, packages: Vec::new(), settings: agent_settings }
     }
 
     /// Effective cache warming mode.
@@ -1985,9 +2004,9 @@ impl DaemonSettingsManager {
         &self.packages
     }
 
-    /// `compaction.keepRecentTokens`.
-    pub fn keep_recent_tokens(&self) -> u64 {
-        self.keep_recent_tokens
+    /// When the profile's turns with `model` compact and retry.
+    fn recovery(&self, model: &Model) -> RecoverySettings {
+        RecoverySettings::read(self.settings.as_ref(), model)
     }
 }
 
@@ -2006,12 +2025,7 @@ pub fn daemon_settings_manager(
     };
     let transport = in_process_codex_transport(Some(base.transport), env);
     // Project `.aiden/settings.json` packages are never loaded (`projectTrusted: false`).
-    DaemonSettingsManager {
-        cache_warming: mode,
-        transport,
-        packages: Vec::new(),
-        keep_recent_tokens: base.keep_recent_tokens,
-    }
+    DaemonSettingsManager { cache_warming: mode, transport, packages: Vec::new(), settings: base.settings }
 }
 
 /// `subagentWorkerSettingsManager(cwd, agentDir)`: never warms, always SSE, never trusts workspace packages.
@@ -2500,6 +2514,12 @@ impl CliProviderAuth {
     pub fn new(agent_dir: impl Into<PathBuf>, env: EnvSnapshot) -> Self {
         Self { agent_dir: agent_dir.into(), env }
     }
+
+    /// The key `models.json` names, with its environment variables filled in.
+    fn configured_key(&self, configured: Option<&str>) -> Option<String> {
+        let configured = configured.map(str::trim).filter(|key| !key.is_empty())?;
+        resolve_config_value(configured, &self.env).filter(|key| !key.is_empty())
+    }
 }
 
 impl ProviderAuthPort for CliProviderAuth {
@@ -2507,8 +2527,14 @@ impl ProviderAuthPort for CliProviderAuth {
         if let Some(saved) = read_or_refresh_saved_provider_secret(&self.agent_dir, provider_id, &self.env)? {
             return Ok(Some(saved));
         }
-        if let Some(configured) = configured_key.map(str::trim).filter(|k| !k.is_empty()) {
-            return Ok(Some(configured.to_owned()));
+        if let Some(configured) = self.configured_key(configured_key) {
+            stored_keys::remember_filled_in_key(
+                &self.agent_dir.join("models.json"),
+                provider_id,
+                configured_key.unwrap_or_default(),
+                &configured,
+            );
+            return Ok(Some(configured));
         }
         Ok(env_api_key(provider_id, &|name| self.env.get(name).map(str::to_owned)))
     }
@@ -2522,7 +2548,7 @@ impl ProviderAuthPort for CliProviderAuth {
         {
             return true;
         }
-        if configured_key.map(str::trim).is_some_and(|k| !k.is_empty()) {
+        if self.configured_key(configured_key).is_some() {
             return true;
         }
         env_api_key(provider_id, &|name| self.env.get(name).map(str::to_owned)).is_some()
@@ -3152,39 +3178,6 @@ pub fn cli_remote_models(agent_dir: PathBuf, env: EnvSnapshot) -> RemoteModels {
                 .unwrap_or_else(|| Value::Object(Object::new()))
         }),
     )
-}
-
-/// Runs one Advisor consultation (`tool-free advisor`) through a [`CliModelRuntime`] with full authority checks.
-pub fn run_advisor_consultation(
-    runtime: &CliModelRuntime,
-    provider_id: &str,
-    model_id: &str,
-    conversation: &[Message],
-    extra_on_payload: Option<&PayloadFn>,
-    abort: AbortHandle,
-) -> Result<String, String> {
-    let resolved = runtime.resolve_runtime_from_context(provider_id, model_id)?;
-    let mut messages = vec![Message::System(SystemMessage {
-        content: MessageContent::Text(
-            "You are a tool-free advisor giving one concise second opinion on the conversation.".to_owned(),
-        ),
-        sections: None,
-        tools_added: None,
-        tools_removed: None,
-        timestamp: 0.0,
-    })];
-    for m in conversation {
-        if !matches!(m, Message::System(_)) {
-            messages.push(m.clone());
-        }
-    }
-    let context = Context { system_prompt: None, messages, tools: None };
-    let opts = SimpleStreamOptions { api_key: resolved.api_key.clone(), ..SimpleStreamOptions::default() };
-    let msg = resolved.stream_simple(&context, &opts, abort, None, extra_on_payload)?;
-    if msg.stop_reason == StopReason::Error || msg.stop_reason == StopReason::Aborted {
-        return Err(msg.error_message.unwrap_or_else(|| "Advisor consultation failed.".to_owned()));
-    }
-    Ok(assistant_text(&msg))
 }
 
 pub(crate) fn assistant_text(msg: &AssistantMessage) -> String {
@@ -4002,25 +3995,9 @@ pub fn daemon_write_targets_protected_config(workspace_root: &Path, rel_path: &s
     is_protected_agent_config_path(rel_path) || is_protected_agent_config_path(&full.to_string_lossy())
 }
 
-struct McpDisconnectGuard(Option<Arc<McpManager>>);
-
-impl Drop for McpDisconnectGuard {
-    fn drop(&mut self) {
-        if let Some(mgr) = self.0.take() {
-            let ids: Vec<String> = mgr.configured_servers().into_iter().map(|s| s.id).collect();
-            if !ids.is_empty() {
-                std::thread::spawn(move || {
-                    for id in ids {
-                        mgr.disconnect(&id);
-                    }
-                });
-            }
-        }
-    }
-}
-
 struct ToolCallExecution {
-    text: String,
+    /// Everything the model gets, pictures included.
+    content: Vec<Content>,
     details: Option<Value>,
     is_error: bool,
     stop_turn: bool,
@@ -4028,56 +4005,17 @@ struct ToolCallExecution {
 
 impl ToolCallExecution {
     fn ok(text: String) -> Self {
-        Self { text, details: None, is_error: false, stop_turn: false }
+        Self { content: vec![Content::text(text)], details: None, is_error: false, stop_turn: false }
     }
 
     fn err(text: String) -> Self {
-        Self { text, details: None, is_error: true, stop_turn: false }
+        Self { content: vec![Content::text(text)], details: None, is_error: true, stop_turn: false }
     }
-}
 
-fn parse_cli_mcp_servers(value: &Value) -> Vec<aiden_mcp::server::McpServer> {
-    if let Some(items) = value.as_array().or_else(|| value.get("servers").and_then(Value::as_array)) {
-        let mut wrapper = Object::new();
-        wrapper.insert("mcpServers", Value::Array(items.clone()));
-        return load_mcp_servers_from_value(&Value::Object(wrapper));
+    /// The same answer, and whether a hook ends the turn after this batch.
+    fn ending(self, stop_turn: bool) -> Self {
+        Self { stop_turn, ..self }
     }
-    load_mcp_servers_from_value(value)
-}
-
-/// Creates a shared [`McpManager`] pool bound to `<agentDir>/aiden-mcp.json` so daemon surfaces
-/// (such as scheduled runs) reuse live MCP stdio connections instead of spawning fresh child
-/// processes per run.
-pub fn shared_cli_mcp_manager(agent_dir: &Path, env: &EnvSnapshot) -> Arc<McpManager> {
-    let mcp_path = agent_dir.join("aiden-mcp.json");
-    let mcp_path_c = mcp_path.clone();
-    let config_dir = agent_dir.to_path_buf();
-    let manager = McpManager::new(
-        Arc::new(move || {
-            if !mcp_files_ready(&config_dir) {
-                return Vec::new();
-            }
-            read_json_optional(&mcp_path_c).ok().flatten().map(|v| parse_cli_mcp_servers(&v)).unwrap_or_default()
-        }),
-        agent_dir.join("mcp-stdio-approvals.json"),
-        env.clone(),
-        Arc::new(SystemClock::new()),
-    )
-    .with_cli_config_launches();
-    Arc::new(manager)
-}
-
-fn load_cli_mcp_manager(agent_dir: &Path, env: &EnvSnapshot) -> Option<Arc<McpManager>> {
-    if !mcp_files_ready(agent_dir) {
-        return None;
-    }
-    let mcp_path = agent_dir.join("aiden-mcp.json");
-    let value = read_json_optional(&mcp_path).ok().flatten()?;
-    let servers = parse_cli_mcp_servers(&value);
-    if !servers.iter().any(|s| s.enabled) {
-        return None;
-    }
-    Some(shared_cli_mcp_manager(agent_dir, env))
 }
 
 // ===========================================================================
@@ -4266,7 +4204,13 @@ struct ToolCallContext<'a, F> {
     has_workspace_access: bool,
     unattended: bool,
     messages: &'a [Message],
+    /// A hook already ends the turn after this batch.
+    hook_stopped: bool,
     ui_visuals: &'a mut Vec<(String, ChatUiVisualV1)>,
+    /// The turn already asked for a second opinion.
+    advised: &'a mut bool,
+    /// The turn's whole authority, checked again after everything that can take a while.
+    authority: &'a AuthorityCheck<'a>,
     send: &'a F,
 }
 
@@ -4401,6 +4345,8 @@ pub struct DaemonChats {
     streaming_warmers: Arc<Mutex<HashMap<String, StreamingWarmerHandle>>>,
     /// Shutdown cancellation token shared by all background warmers.
     warmers_shutdown: CancellationToken,
+    /// Set once [`Self::stop`] has ended everything.
+    stopped: tokio::sync::OnceCell<()>,
     /// Optional constructor-injected warmer delay override for deterministic tests.
     warming_delay_override: Option<Duration>,
     /// Optional Bot runtime.
@@ -4417,6 +4363,8 @@ pub struct DaemonChats {
     watchdog_inactivity: Duration,
     /// Generation watchdog maximum duration ceiling.
     watchdog_max_duration: Duration,
+    /// Connections of ended turns that are still closing.
+    closing_connectors: Arc<ClosingConnectors>,
     /// Optional diagnostic logger for background failures.
     on_diagnostic: Option<DiagnosticLogger>,
     /// Environment snapshot used for settings/transport resolution.
@@ -4526,6 +4474,7 @@ impl DaemonChats {
             idle_warmers: Arc::default(),
             streaming_warmers: Arc::default(),
             warmers_shutdown: CancellationToken::new(),
+            stopped: tokio::sync::OnceCell::new(),
             warming_delay_override: options.warming_delay_override,
             bots: Arc::default(),
             hook_service: Arc::default(),
@@ -4534,8 +4483,28 @@ impl DaemonChats {
             storage: options.storage,
             watchdog_inactivity: options.watchdog_inactivity,
             watchdog_max_duration: options.watchdog_max_duration,
+            closing_connectors: Arc::default(),
             on_diagnostic: options.on_diagnostic,
             env: options.env,
+        })
+    }
+
+    /// Shows a hook's lines on the turn's stream for as long as the turn runs.
+    fn hook_reporter(
+        self: &Arc<Self>,
+        stream_id: &str,
+        chat_id: &str,
+        owner: &DaemonTurnOwnerClient,
+        run: &Arc<DaemonGenerationRun>,
+    ) -> HookLinesReporter {
+        let (daemon, owner, run) = (Arc::downgrade(self), owner.clone(), Arc::clone(run));
+        let (stream_id, chat_id) = (stream_id.to_owned(), chat_id.to_owned());
+        Arc::new(move |lines| {
+            let Some(daemon) = daemon.upgrade().filter(|_| !lines.is_empty() && !run.released()) else { return };
+            let payload = json!({ "streamId": stream_id, "phase": "hook_messages", "messages": lines });
+            daemon.record_journal_event(&chat_id, &stream_id, "chat:status", &payload);
+            daemon.runs.publish(&stream_id, "chat:status", &payload);
+            owner.send("chat:status", payload);
         })
     }
 
@@ -4629,7 +4598,8 @@ impl DaemonChats {
 
     /// Opens an existing Pi v4 JSONL session journal for `chat_id`, or creates a new one at
     /// [`Self::session_path`]. Write/parse errors are surfaced to the caller.
-    fn open_or_create_session(&self, chat_id: &str, cwd: &str) -> Result<JournalSession, String> {
+    /// `session_id` names a new one.
+    fn open_or_create_session(&self, chat_id: &str, session_id: &str, cwd: &str) -> Result<JournalSession, String> {
         let path = self.session_path(chat_id);
         let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
         let ids: Arc<dyn IdSource> = Arc::new(RandomIds);
@@ -4637,7 +4607,7 @@ impl DaemonChats {
             JournalSession::open(&path, clock, ids).map_err(|e| e.0)
         } else {
             let now_ms = clock.now_ms() as f64;
-            JournalSession::create(&path, chat_id, cwd, now_ms, Some(json!({ "chatId": chat_id })), clock, ids)
+            JournalSession::create(&path, session_id, cwd, now_ms, Some(json!({ "chatId": chat_id })), clock, ids)
                 .map_err(|e| e.0)
         }
     }
@@ -5068,8 +5038,13 @@ impl DaemonChats {
     }
 
     /// Closes intake before the first await, cancels every background warmer and active chat with
-    /// `application_shutdown`, and waits for all held chats to settle (`daemon.stop()`).
+    /// `application_shutdown`, and waits for all held chats to settle (`daemon.stop()`). The server
+    /// and its Remote side both ask for it: the second one waits for the same stop.
     pub async fn stop(&self) {
+        self.stopped.get_or_init(|| self.end_everything()).await;
+    }
+
+    async fn end_everything(&self) {
         self.warmers_shutdown.cancel();
         for (_, h) in lock(&self.idle_warmers).drain() {
             h.cancel.cancel();
@@ -5089,6 +5064,7 @@ impl DaemonChats {
         for id in &ids {
             self.turns.wait_for_idle(id).await;
         }
+        self.closing_connectors.wait().await;
     }
 
     fn append_chat_message(&self, chat_id: &str, message: &Value, meta: AppendMeta<'_>) -> Result<Object, String> {
@@ -5264,6 +5240,20 @@ impl DaemonChats {
 
         watchdog.dispose();
         self.cancel_streaming_warmer(&chat_id);
+        // Whatever the turn drew stays on its reply, finished or not.
+        let with_visuals = |mut message: Object, timeline: &GenerationTimelineProjector| {
+            if !ui_visuals.is_empty() {
+                let shown = ui_visuals.iter().map(|(raw_id, visual)| {
+                    let mut visual = visual.clone();
+                    if let Some(public_id) = timeline.public_tool_call_id(raw_id) {
+                        visual.tool_call_id = Some(public_id);
+                    }
+                    visual.to_aiden_value()
+                });
+                message.insert("uiVisuals", Value::Array(shown.collect()));
+            }
+            Value::Object(message)
+        };
 
         // Always record usage for produced assistant messages, regardless of turn outcome.
         if !produced.is_empty() {
@@ -5298,26 +5288,13 @@ impl DaemonChats {
                 msg.insert("role", Value::from("assistant"));
                 msg.insert("content", Value::from(content.as_str()));
                 msg.insert("timeline", final_timeline.clone());
-                if !ui_visuals.is_empty() {
-                    let visuals_arr: Vec<Value> = ui_visuals
-                        .iter()
-                        .map(|(raw_id, visual)| {
-                            let mut v = visual.clone();
-                            if let Some(pub_id) = timeline.public_tool_call_id(raw_id) {
-                                v.tool_call_id = Some(pub_id);
-                            }
-                            v.to_aiden_value()
-                        })
-                        .collect();
-                    msg.insert("uiVisuals", Value::Array(visuals_arr));
-                }
                 let meta = AppendMeta {
                     provider_id: Some(model.provider.clone()),
                     model: Some(model.id.clone()),
                     auto_title: false,
                     ..AppendMeta::default()
                 };
-                match self.append_chat_message(&chat_id, &Value::Object(msg), meta) {
+                match self.append_chat_message(&chat_id, &with_visuals(msg, &timeline), meta) {
                     Ok(updated) => {
                         run.set_persistence(DaemonGenerationPersistence::FinalSaved);
                         send(
@@ -5366,8 +5343,8 @@ impl DaemonChats {
                         partial.insert("role", Value::from("assistant"));
                         partial.insert("content", Value::from(content.as_str()));
                         partial.insert("timeline", failed_timeline.clone());
-                        let saved =
-                            self.append_chat_message(&chat_id, &Value::Object(partial), AppendMeta::default()).is_ok();
+                        let partial = with_visuals(partial, &timeline);
+                        let saved = self.append_chat_message(&chat_id, &partial, AppendMeta::default()).is_ok();
                         run.set_persistence(if saved {
                             DaemonGenerationPersistence::PartialSaved
                         } else {
@@ -5401,8 +5378,8 @@ impl DaemonChats {
                     partial.insert("role", Value::from("assistant"));
                     partial.insert("content", Value::from(content.as_str()));
                     partial.insert("timeline", finished.clone());
-                    let saved =
-                        self.append_chat_message(&chat_id, &Value::Object(partial), AppendMeta::default()).is_ok();
+                    let partial = with_visuals(partial, &timeline);
+                    let saved = self.append_chat_message(&chat_id, &partial, AppendMeta::default()).is_ok();
                     run.set_persistence(if saved {
                         DaemonGenerationPersistence::PartialSaved
                     } else {
@@ -5489,43 +5466,25 @@ impl DaemonChats {
         let workspace_root_opt = has_workspace_access.then(|| PathBuf::from(&workspace.folder_path));
 
         // Bot / workspace authority revalidation closure
-        let assert_authority = || -> BoxFut<'_, Result<(), String>> {
+        let workspace_authority =
+            has_workspace_access.then(|| self.workspace_authority(&workspace, pinned_workspace.as_ref(), unattended));
+        let assert_authority = || -> BoxFut<'static, Result<(), String>> {
             let bot_rt = bot_runtime.clone();
-            let pinned = pinned_workspace.clone();
-            let ws_id = workspace.id.clone();
-            let ws_folder = workspace.folder_path.clone();
-            let state_dir = self.state_dir.clone();
+            let workspace_authority = workspace_authority.clone().filter(|_| bot_rt.is_none());
             let run_c = Arc::clone(run);
             let owner_c = owner.clone();
             Box::pin(async move {
-                if run_c.stop_requested() || owner_c.is_destroyed() {
+                let revoked = || run_c.stop_requested() || owner_c.is_destroyed();
+                if revoked() {
                     return Err("Generation authority was revoked.".to_owned());
                 }
                 if let Some(bot) = bot_rt {
                     (bot.revalidate_before_effect)().await?;
-                    if run_c.stop_requested() || owner_c.is_destroyed() {
-                        return Err("Generation authority was revoked.".to_owned());
-                    }
-                    return Ok(());
                 }
-                if !has_workspace_access {
-                    return Ok(());
+                if let Some(check) = workspace_authority {
+                    check()?;
                 }
-                if let Some(p) = &pinned {
-                    assert_canonical_directory_identity(p)?;
-                }
-                let tier = access_for_workspace(&state_dir, &ws_id);
-                let path_tier = access_for(&state_dir, Path::new(&ws_folder));
-                if unattended && (tier != WorkspaceAccess::Full || path_tier != WorkspaceAccess::Full) {
-                    return Err("Unattended generation requires explicitly granted full workspace access.".to_owned());
-                }
-                if tier == WorkspaceAccess::None || path_tier == WorkspaceAccess::None {
-                    return Err("Workspace instruction access changed. Start a new response.".to_owned());
-                }
-                if run_c.stop_requested() || owner_c.is_destroyed() {
-                    return Err("Generation authority was revoked.".to_owned());
-                }
-                Ok(())
+                if revoked() { Err("Generation authority was revoked.".to_owned()) } else { Ok(()) }
             })
         };
 
@@ -5533,7 +5492,11 @@ impl DaemonChats {
 
         // Build AGENTS.md instructions: global AGENTS.md always included; workspace AGENTS.md included
         // only when has_workspace_access, and fails closed if symlinked or hard-linked.
-        let mut system_sections: Vec<String> = vec!["You are Aiden, a helpful assistant.".to_owned()];
+        let mut system_sections: Vec<String> = vec![if bot_runtime.is_some() {
+            "You are Aiden, a helpful assistant.".to_owned()
+        } else {
+            workspace_prompt(workspace_root_opt.as_deref().unwrap_or(&self.root))
+        }];
         let global_root = capture_canonical_directory_identity(&self.agent_dir, false).ok();
         let workspace_root = pinned_workspace.as_ref().filter(|_| bot_runtime.is_none() && has_workspace_access);
         let mut limited: Vec<AgentsInstructionNotice> = Vec::new();
@@ -5602,31 +5565,18 @@ impl DaemonChats {
             &self.env,
         );
 
-        // Start enabled MCP servers BEFORE opening the session journal, guarded by an RAII
-        // disconnect guard so any failure before or during session open still stops started MCP
-        // child processes cleanly.
-        let mut eager_mcp_tools: Vec<Arc<dyn AgentTool>> = Vec::new();
-        let _mcp_guard = if bot_runtime.is_none() && has_workspace_access {
-            if let Some(mcp_mgr) = load_cli_mcp_manager(&self.agent_dir, &self.env) {
-                let guard = McpDisconnectGuard(Some(Arc::clone(&mcp_mgr)));
-                let mgr_for_discover = Arc::clone(&mcp_mgr);
-                let discovery =
-                    tokio::task::spawn_blocking(move || mgr_for_discover.turn_tools(None, None, false).tools);
-                // A stop ends the wait for servers that do not answer.
-                tokio::select! {
-                    discovered = discovery => eager_mcp_tools = discovered.unwrap_or_default(),
-                    () = run.cancel.cancelled() => return Err("Generation cancelled.".to_owned()),
-                }
-                guard
-            } else {
-                McpDisconnectGuard(None)
-            }
+        // Connectors start before the session journal opens; dropping `_connectors` closes them, so a
+        // failure in between leaves none running.
+        let (connector_tools, _connectors) = if bot_runtime.is_none() && has_workspace_access {
+            self.connector_tools(&run.cancel).await?
         } else {
-            McpDisconnectGuard(None)
+            (Vec::new(), None)
         };
 
         // Open real Pi v4 JSONL session journal (surfaces open/parse/write errors).
-        let session = self.open_or_create_session(&params.chat_id, &workspace.folder_path)?;
+        // Every `aiden run` has the same chat id, so its session gets an id of its own.
+        let session_id = if one_shot.is_some() { uuid::Uuid::new_v4().to_string() } else { params.chat_id.clone() };
+        let session = self.open_or_create_session(&params.chat_id, &session_id, &workspace.folder_path)?;
         if let Some(one_shot) = one_shot {
             (one_shot.on_event)(&TurnEvent::Session {
                 id: session.id().to_owned(),
@@ -5635,12 +5585,7 @@ impl DaemonChats {
             });
         }
         let prior_branch = session.branch().await.map_err(|e| e.0)?;
-        let prev_prompt_tokens = prior_branch.iter().rev().find_map(|entry| match &entry.kind {
-            EntryKind::Message { message: AgentMessage::Assistant(a) } if a.usage.input > 0.0 => {
-                Some(a.usage.input as u64)
-            }
-            _ => None,
-        });
+        let prev_prompt_tokens = last_prompt_tokens(&prior_branch);
 
         // Build real workspace coding tools, todo tool, web_search, and lazy MCP tools.
         let mut declared_tools: Vec<Tool> = Vec::new();
@@ -5690,7 +5635,7 @@ impl DaemonChats {
                 extra_agent_tools.push(tool);
             }
             // Eagerly discovered MCP tools (guard cleans them up when turn ends or fails).
-            for tool in eager_mcp_tools {
+            for tool in connector_tools {
                 declared_tools.push(tool_declaration(tool.as_ref()));
                 extra_agent_tools.push(tool);
             }
@@ -5715,27 +5660,24 @@ impl DaemonChats {
                     constrained_sampling: None,
                 });
             }
-            declared_tools.push(Tool {
-                name: "advisor".to_owned(),
-                description: "Request one tool-free second opinion from another model.".to_owned(),
-                parameters: json!({"type": "object", "properties": {"providerId": {"type": "string"}, "modelId": {"type": "string"}}}),
-                constrained_sampling: None,
-            });
+            declared_tools.push(advisor_declaration());
         }
 
         // Build surface hooks if HookService is active
-        let surface_hooks = lock(&self.hook_service).clone().map(|svc| {
-            let target = WorkspaceChatHookTarget {
-                chat_id: params.chat_id.clone(),
-                workspace_root: workspace_root_opt.as_ref().map(|p| p.to_string_lossy().into_owned()),
-            };
-            let scopes = workspace_chat_hook_scopes(&target);
-            let disp = svc.dispatcher().clone();
-            SurfaceHooks::new(
-                SurfaceHookTarget { scopes, cwd: workspace.folder_path.clone(), session_id: params.chat_id.clone() },
-                Arc::new(move || Arc::new(disp.clone())),
-                None,
-            )
+        let hook_target = WorkspaceChatHookTarget {
+            chat_id: params.chat_id.clone(),
+            workspace_root: workspace_root_opt.as_ref().map(|p| p.to_string_lossy().into_owned()),
+        };
+        let report_hooks = self.hook_reporter(stream_id, &params.chat_id, owner, run);
+        let hook_dispatch: Option<turn_prompt::HookDispatch> = lock(&self.hook_service).clone().map(|service| {
+            let dispatcher = service.dispatcher().clone();
+            Arc::new(move || Arc::new(dispatcher.clone()) as Arc<dyn HookDispatcher>) as turn_prompt::HookDispatch
+        });
+        let surface_hooks = hook_dispatch.clone().map(|dispatch| {
+            let scopes = workspace_chat_hook_scopes(&hook_target);
+            let session_id = params.chat_id.clone();
+            let target = SurfaceHookTarget { scopes, cwd: workspace.folder_path.clone(), session_id };
+            SurfaceHooks::new(target, dispatch, Some(Arc::clone(&report_hooks)))
         });
 
         // Reconstruct prior conversation from real Pi v4 journal via `build_context()` + `convert_to_llm`
@@ -5754,11 +5696,10 @@ impl DaemonChats {
 
         // Ensure a stored user message exists in ChatStore so UserPromptSubmit block marks can be
         // attached on block and cleared on retry, and collect any hydrated image attachments.
-        let (stored_user_msg_id, had_hook_blocked, current_stored_msg) = {
+        let (stored_user_msg_id, current_stored_msg) = {
             let existing = stored_turn_message(&chat, params).and_then(|m| {
                 let id = m.get("id").and_then(Value::as_str)?.to_owned();
-                let blocked = m.get("hookBlocked").is_some_and(|v| !v.is_null());
-                Some((id, blocked, Some(m.clone())))
+                Some((id, Some(m.clone())))
             });
             if let Some(found) = existing {
                 found
@@ -5770,28 +5711,8 @@ impl DaemonChats {
                 umsg.insert("content", Value::from(params.text.as_str()));
                 umsg.insert("createdAt", Value::from(now_ms));
                 drop(self.append_chat_message(&params.chat_id, &Value::Object(umsg), AppendMeta::default()));
-                (id, false, None)
+                (id, None)
             }
-        };
-
-        let build_user_blocks = |text: &str, stored: Option<&Object>| -> Vec<Content> {
-            let mut blocks = vec![Content::text(text.to_owned())];
-            if let Some(attachments) = stored.and_then(|m| m.get("attachments")).and_then(Value::as_array) {
-                for att in attachments {
-                    let Some(obj) = att.as_object() else { continue };
-                    if obj.get("kind").and_then(Value::as_str) != Some("image") {
-                        continue;
-                    }
-                    let Some(data) = obj.get("data").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-                        continue;
-                    };
-                    let mime_type =
-                        obj.get("mimeType").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("image/png");
-                    blocks
-                        .push(Content::Image(ImageContent { data: data.to_owned(), mime_type: mime_type.to_owned() }));
-                }
-            }
-            blocks
         };
 
         // If the Pi v4 journal is empty (e.g. first turn of a forked chat whose visible history
@@ -5813,10 +5734,8 @@ impl DaemonChats {
                 let ts = obj.get("createdAt").and_then(Value::as_f64).unwrap_or(now_ms);
                 match role {
                     "user" => {
-                        let u = UserMessage {
-                            content: MessageContent::Blocks(build_user_blocks(text, Some(obj))),
-                            timestamp: ts,
-                        };
+                        let u =
+                            UserMessage { content: MessageContent::Blocks(copied_prompt(text, obj)), timestamp: ts };
                         messages.push(Message::User(u.clone()));
                         session.append_message(&AgentMessage::User(u)).await.map_err(|e| e.0)?;
                     }
@@ -5848,82 +5767,40 @@ impl DaemonChats {
             }
         }
 
-        // UserPromptSubmit hook runs BEFORE persisting the prompt to the Pi v4 session journal or
-        // sending it to the model so blocked prompts never enter the model's context.
-        let mut user_prompt_hook_context: Option<String> = None;
-        if bot_runtime.is_none()
-            && let Some(hooks) = &surface_hooks
-        {
-            let mut payload = HookPayload::new(HookEvent::UserPromptSubmit, &params.chat_id, &workspace.folder_path);
-            payload.prompt = Some(params.text.clone());
-            if let Some(outcome) = hooks
-                .dispatch(
-                    HookEvent::UserPromptSubmit,
-                    payload,
-                    Some(format!("UserPromptSubmit:{}:{stream_id}", params.chat_id)),
-                    Some(run.cancel.clone()),
-                    None,
-                )
-                .await
-            {
-                let notices = hook_notice_lines(Some(&outcome));
-                if !notices.is_empty() {
-                    send(
-                        "chat:status",
-                        json!({ "streamId": stream_id, "phase": "hook_messages", "messages": notices }),
-                    );
-                }
-                if outcome.block_prompt == Some(true) || outcome.stop_turn == Some(true) {
-                    let reason = outcome
-                        .reason
-                        .clone()
-                        .or_else(|| outcome.stop_reason.clone())
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| "Blocked by hook.".to_owned());
-                    drop(self.chat_store.set_prompt_hook_block(&params.chat_id, &stored_user_msg_id, Some(&reason)));
-                    return Err(reason);
-                }
-                user_prompt_hook_context = hook_turn_context_text(&[outcome.additional_context.as_deref()]);
+        // SessionStart and UserPromptSubmit run before the prompt reaches the journal or the model, so a
+        // refused prompt never enters the model's context.
+        let hook_context = if bot_runtime.is_none() {
+            let replied = |m: &Value| m.get("role").and_then(Value::as_str) == Some("assistant");
+            let intake = Intake {
+                daemon: self,
+                target: &hook_target,
+                cwd: &workspace.folder_path,
+                dispatch: hook_dispatch,
+                stream_id,
+                resumed: chat.get("messages").and_then(Value::as_array).is_some_and(|all| all.iter().any(replied)),
+                message_id: &stored_user_msg_id,
+                text: &params.text,
+                stored: current_stored_msg.as_ref(),
+                cancel: run.cancel.clone(),
+                report: Arc::clone(&report_hooks),
+            };
+            let context = intake.run().await?;
+            if run.stop_requested() {
+                return Err("Generation cancelled.".to_owned());
             }
-        }
-        if had_hook_blocked {
-            drop(self.chat_store.set_prompt_hook_block(&params.chat_id, &stored_user_msg_id, None));
-        }
-
-        let user_msg = UserMessage {
-            content: MessageContent::Blocks(build_user_blocks(&params.text, current_stored_msg.as_ref())),
-            timestamp: now_ms,
+            context.map(|text| hook_context_message(&text, now_ms))
+        } else {
+            None
         };
-        messages.push(Message::User(user_msg.clone()));
-        session.append_message(&AgentMessage::User(user_msg.clone())).await.map_err(|e| e.0)?;
-        if let Some(one_shot) = one_shot {
-            one_shot.message(messages[0].clone());
-            one_shot.message(AgentMessage::User(user_msg));
-        }
-        if let Some(ctx_text) = user_prompt_hook_context {
-            let custom = hook_context_message(&ctx_text, now_ms);
-            session.append_message(&custom).await.map_err(|e| e.0)?;
-            if let Some(one_shot) = one_shot {
-                one_shot.message(custom.clone());
-            }
-            messages.extend(convert_to_llm(&[custom]));
-        }
 
-        // Authority check right before provider request
-        assert_authority().await?;
-
-        let mut last_request_context: Option<Context>;
-        let mut last_request_options: Option<SimpleStreamOptions>;
-        let mut last_prompt_tokens: Option<u64> = None;
-        let mut stop_continuations: u32 = 0;
-        let mut separator = false;
-
+        let recovery_settings = session_settings.recovery(&model);
         let compaction = TurnCompaction {
             stream_id,
             chat_id: &params.chat_id,
             run,
             session: &session,
-            keep_recent_tokens: session_settings.keep_recent_tokens(),
+            settings: recovery_settings.compaction,
+            retry: recovery_settings.summary_retry(),
             runtime: &runtime,
             model: &model,
             api_key: api_key.as_deref(),
@@ -5931,9 +5808,48 @@ impl DaemonChats {
             workspace_root: workspace_root_opt.as_deref(),
             pinned_workspace: pinned_workspace.as_ref(),
             has_workspace_access,
+            hooks: surface_hooks.as_ref(),
+            report_hooks: &report_hooks,
             one_shot,
             send,
         };
+
+        let supports_images = model.input.iter().any(|kind| kind == "image");
+        let user_msg = UserMessage {
+            content: MessageContent::Blocks(turn_prompt(&params.text, current_stored_msg.as_ref(), supports_images)),
+            timestamp: now_ms,
+        };
+        let mut next = vec![Message::User(user_msg.clone())];
+        next.extend(hook_context.iter().flat_map(|context| convert_to_llm(std::slice::from_ref(context))));
+        // A chat that grew under a larger model, or a long paste, may not fit the first request.
+        if bot_runtime.is_none() && self.compact_turn(&compaction, &next).await? {
+            messages.truncate(1);
+            messages.extend(convert_to_llm(&session.build_context().await.map_err(|e| e.0)?.messages));
+        }
+        messages.extend(next);
+        session.append_message(&AgentMessage::User(user_msg.clone())).await.map_err(|e| e.0)?;
+        if let Some(one_shot) = one_shot {
+            one_shot.message(messages[0].clone());
+            one_shot.message(AgentMessage::User(user_msg));
+        }
+        if let Some(context) = hook_context {
+            session.append_message(&context).await.map_err(|e| e.0)?;
+            if let Some(one_shot) = one_shot {
+                one_shot.message(context);
+            }
+        }
+
+        // Authority check right before provider request
+        assert_authority().await?;
+
+        let mut last_request_context: Option<Context>;
+        let mut last_request_options: Option<SimpleStreamOptions>;
+        let mut last_sent_tokens: Option<u64> = None;
+        let mut stop_continuations: u32 = 0;
+        let mut separator = false;
+
+        let mut recovery = Recovery::new(recovery_settings.retry);
+        let mut advised = false;
 
         // Main model/tool loop
         loop {
@@ -5943,7 +5859,7 @@ impl DaemonChats {
             let req_options = SimpleStreamOptions {
                 api_key: api_key.clone(),
                 cache_retention: Some(cache_retention),
-                session_id: Some(params.chat_id.clone()),
+                session_id: Some(session_id.clone()),
                 reasoning: one_shot.and_then(|one_shot| one_shot.thinking_level.clone()),
                 ..SimpleStreamOptions::default()
             };
@@ -5953,7 +5869,7 @@ impl DaemonChats {
                 && let Some(ttl_s) = model.prompt_cache.as_ref().and_then(|pc| pc.short)
                 && let Some(delay_ms) = get_cache_warming_delay_ms((ttl_s * 1000.0) as u64)
             {
-                let ref_tokens = last_prompt_tokens.or(prev_prompt_tokens);
+                let ref_tokens = last_sent_tokens.or(prev_prompt_tokens);
                 if ref_tokens.is_some_and(|t| cache_warming_pays(&model.cost, t, false)) {
                     self.arm_streaming_warmer(StreamingWarmerParams {
                         chat_id: params.chat_id.clone(),
@@ -6042,23 +5958,6 @@ impl DaemonChats {
 
             let assistant_msg = final_assistant.ok_or_else(|| "Generation returned no final answer.".to_owned())?;
             produced.push(assistant_msg.clone());
-            if assistant_msg.stop_reason == StopReason::Error || assistant_msg.stop_reason == StopReason::Aborted {
-                return Err(assistant_msg.error_message.unwrap_or_else(|| "Generation failed.".to_owned()));
-            }
-
-            let prompt_tokens = assistant_msg.usage.input.max(0.0) as u64;
-            if prompt_tokens > 0 {
-                last_prompt_tokens = Some(prompt_tokens);
-            }
-
-            separator = true;
-            messages.push(Message::Assistant(assistant_msg.clone()));
-            // Persist full AssistantMessage (including ToolCall blocks & usage) to the Pi v4 journal.
-            session.append_message(&AgentMessage::Assistant(assistant_msg.clone())).await.map_err(|e| e.0)?;
-            last_request_context = Some(req_context.clone());
-            last_request_options = Some(req_options.clone());
-
-            // Collect tool calls from assistant message
             let tool_calls: Vec<ToolCall> = assistant_msg
                 .content
                 .iter()
@@ -6067,6 +5966,33 @@ impl DaemonChats {
                     _ => None,
                 })
                 .collect();
+            let may_compact = bot_runtime.is_none();
+            let calls_tools = !tool_calls.is_empty();
+            let step =
+                recovery.after_reply(self, &compaction, watchdog, &assistant_msg, calls_tools, may_compact).await?;
+            if step != NextStep::Keep {
+                if step == NextStep::ResendCompacted {
+                    messages.truncate(1);
+                    messages.extend(convert_to_llm(&session.build_context().await.map_err(|e| e.0)?.messages));
+                }
+                separator = true;
+                continue;
+            }
+            if assistant_msg.stop_reason == StopReason::Error || assistant_msg.stop_reason == StopReason::Aborted {
+                return Err(assistant_msg.error_message.unwrap_or_else(|| "Generation failed.".to_owned()));
+            }
+
+            let sent_tokens = prompt_tokens(&assistant_msg.usage);
+            if sent_tokens > 0 {
+                last_sent_tokens = Some(sent_tokens);
+            }
+
+            separator = true;
+            messages.push(Message::Assistant(assistant_msg.clone()));
+            // Persist full AssistantMessage (including ToolCall blocks & usage) to the Pi v4 journal.
+            session.append_message(&AgentMessage::Assistant(assistant_msg.clone())).await.map_err(|e| e.0)?;
+            last_request_context = Some(req_context.clone());
+            last_request_options = Some(req_options.clone());
 
             if !tool_calls.is_empty() {
                 // Record every tool call started in timeline up front so cancellation mid-batch marks
@@ -6077,7 +6003,7 @@ impl DaemonChats {
                 let mut batch_aborted = false;
                 let mut hook_stopped_turn = false;
                 for tc in &tool_calls {
-                    if run.stop_requested() || batch_aborted || hook_stopped_turn {
+                    if run.stop_requested() || batch_aborted {
                         let by_user = run.cancellation_origin().as_deref() == Some("user_stop");
                         timeline.tool_finished(&tc.id, "cancelled", None, by_user);
                         continue;
@@ -6088,33 +6014,40 @@ impl DaemonChats {
                         (one_shot.on_event)(&TurnEvent::ToolStart(tc.clone()));
                     }
                     let args_val = Value::Object(tc.arguments.clone());
-                    let tool_res = self
-                        .execute_tool_call(ToolCallContext {
-                            stream_id,
-                            params,
-                            owner,
-                            run,
-                            timeline,
-                            workspace: &workspace,
-                            pinned_workspace: pinned_workspace.as_ref(),
-                            bot_runtime: bot_runtime.as_ref(),
-                            surface_hooks: surface_hooks.as_ref(),
-                            coding_tools: &coding_tools,
-                            extra_agent_tools: &extra_agent_tools,
-                            memory_writes: memory_writes.as_ref(),
-                            watchdog,
-                            tc,
-                            args_val: &args_val,
-                            has_workspace_access,
-                            unattended,
-                            messages: &messages,
-                            ui_visuals,
-                            send,
-                        })
-                        .await;
+                    let context = ToolCallContext {
+                        stream_id,
+                        params,
+                        owner,
+                        run,
+                        timeline,
+                        workspace: &workspace,
+                        pinned_workspace: pinned_workspace.as_ref(),
+                        bot_runtime: bot_runtime.as_ref(),
+                        surface_hooks: surface_hooks.as_ref(),
+                        coding_tools: &coding_tools,
+                        extra_agent_tools: &extra_agent_tools,
+                        memory_writes: memory_writes.as_ref(),
+                        watchdog,
+                        tc,
+                        args_val: &args_val,
+                        has_workspace_access,
+                        unattended,
+                        messages: &messages,
+                        hook_stopped: hook_stopped_turn,
+                        ui_visuals,
+                        advised: &mut advised,
+                        authority: &assert_authority,
+                        send,
+                    };
+                    // A cut-off reply may have cut off the arguments too, so none of its calls runs.
+                    let tool_res = if assistant_msg.stop_reason == StopReason::Length {
+                        Ok(ToolCallExecution::err(truncated_tool_call_text(&tc.name)))
+                    } else {
+                        self.execute_tool_call(context).await
+                    };
                     watchdog.activity();
                     match tool_res {
-                        Ok(ToolCallExecution { text: result_text, details, is_error, stop_turn }) => {
+                        Ok(ToolCallExecution { content: result, details, is_error, stop_turn }) => {
                             if run.stop_requested() {
                                 batch_aborted = true;
                                 let by_user = run.cancellation_origin().as_deref() == Some("user_stop");
@@ -6133,7 +6066,7 @@ impl DaemonChats {
                                 let tr = ToolResultMessage {
                                     tool_call_id: tc.id.clone(),
                                     tool_name: tc.name.clone(),
-                                    content: vec![Content::text(result_text)],
+                                    content: result,
                                     details,
                                     is_error,
                                     timestamp: SystemClock::new().now_ms() as f64,
@@ -6147,9 +6080,7 @@ impl DaemonChats {
                                     one_shot.message(AgentMessage::ToolResult(tr.clone().into()));
                                 }
                                 messages.push(Message::ToolResult(tr));
-                                if stop_turn {
-                                    hook_stopped_turn = true;
-                                }
+                                hook_stopped_turn |= stop_turn;
                             }
                         }
                         Err(abort_err) => {
@@ -6169,7 +6100,7 @@ impl DaemonChats {
                     break;
                 }
                 // One large step can fill the window before the turn answers.
-                if bot_runtime.is_none() && self.compact_turn(&compaction, &messages, prompt_tokens).await? {
+                if bot_runtime.is_none() && self.compact_turn(&compaction, &[]).await? {
                     messages.truncate(1);
                     messages.extend(convert_to_llm(&session.build_context().await.map_err(|e| e.0)?.messages));
                 }
@@ -6178,24 +6109,31 @@ impl DaemonChats {
 
             // Record cached session prefix for cached-prefix compaction
             if bot_runtime.is_none() {
-                let mut prefix_msgs: Vec<Message> =
-                    req_context.messages.iter().filter(|m| !matches!(m, Message::System(_))).cloned().collect();
-                prefix_msgs.push(Message::Assistant(assistant_msg.clone()));
-                lock(&self.session_prefixes).insert(
-                    params.chat_id.clone(),
-                    CachedSessionPrefix {
-                        provider: model.provider.clone(),
-                        model_id: model.id.clone(),
-                        system_prompt: system_prompt.clone(),
-                        tools: declared_tools.clone(),
-                        messages: prefix_msgs,
-                        stable_head: stable_head.clone(),
+                let request = SideCallPrefix {
+                    conversation_id: params.chat_id.clone(),
+                    model_key: side_call_model_key(&model),
+                    provider: model.provider.clone(),
+                    model_id: model.id.clone(),
+                    messages: req_context.messages,
+                    options: SideCallReplayOptions {
+                        session_id: req_options.session_id,
+                        reasoning: req_options.reasoning,
+                        cache_retention: req_options.cache_retention,
+                        ..SideCallReplayOptions::default()
                     },
-                );
+                    request_started_at: assistant_msg.timestamp,
+                    expires_at: 0.0,
+                    response: assistant_msg.clone(),
+                    approved_memory_facts: None,
+                    workspace_revision: None,
+                };
+                let prefix = CachedSessionPrefix { request, stable_head: stable_head.clone() };
+                lock(&self.session_prefixes).insert(params.chat_id.clone(), prefix);
             }
 
             // Stop hooks may keep a workspace chat going up to MAX_STOP_HOOK_CONTINUATIONS times.
             if bot_runtime.is_none()
+                && assistant_msg.stop_reason != StopReason::Length
                 && stop_continuations < MAX_STOP_HOOK_CONTINUATIONS
                 && let Some(hooks) = &surface_hooks
             {
@@ -6213,11 +6151,12 @@ impl DaemonChats {
                 if run.stop_requested() {
                     return Err("Generation cancelled.".to_owned());
                 }
+                report_hooks(hook_notice_lines(stop_outcome.as_ref()));
                 if let Some(next_prompt) = hook_stop_continuation(stop_outcome.as_ref()) {
                     stop_continuations += 1;
                     assert_authority().await?;
                     // The turn goes on, so a full window is summarized before its next request.
-                    if self.compact_turn(&compaction, &messages, prompt_tokens).await? {
+                    if self.compact_turn(&compaction, &[]).await? {
                         messages.truncate(1);
                         messages.extend(convert_to_llm(&session.build_context().await.map_err(|e| e.0)?.messages));
                     }
@@ -6236,7 +6175,7 @@ impl DaemonChats {
 
             // Nobody goes on from the summary of a chat that ends with this turn.
             if bot_runtime.is_none() && one_shot.is_none() {
-                self.compact_turn(&compaction, &messages, prompt_tokens).await?;
+                self.compact_turn(&compaction, &[]).await?;
             }
 
             break;
@@ -6259,7 +6198,32 @@ impl DaemonChats {
             last_ctx: last_request_context,
             last_opts: last_request_options,
             stable_head,
-            last_prompt_tokens,
+            last_prompt_tokens: last_sent_tokens,
+        })
+    }
+
+    /// Whether a workspace chat may still act for its folder: the same folder, and access to it. A turn
+    /// nobody attends needs Full access all along.
+    fn workspace_authority(
+        &self,
+        workspace: &CliWorkspace,
+        pinned: Option<&CanonicalDirectoryIdentity>,
+        unattended: bool,
+    ) -> CliAuthorityCheck {
+        let (state_dir, pinned) = (self.state_dir.clone(), pinned.cloned());
+        let (id, folder) = (workspace.id.clone(), PathBuf::from(&workspace.folder_path));
+        Arc::new(move || {
+            if let Some(pinned) = &pinned {
+                assert_canonical_directory_identity(pinned)?;
+            }
+            let tiers = [access_for_workspace(&state_dir, &id), access_for(&state_dir, &folder)];
+            if unattended && tiers.iter().any(|tier| *tier != WorkspaceAccess::Full) {
+                return Err("Unattended generation requires explicitly granted full workspace access.".to_owned());
+            }
+            if tiers.contains(&WorkspaceAccess::None) {
+                return Err("Workspace instruction access changed. Start a new response.".to_owned());
+            }
+            Ok(())
         })
     }
 
@@ -6351,7 +6315,10 @@ impl DaemonChats {
             has_workspace_access,
             unattended,
             messages,
+            hook_stopped,
             ui_visuals,
+            advised,
+            authority,
             send,
         } = ctx;
         // Revalidate authority before every tool call
@@ -6386,127 +6353,11 @@ impl DaemonChats {
         if let Some(pinned) = pinned_workspace {
             assert_canonical_directory_identity(pinned)?;
         }
-        let tier = access_for_workspace(&self.state_dir, &workspace.id);
+        let mut tier = access_for_workspace(&self.state_dir, &workspace.id);
         if tier == WorkspaceAccess::None
             || access_for(&self.state_dir, Path::new(&workspace.folder_path)) == WorkspaceAccess::None
         {
             return Err("Workspace instruction access changed. Start a new response.".to_owned());
-        }
-
-        // Built-in daemon extension tools (`render_ui`, `advisor`) run directly when workspace
-        // access is active; workspace file/shell/MCP/todo and memory tools pass through PreToolUse
-        // hooks, approval policy, and PostToolUse hooks below.
-        if tc.name == "render_artifact" && params.one_shot.is_none() {
-            let title = tc.arguments.get("title").and_then(Value::as_str).unwrap_or("Artifact");
-            let html = tc.arguments.get("html").and_then(Value::as_str).unwrap_or("");
-            let layout = tc.arguments.get("layout").and_then(Value::as_str).map(str::to_owned);
-            let artifacts = ServerArtifactsTools::new(
-                self.state_dir.clone(),
-                ServerArtifactsOptions {
-                    library_dir: self.state_dir.join("generative-ui"),
-                    visuals: None,
-                    find_browser: None,
-                    render: None,
-                    library_cache: None,
-                },
-            );
-            let cancel_sig = aiden_genui_core::snapshot_core::CancelSignal::new();
-            let cancel_sig_c = cancel_sig.clone();
-            let run_tok = run.cancel.clone();
-            let watch = tokio::spawn(async move {
-                run_tok.cancelled().await;
-                cancel_sig_c.abort();
-            });
-            let chat_id = params.chat_id.clone();
-            let tc_id = tc.id.clone();
-            let title_owned = title.to_owned();
-            let html_owned = html.to_owned();
-            let res = tokio::task::spawn_blocking(move || {
-                artifacts.render_artifact(
-                    &chat_id,
-                    &tc_id,
-                    &title_owned,
-                    &html_owned,
-                    layout.as_deref(),
-                    Some(cancel_sig),
-                )
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-            watch.abort();
-            return match res {
-                Ok(out) => Ok(ToolCallExecution::ok(out.text)),
-                Err(err) => Ok(ToolCallExecution::err(err)),
-            };
-        }
-        if tc.name == "render_ui" && params.one_shot.is_none() {
-            let title = tc.arguments.get("title").and_then(Value::as_str).unwrap_or("Visual");
-            let markup = tc.arguments.get("markup").and_then(Value::as_str).unwrap_or("");
-            let compiled = compile_aum(
-                markup,
-                CompileAumOptions {
-                    fallback: FallbackTextOptions { chart_tables: true, plain_tables: true },
-                    ..CompileAumOptions::default()
-                },
-            );
-            let Some(tree) = compiled.tree else {
-                return Ok(ToolCallExecution::err("Invalid visual markup.".to_owned()));
-            };
-            let shown = ui_visuals.len() < AIDEN_UI_LIMITS.per_response;
-            if shown {
-                let digest = Sha256::digest(format!("{}\0{}", params.chat_id, tc.id).as_bytes());
-                let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-                let visual = ChatUiVisualV1 {
-                    version: 1,
-                    kind: "ui".to_owned(),
-                    id: format!("ui-{}", &hex[..40]),
-                    tool_call_id: Some(tc.id.clone()),
-                    title: title.to_owned(),
-                    catalog_version: AIDEN_UI_CATALOG_VERSION,
-                    tree,
-                    data_json: compiled.data_json,
-                    state: compiled.state,
-                    fallback_text: compiled.fallback_text.clone(),
-                    layout: None,
-                };
-                ui_visuals.push((tc.id.clone(), visual));
-            }
-            return Ok(ToolCallExecution::ok(ui_visual_result_text(title, &compiled.fallback_text, shown)));
-        }
-        if tc.name == "advisor" {
-            let target_provider = tc.arguments.get("providerId").and_then(Value::as_str).unwrap_or("");
-            let target_model = tc.arguments.get("modelId").and_then(Value::as_str).unwrap_or("");
-            let runtime = CliModelRuntime::open_with_env(&self.agent_dir, self.env.clone())?;
-            let state_dir = self.state_dir.clone();
-            let ws_id = workspace.id.clone();
-            let ws_folder = workspace.folder_path.clone();
-            let pinned = pinned_workspace.cloned();
-            runtime.bind_authority(Arc::new(move || {
-                if let Some(p) = &pinned {
-                    assert_canonical_directory_identity(p)?;
-                }
-                if access_for_workspace(&state_dir, &ws_id) == WorkspaceAccess::None
-                    || access_for(&state_dir, Path::new(&ws_folder)) == WorkspaceAccess::None
-                {
-                    return Err("Workspace instruction access changed. Start a new response.".to_owned());
-                }
-                Ok(())
-            }));
-            let msgs = messages.to_vec();
-            let target_provider = target_provider.to_owned();
-            let target_model = target_model.to_owned();
-            let adv_abort = AbortHandle::new();
-            run.set_abort_handle(Some(adv_abort.clone()));
-            let res = tokio::task::spawn_blocking(move || {
-                run_advisor_consultation(&runtime, &target_provider, &target_model, &msgs, None, adv_abort)
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-            run.set_abort_handle(None);
-            return match res {
-                Ok(guidance) => Ok(ToolCallExecution::ok(guidance)),
-                Err(err) => Err(err),
-            };
         }
 
         // Aiden's own protected hook/agent config rules ALWAYS run BEFORE PreToolUse hooks!
@@ -6521,6 +6372,7 @@ impl DaemonChats {
         let mut hook_asks = false;
         let mut hook_ask_reason = String::new();
         let mut pre_tool_additional_context: Option<String> = None;
+        let mut stop_turn = false;
         if let Some(hooks) = surface_hooks {
             let hook_tool = daemon_hook_tool_name(&tc.name);
             let args_serde = to_serde_json(args_val);
@@ -6532,7 +6384,16 @@ impl DaemonChats {
                 if run.stop_requested() {
                     return Err("Generation cancelled.".to_owned());
                 }
-                let notices = hook_notice_lines(Some(&outcome));
+                // A hook can take minutes, and the folder's access can change under it.
+                authority().await?;
+                tier = access_for_workspace(&self.state_dir, &workspace.id);
+                let mut notices = hook_notice_lines(Some(&outcome));
+                if outcome.stop_turn == Some(true) {
+                    stop_turn = true;
+                    if !hook_stopped {
+                        notices.push(hook_stop_message(&outcome));
+                    }
+                }
                 if !notices.is_empty() {
                     send(
                         "chat:status",
@@ -6544,14 +6405,15 @@ impl DaemonChats {
                 }
                 match outcome.decision {
                     Some(HookPermissionDecision::Deny) => {
-                        return Ok(ToolCallExecution::err(hook_block_text(&outcome)));
+                        return Ok(ToolCallExecution::err(hook_block_text(&outcome)).ending(stop_turn));
                     }
                     Some(HookPermissionDecision::Ask) => {
                         if unattended {
                             return Ok(ToolCallExecution::err(format!(
                                 "{} No one is here to approve it on this turn.",
                                 hook_block_text(&outcome)
-                            )));
+                            ))
+                            .ending(stop_turn));
                         }
                         hook_asks = true;
                         hook_ask_reason = hook_ask_text(&outcome);
@@ -6582,7 +6444,8 @@ impl DaemonChats {
         if is_memory_write_tool(&tc.name) {
             // Before the Full access shortcut: a person approves every exact memory write.
             let Some(gate) = memory_writes else {
-                return Ok(ToolCallExecution::err("Memory writes require a current attended source turn.".to_owned()));
+                let refusal = "Memory writes require a current attended source turn.".to_owned();
+                return Ok(ToolCallExecution::err(refusal).ending(stop_turn));
             };
             match gate.review(&tc.name, args_val, None).await {
                 Err(reason) => memory_refusal = Some(reason),
@@ -6601,7 +6464,8 @@ impl DaemonChats {
             if original.len() > REMOTE_APPROVAL_INPUT_BUDGET_BYTES {
                 return Ok(ToolCallExecution::err(
                     "The tool request exceeds the remote approval display budget.".to_owned(),
-                ));
+                )
+                .ending(stop_turn));
             }
             timeline.tool_awaiting_approval(&tc.id);
             let summary = match tc.name.as_str() {
@@ -6609,13 +6473,14 @@ impl DaemonChats {
                 _ => daemon_approval_summary(&tc.name, args_val),
             };
             if self.ask_person(card(summary)).await? != ApprovalOutcome::Allowed {
-                return Ok(ToolCallExecution::err("The tool request was denied, changed or expired.".to_owned()));
+                let refusal = "The tool request was denied, changed or expired.".to_owned();
+                return Ok(ToolCallExecution::err(refusal).ending(stop_turn));
             }
         }
 
         // Execute real workspace coding tool (`read_file`, `list_dir`, `glob`, `grep`, `edit_file`, `write_file`, `run_command`)
-        let exec_outcome: Option<(String, Option<Value>, bool)> = if let Some(reason) = memory_refusal {
-            Some((reason, None, true))
+        let exec_outcome: Option<(Vec<Content>, Option<Value>, bool)> = if let Some(reason) = memory_refusal {
+            Some((vec![Content::text(reason)], None, true))
         } else if let Some(spec) = coding_tools.iter().find(|s| s.name == tc.name) {
             let spec_clone = spec.clone();
             let call = SpecToolCall::new(tc.id.clone(), args_val.clone());
@@ -6628,12 +6493,15 @@ impl DaemonChats {
             drop(hold);
             bridge_task.abort();
             match res {
-                Ok(tool_res) => Some((tool_res.first_text().unwrap_or("").to_owned(), None, false)),
+                Ok(tool_res) => {
+                    let blocks = tool_res.content.into_iter().map(|ToolContent::Text(text)| Content::text(text));
+                    Some((blocks.collect(), None, false))
+                }
                 Err(tool_err) => {
                     if tool_err.aborted || run.stop_requested() {
                         return Err("Generation cancelled.".to_owned());
                     }
-                    Some((tool_err.message, None, true))
+                    Some((vec![Content::text(tool_err.message)], None, true))
                 }
             }
         } else if let Some(agent_tool) = extra_agent_tools.iter().find(|t| t.name() == tc.name) {
@@ -6649,35 +6517,44 @@ impl DaemonChats {
             match res {
                 Ok(tool_res) => {
                     let is_err = tool_res.is_error.unwrap_or(false);
-                    Some((tool_res.first_text().unwrap_or("").to_owned(), tool_res.details, is_err))
+                    Some((tool_res.content, tool_res.details, is_err))
                 }
                 Err(tool_err) => {
                     if run.stop_requested() {
                         return Err("Generation cancelled.".to_owned());
                     }
-                    Some((tool_err.0, None, true))
+                    Some((vec![Content::text(tool_err.0)], None, true))
                 }
             }
         } else {
-            None
+            let call = OwnToolCall {
+                chat_id: &params.chat_id,
+                tc,
+                run,
+                messages,
+                shows_visuals: params.one_shot.is_none(),
+                ui_visuals,
+                advised,
+                authority,
+                dispatch_authority: self.workspace_authority(workspace, pinned_workspace, unattended),
+            };
+            let answered = self.answer_own_tool(call).await?;
+            answered.map(|ToolCallExecution { content, details, is_error, .. }| (content, details, is_error))
         };
 
-        let Some((mut out, details, is_error)) = exec_outcome else {
-            return Ok(ToolCallExecution::err(format!("Unknown tool: {}", tc.name)));
+        let Some((mut content, details, is_error)) = exec_outcome else {
+            return Ok(ToolCallExecution::err(format!("Unknown tool: {}", tc.name)).ending(stop_turn));
         };
-
-        if let Some(ctx) = pre_tool_additional_context {
-            out = format!("{out}\n\n{ctx}");
-        }
+        let mut additions: Vec<String> = pre_tool_additional_context.into_iter().collect();
 
         // PostToolUse hook for any executed workspace/MCP/todo tool
-        let mut stop_turn = false;
         if let Some(hooks) = surface_hooks {
             let hook_tool = daemon_hook_tool_name(&tc.name);
             if hooks.has(HookEvent::PostToolUse, Some(hook_tool)) {
                 let args_serde = to_serde_json(args_val);
                 let mut payload = hook_tool_payload(HookEvent::PostToolUse, hook_tool, &args_serde, Some(&tc.id));
-                payload.tool_response = Some(serde_json::json!({ "content": out, "is_error": is_error }));
+                let text = MessageContent::Blocks(content.clone()).text("\n");
+                payload.tool_response = Some(serde_json::json!({ "content": text, "is_error": is_error }));
                 let post = hooks
                     .dispatch(
                         HookEvent::PostToolUse,
@@ -6688,17 +6565,11 @@ impl DaemonChats {
                     )
                     .await;
                 let mut notices = hook_notice_lines(post.as_ref());
-                if post.as_ref().and_then(|o| o.stop_turn) == Some(true) {
-                    stop_turn = true;
-                    let reason =
-                        post.as_ref().and_then(|o| o.stop_reason.as_deref()).map(str::trim).filter(|s| !s.is_empty());
-                    let stop_line = match reason {
-                        Some(r) => format!("Stopped by hook: {r}"),
-                        None => "Stopped by hook.".to_owned(),
-                    };
-                    if !notices.iter().any(|l| l.starts_with("Stopped by hook")) {
-                        notices.push(stop_line);
+                if let Some(outcome) = post.as_ref().filter(|outcome| outcome.stop_turn == Some(true)) {
+                    if !hook_stopped && !stop_turn {
+                        notices.push(hook_stop_message(outcome));
                     }
+                    stop_turn = true;
                 }
                 if !notices.is_empty() {
                     send(
@@ -6706,12 +6577,14 @@ impl DaemonChats {
                         json!({ "streamId": stream_id, "phase": "hook_messages", "messages": notices }),
                     );
                 }
-                if let Some(add) = hook_post_tool_additions(post.as_ref()) {
-                    out = format!("{out}\n\n{add}");
-                }
+                additions.extend(hook_post_tool_additions(post.as_ref()));
             }
         }
-        Ok(ToolCallExecution { text: out, details, is_error, stop_turn })
+        // A part of its own, so the tool's pictures and text stay as they are.
+        if !additions.is_empty() {
+            content.push(Content::text(additions.join("\n\n")));
+        }
+        Ok(ToolCallExecution { content, details, is_error, stop_turn })
     }
 }
 
@@ -6899,12 +6772,14 @@ where
     }
     let _ephemeral_mcp_guard = if !task.mcp_server_ids.is_empty() {
         let (mcp_mgr, guard) = if let Some(shared) = options.shared_mcp {
-            (shared, McpDisconnectGuard(None))
+            (shared, None)
         } else {
             let mgr = load_cli_mcp_manager(agent_dir, env)
+                .ok()
+                .flatten()
                 .ok_or_else(|| "An approved scheduled MCP connection is unavailable.".to_owned())?;
-            let guard = McpDisconnectGuard(Some(Arc::clone(&mgr)));
-            (mgr, guard)
+            let guard = OpenConnectors::new(Arc::clone(&mgr), None);
+            (mgr, Some(guard))
         };
         // Gone, off, hidden from the model or kept for some workspaces: the run stops here.
         aiden_mcp::selection::selected_mcp_servers(&mcp_mgr.configured_servers(), Some(&task.mcp_server_ids), None)
@@ -6920,7 +6795,7 @@ where
         }
         guard
     } else {
-        McpDisconnectGuard(None)
+        None
     };
 
     let system_prompt = system_parts.join("\n\n");
@@ -7408,22 +7283,19 @@ impl CliAgentSession {
             }
             for tc in tool_calls {
                 if tc.name == "advisor" && self.advisor_enabled {
-                    let target_p = tc.arguments.get("providerId").and_then(Value::as_str).unwrap_or("").to_owned();
-                    let target_m = tc.arguments.get("modelId").and_then(Value::as_str).unwrap_or("").to_owned();
+                    let id = |key: &str| tc.arguments.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
+                    let reviewer =
+                        AdvisorSelectionV1 { provider_id: id("providerId"), model_id: id("modelId"), effort: None };
+                    let call_id = tc.id.clone();
                     let rt = self.runtime.clone();
                     let conv = self.messages.clone();
                     let pipe = Arc::clone(&self.pipeline);
                     let adv_res = tokio::task::spawn_blocking(move || {
                         let on_payload: Box<PayloadFn> =
                             Box::new(move |p: &Value, m: &Model| pipe.advisor_on_payload(p, m));
-                        run_advisor_consultation(
-                            &rt,
-                            &target_p,
-                            &target_m,
-                            &conv,
-                            Some(on_payload.as_ref()),
-                            AbortHandle::new(),
-                        )
+                        let question =
+                            AdvisorQuestion { reviewer: &reviewer, conversation: &conv, tool_call_id: &call_id };
+                        run_advisor_consultation(&rt, &question, Some(on_payload.as_ref()), AbortHandle::new())
                     })
                     .await
                     .unwrap_or_else(|e| Err(e.to_string()));
@@ -7452,31 +7324,36 @@ impl CliAgentSession {
     /// when `assert_authority` is not passed explicitly).
     pub async fn compact(&mut self) -> Result<String, String> {
         self.pipeline.before_compact()?;
-        let runtime = self.runtime.clone();
-        let model = self.model.clone();
-        let api_key = self.api_key.clone();
-        let msgs = self.messages.clone();
-        let res = tokio::task::spawn_blocking(move || {
-            compact_without_memory_facts(CompactionInput {
-                runtime: &runtime,
-                model: &model,
-                api_key: api_key.as_deref(),
-                messages_to_summarize: &msgs,
-                told_facts: &HashSet::new(),
-                approved_facts: &[],
-                cached_prefix: None,
-                tail_shortened: false,
-                previous_summary: None,
-                reserve_tokens: DEFAULT_COMPACTION_SETTINGS.reserve_tokens,
-                branch_entries: &[],
-                assert_authority: None,
-                abort: AbortHandle::new(),
-            })
+        let abort = AbortHandle::new();
+        let preparation = Preparation {
+            messages_to_summarize: self.messages.iter().map(message_to_agent).collect(),
+            turn_prefix_messages: Vec::new(),
+            retained_tail: Vec::new(),
+            is_split_turn: false,
+            tokens_before: 0.0,
+            previous_summary: None,
+            file_ops: FileOps::default(),
+            settings: DEFAULT_COMPACTION_SETTINGS,
+        };
+        let written = compact_without_memory_facts(CompactionInput {
+            runtime: &self.runtime,
+            model: &self.model,
+            api_key: self.api_key.as_deref(),
+            thinking_level: None,
+            preparation: &preparation,
+            told_facts: &HashSet::new(),
+            approved_facts: &[],
+            cached_prefix: None,
+            tail_shortened: false,
+            branch_entries: &[],
+            retry: SummaryRetryPolicy::default(),
+            assert_authority: None,
+            signal: CancelSignal::new(),
+            abort,
         })
-        .await
-        .map_err(|e| e.to_string())?;
-        match res {
-            Ok(Some(summary)) => Ok(summary),
+        .await;
+        match written {
+            Ok(Some(summary)) => Ok(summary.text),
             Ok(None) | Err(_) => Err("Compaction cancelled".to_owned()),
         }
     }

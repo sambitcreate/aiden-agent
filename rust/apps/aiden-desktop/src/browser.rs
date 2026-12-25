@@ -953,8 +953,7 @@ impl BrowserHost for App {
                 }
             }
             BrowserPanelCommand::DevTools { tab_id } => {
-                // NOTE O-browser5a2: `wc.openDevTools({ mode: "detach" })`; the engine keeps the
-                // front-end windowless.
+                // NOTE O-browser5a2: `wc.openDevTools({ mode: "detach" })`, a window of its own.
                 if let Err(err) = self.services.browser.engine().open_dev_tools(&tab_id) {
                     self.browser.ui.error = Some(err.to_string());
                 }
@@ -1052,6 +1051,8 @@ impl BrowserHost for App {
                 }
                 let text = (!text.is_empty()).then_some(text.as_str());
                 drop(self.services.browser.send_key(&tab_id, &kind, &key, text, mods));
+                // The page answers with its own frames. A key taken above changed the toolbar instead.
+                tx.live_only();
             }
             BrowserPanelCommand::Find { tab_id, query, forward, match_case, next } => {
                 drop(self.services.browser.find_in_tab(&tab_id, &query, forward, match_case, next));

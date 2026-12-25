@@ -525,12 +525,12 @@ impl DesktopPeersHost {
             bootstrap: create_peer_bootstrap_transport(),
             // NOTE O-peers2: LAN browse of `_aiden-agent._tcp` (TS `browseBonjour`): a private
             // mDNS responder that lives only for the scan; loopback-only builds (tests) never leave
-            // 127.0.0.1.
-            browse: aiden_peer::create_mdns_peer_bonjour_browse(if remote.loopback_only() {
-                aiden_peer::MdnsBrowseInterfaces::LoopbackOnly
+            // 127.0.0.1 and browse a service type of their own.
+            browse: if remote.loopback_only() {
+                aiden_peer::create_loopback_test_browse()
             } else {
-                aiden_peer::MdnsBrowseInterfaces::All
-            }),
+                aiden_peer::create_mdns_peer_bonjour_browse()
+            },
             local_instance_id,
             paired_ids: Arc::new(move || {
                 let reg = Arc::clone(&reg_disc);

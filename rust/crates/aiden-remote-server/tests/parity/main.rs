@@ -91,10 +91,17 @@ mod seamless_sync {
     mod router;
 }
 
+/// What a restart of the host keeps.
+mod restart {
+    mod requests;
+}
+
 /// Contract revision 76: alerts on paired phones.
 mod push {
     mod client;
     mod events;
+    pub mod host;
+    pub mod relay;
     pub mod router;
     mod service;
 }

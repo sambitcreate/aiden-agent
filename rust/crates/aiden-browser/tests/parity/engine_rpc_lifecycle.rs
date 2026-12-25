@@ -68,6 +68,23 @@ fn each_new_engine_process_reports_a_new_process_generation() {
     engine.shutdown();
 }
 
+/// Exit code 40 is the engine that left without `cef::shutdown` because DevTools did not close in time.
+#[test]
+fn an_engine_that_was_asked_to_quit_may_end_with_any_code() {
+    let (_dir, bin) = stub(
+        r#"IFS= read -r line
+printf '{"id":1,"result":{"ready":true}}\n'
+IFS= read -r line
+exit 40"#,
+    );
+    let engine = SidecarBrowserEngine::with_binary(bin).with_rpc_timeout(Duration::from_secs(5));
+    engine.interact("t", "evaluate", json!({})).expect("the stub answers");
+    engine.shutdown();
+    assert!(!engine.is_running());
+    let refused = engine.interact("t", "evaluate", json!({})).expect_err("the app is quitting");
+    assert!(matches!(refused, BrowserEngineError::SidecarUnavailable(_)), "not a crash: {refused:?}");
+}
+
 /// Main's quit fence (#1144): a page that asks for the engine while Aiden quits does not leave a new
 /// engine process behind.
 #[test]

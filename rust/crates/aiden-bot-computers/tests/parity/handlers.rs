@@ -1,23 +1,24 @@
 //! port-of: main/handlers/bot-computers.test.ts
-//! Parity tests for the 18 `botComputers:*` IPC handlers with a step-releasing fake host.
+//! Parity tests for the 20 `botComputers:*` IPC handlers with a step-releasing fake host.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::let_underscore_must_use)]
 
 use aiden_bot_computers::bounded_process::CancelToken;
 use aiden_bot_computers::control::BotComputerControlRegistry;
 use aiden_bot_computers::handlers::{
-    ALL_BOT_COMPUTER_CHANNELS, BotComputerHandlers, BotExistsLookup, HandlersHostPort, HandlersViewerPort,
-    LastPointerPort, SenderGone, StatusBroadcaster,
+    ALL_BOT_COMPUTER_CHANNELS, BotComputerHandlers, BotExistsLookup, HandlersHostPort, LastPointerPort, SenderGone,
+    StatusBroadcaster,
 };
 use aiden_bot_computers::shared::{
-    BOT_COMPUTER_IDLE_STOP_CHOICES, BOT_COMPUTERS_CHANGED_CHANNEL, BotComputerBuildStep, BotComputerController,
-    BotComputerGuestPermissions, BotComputerPointer, BotComputerRunState, BotComputerSetupState, BotComputerStatus,
-    BotComputerViewerGrant, BotComputersRequirements, BotComputersSettings, BotComputersSettingsPatch,
-    BotComputersStatus, DeviceStreamGrant, channels,
+    BOT_COMPUTER_SHARED_DEFAULT_NAME, BOT_COMPUTER_SHARED_ID, BOT_COMPUTERS_CHANGED_CHANNEL, BotComputerAssignTarget,
+    BotComputerController, BotComputerKind, BotComputerPointer, BotComputerRunState, BotComputerSetupState,
+    BotComputerStatus, BotComputerViewerGrant, BotComputerVmStatus, BotComputersRequirements, BotComputersSettings,
+    BotComputersSettingsPatch, BotComputersStatus, DeviceStreamGrant, channels,
 };
 use aiden_bot_computers::types::{
     BotComputerError, BotComputerErrorCode, BotComputerStopReason, BotComputerTakeOverSource,
 };
+use aiden_bot_computers::viewer_hub::ViewerGrantHost;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -27,7 +28,45 @@ use std::time::Duration;
 
 const BOT: &str = "bot:ada";
 
+fn vm_status(id: &str, name: &str) -> BotComputerVmStatus {
+    BotComputerVmStatus {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        kind: if id == BOT_COMPUTER_SHARED_ID { BotComputerKind::Shared } else { BotComputerKind::Dedicated },
+        vm_name: "aiden-vm-0123456789abcdef".to_owned(),
+        state: BotComputerRunState::Stopped,
+        base_build: "20261123-2671".to_owned(),
+        outdated: false,
+        assigned_bot_ids: Vec::new(),
+        active_bot_id: None,
+        queued_bot_ids: Vec::new(),
+        disk_used_bytes: None,
+        last_used_at: None,
+        controller: BotComputerController::Bot,
+        activity: None,
+    }
+}
+
+fn bot_status(bot_id: &str, computer_id: &str, computer_name: &str) -> BotComputerStatus {
+    BotComputerStatus {
+        bot_id: bot_id.to_owned(),
+        vm_name: "aiden-vm-shared".to_owned(),
+        computer_id: computer_id.to_owned(),
+        computer_name: computer_name.to_owned(),
+        shared: computer_id == BOT_COMPUTER_SHARED_ID,
+        state: BotComputerRunState::Stopped,
+        base_build: "20261123-2671".to_owned(),
+        outdated: false,
+        last_used_at: None,
+        controller: BotComputerController::Bot,
+        activity: None,
+        active_bot_id: None,
+        queue_position: None,
+    }
+}
+
 struct FakeHostState {
+    max_running_limit: u8,
     listeners: Vec<Arc<dyn Fn(Option<&str>) + Send + Sync>>,
     reached: Vec<String>,
     setup: BotComputerSetupState,
@@ -45,6 +84,7 @@ impl FakeHost {
         Arc::new(Self {
             control,
             state: Mutex::new(FakeHostState {
+                max_running_limit: 2,
                 listeners: Vec::new(),
                 reached: Vec::new(),
                 setup: BotComputerSetupState::NotSetUp,
@@ -68,11 +108,10 @@ impl FakeHost {
     fn finish_setup(&self) {
         let mut state = self.state.lock().unwrap();
         state.setup = BotComputerSetupState::Ready {
-            base_version: "26.6.2".to_owned(),
-            base_build: "25G83".to_owned(),
+            base_version: "13".to_owned(),
+            base_build: "20261123-2671".to_owned(),
             update_available: false,
-            element_control: None,
-            element_control_note: None,
+            element_control: Some(true),
         };
         let listeners = state.listeners.clone();
         drop(state);
@@ -97,19 +136,21 @@ impl HandlersHostPort for FakeHost {
     async fn status(&self) -> Result<BotComputersStatus, BotComputerError> {
         let state = self.state.lock().unwrap();
         Ok(BotComputersStatus {
-            set_up_off: false,
             setup: state.setup.clone(),
             settings: state.settings,
             disk_used_bytes: 0,
             free_disk_bytes: None,
+            vms: Vec::new(),
             computers: state.computers.values().cloned().collect(),
             requirements: BotComputersRequirements {
-                download_bytes: 19_772_231_540,
-                base_disk_bytes: 50_000_000_000,
-                setup_free_bytes: 84_196_731_252,
-                memory_per_computer_bytes: 8 * 1024 * 1024 * 1024,
-                base_version: "26.6.2".to_owned(),
+                download_bytes: 3_221_225_472,
+                base_disk_bytes: 8_000_000_000,
+                setup_free_bytes: 24_696_061_952,
+                memory_per_computer_bytes: 4 * 1024 * 1024 * 1024,
+                base_version: "13".to_owned(),
+                max_running_limit: state.max_running_limit,
             },
+            migration_notice: None,
         })
     }
 
@@ -160,6 +201,9 @@ impl HandlersHostPort for FakeHost {
         if let Some(idle) = patch.idle_stop_minutes {
             state.settings.idle_stop_minutes = idle;
         }
+        if let Some(mode) = patch.default_computer_mode {
+            state.settings.default_computer_mode = mode;
+        }
         Ok(state.settings)
     }
 
@@ -167,16 +211,7 @@ impl HandlersHostPort for FakeHost {
         {
             let mut state = self.state.lock().unwrap();
             state.reached.push(format!("give:{bot_id}"));
-            let computer = BotComputerStatus {
-                bot_id: bot_id.to_owned(),
-                vm_name: "aiden-bot-0123456789abcdef".to_owned(),
-                state: BotComputerRunState::Stopped,
-                base_build: "25G83".to_owned(),
-                outdated: false,
-                last_used_at: None,
-                controller: BotComputerController::Bot,
-                activity: None,
-            };
+            let computer = bot_status(bot_id, BOT_COMPUTER_SHARED_ID, BOT_COMPUTER_SHARED_DEFAULT_NAME);
             state.computers.insert(bot_id.to_owned(), computer.clone());
             drop(state);
             self.emit(Some(bot_id));
@@ -184,7 +219,7 @@ impl HandlersHostPort for FakeHost {
         }
     }
 
-    async fn reset(&self, bot_id: &str) -> Result<BotComputerStatus, BotComputerError> {
+    async fn reset(&self, bot_id: &str, _force: bool) -> Result<BotComputerStatus, BotComputerError> {
         let mut state = self.state.lock().unwrap();
         state.reached.push(format!("reset:{bot_id}"));
         state.computers.get(bot_id).cloned().ok_or_else(|| {
@@ -216,22 +251,52 @@ impl HandlersHostPort for FakeHost {
         Some(BotComputerStatus { controller: self.control.controller(bot_id), ..computer })
     }
 
-    async fn set_up_element_control(&self) -> Result<(), BotComputerError> {
-        let mut state = self.state.lock().unwrap();
-        state.reached.push("setUpElementControl".to_owned());
-        state.setup = BotComputerSetupState::BuildingBase {
-            step: BotComputerBuildStep::Permissions,
-            permissions: Some(BotComputerGuestPermissions { accessibility: true, screen_recording: false }),
+    async fn assign_computer(
+        &self,
+        bot_id: &str,
+        target: BotComputerAssignTarget,
+    ) -> Result<BotComputerStatus, BotComputerError> {
+        let (label, computer) = match target {
+            BotComputerAssignTarget::Shared => {
+                ("shared".to_owned(), bot_status(bot_id, BOT_COMPUTER_SHARED_ID, BOT_COMPUTER_SHARED_DEFAULT_NAME))
+            }
+            BotComputerAssignTarget::Existing { computer_id } => {
+                (format!("existing:{computer_id}"), bot_status(bot_id, &computer_id, "Computer 1"))
+            }
+            BotComputerAssignTarget::New { name } => {
+                let name = name.unwrap_or_default();
+                (format!("new:{name}"), bot_status(bot_id, "vm-new123", &name))
+            }
         };
+        let mut state = self.state.lock().unwrap();
+        state.reached.push(format!("assign:{bot_id}:{label}"));
+        state.computers.insert(bot_id.to_owned(), computer.clone());
+        Ok(computer)
+    }
+
+    async fn create_computer(&self, name: Option<&str>) -> Result<BotComputerVmStatus, BotComputerError> {
+        self.state.lock().unwrap().reached.push(format!("create:{}", name.unwrap_or_default()));
+        Ok(vm_status("vm-created", name.unwrap_or("Computer 1")))
+    }
+
+    async fn rename_computer(&self, computer_id: &str, name: &str) -> Result<BotComputerVmStatus, BotComputerError> {
+        self.state.lock().unwrap().reached.push(format!("rename:{computer_id}:{name}"));
+        Ok(vm_status(computer_id, name))
+    }
+
+    async fn delete_computer(&self, computer_id: &str, force: bool) -> Result<(), BotComputerError> {
+        self.state.lock().unwrap().reached.push(format!("deleteComputer:{computer_id}:{force}"));
         Ok(())
     }
 
-    fn check_permissions(&self) {
-        self.state.lock().unwrap().reached.push("checkPermissions".to_owned());
+    async fn reset_computer(&self, computer_id: &str, _force: bool) -> Result<BotComputerVmStatus, BotComputerError> {
+        self.state.lock().unwrap().reached.push(format!("resetComputer:{computer_id}"));
+        Ok(vm_status(computer_id, "Computer 1"))
     }
 
-    fn skip_permissions(&self) {
-        self.state.lock().unwrap().reached.push("skipPermissions".to_owned());
+    async fn dismiss_migration_notice(&self) -> Result<(), BotComputerError> {
+        self.state.lock().unwrap().reached.push("dismissMigrationNotice".to_owned());
+        Ok(())
     }
 
     fn on_change(&self, listener: Arc<dyn Fn(Option<&str>) + Send + Sync>) -> Box<dyn FnOnce() + Send> {
@@ -286,7 +351,7 @@ impl FakeViewer {
 }
 
 #[async_trait]
-impl HandlersViewerPort for FakeViewer {
+impl ViewerGrantHost for FakeViewer {
     async fn grant(
         &self,
         bot_id: &str,
@@ -308,10 +373,6 @@ impl HandlersViewerPort for FakeViewer {
             res = rx => res.unwrap_or_else(|_| Err(BotComputerError::new(BotComputerErrorCode::Cancelled, "cancelled"))),
             () = signal.cancelled() => Err(BotComputerError::new(BotComputerErrorCode::Cancelled, "cancelled")),
         }
-    }
-
-    async fn grant_base(&self) -> Result<BotComputerViewerGrant, BotComputerError> {
-        Ok(viewer_grant("aiden-base", 'b'))
     }
 }
 
@@ -421,8 +482,7 @@ fn every_channel_is_registered_under_the_botcomputers_prefix() {
     for channel in registered {
         assert!(channel.starts_with("botComputers:"));
     }
-    assert_eq!(ALL_BOT_COMPUTER_CHANNELS.len(), 18);
-    let _ = BOT_COMPUTER_IDLE_STOP_CHOICES;
+    assert_eq!(ALL_BOT_COMPUTER_CHANNELS.len(), 20);
 }
 
 /// ts: Set up returns at once and its progress arrives as coalesced status broadcasts
@@ -430,7 +490,7 @@ fn every_channel_is_registered_under_the_botcomputers_prefix() {
 async fn set_up_returns_at_once_and_its_progress_arrives_as_coalesced_status_broadcasts() {
     let setup = setup();
     let first = setup.invoke(channels::SET_UP, &[]).await.unwrap();
-    assert_eq!(first["setup"]["kind"], "downloading", "the reply does not wait for the 20 GB download");
+    assert_eq!(first["setup"]["kind"], "downloading", "the reply does not wait for the download");
     settle(80).await;
     {
         let broadcasts = setup.broadcaster.0.lock().unwrap();
@@ -483,7 +543,63 @@ async fn settings_outside_the_offered_choices_are_refused_before_they_reach_the_
     assert_eq!(setup.host.reached(), Vec::<String>::new());
     let updated =
         setup.invoke(channels::UPDATE_SETTINGS, &[json!({"maxRunning": 1, "idleStopMinutes": 30})]).await.unwrap();
-    assert_eq!(updated, json!({"maxRunning": 1, "idleStopMinutes": 30}));
+    assert_eq!(updated, json!({"maxRunning": 1, "idleStopMinutes": 30, "defaultComputerMode": "shared"}));
+    let updated =
+        setup.invoke(channels::UPDATE_SETTINGS, &[json!({"defaultComputerMode": "dedicated"})]).await.unwrap();
+    assert_eq!(updated, json!({"maxRunning": 1, "idleStopMinutes": 30, "defaultComputerMode": "dedicated"}));
+}
+
+/// main: first-class computer management IPC channels validate inputs and forward to host
+#[tokio::test]
+async fn computer_management_channels_validate_their_inputs_and_forward_to_the_host() {
+    let setup = setup();
+    let err =
+        setup.invoke(channels::ASSIGN_COMPUTER, &[json!("bot:ghost"), json!({"kind": "shared"})]).await.unwrap_err();
+    assert!(err.contains("no longer exists"), "error: {err}");
+    for (channel, args) in [
+        (channels::ASSIGN_COMPUTER, vec![json!(BOT), json!({"kind": "bogus"})]),
+        (channels::CREATE_COMPUTER, vec![json!("   ")]),
+        (channels::RENAME_COMPUTER, vec![json!("../bad"), json!("Lab")]),
+        (channels::RENAME_COMPUTER, vec![json!("shared"), json!("")]),
+        (channels::DELETE_COMPUTER, vec![json!("shared"), json!({"force": "yes"})]),
+        (channels::RESET_COMPUTER, vec![json!("BAD ID")]),
+    ] {
+        assert!(setup.invoke(channel, &args).await.is_err(), "{channel} {args:?}");
+    }
+    assert_eq!(setup.host.reached(), Vec::<String>::new());
+
+    let assigned = setup
+        .invoke(channels::ASSIGN_COMPUTER, &[json!(BOT), json!({"kind": "new", "name": "Research"})])
+        .await
+        .unwrap();
+    assert_eq!(assigned["computerName"], "Research");
+    let created = setup.invoke(channels::CREATE_COMPUTER, &[json!("Sandbox")]).await.unwrap();
+    assert_eq!(created["name"], "Sandbox");
+    let renamed = setup.invoke(channels::RENAME_COMPUTER, &[json!("shared"), json!("Team Linux")]).await.unwrap();
+    assert_eq!(renamed["name"], "Team Linux");
+    setup.invoke(channels::DELETE_COMPUTER, &[json!("vm-created"), json!({"force": true})]).await.unwrap();
+    setup.invoke(channels::RESET_COMPUTER, &[json!("shared")]).await.unwrap();
+    assert_eq!(
+        setup.host.reached(),
+        vec![
+            format!("assign:{BOT}:new:Research"),
+            "create:Sandbox".to_owned(),
+            "rename:shared:Team Linux".to_owned(),
+            "deleteComputer:vm-created:true".to_owned(),
+            "resetComputer:shared".to_owned(),
+        ]
+    );
+}
+
+/// main: Linux host maxRunningLimit up to 4 is honored by updateSettings while values above it are refused
+#[tokio::test]
+async fn the_running_limit_this_mac_allows_is_honored_and_more_is_refused() {
+    let setup = setup();
+    setup.host.state.lock().unwrap().max_running_limit = 4;
+    assert!(setup.invoke(channels::UPDATE_SETTINGS, &[json!({"maxRunning": 5})]).await.is_err());
+    assert_eq!(setup.host.reached(), Vec::<String>::new());
+    let updated = setup.invoke(channels::UPDATE_SETTINGS, &[json!({"maxRunning": 4})]).await.unwrap();
+    assert_eq!(updated, json!({"maxRunning": 4, "idleStopMinutes": 10, "defaultComputerMode": "shared"}));
 }
 
 /// ts: Remove everything replies with the emptied status
@@ -590,24 +706,12 @@ async fn take_over_interrupts_the_bots_action_and_give_back_returns_the_computer
     assert!(err.contains("no longer exists"), "error: {err}");
 }
 
-/// ts: element control starts at once; while it waits, Settings can see the base, check again or skip
+/// main: dismissMigrationNotice forwards to the host
 #[tokio::test]
-async fn element_control_starts_at_once_while_it_waits_settings_can_see_the_base_check_again_or_skip() {
+async fn dismissing_the_migration_notice_reaches_the_host() {
     let setup = setup();
-    let status = setup.invoke(channels::SET_UP_ELEMENT_CONTROL, &[]).await.unwrap();
-    assert_eq!(
-        status["setup"],
-        json!({
-            "kind": "building_base",
-            "step": "permissions",
-            "permissions": {"accessibility": true, "screenRecording": false}
-        })
-    );
-    let grant = setup.invoke(channels::BASE_VIEWER_GRANT, &[]).await.unwrap();
-    assert_eq!(grant["deviceId"], "aiden-base");
-    setup.invoke(channels::CHECK_PERMISSIONS, &[]).await.unwrap();
-    setup.invoke(channels::SKIP_PERMISSIONS, &[]).await.unwrap();
-    assert_eq!(setup.host.reached(), vec!["setUpElementControl", "checkPermissions", "skipPermissions"]);
+    setup.invoke(channels::DISMISS_MIGRATION_NOTICE, &[]).await.unwrap();
+    assert_eq!(setup.host.reached(), vec!["dismissMigrationNotice"]);
 }
 
 /// ts: the pointer is the Bot's last action point, or null before it acted

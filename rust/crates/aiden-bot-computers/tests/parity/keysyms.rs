@@ -101,7 +101,7 @@ fn line_breaks_and_tabs_are_keys_other_characters_are_unicode_keysyms_and_contro
 fn a_chord_presses_modifiers_in_order_the_key_then_releases_in_reverse() {
     assert_eq!(
         chord_key_strokes("cmd+shift+t").unwrap(),
-        vec![down(xk::Shift_L), down(xk::Super_L), down(0x74), up(0x74), up(xk::Super_L), up(xk::Shift_L),]
+        vec![down(xk::Shift_L), down(xk::Control_L), down(0x74), up(0x74), up(xk::Control_L), up(xk::Shift_L),]
     );
     assert_eq!(chord_key_strokes("Return").unwrap(), vec![down(xk::Return), up(xk::Return)]);
     assert_eq!(
@@ -116,7 +116,7 @@ fn a_chord_presses_modifiers_in_order_the_key_then_releases_in_reverse() {
 fn a_chord_on_a_shifted_symbol_adds_shift_once() {
     assert_eq!(
         chord_key_strokes("cmd+?").unwrap(),
-        vec![down(xk::Super_L), down(xk::Shift_L), down(0x2f), up(0x2f), up(xk::Shift_L), up(xk::Super_L),]
+        vec![down(xk::Control_L), down(xk::Shift_L), down(0x2f), up(0x2f), up(xk::Shift_L), up(xk::Control_L),]
     );
     assert_eq!(chord_key_strokes("shift+?").unwrap(), vec![down(xk::Shift_L), down(0x2f), up(0x2f), up(xk::Shift_L)]);
 }
@@ -129,4 +129,25 @@ fn computer_use_s_blocked_shortcuts_fn_and_unknown_keys_are_refused() {
     assert!(chord_key_strokes("fn+f1").unwrap_err().contains("can't be sent"));
     assert!(chord_key_strokes("cmd+warp").unwrap_err().contains("Unknown key"));
     assert!(chord_key_strokes("").unwrap_err().contains("non-empty"));
+}
+
+/// main: Command key chords and click modifiers map to Ctrl while Super stays Super
+#[test]
+fn command_key_chords_and_click_modifiers_map_to_ctrl_while_super_stays_super() {
+    assert_eq!(chord_key_strokes("cmd+s").unwrap(), vec![down(xk::Control_L), down(0x73), up(0x73), up(xk::Control_L)]);
+    assert_eq!(
+        chord_key_strokes("command+shift+t").unwrap(),
+        vec![down(xk::Shift_L), down(xk::Control_L), down(0x74), up(0x74), up(xk::Control_L), up(xk::Shift_L)]
+    );
+    assert_eq!(
+        chord_key_strokes("cmd+ctrl+c").unwrap(),
+        vec![down(xk::Control_L), down(0x63), up(0x63), up(xk::Control_L)]
+    );
+    assert_eq!(chord_key_strokes("super+a").unwrap(), vec![down(xk::Super_L), down(0x61), up(0x61), up(xk::Super_L)]);
+    let held = |names: &[&str]| {
+        let names = names.iter().map(|name| serde_json::Value::from(*name)).collect();
+        aiden_bot_computers::computer_tool::bot_computer_modifier_keysyms(Some(&names)).unwrap()
+    };
+    assert_eq!(held(&["cmd", "shift"]), vec![xk::Shift_L, xk::Control_L]);
+    assert_eq!(held(&["cmd", "ctrl"]), vec![xk::Control_L]);
 }

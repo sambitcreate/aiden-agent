@@ -7,6 +7,11 @@ use aiden_bot_computers::packaged_acceptance::{
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
+/// What the shell step prints on a Linux computer, run by `user`.
+fn shell_output(user: &str, nonce: &str) -> Value {
+    json!({ "text": format!("user:{user}\nLinux aarch64\n{nonce}") })
+}
+
 /// ts: the scripted Bot captures, clicks the capture's centre, waits for Take over, captures again and uses its shell
 #[test]
 fn scripted_bot_runs_full_sequence() {
@@ -35,7 +40,7 @@ fn scripted_bot_runs_full_sequence() {
     assert_eq!(c4["tool"], "computer_shell");
     assert!(c4["params"]["command"].as_str().unwrap().contains("nonce_1234"));
 
-    let c5 = script.next_call(Some("r5"), true, true, Some(&json!({"text": "ok"}))).unwrap();
+    let c5 = script.next_call(Some("r5"), true, true, Some(&shell_output("aiden-bot", "nonce_1234"))).unwrap();
     assert_eq!(c5["type"], "done");
 }
 
@@ -125,7 +130,7 @@ fn lifecycle_passes_only_when_every_step_succeeds() {
         Some(json!({"imageMime": "image/jpeg", "width": 800, "height": 600})),
         Some(json!({"text": "The person used the computer"})),
         Some(json!({"imageMime": "image/jpeg"})),
-        Some(json!({"text": "ok"})),
+        Some(shell_output("aiden-bot", "life_2026")),
     ];
     let mut last = Value::Null;
     for res in steps {
@@ -152,4 +157,27 @@ fn seeded_provider_is_loopback_with_images_and_tools() {
     assert_eq!(provider["baseUrl"], "http://127.0.0.1:43210/v1");
     assert_eq!(provider["supportsImages"], true);
     assert_eq!(provider["supportsTools"], true);
+}
+
+/// Rust-only: fails acceptance if computer_shell runs as lume instead of aiden-bot
+#[test]
+fn a_shell_that_runs_as_the_admin_user_or_off_linux_fails_the_run() {
+    let last_reply = |output: Value| {
+        let mut script = AcceptanceScript::new("nonce_1234", 2).unwrap();
+        let _ = script.next_call(None, true, true, None).unwrap();
+        for result in [
+            json!({"imageMime": "image/jpeg"}),
+            json!({"text": "The person used the computer"}),
+            json!({"imageMime": "image/jpeg"}),
+        ] {
+            let _ = script.next_call(None, true, true, Some(&result)).unwrap();
+        }
+        script.next_call(None, true, true, Some(&output))
+    };
+    assert!(last_reply(shell_output("aiden-bot", "nonce_1234")).is_ok());
+    let as_admin = last_reply(shell_output("lume", "nonce_1234")).unwrap_err();
+    assert_eq!(as_admin, "computer_shell ran as lume instead of aiden-bot.");
+    let off_linux = last_reply(json!({ "text": "user:aiden-bot\nDarwin arm64\nnonce_1234" })).unwrap_err();
+    assert!(off_linux.contains("Linux guest architecture"), "{off_linux}");
+    assert!(last_reply(shell_output("aiden-bot", "another")).unwrap_err().contains("shared file"));
 }

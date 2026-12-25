@@ -1038,8 +1038,7 @@ fn empty_ledger() -> IdempotencyLedger {
         Arc::new(aiden_remote_host::handles::now_millis),
         Arc::new(|| uuid::Uuid::new_v4().to_string()),
     );
-    #[allow(clippy::expect_used)]
-    IdempotencyLedger::new(None, options).expect("an empty ledger has nothing to refuse")
+    IdempotencyLedger::empty(options)
 }
 
 impl RemoteBotsHost for AidenRemoteBotService {

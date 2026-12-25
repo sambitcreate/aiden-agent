@@ -294,6 +294,31 @@ pub fn hang_after(text: &str) -> StepFn {
     })
 }
 
+/// One whole reply: its message, why it ended and what the provider counted.
+pub fn answer(message: Value, finish: &'static str, usage: Value) -> StepFn {
+    Box::new(move |stream, _, _| {
+        write_sse_headers(stream);
+        let counted = json!({ "id": "test", "object": "chat.completion.chunk", "choices": [], "usage": usage });
+        let body = [
+            openai_chunk(message, None),
+            openai_chunk(json!({}), Some(finish)),
+            format!("data: {}\n\ndata: [DONE]\n\n", aiden_json::to_string(&counted)),
+        ];
+        stream.write_all(body.concat().as_bytes()).ok();
+        stream.flush().ok();
+    })
+}
+
+/// The provider refuses the request with an HTTP `status`, such as `"529 Overloaded"`.
+pub fn fail(status: &'static str, message: &'static str) -> StepFn {
+    Box::new(move |stream, _, _| {
+        let body = aiden_json::to_string(&json!({ "error": { "message": message } }));
+        let head = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}", body.len());
+        stream.write_all(format!("{head}\r\nConnection: close\r\n\r\n{body}").as_bytes()).ok();
+        stream.flush().ok();
+    })
+}
+
 pub fn reject() -> StepFn {
     Box::new(move |stream, _, _| {
         let body = aiden_json::to_string(&json!({ "error": { "message": "Rejected" } }));
@@ -834,6 +859,8 @@ pub struct BeginTurnOpts {
     pub approvals_unavailable: bool,
     /// The owner allows every memory card as it arrives (`approvingOwnerFor`).
     pub approve_memory: bool,
+    /// What the chat stores with the message beside its text.
+    pub stored: Value,
 }
 
 impl Default for BeginTurnOpts {
@@ -849,6 +876,7 @@ impl Default for BeginTurnOpts {
             turn_id: None,
             approvals_unavailable: false,
             approve_memory: false,
+            stored: json!({}),
         }
     }
 }
@@ -880,10 +908,12 @@ pub async fn begin_turn(
     let lease = daemon
         .begin_chat_turn(chat_id, &stream_id, &owner.document_id)
         .ok_or_else(|| "the turn was not admitted".to_owned())?;
-    let user_msg = json!({ "role": "user", "content": opts.text });
+    let mut user_msg = opts.stored.as_object().cloned().unwrap_or_default();
+    user_msg.insert("role", Value::from("user"));
+    user_msg.insert("content", Value::from(opts.text.as_str()));
     daemon
         .chat_store
-        .append_message(chat_id, &user_msg, aiden_chats::store::AppendMeta::default())
+        .append_message(chat_id, &Value::Object(user_msg), aiden_chats::store::AppendMeta::default())
         .map_err(|e| e.to_string())?;
     lease.settle_async_work();
     let started = daemon

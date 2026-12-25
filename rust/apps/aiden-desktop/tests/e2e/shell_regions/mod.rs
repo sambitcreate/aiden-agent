@@ -14,7 +14,10 @@ use aiden_shell::sidebar::{SEARCH_KEY, SHORTCUT_REVEAL_DELAY_MS, chat_key};
 use aiden_shell_core::route::Route;
 
 fn launched() -> AppHarness {
-    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    let mut app = AppHarness::launch(
+        // Remote Access goes on below: never on the real network, nor announced to it.
+        Options::default().with_workspace("Aiden E2E workspace").with_env("AIDEN_REMOTE_LOOPBACK_ONLY", "1"),
+    );
     app.finish_lm_studio_onboarding();
     app
 }

@@ -37,6 +37,8 @@ pub(super) struct TransportFactory {
     pub(super) http_fetch: Arc<dyn McpFetch>,
     pub(super) status_registry: McpLiveStatusRegistry,
     pub(super) stdio: Arc<StdioServers>,
+    /// The servers of `aiden-mcp.json`, which have no Settings page: messages name the command.
+    pub(super) cli: bool,
 }
 
 impl TransportFactory {
@@ -70,6 +72,9 @@ impl TransportFactory {
         // without a stored sign-in is not contacted and never opens a browser from a turn.
         if resolved.oauth {
             let Some(oauth) = self.oauth.clone() else {
+                if self.cli {
+                    return Err(McpError::io(format!("Sign in with aiden mcp login {}.", resolved.id)));
+                }
                 return Err(McpError::io("Authorize this server in Settings → Connectors before connecting."));
             };
             if !oauth.sign_in_state(resolved).authorized {
