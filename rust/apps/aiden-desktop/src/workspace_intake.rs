@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -385,16 +386,11 @@ fn kill_clone_group(child: &mut std::process::Child) {
     let _ignored = child.wait();
 }
 
-/// Gives the reader half a second for what Git last wrote. A credential or ssh helper that left Git's
-/// group can hold that output open for as long as it runs, so the reader is never joined.
-#[allow(clippy::disallowed_methods, reason = "waits for a real OS child process's output on its own thread")]
-fn wait_for_last_errors(reader: Option<&std::thread::JoinHandle<()>>) {
-    for _ in 0..50 {
-        if reader.is_none_or(std::thread::JoinHandle::is_finished) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+/// Gives the reader half a second for what Git last wrote; its end closes the channel. A credential or
+/// ssh helper that left Git's group can hold that output open for as long as it runs, so the reader is
+/// never joined.
+fn wait_for_last_errors(reader_ended: &Receiver<()>) {
+    let _ended = reader_ended.recv_timeout(Duration::from_millis(500));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -462,11 +458,13 @@ fn run_staged_clone(
     };
 
     let stderr_tail = Arc::new(Mutex::new(String::new()));
-    let stderr_reader = child.stderr.take().map(|stderr| {
+    let (reader_runs, reader_ended) = channel::<()>();
+    if let Some(stderr) = child.stderr.take() {
         let ui = ui.clone();
         let clone_id = clone_id.to_owned();
         let tail = stderr_tail.clone();
         std::thread::spawn(move || {
+            let _reader_runs = reader_runs;
             let mut reader = BufReader::new(stderr);
             let mut buf = Vec::new();
             let mut chunk = [0u8; 256];
@@ -502,20 +500,20 @@ fn run_staged_clone(
                 let mut t = tail.lock().unwrap_or_else(|e| e.into_inner());
                 t.push_str(&line);
             }
-        })
-    });
+        });
+    }
 
     let started = clock.monotonic();
     let status = loop {
         if cancel.is_cancelled() {
             kill_clone_group(&mut child);
-            wait_for_last_errors(stderr_reader.as_ref());
+            wait_for_last_errors(&reader_ended);
             remove_staging(staging, marker_token);
             return Err(err_out("cancelled", "Clone cancelled."));
         }
         if clock.monotonic().saturating_sub(started) > CLONE_TIMEOUT {
             kill_clone_group(&mut child);
-            wait_for_last_errors(stderr_reader.as_ref());
+            wait_for_last_errors(&reader_ended);
             remove_staging(staging, marker_token);
             return Err(err_out("timeout", "The clone took too long and was stopped."));
         }
@@ -531,7 +529,7 @@ fn run_staged_clone(
             }
         }
     };
-    wait_for_last_errors(stderr_reader.as_ref());
+    wait_for_last_errors(&reader_ended);
 
     if !status.success() {
         let tail = stderr_tail.lock().unwrap_or_else(|e| e.into_inner()).clone();
