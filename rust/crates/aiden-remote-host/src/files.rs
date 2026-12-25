@@ -271,30 +271,32 @@ pub struct WorkspaceDirectory {
     pub workspace: Object,
 }
 
+/// What runs in the resolved workspace; the predicate reports the operation's cancellation.
+pub type WorkspaceAction<'a> =
+    dyn FnMut(&WorkspaceDirectory, &(dyn Fn() -> bool + Send + Sync)) -> HostResult<Value> + 'a;
+
 /// Run one operation with the resolved workspace (`createWorkspaceEnvironmentApplicationService.run`).
 pub trait FilesApplication: Send + Sync {
     /// Resolves, admits and runs `action`; the predicate reports the operation's cancellation.
-    #[allow(clippy::type_complexity, reason = "callback seam shape mirrors the TS dependency")]
     fn run(
         &self,
         owner: &dyn aiden_chats::application::WorkspaceOperationDocumentOwner,
         device_id: &str,
         workspace_id: &str,
-        action: &mut dyn FnMut(&WorkspaceDirectory, &(dyn Fn() -> bool + Send + Sync)) -> HostResult<Value>,
+        action: &mut WorkspaceAction<'_>,
     ) -> HostResult<Value> {
         self.run_cancellable(owner, device_id, workspace_id, Box::new(|| ()), action)
     }
 
     /// [`Self::run`] for work that cannot ask the predicate, such as a running program: `cancel`
     /// is called once, from any thread, when the operation is cancelled.
-    #[allow(clippy::type_complexity, reason = "callback seam shape mirrors the TS dependency")]
     fn run_cancellable(
         &self,
         owner: &dyn aiden_chats::application::WorkspaceOperationDocumentOwner,
         device_id: &str,
         workspace_id: &str,
         cancel: Box<dyn FnOnce() + Send>,
-        action: &mut dyn FnMut(&WorkspaceDirectory, &(dyn Fn() -> bool + Send + Sync)) -> HostResult<Value>,
+        action: &mut WorkspaceAction<'_>,
     ) -> HostResult<Value>;
 }
 
@@ -391,7 +393,7 @@ impl FilesApplication for WorkspaceEnvironmentService {
         _device_id: &str,
         workspace_id: &str,
         cancel: Box<dyn FnOnce() + Send>,
-        action: &mut dyn FnMut(&WorkspaceDirectory, &(dyn Fn() -> bool + Send + Sync)) -> HostResult<Value>,
+        action: &mut WorkspaceAction<'_>,
     ) -> HostResult<Value> {
         require_workspace_id(workspace_id)?;
         if (self.changing)(workspace_id) {

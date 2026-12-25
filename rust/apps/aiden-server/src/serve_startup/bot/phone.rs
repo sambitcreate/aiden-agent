@@ -3,16 +3,17 @@
 //! said stays on this computer (`aiden-remote-bot-session.ts`).
 
 use aiden_bot_runtime::bot_input_entry::BOT_PERSON_INPUT_KIND;
+use aiden_bot_runtime::durable_harness::USER_ENTRY_KIND;
 use aiden_bot_runtime::live_projection::bot_failed_turn_id;
+use aiden_bots::open_work::provenance::words_to_retry;
 use serde_json::{Value, json};
 
-use crate::bot_sessions::by_hook;
+use super::snapshot::by_hook;
 use crate::serve_parity::iso_utc;
 
 /// The saved conversation without what a phone must not get.
-pub(super) fn phone_view(mut session: Value) -> Value {
+pub(in crate::serve_startup) fn phone_view(mut session: Value) -> Value {
     let Some(doc) = session.as_object_mut() else { return session };
-    doc.remove("endings");
     // The message being answered, when its turn still runs, is not among the running entries.
     let running = doc.get("runningInput").and_then(retry_text);
     for (key, mut asked) in [("entries", None), ("runningEntries", running)] {
@@ -48,12 +49,13 @@ pub(super) fn phone_view(mut session: Value) -> Value {
 }
 
 /// The conversation as one event of the phone's live stream.
-pub(super) fn snapshot_frame(session: Value) -> String {
+pub(in crate::serve_startup) fn snapshot_frame(session: Value) -> String {
     format!("event: snapshot\ndata: {}\n\n", phone_view(session))
 }
 
 /// A person's own message, which can be sent again.
 fn retry_text(input: &Value) -> Option<String> {
     let text = input.get("content").or_else(|| input.get("text")).and_then(Value::as_str)?;
-    (input["kind"] == BOT_PERSON_INPUT_KIND && !text.is_empty()).then(|| text.to_owned())
+    let own = input["kind"] == USER_ENTRY_KIND || input["kind"] == BOT_PERSON_INPUT_KIND;
+    own.then(|| words_to_retry(input.get("data"), text)).flatten()
 }

@@ -213,6 +213,8 @@ fn scratch_directory_name(token: &str) -> String {
     )
 }
 
+/// Told after every change of the saved records.
+type Listener = Arc<dyn Fn() + Send + Sync>;
 type WorkspaceStep = Arc<dyn Fn(String) -> BoxFut<'static, Result<(), String>> + Send + Sync>;
 
 /// What stops in a workspace before it changes, and what comes back after.
@@ -305,8 +307,7 @@ pub(super) struct CliWorkspaceHost {
     pub(super) mutations: Arc<WorkspaceMutationGate>,
     /// `workspaceOperationRegistry`: the file and Git work running in them.
     pub(super) operations: Arc<WorkspaceOperationRegistry>,
-    #[allow(clippy::type_complexity, reason = "the listeners of one event")]
-    listeners: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
+    listeners: Mutex<Vec<Listener>>,
     stderr: OutputSink,
 }
 
