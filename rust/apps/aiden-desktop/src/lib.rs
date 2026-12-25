@@ -92,7 +92,6 @@ pub mod remote_api;
 pub mod remote_providers;
 pub mod remote_schedules;
 pub mod remote_workspaces;
-pub mod run;
 pub mod scenes;
 pub mod schedule_runtime;
 pub mod scheduled;

@@ -1,6 +1,8 @@
 //! Launch: the environment is read once into an [`EnvSnapshot`], the profile resolved and
 //! bootstrapped, and the single-writer lease taken before any profile file is opened.
 
+pub mod run;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

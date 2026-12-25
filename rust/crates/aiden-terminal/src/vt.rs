@@ -122,11 +122,8 @@ enum ParserState {
     },
     Osc {
         buf: Vec<u8>,
-        esc_seen: bool,
     },
-    StringConsume {
-        esc_seen: bool,
-    },
+    StringConsume,
 }
 
 /// Complete terminal screen state + VT parser.
@@ -921,8 +918,8 @@ impl VtScreen {
                         intermediate: None,
                     };
                 }
-                b']' => self.parser = ParserState::Osc { buf: Vec::new(), esc_seen: false },
-                b'P' | b'_' | b'^' | b'X' => self.parser = ParserState::StringConsume { esc_seen: false },
+                b']' => self.parser = ParserState::Osc { buf: Vec::new() },
+                b'P' | b'_' | b'^' | b'X' => self.parser = ParserState::StringConsume,
                 b'7' => {
                     self.saved_cursor = Some((self.cursor_col, self.cursor_row, self.style));
                 }
@@ -942,35 +939,33 @@ impl VtScreen {
                 }
                 b'c' => self.full_reset(),
                 b'(' | b')' | b'*' | b'+' | b'#' | b' ' => self.parser = ParserState::EscapeIntermediate,
+                0x1b => self.parser = ParserState::Escape,
                 _ => {}
             },
             ParserState::EscapeIntermediate => {
                 // Consume the single final byte of e.g. ESC ( B.
                 self.parser = ParserState::Ground;
             }
-            ParserState::Osc { mut buf, esc_seen } => {
-                if b == 0x07 || (esc_seen && b == b'\\') {
+            // Any escape ends a string, not only `ESC \`, as in xterm and Ghostty. Ctrl+C can cut a
+            // program off after an ESC, and the `^C` that follows would open a string for good.
+            ParserState::Osc { mut buf } => match b {
+                0x07 | 0x1b => {
                     self.dispatch_osc(&buf);
-                    self.parser = ParserState::Ground;
-                } else if b == 0x1b {
-                    self.parser = ParserState::Osc { buf, esc_seen: true };
-                } else {
-                    if esc_seen && buf.len() < MAX_OSC_BYTES {
-                        buf.push(0x1b);
-                    }
+                    self.parser = if b == 0x1b { ParserState::Escape } else { ParserState::Ground };
+                }
+                0x18 | 0x1a => {}
+                _ => {
                     if buf.len() < MAX_OSC_BYTES {
                         buf.push(b);
                     }
-                    self.parser = ParserState::Osc { buf, esc_seen: false };
+                    self.parser = ParserState::Osc { buf };
                 }
-            }
-            ParserState::StringConsume { esc_seen } => {
-                if esc_seen && b == b'\\' {
-                    self.parser = ParserState::Ground;
-                } else {
-                    self.parser = ParserState::StringConsume { esc_seen: b == 0x1b };
-                }
-            }
+            },
+            ParserState::StringConsume => match b {
+                0x1b => self.parser = ParserState::Escape,
+                0x18 | 0x1a => {}
+                _ => self.parser = ParserState::StringConsume,
+            },
             ParserState::CsiEntry {
                 mut prefix,
                 mut params,

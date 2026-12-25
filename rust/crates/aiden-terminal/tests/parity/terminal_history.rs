@@ -263,3 +263,15 @@ fn terminal_history_store_keeps_reads_and_the_persisted_log_within_the_line_cap(
     let persisted = fs::read_to_string(safe_log_path(dir.path(), "ws-1")).expect("read log");
     assert_eq!(persisted, "line 48\nline 49\nline 50\n");
 }
+
+/// rust-only: main waits for the end of the string for good (terminal-history.ts:253)
+#[test]
+fn history_goes_on_after_a_string_that_ctrl_c_cut_off() {
+    let dir = tempdir().expect("tempdir");
+    let mut store = TerminalHistoryStore::with_bounds(dir.path(), 100, MAX_HISTORY_CHARS);
+    for data in ["one\r\n\x1b]0;half a ti", "^C\r\n\x1b", "[1mtwo\r\n", "\x1b^C\x18three\r\n"] {
+        store.append("ws-1", data);
+    }
+    let kept = store.read("ws-1");
+    assert!(["one", "\x1b[1mtwo", "three"].iter().all(|text| kept.contains(text)), "{kept:?}");
+}

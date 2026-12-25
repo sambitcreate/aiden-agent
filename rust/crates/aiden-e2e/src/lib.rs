@@ -20,7 +20,7 @@ use std::time::Duration;
 use aiden_core::{FakeClock, Platform, RecordingOpener, SequentialIds};
 use aiden_desktop::generation::OriginRedirect;
 use aiden_desktop::launch::ProfileLease;
-use aiden_desktop::run::AppRun;
+use aiden_desktop::launch::run::AppRun;
 use aiden_desktop::{App, AppPaths, LaunchEnv, PostExitUpdateSlot};
 use aiden_json::Value;
 use aiden_rune_test::Harness;
