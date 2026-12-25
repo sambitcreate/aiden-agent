@@ -482,7 +482,7 @@ async fn run_inprocess_shell_helper(
         .stderr(Stdio::piped())
         .process_group(0);
 
-    let mut child = match cmd.spawn() {
+    let mut child = match aiden_core::spawn_lock::with_spawn_lock(|| cmd.spawn()) {
         Ok(c) => c,
         Err(_) => {
             let payload = encode_subagent_shell_response(
@@ -654,8 +654,8 @@ async fn run_inprocess_shell_helper(
 /// Spawn an external helper binary (used when a test passes a custom helper script/binary).
 /// The production `spawnProcess`: the real helper with a fixed, secret-free environment.
 fn spawn_shell_helper_process(invocation: ShellSpawnInvocation) -> Result<ShellHelperChild, String> {
-    let mut child = Command::new(&invocation.binary)
-        .args(&invocation.args)
+    let mut cmd = Command::new(&invocation.binary);
+    cmd.args(&invocation.args)
         .current_dir("/")
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
@@ -663,8 +663,8 @@ fn spawn_shell_helper_process(invocation: ShellSpawnInvocation) -> Result<ShellH
         .env("LC_ALL", "C")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    let mut child = aiden_core::spawn_lock::with_spawn_lock(|| cmd.spawn())
         .map_err(|e| format!("Failed to spawn shell helper: {e}"))?;
     let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {

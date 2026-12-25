@@ -887,13 +887,22 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn mcp_oauth_status(&self, _server_id: &str) -> crate::mcp::McpOAuthStatusView {
         crate::mcp::McpOAuthStatusView::default()
     }
-    /// Mac app connector status (`mcp:macAppStatus`).
-    fn mcp_mac_app_status(&self, _preset_id: &str) -> crate::mcp::McpMacAppStatusView {
-        crate::mcp::McpMacAppStatusView::default()
+    /// Mac app connector status (`mcp:macAppStatus`). It asks several system tools, so a host can
+    /// answer later through [`crate::mcp::finish_mac_app_check`] with the same `run`.
+    fn mcp_mac_app_status(
+        &mut self,
+        _preset_id: &str,
+        _run: u64,
+    ) -> crate::mcp::McpHostCall<crate::mcp::McpMacAppStatusView> {
+        crate::mcp::McpHostCall::Ready(Ok(crate::mcp::McpMacAppStatusView::default()))
     }
-    /// Launches a Mac app connector's app (`mcp:openMacApp`).
-    fn mcp_open_mac_app(&mut self, _preset_id: &str) -> Result<bool, String> {
-        Ok(false)
+    /// Launches a Mac app connector's app (`mcp:openMacApp`), then as [`Self::mcp_mac_app_status`].
+    fn mcp_open_mac_app(
+        &mut self,
+        _preset_id: &str,
+        _run: u64,
+    ) -> crate::mcp::McpHostCall<crate::mcp::McpMacAppStatusView> {
+        crate::mcp::McpHostCall::Ready(Err("Connectors are unavailable.".to_owned()))
     }
     /// Providers available for custom-connector API key sharing (`providers:list`).
     fn mcp_shareable_providers(&self) -> Vec<crate::mcp::McpShareableProviderView> {

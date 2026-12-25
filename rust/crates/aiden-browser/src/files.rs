@@ -1667,7 +1667,9 @@ impl BrowserFileService {
         workspace_id: &str,
         details: &PreparedDetails,
     ) -> Result<Arc<Mutex<Lease>>, String> {
-        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?;
+        let listener = aiden_core::spawn_lock::bind_nonblocking("127.0.0.1:0")
+            .and_then(TcpListener::from_std)
+            .map_err(|e| e.to_string())?;
         let addr = listener.local_addr().map_err(|e| e.to_string())?;
         let port = aiden_mcp_oauth::loopback::register_listening_port(addr.port());
         let host = format!("127.0.0.1:{}", addr.port());

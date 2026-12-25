@@ -11,6 +11,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use base64::Engine;
 
 /// The distro package formats Aiden publishes and can update in place.
@@ -210,7 +211,7 @@ pub struct CommandResult {
 
 /// `runCommand`: run `file` with `args` directly (no shell), `LC_ALL=C`.
 pub fn run_command(file: &Path, args: &[String]) -> CommandResult {
-    match Command::new(file).args(args).env("LC_ALL", "C").output() {
+    match Command::new(file).args(args).env("LC_ALL", "C").output_locked() {
         Ok(out) => CommandResult {
             code: out.status.code(),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),

@@ -168,6 +168,48 @@ fn storage_keeps_every_worktree_while_terminals_may_still_arrive() {
     assert!(app.button("Remove maybe-in-use").is_none(), "it cannot be removed");
 }
 
+/// rust-only: a clean-up that stops half-way (a quit, a crash, a stuck disk) is finished at the next
+/// launch, as the sidebar's own delete is: no half-deleted folder and no project without files stay.
+#[test]
+fn a_storage_removal_stopped_half_way_is_finished_at_the_next_launch() {
+    use aiden_worktrees::remover::native::{PauseAction, with_pauses};
+    let mut app = AppHarness::launch(Options::default().with_workspace("Website"));
+    app.finish_lm_studio_onboarding();
+    let repo = pushed_repository(&app);
+    std::fs::write(repo.join("SECOND.md"), "second\n").expect("second file");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "second"]);
+    git(&repo, &["push"]);
+    let (id, folder) = seed_managed_worktree(&mut app, &repo, "stopped");
+    app.h.update(|s, _| s.reload_workspaces());
+    app.clock.advance(20 * 24 * 60 * 60 * 1_000);
+    open_storage(&mut app);
+    app.wait_until("the idle worktree", |a| a.button("Remove stopped").is_some());
+    app.click_button("Remove stopped");
+    app.wait_until("the review", |a| a.starting_with("button", "Remove 1 \u{b7} ").is_some());
+    with_pauses(
+        |pause, entry| match (pause, entry) {
+            ("AIDEN_REMOVER_TEST_PAUSE_AFTER_UNLINK", "README.md") => PauseAction::Kill,
+            _ => PauseAction::Continue,
+        },
+        || {
+            app.click_starting("button", "Remove 1 \u{b7} ");
+            app.wait_until("the outcome", |a| a.has_text_containing("It remains quarantined for retry."));
+        },
+    );
+    let known = |app: &AppHarness| app.state().services.stores.get_workspace(&id).expect("workspaces").is_some();
+    assert!(known(&app), "the worktree is still known, so the deletion can be finished");
+    let left = || -> Vec<String> {
+        let entries = std::fs::read_dir(folder.parent().expect("its parent")).expect("worktrees").flatten();
+        entries.map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
+    };
+    assert!(left().iter().any(|name| name.starts_with(".aiden-")), "{:?}", left());
+
+    let app = app.relaunch();
+    assert!(!known(&app), "{:?}", left());
+    assert_eq!(left(), Vec::<String>::new());
+}
+
 /// What an app leaves when it restarts for an update, with a helper that does not answer.
 fn leave_a_silent_helper(user_data: &std::path::Path, sockets: &std::path::Path) {
     use aiden_terminal::helper::protocol::{IMPLEMENTATION, PROTOCOL_VERSION, REVISION};

@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use aiden_core::Platform;
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_json::Value;
 
 use crate::controller::{AppUpdateDriverError, AppUpdateDriverResult};
@@ -205,7 +206,9 @@ impl InstallExecutor for DefaultInstallExecutor {
                     Ok(destination) => {
                         if relaunch {
                             drop(
-                                std::process::Command::new(&destination).env("APPIMAGE_SILENT_INSTALL", "true").spawn(),
+                                std::process::Command::new(&destination)
+                                    .env("APPIMAGE_SILENT_INSTALL", "true")
+                                    .spawn_locked(),
                             );
                         }
                         AppUpdateRestartResult::Accepted
@@ -238,7 +241,7 @@ impl InstallExecutor for DefaultInstallExecutor {
                 match outcome {
                     linux_package::LinuxPackageInstallOutcome::Installed => {
                         if relaunch {
-                            drop(std::process::Command::new(&runtime.executable_path).spawn());
+                            drop(std::process::Command::new(&runtime.executable_path).spawn_locked());
                         }
                         AppUpdateRestartResult::Accepted
                     }

@@ -453,6 +453,7 @@ pub(crate) fn wait_until(done: impl Fn() -> bool, within: Duration) -> bool {
 
 /// Forced rounds against marked leftovers, each preceded by a fresh look (`FORCED_REAP_ROUNDS`).
 const FORCED_REAP_ROUNDS: usize = 3;
+const PS_ANSWERS_WITHIN: Duration = Duration::from_secs(2);
 const FORCED_REAP_WAIT: Duration = Duration::from_millis(1_000);
 
 /// What [`end_marked`] did.
@@ -589,13 +590,15 @@ pub fn reap_running_jobs(
     reaped
 }
 
+/// What `ps` prints, or `None` when it failed or did not answer: the caller could not look.
+fn ps(args: &[&str]) -> Option<String> {
+    let mut ps = Command::new("ps");
+    aiden_core::run_bounded_command(ps.args(args).env("LC_ALL", "C"), PS_ANSWERS_WITHIN, 64 * 1024 * 1024).ok()
+}
+
 /// `defaultProcessGroupMembers`: every live process in the group; `Err` when `ps` could not look.
 pub fn try_process_group_members(pgid: u32) -> Result<Vec<u32>, String> {
-    let out = Command::new("ps").args(["-A", "-o", "pid=,pgid=,stat="]).output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err("ps could not list the processes".to_owned());
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
+    let text = ps(&["-A", "-o", "pid=,pgid=,stat="]).ok_or("ps could not list the processes")?;
     Ok(text
         .lines()
         .filter_map(|line| {
@@ -617,9 +620,8 @@ pub fn process_group_members(pgid: u32) -> Vec<u32> {
 /// distinguish a live job leader from a reused pid even for Apple platform binaries where
 /// `ps -E` omits the environment.
 pub fn process_start_time(pid: u32) -> Option<String> {
-    let out = Command::new("ps").args(["-o", "lstart=", "-p", &pid.to_string()]).env("LC_ALL", "C").output().ok()?;
-    let start = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    (out.status.success() && !start.is_empty()).then_some(start)
+    let start = ps(&["-o", "lstart=", "-p", &pid.to_string()])?.trim().to_owned();
+    (!start.is_empty()).then_some(start)
 }
 
 /// `defaultProcessHasEnvironment`: whether `pid` started with `entry` (`AIDEN_BACKGROUND_JOB=job_…`).
@@ -641,12 +643,9 @@ pub fn try_process_has_environment(pid: u32, entry: &str) -> Result<bool, String
     #[cfg(not(target_os = "linux"))]
     {
         // macOS prints the environment a process started with after its command.
-        match Command::new("ps").args(["-E", "-ww", "-o", "command=", "-p", &pid.to_string()]).output() {
-            Ok(out) if out.status.success() => {
-                Ok(String::from_utf8_lossy(&out.stdout).split_whitespace().any(|token| token == entry))
-            }
-            Ok(_) => unreadable("ps could not read the process".to_owned()),
-            Err(error) => unreadable(error.to_string()),
+        match ps(&["-E", "-ww", "-o", "command=", "-p", &pid.to_string()]) {
+            Some(text) => Ok(text.split_whitespace().any(|token| token == entry)),
+            None => unreadable("ps could not read the process".to_owned()),
         }
     }
 }
@@ -671,12 +670,8 @@ pub fn marked_processes(entry: &str) -> Result<Vec<u32>, String> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let out =
-            Command::new("ps").args(["-E", "-A", "-ww", "-o", "pid=,command="]).output().map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err("ps could not list the processes".to_owned());
-        }
-        Ok(String::from_utf8_lossy(&out.stdout)
+        let text = ps(&["-E", "-A", "-ww", "-o", "pid=,command="]).ok_or("ps could not list the processes")?;
+        Ok(text
             .lines()
             .filter_map(|line| {
                 let mut words = line.split_whitespace();

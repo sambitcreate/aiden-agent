@@ -21,6 +21,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::{Clock as _, EnvSnapshot, Platform, RandomIds, SystemClock};
 use aiden_json::Value;
 use aiden_profile::{HostProbe, LeaseError, LockOwner, ProfileLease, RealHost, RuntimeProfileInput};
@@ -198,9 +199,9 @@ async fn host_options(paths: &Paths, env: &EnvSnapshot) -> HostOptions {
     let platform = if cfg!(target_os = "macos") { LanPlatform::Darwin } else { LanPlatform::Other };
     let reader = |/* no args */| -> aiden_remote_host::util::BoxFut<'static, Result<String, String>> {
         Box::pin(async {
-            let output = tokio::process::Command::new("/usr/sbin/scutil")
-                .args(["--get", "LocalHostName"])
-                .output()
+            let mut scutil = tokio::process::Command::new("/usr/sbin/scutil");
+            scutil.args(["--get", "LocalHostName"]);
+            let output = aiden_core::spawn_lock::with_spawn_lock(|| scutil.output())
                 .await
                 .map_err(|e| e.to_string())?;
             String::from_utf8(output.stdout).map_err(|e| e.to_string())
@@ -547,7 +548,7 @@ impl TerminalEchoGuard {
             .stdin(std::process::Stdio::inherit())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .status()
+            .status_locked()
             .is_ok_and(|s| s.success());
         Self { disabled: ok }
     }
@@ -562,7 +563,7 @@ impl Drop for TerminalEchoGuard {
                     .stdin(std::process::Stdio::inherit())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
-                    .status(),
+                    .status_locked(),
             );
         }
     }

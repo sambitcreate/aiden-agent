@@ -42,6 +42,7 @@ pub const MAX_SUBAGENT_WORKTREE_SUMMARY_FILES: usize = 50;
 /// `readWorktreeDiff` `MAX_DIFF_CHARS`.
 pub const MAX_SUBAGENT_WORKTREE_DIFF_CHARS: usize = 64_000;
 const GIT_SUMMARY_MAX_BUFFER: usize = 2 * 1024 * 1024;
+const GIT_SUMMARY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const SAFE_GIT_INSPECT_CONFIG: [&str; 4] = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
 
 /// `SubagentWorktreeIsolationDecisionInput`.
@@ -540,17 +541,12 @@ fn inspect_git(
     max_buffer: usize,
     path_env: Option<&str>,
 ) -> Result<String, String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(worktree_path)
-        .args(SAFE_GIT_INSPECT_CONFIG)
-        .args(args)
-        .env_clear()
-        .envs(inspect_env(path_env))
-        .stdin(std::process::Stdio::null())
-        .output()
+    let mut git = Command::new("git");
+    git.arg("-C").arg(worktree_path).args(SAFE_GIT_INSPECT_CONFIG).args(args).env_clear().envs(inspect_env(path_env));
+    let output = aiden_core::bounded_output(&mut git, GIT_SUMMARY_TIMEOUT, 2 * GIT_SUMMARY_MAX_BUFFER as u64)
         .map_err(|error| error.to_string())?;
-    if !output.status.success() {
+    let Some(status) = output.status else { return Err("Git did not answer in time.".to_owned()) };
+    if !status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned());
     }
     if output.stdout.len() > max_buffer {

@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Simulators and devices: iOS/Android device actions, features, IPC, recording, SSH hosts, hub proxy, peer devices, stream/control/ax/duo/fold/3d-model cores."
 
 [dependencies]
+aiden-core.workspace = true
 aiden-net-trust.workspace = true
 aiden-remote-tls.workspace = true
 base64.workspace = true

@@ -10,7 +10,7 @@ use aiden_mcp::status_events::McpToolSummary;
 use rune::{TextEdit, Tx};
 
 use super::view::{close_setup_dialog, connector_tile_key};
-use super::{McpEditorState, McpHostCall, McpSaveOptions, format_test_status_toast};
+use super::{McpEditorState, McpHostCall, McpMacAppStatusView, McpSaveOptions, format_test_status_toast};
 use crate::SettingsHost;
 
 /// Which control is waiting for a check. `run` tells a dialog's current check from an earlier one
@@ -127,6 +127,33 @@ pub(super) fn load_tools(host: &mut dyn SettingsHost, server: &McpServer, tx: &m
     let probe = McpProbe::LoadTools { server_id: server.id.clone() };
     let call = host.mcp_test_draft(server, None, &probe);
     settle(host, probe, call, tx);
+}
+
+/// Looks for the Mac app of the open preset dialog; `open` starts it first ("Open <app>").
+pub(super) fn check_mac_app(host: &mut dyn SettingsHost, open: bool) {
+    let run = next_run(host);
+    let Some(setup) = host.settings_ui_mut().mcp.setup.as_mut() else { return };
+    setup.mac_app_check = Some(run);
+    let preset_id = setup.state.preset.id.clone();
+    let call = if open { host.mcp_open_mac_app(&preset_id, run) } else { host.mcp_mac_app_status(&preset_id, run) };
+    if let McpHostCall::Ready(result) = call {
+        finish_mac_app_check(host, run, result);
+    }
+}
+
+/// Settles a check of a Mac app the host left [`McpHostCall::Pending`]. It fails only when the app
+/// could not be opened.
+pub fn finish_mac_app_check(host: &mut dyn SettingsHost, run: u64, result: Result<McpMacAppStatusView, String>) {
+    let current = host.settings_ui_mut().mcp.setup.as_mut().filter(|setup| setup.mac_app_check == Some(run));
+    let Some(setup) = current else { return };
+    setup.mac_app_check = None;
+    match result {
+        Ok(status) => setup.mac_app = Some(status),
+        Err(error) => {
+            let message = format!("Couldn’t open {}: {error}", setup.state.preset.name);
+            host.toast_error(&message, None);
+        }
+    }
 }
 
 /// Settles a check the host left [`McpHostCall::Pending`]. The outcome of a test is always

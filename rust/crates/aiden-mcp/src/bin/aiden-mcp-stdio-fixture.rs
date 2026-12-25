@@ -6,6 +6,7 @@ use std::io::{BufRead, Write};
 use std::process::{Command, Stdio};
 
 use aiden_core::EnvSnapshot;
+use aiden_core::spawn_lock::SpawnLocked as _;
 use serde_json::{Value, json};
 
 fn var(environment: &EnvSnapshot, name: &str) -> Option<String> {
@@ -24,7 +25,7 @@ fn main() {
         let stubborn = var(&environment, "STUBBORN_READY").is_some();
         let script = if stubborn { "trap '' TERM; while :; do sleep 1; done" } else { "sleep 300" };
         let stdout = if var(&environment, "HOLD_PIPES").is_some() { Stdio::inherit() } else { Stdio::null() };
-        if let Ok(child) = Command::new("sh").arg("-c").arg(script).stdin(Stdio::null()).stdout(stdout).spawn() {
+        if let Ok(child) = Command::new("sh").arg("-c").arg(script).stdin(Stdio::null()).stdout(stdout).spawn_locked() {
             grandchild = Some(child.id());
         }
         if stubborn && let Some(path) = var(&environment, "STUBBORN_READY") {
@@ -40,7 +41,7 @@ fn main() {
             use std::os::unix::process::CommandExt as _;
             command.process_group(0);
         }
-        if let Ok(child) = command.spawn() {
+        if let Ok(child) = command.spawn_locked() {
             escaped = Some(child.id());
         }
     }

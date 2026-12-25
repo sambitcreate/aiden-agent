@@ -553,7 +553,7 @@ struct DesktopWorktrees<W> {
     operation: Option<WorkspaceOperationAdmission>,
     /// The workspaces this transaction holds closed to new work.
     mutations: BTreeMap<String, aiden_skills::workspace_gate::WorkspaceMutation>,
-    /// What a deletion stopped in the worktree and starts again if the worktree stays.
+    /// What each workspace whose checks and background jobs were stopped still has to finish.
     follow_through: BTreeMap<String, FinishFollowThrough>,
     /// The hooks of the worktree this transaction made.
     setup: Option<SetupRun>,
@@ -809,6 +809,19 @@ impl<W: WorktreeWindow> WorkspaceWorktreeDependencies for DesktopWorktrees<W> {
     fn repository_paths(&mut self, folder_path: &Path) -> ServiceResult<(PathBuf, PathBuf)> {
         self.managed_git().repository_paths(folder_path)
     }
+    fn close_workspace_follow_through(&mut self, workspace_id: &str) -> ServiceResult<bool> {
+        let finish = self.parts.changes.host.close_follow_through(workspace_id).map_err(WorktreeServiceError::from)?;
+        Ok(match finish {
+            Some(finish) => self.follow_through.insert(workspace_id.to_owned(), finish).is_none(),
+            None => false,
+        })
+    }
+    fn finish_workspace_follow_through(&mut self, workspace_id: &str, committed: bool) -> ServiceResult<()> {
+        match self.follow_through.remove(workspace_id) {
+            Some(finish) => finish(committed).map_err(WorktreeServiceError::from),
+            None => Ok(()),
+        }
+    }
     fn dirty_state(
         &mut self,
         repository_path: &Path,
@@ -868,19 +881,6 @@ impl<W: WorktreeWindow> WorkspaceWorktreeDependencies for DesktopWorktrees<W> {
     }
     fn revoke_design_grants(&mut self, workspace_root: &Path) {
         self.parts.changes.host.revoke_design_grants(&workspace_root.to_string_lossy());
-    }
-    fn close_workspace_follow_through(&mut self, workspace_id: &str) -> ServiceResult<bool> {
-        let finish = self.parts.changes.host.close_follow_through(workspace_id).map_err(WorktreeServiceError::from)?;
-        Ok(match finish {
-            Some(finish) => self.follow_through.insert(workspace_id.to_owned(), finish).is_none(),
-            None => false,
-        })
-    }
-    fn finish_workspace_follow_through(&mut self, workspace_id: &str, committed: bool) -> ServiceResult<()> {
-        match self.follow_through.remove(workspace_id) {
-            Some(finish) => finish(committed).map_err(WorktreeServiceError::from),
-            None => Ok(()),
-        }
     }
     fn on_worktree_created(&mut self, event: &ManagedWorktreeCreatedEvent) -> ServiceResult<()> {
         let id = |workspace: &Value| workspace.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();

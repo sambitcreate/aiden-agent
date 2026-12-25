@@ -2,3 +2,5 @@
 
 mod awake_timer;
 mod loopback_ports;
+#[cfg(unix)]
+mod spawn_lock;
