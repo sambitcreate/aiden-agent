@@ -1,5 +1,6 @@
 //! The `workspace.*` kinds.
 
+use aiden_app_proposals::CommitResult;
 use aiden_chat_orchestration::app_tools::workspaces::assert_safe_workspace_folder;
 use aiden_json::{Object, Value};
 use aiden_remote_host::workspace_service::{FolderCreationOptions, FolderIdentity};
@@ -7,6 +8,7 @@ use aiden_worktrees::WorktreeFromBaseRequest;
 
 use super::{Approved, Committed, done, strings, workspace_record};
 use crate::app::App;
+use crate::worktree_setup::SetupRun;
 
 /// Saves one list of a workspace's record and shows the change.
 pub fn update(s: &mut App, id: &str, field: &str, list: Vec<String>) -> Result<(), String> {
@@ -62,7 +64,8 @@ fn base36(mut number: u64) -> String {
     }
 }
 
-pub fn create_worktree(s: &mut App, change: &Approved) -> Committed {
+/// Makes the worktree. Its setup hooks are the caller's to run, off the window's thread.
+pub fn create_worktree(s: &mut App, change: &Approved) -> Result<(CommitResult, Option<SetupRun>), String> {
     let source = change.need("sourceWorkspaceId")?;
     let (branch, name) = (change.text("branch"), change.text("name"));
     let created = if let Some(base) = change.text("baseRef") {
@@ -81,8 +84,8 @@ pub fn create_worktree(s: &mut App, change: &Approved) -> Committed {
     let created = created.map_err(|error| error.to_string())?;
     s.reload_workspaces();
     s.sync();
-    let name = created.get("name").and_then(Value::as_str).unwrap_or_default();
-    done(format!("Created managed git worktree \"{name}\"."))
+    let name = created.workspace.get("name").and_then(Value::as_str).unwrap_or_default();
+    Ok((CommitResult::new(format!("Created managed git worktree \"{name}\".")), created.setup))
 }
 
 pub fn remove_worktree(s: &mut App, change: &Approved) -> Committed {

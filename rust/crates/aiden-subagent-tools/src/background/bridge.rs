@@ -98,7 +98,7 @@ pub trait BackgroundBridgeRuntime: Send + Sync {
         None
     }
     /// TS `getAcceptanceSpecForRun(runId, scope)`: `(policyDigest, spec)`.
-    fn acceptance_spec_for_run(&self, _run_id: &str, _scope: &BackgroundRunScope) -> Option<(String, Value)> {
+    fn acceptance_spec_for_run(&self, _run_id: &str, _scope: &BackgroundRunScope) -> Option<(String, Option<Value>)> {
         None
     }
 }
@@ -620,7 +620,7 @@ impl SubagentBackgroundBridge {
                 return Err(format!("Cannot {verb} an acceptance-gated helper while acceptance gates are disabled."));
             }
             match management.runtime.acceptance_spec_for_run(run_id, scope) {
-                Some((policy_digest, spec)) if &policy_digest == digest => acceptance = Some(spec),
+                Some((policy_digest, spec)) if &policy_digest == digest => acceptance = spec,
                 _ => {
                     return Err(format!(
                         "Cannot {verb} this helper because its original acceptance gate specification is no longer available in memory (for example, after restart). Launch a new subagent with the gate instead."

@@ -378,8 +378,19 @@ pub type DeleteManagedWorktreeFn =
     Arc<dyn Fn(&SubagentManagedWorktree, bool, &[String]) -> Result<(), String> + Send + Sync>;
 /// `provisionIncludedFiles` override: `(sourceRoot, worktreePath) -> provisioned ignored paths`.
 pub type ProvisionIncludedFilesFn = Arc<dyn Fn(&Path, &Path) -> Result<Vec<String>, String> + Send + Sync>;
-/// `runWorktreeSetupHooks`: `(sourceFolder, sourceRoot, worktreePath, branch)`.
-pub type WorktreeSetupHookFn = Arc<dyn Fn(&Path, &Path, &Path, &str) -> Result<(), String> + Send + Sync>;
+/// A helper's worktree that was just made and admitted.
+#[derive(Debug, Clone, Copy)]
+pub struct CreatedSubagentWorktree<'a> {
+    /// The parent chat's workspace.
+    pub workspace_id: &'a str,
+    pub source_folder: &'a Path,
+    pub source_root: &'a Path,
+    /// Also the folder the helper works in.
+    pub worktree_path: &'a Path,
+    pub branch: &'a str,
+}
+/// `runWorktreeSetupHooks`: an error takes the worktree back.
+pub type WorktreeSetupHookFn = Arc<dyn Fn(CreatedSubagentWorktree<'_>) -> Result<(), String> + Send + Sync>;
 /// `verifyAdmission` override.
 pub type VerifyAdmissionFn = Arc<dyn Fn(&ManagedWorktree) -> Result<bool, String> + Send + Sync>;
 
@@ -962,7 +973,13 @@ impl Inner {
             };
             self.admit(&canonical, &managed.admission())?;
             if let Some(hooks) = &self.deps.run_worktree_setup_hooks {
-                hooks(source_folder, &top_level, &canonical, &managed.branch)?;
+                hooks(CreatedSubagentWorktree {
+                    workspace_id,
+                    source_folder,
+                    source_root: &top_level,
+                    worktree_path: &canonical,
+                    branch: &managed.branch,
+                })?;
             }
             let summary = build_worktree_summary(&managed.branch, SubagentWorktreeDisposition::Active, None)?;
             let record = SubagentWorktreeRecord {

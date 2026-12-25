@@ -88,9 +88,9 @@ pub use store::{
 };
 pub use surface::{
     HookLinesReporter, SurfaceHookTarget, SurfaceHooks, WorktreeSetupHookInput, WorktreeSetupHookResult,
-    bot_hooks_without_folder, bot_surface_hooks, chat_surface_hooks, hook_ask_text, hook_block_text, hook_context_text,
-    hook_post_tool_additions, hook_stop_continuation, hook_tool_payload, hooks_label, observe_bot_routine_hooks,
-    run_worktree_setup_hooks, run_worktree_setup_hooks_with_result,
+    bot_hooks_without_folder, bot_surface_hooks, chat_surface_hooks, has_worktree_setup_hooks, hook_ask_text,
+    hook_block_text, hook_context_text, hook_post_tool_additions, hook_stop_continuation, hook_tool_payload,
+    hooks_label, observe_bot_routine_hooks, run_worktree_setup_hooks, run_worktree_setup_hooks_with_result,
 };
 pub use tool::{
     HOOKS_TOOL_LOG_EXCERPT_CHARS, HOOKS_TOOL_MAX_LOG_RECORDS, HOOKS_TOOL_NAME, HooksTool, HooksToolApprovalCard,

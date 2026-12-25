@@ -133,6 +133,7 @@ pub mod workspace_intake;
 pub mod workspace_remove;
 pub mod workspaces;
 pub mod worktree_send;
+pub mod worktree_setup;
 // NOTE R-git-wt: managed worktree Delete / Restore and launch deletion reconciliation.
 pub mod worktree_delete;
 pub mod write_guard;

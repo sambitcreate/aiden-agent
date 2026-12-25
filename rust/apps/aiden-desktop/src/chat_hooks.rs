@@ -30,6 +30,20 @@ pub fn factory(app: &App) -> aiden_chat_orchestration::service::ChatHooksFactory
     )
 }
 
+/// The profile's hook service (`<userData>/hooks/`), loaded by [`load`].
+pub fn open(
+    user_data: &std::path::Path,
+    home: &std::path::Path,
+    env: &aiden_core::EnvSnapshot,
+) -> aiden_hooks::HookService {
+    let hooks_root = user_data.join("hooks");
+    aiden_tools::coding::add_protected_agent_config_roots(std::slice::from_ref(&hooks_root));
+    // `process.env`: hook commands inherit it, and `AIDEN_HOOKS=0` turns hooks off.
+    let mut deps = aiden_hooks::HookServiceDeps::new(hooks_root, home.to_path_buf());
+    deps.env = env.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+    aiden_hooks::HookService::new(deps)
+}
+
 /// Loads `<userData>/hooks/` once at launch. A store that can't be read leaves the dispatcher in
 /// place: tool calls are then denied and each event tries loading again.
 pub fn load(app: &App, runtime: &tokio::runtime::Runtime) {

@@ -27,7 +27,6 @@ use aiden_subagent_tools::shell::broker::{
     SUBAGENT_RUN_COMMAND_TOOL_NAME, ShellBeforeToolCallContext, ShellExecuteInput, SubagentShellBrokerV2,
 };
 use aiden_subagent_tools::watchdog::core::SubagentWatchdogStatus as ToolWatchdogStatus;
-use aiden_subagent_tools::watchdog::lsp_prepass_io::RunWorkspaceLspPrepassInput;
 use aiden_subagent_tools::watchdog::runner::SubagentWatchdogCallOutcome;
 use aiden_subagent_tools::workflow::script_orchestrator::ParseWorkflowScriptRequestOptions;
 use aiden_subagents::authority_v2::{SubagentAuthorityV2, SubagentBudgetV2, SubagentCapabilitySetV2};
@@ -658,6 +657,16 @@ impl DesktopSubagentRuntime {
                 }
             }
         });
+    }
+
+    /// TS `cancelWorkspaceAndSettle` -> `backgroundSubagentMain.workspaceRevoked(workspaceId)`, before
+    /// the workspace's replies and children stop. Waits until the runs have ended.
+    ///
+    /// # Errors
+    /// When a run could not be ended; the workspace must stay as it is then.
+    pub fn workspace_revoked(&self, workspace_id: &str, handle: Option<tokio::runtime::Handle>) -> Result<(), String> {
+        let Some(host) = supervisor_bridge::background_host::existing_host(self) else { return Ok(()) };
+        crate::workspace_host::run_to_end(handle, async move { host.workspace_revoked(workspace_id).await })?
     }
 
     /// Quit, before [`Self::abort_background_children_for_shutdown`]: `backgroundSubagentMain.
@@ -1433,6 +1442,14 @@ struct ChildRunOutcome {
     state: SubagentRunStateV2,
     text: String,
     submitted_result: Option<Value>,
+    lsp: aiden_subagents::child_runtime::SubagentLspBlockers,
+}
+
+/// The code check of a workflow helper that may have it, within the stage's deadline.
+struct StageCodeCheck {
+    pass: Arc<dyn aiden_subagents::child_runtime::SubagentLspPrepass>,
+    deadline: tokio::time::Instant,
+    signal: tokio_util::sync::CancellationToken,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1454,7 +1471,8 @@ async fn run_one_child(
     output_schema: Option<Value>,
     workflow: Option<SubagentWorkflowMetaV1>,
     custom_agent: Option<aiden_subagents::role_catalog::SubagentCustomAgentPrompt>,
-    authority: Option<aiden_subagents::authority_v2::SubagentAuthorityV2>,
+    grant: Option<crate::subagent_tools::child_grant::ChildGrant>,
+    code_check: Option<StageCodeCheck>,
 ) -> ChildRunOutcome {
     let started_at = runtime.subagent_tools.now_ms();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -1580,15 +1598,16 @@ async fn run_one_child(
         runtime.subagent_tools.resolve_workspace_record(&snap.workspace_id, workspace_root.as_deref());
     // TS: the child runs under the grant its preparation minted (foreground persistence
     // `prepareRun`), never one of its own; no grant means read-only tools only.
-    let child_authority = authority.filter(|_| workspace_record.is_some());
+    let grant = grant.filter(|_| workspace_record.is_some());
+    let child_authority = grant.as_ref().map(|grant| grant.authority().clone());
     let write_broker: Option<SubagentWorkspaceWriteApprovalBrokerV2> =
         if child_authority.as_ref().is_some_and(|auth| auth.capabilities.workspace_write) {
-            if let (Some(auth), Some(ws)) = (child_authority.clone(), workspace_record.clone()) {
+            if let (Some(grant), Some(ws)) = (grant.as_ref(), workspace_record.clone()) {
                 let approval = runtime.subagent_tools.write_approval_callback(snap.generation_id.clone());
                 runtime
                     .subagent_tools
                     .create_workspace_write_broker(
-                        auth,
+                        grant,
                         snap.child_id.clone(),
                         label.clone(),
                         ws,
@@ -1604,12 +1623,12 @@ async fn run_one_child(
         };
     let shell_broker: Option<SubagentShellBrokerV2> =
         if child_authority.as_ref().is_some_and(|auth| auth.capabilities.shell) {
-            if let (Some(auth), Some(ws)) = (child_authority.clone(), workspace_record.clone()) {
+            if let (Some(grant), Some(ws)) = (grant.as_ref(), workspace_record.clone()) {
                 let approval = runtime.subagent_tools.shell_approval_callback(snap.generation_id.clone());
                 runtime
                     .subagent_tools
                     .create_shell_broker(
-                        auth,
+                        grant,
                         snap.child_id.clone(),
                         label.clone(),
                         ws,
@@ -1623,19 +1642,21 @@ async fn run_one_child(
         } else {
             None
         };
-    let web_proxy_tool = child_authority.as_ref().and_then(|auth| runtime.subagent_tools.create_web_proxy_tool(auth));
-    let mcp_read_tools = child_authority.as_ref().map(|auth| auth.capabilities.mcp.clone()).unwrap_or_default();
-    let mcp_read_tools = runtime
-        .subagent_tools
-        .build_child_mcp_read_tools(mcp_read_tools, run_cancel_token.clone())
-        .await
-        .unwrap_or_default();
-    let mcp_mutation_broker: Option<SubagentMcpMutationBrokerV2> = child_authority.clone().and_then(|auth| {
+    let web_proxy_tool = grant.as_ref().and_then(|grant| runtime.subagent_tools.create_web_proxy_tool(grant));
+    let mcp_read_tools = match grant.as_ref() {
+        Some(grant) => {
+            let scopes = grant.authority().capabilities.mcp.clone();
+            let tools = &runtime.subagent_tools;
+            tools.build_child_mcp_read_tools(grant, scopes, run_cancel_token.clone()).await.unwrap_or_default()
+        }
+        None => Vec::new(),
+    };
+    let mcp_mutation_broker: Option<SubagentMcpMutationBrokerV2> = grant.as_ref().and_then(|grant| {
         let approval = runtime.subagent_tools.mcp_mutation_approval_callback(snap.generation_id.clone());
         runtime
             .subagent_tools
             .create_mcp_mutation_broker(
-                auth,
+                grant,
                 snap.child_id.clone(),
                 label.clone(),
                 Vec::new(),
@@ -1870,6 +1891,11 @@ async fn run_one_child(
                 {
                     (blocked.reason, true)
                 } else {
+                    let path = args.get("path").and_then(Value::as_str);
+                    let kept = match (&code_check, path) {
+                        (Some(check), Some(path)) => check.pass.snapshot_before_edit(path).await,
+                        _ => false,
+                    };
                     match broker
                         .execute(WorkspaceWriteExecuteInput {
                             tool_call_id: call_id.clone(),
@@ -1880,14 +1906,19 @@ async fn run_one_child(
                         .await
                     {
                         Ok(res) => {
-                            if let Some(path) = args.get("path").and_then(Value::as_str)
+                            if let Some(path) = path
                                 && !changed_files.iter().any(|p| p == path)
                             {
                                 changed_files.push(path.to_owned());
                             }
                             (res.text, false)
                         }
-                        Err(err) => (err, true),
+                        Err(err) => {
+                            if let (true, Some(check), Some(path)) = (kept, &code_check, path) {
+                                check.pass.forget_snapshot(path);
+                            }
+                            (err, true)
+                        }
                     }
                 }
             } else if name == SUBAGENT_RUN_COMMAND_TOOL_NAME
@@ -1996,31 +2027,20 @@ async fn run_one_child(
     }
 
     runtime.cancels.lock().unwrap_or_else(PoisonError::into_inner).remove(&run_id);
+    let mut lsp = aiden_subagents::child_runtime::SubagentLspBlockers::default();
     if final_state == SubagentRunStateV2::Completed {
+        if let Some(check) = code_check.filter(|_| !changed_files.is_empty()) {
+            let left = check.deadline.saturating_duration_since(tokio::time::Instant::now());
+            if !left.is_zero() {
+                lsp = check.pass.check(changed_files.clone(), check.signal.clone(), left).await.unwrap_or_default();
+            }
+            if check.signal.is_cancelled() {
+                final_state = SubagentRunStateV2::Stopped;
+            }
+        }
         if role == SubagentRole::Implementer
             && let Some(ref root) = workspace_root
         {
-            let prepass = runtime
-                .subagent_tools
-                .run_lsp_prepass(RunWorkspaceLspPrepassInput {
-                    workspace_root: root.clone(),
-                    changed_files: changed_files.clone(),
-                    baseline_snapshots: HashMap::new(),
-                    signal: None,
-                    timeout_ms: Some(2_000),
-                    settle_ms: Some(100),
-                    enabled: true,
-                    standard_path_dirs: None,
-                })
-                .await;
-            let lsp_blockers: Vec<String> = prepass
-                .map(|r| {
-                    r.blockers
-                        .into_iter()
-                        .map(|f| format!("{}:{}:{}: {}", f.relative_path, f.line, f.column, f.message))
-                        .collect()
-                })
-                .unwrap_or_default();
             let wd_ctrl = runtime.subagent_tools.create_watchdog_controller(
                 root.clone(),
                 true,
@@ -2038,7 +2058,7 @@ async fn run_one_child(
                     .evaluate_child_watchdog_boundary(
                         &wd_ctrl,
                         changed_files.clone(),
-                        lsp_blockers,
+                        lsp.lines.clone(),
                         accumulated.clone(),
                         None,
                     )
@@ -2101,7 +2121,7 @@ async fn run_one_child(
         })));
     }
 
-    ChildRunOutcome { label, role, state: final_state, text: accumulated, submitted_result }
+    ChildRunOutcome { label, role, state: final_state, text: accumulated, submitted_result, lsp }
 }
 
 #[async_trait]

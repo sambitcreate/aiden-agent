@@ -116,13 +116,18 @@ fn commit_on(window: &Window, kind: ProposalKind, context: &CommitContext<'_>) -
     let change =
         Approved { kind, payload: context.payload.clone(), secrets: context.secrets.clone(), remote: context.remote };
     let is_current = Arc::clone(&context.is_current);
-    window.call(move |s| {
+    let (result, setup) = window.call(move |s| {
         // The answer can wait for the window, and its device can be unpaired meanwhile.
         if !is_current() {
             return Err(OWNER_GONE.to_owned());
         }
         commit::apply(s, &change)
-    })
+    })?;
+    // The card answers once the new worktree is set up, as main's does.
+    if let Some(setup) = setup {
+        setup.run();
+    }
+    Ok(result)
 }
 
 /// What happens once a card's answer is on disk.

@@ -1,0 +1,224 @@
+//! The person's WorktreeSetup hooks in a managed worktree Aiden just made
+//! (`workspace-worktree-application-service-main.ts` `onWorktreeCreated`,
+//! `background-subagent-main.ts` `runWorktreeSetupHooks`): the window's worktrees, the ones a first
+//! message, a phone or a started chat makes, and a helper's own.
+//!
+//! Only hooks the person approved run (the hook service decides that), with the project's own
+//! scope, in the new folder. What makes the worktree waits for them, off the UI thread. A hook that
+//! fails never takes the worktree back. While one runs it counts as work in the worktree, so
+//! deleting the worktree stops it first.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use aiden_chats::application::{SETTLEMENT_TIMEOUT_MESSAGE, WorkspaceOperationRegistry};
+use aiden_config::PortableConfigStores;
+use aiden_git::GitService;
+use aiden_hooks::{HookDispatcher, HookService, WorktreeSetupHookInput};
+use aiden_json::Value;
+use aiden_skills::workspace_gate::WorkspaceMutationGate;
+use tokio_util::sync::CancellationToken;
+
+use crate::app::{AppEvent, UiEvent, UiSender};
+use crate::app_proposals::WindowTask;
+use crate::quit::LateSlot;
+use crate::workspace_host::run_to_end;
+
+/// How long a stopped background hook may take to end before its folder is deleted.
+const HOOK_SETTLEMENT: Duration = Duration::from_secs(5);
+
+/// What running a new worktree's hooks needs. Shared by everything in the app that makes one.
+#[derive(Clone)]
+pub struct WorktreeSetup(Arc<Parts>);
+
+struct Parts {
+    hooks: HookService,
+    stores: Arc<PortableConfigStores>,
+    git: Arc<GitService>,
+    operations: Arc<WorkspaceOperationRegistry>,
+    mutations: Arc<WorkspaceMutationGate>,
+    ui: UiSender,
+    /// The background runtime while the app runs. A hook's background part outlives the wait.
+    runtime: LateSlot<tokio::runtime::Handle>,
+}
+
+/// A worktree Aiden just created.
+#[derive(Debug, Clone, Copy)]
+pub struct NewWorktree<'a> {
+    /// The workspace it was made from.
+    pub source_workspace_id: &'a str,
+    /// Its own workspace; a helper's worktree has none and names its parent's.
+    pub workspace_id: &'a str,
+    pub source_root: &'a Path,
+    pub worktree_path: &'a Path,
+    pub workspace_path: &'a Path,
+    pub branch: &'a str,
+}
+
+/// Hooks waiting to run in one new worktree.
+#[must_use = "the hooks run only when asked to"]
+pub struct SetupRun {
+    setup: WorktreeSetup,
+    source_workspace_id: String,
+    input: WorktreeSetupHookInput,
+}
+
+impl std::fmt::Debug for WorktreeSetup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorktreeSetup").finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for SetupRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetupRun").field("worktree", &self.input.worktree_path).finish_non_exhaustive()
+    }
+}
+
+impl WorktreeSetup {
+    pub fn new(hooks: HookService, stores: Arc<PortableConfigStores>, git: Arc<GitService>, ui: UiSender) -> Self {
+        Self(Arc::new(Parts {
+            hooks,
+            stores,
+            git,
+            operations: Arc::new(WorkspaceOperationRegistry::new()),
+            mutations: Arc::new(WorkspaceMutationGate::new()),
+            ui,
+            runtime: LateSlot::default(),
+        }))
+    }
+
+    /// The profile's hook service.
+    pub fn hooks(&self) -> HookService {
+        self.0.hooks.clone()
+    }
+
+    /// `workspaceOperationRegistry`, the one everything in this profile shares.
+    pub fn operations(&self) -> Arc<WorkspaceOperationRegistry> {
+        Arc::clone(&self.0.operations)
+    }
+
+    /// `workspaceMutationGate`, the one everything in this profile shares.
+    pub fn mutations(&self) -> Arc<WorkspaceMutationGate> {
+        Arc::clone(&self.0.mutations)
+    }
+
+    /// The app started: hooks can run.
+    pub fn attach(&self, runtime: tokio::runtime::Handle) {
+        self.0.runtime.set(runtime);
+    }
+
+    /// The app closes: no more hooks start.
+    pub fn detach(&self) {
+        self.0.runtime.clear();
+    }
+
+    /// The hooks that may run in `created`, or nothing when the caller need not wait.
+    pub fn plan(&self, created: NewWorktree<'_>) -> Option<SetupRun> {
+        // The project's hooks are kept under its folder as the person added it.
+        let source = self.0.stores.get_workspace(created.source_workspace_id).ok().flatten();
+        let source_folder = source
+            .as_ref()
+            .and_then(|workspace| workspace.get("folderPath"))
+            .and_then(Value::as_str)
+            .map_or_else(|| created.source_root.to_path_buf(), PathBuf::from);
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let input = WorktreeSetupHookInput {
+            source_folder_path: text(&source_folder),
+            source_root: text(created.source_root),
+            worktree_path: text(created.worktree_path),
+            workspace_path: text(created.workspace_path),
+            workspace_id: created.workspace_id.to_owned(),
+            branch: created.branch.to_owned(),
+        };
+        aiden_hooks::has_worktree_setup_hooks(&input, self.dispatcher()).then(|| SetupRun {
+            setup: self.clone(),
+            source_workspace_id: created.source_workspace_id.to_owned(),
+            input,
+        })
+    }
+
+    /// [`Self::plan`] for a managed worktree saved as `workspace`.
+    pub fn plan_saved(&self, source_workspace_id: &str, workspace: &Value) -> Option<SetupRun> {
+        let managed = workspace.get("managedWorktree")?;
+        let text = |record: &Value, key: &str| record.get(key).and_then(Value::as_str).map(str::to_owned);
+        self.plan(NewWorktree {
+            source_workspace_id,
+            workspace_id: &text(workspace, "id")?,
+            source_root: Path::new(&text(managed, "repositoryPath")?),
+            worktree_path: Path::new(&text(managed, "worktreePath")?),
+            workspace_path: Path::new(&text(workspace, "folderPath")?),
+            branch: &text(managed, "branch")?,
+        })
+    }
+
+    /// Stops the background hooks that still work in `folder`, which is about to be deleted.
+    ///
+    /// # Errors
+    /// When one did not end in time; the folder must stay then.
+    pub fn stop_in(&self, folder: &Path) -> Result<(), String> {
+        let Some(runtime) = self.0.runtime.get() else { return Ok(()) };
+        let hooks = self.0.hooks.dispatcher().clone();
+        run_to_end(Some(runtime), async move {
+            tokio::time::timeout(HOOK_SETTLEMENT, hooks.stop_background_hooks_in(folder)).await
+        })?
+        .map_err(|_| SETTLEMENT_TIMEOUT_MESSAGE.to_owned())
+    }
+
+    fn dispatcher(&self) -> Arc<dyn Fn() -> Arc<dyn HookDispatcher> + Send + Sync> {
+        let service = self.0.hooks.clone();
+        Arc::new(move || Arc::new(aiden_chat_orchestration::service::ServiceDispatcher(service.clone())))
+    }
+}
+
+impl SetupRun {
+    /// Runs the hooks and waits for them. Never on the UI thread.
+    pub fn run(self) {
+        let Self { setup, source_workspace_id, input } = self;
+        let parts = &setup.0;
+        let Some(runtime) = parts.runtime.get() else { return };
+        let stop = CancellationToken::new();
+        let mut held = vec![input.workspace_id.as_str()];
+        if source_workspace_id != input.workspace_id {
+            held.push(&source_workspace_id);
+        }
+        let held: Vec<_> = held
+            .into_iter()
+            .map(|id| {
+                let operation = parts.operations.admit(id);
+                let signal = stop.clone();
+                operation.on_abort(move || signal.cancel());
+                (id, operation)
+            })
+            .collect();
+        // A change that began before the operations were held did not see them, so it can be
+        // deleting this folder already.
+        if held.iter().any(|(id, operation)| operation.aborted() || parts.mutations.is_changing(Some(id))) {
+            return;
+        }
+        let ran = run_to_end(
+            Some(runtime),
+            aiden_hooks::run_worktree_setup_hooks_with_result(&input, setup.dispatcher(), Some(stop)),
+        );
+        drop(held);
+        let ran = match ran {
+            Ok(ran) => ran,
+            Err(error) => {
+                eprintln!("aiden: hooks: A WorktreeSetup hook could not finish; the worktree was kept. {error}");
+                return;
+            }
+        };
+        for notice in ran.notices {
+            eprintln!("aiden: hooks: {notice}");
+        }
+        if !ran.ran_hooks.is_empty() {
+            // What a hook changed shows at once.
+            parts.git.invalidate_worktree_display_cache(Path::new(&input.worktree_path));
+            let workspace_id = input.workspace_id;
+            let shown = WindowTask::from_fn(move |s| s.git_changed(&workspace_id));
+            // Nothing is left to refresh when the window is gone.
+            parts.ui.try_send(UiEvent::App(AppEvent::WindowTask(shown)));
+        }
+    }
+}

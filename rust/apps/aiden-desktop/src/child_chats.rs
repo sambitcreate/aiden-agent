@@ -242,6 +242,7 @@ impl RunApprovalPorts for DesktopApprovalPorts {
 struct ChildWorktreeDeps {
     stores: Arc<PortableConfigStores>,
     git: Arc<aiden_git::GitService>,
+    setup: crate::worktree_setup::WorktreeSetup,
     user_data: PathBuf,
     ids: Arc<dyn aiden_core::IdSource>,
     clock: Arc<dyn aiden_core::Clock>,
@@ -268,6 +269,7 @@ impl aiden_worktrees::RemoteNewWorktreeDependencies for ChildWorktreeDeps {
         crate::worktree_send::ensure_remote_first_message_worktree(
             Arc::clone(&self.stores),
             Arc::clone(&self.git),
+            self.setup.clone(),
             self.user_data.clone(),
             Arc::clone(&self.ids),
             Arc::clone(&self.clock),
@@ -712,6 +714,7 @@ impl DesktopChildChats {
         clock: Arc<dyn aiden_core::Clock>,
         ids: Arc<dyn aiden_core::IdSource>,
         git: Arc<aiden_git::GitService>,
+        setup: crate::worktree_setup::WorktreeSetup,
         ui: UiSender,
     ) -> Arc<Self> {
         let links = Arc::new(ChatLinkStore::new(Arc::new(FileChatLinkStorage::new(user_data))));
@@ -720,6 +723,7 @@ impl DesktopChildChats {
         let worktrees = Arc::new(aiden_worktrees::create_remote_new_worktrees(ChildWorktreeDeps {
             stores: Arc::clone(&stores),
             git: Arc::clone(&git),
+            setup,
             user_data: user_data.to_path_buf(),
             ids,
             clock: Arc::clone(&clock),

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
 
 use aiden_subagent_tools::file_mutation::workspace_write::{WorkspacePermission, WorkspaceRecord};
+use aiden_subagent_tools::mcp::mutation::MutationCurrentAuthorityFn;
 use aiden_subagent_tools::workflow::lanes_core::{
     MAX_SUBAGENT_WORKFLOW_ID_CHARS, ParseSubagentPipelineOptions, parse_subagent_pipeline_request,
 };
@@ -19,9 +20,10 @@ use aiden_subagent_tools::workflow::supervisor::{
     WorkflowPreparedRun, WorkflowProgressUpdate, WorkflowResumeOptions, WorkflowStagePersistRecord, WorkflowSupervisor,
     WorkflowSupervisorHooks, WorkflowSupervisorInput,
 };
+use aiden_subagents::child_runtime::SubagentLspTrust;
 use aiden_subagents::contracts::{SubagentTaskResult, SubagentTaskStatus};
 use aiden_subagents::safe_text::is_safe_subagent_identifier;
-use aiden_subagents::supervisor::SubagentSupervisor;
+use aiden_subagents::supervisor::{SubagentSupervisor, SubagentTimeLimit};
 use aiden_subagents::wire::{
     SubagentContextModeV2, SubagentExecutionModeV2, SubagentMilestoneKind, SubagentRunSnapshot, SubagentRunSnapshotV2,
     SubagentRunStateV2, SubagentWorkflowMetaV1,
@@ -29,7 +31,9 @@ use aiden_subagents::wire::{
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
+use super::StageCodeCheck;
 use super::{DesktopSubagentRuntime, build_v2_native_manifest, now_ms, parse_role, run_one_child, snapshot_fields};
+use crate::subagent_tools::child_grant::ChildGrant;
 
 /// The generation's `SubagentSupervisor` launch count, shared with task batches (TS `this.launches`).
 struct SupervisorLaunchCounter(Arc<SubagentSupervisor>);
@@ -279,6 +283,33 @@ impl WorkflowSupervisorHooks for DesktopWorkflowHooks {
             .and_then(|v| serde_json::to_string(v).ok())
             .and_then(|s| aiden_json::parse(&s).ok());
         let workspace_root = Some(input.workspace_root.clone()).filter(|p| !p.as_os_str().is_empty());
+        // The stage's grant is the generation's, so stopping the stage ends it for its tools too.
+        let persistence = super::supervisor_bridge::existing_generation_foreground_persistence(
+            &self.runtime,
+            &self.scope.chat_id,
+            &self.scope.generation_id,
+        );
+        let launched = input.v2_authority.clone();
+        let current: MutationCurrentAuthorityFn = Arc::new(move |_| match persistence.as_ref() {
+            Some(persistence) => persistence.live_authority_for(&launched),
+            None => Some(launched.clone()),
+        });
+        let grant = ChildGrant::new(input.v2_authority.clone(), current, input.consume_network_operation.clone());
+        let trust = SubagentLspTrust {
+            permission: &input.permission,
+            request: &input.request,
+            authority: Some(&input.v2_authority),
+            has_workspace: workspace_root.is_some(),
+            time_limit: SubagentTimeLimit::Chat,
+        };
+        let code_check =
+            trust.allows().then(|| self.runtime.subagent_tools.lsp_prepass(workspace_root.as_deref())).flatten().map(
+                |pass| StageCodeCheck {
+                    pass,
+                    deadline: tokio::time::Instant::now() + std::time::Duration::from_millis(input.deadline_ms),
+                    signal: input.signal.clone(),
+                },
+            );
         let outcome = run_one_child(
             Arc::clone(&self.runtime),
             self.scope.chat_id.clone(),
@@ -301,7 +332,8 @@ impl WorkflowSupervisorHooks for DesktopWorkflowHooks {
                 name: agent.name.clone(),
                 prompt_body: agent.prompt_body.clone(),
             }),
-            Some(input.v2_authority.clone()),
+            Some(grant),
+            code_check,
         )
         .await;
         watcher.abort();
@@ -328,8 +360,8 @@ impl WorkflowSupervisorHooks for DesktopWorkflowHooks {
             output_schema_digest: None,
             acceptance_status: None,
             acceptance_blockers: None,
-            lsp_blocker_count: None,
-            lsp_blockers: None,
+            lsp_blocker_count: (outcome.lsp.count > 0).then_some(outcome.lsp.count),
+            lsp_blockers: (!outcome.lsp.lines.is_empty()).then_some(outcome.lsp.lines),
             usage: None,
             watchdog_status: None,
             changed_files: None,

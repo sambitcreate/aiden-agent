@@ -371,6 +371,8 @@ pub struct Services {
     /// The one `GitService` for display reads and mutations (TS `main.ts`), so the read caches
     /// and mutation epochs are shared.
     pub git: Arc<aiden_git::GitService>,
+    /// The WorktreeSetup hooks of every managed worktree the app makes.
+    pub worktree_setup: crate::worktree_setup::WorktreeSetup,
     /// Headless browser service (CEF sidecar started only on explicit use).
     pub browser: Arc<aiden_browser::engine::BrowserService>,
     /// Local workspace HTML/PDF preview file server (lazy loopback server started only on preview).
@@ -1096,7 +1098,13 @@ impl Services {
         subagent_tools.set_home_dir(paths.home.clone());
         // NOTE O-subcore8: the subagent worktree manager shares the app's Git service (`git` below).
         let shared_git = Arc::new(crate::workspace_folder::git_service_from_env(env));
-        subagent_tools.install_worktree_manager(Arc::clone(&shared_git));
+        let worktree_setup = crate::worktree_setup::WorktreeSetup::new(
+            crate::chat_hooks::open(&paths.user_data, &paths.home, &env.env_snapshot),
+            Arc::clone(&stores),
+            Arc::clone(&shared_git),
+            ui.clone(),
+        );
+        subagent_tools.install_worktree_manager(Arc::clone(&shared_git), worktree_setup.clone());
         let bot_computers = Arc::new(crate::bot_computers::DesktopBotComputers::new(
             paths.user_data.join("bot-computers"),
             env.platform == aiden_core::Platform::MacOs,
@@ -1262,6 +1270,7 @@ impl Services {
             extensions,
             btw,
             git: shared_git,
+            worktree_setup: worktree_setup.clone(),
             github: crate::github_pr::DesktopGitHubState::open(
                 paths.user_data.clone(),
                 env.clock.clone(),
@@ -1274,6 +1283,7 @@ impl Services {
                 env.clock.clone(),
                 env.ids.clone(),
                 Arc::new(crate::workspace_folder::git_service_from_env(env)),
+                worktree_setup,
                 ui.clone(),
             ),
             command_output: Arc::new(crate::turns::command_output::LiveCommandOutput::new(ui.clone())),
@@ -1516,8 +1526,8 @@ impl App {
                 clock: Arc::clone(&env.clock),
                 home: paths.home.clone(),
                 user_data: paths.user_data.clone(),
-                operations: Arc::new(aiden_chats::application::WorkspaceOperationRegistry::new()),
-                mutations: Arc::new(aiden_skills::workspace_gate::WorkspaceMutationGate::new()),
+                operations: services.worktree_setup.operations(),
+                mutations: services.worktree_setup.mutations(),
             },
             crate::workspace_host::WorkspaceRuntime {
                 ui: services.ui.clone(),
@@ -1656,14 +1666,7 @@ impl App {
             image_actions: std::cell::OnceCell::new(),
             goals,
             workspace_changes,
-            hooks: {
-                let hooks_root = paths.user_data.join("hooks");
-                aiden_tools::coding::add_protected_agent_config_roots(std::slice::from_ref(&hooks_root));
-                // `process.env`: hook commands inherit it, and `AIDEN_HOOKS=0` turns hooks off.
-                let mut deps = aiden_hooks::HookServiceDeps::new(hooks_root, paths.home.clone());
-                deps.env = env.env_snapshot.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
-                aiden_hooks::HookService::new(deps)
-            },
+            hooks: services.worktree_setup.hooks(),
             suppress_graceful_shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             post_exit_update: crate::hosts::settings::desktop_updater::PostExitUpdateSlot::new(),
             update_quit_requested: false,
@@ -1995,6 +1998,7 @@ impl App {
                 user_data: self.paths.user_data.clone(),
                 // NOTE V7-6: the host feed's repository identities come from the window's Git reads.
                 git: Arc::clone(&s.git),
+                worktree_setup: s.worktree_setup.clone(),
                 platform: self.env.platform,
                 ui: s.ui.clone(),
                 clock: self.env.clock.clone(),
@@ -2159,6 +2163,7 @@ impl App {
         .with_chat_hooks(crate::chat_hooks::factory(self));
         // NOTE R-hooksgoals: `initializeHookService`: load `<userData>/hooks/` before any turn.
         crate::chat_hooks::load(self, &runtime);
+        self.services.worktree_setup.attach(runtime.handle().clone());
         let commands = {
             let _entered = runtime.enter();
             service.start()
@@ -4118,15 +4123,20 @@ impl App {
     /// terminals, its Git watch, and its pages once the browser closed them.
     pub(crate) fn close_workspace_panes(&mut self, workspace_id: &str) {
         self.terminal.close_workspace(workspace_id);
-        if self.git_watch.watching() == Some(workspace_id) {
-            self.git_watch.clear();
-        }
+        self.close_git_watch(workspace_id);
         if self.active_browser_workspace_id() == workspace_id {
             let state = self.services.browser.get_state(workspace_id);
             self.browser_hide_native_pages();
             self.accept_browser_snapshot(state);
         }
         self.sync();
+    }
+
+    /// `workspaceGitWatcher.close(workspaceId)`.
+    pub(crate) fn close_git_watch(&mut self, workspace_id: &str) {
+        if self.git_watch.watching() == Some(workspace_id) {
+            self.git_watch.clear();
+        }
     }
 
     /// `workspacesApi.update(id, patch)`: changes one workspace through the shared service, which

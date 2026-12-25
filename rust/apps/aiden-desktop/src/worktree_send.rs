@@ -616,6 +616,7 @@ fn spawn_attempt(s: &mut App, key: &str) {
     let worker = Worker {
         stores: Arc::clone(&s.services.stores),
         git: crate::workspace_folder::shared_git_service(s),
+        setup: s.services.worktree_setup.clone(),
         user_data: s.paths.user_data.clone(),
         ids: Arc::clone(&s.env.ids),
         clock: Arc::clone(&s.env.clock),
@@ -821,6 +822,7 @@ struct Worker {
     stores: Arc<PortableConfigStores>,
     /// `Services.git`: worktree creation and rollback invalidate the shared display cache.
     git: Arc<GitService>,
+    setup: crate::worktree_setup::WorktreeSetup,
     user_data: PathBuf,
     ids: Arc<dyn aiden_core::IdSource>,
     clock: Arc<dyn aiden_core::Clock>,
@@ -869,9 +871,11 @@ impl Worker {
 /// `aiden-remote-service-main.ts` hands `createAidenRemoteNewWorktrees` the same coordinator the
 /// window's first send uses): the same `first-message-worktrees.json` ledger and creator, so a
 /// phone's retry adopts the worktree its first attempt made. Runs on the calling thread.
+#[allow(clippy::too_many_arguments, reason = "the coordinator's dependencies, one each")]
 pub(crate) fn ensure_remote_first_message_worktree(
     stores: Arc<PortableConfigStores>,
     git: Arc<GitService>,
+    setup: crate::worktree_setup::WorktreeSetup,
     user_data: PathBuf,
     ids: Arc<dyn aiden_core::IdSource>,
     clock: Arc<dyn aiden_core::Clock>,
@@ -896,6 +900,7 @@ pub(crate) fn ensure_remote_first_message_worktree(
     let worker = Worker {
         stores,
         git,
+        setup,
         user_data,
         ids,
         clock,
@@ -956,6 +961,13 @@ impl FirstMessageWorktreeDependencies for Creator {
             &request,
         );
         let phase = deps.phase.clone();
+        if let Ok(created) = &created {
+            // The first message waits for the worktree's setup, as it does in main.
+            let saved = w.stores.get_workspace(&created.workspace_id).ok().flatten();
+            if let Some(run) = saved.and_then(|workspace| w.setup.plan_saved(source_workspace_id, &workspace)) {
+                run.run();
+            }
+        }
         created
             .map(|created| WorktreeFromBaseResult {
                 branch: created.branch,

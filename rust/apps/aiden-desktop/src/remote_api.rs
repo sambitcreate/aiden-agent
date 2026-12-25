@@ -112,6 +112,8 @@ pub struct DesktopRemoteDeps {
     pub user_data: PathBuf,
     /// The window's Git service: the host feed reads repository identities from its status cache.
     pub git: Arc<aiden_git::GitService>,
+    /// The WorktreeSetup hooks of a worktree a phone makes.
+    pub worktree_setup: crate::worktree_setup::WorktreeSetup,
     /// The host family (Git's executable/protocol family for workspace summaries).
     pub platform: Platform,
     /// Where the app's stores and window report what paired devices may be showing.
@@ -1884,6 +1886,7 @@ pub type WindowQuestionAnswer = Arc<dyn Fn(&str, &Value) -> AskOutcome + Send + 
 struct DesktopNewWorktreeDeps {
     stores: Arc<aiden_config::PortableConfigStores>,
     git: Arc<aiden_git::GitService>,
+    setup: crate::worktree_setup::WorktreeSetup,
     user_data: PathBuf,
     ids: Arc<dyn IdSource>,
     clock: Arc<dyn Clock>,
@@ -1910,6 +1913,7 @@ impl aiden_worktrees::RemoteNewWorktreeDependencies for DesktopNewWorktreeDeps {
         crate::worktree_send::ensure_remote_first_message_worktree(
             self.stores.clone(),
             Arc::clone(&self.git),
+            self.setup.clone(),
             self.user_data.clone(),
             Arc::clone(&self.ids),
             Arc::clone(&self.clock),
@@ -1949,6 +1953,7 @@ fn desktop_new_worktrees(deps: &DesktopRemoteDeps) -> aiden_remote_server::chats
     let service = Arc::new(aiden_worktrees::create_remote_new_worktrees(DesktopNewWorktreeDeps {
         stores: deps.stores.clone(),
         git: Arc::clone(&git),
+        setup: deps.worktree_setup.clone(),
         user_data: deps.user_data.clone(),
         ids: Arc::clone(&deps.ids),
         clock: Arc::clone(&deps.clock),

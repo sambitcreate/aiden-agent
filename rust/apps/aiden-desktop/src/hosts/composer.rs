@@ -388,9 +388,9 @@ impl ComposerHost for App {
                         self.environment_ui.branch_picker_programmatic = true;
                         self.environment_ui.branch_picker_from_composer = true;
                         self.environment_ui.new_branch_name = rune::TextEdit::new("");
-                    } else if self.create_worktree_from_branch(branch) {
+                    } else {
                         // A named branch is created at once (`createWorktreeFromSlash`).
-                        self.toast_now(aiden_ui::toast::ToastKind::Success, "Isolated worktree created", None);
+                        self.create_worktree_from_branch(branch, crate::environment_ui::WorktreeForm::Slash);
                     }
                 } else {
                     crate::worktree_send::select_new_worktree(self);

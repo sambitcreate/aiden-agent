@@ -2954,8 +2954,11 @@ async fn worktree_setup_hooks_receive_real_workspace_id_and_forward_notices() {
     let payload_file = dir.path().join("hook-payload.json");
     let hooks_dir = agent_dir.join("hooks");
     std::fs::create_dir_all(&hooks_dir).unwrap();
-    let hook_script =
-        format!("cat > '{}' && printf '%s\\n' '{{\"systemMessage\":\"worktree hook ran\"}}'", payload_file.display());
+    let hook_script = format!(
+        "cat > '{}' && pwd >> '{}' && printf '%s\\n' '{{\"systemMessage\":\"worktree hook ran\"}}'",
+        payload_file.display(),
+        dir.path().join("hook-folders").display()
+    );
     let setup_hooks = aiden_hooks::HookService::new(aiden_hooks::HookServiceDeps::new(hooks_dir, agent_dir.clone()));
     setup_hooks.load().await.unwrap();
     setup_hooks
@@ -3005,6 +3008,19 @@ async fn worktree_setup_hooks_receive_real_workspace_id_and_forward_notices() {
         notices.lock().unwrap()
     );
 
+    // The hook sets up the new worktree, not the project, and every helper of the workspace gets its
+    // own setup.
+    let second =
+        bg.worktree_manager.allocate_for_run("run-wt-hook-2", "chat-wt-1", "ws-real-wt-id", &repo).await.unwrap();
+    let folders = std::fs::read_to_string(dir.path().join("hook-folders")).unwrap();
+    let real = |path: &std::path::Path| path.canonicalize().unwrap().to_string_lossy().into_owned();
+    assert_eq!(
+        folders.lines().collect::<Vec<_>>(),
+        [real(&created.worktree_root), real(&second.worktree_root)],
+        "each worktree's hook runs in it"
+    );
+
+    drop(bg.worktree_manager.discard_worktree("run-wt-hook-2", "chat-wt-1", "ws-real-wt-id", true).await);
     drop(bg.worktree_manager.discard_worktree("run-wt-hook-1", "chat-wt-1", "ws-real-wt-id", true).await);
     bg.shutdown(500).await.unwrap();
 }

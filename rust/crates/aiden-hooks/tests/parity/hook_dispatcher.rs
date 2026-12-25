@@ -434,3 +434,30 @@ async fn aborted_idempotent_dispatch_does_not_poison_replay() {
     let fifth_outcome = fifth.await.expect("join");
     assert_eq!(fifth_outcome.ran_hooks, vec!["guard"]);
 }
+
+/// rust-only: a worktree is deleted only once nothing works in it; main leaves a background hook
+/// running in the folder it deletes.
+#[tokio::test]
+async fn background_hooks_of_one_folder_stop_before_it_is_deleted() {
+    let gate = gated_run();
+    let mut opts = HookDispatcherOptions::new(Arc::new(FnSource {
+        f: Arc::new(|| Ok(vec![ActiveHook::runnable(hook_def("bg", true, HookEvent::Stop))])),
+    }));
+    opts.run = Some(gate.run.clone());
+    opts.async_concurrency = 2;
+    let dispatcher = AidenHookDispatcher::new(opts);
+    for cwd in ["/work/other", "/work/tree/sub", "/work/tree"] {
+        let context = HookDispatchContext { cwd: cwd.to_owned(), ..ctx() };
+        dispatcher.dispatch(HookEvent::Stop, stop_payload(), context).await.expect("ok");
+    }
+    while gate.started().len() < 2 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(dispatcher.background_hook_count(), 3, "two run, the third waits");
+
+    dispatcher.stop_background_hooks_in(std::path::Path::new("/work/tree")).await;
+    assert_eq!(dispatcher.background_hook_count(), 1, "the other folder's hook goes on");
+    assert_eq!(gate.started().len(), 2, "the waiting one never starts");
+    dispatcher.stop_background_hooks();
+    dispatcher.when_background_idle().await;
+}

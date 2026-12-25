@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
@@ -239,8 +240,23 @@ struct BackgroundJob {
 struct BackgroundState {
     next_id: u64,
     queue: VecDeque<BackgroundJob>,
-    running: Vec<(u64, CancellationToken)>,
+    running: Vec<RunningJob>,
     idle_notify: Arc<Notify>,
+    /// One background hook ended.
+    ended: Arc<Notify>,
+}
+
+struct RunningJob {
+    id: u64,
+    cwd: String,
+    token: CancellationToken,
+}
+
+/// Whether a hook started in `cwd` works in `folder` or below it.
+fn works_in(cwd: &str, folder: &Path) -> bool {
+    let cwd = Path::new(cwd);
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    cwd.starts_with(folder) || real(cwd).starts_with(real(folder))
 }
 
 #[derive(Clone)]
@@ -315,6 +331,7 @@ impl AidenHookDispatcher {
                     queue: VecDeque::new(),
                     running: Vec::new(),
                     idle_notify: Arc::new(Notify::new()),
+                    ended: Arc::new(Notify::new()),
                 }),
             }),
         }
@@ -340,13 +357,39 @@ impl AidenHookDispatcher {
                 return;
             };
             bg.queue.clear();
-            for (_, token) in &bg.running {
-                token.cancel();
+            for job in &bg.running {
+                job.token.cancel();
             }
             bg.idle_notify.clone()
         };
         if self.background_hook_count() == 0 {
             notify.notify_waiters();
+        }
+    }
+
+    /// Stops the background hooks started in `folder` and waits until none works there, so the
+    /// folder can be deleted. Hooks elsewhere go on.
+    pub async fn stop_background_hooks_in(&self, folder: &Path) {
+        loop {
+            let ended = {
+                let Ok(mut bg) = self.inner.bg.lock() else {
+                    return;
+                };
+                bg.queue.retain(|job| !works_in(&job.context.cwd, folder));
+                let mut working = false;
+                for job in bg.running.iter().filter(|job| works_in(&job.cwd, folder)) {
+                    job.token.cancel();
+                    working = true;
+                }
+                if !working {
+                    if bg.running.is_empty() && bg.queue.is_empty() {
+                        bg.idle_notify.notify_waiters();
+                    }
+                    return;
+                }
+                bg.ended.clone().notified_owned()
+            };
+            ended.await;
         }
     }
 
@@ -508,7 +551,7 @@ impl AidenHookDispatcher {
                 let job_id = bg.next_id;
                 bg.next_id += 1;
                 let token = CancellationToken::new();
-                bg.running.push((job_id, token.clone()));
+                bg.running.push(RunningJob { id: job_id, cwd: job.context.cwd.clone(), token: token.clone() });
                 (job, job_id, token)
             };
             let (job, job_id, token) = next_job;
@@ -539,9 +582,8 @@ impl AidenHookDispatcher {
                     let Ok(mut bg) = this.inner.bg.lock() else {
                         return;
                     };
-                    if let Some(pos) = bg.running.iter().position(|(id, _)| *id == job_id) {
-                        bg.running.remove(pos);
-                    }
+                    bg.running.retain(|running| running.id != job_id);
+                    bg.ended.notify_waiters();
                     if bg.running.is_empty() && bg.queue.is_empty() { Some(bg.idle_notify.clone()) } else { None }
                 };
                 this.pump_background();

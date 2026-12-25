@@ -853,6 +853,24 @@ impl SavedWorkbench {
     }
 }
 
+/// Where a new isolated worktree was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorktreeForm {
+    /// The branch menu's form.
+    Menu,
+    /// `/worktree <branch>`.
+    Slash,
+}
+
+/// A worktree that is made and set up, and the chat the person asked for it in.
+#[derive(Debug)]
+pub struct ReadyWorktree {
+    id: String,
+    from: WorktreeForm,
+    chat: Option<String>,
+    draft_id: String,
+}
+
 impl App {
     /// `useDesignWorkbenchSuspension`: closes the Environment panel and Quick View while a design
     /// chat shows, and gives back their tab, width and open state when it no longer does.
@@ -1697,8 +1715,9 @@ impl App {
     /// validated at the boundary (`parseWorktreeCreateParams`) and the worktree goes through the
     /// managed-worktree application service, so it is registered, provisioned and owned like the
     /// composer's New worktree.
-    /// Creates the managed worktree; `true` once it exists (failures toast, as `GitBranchPicker`).
-    pub fn create_worktree_from_branch(&mut self, name: &str) -> bool {
+    /// Failures toast, as `GitBranchPicker`. `true` when it opened a chat whose message box takes
+    /// the focus; while setup hooks run, that comes later ([`crate::git_review_ui::poll`]).
+    pub fn create_worktree_from_branch(&mut self, name: &str, from: WorktreeForm) -> bool {
         if self.environment_ui.git_busy || self.environment_ui.git_probe.unborn {
             return false;
         }
@@ -1727,36 +1746,57 @@ impl App {
         }
         let result = crate::worktree_delete::create_managed_worktree(self, &parsed.workspace_id, &parsed.branch);
         match result {
-            Ok(workspace) => {
-                self.environment_ui.create_worktree_open = false;
-                self.environment_ui.create_branch_open = false;
-                self.environment_ui.branch_picker_open = false;
-                self.environment_ui.branch_picker_programmatic = false;
-                self.environment_ui.create_name_focused = false;
-                self.environment_ui.branch_search = TextEdit::new("");
-                self.environment_ui.new_branch_name = TextEdit::new("");
-                self.reload_workspaces();
-                if let Some(source) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) {
-                    self.git_changed(&source);
-                }
-                // A started chat stays where it is and a new one opens in the worktree; a new chat
-                // moves to the worktree itself (`moveNewChatToWorkspace`).
-                if let Some(id) = workspace.get("id").and_then(Value::as_str) {
-                    if started.is_some() {
-                        self.new_chat(Some(id));
-                    } else {
-                        aiden_feature_composer::ComposerHost::select_workspace(self, id);
+            Ok(created) => {
+                let id = created.workspace.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+                let ready = ReadyWorktree { id, from, chat: started, draft_id: self.draft_id.clone() };
+                match created.setup {
+                    // `Creating workspace…` stays until the person's hooks have set it up.
+                    Some(setup) => {
+                        self.start_worktree_setup(parsed.workspace_id, setup, ready);
+                        false
                     }
+                    None => self.open_ready_worktree(ready),
                 }
-                self.refresh_workspace_git_probe();
-                self.sync();
-                true
             }
             Err(error) => {
                 self.toast_error_now(&error.message, None);
                 false
             }
         }
+    }
+
+    /// What follows a worktree the branch menu or `/worktree` made (`createGitWorktree` after
+    /// `gitApi.createWorktree`). `true` when the chat it opened takes the focus.
+    pub(crate) fn open_ready_worktree(&mut self, ready: ReadyWorktree) -> bool {
+        self.environment_ui.create_worktree_open = false;
+        self.environment_ui.create_branch_open = false;
+        self.environment_ui.branch_picker_open = false;
+        self.environment_ui.branch_picker_programmatic = false;
+        self.environment_ui.create_name_focused = false;
+        self.environment_ui.branch_search = TextEdit::new("");
+        self.environment_ui.new_branch_name = TextEdit::new("");
+        self.reload_workspaces();
+        if let Some(source) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) {
+            self.git_changed(&source);
+        }
+        let moved_on =
+            self.open_chat_id() != ready.chat.as_deref() || (ready.chat.is_none() && self.draft_id != ready.draft_id);
+        // A person who went to another chat meanwhile stays there. A started chat stays where it is
+        // and a new one opens in the worktree; a new chat moves to the worktree itself
+        // (`moveNewChatToWorkspace`).
+        if !moved_on {
+            if ready.chat.is_some() {
+                self.new_chat(Some(&ready.id));
+            } else {
+                aiden_feature_composer::ComposerHost::select_workspace(self, &ready.id);
+            }
+        }
+        if ready.from == WorktreeForm::Slash {
+            self.toast_now(aiden_ui::toast::ToastKind::Success, "Isolated worktree created", None);
+        }
+        self.refresh_workspace_git_probe();
+        self.sync();
+        !moved_on && ready.chat.is_some() && ready.from == WorktreeForm::Menu
     }
 
     pub fn create_and_checkout_branch(&mut self, name: &str) {
@@ -2084,8 +2124,7 @@ fn close_strip_tab(s: &mut App, key: &str, tx: &mut Tx) {
 /// The worktree form's submit: the new chat it opens takes focus in its message box
 /// (`requestChatDraftComposerFocus`).
 fn create_worktree_and_focus(s: &mut App, name: &str, tx: &mut Tx) {
-    let started = s.open_chat_id().is_some();
-    if s.create_worktree_from_branch(name) && started {
+    if s.create_worktree_from_branch(name, WorktreeForm::Menu) {
         tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
     }
 }

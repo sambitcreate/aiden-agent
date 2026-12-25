@@ -115,6 +115,9 @@ fn normalize_path(path: PathBuf) -> PathBuf {
     out
 }
 
+/// The runner's name where commands run in-process, with no helper binary.
+pub const SHELL_RUNNER_PROGRAM: &str = "aiden-subagent-shell-runner";
+
 /// `resolveSubagentShellRunnerBinary`.
 pub fn resolve_subagent_shell_runner_binary(runtime: &SubagentShellRunnerRuntimePaths) -> PathBuf {
     if !runtime.default_app
@@ -827,18 +830,18 @@ pub async fn run_subagent_shell_production_inert(input: RunSubagentShellInput) -
     ];
     let outcome = if let Some(spawner) = input.spawner {
         let inv = ShellSpawnInvocation {
-            binary: input.binary.unwrap_or_else(|| PathBuf::from("aiden-subagent-shell-runner")),
+            binary: input.binary.unwrap_or_else(|| PathBuf::from(SHELL_RUNNER_PROGRAM)),
             args,
             request_bytes,
         };
         spawner(inv, input.signal.clone()).await?
     } else if input.binary.is_some() || input.spawn_process.is_some() {
-        let binary = input.binary.unwrap_or_else(|| PathBuf::from("aiden-subagent-shell-runner"));
+        let binary = input.binary.unwrap_or_else(|| PathBuf::from(SHELL_RUNNER_PROGRAM));
         let spawn = input.spawn_process.unwrap_or_else(|| Arc::new(spawn_shell_helper_process));
         let child = spawn(ShellSpawnInvocation { binary, args, request_bytes: request_bytes.clone() })?;
         drive_shell_helper_child(child, request_bytes, input.signal.clone(), input.timeout_ms).await?
     } else {
-        let inv = ShellSpawnInvocation { binary: PathBuf::from("aiden-subagent-shell-runner"), args, request_bytes };
+        let inv = ShellSpawnInvocation { binary: PathBuf::from(SHELL_RUNNER_PROGRAM), args, request_bytes };
         run_inprocess_shell_helper(inv, input.signal.clone()).await?
     };
 

@@ -10,7 +10,7 @@
 //!   `resolve_subagent_mcp_credential_boundary`, `with_isolated_subagent_mcp_client_core`).
 //! - Main-only public web search proxy (`SubagentWebProxyHost`).
 //! - Watchdog trust service, controller & LSP pre-pass (`SubagentWatchdogService`,
-//!   `SubagentWatchdogController`, `evaluate_subagent_acceptance_gate`, `run_workspace_lsp_prepass`).
+//!   `SubagentWatchdogController`, `evaluate_subagent_acceptance_gate`, `WorkspaceLspPrepass`).
 //! - Workflow resources, declarative lanes, embedded-QuickJS scripts, host shell commands, and
 //!   durable `SubagentRunStoreV2`-backed resume (`WorkflowResourceTrustStore`, `WorkflowProcessRegistry`,
 //!   `RunStoreV2WorkflowResumeAdapter`, `validate_workflow_script_request`, `execute_workflow_script`,
@@ -62,11 +62,9 @@ use aiden_subagent_tools::shell::broker::{
     ShellRequestApprovalFn, ShellToolDescriptor, SubagentShellBrokerV2, SubagentShellBrokerV2Input,
     SubagentShellProfile, create_subagent_shell_tool, subagent_shell_profile,
 };
+use aiden_subagent_tools::watchdog::child_lsp::WorkspaceLspPrepass;
 use aiden_subagent_tools::watchdog::core::{
     SubagentWatchdogCadence, SubagentWatchdogSettings, resolve_effective_subagent_watchdog_config,
-};
-use aiden_subagent_tools::watchdog::lsp_prepass_io::{
-    RunWorkspaceLspPrepassInput, WorkspaceLspPrepassResult, run_workspace_lsp_prepass,
 };
 use aiden_subagent_tools::watchdog::runner::{
     AcceptanceGateEvaluation, CreateSubagentWatchdogControllerInput, SubagentWatchdogController, WatchdogInvokeFn,
@@ -104,6 +102,7 @@ use aiden_subagent_tools::workflow::script_orchestrator::{
 };
 use aiden_subagents::approval_v2::SubagentApprovalLedgerV2;
 use aiden_subagents::authority_v2::{SubagentAuthorityV2, SubagentMcpScopeV2, SubagentMcpToolScopeV2};
+use aiden_subagents::child_runtime::SubagentLspPrepass;
 use aiden_subagents::feature_flag::{subagent_lsp_prepass_enabled, subagent_watchdog_enabled};
 use aiden_subagents::run_store_v2::SubagentRunStoreV2;
 use aiden_web::search::core::{WebSearchRequest, WebSearchResultSet, normalize_web_search_error};
@@ -115,7 +114,10 @@ use tokio_util::sync::CancellationToken;
 use crate::app::UiSender;
 use crate::turns::acp::DesktopAcpApprovals;
 
+pub mod child_grant;
 pub mod child_mcp_read;
+
+use child_grant::ChildGrant;
 
 /// Real non-test desktop holder for all `aiden-subagent-tools` services.
 pub struct DesktopSubagentTools {
@@ -506,7 +508,11 @@ impl DesktopSubagentTools {
     /// TS `subagentWorktreeManagerMain = createSubagentWorktreeManager({ resolveWorktreeRoot:
     /// ensureUserDataDir("subagent-worktrees"), resolveRegistryDirectory:
     /// ensureUserDataDir("subagent-worktrees-meta") })`.
-    pub fn install_worktree_manager(&self, git: Arc<aiden_git::GitService>) {
+    pub fn install_worktree_manager(
+        &self,
+        git: Arc<aiden_git::GitService>,
+        setup: crate::worktree_setup::WorktreeSetup,
+    ) {
         use aiden_subagent_tools::worktree_manager::{SubagentWorktreeManager, SubagentWorktreeManagerDeps};
         let clock = Arc::clone(&self.clock);
         let mut deps = SubagentWorktreeManagerDeps::new(
@@ -517,6 +523,20 @@ impl DesktopSubagentTools {
             self.env_map.get("PATH").cloned(),
         );
         deps.worktree_enabled = aiden_subagents::feature_flag::subagent_worktree_enabled(&self.env_map);
+        deps.run_worktree_setup_hooks = Some(Arc::new(move |created| {
+            let run = setup.plan(crate::worktree_setup::NewWorktree {
+                source_workspace_id: created.workspace_id,
+                workspace_id: created.workspace_id,
+                source_root: created.source_root,
+                worktree_path: created.worktree_path,
+                workspace_path: created.worktree_path,
+                branch: created.branch,
+            });
+            if let Some(run) = run {
+                run.run();
+            }
+            Ok(())
+        }));
         drop(self.worktree_manager.set(SubagentWorktreeManager::new(deps)));
     }
 
@@ -768,7 +788,7 @@ impl DesktopSubagentTools {
     /// Creates a live [`SubagentWorkspaceWriteApprovalBrokerV2`] bound to `workspace` and desktop stores.
     pub fn create_workspace_write_broker(
         self: &Arc<Self>,
-        authority: SubagentAuthorityV2,
+        grant: &ChildGrant,
         child_id: String,
         child_label: String,
         workspace: WorkspaceRecord,
@@ -776,7 +796,7 @@ impl DesktopSubagentTools {
         run_signal: Option<CancellationToken>,
     ) -> Result<SubagentWorkspaceWriteApprovalBrokerV2, String> {
         self.create_workspace_write_broker_with_grant(
-            authority,
+            grant,
             child_id,
             child_label,
             workspace,
@@ -791,7 +811,7 @@ impl DesktopSubagentTools {
     #[allow(clippy::too_many_arguments, reason = "mirrors the TS write broker input one field per argument")]
     pub fn create_workspace_write_broker_with_grant(
         self: &Arc<Self>,
-        authority: SubagentAuthorityV2,
+        grant: &ChildGrant,
         child_id: String,
         child_label: String,
         workspace: WorkspaceRecord,
@@ -802,12 +822,11 @@ impl DesktopSubagentTools {
         let workspace_root =
             workspace.folder_path.clone().ok_or_else(|| "Workspace write broker requires a folder path.".to_owned())?;
         let (_, bindings) = create_subagent_workspace_write_tools(true);
-        let auth_clone = authority.clone();
         let this_ws = Arc::clone(self);
         let ws_root_for_cur = PathBuf::from(&workspace_root);
         let clock = Arc::clone(&self.clock);
         SubagentWorkspaceWriteApprovalBrokerV2::new(SubagentWorkspaceWriteApprovalBrokerV2Input {
-            authority,
+            authority: grant.authority().clone(),
             child_id,
             child_label,
             parent_permission: Some(workspace.permission),
@@ -815,7 +834,7 @@ impl DesktopSubagentTools {
             workspace_root,
             bindings,
             ledger: Arc::clone(&self.approval_ledger),
-            current_authority: Arc::new(move |_| Some(auth_clone.clone())),
+            current_authority: grant.current(),
             current_workspace: Arc::new(move |ws_id| {
                 let this = Arc::clone(&this_ws);
                 let root = ws_root_for_cur.clone();
@@ -836,22 +855,14 @@ impl DesktopSubagentTools {
     /// Creates a live [`SubagentShellBrokerV2`] bound to `workspace` and desktop stores.
     pub fn create_shell_broker(
         self: &Arc<Self>,
-        authority: SubagentAuthorityV2,
+        grant: &ChildGrant,
         child_id: String,
         child_label: String,
         workspace: WorkspaceRecord,
         request_approval: ShellRequestApprovalFn,
         run_signal: Option<CancellationToken>,
     ) -> Result<SubagentShellBrokerV2, String> {
-        self.create_shell_broker_with_grant(
-            authority,
-            child_id,
-            child_label,
-            workspace,
-            request_approval,
-            run_signal,
-            None,
-        )
+        self.create_shell_broker_with_grant(grant, child_id, child_label, workspace, request_approval, run_signal, None)
     }
 
     /// TS `sharedShellGrant`: an implementer's run-scoped shell grant, created once per run and
@@ -881,7 +892,7 @@ impl DesktopSubagentTools {
     #[allow(clippy::too_many_arguments, reason = "mirrors the TS shell broker input one field per argument")]
     pub fn create_shell_broker_with_grant(
         self: &Arc<Self>,
-        authority: SubagentAuthorityV2,
+        grant: &ChildGrant,
         child_id: String,
         child_label: String,
         workspace: WorkspaceRecord,
@@ -891,12 +902,11 @@ impl DesktopSubagentTools {
     ) -> Result<SubagentShellBrokerV2, String> {
         let workspace_root =
             workspace.folder_path.clone().ok_or_else(|| "Shell broker requires a folder path.".to_owned())?;
-        let auth_clone = authority.clone();
         let this_ws = Arc::clone(self);
         let ws_root_for_cur = PathBuf::from(&workspace_root);
         let clock = Arc::clone(&self.clock);
         SubagentShellBrokerV2::new(SubagentShellBrokerV2Input {
-            authority,
+            authority: grant.authority().clone(),
             child_id,
             child_label,
             parent_permission: Some(workspace.permission),
@@ -904,7 +914,7 @@ impl DesktopSubagentTools {
             workspace_root,
             ledger: Arc::clone(&self.approval_ledger),
             journal: Arc::clone(&self.mcp_mutation_journal),
-            current_authority: Arc::new(move |_| Some(auth_clone.clone())),
+            current_authority: grant.current(),
             current_workspace: Arc::new(move |ws_id| {
                 let this = Arc::clone(&this_ws);
                 let root = ws_root_for_cur.clone();
@@ -964,20 +974,13 @@ impl DesktopSubagentTools {
         })
     }
 
-    /// Creates a main-only bounded `web_search` proxy tool for `authority` when foreground web is enabled.
-    pub fn create_web_proxy_tool(&self, authority: &SubagentAuthorityV2) -> Option<SubagentWebSearchTool> {
-        let auth_clone = authority.clone();
-        let remaining = Arc::new(std::sync::atomic::AtomicU32::new(authority.budgets.max_network_operations));
+    /// The bounded `web_search` proxy of a helper granted the web, on its one network budget.
+    pub fn create_web_proxy_tool(&self, grant: &ChildGrant) -> Option<SubagentWebSearchTool> {
+        let (current, run_id) = (grant.current(), grant.authority().run_id.clone());
         self.web_proxy_host.tool_for_authority(
-            Some(authority),
-            Arc::new(move || Some(auth_clone.clone())),
-            Arc::new(move |_| {
-                remaining
-                    .try_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |v| {
-                        v.checked_sub(1)
-                    })
-                    .is_ok()
-            }),
+            Some(grant.authority()),
+            Arc::new(move || current(&run_id)),
+            grant.consume(),
         )
     }
 
@@ -987,6 +990,7 @@ impl DesktopSubagentTools {
     /// Mutating grants run through the mutation broker and are left out here.
     pub async fn build_child_mcp_read_tools(
         &self,
+        grant: &ChildGrant,
         mut scopes: Vec<SubagentMcpScopeV2>,
         signal: CancellationToken,
     ) -> Result<Vec<ReadOnlySubagentMcpTool>, String> {
@@ -997,11 +1001,14 @@ impl DesktopSubagentTools {
         if scopes.is_empty() {
             return Ok(Vec::new());
         }
+        let (spend, spend_clock) = (grant.clone(), Arc::clone(&self.clock));
+        let (live, live_clock) = (grant.clone(), Arc::clone(&self.clock));
         create_read_only_subagent_mcp_tools(CreateReadOnlySubagentMcpToolsInput {
             scopes,
             host: Arc::clone(&self.mcp_read_host),
-            consume_network_operation: Arc::new(|| Ok(())),
-            assert_retry_authority: None,
+            consume_network_operation: Arc::new(move || spend.spend_network(spend_clock.now_ms())),
+            // A second try of the same call spends nothing more, but the grant must still hold.
+            assert_retry_authority: Some(Arc::new(move || live.assert_live(live_clock.now_ms()).map(drop))),
             signal: Some(signal),
             policy: None,
             peer_server_ids: None,
@@ -1013,25 +1020,24 @@ impl DesktopSubagentTools {
     /// Creates a mutating-MCP approval & durable-effect broker backed by `self.mcp_mutation_host`.
     pub fn create_mcp_mutation_broker(
         &self,
-        authority: SubagentAuthorityV2,
+        grant: &ChildGrant,
         child_id: String,
         child_label: String,
         bindings: Vec<SubagentMcpMutationBindingV2>,
         request_approval: RequestMutationApprovalFn,
         run_signal: Option<CancellationToken>,
     ) -> Result<SubagentMcpMutationBrokerV2, String> {
-        let auth_clone = authority.clone();
         let clock = Arc::clone(&self.clock);
         SubagentMcpMutationBrokerV2::new(SubagentMcpMutationBrokerV2Input {
-            authority,
+            authority: grant.authority().clone(),
             child_id,
             child_label,
             bindings,
             ledger: Arc::clone(&self.approval_ledger),
             journal: Arc::clone(&self.mcp_mutation_journal),
             host: Arc::clone(&self.mcp_mutation_host),
-            current_authority: Arc::new(move |_| Some(auth_clone.clone())),
-            consume_network_operation: Arc::new(|_| true),
+            current_authority: grant.current(),
+            consume_network_operation: grant.consume(),
             request_approval,
             find_prior_unknown_effect: Arc::new(|_| Box::pin(async { Ok(false) })),
             run_signal,
@@ -1214,12 +1220,16 @@ impl DesktopSubagentTools {
         }
     }
 
-    /// Runs the workspace LSP diagnostic pre-pass when enabled by rollout flags.
-    pub async fn run_lsp_prepass(&self, input: RunWorkspaceLspPrepassInput) -> Option<WorkspaceLspPrepassResult> {
-        if !subagent_lsp_prepass_enabled(&self.env_map) {
-            return None;
-        }
-        Some(run_workspace_lsp_prepass(input).await)
+    /// Whether the "Workspace LSP pre-pass" switch is on (and its rollout flag).
+    pub fn lsp_prepass_enabled(&self) -> bool {
+        subagent_lsp_prepass_enabled(&self.env_map) && self.effective_watchdog_config().lsp_prepass
+    }
+
+    /// The code check after a helper's edits in `root`, while its switch is on. Whether the helper
+    /// may have it is the run's to decide (`SubagentLspTrust`): it runs workspace code.
+    pub fn lsp_prepass(&self, root: Option<&Path>) -> Option<Arc<dyn SubagentLspPrepass>> {
+        let root = root.filter(|root| !root.as_os_str().is_empty() && self.lsp_prepass_enabled())?;
+        Some(Arc::new(WorkspaceLspPrepass::new(root.to_path_buf())))
     }
 
     /// Lists signed built-in and workspace `.aiden/workflows/*.mjs` resources with current trust verdicts.

@@ -7,7 +7,7 @@
 //! needs the window's own state (the chat cache, the workspace list, open terminals), so the
 //! service's `removeChat`/`removeWorktree`/`clearLogs` ports hand it to the UI thread and wait:
 //! the chat goes through the chat application service and `after_chat_removed` (the chat list's
-//! own delete), the worktree through `App::delete_managed_worktree` (`git:deleteManagedWorktree`).
+//! own delete), the worktree through `worktree_delete::remove` (`git:deleteManagedWorktree`).
 //!
 //! NOTE R-sched: split out of hosts/scheduled.rs so storage, Apps using Aiden and schedules have
 //! separate owners.
@@ -537,9 +537,9 @@ fn run_on_ui(app: &mut App, request: UiRequest) -> Result<(), StorageServiceErro
                 return Err(in_use(StorageItemInUseError::new(StorageProtectionReason::Terminal)));
             }
             lock(&app.storage.facts).changing.insert(workspace_id.clone());
-            let removed = app.delete_managed_worktree(&workspace_id, false);
+            let removed = crate::worktree_delete::remove(app, &workspace_id, false);
             lock(&app.storage.facts).changing.remove(&workspace_id);
-            removed.map_err(StorageServiceError::Other)
+            removed.map(drop).map_err(|error| StorageServiceError::Other(error.message))
         }
         UiRequest::ClearLogs => clear_logs(app).map_err(StorageServiceError::Other),
     }

@@ -57,6 +57,7 @@ use aiden_tools::subagent_coding::SubagentToolName;
 use tokio_util::sync::CancellationToken;
 
 use super::DesktopSubagentRuntime;
+use crate::subagent_tools::child_grant::ChildGrant;
 use crate::subagent_tools::child_mcp_read::ChildMcpReadTools;
 
 // NOTE O-subcore6: desktop background runtime host (coordinator, lifecycle records, re-run/detach).
@@ -632,6 +633,23 @@ impl DesktopSupervisorHooks {
         let label = input.request.label.clone();
         let child_id = input.identity.child_id.clone();
 
+        let authorities = Arc::clone(&self.authorities);
+        let foreground = self.foreground.clone();
+        let mut current: aiden_subagent_tools::shell::broker::ShellCurrentAuthorityFn = Arc::new(move |run_id| {
+            let launched = authorities.lock().unwrap_or_else(PoisonError::into_inner).get(run_id).cloned()?;
+            match foreground.as_ref() {
+                Some(foreground) => foreground.live_authority_for(&launched),
+                None => Some(launched),
+            }
+        });
+        if self.execution == SubagentExecutionModeV2::Background
+            && let Some(host) = background_host::existing_host(&self.runtime)
+        {
+            current = host.live_authorities().live_current_authority(current);
+        }
+        // Every tool that reaches outside asks this before each call.
+        let grant = ChildGrant::new(auth.clone(), current, input.consume_network_operation.clone());
+
         let mut write_broker: Option<SubagentWorkspaceWriteApprovalBrokerV2> = None;
         if auth.capabilities.workspace_write
             && let Some(ref ws) = ws
@@ -646,7 +664,7 @@ impl DesktopSupervisorHooks {
             let pre_granted =
                 self.write_grants.lock().unwrap_or_else(PoisonError::into_inner).get(&input.identity.run_id).cloned();
             if let Ok(broker) = tools.create_workspace_write_broker_with_grant(
-                auth.clone(),
+                &grant,
                 child_id.clone(),
                 label.clone(),
                 ws.clone(),
@@ -694,7 +712,7 @@ impl DesktopSupervisorHooks {
                 }
             };
             if let Ok(broker) = tools.create_shell_broker_with_grant(
-                auth.clone(),
+                &grant,
                 child_id.clone(),
                 label.clone(),
                 ws.clone(),
@@ -751,24 +769,16 @@ impl DesktopSupervisorHooks {
                     Some(d.summary.clone())
                 });
             }
-            let authorities = Arc::clone(&self.authorities);
-            let foreground = self.foreground.clone();
-            let mut current: aiden_subagent_tools::shell::broker::ShellCurrentAuthorityFn = Arc::new(move |run_id| {
-                let launched = authorities.lock().unwrap_or_else(PoisonError::into_inner).get(run_id).cloned()?;
-                match foreground.as_ref() {
-                    Some(foreground) => foreground.live_authority_for(&launched),
-                    None => Some(launched),
-                }
-            });
-            if self.execution == SubagentExecutionModeV2::Background
-                && let Some(host) = background_host::existing_host(&self.runtime)
-            {
-                current = host.live_authorities().live_current_authority(current);
-            }
             let request: aiden_subagents::outbound_approval_v2::RequestOutboundApprovalFn =
                 Arc::new(move |prompt, cancel, owner| approval(prompt, cancel.unwrap_or_default(), owner));
             tools
-                .create_outbound_approval_broker(auth.clone(), child_id.clone(), outbound_bindings, current, request)
+                .create_outbound_approval_broker(
+                    auth.clone(),
+                    child_id.clone(),
+                    outbound_bindings,
+                    grant.current(),
+                    request,
+                )
                 .ok()
                 .map(Arc::new)
         };
@@ -788,7 +798,7 @@ impl DesktopSupervisorHooks {
         };
 
         if auth.capabilities.web
-            && let Some(web) = tools.create_web_proxy_tool(auth)
+            && let Some(web) = tools.create_web_proxy_tool(&grant)
         {
             let web = Arc::new(web);
             let sig = signal.clone();
@@ -831,7 +841,7 @@ impl DesktopSupervisorHooks {
                     }
                     tools
                         .create_mcp_mutation_broker(
-                            auth.clone(),
+                            &grant,
                             child_id.clone(),
                             label.clone(),
                             subagent_mcp_mutation_bindings_v2(&auth.capabilities.mcp, |server, tool| {
@@ -848,7 +858,7 @@ impl DesktopSupervisorHooks {
                 shutdowns.push(BrokerShutdown::Mcp(Arc::clone(b)));
             }
             let sig = signal.clone();
-            let read_tools = Arc::new(ChildMcpReadTools::new(Arc::clone(tools), read_scopes, signal.clone()));
+            let read_tools = Arc::new(ChildMcpReadTools::new(Arc::clone(tools), grant, read_scopes, signal.clone()));
             let outbound = outbound.clone();
             execs.mcp_tool = Some(Arc::new(move |server_id, remote_name, call_id, args| {
                 let sig = sig.clone();
@@ -1310,7 +1320,7 @@ impl SupervisorHooks for DesktopSupervisorHooks {
         let mut deps = aiden_subagents::supervisor::SupervisorAcceptanceDependencies {
             gates_disabled: !aiden_subagents::feature_flag::subagent_acceptance_gates_enabled(&env),
             shell_enabled: aiden_subagents::feature_flag::subagent_child_shell_enabled(&env),
-            lsp_prepass_disabled: !aiden_subagents::feature_flag::subagent_lsp_prepass_enabled(&env),
+            lsp_prepass_disabled: !self.runtime.subagent_tools.lsp_prepass_enabled(),
             ..Default::default()
         };
         self.install_acceptance_collaborators(&mut deps, &env, &identity.run_id);
@@ -1557,6 +1567,7 @@ impl SupervisorHooks for DesktopSupervisorHooks {
                     SubagentToolName::Grep,
                 ],
             };
+            let lsp_prepass = self.runtime.subagent_tools.lsp_prepass(root.as_deref());
             let shell_enabled = auth.as_ref().is_some_and(|a| a.capabilities.shell);
             let mcp_mutations = auth.as_ref().is_some_and(|a| {
                 a.capabilities
@@ -1793,6 +1804,7 @@ impl SupervisorHooks for DesktopSupervisorHooks {
                         .clone()
                         .map(aiden_subagents::child_runtime::SubagentCachedForkContext::from_prefix),
                     authority_clock: Some(Arc::clone(&app_clock)),
+                    lsp_prepass,
                     // TS `nestedModelOptions: this.input.modelOptions` (llm-client's
                     // `subagentModelOptions` from the chat's bound model policy).
                     nested_model_options: self.runtime.model_policies.get(&self.chat_id).and_then(|binding| {

@@ -15,6 +15,7 @@ use aiden_app_proposals::{CommitResult, ProposalKind, Secrets};
 use aiden_json::{Object, Value};
 
 use crate::app::App;
+use crate::worktree_setup::SetupRun;
 
 pub use hooks::scope_name as hook_scope_name;
 pub use system::parse_shortcut;
@@ -49,10 +50,10 @@ impl Approved {
     }
 }
 
-/// Applies an approved change.
-pub fn apply(s: &mut App, change: &Approved) -> Committed {
+/// Applies an approved change on the window, and what is left to do before it counts as done.
+pub fn apply(s: &mut App, change: &Approved) -> Result<(CommitResult, Option<SetupRun>), String> {
     use ProposalKind as K;
-    match change.kind {
+    let done = match change.kind {
         K::McpSave => mcp::save(s, change),
         K::McpEnable => mcp::enable(s, change),
         K::McpRemove => mcp::remove(s, change),
@@ -61,7 +62,7 @@ pub fn apply(s: &mut App, change: &Approved) -> Committed {
         K::ProviderSettings => providers::settings(s, change),
         K::WorkspaceAdd => workspaces::add(s, change),
         K::WorkspaceRemove => workspaces::remove(s, change),
-        K::WorkspaceWorktreeCreate => workspaces::create_worktree(s, change),
+        K::WorkspaceWorktreeCreate => return workspaces::create_worktree(s, change),
         K::WorkspaceWorktreeRemove => workspaces::remove_worktree(s, change),
         K::WorkspaceToggleMcp => workspaces::toggle(s, change),
         K::BotCreate => bots::create(s, change),
@@ -73,7 +74,8 @@ pub fn apply(s: &mut App, change: &Approved) -> Committed {
         K::SystemShortcut => system::shortcut(s, change),
         K::SystemWebSearch => system::web_search(s, change),
         K::SystemUpdateRestart => system::restart(s, change),
-    }
+    };
+    Ok((done?, None))
 }
 
 fn done(message: impl Into<String>) -> Committed {

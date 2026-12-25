@@ -137,6 +137,8 @@ pub struct GitPanel {
 pub enum GitJobOutcome {
     Commit(Result<CommitResult, GitError>),
     Push(Result<PushResult, GitError>),
+    /// A new worktree's setup hooks are done.
+    Worktree(crate::environment_ui::ReadyWorktree),
 }
 
 /// A commit or push in flight.
@@ -370,6 +372,19 @@ impl App {
         let service = git_service(self);
         self.start_git_job(workspace_id, None, false, move |cancel| {
             GitJobOutcome::Commit(service.commit(&folder, &input, Some(cancel)))
+        });
+    }
+
+    /// Runs a new worktree's setup hooks; the worktree opens once they are done.
+    pub(crate) fn start_worktree_setup(
+        &mut self,
+        workspace_id: String,
+        setup: crate::worktree_setup::SetupRun,
+        ready: crate::environment_ui::ReadyWorktree,
+    ) {
+        self.start_git_job(workspace_id, None, false, move |_| {
+            setup.run();
+            GitJobOutcome::Worktree(ready)
         });
     }
 
@@ -793,6 +808,11 @@ fn poll_jobs(s: &mut App, tx: &mut Tx) -> bool {
         match outcome {
             GitJobOutcome::Commit(result) => s.finish_commit(result, tx),
             GitJobOutcome::Push(result) => s.finish_push(&job, result, tx),
+            GitJobOutcome::Worktree(ready) => {
+                if s.open_ready_worktree(ready) {
+                    tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
+                }
+            }
         }
         s.sync();
         changed = true;

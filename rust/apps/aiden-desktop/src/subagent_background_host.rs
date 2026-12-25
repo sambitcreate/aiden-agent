@@ -673,7 +673,7 @@ pub(crate) struct DesktopBackgroundHost {
     /// launching chat and workspace.
     output_schemas: aiden_subagents::background_runtime::BackgroundOutputSchemaMemory,
     /// TS `getAcceptanceSpecForRun`: launched runs' acceptance specs with their policy digest.
-    acceptance_specs: Mutex<HashMap<String, (String, serde_json::Value)>>,
+    acceptance_specs: aiden_subagents::background_runtime::BackgroundAcceptanceMemory,
     /// The installed foreground retry preparation (control `retry` of a foreground run).
     foreground_retry: OnceLock<(aiden_subagents::control_v2::RetryPreparationHandler, Arc<SubagentControlMainV2>)>,
     /// The coordinator's driver: finalizes each settled run's allocated worktree.
@@ -1018,9 +1018,9 @@ impl BackgroundBridgeRuntime for DesktopBridgeRuntime {
     fn acceptance_spec_for_run(
         &self,
         run_id: &str,
-        _scope: &BackgroundRunScope,
-    ) -> Option<(String, serde_json::Value)> {
-        self.host.upgrade()?.acceptance_specs.lock().unwrap_or_else(PoisonError::into_inner).get(run_id).cloned()
+        scope: &BackgroundRunScope,
+    ) -> Option<(String, Option<serde_json::Value>)> {
+        self.host.upgrade()?.acceptance_specs.get(run_id, &scope.chat_id, &scope.workspace_id)
     }
 }
 
@@ -1145,7 +1145,7 @@ impl DesktopBackgroundHost {
                 store_is_v2,
                 settled,
                 output_schemas: aiden_subagents::background_runtime::BackgroundOutputSchemaMemory::new(),
-                acceptance_specs: Mutex::new(HashMap::new()),
+                acceptance_specs: aiden_subagents::background_runtime::BackgroundAcceptanceMemory::new(),
                 foreground_retry: OnceLock::new(),
                 worktree_driver,
                 live_authorities,
@@ -1177,6 +1177,7 @@ impl DesktopBackgroundHost {
             Arc::new(move || rt.upgrade().is_some_and(|r| f(r.subagent_tools.env_map())))
         };
         let rt_transcript = runtime.clone();
+        let (me_schema, me_acceptance) = (me.clone(), me.clone());
         BackgroundRetryResumeDependencies {
             get_chat: Arc::new(move |chat_id: String| {
                 let rt = rt_chat.clone();
@@ -1237,15 +1238,26 @@ impl DesktopBackgroundHost {
             worktree_manager: Some(Arc::new(DesktopRunWorktreeManager { runtime: runtime.clone() })),
             launch: Self::launch_fn(me),
             file_mutator_binary: None,
-            shell_binary: None,
+            // Only its presence counts: the desktop runs helper commands in-process.
+            shell_binary: Some(aiden_subagent_tools::shell::runner_io::SHELL_RUNNER_PROGRAM.into()),
             store_is_v2,
             write_enabled: Some(env_flag(aiden_subagents::feature_flag::subagent_child_write_enabled)),
             shell_enabled: Some(env_flag(aiden_subagents::feature_flag::subagent_child_shell_enabled)),
             worktree_enabled: Some(env_flag(aiden_subagents::feature_flag::subagent_worktree_enabled)),
             structured_output_enabled: env_flag(aiden_subagents::feature_flag::subagent_structured_output_enabled),
             acceptance_gates_enabled: env_flag(aiden_subagents::feature_flag::subagent_acceptance_gates_enabled),
-            resolve_output_schema: None,
-            resolve_acceptance_spec: None,
+            resolve_output_schema: Some({
+                let me = me_schema;
+                Arc::new(move |run_id: &str, scope: &BackgroundRunScope| {
+                    me.upgrade()?.output_schemas.get(run_id, &scope.chat_id, &scope.workspace_id)
+                })
+            }),
+            resolve_acceptance_spec: Some(Arc::new(move |run_id: &str, scope: &BackgroundRunScope| {
+                let me = me_acceptance.upgrade()?;
+                let (digest, spec) = me.acceptance_specs.get(run_id, &scope.chat_id, &scope.workspace_id)?;
+                Some((spec, digest))
+            })),
+            // Each helper reads the live switch as it starts (`DesktopSubagentTools::lsp_prepass`).
             resolve_lsp_prepass_enabled: None,
             resolve_response_model_verification: Some({
                 let rt = runtime.clone();
@@ -1332,6 +1344,13 @@ impl DesktopBackgroundHost {
             let authority = &input.prepared.authority;
             self.output_schemas.remember(&run_id, &authority.chat_id, &authority.workspace_id, schema);
         }
+        // TS `rememberAcceptanceSpec` on every gated launch, a re-run included.
+        if let Some(digest) = &input.prepared.acceptance_policy_digest {
+            let authority = &input.prepared.authority;
+            let spec = input.execution.request.as_ref().and_then(|request| request.acceptance.clone());
+            let entry = (digest.clone(), spec);
+            self.acceptance_specs.remember(&run_id, &authority.chat_id, &authority.workspace_id, entry);
+        }
         self.launches.lock().unwrap_or_else(PoisonError::into_inner).insert(run_id.clone(), input);
         match self.worktree_driver.launch_with_manifest(&self.coordinator, accept, metadata, worktree_owner).await {
             Ok(_) => {
@@ -1343,6 +1362,7 @@ impl DesktopBackgroundHost {
             Err(err) => {
                 self.launches.lock().unwrap_or_else(PoisonError::into_inner).remove(&run_id);
                 self.output_schemas.forget(&run_id);
+                self.acceptance_specs.forget(&run_id);
                 Err(err)
             }
         }
@@ -1400,7 +1420,16 @@ impl DesktopBackgroundHost {
         .await;
         // TS `chatDeleted`: the chat's retained output schemas and owed notices go with it.
         self.output_schemas.forget_chat(chat_id);
+        self.acceptance_specs.forget_chat(chat_id);
         self.notices.chat_deleted(chat_id).await;
+    }
+
+    /// TS `backgroundSubagentMain.workspaceRevoked(workspaceId)`: stops and ends every background run
+    /// of the workspace, a queued or waiting one too, which has no child to abort.
+    pub(crate) async fn workspace_revoked(&self, workspace_id: &str) -> Result<(), String> {
+        self.output_schemas.forget_workspace(workspace_id);
+        self.acceptance_specs.forget_workspace(workspace_id);
+        self.coordinator.workspace_revoked(workspace_id).await.map(drop)
     }
 
     /// Stops a background run by id wherever it lives (the panel's Stop / Stop all).
@@ -1860,12 +1889,6 @@ impl DesktopBackgroundHost {
                     spec.verify.as_ref(),
                 )
             });
-            if let (Some(digest), Some(raw)) = (&acceptance_policy_digest, &task.acceptance) {
-                self.acceptance_specs
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(run_id.clone(), (digest.clone(), raw.clone()));
-            }
             let workspace_root = ws.folder_path.clone().unwrap_or_default();
             let thinking_level = authority.thinking_level.clone();
             self.launch(BackgroundSubagentLaunchInputV2 {
@@ -2413,6 +2436,7 @@ fn foreground_retry_deps(
                 run_retry_child(runtime, input).await
             })
         }),
+        // Read live as the helper starts, like every other helper's.
         resolve_lsp_prepass_enabled: None,
         resolve_response_model_verification: Some({
             let rt = weak.clone();

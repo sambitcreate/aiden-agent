@@ -86,6 +86,7 @@ fn release(services: &mut Services, graceful: bool) {
     services.remote.detach();
     services.fork_summaries.clear();
     services.titles.clear();
+    services.worktree_setup.detach();
 
     services.provider_services.refresher.stop();
     services.chats.sweeper().stop();

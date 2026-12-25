@@ -132,7 +132,7 @@ impl DesktopWorkspaceHost {
 }
 
 /// Runs `future` to its end from any thread, off the caller's own runtime.
-fn run_to_end<F>(handle: Option<tokio::runtime::Handle>, future: F) -> Result<F::Output, String>
+pub(crate) fn run_to_end<F>(handle: Option<tokio::runtime::Handle>, future: F) -> Result<F::Output, String>
 where
     F: Future + Send,
     F::Output: Send,
@@ -232,6 +232,7 @@ impl WorkspaceHost for DesktopWorkspaceHost {
     }
     fn cancel_generations(&self, workspace_id: &str) -> Result<(), String> {
         let Some(runtime) = &self.runtime else { return Ok(()) };
+        runtime.subagents.workspace_revoked(workspace_id, runtime.links.handle())?;
         cancel_workspace_generations_and_settle(
             &LiveGenerations { runtime, chats: &self.chats },
             workspace_id,
