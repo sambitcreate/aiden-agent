@@ -388,6 +388,15 @@ impl ReadState {
         lock(&self.branches).retain(|_, entry| entry.common_dir != common_dir);
     }
 
+    /// `invalidateWorktreeDisplayCache`: something other than Aiden's own Git changed the files in
+    /// `folder`.
+    pub(crate) fn invalidate_folder(&self, folder: &Path) {
+        let real = std::fs::canonicalize(folder).ok();
+        let kept = |path: &PathBuf| path != folder && Some(path) != real.as_ref();
+        lock(&self.info).retain(|path, _| kept(path));
+        lock(&self.branches).retain(|path, _| kept(path));
+    }
+
     pub(crate) fn enqueue_mutation<T>(&self, common_dir: &Path, operation: impl FnOnce() -> T) -> T {
         self.bump_epoch(common_dir);
         self.invalidate(common_dir);

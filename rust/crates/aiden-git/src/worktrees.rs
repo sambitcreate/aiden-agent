@@ -154,8 +154,13 @@ pub fn parse_worktree_list_porcelain(stdout: &str) -> Vec<WorktreeListEntry> {
 
 impl GitService {
     /// Lists registered worktrees for `repo_path`.
-    pub fn list_worktrees(&self, repo_path: &Path) -> Result<Vec<WorktreeListEntry>, GitError> {
-        let out = self.run(repo_path, &["worktree", "list", "--porcelain"], &RunOptions::default())?;
+    pub fn list_worktrees(
+        &self,
+        repo_path: &Path,
+        cancel: Option<&crate::CancelToken>,
+    ) -> Result<Vec<WorktreeListEntry>, GitError> {
+        let options = RunOptions { cancel, ..RunOptions::default() };
+        let out = self.run(repo_path, &["worktree", "list", "--porcelain"], &options)?;
         if out.exit_code != 0 {
             return Err(GitError::new(GitErrorCode::CommandFailed, out.stderr.trim()));
         }
@@ -175,7 +180,7 @@ impl GitService {
         if !self.branch_exists(repo_path, branch).unwrap_or(false) {
             return false;
         }
-        let Ok(worktrees) = self.list_worktrees(repo_path) else {
+        let Ok(worktrees) = self.list_worktrees(repo_path, None) else {
             return false;
         };
         let target_canonical = std::fs::canonicalize(worktree_path).unwrap_or_else(|_| worktree_path.to_path_buf());
@@ -513,7 +518,7 @@ prunable gitdir file points to non-existent location
         assert!(created.worktree_path.is_dir());
         let info = git.info(&created.worktree_path, None).expect("git info");
         assert_eq!(info.branch.as_deref(), Some("aiden/fix-the-login-bug"));
-        let listed = git.list_worktrees(&repo).expect("list");
+        let listed = git.list_worktrees(&repo, None).expect("list");
         assert!(listed.iter().any(|w| w.branch.as_deref() == Some("aiden/other") && w.prunable));
         assert_eq!(listed.iter().filter(|w| w.branch.as_deref() == Some("aiden/fix-the-login-bug")).count(), 1);
 

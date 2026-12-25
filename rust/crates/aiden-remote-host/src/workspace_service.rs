@@ -27,7 +27,8 @@ pub const NO_WORKSPACE_NAME: &str = "No workspace";
 /// Why a managed worktree's record can't simply be removed.
 pub const MANAGED_WORKTREE_REMOVAL_REFUSAL: &str =
     "Managed worktrees must be deleted with Delete worktree so Aiden can finish or recover the filesystem transaction.";
-const ALREADY_REGISTERED: &str = "That folder is already registered as an Aiden workspace.";
+/// `createFromFolder` for a folder that is a workspace already.
+pub const ALREADY_REGISTERED: &str = "That folder is already registered as an Aiden workspace.";
 const FOLDER_CHANGED_MEANWHILE: &str = "This workspace changed while its folder was being replaced. Try again.";
 
 /// Checks the stored record inside the store's own mutation; `None` when there is none.

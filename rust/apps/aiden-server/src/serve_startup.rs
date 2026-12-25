@@ -131,9 +131,7 @@ use aiden_remote_host::state::{
 use aiden_remote_host::streams::journal::{SERVER_JOURNAL_FILE, StreamJournal};
 use aiden_remote_host::streams::{Pull, StreamOptions, StreamService};
 use aiden_remote_host::util::BoxFut;
-use aiden_remote_host::workspaces::{
-    RemoteWorkspaceService, WorkspaceApplicationPort, WorkspaceLifecycle, WorkspaceServiceOptions,
-};
+use aiden_remote_host::workspaces::{RemoteWorkspaceService, WorkspaceApplicationPort, WorkspaceServiceOptions};
 use aiden_remote_host::{HostError, HostResult};
 use aiden_remote_proto::Capability;
 use aiden_remote_proto::dto::{ApprovalDecision, ApprovalScope};
@@ -150,7 +148,7 @@ use aiden_remote_server::bots::{BotRecency, BotSessionAudience, RemoteBotSession
 use aiden_remote_server::chats::{
     BotTurnAuthorityRequest, ChatAccess, ChatAnalytics, ChatBots, ChatService, ChatServiceDeps, ForkDeps,
     RetainedBotChatRequest, SentMessageFacts, StoreForks, SummarySources, TurnRefusal, TurnRunner, TurnStart,
-    WorkspaceAdmission, WorkspaceFolderRefusalHost, workspace_folder_missing, workspace_folder_remote_refusal,
+    WorkspaceFolderRefusalHost, workspace_folder_missing, workspace_folder_remote_refusal,
 };
 use aiden_remote_server::devices::HostBots;
 use aiden_remote_server::features::ServerFeatureSupport;
@@ -247,10 +245,17 @@ mod bot;
 mod deliveries;
 mod host_feed_bots;
 mod routine_host;
+mod workspace_services;
+mod workspaces;
+mod worktrees;
 
 use bot::host::{BotHost, PENDING_PURGE, open_bot_service};
 use bot::phone::{phone_view, snapshot_frame};
 use routine_host::CliRoutineHost;
+use workspace_services::WorkspaceServicesDeps;
+use workspaces::WorkspaceStops;
+pub(crate) use workspaces::{CliWorkspaceRecord, CliWorkspaceRuntime, canonical_folder_matches, load_workspaces};
+pub use workspaces::{cli_workspace_id, workspace_admin_command};
 
 /// Usage string for `aiden serve` (`SERVE_USAGE` in `serve-command.ts`).
 pub const SERVE_USAGE: &str =
@@ -1433,548 +1438,6 @@ fn build_default_tailscale(state: Arc<StateRegistry>, clock: Arc<dyn aiden_core:
         },
     );
     Arc::new(controller)
-}
-
-// =================================================================================================
-// Workspace registry & application (`packages/cli/src/workspaces.ts`, `workspace-application.ts`)
-// =================================================================================================
-
-/// Computes the deterministic CLI workspace id `cli-<sha256(folder)[..24]>` (`workspaceId` in `workspaces.ts`).
-pub fn cli_workspace_id(canonical_folder: &str) -> String {
-    let hash = Sha256::digest(canonical_folder.as_bytes());
-    let hex: String = hash.iter().take(12).map(|b| format!("{b:02x}")).collect();
-    format!("cli-{hex}")
-}
-
-fn validate_access_tier(tier: &str) -> Result<&'static str, String> {
-    match tier {
-        "full" => Ok("full"),
-        "ask" => Ok("ask"),
-        "none" => Ok("none"),
-        _ => Err("Invalid workspace access tier.".to_owned()),
-    }
-}
-
-/// Workspace record persisted in `<agentDir>/workspaces.json` (matches TS `CliWorkspace` and
-/// `daemon_turns::CliWorkspace`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CliWorkspaceRecord {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) folder_path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    canonical_path: Option<String>,
-    pub(crate) access: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    scratch: Option<bool>,
-    #[serde(default)]
-    created_at: i64,
-    #[serde(default)]
-    updated_at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    memory_enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    managed_worktree: Option<Value>,
-}
-
-impl CliWorkspaceRecord {
-    fn to_cli_json(&self) -> Value {
-        let mut obj = Map::new();
-        obj.insert("id".to_owned(), json!(self.id));
-        obj.insert("name".to_owned(), json!(self.name));
-        obj.insert("folderPath".to_owned(), json!(self.folder_path));
-        obj.insert("permission".to_owned(), json!(self.access));
-        obj.insert("access".to_owned(), json!(self.access));
-        if self.scratch == Some(true) {
-            obj.insert("scratch".to_owned(), json!(true));
-        }
-        obj.insert("createdAt".to_owned(), json!(self.created_at));
-        obj.insert("updatedAt".to_owned(), json!(self.updated_at));
-        if let Some(mem) = self.memory_enabled {
-            obj.insert("memoryEnabled".to_owned(), json!(mem));
-        }
-        if let Some(ref wt) = self.managed_worktree {
-            obj.insert("managedWorktree".to_owned(), wt.clone());
-        }
-        Value::Object(obj)
-    }
-
-    fn to_remote_object(&self) -> aiden_json::Object {
-        let mut obj = aiden_json::Object::new();
-        obj.insert("id", self.id.as_str().into());
-        obj.insert("name", self.name.as_str().into());
-        if !self.folder_path.is_empty() {
-            obj.insert("folderPath", self.folder_path.as_str().into());
-        }
-        obj.insert("permission", self.access.as_str().into());
-        if self.scratch == Some(true) {
-            obj.insert("scratch", true.into());
-        }
-        obj.insert("createdAt", (self.created_at as f64).into());
-        obj.insert("updatedAt", (self.updated_at as f64).into());
-        if let Some(mem) = self.memory_enabled {
-            obj.insert("memoryEnabled", mem.into());
-        }
-        if let Some(ref wt) = self.managed_worktree {
-            obj.insert("managedWorktree", serde_to_aiden_json(wt));
-        }
-        obj
-    }
-}
-
-fn workspace_file(agent_dir: &Path) -> PathBuf {
-    agent_dir.join("workspaces.json")
-}
-
-pub(crate) fn load_workspaces(agent_dir: &Path) -> Result<Vec<CliWorkspaceRecord>, String> {
-    let records: Vec<CliWorkspaceRecord> = read_json(&workspace_file(agent_dir))?.unwrap_or_default();
-    for rec in &records {
-        validate_access_tier(&rec.access)?;
-    }
-    Ok(records)
-}
-
-fn save_workspaces(agent_dir: &Path, workspaces: &[CliWorkspaceRecord]) -> Result<(), String> {
-    for rec in workspaces {
-        validate_access_tier(&rec.access)?;
-    }
-    atomic_json(&workspace_file(agent_dir), workspaces)
-}
-
-pub(crate) fn canonical_folder_matches(folder_path: &str) -> bool {
-    if folder_path.is_empty() {
-        return false;
-    }
-    let path = Path::new(folder_path);
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return false;
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return false;
-    }
-    fs::canonicalize(path).ok().is_some_and(|real| real.to_string_lossy() == folder_path)
-}
-
-fn scratch_directory_name(token: &str) -> String {
-    const FIRST: &[&str] = &["amber", "cedar", "coral", "ember", "fern", "harbor", "linden", "meadow"];
-    const SECOND: &[&str] = &["breeze", "canyon", "cove", "glade", "ridge", "river", "summit", "trail"];
-    const THIRD: &[&str] = &["atelier", "bench", "desk", "folio", "loom", "notebook", "studio", "workshop"];
-    let digest = Sha256::digest(format!("{token}:scratch").as_bytes());
-    format!(
-        "{}-{}-{}",
-        FIRST[usize::from(digest[0]) % FIRST.len()],
-        SECOND[usize::from(digest[1]) % SECOND.len()],
-        THIRD[usize::from(digest[2]) % THIRD.len()],
-    )
-}
-
-type WorkspaceCancelFn = Arc<dyn Fn(String) -> BoxFut<'static, ()> + Send + Sync>;
-
-/// Live CLI workspace registry wired to generation cancellation and schedule revocation/restoration.
-#[derive(Clone)]
-pub(crate) struct CliWorkspaceRuntime {
-    agent_dir: PathBuf,
-    cancel_generation: WorkspaceCancelFn,
-    cancel_schedules: WorkspaceCancelFn,
-    resume_schedules: WorkspaceCancelFn,
-    before_workspace_mutation: Option<WorkspaceMutationHook>,
-}
-
-impl CliWorkspaceRuntime {
-    fn new(
-        agent_dir: PathBuf,
-        cancel_generation: WorkspaceCancelFn,
-        cancel_schedules: WorkspaceCancelFn,
-        resume_schedules: WorkspaceCancelFn,
-        before_workspace_mutation: Option<WorkspaceMutationHook>,
-    ) -> Self {
-        Self { agent_dir, cancel_generation, cancel_schedules, resume_schedules, before_workspace_mutation }
-    }
-
-    pub(crate) fn offline(agent_dir: PathBuf) -> Self {
-        let noop: WorkspaceCancelFn = Arc::new(|_| Box::pin(async {}));
-        Self::new(agent_dir, Arc::clone(&noop), Arc::clone(&noop), noop, None)
-    }
-
-    fn list_records(&self) -> Result<Vec<CliWorkspaceRecord>, String> {
-        load_workspaces(&self.agent_dir)
-    }
-
-    fn get_record(&self, id: &str) -> Result<Option<CliWorkspaceRecord>, String> {
-        Ok(self.list_records()?.into_iter().find(|w| w.id == id))
-    }
-
-    fn create_from_folder_sync(
-        &self,
-        raw_folder: &str,
-        name_override: Option<&str>,
-    ) -> Result<CliWorkspaceRecord, String> {
-        let resolved = if Path::new(raw_folder).is_absolute() {
-            PathBuf::from(raw_folder)
-        } else {
-            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")).join(raw_folder)
-        };
-        let canonical = fs::canonicalize(&resolved)
-            .map_err(|e| format!("Workspace folder does not exist or cannot be resolved ({raw_folder}): {e}"))?;
-        let meta = fs::metadata(&canonical)
-            .map_err(|e| format!("Cannot inspect workspace folder {}: {e}", canonical.display()))?;
-        if !meta.is_dir() {
-            return Err(format!("Workspace path is not a directory: {}", canonical.display()));
-        }
-        let folder_path = canonical.to_string_lossy().into_owned();
-        let name = name_override
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| canonical.file_name().and_then(|n| n.to_str()).unwrap_or("workspace").to_owned());
-        let id = cli_workspace_id(&folder_path);
-        let now_ms = SystemClock::new().now_ms();
-        with_exclusive_file_lock(&workspace_file(&self.agent_dir), || {
-            let mut list = load_workspaces(&self.agent_dir)?;
-            if let Some(existing) = list.iter().find(|w| w.folder_path == folder_path || w.id == id) {
-                return Ok(existing.clone());
-            }
-            let record = CliWorkspaceRecord {
-                id,
-                name,
-                folder_path: folder_path.clone(),
-                canonical_path: Some(folder_path),
-                access: "ask".to_owned(),
-                scratch: None,
-                created_at: now_ms,
-                updated_at: now_ms,
-                memory_enabled: None,
-                managed_worktree: None,
-            };
-            list.push(record.clone());
-            save_workspaces(&self.agent_dir, &list)?;
-            Ok(record)
-        })
-    }
-
-    fn create_scratch_sync(&self) -> Result<CliWorkspaceRecord, String> {
-        let scratch_root = self.agent_dir.join("scratch");
-        ensure_private_dir_0700(&scratch_root)?;
-        let token = uuid::Uuid::new_v4().to_string();
-        let mut name = scratch_directory_name(&token);
-        let mut folder = scratch_root.join(&name);
-        if folder.exists() {
-            name = format!("{name}-{}", &token[..6]);
-            folder = scratch_root.join(&name);
-        }
-        ensure_private_dir_0700(&folder)?;
-        let canonical = fs::canonicalize(&folder).unwrap_or(folder);
-        let folder_path = canonical.to_string_lossy().into_owned();
-        let now_ms = SystemClock::new().now_ms();
-        with_exclusive_file_lock(&workspace_file(&self.agent_dir), || {
-            let mut list = load_workspaces(&self.agent_dir)?;
-            let record = CliWorkspaceRecord {
-                id: format!("w-{}", uuid::Uuid::new_v4()),
-                name,
-                folder_path: folder_path.clone(),
-                canonical_path: Some(folder_path),
-                access: "ask".to_owned(),
-                scratch: Some(true),
-                created_at: now_ms,
-                updated_at: now_ms,
-                memory_enabled: None,
-                managed_worktree: None,
-            };
-            list.push(record.clone());
-            save_workspaces(&self.agent_dir, &list)?;
-            Ok(record)
-        })
-    }
-
-    async fn update_access(&self, target: &str, tier: &str) -> Result<CliWorkspaceRecord, String> {
-        let valid_tier = validate_access_tier(tier).map_err(|_| "Expected access <id> <full|ask|none>.".to_owned())?;
-        let existing = self.find_target(target)?.ok_or_else(|| "Workspace not found.".to_owned())?;
-        if let Some(ref hook) = self.before_workspace_mutation {
-            hook(existing.id.clone()).await;
-        }
-        let prev_access = existing.access.clone();
-        let ws_id = existing.id.clone();
-        let now_ms = SystemClock::new().now_ms();
-        let updated = with_exclusive_file_lock(&workspace_file(&self.agent_dir), || {
-            let mut list = load_workspaces(&self.agent_dir)?;
-            let Some(ws) = list.iter_mut().find(|w| w.id == ws_id) else {
-                return Err("Workspace not found.".to_owned());
-            };
-            ws.access = valid_tier.to_owned();
-            ws.updated_at = now_ms;
-            let cloned = ws.clone();
-            save_workspaces(&self.agent_dir, &list)?;
-            Ok(cloned)
-        })?;
-        // Revoking access (dropping from full, or entering none) cancels running work and schedules.
-        if valid_tier == "none" || (prev_access == "full" && valid_tier != "full") {
-            (self.cancel_generation)(ws_id.clone()).await;
-            (self.cancel_schedules)(ws_id).await;
-        } else if prev_access != "full" && valid_tier == "full" {
-            (self.resume_schedules)(ws_id).await;
-        }
-        Ok(updated)
-    }
-
-    async fn remove_target(&self, target: &str) -> Result<CliWorkspaceRecord, String> {
-        let existing = self.find_target(target)?.ok_or_else(|| "Workspace not found.".to_owned())?;
-        let ws_id = existing.id.clone();
-        (self.cancel_generation)(ws_id.clone()).await;
-        (self.cancel_schedules)(ws_id.clone()).await;
-        with_exclusive_file_lock(&workspace_file(&self.agent_dir), || {
-            let mut list = load_workspaces(&self.agent_dir)?;
-            let before = list.len();
-            list.retain(|w| w.id != ws_id);
-            if list.len() == before {
-                return Err("Workspace not found.".to_owned());
-            }
-            save_workspaces(&self.agent_dir, &list)?;
-            Ok(existing)
-        })
-    }
-
-    fn find_target(&self, target: &str) -> Result<Option<CliWorkspaceRecord>, String> {
-        let resolved = if Path::new(target).is_absolute() {
-            PathBuf::from(target)
-        } else {
-            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")).join(target)
-        };
-        let resolved_str = fs::canonicalize(&resolved).unwrap_or(resolved).to_string_lossy().into_owned();
-        Ok(self.list_records()?.into_iter().find(|entry| entry.id == target || entry.folder_path == resolved_str))
-    }
-
-    /// Executes a `remote <subcommand>` control operation.
-    pub async fn command(&self, args: &[String]) -> Result<Value, String> {
-        const USAGE: &str = "Usage: workspace list | add <path> | remove <id> | access <id> <full|ask|none> | scratch";
-        let action = args.first().map_or("list", String::as_str);
-        match action {
-            "list" => {
-                if args.len() > 1 {
-                    return Err(USAGE.to_owned());
-                }
-                let list: Vec<Value> = self.list_records()?.iter().map(CliWorkspaceRecord::to_cli_json).collect();
-                Ok(Value::Array(list))
-            }
-            "scratch" => {
-                if args.len() != 1 {
-                    return Err(USAGE.to_owned());
-                }
-                Ok(self.create_scratch_sync()?.to_cli_json())
-            }
-            "add" => {
-                if args.len() != 2 {
-                    return Err(format!(
-                        "Unexpected arguments for `workspace add` (use `aiden workspace access <id> <full|ask|none>` after adding). {USAGE}"
-                    ));
-                }
-                let target = args[1].as_str();
-                if target.is_empty() || target.starts_with('-') {
-                    return Err(USAGE.to_owned());
-                }
-                Ok(self.create_from_folder_sync(target, None)?.to_cli_json())
-            }
-            "remove" => {
-                if args.len() != 2 {
-                    return Err(USAGE.to_owned());
-                }
-                let target = args[1].as_str();
-                if target.is_empty() || target.starts_with('-') {
-                    return Err(USAGE.to_owned());
-                }
-                Ok(self.remove_target(target).await?.to_cli_json())
-            }
-            "access" => {
-                if args.len() != 3 {
-                    return Err("Expected access <id> <full|ask|none>.".to_owned());
-                }
-                let target = args[1].as_str();
-                let tier = args[2].as_str();
-                if target.is_empty() || target.starts_with('-') {
-                    return Err(USAGE.to_owned());
-                }
-                Ok(self.update_access(target, tier).await?.to_cli_json())
-            }
-            _ => Err(USAGE.to_owned()),
-        }
-    }
-}
-
-impl WorkspacesPort for CliWorkspaceRuntime {
-    fn list(&self) -> HostResult<Vec<aiden_json::Value>> {
-        let records = self.list_records().map_err(HostError::msg)?;
-        Ok(records
-            .iter()
-            .map(|r| aiden_remote_host::workspaces::project_workspace(&r.to_remote_object(), ApprovalMode::Ask, None))
-            .collect())
-    }
-}
-
-impl WorkspaceApplicationPort for CliWorkspaceRuntime {
-    fn list(&self) -> HostResult<Vec<aiden_json::Object>> {
-        let records = self.list_records().map_err(HostError::msg)?;
-        Ok(records.iter().map(CliWorkspaceRecord::to_remote_object).collect())
-    }
-
-    fn get(&self, workspace_id: &str) -> HostResult<Option<aiden_json::Object>> {
-        let record = self.get_record(workspace_id).map_err(HostError::msg)?;
-        Ok(record.map(|r| r.to_remote_object()))
-    }
-
-    fn create(&self, name: &str, permission: &str) -> BoxFut<'_, HostResult<aiden_json::Object>> {
-        let name = name.to_owned();
-        let permission = permission.to_owned();
-        Box::pin(async move {
-            let valid_tier = validate_access_tier(&permission).map_err(HostError::msg)?;
-            let now_ms = SystemClock::new().now_ms();
-            let record = with_exclusive_file_lock(&workspace_file(&self.agent_dir), || {
-                let mut list = load_workspaces(&self.agent_dir)?;
-                let rec = CliWorkspaceRecord {
-                    id: format!("w-{}", uuid::Uuid::new_v4()),
-                    name,
-                    folder_path: String::new(),
-                    canonical_path: None,
-                    access: valid_tier.to_owned(),
-                    scratch: None,
-                    created_at: now_ms,
-                    updated_at: now_ms,
-                    memory_enabled: None,
-                    managed_worktree: None,
-                };
-                list.push(rec.clone());
-                save_workspaces(&self.agent_dir, &list)?;
-                Ok(rec)
-            })
-            .map_err(HostError::msg)?;
-            Ok(record.to_remote_object())
-        })
-    }
-
-    fn create_scratch(&self) -> BoxFut<'_, HostResult<aiden_json::Object>> {
-        Box::pin(async move {
-            let rec = self.create_scratch_sync().map_err(HostError::msg)?;
-            Ok(rec.to_remote_object())
-        })
-    }
-
-    fn create_from_folder<'a>(
-        &'a self,
-        folder_path: &'a str,
-        name: Option<&'a str>,
-        assert_current: &'a (dyn Fn(&aiden_json::Object) -> HostResult<()> + Send + Sync),
-    ) -> BoxFut<'a, HostResult<aiden_json::Object>> {
-        Box::pin(async move {
-            let canonical = fs::canonicalize(folder_path).map_err(|e| HostError::msg(e.to_string()))?;
-            let meta = fs::metadata(&canonical).map_err(|e| HostError::msg(e.to_string()))?;
-            let mut identity = aiden_json::Object::new();
-            identity.insert("folderPath", canonical.to_string_lossy().as_ref().into());
-            identity.insert("device", meta.dev().to_string().into());
-            identity.insert("inode", meta.ino().to_string().into());
-            assert_current(&identity)?;
-            let rec = self.create_from_folder_sync(folder_path, name).map_err(HostError::msg)?;
-            Ok(rec.to_remote_object())
-        })
-    }
-
-    fn update(
-        &self,
-        workspace_id: &str,
-        patch: &aiden_json::Object,
-        assert_current: &(dyn Fn(&aiden_json::Object) -> HostResult<()> + Send + Sync),
-    ) -> HostResult<aiden_json::Object> {
-        let now_ms = SystemClock::new().now_ms();
-        let (updated, prev_access, next_access) = with_exclusive_file_lock(&workspace_file(&self.agent_dir), || {
-            let mut list = load_workspaces(&self.agent_dir)?;
-            let Some(ws) = list.iter_mut().find(|w| w.id == workspace_id) else {
-                return Err("Workspace not found.".to_owned());
-            };
-            let current_obj = ws.to_remote_object();
-            if let Err(err) = assert_current(&current_obj) {
-                return Err(err.to_string());
-            }
-            let prev_access = ws.access.clone();
-            if let Some(name) = patch.get("name").and_then(aiden_json::Value::as_str) {
-                ws.name = name.to_owned();
-            }
-            if let Some(perm) = patch.get("permission").and_then(aiden_json::Value::as_str) {
-                let valid = validate_access_tier(perm)?;
-                ws.access = valid.to_owned();
-            }
-            if let Some(mem) = patch.get("memoryEnabled").and_then(aiden_json::Value::as_bool) {
-                ws.memory_enabled = Some(mem);
-            }
-            ws.updated_at = now_ms;
-            let next_access = ws.access.clone();
-            let cloned = ws.clone();
-            save_workspaces(&self.agent_dir, &list)?;
-            Ok((cloned, prev_access, next_access))
-        })
-        .map_err(HostError::msg)?;
-        if next_access == "none" || (prev_access == "full" && next_access != "full") {
-            let cancel_gen = Arc::clone(&self.cancel_generation);
-            let cancel_sched = Arc::clone(&self.cancel_schedules);
-            let ws_id = workspace_id.to_owned();
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    cancel_gen(ws_id.clone()).await;
-                    cancel_sched(ws_id).await;
-                });
-            }
-        } else if prev_access != "full" && next_access == "full" {
-            let resume_sched = Arc::clone(&self.resume_schedules);
-            let ws_id = workspace_id.to_owned();
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    resume_sched(ws_id).await;
-                });
-            }
-        }
-        Ok(updated.to_remote_object())
-    }
-
-    fn remove(
-        &self,
-        workspace_id: &str,
-        assert_current: &(dyn Fn(&aiden_json::Object) -> HostResult<()> + Send + Sync),
-    ) -> HostResult<()> {
-        with_exclusive_file_lock(&workspace_file(&self.agent_dir), || {
-            let mut list = load_workspaces(&self.agent_dir)?;
-            let Some(ws) = list.iter().find(|w| w.id == workspace_id) else {
-                return Err("Workspace not found.".to_owned());
-            };
-            if let Err(err) = assert_current(&ws.to_remote_object()) {
-                return Err(err.to_string());
-            }
-            list.retain(|w| w.id != workspace_id);
-            save_workspaces(&self.agent_dir, &list)?;
-            Ok(())
-        })
-        .map_err(HostError::msg)?;
-        let cancel_gen = Arc::clone(&self.cancel_generation);
-        let cancel_sched = Arc::clone(&self.cancel_schedules);
-        let ws_id = workspace_id.to_owned();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                cancel_gen(ws_id.clone()).await;
-                cancel_sched(ws_id).await;
-            });
-        }
-        Ok(())
-    }
-}
-
-/// Offline-capable admin entry point for `aiden workspace …` (`workspaceCommand` in `workspaces.ts`).
-pub async fn workspace_admin_command(agent_dir: &Path, args: &[String], env: &EnvSnapshot) -> Result<Value, String> {
-    match remote_daemon_command(agent_dir, "workspace", args, env).await {
-        Ok(val) => return Ok(val),
-        Err(err) if matches!(err.code.as_deref(), Some("ENOENT" | "ECONNREFUSED")) => {}
-        Err(err) => return Err(err.message),
-    }
-    let mut lease = acquire_lease(&agent_dir.join("serve"), false, None)?;
-    let runtime = CliWorkspaceRuntime::offline(agent_dir.to_path_buf());
-    let res = runtime.command(args).await;
-    lease.release();
-    res
 }
 
 // =================================================================================================
@@ -6420,20 +5883,6 @@ impl UsageSource for CliUsageSource {
     }
 }
 
-struct CliWorkspaceLifecycle {
-    on_change: Arc<dyn Fn() + Send + Sync>,
-}
-
-impl WorkspaceLifecycle for CliWorkspaceLifecycle {
-    fn registered(&self, _workspace_id: &str, _folder_path: &str) {
-        (self.on_change)();
-    }
-
-    fn removed(&self, _workspace_id: &str) {
-        (self.on_change)();
-    }
-}
-
 struct CliMemorySettingsStore {
     path: PathBuf,
 }
@@ -7335,6 +6784,7 @@ impl CliRemote {
         });
 
         let owners = Arc::new(WorkspaceOwnerRegistry::new());
+        let git = workspace_services::serve_git(env);
         let home_dir_str =
             aiden_profile::home_dir(env).unwrap_or_else(|| agent_dir.to_path_buf()).to_string_lossy().into_owned();
         let roots_clock = Arc::clone(&clock);
@@ -7535,10 +6985,7 @@ impl CliRemote {
                         })
                     }),
                 ),
-                admit_workspace: Arc::new(|_: &str| WorkspaceAdmission {
-                    is_aborted: Box::new(|| false),
-                    release: Box::new(|| {}),
-                }),
+                admit_workspace: workspaces.fork_admission(),
                 summaries: None,
             })
             .with_device_is_outside_app({
@@ -7634,21 +7081,10 @@ impl CliRemote {
         let feed_source = Arc::new(host_feed_bots::ServeHostFeedSource::new(
             aiden_remote_host::workspace_application::ClosureHostFeedSource::new({
                 let chats = Arc::clone(&remote_chats);
-                let ws = Arc::clone(&workspaces);
+                let (ws, git) = (Arc::clone(&workspaces), Arc::clone(&git));
                 Arc::new(move || {
                     let (summaries, bot_chat_ids) = chats.host_feed_chats()?;
-                    let ws_list = ws
-                        .list_records()
-                        .map_err(HostError::msg)?
-                        .into_iter()
-                        .map(|r| {
-                            aiden_remote_host::workspaces::project_workspace(
-                                &r.to_remote_object(),
-                                ApprovalMode::Ask,
-                                None,
-                            )
-                        })
-                        .collect();
+                    let ws_list = workspace_services::feed_rows(&ws, &git)?;
                     Ok(HostFeedState {
                         summaries,
                         bot_chat_ids,
@@ -7706,13 +7142,13 @@ impl CliRemote {
                 hints.note_chats_changed();
             })
         };
-        let workspaces_changed: Arc<dyn Fn() + Send + Sync> = {
+        workspaces.on_changed({
             let (feed, hints) = (Arc::clone(&host_feed), inbox_hints.clone());
             Arc::new(move || {
                 feed.invalidate();
                 hints.notify(InboxHintDomain::Workspaces);
             })
-        };
+        });
         // A turn started or ended, a pause, or an approval opened or settled.
         bots.signals().on_change({
             // The feed reads the Bots, which hold this listener.
@@ -8069,6 +7505,15 @@ impl CliRemote {
         );
 
         let browser_clock = Arc::clone(&clock);
+        let (files, remote_git) = workspace_services::build(WorkspaceServicesDeps {
+            instance_id: instance_id.clone(),
+            workspaces: &workspaces,
+            chats: &daemon_chats,
+            git: &git,
+            owners: &owners,
+            operations: &operations,
+            now: Arc::clone(&now_fn),
+        });
         let browser = Arc::new(RemoteWorkspaceBrowserService::new(BrowserOptions {
             instance_id,
             roots: Arc::new(StateApprovedRootsPort {
@@ -8087,12 +7532,13 @@ impl CliRemote {
             idempotency: operations.ledger.clone(),
             persist_idempotency: Some(Arc::clone(&operations.persist)),
             approval_mode: Arc::new(|| ApprovalMode::Ask),
-            notify_changed: Some(Arc::clone(&workspaces_changed)),
-            git_summaries: None,
+            // The records tell their listeners themselves, whoever changed them.
+            notify_changed: None,
+            git_summaries: Some(workspace_services::summaries(&git)),
             is_workspace_hidden: None,
             filter_visible_workspaces: None,
             supports_clone: false,
-            lifecycle: Some(Arc::new(CliWorkspaceLifecycle { on_change: workspaces_changed })),
+            lifecycle: None,
         }));
 
         let schedule_port = build_cli_remote_schedule_port(
@@ -8200,8 +7646,13 @@ impl CliRemote {
             // Workflow resume stays unserved: `aiden serve` turns declare no subagent tool.
             progress: served_progress(&progress),
             opt_ins: vec![Capability::ChatContinueInNewChat],
+            workspace_read: Some(Arc::new(aiden_remote_host::workspace_application::WorkspaceServiceReads(
+                Arc::clone(&workspace_service),
+            ))),
             workspaces: Some(workspace_service),
             workspace_browser: Some(browser),
+            files: Some(files),
+            git: Some(remote_git),
             schedules: Some(schedule_port),
             host_feed_live: Some(Arc::clone(&host_feed)),
             inbox_hints: Some(Arc::clone(inbox_hints.service())),
@@ -8402,46 +7853,8 @@ impl CliRemote {
     ) -> Result<Self, String> {
         let stderr: OutputSink = Arc::new(|_| {});
         let scheduler = CliScheduler::new(agent_dir.to_path_buf(), Arc::clone(&stderr), env.clone());
-        let cancel_gen: WorkspaceCancelFn = {
-            let chats_c = Arc::clone(&daemon_chats);
-            Arc::new(move |ws_id: String| {
-                let chats_c = Arc::clone(&chats_c);
-                Box::pin(async move {
-                    if let Ok(list) = chats_c.chat_store.list(Some(&ws_id)) {
-                        let chat_ids: Vec<String> = list
-                            .iter()
-                            .filter_map(|c| c.get("id").and_then(aiden_json::Value::as_str).map(str::to_owned))
-                            .collect();
-                        for cid in &chat_ids {
-                            chats_c.cancel_chat(cid, "workspace_access_revoked").await;
-                        }
-                        for cid in &chat_ids {
-                            let _ = chats_c.wait_for_chat_idle(cid).await;
-                        }
-                    }
-                })
-            })
-        };
-        let cancel_sched: WorkspaceCancelFn = {
-            let sched_c = Arc::clone(&scheduler);
-            Arc::new(move |ws_id: String| {
-                let sched_c = Arc::clone(&sched_c);
-                Box::pin(async move {
-                    drop(sched_c.service.cancel_workspace(&ws_id).await);
-                })
-            })
-        };
-        let resume_sched: WorkspaceCancelFn = {
-            let sched_c = Arc::clone(&scheduler);
-            Arc::new(move |ws_id: String| {
-                let sched_c = Arc::clone(&sched_c);
-                Box::pin(async move {
-                    drop(sched_c.service.resume_workspace(&ws_id).await);
-                })
-            })
-        };
-        let workspaces =
-            Arc::new(CliWorkspaceRuntime::new(agent_dir.to_path_buf(), cancel_gen, cancel_sched, resume_sched, None));
+        let stops = WorkspaceStops::of(&daemon_chats, &scheduler, None);
+        let workspaces = Arc::new(CliWorkspaceRuntime::new(agent_dir.to_path_buf(), stops, None, Arc::clone(&stderr)));
         let bots = match bots_override {
             Some(b) => b,
             None => Arc::new(CliBots::create(agent_dir, Arc::clone(&daemon_chats), env)?),
@@ -8586,12 +7999,15 @@ impl CliRemote {
     /// Stops MCP and the Remote HTTPS listeners. The replies end in between: a connected phone still
     /// hears how its reply ended, and the streams are saved with that ending.
     pub async fn stop(&self) {
+        // A phone's running file or Git work ends with the server instead of holding it open.
+        self.owners.revoke_all();
         let quiet = || {
             self.push.service().suspend();
             self.inbox_hints.service().close();
         };
         stopping::end_replies(self.mcp.stop(), quiet, self.daemon_chats.stop()).await;
         self.service.stop_and_settle().await;
+        self.owners.revoke_all();
     }
 
     async fn status(&self) -> Result<AccessStatus, String> {
@@ -9546,50 +8962,12 @@ async fn serve_owned(
         (options.stderr)(&format!("aiden: Could not finish a chat deletion: {err}\n"));
     }
 
-    let workspaces = {
-        let cancel_chats = Arc::clone(&chats);
-        let cancel_bg = Arc::clone(&background_subagents);
-        let cancel_generation: WorkspaceCancelFn = Arc::new(move |ws_id: String| {
-            let cancel_chats = Arc::clone(&cancel_chats);
-            let cancel_bg = Arc::clone(&cancel_bg);
-            Box::pin(async move {
-                drop(cancel_bg.workspace_revoked(&ws_id).await);
-                if let Ok(list) = cancel_chats.chat_store.list(Some(&ws_id)) {
-                    let chat_ids: Vec<String> = list
-                        .iter()
-                        .filter_map(|c| c.get("id").and_then(aiden_json::Value::as_str).map(str::to_owned))
-                        .collect();
-                    for cid in &chat_ids {
-                        cancel_chats.cancel_chat(cid, "workspace_access_revoked").await;
-                    }
-                    for cid in &chat_ids {
-                        let _ = cancel_chats.wait_for_chat_idle(cid).await;
-                    }
-                }
-            })
-        });
-        let cancel_sched = Arc::clone(&scheduler);
-        let cancel_schedules: WorkspaceCancelFn = Arc::new(move |ws_id: String| {
-            let cancel_sched = Arc::clone(&cancel_sched);
-            Box::pin(async move {
-                drop(cancel_sched.service.cancel_workspace(&ws_id).await);
-            })
-        });
-        let resume_sched = Arc::clone(&scheduler);
-        let resume_schedules: WorkspaceCancelFn = Arc::new(move |ws_id: String| {
-            let resume_sched = Arc::clone(&resume_sched);
-            Box::pin(async move {
-                drop(resume_sched.service.resume_workspace(&ws_id).await);
-            })
-        });
-        Arc::new(CliWorkspaceRuntime::new(
-            agent_dir.to_path_buf(),
-            cancel_generation,
-            cancel_schedules,
-            resume_schedules,
-            options.test_hooks.before_workspace_mutation.clone(),
-        ))
-    };
+    let workspaces = Arc::new(CliWorkspaceRuntime::new(
+        agent_dir.to_path_buf(),
+        WorkspaceStops::of(&chats, &scheduler, Some(&background_subagents)),
+        options.test_hooks.before_workspace_mutation.clone(),
+        Arc::clone(&options.stderr),
+    ));
 
     let analytics_run: Option<ServerAnalyticsRun> = if options.start_analytics {
         let launch = resolve_server_launch(env, false);

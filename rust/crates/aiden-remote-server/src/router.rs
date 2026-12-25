@@ -36,6 +36,8 @@ use crate::http::{
 use crate::sse::{SseTiming, open_cursor_sse};
 use aiden_devices::shared::{DEVICE_ID_PATTERN, DeviceSettings, LOCAL_DEVICE_HOST_ID};
 
+mod workspace_services;
+
 /// A request body read up to a limit.
 pub trait BodySource: Send + Sync {
     /// Reads the whole body; `payload_too_large` past `limit` bytes.
@@ -1929,24 +1931,8 @@ impl Router {
                 let result = port.create(&device.id, &key, &body, aborted).await?;
                 self.json(request, 201, &result)
             }
-            RouteLabel::Workspace if request.method == "PATCH" => {
-                require_no_query(&query)?;
-                ctx.route = label;
-                let body = read_json_body(request, http::MAX_REQUEST_BODY_BYTES).await?;
-                self.authenticate(request, ctx, &[Capability::WorkspaceManage], &path).await?;
-                let port = self.extensions.workspaces.as_ref().ok_or_else(endpoint_unavailable)?;
-                let revision = required_header(request, "if-match")?;
-                let updated = port.update(&first_param, &revision, &body)?;
-                self.json(request, 200, &updated)
-            }
-            RouteLabel::Workspace if request.method == "DELETE" => {
-                require_no_query(&query)?;
-                ctx.route = label;
-                self.authenticate(request, ctx, &[Capability::WorkspaceManage], &path).await?;
-                let port = self.extensions.workspaces.as_ref().ok_or_else(endpoint_unavailable)?;
-                let revision = required_header(request, "if-match")?;
-                port.remove(&first_param, &revision)?;
-                Ok(http::empty_reply(204))
+            RouteLabel::Workspace if matches!(request.method.as_str(), "PATCH" | "DELETE") => {
+                self.change_workspace(request, ctx, &query, &path, first_param).await
             }
             RouteLabel::WorkspaceBrowserRoots => {
                 require_no_query(&query)?;
@@ -1974,126 +1960,12 @@ impl Router {
                 let selection = port.create_selection(&device.id, &location)?;
                 self.json(request, 201, &selection)
             }
-            RouteLabel::WorkspaceFiles if request.method == "GET" => {
-                ctx.route = label;
-                let tree = files_tree_query(&query)?;
-                let device = self.authenticate(request, ctx, &[Capability::FilesRead], &path).await?;
-                let port = self.extensions.files.as_ref().ok_or_else(endpoint_unavailable)?;
-                let page = match tree {
-                    None => port.list(&device.id, &first_param)?,
-                    Some((directory, cursor)) => {
-                        port.children(&device.id, &first_param, directory.as_deref(), cursor.as_deref())?
-                    }
-                };
-                self.json(request, 200, &page)
+            RouteLabel::WorkspaceFiles | RouteLabel::WorkspaceFile
+                if request.method == "GET" || (label == RouteLabel::WorkspaceFile && request.method == "PUT") =>
+            {
+                self.workspace_files(request, ctx, &query, &path, first_param, &found).await
             }
-            RouteLabel::WorkspaceFile if request.method == "GET" => {
-                require_no_query(&query)?;
-                ctx.route = label;
-                let device = self.authenticate(request, ctx, &[Capability::FilesRead], &path).await?;
-                let port = self.extensions.files.as_ref().ok_or_else(endpoint_unavailable)?;
-                let file_id = found.param("fileId").unwrap_or_default();
-                let document = port.read(&device.id, &first_param, file_id)?;
-                self.json(request, 200, &document)
-            }
-            RouteLabel::WorkspaceFile if request.method == "PUT" => {
-                require_no_query(&query)?;
-                ctx.route = label;
-                // `MAX_FILE_REQUEST_BODY_BYTES`: a 5 MiB draft still fits once JSON-escaped.
-                let body = read_json_body(request, MAX_FILE_REQUEST_BODY_BYTES).await?;
-                let device = self.authenticate(request, ctx, &[Capability::FilesWrite], &path).await?;
-                let port = self.extensions.files.as_ref().ok_or_else(endpoint_unavailable)?;
-                let file_id = found.param("fileId").unwrap_or_default();
-                let saved = port.write(&device.id, &first_param, file_id, &body)?;
-                self.json(request, 200, &saved)
-            }
-            RouteLabel::WorkspaceGit => {
-                ctx.route = label;
-                let action = found.spec.template.rsplit('/').next().unwrap_or_default();
-                // The OpenAPI grants: diff/compare/comparison-diff are `git:read` POSTs.
-                let write = matches!(
-                    (action, request.method.as_str()),
-                    ("branches", "POST")
-                        | ("checkout", "POST")
-                        | ("commit", "POST")
-                        | ("push", "POST")
-                        | ("worktrees", "POST")
-                        | ("managed-worktree", "DELETE")
-                );
-                let read = matches!(
-                    (action, request.method.as_str()),
-                    ("review", "GET")
-                        | ("diff", "POST")
-                        | ("compare", "POST")
-                        | ("comparison-diff", "POST")
-                        | ("branches", "GET")
-                        | ("push-capability", "GET")
-                        | ("worktrees", "GET")
-                );
-                if !(read || write) {
-                    self.authenticate(request, ctx, &[], &path).await?;
-                    return Err(endpoint_unavailable());
-                }
-                require_no_query(&query)?;
-                let body = if request.method == "POST" || request.method == "DELETE" {
-                    Some(read_json_body(request, http::MAX_REQUEST_BODY_BYTES).await?)
-                } else {
-                    None
-                };
-                let required = if write { Capability::GitWrite } else { Capability::GitRead };
-                let device = self.authenticate(request, ctx, &[required], &path).await?;
-                let port = self.extensions.git.as_ref().ok_or_else(endpoint_unavailable)?;
-                if action == "managed-worktree" && request.method == "DELETE" {
-                    let Some(body) = body.as_ref() else { return Err(endpoint_unavailable()) };
-                    let revision = required_header(request, "if-match")?;
-                    let key = management_key(request)?;
-                    let deleted = port.delete_managed_worktree(&device.id, &first_param, &revision, &key, body).await?;
-                    return self.json(request, 202, &deleted);
-                }
-                let value = match (action, request.method.as_str()) {
-                    ("review", _) => port.review(&device.id, &first_param)?,
-                    ("diff", _) => port.diff(&device.id, &first_param, body.as_ref().unwrap_or(&Value::Null))?,
-                    ("branches", "GET") => port.branches(&device.id, &first_param)?,
-                    ("push-capability", _) => port.push_capability(&device.id, &first_param)?,
-                    ("compare", _) => port.compare(&device.id, &first_param, body.as_ref().unwrap_or(&Value::Null))?,
-                    ("comparison-diff", _) => {
-                        port.comparison_diff(&device.id, &first_param, body.as_ref().unwrap_or(&Value::Null))?
-                    }
-                    ("worktrees", "GET") => port.worktrees(&device.id, &first_param)?,
-                    ("worktrees", "POST") => {
-                        let Some(body) = body.as_ref() else { return Err(endpoint_unavailable()) };
-                        let key = management_key(request)?;
-                        let created = port.create_worktree(&device.id, &first_param, &key, body).await?;
-                        return self.json(request, 202, &created);
-                    }
-                    ("branches", "POST") => {
-                        let Some(body) = body.as_ref() else { return Err(endpoint_unavailable()) };
-                        let key = management_key(request)?;
-                        let created = port.create_branch(&device.id, &first_param, &key, body).await?;
-                        return self.json(request, 202, &created);
-                    }
-                    ("checkout", "POST") => {
-                        let Some(body) = body.as_ref() else { return Err(endpoint_unavailable()) };
-                        let key = management_key(request)?;
-                        let checked = port.checkout(&device.id, &first_param, &key, body).await?;
-                        return self.json(request, 202, &checked);
-                    }
-                    ("commit", "POST") => {
-                        let Some(body) = body.as_ref() else { return Err(endpoint_unavailable()) };
-                        let key = management_key(request)?;
-                        let committed = port.commit(&device.id, &first_param, &key, body).await?;
-                        return self.json(request, 202, &committed);
-                    }
-                    ("push", "POST") => {
-                        let Some(body) = body.as_ref() else { return Err(endpoint_unavailable()) };
-                        let key = management_key(request)?;
-                        let pushed = port.push(&device.id, &first_param, &key, body).await?;
-                        return self.json(request, 202, &pushed);
-                    }
-                    _ => return Err(endpoint_unavailable()),
-                };
-                self.json(request, 200, &value)
-            }
+            RouteLabel::WorkspaceGit => self.workspace_git(request, ctx, &query, &path, first_param, &found).await,
             RouteLabel::ScheduledTasks => self.scheduled_tasks(request, ctx, &query, &path, &found).await,
             RouteLabel::Speech => self.speech(request, ctx, &query, &path, &found).await,
             RouteLabel::ChatTasks => {

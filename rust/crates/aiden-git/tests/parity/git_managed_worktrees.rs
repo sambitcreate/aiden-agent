@@ -17,6 +17,8 @@ use aiden_testkit::git::Repo;
 
 use crate::support::{fixture_git, fixture_service};
 
+mod before_the_move;
+
 fn initial_repository() -> Repo {
     let repo = Repo::init();
     repo.write("README.md", "initial\n");
@@ -32,7 +34,10 @@ fn worktree_root(repo: &Repo) -> PathBuf {
 }
 
 fn create(repo: &Repo, service: &GitService, branch: &str) -> aiden_git::GitCreatedWorktree {
-    service.create_managed_worktree(repo.path(), &worktree_root(repo), branch, None).unwrap()
+    let created = service.create_managed_worktree(repo.path(), &worktree_root(repo), branch, None).unwrap();
+    // The same text, not only the same path: a workspace's folder is compared as it was saved.
+    assert_eq!(created.workspace_path.as_os_str(), created.path.as_os_str());
+    created
 }
 
 fn usable(service: &GitService, repo: &Repo, created: &aiden_git::GitCreatedWorktree) -> bool {

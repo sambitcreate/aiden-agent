@@ -637,7 +637,8 @@ impl<'a> ManagedWorktreeGit<'a> {
                 worktree_inode: inode,
             });
             let relative = repo.cwd.strip_prefix(&repo.top_level).map(Path::to_path_buf).unwrap_or_default();
-            let workspace_path = canonical.join(relative);
+            // `path.join`: joining nothing adds no slash, which would make it another folder by its text.
+            let workspace_path: PathBuf = canonical.join(relative).components().collect();
             if !workspace_path.is_dir() {
                 return Err(git_error(
                     GitErrorCode::CommandFailed,
