@@ -77,7 +77,7 @@ fn ended_run(app: &mut AppHarness, label: &str, known: &[String]) -> BackgroundS
         background_runs(a).into_iter().find(|run| {
             run.snapshot.label == label
                 && run.snapshot.state.is_terminal()
-                && !known.iter().any(|id| *id == run.snapshot.run_id)
+                && !known.contains(&run.snapshot.run_id)
         })
     };
     app.wait_until("the background helper ends", |a| find(a).is_some());
