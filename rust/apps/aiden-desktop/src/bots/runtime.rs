@@ -29,7 +29,6 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
-use super::agent_tools::recall_candidate;
 use super::learning::{bot_can_schedule, memory_tool_options};
 use super::pending_changes::PendingChanges;
 use super::remote_lists::RemoteBotFeed;
@@ -67,6 +66,7 @@ use aiden_bot_runtime::bot_extension::{
     bot_memory_agent_tool, install_bot_extension_runtime,
 };
 use aiden_bot_runtime::bot_handoffs::{BotHandoffs, create_bot_handoffs};
+use aiden_bot_runtime::bot_host_tools::recall_candidate;
 use aiden_bot_runtime::bot_pause_steps::{BotPauseStep, LegacyChatWorkHost};
 use aiden_bot_runtime::bot_questions::{BotQuestions, create_bot_questions};
 use aiden_bot_runtime::bot_session_service::{

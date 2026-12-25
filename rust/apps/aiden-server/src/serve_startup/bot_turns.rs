@@ -1,18 +1,29 @@
-//! The turns of durable Bots on `aiden serve`: each Bot answers its messages one at a time, in the
-//! order they came (`send`, `resume`, `dismiss` and `stop` in
-//! `main/services/bot-runtime/bot-session-service.ts`).
+//! What a durable Bot on `aiden serve` is asked to do: take a message, go on with a turn that was cut
+//! short, drop it, or stop. The conversations themselves run in `BotSessionService`, as in the desktop
+//! app and the npm CLI (`packages/cli/src/bots.ts:890-930`).
 
-use std::sync::Arc;
+use aiden_bot_runtime::bot_input_entry::BotMessageInputMetadata;
+use aiden_bot_runtime::bot_session_service::{
+    BotInputAttachment, BotReplyOutcome, BotSendInput, BotSessionErrorReason, BotSessionFailure, BotStopTarget,
+    BotWithdrawResult,
+};
+use aiden_bot_runtime::durable_harness::SubmissionRecord;
+use aiden_bot_runtime::error::BotSignal;
+use aiden_bots::messages::shared::{BOT_MESSAGE_LIMITS, bot_message_request_id};
+use tokio::time::sleep;
 
-use aiden_bot_runtime::bot_input_entry::BOT_ROUTINE_INPUT_KIND;
-use aiden_remote_host::util::BoxFut;
-use serde_json::{Value, json};
-use tokio_util::sync::CancellationToken;
+use super::bot_host::STOPPING;
+use super::bot_snapshot::name_of;
+use super::*;
 
-use super::CliBots;
-use super::bot_turn_run::{DurableTurnError, DurableTurnParams};
-use crate::active_bot_turns::{ActiveBotTurn, WAITS_FOR_RESUME, already_running};
-use crate::bot_sessions::{BotInput, Submission, TurnEnd};
+/// How a turn that waits for the person refuses unattended messages.
+const WAITS_FOR_RESUME: &str = "Bot turn was interrupted. Resume or dismiss before sending a new message.";
+/// What a Bot without a model answers.
+pub(super) const NO_BOUND_MODEL: &str = "has no bound model";
+/// A turn is between two states for less than this.
+const SETTLING: Duration = Duration::from_millis(50);
+/// How long whoever waits for an answer goes without looking again.
+const LOOK_AGAIN: Duration = Duration::from_millis(500);
 
 /// Why a Bot takes no message (`BotSessionError`).
 #[derive(Debug, Clone)]
@@ -36,46 +47,69 @@ impl From<BotSendError> for String {
 
 /// A message the Bot has.
 pub(crate) struct Accepted {
+    /// Its id in the Bot's conversation.
     pub(crate) submission_id: String,
     /// It was sent before.
     pub(crate) deduped: bool,
 }
 
-/// A turn that is about to run.
-struct StartedTurn {
-    input: BotInput,
-    cancel: CancellationToken,
-    /// Lets the Bot's next turn start once dropped.
-    running: ActiveBotTurn,
-    /// The Resume that runs it again.
-    resumed_by: Option<String>,
+/// Where a message stands once nothing moves on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TurnEnd {
+    Completed {
+        reply: String,
+    },
+    Failed {
+        error: String,
+        reason: Option<String>,
+        detail: Option<String>,
+    },
+    /// Its turn was cut short and waits for Resume.
+    Interrupted,
+    /// It waits behind a turn that waits for the person, or for the Bot to be unpaused.
+    Queued,
+    /// It ended without an answer, or its Bot is gone.
+    Dismissed,
 }
 
 fn paused_refusal(bot_id: &str) -> BotSendError {
     BotSendError { reason: Some("paused_by_person"), message: format!("paused_by_person: Bot {bot_id} is paused.") }
 }
 
+/// The Bot has not finished with this message.
+fn is_open(record: &SubmissionRecord) -> bool {
+    matches!(record.status.as_str(), "queued" | "placed")
+}
+
+/// The routine run a message belongs to.
 fn run_id_of(request_id: Option<&str>) -> Option<&str> {
     request_id.filter(|id| id.starts_with("routine:"))
 }
 
-/// Answers `first`, then every message waiting for `bot_id`.
-fn answer_all(bots: Arc<CliBots>, bot_id: String, first: Option<StartedTurn>) -> BoxFut<'static, ()> {
-    Box::pin(async move {
-        let mut turn = first.or_else(|| bots.start_next(&bot_id));
-        while let Some(started) = turn {
-            bots.run_turn(&bot_id, started).await;
-            turn = bots.start_next(&bot_id);
-        }
-    })
+fn send_refusal(bot_id: &str, failure: BotSessionFailure) -> BotSendError {
+    use BotSessionErrorReason as Reason;
+    let message = match failure.reason {
+        Some(Reason::BotBusy | Reason::ConversationBusy) => format!("Bot {bot_id} already has a running turn."),
+        Some(Reason::BotPaused) => WAITS_FOR_RESUME.to_owned(),
+        Some(Reason::PausedByPerson) => return paused_refusal(bot_id),
+        _ => failure.message,
+    };
+    BotSendError { reason: failure.reason.map(Reason::as_str), message }
+}
+
+fn images_of(attachments: &[Value]) -> Vec<BotInputAttachment> {
+    let images = attachments.iter().filter(|item| item["type"] == "image");
+    images
+        .filter_map(|image| {
+            Some(BotInputAttachment {
+                data: image["data"].as_str()?.to_owned(),
+                mime_type: image["mimeType"].as_str().unwrap_or("image/png").to_owned(),
+            })
+        })
+        .collect()
 }
 
 impl CliBots {
-    /// The durable session of `bot_id`, with whether it can take a message.
-    pub async fn durable_session_snapshot(&self, bot_id: &str) -> Result<Value, String> {
-        self.sessions.snapshot(bot_id)
-    }
-
     /// Sends one message to a durable Bot and waits for its answer. The Bot answers the messages it
     /// already has first.
     pub async fn send_durable(
@@ -85,46 +119,71 @@ impl CliBots {
         request_id: Option<&str>,
         attachments: Option<Vec<Value>>,
     ) -> Result<Value, String> {
-        let input = BotInput {
-            attachments: attachments.unwrap_or_default(),
-            ..BotInput::new(text, request_id, self.clock.now_ms())
-        };
-        self.send_and_wait(bot_id, input, false).await
+        let mut input = BotSendInput::new(text);
+        // A message without an id counts as nobody's (`botRunStartedByOwner`); this one is the person's.
+        input.request_id = Some(request_id.map_or_else(|| uuid::Uuid::new_v4().to_string(), ToOwned::to_owned));
+        input.attachments = images_of(&attachments.unwrap_or_default());
+        if run_id_of(request_id).is_some() {
+            // Never the person's own words.
+            input.routine_label = Some("Routine".to_owned());
+        }
+        self.send_and_wait(bot_id, input).await
+    }
+
+    /// Sends another Bot's message, named by its delivery, and waits for the answer.
+    pub(super) async fn deliver_bot_message(
+        self: &Arc<Self>,
+        to_bot_id: &str,
+        (from_bot_id, from_name): (&str, &str),
+        text: &str,
+        hop: u8,
+    ) -> Result<Value, String> {
+        let delivery_id = uuid::Uuid::new_v4().to_string();
+        let framed = aiden_bots::messages::framing::bot_message_input_text(from_name, hop, text);
+        let mut input = BotSendInput::new(framed);
+        input.request_id = Some(bot_message_request_id(from_bot_id, hop, &delivery_id));
+        let expires = self.clock.now_ms().saturating_add(BOT_MESSAGE_LIMITS.window_ms);
+        input.bot_message = Some(BotMessageInputMetadata {
+            kind: "request".to_owned(),
+            delivery_id,
+            bot_id: from_bot_id.to_owned(),
+            bot_name: from_name.to_owned(),
+            text: text.to_owned(),
+            deadline: expires.unsigned_abs(),
+        });
+        input.idle_only = true;
+        input.if_not_interrupted = true;
+        self.send_and_wait(to_bot_id, input).await
     }
 
     /// Sends `input` and waits until its turn ends, or it can't go on until the person acts.
-    pub(super) async fn send_and_wait(
-        self: &Arc<Self>,
-        bot_id: &str,
-        input: BotInput,
-        if_idle: bool,
-    ) -> Result<Value, String> {
+    async fn send_and_wait(self: &Arc<Self>, bot_id: &str, input: BotSendInput) -> Result<Value, String> {
         let request_id = input.request_id.clone();
-        let sent = self.accept(bot_id, input, if_idle)?;
+        let sent = self.accept(bot_id, input).await?;
         self.answer(bot_id, &sent.submission_id, request_id.as_deref(), sent.deduped).await
     }
 
     async fn answer(
-        &self,
+        self: &Arc<Self>,
         bot_id: &str,
         submission_id: &str,
         request_id: Option<&str>,
         deduped: bool,
     ) -> Result<Value, String> {
-        let end = self.sessions.settled(bot_id, submission_id).await?;
-        let (status, reply) = match end {
-            Some(Submission::Completed { reply }) => ("completed", Some(reply)),
-            Some(Submission::Interrupted) => ("interrupted", None),
-            Some(Submission::Pending { .. }) => ("queued", None),
-            Some(Submission::Failed { error, .. }) => return Err(error),
-            Some(Submission::Dismissed | Submission::Unknown) | None => ("dismissed", None),
+        let (status, reply) = match self.settled(bot_id, submission_id).await? {
+            TurnEnd::Completed { reply } => ("completed", Some(reply)),
+            TurnEnd::Interrupted => ("interrupted", None),
+            TurnEnd::Queued => ("queued", None),
+            // The provider's own words, when there are any.
+            TurnEnd::Failed { error, detail, .. } => return Err(detail.unwrap_or(error)),
+            TurnEnd::Dismissed => ("dismissed", None),
         };
-        let session = self.sessions.snapshot(bot_id).unwrap_or(Value::Null);
+        let session = self.durable_session_snapshot(bot_id).await.unwrap_or(Value::Null);
         let mut answer = json!({
             "status": status,
             "kind": status,
             "deduped": deduped,
-            "submissionId": submission_id,
+            "submissionId": request_id.unwrap_or(submission_id),
             "requestId": request_id,
             "session": session,
         });
@@ -134,241 +193,302 @@ impl CliBots {
         Ok(answer)
     }
 
-    /// Takes a message for `bot_id`. It is on disk when this returns, and the Bot answers it after
-    /// the ones before it (bot-session-service.ts:1360-1520). `if_idle` refuses a Bot with work left.
-    pub(crate) fn accept(
-        self: &Arc<Self>,
-        bot_id: &str,
-        input: BotInput,
-        if_idle: bool,
-    ) -> Result<Accepted, BotSendError> {
-        let bot = self.get_bot(bot_id)?.ok_or_else(|| "This Bot no longer exists.".to_owned())?;
-        let fire = input.kind == BOT_ROUTINE_INPUT_KIND;
-        let known = |session: &crate::bot_sessions::Session| {
-            input.request_id.as_deref().is_some_and(|request_id| session.knows(request_id, fire))
-        };
-        let accepted = |deduped| Accepted { submission_id: input.submission_id.clone(), deduped };
-        if self.sessions.read(bot_id, known)? {
+    /// Takes a message for `bot_id`. It is on disk when this returns, and the Bot answers it after the
+    /// ones before it (`send` in `bot-session-service.ts:1360-1520`).
+    pub(crate) async fn accept(self: &Arc<Self>, bot_id: &str, input: BotSendInput) -> Result<Accepted, BotSendError> {
+        self.host.bind(self);
+        let bot = self.durable_bot(bot_id)?;
+        let request_id = input.request_id.clone();
+        if let Some(request_id) = request_id.as_deref()
+            && let Some(submission_id) = self.bot_service.submission_for_request(bot_id, request_id).await?
+        {
             // It may wait since its turn could not start.
-            self.sessions.start_again(bot_id);
-            self.answer_queued(bot_id);
-            return Ok(accepted(true));
+            self.answer_queued(bot_id).await;
+            return Ok(Accepted { submission_id, deduped: true });
         }
+        self.may_work(bot_id, &bot, run_id_of(request_id.as_deref()))?;
+        self.answer_queued(bot_id).await;
+        let sent = self.bot_service.try_send(bot_id, input).await.map_err(|failure| send_refusal(bot_id, failure))?;
+        Ok(Accepted { submission_id: sent.submission_id, deduped: sent.deduped })
+    }
+
+    /// Refuses a routine's fire the Bot can't take now. One it already has is never refused.
+    pub(super) fn may_take_fire(self: &Arc<Self>, bot_id: &str, request_id: &str) -> Result<(), BotSendError> {
+        self.host.bind(self);
+        let bot = self.durable_bot(bot_id)?;
+        self.may_work(bot_id, &bot, run_id_of(Some(request_id)))
+    }
+
+    /// Whether the message sent as `request_id` ended without an answer because someone stopped it.
+    pub(super) async fn was_dismissed(&self, bot_id: &str, request_id: &str) -> bool {
+        let Ok(Some(submission_id)) = self.bot_service.submission_for_request(bot_id, request_id).await else {
+            return false;
+        };
+        let record = match (self.bot_service.conversation(bot_id).await, submission_id.parse()) {
+            (Ok(conversation), Ok(id)) => conversation.submission_by_id(id).ok().flatten(),
+            _ => None,
+        };
+        // Its answer may still come.
+        record.is_some_and(|record| !is_open(&record))
+            && self.outcome(bot_id, &submission_id).await == Ok(TurnEnd::Dismissed)
+    }
+
+    fn durable_bot(&self, bot_id: &str) -> Result<Value, BotSendError> {
+        if self.stopping.is_cancelled() {
+            return Err(STOPPING.to_owned().into());
+        }
+        let bot = self.get_bot(bot_id)?.filter(|_| !self.host.is_closing(bot_id));
+        bot.ok_or_else(|| "This Bot no longer exists.".to_owned().into())
+    }
+
+    /// Refuses a turn the Bot may not or can not run, in the words the CLI uses.
+    fn may_work(&self, bot_id: &str, bot: &Value, run: Option<&str>) -> Result<(), BotSendError> {
         if self.is_paused(bot_id)? {
             return Err(paused_refusal(bot_id));
         }
         self.verify_bot_authority(bot_id)?;
-        let name = bot.get("name").and_then(Value::as_str);
-        if let Some(message) = self.spending.refusal(bot_id, name, run_id_of(input.request_id.as_deref()))? {
+        if let Some(message) = self.spending_refusal(bot_id, run)? {
             return Err(BotSendError { reason: Some("spending_limit"), message });
         }
         // Refuse at once if the Bot has no bound model, and never fall back to another.
-        self.resolve_bound_bot_model(bot_id, &bot).map_err(|message| BotSendError {
-            reason: message.contains("has no bound model").then_some("needs_model"),
+        self.resolve_bound_bot_model(bot_id, bot).map(|_| ()).map_err(|message| BotSendError {
+            reason: message.contains(NO_BOUND_MODEL).then_some("needs_model"),
             message,
-        })?;
-        let now = self.clock.now_ms();
-        let deduped = self.sessions.update(bot_id, |session| {
-            if known(session) {
-                return Ok::<_, BotSendError>(true);
-            }
-            if session.interrupted().is_some() {
-                // The person's next message drops the turn that waits (bot-session-service.ts:1452).
-                if !input.by_person() {
-                    return Err(BotSendError { reason: Some("bot_paused"), message: WAITS_FOR_RESUME.to_owned() });
-                }
-                let _ = session.dismiss(now);
-            }
-            if if_idle && session.busy() {
-                return Err(already_running(bot_id).into());
-            }
-            session.queue(&input)?;
-            Ok(false)
-        })?;
-        self.answer_queued(bot_id);
-        Ok(accepted(deduped))
+        })
     }
 
-    /// Answers the messages waiting for `bot_id`, unless its turn already does or must wait.
-    pub(super) fn answer_queued(self: &Arc<Self>, bot_id: &str) {
-        tokio::spawn(answer_all(Arc::clone(self), bot_id.to_owned(), None));
-    }
-
-    /// Goes on with the messages this computer took before it last stopped.
-    pub(super) fn answer_all_queued(self: &Arc<Self>) {
-        if self.is_durable_active() {
-            for bot_id in self.sessions.with_queued_messages() {
-                self.answer_queued(&bot_id);
-            }
+    /// Answers the messages waiting for `bot_id` when nothing else will: the server took them and
+    /// stopped before their turn began. A turn that had begun waits for the person.
+    pub(super) async fn answer_queued(self: &Arc<Self>, bot_id: &str) {
+        self.host.bind(self);
+        if self.stopping.is_cancelled() || self.is_paused(bot_id).unwrap_or(true) {
+            return;
         }
+        let Ok(conversation) = self.bot_service.conversation(bot_id).await else { return };
+        let waits = conversation.running_inputs().is_empty()
+            && conversation.placed_inputs().is_ok_and(|placed| placed.is_empty())
+            && conversation.submissions_with_status("queued").is_ok_and(|queued| !queued.is_empty());
+        if waits && let Err(error) = self.bot_service.resume(bot_id).await {
+            eprintln!("aiden: Bot {bot_id} could not go on with its messages: {error}");
+        }
+    }
+
+    /// Every Bot with a saved conversation.
+    fn conversing_bots(&self) -> Vec<String> {
+        let ids = self.bot_store.stored_ids().unwrap_or_default().into_iter();
+        ids.filter(|id| self.host.has_session(id)).collect()
+    }
+
+    /// Goes on with the messages this computer took before it last stopped, and finishes deletions a
+    /// stop cut short.
+    pub(super) async fn answer_all_queued(self: &Arc<Self>) {
+        self.host.bind(self);
+        if !self.is_durable_active() {
+            return;
+        }
+        if let Err(error) = self.bot_service.initialize().await {
+            eprintln!("aiden: some Bot sessions could not be checked: {error}");
+        }
+        self.answer_unsaved().await;
     }
 
     /// Tries again to answer the messages whose turn could not start.
-    pub(super) fn answer_unsaved(self: &Arc<Self>) {
-        for bot_id in self.sessions.not_started() {
-            self.answer_queued(&bot_id);
+    pub(super) async fn answer_unsaved(self: &Arc<Self>) {
+        for bot_id in self.conversing_bots() {
+            self.answer_queued(&bot_id).await;
         }
     }
 
-    fn start_next(&self, bot_id: &str) -> Option<StartedTurn> {
-        if self.is_paused(bot_id).unwrap_or(true) {
-            return None;
-        }
-        let (cancel, now) = (CancellationToken::new(), self.clock.now_ms());
-        let started = self.sessions.update(bot_id, |session| {
-            let Some(input) = session.next() else { return Ok::<_, String>(None) };
-            // Refused while a stopped turn still winds down; that turn's loop comes back here.
-            let Ok(running) = self.active_durable_turns.begin(bot_id, &input.submission_id, &cancel) else {
-                return Ok(None);
+    /// Returns once a message's turn ended, or it can't go on until the person acts.
+    pub(super) async fn settled(self: &Arc<Self>, bot_id: &str, submission_id: &str) -> Result<TurnEnd, String> {
+        let id: u64 = submission_id.parse().map_err(|_| "This reply is no longer tracked.".to_owned())?;
+        let mut held = false;
+        loop {
+            let changed = self.host.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.host.is_closing(bot_id) {
+                return Ok(TurnEnd::Dismissed);
+            }
+            if self.stopping.is_cancelled() {
+                return Ok(TurnEnd::Interrupted);
+            }
+            let conversation = self.bot_service.conversation(bot_id).await?;
+            let mut changes = conversation.changes();
+            let Some(record) = conversation.submission_by_id(id).map_err(|error| error.to_string())? else {
+                return Err("This reply is no longer tracked.".to_owned());
             };
-            session.start(&input, now)?;
-            Ok(Some((input, running)))
-        });
-        if let Err(error) = &started {
-            self.sessions.not_saved(bot_id, None, error);
+            if !is_open(&record) {
+                return self.outcome(bot_id, submission_id).await;
+            }
+            let placed = conversation.placed_inputs().map_err(|error| error.to_string())?;
+            let stuck = conversation.running_inputs().is_empty() && (!placed.is_empty() || self.is_paused(bot_id)?);
+            if stuck && held {
+                return Ok(if record.status == "placed" { TurnEnd::Interrupted } else { TurnEnd::Queued });
+            }
+            held = stuck;
+            if stuck {
+                sleep(SETTLING).await;
+                continue;
+            }
+            tokio::select! {
+                () = changed => {}
+                _ = changes.recv() => {}
+                () = sleep(LOOK_AGAIN) => {}
+            }
         }
-        let (input, running) = started.ok().flatten()?;
-        Some(StartedTurn { input, cancel, running, resumed_by: None })
     }
 
-    async fn run_turn(self: &Arc<Self>, bot_id: &str, turn: StartedTurn) {
-        let StartedTurn { input, cancel, running, resumed_by } = turn;
-        self.sessions.emit(bot_id);
-        let ran = self.answer_input(bot_id, &input, &cancel).await;
-        // A pause that came while the turn started also leaves it for Resume.
-        let cut_short = cancel.is_cancelled() || self.is_paused(bot_id).unwrap_or(false);
-        let end = match ran {
-            Ok(()) => TurnEnd::Completed,
-            Err(_) if cut_short => TurnEnd::Interrupted,
-            Err(error) => TurnEnd::Failed { error: error.message, model_error: error.model_error },
-        };
-        let now = self.clock.now_ms();
-        let ended = self.sessions.update(bot_id, |session| {
-            Ok::<_, String>(session.end(&input.submission_id, &end, resumed_by.as_deref(), now))
-        });
-        if let Err(error) = &ended {
-            self.sessions.not_saved(bot_id, Some(&input.submission_id), error);
-        }
-        drop(running);
-        if ended == Ok(true) && end == TurnEnd::Completed {
-            self.signals.record_activity(bot_id, now, json!({ "kind": "completed" })).await;
-        }
-        self.sessions.emit(bot_id);
-    }
-
-    async fn answer_input(
-        self: &Arc<Self>,
-        bot_id: &str,
-        input: &BotInput,
-        cancel: &CancellationToken,
-    ) -> Result<(), DurableTurnError> {
-        let bot = self.get_bot(bot_id)?.ok_or_else(|| "This Bot no longer exists.".to_owned())?;
-        let grant = self.verify_bot_authority(bot_id)?;
-        self.execute_durable_turn(DurableTurnParams { bot_id, bot: &bot, grant: &grant, input, cancel }).await
+    async fn outcome(&self, bot_id: &str, submission_id: &str) -> Result<TurnEnd, String> {
+        Ok(match self.bot_service.reply_outcome(bot_id, submission_id, BotSignal::new()).await? {
+            BotReplyOutcome::Completed { text } => TurnEnd::Completed { reply: text },
+            BotReplyOutcome::Failed { error, reason, detail } => TurnEnd::Failed { error, reason, detail },
+            BotReplyOutcome::Interrupted { settled: true } => TurnEnd::Dismissed,
+            BotReplyOutcome::Interrupted { settled: false } => TurnEnd::Interrupted,
+        })
     }
 
     /// Ends an interrupted turn without an answer. Repeating it does nothing.
     pub async fn dismiss_durable(self: &Arc<Self>, bot_id: &str, request_id: Option<&str>) -> Result<Value, String> {
-        let now = self.clock.now_ms();
-        self.sessions.update(bot_id, |session| {
-            if session.interrupted().is_some() {
-                let _ = session.dismiss(now);
-            }
-            Ok::<_, String>(())
-        })?;
-        self.sessions.emit(bot_id);
-        let session = self.sessions.snapshot(bot_id)?;
-        self.answer_queued(bot_id);
+        self.host.bind(self);
+        self.durable_bot(bot_id)?;
+        let dismissed = match request_id {
+            Some(request_id) => self.bot_service.try_dismiss_request(bot_id, request_id).await.map(|_| ()),
+            None => self.bot_service.dismiss(bot_id).await.map_err(|message| BotSessionFailure {
+                reason: None,
+                message,
+                authority: None,
+            }),
+        };
+        dismissed.map_err(|failure| send_refusal(bot_id, failure))?;
+        self.answer_queued(bot_id).await;
+        let session = self.durable_session_snapshot(bot_id).await?;
+        self.bot_changed(bot_id);
         Ok(json!({ "botId": bot_id, "dismissed": true, "requestId": request_id, "session": session }))
     }
 
     /// Goes on with an interrupted turn as the same message: its attachments, and for a routine its
     /// approved reads, run limit and refusals. Waits for the answer.
     pub async fn resume_durable(self: &Arc<Self>, bot_id: &str, request_id: Option<&str>) -> Result<Value, String> {
-        let completed = |session: &crate::bot_sessions::Session| {
-            request_id.is_some_and(|id| matches!(session.submission(id, false), Submission::Completed { .. }))
-        };
-        if self.sessions.read(bot_id, completed)? {
-            let session = self.sessions.snapshot(bot_id)?;
+        let Some(submission_id) = self.start_resume(bot_id, request_id).await? else {
+            let session = self.durable_session_snapshot(bot_id).await?;
             return Ok(json!({ "deduped": true, "status": "completed", "requestId": request_id, "session": session }));
-        }
-        let submission_id = self.start_resume(bot_id, request_id).await?;
+        };
         self.answer(bot_id, &submission_id, request_id, false).await
     }
 
-    /// Starts the interrupted turn again and returns its submission id.
+    /// Starts the interrupted turn again and returns its submission id. None when `request_id` did so
+    /// before.
     pub(super) async fn start_resume(
         self: &Arc<Self>,
         bot_id: &str,
         request_id: Option<&str>,
-    ) -> Result<String, BotSendError> {
-        if self.is_paused(bot_id)? {
+    ) -> Result<Option<String>, BotSendError> {
+        self.host.bind(self);
+        let bot = self.durable_bot(bot_id)?;
+        let conversation = self.bot_service.conversation(bot_id).await?;
+        let failed = |error: aiden_bot_runtime::durable_harness::DurableError| error.to_string();
+        let first = conversation.placed_inputs().map_err(failed)?.first().copied();
+        let waiting = match first {
+            Some(id) if conversation.running_inputs().is_empty() => {
+                conversation.submission_by_id(id).map_err(failed)?
+            }
+            _ => None,
+        };
+        if let Some(waiting) = &waiting {
+            self.may_work(bot_id, &bot, run_id_of(Some(&name_of(waiting))))?;
+        } else if self.is_paused(bot_id)? {
             return Err(paused_refusal(bot_id));
         }
-        let bot = self.get_bot(bot_id)?.ok_or_else(|| "This Bot no longer exists.".to_owned())?;
-        self.verify_bot_authority(bot_id)?;
-        let nothing = || BotSendError::from(format!("Bot {bot_id} has no interrupted turn to resume."));
-        let waiting = self.sessions.read(bot_id, |session| session.interrupted().map(ToOwned::to_owned))?;
-        let waiting = waiting.ok_or_else(nothing)?;
-        let name = bot.get("name").and_then(Value::as_str);
-        if let Some(message) = self.spending.refusal(bot_id, name, run_id_of(Some(&waiting)))? {
-            return Err(BotSendError { reason: Some("spending_limit"), message });
+        let resumed = self
+            .bot_service
+            .try_resume_with_options(bot_id, request_id, None)
+            .await
+            .map_err(|failure| send_refusal(bot_id, failure))?;
+        if resumed.replayed {
+            return Ok(None);
         }
-        self.resolve_bound_bot_model(bot_id, &bot)?;
-        // The turn a pause or Stop just cut short may still be winding down.
-        self.active_durable_turns.idle(bot_id).await;
-        let (cancel, now) = (CancellationToken::new(), self.clock.now_ms());
-        let (input, running) = self.sessions.update(bot_id, |session| {
-            let input = session.resume(now).filter(|input| input.submission_id == waiting).ok_or_else(nothing)?;
-            let running = self.active_durable_turns.begin(bot_id, &input.submission_id, &cancel)?;
-            Ok::<_, BotSendError>((input, running))
-        })?;
-        let turn = StartedTurn { input, cancel, running, resumed_by: request_id.map(ToOwned::to_owned) };
-        tokio::spawn(answer_all(Arc::clone(self), bot_id.to_owned(), Some(turn)));
-        Ok(waiting)
+        if let Some(blocked) = resumed.blocked {
+            return Err(BotSendError {
+                reason: Some("access_changed"),
+                message: format!("Bot {bot_id} may not go on with this turn: {blocked}."),
+            });
+        }
+        match waiting.filter(|_| resumed.resumed) {
+            Some(waiting) => Ok(Some(waiting.id.to_string())),
+            None => Err(format!("Bot {bot_id} has no interrupted turn to resume.").into()),
+        }
     }
 
-    /// Stops the turn `bot_id` runs, in a durable session or an old chat. A durable turn then waits
-    /// for Resume; its submission id is returned.
-    pub(super) async fn stop_bot_active_turns(&self, bot_id: &str) -> Option<String> {
-        let interrupted = self.sessions.update(bot_id, |session| Ok::<_, String>(session.interrupt())).ok().flatten();
-        let _ = self.active_durable_turns.cancel(bot_id);
-        if let Ok(chats) = self.chat_store.list(None) {
-            let bot_chat_ids: Vec<String> = chats
-                .iter()
-                .filter(|c| c.get("botId").and_then(aiden_json::Value::as_str) == Some(bot_id))
-                .filter_map(|c| c.get("id").and_then(aiden_json::Value::as_str).map(str::to_owned))
-                .collect();
-            for cid in &bot_chat_ids {
-                self.daemon_chats.cancel_chat(cid, "user_stop").await;
-            }
-            for cid in &bot_chat_ids {
-                let _ = self.daemon_chats.wait_for_chat_idle(cid).await;
-            }
+    /// Stops what `bot_id` does now, in its durable session or an old chat. A stopped turn is over.
+    pub(super) async fn stop_bot_active_turns(self: &Arc<Self>, bot_id: &str) {
+        self.host.bind(self);
+        if self.is_durable_active()
+            && let Err(failure) = self.bot_service.stop_with_outcome(bot_id, BotStopTarget::Current).await
+        {
+            eprintln!("aiden: Bot {bot_id} could not be stopped: {}", failure.message);
         }
-        self.sessions.emit(bot_id);
-        interrupted
+        self.stop_old_chats(bot_id).await;
+        self.bot_changed(bot_id);
+    }
+
+    /// Stops the turns of the Bot's chats from before durable sessions.
+    pub(super) async fn stop_old_chats(&self, bot_id: &str) {
+        let Ok(chats) = self.chat_store.list(None) else { return };
+        let bot_chat_ids: Vec<String> = chats
+            .iter()
+            .filter(|c| c.get("botId").and_then(aiden_json::Value::as_str) == Some(bot_id))
+            .filter_map(|c| c.get("id").and_then(aiden_json::Value::as_str).map(str::to_owned))
+            .collect();
+        for cid in &bot_chat_ids {
+            self.daemon_chats.cancel_chat(cid, "user_stop").await;
+        }
+        for cid in &bot_chat_ids {
+            let _ = self.daemon_chats.wait_for_chat_idle(cid).await;
+        }
+    }
+
+    /// The name of the turn `bot_id` was cut off from, if one waits for Resume.
+    pub(super) async fn interrupted_turn(&self, bot_id: &str) -> Option<String> {
+        let conversation = self.bot_service.conversation(bot_id).await.ok()?;
+        if !conversation.running_inputs().is_empty() {
+            return None;
+        }
+        let first = conversation.placed_inputs().ok()?.first().copied()?;
+        conversation.submission_by_id(first).ok()?.as_ref().map(name_of)
     }
 
     /// Ends one message for good, whether it waits, runs or was cut short. With `keep_waiting` a
     /// message that has not started still gets its answer.
-    pub(super) fn cancel_submission(self: &Arc<Self>, bot_id: &str, submission_id: &str, keep_waiting: bool) {
-        let now = self.clock.now_ms();
-        let ran = self.sessions.update(bot_id, |session| {
-            let waiting = keep_waiting && session.is_queued(submission_id);
-            if waiting || session.withdraw(submission_id) {
-                return Ok::<_, String>(false);
-            }
-            let ran = session.running() == Some(submission_id);
-            if ran || session.interrupted() == Some(submission_id) {
-                let _ = session.dismiss(now);
-            }
-            Ok(ran)
-        });
-        if ran == Ok(true) {
-            let _ = self.active_durable_turns.cancel(bot_id);
+    pub(super) async fn cancel_submission(self: &Arc<Self>, bot_id: &str, submission_id: &str, keep_waiting: bool) {
+        if let Err(error) = self.try_cancel_submission(bot_id, submission_id, keep_waiting).await {
+            eprintln!("aiden: a message of Bot {bot_id} could not be cancelled: {error}");
         }
-        self.sessions.emit(bot_id);
-        self.answer_queued(bot_id);
+        self.bot_changed(bot_id);
+        self.answer_queued(bot_id).await;
+    }
+
+    async fn try_cancel_submission(&self, bot_id: &str, submission_id: &str, keep_waiting: bool) -> Result<(), String> {
+        let id: u64 = submission_id.parse().map_err(|_| "Unknown message.".to_owned())?;
+        let conversation = self.bot_service.conversation(bot_id).await?;
+        let record = conversation.submission_by_id(id).map_err(|error| error.to_string())?;
+        if keep_waiting && record.is_some_and(|record| record.status == "queued") {
+            return Ok(());
+        }
+        let failed = |failure: BotSessionFailure| failure.message;
+        if self.bot_service.try_withdraw(bot_id, submission_id, false).await.map_err(failed)?
+            != BotWithdrawResult::Started
+        {
+            return Ok(());
+        }
+        let target = BotStopTarget::SubmissionOnly(submission_id);
+        let _ = self.bot_service.stop_with_outcome(bot_id, target).await.map_err(failed)?;
+        let conversation = self.bot_service.conversation(bot_id).await?;
+        let waits = conversation.running_inputs().is_empty()
+            && conversation.placed_inputs().map_err(|error| error.to_string())?.first() == Some(&id);
+        if waits {
+            self.bot_service.dismiss(bot_id).await?;
+        }
+        Ok(())
     }
 }

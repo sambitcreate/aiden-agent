@@ -156,7 +156,7 @@ mod tests {
         let notes = serve_memory_entries("# Food\n- Likes tea.\n  Green, no sugar.\n* Eats late.\n\nLives in Oslo.\n");
         assert_eq!(notes, ["# Food", "Likes tea.\n  Green, no sugar.", "Eats late.", "Lives in Oslo."]);
         assert_eq!(serve_memory_entries("One\n§\nTwo"), ["One", "Two"]);
-        assert_eq!(serialize_entries(&serve_memory_entries(" \n\n")), "");
+        assert!(serve_memory_entries(" \n\n").is_empty());
     }
 
     #[test]
