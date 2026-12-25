@@ -122,6 +122,7 @@ async fn a_desktop_paired_to_aiden_serve_reads_its_chats_inbox_state_and_answers
         "chat-read-state-v1",
         "chat-triage-v1",
         "inbox-signals-v1",
+        "chat-visuals-v1",
     ] {
         assert!(features.iter().any(|f| f == token), "{token} in {features:?}");
     }
