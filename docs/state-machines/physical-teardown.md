@@ -66,6 +66,21 @@ Aiden may have been started with SIGINT, SIGQUIT or SIGHUP ignored, by `nohup` f
 
 If the helper is missing, not trusted or cannot start, the shell runs under `script(1)` as the app's own child. Those shells end with their pane and with the app.
 
+## Rust desktop: removing a worktree
+
+Everything that still works in a managed worktree is stopped before Aiden touches its folder, in this order. Each step is checked, and one that fails keeps the worktree and its record.
+
+| Step | What stops |
+|---|---|
+| 1 | New work: the workspace is marked as changing, so chats, helpers and terminals of it are refused, and a second change of it too. |
+| 2 | Its open operations, background hooks that run in the folder, and design mode's dev servers there. Electron leaves the last two running in the folder it deletes. |
+| 3 | Its shells, as in the table above. |
+| 4 | Its helpers, a queued background one included, then its replies. |
+| 5 | Checks, background commands and pull request follows of its chats. Follows are only paused: they go on if the removal fails, and end with it otherwise. |
+| 6 | Its scheduled work, which also goes on if the removal fails. |
+
+Its Git watch closes whether or not the folder goes. After the folder is gone, its record, panes, artifacts, saved approvals, canvas and the design grants for its folder go too. A removal that was interrupted finishes at the next launch, also when Git had already removed the branch.
+
 ## Quit and update install
 
 `createLifecycleCheck` in `main/application-lifecycle-core.ts` serializes close, reload, quit and onboarding reset. `shutdownAndQuit` joins a shutdown already running, and `cleanupApplication` runs once. `createUpdateInstallIntent` owns an accepted update install. It waits for the check to be free, because whoever holds it owns the outcome. A quit that completes installs the update. A quit cancelled for good withdraws the install before it releases the check, and the update stays ready, so a later ordinary quit cannot install it unasked. A renderer veto retries the quit, and the install rides on that retry. A failed shutdown also withdraws it.

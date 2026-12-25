@@ -106,7 +106,7 @@ fn a_worktrees_background_command_and_follow_end_with_it_and_its_git_watch_close
     app.h.update(|s, _| {
         let refused = worktree_delete::remove(s, &id, false).expect_err("ignored files");
         assert!(refused.message.to_ascii_lowercase().contains("ignored files"), "{}", refused.message);
-        assert_ne!(s.git_watch.watching(), Some(id.as_str()), "the watch closes first");
+        assert_ne!(s.git_watch.watching(), Some(id.as_str()), "its watch closed");
     });
     assert!(!alive(first), "the command stopped before Delete looked at the folder");
     assert_eq!(follow_state(&app, &chat_id), ("following".to_owned(), None), "the follow goes on");
