@@ -649,17 +649,12 @@ impl DisplayFrameSourcePort for MainDisplayFrames {
     }
 }
 
-#[allow(clippy::disallowed_methods, reason = "macOS's own screenshot tool takes the still")]
+/// macOS's own screenshot tool takes the still.
 fn screencapture(path: &Path) -> Result<(), String> {
-    let status = std::process::Command::new("/usr/sbin/screencapture")
-        .args(["-x", "-m", "-t", "png"])
-        .arg(path)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map_err(|error| error.to_string())?;
-    if status.success() { Ok(()) } else { Err("The screen could not be captured.".to_owned()) }
+    let mut tool = std::process::Command::new("/usr/sbin/screencapture");
+    aiden_core::run_bounded_command(tool.args(["-x", "-m", "-t", "png"]).arg(path), Duration::from_secs(10), 64 * 1024)
+        .map(drop)
+        .map_err(|_| "The screen could not be captured.".to_owned())
 }
 
 /// Scales a still to Live's frame size and JPEG budget; `None` when it still doesn't fit.

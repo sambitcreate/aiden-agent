@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Keep the computer awake while Aiden works: the pure controller, its inputs, the status projection and the host power-save blocker (main/services/keep-awake/*, renderer/shared/keep-awake.ts)."
 
 [dependencies]
+aiden-core.workspace = true
 aiden-json.workspace = true
 
 [dev-dependencies]

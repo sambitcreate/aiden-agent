@@ -40,6 +40,7 @@ use aiden_shared::child_chats::{ChildChatsSendMode, StartedChatOutcome, StartedC
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
+mod listeners;
 const LEAD: &str = "lead-1";
 const CONSEQUENTIAL_TOOL: &str = "browser_click";
 
@@ -440,7 +441,6 @@ fn setup() -> Harness {
     let ended = Arc::new(Mutex::new(Vec::new()));
     let discarded = Arc::new(Mutex::new(Vec::new()));
     let changed = Arc::new(Mutex::new(Vec::new()));
-
     let remote_for_svc = remote.clone();
     let ended_cb = ended.clone();
     let discarded_cb = discarded.clone();
