@@ -477,16 +477,26 @@ impl FileBotMemoryStore {
         }
     }
 
-    pub(super) fn write_store(
+    fn write_store(
         &self,
         bot_id: &str,
         target: BotMemoryTarget,
         texts: &[String],
         assert_current: Option<&MemoryFence>,
     ) -> Result<(), BotMemoryError> {
+        self.write_content(bot_id, target, &serialize_entries(texts), assert_current)
+    }
+
+    /// Replaces a memory file with `data`.
+    pub(super) fn write_content(
+        &self,
+        bot_id: &str,
+        target: BotMemoryTarget,
+        data: &str,
+        assert_current: Option<&MemoryFence>,
+    ) -> Result<(), BotMemoryError> {
         let directory = self.create_directory(bot_id)?;
         let file = directory.join(super::files::bot_memory_file_name(target));
-        let data = serialize_entries(texts);
         let captured: Mutex<Option<BotMemoryError>> = Mutex::new(None);
         let before_publish = || -> Result<(), StoreError> {
             if let Err(error) = self.guard(bot_id) {

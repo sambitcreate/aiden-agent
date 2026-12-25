@@ -234,6 +234,7 @@ use aiden_bot_runtime::bot_approvals::BotApprovalPrompt;
 use bot::authority::ServeBotAuthority;
 use bot::host::{BotHost, open_bot_service};
 use bot::inventory::{CliBotCatalog, CliBotSkills};
+use bot::phone::{phone_view, snapshot_frame};
 use routine_host::CliRoutineHost;
 
 /// Usage string for `aiden serve` (`SERVE_USAGE` in `serve-command.ts`).
@@ -3315,7 +3316,8 @@ impl CliBots {
         Arc::new(CliRemoteBotSessionHost { bots: Arc::clone(self) })
     }
 
-    /// Stops all active durable Bot turns, pending approvals, and SSE streams, and waits for the turns to end.
+    /// Stops all active durable Bot turns and SSE streams, and waits for the turns to end. A question that
+    /// waits for the person ends with its turn, unanswered (bots.ts:882-886).
     pub async fn stop(&self) {
         self.stopping.cancel();
         let sse_cancels: Vec<CancellationToken> = self
@@ -3327,13 +3329,6 @@ impl CliBots {
             .collect();
         for tok in sse_cancels {
             tok.cancel();
-        }
-        let approvals: Vec<PendingBotApproval> =
-            self.pending_approvals.lock().unwrap_or_else(PoisonError::into_inner).drain().map(|(_, v)| v).collect();
-        for pending in approvals {
-            if let Some(tx) = pending.responder.lock().unwrap_or_else(PoisonError::into_inner).take() {
-                let _ignored = tx.send(false);
-            }
         }
         self.inventory_leases
             .invalidate(aiden_bots::runtime_inventory_lease::BotRuntimeInventoryMutation::InventoryChanged);
@@ -3372,7 +3367,7 @@ impl SseCursor for CliBotSessionSseCursor {
             match self.rx.try_recv() {
                 Ok((bid, snap)) if bid == self.bot_id && snap != self.last => {
                     self.last = snap.clone();
-                    frames.push(format!("event: snapshot\ndata: {snap}\n\n"));
+                    frames.push(snapshot_frame(snap));
                 }
                 Ok(_) => {}
                 Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
@@ -3410,8 +3405,8 @@ impl SseCursor for CliBotSessionSseCursor {
                     msg = self.rx.recv() => {
                         match msg {
                             Ok((bid, snap)) if bid == self.bot_id && snap != self.last => {
-                                self.pending.push(format!("event: snapshot\ndata: {snap}\n\n"));
-                                self.last = snap;
+                                self.last = snap.clone();
+                                self.pending.push(snapshot_frame(snap));
                                 return true;
                             }
                             Ok(_) => continue,
@@ -3449,7 +3444,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
     ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
         Box::pin(async move {
             let snap = self.bots.durable_session_snapshot(bot_id).await.map_err(HostError::msg)?;
-            Ok(serde_to_aiden_json(&snap))
+            Ok(serde_to_aiden_json(&phone_view(snap)))
         })
     }
 
@@ -3475,7 +3470,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
                 .push(cancel.clone());
             Ok(Box::new(CliBotSessionSseCursor {
                 bot_id: bot_id.to_owned(),
-                initial: Some(format!("event: snapshot\ndata: {snap}\n\n")),
+                initial: Some(snapshot_frame(snap.clone())),
                 last: snap,
                 pending: Vec::new(),
                 rx,
@@ -3495,7 +3490,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
     ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
         Box::pin(async move {
             let text = body.get("text").and_then(aiden_json::Value::as_str).unwrap_or("");
-            let res = self.bots.send_durable(bot_id, text, Some(key), None).await.map_err(HostError::msg)?;
+            let res = self.bots.send_from_phone(bot_id, text, key).await.map_err(HostError::msg)?;
             Ok(serde_to_aiden_json(&res))
         })
     }
@@ -3510,7 +3505,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
         _routine_models: bool,
     ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
         Box::pin(async move {
-            let res = self.bots.resume_durable(bot_id, Some(key)).await.map_err(HostError::msg)?;
+            let res = self.bots.resume_from_phone(bot_id, key).await.map_err(HostError::msg)?;
             Ok(serde_to_aiden_json(&res))
         })
     }
@@ -3524,7 +3519,8 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
         _handoffs: bool,
     ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
         Box::pin(async move {
-            let res = self.bots.dismiss_durable(bot_id, Some(key)).await.map_err(HostError::msg)?;
+            let mut res = self.bots.dismiss_durable(bot_id, Some(key)).await.map_err(HostError::msg)?;
+            res["session"] = phone_view(res["session"].take());
             Ok(serde_to_aiden_json(&res))
         })
     }
@@ -3540,7 +3536,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
         Box::pin(async move {
             self.bots.stop_bot_active_turns(bot_id).await;
             let snap = self.bots.durable_session_snapshot(bot_id).await.map_err(HostError::msg)?;
-            Ok(serde_to_aiden_json(&snap))
+            Ok(serde_to_aiden_json(&phone_view(snap)))
         })
     }
 

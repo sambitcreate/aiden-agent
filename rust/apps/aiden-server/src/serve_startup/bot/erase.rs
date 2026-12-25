@@ -14,10 +14,11 @@ impl CliBots {
     /// finished at the next start.
     ///
     /// Its files are found by its id, so an id no Bot has removes nothing: on a disk that takes `BOT:1`
-    /// for `bot:1` it could be another Bot's folder.
+    /// for `bot:1` it could be another Bot's folder. When the list of Bots can't be read, the deletion
+    /// starts, fails there and stays pending.
     pub async fn delete_bot(self: &Arc<Self>, bot_id: &str) -> Result<(), String> {
-        let stored = self.bot_store.stored_ids().map_err(|error| error.to_string())?;
-        if !stored.iter().any(|id| id == bot_id) && !bot_session_deletion_pending(&self.agent_dir, bot_id)? {
+        let unknown = self.bot_store.stored_ids().is_ok_and(|ids| !ids.iter().any(|id| id == bot_id));
+        if unknown && !bot_session_deletion_pending(&self.agent_dir, bot_id)? {
             return Ok(());
         }
         self.host.bind(self);
@@ -31,6 +32,7 @@ impl CliBots {
     /// Removes what a deleted Bot had besides its session. Its access goes before the folder an earlier
     /// version of this server gave it. An error keeps the deletion pending, for the next start to finish.
     pub(in crate::serve_startup) async fn erase_bot(self: &Arc<Self>, bot_id: &str) -> Result<(), String> {
+        self.ensure_init().await?;
         self.purge_messages_for_bot(bot_id)?;
         self.forget_routines(bot_id).await?;
         if let Err(error) = self.spending.forget_bot(bot_id) {

@@ -1873,10 +1873,7 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
         bots.send_durable(&bot_id, "Retryable turn", Some("retry-after-fail-1"), None).await.is_err(),
         "transient 500 must fail"
     );
-    // The same request is the same message, also after it failed (bot-session-service.ts:1358), and it
-    // never turns into an answer. The person sends it again as a new one.
-    assert!(bots.send_durable(&bot_id, "Retryable turn", Some("retry-after-fail-1"), None).await.is_err());
-    let recovered = bots.send_durable(&bot_id, "Retryable turn", Some("retry-after-fail-2"), None).await.unwrap();
+    let recovered = bots.send_durable(&bot_id, "Retryable turn", Some("retry-after-fail-1"), None).await.unwrap();
     assert_eq!(recovered["status"].as_str(), Some("completed"));
     assert_eq!(recovered["deduped"].as_bool(), Some(false));
     assert_eq!(recovered["reply"].as_str(), Some("Durable answer"));
@@ -1927,7 +1924,8 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
     // 9. Crash/interrupted recovery across restart -> resume once + dedupe -> crash again -> dismiss idempotently:
     // The turn was cut off by a crash of the server before this one, which kept a JSON file.
     let crashed_in = |request_id: &str| {
-        for name in ["session.sqlite", "session.sqlite-wal", "session.sqlite-shm"] {
+        // Without the mark that the old file was brought over: this server is the first to see it.
+        for name in ["session.sqlite", "session.sqlite-wal", "session.sqlite-shm", "session.sqlite.serve-import"] {
             drop(fs::remove_file(bot_folder(&dir, &bot_id).join(name)));
         }
         let sessions = dir.join("bot-service").join("sessions");

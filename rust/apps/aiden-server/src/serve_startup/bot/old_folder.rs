@@ -20,7 +20,10 @@ pub(super) fn old_folder(bots: &Path, bot_id: &str) -> Option<PathBuf> {
 /// stays, and the folder with it. No link is followed.
 pub(super) fn remove_old_folder(bots: &Path, bot_id: &str) -> Result<(), String> {
     let Some(folder) = old_folder(bots, bot_id) else { return Ok(()) };
-    if !fs::symlink_metadata(&folder).is_ok_and(|info| info.is_dir()) {
+    // By its exact name: a disk may take one name for another.
+    let entries = fs::read_dir(bots).map_err(|error| format!("{} could not be read: {error}", bots.display()))?;
+    let own = entries.flatten().find(|entry| entry.file_name() == bot_id);
+    if !own.is_some_and(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
         return Ok(());
     }
     let workspace = folder.join("workspace");

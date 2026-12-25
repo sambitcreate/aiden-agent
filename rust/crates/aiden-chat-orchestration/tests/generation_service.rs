@@ -968,7 +968,7 @@ async fn an_mcp_servers_section_appears_once_when_runtime_extensions_compose_the
                     }),
                     ..McpAgentTool::default()
                 }],
-                late: None,
+                ..McpTurnTools::default()
             }
         }
     }
@@ -1125,7 +1125,7 @@ async fn agents_and_mcp_sections_appear_once_on_a_fresh_and_a_resumed_turn() {
                     }),
                     ..McpAgentTool::default()
                 }],
-                late: None,
+                ..McpTurnTools::default()
             }
         }
     }

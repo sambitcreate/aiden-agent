@@ -273,45 +273,86 @@ async fn an_older_servers_folder_is_copied_and_never_changed() {
     host.close().await;
 }
 
-/// rust-only: the server's start looks for folders of Bots that are gone, and what an earlier version of
-/// this server kept in `bots/<id>` is not one. It is still there when the Bot is first opened
-/// (harness-host.ts:779-791 removes every folder it can't name)
-#[tokio::test(flavor = "multi_thread")]
-async fn the_start_of_the_server_leaves_a_bots_old_folder() {
-    let tmp = temp_dir();
-    let host = Host::open(tmp.path()).await;
-    let bots = host.dir.join("bots");
-    let ids = [host.bot_id.clone(), host.add_bot("Eve").await];
-    for id in &ids {
-        assert!(id.starts_with("bot:"), "`bots create` names it so: {id}");
-        std::fs::create_dir_all(bots.join(id).join("workspace")).unwrap();
-        std::fs::write(bots.join(id).join("workspace/plan.txt"), "Paint the shed.").unwrap();
-        std::fs::write(bots.join(id).join("memory.md"), "Likes tea.\n").unwrap();
-    }
-    host.bots.stop().await;
-    // Its removal says that the start looked at the folders.
-    let gone = bots.join("zz-gone");
-    std::fs::create_dir_all(&gone).unwrap();
-    std::fs::write(gone.join("session.sqlite"), "").unwrap();
+/// One Bot made with `aiden bots create` and one made on a paired phone, as `bot:<uuid>`.
+async fn bots_with_colons(host: &Host) -> [String; 2] {
+    use aiden_remote_proto::Capability;
 
-    let serve = host.serve().await;
-    let swept = async {
-        while gone.exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(10), swept).await.expect("the start looks at the folders");
+    use crate::serve_parity::support::{https_remote_request, start_https_remote};
+
+    let avatar = json!({ "version": 1, "shape": "wisp", "color": "lilac" });
+    let bot = json!({ "name": "Bea", "purpose": "", "instructions": "Help.", "avatar": avatar });
+    let file = host.dir.join("bea.json");
+    atomic_json(&file, &json!({ "bot": bot })).unwrap();
+    let made = host.bots.command(&["create".into(), file.to_string_lossy().into_owned()]).await.unwrap();
+
+    let remote = start_https_remote(&host.dir, Arc::clone(&host.daemon), Some(Arc::clone(&host.bots))).await;
+    let grants = Some(vec![Capability::ChatRead, Capability::ChatWrite, Capability::BotRead, Capability::BotWrite]);
+    let (_, phone) = remote.issue_device("Phone", grants, true, false).await.unwrap();
+    let key = [("idempotency-key", "0d0b7d0e-52f5-4e2f-9a42-2f3b1c0a9d11")];
+    let (port, ca) = (remote.port().await, remote.ca_cert_path());
+    let (status, added, raw) = https_remote_request(port, &ca, "/bots", "POST", Some(&phone), Some(&bot), &key).await;
+    assert_eq!(status, 201, "{raw}");
+    remote.stop().await;
+    [made, added].map(|bot| {
+        let id = bot["id"].as_str().unwrap().to_owned();
+        assert!(id.starts_with("bot:"), "{id}");
+        id
+    })
+}
+
+/// rust-only: a Bot's folder can't be named after an id with a colon, so an earlier version of this server
+/// kept such a Bot's files in another folder, named as the id. Starting twice removes none of them, and
+/// its files, memory and conversation come along
+#[tokio::test(flavor = "multi_thread")]
+async fn starting_removes_no_file_of_a_bot() {
+    let tmp = temp_dir();
+    let mut host = Host::open(tmp.path()).await;
+    let ids = bots_with_colons(&host).await;
+    host.bots.stop().await;
+    let bots = host.dir.join("bots");
+    let mut files = vec![
+        // Bots nobody knows any more, but these are not their conversations.
+        (bots.join("bot:gone/workspace/plan.txt"), "Oslo in June."),
+        (bots.join("bot~3agone/workspace/plan.txt"), "Oslo in July."),
+    ];
     for id in &ids {
-        host.script([Reply::Say("Tea.")]);
-        let answer = serve.bots.send_durable(id, "What do I like?", None, None).await.unwrap();
-        assert_eq!(answer["reply"], "Tea.");
-        assert!(host.asked.lock().unwrap().last().unwrap().contains("Likes tea."));
-        for home in [managed_home(&host.dir, id), bots.join(id).join("workspace")] {
-            assert_eq!(std::fs::read_to_string(home.join("plan.txt")).unwrap(), "Paint the shed.");
-        }
-        assert_eq!(std::fs::read_to_string(bots.join(id).join("memory.md")).unwrap(), "Likes tea.\n");
+        host.bot_id.clone_from(id);
+        host.leave_old_session(old_exchange("before", "My cat is Miso.", "Hello, Miso.").to_vec(), json!({}));
+        files.push((bots.join(id).join("workspace/plan.txt"), "Rome in May."));
+        files.push((bots.join(id).join("memory.md"), "Likes tea.\n"));
     }
-    serve.stop().await;
+    for (file, text) in &files {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let session_before = std::fs::read(host.old_session_file()).unwrap();
+    for start in 0..2 {
+        std::fs::create_dir_all(bots.join("bot~3aold")).unwrap();
+        std::fs::write(bots.join("bot~3aold/session.sqlite"), "").unwrap();
+        let serve = host.serve().await;
+        let swept = async {
+            while bots.join("bot~3aold").exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), swept).await.expect("a gone Bot's session is removed");
+        for id in &ids {
+            let session = serve.bots.durable_session_snapshot(id).await.unwrap();
+            assert_eq!(session["entries"][0]["content"], "My cat is Miso.", "start {start}");
+            assert_eq!(session["entries"].as_array().unwrap().len(), 2, "start {start}: {session}");
+        }
+        serve.stop().await;
+    }
+    for (file, text) in &files {
+        assert_eq!(&std::fs::read_to_string(file).unwrap(), text, "{}", file.display());
+    }
+    assert_eq!(std::fs::read(host.old_session_file()).unwrap(), session_before);
+    for id in &ids {
+        let memory = bots.join(id.replace(':', "~3a")).join("memory/MEMORY.md");
+        assert_eq!(std::fs::read_to_string(memory).unwrap(), "Likes tea.");
+        let plan = managed_home(&host.dir, id).join("plan.txt");
+        assert_eq!(std::fs::read_to_string(plan).unwrap(), "Rome in May.", "a copy is in the folder it has now");
+    }
     host.close().await;
 }
 
@@ -359,9 +400,10 @@ async fn a_watching_phone_sees_each_turn_begin_and_end() {
     assert!(failed.contains("no reply left"), "{failed}");
     let ended =
         until("the failed turn", &|now| now["status"] == "idle" && now["entries"][0]["content"] == "Hello").await;
+    // The phone gets it as the app does (live-projection.ts:1283-1300).
     assert_eq!(
-        (&ended["entries"][1]["role"], &ended["entries"][1]["stopReason"]),
-        (&json!("assistant"), &json!("error"))
+        (&ended["entries"][1]["type"], &ended["entries"][1]["retryText"]),
+        (&json!("failed_turn"), &json!("Hello"))
     );
     assert!(!ended.to_string().contains("no reply left"), "{ended}");
 

@@ -4,6 +4,7 @@
 use std::io::Write as _;
 use std::sync::{Arc, Mutex};
 
+use aiden_core::EnvSnapshot;
 use aiden_json::{Value, json};
 use aiden_server::daemon_turns::atomic_json;
 use aiden_shared::command_output::redact_command_output_line;
@@ -14,6 +15,7 @@ use super::support::{
 
 const KEY: &str = "bramble-salmon-sixteen-clocks";
 const NEXT_KEY: &str = "juniper-falcon-thirty-spoons";
+const NAMED_KEY: &str = "thistle-badger-seventy-lamps";
 
 /// The gateway refuses the request and repeats the key it was sent.
 fn refuse_and_repeat_the_key() -> StepFn {
@@ -90,5 +92,23 @@ async fn a_key_the_provider_repeats_stays_out_of_the_chat_the_log_and_command_ou
     drop(begin_turn(&f.daemon, &f.workspace, &f.provider_id, "masked", options).await);
     f.daemon.wait_for_chat_idle("masked").await;
     assert!(command_shows(NEXT_KEY));
+    f.daemon.stop().await;
+}
+
+/// Rust-only: a key that `models.json` only names (`$GATEWAY_PASS`) is masked as the provider got it,
+/// until the file names another
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_from_a_named_variable_is_masked_until_it_is_no_longer_configured() {
+    let env = Some(EnvSnapshot::from_pairs([("GATEWAY_PASS", NAMED_KEY)]));
+    let f = DaemonFixture::new(FixtureOptions { env, ..FixtureOptions::default() }).await;
+    save_key(&f, "$GATEWAY_PASS");
+    f.server.push_step(refuse_and_repeat_the_key());
+    let refused = text_of(&turn(&f, "1").await);
+    assert!(refused.contains("no account for [redacted]") && !refused.contains(NAMED_KEY), "{refused}");
+    assert!(!command_shows(NAMED_KEY));
+    save_key(&f, "another-otter-fifty-drums");
+    f.server.push_step(reply("New key."));
+    turn(&f, "2").await;
+    assert!(command_shows(NAMED_KEY));
     f.daemon.stop().await;
 }

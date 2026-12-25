@@ -46,7 +46,7 @@ last (shared `<aidenConfigDir>/memory/memory-v1.sqlite`, gated by `memoryEnabled
 is not read yet, so the prompt omits it. Turns also get the v0.2 tools: `web_search`/`web_fetch`
 (`<agentDir>/web-search.json`), `background_job` (a command's leftovers become jobs; running jobs
 are recovered at startup), lazy MCP servers from the portable config (never started at launch or
-listing; no MCP OAuth in serve, as in TS), and the extensions (`ask_user_question` over the
+listing), and the extensions (`ask_user_question` over the
 stream, todo, btw, advisor, `display_image`, the `AGENTS.md` refresher). Each run is owned by the paired device through
 `createRemoteChatGenerationOwner` (a hashed `remote:` document id, never the device id).
 
@@ -74,6 +74,21 @@ These read and write `<agentDir>` in the formats of main's `packages/cli`:
   word. `export <session.jsonl> [file]` writes the current branch as `.aiden-chat.json`.
   `import <file>` reads such a file, a Pi journal, or a chat journal of the desktop app, at most
   64 MiB, and writes a new Pi journal under `sessions/import-<id>/`. Neither changes its source.
+
+## Run one task
+
+`aiden-server run --provider <id> --model <id> < task.md` works as
+[`aiden run`](../../../packages/cli/README.md#run-one-task) does, with these differences:
+
+- With `--json` a retried provider failure also prints `auto_retry_start` and `auto_retry_end`.
+- The version in the `--json` session header is that of the Rust journal, 4.
+- An `apiKey` in `models.json` can name a variable (`$NAME` or `${NAME}`), but not a command
+  (`!command`), and a provider's `headers` and a model's `compat` are not read yet.
+- A connector with a browser sign-in is reported and left out of a turn (here and in `aiden serve`),
+  also after `aiden mcp login`: turns do not use saved sign-ins yet.
+- `compaction_end` carries the summary, the token counts and what the summary cost, but no
+  `firstKeptEntryId`.
+- The model's instructions do not point to engine documentation, because the Rust app ships none.
 
 ## The Electron lease caveat
 

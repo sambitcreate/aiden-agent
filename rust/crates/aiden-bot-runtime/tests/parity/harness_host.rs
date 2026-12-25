@@ -15,7 +15,7 @@ use aiden_bot_runtime::durable_harness::{
 use aiden_bot_runtime::error::BotSignal;
 use aiden_bot_runtime::harness_host::{
     BOT_SESSION_FILE, BotHarnessHost, BotHarnessHostCreateResult, BotHarnessHostOptions, BotHarnessOpenResult,
-    BotInterruption, BotSuspendOutcome, create_bot_harness_host,
+    BotInterruption, BotSuspendOutcome, create_bot_harness_host, create_deferred_bot_harness_host,
 };
 use aiden_pi_ai::types::{AssistantMessage, Content, StopReason, TextContent, Usage};
 use rusqlite::Connection;
@@ -584,6 +584,59 @@ async fn d_sweep_orphans_removes_directories_with_no_known_bot() {
         .collect();
     entries.sort();
     assert_eq!(entries, vec!["bot~3aknown", "runtime.lease.lock", "runtime.lock"]);
+    host.shutdown().await.unwrap();
+}
+
+/// rust-only: the sweep never removes what may be a person's. Only a folder this host named itself and
+/// that holds nothing but the session's own files is one of a Bot that is gone
+#[tokio::test]
+async fn a_sweep_leaves_everything_that_may_be_a_persons() {
+    let profile = tempfile::tempdir().unwrap();
+    let reports: Arc<Mutex<Vec<String>>> = Arc::default();
+    let told = Arc::clone(&reports);
+    let host = create_deferred_bot_harness_host(BotHarnessHostOptions {
+        profile_dir: profile.path().to_path_buf(),
+        build_registry: Arc::new(|_| DurableRegistry::new()),
+        models: Arc::new(|_| FauxModels::new(vec![])),
+        idle_close_ms: None,
+        max_retries: None,
+        now: None,
+        on_report: Some(Arc::new(move |bot, _| told.lock().unwrap().push(bot.to_owned()))),
+    });
+    let bots = profile.path().join("bots");
+    let put = |file: &str| {
+        std::fs::create_dir_all(bots.join(file).parent().unwrap()).unwrap();
+        std::fs::write(bots.join(file), file).unwrap();
+    };
+    let own = [
+        "bot~3agone/session.sqlite",
+        "bot~3agone/session.sqlite-wal",
+        "bot~3agone/session.sqlite.corrupt-17",
+        "bot~3agone/session.sqlite.serve-import",
+    ];
+    let kept = [
+        // `aiden serve` named a Bot's folder after its plain id.
+        "bot:known/workspace/plan.txt",
+        "bot:known/memory.md",
+        "bot:lost/workspace/plan.txt",
+        "bot-lost/session.sqlite",
+        "bot-lost/workspace/plan.txt",
+        "bot~3amemory/session.sqlite",
+        "bot~3amemory/memory/MEMORY.md",
+        "bot-notes/notes.txt",
+        "My files/plan.txt",
+    ];
+    own.iter().chain(&kept).for_each(|file| put(file));
+    let removed = host.sweep_orphans(&HashSet::from(["bot:known".to_owned()])).await.unwrap();
+    assert_eq!(removed, ["bot~3agone"]);
+    assert!(!bots.join("bot~3agone").exists());
+    for file in kept {
+        assert_eq!(std::fs::read_to_string(bots.join(file)).unwrap(), file);
+    }
+    let mut told = reports.lock().unwrap().clone();
+    told.sort();
+    // A known Bot's own folder is nothing to tell about.
+    assert_eq!(told, ["My files", "bot-lost", "bot-notes", "bot:lost", "bot:memory"]);
     host.shutdown().await.unwrap();
 }
 

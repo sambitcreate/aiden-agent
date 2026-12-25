@@ -188,3 +188,43 @@ fn quit_also_ends_a_server_that_was_already_closing() {
     assert!(!manager.shutdown_within(Duration::from_millis(300)));
     wait_for("the kill", || !running(&pid));
 }
+
+/// Its event stream holds a system thread that nothing can end, as a name lookup does.
+struct HoldsAThread {
+    service: Arc<Service>,
+    held: Mutex<Option<mpsc::Receiver<()>>>,
+}
+
+impl McpFetch for HoldsAThread {
+    fn fetch<'a>(&'a self, request: FetchSend) -> McpFuture<'a, Result<FetchResponse, McpError>> {
+        let held = if request.method == "GET" { self.held.lock().unwrap().take() } else { None };
+        Box::pin(async move {
+            if let Some(held) = held {
+                tokio::task::spawn_blocking(move || held.recv()).await.ok();
+            }
+            self.service.fetch(request).await
+        })
+    }
+}
+
+/// rust-only: whoever drops the last handle to the connections does not wait for the system
+#[test]
+fn letting_go_of_the_connections_does_not_wait_for_a_thread_the_system_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(&tool("lookup", ""));
+    let manager = session(&service, vec![server()], dir.path());
+    let (release, held) = mpsc::channel();
+    let fetch = Arc::new(HoldsAThread { service, held: Mutex::new(Some(held)) });
+    manager.install_http_fetch(fetch.clone());
+    assert_eq!(turn(&manager).len(), 2, "the tool, and the one that reads resources");
+    wait_for("the event stream", || fetch.held.lock().unwrap().is_none());
+
+    let (gone, dropped) = mpsc::channel();
+    std::thread::spawn(move || {
+        drop(manager);
+        gone.send(()).ok();
+    });
+    let dropped = dropped.recv_timeout(Duration::from_secs(5));
+    release.send(()).ok();
+    dropped.expect("the connections are gone");
+}

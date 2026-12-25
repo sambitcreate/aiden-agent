@@ -192,6 +192,100 @@ async fn it_happens_once() {
     assert_eq!(entries(&service).await.iter().map(said).collect::<Vec<_>>(), ["One", "1"]);
 }
 
+/// rust-only: it stays done when the session was damaged and moved aside for an empty one. What waited
+/// then was answered long ago, and must not run again
+#[tokio::test]
+async fn it_stays_done_after_the_session_was_lost() {
+    let profile = tempfile::tempdir().unwrap();
+    let left = json!({ "submissionId": "sub_7", "entryId": "msg_7", "requestId": "req-7", "text": "Pay the bill",
+        "kind": BOT_PERSON_INPUT_KIND, "createdAt": 700 });
+    let doc = saved(
+        vec![person("a", "sub_1", "One", 1), answer("1", 2)],
+        json!({ "status": "interrupted", "interruptedSubmission": "sub_7", "runningInput": left, "queued": [left] }),
+    );
+    assert!(import(profile.path(), &doc).unwrap().interrupted);
+    let session = session_file(profile.path());
+    let mark = session.with_file_name("session.sqlite.serve-import");
+    // A crash before the mark beside the session was written: the next opening writes it.
+    std::fs::remove_file(&mark).unwrap();
+    assert_eq!(import(profile.path(), &doc), None);
+    assert!(mark.exists());
+
+    for side in ["-wal", "-shm"] {
+        drop(std::fs::remove_file(session.with_file_name(format!("{BOT_SESSION_FILE}{side}"))));
+    }
+    std::fs::write(&session, "This is no database. ".repeat(500)).unwrap();
+    let models = Script::new(vec![say("Hello")]);
+    let service = open(profile.path(), &models);
+    let report = service.initialize().await.unwrap();
+    assert_eq!(report.interrupted_bots, Vec::<String>::new());
+    service.shutdown().await.unwrap();
+    drop(service);
+    // What the server does before each opening.
+    assert_eq!(import(profile.path(), &doc), None);
+    let service = open(profile.path(), &models);
+    assert_eq!(service.state(BOT).await.unwrap(), BotSessionState::Idle);
+    assert_eq!((entries(&service).await.iter().filter(|e| said(e) == "Pay the bill").count(), models.calls()), (0, 0));
+}
+
+/// rust-only: a turn that failed is still one, with why, what it wrote and the choice to send it again,
+/// although the list of endings has long dropped it
+#[tokio::test]
+async fn a_failed_reply_is_not_an_answer() {
+    let profile = tempfile::tempdir().unwrap();
+    let failed = |text: &str, at: i64| {
+        json!({ "id": "msg_f", "role": "assistant", "content": text, "stopReason": "error",
+            "errorMessage": "Overloaded", "createdAt": at })
+    };
+    let mut asked = person("a", "req-1", "Try", 1);
+    asked["requestId"] = json!("req-1");
+    let mut fire = person("b", "routine:r:1", "Digest", 3);
+    fire["requestId"] = json!("routine:r:1");
+    fire["kind"] = json!(BOT_ROUTINE_INPUT_KIND);
+    import(profile.path(), &saved(vec![asked, failed("Let me", 2), fire, failed("", 4)], json!({}))).unwrap();
+
+    let service = open(profile.path(), &Script::new(vec![say("Again")]));
+    let all = entries(&service).await;
+    let reply_of = &all[1].model[0];
+    assert_eq!((said(&all[1]).as_str(), &reply_of["stopReason"]), ("Let me", &json!("error")));
+    assert_eq!(reply_of["errorMessage"], "Overloaded");
+    let fire = service.submission_for_request(BOT, "routine:r:1").await.unwrap().unwrap();
+    let ended = reply(&service, BOT, &fire).await;
+    assert!(matches!(&ended, BotReplyOutcome::Failed { detail: Some(why), .. } if why == "Overloaded"), "{ended:?}");
+    // The person's own may be sent again, and the failed one is known as the one it replaces.
+    assert_eq!(service.submission_for_request(BOT, "req-1").await.unwrap(), None);
+    let sent = service.send(BOT, input("Try", "req-1")).await.unwrap();
+    assert_eq!(reply(&service, BOT, &sent.submission_id).await, completed("Again"));
+    let resent = service.conversation(BOT).await.unwrap().resent_entries().unwrap();
+    assert_eq!(resent.into_iter().collect::<Vec<_>>(), [all[0].id]);
+}
+
+/// rust-only: a turn cut off after its answer was saved only has to end: Resume asks no model again
+#[tokio::test]
+async fn a_turn_that_was_answered_is_not_answered_again() {
+    let profile = tempfile::tempdir().unwrap();
+    let running = json!({ "submissionId": "req-7", "entryId": "msg_7", "requestId": "req-7", "text": "Clean up",
+        "kind": BOT_PERSON_INPUT_KIND, "createdAt": 700 });
+    let doc = saved(
+        vec![],
+        json!({ "status": "running", "runningSubmission": "req-7", "runningInput": running,
+            "runningEntries": [
+                asks_for("call_1", "read_file", 710),
+                result_of("call_1", "read_file", "milk", 720),
+                answer("All clean", 730),
+                { "id": "n", "kind": BOT_NOTICE_ENTRY_KIND, "createdAt": 731, "data": {} },
+            ] }),
+    );
+    assert!(import(profile.path(), &doc).unwrap().interrupted);
+    let models = Script::new(vec![say("A second answer")]);
+    let service = open(profile.path(), &models);
+    service.initialize().await.unwrap();
+    service.resume(BOT).await.unwrap();
+    let id = service.submission_for_request(BOT, "req-7").await.unwrap().unwrap();
+    assert_eq!(reply(&service, BOT, &id).await, completed("All clean"));
+    assert_eq!(models.calls(), 0);
+}
+
 /// rust-only: a conversation the desktop or the npm CLI already has goes first and stays whole
 #[tokio::test]
 async fn it_follows_what_the_other_app_already_has() {

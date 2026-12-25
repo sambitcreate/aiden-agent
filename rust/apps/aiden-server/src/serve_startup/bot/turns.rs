@@ -14,6 +14,7 @@ use tokio::time::sleep;
 
 use super::super::*;
 use super::host::STOPPING;
+use super::phone::phone_view;
 use super::snapshot::name_of;
 
 /// How a turn that waits for the person refuses unattended messages.
@@ -158,22 +159,55 @@ impl CliBots {
     async fn send_and_wait(self: &Arc<Self>, bot_id: &str, input: BotSendInput) -> Result<Value, String> {
         let request_id = input.request_id.clone();
         let sent = self.accept(bot_id, input).await?;
-        self.answer(bot_id, &sent.submission_id, request_id.as_deref(), sent.deduped).await
+        self.answer(bot_id, &sent.submission_id, request_id.as_deref(), sent.deduped).await?
     }
 
+    /// Sends a phone's message. A turn that fails is part of the conversation, not of this request:
+    /// the phone finds it there with its Retry, and not why (aiden-remote-bot-session.ts:4032).
+    pub(in crate::serve_startup) async fn send_from_phone(
+        self: &Arc<Self>,
+        bot_id: &str,
+        text: &str,
+        key: &str,
+    ) -> Result<Value, String> {
+        let mut input = BotSendInput::new(text);
+        input.request_id = Some(key.to_owned());
+        let sent = self.accept(bot_id, input).await?;
+        let answer = self.answer(bot_id, &sent.submission_id, Some(key), sent.deduped).await?;
+        self.answer_for_phone(bot_id, key, answer).await
+    }
+
+    /// Goes on with an interrupted turn for a phone, whose failure is told the same way.
+    pub(in crate::serve_startup) async fn resume_from_phone(
+        self: &Arc<Self>,
+        bot_id: &str,
+        key: &str,
+    ) -> Result<Value, String> {
+        let answer = self.resume_and_answer(bot_id, Some(key)).await?;
+        self.answer_for_phone(bot_id, key, answer).await
+    }
+
+    async fn answer_for_phone(&self, bot_id: &str, key: &str, answer: Result<Value, String>) -> Result<Value, String> {
+        let mut answer = answer
+            .unwrap_or_else(|_| json!({ "status": "failed", "kind": "failed", "submissionId": key, "requestId": key }));
+        answer["session"] = phone_view(self.durable_session_snapshot(bot_id).await?);
+        Ok(answer)
+    }
+
+    /// Waits until the message was answered. The inner error is why its turn failed.
     async fn answer(
         self: &Arc<Self>,
         bot_id: &str,
         submission_id: &str,
         request_id: Option<&str>,
         deduped: bool,
-    ) -> Result<Value, String> {
+    ) -> Result<Result<Value, String>, String> {
         let (status, reply) = match self.settled(bot_id, submission_id).await? {
             TurnEnd::Completed { reply } => ("completed", Some(reply)),
             TurnEnd::Interrupted => ("interrupted", None),
             TurnEnd::Queued => ("queued", None),
             // The provider's own words, when there are any.
-            TurnEnd::Failed { error, detail, .. } => return Err(detail.unwrap_or(error)),
+            TurnEnd::Failed { error, detail, .. } => return Ok(Err(detail.unwrap_or(error))),
             TurnEnd::Dismissed => ("dismissed", None),
         };
         let session = self.durable_session_snapshot(bot_id).await.unwrap_or(Value::Null);
@@ -188,7 +222,7 @@ impl CliBots {
         if let Some(reply) = reply {
             answer["reply"] = json!(reply);
         }
-        Ok(answer)
+        Ok(Ok(answer))
     }
 
     /// Takes a message for `bot_id`. It is on disk when this returns, and the Bot answers it after the
@@ -197,14 +231,24 @@ impl CliBots {
         self.host.bind(self);
         self.durable_bot(bot_id)?;
         let request_id = input.request_id.clone();
+        let mut sent_again = false;
         if let Some(request_id) = request_id.as_deref()
             && let Some(submission_id) = self.bot_service.submission_for_request(bot_id, request_id).await?
         {
-            // It may wait since its turn could not start.
-            self.answer_queued(bot_id).await;
-            return Ok(Accepted { submission_id, deduped: true });
+            // A message whose turn failed may be sent again. A routine's fire runs once.
+            sent_again = run_id_of(Some(request_id)).is_none()
+                && matches!(self.ended(bot_id, &submission_id).await, Some(TurnEnd::Failed { .. }));
+            if !sent_again {
+                // It may wait since its turn could not start.
+                self.answer_queued(bot_id).await;
+                return Ok(Accepted { submission_id, deduped: true });
+            }
         }
         self.may_work(bot_id, run_id_of(request_id.as_deref()))?;
+        if let (true, Some(request_id)) = (sent_again, request_id.as_deref()) {
+            let conversation = self.bot_service.conversation(bot_id).await?;
+            let _ = conversation.release_failed_request(request_id).map_err(|error| error.to_string())?;
+        }
         self.answer_queued(bot_id).await;
         let sent = self.bot_service.try_send(bot_id, input).await.map_err(|failure| send_refusal(bot_id, failure))?;
         Ok(Accepted { submission_id: sent.submission_id, deduped: sent.deduped })
@@ -226,13 +270,17 @@ impl CliBots {
         let Ok(Some(submission_id)) = self.bot_service.submission_for_request(bot_id, request_id).await else {
             return false;
         };
-        let record = match (self.bot_service.conversation(bot_id).await, submission_id.parse()) {
-            (Ok(conversation), Ok(id)) => conversation.submission_by_id(id).ok().flatten(),
-            _ => None,
-        };
-        // Its answer may still come.
-        record.is_some_and(|record| !is_open(&record))
-            && self.outcome(bot_id, &submission_id).await == Ok(TurnEnd::Dismissed)
+        self.ended(bot_id, &submission_id).await == Some(TurnEnd::Dismissed)
+    }
+
+    /// How a message ended. None while its answer may still come.
+    async fn ended(&self, bot_id: &str, submission_id: &str) -> Option<TurnEnd> {
+        let conversation = self.bot_service.conversation(bot_id).await.ok()?;
+        let record = conversation.submission_by_id(submission_id.parse().ok()?).ok()??;
+        if is_open(&record) {
+            return None;
+        }
+        self.outcome(bot_id, submission_id).await.ok()
     }
 
     fn durable_bot(&self, bot_id: &str) -> Result<(), BotSendError> {
@@ -378,9 +426,23 @@ impl CliBots {
     /// Goes on with an interrupted turn as the same message: its attachments, and for a routine its
     /// approved reads, run limit and refusals. Waits for the answer.
     pub async fn resume_durable(self: &Arc<Self>, bot_id: &str, request_id: Option<&str>) -> Result<Value, String> {
+        self.resume_and_answer(bot_id, request_id).await?
+    }
+
+    /// The inner error is why the turn failed.
+    async fn resume_and_answer(
+        self: &Arc<Self>,
+        bot_id: &str,
+        request_id: Option<&str>,
+    ) -> Result<Result<Value, String>, String> {
         let Some(submission_id) = self.start_resume(bot_id, request_id).await? else {
             let session = self.durable_session_snapshot(bot_id).await?;
-            return Ok(json!({ "deduped": true, "status": "completed", "requestId": request_id, "session": session }));
+            return Ok(Ok(json!({
+                "deduped": true,
+                "status": "completed",
+                "requestId": request_id,
+                "session": session,
+            })));
         };
         self.answer(bot_id, &submission_id, request_id, false).await
     }

@@ -2,17 +2,20 @@
 //! into the Bot's `session.sqlite` once.
 //!
 //! One commit holds everything and the mark that it is done, so a crash leaves either all of it or
-//! none. The JSON file is only read. A turn it holds that never ended waits for Resume, as it did
+//! none. The mark also stands beside the session: a damaged session is moved aside for an empty one,
+//! which must not run the messages of that time again. The JSON file is only read. A turn it holds that never ended waits for Resume, as it did
 //! there; a message sent again under the id it had is still the same message.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use aiden_fs::{WriteAtomic, write_file_atomic};
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::commit::{Commit, EntryDraft};
 use super::docs::{live, read_doc_key, set_doc_key};
+use super::resend::give_up_id;
 use super::runs::Run;
 use super::tools::{CallPlace, ToolOutcome};
 use super::{ROOT, open_session, text, unreadable};
@@ -23,6 +26,8 @@ use crate::durable_harness::{
 
 /// In the session once its JSON conversation is in it.
 const IMPORTED_DOC: &str = "aiden.serve-session-import";
+/// Ends the name of the file beside the session that says the same.
+const IMPORTED_SUFFIX: &str = ".serve-import";
 /// The kind of a message saved before its sender was recorded. The outside-content guard counts it.
 const UNKNOWN_INPUT_KIND: &str = "aiden.unmarked-input";
 /// More than any conversation that file could still be rewritten with after each step.
@@ -40,6 +45,19 @@ pub struct ServeSessionImport {
     pub interrupted: bool,
 }
 
+fn imported_file(session_file: &Path) -> PathBuf {
+    let mut name = session_file.as_os_str().to_owned();
+    name.push(IMPORTED_SUFFIX);
+    name.into()
+}
+
+/// Say beside the session that its import is done. When that fails, the next opening does it: until
+/// then the mark in the session counts.
+fn note_imported(session_file: &Path, mark: &Value) {
+    let private = WriteAtomic { mode: Some(0o600), ..WriteAtomic::default() };
+    drop(write_file_atomic(&imported_file(session_file), mark.to_string().as_bytes(), private));
+}
+
 /// Bring the conversation at `json_file` into the session at `session_file`. `None` when there is no
 /// such file, it was brought over before, or the session has a turn of its own to finish: old messages
 /// between a tool call and its result would break that turn, so they wait for the next time the session
@@ -54,8 +72,15 @@ pub fn import_serve_session(session_file: &Path, json_file: &Path) -> Result<Opt
     if !found.is_file() || found.len() > MAX_FILE_BYTES {
         return Err(unreadable(what));
     }
+    if imported_file(session_file).exists() {
+        return Ok(None);
+    }
     let conn = open_session(session_file)?;
-    if read_doc_key(&conn, ROOT, "root", IMPORTED_DOC)?.is_some() || has_open_turn(&conn)? {
+    if let Some(mark) = read_doc_key(&conn, ROOT, "root", IMPORTED_DOC)? {
+        note_imported(session_file, &mark);
+        return Ok(None);
+    }
+    if has_open_turn(&conn)? {
         return Ok(None);
     }
     let raw = std::fs::read(json_file).map_err(|error| DurableError::Storage(error.to_string()))?;
@@ -68,8 +93,10 @@ pub fn import_serve_session(session_file: &Path, json_file: &Path) -> Result<Opt
     import.open_turn()?;
     import.waiting()?;
     let Import { mut commit, done, .. } = import;
-    set_doc_key(&mut commit, ROOT, "root", IMPORTED_DOC, &json!({ "version": 1, "imported": done }))?;
+    let mark = json!({ "version": 1, "imported": done });
+    set_doc_key(&mut commit, ROOT, "root", IMPORTED_DOC, &mark)?;
     commit.finish()?;
+    note_imported(session_file, &mark);
     Ok(Some(done))
 }
 
@@ -111,7 +138,13 @@ impl<'a> Import<'a> {
             let answer = self.steps(turn)?;
             let submission = first.get("submissionId").or_else(|| first.get("requestId")).and_then(Value::as_str);
             if let Some(id) = submission {
-                let ended = self.ending(id);
+                let ended = match self.ending(id) {
+                    // Its ending was kept for a while only, the failed reply for good.
+                    Ended::Answered => {
+                        turn.iter().rfind(|entry| has_role(entry)).and_then(failure_of).unwrap_or(Ended::Answered)
+                    }
+                    ended => ended,
+                };
                 let request_id = first.get("requestId").and_then(Value::as_str);
                 self.ended_input(first, request_id, entry, answer, &ended)?;
             }
@@ -128,7 +161,7 @@ impl<'a> Import<'a> {
             // Only a routine's fire counts after it failed with nothing done: a message may be sent again.
             if (id.starts_with("routine:") || ending.get("error").is_none()) && !self.is_known(id)? {
                 let ended = self.ending(id);
-                self.unanswered(Some(id), None, &ended)?;
+                self.unanswered(Some(id), None, &ended, false)?;
             }
         }
         Ok(())
@@ -174,9 +207,9 @@ impl<'a> Import<'a> {
             }
             // A failed message may be sent again under its id, except a routine's fire, which runs once.
             Ended::Failed { .. } if input["kind"] != BOT_ROUTINE_INPUT_KIND => {
-                self.unanswered(None, Some(entry), ended)
+                self.unanswered(known, Some(entry), ended, true)
             }
-            _ => self.unanswered(known, Some(entry), ended),
+            _ => self.unanswered(known, Some(entry), ended, false),
         }
     }
 
@@ -185,6 +218,7 @@ impl<'a> Import<'a> {
         request_id: Option<&str>,
         entry: Option<i64>,
         ended: &Ended<'_>,
+        again: bool,
     ) -> Result<(), DurableError> {
         let (reason, detail) = match ended {
             Ended::Failed { error, model_error: true } => ("model_error", Some(*error)),
@@ -199,7 +233,11 @@ impl<'a> Import<'a> {
         if let Some(entry) = entry {
             record.insert("entry".to_owned(), json!(entry));
         }
-        self.record(request_id, "unanswered", record)
+        if let Some(id) = request_id.filter(|_| again) {
+            record.insert("requestId".to_owned(), json!(id));
+            give_up_id(&mut record);
+        }
+        self.record(request_id.filter(|_| !again), "unanswered", record)
     }
 
     fn record(
@@ -232,7 +270,7 @@ impl<'a> Import<'a> {
                         .into_iter()
                         .filter(|(call, _)| !written[index..].iter().any(|later| answers(later, call)))
                         .collect();
-                    answer = calls_of(entry).is_empty().then_some(id);
+                    answer = (calls_of(entry).is_empty() && failure_of(entry).is_none()).then_some(id);
                     for (call, name) in unanswered {
                         self.append(&json!({
                             "role": "toolResult", "toolCallId": call, "toolName": name,
@@ -297,7 +335,9 @@ impl<'a> Import<'a> {
             let calls = calls_of(entry);
             self.commit.begin_request(ROOT, None)?;
             let message = pi_entry(entry).2.pop().unwrap_or_default();
-            let assistant = self.commit.save_answer(ROOT, message, &calls, false)?;
+            // Cut off between its answer and its end: Resume only ends it.
+            let answered = !cut_short(entry) && !written[index + 1..].iter().any(has_role);
+            let assistant = self.commit.save_answer(ROOT, message, &calls, answered)?;
             self.done.entries += 1;
             for (at, (call, name)) in calls.iter().enumerate() {
                 let place = CallPlace { assistant, index: at, call_id: call };
@@ -359,12 +399,28 @@ fn is_known(conn: &Connection, request_id: &str) -> Result<bool, DurableError> {
     .map_err(map_sqlite_err)
 }
 
+/// Whether an assistant entry is what was left of an answer, not one.
+fn cut_short(entry: &Value) -> bool {
+    matches!(text_of(entry, "stopReason"), Some("error" | "aborted"))
+}
+
+/// Why the turn failed whose last entry this is.
+fn failure_of(entry: &Value) -> Option<Ended<'_>> {
+    let error = text_of(entry, "errorMessage").unwrap_or("The reply failed.");
+    (text_of(entry, "stopReason") == Some("error")).then_some(Ended::Failed { error, model_error: false })
+}
+
 fn text_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
 fn is_input(entry: &Value) -> bool {
     text_of(entry, "role") == Some("user")
+}
+
+/// Whether the model reads this entry; a card or notice it does not.
+fn has_role(entry: &Value) -> bool {
+    text_of(entry, "role").is_some()
 }
 
 fn is_tool_result(entry: &Value) -> bool {
@@ -405,7 +461,16 @@ fn pi_entry(entry: &Value) -> (String, Option<Value>, Vec<Value>) {
         Some("assistant") => {
             let content = assistant_content(entry);
             let asks = content.iter().any(|block| block["type"] == "toolCall");
-            json!({ "role": "assistant", "content": content, "stopReason": if asks { "toolUse" } else { "stop" } })
+            let stop = match text_of(entry, "stopReason") {
+                Some(stop) if cut_short(entry) => stop,
+                _ if asks => "toolUse",
+                _ => "stop",
+            };
+            let mut message = json!({ "role": "assistant", "content": content, "stopReason": stop });
+            if let Some(error) = text_of(entry, "errorMessage") {
+                message["errorMessage"] = json!(error);
+            }
+            message
         }
         Some("tool" | "toolResult") => json!({
             "role": "toolResult",

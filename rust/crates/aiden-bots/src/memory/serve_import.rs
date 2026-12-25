@@ -2,7 +2,7 @@
 //! apps read (`MEMORY.md`, `main/services/bot-memory/files.ts:39`).
 //!
 //! It runs once per Bot. `memory.md` stays where it is, and what `MEMORY.md` already holds comes
-//! first. A run that was cut short adds only what is still missing.
+//! first, byte for byte: also an entry no Bot could save, which only the person may shorten. A run that was cut short adds only what is still missing.
 
 use std::io::Read;
 use std::path::{Component, Path};
@@ -12,10 +12,11 @@ use aiden_fs::{WriteAtomic, write_file_atomic};
 use serde_json::json;
 
 use super::files::{
-    RawMemoryFile, bot_memory_directory, bot_memory_file, read_memory_file, split_entries, validate_entries,
+    RawMemoryFile, bot_memory_directory, bot_memory_file, read_memory_file, serialize_entries, split_entries,
+    validate_entries,
 };
 use super::store::FileBotMemoryStore;
-use super::types::{BOT_MEMORY_LIMITS, BotMemoryError, BotMemoryTarget};
+use super::types::{BOT_MEMORY_ENTRY_DELIMITER, BOT_MEMORY_LIMITS, BotMemoryError, BotMemoryTarget};
 
 /// The file earlier versions wrote, in the Bot's folder.
 const SERVE_MEMORY_FILE: &str = "memory.md";
@@ -118,20 +119,25 @@ impl FileBotMemoryStore {
             let old = self.profile_dir().join("bots").join(bot_id).join(SERVE_MEMORY_FILE);
             let Some(content) = read_serve_memory(&old)? else { return Ok(None) };
             let held = match read_memory_file(&bot_memory_file(self.profile_dir(), bot_id, BotMemoryTarget::Memory)?) {
-                RawMemoryFile::Missing => Vec::new(),
-                RawMemoryFile::Ok { content, .. } => split_entries(&content),
+                RawMemoryFile::Missing => String::new(),
+                RawMemoryFile::Ok { content, .. } => content,
                 // The person erases it first (`edit`, `clear`).
                 RawMemoryFile::Unreadable { .. } => return Err(BotMemoryError::Unreadable),
             };
-            let before = validate_entries(&held).texts;
-            let notes = serve_memory_entries(&content);
-            let all = validate_entries(&before.iter().chain(&notes).cloned().collect::<Vec<_>>());
+            let mut entries = split_entries(&held);
+            let before = validate_entries(&entries);
+            let is_empty = entries.is_empty();
+            entries.extend(serve_memory_entries(&content));
+            let all = validate_entries(&entries);
+            let new = all.texts.get(before.texts.len()..).unwrap_or_default();
             let imported = ServeMemoryImport {
-                added: all.texts.len() - before.len(),
-                left_out: all.blocked_count + all.dropped_count,
+                added: new.len(),
+                left_out: (all.blocked_count + all.dropped_count) - (before.blocked_count + before.dropped_count),
             };
             if imported.added > 0 {
-                self.write_store(bot_id, BotMemoryTarget::Memory, &all.texts, None)?;
+                let mut memory = if is_empty { String::new() } else { held + BOT_MEMORY_ENTRY_DELIMITER };
+                memory.push_str(&serialize_entries(new));
+                self.write_content(bot_id, BotMemoryTarget::Memory, &memory, None)?;
             } else {
                 self.create_directory(bot_id)?;
             }
