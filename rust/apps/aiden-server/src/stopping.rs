@@ -17,15 +17,16 @@ use crate::daemon_turns::DaemonChats;
 use crate::serve_startup::{CliBots, CliRemote, CliScheduler, OutputSink};
 
 /// Background subagents get 3 s of this, then the replies are cut short and saved.
-const CHATS: Duration = Duration::from_secs(8);
+pub(crate) const CHATS: Duration = Duration::from_secs(8);
 const BOTS: Duration = Duration::from_secs(6);
-const REMOTE: Duration = Duration::from_secs(6);
+/// Remote waits for the chats, so that phones hear how their replies ended, and then saves the streams.
+const REMOTE: Duration = CHATS.saturating_add(Duration::from_millis(1_500));
 /// The runs get 5 s of this (`stopAndSettle`), then the connectors close.
 const SCHEDULER: Duration = Duration::from_secs(7);
 /// Commands a client already sent.
 const COMMANDS: Duration = Duration::from_millis(1_500);
 /// A stop that outlives every deadline above ends here, before `aiden serve stop` kills it.
-const CEILING: Duration = Duration::from_secs(13);
+const CEILING: Duration = Duration::from_secs(14);
 
 /// What serves turns while the server runs.
 pub(crate) struct Surfaces<'a> {
@@ -51,6 +52,21 @@ impl Surfaces<'_> {
             within("scheduled tasks", SCHEDULER, stderr, scheduler.stop_and_settle()),
         );
     }
+}
+
+/// The first part of Remote's stop, in the order of `stop` in packages/cli/src/remote.ts: outside
+/// apps can start nothing more, then `quiet` ends the phones' alerts and hints, then the replies end.
+/// `quiet` runs also when an app's connection does not close in time. Replies that do not end in
+/// time are named by whoever stops the chats themselves.
+pub(crate) async fn end_replies(
+    apps: impl Future<Output = ()>,
+    quiet: impl FnOnce(),
+    replies: impl Future<Output = ()>,
+) {
+    let deadline = tokio::time::Instant::now() + CHATS;
+    drop(tokio::time::timeout_at(deadline, apps).await);
+    quiet();
+    drop(tokio::time::timeout_at(deadline, replies).await);
 }
 
 /// Waits for the commands clients already sent.
@@ -133,6 +149,20 @@ mod tests {
         assert!(finished.load(Ordering::SeqCst));
         assert_eq!(started.elapsed(), CHATS);
         assert_eq!(*said.lock().unwrap(), "aiden: Stopping did not wait any longer for chats.\n");
+    }
+
+    /// Main's order in packages/cli/src/remote.ts:883-893; the deadline is this port's own.
+    #[tokio::test(start_paused = true)]
+    async fn phones_are_told_nothing_more_before_the_replies_end_even_if_an_app_does_not_close() {
+        let steps = Mutex::new(Vec::new());
+        let step = |name| steps.lock().unwrap().push(name);
+        end_replies(async { step("apps") }, || step("quiet"), async { step("replies") }).await;
+        assert_eq!(std::mem::take(&mut *steps.lock().unwrap()), ["apps", "quiet", "replies"]);
+
+        let started = tokio::time::Instant::now();
+        end_replies(std::future::pending(), || step("quiet"), std::future::pending()).await;
+        assert_eq!(*steps.lock().unwrap(), ["quiet"]);
+        assert_eq!(started.elapsed(), CHATS, "one limit for both");
     }
 
     #[test]

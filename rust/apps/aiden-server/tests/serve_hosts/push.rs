@@ -80,6 +80,17 @@ async fn a_registered_phone_hears_a_finished_run_until_it_is_revoked() {
     assert!(host.revoke_device(&phone.device.id).await.unwrap());
     finish_a_run(&client, &desktop.credential, "heard-by-other-1").await;
     assert_eq!(relay.next(1).await.len(), 1, "a revoked phone hears nothing");
+
+    // The stop cuts a reply short, and that is no news for a phone.
+    let cut_short = provider.enqueue_streamed_reply("Write a long story").unwrap();
+    cut_short.push("Once upon a time");
+    let chat = json!({ "workspaceId": WORKSPACE_ID, "providerId": LM_STUDIO_PROVIDER_ID, "modelId": E2E_MODEL_ID });
+    let chat = client.post(&format!("{API}/chats"), &desktop.credential, "chat-cut-short-01", &chat).await.json();
+    let turns = format!("{API}/chats/{}/turns", chat.get("id").and_then(Value::as_str).unwrap());
+    let story = json!({ "text": "Write a long story" });
+    assert_eq!(client.post(&turns, &desktop.credential, "turn-cut-short-01", &story).await.status, 202);
+    let asked = async || provider.requests().iter().any(|request| format!("{request:?}").contains("long story"));
+    wait_until("the reply begins", asked, |asked| *asked).await;
     host.stop().await;
     assert!(relay.next(0).await.is_empty(), "stopping sends nothing");
     assert_eq!(*relay.tokens.lock().unwrap(), [token, other_token]);

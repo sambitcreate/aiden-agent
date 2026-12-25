@@ -17,6 +17,7 @@ impl DesktopDevicesState {
             return None;
         }
         self.stop_feeds();
+        self.close_computer_screen();
         for (_, stream) in self.streams.drain() {
             stream.stop.store(true, Ordering::SeqCst);
         }

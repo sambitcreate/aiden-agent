@@ -1,5 +1,5 @@
-//! Manual-only pinned restore image downloader with Range resume, no redirects, stall detection,
-//! and SHA-256 verification (`main/services/bot-computers/restore-image-download.ts`).
+//! Manual-only pinned disk image downloader with Range resume, HTTPS-only redirects, stall
+//! detection, and SHA-256 verification (`main/services/bot-computers/restore-image-download.ts`).
 
 use async_trait::async_trait;
 use regex::Regex;
@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::bounded_process::CancelToken;
-use crate::release::{BOT_COMPUTER_BASE_DISK_RESERVE_BYTES, BOT_COMPUTER_RESTORE_IMAGE};
+use crate::release::{BOT_COMPUTER_LINUX_BASE_DISK_RESERVE_BYTES, BOT_COMPUTER_LINUX_IMAGE};
 use crate::shared::format_harness_bytes;
 use crate::types::{BotComputerError, BotComputerErrorCode};
 
@@ -30,11 +30,11 @@ pub struct RestoreImageSpec {
 impl Default for RestoreImageSpec {
     fn default() -> Self {
         Self {
-            version: BOT_COMPUTER_RESTORE_IMAGE.version.to_owned(),
-            build: BOT_COMPUTER_RESTORE_IMAGE.build.to_owned(),
-            url: BOT_COMPUTER_RESTORE_IMAGE.url.to_owned(),
-            bytes: BOT_COMPUTER_RESTORE_IMAGE.bytes,
-            sha256: BOT_COMPUTER_RESTORE_IMAGE.sha256.to_owned(),
+            version: BOT_COMPUTER_LINUX_IMAGE.version.to_owned(),
+            build: BOT_COMPUTER_LINUX_IMAGE.build.to_owned(),
+            url: BOT_COMPUTER_LINUX_IMAGE.url.to_owned(),
+            bytes: BOT_COMPUTER_LINUX_IMAGE.bytes,
+            sha256: BOT_COMPUTER_LINUX_IMAGE.sha256.to_owned(),
         }
     }
 }
@@ -76,7 +76,7 @@ pub trait RestoreImageFetcher: Send + Sync {
     ) -> Result<(), BotComputerError>;
 }
 
-/// Real transport: ureq with no redirects. A blocking thread reads the answer and hands each
+/// Real transport: ureq, following Debian's mirror redirects itself. A blocking thread reads the answer and hands each
 /// chunk over; the async side owns the file, the stall timer and Cancel, so Cancel takes effect at
 /// once even while the server is silent, and an abandoned read can never touch the file again.
 pub struct UreqRestoreImageFetcher {
@@ -102,11 +102,29 @@ fn download_cancelled() -> BotComputerError {
 }
 
 fn interrupted() -> BotComputerError {
-    download_failed("The macOS download was interrupted. Choose Set up to resume it.")
+    download_failed("The Debian Linux download was interrupted. Choose Set up to resume it.")
 }
 
 fn disk_write_failed() -> BotComputerError {
-    download_failed("Aiden couldn't write the macOS download to disk.")
+    download_failed("Aiden couldn't write the Debian Linux download to disk.")
+}
+
+const MAX_REDIRECTS: usize = 5;
+
+/// Where a redirect goes. Debian's official address answers with a mirror; it may only move to
+/// another HTTPS address, and only a few times. What arrives is still checked against the pin.
+fn next_address(current: &str, location: Option<&str>, followed: usize) -> Result<String, BotComputerError> {
+    let refused = |why: &str| download_failed(format!("The Debian Linux download redirected {why}"));
+    let location = location.ok_or_else(|| refused("without a destination."))?;
+    if followed >= MAX_REDIRECTS {
+        return Err(refused("too many times."));
+    }
+    let next = url::Url::parse(current).and_then(|base| base.join(location));
+    let next = next.map_err(|_| refused("to an invalid address."))?;
+    if next.scheme() != "https" {
+        return Err(refused("to an insecure address, so Aiden stopped it."));
+    }
+    Ok(next.into())
 }
 
 /// The blocking half: one request, then its body chunk by chunk until the receiver goes away.
@@ -117,7 +135,7 @@ fn read_answer(
     read_timeout: Duration,
     out: &tokio::sync::mpsc::Sender<Result<Received, BotComputerError>>,
 ) {
-    let config = ureq::Agent::config_builder()
+    let config = aiden_net_trust::agent_config_for(url)
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_connect(Some(connect_timeout))
@@ -126,17 +144,40 @@ fn read_answer(
         // itself is the receiver's. Never `timeout_recv_body`: that is a budget for the whole body.
         .timeout_per_read(Some(read_timeout))
         .build();
-    let mut request = ureq::Agent::new_with_config(config).get(url);
-    if have > 0 {
-        request = request.header("Range", &format!("bytes={have}-"));
-    }
-    let response = match request.call() {
-        Ok(response) => response,
-        Err(error) => {
-            let _ = out.blocking_send(Err(match error {
-                ureq::Error::Timeout(_) => download_failed("Apple's download server didn't answer. Try again later."),
-                _ => interrupted(),
-            }));
+    let agent = ureq::Agent::new_with_config(config);
+    let mut address = url.to_owned();
+    let mut followed = 0;
+    let response = loop {
+        let mut request = agent.get(&address);
+        if have > 0 {
+            request = request.header("Range", &format!("bytes={have}-"));
+        }
+        let response = match request.call() {
+            Ok(response) => response,
+            Err(error) => {
+                let _ = out.blocking_send(Err(match error {
+                    ureq::Error::Timeout(_) => {
+                        download_failed("Debian's download server didn't answer. Try again later.")
+                    }
+                    _ => interrupted(),
+                }));
+                return;
+            }
+        };
+        if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            break response;
+        }
+        let location = response.headers().get("location").and_then(|value| value.to_str().ok());
+        match next_address(&address, location, followed) {
+            Ok(next) => address = next,
+            Err(error) => {
+                let _ = out.blocking_send(Err(error));
+                return;
+            }
+        }
+        followed += 1;
+        // The person may have cancelled while the last answer was on its way.
+        if out.is_closed() {
             return;
         }
     };
@@ -216,7 +257,7 @@ impl RestoreImageFetcher for UreqRestoreImageFetcher {
             }
             416 => return Ok(()),
             200..=299 => 0,
-            _ => return Err(download_failed(format!("The macOS download failed (HTTP {status})."))),
+            _ => return Err(download_failed(format!("The Debian Linux download failed (HTTP {status})."))),
         };
         let mut open = std::fs::OpenOptions::new();
         open.create(true);
@@ -240,7 +281,7 @@ impl RestoreImageFetcher for UreqRestoreImageFetcher {
                 () = cancel.cancelled() => return Err(download_cancelled()),
                 message = rx.recv() => message,
                 () = tokio::time::sleep(self.stall_timeout) => {
-                    return Err(download_failed("The macOS download stalled. Choose Set up to resume it."));
+                    return Err(download_failed("The Debian Linux download stalled. Choose Set up to resume it."));
                 }
             };
             let chunk = match message {
@@ -252,7 +293,9 @@ impl RestoreImageFetcher for UreqRestoreImageFetcher {
             if received.saturating_add(chunk.len() as u64) > total_bytes {
                 drop(file);
                 let _ = std::fs::remove_file(partial_path);
-                return Err(download_failed("The macOS download was larger than expected, so Aiden stopped it."));
+                return Err(download_failed(
+                    "The Debian Linux download was larger than expected, so Aiden stopped it.",
+                ));
             }
             file.write_all(&chunk).map_err(|_| disk_write_failed())?;
             received += chunk.len() as u64;
@@ -263,7 +306,7 @@ impl RestoreImageFetcher for UreqRestoreImageFetcher {
         }
         on_received(received);
         if received < total_bytes {
-            return Err(download_failed("The macOS download ended early. Choose Set up to resume it."));
+            return Err(download_failed("The Debian Linux download ended early. Choose Set up to resume it."));
         }
         Ok(())
     }
@@ -288,7 +331,7 @@ impl RestoreImageDownloaderOptions {
             dir,
             image: RestoreImageSpec::default(),
             disk_probe,
-            reserve_bytes: BOT_COMPUTER_BASE_DISK_RESERVE_BYTES,
+            reserve_bytes: BOT_COMPUTER_LINUX_BASE_DISK_RESERVE_BYTES,
             connect_timeout: Duration::from_secs(30),
             stall_timeout: Duration::from_secs(60),
             progress_interval: Duration::from_millis(250),
@@ -315,7 +358,8 @@ pub struct RestoreImageDownloader {
     active: Arc<Mutex<Option<ActiveDownload>>>,
 }
 
-static BUILD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9]+$").expect("build regex"));
+static BUILD_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$").expect("build regex"));
 static CONTENT_RANGE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^bytes (\d+)-").expect("content-range regex"));
 
 fn size_of(path: &Path) -> u64 {
@@ -343,7 +387,7 @@ fn sha256_file(path: &Path, cancel: &CancelToken) -> Result<String, BotComputerE
     Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Hash off the async worker: the pinned image is about 20 GB, and Cancel and status must keep
+/// Hash off the async worker: the pinned image is over 3 GB, and Cancel and status must keep
 /// working while it is checked.
 async fn sha256_of(path: &Path, cancel: &CancelToken) -> Result<String, BotComputerError> {
     let path = path.to_path_buf();
@@ -355,10 +399,10 @@ async fn sha256_of(path: &Path, cancel: &CancelToken) -> Result<String, BotCompu
 
 impl RestoreImageDownloader {
     pub fn new(options: RestoreImageDownloaderOptions) -> Result<Self, String> {
-        if !BUILD_RE.is_match(&options.image.build) {
-            return Err("The restore image build is malformed.".to_owned());
+        if !BUILD_RE.is_match(&options.image.build) || options.image.build.contains("..") {
+            return Err("The disk image build is malformed.".to_owned());
         }
-        let final_path = options.dir.join(format!("UniversalMac_{}_Restore.ipsw", options.image.build));
+        let final_path = options.dir.join(format!("debian-{}.raw", options.image.build));
         let partial_path = PathBuf::from(format!("{}.part", final_path.display()));
         Ok(Self {
             image: options.image,
@@ -521,7 +565,7 @@ impl RestoreImageDownloader {
             let _ = std::fs::remove_file(&self.partial_path);
             return Err(BotComputerError::new(
                 BotComputerErrorCode::DownloadFailed,
-                "The macOS download didn't match Aiden's pinned copy, so it was deleted. Choose Set up to download it again.",
+                "The Debian Linux download didn't match Aiden's pinned copy, so it was deleted. Choose Set up to download it again.",
             ));
         }
         std::fs::rename(&self.partial_path, &self.final_path)
@@ -601,9 +645,9 @@ mod tests {
         RestoreImageDownloader::new(RestoreImageDownloaderOptions {
             dir: dir.join("restore-images"),
             image: RestoreImageSpec {
-                version: "26.6.2".to_owned(),
-                build: "25G83".to_owned(),
-                url: format!("http://127.0.0.1:{port}/UniversalMac_26.6.2_25G83_Restore.ipsw"),
+                version: "13".to_owned(),
+                build: "20261123-2671".to_owned(),
+                url: format!("http://127.0.0.1:{port}/debian-13-generic-arm64-20261123-2671.raw"),
                 bytes: body.len() as u64,
                 sha256: Sha256::digest(body).iter().map(|b| format!("{b:02x}")).collect(),
             },
@@ -619,6 +663,27 @@ mod tests {
 
     fn body(kib: u32) -> Vec<u8> {
         (0..kib * 1024).map(|i| (i * 7 % 251) as u8).collect()
+    }
+
+    /// Debian's address may send Aiden to a mirror, but never off HTTPS and never in circles.
+    #[test]
+    fn a_redirect_goes_to_another_https_address_a_few_times_at_most() {
+        let from = "https://cloud.debian.org/images/debian.raw";
+        let follow = |location, followed| next_address(from, location, followed);
+        let mirror = "https://mirror.debian.org/debian.raw";
+        assert_eq!(follow(Some(mirror), 0).unwrap(), mirror);
+        assert_eq!(follow(Some("/other/debian.raw"), 4).unwrap(), "https://cloud.debian.org/other/debian.raw");
+        for (location, followed, why) in [
+            (Some("http://insecure.mirror/debian.raw"), 0, "insecure address"),
+            (Some("file:///etc/passwd"), 0, "insecure address"),
+            (Some("https://"), 0, "invalid address"),
+            (Some(mirror), MAX_REDIRECTS, "too many times"),
+            (None, 0, "without a destination"),
+        ] {
+            let error = follow(location, followed).unwrap_err();
+            assert_eq!(error.code, BotComputerErrorCode::DownloadFailed);
+            assert!(error.message.contains(why), "{location:?}: {}", error.message);
+        }
     }
 
     /// A slow but steady download outlasts the stall timeout in total and still finishes:
@@ -649,7 +714,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let downloader = downloader(dir.path(), port, &body, Duration::from_millis(500));
         let error = downloader.download(None).await.unwrap_err();
-        assert_eq!(error.message, "The macOS download stalled. Choose Set up to resume it.");
+        assert_eq!(error.message, "The Debian Linux download stalled. Choose Set up to resume it.");
         assert_eq!(downloader.partial_bytes(), 2048);
     }
 

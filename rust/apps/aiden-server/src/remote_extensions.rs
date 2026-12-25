@@ -9,6 +9,7 @@ use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, EnvSnapshot, IdSource};
 use aiden_json::Object;
 use aiden_remote_crypto::RandomSource;
+use aiden_remote_host::HostResult;
 use aiden_remote_host::browser::{BrowserOptions, RemoteWorkspaceBrowserService};
 use aiden_remote_host::files::{AidenRemoteFileService, WorkspaceEnvironmentService, WorkspaceOwnerRegistry};
 use aiden_remote_host::git::{RemoteGitOptions, RemoteGitService};
@@ -16,9 +17,11 @@ use aiden_remote_host::handles::{HandleStore, SystemFilesystem};
 use aiden_remote_host::host_feed::{HostFeedOptions, HostFeedService, HostFeedState};
 use aiden_remote_host::host_runs::HostRunRegistry;
 use aiden_remote_host::inbox_hints::InboxHints;
-use aiden_remote_host::operations::contract::{IdempotencyLedger, LedgerOptions};
+use aiden_remote_host::operations::{OperationLedger, ProfileOperations};
 use aiden_remote_host::ports::WorkspaceManagementPort;
 use aiden_remote_host::state::StateRegistry;
+use aiden_remote_host::streams::journal::{DESKTOP_JOURNAL_FILE, StreamJournal};
+use aiden_remote_host::streams::{StreamOptions, StreamService};
 use aiden_remote_host::workspace_application::{
     ClosureHostFeedSource, GitProjectClone, PortableWorkspaceApplication, RegistryApprovedRoots, RemoteGitApplication,
     WorkspaceServiceReads,
@@ -41,6 +44,8 @@ pub struct ServerRemoteDeps {
     pub clock: Arc<dyn Clock>,
     /// Randomness.
     pub random: Arc<dyn RandomSource>,
+    /// Where every handled phone request is recorded.
+    pub operations: OperationLedger,
     /// The home directory (`createScratchWorkspaceDirectory` root).
     pub home: PathBuf,
     /// Electron's userData.
@@ -59,6 +64,20 @@ pub struct ServerRemoteDeps {
     pub push_sender: Arc<dyn PushSender>,
     /// The runs phones hear about.
     pub runs: Arc<HostRunRegistry>,
+}
+
+/// Reads what the last run of this profile saved for its phones: the requests it has handled, which
+/// every Remote service of the host shares, and the reply streams.
+pub(crate) async fn restore_phone_state(
+    options: &crate::host::HostOptions,
+    mut streams: StreamOptions,
+    registry: &StateRegistry,
+) -> HostResult<(OperationLedger, StreamService)> {
+    let operations =
+        ProfileOperations::desktop(&options.user_data, options.clock.clone(), options.random.clone()).open()?;
+    let journal = StreamJournal::new(DESKTOP_JOURNAL_FILE, &options.user_data);
+    streams.restore_from(journal, registry, &operations).await?;
+    Ok((operations, StreamService::new(streams)?))
 }
 
 /// The extensions, the live host feed, the phones' hint feed and their alerts.
@@ -169,29 +188,12 @@ pub fn build(deps: ServerRemoteDeps) -> Result<ServerRemote, String> {
         },
     ));
     let clone = Arc::new(GitProjectClone::new(deps.stores.clone(), deps.ids.clone(), deps.clock.clone(), deps.env));
-    let ledger = {
-        let random = Arc::clone(&deps.random);
-        let clock = Arc::clone(&deps.clock);
-        IdempotencyLedger::new(
-            None,
-            LedgerOptions::new(
-                Arc::new(move || clock.now_ms()),
-                Arc::new(move || {
-                    format!(
-                        "op_{}",
-                        random.bytes(24).map(|bytes| aiden_remote_host::util::b64url(&bytes)).unwrap_or_default()
-                    )
-                }),
-            ),
-        )
-        .map_err(|error| format!("failed to initialize workspace idempotency ledger: {error:?}"))?
-    };
     let service_options = WorkspaceServiceOptions {
         application: application.clone(),
         selection: Some(browser.clone()),
         clone: Some(clone),
-        idempotency: ledger,
-        persist_idempotency: None,
+        idempotency: deps.operations.ledger.clone(),
+        persist_idempotency: Some(Arc::clone(&deps.operations.persist)),
         approval_mode: Arc::new(|| aiden_approvals::approval_mode::ApprovalMode::Ask),
         // A remote create/remove also refreshes the cached Git summaries.
         notify_changed: Some({
@@ -243,24 +245,8 @@ pub fn build(deps: ServerRemoteDeps) -> Result<ServerRemote, String> {
                     .collect())
             })
         },
-        idempotency: {
-            let random = Arc::clone(&deps.random);
-            let clock = Arc::clone(&deps.clock);
-            IdempotencyLedger::new(
-                None,
-                LedgerOptions::new(
-                    Arc::new(move || clock.now_ms()),
-                    Arc::new(move || {
-                        format!(
-                            "op_{}",
-                            random.bytes(24).map(|bytes| aiden_remote_host::util::b64url(&bytes)).unwrap_or_default()
-                        )
-                    }),
-                ),
-            )
-            .map_err(|error| format!("failed to initialize Git idempotency ledger: {error:?}"))?
-        },
-        persist_idempotency: None,
+        idempotency: deps.operations.ledger.clone(),
+        persist_idempotency: Some(Arc::clone(&deps.operations.persist)),
         now: Arc::clone(&deps.now),
         on_pushed: None,
     }));

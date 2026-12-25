@@ -1,5 +1,5 @@
 //! port-of: main/services/bot-computers/viewer-main.test.ts
-//! Parity tests for the viewer coordinator: grants, proxy, sessions sharing and the base view.
+//! Parity tests for the viewer coordinator: grants, proxy, sessions and shared computers.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::let_underscore_must_use, clippy::type_complexity)]
 
@@ -18,6 +18,7 @@ use aiden_bot_computers::viewer_main::{
     BotComputerViewer, BotComputerViewerDependencies, ViewerHostPort, ViewerSessionsPort,
 };
 use async_trait::async_trait;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -147,7 +148,6 @@ struct Setup {
     touches: Arc<Mutex<Vec<String>>>,
     screens: Arc<Mutex<Vec<String>>>,
     listeners: Arc<Mutex<Vec<Arc<dyn Fn(Option<&str>) + Send + Sync>>>>,
-    opens: Arc<AtomicUsize>,
 }
 
 impl Setup {
@@ -249,12 +249,17 @@ fn setup() -> Setup {
     let state = Arc::new(Mutex::new(Some(BotComputerStatus {
         bot_id: BOT.to_owned(),
         vm_name: VM.to_owned(),
+        computer_id: VM.to_owned(),
+        computer_name: "Ada's computer".to_owned(),
+        shared: false,
         state: BotComputerRunState::Stopped,
-        base_build: "25G83".to_owned(),
+        base_build: "20261123-2671".to_owned(),
         outdated: false,
         last_used_at: None,
         controller: BotComputerController::Bot,
         activity: None,
+        active_bot_id: None,
+        queue_position: None,
     })));
     let starts = Arc::new(Mutex::new(Vec::new()));
     let touches = Arc::new(Mutex::new(Vec::new()));
@@ -275,18 +280,16 @@ fn setup() -> Setup {
         screen_gate: Arc::new(AtomicBool::new(true)),
         screens: Arc::clone(&screens),
     });
-    let opens = Arc::new(AtomicUsize::new(0));
     let viewer = Arc::new(BotComputerViewer::new(BotComputerViewerDependencies {
         host: host.clone(),
         sessions: host,
         control: Arc::new(BotComputerControlRegistry::new()),
-        base_screen: Some(Arc::new(FakeScreenFactory { opens: Arc::clone(&opens) })),
         bot_name: Some(Arc::new(AdaName)),
         allowed_origins: vec!["file://".to_owned()],
         log: None,
     }));
     let _ = &connection;
-    Setup { viewer, state, starts, touches, screens, listeners, opens }
+    Setup { viewer, state, starts, touches, screens, listeners }
 }
 
 fn stream_url(grant: &aiden_bot_computers::shared::BotComputerViewerGrant) -> String {
@@ -435,7 +438,7 @@ async fn closing_the_viewer_stops_its_proxy_and_later_grants_are_refused() {
     assert!(TcpStream::connect(&addr).await.is_err());
     let err = context.viewer.grant(BOT, true, None).await.unwrap_err();
     assert!(err.message.contains("quitting"), "message: {}", err.message);
-    let _ = (&context.touches, &context.opens);
+    let _ = &context.touches;
 }
 
 /// ts: as main wires them, the Bot's screen and the viewer share one VNC connection per run, and a new run opens a new one
@@ -446,12 +449,17 @@ async fn as_main_wires_them_the_bots_screen_and_the_viewer_share_one_vnc_connect
     let state = Arc::new(Mutex::new(Some(BotComputerStatus {
         bot_id: BOT.to_owned(),
         vm_name: VM.to_owned(),
+        computer_id: VM.to_owned(),
+        computer_name: "Ada's computer".to_owned(),
+        shared: false,
         state: BotComputerRunState::Stopped,
-        base_build: "25G83".to_owned(),
+        base_build: "20261123-2671".to_owned(),
         outdated: false,
         last_used_at: None,
         controller: BotComputerController::Bot,
         activity: None,
+        active_bot_id: None,
+        queue_position: None,
     })));
     let listeners: Arc<Mutex<Vec<Arc<dyn Fn(Option<&str>) + Send + Sync>>>> = Arc::new(Mutex::new(Vec::new()));
     let connection = Arc::new(Mutex::new(BotComputerConnection {
@@ -477,7 +485,6 @@ async fn as_main_wires_them_the_bots_screen_and_the_viewer_share_one_vnc_connect
         host: host.clone(),
         sessions: Arc::new(sessions.clone()),
         control: Arc::new(control),
-        base_screen: None,
         bot_name: Some(Arc::new(AdaName)),
         allowed_origins: vec!["file://".to_owned()],
         log: None,
@@ -532,12 +539,17 @@ async fn a_computer_that_stopped_after_a_status_read_said_it_was_running_is_neve
     let state = Arc::new(Mutex::new(Some(BotComputerStatus {
         bot_id: BOT.to_owned(),
         vm_name: VM.to_owned(),
+        computer_id: VM.to_owned(),
+        computer_name: "Ada's computer".to_owned(),
+        shared: false,
         state: BotComputerRunState::Running,
-        base_build: "25G83".to_owned(),
+        base_build: "20261123-2671".to_owned(),
         outdated: false,
         last_used_at: None,
         controller: BotComputerController::Bot,
         activity: None,
+        active_bot_id: None,
+        queue_position: None,
     })));
     let starts = Arc::new(Mutex::new(Vec::new()));
     let host = Arc::new(FakeHost {
@@ -558,7 +570,6 @@ async fn a_computer_that_stopped_after_a_status_read_said_it_was_running_is_neve
         host: host.clone(),
         sessions: host,
         control: Arc::new(BotComputerControlRegistry::new()),
-        base_screen: None,
         bot_name: Some(Arc::new(AdaName)),
         allowed_origins: vec!["file://".to_owned()],
         log: None,
@@ -570,16 +581,37 @@ async fn a_computer_that_stopped_after_a_status_read_said_it_was_running_is_neve
     viewer.close().await;
 }
 
-struct BaseHost {
-    waiting: Arc<Mutex<Option<BotComputerConnection>>>,
-    listeners: Arc<Mutex<Vec<Arc<dyn Fn(Option<&str>) + Send + Sync>>>>,
-    started: Arc<AtomicBool>,
+const SHARED_VM: &str = "aiden-vm-shared";
+
+fn shared_computer(bot_id: &str) -> BotComputerStatus {
+    BotComputerStatus {
+        bot_id: bot_id.to_owned(),
+        vm_name: SHARED_VM.to_owned(),
+        computer_id: "shared".to_owned(),
+        computer_name: "Shared computer".to_owned(),
+        shared: true,
+        state: BotComputerRunState::Running,
+        base_build: "20261123-2671".to_owned(),
+        outdated: false,
+        last_used_at: None,
+        controller: BotComputerController::Bot,
+        activity: None,
+        active_bot_id: None,
+        queue_position: None,
+    }
+}
+
+/// Several Bots on one running computer, which has one screen.
+struct SharedHost {
+    assigned: Arc<Mutex<BTreeSet<String>>>,
+    listeners: Mutex<Vec<Arc<dyn Fn(Option<&str>) + Send + Sync>>>,
+    screen: Arc<FakeLiveScreen>,
 }
 
 #[async_trait]
-impl ViewerHostPort for BaseHost {
-    async fn computer(&self, _bot_id: &str) -> Option<BotComputerStatus> {
-        None
+impl ViewerHostPort for SharedHost {
+    async fn computer(&self, bot_id: &str) -> Option<BotComputerStatus> {
+        self.assigned.lock().unwrap().contains(bot_id).then(|| shared_computer(bot_id))
     }
     async fn ensure_running(
         &self,
@@ -587,113 +619,99 @@ impl ViewerHostPort for BaseHost {
         _reason: BotComputerStartReason,
         _cancel: Option<CancelToken>,
     ) -> Result<BotComputerConnection, BotComputerError> {
-        self.started.store(true, Ordering::SeqCst);
-        Err(BotComputerError::new(BotComputerErrorCode::Cancelled, "no"))
+        unreachable!("nobody asked to start it");
     }
-    fn touch(&self, _bot_id: &str) {
-        self.started.store(true, Ordering::SeqCst);
-    }
+    fn touch(&self, _bot_id: &str) {}
     fn on_change(&self, listener: Arc<dyn Fn(Option<&str>) + Send + Sync>) -> Box<dyn FnOnce() + Send> {
         self.listeners.lock().unwrap().push(listener);
         Box::new(|| {})
     }
-    fn base_view(&self) -> Option<BotComputerConnection> {
-        self.waiting.lock().unwrap().clone()
-    }
 }
 
 #[async_trait]
-impl ViewerSessionsPort for BaseHost {
+impl ViewerSessionsPort for SharedHost {
     async fn running_screen(
         &self,
         _bot_id: &str,
         _cancel: Option<CancelToken>,
     ) -> Result<Arc<dyn BotComputerScreen>, BotComputerError> {
-        panic!("the base is not a Bot's computer");
+        Ok(Arc::clone(&self.screen) as Arc<dyn BotComputerScreen>)
     }
 }
 
-struct PanicHost;
+struct TwoNames;
 #[async_trait]
-impl ViewerHostPort for PanicHost {
-    async fn computer(&self, _bot_id: &str) -> Option<BotComputerStatus> {
-        None
-    }
-    async fn ensure_running(
-        &self,
-        _bot_id: &str,
-        _reason: BotComputerStartReason,
-        _cancel: Option<CancelToken>,
-    ) -> Result<BotComputerConnection, BotComputerError> {
-        unreachable!("the base view never starts a Bot's computer");
-    }
-    fn touch(&self, _bot_id: &str) {
-        unreachable!("the base has no idle timer to restart");
-    }
-    fn on_change(&self, _listener: Arc<dyn Fn(Option<&str>) + Send + Sync>) -> Box<dyn FnOnce() + Send> {
-        Box::new(|| {})
+impl aiden_bot_computers::host::BotNameProvider for TwoNames {
+    async fn bot_name(&self, bot_id: &str) -> Result<String, String> {
+        Ok(if bot_id == BOT { "Ada" } else { "Ben" }.to_owned())
     }
 }
 
-#[async_trait]
-impl ViewerSessionsPort for PanicHost {
-    async fn running_screen(
-        &self,
-        _bot_id: &str,
-        _cancel: Option<CancelToken>,
-    ) -> Result<Arc<dyn BotComputerScreen>, BotComputerError> {
-        unreachable!("the base is not a Bot's computer");
+/// Whether the other side has ended this stream (frames still in flight are read and dropped).
+async fn stream_ended(stream: &mut TcpStream) -> bool {
+    let mut chunk = [0u8; 4096];
+    loop {
+        match tokio::time::timeout(Duration::from_millis(100), stream.read(&mut chunk)).await {
+            Err(_) => return false,
+            Ok(Ok(0) | Err(_)) => return true,
+            Ok(Ok(_)) => {}
+        }
     }
 }
 
-/// ts: Settings sees the base computer only while setup waits for the person, and its view ends with that step
+/// main: two Bots viewing one shared VM keep both streams alive without ping-ponging, and unassigning one keeps the other live
 #[tokio::test]
-async fn settings_sees_the_base_computer_only_while_setup_waits_for_the_person_and_its_view_ends_with_that_step() {
-    let waiting = Arc::new(Mutex::new(None::<BotComputerConnection>));
-    let listeners: Arc<Mutex<Vec<Arc<dyn Fn(Option<&str>) + Send + Sync>>>> = Arc::new(Mutex::new(Vec::new()));
-    let started = Arc::new(AtomicBool::new(false));
-    let host = Arc::new(BaseHost {
-        waiting: Arc::clone(&waiting),
-        listeners: Arc::clone(&listeners),
-        started: Arc::clone(&started),
+async fn two_bots_viewing_one_shared_computer_keep_both_streams_and_taking_one_off_keeps_the_other() {
+    const BEN: &str = "bot-ben";
+    let assigned = Arc::new(Mutex::new(BTreeSet::from([BOT.to_owned(), BEN.to_owned()])));
+    let host = Arc::new(SharedHost {
+        assigned: Arc::clone(&assigned),
+        listeners: Mutex::new(Vec::new()),
+        screen: FakeLiveScreen::new(32, 24),
     });
-    let opens = Arc::new(AtomicUsize::new(0));
+    let control = BotComputerControlRegistry::new();
+    let (scope_of, bots_of) = (Arc::clone(&assigned), Arc::clone(&assigned));
+    control.set_scope_resolver(
+        move |bot_id: &str| {
+            if scope_of.lock().unwrap().contains(bot_id) { "shared".to_owned() } else { bot_id.to_owned() }
+        },
+        move |scope: &str| {
+            if scope == "shared" { bots_of.lock().unwrap().iter().cloned().collect() } else { Vec::new() }
+        },
+    );
     let viewer = Arc::new(BotComputerViewer::new(BotComputerViewerDependencies {
-        host,
-        sessions: Arc::new(PanicHost),
-        control: Arc::new(BotComputerControlRegistry::new()),
-        base_screen: Some(Arc::new(FakeScreenFactory { opens })),
-        bot_name: Some(Arc::new(AdaName)),
+        host: host.clone(),
+        sessions: host.clone(),
+        control: Arc::new(control),
+        bot_name: Some(Arc::new(TwoNames)),
         allowed_origins: vec!["file://".to_owned()],
         log: None,
     }));
-    let err = viewer.grant_base().await.unwrap_err();
-    assert!(err.message.contains("isn't waiting for you"), "message: {}", err.message);
-    *waiting.lock().unwrap() = Some(BotComputerConnection {
-        vm_name: "aiden-base".to_owned(),
-        ip: "192.168.64.9".to_owned(),
-        vnc: BotComputerVncEndpoint { host: "127.0.0.1".to_owned(), port: 5900, password: "base-pass".to_owned() },
-        ssh: BotComputerSshEndpoint { host: "192.168.64.9".to_owned(), user: "lume".to_owned() },
-    });
-    let lent = viewer.grant_base().await.unwrap();
-    assert_eq!(lent.device_id, "aiden-base");
-    let (status, body, stream) = http_get(&stream_url(&lent)).await;
+    let ada = viewer.grant(BOT, false, None).await.unwrap();
+    let (status, body, stream) = http_get(&stream_url(&ada)).await;
     assert_eq!(status, 200);
-    let (body, mut stream) = stream_has_frame(stream, body).await;
+    let (body, mut ada_stream) = stream_has_frame(stream, body).await;
     assert!(String::from_utf8_lossy(&body).contains("--frame\r\nContent-Type: image/jpeg"));
 
-    // The grants are in (or skipped): the view closes and isn't lent again.
-    *waiting.lock().unwrap() = None;
-    let listeners_now = listeners.lock().unwrap().clone();
-    for listener in listeners_now {
-        listener(None);
+    // Opening Ben's view of the same computer leaves Ada's alone.
+    let ben = viewer.grant(BEN, false, None).await.unwrap();
+    let (status, body, stream) = http_get(&stream_url(&ben)).await;
+    assert_eq!(status, 200);
+    let (body, _ben_stream) = stream_has_frame(stream, body).await;
+    assert!(String::from_utf8_lossy(&body).contains("--frame\r\nContent-Type: image/jpeg"));
+    assert!(!stream_ended(&mut ada_stream).await, "Ben's grant keeps Ada's stream open");
+    assert_eq!(viewer.viewers(BOT), 2);
+    assert_eq!(viewer.viewers(BEN), 2);
+
+    // So does moving Ben to another computer.
+    assigned.lock().unwrap().remove(BEN);
+    let listeners = host.listeners.lock().unwrap().clone();
+    for listener in listeners {
+        listener(Some(BEN));
     }
-    wait_until("base stream ends", || viewer.viewers("#base-computer") == 0).await;
-    let err = viewer.grant_base().await.unwrap_err();
-    assert!(err.message.contains("isn't waiting for you"), "message: {}", err.message);
+    assert!(!stream_ended(&mut ada_stream).await, "Ada still sees the shared computer");
     viewer.close().await;
-    let _ = stream.shutdown().await;
-    assert!(!started.load(Ordering::SeqCst));
+    assert!(stream_ended(&mut ada_stream).await, "closing the viewer ends it");
 }
 
 /// Sends `head` to the proxy as written and returns the answer's head.

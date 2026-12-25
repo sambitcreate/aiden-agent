@@ -15,6 +15,7 @@ mod prompt;
 mod push;
 #[path = "../../../../crates/aiden-remote-server/tests/parity/push/relay.rs"]
 mod push_relay;
+mod remote_restart;
 mod remote_service;
 mod revocation;
 mod startup_reaping;

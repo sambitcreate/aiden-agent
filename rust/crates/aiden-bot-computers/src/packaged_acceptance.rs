@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::LazyLock;
 
-use crate::types::{BOT_COMPUTER_SHELL_TOOL_NAME, BOT_COMPUTER_TOOL_NAME};
+use crate::types::{BOT_COMPUTER_LINUX_SHELL_USER, BOT_COMPUTER_SHELL_TOOL_NAME, BOT_COMPUTER_TOOL_NAME};
 
 static NONCE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]{4,64}$").expect("nonce regex"));
 
@@ -14,7 +14,26 @@ pub fn acceptance_shell_command(nonce: &str) -> Result<String, String> {
     if !NONCE_RE.is_match(nonce) {
         return Err("Acceptance nonce contains unsafe characters.".to_owned());
     }
-    Ok(format!("printf '%s' '{nonce}' > ~/Shared/aiden-acceptance-{nonce}.txt && echo ok"))
+    let file = format!("\"$HOME/Shared/aiden-acceptance-{nonce}.txt\"");
+    Ok(format!("printf '%s\\n' '{nonce}' > {file} && printf 'user:%s\\n' \"$(id -un)\" && uname -sm && cat {file}"))
+}
+
+/// What the shell step must have printed: the Bots' own user, a Linux guest, and the file it wrote.
+fn check_shell_output(output: &str, nonce: &str) -> Result<(), String> {
+    let lines: Vec<&str> = output.lines().map(str::trim).collect();
+    let user = lines.iter().find_map(|line| line.strip_prefix("user:"));
+    if user != Some(BOT_COMPUTER_LINUX_SHELL_USER) {
+        let user = user.unwrap_or("an unknown user");
+        return Err(format!("computer_shell ran as {user} instead of {BOT_COMPUTER_LINUX_SHELL_USER}."));
+    }
+    let is_linux = |line: &&str| matches!(line.split_whitespace().collect::<Vec<_>>()[..], ["Linux", _]);
+    if !lines.iter().any(is_linux) {
+        return Err("computer_shell did not print the Linux guest architecture.".to_owned());
+    }
+    if !lines.contains(&nonce) {
+        return Err("computer_shell did not print the shared file it wrote.".to_owned());
+    }
+    Ok(())
 }
 
 /// Seeded loopback provider config for packaged acceptance.
@@ -127,6 +146,11 @@ impl AcceptanceScript {
                 json!({ "tool": BOT_COMPUTER_SHELL_TOOL_NAME, "params": { "command": cmd } })
             }
             _ => {
+                if self.step == 4 {
+                    let output = last_tool_result.and_then(|result| result.get("text")).and_then(Value::as_str);
+                    check_shell_output(output.unwrap_or_default(), &self.nonce)?;
+                    self.step = 5;
+                }
                 json!({ "type": "done", "text": format!("Acceptance complete ({})", self.nonce) })
             }
         };
@@ -141,7 +165,7 @@ impl AcceptanceScript {
         let expected = shared_dir.join(format!("aiden-acceptance-{}.txt", self.nonce));
         let got = std::fs::read_to_string(&expected)
             .map_err(|_| format!("Shared file {} never reached the Computer folder.", expected.display()))?;
-        if got != self.nonce {
+        if got.trim_end() != self.nonce {
             return Err("Shared file content mismatch.".to_owned());
         }
         Ok(())
