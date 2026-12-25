@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use aiden_core::EnvSnapshot;
+use aiden_fake_provider::{E2E_MODEL_ID, LM_STUDIO_PROVIDER_ID};
 use aiden_json::{Value, json};
 use aiden_remote_host::state::DeviceType;
 use aiden_remote_proto::Capability;
@@ -50,7 +51,12 @@ struct Project {
 
 impl Project {
     fn new() -> Self {
-        let serve = ServeFixture::new(None);
+        Self::answered_by(None)
+    }
+
+    /// A project whose chats are answered by the model provider at `provider`.
+    fn answered_by(provider: Option<&str>) -> Self {
+        let serve = ServeFixture::new(provider);
         let (folder, origin) = (serve.workspace.clone(), serve.root.path().join("origin.git"));
         git(serve.root.path(), &["init", "--bare", "--initial-branch=main", "origin.git"]);
         git(&folder, &["init", "--initial-branch=main"]);
@@ -120,6 +126,17 @@ impl Serving {
         let (status, value) = self.send(phone, "POST", path, &[], Some(body)).await;
         assert_eq!(status, 200, "{path}: {}", aiden_json::to_string(&value));
         value
+    }
+
+    /// A new chat in workspace `id` that is answering `prompt`; its run's stream.
+    async fn answering(&self, phone: &Phone, id: &str, key: &str, prompt: &str) -> String {
+        let chat = json!({ "workspaceId": id, "providerId": LM_STUDIO_PROVIDER_ID, "modelId": E2E_MODEL_ID });
+        let (status, chat) = self.change(phone, "/chats", &format!("chat-{key}"), &chat).await;
+        assert_eq!(status, 201, "{}", aiden_json::to_string(&chat));
+        let turns = format!("/chats/{}/turns", text(&chat, &["id"]));
+        let (status, turn) = self.change(phone, &turns, &format!("turn-{key}"), &json!({ "text": prompt })).await;
+        assert_eq!(status, 202, "{}", aiden_json::to_string(&turn));
+        text(&turn, &["streamId"]).to_owned()
     }
 
     /// `aiden workspace …`, over the running server's control socket.

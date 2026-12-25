@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use aiden_json::{Value, json};
 use aiden_remote_proto::Capability;
 
+use super::changes::asked;
 use super::{Phone, Project, Serving, confirmed, git, refused, route, text};
-use crate::support::{HOST_ANALYTICS_LOCK, WORKSPACE_ID};
+use crate::support::{HOST_ANALYTICS_LOCK, WORKSPACE_ID, fake_provider};
 
 /// The folder of workspace `id`, from the server's own records: a phone never learns it.
 fn folder_of(project: &Project, id: &str) -> Option<PathBuf> {
@@ -141,5 +142,29 @@ async fn a_managed_worktree_needs_the_right_the_confirmation_and_the_checkout_ai
     assert_ne!(status, 202);
     assert_eq!(std::fs::read_to_string(folder.join("private.txt")).unwrap(), "private\n");
     assert!(folder_of(&project, &id).is_some());
+    serving.host.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_worktrees_reply_stops_before_its_folder_goes() {
+    let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
+    let provider = fake_provider();
+    let project = Project::answered_by(Some(&provider.base_url()));
+    let serving = project.start().await;
+    let phone = serving.pair("Phone", None).await;
+    let (status, made) = create(&serving, &phone, "make-worktree-000001", "try-it").await;
+    assert_eq!(status, 202, "{}", aiden_json::to_string(&made));
+    let id = text(&made, &["result", "workspaceId"]).to_owned();
+    let folder = folder_of(&project, &id).unwrap();
+    provider.enqueue_streamed_reply("Tell a story").unwrap().push("Once");
+    let stream = serving.answering(&phone, &id, "story-000000000001", "Tell a story").await;
+    asked(&provider, &["Tell a story"]).await;
+
+    let revision = text(&serving.listed(&phone, &id).await.unwrap(), &["revision"]).to_owned();
+    let (status, removed) = remove(&serving, &phone, &id, "drop-worktree-000001", &revision).await;
+    assert_eq!(status, 202, "{}", aiden_json::to_string(&removed));
+    assert!(!folder.exists());
+    let ended = serving.get(&phone, &format!("/streams/{stream}")).await;
+    assert!(!["queued", "running"].contains(&text(&ended, &["state"])), "{}", aiden_json::to_string(&ended));
     serving.host.stop().await;
 }

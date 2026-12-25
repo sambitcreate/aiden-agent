@@ -6,10 +6,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use aiden_core::EnvSnapshot;
+use aiden_fake_provider::{E2E_MODEL_ID, LM_STUDIO_PROVIDER_ID};
 use aiden_json::{Value, json};
+use aiden_remote_host::state::DeviceType;
+use aiden_remote_proto::Capability;
 
 use super::{Phone, Project, Serving, confirmed, git, refused, route, text};
-use crate::support::{HOST_ANALYTICS_LOCK, WORKSPACE_ID, wait_until, write_json};
+use crate::support::{HOST_ANALYTICS_LOCK, WORKSPACE_ID, fake_provider, issue_input, wait_until, write_json};
 
 /// How long a stopped push may take to answer: far less than its remote holds it.
 const SOON: Duration = Duration::from_secs(15);
@@ -130,6 +133,63 @@ async fn a_stopping_server_stops_a_running_push() {
     assert_eq!(git(&project.origin, &["rev-parse", "main"]), before);
 }
 
+/// Waits until the model at `provider` was asked every one of `prompts`.
+pub(super) async fn asked(provider: &aiden_fake_provider::FakeProvider, prompts: &[&str]) {
+    let all = || async {
+        let requests: Vec<String> = provider.requests().iter().map(|request| format!("{request:?}")).collect();
+        prompts.iter().all(|prompt| requests.iter().any(|request| request.contains(prompt)))
+    };
+    wait_until("the model to be asked", all, |all| *all).await;
+}
+
+/// `workspace-application.ts`: replies and scheduled tasks stop before the access is gone, and the
+/// tasks run again once it is back.
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_a_workspace_stops_its_reply_and_its_task_first() {
+    let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
+    let provider = fake_provider();
+    let project = Project::answered_by(Some(&provider.base_url()));
+    let serving = project.start().await;
+    let phone = serving.pair("Phone", None).await;
+    // Unattended work asks for full access.
+    serving.workspace(&project, &["access", WORKSPACE_ID, "full"]).await.unwrap();
+    for prompt in ["Tell a story", "Sum up the day"] {
+        provider.enqueue_streamed_reply(prompt).unwrap().push("One");
+    }
+    let stream = serving.answering(&phone, WORKSPACE_ID, "story-000000000001", "Tell a story").await;
+    let task = json!({
+        "name": "Summary", "schedule": "0 8 1 1 *", "timezone": "UTC", "mode": "llm", "permission": "read-only",
+        "prompt": "Sum up the day", "workspaceId": WORKSPACE_ID, "providerId": LM_STUDIO_PROVIDER_ID,
+        "modelId": E2E_MODEL_ID, "confirmedForeground": true,
+    });
+    let (status, task) = serving.change(&phone, "/scheduled-tasks", "task-000000000000001", &task).await;
+    assert_eq!(status, 201, "{}", aiden_json::to_string(&task));
+    let task = text(&task, &["id"]).to_owned();
+    let run = async |key: &str| {
+        let listed = serving.get(&phone, "/scheduled-tasks").await;
+        let revision = text(&listed.get("tasks").and_then(Value::as_array).unwrap()[0], &["revision"]).to_owned();
+        let headers = [("if-match", revision.as_str()), ("idempotency-key", key)];
+        let path = format!("/scheduled-tasks/{task}/run");
+        serving.send(&phone, "POST", &path, &headers, Some(&confirmed(&[]))).await
+    };
+    let (status, started) = run("run-0000000000000001").await;
+    assert_eq!(status, 202, "{}", aiden_json::to_string(&started));
+    asked(&provider, &["Tell a story", "Sum up the day"]).await;
+
+    tokio::time::timeout(SOON, serving.workspace(&project, &["access", WORKSPACE_ID, "none"])).await.unwrap().unwrap();
+    // Nothing is left running when the command answers.
+    let ended = serving.get(&phone, &format!("/streams/{stream}")).await;
+    assert!(!["queued", "running"].contains(&text(&ended, &["state"])), "{}", aiden_json::to_string(&ended));
+    assert!(!serving.host.scheduler.service.is_running(&task).await);
+
+    serving.workspace(&project, &["access", WORKSPACE_ID, "full"]).await.unwrap();
+    let before = provider.requests().len();
+    let (status, again) = run("run-0000000000000002").await;
+    assert_eq!(status, 202, "{}", aiden_json::to_string(&again));
+    wait_until("the task to run again", || async { provider.requests().len() }, |now| *now > before).await;
+    serving.host.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phones_workspace_list_shows_branch_and_changes() {
     let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
@@ -146,6 +206,36 @@ async fn a_phones_workspace_list_shows_branch_and_changes() {
     .await
     .unwrap();
     assert_eq!(summary, json!({ "isRepo": true, "branch": "main", "uncommitted": 1 }));
+    serving.host.stop().await;
+}
+
+/// `packages/cli/src/remote.ts` `hostFeed`: a paired desktop groups checkouts of one repository, and
+/// hears a change made with the control command.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_desktop_hears_of_a_workspaces_repository_and_changes() {
+    let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
+    let project = Project::new();
+    // Only its name is read: nothing here contacts a remote.
+    git(project.folder(), &["remote", "set-url", "origin", "https://git.example.invalid/team/project.git"]);
+    let serving = project.start().await;
+    let phone = serving.pair("Phone", None).await;
+    let mut mac = issue_input("Mac", DeviceType::Mac, "test");
+    mac.capabilities = Some(vec![Capability::ServerRead, Capability::WorkspaceRead, Capability::HostEvents]);
+    mac.accepts_progress_capabilities = true;
+    let mac = serving.host.registry().issue_device(mac).await.unwrap();
+    // Listing asks for the Git facts the feed then has at hand.
+    let listed = || async { serving.listed(&phone, WORKSPACE_ID).await.unwrap().get("git").is_some() };
+    wait_until("the Git summary", listed, |known| *known).await;
+    let feed = serving.client.open_sse("/api/aiden/v1/host/events", &mac.credential).await;
+    let heard = |expected: &'static str| {
+        let feed = &feed;
+        wait_until(expected, move || async move { feed.text().contains(expected) }, |heard| *heard)
+    };
+    heard("\"canonicalKey\"").await;
+    heard("\"permission\":\"ask\"").await;
+    serving.workspace(&project, &["access", WORKSPACE_ID, "none"]).await.unwrap();
+    heard("\"permission\":\"none\"").await;
+    drop(feed);
     serving.host.stop().await;
 }
 
