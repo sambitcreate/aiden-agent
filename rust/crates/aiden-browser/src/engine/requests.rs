@@ -7,20 +7,6 @@ use std::time::Duration;
 
 use super::{BrowserEngineError, SidecarBrowserEngine, SidecarProcess, SidecarRequest};
 
-impl BrowserEngineError {
-    /// [`favicon_image`](super::BrowserEngine::favicon_image) ended without a verdict about the icon:
-    /// with its page or engine, or because the tab asked again (`page_icon.rs` in the engine).
-    pub fn is_favicon_unanswered(&self) -> bool {
-        match self {
-            Self::ProcessCrashed(_) => true,
-            Self::CommandFailed(why) => {
-                matches!(why.as_str(), "The favicon ended with its page." | "The tab asked for a favicon again.")
-            }
-            _ => false,
-        }
-    }
-}
-
 impl SidecarBrowserEngine {
     pub(super) fn rpc(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, BrowserEngineError> {
         self.rpc_within(self.rpc_timeout, method, params)
@@ -33,11 +19,26 @@ impl SidecarBrowserEngine {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, BrowserEngineError> {
+        self.request(true, limit, method, params)
+    }
+
+    /// Sends a request and waits for its reply. Without `may_start` it is about a page that is open, and
+    /// an engine that does not run has ended with it.
+    pub(super) fn request(
+        &self,
+        may_start: bool,
+        limit: Duration,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, BrowserEngineError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = std::sync::mpsc::channel();
         let waiters = {
             let mut guard =
                 self.process.lock().map_err(|_| BrowserEngineError::Protocol("sidecar lock poisoned".to_owned()))?;
+            if guard.is_none() && !may_start {
+                return Err(BrowserEngineError::ProcessCrashed("not running".to_owned()));
+            }
             let proc = self.ensure_process(&mut guard)?;
             proc.waiters.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
             let req = SidecarRequest { id, method: method.to_owned(), params };

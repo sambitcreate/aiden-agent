@@ -10,15 +10,16 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aiden_browser::engine::BrowserEngineError;
+use aiden_browser::engine::{BrowserEngineError, PageIcon};
+use aiden_browser::types::BrowserTab;
 use aiden_core::{Clock as _, SystemClock};
 
 use crate::app::App;
 
-/// How often a load may end at one page address, which ends the asking for a page that keeps
-/// reloading itself, and the wait after the first time; each further wait is twice as long.
-const ENDED_LIMIT: u32 = 8;
+/// The wait after a load ended with its page. Each further wait at the same address is twice as long, up
+/// to 64 s, for a page that keeps reloading itself.
 const ENDED_WAIT: Duration = Duration::from_millis(500);
+const DOUBLINGS: u32 = 7;
 
 #[derive(Clone)]
 enum Entry {
@@ -37,7 +38,7 @@ type Wanted = (String, String);
 #[derive(Clone)]
 pub struct Favicons {
     entries: HashMap<String, Entry>,
-    /// How often a load ended with its page, and when that address may ask again.
+    /// How often a load ended with its page (up to [`DOUBLINGS`]), and when that address may ask again.
     ended: HashMap<Wanted, (u32, Duration)>,
     finished: Finished,
     clock: SystemClock,
@@ -81,16 +82,15 @@ impl Favicons {
 
     /// Whether to ask now: nobody did yet, or the last load ended with its page.
     fn wants(&self, wanted: &Wanted, now: Duration) -> bool {
-        let may_ask = |(times, again): &(u32, Duration)| *times < ENDED_LIMIT && now >= *again;
-        !self.entries.contains_key(&wanted.0) && self.ended.get(wanted).is_none_or(may_ask)
+        !self.entries.contains_key(&wanted.0) && self.ended.get(wanted).is_none_or(|(_, again)| now >= *again)
     }
 
     /// The load ended with its page.
     fn ended(&mut self, wanted: Wanted, now: Duration) {
         self.entries.remove(&wanted.0);
         let (times, again) = self.ended.entry(wanted).or_default();
-        *again = now + ENDED_WAIT * 2_u32.saturating_pow(*times);
-        *times += 1;
+        *again = now + ENDED_WAIT * 2_u32.pow(*times);
+        *times = DOUBLINGS.min(*times + 1);
     }
 }
 
@@ -121,15 +121,21 @@ pub fn tick(app: &mut App) -> bool {
     }
     let engine = app.services.browser.engine();
     let tabs = app.browser.strip_state.as_ref().map_or(&[][..], |state| state.tabs.as_slice());
-    // Only a page that is there can load its icon; asking for another one would start the engine.
-    let wanted: Vec<(String, Wanted)> = tabs
+    // Only the open page that named an icon loads it. A frozen page would run again for it, so its tab
+    // asks when it is shown.
+    let awake = |tab: &BrowserTab| {
+        use aiden_browser::residency::TabResidency::{Frozen, Hibernated};
+        let residency = app.services.browser.tab_residency(&tab.id);
+        engine.is_running() && !tab.crashed && !matches!(residency, Frozen { .. } | Hibernated { .. })
+    };
+    let wanted: Vec<(String, PageIcon, Wanted)> = tabs
         .iter()
-        .filter(|tab| tab.favicon.is_some() && !tab.crashed && engine.is_running())
-        .filter(|tab| engine.page_favicon(&tab.id) == tab.favicon)
-        .filter_map(|tab| Some((tab.id.clone(), (tab.favicon.clone()?, tab.url.clone()))))
+        .filter(|tab| awake(tab))
+        .filter_map(|tab| Some((tab, engine.page_icon(&tab.id)?)))
+        .map(|(tab, icon)| (tab.id.clone(), icon.clone(), (icon.url, tab.url.clone())))
         .collect();
     let now = app.browser.favicons.clock.monotonic();
-    for (tab_id, wanted) in wanted {
+    for (tab_id, icon, wanted) in wanted {
         if !app.browser.favicons.wants(&wanted, now) {
             continue;
         }
@@ -137,7 +143,7 @@ pub fn tick(app: &mut App) -> bool {
         let engine = Arc::clone(&engine);
         let finished = Arc::clone(&app.browser.favicons.finished);
         std::thread::spawn(move || {
-            let result = engine.favicon_image(&tab_id, &wanted.0);
+            let result = engine.favicon_image(&tab_id, &icon);
             finished.lock().unwrap_or_else(|e| e.into_inner()).push((tab_id, wanted, result));
         });
     }
@@ -149,18 +155,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_page_that_keeps_ending_its_icon_stops_asking_and_the_next_page_asks_afresh() {
+    fn a_page_that_keeps_ending_its_icon_asks_less_often_and_the_next_page_asks_afresh() {
         let page = |at: &str| ("https://a.test/icon.png".to_owned(), format!("https://a.test/{at}"));
         let (mut favicons, mut now) = (Favicons::default(), Duration::ZERO);
-        for times in 0..ENDED_LIMIT {
-            assert!(favicons.wants(&page("reloads"), now), "ended {times} times");
+        for wait in [500, 1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 64_000, 64_000, 64_000].map(Duration::from_millis)
+        {
+            assert!(favicons.wants(&page("reloads"), now), "before {wait:?}");
             favicons.entries.insert(page("reloads").0, Entry::Loading);
             assert!(!favicons.wants(&page("next"), now), "one load at a time");
             favicons.ended(page("reloads"), now);
-            now += ENDED_WAIT * 2_u32.pow(times);
-            assert!(!favicons.wants(&page("reloads"), now - Duration::from_millis(1)), "not at once");
+            now += wait;
+            assert!(!favicons.wants(&page("reloads"), now - Duration::from_millis(1)), "{wait:?} not over");
         }
-        assert!(!favicons.wants(&page("reloads"), now + Duration::from_secs(3_600)));
         assert!(favicons.wants(&page("next"), now) && !favicons.failed(&page("next").0));
     }
 }

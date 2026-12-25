@@ -1423,10 +1423,10 @@ impl EngineManager {
             })
             .collect();
         for tab_id in due {
-            let Some(load_seq) =
-                self.tabs.get(&tab_id).map(|tab| tab.meta.lock().unwrap_or_else(|e| e.into_inner()).load_seq)
-            else {
-                continue;
+            let Some(tab) = self.tabs.get(&tab_id) else { continue };
+            let (load_seq, document) = {
+                let m = tab.meta.lock().unwrap_or_else(|e| e.into_inner());
+                (m.load_seq, m.committed_navigation)
             };
             self.favicon_loads.insert(tab_id.clone(), load_seq);
             let Ok(Value::Array(urls)) = self.eval_in_isolated_world(
@@ -1440,8 +1440,7 @@ impl EngineManager {
             let Some(candidate) = crate::handlers::favicon_candidate(urls) else { continue };
             let Some(tab) = self.tabs.get(&tab_id) else { continue };
             let mut m = tab.meta.lock().unwrap_or_else(|e| e.into_inner());
-            if m.favicon.as_deref() != Some(candidate.as_str()) {
-                m.favicon = Some(candidate);
+            if m.set_favicon(candidate, document) {
                 crate::handlers::emit_tab_update_pub(&self.sink, &tab_id, &m);
             }
         }
@@ -2019,7 +2018,7 @@ impl EngineManager {
         }
         if action == "favicon_image" {
             let url = action_params.get("url").and_then(Value::as_str).ok_or("missing url")?;
-            return self.request_icon(tab_id, url);
+            return self.request_icon(tab_id, url, action_params.get("document").and_then(Value::as_u64));
         }
         // NOTE O-browser13: `webContents.printToPDF({ pageSize: "A4" })` -> the PDF's bytes
         // (base64), through DevTools `Page.printToPDF` (A4 is 8.27 x 11.69 in).

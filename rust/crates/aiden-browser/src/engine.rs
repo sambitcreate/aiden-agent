@@ -18,9 +18,11 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
+mod favicons;
 mod requests;
 mod tab_residency;
 
+pub use favicons::PageIcon;
 pub use tab_residency::{TabStep, TabSweep};
 
 pub use crate::bot_boundary::{
@@ -508,15 +510,22 @@ pub trait BrowserEngine: Send + Sync {
         None
     }
 
-    /// NOTE O-browser13: the page's favicon URL (`page-favicon-updated`), if it named one.
+    /// NOTE O-browser13: the last favicon URL named in the tab's page (`page-favicon-updated`), perhaps
+    /// by an earlier document.
     fn page_favicon(&self, _tab_id: &str) -> Option<String> {
         None
     }
 
-    /// NOTE O-browser13: the favicon at `url` as PNG bytes, downloaded through `tab_id`'s own
-    /// request context (the tab strip's `<img src={tab.favicon}>`). An error is the `<img>`'s
-    /// onError: the strip keeps its globe.
-    fn favicon_image(&self, _tab_id: &str, _url: &str) -> Result<Vec<u8>, BrowserEngineError> {
+    /// The favicon to load through the open document: none while [`page_favicon`](Self::page_favicon)
+    /// is an earlier one's.
+    fn page_icon(&self, _tab_id: &str) -> Option<PageIcon> {
+        None
+    }
+
+    /// NOTE O-browser13: `icon` as PNG bytes, downloaded through `tab_id`'s own request context (the
+    /// tab strip's `<img src={tab.favicon}>`). An error is the `<img>`'s onError: the strip keeps its
+    /// globe. Never starts the engine.
+    fn favicon_image(&self, _tab_id: &str, _icon: &PageIcon) -> Result<Vec<u8>, BrowserEngineError> {
         Err(BrowserEngineError::SidecarUnavailable("This browser engine has no favicons.".to_owned()))
     }
 
@@ -748,8 +757,8 @@ pub struct SidecarBrowserEngine {
     frames: Arc<Mutex<HashMap<String, EngineFrame>>>,
     find_states: Arc<Mutex<HashMap<String, EngineFindState>>>,
     page_updates: Arc<Mutex<HashMap<String, EnginePageUpdate>>>,
-    /// NOTE O-browser13: each tab's favicon URL (`page-favicon-updated`).
-    favicons: Arc<Mutex<HashMap<String, String>>>,
+    /// NOTE O-browser13: each tab's favicon (`page-favicon-updated`).
+    favicons: Arc<Mutex<HashMap<String, PageIcon>>>,
     profile_dir: Option<PathBuf>,
     ephemeral: bool,
     /// Extra switches for the sidecar process ([`SidecarBrowserEngine::with_engine_args`]).
@@ -1032,6 +1041,9 @@ impl SidecarBrowserEngine {
                                                 }
                                                 entry.0 = crashed;
                                                 let crashes = entry.1;
+                                                let number =
+                                                    |key: &str| val.get(key).and_then(serde_json::Value::as_u64);
+                                                let committed_navigation = number("committedNavigation").unwrap_or(0);
                                                 let update = EnginePageUpdate {
                                                     info: EnginePageInfo {
                                                         url: text("url").unwrap_or_default(),
@@ -1044,25 +1056,17 @@ impl SidecarBrowserEngine {
                                                     crashed,
                                                     crashes,
                                                     seq: page_seq,
-                                                    navigation_sequence: val
-                                                        .get("navigationSequence")
-                                                        .and_then(serde_json::Value::as_u64)
-                                                        .unwrap_or(0),
-                                                    committed_navigation: val
-                                                        .get("committedNavigation")
-                                                        .and_then(serde_json::Value::as_u64)
-                                                        .unwrap_or(0),
+                                                    navigation_sequence: number("navigationSequence").unwrap_or(0),
+                                                    committed_navigation,
                                                 };
+                                                // An older engine does not say which document named it.
+                                                let document =
+                                                    number("faviconDocument").unwrap_or(committed_navigation);
+                                                favicons::note(&favicons_bg, tab_id, text("favicon"), document);
                                                 pages_bg
                                                     .lock()
                                                     .unwrap_or_else(|e| e.into_inner())
                                                     .insert(tab_id.to_owned(), update);
-                                                if let Some(favicon) = text("favicon") {
-                                                    favicons_bg
-                                                        .lock()
-                                                        .unwrap_or_else(|e| e.into_inner())
-                                                        .insert(tab_id.to_owned(), favicon);
-                                                }
                                             }
                                         }
                                         "guest_message" => {
@@ -1714,19 +1718,15 @@ impl BrowserEngine for SidecarBrowserEngine {
     }
 
     fn page_favicon(&self, tab_id: &str) -> Option<String> {
-        self.favicons.lock().ok()?.get(tab_id).cloned()
+        self.favicons.lock().ok()?.get(tab_id).map(|icon| icon.url.clone())
     }
 
-    fn favicon_image(&self, tab_id: &str, url: &str) -> Result<Vec<u8>, BrowserEngineError> {
-        use base64::Engine as _;
-        // The engine answers when the download ends, however long the site takes, or the tab closes.
-        let params = serde_json::json!({ "tabId": tab_id, "action": "favicon_image", "params": { "url": url } });
-        let value = self.rpc_within(Duration::MAX, "interact", params)?;
-        value
-            .get("data")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
-            .ok_or_else(|| BrowserEngineError::CommandFailed("The favicon did not load.".to_owned()))
+    fn page_icon(&self, tab_id: &str) -> Option<PageIcon> {
+        self.open_page_icon(tab_id)
+    }
+
+    fn favicon_image(&self, tab_id: &str, icon: &PageIcon) -> Result<Vec<u8>, BrowserEngineError> {
+        self.load_favicon(tab_id, icon)
     }
 
     fn cookies_list(&self, url: Option<&str>) -> Result<serde_json::Value, BrowserEngineError> {

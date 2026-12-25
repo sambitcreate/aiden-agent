@@ -36,7 +36,8 @@ pub(crate) fn png() -> Vec<u8> {
 }
 
 /// `/good` links a real PNG icon, `/bad` an icon whose bytes are not an image, `/late` and `/later` a
-/// real one that is only sent once `late` is dropped.
+/// real one that is only sent once `late` is dropped. `/strict` allows pictures of its own site only, and
+/// loads until `late` is dropped.
 fn spawn_site(late: Arc<Mutex<()>>) -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().expect("addr").port();
@@ -63,6 +64,10 @@ fn spawn_site(late: Arc<Mutex<()>>) -> u16 {
                     "/late" | "/later" => (
                         "text/html",
                         b"<!doctype html><title>Late icon</title><link rel=icon href=/late.png><h1>Late</h1>".to_vec(),
+                    ),
+                    "/strict" => (
+                        "text/html\r\nContent-Security-Policy: img-src 'self'",
+                        b"<!doctype html><title>Strict</title><img src=/late.png>".to_vec(),
                     ),
                     "/good.png" => ("image/png", icon),
                     "/late.png" => {
@@ -198,6 +203,42 @@ fn a_favicon_still_arrives_when_the_tab_goes_to_another_page_of_the_site_meanwhi
     assert!(!favicon_shown(&app, &tab), "nothing was sent yet");
     drop(held);
     app.wait_until("the late favicon", move |a| favicon_shown(a, &tab));
+}
+
+/// A page keeps the last one's icon until it named its own, but must not load it: it may allow no
+/// pictures of another site.
+#[test]
+fn a_favicon_is_never_loaded_through_the_page_of_another_site() {
+    let late = Arc::new(Mutex::new(()));
+    let held = late.lock().expect("the late icon");
+    let [site, other_site] = [(); 2].map(|()| spawn_site(Arc::clone(&late)));
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    let (tab, _) = open_two_tabs(&mut app, site, ["late", "good"]);
+    let icon = format!("http://127.0.0.1:{site}/late.png");
+    app.wait_until("the first site's icon", |a| tab_favicon(a, &tab).as_ref() == Some(&icon));
+
+    let ws = app.h.state().active_browser_workspace_id();
+    let service = Arc::clone(&app.h.state().services.browser);
+    let strict = std::thread::spawn({
+        let (service, ws, tab) = (Arc::clone(&service), ws.clone(), tab.clone());
+        move || service.navigate_tab(&ws, &tab, &format!("http://127.0.0.1:{other_site}/strict"))
+    });
+    app.wait_until("the other site", |a| {
+        a.h.state().services.browser.get_state(&ws).tabs.iter().any(|t| t.id == tab && t.url.ends_with("/strict"))
+    });
+    assert_eq!(tab_favicon(&app, &tab).as_ref(), Some(&icon), "the strip keeps the address meanwhile");
+    let watch = aiden_e2e::Stopwatch::start();
+    while !watch.passed(Duration::from_secs(2)) {
+        app.pump();
+        pause(Duration::from_millis(20));
+    }
+    assert!(!app.h.state().browser.favicons.failed(&icon), "the other site has no say about it");
+
+    drop(held);
+    strict.join().expect("the navigation").expect("the other site loads");
+    service.navigate_tab(&ws, &tab, &format!("http://127.0.0.1:{site}/late")).expect("back to the first site");
+    app.wait_until("the first site's favicon", move |a| favicon_shown(a, &tab));
 }
 
 /// Light and dark snapshots of the app (scratch profile) when `AIDEN_SNAP_DIR` is set.

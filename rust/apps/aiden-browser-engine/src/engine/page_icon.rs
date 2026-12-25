@@ -33,8 +33,14 @@ pub struct PendingIcon {
 }
 
 impl EngineManager {
-    pub(super) fn request_icon(&mut self, tab_id: &str, url: &str) -> Result<Value, String> {
+    /// `named_by` is the document that named the icon; an older app does not say.
+    pub(super) fn request_icon(&mut self, tab_id: &str, url: &str, named_by: Option<u64>) -> Result<Value, String> {
         let tab = self.tabs.get(tab_id).ok_or(ENDED_WITH_ITS_PAGE)?;
+        let page = Arc::clone(&tab.meta);
+        let document = page.lock().unwrap_or_else(PoisonError::into_inner).committed_navigation;
+        if named_by.is_some_and(|named_by| named_by != document) {
+            return Err(ENDED_WITH_ITS_PAGE.to_owned());
+        }
         let url = CefString::from(url);
         // `DownloadImage` drops an address it cannot read without calling back.
         if cef::parse_url(Some(&url), Some(&mut Urlparts::default())) != 1 {
@@ -43,8 +49,6 @@ impl EngineManager {
         for (_, older) in self.pending_icons.iter_mut().filter(|(_, icon)| icon.tab_id == tab_id) {
             older.superseded = true;
         }
-        let page = Arc::clone(&tab.meta);
-        let document = page.lock().unwrap_or_else(PoisonError::into_inner).committed_navigation;
         let slot: FaviconSlot = Arc::new(Mutex::new(None));
         let mut callback = FaviconDownload::new(Arc::clone(&slot));
         tab.host.download_image(Some(&url), 1, 64, 0, Some(&mut callback));

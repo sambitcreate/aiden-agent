@@ -2,7 +2,7 @@
 //! typed text keeps its page open, and showing a hibernated tab opens its address again.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use aiden_browser::engine::{BrowserService, UserAction};
@@ -13,20 +13,28 @@ use aiden_e2e::{AppHarness, Options};
 use super::bundled_browser_engine;
 
 /// A page that asks for `/beat` as long as its script runs, and has a field to type in. Its icon
-/// is sent from the second load on; at the first one the request stays open.
+/// is sent unless `icon_held`, which leaves the request open.
 struct Page {
     port: u16,
     loads: Arc<AtomicU64>,
     beats: Arc<AtomicU64>,
     icons: Arc<AtomicU64>,
+    icon_held: Arc<AtomicBool>,
 }
 
 impl Page {
     fn serve() -> Self {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().expect("addr").port();
-        let page = Self { port, loads: Arc::default(), beats: Arc::default(), icons: Arc::default() };
+        let page = Self {
+            port,
+            loads: Arc::default(),
+            beats: Arc::default(),
+            icons: Arc::default(),
+            icon_held: Arc::default(),
+        };
         let (loads, beats, icons) = (Arc::clone(&page.loads), Arc::clone(&page.beats), Arc::clone(&page.icons));
+        let icon_held = Arc::clone(&page.icon_held);
         std::thread::spawn(move || {
             use std::io::{Read, Write};
             let mut held = Vec::new();
@@ -36,7 +44,7 @@ impl Page {
                 let read = stream.read(&mut buf).unwrap_or_default();
                 let request = String::from_utf8_lossy(&buf[..read]);
                 if request.starts_with("GET /icon.png") {
-                    if loads.load(Ordering::SeqCst) < 2 {
+                    if icon_held.load(Ordering::SeqCst) {
                         held.push(stream);
                         icons.fetch_add(1, Ordering::SeqCst);
                         continue;
@@ -205,6 +213,7 @@ fn typed_text_keeps_a_frozen_page_open() {
 #[test]
 fn an_icon_that_never_came_does_not_wake_its_hibernated_tab() {
     let page = Page::serve();
+    page.icon_held.store(true, Ordering::SeqCst);
     let mut f = Fixture::launch();
     let tab = f.open_hidden(&page.url());
     let icon = format!("http://127.0.0.1:{}/icon.png", page.port);
@@ -219,9 +228,34 @@ fn an_icon_that_never_came_does_not_wake_its_hibernated_tab() {
     assert_eq!(page.loads.load(Ordering::SeqCst), 1, "the page was not opened again");
     assert!(!f.app.state().browser.favicons.failed(&icon), "nor does the icon count as failed");
 
+    page.icon_held.store(false, Ordering::SeqCst);
     f.service.present_tab(&f.ws, &tab, true, None, None);
     f.sweep();
     f.run_app(3_000);
     assert_eq!(page.loads.load(Ordering::SeqCst), 2);
     assert!(f.app.state().browser.favicons.image(&icon).is_some(), "the page that is back brings its icon");
+}
+
+/// A page runs again for any request that reaches into it, and nobody would freeze it anew.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_frozen_tab_stays_frozen_and_loads_its_icon_when_it_is_shown() {
+    let page = Page::serve();
+    let mut f = Fixture::launch();
+    let tab = f.open_hidden(&page.url());
+    let icon = format!("http://127.0.0.1:{}/icon.png", page.port);
+    f.idle(3);
+    assert!(matches!(f.state(&tab), TabResidency::Frozen { .. }), "{:?}", f.state(&tab));
+    f.run_app(1_000);
+    let named = f.service.get_state(&f.ws).tabs.into_iter().find(|t| t.id == tab).and_then(|t| t.favicon);
+    assert_eq!(named.as_ref(), Some(&icon), "the page named its icon before it froze");
+    assert!(!page.beats_within(3_000), "the page still runs no script");
+    assert!(f.app.state().browser.favicons.image(&icon).is_none());
+
+    f.service.present_tab(&f.ws, &tab, true, None, None);
+    // The sweep that sees it again is at most a second away.
+    f.clock.advance(1_000);
+    f.sweep();
+    f.run_app(3_000);
+    assert!(f.app.state().browser.favicons.image(&icon).is_some(), "the shown tab loads its icon");
 }

@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aiden_browser::engine::{BrowserEngine as _, BrowserEngineError, SidecarBrowserEngine, UserAction};
+use aiden_browser::engine::{BrowserEngine as _, BrowserEngineError, PageIcon, SidecarBrowserEngine, UserAction};
 
 use crate::generative_ui_containment::{Reply, Site, bundled_browser_engine};
 
@@ -46,11 +46,33 @@ impl Icons {
         self.engine.create_page(UserAction::explicit(), "ws", TAB, "default", Some(&url)).expect("open the page");
     }
 
-    /// Asks for `url` on a thread of its own, so that a request without an answer fails its test.
+    fn document(&self) -> u64 {
+        self.engine.latest_page_update(TAB).expect("the page").committed_navigation
+    }
+
+    /// Goes to another page. After a crash `navigate` returns before that page is open.
+    fn go(&self, path: &str) {
+        let before = self.document();
+        self.engine.navigate(TAB, &format!("{}{path}", self.site.origin)).expect("navigate");
+        for _ in 0..1_000 {
+            if self.document() > before {
+                return;
+            }
+            std::thread::park_timeout(Duration::from_millis(20));
+        }
+        panic!("{path} did not open");
+    }
+
+    /// Asks for `url` as the open page's icon.
     fn ask(&self, url: &str) -> Receiver<Answer> {
+        self.ask_as_named_by(self.document(), url)
+    }
+
+    /// Asks on a thread of its own, so that a request without an answer fails its test.
+    fn ask_as_named_by(&self, document: u64, url: &str) -> Receiver<Answer> {
         let (answer, answered) = channel();
-        let (engine, url) = (Arc::clone(&self.engine), url.to_owned());
-        std::thread::spawn(move || answer.send(engine.favicon_image(TAB, &url)).ok());
+        let (engine, icon) = (Arc::clone(&self.engine), PageIcon { url: url.to_owned(), document });
+        std::thread::spawn(move || answer.send(engine.favicon_image(TAB, &icon)).ok());
         answered
     }
 
@@ -94,10 +116,7 @@ fn a_tab_waits_for_one_icon_only() {
 fn a_page_that_goes_takes_its_icon_along() {
     let icons = Icons::open();
     let gone: [(&str, fn(&Icons)); 4] = [
-        ("navigated", |icons| {
-            let url = format!("{}/next", icons.site.origin);
-            icons.engine.navigate(TAB, &url).expect("navigate");
-        }),
+        ("navigated", |icons| icons.go("/next")),
         ("reloaded", |icons| {
             icons.engine.interact(TAB, "evaluate", serde_json::json!({ "expression": "location.reload()" })).ok();
         }),
@@ -107,12 +126,24 @@ fn a_page_that_goes_takes_its_icon_along() {
         ("closed", |icons| icons.engine.close_page(TAB).expect("close the page")),
     ];
     for (nth, (name, goes)) in gone.into_iter().enumerate() {
-        icons.engine.navigate(TAB, &format!("{}/page-{nth}", icons.site.origin)).expect("a new page");
+        icons.go(&format!("/page-{nth}"));
         let waiting = icons.ask_slow(&format!("/slow-{nth}.png"));
         goes(&icons);
         let error = answer(&waiting).expect_err(name);
         assert!(error.is_favicon_unanswered(), "{name}: {error}");
     }
-    assert_unanswered(&icons.ask(PNG), "page");
+    icons.engine.shutdown();
+}
+
+#[test]
+fn an_icon_is_not_loaded_through_the_next_page() {
+    let icons = Icons::open();
+    let first = icons.document();
+    icons.go("/next");
+    assert_unanswered(&icons.ask_as_named_by(first, PNG), "ended with its page");
+    answer(&icons.ask(PNG)).expect("the open page's own icon");
+
+    icons.engine.close_page(TAB).expect("close the page");
+    assert_unanswered(&icons.ask_as_named_by(first, PNG), "ended with its page");
     icons.engine.shutdown();
 }

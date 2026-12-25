@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use aiden_browser::engine::{BrowserEngine, BrowserEngineError, SidecarBrowserEngine};
+use aiden_browser::engine::{BrowserEngine, BrowserEngineError, PageIcon, SidecarBrowserEngine};
 use serde_json::json;
 
 /// A stub engine binary running `body` as its shell script.
@@ -91,6 +91,56 @@ fi"#,
         }
     });
     assert_eq!(engine.process_generation(), 2, "the second engine was left alone");
+    engine.shutdown();
+}
+
+/// Another page has its own rules for pictures, and a tab's next page counts its documents afresh.
+#[test]
+fn only_the_document_that_named_an_icon_is_asked_for_it() {
+    let update = |tab: &str, document: u64, icon: serde_json::Value| {
+        let mut params = json!({ "tabId": tab, "url": "https://a.test/", "committedNavigation": document });
+        params.as_object_mut().expect("an object").extend(icon.as_object().expect("an object").clone());
+        format!("printf '%s\\n' '{}'\n", json!({ "event": "tab_update", "params": params }))
+    };
+    let named = |document: u64| json!({ "favicon": "https://a.test/icon.png", "faviconDocument": document });
+    let script = [
+        update("open", 2, named(2)),
+        update("moved on", 1, named(1)),
+        update("moved on", 2, named(1)),
+        update("new page", 1, named(1)),
+        update("new page", 1, json!({ "favicon": null, "faviconDocument": 0 })),
+        update("older engine", 3, json!({ "favicon": "https://a.test/icon.png" })),
+        r#"read -r _; printf '{"id":1,"result":{}}\n'; read -r _"#.to_owned(),
+    ];
+    let (_dir, bin) = stub(&script.concat());
+    let engine = SidecarBrowserEngine::with_binary(bin).with_rpc_timeout(Duration::from_secs(5));
+    engine.interact("open", "evaluate", json!({})).expect("the updates came before the reply");
+    let document = |tab: &str| engine.page_icon(tab).map(|icon| icon.document);
+    assert_eq!((document("open"), document("older engine")), (Some(2), Some(3)));
+    assert_eq!((document("moved on"), document("new page")), (None, None));
+    assert!(engine.page_favicon("moved on").is_some(), "the strip keeps the address meanwhile");
+    engine.shutdown();
+}
+
+/// An engine that nobody asked for would run empty until Aiden quits.
+#[test]
+fn a_favicon_does_not_start_an_engine() {
+    // The first request, for an icon, never gets to an engine.
+    let (_dir, bin) = stub(r#"read -r _; printf '{"id":2,"result":{}}\n'"#);
+    let engine = SidecarBrowserEngine::with_binary(bin).with_rpc_timeout(Duration::from_secs(5));
+    let icon = PageIcon { url: "https://a.test/icon.png".to_owned(), document: 1 };
+    let not_running = |engine: &SidecarBrowserEngine| {
+        let error = engine.favicon_image("t", &icon).expect_err("no engine");
+        assert!(matches!(error, BrowserEngineError::ProcessCrashed(_)), "{error:?}");
+    };
+    not_running(&engine);
+    assert_eq!(engine.process_generation(), 0);
+
+    // This one answers a request and dies, which the next request notices.
+    engine.interact("t", "evaluate", json!({})).expect("the first request");
+    not_running(&engine);
+    not_running(&engine);
+    assert_eq!(engine.process_generation(), 1, "a new engine was started for a favicon");
     engine.shutdown();
 }
 
