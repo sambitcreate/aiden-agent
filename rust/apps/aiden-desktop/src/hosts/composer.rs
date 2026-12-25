@@ -76,10 +76,10 @@ impl ComposerHost for App {
         // NOTE R-peers: on `/host/<id>/…` the composer's Send goes to that computer.
         // NOTE O-peers3: a remote chat sends, queues and steers on its host (`remoteComposerActions`).
         if let Some(result) = crate::remote_chat::send(self, &draft, mode) {
-            return result;
+            return result.unwrap_or(Ok(()));
         }
         if let Some(result) = crate::peers::send_from_composer(self, &draft.text, &draft.attachments) {
-            return result;
+            return result.unwrap_or(Ok(()));
         }
         match mode {
             SendMode::Send => {
@@ -154,8 +154,12 @@ impl ComposerHost for App {
         }
     }
     fn send_deferred(&mut self, draft: SubmittedDraft, mode: SendMode) -> Option<Result<(), String>> {
-        if crate::peers::active_peer_route(self).is_some() {
-            return Some(self.send(draft, mode));
+        // `None` while the other computer has not answered: `remote_chat::background` settles it.
+        if let Some(result) = crate::remote_chat::send(self, &draft, mode) {
+            return result;
+        }
+        if let Some(result) = crate::peers::send_from_composer(self, &draft.text, &draft.attachments) {
+            return result;
         }
         match mode {
             SendMode::Steer => {
@@ -334,7 +338,8 @@ impl ComposerHost for App {
                 .find(|(_, prompt)| prompt.prompt_id == response.prompt_id)
                 .map(|(chat_id, _)| chat_id.clone());
             if let Some(chat_id) = chat_id {
-                self.services.extensions.respond_remote_question_from_host(&chat_id, &response);
+                let answer = crate::turns::extensions::response_value(&response);
+                self.services.remote.respond_question_from_host(&chat_id, &response.prompt_id, &answer);
             }
         }
         self.turns.pending_questions.retain(|_, p| p.prompt_id != response.prompt_id);
@@ -1005,8 +1010,8 @@ impl ComposerHost for App {
     }
 
     fn persist_draft(&mut self, text: &str) {
-        let chat_id = self.composer_chat_id();
-        self.remember_draft(&chat_id, text);
+        let owner = crate::remote_chat::background::draft_owner(self);
+        self.remember_draft(&owner, text);
     }
 
     fn overlay_open(&self) -> bool {

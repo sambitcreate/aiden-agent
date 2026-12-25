@@ -3,11 +3,16 @@
 
 #![allow(clippy::type_complexity)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use aiden_skills::core::DiscoveredSkill;
+use aiden_skills::{
+    ConfiguredSkill, ResolvedSkillCandidate, SkillRegistryCandidate, SkillSource, configured_skill_candidate,
+    discovered_skill_candidate, resolve_skill_candidates,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
@@ -223,17 +228,6 @@ pub struct BotSkillInventoryDeps {
     pub on_unapproved_home_skills: Option<Box<dyn Fn(&[DiscoveredSkillInput]) + Send + Sync>>,
 }
 
-struct Candidate {
-    source: &'static str,
-    stable_id: String,
-    name: String,
-    description: String,
-    instructions: String,
-    available: bool,
-    model_invocable: bool,
-    path: Option<String>,
-}
-
 fn safe_source_id(key: &[u8], source: &str, stable_id: &str) -> String {
     let mut msg = Vec::new();
     msg.extend_from_slice(b"aiden-bot-skill-source-v1\0");
@@ -243,20 +237,27 @@ fn safe_source_id(key: &[u8], source: &str, stable_id: &str) -> String {
     format!("skill:{}", URL_SAFE_NO_PAD.encode(hmac_sha256(key, &msg)))
 }
 
-fn resolve_candidates(raw: Vec<Candidate>) -> Vec<Candidate> {
-    let mut seen_names = HashSet::new();
-    let mut out = Vec::new();
-    for c in raw {
-        let key = c.name.trim().to_lowercase();
-        if key.is_empty() || !seen_names.insert(key) {
-            continue;
-        }
-        out.push(c);
-    }
-    out
+/// `discoveredSkillCandidate(skill)`: a Bot's inventory has no workspace permission of its own.
+fn discovered_candidate(skill: DiscoveredSkillInput) -> SkillRegistryCandidate {
+    let source = if skill.source == "workspace" { SkillSource::Workspace } else { SkillSource::Global };
+    let discovered = DiscoveredSkill {
+        id: skill.id,
+        name: skill.name,
+        description: skill.description,
+        instructions: skill.instructions,
+        model_invocable: skill.model_invocable,
+        user_invocable: skill.user_invocable,
+        source,
+        path: skill.path,
+    };
+    discovered_skill_candidate(&discovered, None)
 }
 
-fn resolved_bot_skills(deps: &BotSkillInventoryDeps) -> Result<(Vec<u8>, Vec<Candidate>), String> {
+fn available(skill: &ResolvedSkillCandidate) -> bool {
+    skill.available && skill.candidate.model_invocable != Some(false)
+}
+
+fn resolved_bot_skills(deps: &BotSkillInventoryDeps) -> Result<(Vec<u8>, Vec<ResolvedSkillCandidate>), String> {
     if let Some(ref is_en) = deps.is_enabled
         && !is_en()?
     {
@@ -307,69 +308,46 @@ fn resolved_bot_skills(deps: &BotSkillInventoryDeps) -> Result<(Vec<u8>, Vec<Can
         return Ok((key, Vec::new()));
     }
 
-    let mut all = Vec::new();
-    for s in configured {
-        all.push(Candidate {
-            source: "configured",
-            stable_id: s.id,
-            name: s.name,
-            description: s.description,
-            instructions: s.instructions,
-            available: s.enabled,
-            model_invocable: true,
-            path: None,
-        });
-    }
-    for s in global_discovered.into_iter().filter(|s| s.source == "global") {
-        all.push(Candidate {
-            source: "global",
-            stable_id: s.id,
-            name: s.name,
-            description: s.description,
-            instructions: s.instructions,
-            available: true,
-            model_invocable: s.model_invocable.unwrap_or(true),
-            path: Some(s.path),
-        });
-    }
-    for s in workspace_approved {
-        all.push(Candidate {
-            source: "workspace",
-            stable_id: s.id,
-            name: s.name,
-            description: s.description,
-            instructions: s.instructions,
-            available: true,
-            model_invocable: s.model_invocable.unwrap_or(true),
-            path: Some(s.path),
-        });
-    }
-
-    let mut resolved = resolve_candidates(all);
-    resolved.sort_by(|l, r| {
-        let la = u8::from(l.available && l.model_invocable);
-        let ra = u8::from(r.available && r.model_invocable);
-        ra.cmp(&la)
+    // The registry's own candidates and identities, so a grant names the skill a turn runs.
+    let configured = configured.into_iter().map(|skill| {
+        configured_skill_candidate(&ConfiguredSkill {
+            id: skill.id,
+            name: skill.name,
+            description: skill.description,
+            instructions: skill.instructions,
+            enabled: skill.enabled,
+        })
     });
+    let global = global_discovered.into_iter().filter(|skill| skill.source == "global").map(discovered_candidate);
+    let candidates: Vec<SkillRegistryCandidate> =
+        configured.chain(global).chain(workspace_approved.into_iter().map(discovered_candidate)).collect();
+    let mut resolved = resolve_skill_candidates(&candidates);
+    // Unavailable entries stay for saved selections, but never crowd out the ones that can run.
+    resolved.sort_by_key(|skill| !available(skill));
     resolved.truncate(BOT_CAPABILITY_SKILLS_LIMIT);
     Ok((key, resolved))
+}
+
+/// One resolved skill as a Bot's inventory shows it.
+fn capability_skill(key: &[u8], bot_id: Option<&str>, skill: &ResolvedSkillCandidate) -> BotCapabilityResolvedSkill {
+    let candidate = &skill.candidate;
+    BotCapabilityResolvedSkill {
+        source_id: safe_source_id(key, candidate.source.as_str(), &candidate.stable_id),
+        label: candidate.name.clone(),
+        description: candidate.description.clone(),
+        instructions: candidate.instructions.clone(),
+        available: available(skill),
+        incarnation_partition: match candidate.source {
+            SkillSource::Workspace => format!("bot:{}", bot_id.unwrap_or("undefined")),
+            _ => "global".into(),
+        },
+    }
 }
 
 /// Resolve capability-safe skills (`resolveBotCapabilitySkills`).
 pub fn resolve_bot_capability_skills(deps: &BotSkillInventoryDeps) -> Result<Vec<BotCapabilityResolvedSkill>, String> {
     let (key, skills) = resolved_bot_skills(deps)?;
-    let bot_part = deps.bot_id.as_deref().unwrap_or("undefined");
-    Ok(skills
-        .into_iter()
-        .map(|s| BotCapabilityResolvedSkill {
-            source_id: safe_source_id(&key, s.source, &s.stable_id),
-            label: s.name,
-            description: s.description,
-            instructions: s.instructions,
-            available: s.available && s.model_invocable,
-            incarnation_partition: if s.source == "workspace" { format!("bot:{bot_part}") } else { "global".into() },
-        })
-        .collect())
+    Ok(skills.iter().map(|skill| capability_skill(&key, deps.bot_id.as_deref(), skill)).collect())
 }
 
 /// Resolve runtime skill bindings (`resolveBotRuntimeSkillBindings`).
@@ -377,24 +355,12 @@ pub fn resolve_bot_runtime_skill_bindings(
     deps: &BotSkillInventoryDeps,
 ) -> Result<Vec<BotRuntimeResolvedSkill>, String> {
     let (key, skills) = resolved_bot_skills(deps)?;
-    let bot_part = deps.bot_id.as_deref().unwrap_or("undefined");
     Ok(skills
         .into_iter()
-        .map(|s| BotRuntimeResolvedSkill {
-            skill: BotCapabilityResolvedSkill {
-                source_id: safe_source_id(&key, s.source, &s.stable_id),
-                label: s.name,
-                description: s.description,
-                instructions: s.instructions,
-                available: s.available && s.model_invocable,
-                incarnation_partition: if s.source == "workspace" {
-                    format!("bot:{bot_part}")
-                } else {
-                    "global".into()
-                },
-            },
-            runtime_stable_id: s.stable_id,
-            runtime_path: s.path,
+        .map(|skill| BotRuntimeResolvedSkill {
+            skill: capability_skill(&key, deps.bot_id.as_deref(), &skill),
+            runtime_stable_id: skill.candidate.stable_id,
+            runtime_path: skill.candidate.path,
         })
         .collect())
 }

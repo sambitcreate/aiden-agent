@@ -13,11 +13,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aiden_composer_core::context_pressure::{ChatContextPressure, ContextPressureSource};
-use aiden_feature_composer::{ComposerSlot, SendMode, SubmittedDraft};
+use aiden_feature_composer::ComposerSlot;
 use aiden_feature_peers::remote_chat_view::{
     RemoteChatViewHandlers, RemoteChatViewSnapshot, remote_chat_dock_with_cause, remote_chat_header,
-    remote_composer_line, remote_composer_send_turn, remote_composer_submit_input, remote_fork_error_message,
-    remote_load_older,
+    remote_composer_line, remote_fork_error_message, remote_load_older,
 };
 use aiden_feature_peers::remote_fork_lineage::RemoteForkLineage;
 use aiden_feature_transcript::{AttachmentImage, FailureActions, TranscriptSnapshot};
@@ -25,9 +24,8 @@ use aiden_json::Value;
 use aiden_peer::hosts::chat_intent_ledger::ChatIntentKind;
 use aiden_peer::hosts::chat_session_control::ChatSessionControl;
 use aiden_peer::hosts::host_chat_adapter::{
-    ChatRunInputMode, HostAvailability, HostChatAdapter as _, HostChatApprovalInput, HostChatCapability,
-    HostChatControlError, HostChatError, HostChatForkSummaryInput, HostTurnModel, RemoteContextPressure,
-    is_outcome_unknown,
+    HostAvailability, HostChatAdapter as _, HostChatApprovalInput, HostChatCapability, HostChatControlError,
+    HostChatError, HostChatForkSummaryInput, HostTurnModel, RemoteContextPressure, is_outcome_unknown,
 };
 use aiden_peer::hosts::host_resources::{HostModelCatalog, HostModelChoice};
 use aiden_peer::hosts::remote_chat_session::RemoteChatSession;
@@ -38,7 +36,6 @@ use aiden_peer::hosts::remote_stream_translator::{RemoteRunStatus, RemoteRunView
 use aiden_peer::hosts::remote_turn_selection::{RemoteTurnPick, RemoteTurnSelection, resolve_remote_turn_selection};
 use aiden_shared::provider_failure::ProviderFailureAction;
 use aiden_shell_core::route::Route;
-use aiden_slash::catalog::SkillInvocationV1;
 use aiden_transcript_core::effects::{ForkPosition, TranscriptEffect};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::{Focus, input_submitting};
@@ -50,13 +47,17 @@ use aiden_ui::toast::ToastKind;
 use aiden_ui::{Pal, Type};
 use rune::{El, Tx, col};
 
+pub(crate) mod background;
 mod empty;
 pub mod hold;
 mod lineage;
 pub mod queue;
+mod send;
 pub mod skills;
 pub use empty::{REMOTE_CHAT_RETRY_KEY, empty_state, empty_state_fingerprint};
 use lineage::{current_lineage, feed_row_lineage, holds_send, lineage_view, mapped_lineage};
+use send::{report_control_error, send_turn};
+pub use send::{send, stop};
 
 use crate::app::App;
 use crate::peers::{PeerRoute, active_peer_route};
@@ -177,6 +178,8 @@ pub struct RemoteChatUi {
     pub(crate) hold: Option<hold::ContentHold>,
     /// Transcripts of the chats opened last (`queryClient`'s remote transcripts).
     pub(crate) recent: Arc<crate::peers::open::RecentTranscripts>,
+    /// What this window asked other computers and waits to hear.
+    pub(crate) requests: background::Requests,
 }
 
 impl RemoteChatUi {
@@ -251,23 +254,30 @@ fn fence_holds(app: &App, key: &str, run: &RemoteRunView, row: Option<&Value>) -
     )
 }
 
+/// The window goes to another chat: what was open about the one it leaves goes with it, so a
+/// Rename or Delete never ends up over a chat it was not opened for.
+fn leave_chat(app: &mut App) {
+    let Some(left) = app.peers.remote_ui.key.take() else { return };
+    crate::turns::queue::release_if_idle(app, &left);
+    app.peers.remote_ui.menu = None;
+    if app.peers.remote_ui.dialog.is_some() {
+        dismiss_dialog(app);
+    }
+}
+
 /// Re-reads everything the pane shows from the session, control, feed and background reads, and
 /// starts the reads the pane needs (models, fork lineage, context pressure, images).
 pub fn refresh(app: &mut App) {
     let Some((host_id, chat_id, adapter, session, ctrl)) = open_binding(app) else {
         if !active(app) {
-            if let Some(left) = app.peers.remote_ui.key.take() {
-                crate::turns::queue::release_if_idle(app, &left);
-            }
+            leave_chat(app);
             app.peers.remote_ui.pane = None;
         }
         return;
     };
     let key = chat_key(&host_id, &chat_id);
     if app.peers.remote_ui.key.as_deref() != Some(key.as_str()) {
-        if let Some(left) = app.peers.remote_ui.key.take() {
-            crate::turns::queue::release_if_idle(app, &left);
-        }
+        leave_chat(app);
         reset_for(app, &key, &ctrl);
     }
     listen(app, &session, &ctrl);
@@ -599,7 +609,7 @@ fn read_context(
 /// Applies background reads to the window and moves the queue once the host's run settled.
 /// Returns whether anything changed.
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
-    let switched = hold::poll(app, tx);
+    let switched = hold::poll(app, tx) | background::poll(app, tx);
     if !active(app) {
         return switched;
     }
@@ -645,8 +655,9 @@ pub fn sync_composer(app: &mut App) {
     let summary_hold = holds_send(current_lineage(app, &chat_key(&host_id, &chat_id), row.as_ref()).as_ref());
     let queued = app.queue.rows(&chat_key(&host_id, &chat_id));
     app.peers.remote_ui.composer_summary_hold = summary_hold;
+    let sending = app.peers.remote_ui.requests.sending.contains(&chat_key(&host_id, &chat_id));
     let snap = &mut app.composer_snap;
-    snap.is_generating = generating || control.sending;
+    snap.is_generating = generating || control.sending || sending;
     snap.stopping = control.stopping;
     // Steer joins the running turn on the host directly.
     snap.steer_available = steer_ok && run_live && !control.stopping;
@@ -687,116 +698,6 @@ fn to_composer_pressure(p: RemoteContextPressure) -> ChatContextPressure {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Sending, queueing, steering and stopping.
-
-/// The composer's Send / Queue / Steer on a remote chat. `None` when the window shows no remote chat.
-pub fn send(app: &mut App, draft: &SubmittedDraft, mode: SendMode) -> Option<Result<(), String>> {
-    let (host_id, chat_id, _, session, ctrl) = open_binding(app)?;
-    let key = chat_key(&host_id, &chat_id);
-    let label = app.peers.live_host(&host_id).label;
-    let live = session.get_snapshot();
-    let run_id = live.run.run_id.clone().filter(|_| !live.run.ended);
-    let result = match mode {
-        SendMode::Steer => {
-            let text = draft.text.clone();
-            let extra = !draft.attachments.is_empty() || draft.skill.is_some();
-            let outcome = app.peers.run_async(async move {
-                remote_composer_submit_input(
-                    Some(&ctrl),
-                    run_id.as_deref(),
-                    &label,
-                    ChatRunInputMode::Steer,
-                    &text,
-                    extra,
-                )
-                .await
-            });
-            outcome.map(|notice| {
-                if let Some(notice) = notice {
-                    app.toast_now(ToastKind::Info, notice, None);
-                }
-            })
-        }
-        // Queued follow-ups wait on this computer and go to the host one at a time.
-        SendMode::Queue
-            if run_id.is_some() || ctrl.get_snapshot().sending || crate::turns::queue::paused(app, &key) =>
-        {
-            queue::add(app, &key, draft)
-        }
-        SendMode::Send | SendMode::Queue => {
-            // A new turn with an empty queue resumes it.
-            if crate::turns::queue::queued_count(app, &key) == 0 && crate::turns::queue::paused(app, &key) {
-                crate::turns::queue::resume(app, &key);
-            }
-            send_turn(app, &draft.text, &draft.attachments, draft.skill.as_ref().map(|skill| skill.invocation.clone()))
-        }
-    };
-    refresh(app);
-    Some(result)
-}
-
-/// A typed send, a queued one and Try again: a fenced new turn on the host.
-fn send_turn(
-    app: &mut App,
-    text: &str,
-    attachments: &[aiden_protocol::Attachment],
-    skill: Option<SkillInvocationV1>,
-) -> Result<(), String> {
-    let Some((host_id, chat_id, _, _, ctrl)) = open_binding(app) else {
-        return Err("That computer isn't connected.".to_owned());
-    };
-    let label = app.peers.live_host(&host_id).label;
-    let key = chat_key(&host_id, &chat_id);
-    let extras = app.peers.remote_ui.selection.as_ref().map(|s| s.extras.clone()).unwrap_or_default();
-    let uploads = aiden_peer::hosts::remote_attachments::remote_attachment_uploads(attachments).map_err(|e| e.0)?;
-    let text = text.to_owned();
-    let fences = Arc::clone(&app.peers.queue_fences);
-    let now = app.now();
-    app.peers.run_async(async move {
-        fences
-            .send_fenced_turn(
-                Some(&key),
-                || async {
-                    remote_composer_send_turn(Some(&ctrl), &label, &text, uploads, skill, extras)
-                        .await
-                        .map(|receipt| receipt.map(|r| r.stream_id))
-                },
-                move || now,
-            )
-            .await
-    })
-}
-
-/// Stop: ends this response only; queued follow-ups stay, paused. `false` on a local chat.
-pub fn stop(app: &mut App) -> bool {
-    if !active(app) {
-        return false;
-    }
-    let key = queue::composer_queue_id(app);
-    crate::turns::queue::pause(app, &key);
-    let Some((_, _, _, session, ctrl)) = open_binding(app) else { return true };
-    let live = session.get_snapshot();
-    let Some(run_id) = live.run.run_id.clone().filter(|_| !live.run.ended) else { return true };
-    let result = app.peers.run_async(async move { ctrl.cancel(run_id).await });
-    if let Err(error) = result {
-        report_control_error(app, &error, "Aiden could not stop that run.");
-    }
-    refresh(app);
-    true
-}
-
-/// `reportControlError`: a toast, unless the reconciliation banner already explains it.
-fn report_control_error(app: &mut App, error: &HostChatControlError, fallback: &str) {
-    if is_outcome_unknown(error)
-        && app.peers.active_session.as_ref().is_some_and(|(_, _, ctrl)| ctrl.get_snapshot().unresolved.is_some())
-    {
-        return;
-    }
-    let message = if error.message.is_empty() { fallback.to_owned() } else { error.message.clone() };
-    app.toast_error_now(&message, None);
-}
-
-// ---------------------------------------------------------------------------------------------
 // The transcript host on a remote chat.
 
 /// The snapshot the shared transcript list draws on a remote chat.
@@ -814,9 +715,12 @@ pub fn transcript_effect(app: &mut App, effect: &TranscriptEffect, tx: &mut Tx) 
         TranscriptEffect::Fork { message_id, position, .. } => {
             let success =
                 if *position == ForkPosition::Before { "Forked — edit your message and send" } else { "Chat forked" };
-            match fork_at(app, message_id, *position, None) {
+            let settle = |app: &mut App, result: Result<(), String>| match result {
                 Ok(()) => app.toast_now(ToastKind::Success, success, None),
                 Err(err) => app.toast_error_now(&err, None),
+            };
+            if let Err(err) = fork_at(app, message_id, *position, None, move |app, _tx, result| settle(app, result)) {
+                app.toast_error_now(&err, None);
             }
             true
         }
@@ -830,29 +734,33 @@ pub fn transcript_effect(app: &mut App, effect: &TranscriptEffect, tx: &mut Tx) 
     }
 }
 
-/// "Fork with summary…" confirmed for a remote chat. `None` when the window shows a local chat.
+/// "Fork with summary…" confirmed for a remote chat. `None` when the window shows a local chat;
+/// `Err` when nothing was asked, otherwise `then` gets the host's answer.
 pub fn fork_with_summary(
     app: &mut App,
     message_id: &str,
     position: ForkPosition,
     instructions: Option<&str>,
+    then: impl FnOnce(&mut App, &mut Tx, Result<(), String>) + Send + 'static,
 ) -> Option<Result<(), String>> {
     if !active(app) {
         return None;
     }
     let summary = HostChatForkSummaryInput { instructions: instructions.map(str::to_owned) };
-    Some(fork_at(app, message_id, position, Some(summary)))
+    Some(fork_at(app, message_id, position, Some(summary), then))
 }
 
 /// `forkAt`: forks on the host and opens the fork. `Before` hands the prompt back as the fork's
-/// draft; its staged attachments are released and the person is told to attach them again.
+/// draft; its staged attachments are released and the person is told to attach them again. A person
+/// who opened something else meanwhile stays there.
 fn fork_at(
     app: &mut App,
     message_id: &str,
     position: ForkPosition,
     summary: Option<HostChatForkSummaryInput>,
+    then: impl FnOnce(&mut App, &mut Tx, Result<(), String>) + Send + 'static,
 ) -> Result<(), String> {
-    let Some((host_id, _, adapter, session, ctrl)) = open_binding(app) else {
+    let Some((host_id, chat_id, adapter, session, ctrl)) = open_binding(app) else {
         return Err("Connecting to that computer…".to_owned());
     };
     let label = app.peers.live_host(&host_id).label;
@@ -863,23 +771,33 @@ fn fork_at(
     let revision = app.peers.shown_snapshot(&session).transcript.revision;
     let position = if position == ForkPosition::Before { "before" } else { "after" };
     let message_id = message_id.to_owned();
-    let result =
-        app.peers.run_async(async move { ctrl.fork(message_id, position, summary, revision.as_deref()).await });
-    app.peers.remote_ui.forking = false;
-    let forked = result.map_err(|error| remote_fork_error_message(&error, &label))?;
-    if let Some(prefill) = forked.prefill.as_ref().filter(|p| !p.attachment_ids.is_empty()) {
-        let ids = prefill.attachment_ids.clone();
-        let fork_id = forked.id.clone();
-        app.peers.spawn(async move {
-            aiden_peer::hosts::chat_session_control::release_attachments(adapter.as_ref(), &fork_id, &ids).await;
-        });
-        app.toast_now(
-            ToastKind::Info,
-            "The prompt's attachments weren't copied into the fork. Attach them again before you send.",
-            None,
-        );
-    }
-    hold::open(app, &host_id, &forked.id, forked.prefill.map(|prefill| prefill.text));
+    let request = async move { ctrl.fork(message_id, position, summary, revision.as_deref()).await };
+    background::run(app, request, move |app, tx, result| {
+        app.peers.remote_ui.forking = false;
+        let forked = match result {
+            Ok(forked) => forked,
+            Err(error) => return then(app, tx, Err(remote_fork_error_message(&error, &label))),
+        };
+        if let Some(prefill) = forked.prefill.as_ref().filter(|p| !p.attachment_ids.is_empty()) {
+            let ids = prefill.attachment_ids.clone();
+            let fork_id = forked.id.clone();
+            app.peers.spawn(async move {
+                aiden_peer::hosts::chat_session_control::release_attachments(adapter.as_ref(), &fork_id, &ids).await;
+            });
+            app.toast_now(
+                ToastKind::Info,
+                "The prompt's attachments weren't copied into the fork. Attach them again before you send.",
+                None,
+            );
+        }
+        if open_binding(app).is_some_and(|(host, chat, ..)| host == host_id && chat == chat_id) {
+            hold::open(app, &host_id, &forked.id, forked.prefill.map(|prefill| prefill.text));
+        } else if let Some(prefill) = forked.prefill {
+            background::keep_draft(app, &chat_key(&host_id, &forked.id), &prefill.text);
+        }
+        then(app, tx, Ok(()));
+    });
+    refresh(app);
     Ok(())
 }
 
@@ -895,10 +813,15 @@ pub fn provider_failure_action(app: &mut App, action: ProviderFailureAction) -> 
     };
     let Some(text) = follow_up else { return true };
     app.peers.remote_ui.failure_busy = true;
-    if let Err(err) = send_turn(app, text, &[], None) {
-        app.toast_error_now(if err.is_empty() { "Couldn't try that again." } else { &err }, None);
+    let settle = |app: &mut App, result: Result<(), String>| {
+        if let Err(err) = result {
+            app.toast_error_now(if err.is_empty() { "Couldn't try that again." } else { &err }, None);
+        }
+        app.peers.remote_ui.failure_busy = false;
+    };
+    if let Err(err) = send_turn(app, text, &[], None, move |app, _tx, result| settle(app, result)) {
+        settle(app, Err(err));
     }
-    app.peers.remote_ui.failure_busy = false;
     refresh(app);
     true
 }
@@ -1031,23 +954,29 @@ fn run_fork_summary_action(
         app.toast_error_now(message, None);
     };
     if verb == "cancel" {
-        match app.peers.run_async(async move { ctrl.cancel_fork_summary().await }) {
-            Ok(false) => app.toast_now(ToastKind::Info, "The summary already finished.", None),
-            Ok(true) => {}
-            Err(err) => failed(app, err),
-        }
-    } else {
-        match app.peers.run_async(async move { ctrl.fork_summary(verb).await }) {
-            Ok(answer) => {
-                // Applies only while the row has not moved since the action started; otherwise
-                // the chat is read again (`beginUpdate`).
-                let forked = answer.forked_from.as_ref().and_then(mapped_lineage);
-                lock(&app.peers.remote_ui.lineage).apply_update(update, forked);
+        background::run(app, async move { ctrl.cancel_fork_summary().await }, move |app, _tx, result| {
+            app.peers.remote_ui.fork_summary_busy = false;
+            match result {
+                Ok(false) => app.toast_now(ToastKind::Info, "The summary already finished.", None),
+                Ok(true) => {}
+                Err(err) => failed(app, err),
             }
-            Err(err) => failed(app, err),
-        }
+        });
+    } else {
+        // The answer applies only while the row has not moved since the action started; otherwise
+        // the chat is read again (`beginUpdate`).
+        let lineage = Arc::clone(&app.peers.remote_ui.lineage);
+        background::run(app, async move { ctrl.fork_summary(verb).await }, move |app, _tx, result| {
+            app.peers.remote_ui.fork_summary_busy = false;
+            match result {
+                Ok(answer) => {
+                    let forked = answer.forked_from.as_ref().and_then(mapped_lineage);
+                    lock(&lineage).apply_update(update, forked);
+                }
+                Err(err) => failed(app, err),
+            }
+        });
     }
-    app.peers.remote_ui.fork_summary_busy = false;
     refresh(app);
 }
 
@@ -1257,51 +1186,75 @@ fn open_dialog(app: &mut App, which: RemoteDialog) {
 }
 
 fn close_dialog(app: &mut App, _tx: &mut Tx) {
+    dismiss_dialog(app);
+}
+
+fn dismiss_dialog(app: &mut App) {
     app.peers.remote_ui.dialog = None;
     app.peers.remote_ui.dialog_state.busy = false;
     app.peers.remote_ui.dialog_state.close(&mut app.shell.layers);
 }
 
 /// `commitRename`: the trimmed name, saved on the host with the transcript's revision.
-fn commit_rename(app: &mut App, tx: &mut Tx) {
+fn commit_rename(app: &mut App, _tx: &mut Tx) {
     let next = app.peers.remote_ui.rename_edit.text.trim().to_owned();
-    let Some((_, _, _, session, ctrl)) = open_binding(app) else { return };
+    let Some((host_id, chat_id, _, session, ctrl)) = open_binding(app) else { return };
     if next.is_empty() || app.peers.remote_ui.dialog_state.busy {
         return;
     }
     app.peers.remote_ui.dialog_state.busy = true;
     let revision = app.peers.shown_snapshot(&session).transcript.revision;
-    let result = app.peers.run_async(async move { ctrl.rename(next, revision).await });
-    app.peers.remote_ui.dialog_state.busy = false;
-    match result {
-        Ok(()) => {
-            close_dialog(app, tx);
-            app.peers.refresh_sync();
-            refresh(app);
+    let key = chat_key(&host_id, &chat_id);
+    background::run(app, async move { ctrl.rename(next, revision).await }, move |app, tx, result| {
+        let open = dialog_answered(app, RemoteDialog::Rename, &key);
+        match result {
+            Ok(()) => {
+                if open {
+                    close_dialog(app, tx);
+                }
+                app.peers.refresh_sync();
+            }
+            Err(error) => report_control_error(app, &key, &error, "Aiden could not rename that chat."),
         }
-        Err(error) => report_control_error(app, &error, "Aiden could not rename that chat."),
-    }
+    });
 }
 
 /// `commitRemove`: deletes the chat on its host and leaves its view.
-fn commit_remove(app: &mut App, tx: &mut Tx) {
+fn commit_remove(app: &mut App, _tx: &mut Tx) {
     let Some((host_id, chat_id, _, session, ctrl)) = open_binding(app) else { return };
     if app.peers.remote_ui.dialog_state.busy {
         return;
     }
     app.peers.remote_ui.dialog_state.busy = true;
     let revision = app.peers.shown_snapshot(&session).transcript.revision;
-    let result = app.peers.run_async(async move { ctrl.remove(revision.as_deref()).await });
-    app.peers.remote_ui.dialog_state.busy = false;
-    match result {
-        Ok(()) => {
-            close_dialog(app, tx);
-            app.peers.refresh_sync();
-            app.navigate(Route::Home);
-            crate::turns::queue::forget_chat(app, &chat_key(&host_id, &chat_id));
+    let key = chat_key(&host_id, &chat_id);
+    background::run(app, async move { ctrl.remove(revision.as_deref()).await }, move |app, tx, result| {
+        let open = dialog_answered(app, RemoteDialog::Delete, &key);
+        match result {
+            Ok(()) => {
+                if open {
+                    close_dialog(app, tx);
+                }
+                app.peers.refresh_sync();
+                if background::draft_owner(app) == key {
+                    app.navigate(Route::Home);
+                }
+                crate::turns::queue::forget_chat(app, &key);
+                background::forget_drafts(app, &key);
+            }
+            Err(error) => report_control_error(app, &key, &error, "Aiden could not delete that chat."),
         }
-        Err(error) => report_control_error(app, &error, "Aiden could not delete that chat."),
+    });
+}
+
+/// The host answered what `which` asked about the chat `key`: the dialog can be used again.
+/// Returns whether that dialog is still up for that chat.
+fn dialog_answered(app: &mut App, which: RemoteDialog, key: &str) -> bool {
+    let open = app.peers.remote_ui.dialog == Some(which) && background::draft_owner(app) == key;
+    if open {
+        app.peers.remote_ui.dialog_state.busy = false;
     }
+    open
 }
 
 /// The open remote menu and dialog, drawn over the window.
@@ -1512,7 +1465,7 @@ fn handlers() -> RemoteChatViewHandlers<App> {
     RemoteChatViewHandlers {
         on_load_older: Box::new(|s, _tx| {
             if let Some((_, session, _)) = s.peers.active_session.clone() {
-                s.peers.run_async(async move { session.load_older().await });
+                background::run(s, async move { session.load_older().await }, |_, _, ()| {});
                 refresh(s);
             }
         }),
@@ -1527,18 +1480,20 @@ fn handlers() -> RemoteChatViewHandlers<App> {
         }),
         on_retry_unresolved: Box::new(|s, _tx| {
             if let Some((_, _, ctrl)) = s.peers.active_session.clone() {
-                if let Err(err) = s.peers.run_async(async move { ctrl.retry_unresolved().await })
-                    && !is_outcome_unknown(&err)
-                {
-                    let message = if err.message.is_empty() { "The retry failed." } else { &err.message };
-                    s.toast_error_now(message, None);
-                }
+                background::run(s, async move { ctrl.retry_unresolved().await }, |s, _tx, result| {
+                    if let Err(err) = result
+                        && !is_outcome_unknown(&err)
+                    {
+                        let message = if err.message.is_empty() { "The retry failed." } else { &err.message };
+                        s.toast_error_now(message, None);
+                    }
+                });
                 refresh(s);
             }
         }),
         on_dismiss_unresolved: Box::new(|s, _tx| {
             if let Some((_, _, ctrl)) = s.peers.active_session.clone() {
-                s.peers.run_async(async move { ctrl.dismiss_unresolved().await });
+                background::run(s, async move { ctrl.dismiss_unresolved().await }, |_, _, _| {});
                 refresh(s);
             }
         }),
@@ -1550,12 +1505,12 @@ fn handlers() -> RemoteChatViewHandlers<App> {
         }),
         on_retry_recovery: Box::new(|s, _tx| {
             if let Some((_, _, ctrl)) = s.peers.active_session.clone() {
-                s.peers.run_async(async move { ctrl.restore().await });
+                background::run(s, async move { ctrl.restore().await }, |_, _, ()| {});
                 refresh(s);
             }
         }),
         on_approve: Box::new(|s, approval_id, allow, _tx| {
-            let Some((_, session, ctrl)) = s.peers.active_session.clone() else { return };
+            let Some((host_id, chat_id, _, session, ctrl)) = open_binding(s) else { return };
             let live = session.get_snapshot();
             let input = HostChatApprovalInput {
                 saved_intent: None,
@@ -1567,14 +1522,17 @@ fn handlers() -> RemoteChatViewHandlers<App> {
                 form_fill_excluded_orders: None,
                 idempotency_key: None,
             };
-            if let Err(err) = s.peers.run_async(async move { ctrl.respond_approval(input).await }) {
-                report_control_error(s, &err, "Aiden could not send that decision.");
-            }
+            let key = chat_key(&host_id, &chat_id);
+            background::run(s, async move { ctrl.respond_approval(input).await }, move |s, _tx, result| {
+                if let Err(err) = result {
+                    report_control_error(s, &key, &err, "Aiden could not send that decision.");
+                }
+            });
             refresh(s);
         }),
         on_dismiss_fork: Box::new(|s, _tx| {
             if let Some((_, _, ctrl)) = s.peers.active_session.clone() {
-                s.peers.run_async(async move { ctrl.dismiss_fork().await });
+                background::run(s, async move { ctrl.dismiss_fork().await }, |_, _, ()| {});
                 refresh(s);
             }
         }),

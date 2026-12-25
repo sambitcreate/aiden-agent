@@ -98,6 +98,11 @@ impl QueueState {
         if self.queues.contains(chat_id) { self.queues.queue(chat_id).snapshot().messages.clone() } else { Vec::new() }
     }
 
+    /// Whether `chat_id` has a queue: a chat that was deleted or forgotten has none.
+    pub(crate) fn holds(&self, chat_id: &str) -> bool {
+        self.known.contains(chat_id)
+    }
+
     /// Whether automatic delivery is paused for `chat_id`.
     pub fn paused(&self, chat_id: &str) -> bool {
         self.paused_chats.contains(chat_id)

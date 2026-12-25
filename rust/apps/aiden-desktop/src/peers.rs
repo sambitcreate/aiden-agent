@@ -58,6 +58,7 @@ use rune::{El, Tx, col, text};
 use tokio_util::sync::CancellationToken;
 
 mod failure_log;
+mod new_chat_send;
 pub(crate) mod open;
 
 use crate::app::App;
@@ -1515,137 +1516,20 @@ pub fn composer_surfaces(app: &App) -> Option<aiden_feature_composer::ComposerSu
 
 /// Sends the composer draft to the remote host when the window shows a remote route
 /// (`RemoteNewChatView.send` → `control.start`, `RemoteChatView` → `remoteComposerActions.send`).
-/// `None` when the window shows a local chat.
+/// `None` when the window shows a local chat; `Some(None)` while the host has not answered.
 pub fn send_from_composer(
     app: &mut App,
     text: &str,
     attachments: &[aiden_protocol::Attachment],
-) -> Option<Result<(), String>> {
-    let route = active_peer_route(app)?;
-    Some(match route {
-        PeerRoute::NewChat { host_id } => send_new_remote_chat(app, &host_id, text, attachments),
-        PeerRoute::Chat { host_id, chat_id } => {
-            if attachments.is_empty() {
-                send_remote_chat(app, &host_id, &chat_id, text)
-            } else {
-                Err("That computer doesn't accept attachments from here.".to_owned())
-            }
+) -> Option<Option<Result<(), String>>> {
+    let sent = match active_peer_route(app)? {
+        PeerRoute::NewChat { host_id } => new_chat_send::send_new(app, &host_id, text, attachments),
+        PeerRoute::Chat { host_id, chat_id } if attachments.is_empty() => {
+            new_chat_send::send_reopened(app, &host_id, &chat_id, text)
         }
-    })
-}
-
-/// NOTE O-peers7: `prepareRemoteAttachmentUploads`'s image decoder: PNG is decoded and re-encoded
-/// at the smaller scales; a JPEG target is not offered (this build encodes PNG only), so an
-/// oversized photo the PNG steps cannot fit is refused with TS's own "too large" message.
-struct PngDecoded(image::DynamicImage);
-
-impl aiden_peer::hosts::remote_attachments::DecodedImage for PngDecoded {
-    fn width(&self) -> u32 {
-        self.0.width()
-    }
-    fn height(&self) -> u32 {
-        self.0.height()
-    }
-    fn encode(&mut self, width: u32, height: u32, mime_type: &str) -> Option<Vec<u8>> {
-        if mime_type != "image/png" {
-            return None;
-        }
-        let scaled = if (width, height) == (self.0.width(), self.0.height()) {
-            self.0.clone()
-        } else {
-            self.0.resize_exact(width, height, image::imageops::FilterType::Triangle)
-        };
-        let mut out = std::io::Cursor::new(Vec::new());
-        scaled.write_to(&mut out, image::ImageFormat::Png).ok()?;
-        Some(out.into_inner())
-    }
-}
-
-fn decode_remote_image(
-    bytes: &[u8],
-    mime: &str,
-) -> Option<Box<dyn aiden_peer::hosts::remote_attachments::DecodedImage>> {
-    (mime == "image/png")
-        .then(|| image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok())
-        .flatten()
-        .map(|img| Box::new(PngDecoded(img)) as Box<dyn aiden_peer::hosts::remote_attachments::DecodedImage>)
-}
-
-fn send_new_remote_chat(
-    app: &mut App,
-    host_id: &str,
-    text: &str,
-    attachments: &[aiden_protocol::Attachment],
-) -> Result<(), String> {
-    if app.peers.active_new_chat_control.as_ref().is_none_or(|(adapter, _)| adapter.host_id() != host_id) {
-        app.peers.open_remote_new_chat(host_id);
-    }
-    let Some((adapter, ctrl)) = app.peers.active_new_chat_control.clone() else {
-        return Err("This computer is no longer paired.".to_owned());
+        PeerRoute::Chat { .. } => Err("That computer doesn't accept attachments from here.".to_owned()),
     };
-    let Some(view) = app.peers.new_chat_view_snapshot() else {
-        return Err("This computer is no longer paired.".to_owned());
-    };
-    // The composer cannot send while `sendBlockedReason` names a reason (remote-new-chat-view.tsx:88-101).
-    if let Some(reason) = remote_new_chat_send_blocked_reason(&view) {
-        return Err(reason);
-    }
-    // `prepareRemoteAttachmentUploads(attachments)` before any project is made.
-    let uploads =
-        aiden_peer::hosts::remote_attachments::prepare_remote_attachment_uploads(attachments, decode_remote_image)
-            .map_err(|e| e.0)?;
-    let model = view.model.clone();
-    let mut project = view.project;
-    if project == SCRATCH_PROJECT {
-        // Once created, the scratch project is the selection, so a retry never makes another.
-        let scratch_ctrl = Arc::clone(&ctrl);
-        let created = app.peers.run_async(async move {
-            scratch_ctrl.create_workspace(aiden_peer::hosts::host_resources::HostWorkspaceCreate::Scratch).await
-        });
-        let created = created.map_err(|err| err.message)?;
-        app.peers.new_chat_created.retain(|p| p.id != created.id);
-        app.peers
-            .new_chat_created
-            .insert(0, RemoteProjectChoice { id: created.id.clone(), name: created.name.clone(), detail: None });
-        if let Some(nc) = app.peers.active_new_chat.as_mut() {
-            nc.project = created.id.clone();
-        }
-        project = created.id;
-    }
-    let text = text.to_owned();
-    let result = app.peers.run_async(async move {
-        adapter.ready().await;
-        ctrl.start(aiden_peer::hosts::host_resources::HostNewChatInput { workspace_id: project, model }, text, &uploads)
-            .await
-    });
-    match result {
-        Ok(started) => {
-            let hid = host_id.to_owned();
-            crate::remote_chat::hold::open(app, &hid, &started.chat_id, None);
-            Ok(())
-        }
-        Err(err) => Err(err.message),
-    }
-}
-
-fn send_remote_chat(app: &mut App, host_id: &str, chat_id: &str, text: &str) -> Result<(), String> {
-    let open =
-        app.peers.active_session.as_ref().is_some_and(|(adapter, session, _)| {
-            adapter.host_id() == host_id && session.get_snapshot().chat_id == chat_id
-        });
-    if !open {
-        app.peers.open_remote_chat(host_id, chat_id);
-    }
-    let Some((_, _, ctrl)) = app.peers.active_session.clone() else {
-        return Err("That computer isn't connected.".to_owned());
-    };
-    let text = text.to_owned();
-    app.peers
-        .run_async(
-            async move { ctrl.send(text, aiden_peer::hosts::chat_session_control::ChatSendExtras::default()).await },
-        )
-        .map(|_| ())
-        .map_err(|err| err.message)
+    Some(sent.err().map(Err))
 }
 
 /// NOTE O-peers2: on `/host/<id>/chat/<chat>` the shared composer follows the remote session
@@ -1856,11 +1740,11 @@ pub fn route_view(app: &App, cx: &rune::Cx<App>, pathname: &str) -> El {
                 RemoteChatViewHandlers {
                     on_load_older: Box::new(|s, _tx| {
                         if let Some((_, session, _)) = s.peers.active_session.clone() {
-                            let session_load = Arc::clone(&session);
-                            s.peers.run_async(async move { session_load.load_older().await });
-                            if let Some(chat) = s.peers.active_chat.as_mut() {
-                                chat.transcript = session.get_snapshot().transcript;
-                            }
+                            crate::remote_chat::background::run(
+                                s,
+                                async move { session.load_older().await },
+                                |_, _, ()| {},
+                            );
                         }
                     }),
                     on_reconnect: Box::new(|s, hid, _tx| {
@@ -1872,12 +1756,20 @@ pub fn route_view(app: &App, cx: &rune::Cx<App>, pathname: &str) -> El {
                     }),
                     on_retry_unresolved: Box::new(|s, _tx| {
                         if let Some((_, _, ctrl)) = s.peers.active_session.clone() {
-                            drop(s.peers.run_async(async move { ctrl.retry_unresolved().await }));
+                            crate::remote_chat::background::run(
+                                s,
+                                async move { ctrl.retry_unresolved().await },
+                                |_, _, _| {},
+                            );
                         }
                     }),
                     on_dismiss_unresolved: Box::new(|s, _tx| {
                         if let Some((_, _, ctrl)) = s.peers.active_session.clone() {
-                            drop(s.peers.run_async(async move { ctrl.dismiss_unresolved().await }));
+                            crate::remote_chat::background::run(
+                                s,
+                                async move { ctrl.dismiss_unresolved().await },
+                                |_, _, _| {},
+                            );
                         }
                         if let Some(chat) = s.peers.active_chat.as_mut() {
                             chat.unresolved = None;
@@ -1968,14 +1860,14 @@ pub fn route_view(app: &App, cx: &rune::Cx<App>, pathname: &str) -> El {
                         }
                     }),
                     on_browse: Box::new(|s, _tx| open_folder_browser(s)),
-                    on_retry: Box::new(|s, _tx| {
-                        if let Some((_, ctrl)) = s.peers.active_new_chat_control.clone() {
-                            drop(s.peers.run_async(async move { ctrl.retry_unresolved().await }));
-                        }
-                    }),
+                    on_retry: Box::new(|s, _tx| new_chat_send::retry(s)),
                     on_dismiss: Box::new(|s, _tx| {
                         if let Some((_, ctrl)) = s.peers.active_new_chat_control.clone() {
-                            drop(s.peers.run_async(async move { ctrl.dismiss_unresolved().await }));
+                            crate::remote_chat::background::run(
+                                s,
+                                async move { ctrl.dismiss_unresolved().await },
+                                |_, _, _| {},
+                            );
                         }
                     }),
                     on_open_chat: Box::new(move |s, cid, _tx| {

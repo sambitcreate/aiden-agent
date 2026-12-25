@@ -548,7 +548,7 @@ pub(crate) async fn read_attachment_upload_body(request: &mut Request) -> HostRe
     Ok((Value::Object(body), true))
 }
 
-fn require_empty_object(value: &Value) -> HostResult<()> {
+pub(crate) fn require_empty_object(value: &Value) -> HostResult<()> {
     match value.as_object() {
         Some(object) if object.is_empty() => Ok(()),
         _ => Err(invalid("This request body must be an empty JSON object.")),
@@ -1010,47 +1010,12 @@ fn label_param_ok(label: RouteLabel, name: &str, value: &str) -> bool {
     }
 }
 
-/// `hasBody(request)` with the empty-object requirement for retry/detach/workflow-resume.
-async fn optional_empty_body(request: &mut Request) -> HostResult<()> {
-    let has_body = header_value(request, "content-type").is_some()
-        || header_value(request, "content-length").is_some_and(|value| value != "0")
-        || header_value(request, "transfer-encoding").is_some();
-    if !has_body {
-        return Ok(());
-    }
-    let body = read_json_body(request, 64).await?;
-    require_empty_object(&body)
-}
-
-/// A single free-text field (`instruction`, `reply`) for the agent controls: one exact key, a
-/// visible string, no control or bidi characters (the TS shared text guard).
-fn agent_text(body: &Value, key: &str, maximum: usize) -> HostResult<String> {
-    let bad = || invalid("The agent request is invalid.");
-    let record = body.as_object().ok_or_else(bad)?;
-    if record.len() != 1 {
-        return Err(bad());
-    }
-    let text = record.get(key).and_then(Value::as_str).ok_or_else(bad)?;
-    if text.chars().count() > maximum || !text.chars().any(|c| !c.is_whitespace()) {
-        return Err(bad());
-    }
-    let guarded = |c: char| {
-        !matches!(c,
-            '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{2060}'
-        ) && (c == '\n' || c == '\t' || !c.is_control())
-    };
-    if !text.chars().all(guarded) {
-        return Err(bad());
-    }
-    Ok(text.to_owned())
-}
-
-/// `sourceIdentity(request, tailscale)`: the LAN address, or the identity tailscaled sets.
+/// `sourceIdentity(request, tailscale)`: the peer's address. Behind Tailscale Serve every tailnet
+/// peer arrives through one loopback socket, so there the peer is named by the headers tailscaled
+/// sets (it replaces any client-sent copies). A peer that is not loopback never went through it, so
+/// its headers are its own words.
 fn pairing_request_source(request: &Request) -> String {
-    if request.tailscale {
+    if request.tailscale && request.peer.is_some_and(|peer| peer.to_canonical().is_loopback()) {
         if let Some(forwarded) = header_value(request, "x-forwarded-for").and_then(|value| value.rsplit(',').next()) {
             let forwarded = forwarded.trim();
             if (2..=45).contains(&forwarded.len())
@@ -1202,23 +1167,6 @@ fn files_tree_query(query: &str) -> HostResult<Option<(Option<String>, Option<St
     Ok(Some((directory, cursor)))
 }
 
-/// `chatAgentsQuery(query)`: no query, or exactly one safe `turnId`.
-fn chat_agents_query(query: &str) -> HostResult<Option<String>> {
-    if query.is_empty() {
-        return Ok(None);
-    }
-    let bad = || invalid("The chat agent roster query is invalid.");
-    let params = url_search_params(query);
-    if params.len() != 1 || params[0].0 != "turnId" {
-        return Err(bad());
-    }
-    let turn_id = &params[0].1;
-    if !is_safe_id(turn_id) || turn_id.len() > 128 {
-        return Err(bad());
-    }
-    Ok(Some(turn_id.clone()))
-}
-
 /// `progressEventsQuery(query)`: no query, or exactly one `after` cursor.
 fn progress_after(query: &str) -> HostResult<u64> {
     let after = single_raw_query_value(query, "after", "The progress cursor is invalid.")?;
@@ -1368,6 +1316,10 @@ impl Router {
         // The v0.3 surfaces a host wires through `RouterExtensions` imply their feature tokens.
         support.tasks |= self.extensions.progress_port.is_some();
         support.agents |= self.extensions.progress.contains(&Capability::AgentsRead);
+        support.agent_interrupt |=
+            self.extensions.progress_port.as_ref().is_some_and(|port| port.supports_agent_interrupt());
+        // TS `providers: Boolean(dependencies.providers)`: `providers-create-v1` enables Add provider.
+        support.providers |= self.extensions.providers.is_some();
         support.runs |= self.extensions.host_runs.is_some();
         support.host_events |= self.extensions.host_feed.is_some() || self.extensions.host_feed_live.is_some();
         // TS `workspaceClone: dependencies.workspaces?.supportsClone === true`.
@@ -1636,7 +1588,7 @@ impl Router {
         write_json(&negotiation(request), status, value)
     }
 
-    fn chats(&self) -> HostResult<&Arc<ChatService>> {
+    pub(crate) fn chats(&self) -> HostResult<&Arc<ChatService>> {
         self.deps.chats.as_ref().ok_or_else(endpoint_unavailable)
     }
 
@@ -1735,7 +1687,7 @@ impl Router {
                 ctx.route = label;
                 let body = read_json_body(request, http::MAX_REQUEST_BODY_BYTES).await?;
                 let pairing = self.deps.pairing.as_ref().ok_or_else(endpoint_unavailable)?;
-                let source = request.peer.map_or_else(|| "unknown".to_owned(), source_identity);
+                let source = pairing_request_source(request);
                 let mut result = pairing.exchange(&body, &source).await?;
                 // The registry stores Electron's full legacy grant (so the device keeps it when
                 // Electron serves the profile); the phone is told only what this host serves.
@@ -2157,36 +2109,14 @@ impl Router {
                 let snapshot = port.task_snapshot(&device.id, &first_param).await?.ok_or_else(endpoint_unavailable)?;
                 self.json(request, 200, &snapshot)
             }
-            RouteLabel::ChatAgents => {
-                ctx.route = label;
-                let turn_id = chat_agents_query(&query)?;
-                let device = self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
-                let port = self.extensions.progress_port.as_ref().ok_or_else(endpoint_unavailable)?;
-                if !device.accepts_progress || !device.has(Capability::AgentsRead) {
-                    return Err(devices::capability_denied());
-                }
-                let chats = self.chats()?;
-                require_chat_access(chats, &device, &first_param, ChatAccess::Read, "chat").await?;
-                let roster = port
-                    .agent_roster(&device.id, &first_param, turn_id.as_deref())?
-                    .ok_or_else(endpoint_unavailable)?;
-                self.json(request, 200, &roster)
-            }
-            RouteLabel::ChatAgentInterrupt => {
-                require_no_query(&query)?;
-                ctx.route = label;
-                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
-                let port = self.extensions.progress_port.as_ref().ok_or_else(endpoint_unavailable)?;
-                if !device.accepts_progress || !device.has(Capability::AgentsRead) {
-                    return Err(devices::capability_denied());
-                }
-                let chats = self.chats()?;
-                let _turn = begin_chat_mutation(chats, &device, &first_param, "chat").await?;
-                let agent_id = found.param("agentId").unwrap_or_default();
-                let roster =
-                    port.interrupt_agent(&device.id, &first_param, agent_id)?.ok_or_else(endpoint_unavailable)?;
-                self.json(request, 200, &roster)
-            }
+            RouteLabel::ChatAgents
+            | RouteLabel::ChatAgentInterrupt
+            | RouteLabel::ChatAgentSteer
+            | RouteLabel::ChatAgentRetry
+            | RouteLabel::ChatAgentDetach
+            | RouteLabel::ChatAgentDiscardWorktree
+            | RouteLabel::ChatAgentQuestionAnswer
+            | RouteLabel::ChatWorkflowResume => self.agent_routes(request, ctx, (&path, &query), &found).await,
             RouteLabel::AppControls | RouteLabel::AppProposals => {
                 ctx.route = label;
                 let at = (path.as_str(), query.as_str());
@@ -2197,125 +2127,6 @@ impl Router {
                     let proposal_id = found.param("proposalId").unwrap_or_default();
                     self.app_proposals_route(request, ctx, at, (&first_param, proposal_id)).await
                 }
-            }
-            RouteLabel::ChatAgentSteer
-            | RouteLabel::ChatAgentRetry
-            | RouteLabel::ChatAgentDetach
-            | RouteLabel::ChatAgentDiscardWorktree => {
-                require_no_query(&query)?;
-                ctx.route = label;
-                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
-                let port = self.extensions.progress_port.clone().ok_or_else(endpoint_unavailable)?;
-                let chats = self.chats()?;
-                if !device.accepts_progress || !device.has(Capability::AgentsRead) {
-                    return Err(devices::capability_denied());
-                }
-                if !device.has(Capability::AgentsControlV1) {
-                    return Err(HostError::service(
-                        ErrorCode::CapabilityDenied,
-                        "This device does not have access to delegated agent controls.",
-                        403,
-                    ));
-                }
-                let chat_id = first_param.clone();
-                let agent_id = found.param("agentId").unwrap_or_default().to_owned();
-                let action = found.spec.template.rsplit('/').next().unwrap_or_default();
-                let value = match action {
-                    "steer" => {
-                        let body = read_json_body(request, 16_384).await?;
-                        let instruction = agent_text(&body, "instruction", 4_000)?;
-                        let _turn = begin_chat_mutation(chats, &device, &chat_id, "chat").await?;
-                        port.steer_agent(&device.id, &chat_id, &agent_id, &instruction)?
-                            .ok_or_else(endpoint_unavailable)?
-                    }
-                    "retry" => {
-                        optional_empty_body(request).await?;
-                        let _turn = begin_chat_mutation(chats, &device, &chat_id, "chat").await?;
-                        port.retry_agent(&device.id, &chat_id, &agent_id)?.ok_or_else(endpoint_unavailable)?
-                    }
-                    "detach" => {
-                        optional_empty_body(request).await?;
-                        if !device.has(Capability::AgentsBackgroundV1) {
-                            return Err(HostError::service(
-                                ErrorCode::CapabilityDenied,
-                                "Detaching an agent to the background requires agents:background-v1.",
-                                403,
-                            ));
-                        }
-                        let _turn = begin_chat_mutation(chats, &device, &chat_id, "chat").await?;
-                        port.detach_agent(&device.id, &chat_id, &agent_id)?.ok_or_else(endpoint_unavailable)?
-                    }
-                    _ => {
-                        let body = read_json_body(request, 256).await?;
-                        let confirmed = body.get("confirmed").and_then(Value::as_bool) == Some(true)
-                            && body.as_object().is_some_and(|record| record.len() == 1);
-                        if !confirmed {
-                            return Err(invalid("The discard-worktree request is invalid."));
-                        }
-                        if !device.has(Capability::AgentsWorktrees) {
-                            return Err(HostError::service(
-                                ErrorCode::CapabilityDenied,
-                                "Discarding a worktree requires agents:worktrees.",
-                                403,
-                            ));
-                        }
-                        let _turn = begin_chat_mutation(chats, &device, &chat_id, "chat").await?;
-                        port.discard_agent_worktree(&device.id, &chat_id, &agent_id, true)?
-                            .ok_or_else(endpoint_unavailable)?
-                    }
-                };
-                self.json(request, 200, &value)
-            }
-            RouteLabel::ChatAgentQuestionAnswer => {
-                require_no_query(&query)?;
-                ctx.route = label;
-                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
-                let port = self.extensions.progress_port.as_ref().ok_or_else(endpoint_unavailable)?;
-                if !device.accepts_progress || !device.has(Capability::AgentsRead) {
-                    return Err(devices::capability_denied());
-                }
-                if !device.has(Capability::AgentsQuestionsV1) {
-                    return Err(HostError::service(
-                        ErrorCode::CapabilityDenied,
-                        "This device does not have access to delegated agent questions.",
-                        403,
-                    ));
-                }
-                let body = read_json_body(request, 16_384).await?;
-                let reply = agent_text(&body, "reply", 4_000)?;
-                let chat_id = first_param.clone();
-                let agent_id = found.param("agentId").unwrap_or_default();
-                let question_id = found.param("questionId").unwrap_or_default();
-                let chats = self.chats()?;
-                let _turn = begin_chat_mutation(chats, &device, &chat_id, "chat").await?;
-                let value = port
-                    .answer_agent_question(&device.id, &chat_id, agent_id, question_id, &Value::from(reply))?
-                    .ok_or_else(endpoint_unavailable)?;
-                self.json(request, 200, &value)
-            }
-            RouteLabel::ChatWorkflowResume => {
-                require_no_query(&query)?;
-                ctx.route = label;
-                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
-                let port = self.extensions.progress_port.as_ref().ok_or_else(endpoint_unavailable)?;
-                if !device.accepts_progress || !device.has(Capability::AgentsRead) {
-                    return Err(devices::capability_denied());
-                }
-                if !device.has(Capability::AgentsWorkflowResumeV1) {
-                    return Err(HostError::service(
-                        ErrorCode::CapabilityDenied,
-                        "This device does not have access to workflow resume.",
-                        403,
-                    ));
-                }
-                optional_empty_body(request).await?;
-                let chat_id = first_param.clone();
-                let workflow_id = found.param("workflowId").unwrap_or_default();
-                let chats = self.chats()?;
-                let _turn = begin_chat_mutation(chats, &device, &chat_id, "chat").await?;
-                let value =
-                    port.resume_workflow(&device.id, &chat_id, workflow_id)?.ok_or_else(endpoint_unavailable)?;
-                self.json(request, 200, &value)
             }
             RouteLabel::ChatProgressEvents => {
                 ctx.route = label;

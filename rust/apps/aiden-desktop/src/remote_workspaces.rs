@@ -229,6 +229,9 @@ impl WorkspaceGitSummaries for DesktopGitSummaries {
     }
 }
 
+/// Told what a paired device has pushed.
+pub type PushedHook = Arc<dyn Fn(&aiden_git::PushResult) + Send + Sync>;
+
 /// The desktop host's workspace hooks (TS `new AidenRemoteWorkspaceService({ clone:
 /// workspaceIntakeService.clone, notifyChanged: () => broadcast("workspaces:changed") })`).
 #[derive(Default)]
@@ -241,6 +244,10 @@ pub struct DesktopWorkspaceHooks {
     pub clone: Option<Arc<dyn aiden_remote_host::workspaces::WorkspaceClonePort>>,
     /// `chatStore`: a No workspace folder holding only temporary chats stays on this computer.
     pub chats: Option<Arc<aiden_chats::ChatStore>>,
+    /// `workspaceWorktreeApplicationService`: a phone makes and removes managed worktrees.
+    pub worktrees: Option<Arc<dyn aiden_remote_host::git::RemoteWorktreesPort>>,
+    /// A push from a paired device landed (`pullRequestBranchPushed`).
+    pub on_pushed: Option<PushedHook>,
 }
 
 /// `listRemoteVisibleWorkspaces` over `workspaces`. When the chats can't be read, every private
@@ -351,7 +358,7 @@ impl DesktopRemoteWorkspaces {
         let remote_git = Arc::new(RemoteGitService::new(RemoteGitOptions {
             application: git_application,
             owners: Arc::clone(&owners),
-            worktrees: None,
+            worktrees: hooks.worktrees,
             list_workspaces: {
                 let stores = Arc::clone(&stores);
                 Arc::new(move || {
@@ -366,7 +373,7 @@ impl DesktopRemoteWorkspaces {
             idempotency: operations.ledger.clone(),
             persist_idempotency: Some(Arc::clone(&operations.persist)),
             now: Arc::clone(&now_ms),
-            on_pushed: None,
+            on_pushed: hooks.on_pushed,
         }));
         let service = Arc::new(RemoteWorkspaceService::new(WorkspaceServiceOptions {
             application,
@@ -441,7 +448,5 @@ impl WorkspacesPort for DesktopWorkspaceReads {
 /// The approval mode the phone's access tier reads under (`settings.json`'s `approvalMode`).
 pub fn desktop_approval_mode(stores: &PortableConfigStores) -> aiden_approvals::approval_mode::ApprovalMode {
     let settings = stores.settings.load().unwrap_or(Value::Null);
-    let inner = settings.get("settings").unwrap_or(&settings);
-    aiden_approvals::approval_mode::parse_approval_mode(inner.get("approvalMode"))
-        .unwrap_or(aiden_approvals::approval_mode::ApprovalMode::Ask)
+    aiden_approvals::approval_mode::effective_approval_mode(settings.get("settings").or(Some(&settings)), true)
 }

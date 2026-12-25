@@ -198,6 +198,24 @@ pub fn remove(s: &mut App, workspace_id: &str, force: bool) -> ServiceResult<Git
     service.remove(OWNER, workspace_id, None, force)
 }
 
+/// [`remove`] for a paired phone, which names the revision it saw. A worktree with changes stays.
+pub(crate) fn remove_checked(
+    s: &mut App,
+    workspace_id: &str,
+    validate: aiden_remote_host::git::ValidateWorktree,
+) -> aiden_remote_host::HostResult<GitDeleteWorktreeResult> {
+    let git = crate::workspace_folder::shared_git_service(s);
+    let mut service =
+        create_workspace_worktree_application_service(DesktopWorktrees { app: s, git, mutations: BTreeMap::new() });
+    let checked = crate::remote_api::worktrees::Checked::new(validate);
+    let mut check = |workspace: &Value| workspace.as_object().map_or(Ok(()), |workspace| checked.check(workspace));
+    let removed = service.remove(OWNER, workspace_id, Some(&mut check), false);
+    let removed = removed.map_err(|error| checked.refusal(&error))?;
+    s.reload_chats();
+    s.sync();
+    Ok(removed)
+}
+
 /// `git:createWorktree`: `workspaceWorktreeApplicationService.create(owner, source, branch)`.
 ///
 /// # Errors

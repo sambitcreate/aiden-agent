@@ -309,6 +309,17 @@ impl PullRequestFollows {
         self.nudge_where(|rec| rec.chat_id == chat_id && which(rec), kind)
     }
 
+    /// `pullRequestBranchPushed`: Aiden pushed to `repository` (`host/owner/name`, without
+    /// credentials), so its followed pull requests are read soon. Without one the timed read still
+    /// catches the change.
+    pub fn repository_pushed(&self, repository: Option<&str>) -> usize {
+        let Some(pushed) = repository.map(str::to_lowercase).filter(|pushed| !pushed.is_empty()) else { return 0 };
+        self.nudge_where(
+            |follow| format!("{}/{}", follow.host, follow.repository).to_lowercase() == pushed,
+            FollowNudgeKind::Action,
+        )
+    }
+
     pub fn nudge_all(&self, kind: FollowNudgeKind) -> usize {
         self.nudge_where(|_| true, kind)
     }

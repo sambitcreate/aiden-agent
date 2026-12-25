@@ -15,6 +15,7 @@ use aiden_remote_host::operations::{ActionError, DurableOwner, IdempotencyLedger
 use aiden_remote_host::ports::ModelsPort;
 use aiden_remote_host::streams::{StreamOwner, StreamService};
 use aiden_remote_host::util::BoxFut;
+use aiden_remote_host::workspace_service::ChatAssignment;
 use aiden_remote_host::{HostError, HostResult, ServiceError};
 use aiden_remote_proto::ErrorCode;
 use aiden_shared::skill_provenance::{SkillInvocationError, SkillInvocationErrorCode};
@@ -578,7 +579,7 @@ fn endpoint_unavailable() -> HostError {
 #[derive(Clone)]
 pub struct AgentSlider {
     /// Whether the device holds the slider: it echoes the chat's saved level, fitted here.
-    pub device_supports: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub device_supports: AsyncFlagLookup,
     /// Whether the host keeps a readable slider (absent: never, so no level is saved).
     pub host_has: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
@@ -825,8 +826,9 @@ pub struct NoWorkspace {
     pub release: NoWorkspaceRelease,
 }
 
-/// `noWorkspace.target(workspaceId)`.
-pub type NoWorkspaceTarget = Arc<dyn Fn(&str) -> HostResult<String> + Send + Sync>;
+/// `noWorkspace.target(workspaceId)`: held until the chat is saved, so no other chat, in the
+/// window or on another phone, is given the same folder meanwhile.
+pub type NoWorkspaceTarget = Arc<dyn Fn(&str) -> HostResult<ChatAssignment> + Send + Sync>;
 
 /// `noWorkspace.release(workspaceId)`.
 pub type NoWorkspaceRelease = Arc<dyn Fn(&str) -> HostResult<()> + Send + Sync>;
@@ -1950,23 +1952,26 @@ impl ChatService {
                 .assigning_no_workspace(|| {
                     // Only a phone that knows the Chats group (revision 51) asks for a folder of
                     // its own; an older phone keeps the workspace it named, as it always has.
-                    let workspace_id = match (&self.no_workspace, parsed.no_workspace) {
+                    let assignment = match (&self.no_workspace, parsed.no_workspace) {
                         (Some(no_workspace), true) => (no_workspace.target)(&parsed.workspace_id)?,
-                        _ => parsed.workspace_id.clone(),
+                        _ => ChatAssignment::from(parsed.workspace_id.clone()),
                     };
                     let created = self.deps.store.create_with(
-                        &workspace_id,
+                        &assignment.workspace_id,
                         selection.as_ref().map(|s| s.0.as_str()),
                         selection.as_ref().map(|s| s.1.as_str()),
                         &create_options,
                     );
                     // A chat that may be there keeps its folder.
-                    if created.as_ref().is_err_and(|error| !operations::create_outcome_unknown(error))
-                        && workspace_id != parsed.workspace_id
-                        && let Some(no_workspace) = &self.no_workspace
-                    {
-                        // Best effort, as TS's `.catch(() => undefined)`.
-                        (no_workspace.release)(&workspace_id).ok();
+                    match &created {
+                        Err(error) if operations::create_outcome_unknown(error) => assignment.keep(),
+                        Err(_) if assignment.workspace_id != parsed.workspace_id => {
+                            if let Some(no_workspace) = &self.no_workspace {
+                                // Best effort, as TS's `.catch(() => undefined)`.
+                                (no_workspace.release)(&assignment.workspace_id).ok();
+                            }
+                        }
+                        _ => {}
                     }
                     created
                 })
@@ -2049,7 +2054,7 @@ impl ChatService {
             // have saved unfitted. It runs at the level the model offers, as on the desktop;
             // other devices keep the strict check.
             let holds_agent_slider =
-                self.agent_slider.as_ref().is_some_and(|slider| (slider.device_supports)(device_id));
+                flag(self.agent_slider.as_ref().map(|slider| &slider.device_supports), device_id).await;
             if !holds_agent_slider
                 && let Some(level) = &parsed.thinking_level
                 && !levels.is_empty()

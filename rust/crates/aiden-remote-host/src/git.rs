@@ -151,17 +151,15 @@ pub trait GitApplication: Send + Sync {
     fn worktrees(&self, device_id: &str, workspace_id: &str) -> HostResult<Vec<aiden_git::WorktreeListEntry>>;
 }
 
+/// Refuses a deletion whose workspace changed after the device last read it.
+pub type ValidateWorktree = Arc<dyn Fn(&Object) -> HostResult<()> + Send + Sync>;
+
 /// The managed-worktree application surface (`WorkspaceWorktreeApplicationService`).
 pub trait RemoteWorktreesPort: Send + Sync {
     /// `worktrees.create(owner, sourceWorkspaceId, branch, name)`.
     fn create(&self, owner: &WorkspaceOwner, source_workspace_id: &str, branch: &str, name: &str) -> HostResult<Value>;
     /// `worktrees.remove(owner, workspaceId, validate)`.
-    fn remove(
-        &self,
-        owner: &WorkspaceOwner,
-        workspace_id: &str,
-        validate: &(dyn Fn(&Object) -> HostResult<()> + Send + Sync),
-    ) -> HostResult<Value>;
+    fn remove(&self, owner: &WorkspaceOwner, workspace_id: &str, validate: ValidateWorktree) -> HostResult<Value>;
 }
 
 /// `AidenRemoteGitService` options.
@@ -1011,7 +1009,7 @@ impl RemoteGitService {
         self.execute_idempotent(device_id, "DELETE /git/managed-worktree", &workspace_id, key, &input, async move {
             let workspace_id = workspace_id_for_action;
             let owner = owners.owner(device_id);
-            let validate = |workspace: &Object| -> HostResult<()> {
+            let validate: ValidateWorktree = Arc::new(move |workspace: &Object| {
                 let current = workspace_revision(workspace);
                 assert_revision(&revision, &current).map_err(|_| {
                     HostError::Service(
@@ -1023,8 +1021,8 @@ impl RemoteGitService {
                         .detail("currentRevision", current.as_str()),
                     )
                 })
-            };
-            let result = match worktrees.remove(owner.as_ref(), &workspace_id, &validate) {
+            });
+            let result = match worktrees.remove(owner.as_ref(), &workspace_id, validate) {
                 Ok(result) => result,
                 Err(error) if error.as_service_error().message.contains("terminal process") => {
                     // The terminal drain refused before Git or workspace metadata changed: forget

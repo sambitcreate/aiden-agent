@@ -289,6 +289,8 @@ impl CliBots {
         drop(running);
         if ended == Ok(true) && end == TurnEnd::Completed {
             self.signals.record_activity(bot_id, now, json!({ "kind": "completed" })).await;
+        } else {
+            self.signals.notify();
         }
         self.sessions.emit(bot_id);
     }

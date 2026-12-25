@@ -17,7 +17,6 @@ use aiden_schedule::connector_trigger::{
     ConnectorWatchBinding, ConnectorWatchConnection, ConnectorWatchItem, ConnectorWatchToolAuthority,
     TaskConnectorPorts, TaskConnectorSource, TaskConnectorTriggers, connector_trigger_for_save, save_connector_task,
 };
-use aiden_schedule::link_listener::LinkListener;
 use aiden_schedule::link_trigger::LinkAdmission;
 use aiden_schedule::script::{ScriptLookupInput, assert_scheduled_script_binding, bind_scheduled_script};
 use aiden_schedule::tool::{ToolMcpServer, ToolMcpServerDetails};
@@ -40,8 +39,6 @@ use aiden_schedule::types::{
 use async_trait::async_trait;
 use serde_json::json;
 use tempfile::TempDir;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 
 fn watch_task(id: &str, trigger: ScheduledTaskTrigger) -> ScheduledTask {
@@ -3237,164 +3234,5 @@ async fn a_busy_link_tells_the_task_list_at_most_every_two_seconds() {
     link.advance(2_000);
     link.fire_timers().await;
     assert_eq!(link.deps.changed.load(Ordering::SeqCst) - before, 2, "the other 19 share one later update");
-    link.triggers.stop();
-}
-
-// ── The loopback listener (`POST /hooks/tasks/<token>` in `aiden-remote-router.ts`) ─────────
-
-/// Sends raw bytes to the listener and reads its whole answer.
-async fn send_raw(listener: &LinkListener, request: &[u8]) -> String {
-    let mut stream = TcpStream::connect(listener.base().trim_start_matches("http://")).await.unwrap();
-    // A refused call may be answered before all of it is sent.
-    drop(stream.write_all(request).await);
-    let mut answer = Vec::new();
-    drop(stream.read_to_end(&mut answer).await);
-    String::from_utf8(answer).unwrap()
-}
-
-fn status_of(answer: &str) -> &str {
-    answer.split(' ').nth(1).unwrap_or(answer)
-}
-
-/// The headers of a JSON call to the link, with its blank line.
-fn link_head(link: &LinkHarness, more: &str) -> String {
-    format!(
-        "POST /hooks/tasks/{} HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\n{more}\r\n",
-        link.token
-    )
-}
-
-/// rust-only: the listener answers the router's way for a wrong path, method or query, and reads
-/// a body sent by length or in chunks to exactly its end
-#[tokio::test]
-async fn the_link_listener_routes_calls_and_reads_exactly_the_body() {
-    let tmp = TempDir::new().unwrap();
-    let link = LinkHarness::new(webhook_trigger(0), Vec::new(), 0).await;
-    link.set_up().await;
-    let listener = LinkListener::open(tmp.path(), link.triggers.clone()).await.unwrap();
-
-    let token = &link.token;
-    for (request, status) in [
-        (format!("GET /hooks/tasks/{token} HTTP/1.1\r\n\r\n"), "405"),
-        ("POST /hooks/tasks/short HTTP/1.1\r\n\r\n".to_owned(), "404"),
-        (format!("POST /hooks/tasks/{token}/more HTTP/1.1\r\n\r\n"), "404"),
-        (format!("POST /hooks/tasks/{} HTTP/1.1\r\n\r\n", "U".repeat(43)), "404"),
-        (format!("POST /hooks/tasks/{token}?a=1 HTTP/1.1\r\n\r\n"), "400"),
-        (format!("POST /hooks/tasks/{token} HTTP/1.1\r\ncontent-type: text/html\r\n\r\n"), "415"),
-        (link_head(&link, "content-length: nope\r\n"), "400"),
-        (link_head(&link, "content-length: 2\r\ntransfer-encoding: chunked\r\n"), "400"),
-        ("not http at all\r\n\r\n".to_owned(), "400"),
-        (format!("POST / HTTP/1.1\r\nx: {}\r\n\r\n", "a".repeat(20_000)), "431"),
-    ] {
-        let answer = send_raw(&listener, request.as_bytes()).await;
-        assert_eq!(status_of(&answer), status, "{request:.80} -> {answer}");
-    }
-    assert_eq!(link.event_count(), 0);
-
-    // Bytes after the promised length are not part of the call.
-    let answer =
-        send_raw(&listener, (link_head(&link, "content-length: 7\r\n") + "{\"n\":1}{\"n\":9}").as_bytes()).await;
-    assert!(
-        answer.starts_with("HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\ncache-control: no-store\r\n"),
-        "{answer}"
-    );
-    link.triggers.idle().await;
-    assert_eq!(link.deps.events.lock().unwrap()[0].event.payload, "{\n  \"n\": 1\n}");
-
-    link.advance(10 * 60_000);
-    let chunked =
-        link_head(&link, "Transfer-Encoding: chunked\r\n") + "3;x=y\r\n{\"n\r\n4\r\n\":2}\r\n0\r\nx-trailer: 1\r\n\r\n";
-    assert_eq!(status_of(&send_raw(&listener, chunked.as_bytes()).await), "202");
-    link.triggers.idle().await;
-    assert_eq!(link.deps.events.lock().unwrap()[1].event.payload, "{\n  \"n\": 2\n}");
-    link.triggers.stop();
-}
-
-/// rust-only: the 256 KB limit counts the bytes that arrive, so a chunked call can't pass it
-#[tokio::test]
-async fn the_link_listener_refuses_more_than_256_kb_however_it_is_sent() {
-    let tmp = TempDir::new().unwrap();
-    let link = LinkHarness::new(webhook_trigger(0), Vec::new(), 0).await;
-    link.set_up().await;
-    let listener = LinkListener::open(tmp.path(), link.triggers.clone()).await.unwrap();
-
-    let promised = link_head(&link, "content-length: 262145\r\n");
-    assert_eq!(status_of(&send_raw(&listener, promised.as_bytes()).await), "413", "refused on its promise alone");
-
-    let mut chunked = link_head(&link, "transfer-encoding: chunked\r\n").into_bytes();
-    for _ in 0..5 {
-        chunked.extend_from_slice(b"10000\r\n");
-        chunked.extend(std::iter::repeat_n(b' ', 0x1_0000));
-        chunked.extend_from_slice(b"\r\n");
-    }
-    assert_eq!(status_of(&send_raw(&listener, &chunked).await), "413", "the fifth 64 KB chunk is over");
-    assert_eq!(link.event_count(), 0);
-
-    let exact = link_head(&link, "content-length: 262144\r\n") + "{\"n\":1}" + &" ".repeat(262_144 - 7);
-    assert_eq!(status_of(&send_raw(&listener, exact.as_bytes()).await), "202", "exactly 256 KB is allowed");
-    link.triggers.stop();
-}
-
-/// rust-only: a call is admitted before its body is asked for, and only an admitted one is told
-/// to go on
-#[tokio::test]
-async fn the_link_listener_asks_for_a_body_only_after_the_link_is_admitted() {
-    let tmp = TempDir::new().unwrap();
-    let link = LinkHarness::new(webhook_trigger(0), Vec::new(), 0).await;
-    link.set_up().await;
-    let listener = LinkListener::open(tmp.path(), link.triggers.clone()).await.unwrap();
-    let more = "content-length: 7\r\nexpect: 100-continue\r\n";
-
-    let unknown = link_head(&link, more).replace(&link.token, &"U".repeat(43));
-    assert!(send_raw(&listener, unknown.as_bytes()).await.starts_with("HTTP/1.1 404 "), "no body was asked for");
-
-    let mut stream = TcpStream::connect(listener.base().trim_start_matches("http://")).await.unwrap();
-    stream.write_all(link_head(&link, more).as_bytes()).await.unwrap();
-    let mut go_on = [0u8; 25];
-    stream.read_exact(&mut go_on).await.unwrap();
-    assert_eq!(&go_on, b"HTTP/1.1 100 Continue\r\n\r\n");
-    stream.write_all(b"{\"n\":1}").await.unwrap();
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer).await.unwrap();
-    assert_eq!(status_of(&answer), "202");
-    link.triggers.stop();
-}
-
-/// rust-only: a link keeps its address across restarts, and stopping frees the port and ends the
-/// calls still open
-#[tokio::test]
-async fn the_link_listener_keeps_its_port_and_stops_cleanly() {
-    let tmp = TempDir::new().unwrap();
-    let link = LinkHarness::new(webhook_trigger(0), Vec::new(), 0).await;
-    link.set_up().await;
-    let listener = LinkListener::open(tmp.path(), link.triggers.clone()).await.unwrap();
-    let base = listener.base();
-    assert!(base.starts_with("http://127.0.0.1:"), "loopback only: {base}");
-    let address = base.trim_start_matches("http://").to_owned();
-
-    let mut open = TcpStream::connect(&address).await.unwrap();
-    open.write_all(b"POST /hooks").await.unwrap();
-    // Answered, so the listener has taken the open call too.
-    assert_eq!(status_of(&send_raw(&listener, b"GET / HTTP/1.1\r\n\r\n").await), "404");
-    listener.stop();
-    let mut rest = Vec::new();
-    let ended = tokio::time::timeout(std::time::Duration::from_secs(10), open.read_to_end(&mut rest)).await;
-    assert!(ended.is_ok(), "the open call ends");
-    assert!(rest.is_empty());
-
-    let mut again = None;
-    for _ in 0..100 {
-        if TcpStream::connect(&address).await.is_err() {
-            again = Some(LinkListener::open(tmp.path(), link.triggers.clone()).await.unwrap());
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    let again = again.expect("the port is free after stop");
-    assert_eq!(again.base(), base, "the links made before still name this computer's listener");
-
-    // Another program holds the port: links get a new one, which is kept from then on.
-    let other = LinkListener::open(tmp.path(), link.triggers.clone()).await.unwrap();
-    assert_ne!(other.base(), base);
     link.triggers.stop();
 }

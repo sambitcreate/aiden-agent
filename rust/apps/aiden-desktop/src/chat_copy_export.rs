@@ -228,11 +228,20 @@ fn confirm_fork_summary(app: &mut App, tx: &mut Tx) {
         let trimmed = instructions.trim();
         (!trimmed.is_empty()).then_some(trimmed)
     };
-    // NOTE O-peers3: on a remote chat the fork is made on its host.
-    let result = match crate::remote_chat::fork_with_summary(app, &message_id, position, focus) {
-        Some(remote) => remote,
-        None => crate::turns::fork::fork_with_summary(app, &chat_id, &message_id, position, focus).map(drop),
-    };
+    // NOTE O-peers3: on a remote chat the fork is made on its host, which answers later.
+    let answered = move |app: &mut App, tx: &mut Tx, result| fork_summary_made(app, tx, position, result);
+    match crate::remote_chat::fork_with_summary(app, &message_id, position, focus, answered) {
+        Some(Ok(())) => {}
+        Some(Err(refused)) => fork_summary_made(app, tx, position, Err(refused)),
+        None => {
+            let made = crate::turns::fork::fork_with_summary(app, &chat_id, &message_id, position, focus).map(drop);
+            fork_summary_made(app, tx, position, made);
+        }
+    }
+}
+
+/// The fork was made, which ends the dialog, or refused, which keeps it for another try.
+fn fork_summary_made(app: &mut App, tx: &mut Tx, position: ForkPosition, result: Result<(), String>) {
     match result {
         Ok(()) => {
             close_fork_summary_dialog(app, tx);

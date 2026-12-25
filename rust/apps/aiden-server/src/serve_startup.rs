@@ -157,6 +157,7 @@ use aiden_remote_server::chats::{
 };
 use aiden_remote_server::devices::HostBots;
 use aiden_remote_server::features::ServerFeatureSupport;
+use aiden_remote_server::progress_events_sse::{ServiceProgressPort, served_progress};
 use aiden_remote_server::router::{RouterExtensions, UsageSource};
 use aiden_remote_server::schedules::{SavedScheduleOperations, ScheduleServicePort};
 use aiden_remote_server::server::BindMode;
@@ -229,8 +230,8 @@ use crate::serve_analytics::{
 };
 use crate::serve_hosts::{
     CLI_APPS_TOKEN_STDERR_WARNING, CliAppsCommandOutput, CliBackgroundSubagents, CliBackgroundSubagentsOptions,
-    CliBotRoutineExecutorFn, CliChatNoticePoster, CliChatProgressPort, CliRemoteQuestionChat, CliSubagentBudgets,
-    CliSubagentRunInput, answer_cli_remote_agent_question, load_cli_mcp_servers_for_pool, run_cli_subagent,
+    CliBotRoutineExecutorFn, CliChatNoticePoster, CliRemoteQuestionChat, CliSubagentBudgets, CliSubagentRunInput,
+    answer_cli_remote_agent_question, load_cli_mcp_servers_for_pool, run_cli_subagent,
 };
 use crate::serve_lifetime::{
     ALLOWED_DAEMON_COMMANDS, CONTROL_COMMAND_TIMEOUT, CONTROL_IDLE_TIMEOUT, CONTROL_MAX_CLIENTS,
@@ -247,6 +248,7 @@ use crate::stopping::{self, Surfaces};
 
 mod bot_turn_run;
 mod bot_turns;
+mod host_feed_bots;
 mod phone_session;
 mod routine_host;
 
@@ -3297,6 +3299,7 @@ impl CliBotSignals {
         self.listeners.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::new(cb));
     }
 
+    /// A Bot's turn started or ended.
     fn notify(&self) {
         let list = self.listeners.lock().unwrap_or_else(PoisonError::into_inner).clone();
         for cb in list {
@@ -4648,7 +4651,7 @@ impl CliBots {
                                 continue;
                             }
                             found.push(DiscoveredSkillInput {
-                                id: skill.path.clone(),
+                                id: skill.id,
                                 name: skill.name,
                                 description: skill.description,
                                 instructions: skill.instructions,
@@ -8204,8 +8207,8 @@ impl CliRemote {
 
         let remote_bots = bots.remote_bot_service(&operations);
 
-        let host_feed = Arc::new(HostFeedService::new(HostFeedOptions {
-            source: Arc::new(aiden_remote_host::workspace_application::ClosureHostFeedSource::new({
+        let feed_source = Arc::new(host_feed_bots::ServeHostFeedSource::new(
+            aiden_remote_host::workspace_application::ClosureHostFeedSource::new({
                 let chats = Arc::clone(&remote_chats);
                 let ws = Arc::clone(&workspaces);
                 Arc::new(move || {
@@ -8230,7 +8233,12 @@ impl CliRemote {
                         handoff_bots: None,
                     })
                 })
-            })),
+            }),
+            Arc::clone(&remote_bots) as _,
+            &bots,
+        ));
+        let host_feed = Arc::new(HostFeedService::new(HostFeedOptions {
+            source: Arc::clone(&feed_source) as _,
             now: Arc::clone(&now_fn),
             heartbeat_ms: Some(15_000),
             drain_timeout_ms: None,
@@ -8281,9 +8289,18 @@ impl CliRemote {
                 hints.notify(InboxHintDomain::Workspaces);
             })
         };
+        // A turn started or ended, a pause, or an approval opened or settled.
         bots.signals().on_change({
+            // The feed reads the Bots, which hold this listener.
+            let (feed, source) = (Arc::downgrade(&host_feed), Arc::downgrade(&feed_source));
             let hints = inbox_hints.clone();
-            move || hints.notify_bots()
+            move || {
+                if let (Some(feed), Some(source)) = (feed.upgrade(), source.upgrade()) {
+                    source.bots_changed();
+                    feed.invalidate();
+                }
+                hints.notify_bots();
+            }
         });
         inbox_listeners.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::clone(&chats_changed));
         let chat_index_sub = daemon_chats.chat_store.on_index_changed(move || chats_changed());
@@ -8738,14 +8755,8 @@ impl CliRemote {
                 ..ServerFeatureSupport::default()
             }),
             all_legacy_capabilities: true,
-            progress: vec![
-                Capability::TasksRead,
-                Capability::AgentsRead,
-                Capability::AgentsBackgroundV1,
-                Capability::AgentsControlV1,
-                Capability::AgentsQuestionsV1,
-                Capability::AgentsWorkflowsV1,
-            ],
+            // Workflow resume stays unserved: `aiden serve` turns declare no subagent tool.
+            progress: served_progress(&progress),
             opt_ins: vec![Capability::ChatContinueInNewChat],
             workspaces: Some(workspace_service),
             workspace_browser: Some(browser),
@@ -8753,7 +8764,7 @@ impl CliRemote {
             host_feed_live: Some(Arc::clone(&host_feed)),
             inbox_hints: Some(Arc::clone(inbox_hints.service())),
             host_runs: Some(Arc::clone(&host_runs) as Arc<dyn HostRunsPort>),
-            progress_port: Some(Arc::new(CliChatProgressPort { service: Arc::clone(&progress) })),
+            progress_port: Some(Arc::new(ServiceProgressPort { service: Arc::clone(&progress) })),
             memory_settings: Some(memory_settings),
             bots: RemoteBotsExtensions {
                 bots: Some(remote_bots),

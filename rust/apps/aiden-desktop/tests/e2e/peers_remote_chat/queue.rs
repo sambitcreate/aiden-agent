@@ -166,6 +166,10 @@ fn another_macs_queue_pauses_on_stop_and_its_rows_can_be_edited_steered_and_dele
     wait_both(&mut mac_a, &mut mac_b, "Mac B removed the chat", |_, b| {
         b.state().services.chats.get(&chat_id).ok().flatten().is_none()
     });
+    // Mac B's answer takes the person out of the chat, and what waited for it is gone.
+    wait_both(&mut mac_a, &mut mac_b, "Mac A left the chat", |a, _| {
+        matches!(a.state().route(), aiden_shell_core::route::Route::Home)
+    });
     mac_a.h.update(move |s, _| {
         assert_eq!(aiden_desktop::turns::queue::queued_count(s, &key), 0, "nothing waits for a deleted chat");
         assert!(!aiden_desktop::turns::queue::paused(s, &key));

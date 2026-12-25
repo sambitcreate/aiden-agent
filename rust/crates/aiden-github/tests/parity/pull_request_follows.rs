@@ -1,7 +1,9 @@
 //! port-of: main/services/follow-through/pull-request-follows.test.ts
 
+mod fake_timers;
+
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use aiden_github::api::{
@@ -12,7 +14,7 @@ use aiden_github::chat_pull_requests::{ChatPullRequestChecksState, ChatPullReque
 use aiden_github::credentials::{
     GitHubCredential, GitHubCredentialProvider, GitHubCredentialResult, GitHubCredentialSourceKind,
 };
-use aiden_github::follow_through::check_backs::{CheckBackTimers, TimerCallback};
+use aiden_github::follow_through::check_backs::CheckBackTimers;
 use aiden_github::follow_through::pull_request_follow::{
     FollowNotice, FollowedCheck, FollowedComment, FollowedCommentKind, NewFollowInput, PullRequestObservation,
     new_follow_record,
@@ -28,6 +30,7 @@ use aiden_github::follow_through::{
 };
 use aiden_github::pr_parse::GitHubPullRequestCheckStatus;
 use aiden_github::request_gate::GitHubRateLimitGate;
+use fake_timers::FakeTimers;
 use serde_json::json;
 
 const T0: i64 = 1_793_016_000_000;
@@ -68,67 +71,6 @@ fn quiet_obs() -> PullRequestObservation {
     o.checks_state = Some(ChatPullRequestChecksState::Passing);
     o.checks = vec![FollowedCheck { name: "unit".into(), status: GitHubPullRequestCheckStatus::Success, url: None }];
     o
-}
-
-struct FakeTimer {
-    id: u64,
-    at: i64,
-    live: bool,
-    cb: Option<TimerCallback>,
-}
-
-struct FakeTimers {
-    now: Arc<AtomicI64>,
-    next_id: AtomicUsize,
-    entries: Mutex<Vec<FakeTimer>>,
-}
-
-impl FakeTimers {
-    fn new(now: Arc<AtomicI64>) -> Self {
-        Self { now, next_id: AtomicUsize::new(1), entries: Mutex::new(Vec::new()) }
-    }
-
-    fn live_count(&self) -> usize {
-        self.entries.lock().unwrap().iter().filter(|e| e.live).count()
-    }
-
-    fn fire_due(&self, now: i64) -> bool {
-        let mut due = Vec::new();
-        {
-            let mut g = self.entries.lock().unwrap();
-            for e in g.iter_mut() {
-                if e.live && e.at <= now {
-                    e.live = false;
-                    if let Some(cb) = e.cb.take() {
-                        due.push(cb);
-                    }
-                }
-            }
-        }
-        let fired = !due.is_empty();
-        for cb in due {
-            cb();
-        }
-        fired
-    }
-}
-
-impl CheckBackTimers for FakeTimers {
-    fn set(&self, callback: TimerCallback, ms: u64) -> u64 {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed) as u64;
-        let at = self.now.load(Ordering::SeqCst) + ms as i64;
-        self.entries.lock().unwrap().push(FakeTimer { id, at, live: true, cb: Some(callback) });
-        id
-    }
-
-    fn clear(&self, handle: u64) {
-        for e in self.entries.lock().unwrap().iter_mut() {
-            if e.id == handle {
-                e.live = false;
-                e.cb = None;
-            }
-        }
-    }
 }
 
 type AnswerFn = Arc<dyn Fn(&FollowTarget) -> Result<FollowReadResult, GitHubApiError> + Send + Sync>;
@@ -619,6 +561,26 @@ fn burst_of_nudges_reads_once_after_settle() {
     h.elapse(30_000);
     h.follows.kick();
     assert_eq!(h.reads_len(), 2);
+}
+
+/// rust-only: `pullRequestBranchPushed`: a push reads the followed pull requests of its repository
+/// soon, in whichever chat they are followed, and no others.
+#[test]
+fn a_push_nudges_the_followed_pull_requests_of_its_repository() {
+    let h = Harness::new(None);
+    h.set_answer(|_| {
+        Ok(FollowReadResult::Ok { observation: quiet_obs(), viewer: None, etags: None, probed_unchanged: false })
+    });
+    h.follows.follow(start_input(42, "chat-1")).unwrap();
+    h.follows.follow(start_input(43, "chat-2")).unwrap();
+    h.follows.kick();
+    let read = h.reads_len();
+    h.advance(MINUTE);
+    assert_eq!(h.follows.repository_pushed(None), 0, "a remote that is not a known repository");
+    assert_eq!(h.follows.repository_pushed(Some("github.com/acme/other")), 0);
+    assert_eq!(h.follows.repository_pushed(Some("GitHub.com/Acme/App")), 2);
+    h.elapse(30_000);
+    assert_eq!(h.reads_len(), read + 2);
 }
 
 /// ts: a nudge that arrives while its follow is being read gets one more read, not more

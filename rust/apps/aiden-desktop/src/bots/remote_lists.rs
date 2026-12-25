@@ -16,8 +16,7 @@ use aiden_remote_host::host_feed::{BotLiveSignals, HostFeedBotSignalsCache};
 use aiden_remote_host::{HostError, ServiceError};
 use aiden_remote_proto::ErrorCode;
 use aiden_remote_server::bots::RemoteBotsHost;
-use aiden_remote_server::bots::handoffs::{BotHandoffAudience, project_bot_summary_for_audience};
-use aiden_remote_server::bots::issues::project_bot_summary_issues_for_audience;
+use aiden_remote_server::bots::host_feed::{HostFeedBotRows, host_feed_bot_rows, listed_bot_ids};
 use aiden_remote_server::bots::service::{BotProviderLease, BotProviderSelection, BotServiceError};
 
 use super::runtime::DesktopBotRuntime;
@@ -167,12 +166,6 @@ fn chat_meta(chat: &Object) -> Option<BotInboxChatMeta> {
     })
 }
 
-/// The feed's Bot rows as a desktop without `bot:handoffs` reads them, then as one with it.
-pub struct RemoteBotRows {
-    pub legacy: Vec<Value>,
-    pub handoffs: Vec<Value>,
-}
-
 type FeedWake = Arc<dyn Fn() + Send + Sync>;
 
 /// The Bots a paired computer sees in its sidebar, kept fresh by every `bots:changed` and
@@ -258,28 +251,9 @@ impl RemoteBotFeed {
     }
 
     /// The rows the next feed refresh sends.
-    pub async fn rows(&self) -> HostResult<RemoteBotRows> {
+    pub async fn rows(&self) -> HostResult<HostFeedBotRows> {
         let list = self.bots.list().await?;
-        let bots = list.get("bots").and_then(Value::as_array).cloned().unwrap_or_default();
-        let ids: Vec<String> =
-            bots.iter().filter_map(|bot| bot.get("id").and_then(Value::as_str).map(str::to_owned)).collect();
-        let signals = self.signals.signals(&ids).await;
-        let rows = |handoffs: bool| {
-            bots.iter()
-                .map(|bot| {
-                    // The open card count is a phone's field; the feed's rows don't carry it.
-                    let shown = project_bot_summary_for_audience(bot, BotHandoffAudience { handoffs });
-                    let mut row = project_bot_summary_issues_for_audience(&shown, false);
-                    let id = bot.get("id").and_then(Value::as_str).unwrap_or_default();
-                    if let (Value::Object(row), Some(live)) = (&mut row, signals.get(id)) {
-                        for (key, value) in live.iter() {
-                            row.insert(key.to_owned(), value.clone());
-                        }
-                    }
-                    row
-                })
-                .collect()
-        };
-        Ok(RemoteBotRows { legacy: rows(false), handoffs: rows(true) })
+        let signals = self.signals.signals(&listed_bot_ids(&list)).await;
+        Ok(host_feed_bot_rows(&list, &signals))
     }
 }

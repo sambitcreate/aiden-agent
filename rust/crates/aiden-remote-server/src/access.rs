@@ -32,6 +32,7 @@ use aiden_remote_tls::{ProbeFailure, TlsEndpointError, classify_tls_endpoint_fai
 use tokio_util::sync::CancellationToken;
 
 use crate::chats::ChatService;
+use crate::devices::PairingGrants;
 use crate::loopback_ports::{PortRegistration, register_listening_port};
 use crate::router::{RequestLog, Router, RouterDeps, RouterExtensions, UsageSource};
 use crate::server::{Admit, BindMode, ListenerOptions, RunningServer, TlsConfigCell};
@@ -849,6 +850,7 @@ impl RemoteAccessService {
             // TS `botCapabilitiesSupported`: the desktop mounts its Bots before it listens.
             bots: lock(&self.inner.extensions).bots.bots.is_some(),
         };
+        let grants = PairingGrants::of(&lock(&self.inner.extensions), support, api.chats.is_some());
         // Every pairing-window change cancels open connection requests, exactly like the TS
         // `onStatusChanged` callback, and tells Settings the pairing surface moved.
         let pairing_changed = {
@@ -873,14 +875,8 @@ impl RemoteAccessService {
                 Arc::new(move || lock(&active).as_ref().map_or_else(|| fallback.clone(), |(_, name)| name.clone())),
             );
             hooks.on_status_changed = Arc::clone(&pairing_changed);
-            // TS: "Desktop pairing earns host-wide run authority only where it is served"
-            // (`hostFeed && hostRuns && chats`), as for connection requests.
-            let host_capabilities = api.chats.is_some() && {
-                let extensions = lock(&self.inner.extensions);
-                (extensions.host_feed.is_some() || extensions.host_feed_live.is_some())
-                    && extensions.host_runs.is_some()
-            };
-            hooks.host_capabilities_supported = Arc::new(move || host_capabilities);
+            hooks.host_capabilities_supported = Arc::clone(&grants.host);
+            hooks.progress_capability_supported = Arc::clone(&grants.progress);
             Arc::new(PairingService::new(
                 &state.instance_id,
                 Arc::clone(&options.state) as _,
@@ -888,7 +884,7 @@ impl RemoteAccessService {
                 hooks,
             ))
         };
-        let pairing_requests = self.build_pairing_requests(&state, &pairing, support, &api).await?;
+        let pairing_requests = self.build_pairing_requests(&state, &pairing, support.bots, grants).await?;
         // One router per bound pair: stopping a rolled-back candidate cancels its shutdown token,
         // which must not reach the pair that is kept.
         let generation = self.inner.listener_generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1218,8 +1214,8 @@ impl RemoteAccessService {
         &self,
         state: &StateDocument,
         pairing: &Arc<PairingService>,
-        support: crate::devices::HostSupport,
-        api: &RemoteApi,
+        bots: bool,
+        grants: PairingGrants,
     ) -> AccessResult<Option<Arc<PairingRequestService>>> {
         let Some(settings) = lock(&self.inner.pairing_request_settings).clone() else {
             return Ok(None);
@@ -1235,12 +1231,6 @@ impl RemoteAccessService {
         let display = Arc::clone(&self.inner.active);
         let fallback_name = state.display_name.clone();
         let changed = settings.notify_changed.clone();
-        // TS `hostCapabilitiesSupported`: `hostFeed && hostRuns && chats` (either host-feed seam).
-        let host_capabilities = api.chats.is_some() && {
-            let extensions = lock(&self.inner.extensions);
-            (extensions.host_feed.is_some() || extensions.host_feed_live.is_some()) && extensions.host_runs.is_some()
-        };
-        let progress = support;
         Ok(Some(Arc::new(PairingRequestService::new(PairingRequestDependencies {
             instance_id: state.instance_id.clone(),
             devices,
@@ -1275,9 +1265,9 @@ impl RemoteAccessService {
             display_name: Arc::new(move || {
                 lock(&display).as_ref().map_or_else(|| fallback_name.clone(), |(_, name)| name.clone())
             }),
-            bot_capabilities_supported: Arc::new(move || support.bots),
-            host_capabilities_supported: Arc::new(move || host_capabilities),
-            progress_capability_supported: Some(Arc::new(move |capability| progress.offers(capability))),
+            bot_capabilities_supported: Arc::new(move || bots),
+            host_capabilities_supported: grants.host,
+            progress_capability_supported: Some(grants.progress),
             on_changed: changed,
             now: Arc::clone(&self.inner.options.now),
             random: Arc::clone(&self.inner.options.random),

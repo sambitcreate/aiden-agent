@@ -282,7 +282,7 @@ pub(crate) struct ScheduleRuntime {
     triggers: Option<Arc<aiden_schedule::triggers_runtime::ScheduledTaskTriggers>>,
     /// Ends the runtime's word of MCP connections that open.
     stop_listening: Option<Box<dyn FnOnce() + Send>>,
-    /// NOTE H1-webhooks: the loopback link listener and its link secret/state ports.
+    /// Link secrets and state.
     pub(crate) hooks: Option<Arc<crate::scheduled::TaskHookService>>,
     pending: HashMap<String, PendingTurn>,
     /// The **Run now**s the window waits to hear the end of.
@@ -347,10 +347,7 @@ impl ScheduleRuntime {
                 }
             }
         }
-        // The port is free and no link answers after quit.
-        if let Some(hooks) = self.hooks.take() {
-            hooks.listener.stop();
-        }
+        self.hooks = None;
     }
 
     /// Stops the timer and cancels every run without waiting for them.
@@ -495,7 +492,6 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
             mcp: Arc::clone(&app.services.mcp),
             clock: clock.clone(),
         })));
-    let link_dir = state_dir.clone();
     let triggers_deps = Arc::new(DesktopTriggerDeps {
         core: Arc::clone(&core),
         store: Arc::clone(&store),
@@ -504,7 +500,7 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
         delivery: Arc::clone(&execution.delivery),
         clock: clock.clone(),
         ui: ui.clone(),
-        state_dir: state_dir.clone(),
+        state_dir,
         connectors: Arc::clone(&connectors),
         key_store: Arc::clone(&key_store),
     });
@@ -512,8 +508,12 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
         let deps: Arc<dyn aiden_schedule::triggers_runtime::TriggerRuntimeDeps> = triggers_deps.clone();
         Arc::new(aiden_schedule::triggers_runtime::ScheduledTaskTriggers::with_store(deps, trigger_store))
     };
-    let hooks =
-        crate::scheduled::start_hook_service(&handle, &link_dir, Arc::clone(&triggers), key_store, Arc::clone(&store));
+    let hooks = Arc::new(crate::scheduled::TaskHookService {
+        triggers: Arc::clone(&triggers),
+        key_store,
+        store: Arc::clone(&store),
+        remote: Arc::clone(&app.services.remote),
+    });
     let scheduler = Arc::new(SchedulerHandle {
         core: Arc::clone(&core),
         store,
@@ -551,7 +551,7 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
     runtime.watch_driver = Some(watch_driver);
     runtime.triggers = Some(triggers);
     runtime.stop_listening = Some(Box::new(stop_listening));
-    runtime.hooks = hooks;
+    runtime.hooks = Some(hooks);
     crate::scheduled_ext::view::refresh_tasks(app);
 }
 

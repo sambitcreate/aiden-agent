@@ -1034,8 +1034,8 @@ impl DesktopRemoteHost {
             extensions.host_feed_live = Some(runtime.host_feed());
             // `GET /inbox/events`: what changed, for paired phones (contract revision 74).
             extensions.inbox_hints = Some(runtime.inbox_hints(runtime_handle.clone()));
-            extensions.progress = vec![aiden_remote_proto::Capability::TasksRead];
             let progress = runtime.chat_progress_service(Arc::clone(&registry), remote_instance_id.clone());
+            extensions.progress = aiden_remote_server::progress_events_sse::served_progress(&progress);
             extensions.progress_port =
                 Some(Arc::new(aiden_remote_server::progress_events_sse::ServiceProgressPort { service: progress }));
             // `/memory/settings` and `POST /providers`, as the TS desktop host serves them.
@@ -1043,6 +1043,7 @@ impl DesktopRemoteHost {
             // NOTE R-remote/F5: `/scheduled-tasks*` and `/server/keep-awake`.
             extensions.schedules = Some(runtime.schedules());
             extensions.providers = runtime.provider_creation();
+            runtime.serve_settings_and_jobs(&mut extensions);
             // NOTE O-peers5: a desktop host serves the whole legacy vocabulary (TS pairing issues
             // `AIDEN_REMOTE_LEGACY_CAPABILITIES`: workspace browse/manage, files, Git, schedules,
             // all wired above), so a paired Mac may browse folders and clone projects here.

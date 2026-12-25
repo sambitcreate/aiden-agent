@@ -585,7 +585,7 @@ pub struct App {
     /// The chat the composer's text and attachments belong to (the composer is keyed by chat).
     composer_owner: String,
     /// Unsent text and attachments of the chats the person left.
-    composer_drafts: HashMap<String, (rune::TextEdit, Vec<aiden_protocol::Attachment>)>,
+    pub(crate) composer_drafts: HashMap<String, (rune::TextEdit, Vec<aiden_protocol::Attachment>)>,
     /// Guidance still waiting for its answer in a chat the person has left.
     pub(crate) detached_sends: HashMap<String, aiden_feature_composer::DetachedSubmission>,
     /// Drafts the person left with unsent text, by id → workspace (session only, never on disk).
@@ -1218,7 +1218,7 @@ impl Services {
             interrupted_waits,
             host_runs,
             run_records,
-            progress_events,
+            progress_events: Arc::clone(&progress_events),
             todo_snapshots,
             owed_runs: aiden_chat_orchestration::owed_turn_approvals::OwedTurnRuns::new(),
             detached_prompts: Arc::default(),
@@ -1290,7 +1290,8 @@ impl Services {
                     env.ids.clone(),
                     Arc::clone(&subagent_tools),
                 )
-                .with_core(&subagents_core),
+                .with_core(&subagents_core)
+                .with_phone_progress(Arc::clone(&progress_events)),
             ),
             subagents_core,
             subagent_tools,
@@ -1952,6 +1953,7 @@ impl App {
         // the bridge that mirrors its turns into the same generation service the window uses.
         // A phone's turn asks its questions on the phone (`aiden serve`'s extensions).
         let remote_extensions = aiden_remote_server::turn_extensions::RemoteTurnExtensions::new();
+        remote_extensions.set_run_records(s.run_records.clone());
         s.extensions.set_remote(Arc::clone(&remote_extensions));
         // NOTE R-remote: `remote:approval-changed` — the window shows a phone turn's question too.
         {
@@ -1969,6 +1971,11 @@ impl App {
                 workspace_mutations: Arc::clone(&self.workspace_changes.mutations),
                 chat_delete_guard: Arc::new(|_chat_id: &str| Ok(())),
                 chat_bots: s.bots.capabilities.bots.then(|| crate::bots::remote::build_chat_bots(&s.bots.runtime)),
+                bot_skills: s
+                    .bots
+                    .capabilities
+                    .bots
+                    .then(|| crate::bots::phone_skills::bot_skill_catalog(&s.bots.runtime)),
                 bot_feed: s
                     .remote
                     .bots_host()
@@ -2012,6 +2019,9 @@ impl App {
                 attachments: s.remote.attachment_store(),
                 operations: s.remote.operations(),
                 spending: Arc::clone(&s.limits.spending),
+                subagents: Arc::downgrade(&s.subagents),
+                background_jobs: Arc::downgrade(&s.background_jobs),
+                pr_follows: s.github.pr_follows.clone(),
             }));
         remote_runtime.set_provider_services(s.provider_services.clone());
         // NOTE D-remote-d: `/server/keep-awake` reads and applies this window's controller.
@@ -3584,14 +3594,17 @@ impl App {
     /// `<Composer key={chatId}>`: each chat keeps its own unsent text and attachments, so a
     /// draft never follows the person into another chat and comes back when they return.
     fn key_composer_to_chat(&mut self) {
-        let owner = self.composer_chat_id();
+        let owner = crate::remote_chat::background::draft_owner(self);
         if owner == self.composer_owner {
             return;
         }
         let focused = self.composer.edit.focused;
         // Guidance on its way belongs to the chat it was sent from, so the next chat can send.
         if let Some(sent) = aiden_feature_composer::detach_pending_send(self) {
-            self.detached_sends.insert(sent.chat_id.clone(), sent);
+            // A message to another computer is known by its chat there, not by this window's draft.
+            let remote = crate::remote_chat::background::is_remote_owner(&self.composer_owner);
+            let from = if remote { self.composer_owner.clone() } else { sent.chat_id.clone() };
+            self.detached_sends.insert(from, sent);
         }
         let edit = std::mem::take(&mut self.composer.edit);
         let attachments = std::mem::take(&mut self.composer.attachments);

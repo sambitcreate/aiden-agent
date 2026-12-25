@@ -18,19 +18,26 @@ use aiden_limits::spending_core::SpendingOwner;
 const API: &str = "/api/aiden/v1";
 const RECORDING: &str = "recording-11111111-2222-4333-8444-555555555555";
 
-fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+pub(crate) fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
 /// A paired phone: its port on this computer and its credential.
-struct Phone {
+#[derive(Clone)]
+pub(crate) struct Phone {
     port: u32,
     credential: String,
-    device_id: String,
+    pub(crate) device_id: String,
 }
 
 impl Phone {
-    fn send(&self, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&Value>) -> (u16, Vec<u8>) {
+    pub(crate) fn send(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<&Value>,
+    ) -> (u16, Vec<u8>) {
         let mut command = Command::new("curl");
         command.args(["-s", "-k", "--max-time", "30", "-X", method, "-w", "\n%{http_code}"]);
         command.args(["-H", "aiden-protocol-version: 1"]);
@@ -51,34 +58,34 @@ impl Phone {
         (status, output.stdout[..end].to_vec())
     }
 
-    fn get(&self, path: &str) -> (u16, Value) {
+    pub(crate) fn get(&self, path: &str) -> (u16, Value) {
         let (status, body) = self.send("GET", path, &[], None);
         (status, aiden_json::parse_bytes(&body).unwrap_or(Value::Null))
     }
 
-    fn post(&self, path: &str, key: &str, body: &Value) -> (u16, Value) {
+    pub(crate) fn post(&self, path: &str, key: &str, body: &Value) -> (u16, Value) {
         let (status, body) = self.send("POST", path, &[("idempotency-key", key)], Some(body));
         (status, aiden_json::parse_bytes(&body).unwrap_or(Value::Null))
     }
 
-    fn listed(&self, path: &str, key: &str) -> Vec<Value> {
+    pub(crate) fn listed(&self, path: &str, key: &str) -> Vec<Value> {
         let (status, listed) = self.get(path);
         assert_eq!(status, 200, "{path}: {listed:?}");
         listed.get(key).and_then(Value::as_array).cloned().unwrap_or_default()
     }
 
-    fn workspace(&self) -> String {
+    pub(crate) fn workspace(&self) -> String {
         text(&self.listed("/workspaces", "workspaces")[0], "id").to_owned()
     }
 
-    fn create_chat(&self, key: &str) -> String {
+    pub(crate) fn create_chat(&self, key: &str) -> String {
         let (status, created) = self.post("/chats", key, &json!({ "workspaceId": self.workspace() }));
         assert_eq!(status, 201, "create chat: {created:?}");
         text(&created, "id").to_owned()
     }
 }
 
-fn launch_and_pair() -> (AppHarness, Phone) {
+pub(crate) fn launch_and_pair() -> (AppHarness, Phone) {
     let mut app = AppHarness::launch(
         Options::default()
             .with_workspace("Aiden E2E workspace")
@@ -86,6 +93,12 @@ fn launch_and_pair() -> (AppHarness, Phone) {
             .with_env("AIDEN_REMOTE_LOOPBACK_ONLY", "1"),
     );
     app.finish_lm_studio_onboarding();
+    let phone = pair(&mut app, "iphone", true);
+    (app, phone)
+}
+
+/// Turns Remote Access on and pairs one more device through a real pairing window.
+pub(crate) fn pair(app: &mut AppHarness, device_type: &str, accepts_bots: bool) -> Phone {
     let mut phone = Phone { port: 0, credential: String::new(), device_id: String::new() };
     let mut secret = String::new();
     app.h.update(|state, _| {
@@ -99,16 +112,19 @@ fn launch_and_pair() -> (AppHarness, Phone) {
         let payload = aiden_json::parse(&bootstrap.qr_payload).expect("the QR payload is JSON");
         secret = payload.get("bootstrap").map(|bootstrap| text(bootstrap, "secret").to_owned()).unwrap_or_default();
     });
-    let exchange = json!({
-        "secret": secret, "deviceName": "Test phone", "deviceType": "iphone", "clientVersion": "1.0",
-        "acceptsBotCapabilities": true, "acceptsProgressCapabilities": true,
+    let mut exchange = json!({
+        "secret": secret, "deviceName": "Test phone", "deviceType": device_type, "clientVersion": "1.0",
+        "acceptsProgressCapabilities": true,
     });
+    if accepts_bots {
+        exchange.as_object_mut().expect("the exchange").insert("acceptsBotCapabilities", true.into());
+    }
     let (status, body) = phone.send("POST", "/pairing/exchange", &[], Some(&exchange));
     let paired = aiden_json::parse_bytes(&body).expect("pairing exchange JSON");
     assert_eq!(status, 200, "pairing exchange: {paired:?}");
     phone.credential = text(&paired, "credential").to_owned();
     phone.device_id = text(&paired, "deviceId").to_owned();
-    (app, phone)
+    phone
 }
 
 /// The desktop serving again after a relaunch; the phone reaches it on its saved port.
