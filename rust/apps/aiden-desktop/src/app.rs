@@ -1047,24 +1047,7 @@ impl Services {
         };
         let btw =
             crate::turns::btw::DesktopBtwService::new(Arc::clone(&chats), provider_book.clone(), None, ui.clone());
-        let mcp = {
-            let mcp_stores = Arc::clone(&stores);
-            Arc::new(
-                aiden_chat_orchestration::mcp::McpManager::new(
-                    Arc::new(move || {
-                        mcp_stores
-                            .portable
-                            .load()
-                            .map(|doc| aiden_chat_orchestration::mcp::load_mcp_servers_from_value(&doc))
-                            .unwrap_or_default()
-                    }),
-                    paths.user_data.join("mcp-stdio-approvals.json"),
-                    env.env_snapshot.clone(),
-                    env.clock.clone(),
-                )
-                .with_connector_apps(),
-            )
-        };
+        let mcp = crate::mcp_apps::manager(&stores, paths, env);
         // `emitNotification("mcp:statusChanged")`: every pushed live status reaches Settings →
         // Connectors (a background connect after a save lands without another interaction). The
         // listener lives as long as the registry; the handle has nothing to release.

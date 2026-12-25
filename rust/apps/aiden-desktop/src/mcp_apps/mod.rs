@@ -16,7 +16,7 @@ use aiden_bot_runtime::bot_tool_policy::bot_turn_from_desktop;
 use aiden_bot_runtime::mcp::apps::{McpAppBotPolicy, mcp_app_owner_exists};
 use aiden_bots::bot_store::BotStore;
 use aiden_chat_orchestration::child_chats::links::ChatLinkStore;
-use aiden_chat_orchestration::mcp::McpManager;
+use aiden_chat_orchestration::mcp::{McpManager, load_mcp_servers_from_value};
 use aiden_chat_orchestration::mcp_apps::{McpAppRequests, McpAppsLog, McpAppsPresenter, McpAppsTurn, mcp_apps_note};
 use aiden_chat_orchestration::service::PublicToolCallIdFn;
 use aiden_chats::store::ChatStore;
@@ -230,6 +230,19 @@ pub fn connect_bot(config: &mut BotExtensionRuntimeConfig, apps: Option<Arc<Conn
             })
         })
     }));
+}
+
+/// The connections to the connectors of `stores`, which may show apps.
+pub fn manager(
+    stores: &Arc<PortableConfigStores>,
+    paths: &crate::app::AppPaths,
+    env: &crate::app::LaunchEnv,
+) -> Arc<McpManager> {
+    let stores = Arc::clone(stores);
+    let servers = move || stores.portable.load().map(|doc| load_mcp_servers_from_value(&doc)).unwrap_or_default();
+    let approvals = paths.user_data.join("mcp-stdio-approvals.json");
+    let manager = McpManager::new(Arc::new(servers), approvals, env.env_snapshot.clone(), env.clock.clone());
+    Arc::new(manager.with_connector_apps())
 }
 
 /// The MCP Apps host over `services`, attached to the turns and Bots that show apps.
