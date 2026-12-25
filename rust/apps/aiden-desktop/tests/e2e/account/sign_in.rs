@@ -280,7 +280,9 @@ fn stop_ends_a_reply_that_waits_for_its_sign_in_and_the_new_token_is_still_saved
     let (answer, answered) = std::sync::mpsc::channel::<()>();
     let answered = std::sync::Mutex::new(answered);
     let (ask, asked) = std::sync::mpsc::channel::<()>();
-    let (mut app, hosted) = launch(Options::default().with_workspace("Aiden E2E workspace"), move |request| {
+    // Without a chat title, whose own request would wait for the same token and then go on.
+    let options = Options { chat_titles: false, ..Options::default().with_workspace("Aiden E2E workspace") };
+    let (mut app, hosted) = launch(options, move |request| {
         (request.path == "/platform.claude.com/v1/oauth/token").then(|| {
             ask.send(()).ok();
             answered.lock().unwrap().recv().ok();
@@ -298,6 +300,9 @@ fn stop_ends_a_reply_that_waits_for_its_sign_in_and_the_new_token_is_still_saved
     assert_eq!(stored(&app, "anthropic").unwrap().get("refresh"), Some(&json!("rt-1")), "still held");
     answer.send(()).unwrap();
     app.wait_until("the new token", |a| stored(a, "anthropic").unwrap().get("refresh") == Some(&json!("rt-2")));
+    for _ in 0..50 {
+        app.pump();
+    }
     assert!(to(&hosted, "/api.anthropic.com/v1/messages").is_empty(), "nothing was sent to Claude");
 }
 
