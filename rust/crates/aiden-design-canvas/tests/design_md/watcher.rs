@@ -21,6 +21,9 @@ use serde_json::json;
 use tempfile::TempDir;
 use tokio::sync::{Notify, oneshot};
 
+#[path = "watcher/closing.rs"]
+mod closing;
+
 #[derive(Clone, Default)]
 struct MockClock {
     inner: Arc<Mutex<MockClockInner>>,
@@ -1696,6 +1699,78 @@ async fn design_md_watch_location_maps_locate_answer() {
     );
 }
 
+/// The cap of 64 folders is filled, 8 of them with `apps/a`'s component folders (`apps/a/r0` first); opening `apps/b`
+/// evicts some of those.
+async fn harness_at_the_folder_cap(watch: Option<WatchFn>) -> (TempDir, Harness) {
+    let mut cap_tree: Vec<(String, &str)> =
+        vec![("apps/a/DESIGN.md".to_owned(), DOC), ("apps/b/DESIGN.md".to_owned(), DOC)];
+    cap_tree.extend((0..8).map(|i| (format!("apps/a/r{i}/x"), "")));
+    cap_tree.extend((0..58).map(|i| (format!("apps/p{i}/DESIGN.md"), DOC)));
+    let cap_refs: Vec<(&str, Entry)> = cap_tree.iter().map(|(path, text)| (path.as_str(), f(text))).collect();
+    let (guard, ws_cap) = workspace(&cap_refs);
+
+    let filler_locates: Arc<Vec<String>> = Arc::new((0..55).map(|i| format!("apps/p{i}")).collect());
+    let next_slot = Arc::new(AtomicUsize::new(0));
+    let fl = Arc::clone(&filler_locates);
+    let ns = Arc::clone(&next_slot);
+    let h_cap = harness(
+        &ws_cap,
+        HarnessOverrides {
+            watch,
+            locate: Some(Arc::new(move |_root, app_root| {
+                let fl = Arc::clone(&fl);
+                let ns = Arc::clone(&ns);
+                Box::pin(async move {
+                    if app_root == "apps/a" {
+                        return DesignMdWatchLocation {
+                            file: Some("apps/a/DESIGN.md".to_owned()),
+                            source: Some(DesignMdSource::App),
+                            lookup: vec![],
+                            ..Default::default()
+                        };
+                    }
+                    if app_root == "apps/b" {
+                        return DesignMdWatchLocation {
+                            file: Some("apps/b/DESIGN.md".to_owned()),
+                            source: Some(DesignMdSource::App),
+                            lookup: vec!["apps/p50".to_owned(), "apps/p51".to_owned()],
+                            ..Default::default()
+                        };
+                    }
+                    let start = ns.fetch_add(8, Ordering::SeqCst);
+                    let batch = &fl[start..(start + 8).min(fl.len())];
+                    DesignMdWatchLocation {
+                        file: Some(format!("{}/DESIGN.md", batch[0])),
+                        source: Some(DesignMdSource::App),
+                        lookup: batch[1..].to_vec(),
+                        ..Default::default()
+                    }
+                })
+            })),
+            ref_targets: Some(Arc::new(|_root, app_root, _loc| {
+                Box::pin(async move {
+                    if app_root == "apps/a" {
+                        Ok((0..8)
+                            .map(|i| ComponentRefWatchTarget {
+                                folder: format!("apps/a/r{i}"),
+                                name: format!("C{i}.canvas.tsx"),
+                            })
+                            .collect())
+                    } else {
+                        Ok(vec![])
+                    }
+                })
+            })),
+            ..Default::default()
+        },
+    );
+
+    let roots1 = ["f1", "f2", "f3", "f4", "f5", "f6", "apps/a"];
+    let res1 = h_cap.watcher.set("chat-fill", "ws-1", 1, &roots1).await;
+    assert_eq!(res1, WatchSetResult { failed: vec![] });
+    (guard, h_cap)
+}
+
 /// ts: 6b M6, m-r2-1, m-r2-2: refTargets watches emit designSystemChanged on canvas file events, skip refused folders, and yield budget to another root's primary DESIGN.md watch
 #[tokio::test]
 async fn ref_targets_emit_events_skip_refused_and_yield_budget() {
@@ -1754,85 +1829,7 @@ async fn ref_targets_emit_events_skip_refused_and_yield_budget() {
     h.watcher.close_all();
 
     // 2) Two-root budget test: app A opens ref watches up to 64; app B evicts app A's ref watches.
-    let mut cap_tree: Vec<(String, Entry)> =
-        vec![("apps/a/DESIGN.md".to_owned(), f(DOC)), ("apps/b/DESIGN.md".to_owned(), f(DOC))];
-    for i in 0..8 {
-        cap_tree.push((format!("apps/a/r{i}/x"), f("")));
-    }
-    for i in 0..58 {
-        cap_tree.push((format!("apps/p{i}/DESIGN.md"), f(DOC)));
-    }
-    let cap_refs: Vec<(&str, Entry)> = cap_tree
-        .iter()
-        .map(|(k, v)| {
-            let e = match v {
-                Entry::File(s) => f(s),
-                Entry::Dir => dir(),
-                Entry::Symlink(t) => link(t),
-            };
-            (k.as_str(), e)
-        })
-        .collect();
-    let (_g2, ws_cap) = workspace(&cap_refs);
-
-    let filler_locates: Arc<Vec<String>> = Arc::new((0..55).map(|i| format!("apps/p{i}")).collect());
-    let next_slot = Arc::new(AtomicUsize::new(0));
-    let fl = Arc::clone(&filler_locates);
-    let ns = Arc::clone(&next_slot);
-    let h_cap = harness(
-        &ws_cap,
-        HarnessOverrides {
-            locate: Some(Arc::new(move |_root, app_root| {
-                let fl = Arc::clone(&fl);
-                let ns = Arc::clone(&ns);
-                Box::pin(async move {
-                    if app_root == "apps/a" {
-                        return DesignMdWatchLocation {
-                            file: Some("apps/a/DESIGN.md".to_owned()),
-                            source: Some(DesignMdSource::App),
-                            lookup: vec![],
-                            ..Default::default()
-                        };
-                    }
-                    if app_root == "apps/b" {
-                        return DesignMdWatchLocation {
-                            file: Some("apps/b/DESIGN.md".to_owned()),
-                            source: Some(DesignMdSource::App),
-                            lookup: vec!["apps/p50".to_owned(), "apps/p51".to_owned()],
-                            ..Default::default()
-                        };
-                    }
-                    let start = ns.fetch_add(8, Ordering::SeqCst);
-                    let batch = &fl[start..(start + 8).min(fl.len())];
-                    DesignMdWatchLocation {
-                        file: Some(format!("{}/DESIGN.md", batch[0])),
-                        source: Some(DesignMdSource::App),
-                        lookup: batch[1..].to_vec(),
-                        ..Default::default()
-                    }
-                })
-            })),
-            ref_targets: Some(Arc::new(|_root, app_root, _loc| {
-                Box::pin(async move {
-                    if app_root == "apps/a" {
-                        Ok((0..8)
-                            .map(|i| ComponentRefWatchTarget {
-                                folder: format!("apps/a/r{i}"),
-                                name: format!("C{i}.canvas.tsx"),
-                            })
-                            .collect())
-                    } else {
-                        Ok(vec![])
-                    }
-                })
-            })),
-            ..Default::default()
-        },
-    );
-
-    let roots1 = ["f1", "f2", "f3", "f4", "f5", "f6", "apps/a"];
-    let res1 = h_cap.watcher.set("chat-fill", "ws-1", 1, &roots1).await;
-    assert_eq!(res1, WatchSetResult { failed: vec![] });
+    let (_g2, h_cap) = harness_at_the_folder_cap(None).await;
     assert_eq!(h_cap.fake.open().len(), DESIGN_MD_WATCH_MAX_FOLDERS, "cap of 64 is filled using app A's ref watches");
 
     let res2 = h_cap.watcher.set("chat-b", "ws-1", 1, &["apps/b"]).await;

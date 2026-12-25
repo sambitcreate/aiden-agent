@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::process::{Child, Command, Stdio};
 
 use crate::controller::KeepAwakeBlocker;
+use aiden_core::spawn_lock::SpawnLocked as _;
 
 /// `prevent-app-suspension`: hold the system awake while Aiden works.
 pub struct PowerBlocker {
@@ -51,7 +52,7 @@ impl KeepAwakeBlocker for PowerBlocker {
             return Err("This computer can't keep itself awake.".to_owned());
         };
         command.stdout(Stdio::null()).stderr(Stdio::null());
-        let child = command.spawn().map_err(|error| format!("keep-awake: {error}"))?;
+        let child = command.spawn_locked().map_err(|error| format!("keep-awake: {error}"))?;
         self.next += 1;
         let id = self.next;
         self.children.insert(id, child);

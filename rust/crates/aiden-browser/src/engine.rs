@@ -19,9 +19,12 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
 mod clear_data;
+mod favicons;
+mod requests;
 mod tab_residency;
 
 pub use clear_data::{BrowsingData, PrivateSessionPart};
+pub use favicons::PageIcon;
 pub use tab_residency::{TabStep, TabSweep};
 
 pub use crate::bot_boundary::{
@@ -509,15 +512,22 @@ pub trait BrowserEngine: Send + Sync {
         None
     }
 
-    /// NOTE O-browser13: the page's favicon URL (`page-favicon-updated`), if it named one.
+    /// NOTE O-browser13: the last favicon URL named in the tab's page (`page-favicon-updated`), perhaps
+    /// by an earlier document.
     fn page_favicon(&self, _tab_id: &str) -> Option<String> {
         None
     }
 
-    /// NOTE O-browser13: the favicon at `url` as PNG bytes, downloaded through `tab_id`'s own
-    /// request context (the tab strip's `<img src={tab.favicon}>`). An error is the `<img>`'s
-    /// onError: the strip keeps its globe.
-    fn favicon_image(&self, _tab_id: &str, _url: &str) -> Result<Vec<u8>, BrowserEngineError> {
+    /// The favicon to load through the open document: none while [`page_favicon`](Self::page_favicon)
+    /// is an earlier one's.
+    fn page_icon(&self, _tab_id: &str) -> Option<PageIcon> {
+        None
+    }
+
+    /// NOTE O-browser13: `icon` as PNG bytes, downloaded through `tab_id`'s own request context (the
+    /// tab strip's `<img src={tab.favicon}>`). An error is the `<img>`'s onError: the strip keeps its
+    /// globe. Never starts the engine.
+    fn favicon_image(&self, _tab_id: &str, _icon: &PageIcon) -> Result<Vec<u8>, BrowserEngineError> {
         Err(BrowserEngineError::SidecarUnavailable("This browser engine has no favicons.".to_owned()))
     }
 
@@ -735,8 +745,8 @@ pub struct SidecarBrowserEngine {
     frames: Arc<Mutex<HashMap<String, EngineFrame>>>,
     find_states: Arc<Mutex<HashMap<String, EngineFindState>>>,
     page_updates: Arc<Mutex<HashMap<String, EnginePageUpdate>>>,
-    /// NOTE O-browser13: each tab's favicon URL (`page-favicon-updated`).
-    favicons: Arc<Mutex<HashMap<String, String>>>,
+    /// NOTE O-browser13: each tab's favicon (`page-favicon-updated`).
+    favicons: Arc<Mutex<HashMap<String, PageIcon>>>,
     profile_dir: Option<PathBuf>,
     ephemeral: bool,
     /// Extra switches for the sidecar process ([`SidecarBrowserEngine::with_engine_args`]).
@@ -1019,6 +1029,9 @@ impl SidecarBrowserEngine {
                                                 }
                                                 entry.0 = crashed;
                                                 let crashes = entry.1;
+                                                let number =
+                                                    |key: &str| val.get(key).and_then(serde_json::Value::as_u64);
+                                                let committed_navigation = number("committedNavigation").unwrap_or(0);
                                                 let update = EnginePageUpdate {
                                                     info: EnginePageInfo {
                                                         url: text("url").unwrap_or_default(),
@@ -1031,25 +1044,17 @@ impl SidecarBrowserEngine {
                                                     crashed,
                                                     crashes,
                                                     seq: page_seq,
-                                                    navigation_sequence: val
-                                                        .get("navigationSequence")
-                                                        .and_then(serde_json::Value::as_u64)
-                                                        .unwrap_or(0),
-                                                    committed_navigation: val
-                                                        .get("committedNavigation")
-                                                        .and_then(serde_json::Value::as_u64)
-                                                        .unwrap_or(0),
+                                                    navigation_sequence: number("navigationSequence").unwrap_or(0),
+                                                    committed_navigation,
                                                 };
+                                                // An older engine does not say which document named it.
+                                                let document =
+                                                    number("faviconDocument").unwrap_or(committed_navigation);
+                                                favicons::note(&favicons_bg, tab_id, text("favicon"), document);
                                                 pages_bg
                                                     .lock()
                                                     .unwrap_or_else(|e| e.into_inner())
                                                     .insert(tab_id.to_owned(), update);
-                                                if let Some(favicon) = text("favicon") {
-                                                    favicons_bg
-                                                        .lock()
-                                                        .unwrap_or_else(|e| e.into_inner())
-                                                        .insert(tab_id.to_owned(), favicon);
-                                                }
                                             }
                                         }
                                         "guest_message" => {
@@ -1128,6 +1133,8 @@ impl SidecarBrowserEngine {
                     }
                 })
                 .map_err(|e| BrowserEngineError::Protocol(e.to_string()))?;
+            // They were the old process's pages'.
+            self.favicons.lock().unwrap_or_else(|e| e.into_inner()).clear();
             *guard = Some(SidecarProcess { child, stdin, waiters });
             self.generation.fetch_add(1, Ordering::SeqCst);
         }
@@ -1147,67 +1154,6 @@ impl SidecarBrowserEngine {
         writeln!(proc.stdin, "{line}")
             .and_then(|()| proc.stdin.flush())
             .map_err(|err| BrowserEngineError::ProcessCrashed(err.to_string()))
-    }
-
-    fn rpc(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, BrowserEngineError> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = std::sync::mpsc::channel();
-        let waiters = {
-            let mut guard =
-                self.process.lock().map_err(|_| BrowserEngineError::Protocol("sidecar lock poisoned".to_owned()))?;
-            let proc = self.ensure_process(&mut guard)?;
-            proc.waiters.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
-            let req = SidecarRequest { id, method: method.to_owned(), params };
-            let line = serde_json::to_string(&req).map_err(|e| BrowserEngineError::Protocol(e.to_string()))?;
-            if let Err(err) = writeln!(proc.stdin, "{line}").and_then(|()| proc.stdin.flush()) {
-                proc.waiters.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-                drop(proc.child.kill());
-                drop(proc.child.wait());
-                *guard = None;
-                return Err(BrowserEngineError::ProcessCrashed(err.to_string()));
-            }
-            Arc::clone(&proc.waiters)
-        };
-        match rx.recv_timeout(self.rpc_timeout) {
-            Ok(Ok(val)) => Ok(val),
-            Ok(Err(BrowserEngineError::ProcessCrashed(msg))) => {
-                self.stop_process();
-                Err(BrowserEngineError::ProcessCrashed(msg))
-            }
-            Ok(Err(other)) => Err(other),
-            Err(_) => {
-                // Nobody waits any more: a late reply is dropped and the waiter does not linger.
-                waiters.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-                Err(BrowserEngineError::Timeout(u64::try_from(self.rpc_timeout.as_millis()).unwrap_or(u64::MAX)))
-            }
-        }
-    }
-
-    /// Ends the running process, if any; it was asked to go, so any exit code is a normal end. The
-    /// next request may start a new one, unless [`BrowserEngine::shutdown`] closed the engine.
-    fn stop_process(&self) {
-        if let Ok(mut guard) = self.process.lock()
-            && let Some(mut proc) = guard.take()
-        {
-            // Ask for a clean exit first: the engine closes its tabs, flushes the cookie stores of
-            // its on-disk partitions and shuts CEF down. A stuck or crashed engine is killed.
-            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-            let request = SidecarRequest { id, method: "shutdown".to_owned(), params: serde_json::json!({}) };
-            if let Ok(line) = serde_json::to_string(&request)
-                && writeln!(proc.stdin, "{line}").and_then(|()| proc.stdin.flush()).is_ok()
-            {
-                use aiden_core::Clock as _;
-                let clock = aiden_core::SystemClock::new();
-                while clock.monotonic() < Duration::from_secs(3) {
-                    if matches!(proc.child.try_wait(), Ok(Some(_))) {
-                        return;
-                    }
-                    std::thread::park_timeout(Duration::from_millis(20));
-                }
-            }
-            drop(proc.child.kill());
-            drop(proc.child.wait());
-        }
     }
 
     /// Create the page of a tab (`create_page`); with `wait` answer once it loaded.
@@ -1259,6 +1205,21 @@ impl Drop for SidecarBrowserEngine {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+/// A snapshot worker that has answered shuts Chromium down and removes its throwaway profile, which
+/// takes seconds on a busy computer; one that is stuck there is killed.
+fn end_answered_worker(mut child: Child) {
+    use aiden_core::Clock as _;
+    let clock = aiden_core::SystemClock::new();
+    while clock.monotonic() < Duration::from_secs(30) {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::park_timeout(Duration::from_millis(50));
+    }
+    drop(child.kill());
+    drop(child.wait());
 }
 
 /// Keys the engine maps by name (`keys.rs` `named_key`), never as typed text.
@@ -1520,7 +1481,7 @@ impl BrowserEngine for SidecarBrowserEngine {
         let timeout = Duration::from_millis(request.timeout_ms.max(1));
         match rx.recv_timeout(timeout) {
             Ok(Ok(line)) if !line.trim().is_empty() => {
-                drop(child.wait());
+                std::thread::spawn(move || end_answered_worker(child));
                 let val: serde_json::Value =
                     serde_json::from_str(line.trim()).map_err(|e| BrowserEngineError::Protocol(e.to_string()))?;
                 if let Some(err) = val.get("error").and_then(|v| v.as_str()) {
@@ -1745,17 +1706,15 @@ impl BrowserEngine for SidecarBrowserEngine {
     }
 
     fn page_favicon(&self, tab_id: &str) -> Option<String> {
-        self.favicons.lock().ok()?.get(tab_id).cloned()
+        self.favicons.lock().ok()?.get(tab_id).map(|icon| icon.url.clone())
     }
 
-    fn favicon_image(&self, tab_id: &str, url: &str) -> Result<Vec<u8>, BrowserEngineError> {
-        use base64::Engine as _;
-        let value = self.interact(tab_id, "favicon_image", serde_json::json!({ "url": url }))?;
-        value
-            .get("data")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
-            .ok_or_else(|| BrowserEngineError::CommandFailed("The favicon did not load.".to_owned()))
+    fn page_icon(&self, tab_id: &str) -> Option<PageIcon> {
+        self.open_page_icon(tab_id)
+    }
+
+    fn favicon_image(&self, tab_id: &str, icon: &PageIcon) -> Result<Vec<u8>, BrowserEngineError> {
+        self.load_favicon(tab_id, icon)
     }
 
     fn cookies_list(&self, url: Option<&str>) -> Result<serde_json::Value, BrowserEngineError> {

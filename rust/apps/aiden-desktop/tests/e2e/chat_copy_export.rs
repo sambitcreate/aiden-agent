@@ -522,10 +522,10 @@ fn duplicate_chat_is_disabled_with_reason_while_busy() {
     app.wait_until("reply saved", |a| first_chat(a).is_some_and(|c| reply_count(&c) == 1));
     let title = first_chat(&app).expect("saved chat")["title"].as_str().expect("chat title").to_owned();
 
-    // Simulate a live fork-disabled reason (the same field set during generation / approval).
-    app.h.update(|s, _| {
-        s.transcript.fork_busy_reason = Some("Finish the current response or approval before forking".to_owned());
-    });
+    let prompt = "Keep answering";
+    let reply = app.provider.enqueue_streamed_reply(prompt).expect("streamed reply");
+    app.send(prompt);
+    app.wait_until("a reply runs", |a| a.button("Stop generating").is_some());
 
     let title_button =
         app.all("button").into_iter().rfind(|n| n.name() == Some(title.as_str())).expect("top bar chat title button");
@@ -549,6 +549,11 @@ fn duplicate_chat_is_disabled_with_reason_while_busy() {
         dup_node["states"].as_array().is_some_and(|s| s.iter().any(|v| v == "disabled")),
         "Duplicate chat is disabled instead of hidden"
     );
+
+    reply.finish(false);
+    app.wait_until("Duplicate chat is offered again", |a| {
+        a.role("menuitem", "Duplicate chat").is_some() && !a.is_disabled("menuitem", "Duplicate chat")
+    });
 }
 
 /// Export chat, Duplicate chat, Copy latest response, and Fork from a turn are reachable from

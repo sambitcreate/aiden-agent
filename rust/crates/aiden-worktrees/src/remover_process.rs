@@ -19,6 +19,7 @@ use std::time::Duration;
 use crate::remover::{
     HelperRemove, ManagedWorktreeHelper, ManagedWorktreeRemovalFailure, ManagedWorktreeRemoverError, native,
 };
+use aiden_core::spawn_lock::SpawnLocked as _;
 
 /// The helper's whole environment (TS `removerEnvironment`).
 const SANDBOX_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
@@ -154,7 +155,7 @@ impl ExternalHelper {
             .stdin(if pipe_stdin { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
+            .spawn_locked()
         {
             Ok(child) => child,
             Err(_) => return native::NativeResult { code: None, stdout: String::new(), stderr: String::new() },

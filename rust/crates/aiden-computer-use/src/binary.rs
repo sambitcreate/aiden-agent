@@ -632,14 +632,10 @@ pub(crate) async fn terminate_direct_child(child: &mut tokio::process::Child) {
     let Some(pid) = child.id() else {
         return;
     };
-    let signalled = Command::new("/bin/kill")
-        .args(["-TERM", &pid.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await
-        .is_ok_and(|status| status.success());
+    let mut kill = Command::new("/bin/kill");
+    kill.args(["-TERM", &pid.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let signalled =
+        aiden_core::spawn_lock::with_spawn_lock(|| kill.status()).await.is_ok_and(|status| status.success());
     // A refused signal means the child is already exiting. Let its exit land.
     if !signalled {
         drop(tokio::time::timeout(KILL_GRACE, child.wait()).await);
@@ -739,7 +735,7 @@ pub async fn run_cua_driver_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = cmd.spawn().map_err(|err| {
+    let mut child = aiden_core::spawn_lock::with_spawn_lock(|| cmd.spawn()).map_err(|err| {
         let code = if err.kind() == std::io::ErrorKind::NotFound { "driver_missing" } else { "spawn_failed" };
         CuaDriverError::new(code, "The pinned cua-driver helper is unavailable.")
     })?;

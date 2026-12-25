@@ -680,11 +680,11 @@ pub fn github_repository_url(canonical_key: &str) -> Option<String> {
 }
 
 fn run_git(folder: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git").arg("-C").arg(folder).args(args).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    // The window waits for some of these, so Git has the time limit of a display read.
+    let limit = std::time::Duration::from_millis(aiden_git::service::DEFAULT_READ_TIMEOUT_MS);
+    let mut git = Command::new("git");
+    let text = aiden_core::run_bounded_command(git.arg("-C").arg(folder).args(args), limit, 64 * 1024 * 1024).ok()?;
+    Some(text.trim().to_owned())
 }
 
 fn parse_numstat(output: &str) -> (usize, usize) {

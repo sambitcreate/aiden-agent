@@ -31,7 +31,7 @@ use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 
 use crate::mcp::detail;
-use crate::mcp::probe::{save_preset, test_editor, test_preset};
+use crate::mcp::probe::{check_mac_app, save_preset, test_editor, test_preset};
 use crate::mcp::{
     McpAuthorizeResult, McpDisableState, McpEditorState, McpHostCall, McpPendingLaunchApproval,
     McpProviderAuthHandlers, McpRemoveState, McpSaveOptions, McpSecretFieldDraft, PresetHostingMode, PresetSetupState,
@@ -209,12 +209,14 @@ pub fn open_preset_setup(
 /// Opens the catalog preset setup dialog without requiring a view [`Tx`] (used by Bot connect
 /// cards and paired-device connection requests outside Settings).
 pub fn open_preset_setup_for(host: &mut dyn SettingsHost, state: McpPresetStateRecord, existing: Option<McpServer>) {
-    let mac_app =
-        if state.preset.transport() == "stdio" { Some(host.mcp_mac_app_status(&state.preset.id)) } else { None };
-    let mut setup = PresetSetupState::open_for(state, existing, mac_app);
+    let is_mac_app = state.preset.transport() == "stdio";
+    let mut setup = PresetSetupState::open_for(state, existing);
     let ui = host.settings_ui_mut();
     setup.dialog.open(&mut ui.layers, None);
     ui.mcp.setup = Some(setup);
+    if is_mac_app {
+        check_mac_app(host, false);
+    }
 }
 
 /// Modal dialogs opened by the Connectors settings page, mounted at the Settings shell root so
@@ -2048,51 +2050,38 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
 
     if is_mac_app {
         let mac = setup.mac_app.clone().unwrap_or_default();
-        let preset_id = preset.id.clone();
+        let checking = setup.mac_app_check.is_some();
         let app_name = preset.name.clone();
+        let found = match &setup.mac_app {
+            None => format!("Looking for {app_name}…"),
+            Some(_) if mac.installed => "Installed".to_owned(),
+            Some(_) => "Not installed".to_owned(),
+        };
         body = body
             .child(
                 row()
                     .gap(8.0)
                     .items_center()
-                    .child(
-                        text(if mac.installed { "Installed" } else { "Not installed" })
-                            .font(t.small_strong)
-                            .color(p.text),
-                    )
+                    .child(text(found).font(t.small_strong).color(p.text))
                     .child(text(if mac.open { "Open" } else { "Closed" }).font(t.small).color(p.text2)),
             )
             .child(
                 row()
                     .gap(8.0)
                     .child(
-                        Button::new("mcp-mac-check-again", "Check again")
+                        Button::new("mcp-mac-check-again", if checking { "Checking…" } else { "Check again" })
                             .variant(Variant::Filled)
                             .size(Size::Small)
-                            .on_press({
-                                let pid = preset_id.clone();
-                                move |h: &mut H, _tx| {
-                                    let refreshed = h.mcp_mac_app_status(&pid);
-                                    if let Some(st) = h.settings_ui_mut().mcp.setup.as_mut() {
-                                        st.mac_app = Some(refreshed);
-                                    }
-                                }
-                            })
+                            .disabled(checking)
+                            .on_press(|h: &mut H, _tx| check_mac_app(h, false))
                             .build(p, t),
                     )
                     .child(
                         Button::new("mcp-mac-open-app", format!("Open {app_name}"))
                             .variant(Variant::Filled)
                             .size(Size::Small)
-                            .disabled(!mac.installed)
-                            .on_press(move |h: &mut H, _tx| {
-                                if h.mcp_open_mac_app(&preset_id).is_ok() {
-                                    let refreshed = h.mcp_mac_app_status(&preset_id);
-                                    if let Some(st) = h.settings_ui_mut().mcp.setup.as_mut() {
-                                        st.mac_app = Some(refreshed);
-                                    }
-                                }
-                            })
+                            .disabled(!mac.installed || checking)
+                            .on_press(|h: &mut H, _tx| check_mac_app(h, true))
                             .build(p, t),
                     ),
             );

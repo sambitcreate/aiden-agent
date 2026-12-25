@@ -40,6 +40,8 @@ mod exit_hook {
     use std::process::{ChildStdin, Command, Stdio};
     use std::sync::{Mutex, OnceLock};
 
+    use aiden_core::spawn_lock::SpawnLocked as _;
+
     const REAPER: &str = r#"groups=" "
 while IFS= read -r line; do
   case "$line" in
@@ -63,7 +65,7 @@ for g in $groups; do kill -KILL -- "-$g" 2>/dev/null; done
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .process_group(0)
-                .spawn()
+                .spawn_locked()
                 .ok()
                 .and_then(|mut child| child.stdin.take());
             Mutex::new(stdin)
@@ -223,8 +225,8 @@ impl AcpProcess {
         #[cfg(unix)]
         cmd.process_group(0);
 
-        let mut child =
-            cmd.spawn().map_err(|e| AcpHarnessError::new(AcpHarnessErrorCode::Spawn, format!("spawn failed: {e}")))?;
+        let mut child = aiden_core::spawn_lock::with_spawn_lock(|| cmd.spawn())
+            .map_err(|e| AcpHarnessError::new(AcpHarnessErrorCode::Spawn, format!("spawn failed: {e}")))?;
 
         let pid = child.id();
         #[cfg(unix)]

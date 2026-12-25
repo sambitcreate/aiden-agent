@@ -105,7 +105,7 @@ impl GuestDriverSession {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| GuestDriverError {
+        let mut child = aiden_core::spawn_lock::with_spawn_lock(|| cmd.spawn()).map_err(|e| GuestDriverError {
             code: GuestDriverErrorCode::ConnectionFailed,
             message: format!("Failed to spawn guest driver bridge: {e}"),
         })?;
@@ -443,7 +443,8 @@ impl CuaDriverHostLike for SshGuestDriverHost {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| spawn_err(format!("Failed to spawn guest driver bridge: {e}")))?;
+        let mut child = aiden_core::spawn_lock::with_spawn_lock(|| cmd.spawn())
+            .map_err(|e| spawn_err(format!("Failed to spawn guest driver bridge: {e}")))?;
         let stdin = child.stdin.take().expect("stdin");
         let stdout = child.stdout.take().expect("stdout");
         let stderr = child.stderr.take().expect("stderr");

@@ -1329,7 +1329,7 @@ async fn bounded_command_timeout_escalates_and_reaps_the_exact_stubborn_child() 
     let dir = TempDir::new().unwrap();
     let pid_file = dir.path().join("child.pid");
     // A direct child that ignores SIGTERM, so only escalation can stop it.
-    let script = format!("trap '' TERM; echo $$ > '{}'; while :; do sleep 0.02; done", pid_file.display());
+    let script = format!("trap '' TERM; echo $$ > '{0}'; while [ -e '{0}' ]; do sleep 0.02; done", pid_file.display());
     let pending = tokio::spawn(async move {
         run_cua_driver_command(
             &CuaDriverInvocation { command: "/bin/sh".to_owned(), prefix_args: vec!["-c".to_owned()] },

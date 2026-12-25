@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use cef::ImplBrowserHost;
 use serde_json::{Value, json};
 
+use super::page_icon::PendingIcon;
 use super::{EngineManager, ManagedTab, PendingLoad};
 
 /// How long a DevTools command of the host (`interact` `cdp`) may take.
@@ -20,6 +21,8 @@ pub enum Deferred {
     Load(PendingLoad),
     /// A DevTools command: emptying a large cache takes seconds.
     Command(PendingCommand),
+    /// The picture of a page's icon.
+    Icon(PendingIcon),
 }
 
 type Replies = Arc<Mutex<HashMap<i32, Result<Value, String>>>>;

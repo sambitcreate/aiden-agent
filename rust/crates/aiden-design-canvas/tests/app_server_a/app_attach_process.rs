@@ -17,7 +17,8 @@ use aiden_design_canvas::app_server_a::app_attach::{
 use aiden_design_canvas::app_server_a::app_ports::default_os_port;
 use aiden_design_canvas::app_server_a::listening_ports::{
     DefaultSocketReaderDeps, ExecLimits, ExecResult, FsError, JobSockets, SocketAddress, SocketReaderDeps,
-    default_socket_reader_deps, job_process_tree, port_holders, process_alive, process_table, read_job_sockets,
+    default_socket_reader_deps, job_process_tree, port_holders, process_alive, process_subtree, process_table,
+    read_job_sockets,
 };
 use aiden_design_canvas::app_server_a::server_core::BACKGROUND_JOB_MARKER;
 use tempfile::TempDir;
@@ -93,7 +94,6 @@ where
 struct Harness {
     _port_guard: tokio::sync::MutexGuard<'static, ()>,
     _dir: TempDir,
-    base: PathBuf,
     workspace: PathBuf,
     web: PathBuf,
     outside: PathBuf,
@@ -119,7 +119,6 @@ impl Harness {
         Self {
             _port_guard: port_guard,
             _dir: dir,
-            base,
             workspace,
             web,
             outside,
@@ -232,23 +231,19 @@ impl Harness {
 
 impl Drop for Harness {
     fn drop(&mut self) {
+        // The servers have the marker on their command line, but what they started does not.
+        let marked = Command::new("pgrep").args(["-f", &self.marker[2..]]).output();
+        let marked = marked.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default();
+        let mut servers: Vec<u32> = marked.lines().filter_map(|pid| pid.trim().parse().ok()).collect();
+        servers.extend(self.children.iter().map(std::process::Child::id));
+        servers.append(&mut self.direct);
+        let rows = process_table(&default_socket_reader_deps(), false).unwrap_or_default();
+        let started: HashSet<u32> = servers.iter().flat_map(|&pid| process_subtree(&rows, pid)).collect();
+        started.into_iter().for_each(kill_sigkill);
         for child in &mut self.children {
             drop(child.kill());
             drop(child.wait());
         }
-        for &pid in &self.direct {
-            kill_sigkill(pid);
-        }
-        let pattern = &self.marker[2..];
-        drop(
-            Command::new("pkill")
-                .args(["-KILL", "-f", pattern])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status(),
-        );
-        let _ = &self.base;
     }
 }
 

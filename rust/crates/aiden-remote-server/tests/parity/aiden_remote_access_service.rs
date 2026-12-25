@@ -28,6 +28,7 @@ use aiden_remote_server::sse::SseTiming;
 use base64::Engine as _;
 use tokio::io::AsyncReadExt as _;
 
+mod request_locks;
 mod while_served;
 
 use crate::client::Client;
@@ -319,12 +320,11 @@ struct FixtureOptions {
     pairing_requests: Option<bool>,
     after_listener_bound: Option<aiden_remote_server::access::AfterListenerBound>,
     workspace_api: Option<aiden_remote_server::access::WorkspaceApiBuilder>,
-    /// TS fixture `revokeDevice`: what else a connection-request revocation closes, run before
-    /// and after the registry revocation (as `revokeAidenRemoteRuntimeDevice`'s callers do).
+    /// TS fixture `revokeDevice`: what else a revocation closes, before and after the registry's own.
     revoke_hook: Option<RevokeHook>,
+    now: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
 }
 
-/// What a test's connection-request revocation also closes.
 type RevokeHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 struct Fixture {
@@ -462,7 +462,7 @@ impl Fixture {
             }),
             after_listener_bound: options.after_listener_bound,
             lan_bind: BindMode::Wildcard,
-            now: Arc::new(wall_ms),
+            now: options.now.unwrap_or_else(|| Arc::new(wall_ms)),
             random: Arc::new(CountingRandom::default()),
             log: Arc::new(|_: &RequestLog| {}),
             sse: SseTiming::default(),

@@ -9,9 +9,11 @@ use std::collections::{HashMap, HashSet};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_feature_composer::{
     WorkspaceCloneOutcome, WorkspaceClonePreview, WorkspaceCloneProgress, WorkspaceCloneRequest, WorkspaceEntry,
     WorkspacePathInspection,
@@ -381,10 +383,17 @@ fn kill_clone_group(child: &mut std::process::Child) {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .status_locked();
     }
     let _ignored = child.kill();
     let _ignored = child.wait();
+}
+
+/// Gives the reader half a second for what Git last wrote; its end closes the channel. A credential or
+/// ssh helper that left Git's group can hold that output open for as long as it runs, so the reader is
+/// never joined.
+fn wait_for_last_errors(reader_ended: &Receiver<()>) {
+    let _ended = reader_ended.recv_timeout(Duration::from_millis(500));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -452,11 +461,13 @@ fn run_staged_clone(
     };
 
     let stderr_tail = Arc::new(Mutex::new(String::new()));
-    let stderr_reader = child.stderr.take().map(|stderr| {
+    let (reader_runs, reader_ended) = channel::<()>();
+    if let Some(stderr) = child.stderr.take() {
         let ui = ui.clone();
         let clone_id = clone_id.to_owned();
         let tail = stderr_tail.clone();
         std::thread::spawn(move || {
+            let _reader_runs = reader_runs;
             let mut reader = BufReader::new(stderr);
             let mut buf = Vec::new();
             let mut chunk = [0u8; 256];
@@ -492,24 +503,20 @@ fn run_staged_clone(
                 let mut t = tail.lock().unwrap_or_else(|e| e.into_inner());
                 t.push_str(&line);
             }
-        })
-    });
+        });
+    }
 
     let started = clock.monotonic();
     let status = loop {
         if cancel.is_cancelled() {
             kill_clone_group(&mut child);
-            if let Some(h) = stderr_reader {
-                drop(h.join());
-            }
+            wait_for_last_errors(&reader_ended);
             remove_staging(staging, marker_token);
             return Err(err_out("cancelled", "Clone cancelled."));
         }
         if clock.monotonic().saturating_sub(started) > CLONE_TIMEOUT {
             kill_clone_group(&mut child);
-            if let Some(h) = stderr_reader {
-                drop(h.join());
-            }
+            wait_for_last_errors(&reader_ended);
             remove_staging(staging, marker_token);
             return Err(err_out("timeout", "The clone took too long and was stopped."));
         }
@@ -525,9 +532,7 @@ fn run_staged_clone(
             }
         }
     };
-    if let Some(h) = stderr_reader {
-        drop(h.join());
-    }
+    wait_for_last_errors(&reader_ended);
 
     if !status.success() {
         let tail = stderr_tail.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -739,5 +744,66 @@ mod tests {
         assert!(finished, "local file:// clone did not complete in time");
         assert!(Path::new(&destination).join("README.md").is_file());
         assert!(app.workspaces.iter().any(|w| w.name == "seed-repo"));
+    }
+
+    /// Main waits for `close` too (git-clone-runner.ts:191), so there such a clone never settles.
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_that_left_gits_group_and_holds_its_errors_does_not_hold_the_clone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (mut app, dir) = test_app(false);
+        let clock = Arc::new(FakeClock::new(1_767_225_600_000));
+        app.env.clock = clock.clone();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        app.env.env_snapshot = EnvSnapshot::from_pairs([
+            ("PATH".to_owned(), format!("{}:/usr/bin:/bin", bin.display())),
+            ("HOME".to_owned(), app.paths.home.to_string_lossy().into_owned()),
+        ]);
+        let destination = app.paths.home.join("widget").to_string_lossy().into_owned();
+        for (then, code) in [
+            ("exit 128", "auth-failed"),
+            ("echo ready > \"$HOME/ready\"; exec sleep 30", "cancelled"),
+            ("echo ready > \"$HOME/ready\"; exec sleep 30", "timeout"),
+        ] {
+            // `set -m`: the helper gets a process group of its own.
+            let script = format!("#!/bin/bash\nset -m\nsleep 30 &\necho 'fatal: Authentication failed' >&2\n{then}\n");
+            std::fs::write(bin.join("git"), script).unwrap();
+            std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            let clone_id = format!("clone-helper-{code}");
+            let request = || WorkspaceCloneRequest {
+                clone_id: clone_id.clone(),
+                url: "https://example.com/acme/widget.git".to_owned(),
+                destination: Some(destination.clone()),
+            };
+            assert!(start_clone(&mut app, request()).is_none());
+            if code != "auth-failed" {
+                let ready = app.paths.home.join("ready");
+                for _ in 0..1_000 {
+                    if ready.exists() {
+                        break;
+                    }
+                    app.services.events.recv_timeout(Duration::from_millis(10)).ok();
+                }
+                std::fs::remove_file(&ready).expect("Git started");
+                match code {
+                    "cancelled" => assert!(app.workspace_clones.cancel(&clone_id)),
+                    _ => clock.advance(CLONE_TIMEOUT.as_millis() as u64 + 1),
+                }
+            }
+            let outcome = loop {
+                let event = app.services.events.recv_timeout(Duration::from_secs(10)).expect("the clone settles");
+                if let UiEvent::App(AppEvent::WorkspaceCloneFinished { result, .. }) = event {
+                    break result;
+                }
+            };
+            assert!(
+                matches!(&outcome, Err(WorkspaceCloneOutcome::Err { code: found, .. }) if found == code),
+                "{code}: {outcome:?}"
+            );
+            assert!(app.workspace_clones.active_destinations.lock().unwrap().is_empty(), "a retry may start");
+            let left = std::fs::read_dir(&app.paths.home).unwrap().flatten().count();
+            assert_eq!(left, 0, "{code}: the staging folder is gone");
+        }
     }
 }
