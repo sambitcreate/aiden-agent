@@ -34,6 +34,7 @@ use aiden_providers::models_dev::{
     DataStoreModelsDevCacheStore, MODELS_DEV_REFRESH_TIMEOUT_MS, ModelsDevCacheRuntime,
     fetch_models_dev_catalog_with_deadline, models_dev_cache_store,
 };
+use aiden_providers::oauth::ProviderOAuth;
 use aiden_providers::pi_catalog_refresh::{
     AccountCatalogProvider, PiModelsRegistry, project_pi_catalog_refresh_errors,
 };
@@ -44,10 +45,12 @@ use aiden_providers::pi_remote_catalog::{
     additional_aiden_pi_apis,
 };
 use aiden_providers::provider_list::{OPENAI_CODEX_PROVIDER_ID, builtin_provider_records, registered_builtin_provider};
+use aiden_providers::provider_login_identity::ProviderLoginDeviceId;
 use aiden_providers::retired_model_scoring::{
     RETIRED_DESKTOP_MODEL_SCORING, RetiredCredentials, remove_file_forcefully, remove_retired_model_scoring_data,
     remove_retired_telegram_data,
 };
+use aiden_providers::sign_ins::SignIns;
 use aiden_secrets::pi_store::{EncryptedPiCredentialStore, PiStoreOptions};
 use aiden_secrets::provider_credential_rotation::ProviderCredentialRotation;
 use aiden_secrets::provider_keys::{ProviderConnection, ProviderKeyStore};
@@ -56,8 +59,10 @@ use aiden_secrets::{ElectronSafeStorage, LinuxBackend, SafeStorageNames, SecureS
 use zeroize::Zeroizing;
 
 use crate::app::{AppPaths, LaunchEnv, UiEvent, UiSender};
+use crate::providers::account_auth::{AccountAuth, RequestKey};
 use crate::providers::analytics::ConsentHandle;
-use crate::turns::generation::ProviderBook;
+use crate::providers::sign_in::{BuiltinAccounts, account_sign_ins};
+use crate::turns::generation::{ProviderBook, RedirectFetch};
 
 /// In-flight interactive Google sign-in session for Antigravity.
 pub struct AntigravityAuthSession {
@@ -108,6 +113,10 @@ pub struct ProviderServices {
     pub antigravity_auth: Arc<std::sync::Mutex<Option<Arc<AntigravityAuthSession>>>>,
     /// Isolated per-chat scratch directories for folderless ACP turns (`scratch-directory.ts`).
     pub acp_scratch: Arc<aiden_acp::scratch_directory::AcpScratchDirectories>,
+    /// Signing in to a provider's account, one at a time.
+    pub sign_in: Arc<SignIns>,
+    /// The built-in providers' stored account sign-ins, as requests use them.
+    pub account_auth: AccountAuth,
     /// The ChatGPT / Codex sign-in and service. `None` only when Pi has no Codex provider.
     pub codex: Option<Arc<crate::providers::codex::DesktopCodex>>,
 }
@@ -146,13 +155,17 @@ pub fn secure_storage(app_name: &str, platform: Platform, env: &EnvSnapshot) -> 
     SecureStorage::new(platform, Arc::new(cipher))
 }
 
-/// `pi-credential-store.ts`' production store over `secure`. v0.1 has no Bot runtime, so the
-/// grant-change fence has nothing to invalidate.
+/// `pi-credential-store.ts`' production store over `secure`. A changed grant ends what Custom Bots
+/// were allowed to do with the old one.
 pub fn pi_credential_store(user_data: &std::path::Path, secure: SecureStorage) -> EncryptedPiCredentialStore {
     EncryptedPiCredentialStore::new(PiStoreOptions::production(
         user_data.to_path_buf(),
         Arc::new(secure),
-        Arc::new(|| {}),
+        Arc::new(|| {
+            aiden_bots::runtime_inventory_lease::invalidate_bot_runtime_inventory_authority(
+                aiden_bots::runtime_inventory_lease::BotRuntimeInventoryMutation::ProviderCredential,
+            );
+        }),
         Arc::new(|error| eprintln!("Pi credentials were saved, but durability could not be confirmed: {error}")),
     ))
 }
@@ -219,47 +232,50 @@ fn read_env_api_key(provider_id: &str, env: &dyn Fn(&str) -> Option<String>) -> 
 }
 
 /// Pi's `auth.apiKey` for a built-in provider: the stored credential's key, else the first of
-/// Pi's environment variables for it (`envApiKeyAuth`, `getApiKeyEnvVars`). Providers without
-/// API-key auth (Codex) resolve nothing.
-fn provider_auth(provider_id: &str, env: &EnvSnapshot) -> Option<AuthConfig> {
-    let name = registered_builtin_provider(provider_id)?.api_key_name?;
-    let env = env.clone();
-    let id = provider_id.to_owned();
-    Some(AuthConfig {
-        api_key: Some(ApiKeyAuth {
+/// Pi's environment variables for it (`envApiKeyAuth`, `getApiKeyEnvVars`); and its `auth.oauth`,
+/// which refreshes and uses a stored account sign-in.
+fn provider_auth(provider_id: &str, env: &EnvSnapshot, sign_ins: &ProviderOAuth) -> Option<AuthConfig> {
+    let api_key = registered_builtin_provider(provider_id)?.api_key_name.map(|name| {
+        let env = env.clone();
+        let id = provider_id.to_owned();
+        ApiKeyAuth {
             name: name.to_owned(),
             resolve: Arc::new(move |context| {
                 let lookup = |variable: &str| env.get(variable).map(str::to_owned).or_else(|| context.env(variable));
                 Ok(read_env_api_key(&id, &lookup).map(|key| (key.clone(), api_key_credential(&key))))
             }),
-        }),
-        oauth: None,
-    })
+        }
+    });
+    let oauth = sign_ins.auth(provider_id);
+    (api_key.is_some() || oauth.is_some()).then_some(AuthConfig { api_key, oauth })
 }
 
 /// The pinned pi.dev collection: every built-in provider Aiden ships (Codex has its own sign-in
 /// UI), each wrapped in the credential-free pi.dev overlay except Radius, whose account catalog
 /// provider is its own refresh policy.
-pub fn pi_registry(clock: Arc<dyn Clock>, env: &EnvSnapshot) -> PiModelsRegistry {
+pub fn pi_registry(clock: Arc<dyn Clock>, env: &EnvSnapshot, sign_ins: &ProviderOAuth) -> PiModelsRegistry {
     let registry = PiModelsRegistry::new();
     for id in aiden_pi_ai::catalog::builtin_provider_ids() {
         if id == OPENAI_CODEX_PROVIDER_ID {
             continue;
         }
         let provider: Arc<dyn CatalogProvider> = if id == "radius" {
-            let mut provider = AccountCatalogProvider::pinned(id);
-            if let Some(auth) = provider_auth(id, env) {
+            let gateway = sign_ins.clone();
+            let mut provider =
+                AccountCatalogProvider::pinned(id).with_discovery(move |context| gateway.radius_models(context));
+            if let Some(auth) = provider_auth(id, env, sign_ins) {
                 provider = provider.with_auth(auth);
             }
             Arc::new(provider)
         } else {
             let mut provider = aiden_providers::pi_remote_catalog::StaticProvider::pinned(id);
-            if let Some(auth) = provider_auth(id, env) {
+            if let Some(auth) = provider_auth(id, env, sign_ins) {
                 provider = provider.with_auth(auth);
             }
             Arc::new(PiRemoteCatalog::wrap(
                 Arc::new(provider),
                 PiRemoteCatalogOptions {
+                    fetch: Some(sign_ins.http.clone()),
                     clock: Some(clock.clone()),
                     supported_apis: additional_aiden_pi_apis(id).into_iter().map(str::to_owned).collect(),
                     ..PiRemoteCatalogOptions::default()
@@ -268,8 +284,20 @@ pub fn pi_registry(clock: Arc<dyn Clock>, env: &EnvSnapshot) -> PiModelsRegistry
         };
         registry.set_provider(provider);
     }
-    register_aiden_builtin_providers(&registry, Arc::new(UreqFetch), env);
+    register_aiden_builtin_providers(&registry, sign_ins.http.clone(), env);
     registry
+}
+
+/// The built-in providers' account sign-ins (`provider.auth.oauth`). This installation's
+/// `provider-login-device-id` is only read, or made, when a sign-in asks for it.
+fn provider_oauth(paths: &AppPaths, env: &LaunchEnv, snapshot: &EnvSnapshot) -> ProviderOAuth {
+    let file = paths.user_data.join("provider-login-device-id");
+    let device = ProviderLoginDeviceId::new(move || file.clone());
+    let mut oauth = ProviderOAuth::new(snapshot, Arc::new(move || device.get()));
+    oauth.http = Arc::new(RedirectFetch { inner: UreqFetch, redirect: env.redirect.clone() });
+    let clock = env.clock.clone();
+    oauth.now_ms = Arc::new(move || clock.now_ms());
+    oauth
 }
 
 impl ProviderServices {
@@ -293,7 +321,8 @@ impl ProviderServices {
             Some(Arc::clone(&models_dev)),
             Arc::new(|message: &str, error: &str| eprintln!("{message}: {error}")),
         ));
-        let registry = pi_registry(env.clock.clone(), &snapshot);
+        let oauth = provider_oauth(paths, env, &snapshot);
+        let registry = pi_registry(env.clock.clone(), &snapshot, &oauth);
         let owned = Arc::new(OwnedPiModelsStore::new(Arc::new(PiModelsBackingStore::production(
             aiden_providers::pi_models_store::user_data_root(paths.user_data.clone()),
         ))));
@@ -367,6 +396,12 @@ impl ProviderServices {
         let antigravity_provider = antigravity.create_provider();
         providers.attach_antigravity(Arc::clone(&antigravity_provider));
         providers.attach_registry(pi_models.clone());
+        let account_auth = AccountAuth::new(
+            pi_models.clone(),
+            PiCredentials(pi_credentials.clone()),
+            AuthContext::from_env(snapshot.clone()),
+        );
+        providers.attach_account_auth(account_auth.clone());
         let mut codex_oauth = aiden_providers::codex_oauth::CodexOAuth::new(&snapshot);
         if let Some(redirect) = &env.redirect {
             let endpoints = &mut codex_oauth.endpoints;
@@ -375,21 +410,35 @@ impl ProviderServices {
             }
         }
         let opener = env.opener.clone();
-        let codex = crate::providers::codex::DesktopCodex::new(crate::providers::codex::CodexDependencies {
-            credentials: Arc::new(PiCredentials(pi_credentials.clone())),
-            oauth: codex_oauth,
-            clock: env.clock.clone(),
-            env: snapshot.clone(),
-            open_external: Arc::new(move |url: &str| {
-                use aiden_providers::auth_flow::AuthFailure;
-                let url = crate::links::parse_external(url)
-                    .ok_or_else(|| AuthFailure::new("Aiden only opens web and email links."))?;
-                opener.open(aiden_core::OpenRequest::Url(url)).map_err(AuthFailure::new)
-            }),
-            ui: codex_ui,
-        })
+        let open_external = Arc::new(move |url: &str| {
+            use aiden_providers::auth_flow::AuthFailure;
+            let url = crate::links::parse_external(url)
+                .ok_or_else(|| AuthFailure::new("Aiden only opens web and email links."))?;
+            opener.open(aiden_core::OpenRequest::Url(url)).map_err(AuthFailure::new)
+        });
+        let codex_service = crate::providers::codex::service(
+            Arc::new(PiCredentials(pi_credentials.clone())),
+            &codex_oauth,
+            env.clock.clone(),
+            snapshot.clone(),
+            codex_ui.clone(),
+        )
         .map_err(|error| eprintln!("aiden: ChatGPT / Codex is unavailable: {error}"))
         .ok();
+        let codex_backend =
+            codex_service.clone().map(|service| Arc::new(crate::providers::codex::Backend::new(service, codex_oauth)));
+        let sign_in = account_sign_ins(
+            BuiltinAccounts {
+                oauth,
+                credentials: pi_credentials.clone(),
+                refresher: Arc::clone(&refresher),
+                ids: env.ids.clone(),
+            },
+            codex_backend,
+            open_external,
+        );
+        let codex = codex_service
+            .map(|service| crate::providers::codex::DesktopCodex::new(service, Arc::clone(&sign_in), codex_ui));
         if let Some(codex) = &codex {
             providers.attach_codex(Arc::clone(codex));
         }
@@ -449,6 +498,8 @@ impl ProviderServices {
             antigravity_models,
             antigravity_auth,
             acp_scratch,
+            sign_in,
+            account_auth,
             codex,
         }
     }
@@ -529,10 +580,14 @@ impl ProviderServices {
         read_env_api_key(provider_id, &|name| self.env.get(name).map(str::to_owned))
     }
 
-    /// The API key a turn authenticates with: a built-in's stored Pi `api_key` credential, else
-    /// Pi's environment key; a custom connection's key only for its exact connection.
+    /// The API key a turn authenticates with: a built-in's stored Pi `api_key` credential, or Pi's
+    /// environment key when nothing is stored; a custom connection's key only for its exact
+    /// connection. An account sign-in has no key: [`AccountAuth::resolve`] is what uses it.
     pub fn stored_key(&self, provider: &Provider) -> Option<Zeroizing<String>> {
         if is_builtin(&provider.id) {
+            if self.account_auth.signed_in(&provider.id) {
+                return None;
+            }
             let stored = self.pi_credentials.read(&provider.id, None).ok().flatten().and_then(|credential| {
                 (credential.get("type").and_then(Value::as_str) == Some("api_key"))
                     .then(|| credential.get("key").and_then(Value::as_str).map(str::to_owned))
@@ -541,6 +596,23 @@ impl ProviderServices {
             return stored.or_else(|| self.env_api_key(&provider.id)).map(Zeroizing::new);
         }
         self.key_store.load(&provider_connection(provider))
+    }
+
+    /// `getBuiltinRequestAuth(providerId)`'s key for a request outside chats, such as voice input: the
+    /// account sign-in's token or the API key. `None` when the provider is not set up. Finding out
+    /// contacts nobody; calling the key may refresh the sign-in.
+    pub fn request_key(&self, provider: &Provider) -> Option<RequestKey> {
+        if is_builtin(&provider.id) && self.account_auth.signed_in(&provider.id) {
+            let (accounts, id) = (self.account_auth.clone(), provider.id.clone());
+            return Some(Arc::new(move || {
+                accounts
+                    .resolve(&id, &|| false)?
+                    .and_then(|auth| auth.api_key)
+                    .ok_or_else(|| format!("Provider is not configured: {id}"))
+            }));
+        }
+        let key = self.stored_key(provider).filter(|key| !key.trim().is_empty())?;
+        Some(Arc::new(move || Ok(key.to_string())))
     }
 
     /// Store Pi's `{ type: "api_key", key }` for built-in `provider_id`. An explicit sign-in is a

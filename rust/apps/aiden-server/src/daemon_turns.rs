@@ -75,8 +75,8 @@ use aiden_pi_ai::types::{
 use aiden_pi_ai::{AbortHandle, AssistantMessageEvent};
 use aiden_provider_prefs::types::{Provider, ProviderModelMetadata};
 use aiden_providers::generation_runtime::without_message_threads;
+use aiden_providers::pi_auth::DEFAULT_OAUTH_MINIMUM_VALIDITY_MS;
 use aiden_providers::pi_metadata::pi_model_metadata_for;
-use aiden_providers::pi_remote_catalog::{Credential, oauth_credential};
 use aiden_remote_crypto::{OsRandom, RandomSource, open_aes_gcm, seal_aes_gcm};
 use aiden_remote_host::chats::project_chat;
 use aiden_remote_host::ports::ModelsPort;
@@ -102,6 +102,7 @@ pub use crate::generation_watchdog::{
     GENERATION_WATCHDOG_INACTIVITY_MS, GENERATION_WATCHDOG_MAX_DURATION_MS, GenerationWatchdog, WatchdogExpiry,
     WatchdogHold,
 };
+use crate::provider_sign_in::ServerSignIns;
 use crate::serve_lifetime::{ServeLease, acquire_lease as acquire_serve_lease};
 use crate::serve_parity::mcp_and_oauth::mcp_files_ready;
 
@@ -834,264 +835,6 @@ pub fn write_stdout_quiet_on_epipe(writer: &mut dyn Write, text: &str) -> Result
         Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         Err(err) => Err(err.to_string()),
     }
-}
-
-/// Configuration for the OpenAI ChatGPT subscription PKCE OAuth flow
-/// (`packages/cli/dist/app/chunks/openai-chatgpt.js`).
-#[derive(Debug, Clone)]
-pub struct OpenAiChatGptOAuthConfig {
-    /// Authorization endpoint (`https://auth.openai.com/api/accounts/authorize`).
-    pub authorize_url: String,
-    /// Token exchange endpoint (`https://auth.openai.com/api/accounts/oauth/token`).
-    pub token_url: String,
-    /// OAuth resource indicator (`https://api.openai.com/v1`).
-    pub resource: String,
-    /// Loopback redirect URI (`http://127.0.0.1:1455/auth/callback`).
-    pub redirect_uri: String,
-}
-
-impl Default for OpenAiChatGptOAuthConfig {
-    fn default() -> Self {
-        Self {
-            authorize_url: "https://auth.openai.com/api/accounts/authorize".to_owned(),
-            token_url: "https://auth.openai.com/api/accounts/oauth/token".to_owned(),
-            resource: "https://api.openai.com/v1".to_owned(),
-            redirect_uri: "http://127.0.0.1:1455/auth/callback".to_owned(),
-        }
-    }
-}
-
-const OPENAI_CHATGPT_DYNAMIC_CLIENT_ID: &str = "dynamic_agent_client";
-const OPENAI_CHATGPT_DIRECT_TOKEN_SCOPE: &str = "chatgpt.tokens.use.direct";
-const OPENAI_CHATGPT_SCOPE: &str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
-const OPENAI_CHATGPT_EXPIRY_MARGIN_MS: i64 = 180_000;
-
-fn oauth_random_base64url() -> String {
-    let mut bytes = [0u8; 32];
-    bytes[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-    bytes[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-}
-
-fn oauth_pkce_challenge(verifier: &str) -> String {
-    let digest = Sha256::digest(verifier.as_bytes());
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
-}
-
-fn parse_chatgpt_callback_url(
-    input: &str,
-    expected_redirect: &str,
-    expected_state: &str,
-) -> Result<(String, String), String> {
-    let parsed =
-        url::Url::parse(input.trim()).map_err(|_| "Paste the full callback URL from the browser".to_owned())?;
-    let expected = url::Url::parse(expected_redirect).map_err(|e| format!("Invalid redirect URI: {e}"))?;
-    if parsed.origin() != expected.origin() || parsed.path() != expected.path() {
-        return Err(format!("The pasted callback URL must start with {expected_redirect}"));
-    }
-    let params: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
-    if let Some(err) = params.get("error").filter(|s| !s.is_empty()) {
-        return Err(format!("ChatGPT authorization failed: {err}"));
-    }
-    let code = params
-        .get("code")
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Missing authorization code".to_owned())?;
-    let state = params
-        .get("state")
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Missing OAuth state".to_owned())?;
-    if state != expected_state {
-        return Err("OAuth state mismatch".to_owned());
-    }
-    let client_id = params
-        .get("client_id")
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "OpenAI OAuth registration callback did not contain an issued client ID".to_owned())?;
-    Ok((code.to_owned(), client_id.to_owned()))
-}
-
-/// Runs the OpenAI ChatGPT PKCE OAuth login flow using `config`: validates `device_id` before any
-/// prompt or network I/O, constructs the S256 PKCE authorization URL, verifies the callback `state`,
-/// exchanges the authorization code at `config.token_url`, and returns a real OAuth [`Credential`].
-pub fn openai_chatgpt_oauth_login_with_config(
-    device_id: Option<&str>,
-    config: &OpenAiChatGptOAuthConfig,
-    prompt: impl FnOnce() -> Result<String, String>,
-    notify: impl FnOnce(&str) -> Result<(), String>,
-) -> Result<Credential, String> {
-    let Some(id) = device_id.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Err("ChatGPT OAuth requires a device ID.".to_owned());
-    };
-    let verifier = oauth_random_base64url();
-    let challenge = oauth_pkce_challenge(&verifier);
-    let state = oauth_random_base64url();
-    let mut authorize = url::Url::parse(&config.authorize_url).map_err(|e| format!("Invalid authorize URL: {e}"))?;
-    authorize
-        .query_pairs_mut()
-        .append_pair("response_type", "code")
-        .append_pair("client_id", OPENAI_CHATGPT_DYNAMIC_CLIENT_ID)
-        .append_pair("redirect_uri", &config.redirect_uri)
-        .append_pair("scope", OPENAI_CHATGPT_SCOPE)
-        .append_pair("state", &state)
-        .append_pair("code_challenge", &challenge)
-        .append_pair("code_challenge_method", "S256")
-        .append_pair("resource", &config.resource)
-        .append_pair("device_id", id);
-    notify(authorize.as_str())?;
-    let callback_input = prompt()?;
-    let (code, client_id) = parse_chatgpt_callback_url(&callback_input, &config.redirect_uri, &state)?;
-
-    let form_body = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("grant_type", "authorization_code")
-        .append_pair("code", &code)
-        .append_pair("redirect_uri", &config.redirect_uri)
-        .append_pair("client_id", &client_id)
-        .append_pair("code_verifier", &verifier)
-        .append_pair("resource", &config.resource)
-        .finish();
-    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
-    let response = agent
-        .post(&config.token_url)
-        .header("accept", "application/json")
-        .header("content-type", "application/x-www-form-urlencoded")
-        .send(form_body.as_bytes())
-        .map_err(|e| format!("OpenAI OAuth token request failed: {e}"))?;
-    let status = response.status().as_u16();
-    let mut body = response.into_body();
-    let text = body.read_to_string().map_err(|e| format!("OpenAI OAuth token response unreadable: {e}"))?;
-    if !(200..300).contains(&status) {
-        return Err(format!("OpenAI OAuth token request failed ({status}): {text}"));
-    }
-    let parsed = aiden_json::parse(&text).map_err(|e| format!("OpenAI OAuth token response invalid JSON: {e}"))?;
-    let obj = parsed.as_object().ok_or_else(|| "OpenAI OAuth token response must be an object".to_owned())?;
-    let access = obj
-        .get("access_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "OpenAI OAuth token response has invalid access_token".to_owned())?;
-    let refresh = obj
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "OpenAI OAuth token response has invalid refresh_token".to_owned())?;
-    let scope = obj
-        .get("scope")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "OpenAI OAuth token response has invalid scope".to_owned())?;
-    let expires_in = obj
-        .get("expires_in")
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .ok_or_else(|| "OpenAI OAuth token response has invalid expires_in".to_owned())?;
-    if !scope.split_whitespace().any(|s| s == OPENAI_CHATGPT_DIRECT_TOKEN_SCOPE) {
-        return Err(format!("OpenAI OAuth grant did not include {OPENAI_CHATGPT_DIRECT_TOKEN_SCOPE}"));
-    }
-    let now_ms = SystemClock::new().now_ms();
-    let expires = now_ms + (expires_in * 1000.0) as i64 - OPENAI_CHATGPT_EXPIRY_MARGIN_MS;
-    let mut cred = oauth_credential(access, refresh, expires);
-    if let Some(obj) = cred.as_object_mut() {
-        obj.insert("clientId", Value::from(client_id));
-    }
-    Ok(cred)
-}
-
-/// Runs the OpenAI ChatGPT PKCE OAuth login flow against the default OpenAI endpoints.
-pub fn openai_chatgpt_oauth_login(
-    device_id: Option<&str>,
-    prompt: impl FnOnce() -> Result<String, String>,
-    notify: impl FnOnce(&str) -> Result<(), String>,
-) -> Result<Credential, String> {
-    openai_chatgpt_oauth_login_with_config(device_id, &OpenAiChatGptOAuthConfig::default(), prompt, notify)
-}
-
-/// Default Anthropic Claude Pro/Max PKCE OAuth authorize URL.
-const ANTHROPIC_OAUTH_AUTHORIZE_URL: &str = "https://claude.ai/oauth/authorize";
-const ANTHROPIC_OAUTH_REDIRECT_URI: &str = "https://console.anthropic.com/oauth/code/callback";
-const ANTHROPIC_OAUTH_SCOPE: &str = "org:create_api_key user:profile user:inference";
-
-/// Runs the Anthropic Claude Pro/Max PKCE OAuth login flow against `token_url`.
-pub fn anthropic_oauth_login_at(
-    authorize_url: &str,
-    token_url: &str,
-    prompt: impl FnOnce() -> Result<String, String>,
-    notify: impl FnOnce(&str) -> Result<(), String>,
-) -> Result<Credential, String> {
-    let client_id = aiden_pi_ai::auth::anthropic_client_id();
-    let verifier = oauth_random_base64url();
-    let challenge = oauth_pkce_challenge(&verifier);
-    let mut authorize = url::Url::parse(authorize_url).map_err(|e| format!("Invalid authorize URL: {e}"))?;
-    authorize
-        .query_pairs_mut()
-        .append_pair("code", "true")
-        .append_pair("client_id", &client_id)
-        .append_pair("response_type", "code")
-        .append_pair("redirect_uri", ANTHROPIC_OAUTH_REDIRECT_URI)
-        .append_pair("scope", ANTHROPIC_OAUTH_SCOPE)
-        .append_pair("code_challenge", &challenge)
-        .append_pair("code_challenge_method", "S256")
-        .append_pair("state", &verifier);
-    notify(authorize.as_str())?;
-    let raw_input = prompt()?;
-    let trimmed = raw_input.trim();
-    let (code, state) = match trimmed.split_once('#') {
-        Some((c, s)) => (c.trim(), s.trim()),
-        None => (trimmed, verifier.as_str()),
-    };
-    if code.is_empty() {
-        return Err("Anthropic OAuth authorization code must not be empty.".to_owned());
-    }
-    let body = aiden_json::to_string(&aiden_json::json!({
-        "grant_type": "authorization_code",
-        "client_id": client_id,
-        "code": code,
-        "state": state,
-        "redirect_uri": ANTHROPIC_OAUTH_REDIRECT_URI,
-        "code_verifier": verifier,
-    }));
-    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
-    let response = agent
-        .post(token_url)
-        .header("accept", "application/json")
-        .header("content-type", "application/json")
-        .send(body.as_bytes())
-        .map_err(|e| format!("Anthropic OAuth token request failed: {e}"))?;
-    let status = response.status().as_u16();
-    let mut resp_body = response.into_body();
-    let text = resp_body.read_to_string().map_err(|e| format!("Anthropic OAuth token response unreadable: {e}"))?;
-    let parsed =
-        aiden_pi_ai::auth::parse_refresh_response(token_url, status, &text, SystemClock::new().now_ms() as f64)?;
-    let access = parsed
-        .access
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Anthropic OAuth token response has invalid access_token".to_owned())?;
-    let refresh = parsed
-        .refresh
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Anthropic OAuth token response has invalid refresh_token".to_owned())?;
-    Ok(oauth_credential(access, refresh, parsed.expires as i64))
-}
-
-/// Runs the Anthropic Claude Pro/Max PKCE OAuth login flow against the fixed Anthropic endpoints.
-pub fn anthropic_oauth_login(
-    prompt: impl FnOnce() -> Result<String, String>,
-    notify: impl FnOnce(&str) -> Result<(), String>,
-) -> Result<Credential, String> {
-    anthropic_oauth_login_at(ANTHROPIC_OAUTH_AUTHORIZE_URL, aiden_pi_ai::auth::ANTHROPIC_TOKEN_URL, prompt, notify)
-}
-
-/// Returns whether `provider_id` advertises OAuth login in the pinned provider catalog.
-pub fn provider_offers_oauth_login(provider_id: &str) -> bool {
-    aiden_pi_ai::catalog::provider(provider_id).is_some_and(|p| p.oauth_login)
 }
 
 /// Maximum number of stacked `Content-Encoding` codings accepted by [`guarded_http_get`].
@@ -2159,9 +1902,6 @@ impl ProviderAuthPort for StaticProviderAuth {
     }
 }
 
-/// Refresh OAuth credentials when they are within 60 seconds of expiry (or already expired).
-const OAUTH_REFRESH_LEAD_MS: f64 = 60_000.0;
-
 fn extract_credential_secret(cred: &Value) -> Option<String> {
     let obj = cred.as_object()?;
     match obj.get("type").and_then(Value::as_str) {
@@ -2171,17 +1911,13 @@ fn extract_credential_secret(cred: &Value) -> Option<String> {
     }
 }
 
-fn oauth_needs_refresh(cred: &Value, now_ms: f64) -> bool {
-    let Some(obj) = cred.as_object() else {
-        return false;
-    };
-    if obj.get("type").and_then(Value::as_str) != Some("oauth") {
-        return false;
-    }
-    let Some(expires) = obj.get("expires").and_then(Value::as_f64) else {
-        return false;
-    };
-    !expires.is_finite() || expires <= now_ms + OAUTH_REFRESH_LEAD_MS
+/// `credentialExpiresSoon`: an account sign-in is refreshed when it lasts less than five minutes.
+fn oauth_needs_refresh(credential: &Value, now_ms: f64) -> bool {
+    credential.get("type").and_then(Value::as_str) == Some("oauth")
+        && credential
+            .get("expires")
+            .and_then(Value::as_f64)
+            .is_none_or(|expires| now_ms + DEFAULT_OAUTH_MINIMUM_VALIDITY_MS as f64 >= expires)
 }
 
 fn decrypt_cli_credential_entry(agent_dir: &Path, entry: &Value) -> Result<Value, String> {
@@ -2293,115 +2029,6 @@ fn read_auth_credential(agent_dir: &Path, provider_id: &str) -> Result<Option<(b
     Ok(Some((false, key_name.to_owned(), entry)))
 }
 
-fn refresh_oauth_credential_http(
-    provider_id: &str,
-    cred: &Value,
-    env: &EnvSnapshot,
-    now_ms: f64,
-) -> Result<Value, String> {
-    let obj = cred.as_object().ok_or_else(|| "Stored OAuth credential is invalid.".to_owned())?;
-    let refresh_token = obj
-        .get("refresh")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("OAuth credential for {provider_id} has no refresh token."))?;
-
-    if provider_id == "anthropic" {
-        let token_url = obj
-            .get("tokenUrl")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| env.non_empty("AIDEN_ANTHROPIC_OAUTH_TOKEN_URL"))
-            .unwrap_or(aiden_pi_ai::auth::ANTHROPIC_TOKEN_URL);
-        let refreshed = aiden_pi_ai::auth::refresh_anthropic_token_at(token_url, &SystemClock::new(), refresh_token)?;
-        let new_access = refreshed
-            .access
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Anthropic OAuth refresh returned an empty access token.".to_owned())?;
-        let new_refresh = refreshed.refresh.as_str().filter(|s| !s.is_empty()).unwrap_or(refresh_token);
-        let mut updated = obj.clone();
-        updated.insert("type", Value::from("oauth"));
-        updated.insert("access", Value::from(new_access));
-        updated.insert("refresh", Value::from(new_refresh));
-        updated.insert("expires", Value::from(refreshed.expires));
-        return Ok(Value::Object(updated));
-    }
-
-    let default_cfg = OpenAiChatGptOAuthConfig::default();
-    let token_url = obj
-        .get("tokenUrl")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| env.non_empty("AIDEN_OPENAI_OAUTH_TOKEN_URL"))
-        .unwrap_or(&default_cfg.token_url);
-    let client_id = obj
-        .get("clientId")
-        .or_else(|| obj.get("client_id"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(OPENAI_CHATGPT_DYNAMIC_CLIENT_ID);
-    let resource =
-        obj.get("resource").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).unwrap_or(&default_cfg.resource);
-
-    let form_body = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("grant_type", "refresh_token")
-        .append_pair("refresh_token", refresh_token)
-        .append_pair("client_id", client_id)
-        .append_pair("resource", resource)
-        .finish();
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(30)))
-        .build()
-        .into();
-    let response = agent
-        .post(token_url)
-        .header("accept", "application/json")
-        .header("content-type", "application/x-www-form-urlencoded")
-        .send(form_body.as_bytes())
-        .map_err(|e| format!("OAuth token refresh request failed for {provider_id}: {e}"))?;
-    let status = response.status().as_u16();
-    let mut body = response.into_body();
-    let text =
-        body.read_to_string().map_err(|e| format!("OAuth token refresh response unreadable for {provider_id}: {e}"))?;
-    if !(200..300).contains(&status) {
-        // The answer may repeat the refresh token.
-        let text = redact_diagnostic_text(&text);
-        return Err(format!("OAuth token refresh failed for {provider_id} (HTTP {status}): {text}"));
-    }
-    let parsed = aiden_json::parse(&text)
-        .map_err(|e| format!("OAuth token refresh response invalid JSON for {provider_id}: {e}"))?;
-    let resp_obj = parsed
-        .as_object()
-        .ok_or_else(|| format!("OAuth token refresh response for {provider_id} must be a JSON object."))?;
-    let new_access = resp_obj
-        .get("access_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("OAuth token refresh response for {provider_id} missing access_token."))?;
-    let new_refresh = resp_obj
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(refresh_token);
-    let expires_in =
-        resp_obj.get("expires_in").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(3600.0);
-    let margin_ms = (OPENAI_CHATGPT_EXPIRY_MARGIN_MS as f64).min(expires_in * 1000.0 * 0.1);
-    let new_expires = now_ms + expires_in * 1000.0 - margin_ms;
-
-    let mut updated = obj.clone();
-    updated.insert("type", Value::from("oauth"));
-    updated.insert("access", Value::from(new_access));
-    updated.insert("refresh", Value::from(new_refresh));
-    updated.insert("expires", Value::from(new_expires));
-    Ok(Value::Object(updated))
-}
-
 fn acquire_auth_writer_lease_blocking(agent_dir: &Path) -> Result<FileLease, String> {
     let writer_target = agent_dir.join("auth.json.writer");
     let clock = SystemClock::new();
@@ -2457,7 +2084,7 @@ fn read_or_refresh_saved_provider_secret(
         if !oauth_needs_refresh(&latest_cred, now_locked_ms) {
             return Ok(extract_credential_secret(&latest_cred));
         }
-        let refreshed = refresh_oauth_credential_http(provider_id, &latest_cred, env, now_locked_ms)?;
+        let refreshed = ServerSignIns::new(agent_dir, env).refresh(provider_id, &latest_cred, env)?;
         let auth_path = agent_dir.join("auth.json");
         let Some(Value::Object(mut root)) = read_json_optional(&auth_path)? else {
             return Err("auth.json disappeared during OAuth token refresh.".to_owned());

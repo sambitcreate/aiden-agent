@@ -3,12 +3,15 @@
 //! run on a worker thread on an explicit user action only (AGENTS.md: discovery and catalogs are
 //! manual).
 
+pub mod account_auth;
+pub mod account_sign_in;
 pub mod analytics;
 pub mod artwork;
 pub mod codex;
 pub mod codex_sign_in;
 pub mod onboarding;
 pub mod services;
+pub mod sign_in;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -56,6 +59,8 @@ pub enum Event {
     BuiltinAuth(aiden_feature_providers::BuiltinAuthUiEvent),
     /// The ChatGPT / Codex sign-in.
     Codex(codex::CodexUiEvent),
+    /// Another built-in provider's sign-in.
+    Account(account_sign_in::AccountUiEvent),
 }
 
 /// `launch_snapshot`: the environment the app captured at launch, as the provider services need
@@ -88,6 +93,8 @@ pub struct ProvidersState {
     pub scene_models: Option<(Provider, Vec<String>)>,
     /// The ChatGPT sign-in in this window.
     pub codex: codex_sign_in::CodexSignIn,
+    /// The other providers' sign-ins in this window.
+    pub accounts: account_sign_in::AccountSignIns,
 }
 
 impl ProvidersState {
@@ -514,9 +521,8 @@ pub(crate) fn answer_request_with_ui(
             if provider_id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID {
                 ProvidersReply::Provider(run_antigravity_sign_in(services, ui))
             } else {
-                ProvidersReply::Provider(Err(
-                    "Signing in to this provider isn't available in this build yet.".to_owned()
-                ))
+                // `App::request` runs every other sign-in through `account_sign_in`.
+                ProvidersReply::Provider(Err("This Pi provider is no longer available.".to_owned()))
             }
         }
         ProvidersRequest::RespondBuiltinAuth { provider_id, value } => {
@@ -635,13 +641,14 @@ impl aiden_acp::antigravity_auth::AntigravityAuthInteraction for DesktopAntigrav
         let (tx, rx) = tokio::sync::oneshot::channel();
         *self.session.manual_code_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
         if let Some(ui) = &self.ui {
-            ui.send(UiEvent::Providers(Event::BuiltinAuth(
-                aiden_feature_providers::BuiltinAuthUiEvent::ManualCodePrompt {
-                    provider_id: aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID.to_owned(),
+            ui.send(UiEvent::Providers(Event::BuiltinAuth(aiden_feature_providers::BuiltinAuthUiEvent::Prompt {
+                provider_id: aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID.to_owned(),
+                prompt: aiden_feature_providers::BuiltinAuthPrompt {
+                    question: aiden_feature_providers::BuiltinAuthQuestion::ManualCode,
                     message: prompt.message,
-                    placeholder: prompt.placeholder,
+                    placeholder: Some(prompt.placeholder),
                 },
-            )));
+            })));
         }
         tokio::select! {
             res = rx => res.map_err(|_| "Sign-in prompt closed.".to_owned()),
@@ -984,7 +991,10 @@ impl App {
                         }
                     } else {
                         // `provider.getModels()`: the pi.dev overlay or the provider's own catalog.
-                        let live = provider_services.pi_models.get_models(&provider.id);
+                        let mut live = provider_services.pi_models.get_models(&provider.id);
+                        if let Some(usable) = provider_services.account_auth.available_models(&provider.id) {
+                            live.retain(|model| usable.contains(&model.id));
+                        }
                         *provider = with_registry_models(std::mem::take(provider), &live);
                     }
                     if provider.has_key
@@ -1342,6 +1352,10 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
             codex_sign_in::apply(s, event, tx);
             return;
         }
+        Event::Account(event) => {
+            account_sign_in::apply(s, event, tx);
+            return;
+        }
         Event::HarnessChanged(status) => {
             aiden_feature_providers::harness_runtime::deliver_harness_status(s, *status, tx);
             return;
@@ -1354,7 +1368,7 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
                 }
                 _ => None,
             };
-            crate::hosts::onboarding::deliver_builtin_auth_event_both(s, auth_ev, open_failed);
+            crate::hosts::onboarding::deliver_builtin_auth_event_both(s, auth_ev, open_failed, tx);
             return;
         }
     };
@@ -1393,7 +1407,8 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
         )
         | (
             Some(ProvidersRequest::StartBuiltinAuth { .. }),
-            aiden_feature_providers::ProvidersReply::Provider(Ok(provider)),
+            aiden_feature_providers::ProvidersReply::Provider(Ok(provider))
+            | aiden_feature_providers::ProvidersReply::KeyStored { provider, .. },
         ) => Some(provider.id.clone()),
         _ => None,
     };

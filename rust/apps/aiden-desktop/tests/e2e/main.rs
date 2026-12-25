@@ -7,6 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly")]
 
 mod accessibility;
+mod account_sign_in;
 mod acp_chat;
 mod agent_flows;
 mod agent_slider_settings;

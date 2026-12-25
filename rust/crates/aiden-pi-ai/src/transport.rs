@@ -10,14 +10,14 @@ use aiden_core::Clock;
 
 use crate::api::{
     self, HttpRequest, ProtocolStream, anthropic_messages, google_generative_ai, openai_codex_responses,
-    openai_completions, openai_responses,
+    openai_completions, openai_responses, pi_messages,
 };
 use crate::error::RequestFailure;
 use crate::event::{AbortHandle, AssistantMessageEvent, EventStream};
 use crate::faux::FauxProvider;
 use crate::types::{
     API_ANTHROPIC_MESSAGES, API_FAUX, API_GOOGLE_GENERATIVE_AI, API_OPENAI_CODEX_RESPONSES, API_OPENAI_COMPLETIONS,
-    API_OPENAI_RESPONSES, Context, Model, SimpleStreamOptions,
+    API_OPENAI_RESPONSES, API_PI_MESSAGES, Context, Model, SimpleStreamOptions,
 };
 
 const POLL: Duration = Duration::from_millis(25);
@@ -93,6 +93,9 @@ pub fn prepare(
             google_generative_ai::build_request(model, context, options)?,
             Box::new(google_generative_ai::Parser::new(model, now)),
         )),
+        API_PI_MESSAGES => {
+            Ok((pi_messages::build_request(model, context, options)?, Box::new(pi_messages::Parser::new(model, now))))
+        }
         other => Err(format!("No API provider registered for api: {other}")),
     }
 }

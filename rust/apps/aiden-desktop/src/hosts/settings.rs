@@ -463,7 +463,7 @@ impl SettingsHost for App {
             aiden_feature_providers::codex::refresh_status(self);
         }
         super::scheduled::sync_connector_count(self);
-        crate::providers::codex_sign_in::track_surface(self);
+        crate::providers::sign_in::track_surface(self);
         crate::tts::track_settings(self);
     }
     fn settings_viewport_height(&self) -> f32 {

@@ -150,7 +150,7 @@ struct Transcribed {
 enum Route {
     OpenAi {
         base_url: String,
-        key: Option<String>,
+        key: Option<crate::providers::account_auth::RequestKey>,
     },
     Gemini {
         endpoint: String,
@@ -2125,8 +2125,7 @@ fn has_key(s: &App, provider_id: &str) -> bool {
         .provider_services
         .providers
         .get(provider_id)
-        .and_then(|p| s.services.provider_services.stored_key(&p))
-        .is_some_and(|k| !k.trim().is_empty())
+        .is_some_and(|p| s.services.provider_services.request_key(&p).is_some())
 }
 
 /// `resolveVoiceProviderNow`: local-first resolution over the saved settings, the installed
@@ -2198,7 +2197,9 @@ fn route_for(s: &App, voice: &VoiceProviderResolution) -> Route {
                 .map(|p| p.base_url)
                 .filter(|u| !u.trim().is_empty())
                 .unwrap_or_else(|| OPENAI_DEFAULT_BASE_URL.to_owned());
-            Route::OpenAi { base_url, key: provider_key("openai") }
+            let provider = s.services.provider_services.providers.get("openai");
+            let key = provider.and_then(|p| s.services.provider_services.request_key(&p));
+            Route::OpenAi { base_url, key }
         }
         VoiceProviderResolution::ReadyLocal { model_id, .. } => Route::Local {
             host: Arc::clone(&s.dictation.local.host),
@@ -3574,7 +3575,7 @@ impl DictationHistoryRetryDeps for HistoryRetryDeps {
             budget_ms: None,
         };
         match &self.route {
-            Route::OpenAi { base_url, key: Some(key) } => self.usage.transcribe_openai(base_url, key, &input),
+            Route::OpenAi { base_url, key: Some(key) } => self.usage.transcribe_openai(base_url, &key()?, &input),
             Route::Gemini { endpoint, key: Some(key) } => self.usage.transcribe_gemini(endpoint, key, &input),
             Route::OpenAi { key: None, .. } => Err(OPENAI_KEY_MISSING.to_owned()),
             Route::Gemini { key: None, .. } => Err(GEMINI_KEY_MISSING.to_owned()),

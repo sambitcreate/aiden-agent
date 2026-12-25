@@ -64,6 +64,9 @@ These read and write `<agentDir>` in the formats of main's `packages/cli`:
 - `worktree create|remove` uses the registry the desktop app uses (`managed-worktrees.json`) and
   never removes changes that are not committed. `create` first checks that the disk has room, and
   makes its folders open to you only.
+- `auth login <id> oauth` signs in to a provider account: `anthropic`, `github-copilot`, `kimi-coding`,
+  `meta`, `openai` (ChatGPT), `openrouter`, `radius` or `xai`. It prints the address and the code, and
+  asks its questions, on stderr. The account is saved only when the sign-in is complete.
 - `mcp preset <id>` and `mcp add` save the server and print `{"saved":"<id>"}`. At startup an old
   `mcp.json` moves into `aiden-mcp.json` only when every server in it is valid and none differs;
   else both files stay, no MCP server is used, and `serve` asks you to reconcile the two files. It

@@ -790,8 +790,8 @@ fn onboarding_flow_threads_design_live_through_to_the_design_mode_tour_tile_on_d
 /// readable, and pasted API keys are cleared on Continue and Skip so Back never reveals them.
 #[test]
 fn step_two_api_keys_are_masked_and_cleared_on_continue_and_skip() {
-    use aiden_feature_onboarding::InlineAuthEvent;
     use aiden_feature_onboarding::view::{HOSTED_API_KEY_INPUT_KEY, INLINE_AUTH_INPUT_KEY, VALIDATE_KEY_BUTTON_KEY};
+    use aiden_feature_onboarding::{InlineAuthEvent, InlineAuthQuestion};
 
     let google = Provider {
         id: "google".to_owned(),
@@ -876,14 +876,16 @@ fn step_two_api_keys_are_masked_and_cleared_on_continue_and_skip() {
 
     assert!(h.click("onboarding-builtin-method-google-oauth"));
     h.settle();
-    h.update(|s, _| {
+    h.update(|s, tx| {
         machine::on_builtin_auth_event(
             s,
-            InlineAuthEvent::ManualCodePrompt {
+            InlineAuthEvent::Prompt {
                 provider_id: "google".to_owned(),
+                question: InlineAuthQuestion::ManualCode,
                 message: "Paste redirect URL".to_owned(),
-                placeholder: "http://127.0.0.1/callback".to_owned(),
+                placeholder: Some("http://127.0.0.1/callback".to_owned()),
             },
+            tx,
         );
     });
     h.settle();
@@ -1095,7 +1097,7 @@ fn step_two_ignores_out_of_order_endpoint_and_cancelled_signin_replies() {
 
 /// rust-only (Minors 1, 2, 4, 5): hidden-model providers never verify/advance, unconfigurable
 /// built-in cards are disabled, clicking a selected built-in card toggles it closed, and OAuth
-/// `auth_instructions` render inline.
+/// instructions render inline.
 #[test]
 fn step_two_hidden_models_unconfigurable_cards_toggle_and_instructions() {
     use aiden_feature_onboarding::InlineAuthEvent;
@@ -1155,7 +1157,7 @@ fn step_two_hidden_models_unconfigurable_cards_toggle_and_instructions() {
     assert!(h.state().ui.validated_hosted.is_none());
     assert!(has_text(&h, "no available chat model"));
 
-    // Minor 2 + 5: Google card opens, renders auth_instructions, and toggles closed on second click.
+    // Minor 2 + 5: Google card opens, renders the instructions, and toggles closed on second click.
     assert!(h.click("onboarding-choice-google"));
     h.settle();
     assert_eq!(h.state().ui.builtin_choice_id.as_deref(), Some("google"));
@@ -1168,6 +1170,7 @@ fn step_two_hidden_models_unconfigurable_cards_toggle_and_instructions() {
                 url: "https://example.com/auth".to_owned(),
                 instructions: "Finish signing in in your browser window.".to_owned(),
             },
+            tx,
         );
     });
     h.settle();
@@ -1183,4 +1186,86 @@ fn step_two_hidden_models_unconfigurable_cards_toggle_and_instructions() {
     h.settle();
     let bedrock = h.by_key("onboarding-choice-more-amazon-bedrock").expect("Bedrock card");
     assert!(bedrock.info.disabled, "unconfigurable built-in card must be disabled");
+}
+
+/// ts: `startInlineAuth` (onboarding-flow.tsx:1433-1608): one message at a time, a question
+/// replaces the link unless it is the pasted redirect, and an answer clears the question.
+#[test]
+fn an_inline_sign_in_asks_chooses_and_continues() {
+    use aiden_feature_onboarding::view::{INLINE_AUTH_SUBMIT_KEY, inline_auth_option_key};
+    use aiden_feature_onboarding::{InlineAuthEvent, InlineAuthOption, InlineAuthQuestion};
+
+    const LINK: &str = "onboarding-inline-auth-open-url";
+    let copilot = Provider {
+        id: "github-copilot".to_owned(),
+        kind: "openai".to_owned(),
+        label: "GitHub Copilot".to_owned(),
+        models: vec!["gpt-5".to_owned()],
+        needs_key: true,
+        is_builtin: Some(true),
+        auth_methods: Some(json!([{ "type": "oauth", "label": "GitHub Copilot", "canLogin": true }])),
+        ..Provider::default()
+    };
+    let mut host = FakeOnboardingHost::new();
+    host.ui.index = 1;
+    host.providers = ProvidersState::Ready(vec![copilot.clone()]);
+    let mut h = mount(host);
+    h.update(|s, tx| {
+        machine::select_builtin_provider(s, "github-copilot");
+        machine::start_builtin_auth(s, "github-copilot", "oauth", "GitHub Copilot", tx);
+    });
+    h.settle();
+    assert!(has_text(&h, "Starting GitHub Copilot sign-in…"));
+    let event = |h: &mut Harness<FakeOnboardingHost>, event: InlineAuthEvent| {
+        h.update(move |s, tx| machine::on_builtin_auth_event(s, event, tx));
+        h.settle();
+    };
+    let ask = |question, message: &str| InlineAuthEvent::Prompt {
+        provider_id: "github-copilot".to_owned(),
+        question,
+        message: message.to_owned(),
+        placeholder: None,
+    };
+    let page = || InlineAuthEvent::AuthUrl {
+        provider_id: "github-copilot".to_owned(),
+        url: "https://github.com/login/device".to_owned(),
+        instructions: "Use code ABCD-1234 in the browser that just opened.".to_owned(),
+    };
+
+    // "blank for github.com": an empty answer is an answer.
+    event(&mut h, page());
+    event(&mut h, ask(InlineAuthQuestion::Text, "GitHub Enterprise URL/domain (blank for github.com)"));
+    assert!(h.by_key(LINK).is_none(), "a question replaces the link");
+    assert!(h.click(INLINE_AUTH_SUBMIT_KEY));
+    h.settle();
+    let answers = |h: &Harness<FakeOnboardingHost>| -> Vec<String> {
+        h.state()
+            .calls
+            .iter()
+            .filter_map(|call| match call {
+                FakeCall::RespondBuiltinAuth { value, .. } => Some(value.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(answers(&h), [""]);
+    assert!(has_text(&h, "Continuing sign-in…"));
+    assert!(h.by_key(INLINE_AUTH_SUBMIT_KEY).is_none(), "an answered question is gone");
+
+    event(&mut h, page());
+    assert!(has_text(&h, "Use code ABCD-1234 in the browser that just opened."));
+    assert!(!has_text(&h, "Continuing sign-in…"), "one message at a time");
+    event(&mut h, ask(InlineAuthQuestion::ManualCode, "Paste the code"));
+    assert!(h.by_key(LINK).is_some(), "a pasted redirect is a fallback for the open page");
+    assert!(!h.click(INLINE_AUTH_SUBMIT_KEY) || answers(&h).len() == 1, "a code cannot be empty");
+
+    let options = ["One", "Two"].map(|label| InlineAuthOption {
+        id: label.to_lowercase(),
+        label: label.to_owned(),
+        description: None,
+    });
+    event(&mut h, ask(InlineAuthQuestion::Select(options.to_vec()), "Which account?"));
+    assert!(h.click(&inline_auth_option_key(1)));
+    h.settle();
+    assert_eq!(answers(&h), ["", "two"]);
 }

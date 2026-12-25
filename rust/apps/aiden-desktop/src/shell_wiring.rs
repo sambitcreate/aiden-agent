@@ -581,19 +581,17 @@ impl App {
 
     fn renew_document(&mut self) {
         self.shell_cores.document_id = self.env.ids.uuid();
-        if let Some(codex) = &self.services.provider_services.codex {
-            codex.set_document_id(&self.shell_cores.document_id);
-        }
+        self.services.provider_services.sign_in.set_document_id(&self.shell_cores.document_id);
         self.shell_cores.document_owner =
             Arc::new(SafeDocumentOwner::new(self.shell_cores.document_id_num, self.shell_cores.document_id.clone()));
     }
 
-    /// Invalidates in-flight document-owned requests (`app_navigation`, `transcript_images`, Codex auth).
+    /// Invalidates in-flight document-owned requests (`app_navigation`, `transcript_images`, provider sign-in).
     pub fn invalidate_document_owners(&mut self) {
         self.shell_cores.app_navigation.invalidate(self.shell_cores.document_id_num, &self.shell_cores.document_id);
         self.shell_cores.document_owner.invalidate();
         self.create_images.invalidate_document();
-        crate::providers::codex_sign_in::invalidate_owner(self, None);
+        crate::providers::sign_in::invalidate_owner(self, None);
     }
 
     /// Handles an `app:window:*` control command via `aiden_shell_core::window_controls`.

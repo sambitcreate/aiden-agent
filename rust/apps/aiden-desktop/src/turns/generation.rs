@@ -53,8 +53,8 @@ use aiden_providers::generation_runtime::{
     build_model as build_runtime_model, resolve_runtime_api_key, resolve_runtime_headers, settle_generation_cleanup,
 };
 use aiden_providers::runtime::{
-    ModelRuntimeDependencies, RuntimeModels, RuntimeStreamOptions, StreamSimple, pi_transport_stream,
-    resolve_model_runtime_with,
+    AuthResult, ModelRuntimeDependencies, RuntimeModels, RuntimeStreamOptions, StreamSimple, apply_auth,
+    pi_transport_stream, resolve_model_runtime_with,
 };
 use futures_util::StreamExt as _;
 
@@ -334,6 +334,7 @@ pub struct ProviderBook(
     Arc<std::sync::OnceLock<Arc<aiden_acp::provider::AcpHarnessProvider>>>,
     Arc<std::sync::OnceLock<aiden_providers::pi_catalog_refresh::PiModelsRegistry>>,
     Arc<std::sync::OnceLock<Arc<crate::providers::codex::DesktopCodex>>>,
+    Arc<std::sync::OnceLock<crate::providers::account_auth::AccountAuth>>,
 );
 
 impl ProviderBook {
@@ -352,6 +353,18 @@ impl ProviderBook {
     /// Registers the ChatGPT / Codex service, which signs each Codex request itself.
     pub fn attach_codex(&self, codex: Arc<crate::providers::codex::DesktopCodex>) {
         drop(self.3.set(codex));
+    }
+
+    /// Registers the built-in providers' stored account sign-ins.
+    pub fn attach_account_auth(&self, accounts: crate::providers::account_auth::AccountAuth) {
+        drop(self.4.set(accounts));
+    }
+
+    /// `models.getAuth(providerId)` for a provider used through an account sign-in; `None` for one
+    /// used with an API key.
+    fn account_auth(&self, provider_id: &str, abort: Option<&AbortHandle>) -> Result<Option<AuthResult>, String> {
+        let Some(accounts) = self.4.get() else { return Ok(None) };
+        accounts.resolve(provider_id, &|| abort.is_some_and(AbortHandle::is_aborted))
     }
 
     /// The ChatGPT / Codex service, when attached.
@@ -728,12 +741,23 @@ impl PiRuntime {
         let native_keys = self.keys.clone();
         let native_explicit = explicit_api_key.clone();
         let native_api = Arc::clone(&transport);
+        let native_auth_redirect = self.redirect.clone();
         let native_stream: Arc<StreamSimple> =
             Arc::new(move |model: &Model, context: &Context, options: &RuntimeStreamOptions| {
                 let mut opts = options.clone();
                 if opts.options.api_key.is_none()
                     && let Some(provider) = native_providers.get(&model.provider)
                 {
+                    if native_explicit.is_none()
+                        && provider.is_builtin == Some(true)
+                        && let Some(mut auth) = native_providers.account_auth(&provider.id, opts.abort.as_ref())?
+                    {
+                        if let Some(redirect) = &native_auth_redirect {
+                            auth.base_url = auth.base_url.map(|url| redirect.apply(&url));
+                        }
+                        let (model, opts) = apply_auth(model, &opts, &auth);
+                        return native_api(&model, context, &opts);
+                    }
                     let raw_key = if provider.needs_key {
                         native_explicit.clone().or_else(|| (native_keys)(&model.provider))
                     } else {
@@ -2393,16 +2417,20 @@ impl SessionFactory for Sessions {
 /// reach the test's fake provider. Only tests set one; the app never does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OriginRedirect {
-    /// `http://127.0.0.1:1234`.
+    /// `http://127.0.0.1:1234`. [`EVERY_PROVIDER`](Self::EVERY_PROVIDER) is each `https` address.
     pub from: String,
     /// The fake provider's origin.
     pub to: String,
 }
 
 impl OriginRedirect {
+    /// The `from` of a redirect that sends each `https://host/path` to `/host/path`.
+    pub const EVERY_PROVIDER: &str = "https://";
+
     /// `url` with `from` replaced by `to` when it starts with `from`.
     pub fn apply(&self, url: &str) -> String {
         match url.strip_prefix(&self.from) {
+            Some(rest) if self.from == Self::EVERY_PROVIDER => format!("{}/{rest}", self.to),
             Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{}{rest}", self.to),
             _ => url.to_owned(),
         }

@@ -8,8 +8,8 @@ use rune::Tx;
 
 use crate::bots_step::FirstBotNotice;
 use crate::host::{
-    BotAccessDisclosure, Connected, InlineAuthEvent, InlineBuiltinAuth, LocalServerModels, OnboardingEndpointDiscovery,
-    OnboardingHost, OnboardingWorkspaceSummary, PendingOnboardingRequest, ProvidersState,
+    BotAccessDisclosure, Connected, InlineAuthEvent, InlineAuthQuestion, InlineBuiltinAuth, LocalServerModels,
+    OnboardingEndpointDiscovery, OnboardingHost, OnboardingWorkspaceSummary, PendingOnboardingRequest, ProvidersState,
     StarterWorkspaceApprovalPatch, StarterWorkspaceSafetyChoice, ValidatedHostedKey,
 };
 use crate::provider::{
@@ -524,6 +524,7 @@ pub fn start_builtin_auth<H: OnboardingHost>(
         return;
     }
     cancel_active_inline_auth(host);
+    let label = provider_label(host, provider_id);
     let ui = host.onboarding_ui_mut();
     ui.attempt += 1;
     clear_provider_error(ui);
@@ -534,11 +535,11 @@ pub fn start_builtin_auth<H: OnboardingHost>(
             method_label: method_label.to_owned(),
             input: rune::TextEdit::default().secure(),
             input_focused: true,
+            question: InlineAuthQuestion::Secret,
             prompt_message: Some(format!("Paste your {method_label}")),
             prompt_placeholder: Some("Paste your API key".to_owned()),
             progress_message: None,
             auth_url: None,
-            auth_instructions: None,
             starting: false,
             responding: false,
         });
@@ -549,15 +550,10 @@ pub fn start_builtin_auth<H: OnboardingHost>(
             provider_id: provider_id.to_owned(),
             method_type: method_type.to_owned(),
             method_label: method_label.to_owned(),
-            input: rune::TextEdit::new(""),
-            input_focused: false,
-            prompt_message: None,
-            prompt_placeholder: None,
-            progress_message: Some("Connecting…".to_owned()),
-            auth_url: None,
-            auth_instructions: None,
+            input: rune::TextEdit::default(),
+            progress_message: Some(format!("Starting {label} sign-in…")),
             starting: true,
-            responding: false,
+            ..InlineBuiltinAuth::default()
         });
         let request_id = host.start_onboarding_builtin_oauth(provider_id, method_type, tx);
         host.onboarding_ui_mut().pending_request =
@@ -565,61 +561,79 @@ pub fn start_builtin_auth<H: OnboardingHost>(
     }
 }
 
-/// Submits the active inline built-in API key or manual OAuth code (`InlineBuiltinAuthBody::onRespond`).
+fn provider_label<H: OnboardingHost>(host: &H, provider_id: &str) -> String {
+    let ProvidersState::Ready(list) = host.onboarding_providers() else { return provider_id.to_owned() };
+    list.into_iter().find(|provider| provider.id == provider_id).map_or_else(|| provider_id.to_owned(), |p| p.label)
+}
+
+/// Submits the active inline built-in API key or the answer to a sign-in's question
+/// (`InlineBuiltinAuthBody::onRespond`).
 pub fn submit_inline_auth_input<H: OnboardingHost>(host: &mut H) {
-    let Some((provider_id, method_type, value)) = host.onboarding_ui().inline_auth.as_ref().and_then(|a| {
-        if a.responding {
-            return None;
-        }
-        let trimmed = a.input.text.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        Some((a.provider_id.clone(), a.method_type.clone(), trimmed.to_owned()))
-    }) else {
-        return;
-    };
+    let Some(auth) = host.onboarding_ui().inline_auth.as_ref().filter(|auth| auth.can_submit()) else { return };
+    let (provider_id, value) = (auth.provider_id.clone(), auth.input.text.trim().to_owned());
+    if auth.method_type != "api_key" {
+        return respond_inline_auth(host, &value);
+    }
     let ui = host.onboarding_ui_mut();
     clear_provider_error(ui);
     if let Some(auth) = &mut ui.inline_auth {
         auth.responding = true;
     }
-    if method_type == "api_key" {
-        ui.attempt += 1;
-        let request_id = host.set_onboarding_builtin_key(&provider_id, &value);
-        host.onboarding_ui_mut().pending_request =
-            Some(PendingOnboardingRequest::BuiltinKey { request_id, provider_id });
-    } else {
-        host.respond_onboarding_builtin_auth(&provider_id, &value);
-    }
+    ui.attempt += 1;
+    let request_id = host.set_onboarding_builtin_key(&provider_id, &value);
+    host.onboarding_ui_mut().pending_request = Some(PendingOnboardingRequest::BuiltinKey { request_id, provider_id });
 }
 
-/// Delivers live OAuth progress/URL/manual-code prompt updates into the active inline card.
-pub fn on_builtin_auth_event<H: OnboardingHost>(host: &mut H, event: InlineAuthEvent) {
+/// `respondInlineAuth`: answers the sign-in's question with `value`.
+pub fn respond_inline_auth<H: OnboardingHost>(host: &mut H, value: &str) {
     let ui = host.onboarding_ui_mut();
-    let Some(auth) = &mut ui.inline_auth else { return };
+    clear_provider_error(ui);
+    let Some(auth) = ui.inline_auth.as_mut().filter(|auth| auth.prompt_message.is_some()) else { return };
+    auth.prompt_message = None;
+    auth.prompt_placeholder = None;
+    auth.input = rune::TextEdit::default();
+    auth.progress_message = Some("Continuing sign-in…".to_owned());
+    let provider_id = auth.provider_id.clone();
+    // The app puts the question back when the answer did not reach the sign-in.
+    host.respond_onboarding_builtin_auth(&provider_id, value);
+}
+
+/// Delivers a live sign-in's progress, page or question into the active inline card.
+pub fn on_builtin_auth_event<H: OnboardingHost>(host: &mut H, event: InlineAuthEvent, tx: &mut Tx) {
+    let ui = host.onboarding_ui_mut();
+    let Some(auth) = ui.inline_auth.as_mut().filter(|auth| auth.provider_id == event.provider_id()) else { return };
+    auth.starting = false;
     match event {
-        InlineAuthEvent::Progress { provider_id, message } if auth.provider_id == provider_id => {
+        InlineAuthEvent::Progress { message, .. } | InlineAuthEvent::Info { message, .. } => {
             auth.progress_message = Some(message);
         }
-        InlineAuthEvent::Info { provider_id, message } if auth.provider_id == provider_id => {
-            auth.progress_message = Some(message);
-        }
-        InlineAuthEvent::AuthUrl { provider_id, url, instructions } if auth.provider_id == provider_id => {
+        InlineAuthEvent::AuthUrl { url, instructions, .. } => {
             auth.auth_url = Some(url);
-            if !instructions.is_empty() {
-                auth.auth_instructions = Some(instructions);
+            auth.progress_message = (!instructions.is_empty()).then_some(instructions);
+        }
+        InlineAuthEvent::Prompt { question, message, placeholder, .. } => {
+            // A pasted redirect is a fallback for an open sign-in page; keep its link.
+            if question != InlineAuthQuestion::ManualCode {
+                auth.auth_url = None;
             }
-        }
-        InlineAuthEvent::ManualCodePrompt { provider_id, message, placeholder } if auth.provider_id == provider_id => {
-            auth.starting = false;
+            // Only a secret is hidden while it is typed.
+            auth.input = rune::TextEdit::default();
+            if question == InlineAuthQuestion::Secret {
+                auth.input = std::mem::take(&mut auth.input).secure();
+            }
+            let focus = if matches!(question, InlineAuthQuestion::Select(_)) {
+                crate::view::inline_auth_option_key(0)
+            } else {
+                crate::view::INLINE_AUTH_INPUT_KEY.to_owned()
+            };
             auth.responding = false;
-            // Manual redirect URLs / sign-in codes stay readable, unlike API key fields.
-            auth.input = rune::TextEdit::new("");
+            auth.question = question;
             auth.prompt_message = Some(message);
-            auth.prompt_placeholder = Some(placeholder);
+            auth.prompt_placeholder = placeholder;
+            auth.progress_message = None;
+            tx.focus(focus.clone(), true);
+            tx.scroll_into_view(&focus);
         }
-        _ => {}
     }
 }
 
@@ -646,7 +660,12 @@ pub fn on_builtin_auth_finished<H: OnboardingHost>(
         Ok(provider) => {
             ui.inline_auth = None;
             clear_provider_error(ui);
-            if provider.id == "google" && host.onboarding_gemini_usage_scope().as_deref() == Some(TRANSCRIPTION_ONLY) {
+            let transcription_only = host.onboarding_gemini_usage_scope().as_deref() == Some(TRANSCRIPTION_ONLY);
+            if !(provider.id == "google" && transcription_only) && host.available_chat_model(&provider).is_none() {
+                let message = format!("{} is connected, but no chat model is available yet.", provider.label);
+                set_input_bound_error(host.onboarding_ui_mut(), message);
+            }
+            if provider.id == "google" && transcription_only {
                 host.onboarding_ui_mut().google_scope_dialog = Some(TRANSCRIPTION_ONLY.to_owned());
             }
         }

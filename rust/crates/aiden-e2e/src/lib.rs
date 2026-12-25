@@ -98,6 +98,9 @@ pub struct Options {
     pub fake_openrouter: bool,
     /// The program the app runs as, whose helpers it uses. Without one it has none.
     pub executable: Option<PathBuf>,
+    /// The origin of a fake that answers for every hosted provider: a request to
+    /// `https://host/path` reaches it as `/host/path`.
+    pub hosted_providers: Option<String>,
 }
 
 impl Default for Options {
@@ -116,6 +119,7 @@ impl Default for Options {
             chat_titles: true,
             fake_openrouter: false,
             executable: None,
+            hosted_providers: None,
         }
     }
 }
@@ -481,6 +485,13 @@ impl AppHarness {
             from: DEFAULT_LM_STUDIO_ORIGIN.to_owned(),
             to: provider.base_url().trim_end_matches("/v1").to_owned(),
         });
+        let redirect = match &options.hosted_providers {
+            Some(fake) => Some(OriginRedirect {
+                from: OriginRedirect::EVERY_PROVIDER.to_owned(),
+                to: fake.trim_end_matches('/').to_owned(),
+            }),
+            None => redirect,
+        };
         type AllowAddressPredicate = Arc<dyn Fn(&str) -> bool + Send + Sync>;
         let transcript_image_allow_address: Option<AllowAddressPredicate> = options
             .loopback_transcript_images

@@ -32,6 +32,7 @@ mod provider_auth_flow_core;
 mod provider_auth_owner;
 mod provider_list_core;
 mod provider_model_info_core;
+mod provider_oauth;
 mod provider_registry;
 mod provider_registry_legacy_migration_core;
 mod retired_model_scoring_cleanup_core;

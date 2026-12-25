@@ -11,10 +11,13 @@ use std::time::Duration;
 
 use aiden_json::{Value, json};
 use aiden_server::daemon_turns::{
-    CLI_COMMANDS, CLI_PACKAGE_VERSION, DELETED_WORKING_DIRECTORY_MESSAGE, OpenAiChatGptOAuthConfig,
-    REMOVED_INTERACTIVE_CLI_MESSAGE, filter_runtime_warnings, guarded_http_get, openai_chatgpt_oauth_login,
-    openai_chatgpt_oauth_login_with_config, static_cli_answer,
+    CLI_COMMANDS, CLI_PACKAGE_VERSION, DELETED_WORKING_DIRECTORY_MESSAGE, REMOVED_INTERACTIVE_CLI_MESSAGE,
+    filter_runtime_warnings, guarded_http_get, static_cli_answer,
 };
+
+use aiden_core::EnvSnapshot;
+use aiden_server::provider_sign_in::{ServerSignIns, SignInTerminal, account_login};
+use aiden_server::serve_parity::credentials::CliProviderCredentials;
 
 const AIDEN_SERVER_BIN: &str = env!("CARGO_BIN_EXE_aiden-server");
 
@@ -481,106 +484,109 @@ fn a_malformed_or_unreadable_native_mcp_json_never_blocks_the_cli() {
 }
 
 /// ts: bundled ChatGPT OAuth module loads and rejects missing installation identity before networking
-#[test]
-fn bundled_chatgpt_oauth_module_loads_and_rejects_missing_installation_identity_before_networking() {
-    let err = openai_chatgpt_oauth_login(
-        None,
-        || panic!("Unexpected prompt before identity validation"),
-        |_| panic!("Unexpected network login before identity validation"),
-    )
-    .unwrap_err();
-    assert!(err.contains("requires a device ID"), "{err}");
+#[tokio::test(flavor = "multi_thread")]
+async fn bundled_chatgpt_oauth_module_loads_and_rejects_missing_installation_identity_before_networking() {
+    use aiden_providers::http::{FetchError, FetchRequest, FetchResponse, HttpFetch};
 
-    // Verify the real PKCE + state verification + HTTP token exchange path works end-to-end.
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let seen_body = Arc::new(Mutex::new(String::new()));
-    let body_bg = Arc::clone(&seen_body);
-    let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
-        let mut raw = Vec::new();
-        let mut buf = [0u8; 4096];
-        let mut expected_total: Option<usize> = None;
-        loop {
-            let n = match stream.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => n,
+    struct NoNetwork;
+    impl HttpFetch for NoNetwork {
+        fn fetch(&self, _: &FetchRequest) -> Result<FetchResponse, FetchError> {
+            panic!("Unexpected network login before identity validation")
+        }
+    }
+
+    let agent_dir = tempfile::tempdir().unwrap();
+    let mut sign_ins = ServerSignIns::new(agent_dir.path(), &EnvSnapshot::empty());
+    sign_ins.others.http = Arc::new(NoNetwork);
+    sign_ins.others.device_id = Arc::new(|| Ok(String::new()));
+    let terminal = Arc::new(Typist::default());
+    let refused = login("openai", sign_ins, agent_dir.path(), &terminal).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(terminal.shown.lock().unwrap().is_empty(), "no page is opened");
+    assert!(terminal.asked.lock().unwrap().is_empty(), "nothing is asked");
+}
+
+/// The person at the terminal: opens the page it shows, and answers with `answer`.
+#[derive(Default)]
+struct Typist {
+    shown: Mutex<Vec<String>>,
+    asked: Mutex<Vec<String>>,
+    answer: Mutex<Option<String>>,
+}
+
+impl SignInTerminal for Typist {
+    fn show(&self, line: &str) {
+        self.shown.lock().unwrap().push(line.to_owned());
+    }
+    fn ask(&self, question: &str, _hidden: bool) -> Result<String, String> {
+        self.asked.lock().unwrap().push(question.to_owned());
+        self.answer.lock().unwrap().clone().ok_or_else(|| "closed".to_owned())
+    }
+}
+
+async fn login(
+    provider: &'static str,
+    sign_ins: ServerSignIns,
+    agent_dir: &Path,
+    terminal: &Arc<Typist>,
+) -> Result<serde_json::Value, String> {
+    let store = CliProviderCredentials::new(agent_dir.join("auth.json"));
+    let (runtime, terminal) = (tokio::runtime::Handle::current(), Arc::clone(terminal));
+    tokio::task::spawn_blocking(move || account_login(provider, sign_ins, store, runtime, terminal)).await.unwrap()
+}
+
+/// Rust-only: `aiden auth login github-copilot` with GitHub's device code, from the first question to
+/// the stored credential.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_sign_in_shows_the_code_and_stores_the_account() {
+    use aiden_providers::http::{FetchError, FetchRequest, FetchResponse, HttpFetch};
+
+    struct GitHub(Mutex<Vec<String>>);
+    impl HttpFetch for GitHub {
+        fn fetch(&self, request: &FetchRequest) -> Result<FetchResponse, FetchError> {
+            let path = url::Url::parse(&request.url).unwrap().path().to_owned();
+            let body = match path.as_str() {
+                "/login/device/code" => {
+                    json!({ "device_code": "d", "user_code": "ABCD-1234", "interval": 1, "expires_in": 900,
+                        "verification_uri": "https://github.com/login/device" })
+                }
+                "/login/oauth/access_token" => json!({ "access_token": "gho_account" }),
+                "/copilot_internal/v2/token" => json!({ "token": "tid=1;exp=2", "expires_at": 4_102_444_800_u64 }),
+                _ => json!({ "data": [] }),
             };
-            raw.extend_from_slice(&buf[..n]);
-            if expected_total.is_none()
-                && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
-            {
-                let headers = String::from_utf8_lossy(&raw[..pos]);
-                let cl = headers
-                    .lines()
-                    .find_map(|line| {
-                        let (k, v) = line.split_once(':')?;
-                        k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok()).flatten()
-                    })
-                    .unwrap_or(0);
-                expected_total = Some(pos + 4 + cl);
-            }
-            if let Some(total) = expected_total
-                && raw.len() >= total
-            {
-                break;
-            }
+            self.0.lock().unwrap().push(path);
+            Ok(FetchResponse::json(200, &aiden_json::to_string(&body)))
         }
-        let req = String::from_utf8_lossy(&raw);
-        if let Some((_, body)) = req.split_once("\r\n\r\n") {
-            *body_bg.lock().unwrap() = body.to_owned();
-        }
-        let payload = aiden_json::to_string(&json!({
-            "access_token": "acc_live_123",
-            "refresh_token": "ref_live_456",
-            "scope": "openid profile chatgpt.tokens.use.direct",
-            "expires_in": 3600
-        }));
-        let resp = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-            payload.len()
-        );
-        stream.write_all(resp.as_bytes()).ok();
-        stream.flush().ok();
-    });
+    }
 
-    let cfg = OpenAiChatGptOAuthConfig {
-        authorize_url: "https://auth.openai.com/api/accounts/authorize".to_owned(),
-        token_url: format!("http://127.0.0.1:{port}/oauth/token"),
-        resource: "https://api.openai.com/v1".to_owned(),
-        redirect_uri: "http://127.0.0.1:1455/auth/callback".to_owned(),
-    };
-    let captured_state = Arc::new(Mutex::new(String::new()));
-    let state_notify = Arc::clone(&captured_state);
-    let state_prompt = Arc::clone(&captured_state);
-    let cred = openai_chatgpt_oauth_login_with_config(
-        Some("11111111-2222-4333-8444-555555555555"),
-        &cfg,
-        move || {
-            let st = state_prompt.lock().unwrap().clone();
-            Ok(format!("http://127.0.0.1:1455/auth/callback?code=auth_code_9&state={st}&client_id=issued_cid"))
-        },
-        move |auth_url| {
-            let parsed = url::Url::parse(auth_url).map_err(|e| e.to_string())?;
-            let params: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
-            assert_eq!(params.get("code_challenge_method").map(String::as_str), Some("S256"));
-            assert_eq!(params.get("device_id").map(String::as_str), Some("11111111-2222-4333-8444-555555555555"));
-            *state_notify.lock().unwrap() = params.get("state").cloned().unwrap_or_default();
-            Ok(())
-        },
-    )
-    .unwrap();
-    server.join().unwrap();
+    let agent_dir = tempfile::tempdir().unwrap();
+    let github = Arc::new(GitHub(Mutex::default()));
+    let mut sign_ins = ServerSignIns::new(agent_dir.path(), &EnvSnapshot::empty());
+    sign_ins.others.http = github.clone();
+    sign_ins.others.pause = Arc::new(|_, _| ());
+    let terminal = Arc::new(Typist::default());
+    *terminal.answer.lock().unwrap() = Some(String::new());
+    let answer = login("github-copilot", sign_ins, agent_dir.path(), &terminal).await.expect("signed in");
+    assert_eq!(answer, serde_json::json!({ "provider": "github-copilot", "signedIn": true }));
+    let shown = terminal.shown.lock().unwrap().join("\n");
+    assert!(shown.contains("Code: ABCD-1234") && shown.contains("https://github.com/login/device"), "{shown}");
+    assert_eq!(terminal.asked.lock().unwrap().len(), 1);
+    let stored = CliProviderCredentials::new(agent_dir.path().join("auth.json"));
+    let stored = stored.read("github-copilot").await.unwrap().expect("stored");
+    assert_eq!((&stored["type"], &stored["refresh"]), (&"oauth".into(), &"gho_account".into()));
+    let file = std::fs::read_to_string(agent_dir.path().join("auth.json")).unwrap();
+    assert!(!file.contains("gho_account"), "stored encrypted");
+}
 
-    assert_eq!(cred.get("type").and_then(Value::as_str), Some("oauth"));
-    assert_eq!(cred.get("access").and_then(Value::as_str), Some("acc_live_123"));
-    assert_eq!(cred.get("refresh").and_then(Value::as_str), Some("ref_live_456"));
-    let exchanged = seen_body.lock().unwrap().clone();
-    assert!(exchanged.contains("grant_type=authorization_code"), "{exchanged}");
-    assert!(exchanged.contains("code=auth_code_9"), "{exchanged}");
-    assert!(exchanged.contains("client_id=issued_cid"), "{exchanged}");
-    assert!(exchanged.contains("code_verifier="), "{exchanged}");
+/// Rust-only: a terminal that closes ends the sign-in, and nothing is stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_terminal_ends_the_sign_in() {
+    let agent_dir = tempfile::tempdir().unwrap();
+    let sign_ins = ServerSignIns::new(agent_dir.path(), &EnvSnapshot::empty());
+    let answer = login("github-copilot", sign_ins, agent_dir.path(), &Arc::default()).await;
+    assert_eq!(answer, Ok(serde_json::json!({ "provider": "github-copilot", "signedIn": false })));
+    let stored = CliProviderCredentials::new(agent_dir.path().join("auth.json"));
+    assert_eq!(stored.read("github-copilot").await.unwrap(), None);
 }
 
 /// ts: built CLI transport rejects excessive encodings and remains usable
@@ -631,11 +637,9 @@ fn built_cli_transport_rejects_excessive_encodings_and_remains_usable() {
 async fn expired_oauth_credential_refreshes_under_lock_writes_back_atomically_and_completes_turn() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use aiden_core::EnvSnapshot;
     use aiden_server::daemon_turns::{
         CliModelRuntime, CliProviderAuth, DaemonChats, ProviderAuthPort, workspace_command,
     };
-    use aiden_server::serve_parity::credentials::CliProviderCredentials;
 
     use super::support::{BeginTurnOpts, begin_turn};
 
@@ -695,6 +699,7 @@ async fn expired_oauth_credential_refreshes_under_lock_writes_back_atomically_an
                         let payload = serde_json::json!({
                             "access_token": format!("acc_refreshed_{n}"),
                             "refresh_token": format!("ref_rotated_{n}"),
+                            "scope": "openid chatgpt.tokens.use.direct",
                             "expires_in": 3600
                         })
                         .to_string();
@@ -765,13 +770,13 @@ async fn expired_oauth_credential_refreshes_under_lock_writes_back_atomically_an
         }
     });
 
-    // 3. Seed encrypted v1 `auth.json` with an EXPIRED `openai-codex` OAuth credential + `models.json`.
+    // 3. Seed encrypted v1 `auth.json` with an EXPIRED ChatGPT credential + `models.json`.
     let tmp = tempfile::tempdir().unwrap();
     let agent_dir = tmp.path().join("agent");
     std::fs::create_dir_all(&agent_dir).unwrap();
     let store = CliProviderCredentials::new(agent_dir.join("auth.json"));
     store
-        .modify("openai-codex", move |_| {
+        .modify("openai", move |_| {
             Ok(Some(serde_json::json!({
                 "type": "oauth",
                 "access": "acc_expired_old",
@@ -788,7 +793,7 @@ async fn expired_oauth_credential_refreshes_under_lock_writes_back_atomically_an
         agent_dir.join("models.json"),
         serde_json::json!({
             "providers": {
-                "openai-codex": {
+                "openai": {
                     "api": "openai-completions",
                     "baseUrl": format!("http://127.0.0.1:{provider_port}/v1"),
                     "models": [{
@@ -810,8 +815,8 @@ async fn expired_oauth_credential_refreshes_under_lock_writes_back_atomically_an
     let env = EnvSnapshot::from_pairs(Vec::<(String, String)>::new());
     let auth1 = CliProviderAuth::new(&agent_dir, env.clone());
     let auth2 = CliProviderAuth::new(&agent_dir, env.clone());
-    let h1 = tokio::task::spawn_blocking(move || auth1.resolve_api_key("openai-codex", None));
-    let h2 = tokio::task::spawn_blocking(move || auth2.resolve_api_key("openai-codex", None));
+    let h1 = tokio::task::spawn_blocking(move || auth1.resolve_api_key("openai", None));
+    let h2 = tokio::task::spawn_blocking(move || auth2.resolve_api_key("openai", None));
     let (r1, r2) = tokio::join!(h1, h2);
     assert_eq!(r1.unwrap().unwrap().as_deref(), Some("acc_refreshed_1"));
     assert_eq!(r2.unwrap().unwrap().as_deref(), Some("acc_refreshed_1"));
@@ -822,7 +827,7 @@ async fn expired_oauth_credential_refreshes_under_lock_writes_back_atomically_an
     assert!(form.contains("client_id=issued_test_cid"), "form={form}");
 
     // Verify encrypted v1 `auth.json` on disk was atomically updated with rotated refresh + future expiry.
-    let saved = store.read("openai-codex").await.unwrap().expect("updated credential in auth.json");
+    let saved = store.read("openai").await.unwrap().expect("updated credential in auth.json");
     assert_eq!(saved["access"], serde_json::json!("acc_refreshed_1"));
     assert_eq!(saved["refresh"], serde_json::json!("ref_rotated_1"));
     assert!(saved["expires"].as_f64().unwrap_or(0.0) > 1_000_000_000_000.0);
@@ -834,13 +839,13 @@ async fn expired_oauth_credential_refreshes_under_lock_writes_back_atomically_an
     let cli_ws = workspace_command(&agent_dir, &["add", ws.to_str().unwrap()]).unwrap();
     let daemon = DaemonChats::new(&agent_dir);
     let rt = CliModelRuntime::open_with_env(&agent_dir, env).unwrap();
-    assert_eq!(rt.resolve_api_key("openai-codex").unwrap().as_deref(), Some("acc_refreshed_1"));
+    assert_eq!(rt.resolve_api_key("openai").unwrap().as_deref(), Some("acc_refreshed_1"));
 
     let chat_id = "chat-oauth-refresh-1";
     let started = begin_turn(
         &daemon,
         &cli_ws,
-        "openai-codex",
+        "openai",
         chat_id,
         BeginTurnOpts {
             text: "Hello with refreshed OAuth".to_owned(),
