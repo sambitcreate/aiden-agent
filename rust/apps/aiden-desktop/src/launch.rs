@@ -14,7 +14,7 @@ use aiden_profile::RuntimeProfileInput;
 use crate::app::{AppPaths, LaunchEnv};
 
 /// The variables the launch reads (and nothing else).
-pub const ENV_NAMES: [&str; 36] = [
+pub const ENV_NAMES: [&str; 38] = [
     "HOME",
     "XDG_CONFIG_HOME",
     "AIDEN_CONFIG_DIR",
@@ -37,6 +37,9 @@ pub const ENV_NAMES: [&str; 36] = [
     // Linux AppImage runtime mount/path facts (`app-updater-linux.ts`).
     "APPIMAGE",
     "APPDIR",
+    // Alerts on paired phones.
+    aiden_remote_server::push::client::PUSH_SWITCH_ENV,
+    aiden_remote_server::push::client::PUSH_RELAY_TOKEN_ENV,
     // The Linux session: the window frame (`window-chrome.ts`), the keyring
     // (`linux-password-store.ts`), Quick Chat's stage, and the desktop bus.
     "XDG_CURRENT_DESKTOP",

@@ -107,6 +107,8 @@ mod restart {
 mod push {
     mod client;
     mod events;
+    pub mod host;
+    pub mod relay;
     pub mod router;
     mod service;
 }

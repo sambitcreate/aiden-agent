@@ -622,6 +622,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         // fork summary) is released once the read that settled it lands, not at the next sync.
         crate::peers::sync_remote_composer(app);
         sync_composer(app);
+        crate::turns::busy_send::sync(app);
     }
     let moved = queue::drain(app);
     switched || dirty || feed_moved || moved

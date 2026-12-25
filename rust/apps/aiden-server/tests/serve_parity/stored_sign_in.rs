@@ -133,12 +133,36 @@ async fn a_sign_in_a_development_build_stored_is_never_used_and_goes_with_its_se
     oauth.stop();
 }
 
-/// A server that knows only `next-token` and renews it without sending a new refresh token.
-async fn renewing_server() -> LoopbackServer {
-    LoopbackServer::start_sync(|_, path, headers, _| {
+/// A server that knows only `next-token`, renews it for `client` alone, and does not send a new refresh
+/// token.
+async fn renewing_server(client: &'static str) -> LoopbackServer {
+    LoopbackServer::start_sync(move |_, path, headers, body| {
         let answer = |status: u16, body: Value| (status, "application/json".to_owned(), body.to_string());
-        if path == "/token" {
-            return answer(200, json!({ "access_token": "next-token", "token_type": "Bearer" }));
+        let origin = format!("http://{}", headers.get("host").map(String::as_str).unwrap_or_default());
+        match path.as_str() {
+            "/.well-known/oauth-authorization-server" => {
+                let at = |path: &str| format!("{origin}{path}");
+                return answer(
+                    200,
+                    json!({
+                        "issuer": origin, "authorization_endpoint": at("/authorize"), "token_endpoint": at("/token"),
+                        "response_types_supported": ["code"],
+                    }),
+                );
+            }
+            "/token" => {
+                let form: Vec<(String, String)> = url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
+                let sent = |name: &str, value: &str| form.contains(&(name.to_owned(), value.to_owned()));
+                if !sent("client_id", client) {
+                    return answer(401, json!({ "error": "invalid_client" }));
+                }
+                if !sent("refresh_token", "the-only-one") {
+                    return answer(400, json!({ "error": "invalid_grant" }));
+                }
+                return answer(200, json!({ "access_token": "next-token", "token_type": "Bearer" }));
+            }
+            "/mcp" => {}
+            _ => return answer(404, json!({})),
         }
         if headers.get("authorization").map(String::as_str) != Some("Bearer next-token") {
             return answer(401, json!({}));
@@ -148,28 +172,73 @@ async fn renewing_server() -> LoopbackServer {
     .await
 }
 
+/// The client is the one registered for this sign-in, or the entry's own, which main does not store.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_renewed_sign_in_keeps_the_refresh_token_the_answer_leaves_out() {
-    let cli = Cli::new();
-    let remote = renewing_server().await;
-    let server = entry("remote", &format!("{}/mcp", remote.base_url()));
-    add(&cli, &server);
-    let credentials = InsightCredentials::new(&cli.agent());
-    let session = json!({
-        "authorizationBinding": mcp_oauth_binding_for_server(&server).unwrap(),
-        "grantId": "sign-in-1",
-        "tokenEndpoint": format!("{}/token", remote.base_url()),
-        "clientInformation": { "client_id": "registered" },
-        "tokens": { "access_token": "old-token", "refresh_token": "the-only-one", "token_type": "Bearer" }
-    });
-    credentials.write(&mcp_credential_id(&server), &session.to_string()).await.unwrap();
-    connect(&cli, "remote").await.unwrap();
-    let saved = credentials.read(&mcp_credential_id(&server)).await.unwrap().unwrap();
-    let saved: Value = serde_json::from_str(&saved).unwrap();
-    assert_eq!(saved["tokens"]["access_token"], json!("next-token"));
-    assert_eq!(saved["tokens"]["refresh_token"], json!("the-only-one"));
-    assert_eq!(saved["grantId"], json!("sign-in-1"));
-    remote.close();
+    for own_client in [false, true] {
+        let cli = Cli::new();
+        let remote = renewing_server(if own_client { "own-client" } else { "registered" }).await;
+        let mut server = entry("remote", &format!("{}/mcp", remote.base_url()));
+        if own_client {
+            server["oauthClientId"] = json!("own-client");
+        }
+        add(&cli, &server);
+        let credentials = InsightCredentials::new(&cli.agent());
+        let mut session = json!({
+            "authorizationBinding": mcp_oauth_binding_for_server(&server).unwrap(),
+            "grantId": "sign-in-1",
+            "tokens": { "access_token": "old-token", "refresh_token": "the-only-one", "token_type": "Bearer" }
+        });
+        if !own_client {
+            session["clientInformation"] = json!({ "client_id": "registered" });
+        }
+        credentials.write(&mcp_credential_id(&server), &session.to_string()).await.unwrap();
+        connect(&cli, "remote").await.unwrap();
+        let saved = credentials.read(&mcp_credential_id(&server)).await.unwrap().unwrap();
+        let saved: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(saved["tokens"]["access_token"], json!("next-token"));
+        assert_eq!(saved["tokens"]["refresh_token"], json!("the-only-one"));
+        assert_eq!(saved["grantId"], json!("sign-in-1"));
+        remote.close();
+    }
+}
+
+/// A sign-in and its renewals look for the authorization server at the same places, in the same way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_in_is_made_only_where_it_can_be_renewed() {
+    let plain = FakeOAuthOptions::default;
+    let cases = [
+        ("at the first place", plain(), None),
+        ("refused there", FakeOAuthOptions { first_place_answers: Some(403), ..plain() }, None),
+        ("below the issuer's path", FakeOAuthOptions { issuer_path: "/realms/acme", ..plain() }, None),
+        ("not described at all", FakeOAuthOptions { undescribed: true, ..plain() }, None),
+        (
+            "an error at the first place",
+            FakeOAuthOptions { first_place_answers: Some(500), ..plain() },
+            Some("OAuth metadata request failed (HTTP 500)"),
+        ),
+        (
+            "for another resource",
+            FakeOAuthOptions { other_resource: Some("/other"), ..plain() },
+            Some("does not match this MCP server"),
+        ),
+    ];
+    for (what, options, refusal) in cases {
+        let cli = Cli::new();
+        let oauth = FakeOAuthServer::start(options).await;
+        add(&cli, &entry("remote", &oauth.mcp_url()));
+        if let Some(refusal) = refusal {
+            let refused = cli.refused(&["mcp", "login", "remote"]);
+            assert!(refused.contains(refusal), "{what}: {refused}");
+            assert_eq!(InsightCredentials::new(&cli.agent()).list().await.unwrap(), Vec::<String>::new(), "{what}");
+            continue;
+        }
+        sign_in(&cli, "remote").await;
+        oauth.expire_access_token();
+        assert_eq!(connect(&cli, "remote").await.as_deref(), Ok(&["remote__ping".to_owned()][..]), "{what}");
+        assert_eq!(oauth.seen().refresh_count, 1, "{what}");
+        oauth.stop();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

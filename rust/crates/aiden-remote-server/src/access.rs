@@ -35,7 +35,7 @@ use crate::chats::ChatService;
 use crate::devices::PairingGrants;
 use crate::loopback_ports::{PortRegistration, register_listening_port};
 use crate::router::{RequestLog, Router, RouterDeps, RouterExtensions, UsageSource};
-use crate::server::{Admit, BindMode, ListenerOptions, RunningServer, TlsConfigCell};
+use crate::server::{Admit, BindMode, ListenerOptions, RunningServer, SAVED_PORT_WAIT, TlsConfigCell};
 use crate::sse::SseTiming;
 use aiden_remote_host::ports::{ModelsPort, WorkspacesPort};
 
@@ -317,9 +317,11 @@ pub struct RemoteApi {
     /// Usage.
     pub usage: Option<Arc<dyn UsageSource>>,
     /// Settles open API work when the listeners stop.
-    pub settle: Option<Arc<dyn Fn() -> BoxFut<'static, ()> + Send + Sync>>,
+    pub settle: Option<SettleApi>,
 }
 
+/// `RemoteApi::settle`.
+pub type SettleApi = Arc<dyn Fn() -> BoxFut<'static, ()> + Send + Sync>;
 /// Builds the API for an instance.
 pub type WorkspaceApiBuilder = Arc<dyn Fn(String) -> BoxFut<'static, Result<RemoteApi, String>> + Send + Sync>;
 
@@ -536,7 +538,6 @@ struct Live {
     companion: RunningServer,
     identity: ServedIdentity,
     active: StateDocument,
-    settle: Option<Arc<dyn Fn() -> BoxFut<'static, ()> + Send + Sync>>,
     _ports: [PortRegistration; 2],
 }
 
@@ -554,6 +555,8 @@ struct Inner {
     options: RemoteAccessOptions,
     /// The operation queue (TS `operationTail`); holds what is serving.
     ops: tokio::sync::Mutex<Option<Live>>,
+    /// `settleRemoteApi`: owed from the API's build on, also when no listener follows.
+    settle: Mutex<Option<SettleApi>>,
     /// The open pairing service (read without the queue, like TS `pairingStatus()`).
     pairing: Mutex<Option<Arc<PairingService>>>,
     /// The serving connection mode and display name (read by the listeners and router).
@@ -662,6 +665,7 @@ impl RemoteAccessService {
             inner: Arc::new(Inner {
                 options,
                 ops: tokio::sync::Mutex::new(None),
+                settle: Mutex::new(None),
                 pairing: Mutex::new(None),
                 active: Arc::new(Mutex::new(None)),
                 errors: Mutex::new(Errors::default()),
@@ -841,6 +845,7 @@ impl RemoteAccessService {
             Some(build) => build(state.instance_id.clone()).await.map_err(AccessError::msg)?,
             None => RemoteApi::default(),
         };
+        lock(&self.inner.settle).clone_from(&api.settle);
         let active = Arc::clone(&self.inner.active);
         *lock(&active) = Some((state.connection_mode, state.display_name.clone()));
         let support = crate::devices::HostSupport {
@@ -1114,9 +1119,10 @@ impl RemoteAccessService {
             let mut lan_options = ListenerOptions::new(lan_port, tls.current());
             lan_options.tls = tls.clone();
             lan_options.bind = options.lan_bind;
+            lan_options.port_wait = if may_select_alternate { Duration::ZERO } else { SAVED_PORT_WAIT };
             lan_options.admit = Some(Arc::clone(&lan_admit));
             let mut companion_options = ListenerOptions::new(companion_port, tls.current());
-            companion_options.bind = BindMode::Loopback;
+            (companion_options.bind, companion_options.port_wait) = (BindMode::Loopback, lan_options.port_wait);
             companion_options.plaintext = true;
             companion_options.accept_stripped_base_path = true;
             companion_options.admit = Some(Arc::clone(&companion_admit));
@@ -1190,14 +1196,7 @@ impl RemoteAccessService {
         };
         *lock(&self.inner.pairing) = Some(pairing);
         self.inner.served_generation.store(generation, Ordering::SeqCst);
-        *live = Some(Live {
-            lan,
-            companion,
-            identity,
-            active: committed,
-            settle: api.settle.clone(),
-            _ports: registrations,
-        });
+        *live = Some(Live { lan, companion, identity, active: committed, _ports: registrations });
         if advertise {
             self.publish_bonjour(bonjour).await?;
         }
@@ -1314,9 +1313,10 @@ impl RemoteAccessService {
         if let Some(running) = live.take() {
             running.lan.stop(Duration::ZERO).await;
             running.companion.stop(Duration::ZERO).await;
-            if let Some(settle) = running.settle {
-                settle().await;
-            }
+        }
+        let settle = lock(&self.inner.settle).take();
+        if let Some(settle) = settle {
+            settle().await;
         }
         // Undelivered approvals are revoked: nobody can collect them any more.
         if let Some(requests) = requests {

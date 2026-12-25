@@ -57,7 +57,8 @@ async fn a_phone_never_gets_what_the_provider_said() {
     host.script([Reply::Hold]);
     let held = host.say("Third");
     host.wait_asked(3).await;
-    post("stop").await;
+    // Stop ends a turn for good (bot-session-service.ts:300-310), a pause leaves it to Resume.
+    host.cut_off().await;
     assert_eq!(held.await.unwrap().unwrap()["status"], "interrupted");
     // Nothing is scripted, so the turn fails as it goes on.
     assert_eq!(post("resume").await["status"], "failed");
@@ -66,9 +67,15 @@ async fn a_phone_never_gets_what_the_provider_said() {
     host.script([Reply::Hold]);
     let held = host.say("Fourth");
     host.wait_asked(5).await;
-    host.stop_bot().await;
+    host.cut_off().await;
     assert_eq!(held.await.unwrap().unwrap()["status"], "interrupted");
     post("dismiss").await;
+
+    host.script([Reply::Hold]);
+    let held = host.say("Fifth");
+    host.wait_asked(6).await;
+    post("stop").await;
+    assert_eq!(held.await.unwrap().unwrap()["status"], "dismissed");
     remote.stop().await;
     host.close().await;
 }

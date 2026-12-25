@@ -2,12 +2,14 @@
 //! `main/services/bot-delivery/gate.ts`.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use time::{Date, Duration, Month, PrimitiveDateTime};
 
-use crate::types::BotInterruptions;
-
-use super::log::{BotDeliveryClass, BotDeliveryRow, delivery_visible_at};
+use super::funnel::{BotDeliveryFunnelGate, BotDeliveryInput};
+use super::log::{BotDeliveryClass, BotDeliveryLog, BotDeliveryRow, delivery_visible_at};
+use crate::bot_store::BotStore;
+use crate::types::{BotInterruptions, default_bot_interruptions};
 
 /// Classes that count toward, and are limited by, the daily cap.
 pub const BOT_DELIVERY_COUNTED_CLASSES: [BotDeliveryClass; 3] =
@@ -193,12 +195,62 @@ pub fn create_bot_delivery_gate(
     Ok(decision)
 }
 
+/// The gate over a host's stored Bots and delivery log.
+pub struct StoredBotDeliveryGate {
+    /// Each Bot's interruption settings.
+    pub bots: Arc<BotStore>,
+    /// What was already sent.
+    pub log: BotDeliveryLog,
+    /// The person's IANA time zone.
+    pub time_zone: fn() -> String,
+}
+
+impl BotDeliveryGateDeps for StoredBotDeliveryGate {
+    fn settings(&self, bot_id: &str) -> Result<BotInterruptions, String> {
+        let bot = self.bots.get(bot_id).map_err(|error| error.to_string())?;
+        Ok(bot.and_then(|bot| bot.interruptions).unwrap_or_else(default_bot_interruptions))
+    }
+
+    fn sent_today(&self, bot_id: &str, day_start: i64, now: i64) -> Result<u32, String> {
+        Ok(counted_today(&self.log.list(bot_id).map_err(|error| error.to_string())?, day_start, now))
+    }
+
+    fn time_zone(&self) -> String {
+        (self.time_zone)()
+    }
+}
+
+impl BotDeliveryFunnelGate for StoredBotDeliveryGate {
+    fn decide(&self, input: &BotDeliveryInput, now: i64) -> Result<BotDeliveryDecision, String> {
+        // The gate reads the settings, the day's count and the time zone itself.
+        let unread = default_bot_interruptions();
+        let input = BotDeliveryGateInput {
+            settings: &unread,
+            class: input.class,
+            bot_id: &input.bot_id,
+            now,
+            time_zone: "",
+            sent_today: 0,
+        };
+        create_bot_delivery_gate(self, &input)
+    }
+
+    fn review_held(&self, input: &BotDeliveryInput, now: i64) -> Result<Option<BotDeliveryDecision>, String> {
+        self.decide(input, now).map(Some)
+    }
+
+    fn quiet_until(&self, bot_id: &str, at: i64) -> Result<Option<i64>, String> {
+        let (settings, time_zone) = (self.settings(bot_id)?, (self.time_zone)());
+        Ok(in_quiet_hours(&settings, at, &time_zone).then(|| quiet_hours_end(&settings, at, &time_zone)))
+    }
+}
+
 /// Proactive notifications that reached the person today.
 pub fn counted_today(rows: &[BotDeliveryRow], day_start: i64, now: i64) -> u32 {
     let mut digests = HashSet::new();
     let mut count = 0u32;
     for row in rows {
-        if !is_counted(row.class) || row.suppressed || row.quiet {
+        if !is_counted(row.class) || row.suppressed || row.quiet || row.banner_suppressed {
             continue;
         }
         let Some(visible_at) = delivery_visible_at(row) else { continue };

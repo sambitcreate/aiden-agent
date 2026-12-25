@@ -1308,6 +1308,12 @@
         "milestone": "n/a",
         "naCategory": "removed-feature",
         "reason": "Telegram Bot delivery channel was removed per origin/main #1124 (B-31); away digest Mac banner retry is covered by Rust-only tests in bot_delivery_funnel.rs."
+      },
+      {
+        "title": "a message for a Bot whose chat is in front of the person pings nowhere and does not count toward the day",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "main v0.74 (#1130) replaced this case: a chat in front skips only the computer's banner and paired phones still hear the message (funnel.test.ts:117-162 at f50cd3847e), ported in bot_delivery_funnel.rs as rust-only until main is merged."
       }
     ],
     "portedAgainst": {
@@ -3912,6 +3918,17 @@
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_chat_pane.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "a Steer sent while the Bot works shows as sent at once, not Queued",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_feature_bots_pages::parity::bot_chat_pane::a_working_bots_box_offers_queue_alone_and_every_way_to_send_queues"
+        ],
+        "reason": "The runtime refuses every steer to a working Bot (bot-session-service.ts:1327, bot-session-main.ts:1843), so the Rust app does not offer it: a Bot message box has Queue alone and shows the message as Queued at once (ELECTRON-DEFECTS.md)."
+      }
     ]
   },
   {

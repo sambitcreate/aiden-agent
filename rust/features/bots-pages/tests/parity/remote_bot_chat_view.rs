@@ -447,6 +447,11 @@ fn several_questions_are_answered_one_at_a_time_and_sent_together() {
     click_named(&mut h, "Next");
     h.click("rb-question-custom-toggle");
     h.settle();
+    set_text(&mut h, "rb-question-custom", "Never mind");
+    choose(&mut h, "Hello");
+    assert!(h.by_key("rb-question-custom").is_none(), "picking an answer drops the one being typed");
+    h.click("rb-question-custom-toggle");
+    h.settle();
     set_text(&mut h, "rb-question-custom", "  Back soon  ");
     click_named(&mut h, "Submit");
     let sent = question_answers(&h);
@@ -725,6 +730,40 @@ fn without_the_hosts_activity_frames_a_busy_bot_is_not_offered_queue_so_a_queued
     h.press("Enter");
     h.settle();
     assert_eq!(sends(&h), [], "nothing is sent that this Mac could not show");
+}
+
+fn stops(h: &Harness<RemoteHarness>) -> usize {
+    picked(h, |effect| matches!(effect, RemoteBotChatEffect::BotStop { .. }).then_some(())).len()
+}
+
+/// rust-only (`escapeStopsGeneration` at renderer/components/composer.tsx:3420): Escape ends the
+/// reply from an empty box only, and not while a card waits for its answer.
+#[test]
+fn escape_in_an_empty_box_stops_a_paired_bots_reply() {
+    let running = session(json!({ "state": "running" }));
+    let mut h = mount(host(), &running);
+    set_text(&mut h, "rb-composer", "and Friday?");
+    h.focus("rb-composer");
+    h.press("Escape");
+    h.settle();
+    assert_eq!(stops(&h), 0, "a box with words in it keeps the reply going");
+    set_text(&mut h, "rb-composer", "");
+    h.focus("rb-composer");
+    h.press("Escape");
+    h.settle();
+    assert_eq!(stops(&h), 1);
+
+    let mut h = mount(host(), &session(json!({})));
+    h.focus("rb-composer");
+    h.press("Escape");
+    h.settle();
+    assert_eq!(stops(&h), 0, "nothing runs");
+
+    let mut h = mount(handoff_host(), &running_with_handoff(&bank_handoff()));
+    h.focus("rb-composer");
+    h.press("Escape");
+    h.settle();
+    assert_eq!(stops(&h), 0, "the card waits for its answer");
 }
 
 /// rust-only: a Bot its host cannot run takes no message, and says why

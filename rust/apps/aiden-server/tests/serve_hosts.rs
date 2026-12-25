@@ -9,6 +9,12 @@
 #[path = "../../../crates/aiden-remote-server/tests/parity/client.rs"]
 mod client;
 
+#[path = "../../../crates/aiden-remote-server/tests/parity/push/relay.rs"]
+mod push_relay;
+
+#[path = "serve_hosts/push.rs"]
+mod push;
+
 #[path = "serve_hosts/support.rs"]
 mod support;
 
@@ -20,6 +26,9 @@ mod inbox_host;
 
 #[path = "serve_hosts/inbox_hints.rs"]
 mod inbox_hints;
+
+#[path = "serve_hosts/turn_features.rs"]
+mod turn_features;
 
 #[path = "serve_hosts/workspace_folder_missing.rs"]
 mod workspace_folder_missing;

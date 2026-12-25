@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -1745,17 +1745,13 @@ pub mod providers_and_config {
 }
 
 // =================================================================================================
-// 6. SESSIONS, USAGE & PROMPT CACHE: Delegates to `aiden-chats::export`, `aiden-limits::usage_store`
+// 6. SESSIONS & PROMPT CACHE: Delegates to `aiden-chats::export`
 // =================================================================================================
 
-/// Portable chat export/import (`aiden-chats`), desktop usage ledger (`aiden-limits`),
-/// advisor attempt persistence, and Pi prompt-cache telemetry.
+/// Portable chat export/import (`aiden-chats`) and Pi prompt-cache telemetry. The usage ledger is
+/// `daemon_turns`' own.
 pub mod sessions_usage_cache {
-    use super::state::{acquire_lease, atomic_json, read_json_value};
     use super::*;
-    use aiden_limits::usage_store::{
-        UsageDatabase, UsageRequestRecord, UsageTokens, normalize_usage_database, summary_from_database,
-    };
 
     mod journal;
     mod transfer;
@@ -1763,400 +1759,6 @@ pub mod sessions_usage_cache {
     pub use transfer::{
         export_session, export_session_file, import_session, live_messages, message_text, search_sessions,
     };
-
-    const MAX_ACCOUNTED_ATTEMPTS: usize = 10_000;
-
-    /// Injectable I/O failure hooks for testing transient usage ledger failures without double-counting.
-    #[derive(Clone, Default)]
-    pub struct UsageIoHooks {
-        /// Fail the first read call once when set to `1`.
-        pub fail_read_once: Arc<AtomicUsize>,
-        /// Fail the exact Nth read call (1-indexed) when non-zero.
-        pub fail_read_on_call: Arc<AtomicUsize>,
-        /// Fail the first directory fsync call once when set to `1`.
-        pub fail_fsync_once: Arc<AtomicUsize>,
-        /// Fail the first lease release call once when set to `1`.
-        pub fail_release_once: Arc<AtomicUsize>,
-        /// Observed read call count.
-        pub read_calls: Arc<AtomicUsize>,
-        /// Observed directory fsync call count.
-        pub fsync_calls: Arc<AtomicUsize>,
-        /// Observed lease release call count.
-        pub release_calls: Arc<AtomicUsize>,
-    }
-
-    fn usage_record_from_assistant(source: &str, message: &Value) -> Option<UsageRequestRecord> {
-        let obj = message.as_object()?;
-        if obj.get("role").and_then(Value::as_str) != Some("assistant") {
-            return None;
-        }
-        let provider_id = obj.get("provider").and_then(Value::as_str).unwrap_or("unknown").to_owned();
-        let model_id = obj.get("model").and_then(Value::as_str).unwrap_or("unknown").to_owned();
-        let timestamp = obj.get("timestamp").and_then(Value::as_f64).unwrap_or_else(|| now_ms() as f64);
-        let stop_reason = obj.get("stopReason").and_then(Value::as_str).unwrap_or("stop");
-        let status = match stop_reason {
-            "aborted" => aiden_limits::usage_store::UsageRequestStatus::Cancelled,
-            "error" => aiden_limits::usage_store::UsageRequestStatus::Failed,
-            _ => aiden_limits::usage_store::UsageRequestStatus::Completed,
-        };
-        let local = provider_id == "ollama" || provider_id == "lmstudio";
-        let usage = obj.get("usage").and_then(Value::as_object);
-        let tokens = usage.map(|u| {
-            let input = u.get("input").and_then(Value::as_f64).unwrap_or(0.0);
-            let output = u.get("output").and_then(Value::as_f64).unwrap_or(0.0);
-            let cache_read = u.get("cacheRead").and_then(Value::as_f64).unwrap_or(0.0);
-            let cache_write = u.get("cacheWrite").and_then(Value::as_f64).unwrap_or(0.0);
-            let total =
-                u.get("totalTokens").and_then(Value::as_f64).unwrap_or(input + output + cache_read + cache_write);
-            UsageTokens { input, output, cache_read, cache_write, cache_write_1h: None, reasoning: 0.0, total }
-        });
-        let cost_usd = usage.and_then(|u| u.get("cost")).and_then(|c| c.get("total")).and_then(Value::as_f64);
-        let cost_status = if local {
-            aiden_limits::usage_store::UsageCostStatus::NotApplicable
-        } else if cost_usd.is_some() {
-            aiden_limits::usage_store::UsageCostStatus::Reported
-        } else {
-            aiden_limits::usage_store::UsageCostStatus::Unavailable
-        };
-        Some(UsageRequestRecord {
-            timestamp: Some(timestamp),
-            source: source.to_owned(),
-            provider_id: provider_id.clone(),
-            provider_label: provider_id,
-            model_id: model_id.clone(),
-            model_label: model_id,
-            local,
-            status,
-            tokens,
-            cost_status,
-            cost_usd,
-        })
-    }
-
-    fn usage_record_from_json(value: &Value) -> Result<UsageRequestRecord, String> {
-        let obj = value.as_object().ok_or_else(|| "Usage record must be a JSON object.".to_owned())?;
-        let tokens = obj.get("tokens").and_then(Value::as_object).map(|t| UsageTokens {
-            input: t.get("input").and_then(Value::as_f64).unwrap_or(0.0),
-            output: t.get("output").and_then(Value::as_f64).unwrap_or(0.0),
-            cache_read: t.get("cacheRead").and_then(Value::as_f64).unwrap_or(0.0),
-            cache_write: t.get("cacheWrite").and_then(Value::as_f64).unwrap_or(0.0),
-            cache_write_1h: t.get("cacheWrite1h").and_then(Value::as_f64),
-            reasoning: t.get("reasoning").and_then(Value::as_f64).unwrap_or(0.0),
-            total: t.get("total").and_then(Value::as_f64).unwrap_or(0.0),
-        });
-        let provider_id = obj.get("providerId").and_then(Value::as_str).unwrap_or("unknown").to_owned();
-        let model_id = obj.get("modelId").and_then(Value::as_str).unwrap_or("unknown").to_owned();
-        let status = match obj.get("status").and_then(Value::as_str).unwrap_or("completed") {
-            "failed" => aiden_limits::usage_store::UsageRequestStatus::Failed,
-            "cancelled" => aiden_limits::usage_store::UsageRequestStatus::Cancelled,
-            _ => aiden_limits::usage_store::UsageRequestStatus::Completed,
-        };
-        let cost_status = match obj.get("costStatus").and_then(Value::as_str).unwrap_or("unavailable") {
-            "reported" => aiden_limits::usage_store::UsageCostStatus::Reported,
-            "local" | "not_applicable" => aiden_limits::usage_store::UsageCostStatus::NotApplicable,
-            _ => aiden_limits::usage_store::UsageCostStatus::Unavailable,
-        };
-        Ok(UsageRequestRecord {
-            timestamp: Some(obj.get("timestamp").and_then(Value::as_f64).unwrap_or_else(|| now_ms() as f64)),
-            source: obj.get("source").and_then(Value::as_str).unwrap_or("chat").to_owned(),
-            provider_label: obj.get("providerLabel").and_then(Value::as_str).unwrap_or(&provider_id).to_owned(),
-            provider_id,
-            model_label: obj.get("modelLabel").and_then(Value::as_str).unwrap_or(&model_id).to_owned(),
-            model_id,
-            local: obj.get("local").and_then(Value::as_bool).unwrap_or(false),
-            status,
-            tokens,
-            cost_status,
-            cost_usd: obj.get("costUsd").and_then(Value::as_f64),
-        })
-    }
-
-    fn apply_record_to_db(db: &mut UsageDatabase, record: &UsageRequestRecord) {
-        let zone = aiden_limits::zone::FixedOffset(0);
-        let ts = record.timestamp.unwrap_or_else(|| now_ms() as f64);
-        let date = aiden_limits::usage_store::local_date_key(&zone, ts);
-        let idx = if let Some(idx) = db.buckets.iter().position(|b| {
-            b.date == date
-                && b.source == record.source
-                && b.provider_id == record.provider_id
-                && b.model_id == record.model_id
-        }) {
-            idx
-        } else {
-            db.buckets.push(aiden_limits::usage_store::DailyUsageBucket {
-                date,
-                source: record.source.clone(),
-                provider_id: record.provider_id.clone(),
-                provider_label: record.provider_label.clone(),
-                model_id: record.model_id.clone(),
-                model_label: record.model_label.clone(),
-                local: record.local,
-                requests: 0.0,
-                completed_requests: 0.0,
-                failed_requests: 0.0,
-                cancelled_requests: 0.0,
-                reported_token_requests: 0.0,
-                unmetered_requests: 0.0,
-                costed_requests: 0.0,
-                unpriced_hosted_requests: 0.0,
-                tokens: aiden_limits::usage_store::empty_usage_tokens(),
-                hosted_cost_usd: 0.0,
-            });
-            db.buckets.len() - 1
-        };
-        let Some(bucket) = db.buckets.get_mut(idx) else {
-            return;
-        };
-        bucket.requests += 1.0;
-        match record.status {
-            aiden_limits::usage_store::UsageRequestStatus::Failed => bucket.failed_requests += 1.0,
-            aiden_limits::usage_store::UsageRequestStatus::Cancelled => bucket.cancelled_requests += 1.0,
-            aiden_limits::usage_store::UsageRequestStatus::Completed => bucket.completed_requests += 1.0,
-        }
-        if let Some(ref t) = record.tokens {
-            bucket.reported_token_requests += 1.0;
-            bucket.tokens.input += t.input;
-            bucket.tokens.output += t.output;
-            bucket.tokens.cache_read += t.cache_read;
-            bucket.tokens.cache_write += t.cache_write;
-            bucket.tokens.reasoning += t.reasoning;
-            bucket.tokens.total += t.total;
-        } else {
-            bucket.unmetered_requests += 1.0;
-        }
-        if record.cost_status == aiden_limits::usage_store::UsageCostStatus::Reported
-            && let Some(usd) = record.cost_usd
-        {
-            bucket.hosted_cost_usd += usd;
-            bucket.costed_requests += 1.0;
-        } else if !record.local {
-            bucket.unpriced_hosted_requests += 1.0;
-        }
-    }
-
-    fn read_usage_doc_with_hooks(file: &Path, hooks: Option<&UsageIoHooks>) -> Result<Value, String> {
-        if let Some(h) = hooks {
-            let n = h.read_calls.fetch_add(1, Ordering::SeqCst) + 1;
-            if h.fail_read_once.swap(0, Ordering::SeqCst) == 1 {
-                return Err("EIO: injected read failure".to_owned());
-            }
-            let target = h.fail_read_on_call.load(Ordering::SeqCst);
-            if target != 0 && n == target {
-                return Err("EIO: injected nth read failure".to_owned());
-            }
-        }
-        read_json_value(file, json!({ "version": 1, "buckets": [], "accountedAttempts": [] }))
-    }
-
-    fn commit_usage_records(
-        agent_dir: &Path,
-        records: &[UsageRequestRecord],
-        attempt_id: Option<&str>,
-        hooks: Option<&UsageIoHooks>,
-    ) -> Result<(), String> {
-        if records.is_empty() {
-            return Ok(());
-        }
-        let file = agent_dir.join("usage.json");
-        let lease_path = agent_dir.join("usage-writer");
-        let lease = acquire_lease(&lease_path, None)?;
-
-        let doc = read_usage_doc_with_hooks(&file, hooks)?;
-        let mut accounted: Vec<String> = doc
-            .get("accountedAttempts")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
-            .unwrap_or_default();
-        if let Some(aid) = attempt_id {
-            let digest = sha256_hex(aid.as_bytes());
-            if accounted.iter().any(|x| x == &digest || x == aid) {
-                drop(lease);
-                return Ok(());
-            }
-            accounted.push(digest);
-            if accounted.len() > MAX_ACCOUNTED_ATTEMPTS {
-                let excess = accounted.len() - MAX_ACCOUNTED_ATTEMPTS;
-                accounted.drain(0..excess);
-            }
-        }
-        let aj_doc = sj_to_aj(&doc);
-        let mut db = normalize_usage_database(Some(&aj_doc));
-        for rec in records {
-            apply_record_to_db(&mut db, rec);
-        }
-        let mut out = aj_to_sj(&db.to_value());
-        if let Some(obj) = out.as_object_mut() {
-            obj.insert("accountedAttempts".to_owned(), json!(accounted));
-        }
-        let write_marker_len = out["buckets"].as_array().map_or(0, Vec::len);
-        atomic_json(&file, &out)?;
-
-        // Directory fsync (post-rename durability check):
-        let mut fsync_err = None;
-        if let Some(h) = hooks {
-            h.fsync_calls.fetch_add(1, Ordering::SeqCst);
-            if h.fail_fsync_once.swap(0, Ordering::SeqCst) == 1 {
-                fsync_err = Some("EIO: injected fsync failure".to_owned());
-            }
-        }
-        if fsync_err.is_some() {
-            // Confirm rename landed (if verification read also fails, do NOT retry to avoid doubling).
-            let _check = read_usage_doc_with_hooks(&file, hooks);
-            let _ = write_marker_len;
-        }
-
-        // Release lease (post-write release error must NOT cause caller to retry and double-count):
-        drop(lease);
-        if let Some(h) = hooks {
-            h.release_calls.fetch_add(1, Ordering::SeqCst);
-            let _ = h.fail_release_once.swap(0, Ordering::SeqCst);
-        }
-        Ok(())
-    }
-
-    fn usage_mutex(agent_dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
-        static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
-        let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
-        let mut guard = map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.entry(agent_dir.to_path_buf()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
-    }
-
-    /// Records usage for one assistant message in desktop `usage.json` format (`aiden-limits`).
-    ///
-    /// # Errors
-    /// Returns an error if the ledger cannot be updated.
-    pub async fn record_usage(
-        agent_dir: &Path,
-        source: &str,
-        message: &Value,
-        attempt_id: Option<&str>,
-    ) -> Result<(), String> {
-        let Some(rec) = usage_record_from_assistant(source, message) else {
-            return Ok(());
-        };
-        let gate = usage_mutex(agent_dir);
-        let _g = gate.lock().await;
-        commit_usage_records(agent_dir, &[rec], attempt_id, None)
-    }
-
-    /// Records a pre-built usage record idempotently by optional `attempt_id`.
-    ///
-    /// # Errors
-    /// Returns an error if the record is invalid or the ledger cannot be updated.
-    pub async fn record_usage_record(agent_dir: &Path, record: &Value, attempt_id: Option<&str>) -> Result<(), String> {
-        let rec = usage_record_from_json(record)?;
-        let gate = usage_mutex(agent_dir);
-        let _g = gate.lock().await;
-        commit_usage_records(agent_dir, &[rec], attempt_id, None)
-    }
-
-    /// Records a batch of assistant messages from one turn in a single write (`recordUsages`).
-    ///
-    /// # Errors
-    /// Returns an error if the ledger cannot be updated.
-    pub async fn record_usages(agent_dir: &Path, source: &str, messages: &[Value]) -> Result<(), String> {
-        record_usages_with_hooks(agent_dir, source, messages, None).await
-    }
-
-    /// Records a batch of assistant messages with optional transient I/O hooks.
-    ///
-    /// # Errors
-    /// Returns an error if fallback persistence also fails.
-    pub async fn record_usages_with_hooks(
-        agent_dir: &Path,
-        source: &str,
-        messages: &[Value],
-        hooks: Option<UsageIoHooks>,
-    ) -> Result<(), String> {
-        let records: Vec<UsageRequestRecord> =
-            messages.iter().filter_map(|m| usage_record_from_assistant(source, m)).collect();
-        if records.is_empty() {
-            return Ok(());
-        }
-        let gate = usage_mutex(agent_dir);
-        let _g = gate.lock().await;
-        if commit_usage_records(agent_dir, &records, None, hooks.as_ref()).is_err() {
-            // Read failed before rename -> safe to retry each record individually.
-            for rec in &records {
-                commit_usage_records(agent_dir, std::slice::from_ref(rec), None, hooks.as_ref())?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Computes desktop-compatible usage summary via `aiden_limits::usage_store::summary_from_database`.
-    ///
-    /// # Errors
-    /// Returns an error if `usage.json` cannot be read.
-    pub async fn usage_summary(agent_dir: &Path) -> Result<Value, String> {
-        let file = agent_dir.join("usage.json");
-        let doc = read_json_value(&file, json!({ "version": 1, "buckets": [], "accountedAttempts": [] }))?;
-        let aj_doc = sj_to_aj(&doc);
-        let db = normalize_usage_database(Some(&aj_doc));
-        let summary = summary_from_database(&db, "all", now_ms() as f64, &aiden_limits::zone::FixedOffset(0));
-        Ok(aj_to_sj(&summary.to_value()))
-    }
-
-    /// Runs a CLI advisor attempt, persisting unknown failure/cancellation attempts to
-    /// `<agentDir>/advisor/advisor-attempts.json` before attempting to mark usage recorded.
-    ///
-    /// # Errors
-    /// Returns an error if writing `advisor-attempts.json` itself fails.
-    pub async fn execute_cli_advisor_attempt<F>(
-        agent_dir: &Path,
-        provider_id: &str,
-        model_id: &str,
-        cancel: CancellationToken,
-        run: F,
-    ) -> Result<Value, String>
-    where
-        F: FnOnce(&CancellationToken) -> Result<String, String>,
-    {
-        let attempt_id = uuid::Uuid::new_v4().to_string();
-        let outcome = run(&cancel);
-        let state = match &outcome {
-            Ok(_) => "completed",
-            Err(_) if cancel.is_cancelled() => "cancelled",
-            Err(_) => "failed",
-        };
-        let attempts_file = agent_dir.join("advisor").join("advisor-attempts.json");
-        let mut doc = read_json_value(&attempts_file, json!({ "version": 1, "attempts": [] }))?;
-        let rec = json!({
-            "id": attempt_id,
-            "providerId": provider_id,
-            "modelId": model_id,
-            "state": state,
-            "usageRecorded": false,
-            "timestamp": now_ms(),
-        });
-        if let Some(arr) = doc.get_mut("attempts").and_then(Value::as_array_mut) {
-            arr.push(rec);
-        }
-        atomic_json(&attempts_file, &doc)?;
-
-        let usage_rec = json!({
-            "timestamp": now_ms(),
-            "source": "advisor",
-            "providerId": provider_id,
-            "providerLabel": provider_id,
-            "modelId": model_id,
-            "modelLabel": model_id,
-            "local": false,
-            "status": state,
-            "tokens": null,
-            "costStatus": "unavailable",
-        });
-        if record_usage_record(agent_dir, &usage_rec, Some(&attempt_id)).await.is_ok() {
-            if let Some(arr) = doc.get_mut("attempts").and_then(Value::as_array_mut)
-                && let Some(last) = arr.last_mut()
-                && let Some(obj) = last.as_object_mut()
-            {
-                obj.insert("usageRecorded".to_owned(), Value::Bool(true));
-            }
-            atomic_json(&attempts_file, &doc)?;
-        }
-        Ok(json!({ "attemptId": attempt_id, "state": state }))
-    }
 
     /// Token usage sample for prompt-cache miss detection (Pi `detectCacheMiss`).
     #[derive(Debug, Clone, PartialEq)]
@@ -2378,12 +1980,12 @@ pub mod sessions_usage_cache {
 /// `aiden_mcp::transport::StdioTransport` + `ureq` TLS HTTP, Composio, and OAuth PKCE/OIDC/DCR.
 pub mod mcp_and_oauth {
     use super::credentials::InsightCredentials;
-    use super::state::{http_request, is_loopback_url, read_json_value};
+    use super::state::{http_request, read_json_value};
     use super::*;
     use aiden_mcp::rpc::{McpClient, McpRequester, Transport};
     use aiden_mcp::schema::normalize_mcp_tool_input_schema;
     use aiden_mcp::secret_groups::McpServerSecretScope;
-    use aiden_mcp::server::{McpServer, is_mcp_loopback_service_url, parse_mcp_oauth_metadata_url};
+    use aiden_mcp::server::{McpServer, is_mcp_loopback_service_url};
     use aiden_mcp::transport::{McpStdioTransportOptions, StdioTransport};
     use aiden_mcp_oauth::session::ClientInformation;
     use aiden_shared::redaction::redact_diagnostic_text;
@@ -2392,6 +1994,7 @@ pub mod mcp_and_oauth {
     mod migration;
     mod presets;
     mod sign_in;
+    mod turn_sign_ins;
     pub use command::{mcp_command, mcp_command_with_warnings, prune_retired_mcp_servers};
     pub(crate) use migration::{mcp_files_ready, report_mcp_unavailable};
     pub use migration::{
@@ -2400,6 +2003,7 @@ pub mod mcp_and_oauth {
     };
     pub use presets::{cli_mcp_presets, is_mac_app_connector};
     pub use sign_in::{mcp_credential_id, mcp_credential_signature, mcp_oauth_binding_for_server};
+    pub use turn_sign_ins::mcp_turn_sign_ins;
 
     /// Prefix used for encrypted OAuth client-secret markers stored in `aiden-mcp.json`.
     pub const MCP_FIELD_SECRET_PREFIX: &str = "aiden-secret:v1:";
@@ -2510,128 +2114,6 @@ pub mod mcp_and_oauth {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
     }
 
-    fn validate_oauth_endpoint(raw_url: &str, label: &str) -> Result<url::Url, String> {
-        let parsed = url::Url::parse(raw_url).map_err(|_| format!("Invalid OAuth {label} URL: {raw_url}"))?;
-        if parsed.scheme() == "https" || (parsed.scheme() == "http" && is_loopback_url(&parsed)) {
-            Ok(parsed)
-        } else {
-            Err(format!("OAuth {label} endpoint must use HTTPS: {raw_url}"))
-        }
-    }
-
-    async fn discover_oauth_metadata(server: &Value, cancel: &CancellationToken) -> Result<Value, String> {
-        // Explicit configured metadata URL takes precedence (never follows protected resource hint to wrong server).
-        if let Some(meta_url) = server.get("authServerMetadataUrl").and_then(Value::as_str) {
-            let service_url = server.get("url").and_then(Value::as_str);
-            let validated_url = parse_mcp_oauth_metadata_url(meta_url, service_url)?;
-            let resp =
-                http_request("GET", &validated_url, &[], Vec::new(), Duration::from_secs(15), false, cancel).await?;
-            if !(200..300).contains(&resp.status) {
-                return Err(format!("Failed to fetch OAuth metadata from {validated_url} (HTTP {})", resp.status));
-            }
-            let doc: Value =
-                serde_json::from_slice(&resp.body).map_err(|e| format!("Invalid OAuth metadata JSON: {e}"))?;
-            validate_oauth_metadata_document(&doc, None)?;
-            return Ok(doc);
-        }
-        // Inline metadata object (if supplied directly in server.oauth.metadata):
-        if let Some(inline) = server.get("oauth").and_then(|o| o.get("metadata")) {
-            validate_oauth_metadata_document(inline, None)?;
-            return Ok(inline.clone());
-        }
-
-        let service_url =
-            server.get("url").and_then(Value::as_str).ok_or_else(|| "MCP OAuth server is missing url.".to_owned())?;
-        let parsed_service = url::Url::parse(service_url).map_err(|e| e.to_string())?;
-        let origin = format!(
-            "{}://{}{}",
-            parsed_service.scheme(),
-            parsed_service.host_str().unwrap_or(""),
-            parsed_service.port().map_or_else(String::new, |p| format!(":{p}"))
-        );
-
-        // 1. Try protected-resource metadata discovery via unauthenticated probe or well-known URL:
-        let mut auth_server_issuer = origin.clone();
-        let probe_resp = http_request(
-            "POST",
-            service_url,
-            &[("content-type".to_owned(), "application/json".to_owned())],
-            b"{}".to_vec(),
-            Duration::from_secs(10),
-            false,
-            cancel,
-        )
-        .await;
-        if let Ok(pr) = probe_resp
-            && let Some(www) = pr.headers.get("www-authenticate")
-            && let Some(start) = www.find("resource_metadata=\"")
-        {
-            let rest = &www[start + "resource_metadata=\"".len()..];
-            if let Some(end) = rest.find('"') {
-                let prm_url = &rest[..end];
-                let _ = validate_oauth_endpoint(prm_url, "resource_metadata")?;
-                if let Ok(prm_resp) =
-                    http_request("GET", prm_url, &[], Vec::new(), Duration::from_secs(10), false, cancel).await
-                    && (200..300).contains(&prm_resp.status)
-                    && let Ok(prm_doc) = serde_json::from_slice::<Value>(&prm_resp.body)
-                    && let Some(first_as) = prm_doc
-                        .get("authorization_servers")
-                        .and_then(Value::as_array)
-                        .and_then(|a| a.first())
-                        .and_then(Value::as_str)
-                {
-                    auth_server_issuer = first_as.trim_end_matches('/').to_owned();
-                }
-            }
-        }
-
-        // 2. Try RFC 8414 first, then OIDC Discovery:
-        let candidates = [
-            format!("{auth_server_issuer}/.well-known/oauth-authorization-server"),
-            format!("{auth_server_issuer}/.well-known/openid-configuration"),
-        ];
-        for candidate in &candidates {
-            let _ = validate_oauth_endpoint(candidate, "discovery")?;
-            if let Ok(resp) =
-                http_request("GET", candidate, &[], Vec::new(), Duration::from_secs(15), false, cancel).await
-                && (200..300).contains(&resp.status)
-                && let Ok(doc) = serde_json::from_slice::<Value>(&resp.body)
-            {
-                validate_oauth_metadata_document(&doc, Some(&auth_server_issuer))?;
-                return Ok(doc);
-            }
-        }
-        Err(format!("Failed to discover OAuth authorization server metadata for {service_url}."))
-    }
-
-    fn validate_oauth_metadata_document(doc: &Value, expected_issuer: Option<&str>) -> Result<(), String> {
-        let issuer = doc
-            .get("issuer")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| "OAuth metadata is missing issuer.".to_owned())?;
-        let _ = validate_oauth_endpoint(issuer, "issuer")?;
-        if let Some(expected) = expected_issuer
-            && issuer.trim_end_matches('/') != expected.trim_end_matches('/')
-        {
-            return Err(format!("OAuth metadata issuer mismatch: expected {expected}, got {issuer}."));
-        }
-        let auth_ep = doc
-            .get("authorization_endpoint")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "OAuth metadata is missing authorization_endpoint.".to_owned())?;
-        let _ = validate_oauth_endpoint(auth_ep, "authorization_endpoint")?;
-        let token_ep = doc
-            .get("token_endpoint")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "OAuth metadata is missing token_endpoint.".to_owned())?;
-        let _ = validate_oauth_endpoint(token_ep, "token_endpoint")?;
-        if let Some(reg_ep) = doc.get("registration_endpoint").and_then(Value::as_str) {
-            let _ = validate_oauth_endpoint(reg_ep, "registration_endpoint")?;
-        }
-        Ok(())
-    }
-
     /// Performs MCP OAuth PKCE sign-in (with RFC 8414 / OIDC discovery, issuer verification,
     /// HTTPS enforcement, DCR or pre-registered confidential client, and encrypted credential storage).
     ///
@@ -2647,12 +2129,9 @@ pub mod mcp_and_oauth {
             .map(ToOwned::to_owned);
 
         let cancel = CancellationToken::new();
-        let meta = discover_oauth_metadata(server, &cancel).await?;
-        let issuer = meta.get("issuer").and_then(Value::as_str).unwrap_or("").to_owned();
-        let auth_endpoint = meta.get("authorization_endpoint").and_then(Value::as_str).unwrap_or("").to_owned();
-        let token_endpoint = meta.get("token_endpoint").and_then(Value::as_str).unwrap_or("").to_owned();
-        let require_iss =
-            meta.get("authorization_response_iss_parameter_supported").and_then(Value::as_bool).unwrap_or(false);
+        let meta = sign_in::authorization_server(server).await?;
+        let require_iss = meta.requires_authorization_response_iss();
+        let (issuer, auth_endpoint, token_endpoint) = (meta.issuer, meta.authorization_endpoint, meta.token_endpoint);
 
         let loopback = options.loopback.unwrap_or_else(|| cli_mcp_oauth_loopback(server, None));
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", loopback.port))
@@ -2667,12 +2146,11 @@ pub mod mcp_and_oauth {
 
         // Determine client_id & client_secret (pre-registered or Dynamic Client Registration).
         // A configured client's secret stays in its own entry, where `mcp add` can replace it.
-        let (client_id, effective_secret, registered_secret) = if let Some(cid) = pre_registered_id {
-            (cid, client_secret, None)
+        let (client, effective_secret) = if let Some(cid) = pre_registered_id {
+            (ClientInformation::new(cid), client_secret)
         } else {
             let reg_ep = meta
-                .get("registration_endpoint")
-                .and_then(Value::as_str)
+                .registration_endpoint
                 .ok_or_else(|| "OAuth server does not support dynamic client registration.".to_owned())?;
             let client_name =
                 aiden_mcp::presets::mcp_oauth_client_name_for_server(&McpServer::from_value(&sj_to_aj(server)));
@@ -2684,7 +2162,7 @@ pub mod mcp_and_oauth {
             });
             let reg_resp = http_request(
                 "POST",
-                reg_ep,
+                &reg_ep,
                 &[("content-type".to_owned(), "application/json".to_owned())],
                 serde_json::to_vec(&reg_body).map_err(|e| e.to_string())?,
                 Duration::from_secs(15),
@@ -2696,14 +2174,13 @@ pub mod mcp_and_oauth {
                 return Err(format!("OAuth client registration failed (HTTP {}).", reg_resp.status));
             }
             let reg_json: Value = serde_json::from_slice(&reg_resp.body).map_err(|e| e.to_string())?;
-            let cid = reg_json
-                .get("client_id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "DCR response missing client_id.".to_owned())?
-                .to_owned();
-            let csec = reg_json.get("client_secret").and_then(Value::as_str).map(ToOwned::to_owned);
-            (cid, csec.clone(), csec)
+            // Kept whole: a refresh needs to know how this client proves itself, and until when.
+            let client = ClientInformation::from_value(&sj_to_aj(&reg_json))
+                .ok_or_else(|| "DCR response missing client_id.".to_owned())?;
+            let secret = client.client_secret.clone();
+            (client, secret)
         };
+        let client_id = client.client_id.clone();
 
         let state_token = hex_encode(&OsRandom.bytes(16).map_err(|e| e.to_string())?);
         let code_verifier = hex_encode(&OsRandom.bytes(32).map_err(|e| e.to_string())?);
@@ -2810,9 +2287,7 @@ pub mod mcp_and_oauth {
         if !(200..300).contains(&token_resp.status) {
             return Err(format!("OAuth token exchange failed (HTTP {}).", token_resp.status));
         }
-        let mut client = ClientInformation::new(client_id);
-        client.client_secret = registered_secret;
-        sign_in::save_sign_in(agent_dir, server, &token_endpoint, client, &token_resp.body).await?;
+        sign_in::save_sign_in(agent_dir, server, client, &token_resp.body).await?;
         Ok(json!({ "authorized": true }))
     }
 
@@ -2972,7 +2447,8 @@ pub mod mcp_and_oauth {
                             && attempt == 0
                             && let Some(refused) = &presented_token
                         {
-                            sign_in::refresh_sign_in(agent_dir, server_snapshot, refused, &cancel).await?;
+                            let challenge = resp.headers.get("www-authenticate").map(String::as_str);
+                            sign_in::refresh_sign_in(agent_dir, server_snapshot, refused, challenge).await?;
                             continue;
                         }
                         if !(200..300).contains(&resp.status) {
@@ -4538,6 +4014,16 @@ pub mod bots_and_subagents {
             let _recording = self.recording.lock().unwrap_or_else(PoisonError::into_inner);
             let _ = self.service.before_dispatch(&input).map_err(|e| e.to_string())?;
             self.service.after_dispatch(&input, Some(cost_usd)).map_err(|e| e.to_string())
+        }
+
+        /// Forgets what a deleted Bot spent.
+        ///
+        /// # Errors
+        /// Returns an error if `spending.json` can't be read or written.
+        pub fn forget_bot(&self, bot_id: &str) -> Result<(), String> {
+            let _recorded = self.recording.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = (CliSpendingPersistence { file: self.spending_file() }).load()?;
+            self.service.forget_bot(bot_id).map_err(|error| error.to_string())
         }
 
         /// Returns the `spending.json` path.

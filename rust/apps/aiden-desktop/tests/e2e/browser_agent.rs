@@ -402,3 +402,54 @@ fn agent_local_file_preview_requests_exact_approval_and_releases_its_listener_af
     }
     assert!(std::fs::read_to_string(&path).expect("the document").contains("Exact local document"));
 }
+
+/// rust-only: a chat closes the tab it opened, and names any other
+#[cfg(target_os = "macos")]
+#[test]
+fn a_chat_closes_only_the_tab_it_opened_without_naming_it() {
+    let port = spawn_page_server("<!doctype html><title>Tab fixture</title><p>Hello</p>");
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut app = launch("full");
+    let tabs = |app: &AppHarness| app.state().services.browser.get_state(E2E_WORKSPACE_ID).tabs;
+    let run = |app: &mut AppHarness, prompt: &str, mut calls: Vec<ScriptedCall>| {
+        // Every turn loads the browser tools first.
+        calls.insert(0, call("browser", json!({})));
+        let done = format!("Done with: {prompt}");
+        let scenario = app
+            .provider
+            .enqueue_tool_scenario(ToolScenario { prompt: prompt.to_owned(), calls, final_text: done.clone() })
+            .expect("enqueue the reply");
+        // An open panel floats over the composer in a window this wide.
+        if app.button("Close environment panel").is_some() {
+            app.click_button("Close environment panel");
+        }
+        app.send_with_button(prompt);
+        app.wait_for_reply(&done);
+        assert_eq!(scenario.state().error, None);
+        scenario.state()
+    };
+    let opened = run(
+        &mut app,
+        "Tabs: open one.",
+        vec![
+            call("browser_open", json!({ "open": true })),
+            call("browser_navigate", json!({ "url": url, "readiness": "load" })),
+        ],
+    );
+    assert_eq!(tabs(&app).len(), 1, "{:?}", opened.results);
+
+    // Another turn did not open that tab, so it must name it.
+    let kept = run(&mut app, "Tabs: close one.", vec![call("browser_close", json!({}))]);
+    assert_eq!(tabs(&app).len(), 1, "{:?}", kept.results);
+    let id = tabs(&app)[0].id.clone();
+    let closed = run(&mut app, "Tabs: close that one.", vec![call("browser_close", json!({ "tabId": id }))]);
+    assert_eq!(tabs(&app).len(), 0, "{:?}", closed.results);
+
+    let own = vec![
+        call("browser_open", json!({ "open": true })),
+        call("browser_navigate", json!({ "url": url, "readiness": "load" })),
+        call("browser_close", json!({})),
+    ];
+    let own = run(&mut app, "Tabs: open and close one.", own);
+    assert_eq!(tabs(&app).len(), 0, "{:?}", own.results);
+}

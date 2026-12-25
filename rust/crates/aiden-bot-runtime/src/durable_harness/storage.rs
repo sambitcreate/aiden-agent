@@ -1,7 +1,7 @@
 //! [`SqliteDurableStorage`]: a Bot's saved conversation, kept in Pi Durable's own format
 //! ([`crate::pi_session`]) so the Electron app and this one can use the same file.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -379,6 +379,25 @@ impl SqliteDurableStorage {
         self.entry(&lock(&self.conn), known, id)
     }
 
+    /// Append an answer and `next`, a user message the turn goes on with. With a message waiting for
+    /// the Bot, only the answer. Returns the answer's entry and whether the turn goes on.
+    pub(super) fn append_answer_and_ask(
+        &self,
+        conversation_id: &str,
+        message: Value,
+        next: &str,
+    ) -> Result<(EntryRecord, bool), DurableError> {
+        let known = self.known(conversation_id)?;
+        let (id, goes_on) = self.write(|commit| commit.save_answer_and_ask(known, message, next))?;
+        Ok((self.entry(&lock(&self.conn), known, id)?, goes_on))
+    }
+
+    /// The task that owns the running turn.
+    pub(super) fn running_task(&self, conversation_id: &str) -> Result<Option<u64>, DurableError> {
+        let known = self.known(conversation_id)?;
+        pi_session::running_task(&lock(&self.conn), known)
+    }
+
     /// Get a tool call ready to be answered.
     pub(super) fn open_call(
         &self,
@@ -491,6 +510,16 @@ impl SqliteDurableStorage {
     ) -> Result<Vec<SubmissionRecord>, DurableError> {
         let known = self.known(conversation_id)?;
         self.submissions("conversation_id = ?1 AND status = ?2", params![known, status])
+    }
+
+    pub(super) fn release_failed_request(&self, conversation_id: &str, request_id: &str) -> Result<bool, DurableError> {
+        identity::check_request_id(request_id)?;
+        let known = self.known(conversation_id)?;
+        self.write(|commit| commit.release_failed(known, request_id))
+    }
+
+    pub(super) fn resent_entries(&self, conversation_id: &str) -> Result<HashSet<u64>, DurableError> {
+        pi_session::resent_entries(&lock(&self.conn), self.known(conversation_id)?)
     }
 
     /// Atomically append a bookkeeping entry once per `request_id`.

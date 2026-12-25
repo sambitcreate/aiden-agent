@@ -1753,6 +1753,10 @@ impl App {
         app.devices.attach_peers(Arc::clone(&app.peers.registry));
         app.devices.set_wake(app.services.wake.clone());
         app.services.bot_computers.set_wake(app.services.wake.clone());
+        app.services.bots.runtime.set_person_rules(crate::bots::hooks::BotPersonRules::new(
+            app.hooks.clone(),
+            Arc::clone(&app.approval_rules.book),
+        ));
         app.services.bot_computers.share_key_store(Arc::clone(&app.services.provider_services.key_store));
         app.services.remote.configure_speech(crate::tts::remote_speech::create(&app));
         app.services.remote.configure_read_aloud(app.tts.remote_read_aloud());
@@ -1980,6 +1984,12 @@ impl App {
                     .remote
                     .bots_host()
                     .map(|bots| crate::bots::remote_lists::RemoteBotFeed::new(&s.bots.runtime, bots)),
+                push_sender: s.remote.push_sender(&self.env.env_snapshot),
+                bot_push: s.bots.capabilities.bots.then(|| crate::remote_api::push::BotPushSources {
+                    bots: Arc::clone(&s.bots.runtime.bot_store),
+                    handoffs: Arc::clone(&s.bots.runtime.handoffs),
+                    sink: s.bots.runtime.services.push_sink.clone(),
+                }),
                 chats: s.chats.clone(),
                 providers: s.providers.clone(),
                 stores: s.stores.clone(),
@@ -2881,10 +2891,11 @@ impl App {
             self.appearance.show_composer_context_usage && self.composer_snap.context.is_some();
         self.composer_snap.quiet_context_meter = self.appearance.chat_view_style == aiden_theme::ChatViewStyle::Cards;
         self.composer_snap.chat_id = chat_id.clone();
-        if let Some(live_prompt) = self.turns.pending_questions.get(&chat_id).cloned() {
+        let (late_prompt, late_notice) = crate::turns::late_answers::shown(self, &chat_id);
+        if let Some(prompt) = self.turns.pending_questions.get(&chat_id).cloned().or(late_prompt) {
             self.turns.recovered_question_waits.remove(&chat_id);
-            self.composer_snap.question = Some(live_prompt);
-            self.composer_snap.expiry = None;
+            self.composer_snap.question = Some(prompt);
+            self.composer_snap.expiry = late_notice;
         } else if !busy && let Some((wait_id, recovered_prompt)) = recovered_question {
             self.turns.recovered_question_waits.insert(chat_id.clone(), wait_id);
             self.composer_snap.question = Some(recovered_prompt);
@@ -2892,7 +2903,7 @@ impl App {
         } else {
             self.turns.recovered_question_waits.remove(&chat_id);
             self.composer_snap.question = None;
-            self.composer_snap.expiry = None;
+            self.composer_snap.expiry = late_notice;
         }
         if let Some(prompt) = self.composer_snap.question.as_ref() {
             if self.composer.question.prompt_id != prompt.prompt_id {
@@ -2941,7 +2952,6 @@ impl App {
         if self.composer_snap.workspaces != self.workspaces {
             self.composer_snap.workspaces = self.workspaces.clone();
         }
-        self.composer_snap.busy_mode = self.turns.busy_mode;
         let model_ready = !self.providers.selection.model.is_empty();
         let chat_readiness_message = if reconciliation_required {
             Some(crate::turns::recovery::APPEND_RECONCILIATION_COMPOSER.to_owned())
@@ -2980,6 +2990,7 @@ impl App {
         // NOTE O-peers2: a remote chat's composer follows its host (question, readiness).
         crate::peers::sync_remote_composer(self);
         crate::remote_chat::sync_composer(self);
+        crate::turns::busy_send::sync(self);
         // Last: a return compacts only when everything above says the chat is idle.
         if tokio::runtime::Handle::try_current().is_err() {
             self.sync_expired_cache_return();
@@ -3606,6 +3617,8 @@ impl App {
             let from = if remote { self.composer_owner.clone() } else { sent.chat_id.clone() };
             self.detached_sends.insert(from, sent);
         }
+        // A message that was only being looked at is nobody's draft, in this chat or the next.
+        aiden_feature_composer::close_history_for_external_update(self);
         let edit = std::mem::take(&mut self.composer.edit);
         let attachments = std::mem::take(&mut self.composer.attachments);
         let previous = std::mem::replace(&mut self.composer_owner, owner.clone());
@@ -3632,6 +3645,7 @@ impl App {
             return;
         }
         let edit = if self.composer_owner == chat_id {
+            aiden_feature_composer::close_history_for_external_update(self);
             &mut self.composer.edit
         } else {
             &mut self.composer_drafts.entry(chat_id.to_owned()).or_default().0
@@ -3848,7 +3862,7 @@ impl App {
                     self.external_editors.discovering = false;
                 }
                 AppEvent::AppControlPanelShown { chat_id, panel } => self.app_controls.show(chat_id, panel),
-                AppEvent::WindowTask(task) => task.run(self),
+                AppEvent::WindowTask(task) => self.run_window_task(task, tx),
                 AppEvent::AppControlChanged { control, value } => {
                     self.apply_app_control_change(&control, &value);
                 }
@@ -4363,6 +4377,9 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     // NOTE R-voice: global dictation / composer voice (recorder, transcription jobs, pill, timers).
     changed |= crate::dictation::poll(s, tx);
     changed |= crate::bots::chat_sync::sync_voice(s);
+    changed |= crate::bots::composer_sync::poll(s);
+    changed |= aiden_feature_composer::settle_history(s);
+    changed |= crate::bots::settings_links::poll_connected(s);
     changed |= crate::hosts::voice::poll_model_downloads(s);
     changed |= crate::tts::poll(s, tx);
     // NOTE Fix-H1-live: Live window port commands, composer Live slot, ribbon and deferred opens.
@@ -4439,6 +4456,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         let ev = if tx.window_maximized() { "maximize" } else { "unmaximize" };
         s.sync_window_controls(ev, tx);
     }
+    changed |= crate::kernel_features::apply_full_screen(s);
     let _ = s.shell_cores.app_navigation.tick(&*s.env.clock);
     let now = s.now();
     // `mainWindowState.save`: a size or maximized change is written after its debounce, and a

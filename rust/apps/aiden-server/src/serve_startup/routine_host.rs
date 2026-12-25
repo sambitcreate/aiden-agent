@@ -6,6 +6,7 @@ use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 
 use aiden_analytics::feature_reports::report_bot_routine_ran;
+use aiden_bot_runtime::bot_message_sessions::block_on_handle;
 use aiden_bot_runtime::bot_routines_tool::BotRoutineServicePort;
 use aiden_bots::capability::abort::BotAbortSignal;
 use aiden_bots::proactive::{BotWaitStore, RoutineNoUpdateTracker};
@@ -24,15 +25,13 @@ use aiden_schedule::types::{PendingRoutineFire, ScheduledRun, ScheduledTask};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use super::bot::snapshot::all_entries;
 use super::{CliBots, CliScheduler};
 use crate::bot_routines_proactive::{CLI_ROUTINE_DURABLE_REQUIRED, cli_bot_routine_request_id};
-use crate::bot_sessions::{Submission, display_entry};
 use crate::serve_hosts::CliBotRoutineExecutorFn;
 
 mod ports;
 mod tools;
-
-pub(super) use tools::BotTurnRoutineTools;
 
 /// How often fires that ended in the dark are looked at again.
 const REPLAY_EVERY: Duration = Duration::from_secs(30);
@@ -43,7 +42,6 @@ const ROUTINE_EDITED: &str = "Routine was changed.";
 pub(super) struct CliRoutineHost {
     // The Bots own this host.
     bots: Weak<CliBots>,
-    runtime: tokio::runtime::Handle,
     scheduler: Weak<CliScheduler>,
     store: ScheduleStore,
     executor: BotRoutineExecutor,
@@ -76,12 +74,12 @@ impl CliRoutineHost {
         let no_update = RoutineNoUpdateTracker::new();
 
         let (bot_store, pauses) = (Arc::clone(&bots.bot_store), Arc::clone(&bots.pauses));
-        let sessions = bots.sessions.clone();
+        let closing = Arc::clone(&bots.host);
         let (removed_waits, removed_notes) = (waits.clone(), notes.clone());
         let routines = BotRoutineService::new(BotRoutineServiceDeps {
             store: store.clone(),
             scheduler: core,
-            bot_exists: Arc::new(move |id| !sessions.is_closed(id) && bot_store.get(id).is_ok_and(|bot| bot.is_some())),
+            bot_exists: Arc::new(move |id| !closing.is_closing(id) && bot_store.get(id).is_ok_and(|bot| bot.is_some())),
             is_paused: Some(Arc::new(move |id| {
                 pauses.get(id).map(|pause| pause.is_some()).map_err(|error| error.to_string())
             })),
@@ -94,27 +92,29 @@ impl CliRoutineHost {
             routine_resumed: None,
             now: Some(Arc::clone(&now)),
         });
-        let (cards, history, card_time) = (bots.sessions.clone(), bots.sessions.clone(), Arc::clone(&now));
+        let (cards, history) = (bots.bot_service.clone(), bots.bot_service.clone());
+        let (cards_on, history_on) = (runtime.clone(), runtime.clone());
         let proposals = BotRoutineProposalService::new(BotRoutineProposalServiceDeps {
             profile_dir,
             routines: Arc::new(BotRoutineServicePort(routines.clone())),
             event_routines: None,
             default_timezone: Arc::clone(&timezone),
             append_entry: Arc::new(move |bot_id, kind, data| {
-                cards.update(bot_id, |session| {
-                    session.add_display(display_entry(kind, data, card_time()));
-                    Ok::<_, String>(())
-                })?;
-                cards.emit(bot_id);
-                Ok(())
+                let (cards, bot_id, kind) = (cards.clone(), bot_id.to_owned(), kind.to_owned());
+                block_on_handle(&cards_on, async move {
+                    cards.append_entry(&bot_id, &kind, Some(data), None).await.map(|_| ())
+                })
             }),
+            // The newest first.
             conversation_entries: Arc::new(move |bot_id| {
-                let records = history.read(bot_id, |session| session.records(bot_id))?;
+                let (history, bot_id) = (history.clone(), bot_id.to_owned());
+                let opened = async move { history.conversation(&bot_id).await };
+                let entries = all_entries(&block_on_handle(&history_on, opened)?)?;
                 let entry = |record: aiden_bot_runtime::durable_harness::EntryRecord| ProposalConversationEntry {
                     kind: record.kind,
                     data: record.data.unwrap_or(Value::Null),
                 };
-                Ok(records.into_iter().map(entry).collect())
+                Ok(entries.into_iter().rev().map(entry).collect())
             }),
             on_settled: None,
             on_revised: None,
@@ -132,22 +132,21 @@ impl CliRoutineHost {
             now: Arc::clone(&now),
         });
         let (port_bots, port_hooks) = (weak.clone(), weak.clone());
-        let ports = ports::CliRoutinePorts {
-            bots: weak.clone(),
-            runtime: runtime.clone(),
-            notes: notes.clone(),
-            waits: waits.clone(),
-            no_update: no_update.clone(),
-        };
+        let ports = ports::CliRoutinePorts::new(bots, runtime.clone(), notes.clone(), waits.clone(), no_update.clone());
         let ports: Arc<dyn BotRoutineExecutorPorts> = Arc::new(ports);
         let hook_runtime = runtime.clone();
+        let (deliveries, tasks, reading) =
+            (Arc::clone(&bots.deliveries), Arc::clone(&scheduler.store), runtime.clone());
         let executor = BotRoutineExecutor::new(BotRoutineExecutorDeps {
             store: store.clone(),
             ports: Arc::new(move || {
                 let durable = port_bots.upgrade().is_some_and(|bots| bots.is_durable_active());
                 if durable { Ok(Arc::clone(&ports)) } else { Err(CLI_ROUTINE_DURABLE_REQUIRED.to_owned()) }
             }),
-            deliver: None,
+            deliver: Some(Arc::new(move |result| {
+                let notify = reading.block_on(tasks.get(&result.task_id)).is_none_or(|task| task.notify);
+                deliveries.deliver(result, notify)
+            })),
             after_run: None,
             hook_dispatch: Some(Arc::new(move |event| {
                 if let Some(bots) = port_hooks.upgrade() {
@@ -161,7 +160,6 @@ impl CliRoutineHost {
         });
         Self {
             bots: weak,
-            runtime,
             scheduler: Arc::downgrade(scheduler),
             store,
             executor,
@@ -205,9 +203,8 @@ impl CliRoutineHost {
     /// A run the person cancelled is over: its fire is not looked at again. After an edit only a turn
     /// that was cut short is over.
     async fn settle_cancelled(&self, bot_id: &str, task_id: &str, fire: &str, signal: &BotAbortSignal) {
-        let Some(bots) = self.bots.upgrade().filter(|bots| !bots.active_durable_turns.is_stopped()) else { return };
-        let cut_short = || matches!(bots.sessions.submission(bot_id, fire), Ok(Some(Submission::Dismissed)));
-        if signal.reason() == ROUTINE_EDITED && !cut_short() {
+        let Some(bots) = self.bots.upgrade().filter(|bots| !bots.stopping.is_cancelled()) else { return };
+        if signal.reason() == ROUTINE_EDITED && !bots.was_dismissed(bot_id, fire).await {
             return;
         }
         let (store, task_id, fire) = (self.store.clone(), task_id.to_owned(), fire.to_owned());
@@ -257,7 +254,7 @@ impl CliRoutineHost {
             }
             drop(scheduler);
             if let Some(bots) = self.bots.upgrade() {
-                bots.answer_unsaved();
+                bots.answer_unsaved().await;
             }
             tokio::select! {
                 () = stop.cancelled() => return,
@@ -314,6 +311,7 @@ impl CliRoutineHost {
 impl CliBots {
     /// Runs this computer's Bot routines on `scheduler`, and lets Bots plan with it.
     pub fn attach_scheduler(self: &Arc<Self>, scheduler: &Arc<CliScheduler>) {
+        self.host.bind(self);
         let host = Arc::new(CliRoutineHost::new(self, scheduler));
         *self.routine_host.lock().unwrap_or_else(PoisonError::into_inner) = Some(host);
         scheduler.set_bot_routine_executor(self.bot_routine_executor());
@@ -335,12 +333,17 @@ impl CliBots {
     }
 
     /// Goes on with what was under way when this computer last stopped: messages nobody answered, and
-    /// routine fires with no known end.
+    /// routine fires with no known end. Messages held through quiet hours show when those end.
     pub(super) fn recover(self: &Arc<Self>) {
-        self.answer_all_queued();
-        if let Some(host) = self.routine_host() {
-            tokio::spawn(host.replay_fires(self.stopping.clone()));
-        }
+        tokio::spawn(Arc::clone(&self.deliveries).show_held(self.stopping.clone()));
+        let bots = Arc::clone(self);
+        tokio::spawn(async move {
+            // The fires look at what the Bots still answer.
+            bots.answer_all_queued().await;
+            if let Some(host) = bots.routine_host() {
+                host.replay_fires(bots.stopping.clone()).await;
+            }
+        });
     }
 
     /// Removes the routines, wake-ups and waits of a Bot that is being deleted.
@@ -358,8 +361,7 @@ impl CliBots {
 fn routine_ran(bots: &CliBots, ran: &BotRoutineHookEvent) {
     let Some(service) = bots.daemon_chats.hook_service() else { return };
     observe_bot_routine_hooks(&service, &ran.event, &ran.cwd, &ran.payload, |bot_id, lines| {
-        for line in lines {
-            let line: String = line.replace(['\r', '\n'], " ").chars().take(500).collect();
+        for line in aiden_hooks::hook_lines_for_log(&lines) {
             eprintln!("aiden: Bot {bot_id} routine hook: {line}");
         }
     });

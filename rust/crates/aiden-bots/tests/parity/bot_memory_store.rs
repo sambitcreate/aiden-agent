@@ -13,6 +13,8 @@ use aiden_bots::memory::store::{
 use aiden_bots::memory::types::{BotMemoryEdit, BotMemoryEditErrorCode, BotMemoryError, BotMemoryTarget};
 use tempfile::TempDir;
 
+mod serve_import;
+
 const BOT: &str = "bot:1";
 // `botDirectoryName("bot:1")`: the colon is written as its UTF-8 byte.
 const BOT_DIR: &str = "bot~3a1";
