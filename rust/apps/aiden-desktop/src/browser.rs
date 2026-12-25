@@ -932,8 +932,7 @@ impl BrowserHost for App {
                 }
             }
             BrowserPanelCommand::DevTools { tab_id } => {
-                // NOTE O-browser5a2: `wc.openDevTools({ mode: "detach" })`; the engine keeps the
-                // front-end windowless.
+                // NOTE O-browser5a2: `wc.openDevTools({ mode: "detach" })`, a window of its own.
                 if let Err(err) = self.services.browser.engine().open_dev_tools(&tab_id) {
                     self.browser.ui.error = Some(err.to_string());
                 }

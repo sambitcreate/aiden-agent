@@ -11,6 +11,7 @@
 
 #![cfg(target_os = "macos")]
 
+use aiden_browser::engine::SidecarBrowserEngine;
 use aiden_desktop::browser_grab::GrabSource;
 use aiden_e2e::{AppHarness, Options};
 use aiden_feature_browser::BrowserHost as _;
@@ -110,14 +111,25 @@ fn chip_count(app: &AppHarness) -> usize {
         .count()
 }
 
+/// The bundled engine, for a test that opens DevTools. An older bundle shows that window on the screen;
+/// it does not know `test_windows`, so the test fails here, before it opens one.
+pub(crate) fn engine_that_hides_dev_tools() -> std::sync::Arc<SidecarBrowserEngine> {
+    let engine = SidecarBrowserEngine::with_binary(bundled_browser_engine()).ephemeral().with_test_hooks();
+    engine
+        .test_hook("test_windows", serde_json::json!({}))
+        .expect("this Aiden Browser Engine.app is old: run `cargo xtask build-browser-engine --release`");
+    std::sync::Arc::new(engine)
+}
+
 /// The app with the fixture page open in the Environment's Browser tab, and that tab's id.
 fn app_on_the_page() -> (AppHarness, String) {
+    app_on_the_page_with(std::sync::Arc::new(SidecarBrowserEngine::with_binary(bundled_browser_engine()).ephemeral()))
+}
+
+fn app_on_the_page_with(engine: std::sync::Arc<SidecarBrowserEngine>) -> (AppHarness, String) {
     let url = serve();
     let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
     app.finish_lm_studio_onboarding();
-    let engine = std::sync::Arc::new(
-        aiden_browser::engine::SidecarBrowserEngine::with_binary(bundled_browser_engine()).ephemeral(),
-    );
     app.h.update(move |s, _| s.services.browser.set_engine_for_tests(engine));
     app.click_role("button", "Show Environment");
     let surface = app.role("complementary", "Environment work surface").expect("Environment work surface");
@@ -221,6 +233,11 @@ fn keys_the_panel_takes_from_the_page_update_the_toolbar_with_the_press() {
     app.h.rt.check_live_only(false);
 
     app.h.focus(aiden_feature_browser::BROWSER_VIEWPORT_SLOT_KEY);
+    // A key that goes on to the page redraws nothing here: the page answers with its own frames.
+    let redrawn_nothing = app.h.rt.live_only_events();
+    app.h.press("x");
+    assert_eq!(app.h.rt.live_only_events(), redrawn_nothing + 1, "a key typed in the page is the page's");
+
     app.press("Shift+Cmd+G");
     assert!(grabbing(&app, &tab_id));
     assert!(app.has_state("button", "Stop grabbing", "checked"), "the shortcut shows in the toolbar");
@@ -241,7 +258,8 @@ fn keys_the_panel_takes_from_the_page_update_the_toolbar_with_the_press() {
 /// front-end as its last window and stopped every page of the engine, so Grab timed out.
 #[test]
 fn closing_dev_tools_leaves_every_page_running() {
-    let (mut app, first) = app_on_the_page();
+    let real_engine = engine_that_hides_dev_tools();
+    let (mut app, first) = app_on_the_page_with(std::sync::Arc::clone(&real_engine));
     let url = tab(&app, &first).expect("the first tab").url;
     app.h.update(|s, tx| s.on_browser_command(BrowserPanelCommand::Create { url: Some(url), profile_id: None }, tx));
     let second = app.h.state().visible_browser_state().active_tab_id.expect("the second tab");
@@ -259,8 +277,16 @@ fn closing_dev_tools_leaves_every_page_running() {
         app.wait_until("DevTools opens", |_| engine.dev_tools_open(tab_id).unwrap_or(false));
     };
 
+    // `dev_tools_open` says no as soon as a window is asked to close; what follows needs it gone.
+    let gone = |app: &mut AppHarness| {
+        app.wait_until("Chromium is done with the window", |_| {
+            real_engine.test_hook("test_windows", serde_json::json!({})).expect("its windows")["devTools"] == 0
+        });
+    };
+
     open_dev_tools(&mut app, &first);
     engine.close_dev_tools(&first).expect("close DevTools");
+    gone(&mut app);
     assert_eq!(answers(&first), Ok(Some(2)), "the inspected page");
     assert_eq!(answers(&second), Ok(Some(2)), "another page");
 
@@ -268,5 +294,6 @@ fn closing_dev_tools_leaves_every_page_running() {
     app.h.update(|s, tx| s.on_browser_command(BrowserPanelCommand::Close { tab_id: second.clone() }, tx));
     app.pump();
     assert!(tab(&app, &second).is_none());
+    gone(&mut app);
     assert_eq!(answers(&first), Ok(Some(2)), "the page left after its neighbour closed");
 }
