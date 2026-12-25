@@ -102,6 +102,7 @@ mod tests {
     use std::net::{Ipv4Addr, TcpListener};
     use std::path::Path;
     use std::process::Command;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::time::Duration;
 
@@ -113,7 +114,6 @@ mod tests {
     use aiden_core::{EnvSnapshot, Platform};
     use aiden_json::{Value, json};
     use aiden_remote_crypto::open_push_preview;
-    use aiden_remote_host::lan_ports::hold_even_loopback_port;
     use aiden_remote_host::state::{DeviceType, IssueDeviceInput};
     use aiden_remote_host::util::BoxFut;
     use aiden_remote_proto::Capability;
@@ -199,11 +199,16 @@ mod tests {
     }
 
     /// Saves a port pair as this computer's. Every app tries the same default pair first, so another
-    /// test process could take that one while Remote Access is off here.
+    /// test process could take that one while Remote Access is off here. The pair lies below the ports
+    /// the system hands out: the other tests here ask for those all the time and would get this one.
     fn save_a_port_of_its_own(app: &App) -> u16 {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
         let free = |port: u32| TcpListener::bind((Ipv4Addr::LOCALHOST, u16::try_from(port).ok()?)).ok();
-        let held = std::iter::repeat_with(hold_even_loopback_port).take(100).flatten();
-        let (_held, port) = held.into_iter().find(|(_, port)| free(port + 1).is_some()).expect("a free port pair");
+        let first = std::process::id() % 5_000;
+        let port = std::iter::repeat_with(|| 10_000 + (first + NEXT.fetch_add(1, Ordering::Relaxed)) % 5_000 * 2)
+            .take(1_000)
+            .find(|port| free(*port).is_some() && free(port + 1).is_some())
+            .expect("a free port pair");
         let runtime = background(app);
         let registry = app.services.remote.mcp_parts(runtime).expect("the state registry").registry;
         runtime.block_on(registry.commit_lan_port(i64::from(port))).expect("saved");
