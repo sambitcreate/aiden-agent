@@ -1240,6 +1240,21 @@ impl Drop for SidecarBrowserEngine {
     }
 }
 
+/// A snapshot worker that has answered shuts Chromium down and removes its throwaway profile, which
+/// takes seconds on a busy computer; one that is stuck there is killed.
+fn end_answered_worker(mut child: Child) {
+    use aiden_core::Clock as _;
+    let clock = aiden_core::SystemClock::new();
+    while clock.monotonic() < Duration::from_secs(30) {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::park_timeout(Duration::from_millis(50));
+    }
+    drop(child.kill());
+    drop(child.wait());
+}
+
 /// Keys the engine maps by name (`keys.rs` `named_key`), never as typed text.
 fn is_named_key(key: &str) -> bool {
     matches!(
@@ -1499,7 +1514,7 @@ impl BrowserEngine for SidecarBrowserEngine {
         let timeout = Duration::from_millis(request.timeout_ms.max(1));
         match rx.recv_timeout(timeout) {
             Ok(Ok(line)) if !line.trim().is_empty() => {
-                drop(child.wait());
+                std::thread::spawn(move || end_answered_worker(child));
                 let val: serde_json::Value =
                     serde_json::from_str(line.trim()).map_err(|e| BrowserEngineError::Protocol(e.to_string()))?;
                 if let Some(err) = val.get("error").and_then(|v| v.as_str()) {
