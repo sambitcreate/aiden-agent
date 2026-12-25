@@ -26,6 +26,7 @@ use aiden_core::{Clock, IdSource};
 use aiden_git::{CancelToken, GitService};
 use aiden_json::{Object, Value};
 use aiden_remote_host::workspace_service::WorkspaceHost as _;
+use aiden_skills::workspace_gate::WORKSPACE_CHANGING;
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogLayer, DialogState, alert_dialog_small_description, dialog_footer,
 };
@@ -443,6 +444,14 @@ impl<W> DesktopWorktrees<W> {
         ManagedWorktreeGit::new(&self.parts.git)
     }
 
+    /// `workspaceMutationGate.isChanging`: a card's worker or the window may be changing it now.
+    fn assert_settled(&self, workspace_id: &str) -> ServiceResult<()> {
+        if self.parts.changes.mutations.is_changing(Some(workspace_id)) {
+            return Err(WORKSPACE_CHANGING.into());
+        }
+        Ok(())
+    }
+
     fn record(&self, workspace_id: &str) -> ServiceResult<Value> {
         let record = self.parts.stores.get_workspace(workspace_id).ok().flatten();
         record.ok_or_else(|| WorktreeServiceError::new(format!("Workspace {workspace_id} was not found.")))
@@ -481,9 +490,11 @@ impl<W: WorktreeWindow> WorkspaceWorktreeDependencies for DesktopWorktrees<W> {
         self.resolve_record(workspace_id).map(Some)
     }
     fn environment_run(&mut self, _owner: &str, workspace_id: &str) -> ServiceResult<(ResolvedWorkspace, CancelToken)> {
+        self.assert_settled(workspace_id)?;
         Ok((self.resolve_record(workspace_id)?, CancelToken::new()))
     }
     fn environment_run_record(&mut self, _owner: &str, workspace_id: &str) -> ServiceResult<(Value, CancelToken)> {
+        self.assert_settled(workspace_id)?;
         Ok((self.record(workspace_id)?, CancelToken::new()))
     }
     fn root_source_workspace_id(&mut self, workspace_id: &str, _workspace: &Value) -> Option<String> {
@@ -712,10 +723,10 @@ impl<W: WorktreeWindow> WorkspaceWorktreeDependencies for DesktopWorktrees<W> {
         forget_worktree_rules(&self.parts.changes.host, workspace_id);
         Ok(())
     }
-    fn begin_workspace_mutation(&mut self, workspace_id: &str) {
-        if let Ok(mutation) = self.parts.changes.mutations.begin(workspace_id) {
-            self.mutations.insert(workspace_id.to_owned(), mutation);
-        }
+    fn begin_workspace_mutation(&mut self, workspace_id: &str) -> ServiceResult<()> {
+        let mutation = self.parts.changes.mutations.begin(workspace_id).map_err(|refused| refused.to_string())?;
+        self.mutations.insert(workspace_id.to_owned(), mutation);
+        Ok(())
     }
     fn finish_workspace_mutation(&mut self, workspace_id: &str) {
         self.mutations.remove(workspace_id);

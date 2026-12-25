@@ -23,6 +23,9 @@ pub struct BotWakeUpRoutine {
     pub next_run_at: Option<i64>,
     #[serde(default)]
     pub pending_fire_count: usize,
+    /// How its last fire ended, as for a routine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_result: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
     /// The revision a cancel names, so one that changed since is refused.
@@ -30,6 +33,11 @@ pub struct BotWakeUpRoutine {
 }
 
 impl BotWakeUpRoutine {
+    /// `routineHasError`: its last fire failed, so "Fix with Aiden" is offered.
+    pub fn has_error(&self) -> bool {
+        crate::routines::has_error(self.last_error.as_deref(), self.last_result.as_deref())
+    }
+
     /// `canCancelWakeUp`: one turned off before it fired can still be cancelled; one mid-fire can't.
     pub fn can_cancel(&self) -> bool {
         self.enabled || self.pending_fire_count == 0
@@ -74,13 +82,17 @@ pub fn bot_chat_wake_up_row<S: 'static>(
     r
 }
 
-/// The wake-ups under the Bot's routines (`BotWakeUpRow`): name, when and note, with Cancel as the
-/// one action. One being cancelled is gone at once.
+/// The wake-ups under the Bot's routines (`BotWakeUpRow`): name, when and note, with Cancel, and
+/// "Fix with Aiden" on one that failed. One being cancelled is gone at once. `fixing` holds the ones
+/// whose fix request is being sent.
+#[allow(clippy::too_many_arguments, reason = "view function mirrors component props")]
 pub fn bot_wake_ups_list<S: 'static>(
     wake_ups: &[BotWakeUpRoutine],
     now_ms: i64,
     cancelling: &HashSet<String>,
+    fixing: &HashSet<String>,
     on_cancel: crate::ActionCallback<S, String>,
+    on_fix: crate::ActionCallback<S, String>,
     p: &Pal,
     t: &Type,
 ) -> Option<El> {
@@ -99,6 +111,10 @@ pub fn bot_wake_ups_list<S: 'static>(
         if let Some(error) = wake_up.last_error.as_ref().filter(|error| !error.is_empty()) {
             words = words.child(text(error.clone()).font(t.small).color(p.status(Tone::Red).ink).truncate().min_w(0.0));
         }
+        let fix = wake_up.has_error().then(|| {
+            let busy = fixing.contains(&wake_up.id);
+            crate::routines::fix_button(&wake_up.id, &wake_up.name, busy, on_fix.clone(), p, t)
+        });
         let cancel = wake_up.can_cancel().then(|| {
             let (id, on_cancel) = (wake_up.id.clone(), on_cancel.clone());
             Button::new(format!("wakeup-cancel-{}", wake_up.id), "Cancel")
@@ -111,7 +127,7 @@ pub fn bot_wake_ups_list<S: 'static>(
                 .build(p, t)
         });
         let row = row().key(format!("wakeup-row-{}", wake_up.id)).role("listitem").items_center().gap(8.0);
-        list = list.child(row.child(words).children(cancel));
+        list = list.child(row.child(words).children(fix).children(cancel));
     }
     Some(list)
 }

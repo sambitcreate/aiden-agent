@@ -22,6 +22,7 @@ fn wake_up_routine(id: &str, prompt: &str, enabled: bool, pending_fire_count: us
         enabled,
         next_run_at: if enabled { Some(FIRE_AT) } else { None },
         pending_fire_count,
+        last_result: None,
         last_error: None,
         updated_at: 1,
     }
@@ -77,6 +78,7 @@ struct ListState {
     routines: Vec<BotWakeUpRoutine>,
     cancelled: HashSet<String>,
     deleted: Vec<String>,
+    asked: HashSet<String>,
 }
 
 fn list_view(s: &ListState, _: &mut Cx<ListState>) -> El {
@@ -86,10 +88,12 @@ fn list_view(s: &ListState, _: &mut Cx<ListState>) -> El {
         &s.routines,
         NOW,
         &s.cancelled,
+        &s.asked,
         Rc::new(|st: &mut ListState, id: String| {
             st.deleted.push(id.clone());
             st.cancelled.insert(id);
         }),
+        Rc::new(|st: &mut ListState, id: String| assert!(st.asked.insert(id), "asked twice")),
         &p,
         &t,
     ))
@@ -104,6 +108,7 @@ fn the_routines_tab_lists_a_wake_up_with_its_note_and_when_and_cancel_removes_it
             routines: vec![wake_up_routine("wake-1", "Ask whether the flight got rebooked.", true, 0)],
             cancelled: HashSet::new(),
             deleted: Vec::new(),
+            asked: HashSet::new(),
         },
         list_view,
     );
@@ -130,6 +135,7 @@ fn a_wake_up_turned_off_before_it_fired_can_still_be_cancelled_from_the_routines
             ],
             cancelled: HashSet::new(),
             deleted: Vec::new(),
+            asked: HashSet::new(),
         },
         list_view,
     );
@@ -139,6 +145,36 @@ fn a_wake_up_turned_off_before_it_fired_can_still_be_cancelled_from_the_routines
     h.click("wakeup-cancel-wake-off");
     h.settle();
     assert_eq!(h.state().deleted, vec!["wake-off"]);
+}
+
+/// main: failing routines and wake-ups show lastError and Fix with Aiden sends one repair prompt while in flight
+#[test]
+fn only_a_failed_wake_up_offers_fix_with_aiden_and_asks_once() {
+    let named = |id: &str, name: &str| BotWakeUpRoutine { name: name.to_owned(), ..wake_up_routine(id, "", true, 0) };
+    let refused = BotWakeUpRoutine {
+        last_result: Some("error".to_owned()),
+        last_error: Some("The provider refused the model".to_owned()),
+        ..named("wake-refused", "Refused")
+    };
+    // A failure without words of its own still offers the way out.
+    let silent = BotWakeUpRoutine { last_result: Some("error".to_owned()), ..named("wake-silent", "Silent") };
+    let mut h = mount_with(
+        ListState {
+            routines: vec![refused, silent, named("wake-fine", "Fine")],
+            cancelled: HashSet::new(),
+            deleted: Vec::new(),
+            asked: HashSet::new(),
+        },
+        list_view,
+    );
+    assert!(all_text(&h).contains("The provider refused the model"));
+    let fixes: Vec<_> = role_names(&h, "button").into_iter().filter(|name| name.starts_with("Fix ")).collect();
+    assert_eq!(fixes, ["Fix Refused with Aiden", "Fix Silent with Aiden"]);
+    for _ in 0..2 {
+        h.click("routine-fix-wake-refused");
+        h.settle();
+    }
+    assert_eq!(h.state().asked.len(), 1);
 }
 
 struct SwitchState {

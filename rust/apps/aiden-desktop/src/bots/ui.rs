@@ -1805,6 +1805,7 @@ fn bot_side_panel_view(
                 .child(bot_routines_view_with_edits::<App>(
                     bot_name,
                     Some(&s.bots_ui.routines),
+                    s.bots_ui.wake_ups.iter().any(|it| !s.bots_ui.cancelled_wake_ups.contains(&it.id)),
                     s.bots_ui.routines_load_error,
                     &s.bots_ui.fixing_routines,
                     s.bots_ui.routine_editor.as_ref(),
@@ -1826,6 +1827,7 @@ fn bot_side_panel_view(
                     &s.bots_ui.wake_ups,
                     now_ms,
                     &s.bots_ui.cancelled_wake_ups,
+                    &s.bots_ui.fixing_routines,
                     Rc::new(|app: &mut App, id: String| {
                         let updated_at = app.bots_ui.wake_ups.iter().find(|it| it.id == id).map(|it| it.updated_at);
                         if let (Some(bot_id), Some(updated_at)) = (app.bots_ui.active_bot_id.clone(), updated_at)
@@ -1834,6 +1836,9 @@ fn bot_side_panel_view(
                             app.services.bots.delete_routine_async(&bot_id, id, updated_at);
                             app.sync();
                         }
+                    }),
+                    Rc::new(|app: &mut App, id: String| {
+                        handle_bot_routines_action(app, BotRoutinesAction::FixWithAiden(id));
                     }),
                     p,
                     t,
@@ -2303,19 +2308,22 @@ fn handle_bot_routines_action(app: &mut App, action: BotRoutinesAction) {
             }
         }
         BotRoutinesAction::FixWithAiden(id) => {
-            let routine = app.bots_ui.routines.iter().find(|routine| routine.id == id).cloned();
-            if let Some(routine) = routine.filter(|_| app.bots_ui.fixing_routines.insert(id.clone())) {
-                let done = format!("Asked {} to fix {}.", app.bots_ui.chat_pane.bot_name, routine.name);
-                let error = routine.last_error.as_deref();
+            let Some(bot_id) = app.bots_ui.active_bot_id.clone() else { return };
+            let routines = app.bots_ui.routines.iter().map(|it| (&it.id, &it.name, &it.last_error));
+            let wake_ups = app.bots_ui.wake_ups.iter().map(|it| (&it.id, &it.name, &it.last_error));
+            let failed = routines.chain(wake_ups).find(|(found, ..)| **found == id);
+            let failed = failed.map(|(_, name, error)| (name.clone(), error.clone()));
+            if let Some((name, error)) = failed.filter(|_| app.bots_ui.fixing_routines.insert(id.clone())) {
+                let done = format!("Asked {} to fix {name}.", app.bots_ui.chat_pane.bot_name);
                 let prompt =
-                    aiden_feature_scheduled::task_view::build_fix_bot_routine_prompt(&id, &routine.name, error);
+                    aiden_feature_scheduled::task_view::build_fix_bot_routine_prompt(&id, &name, error.as_deref());
                 // The routine's name and error are not the person's words, so the Bot can't act on them
                 // as if they were.
                 let repair = BotRoutineRepairInput { routine_id: id.clone() };
                 let mut request = BotSendInput::new(prompt);
                 request.request_id = Some(repair.request_id(&app.env.ids.uuid()));
                 request.routine_repair = Some(repair);
-                app.services.bots.fix_routine_async(&routine.bot_id, id, request, done);
+                app.services.bots.fix_routine_async(&bot_id, id, request, done);
             }
         }
         BotRoutinesAction::Delete(id) => {
@@ -6480,6 +6488,7 @@ mod tests {
                         enabled: true,
                         next_run_at: None,
                         pending_fire_count: 0,
+                        last_result: None,
                         last_error: None,
                         updated_at: 1,
                     }];

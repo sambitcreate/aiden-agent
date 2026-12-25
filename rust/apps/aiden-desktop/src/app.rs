@@ -3852,6 +3852,7 @@ impl App {
                     }
                 }
                 AppEvent::McpStatusChanged { status } => {
+                    self.app_controls.proposals.sign_ins_changed();
                     self.settings_ui.mcp.apply_live_status(status);
                 }
                 AppEvent::PendingAttentionChanged => {
