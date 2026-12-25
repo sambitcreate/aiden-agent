@@ -1,6 +1,11 @@
-//! Guest driver install scripts, LaunchAgent plist, readiness probe, and suspend/bridge helpers
-//! (`main/services/bot-computers/guest-driver-install.ts` + `guest-driver-readiness.ts`).
+//! Aiden's pinned Linux arm64 `cua-driver` in a Bot computer: copying it into the base, checking it
+//! there, running it as a `systemd --user` service in the desktop session, and the probe that says
+//! it works (`guest-driver-install.ts` and `guest-driver-readiness.ts` in `main/services/bot-computers`).
+//!
+//! Nothing is downloaded in the guest. The service runs only while its "enabled" file exists, so
+//! signing in by hand can stop it without a password.
 
+use aiden_computer_use::binary::CUA_DRIVER_LINUX_ARM64_PIN;
 use aiden_computer_use::contract::{CUA_DRIVER_TOOL_SCHEMA, CUA_DRIVER_VERSION, build_cua_driver_environment};
 use async_trait::async_trait;
 use regex::Regex;
@@ -12,18 +17,16 @@ use crate::bounded_process::CancelToken;
 use crate::ssh::quote_remote_arg;
 use crate::types::{BotComputerError, BotComputerErrorCode, BotComputerGuestCommandResult};
 
-pub const GUEST_DRIVER_LABEL: &str = "com.aiden.bot-computer.cua-driver";
-pub const GUEST_DRIVER_SUPPORT_DIR: &str = "Library/Application Support/Aiden";
-pub const GUEST_DRIVER_BINARY: &str = "Library/Application Support/Aiden/cua-driver/cua-driver";
-pub const GUEST_DRIVER_NOTICE: &str = "Library/Application Support/Aiden/cua-driver/LICENSE.cua-driver.md";
-pub const GUEST_DRIVER_SOCKET: &str = "Library/Application Support/Aiden/cua-driver.sock";
-pub const GUEST_DRIVER_PID_FILE: &str = "Library/Application Support/Aiden/cua-driver.pid";
-pub const GUEST_DRIVER_ENABLED_FILE: &str = "Library/Application Support/Aiden/cua-driver.enabled";
-pub const GUEST_DRIVER_PLIST: &str = "Library/LaunchAgents/com.aiden.bot-computer.cua-driver.plist";
-pub const GUEST_DRIVER_LOG: &str = "Library/Logs/Aiden/cua-driver.log";
+pub const GUEST_DRIVER_SERVICE: &str = "cua-driver.service";
+pub const GUEST_DRIVER_SUPPORT_DIR: &str = ".local/share/aiden";
+pub const GUEST_DRIVER_BINARY: &str = ".local/share/aiden/cua-driver/cua-driver";
+pub const GUEST_DRIVER_NOTICE: &str = ".local/share/aiden/cua-driver/LICENSE.cua-driver.md";
+pub const GUEST_DRIVER_SOCKET: &str = ".local/share/aiden/cua-driver.sock";
+pub const GUEST_DRIVER_PID_FILE: &str = ".local/share/aiden/cua-driver.pid";
+pub const GUEST_DRIVER_ENABLED_FILE: &str = ".local/share/aiden/cua-driver.enabled";
+pub const GUEST_DRIVER_UNIT: &str = ".config/systemd/user/cua-driver.service";
 pub const GUEST_DRIVER_STAGING: &str = ".aiden-cua-driver.partial";
 
-const SUDO: &str = "/usr/bin/sudo -S -p ''";
 const LOCATE_MARKER: &str = "aiden-guest-driver";
 
 /// Guest user home and uid (`GuestDriverLocation`).
@@ -34,12 +37,16 @@ pub struct GuestDriverLocation {
 }
 
 /// Pinned driver metadata (`GuestDriverPin`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GuestDriverPin {
-    pub version: String,
-    pub binary_sha256: String,
-    pub signing_requirement: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuestDriverPin<'a> {
+    pub version: &'a str,
+    pub binary_sha256: &'a str,
 }
+
+pub const LINUX_GUEST_DRIVER_PIN: GuestDriverPin<'static> = GuestDriverPin {
+    version: CUA_DRIVER_LINUX_ARM64_PIN.version,
+    binary_sha256: CUA_DRIVER_LINUX_ARM64_PIN.binary_sha256,
+};
 
 /// Install step identifier (`GuestDriverInstallStep`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,16 +100,27 @@ fn absolute(loc: &GuestDriverLocation, rel: &str) -> String {
     format!("{}/{rel}", loc.home)
 }
 
-fn xml_escape(value: &str) -> String {
-    value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+/// How a guest script reaches the desktop user's own service manager over ssh.
+fn user_bus(uid: &str) -> String {
+    format!(r#"XDG_RUNTIME_DIR="/run/user/{uid}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/{uid}/bus""#)
 }
 
-/// Environment the guest daemon runs with (`guestDriverEnvironment`).
-pub fn guest_driver_environment() -> BTreeMap<String, String> {
+/// The driver's environment (`guestDriverEnvironment`): no telemetry or update checks, and the
+/// desktop session's display, cookie and bus.
+pub fn guest_driver_environment(loc: &GuestDriverLocation) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> =
         build_cua_driver_environment(&std::collections::HashMap::new(), None).into_iter().collect();
     env.remove("CUA_DRIVER_HOST_BUNDLE_ID");
-    env.insert("CUA_DRIVER_RS_PERMISSIONS_GATE".to_owned(), "0".to_owned());
+    env.extend(
+        [
+            ("CUA_DRIVER_RS_PERMISSIONS_GATE", "0".to_owned()),
+            ("DISPLAY", ":0".to_owned()),
+            ("XAUTHORITY", format!("{}/.Xauthority", loc.home)),
+            ("XDG_RUNTIME_DIR", format!("/run/user/{}", loc.uid)),
+            ("DBUS_SESSION_BUS_ADDRESS", format!("unix:path=/run/user/{}/bus", loc.uid)),
+        ]
+        .map(|(key, value)| (key.to_owned(), value)),
+    );
     env
 }
 
@@ -120,74 +138,44 @@ pub fn guest_driver_daemon_arguments(loc: &GuestDriverLocation) -> Vec<String> {
     ]
 }
 
-/// LaunchAgent XML plist (`guestDriverLaunchAgentPlist`).
-pub fn guest_driver_launch_agent_plist(loc: &GuestDriverLocation) -> String {
-    let args = guest_driver_daemon_arguments(loc)
+/// The service that runs the driver with the desktop session (`guestDriverSystemdUnit`).
+pub fn guest_driver_systemd_unit(loc: &GuestDriverLocation) -> String {
+    let environment = [("HOME".to_owned(), loc.home.clone())]
         .into_iter()
-        .map(|v| format!("\t\t<string>{}</string>", xml_escape(&v)))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let env = guest_driver_environment()
-        .into_iter()
-        .map(|(k, v)| format!("\t\t<key>{}</key>\n\t\t<string>{}</string>", xml_escape(&k), xml_escape(&v)))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let log = xml_escape(&absolute(loc, GUEST_DRIVER_LOG));
-    let home = xml_escape(&loc.home);
-    let enabled = xml_escape(&absolute(loc, GUEST_DRIVER_ENABLED_FILE));
-    [
-        r#"<?xml version="1.0" encoding="UTF-8"?>"#.to_owned(),
-        r#"<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">"#
-            .to_owned(),
-        r#"<plist version="1.0">"#.to_owned(),
-        "<dict>".to_owned(),
-        "\t<key>Label</key>".to_owned(),
-        format!("\t<string>{GUEST_DRIVER_LABEL}</string>"),
-        "\t<key>ProgramArguments</key>".to_owned(),
-        "\t<array>".to_owned(),
-        args,
-        "\t</array>".to_owned(),
-        "\t<key>EnvironmentVariables</key>".to_owned(),
-        "\t<dict>".to_owned(),
-        format!("\t\t<key>HOME</key>\n\t\t<string>{home}</string>"),
-        env,
-        "\t</dict>".to_owned(),
-        "\t<key>WorkingDirectory</key>".to_owned(),
-        format!("\t<string>{home}</string>"),
-        "\t<key>LimitLoadToSessionType</key>".to_owned(),
-        "\t<string>Aqua</string>".to_owned(),
-        "\t<key>ProcessType</key>".to_owned(),
-        "\t<string>Interactive</string>".to_owned(),
-        "\t<key>RunAtLoad</key>".to_owned(),
-        "\t<true/>".to_owned(),
-        "\t<key>KeepAlive</key>".to_owned(),
-        "\t<dict>".to_owned(),
-        "\t\t<key>PathState</key>".to_owned(),
-        "\t\t<dict>".to_owned(),
-        format!("\t\t\t<key>{enabled}</key>"),
-        "\t\t\t<true/>".to_owned(),
-        "\t\t</dict>".to_owned(),
-        "\t</dict>".to_owned(),
-        "\t<key>ThrottleInterval</key>".to_owned(),
-        "\t<integer>5</integer>".to_owned(),
-        "\t<key>StandardOutPath</key>".to_owned(),
-        format!("\t<string>{log}</string>"),
-        "\t<key>StandardErrorPath</key>".to_owned(),
-        format!("\t<string>{log}</string>"),
-        "</dict>".to_owned(),
-        "</plist>".to_owned(),
-        String::new(),
-    ]
-    .join("\n")
+        .chain(guest_driver_environment(loc))
+        .map(|(key, value)| {
+            format!("Environment=\"{}\"\n", format!("{key}={value}").replace('\\', r"\\").replace('"', "\\\""))
+        })
+        .collect::<String>();
+    format!(
+        "[Unit]
+Description=Aiden Bot Computer Cua Driver
+After=graphical-session.target
+ConditionPathExists={enabled}
+
+[Service]
+Type=simple
+WorkingDirectory={home}
+{environment}ExecStart={command}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+",
+        enabled = absolute(loc, GUEST_DRIVER_ENABLED_FILE),
+        home = loc.home,
+        command = guest_driver_daemon_arguments(loc).join(" "),
+    )
 }
 
 /// Guest script to locate home and uid (`guestDriverLocateScript`).
 pub fn guest_driver_locate_script() -> String {
     [
         r#"h="$HOME""#.to_owned(),
-        r#"case "$h" in /Users/*) ;; *) exit 65 ;; esac"#.to_owned(),
+        r#"case "$h" in /home/*) ;; *) exit 65 ;; esac"#.to_owned(),
         format!(
-            r#"umask 022 && /bin/mkdir -p "$h/{GUEST_DRIVER_SUPPORT_DIR}/cua-driver" "$h/Library/LaunchAgents" "$h/Library/Logs/Aiden" || exit 66"#
+            r#"umask 022 && /bin/mkdir -p "$h/{GUEST_DRIVER_SUPPORT_DIR}/cua-driver" "$h/.config/systemd/user" || exit 66"#
         ),
         format!(r#"printf '{LOCATE_MARKER} %s %s\n' "$(/usr/bin/id -u)" "$h""#),
     ]
@@ -195,19 +183,21 @@ pub fn guest_driver_locate_script() -> String {
 }
 
 static LOCATE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"^{LOCATE_MARKER} ([0-9]{{1,7}}) (/Users/[A-Za-z0-9._-]{{1,64}})$")).expect("locate regex")
+    Regex::new(&format!(r"^{LOCATE_MARKER} ([0-9]{{1,7}}) (/home/[A-Za-z0-9._-]{{1,64}})$")).expect("locate regex")
 });
 static SHA256_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-f]{64}$").expect("sha256 regex"));
 
 /// Parse output of [`guest_driver_locate_script`] (`parseGuestDriverLocation`).
 pub fn parse_guest_driver_location(stdout: &str) -> Result<GuestDriverLocation, BotComputerError> {
+    let unexpected = || {
+        BotComputerError::new(BotComputerErrorCode::StartFailed, "The base computer reported an unexpected user home.")
+    };
     let line = stdout.lines().find(|l| l.starts_with(&format!("{LOCATE_MARKER} ")));
-    let caps = line.and_then(|l| LOCATE_RE.captures(l)).ok_or_else(|| {
-        BotComputerError::new(BotComputerErrorCode::StartFailed, "The base computer reported an unexpected user home.")
-    })?;
-    let uid: u32 = caps[1].parse().map_err(|_| {
-        BotComputerError::new(BotComputerErrorCode::StartFailed, "The base computer reported an unexpected user home.")
-    })?;
+    let caps = line.and_then(|l| LOCATE_RE.captures(l)).ok_or_else(unexpected)?;
+    let uid: u32 = caps[1].parse().map_err(|_| unexpected())?;
+    if matches!(&caps[2], "/home/." | "/home/..") {
+        return Err(unexpected());
+    }
     Ok(GuestDriverLocation { uid, home: caps[2].to_owned() })
 }
 
@@ -219,38 +209,31 @@ pub fn guest_driver_notice_script() -> String {
     format!(r#"umask 022 && /bin/cat > "$HOME/{GUEST_DRIVER_NOTICE}""#)
 }
 
-pub fn guest_driver_verify_script(pin: &GuestDriverPin) -> Result<String, BotComputerError> {
-    if !SHA256_RE.is_match(&pin.binary_sha256) {
+pub fn guest_driver_verify_script(pin: &GuestDriverPin<'_>) -> Result<String, BotComputerError> {
+    if !SHA256_RE.is_match(pin.binary_sha256) {
         return Err(BotComputerError::new(BotComputerErrorCode::Invalid, "The driver pin is malformed."));
     }
     Ok([
         format!(r#"f="$HOME/{GUEST_DRIVER_STAGING}""#),
         format!(r#"d="$HOME/{GUEST_DRIVER_BINARY}""#),
-        r#"sum=$(/usr/bin/shasum -a 256 "$f" | /usr/bin/awk '{print $1}')"#.to_owned(),
-        format!(r#"[ "$sum" = {} ] || {{ /bin/rm -f "$f"; exit 70; }}"#, quote_remote_arg(&pin.binary_sha256)),
-        format!(
-            r#"/usr/bin/codesign --verify --strict -R={} "$f" >/dev/null 2>&1 || {{ /bin/rm -f "$f"; exit 71; }}"#,
-            quote_remote_arg(&pin.signing_requirement)
-        ),
+        r#"sum=$(/usr/bin/sha256sum "$f" | /usr/bin/awk '{print $1}')"#.to_owned(),
+        format!(r#"[ "$sum" = {} ] || {{ /bin/rm -f "$f"; exit 70; }}"#, quote_remote_arg(pin.binary_sha256)),
         r#"/bin/chmod 755 "$f" && /bin/mv -f "$f" "$d" || exit 72"#.to_owned(),
     ]
     .join("\n"))
 }
 
+/// Takes the unit on stdin, then enables and (re)starts it.
 pub fn guest_driver_agent_script(loc: &GuestDriverLocation) -> String {
-    let plist = absolute(loc, GUEST_DRIVER_PLIST);
+    let bus = user_bus(&loc.uid.to_string());
     [
-        "IFS= read -r pw || exit 64".to_owned(),
-        format!("p={}", quote_remote_arg(&plist)),
-        r#"umask 022 && /bin/cat > "$p.partial" || exit 73"#.to_owned(),
-        r#"/usr/bin/plutil -lint -s "$p.partial" || { /bin/rm -f "$p.partial"; exit 74; }"#.to_owned(),
-        r#"/bin/mv -f "$p.partial" "$p" || exit 74"#.to_owned(),
-        format!(r#"/usr/bin/touch {} || exit 74"#, quote_remote_arg(&absolute(loc, GUEST_DRIVER_ENABLED_FILE))),
-        format!(
-            r#"printf '%s\n' "$pw" | {SUDO} /bin/launchctl bootout gui/{}/{GUEST_DRIVER_LABEL} >/dev/null 2>&1"#,
-            loc.uid
-        ),
-        format!(r#"printf '%s\n' "$pw" | {SUDO} /bin/launchctl bootstrap gui/{} "$p" || exit 75"#, loc.uid),
+        format!("u={}", quote_remote_arg(&absolute(loc, GUEST_DRIVER_UNIT))),
+        r#"umask 022 && /bin/cat > "$u.partial" || exit 73"#.to_owned(),
+        r#"/bin/mv -f "$u.partial" "$u" || exit 74"#.to_owned(),
+        format!("/usr/bin/touch {} || exit 74", quote_remote_arg(&absolute(loc, GUEST_DRIVER_ENABLED_FILE))),
+        format!("{bus} /usr/bin/systemctl --user daemon-reload || exit 75"),
+        format!("{bus} /usr/bin/systemctl --user enable {GUEST_DRIVER_SERVICE} || exit 75"),
+        format!("{bus} /usr/bin/systemctl --user restart {GUEST_DRIVER_SERVICE} || exit 75"),
     ]
     .join("\n")
 }
@@ -266,33 +249,28 @@ pub fn guest_driver_wait_script(loc: &GuestDriverLocation, seconds: u32) -> Stri
 }
 
 pub fn guest_driver_restart_script(loc: &GuestDriverLocation) -> String {
-    [
-        "IFS= read -r pw || exit 64".to_owned(),
-        format!(
-            r#"printf '%s\n' "$pw" | {SUDO} /bin/launchctl kickstart -k gui/{}/{GUEST_DRIVER_LABEL} || exit 75"#,
-            loc.uid
-        ),
-    ]
-    .join("\n")
+    let bus = user_bus(&loc.uid.to_string());
+    format!("{bus} /usr/bin/systemctl --user restart {GUEST_DRIVER_SERVICE} || exit 75")
 }
 
+/// Stops the driver while the person signs in, without a password (`guestDriverSuspendScript`).
 pub fn guest_driver_suspend_script() -> String {
     [
         format!(r#"/bin/rm -f "$HOME/{GUEST_DRIVER_ENABLED_FILE}""#),
         "u=$(/usr/bin/id -u)".to_owned(),
-        r#"for p in $(/usr/bin/pgrep -U "$u"); do"#.to_owned(),
-        r#"  [ "$p" = "$$" ] && continue"#.to_owned(),
-        r#"  if /usr/bin/codesign -d -v "+$p" 2>&1 | /usr/bin/grep -qx "Identifier=cua-driver"; then /bin/kill -KILL "$p" 2>/dev/null; fi"#.to_owned(),
-        "done".to_owned(),
+        format!("{} /usr/bin/systemctl --user stop {GUEST_DRIVER_SERVICE} >/dev/null 2>&1 || true", user_bus("$u")),
+        r#"/usr/bin/pkill -KILL -u "$u" -x cua-driver >/dev/null 2>&1 || true"#.to_owned(),
         format!(r#"/bin/rm -f "$HOME/{GUEST_DRIVER_SOCKET}""#),
         "exit 0".to_owned(),
     ]
     .join("\n")
 }
 
+/// The bridge's side in the guest: starts the driver again if a sign-in stopped it, waits for its
+/// socket, then speaks MCP on stdio (`guestDriverBridgeScript`).
 pub fn guest_driver_bridge_script(loc: &GuestDriverLocation, wait_seconds: u32) -> String {
     let env: Vec<String> =
-        guest_driver_environment().into_iter().map(|(k, v)| format!("{k}={}", quote_remote_arg(&v))).collect();
+        guest_driver_environment(loc).into_iter().map(|(k, v)| format!("{k}={}", quote_remote_arg(&v))).collect();
     let exec_line = [
         "exec /usr/bin/env -i".to_owned(),
         format!("HOME={}", quote_remote_arg(&loc.home)),
@@ -305,6 +283,11 @@ pub fn guest_driver_bridge_script(loc: &GuestDriverLocation, wait_seconds: u32) 
     [
         format!("e={}", quote_remote_arg(&absolute(loc, GUEST_DRIVER_ENABLED_FILE))),
         r#"[ -e "$e" ] || /usr/bin/touch "$e" || exit 68"#.to_owned(),
+        format!(
+            "if [ ! -S {} ]; then {} /usr/bin/systemctl --user start {GUEST_DRIVER_SERVICE} >/dev/null 2>&1 || true; fi",
+            quote_remote_arg(&absolute(loc, GUEST_DRIVER_SOCKET)),
+            user_bus(&loc.uid.to_string())
+        ),
         guest_driver_wait_script(loc, wait_seconds),
         exec_line,
     ]
@@ -325,8 +308,7 @@ pub trait GuestDriverInstallContext: Send + Sync {
     fn notice_path(&self) -> Option<&str> {
         None
     }
-    fn pin(&self) -> &GuestDriverPin;
-    fn password(&self) -> &str;
+    fn pin(&self) -> GuestDriverPin<'_>;
     fn cancel(&self) -> Option<&CancelToken> {
         None
     }
@@ -341,7 +323,6 @@ fn check_install_step(
     }
     let reason = match res.exit_code {
         Some(70) => "the copied helper didn't match Aiden's pinned release".to_owned(),
-        Some(71) => "the copied helper failed its signature check".to_owned(),
         Some(69) => "the helper didn't start".to_owned(),
         _ if res.timed_out => "it timed out".to_owned(),
         other => format!("exit {}", other.map_or_else(|| "null".to_owned(), |c| c.to_string())),
@@ -380,7 +361,7 @@ pub async fn install_guest_driver(
     check_install_step(GuestDriverInstallStep::Copy, &copied)?;
 
     step(GuestDriverInstallStep::Verify)?;
-    let verified = ctx.guest_ssh(&guest_driver_verify_script(ctx.pin())?, None, None, 120_000).await?;
+    let verified = ctx.guest_ssh(&guest_driver_verify_script(&ctx.pin())?, None, None, 120_000).await?;
     check_install_step(GuestDriverInstallStep::Verify, &verified)?;
 
     if let Some(notice) = ctx.notice_path() {
@@ -390,7 +371,7 @@ pub async fn install_guest_driver(
     }
 
     step(GuestDriverInstallStep::Agent)?;
-    let agent_stdin = format!("{}\n{}", ctx.password(), guest_driver_launch_agent_plist(&loc));
+    let agent_stdin = guest_driver_systemd_unit(&loc);
     let agent = ctx.guest_ssh(&guest_driver_agent_script(&loc), Some(&agent_stdin), None, 60_000).await?;
     check_install_step(GuestDriverInstallStep::Agent, &agent)?;
 
@@ -454,6 +435,15 @@ pub async fn guest_driver_permissions_cancel(
 ) -> Result<GuestDriverPermissions, String> {
     let raw = session.call_tool_cancel("check_permissions", serde_json::json!({ "prompt": prompt }), cancel).await?;
     let report = structured(&raw);
+    // On Linux the driver reports whether it can reach the display and the accessibility bus.
+    let reaches = |key: &str| report.and_then(|m| m.get(key)).and_then(Value::as_bool);
+    if reaches("x11").is_some() || reaches("atspi").is_some() {
+        let x11 = reaches("x11") == Some(true);
+        return Ok(GuestDriverPermissions {
+            accessibility: x11 && reaches("atspi") == Some(true),
+            screen_recording: x11,
+        });
+    }
     let accessibility = report.and_then(|m| m.get("accessibility")).and_then(Value::as_bool) == Some(true);
     let sr = report.and_then(|m| m.get("screen_recording")).and_then(Value::as_bool) == Some(true)
         && report.and_then(|m| m.get("screen_recording_capturable")).and_then(Value::as_bool) != Some(false);

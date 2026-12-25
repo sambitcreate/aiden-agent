@@ -1,20 +1,24 @@
-//! IPC handler registry for all 18 `botComputers:*` channels (`main/handlers/bot-computers.ts`).
+//! IPC handler registry for the `botComputers:*` channels (`main/handlers/bot-computers.ts`).
 
 use async_trait::async_trait;
 use regex::Regex;
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use crate::bounded_process::CancelToken;
 use crate::control::BotComputerControlRegistry;
-use crate::host::BotComputerHostService;
+use crate::host::{BotComputerHostService, DeleteComputerOptions, spawn_detached};
 use crate::sessions::BotComputerSessionsRegistry;
 use crate::shared::{
-    BOT_COMPUTERS_CHANGED_CHANNEL, BotComputerPointer, BotComputerRunState, BotComputerStatus, BotComputerViewerGrant,
-    BotComputerViewerRequest, BotComputersSettings, BotComputersSettingsPatch, BotComputersStatus, channels,
+    BOT_COMPUTERS_CHANGED_CHANNEL, BotComputerAssignTarget, BotComputerPointer, BotComputerRunState, BotComputerStatus,
+    BotComputerVmStatus, BotComputersSettings, BotComputersSettingsPatch, BotComputersStatus, channels,
+    parse_bot_computer_assign_target, parse_bot_computer_force, parse_bot_computer_id, parse_bot_computer_name,
     parse_bot_computer_viewer_request, parse_bot_computers_settings_patch,
 };
 use crate::types::{BotComputerError, BotComputerStopReason, BotComputerTakeOverSource};
+use crate::viewer_hub::ViewerGrantHost;
 
 static BOT_ID_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9._:-]{1,160}$").expect("bot id regex"));
 
@@ -54,13 +58,20 @@ pub trait HandlersHostPort: Send + Sync {
     async fn update_settings(&self, patch: BotComputersSettingsPatch)
     -> Result<BotComputersSettings, BotComputerError>;
     async fn give(&self, bot_id: &str) -> Result<BotComputerStatus, BotComputerError>;
-    async fn reset(&self, bot_id: &str) -> Result<BotComputerStatus, BotComputerError>;
+    async fn reset(&self, bot_id: &str, force: bool) -> Result<BotComputerStatus, BotComputerError>;
     async fn delete_for_bot(&self, bot_id: &str) -> Result<(), BotComputerError>;
     async fn stop(&self, bot_id: &str, reason: BotComputerStopReason) -> Result<(), BotComputerError>;
     async fn computer(&self, bot_id: &str) -> Option<BotComputerStatus>;
-    async fn set_up_element_control(&self) -> Result<(), BotComputerError>;
-    fn check_permissions(&self);
-    fn skip_permissions(&self);
+    async fn assign_computer(
+        &self,
+        bot_id: &str,
+        target: BotComputerAssignTarget,
+    ) -> Result<BotComputerStatus, BotComputerError>;
+    async fn create_computer(&self, name: Option<&str>) -> Result<BotComputerVmStatus, BotComputerError>;
+    async fn rename_computer(&self, computer_id: &str, name: &str) -> Result<BotComputerVmStatus, BotComputerError>;
+    async fn delete_computer(&self, computer_id: &str, force: bool) -> Result<(), BotComputerError>;
+    async fn reset_computer(&self, computer_id: &str, force: bool) -> Result<BotComputerVmStatus, BotComputerError>;
+    async fn dismiss_migration_notice(&self) -> Result<(), BotComputerError>;
     fn on_change(&self, listener: Arc<dyn Fn(Option<&str>) + Send + Sync>) -> Box<dyn FnOnce() + Send>;
 }
 
@@ -90,8 +101,8 @@ impl HandlersHostPort for BotComputerHostService {
     async fn give(&self, bot_id: &str) -> Result<BotComputerStatus, BotComputerError> {
         BotComputerHostService::give(self, bot_id).await
     }
-    async fn reset(&self, bot_id: &str) -> Result<BotComputerStatus, BotComputerError> {
-        BotComputerHostService::reset(self, bot_id).await
+    async fn reset(&self, bot_id: &str, force: bool) -> Result<BotComputerStatus, BotComputerError> {
+        BotComputerHostService::reset(self, bot_id, force).await
     }
     async fn delete_for_bot(&self, bot_id: &str) -> Result<(), BotComputerError> {
         BotComputerHostService::delete_for_bot(self, bot_id).await
@@ -102,44 +113,31 @@ impl HandlersHostPort for BotComputerHostService {
     async fn computer(&self, bot_id: &str) -> Option<BotComputerStatus> {
         BotComputerHostService::computer(self, bot_id).await
     }
-    async fn set_up_element_control(&self) -> Result<(), BotComputerError> {
-        BotComputerHostService::set_up_element_control(self).await
+    async fn assign_computer(
+        &self,
+        bot_id: &str,
+        target: BotComputerAssignTarget,
+    ) -> Result<BotComputerStatus, BotComputerError> {
+        BotComputerHostService::assign_computer(self, bot_id, target).await
     }
-    fn check_permissions(&self) {
-        BotComputerHostService::check_permissions(self);
+    async fn create_computer(&self, name: Option<&str>) -> Result<BotComputerVmStatus, BotComputerError> {
+        BotComputerHostService::create_computer(self, name).await
     }
-    fn skip_permissions(&self) {
-        BotComputerHostService::skip_permissions(self);
+    async fn rename_computer(&self, computer_id: &str, name: &str) -> Result<BotComputerVmStatus, BotComputerError> {
+        BotComputerHostService::rename_computer(self, computer_id, name).await
+    }
+    async fn delete_computer(&self, computer_id: &str, force: bool) -> Result<(), BotComputerError> {
+        let options = DeleteComputerOptions { force, creation_token: None };
+        BotComputerHostService::delete_computer(self, computer_id, options).await
+    }
+    async fn reset_computer(&self, computer_id: &str, force: bool) -> Result<BotComputerVmStatus, BotComputerError> {
+        BotComputerHostService::reset_computer(self, computer_id, force).await
+    }
+    async fn dismiss_migration_notice(&self) -> Result<(), BotComputerError> {
+        BotComputerHostService::dismiss_migration_notice(self).await
     }
     fn on_change(&self, listener: Arc<dyn Fn(Option<&str>) + Send + Sync>) -> Box<dyn FnOnce() + Send> {
         Box::new(BotComputerHostService::on_change(self, listener))
-    }
-}
-
-/// Viewer grant port (`Pick<BotComputerViewer, "grant" | "grantBase">`).
-#[async_trait]
-pub trait HandlersViewerPort: Send + Sync {
-    async fn grant(
-        &self,
-        bot_id: &str,
-        start: bool,
-        cancel: Option<crate::bounded_process::CancelToken>,
-    ) -> Result<BotComputerViewerGrant, BotComputerError>;
-    async fn grant_base(&self) -> Result<BotComputerViewerGrant, BotComputerError>;
-}
-
-#[async_trait]
-impl HandlersViewerPort for crate::viewer_main::BotComputerViewer {
-    async fn grant(
-        &self,
-        bot_id: &str,
-        start: bool,
-        cancel: Option<crate::bounded_process::CancelToken>,
-    ) -> Result<BotComputerViewerGrant, BotComputerError> {
-        crate::viewer_main::BotComputerViewer::grant(self, bot_id, start, cancel).await
-    }
-    async fn grant_base(&self) -> Result<BotComputerViewerGrant, BotComputerError> {
-        crate::viewer_main::BotComputerViewer::grant_base(self).await
     }
 }
 
@@ -154,7 +152,7 @@ impl LastPointerPort for BotComputerSessionsRegistry {
     }
 }
 
-/// All 18 `botComputers:*` IPC channel names in deterministic order.
+/// Every `botComputers:*` IPC channel name in deterministic order.
 pub const ALL_BOT_COMPUTER_CHANNELS: &[&str] = &[
     channels::STATUS,
     channels::SET_UP,
@@ -170,10 +168,12 @@ pub const ALL_BOT_COMPUTER_CHANNELS: &[&str] = &[
     channels::TAKE_OVER,
     channels::GIVE_BACK,
     channels::POINTER,
-    channels::SET_UP_ELEMENT_CONTROL,
-    channels::CHECK_PERMISSIONS,
-    channels::SKIP_PERMISSIONS,
-    channels::BASE_VIEWER_GRANT,
+    channels::DISMISS_MIGRATION_NOTICE,
+    channels::ASSIGN_COMPUTER,
+    channels::CREATE_COMPUTER,
+    channels::RENAME_COMPUTER,
+    channels::DELETE_COMPUTER,
+    channels::RESET_COMPUTER,
 ];
 
 /// The status says how setup ended; the log says why, as in TS.
@@ -184,7 +184,7 @@ fn log_failure(what: &str, message: &str) {
 /// Dispatcher implementing `registerBotComputerHandlers`.
 pub struct BotComputerHandlers {
     host: Arc<dyn HandlersHostPort>,
-    viewer: Arc<dyn HandlersViewerPort>,
+    viewer: Arc<dyn ViewerGrantHost>,
     control: BotComputerControlRegistry,
     sessions: Arc<dyn LastPointerPort>,
     bot_exists: Arc<dyn BotExistsLookup>,
@@ -194,7 +194,7 @@ pub struct BotComputerHandlers {
 impl BotComputerHandlers {
     pub fn new(
         host: Arc<dyn HandlersHostPort>,
-        viewer: Arc<dyn HandlersViewerPort>,
+        viewer: Arc<dyn ViewerGrantHost>,
         control: BotComputerControlRegistry,
         sessions: Arc<dyn LastPointerPort>,
         bot_exists: Arc<dyn BotExistsLookup>,
@@ -210,7 +210,7 @@ impl BotComputerHandlers {
             let pending_bg = Arc::clone(&pending);
             let host_call = Arc::clone(&host_bg);
             let bcast = Arc::clone(&broadcaster);
-            crate::host::spawn_detached(async move {
+            spawn_detached(async move {
                 tokio::time::sleep(Duration::from_millis(coalesce_ms)).await;
                 pending_bg.store(false, std::sync::atomic::Ordering::SeqCst);
                 if let Ok(status) = host_call.status().await
@@ -241,8 +241,42 @@ impl BotComputerHandlers {
     }
 
     async fn json_status(&self) -> Result<Value, String> {
-        let status = self.host.status().await.map_err(|e| e.message)?;
-        serde_json::to_value(status).map_err(|e| e.to_string())
+        answer(self.host.status().await)
+    }
+
+    /// Start something long: the answer is how it stands now, and changes are broadcast.
+    async fn start<F>(
+        &self,
+        what: &'static str,
+        work: impl FnOnce(Arc<dyn HandlersHostPort>) -> F,
+    ) -> Result<Value, String>
+    where
+        F: Future<Output = Result<(), BotComputerError>> + Send + 'static,
+    {
+        let work = work(Arc::clone(&self.host));
+        tokio::spawn(async move {
+            if let Err(error) = work.await {
+                log_failure(what, &error.message);
+            }
+        });
+        tokio::task::yield_now().await;
+        self.json_status().await
+    }
+
+    async fn viewer_grant(&self, args: &[Value], sender_gone: Option<&dyn SenderGone>) -> Result<Value, String> {
+        let id = self.known_bot(args.first()).await?;
+        let request = parse_bot_computer_viewer_request(args.get(1))?;
+        // A start the asking window no longer waits for is cancelled, unless another caller still wants it.
+        let token = CancelToken::new();
+        let unsubscribe = sender_gone.map(|sender| {
+            let token = token.clone();
+            sender.on_gone(Arc::new(move || token.cancel()))
+        });
+        let granted = self.viewer.grant(&id, request.start, Some(token)).await;
+        if let Some(unsubscribe) = unsubscribe {
+            unsubscribe();
+        }
+        answer(granted)
     }
 
     /// Invoke one `botComputers:*` IPC channel (`handle`). `sender_gone` is the invoking window.
@@ -252,122 +286,101 @@ impl BotComputerHandlers {
         args: &[Value],
         sender_gone: Option<&dyn SenderGone>,
     ) -> Result<Value, String> {
+        let first = args.first();
+        let second = args.get(1);
         match channel {
             channels::STATUS => self.json_status().await,
             channels::SET_UP => {
-                let host = Arc::clone(&self.host);
-                tokio::spawn(async move {
-                    if let Err(error) = host.set_up().await {
-                        log_failure("Setting up Bot computers did not finish.", &error.message);
-                    }
-                });
-                tokio::task::yield_now().await;
-                self.json_status().await
+                self.start("Setting up Bot computers did not finish.", |host| async move { host.set_up().await }).await
             }
             channels::UPDATE_BASE => {
-                let host = Arc::clone(&self.host);
-                tokio::spawn(async move {
-                    if let Err(error) = host.update_base().await {
-                        log_failure("Updating the base computer did not finish.", &error.message);
-                    }
-                });
-                tokio::task::yield_now().await;
-                self.json_status().await
+                self.start("Updating the base computer did not finish.", |host| async move { host.update_base().await })
+                    .await
             }
             channels::CANCEL_SET_UP => {
                 self.host.cancel_set_up();
                 Ok(Value::Null)
             }
-            channels::SET_UP_ELEMENT_CONTROL => {
-                let host = Arc::clone(&self.host);
-                tokio::spawn(async move {
-                    if let Err(error) = host.set_up_element_control().await {
-                        log_failure("Setting up element control did not finish.", &error.message);
-                    }
-                });
-                tokio::task::yield_now().await;
+            channels::DISMISS_MIGRATION_NOTICE => {
+                self.host.dismiss_migration_notice().await.map_err(|e| e.message)?;
                 self.json_status().await
-            }
-            channels::CHECK_PERMISSIONS => {
-                self.host.check_permissions();
-                Ok(Value::Null)
-            }
-            channels::SKIP_PERMISSIONS => {
-                self.host.skip_permissions();
-                Ok(Value::Null)
-            }
-            channels::BASE_VIEWER_GRANT => {
-                let grant = self.viewer.grant_base().await.map_err(|e| e.message)?;
-                serde_json::to_value(grant).map_err(|e| e.to_string())
             }
             channels::REMOVE_EVERYTHING => {
                 self.host.remove_everything().await.map_err(|e| e.message)?;
                 self.json_status().await
             }
             channels::UPDATE_SETTINGS => {
-                let raw = args.first().cloned().unwrap_or(Value::Null);
-                let patch = parse_bot_computers_settings_patch(&raw)?;
-                let updated = self.host.update_settings(patch).await.map_err(|e| e.message)?;
-                serde_json::to_value(updated).map_err(|e| e.to_string())
+                let limit = self.host.status().await.map_err(|e| e.message)?.requirements.max_running_limit;
+                let patch = parse_bot_computers_settings_patch(first.unwrap_or(&Value::Null), limit)?;
+                answer(self.host.update_settings(patch).await)
             }
             channels::GIVE => {
-                let id = self.known_bot(args.first()).await?;
-                let status = self.host.give(&id).await.map_err(|e| e.message)?;
-                serde_json::to_value(status).map_err(|e| e.to_string())
+                let id = self.known_bot(first).await?;
+                answer(self.host.give(&id).await)
             }
             channels::RESET => {
-                let id = self.known_bot(args.first()).await?;
-                let status = self.host.reset(&id).await.map_err(|e| e.message)?;
-                serde_json::to_value(status).map_err(|e| e.to_string())
+                let force = parse_bot_computer_force("Reset", second)?;
+                let id = self.known_bot(first).await?;
+                answer(self.host.reset(&id, force).await)
             }
-            channels::REMOVE => {
-                let id = parse_bot_id(args.first())?;
-                self.host.delete_for_bot(&id).await.map_err(|e| e.message)?;
-                Ok(Value::Null)
+            // Allowed for a Bot that is already gone: it is the cleanup.
+            channels::REMOVE => answer(self.host.delete_for_bot(&parse_bot_id(first)?).await),
+            channels::STOP => answer(self.host.stop(&parse_bot_id(first)?, BotComputerStopReason::Person).await),
+            channels::ASSIGN_COMPUTER => {
+                let target = parse_bot_computer_assign_target(second.unwrap_or(&Value::Null))?;
+                let id = self.known_bot(first).await?;
+                answer(self.host.assign_computer(&id, target).await)
             }
-            channels::STOP => {
-                let id = parse_bot_id(args.first())?;
-                self.host.stop(&id, BotComputerStopReason::Person).await.map_err(|e| e.message)?;
-                Ok(Value::Null)
+            channels::CREATE_COMPUTER => {
+                let name = first.filter(|name| !name.is_null()).map(|name| computer_name(Some(name))).transpose()?;
+                answer(self.host.create_computer(name.as_deref()).await)
             }
-            channels::VIEWER_GRANT => {
-                let id = self.known_bot(args.first()).await?;
-                let request: BotComputerViewerRequest = parse_bot_computer_viewer_request(args.get(1))?;
-                let token = crate::bounded_process::CancelToken::new();
-                let unsubscribe = sender_gone.map(|sender| {
-                    let token = token.clone();
-                    sender.on_gone(Arc::new(move || token.cancel()))
-                });
-                let result = self.viewer.grant(&id, request.start, Some(token)).await.map_err(|e| e.message);
-                if let Some(unsubscribe) = unsubscribe {
-                    unsubscribe();
-                }
-                let grant = result?;
-                serde_json::to_value(grant).map_err(|e| e.to_string())
+            channels::RENAME_COMPUTER => {
+                let id = computer_id(first)?;
+                answer(self.host.rename_computer(&id, &computer_name(second)?).await)
             }
+            channels::DELETE_COMPUTER => {
+                let id = computer_id(first)?;
+                answer(self.host.delete_computer(&id, parse_bot_computer_force("Delete", second)?).await)
+            }
+            channels::RESET_COMPUTER => {
+                let id = computer_id(first)?;
+                answer(self.host.reset_computer(&id, parse_bot_computer_force("Reset", second)?).await)
+            }
+            channels::VIEWER_GRANT => self.viewer_grant(args, sender_gone).await,
             channels::TAKE_OVER => {
-                let id = self.known_bot(args.first()).await?;
-                let comp = self.computer_of(&id).await?;
-                if comp.state != BotComputerRunState::Running {
+                let id = self.known_bot(first).await?;
+                // Taking over a stopped one would keep the Bot waiting for a Give back the tab doesn't offer.
+                if self.computer_of(&id).await?.state != BotComputerRunState::Running {
                     return Err("This Bot's computer isn't running.".to_owned());
                 }
                 self.control.take_over(&id, BotComputerTakeOverSource::Viewer);
-                serde_json::to_value(self.computer_of(&id).await?).map_err(|e| e.to_string())
+                json(self.computer_of(&id).await?)
             }
             channels::GIVE_BACK => {
-                let id = self.known_bot(args.first()).await?;
-                let _ = self.computer_of(&id).await?;
+                let id = self.known_bot(first).await?;
+                self.computer_of(&id).await?;
                 self.control.give_back(&id);
-                serde_json::to_value(self.computer_of(&id).await?).map_err(|e| e.to_string())
+                json(self.computer_of(&id).await?)
             }
-            channels::POINTER => {
-                let id = parse_bot_id(args.first())?;
-                match self.sessions.last_pointer(&id) {
-                    Some(ptr) => serde_json::to_value(ptr).map_err(|e| e.to_string()),
-                    None => Ok(json!(null)),
-                }
-            }
+            channels::POINTER => json(self.sessions.last_pointer(&parse_bot_id(first)?)),
             other => Err(format!("Unknown Bot computers channel: {other}")),
         }
     }
+}
+
+fn json(value: impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|error| error.to_string())
+}
+
+fn answer(result: Result<impl Serialize, BotComputerError>) -> Result<Value, String> {
+    json(result.map_err(|error| error.message)?)
+}
+
+fn computer_id(value: Option<&Value>) -> Result<String, String> {
+    parse_bot_computer_id(value.and_then(Value::as_str).unwrap_or_default())
+}
+
+fn computer_name(value: Option<&Value>) -> Result<String, String> {
+    parse_bot_computer_name(value.and_then(Value::as_str).unwrap_or_default())
 }

@@ -31,7 +31,7 @@ const BOT_ID: &str = "bot_model";
 const SAVED_MESSAGE: &str = "Routine model saved. Future runs use this choice.";
 const STALE_MUTATION_ID: &str = "0f4e91c2-5b11-4f32-9b19-1c2d3e4f5a6b";
 
-fn invoke_bot(handlers: &Arc<DesktopBotHandlers>, channel: &str, input: Value) -> Result<Value, String> {
+pub(crate) fn invoke_bot(handlers: &Arc<DesktopBotHandlers>, channel: &str, input: Value) -> Result<Value, String> {
     let payload = aiden_json::Value::from(input);
     let handlers = Arc::clone(handlers);
     let channel = channel.to_owned();

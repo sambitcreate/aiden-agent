@@ -10,6 +10,7 @@
 )]
 
 use aiden_bot_computers::control::{BotComputerControlRegistry, ControlRunError};
+use aiden_bot_computers::device_hub_proxy::{DeviceHubProxyOptions, start_device_hub_proxy};
 use aiden_bot_computers::rfb_screen::{BotComputerLiveScreen, LiveFrame, LiveScreenUpdate};
 use aiden_bot_computers::shared::{BOT_COMPUTER_VIEWER_HOST_ID, BOT_COMPUTER_VIEWER_SCROLL_TAG, BotComputerController};
 use aiden_bot_computers::types::BotComputerTakeOverSource;
@@ -20,7 +21,6 @@ use aiden_bot_computers::viewer_hub::{
     BOT_COMPUTER_VIEWER_KEY_HEADER, BotComputerViewerHub, BotComputerViewerHubOptions, ViewerScreenProvider,
     random_viewer_key, start_bot_computer_viewer_hub,
 };
-use aiden_bot_computers::viewer_main::{DeviceHubProxyOptions, start_device_hub_proxy};
 use async_trait::async_trait;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
@@ -397,7 +397,7 @@ async fn with_hub(keep_alive_ms: u64, run: impl AsyncFnOnce(HubHarness)) {
         input_touch_ms: 0,
         ..BotComputerViewerHubOptions::new(
             key.clone(),
-            Arc::new(|vm: &str| if vm == VM { Some(BOT.to_owned()) } else { None }),
+            Arc::new(|vm: &str| if vm == VM { vec![BOT.to_owned()] } else { Vec::new() }),
             screen_provider,
             Arc::new(control.clone()),
             Arc::new(move |bot: &str| touches_for_hub.lock().unwrap().push(bot.to_owned())),
@@ -916,7 +916,7 @@ async fn input_left_over_from_a_computers_last_run_never_ends_the_viewers_of_its
     });
     let hub = start_bot_computer_viewer_hub(BotComputerViewerHubOptions::new(
         key.clone(),
-        Arc::new(|vm: &str| if vm == VM { Some(BOT.to_owned()) } else { None }),
+        Arc::new(|vm: &str| if vm == VM { vec![BOT.to_owned()] } else { Vec::new() }),
         screen_provider,
         Arc::new(control.clone()),
         Arc::new(|_: &str| {}),
@@ -1080,7 +1080,7 @@ async fn the_hubs_port_is_aidens_own_while_it_listens() {
     });
     let hub = start_bot_computer_viewer_hub(BotComputerViewerHubOptions::new(
         key,
-        Arc::new(|_: &str| None),
+        Arc::new(|_: &str| Vec::new()),
         screen_provider,
         Arc::new(BotComputerControlRegistry::new()),
         Arc::new(|_: &str| {}),
