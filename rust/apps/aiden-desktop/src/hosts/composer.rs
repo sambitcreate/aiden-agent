@@ -105,9 +105,7 @@ impl ComposerHost for App {
                 }
                 // A new turn with an empty queue resumes it, as `startGeneration` does.
                 let chat_id = self.composer_chat_id();
-                if queue::queued_count(self, &chat_id) == 0 && queue::paused(self, &chat_id) {
-                    queue::resume(self, &chat_id);
-                }
+                queue::resume_empty(self, &chat_id);
                 Ok(())
             }
             SendMode::Queue => {
@@ -129,9 +127,7 @@ impl ComposerHost for App {
                         self.design_pane.element_chips.clear(&chat_id);
                     }
                     let chat_id = self.composer_chat_id();
-                    if queue::queued_count(self, &chat_id) == 0 && queue::paused(self, &chat_id) {
-                        queue::resume(self, &chat_id);
-                    }
+                    queue::resume_empty(self, &chat_id);
                     return Ok(());
                 }
                 let had_design_chips = attach_design_element_chips(self, &chat_id, &mut draft)?;
@@ -172,8 +168,7 @@ impl ComposerHost for App {
         queue::remove(self, id);
     }
     fn set_busy_mode(&mut self, mode: BusySendMode) {
-        self.turns.busy_mode = mode;
-        self.sync();
+        crate::turns::busy_send::choose(self, mode);
     }
     fn stop(&mut self) {
         if crate::remote_chat::stop(self) {
@@ -325,7 +320,7 @@ impl ComposerHost for App {
             }
             return;
         }
-        if !self.services.extensions.respond_question(&response.prompt_id, &response) {
+        if !crate::turns::late_answers::answer(self, &response) {
             // A phone turn's question shown in the window (`respondQuestionFromHost`).
             let chat_id = self
                 .turns
@@ -340,6 +335,14 @@ impl ComposerHost for App {
         self.turns.pending_questions.retain(|_, p| p.prompt_id != response.prompt_id);
         self.composer.question.submitting = false;
         self.sync();
+    }
+    fn late_answer(&mut self, send: bool) {
+        crate::turns::late_answers::settle_offer(self, send, |app, text| {
+            queue_draft(
+                app,
+                SubmittedDraft { text, attachments: Vec::new(), skill: None, grabbed_elements: Vec::new() },
+            )
+        });
     }
     fn accept_expired_cache_offer(&mut self) {
         App::accept_expired_cache_offer(self);

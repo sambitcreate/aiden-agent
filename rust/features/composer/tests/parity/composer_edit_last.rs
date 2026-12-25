@@ -12,7 +12,7 @@ use aiden_composer_core::mentions::{MentionCandidate, MentionKind};
 use aiden_feature_composer::fake::FakeComposerHost;
 use aiden_feature_composer::{
     COMPOSER_INPUT_KEY, HISTORY_LIST_KEY, HISTORY_REPLY_KEY, WorkspaceEntry, deliver_draft, history_option_key,
-    unwind_blocked_history,
+    settle_history, unwind_blocked_history,
 };
 use aiden_protocol::ChatMessage;
 use aiden_rune_test::Harness;
@@ -455,4 +455,31 @@ fn external_staged_text_and_blocked_state_unwind_transient_history() {
     h.settle();
     assert!(!history_open(&h));
     assert_eq!(h.state().draft(), "");
+}
+
+/// rust-only (the effect on `reconciledHistory` in renderer/components/composer.tsx:1373-1385): the
+/// box follows when the sent messages change under open history, and keeps the keyboard.
+#[test]
+fn open_history_follows_the_messages_of_the_chat() {
+    let mut h = mount_chat(&answered(), false);
+    h.press("ArrowUp");
+    assert_eq!(h.state().draft(), "Make it shorter");
+    h.update(|s, _| {
+        s.history_entries.pop();
+        assert!(settle_history(s));
+        assert!(!settle_history(s), "once is enough");
+    });
+    h.settle();
+    assert_eq!(h.state().draft(), "Plan the release");
+    assert!(history_open(&h) && selected(&h, "Plan the release"));
+
+    h.update(|s, _| {
+        s.history_entries.clear();
+        assert!(settle_history(s));
+    });
+    h.settle();
+    assert!(!history_open(&h));
+    assert_eq!((h.state().draft(), saved_draft(&h).as_str()), ("", ""));
+    h.type_text("Still typing");
+    assert_eq!(h.state().draft(), "Still typing", "the box kept the keyboard");
 }
