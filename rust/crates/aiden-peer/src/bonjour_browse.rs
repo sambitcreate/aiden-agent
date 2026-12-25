@@ -13,6 +13,15 @@ use crate::discovery::{PeerBonjourBrowse, PeerBonjourService};
 /// The fully qualified service type the browse asks for (`{ type: "aiden-agent", protocol: "tcp" }`).
 pub const PEER_BONJOUR_SERVICE_TYPE: &str = "_aiden-agent._tcp.local.";
 
+/// The service type of this process alone, which a loopback-only build (tests) browses and a test
+/// announces under. The system's own responder repeats every service on loopback, so with the
+/// product's type a test would list and probe a real Aiden on this computer, and that Aiden would list
+/// the test's computer.
+pub fn loopback_test_service_type() -> String {
+    // At most 15 characters, as DNS-SD allows; a Linux process id has up to 7.
+    format!("_aiden-t{}._tcp.local.", std::process::id())
+}
+
 /// Which interfaces the private responder listens on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MdnsBrowseInterfaces {
@@ -46,6 +55,15 @@ pub fn peer_bonjour_service(resolved: &ResolvedService) -> PeerBonjourService {
 /// stops the browse and shuts the responder down. Resolved services reach `on_service` from a
 /// background thread, so the UI never waits on the network.
 pub fn create_mdns_peer_bonjour_browse(interfaces: MdnsBrowseInterfaces) -> PeerBonjourBrowse {
+    browse_service_type(interfaces, PEER_BONJOUR_SERVICE_TYPE.to_owned())
+}
+
+/// The browse of a loopback-only build: 127.0.0.1 and [`loopback_test_service_type`] only.
+pub fn create_loopback_test_browse() -> PeerBonjourBrowse {
+    browse_service_type(MdnsBrowseInterfaces::LoopbackOnly, loopback_test_service_type())
+}
+
+fn browse_service_type(interfaces: MdnsBrowseInterfaces, service_type: String) -> PeerBonjourBrowse {
     Arc::new(move |on_service| {
         let daemon = ServiceDaemon::new().map_err(|error| error.to_string())?;
         if interfaces == MdnsBrowseInterfaces::LoopbackOnly {
@@ -58,7 +76,7 @@ pub fn create_mdns_peer_bonjour_browse(interfaces: MdnsBrowseInterfaces) -> Peer
                 return Err(error.to_string());
             }
         }
-        let receiver = match daemon.browse(PEER_BONJOUR_SERVICE_TYPE) {
+        let receiver = match daemon.browse(&service_type) {
             Ok(receiver) => receiver,
             Err(error) => {
                 daemon.shutdown().ok();
@@ -82,8 +100,9 @@ pub fn create_mdns_peer_bonjour_browse(interfaces: MdnsBrowseInterfaces) -> Peer
             daemon.shutdown().ok();
             return Err(error.to_string());
         }
+        let service_type = service_type.clone();
         Ok(Box::new(move || {
-            daemon.stop_browse(PEER_BONJOUR_SERVICE_TYPE).ok();
+            daemon.stop_browse(&service_type).ok();
             daemon.shutdown().ok();
         }))
     })
