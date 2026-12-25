@@ -4,6 +4,7 @@
 
 mod code_check;
 mod rerun;
+mod review_spending;
 mod second_model;
 mod settings;
 mod worktree;

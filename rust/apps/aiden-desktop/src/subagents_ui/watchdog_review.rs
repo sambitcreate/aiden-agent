@@ -15,9 +15,9 @@ use aiden_pi_ai::{
 };
 use aiden_subagent_tools::watchdog::core::EffectiveSubagentWatchdogConfig;
 use aiden_subagent_tools::watchdog::runner::{
-    CheckSpendingRefusalFn, RecordUsageFn, RunSubagentWatchdogCallInput, SubagentWatchdogCallOutcome,
-    SubagentWatchdogController, WatchdogInvokeFn, WatchdogModelCaller, WatchdogModelResponse,
-    run_subagent_watchdog_call,
+    CheckSpendingRefusalFn, LogWatchdogFailureFn, NO_WATCHDOG_MESSAGE, RecordUsageFn, RunSubagentWatchdogCallInput,
+    SubagentWatchdogCallOutcome, SubagentWatchdogController, WatchdogFailureCode, WatchdogInvokeFn,
+    WatchdogModelCaller, WatchdogModelResponse, run_subagent_watchdog_call,
 };
 use aiden_subagents::authority_v2::SubagentAuthorityV2;
 use aiden_subagents::contracts::SubagentTaskRequest;
@@ -153,7 +153,7 @@ fn caller(pi: PiRuntime, now_ms: Arc<dyn Fn() -> i64 + Send + Sync>) -> Watchdog
                 last
             });
             let Some((message, stop)) = reader.await.map_err(|error| error.to_string())? else {
-                return Err("Watchdog did not return an assistant message.".to_owned());
+                return Err(NO_WATCHDOG_MESSAGE.to_owned());
             };
             let text =
                 message.content.iter().filter_map(|c| if let Content::Text(t) = c { Some(&*t.text) } else { None });
@@ -176,32 +176,40 @@ fn caller(pi: PiRuntime, now_ms: Arc<dyn Fn() -> i64 + Send + Sync>) -> Watchdog
 }
 
 /// `logWatchdogFailure`: why a review gave no verdict, in the helper runtime journal.
-fn log_failure(
+fn failure_log(
     runtime: &DesktopSubagentRuntime,
     identity: &SubagentRunIdentity,
     generation_id: &str,
     reviewer: &Reviewer,
-    reason: &str,
-) {
-    let Some(core) = runtime.run_writer() else { return };
-    core.runtime_diagnostics.write_failure(&SubagentRuntimeFailureRecord {
-        diagnostic_id: create_subagent_diagnostic_id(),
-        run_id: Some(identity.run_id.clone()),
-        generation_id: Some(generation_id.to_owned()),
-        child_id: Some(identity.child_id.clone()),
-        provider_id: reviewer.provider_id.clone(),
-        model_id: reviewer.model_id.clone(),
-        failure: "policy".to_owned(),
-        attempts: 1,
-        diagnostics: vec![SubagentProcessDiagnostic {
-            stage: "runtime".to_owned(),
-            code: "unknown".to_owned(),
-            duration_ms: None,
-            exit_code: None,
-            provider_category: None,
-            detail: Some(format!("watchdog: {reason}")),
-        }],
-    });
+) -> Option<LogWatchdogFailureFn> {
+    let writer = runtime.run_writer()?;
+    let (run_id, child_id) = (identity.run_id.clone(), identity.child_id.clone());
+    let (generation_id, reviewer) = (generation_id.to_owned(), reviewer.clone());
+    Some(Arc::new(move |code, detail| {
+        let (failure, code) = match code {
+            WatchdogFailureCode::ProviderFailure => ("provider", "provider_failure"),
+            WatchdogFailureCode::Runtime => ("policy", "unknown"),
+            WatchdogFailureCode::InvalidMessage => ("policy", "invalid_message"),
+        };
+        writer.runtime_diagnostics.write_failure(&SubagentRuntimeFailureRecord {
+            diagnostic_id: create_subagent_diagnostic_id(),
+            run_id: Some(run_id.clone()),
+            generation_id: Some(generation_id.clone()),
+            child_id: Some(child_id.clone()),
+            provider_id: reviewer.provider_id.clone(),
+            model_id: reviewer.model_id.clone(),
+            failure: failure.to_owned(),
+            attempts: 1,
+            diagnostics: vec![SubagentProcessDiagnostic {
+                stage: "runtime".to_owned(),
+                code: code.to_owned(),
+                duration_ms: None,
+                exit_code: None,
+                provider_category: None,
+                detail: Some(format!("watchdog: {detail}")),
+            }],
+        });
+    }))
 }
 
 impl DesktopSupervisorHooks {
@@ -267,7 +275,7 @@ impl DesktopSupervisorHooks {
                     );
                     let (check_spending_refusal, record_spending, record_usage) = accounting(&pi, &chat_id, &model);
                     let clock = Arc::clone(&runtime.subagent_tools);
-                    let outcome = run_subagent_watchdog_call(RunSubagentWatchdogCallInput {
+                    run_subagent_watchdog_call(RunSubagentWatchdogCallInput {
                         provider_id: reviewer.provider_id.clone(),
                         model_id: reviewer.model_id.clone(),
                         thinking_level: Some(reviewer.thinking_level.clone()),
@@ -285,17 +293,12 @@ impl DesktopSupervisorHooks {
                         check_spending_refusal,
                         record_usage,
                         record_spending,
+                        log_failure: failure_log(&runtime, &identity, &generation_id, &reviewer),
                         caller: caller(pi, Arc::new(move || clock.now_ms())),
-                        signal: signal.clone(),
+                        signal,
                         timeout_ms: None,
                     })
-                    .await;
-                    if let SubagentWatchdogCallOutcome::Unavailable { reason } = &outcome
-                        && !signal.is_some_and(|signal| signal.is_cancelled())
-                    {
-                        log_failure(&runtime, &identity, &generation_id, &reviewer, reason);
-                    }
-                    outcome
+                    .await
                 })
             },
         );

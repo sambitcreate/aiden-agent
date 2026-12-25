@@ -1802,6 +1802,7 @@ async fn cli_bundle_enforces_watchdog_md_o_nofollow_toctou_digest_trust_additive
         check_spending_refusal: None,
         record_usage: None,
         record_spending: None,
+        log_failure: None,
         caller: Arc::new(move |req: WatchdogModelRequest, _sig| {
             let st = Arc::clone(&st);
             Box::pin(async move {
