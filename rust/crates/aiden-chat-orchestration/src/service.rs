@@ -155,6 +155,12 @@ pub trait ToolCatalog: Send + Sync {
         context
     }
 
+    /// `enteredCanvasTools`: what this host tells the model on its own. Asked after
+    /// [`ToolCatalog::prepare_turn_context`]. The default tells nothing.
+    fn turn_notes(&self) -> Option<Arc<dyn crate::turn_notes::TurnNotes>> {
+        None
+    }
+
     /// The turn of `chat_id` now starting carries these start options (`StartTurnParams.extra`:
     /// `unattended`, `goalRound`, `workflowResumeGrant`, `excludeToolNames`, ...). Called once
     /// per turn before [`ToolCatalog::tools_for_turn`], so a catalog answers "who does this turn
@@ -1977,6 +1983,7 @@ impl GenerationService {
             before_queued_user,
             input_visible_id: params.visible_message_id.clone(),
             on_journal_error: Some(pi_turn.journal_error_callback()),
+            durable_sections: crate::turn_notes::note_sections(),
             compaction_reserve_tokens: compaction_input_reserve_tokens,
             runtime_identity: Some(PiRuntimeIdentity {
                 run_id: stream_id.clone(),
@@ -2317,6 +2324,12 @@ impl GenerationService {
             }
             if let Some(messages) = framed {
                 harness.agent().set_messages(messages);
+            }
+            let (notes, sent) = (service.0.deps.tools.turn_notes(), harness.agent().state().messages);
+            if let Some(noted) =
+                crate::turn_notes::first_note(notes, &chat_for_lease, journal.as_ref(), sent, now).await
+            {
+                harness.agent().set_messages(noted);
             }
             // `await mcpServersSection.record(mcpSectionJournal)`: the section this turn showed is
             // what a later unattended follow-up shows.
@@ -2738,34 +2751,18 @@ impl AgentHooks for ServiceHooks {
         turn: &aiden_agent_core::CompletedTurn,
         signal: &CancelSignal,
     ) -> Result<Option<aiden_agent_core::TurnUpdate>, AgentError> {
-        let refresher = self.agents_refresher.clone();
-        let catalog = self.service.upgrade().map(|inner| Arc::clone(&inner.deps.tools));
-        let chat_id = self.chat_id.clone();
-        let on_demand = self.on_demand.clone();
-        let next = self.turn_prep.prepare(turn, Some(signal), &mut |context, _| {
-            let refreshed = match &refresher {
-                None => context.clone(),
-                Some(refresher) => {
-                    let mut guard = lock(refresher);
-                    let before_len = context.messages.len();
-                    let updated = guard.apply(context.messages.clone()).map_err(AgentError::new)?;
-                    if updated.len() == before_len {
-                        context.clone()
-                    } else {
-                        aiden_agent_core::AgentContext { messages: updated, tools: context.tools.clone() }
-                    }
-                }
-            };
-            let prepared = match &catalog {
-                Some(catalog) => catalog.prepare_turn_context(&chat_id, refreshed),
-                None => refreshed,
-            };
-            // `onDemandTools.prepare`: what the model loaded or called is declared from this step.
-            Ok(match &on_demand {
-                Some(held) => held.prepare(prepared),
-                None => prepared,
-            })
-        })?;
+        let mut next = crate::turn_notes::with_current_agents_file(self.agents_refresher.as_ref(), &turn.context)?;
+        if let Some(catalog) = self.service.upgrade().map(|inner| Arc::clone(&inner.deps.tools)) {
+            next = catalog.prepare_turn_context(&self.chat_id, next);
+            if let Some(notes) = catalog.turn_notes() {
+                next = notes.next_request(&self.chat_id, next, signal).await;
+            }
+        }
+        // `onDemandTools.prepare`: what the model loaded or called is declared from this step.
+        if let Some(held) = &self.on_demand {
+            next = held.prepare(next);
+        }
+        let next = self.turn_prep.prepare(turn, Some(signal), &mut |_, _| Ok(next.clone()))?;
         Ok(next.map(|context| aiden_agent_core::TurnUpdate {
             context: Some(context),
             ..aiden_agent_core::TurnUpdate::default()

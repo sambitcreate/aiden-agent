@@ -20,6 +20,7 @@ use aiden_chat_orchestration::{ApprovalAsk, ApprovalNeed, ToolCatalog, TurnToolC
 use aiden_chats::ChatStore;
 use aiden_config::PortableConfigStores;
 use aiden_core::Clock;
+use aiden_design_canvas::design_md::turn_wiring::{DesignOfferableChat, design_offerable};
 use aiden_json::{Object, Value};
 use aiden_mcp::assistant::McpWorkspace;
 use aiden_memory::{MemoryChatMessage, MemoryStore, memory_enabled_for_chat};
@@ -47,6 +48,20 @@ pub use computer_use_access::{computer_use_access_need, computer_use_run_mode};
 /// it with a background owner, so it gets no browser or simulator and proposes nothing to remember.
 fn window_attends(chat_id: &str, turn: Option<&TurnToolContext<'_>>) -> bool {
     turn.is_none_or(TurnToolContext::renderer_attended) && crate::schedule_runtime::turn_policy(chat_id).is_none()
+}
+
+/// Whether the turn has `ask_user_question` (`askOffered`) in a workspace chat of this computer.
+fn asks_the_person(turn: &aiden_chat_orchestration::unattended_turn::UnattendedTurn) -> bool {
+    use aiden_extensions::ask_user_question as ask;
+    ask::should_enable_ask_user_question_extension(&ask::AskUserQuestionExtensionScope {
+        usage_source: Some(turn.usage_source.clone().unwrap_or_else(|| "chat".to_owned())),
+        interaction_surface: turn.interaction_surface.clone(),
+        assistant_mode: turn.assistant,
+        bot_bound: turn.bot,
+        renderer_owner: true,
+        remote_owner: false,
+        excluded: turn.excludes("ask_user_question"),
+    })
 }
 
 #[derive(Default)]
@@ -344,6 +359,11 @@ impl ToolCatalog for WorkspaceTools {
             }
             None => context,
         }
+    }
+
+    fn turn_notes(&self) -> Option<Arc<dyn aiden_chat_orchestration::turn_notes::TurnNotes>> {
+        let design = self.design.as_ref().filter(|design| design.design_mode_enabled())?;
+        Some(Arc::new(crate::design::turn_notes::CanvasNotes(Arc::clone(design))))
     }
 
     /// Without a live turn there is no proposal provenance: memory offers `recall_memory` only.
@@ -1072,8 +1092,8 @@ impl WorkspaceTools {
         }
         // A turn that may not have the canvas tools never inherits an earlier turn's held ones.
         if let Some(design) = &self.design {
-            design.hold_canvas_tools(chat_id, None);
             if turn.is_some() {
+                design.canvas_turns.end(chat_id);
                 drop(design.design_md_turns.take(chat_id));
             }
         }
@@ -1106,10 +1126,18 @@ impl WorkspaceTools {
                     view_state: design.open_view_state(chat_id),
                     attended: !audience.windowless(),
                     may_place_frames: !audience.excludes("canvas_place_frame"),
+                    offerable: design_offerable(&DesignOfferableChat {
+                        bot: is_bot,
+                        assistant_mode: is_assistant,
+                        windowless: audience.windowless(),
+                        permission: permission.clone().unwrap_or_default(),
+                        write_file_excluded: audience.excludes("write_file"),
+                    }),
+                    ask_offered: asks_the_person(&audience),
                     on_design_mode_change: self.design_on_mode_change.clone(),
                 };
-                if !design_mode {
-                    design.hold_canvas_tools(chat_id, Some(input.clone()));
+                if turn.is_some() {
+                    design.canvas_turns.begin(design, input.clone());
                 }
                 let design_tools = crate::design::build_design_turn_tools(design, input);
                 let excluded = self.turn_audiences.of(chat_id).excluded_tool_names;

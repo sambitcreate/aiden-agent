@@ -11,6 +11,7 @@ pub mod design_md_turn;
 pub mod export_render;
 pub mod hidden_pages;
 pub mod inspect_app;
+mod inspect_page;
 pub mod ipc;
 mod launch_env;
 pub mod layout;
@@ -18,6 +19,7 @@ pub mod page_broker;
 pub mod page_host;
 pub mod runtime;
 pub mod tools;
+pub(crate) mod turn_notes;
 pub mod window;
 
 pub use ipc::{DesignUiEvent, DesignWakeFn, DesktopDesignCanvasIpc};
@@ -28,9 +30,10 @@ pub use runtime::{
     DesktopDesignRuntime, design_workspace_permission, launch_workspace_permission,
 };
 pub use tools::{
-    DesignModeChangeFn, DesignTurnToolsInput, WrittenRoutesExtension, build_design_turn_tools,
-    design_mode_prompt_section_for_turn, place_turn_artifacts, place_turn_images, place_turn_styles,
+    DesignModeChangeFn, DesignTurnToolsInput, build_design_turn_tools, design_mode_prompt_section_for_turn,
+    place_turn_artifacts, place_turn_images, place_turn_styles,
 };
+pub use turn_notes::written_file_extensions;
 pub use window::{DesignPaneHostEffect, DesktopDesignPane};
 
 #[cfg(test)]
@@ -269,6 +272,8 @@ mod tests {
                 view_state: None,
                 attended: true,
                 may_place_frames: true,
+                offerable: false,
+                ask_offered: false,
                 on_design_mode_change: None,
             },
         );
