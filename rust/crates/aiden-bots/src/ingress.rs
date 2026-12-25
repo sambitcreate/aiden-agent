@@ -98,12 +98,13 @@ const UNATTENDED_WITHHELD: [&str; 7] =
     ["ask_user_question", "routines", "subagent", "hand_off", "sign_in", "browser", "propose_skill"];
 
 /// What a Bot reads about itself: its usage and its rules are not for another sender's turn.
-const SELF_READOUT_TOOL_NAMES: [&str; 2] = ["aiden_usage", "bot_list_rules"];
+pub const SELF_READOUT_TOOL_NAMES: [&str; 2] = ["aiden_usage", "bot_list_rules"];
 
 /// `BROWSER_TOOL_NAMES` (`main/services/browser-tools.ts`).
-const BROWSER_TOOL_NAMES: [&str; 14] = [
+const BROWSER_TOOL_NAMES: [&str; 15] = [
     "browser_status",
     "browser_open",
+    "browser_close",
     "browser_navigate",
     "browser_resize",
     "browser_set_appearance",

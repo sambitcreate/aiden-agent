@@ -1949,7 +1949,7 @@ impl App {
             let (settings, local) = (search_stores.settings.load().ok(), search_stores.local.load().ok());
             tools.web_search_for_turn(settings.as_ref(), local.as_ref()).1
         })));
-        s.subagents.subagent_tools.follow_web_search(&tools, &s.stores);
+        s.subagents.attach_chats(&s.child_chats.links, &tools, &s.stores);
         // NOTE D-remote-d: keep the computer awake while Aiden works (TS `startKeepAwake`), over
         // the host-run, usage-limit, goal, check and check-back services the window already runs.
         let keep_awake = crate::keep_awake::start(self);
@@ -2075,7 +2075,6 @@ impl App {
         s.extensions.set_pi_runtime(pi_runtime.clone());
         s.btw.set_pi_runtime(pi_runtime.clone());
         s.subagents.set_pi_runtime(pi_runtime.clone());
-        s.subagents.attach_started_chats(Arc::clone(&s.child_chats.links));
         s.bots.set_pi_runtime(pi_runtime.clone());
         s.bots.runtime.attach_quit_fence(s.quit.clone());
         s.bots.runtime.attach_host(
@@ -3851,7 +3850,7 @@ impl App {
                     self.external_editors.discovering = false;
                 }
                 AppEvent::AppControlPanelShown { chat_id, panel } => self.app_controls.show(chat_id, panel),
-                AppEvent::WindowTask(task) => task.run(self),
+                AppEvent::WindowTask(task) => self.run_window_task(task, tx),
                 AppEvent::AppControlChanged { control, value } => {
                     self.apply_app_control_change(&control, &value);
                 }
@@ -4445,6 +4444,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         let ev = if tx.window_maximized() { "maximize" } else { "unmaximize" };
         s.sync_window_controls(ev, tx);
     }
+    changed |= crate::kernel_features::apply_full_screen(s);
     let _ = s.shell_cores.app_navigation.tick(&*s.env.clock);
     let now = s.now();
     // `mainWindowState.save`: a size or maximized change is written after its debounce, and a

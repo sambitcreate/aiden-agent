@@ -5,6 +5,7 @@ mod hooks;
 mod keyring;
 mod outside_content;
 mod peer_open_work;
+mod self_readout;
 mod settings_links;
 mod unknown_cost;
 
