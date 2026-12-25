@@ -502,20 +502,24 @@ pub fn workbench_panel<S: 'static>(panel: WorkbenchPanel<S>, look: &WorkbenchLoo
         .role("complementary")
         .label(panel.label)
         .description_static(crate::focus_regions::AREA_HINT)
-        .fill(if inline { p.window_base } else { p.popover })
         .w(if open { layout.width as f32 } else { 0.0 })
         .child(divider)
         .child(el().w(1.0).h_full().fill(p.separator))
         .child(content);
-    surface = if inline {
-        surface.h_full()
-    } else {
-        let sheet = surface
-            .pin(None, Some(FLOATING_TOP), Some(FLOATING_EDGE), Some(FLOATING_EDGE))
-            .radius(RADII.sheet)
-            .clip_rounded(RADII.sheet)
-            .paint_order(55);
-        p.apply_shadows(sheet, p.elevation.dialog)
-    };
+    surface = workbench_surface(surface, inline, p);
     if panel.state == WorkbenchState::Open { surface } else { surface.opacity(0.0).inert().a11y_hidden() }
+}
+
+/// The surface of a panel: the content's full height beside it, or a sheet over it below the top bar.
+pub fn workbench_surface(surface: El, inline: bool, p: &Pal) -> El {
+    if inline {
+        return surface.fill(p.window_base).h_full();
+    }
+    let sheet = surface
+        .fill(p.popover)
+        .pin(None, Some(FLOATING_TOP), Some(FLOATING_EDGE), Some(FLOATING_EDGE))
+        .radius(RADII.sheet)
+        .clip_rounded(RADII.sheet)
+        .paint_order(55);
+    p.apply_shadows(sheet, p.elevation.dialog)
 }

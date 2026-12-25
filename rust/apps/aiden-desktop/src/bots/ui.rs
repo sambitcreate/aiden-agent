@@ -1004,6 +1004,13 @@ impl BotsUiState {
             self.advanced_saved_notice = false;
             self.chat_places_view = None;
             self.advanced.chat_places_summary = bot_chat_places_summary(None);
+            self.chat_pause = default_chat_pause();
+            self.chat_header.paused = false;
+            self.composer_mode_bar_open = false;
+            self.composer_slash_dismissed = None;
+            self.disable_tool_dialog_open = false;
+            self.model_choice = None;
+            self.photo_model_choice = None;
         }
         if self.side_panel.library.state.bot_id != bot_id {
             let saved = crate::ui_state::load_from(&self.user_data);
@@ -1020,6 +1027,7 @@ impl BotsUiState {
             self.browser_tab = default_browser_tab();
             self.health_report = None;
             self.health_status = None;
+            self.health_checking = false;
         }
         self.chat_pane.bot_id = bot_id.to_owned();
         self.chat_header.bot_id = bot_id.to_owned();
@@ -1383,12 +1391,7 @@ fn bot_chat_pane_route_view(s: &App, collapsed_header_inset: Option<f32>) -> El 
     let mut container = row().key("bot-chat-split").w_full().h_full().min_w(0.0).min_h(0.0).child(main_col);
     if s.bots_ui.panel_open {
         let layout = bot_panel_layout(s);
-        let mut panel = super::side_panel::view(s, layout, &p, &t);
-        if !layout.inline {
-            // Too narrow to sit beside the chat: the panel floats over its right side.
-            panel = panel.pin(None, Some(0.0), Some(0.0), Some(0.0)).paint_order(60);
-        }
-        container = container.child(panel);
+        container = container.child(super::side_panel::view(s, layout, &p, &t));
     }
     container
 }
@@ -2417,9 +2420,7 @@ pub(super) fn handle_bot_memory_action(app: &mut App, action: BotMemoryAction) {
             edit_bot_memory(app, &BotMemoryEdit::Clear);
         }
         BotMemoryAction::StageDelete { target, entry } => {
-            // One delete waits to be undone at a time; staging another carries out the first.
-            flush_memory_delete(app);
-            app.bots_ui.memory_page.pending_delete = Some(PendingMemoryDelete { target, entry });
+            super::side_panel::memory::stage_delete(app, PendingMemoryDelete { target, entry });
         }
         BotMemoryAction::UndoDelete => app.bots_ui.memory_page.pending_delete = None,
         BotMemoryAction::OpenEdit { target, entry } => {
@@ -2980,13 +2981,6 @@ fn edit_bot_memory(app: &App, edit: &BotMemoryEdit) {
         BotPanelPart::Memory,
         |bot_id| serde_json::json!({ "botId": bot_id, "edit": edit }),
     );
-}
-
-/// Carries out the staged delete once it can no longer be undone.
-pub(super) fn flush_memory_delete(app: &mut App) {
-    if let Some(edit) = app.bots_ui.memory_page.flush_pending_delete() {
-        edit_bot_memory(app, &edit);
-    }
 }
 
 fn mutate_open_work(app: &mut App, id: &str, change: impl FnOnce(BotOpenWorkItem, String) -> BotOpenWorkMutation) {
@@ -5821,6 +5815,9 @@ mod tests {
         for (tab, expected_key) in tab_expectations {
             h.update(|s, _| {
                 s.bots_ui.panel_tab = (*tab).to_owned();
+                if *tab == "browser" {
+                    super::super::side_panel::open(s, tab);
+                }
                 if *tab == "routines" {
                     s.bots_ui.routine_model_dialog = Some(BotRoutineModelDialogState {
                         routine_name: "Morning check".to_owned(),
@@ -5983,7 +5980,10 @@ mod tests {
         std::fs::write(&secret, "private").expect("outside file");
         std::os::unix::fs::symlink(&secret, home.join("planted.md")).expect("planted link");
         let mut h = Harness::mount(app, |s, cx| route_view(s, cx, "/bots/bot-ui-test"), (1280.0, 2000.0), true);
-        h.update(|s, _| super::super::side_panel::open(s, "files"));
+        h.update(|s, _| {
+            s.navigate(Route::parse("/bots/bot-ui-test"));
+            super::super::side_panel::open(s, "files");
+        });
         wait_until(&mut h, "the note is listed", |h| h.by_role("button", "notes.md").is_some());
         let note = h.by_role("button", "notes.md").expect("the note");
         h.click_node(&note);

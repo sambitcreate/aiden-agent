@@ -4098,7 +4098,8 @@
       "sha256": "49e1c52b5fc70d4d6691057dd680510544f4214f7249428d7528b658b828d8db"
     },
     "rust": [
-      "rust/features/bots-pages/tests/parity/bot_memory_page.rs"
+      "rust/features/bots-pages/tests/parity/bot_memory_page.rs",
+      "rust/apps/aiden-desktop/tests/e2e/bot_side_panel/memory.rs"
     ]
   },
   {

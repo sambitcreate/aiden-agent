@@ -232,6 +232,12 @@ pub(in crate::bots) fn land(app: &mut App, bot_id: &str, read: BotFilesRead) {
     }
 }
 
+/// Moves the keyboard to what the Library opened, closed or went back to.
+pub(super) fn settle_focus(app: &mut App, tx: &mut Tx) {
+    let today = start_of_today(app);
+    settle_library_focus(state(app), today, tx);
+}
+
 /// Keeps the Library level with the panel: `shown` while it is the view on screen.
 pub(super) fn poll(app: &mut App, shown: bool, tx: &mut Tx) -> bool {
     let mut changed = false;
@@ -253,8 +259,8 @@ pub(super) fn poll(app: &mut App, shown: bool, tx: &mut Tx) -> bool {
             changed = true;
         }
         let (now, today) = (app.now(), start_of_today(app));
+        settle_focus(app, tx);
         let state = state(app);
-        settle_library_focus(state, today, tx);
         let said = state.announcement().to_owned();
         if let Some(wait) = state.settle_announcement(now as f64, today) {
             tx.wake_after(Duration::from_millis(wait.max(1.0) as u64));

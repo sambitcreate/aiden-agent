@@ -177,11 +177,30 @@ fn a_bot_without_saved_access_leaves_the_others_working_after_a_relaunch() {
     let service = &app.state().services.bots.runtime.app_service;
     assert!(service.bot_access("bot-half-made").is_err(), "nothing is given back by itself");
     assert!(service.bot_access(&kept).is_ok());
+    let allowed = app.state().services.bots.allowances();
+    assert!(allowed.is_ok(), "what the others are allowed still shows: {allowed:?}");
 
     app.click_starting("button", "Errand Planner");
-    app.wait_until("its chat", |a| a.role("textbox", "Message Errand Planner").is_some());
+    app.wait_until("its chat", |a| {
+        a.role("textbox", "Message Errand Planner").is_some() && a.has_text(E2E_ASSISTANT_RESPONSE)
+    });
     let before = completions(&app);
     app.fill("bcp-composer", "Which errand comes first?");
+    assert_eq!(app.state().bots_ui.chat_pane.draft, "Which errand comes first?");
     app.click_button("Send message");
-    app.wait_until("an answer", |a| completions(a) > before && !a.state().bots_ui.chat_pane.is_running());
+    let answered =
+        app.try_wait_until(10_000, &|a| completions(a) > before && !a.state().bots_ui.chat_pane.is_running());
+    let pane = &app.state().bots_ui.chat_pane;
+    assert!(
+        answered,
+        "no answer: {:?} {:?} {:?} blocked {} toasts {:?} pending {:?} draft {:?} requests {before}->{}",
+        pane.session_state(),
+        pane.live_failed,
+        pane.error,
+        pane.composer_blocked(),
+        pane.toasts,
+        pane.pending_sends,
+        pane.draft,
+        completions(&app),
+    );
 }

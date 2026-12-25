@@ -2,14 +2,14 @@
 # Format: <repo-relative-path> <max_lines>
 rust/apps/aiden-browser-engine/src/engine.rs 2315
 rust/apps/aiden-browser-engine/src/handlers.rs 1741
-rust/apps/aiden-desktop/src/app.rs 5053
+rust/apps/aiden-desktop/src/app.rs 5051
 rust/apps/aiden-desktop/src/bots/bubbles.rs 2049
 rust/apps/aiden-desktop/src/bots/handlers.rs 2145
 rust/apps/aiden-desktop/src/bots/remote.rs 3164
 rust/apps/aiden-desktop/src/bots/routine_events.rs 4829
 rust/apps/aiden-desktop/src/bots/runtime.rs 3094
 rust/apps/aiden-desktop/src/bots/tools.rs 6153
-rust/apps/aiden-desktop/src/bots/ui.rs 8417
+rust/apps/aiden-desktop/src/bots/ui.rs 7670
 rust/apps/aiden-desktop/src/design/ipc.rs 2869
 rust/apps/aiden-desktop/src/design/runtime.rs 3153
 rust/apps/aiden-desktop/src/devices.rs 4930
@@ -28,7 +28,7 @@ rust/apps/aiden-desktop/src/subagent_background_host.rs 2748
 rust/apps/aiden-desktop/src/subagent_supervisor_bridge.rs 2632
 rust/apps/aiden-desktop/src/subagents_ui.rs 3931
 rust/apps/aiden-desktop/src/turns/extensions.rs 1798
-rust/apps/aiden-desktop/src/turns/generation.rs 3037
+rust/apps/aiden-desktop/src/turns/generation.rs 2982
 rust/apps/aiden-desktop/src/turns/mod.rs 3414
 rust/apps/aiden-desktop/src/turns/tools.rs 3113
 rust/apps/aiden-desktop/src/worktree_send.rs 1916
@@ -91,7 +91,7 @@ rust/crates/aiden-bot-runtime/tests/parity/bot_plan_tools.rs 2557
 rust/crates/aiden-bot-runtime/tests/parity/bot_session_service.rs 3100
 rust/crates/aiden-bot-runtime/tests/parity/bot_tool_assembly.rs 8498
 rust/crates/aiden-bot-runtime/tests/parity/live_projection.rs 6754
-rust/crates/aiden-bots/src/application_service.rs 3779
+rust/crates/aiden-bots/src/application_service.rs 3777
 rust/crates/aiden-bots/src/capability/bindings.rs 1895
 rust/crates/aiden-bots/src/capability/store_core.rs 2574
 rust/crates/aiden-bots/src/messages/courier.rs 2473
@@ -99,7 +99,7 @@ rust/crates/aiden-bots/src/peers/service.rs 3595
 rust/crates/aiden-bots/src/plans/plans.rs 1716
 rust/crates/aiden-bots/src/routine_models.rs 2655
 rust/crates/aiden-bots/src/scheduled_routines.rs 3021
-rust/crates/aiden-bots/tests/parity/bot_application_service.rs 4905
+rust/crates/aiden-bots/tests/parity/bot_application_service.rs 4900
 rust/crates/aiden-bots/tests/parity/bot_capability_store.rs 1612
 rust/crates/aiden-bots/tests/parity/bot_delivery_funnel.rs 1590
 rust/crates/aiden-bots/tests/parity/bot_issues_service.rs 1522
@@ -263,9 +263,8 @@ rust/features/bots-pages/src/chat_pane_view.rs 2886
 rust/features/bots-pages/src/remote_bot_chat_view.rs 3900
 rust/features/bots-pages/tests/parity/bot_chat_pane.rs 4324
 rust/features/bots/src/bot_create_flow.rs 1900
-rust/features/bots/src/bot_panel.rs 4630
+rust/features/bots/src/bot_panel.rs 3364
 rust/features/bots/src/bot_sidebar.rs 3198
-rust/features/bots/tests/parity/bot_panel.rs 1938
 rust/features/bots/tests/parity/bot_sidebar.rs 1667
 rust/features/browser/src/panel.rs 1554
 rust/features/composer/src/views/shell.rs 3291

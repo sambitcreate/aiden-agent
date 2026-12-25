@@ -15,6 +15,7 @@ use aiden_e2e::{AppHarness, Options, read_json};
 
 use crate::bot_open_work::snap_if_requested;
 
+mod memory;
 mod rename;
 
 const BOT_ID: &str = "bot-planner";
@@ -27,6 +28,11 @@ fn launch(platform: Platform) -> AppHarness {
     let mut app = AppHarness::launch(Options::default().with_platform(platform));
     app.resize((1280.0, 900.0));
     app.finish_lm_studio_onboarding();
+    create_bot(&app, BOT_ID, "Planner");
+    app
+}
+
+fn create_bot(app: &AppHarness, id: &str, name: &str) {
     app.state()
         .services
         .bots
@@ -34,15 +40,14 @@ fn launch(platform: Platform) -> AppHarness {
         .app_service
         .create_bot(CreateBotApplicationInput {
             audience_id: "desktop:local".to_owned(),
-            bot_id: Some(BOT_ID.to_owned()),
-            bot: BotCreateInput::new("Planner", "Plan trips.").description("Plans meals"),
+            bot_id: Some(id.to_owned()),
+            bot: BotCreateInput::new(name, "Plan trips.").description("Plans meals"),
             access: None,
             grant_full_web_search: false,
             preset_id: None,
             source: Some("e2e".to_owned()),
         })
-        .expect("create Planner");
-    app
+        .expect("create a Bot");
 }
 
 fn open_chat(app: &mut AppHarness) {
@@ -96,11 +101,11 @@ fn open_panel(app: &mut AppHarness) {
 fn open_library(app: &mut AppHarness) {
     open_panel(app);
     app.click_key(LIBRARY);
-    app.wait_until("the file", |a| a.button("groceries.md, lists").is_some());
+    app.wait_until("the file", |a| a.button("groceries.md").is_some());
 }
 
 fn open_file(app: &mut AppHarness) {
-    app.click_button("groceries.md, lists");
+    app.click_button("groceries.md");
     app.wait_until("what is in it", |a| a.h.by_key("library-contents").is_some());
 }
 
@@ -266,9 +271,13 @@ fn memory_in_the_panel_opens_from_activity_and_edits_an_entry() {
     app.press("mod+a");
     app.type_text("Prefers short, friendly answers.");
     app.click_key("bot-memory-edit-save");
-    app.wait_until("the edited entry", |a| a.has_text("Prefers short, friendly answers."));
-    let saved = app.state().services.bots.runtime.memory.view(BOT_ID).unwrap().user.entries;
-    assert_eq!(saved.iter().map(|entry| entry.text.as_str()).collect::<Vec<_>>(), ["Prefers short, friendly answers."]);
+    app.wait_until("the edited entry", |a| {
+        let saved = a.state().services.bots.runtime.memory.view(BOT_ID).unwrap().user.entries;
+        saved.iter().map(|entry| entry.text.as_str()).eq(["Prefers short, friendly answers."])
+    });
+    app.wait_until("it in the view", |a| {
+        a.h.by_key("bot-memory-edit-save").is_none() && a.has_text("Prefers short, friendly answers.")
+    });
 }
 
 /// ts: BotPanelHeader keeps one persistent <header> node across Hero and Sub-view transitions
@@ -303,10 +312,12 @@ fn clicking_search_library_while_viewing_an_open_file_returns_directly_to_search
     app.click_button("Search library");
     app.wait_until("the search box again", |a| a.role("searchbox", "Search library").is_some());
     assert!(app.has_state("button", "Search library", "checked"));
-    assert!(app.button("groceries.md, lists").is_some() && app.button("trip.txt").is_none(), "the words stay");
+    assert!(app.button("groceries.md").is_some() && app.button("trip.txt").is_none(), "the words stay");
     // Escape clears the words, then puts the box away; the panel stays.
+    wait_for_focus(&mut app, "library-search-input");
     app.press("Escape");
     app.wait_until("every file", |a| a.button("trip.txt").is_some());
+    wait_for_focus(&mut app, "library-search-input");
     app.press("Escape");
     app.wait_until("no box", |a| a.role("searchbox", "Search library").is_none());
     assert!(is_open(&app));

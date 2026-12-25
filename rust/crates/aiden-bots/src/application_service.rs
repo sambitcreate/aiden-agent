@@ -1276,21 +1276,25 @@ impl BotApplicationService {
     // Folder recovery & validation
     // -----------------------------------------------------------------------
 
+    /// What the Bot may use; none when nothing is saved for it.
+    fn saved_policy(&self, bot_id: &str) -> Result<Option<AppBotAccessView>, BotApplicationError> {
+        match self.deps.capability_store.get_bot_policy(bot_id) {
+            Err(BotApplicationError::CapabilityUnavailable(msg)) => {
+                let audit = self.deps.capability_store.audit_bot_inventory(&[bot_id.to_owned()])?;
+                if audit.missing_bot_ids.iter().any(|id| id == bot_id) {
+                    return Ok(None);
+                }
+                Err(BotApplicationError::CapabilityUnavailable(msg))
+            }
+            read => read.map(Some),
+        }
+    }
+
     fn folder_root_selected(&self, bot_id: &str, root_id: &str) -> Result<bool, BotApplicationError> {
         if self.deps.bot_store.get(bot_id)?.is_none() {
             return Ok(false);
         }
-        let policy = match self.deps.capability_store.get_bot_policy(bot_id) {
-            Ok(p) => p,
-            Err(BotApplicationError::CapabilityUnavailable(msg)) => {
-                let audit = self.deps.capability_store.audit_bot_inventory(&[bot_id.to_owned()])?;
-                if audit.missing_bot_ids.iter().any(|id| id == bot_id) {
-                    return Ok(false);
-                }
-                return Err(BotApplicationError::CapabilityUnavailable(msg));
-            }
-            Err(e) => return Err(e),
-        };
+        let Some(policy) = self.saved_policy(bot_id)? else { return Ok(false) };
         if policy.access_mode != "custom" {
             return Ok(false);
         }
@@ -3089,13 +3093,9 @@ impl BotApplicationService {
             if bot_id.is_some_and(|b| b != bot.id) || deleting.contains(&bot.id) {
                 continue;
             }
-            let policy = self.deps.capability_store.get_bot_policy(&bot.id)?;
-            if policy.access_mode != "custom" {
-                continue;
-            }
-            let Some(ref custom) = policy.custom else {
-                continue;
-            };
+            // A Bot with nothing saved is allowed nothing, and hides no other Bot's folders.
+            let policy = self.saved_policy(&bot.id)?.filter(|policy| policy.access_mode == "custom");
+            let Some(custom) = policy.and_then(|policy| policy.custom) else { continue };
             let binding = self.deps.capability_store.get_bot_binding(&bot.id)?;
             for scope in binding.iter().flat_map(|b| b.file_scopes.iter()) {
                 if scope.kind != "approved_location" || !custom.file_scope_ids.iter().any(|id| id == &scope.option_id) {

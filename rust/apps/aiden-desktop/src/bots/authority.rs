@@ -463,8 +463,11 @@ impl DesktopBotCatalog {
             load_opaque_selection_key: Some(Arc::new(load_key)),
             load_notice_status: Some(Arc::new(move |audience| notices.notice_status(audience))),
             list_providers: Some(Arc::new(move || {
+                // Providers nobody read yet are not gone: taking them for gone would make every Bot
+                // choose its model again.
                 providers_for_list
-                    .all()
+                    .loaded()
+                    .ok_or_else(|| message("The AI providers have not been read yet."))?
                     .into_iter()
                     .map(|provider| {
                         let mut value = serde_json::to_value(&provider).map_err(message)?;

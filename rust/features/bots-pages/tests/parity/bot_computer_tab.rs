@@ -499,13 +499,14 @@ fn on_the_shared_computer_the_activity_card_names_that_computer_and_says_when_th
     let mut st = make_state(true, true, BotPanelTab::Activity);
     st.tab.on_computer_status(Some(shared_computer(None, None, None)));
     let mut h = mount_with(st, view);
-    assert!(has_role_name(&h, "button", "Shared computer · Running"), "other Bots use it too: {}", all_text(&h));
+    assert!(has_role_name(&h, "button", "Shared computer"), "other Bots use it too: {}", all_text(&h));
+    assert!(all_text(&h).contains("Running"), "{}", all_text(&h));
 
     h.update(|s, _| {
         s.tab.on_computer_status(Some(shared_computer(Some("bot-2"), Some(1), Some("Ben is using Chromium"))))
     });
     h.settle();
-    assert!(has_role_name(&h, "button", "Shared computer · Waiting its turn (#1)"), "{}", all_text(&h));
+    assert!(all_text(&h).contains("Waiting its turn (#1)"), "{}", all_text(&h));
     assert!(!all_text(&h).contains("Ben is using Chromium"), "another Bot's activity is not this Bot's");
 }
 

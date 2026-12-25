@@ -7,13 +7,14 @@
 //! a dialog for in Electron opens here the same way.
 
 mod library;
+pub(crate) mod memory;
 mod overview;
 mod views;
 
 use std::rc::Rc;
 
 use aiden_feature_bots::bot_panel::header::{
-    BACK_KEY, BotPanelHeaderAction, BotPanelHeaderProps, BotPanelHeaderView, BotPanelRename, NAME_KEY,
+    BACK_KEY, BotPanelHeaderAction, BotPanelHeaderProps, BotPanelHeaderView, BotPanelRename, NAME_INPUT_KEY, NAME_KEY,
     bot_panel_header, tab_key,
 };
 use aiden_feature_bots::bot_panel::{
@@ -46,6 +47,8 @@ pub struct BotSidePanel {
     pub library: library::Library,
     pub rename: BotPanelRename,
     overview: overview::Overview,
+    /// When the memory the person deleted can no longer be brought back.
+    memory_delete_due: i64,
     /// The view Back returns to.
     last_primary: Option<BotPanelTab>,
     /// The person opened the panel or a view: the keyboard goes there.
@@ -125,7 +128,7 @@ fn start_of_today(app: &App) -> f64 {
 }
 
 /// Whether the Bot chat on screen is the panel's Bot.
-fn chat_open(app: &App) -> bool {
+pub(crate) fn chat_open(app: &App) -> bool {
     super::chat_sync::open_chat(app).is_some()
 }
 
@@ -174,7 +177,7 @@ pub(super) fn reveal(app: &mut App, id: &str) {
 }
 
 fn show(app: &mut App, id: &str) {
-    ui::flush_memory_delete(app);
+    memory::flush_delete(app);
     let ui = &mut app.bots_ui;
     ui.side_panel.start_computer = false;
     ui.panel_open = true;
@@ -267,7 +270,7 @@ pub(crate) fn toggle(app: &mut App, tx: &mut Tx) {
 /// Closes the panel. The keyboard goes back only when it was inside.
 pub(super) fn close(app: &mut App, tx: &mut Tx) {
     let inside = tx.focus_within(PANEL_KEY);
-    ui::flush_memory_delete(app);
+    memory::flush_delete(app);
     let ui = &mut app.bots_ui;
     ui.panel_open = false;
     ui.browser_tab.panel_open = false;
@@ -323,6 +326,7 @@ pub(super) fn poll(app: &mut App, tx: &mut Tx) -> bool {
         tx.focus_when_shown(focus_key(&id), false);
     }
     changed |= library::poll(app, open && id == "files", tx);
+    changed |= memory::poll(app, chat_open(app), tx);
     save(app);
     changed
 }
@@ -378,11 +382,15 @@ fn header_action(app: &mut App, tx: &mut Tx, action: BotPanelHeaderAction) {
         BotPanelHeaderAction::Close => return close(app, tx),
         BotPanelHeaderAction::Back => back(app, tx),
         BotPanelHeaderAction::SelectTab(tab) => select(app, tab, tx),
-        BotPanelHeaderAction::ToggleLibrarySearch => app.bots_ui.side_panel.library.state.toggle_search(),
+        BotPanelHeaderAction::ToggleLibrarySearch => {
+            app.bots_ui.side_panel.library.state.toggle_search();
+            library::settle_focus(app, tx);
+        }
         BotPanelHeaderAction::StartRename => {
             let saved = &app.bots_ui.advanced;
             let name = if settings { saved.display_name() } else { &app.bots_ui.chat_pane.bot_name }.to_owned();
             app.bots_ui.side_panel.rename.start(&name);
+            tx.focus_when_shown(NAME_INPUT_KEY, false);
         }
         // Settings' Save bar follows the name as it is typed.
         BotPanelHeaderAction::EditName => {
@@ -469,10 +477,12 @@ pub(super) fn view(s: &App, layout: PanelLayout, p: &Pal, t: &Type) -> El {
             access: |app: &mut App| &mut app.bots_ui.side_panel.rename,
             search_pressed: bots.side_panel.library.state.search_pressed(),
             shortcut: (!shown.is_empty()).then_some(shown),
-            trailing_clearance: aiden_shell::look::window_controls_inset(
-                s.window_chrome,
-                s.shell_cores.window.full_screen,
-            ),
+            // Floating, the panel stays clear of the window's own buttons.
+            trailing_clearance: if layout.inline {
+                aiden_shell::look::window_controls_inset(s.window_chrome, s.shell_cores.window.full_screen)
+            } else {
+                0.0
+            },
         },
         Rc::new(header_action),
         p,
@@ -512,25 +522,28 @@ pub(super) fn view(s: &App, layout: PanelLayout, p: &Pal, t: &Type) -> El {
     panel_body = panel_body.child(body);
     let mut resize = aiden_shell::resize::ResizeOptions::new(layout.width, layout.min, layout.max);
     resize.panel = aiden_shell::resize::PanelSide::End;
+    resize.collapsible = true;
     resize.disabled = layout.max <= layout.min;
     let divider = aiden_shell::resize::resize_divider::<App>(
         ui::BOT_PANEL_RESIZE_KEY,
         "Resize Bot panel",
         resize,
         |app: &mut App| &mut app.bots_ui.panel_resize_drag,
-        Rc::new(|app: &mut App, event: aiden_shell::resize::ResizeEvent, _tx: &mut Tx| {
-            ui::apply_bot_panel_resize(app, event);
+        Rc::new(|app: &mut App, event: aiden_shell::resize::ResizeEvent, tx: &mut Tx| match event {
+            aiden_shell::resize::ResizeEvent::ToggleCollapse => close(app, tx),
+            event => ui::apply_bot_panel_resize(app, event),
         }),
-        el().w(4.0).h_full().fill(p.separator),
+        el().w(6.0).h_full(),
     );
-    row()
+    let surface = row()
         .key(PANEL_KEY)
         .role("complementary")
         .label("Bot panel")
         .w(layout.width)
-        .h_full()
         .min_h(0.0)
-        .fill(p.sidebar)
         .child(divider)
-        .child(panel_body)
+        .child(el().w(1.0).h_full().fill(p.separator))
+        .child(panel_body);
+    // Too narrow to sit beside the chat, the panel floats over it (`WorkbenchPanel`).
+    aiden_shell::workbench::workbench_surface(surface, layout.inline, p)
 }

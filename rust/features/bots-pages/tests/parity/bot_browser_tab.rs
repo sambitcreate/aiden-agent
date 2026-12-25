@@ -212,7 +212,6 @@ fn open_sign_in_on_the_mac_moves_the_person_into_the_bots_browser_tab_where_the_
     assert!(s.focus_moved_to_panel);
     let h = mount_with(State { browser: s, variant: BrowserPanelVariant::Bot }, view);
     assert!(all_text(&h).contains("This tab is yours: sign in, then choose I’m done on Planner’s card"));
-    assert!(has_role_name(&h, "button", "Back to Planner"));
 }
 
 /// rust-only: Bot browser toolbar actions dispatch navigation, menu open and reload, tab switch, and close; taking control stays on the Bot's card

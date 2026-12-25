@@ -248,10 +248,12 @@ fn the_bots_page_lists_only_bots_opens_the_latest_one_and_its_panel_shows_a_file
     });
 
     // `environment.toggle` closes and reopens the panel without touching the saved workspace tabs.
+    // It is the Bot panel's here (`tests/e2e/bots-sidebar-panel.spec.ts:150-153`).
     toggle_environment_command(&mut app);
-    assert!(!app.state().environment_ui.tools_open);
+    assert!(app.role("complementary", "Bot panel").is_none());
     toggle_environment_command(&mut app);
-    assert!(app.state().environment_ui.tools_open);
+    assert!(app.role("complementary", "Bot panel").is_some());
+    assert!(app.state().environment_ui.tools_open, "the workspace panel stays as it was");
     assert_eq!(workspace_tabs(&app), open_tabs_before);
 
     // Back to Aiden restores the main page with the workspace panel open and the tabs preserved.

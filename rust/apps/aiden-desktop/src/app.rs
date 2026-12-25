@@ -1333,10 +1333,18 @@ impl App {
         if let Some(chat_id) = self.open_chat_id().map(str::to_owned) {
             self.pause_goal(&chat_id);
         }
-        let bot = self.services.bots.get_bot(bot_id).ok().flatten();
-        self.bots_ui.open_bot(bot.as_ref(), bot_id);
+        self.select_bot(bot_id);
         self.services.bots.watch_bot(bot_id);
         self.navigate(Route::NotFound { pathname: format!("/bots/{bot_id}") });
+    }
+
+    /// Puts `bot_id` on screen. What the person did to the Bot shown before is carried out first.
+    fn select_bot(&mut self, bot_id: &str) {
+        if self.bots_ui.memory_page.bot_id != bot_id {
+            crate::bots::side_panel::memory::flush_delete(self);
+        }
+        let bot = self.services.bots.get_bot(bot_id).ok().flatten();
+        self.bots_ui.open_bot(bot.as_ref(), bot_id);
     }
 
     /// Replace the current route (e.g. `/bots` index redirect) with `/bots/<bot_id>` without
@@ -1345,8 +1353,7 @@ impl App {
         if let Some(chat_id) = self.open_chat_id().map(str::to_owned) {
             self.pause_goal(&chat_id);
         }
-        let bot = self.services.bots.get_bot(bot_id).ok().flatten();
-        self.bots_ui.open_bot(bot.as_ref(), bot_id);
+        self.select_bot(bot_id);
         self.services.bots.watch_bot(bot_id);
         self.replace_route(Route::NotFound { pathname: format!("/bots/{bot_id}") });
     }
@@ -1769,8 +1776,6 @@ impl App {
         }
         app.terminal.restore_height(&app.paths.user_data, app.viewport().1);
         app.reload_settings();
-        crate::hosts::approval_rules::refresh_cache(&mut app);
-        crate::hosts::approval_rules::follow(&app);
         {
             let pref = match app.appearance.linux_title_bar {
                 aiden_theme::LinuxTitleBar::Auto => aiden_shared::window_chrome::LinuxTitleBarPreference::Auto,
@@ -1787,6 +1792,9 @@ impl App {
             ));
         }
         app.reload_providers();
+        // What the Bots are allowed is the first question to the Bots, whose models need the providers.
+        crate::hosts::approval_rules::refresh_cache(&mut app);
+        crate::hosts::approval_rules::follow(&app);
         app.reconcile_mcp_credential_cleanup();
         app.workspace_changes.runtime.chat_application.set(app.chat_application());
         crate::workspaces::prepare_no_workspace_chats(&app);
@@ -3504,8 +3512,7 @@ impl App {
             }
             Some(crate::bots::ui::DesktopBotsRoute::Bot { bot_id }) => {
                 self.bots_ui.bots_home_entered_at_ms = None;
-                let bot = self.services.bots.get_bot(&bot_id).ok().flatten();
-                self.bots_ui.open_bot(bot.as_ref(), &bot_id);
+                self.select_bot(&bot_id);
                 let now = self.now();
                 self.bots_ui.chat_pane.on_mount(now);
                 self.services.bots.watch_bot(&bot_id);

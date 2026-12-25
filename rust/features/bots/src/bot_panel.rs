@@ -2736,19 +2736,18 @@ impl BotFilesState {
         self.prev_search_open = search_open;
         self.prev_search_request = search_request;
         self.search_open = search_open;
-        if (opening || (requested && search_open)) && self.path.is_some() {
-            self.set_path_internal(None, false);
+        if opening || (requested && search_open) {
+            if self.path.is_some() {
+                self.set_path_internal(None, false);
+            }
             self.focus_target = Some(LIBRARY_SEARCH_INPUT_KEY.to_owned());
         } else if !search_open {
             self.search_query_edit = TextEdit::new("");
-        } else if requested && search_open {
-            self.focus_target = Some(LIBRARY_SEARCH_INPUT_KEY.to_owned());
         }
     }
 
     fn sync_search_effect(&mut self) {
-        let search_open = self.search_open;
-        self.sync_search(search_open, self.search_request);
+        self.sync_search(self.search_open, self.search_request);
     }
 
     /// The search box's Escape key: clear the query first, then close search.
@@ -2758,6 +2757,7 @@ impl BotFilesState {
         }
         if !self.query().is_empty() {
             self.search_query_edit = TextEdit::new("");
+            self.focus_target = Some(LIBRARY_SEARCH_INPUT_KEY.to_owned());
         } else {
             self.search_open = false;
             self.focus_target = Some(LIBRARY_SEARCH_BUTTON_KEY.to_owned());
