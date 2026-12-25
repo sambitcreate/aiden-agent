@@ -7,9 +7,9 @@ use std::sync::LazyLock;
 use aiden_json::Value;
 use regex::Regex;
 
+use crate::credential::pairs::mask_credential_pairs;
+use crate::credential::value::{ValueReader, is_masked_line, list_lines_end, skip_marks, starts_setting, starts_word};
 use crate::credential_names::{mask_flag_values, names_ordinary_value, next_credential_assignment};
-use crate::credential_pairs::mask_credential_pairs;
-use crate::credential_value::{ValueReader, is_masked_line, list_lines_end, skip_marks, starts_setting, starts_word};
 use crate::js::is_safe_integer;
 use crate::redaction::{mask_signed_url_query, mask_url_userinfo, redact_bare_credential_tokens, redact_google_tokens};
 

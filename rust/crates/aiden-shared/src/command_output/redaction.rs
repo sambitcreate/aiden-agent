@@ -19,8 +19,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::trim_command_output_tail;
+use crate::credential::value::{ValueReader, is_already_masked, is_only_mask};
 use crate::credential_text::is_putty_sentence;
-use crate::credential_value::{ValueReader, is_already_masked, is_only_mask};
 use crate::redaction::{
     CredentialNames, redact_credential_tokens, redact_cut_secret, redact_registered_secrets, redact_url_credentials,
 };

@@ -5,14 +5,14 @@
 //! no prefix, suffix or spelling hides it, and `maxTokens` or `next_page_token` stay readable. Main
 //! has a list of spellings instead (`.orch/ELECTRON-DEFECTS.md`).
 //!
-//! Where the value of such a name starts and ends is in [`crate::credential_value`].
+//! Where the value of such a name starts and ends is in [`crate::credential::value`].
 
 use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::credential_value::escape_rest;
+use crate::credential::value::escape_rest;
 
 /// `nameSegments`: the lower-case words of a name, split at punctuation and case changes.
 pub fn name_words(name: &str) -> Vec<String> {

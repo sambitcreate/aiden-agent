@@ -14,9 +14,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::credential::value::starts_setting;
 use crate::credential_names::{is_credential_flag, is_credential_name};
 use crate::credential_text::is_putty_sentence;
-use crate::credential_value::starts_setting;
 use crate::redaction::{leaves_credential_open, redact_cut_diagnostic_text, redact_diagnostic_text};
 
 pub const DEFAULT_STDERR_MAX_BUFFER_BYTES: usize = 64 * 1024;

@@ -22,13 +22,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use regex::Regex;
 
-use crate::credential_names::{is_plain_word, mask_flag_values, names_ordinary_value, next_credential_assignment};
-use crate::credential_pairs::mask_credential_pairs;
-use crate::credential_text::mask_multiline_credential_blocks;
-use crate::credential_value::{
+use crate::credential::pairs::mask_credential_pairs;
+use crate::credential::value::{
     LINE_ENDS, MAX_ESCAPE_BYTES, MAX_ESCAPES, ValueReader, bare_value_end, is_already_masked, is_only_mask,
     leaves_string_open, line_end, mask_end, starts_word,
 };
+use crate::credential_names::{is_plain_word, mask_flag_values, names_ordinary_value, next_credential_assignment};
+use crate::credential_text::mask_multiline_credential_blocks;
 use crate::js::{is_js_whitespace, trim};
 
 /// JavaScript's `\s`, as class members. Patterns here write it as `[\s]`.

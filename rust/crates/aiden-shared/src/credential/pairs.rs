@@ -6,10 +6,10 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
+use crate::credential::value::{ValueReader, is_already_masked};
 use crate::credential_names::{
     holds_digit, is_credential_flag, is_credential_name, is_plain_word, is_readable_argument,
 };
-use crate::credential_value::{ValueReader, is_already_masked};
 
 /// One form. Group 1 is the name, and group 2 the value, or nothing where a value of any kind starts.
 /// Where the value comes first, its group is called `value`.
