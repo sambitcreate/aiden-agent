@@ -191,7 +191,7 @@ fn the_files_panel_shows_the_agents_edits_and_new_files_while_it_is_open() {
     let files_btn =
         app.within(&panel.info.path, "button").into_iter().find(|n| n.name() == Some("Files")).expect("Files");
     app.h.click_node(&files_btn);
-    app.pump();
+    app.wait_until("the listing", |a| a.h.by_key("file-row-notes.md").is_some());
 
     let tree = app.role("region", "Workspace files").expect("Workspace files region");
     let notes_btn = app
@@ -230,10 +230,7 @@ fn the_files_panel_shows_the_agents_edits_and_new_files_while_it_is_open() {
     app.wait_until("tool scenario completed", |_| scenario.state().completed);
     assert_eq!(scenario.state().error, None);
     app.wait_until("Files panel updates live", |a| a.state().environment_ui.file_editor.text == "second draft\n");
-    app.wait_until("added.md in the tree without a manual refresh", |a| {
-        let tree = a.role("region", "Workspace files").expect("Workspace files region");
-        a.within(&tree.info.path, "button").iter().any(|n| n.name() == Some("added.md"))
-    });
+    app.wait_until("added.md in the tree without a manual refresh", |a| a.h.by_key("file-row-added.md").is_some());
 }
 
 /// ts: a file the Files panel couldn't open opens once the agent writes it
@@ -251,7 +248,7 @@ fn a_file_the_files_panel_couldnt_open_opens_once_the_agent_writes_it() {
     let files_btn =
         app.within(&panel.info.path, "button").into_iter().find(|n| n.name() == Some("Files")).expect("Files");
     app.h.click_node(&files_btn);
-    app.pump();
+    app.wait_until("the listing", |a| a.h.by_key("file-row-plan.md").is_some());
 
     let tree = app.role("region", "Workspace files").expect("Workspace files region");
     let plan_btn =

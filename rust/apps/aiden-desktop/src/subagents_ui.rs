@@ -1772,6 +1772,9 @@ impl App {
         if !self.subagents_enabled() {
             return;
         }
+        if self.open_chat_id() != Some(chat_id) && self.held_by_open_work() {
+            return;
+        }
         self.subagents_ui.pending_link = Some((chat_id.to_owned(), run_id.to_owned()));
         if self.open_chat_id() == Some(chat_id) {
             self.follow_subagent_link(chat_id);

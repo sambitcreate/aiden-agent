@@ -406,6 +406,7 @@ fn notes_view(s: &Notes, _: &mut Cx<Notes>) -> El {
         state: s.state(),
         preferred_width: s.width.preferred,
         container_width: s.container,
+        floating_above: 0.0,
         bounds: ENVIRONMENT_PANEL_WIDTH_BOUNDS,
         on_resize: Rc::new(|s: &mut Notes, change| {
             if let Some(saved) = s.width.apply(change) {

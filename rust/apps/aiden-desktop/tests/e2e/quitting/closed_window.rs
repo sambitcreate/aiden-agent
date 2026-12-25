@@ -21,7 +21,7 @@ pub(super) fn with_an_unsaved_file() -> AppHarness {
     app.wait_for_reply(aiden_e2e::E2E_ASSISTANT_RESPONSE);
     app.click_key(&tool_button_key(TopBarToolTab::Files));
     app.click_key(FILE_REFRESH_KEY);
-    app.click_button("notes.txt");
+    app.click_key("file-row-notes.txt");
     app.fill(FILE_EDITOR_KEY, "an edit the person gives up\n");
     app.wait_until("the unsaved edit", |a| a.state().environment_ui.file_dirty);
     app
