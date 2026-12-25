@@ -11,9 +11,11 @@
 //! - `subagent-child-runner.ts` 783-800: the project's own language server runs only for an
 //!   implementer with shell access in Full with an acceptance gate.
 
+mod background_cards;
 mod connector_cards;
 mod phone_cards;
 mod started_chat;
+mod web_search;
 mod workflow_stages;
 
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
@@ -198,6 +200,38 @@ fn an_implementers_commands_share_one_grant_for_the_run() {
             assert_eq!(cards[0].0, "Allow for run", "{mode:?}");
         }
     }
+}
+
+/// The one grant covers the command that checks its work too
+/// (`subagent-foreground-persistence-v2.ts:1107-1121`).
+#[test]
+fn an_implementers_grant_covers_its_acceptance_check() {
+    let mut app = launch(Mode::Ask);
+    let marker = "E2E implementer with a check";
+    let commands = vec![call("run_command", aiden_json::json!({ "command": "echo made > made.txt" }))];
+    scenario(&app, marker, commands, "Made it.\nACCEPTANCE: passed");
+    let prompt = "Helper permissions: make it and check it.";
+    scenario(
+        &app,
+        prompt,
+        vec![call(
+            "subagent",
+            aiden_json::json!({
+                "execution": "foreground",
+                "capabilities": shell_only(),
+                "tasks": [{
+                    "role": "implementer", "label": "Make it", "task": marker,
+                    "acceptance": { "mode": "verified", "verify": { "command": "cp made.txt checked.txt", "timeoutMs": 5000 }, "reviewRequired": false }
+                }]
+            }),
+        )],
+        "The lead has its answer.",
+    );
+    app.send_with_button(prompt);
+    let cards = allow_until(&mut app, "The lead has its answer.");
+    assert_eq!(cards.len(), 1, "one card for the run: {cards:?}");
+    assert_eq!(cards[0].0, "Allow for run");
+    assert!(app.workspace_dir().join("checked.txt").exists(), "the check ran");
 }
 
 /// A task of several lines, longer than a row shows, starts and is kept like any other

@@ -42,12 +42,18 @@ use crate::app::{UiEvent, UiSender};
 use crate::turns::Event;
 use crate::turns::extensions::DesktopExtensions;
 
+mod background_cards;
+pub use background_cards::BackgroundCardChange;
+
 const DEFAULT_CHAT_WORKSPACE_ID: &str = "default-chat";
 
 /// What one yes-or-no card of a helper asks.
 pub struct BoolApproval {
     /// The run the card belongs to.
     pub stream_id: String,
+    /// The chat of a helper that works in the background: it goes on when the run ends, and its card
+    /// stays with it. `None` when the run's end also ends the question.
+    pub background_chat: Option<String>,
     /// The helper's tool call.
     pub tool_call_id: String,
     /// The tool.
@@ -58,14 +64,47 @@ pub struct BoolApproval {
     pub details: Option<Value>,
 }
 
+/// Who waits for the answer of an open card.
+struct PendingCard {
+    answer: oneshot::Sender<ApprovalDecision>,
+    stream_id: String,
+    /// A background helper asks: the run's end does not end the question.
+    background: bool,
+}
+
 /// Shared registry of pending ACP permission approval cards so [`crate::app::App::decide`]
 /// answers them with the same desktop approval UI as native tool calls.
 #[derive(Default)]
 pub struct DesktopAcpApprovals {
-    pending: Mutex<HashMap<String, oneshot::Sender<ApprovalDecision>>>,
+    pending: Mutex<HashMap<String, PendingCard>>,
     scopes: Mutex<HashMap<(String, String), GenerationApprovalScope>>,
     /// The paired phones' streams: a card of a phone's own run is asked on that phone too.
     phones: OnceLock<Weak<crate::remote_api::DesktopRemoteMirror>>,
+    background: background_cards::BackgroundCards,
+}
+
+/// An asked card. However the asker stops waiting (an answer, Stop, a deadline that drops it), the
+/// card leaves every screen with it.
+struct OpenCard<'a> {
+    approvals: &'a DesktopAcpApprovals,
+    ui: UiSender,
+    owner: GenerationOwner,
+    stream_id: String,
+    approval_id: String,
+    outcome: ApprovalOutcome,
+}
+
+impl Drop for OpenCard<'_> {
+    fn drop(&mut self) {
+        self.approvals.remove(&self.approval_id);
+        if self.approvals.close_background_card(&self.approval_id, self.outcome) {
+            return;
+        }
+        let approval_id = std::mem::take(&mut self.approval_id);
+        let body = GenerationEventBody::ApprovalWithdrawn { approval_id, outcome: self.outcome };
+        let event = GenerationEvent { owner: self.owner.clone(), stream_id: self.stream_id.clone(), body };
+        self.approvals.publish(&self.ui, event);
+    }
 }
 
 impl DesktopAcpApprovals {
@@ -74,9 +113,13 @@ impl DesktopAcpApprovals {
         drop(self.phones.set(Arc::downgrade(phones)));
     }
 
+    fn phones(&self) -> Option<Arc<crate::remote_api::DesktopRemoteMirror>> {
+        self.phones.get().and_then(Weak::upgrade)
+    }
+
     /// Shows or withdraws a card in the window and, for a phone's own run, on that phone.
     fn publish(&self, ui: &UiSender, event: GenerationEvent) {
-        if let Some(phones) = self.phones.get().and_then(Weak::upgrade) {
+        if let Some(phones) = self.phones() {
             phones.publish_generation(&event);
         }
         ui.send(UiEvent::Turns(Event::Generation(Box::new(event))));
@@ -84,11 +127,8 @@ impl DesktopAcpApprovals {
 
     /// Resolves a pending ACP approval card. Returns `true` if `approval_id` belonged to an ACP turn.
     pub fn resolve(&self, approval_id: &str, decision: ApprovalDecision) -> bool {
-        let sender = self.pending.lock().unwrap_or_else(PoisonError::into_inner).remove(approval_id);
-        match sender {
-            Some(tx) => tx.send(decision).is_ok(),
-            None => false,
-        }
+        let card = self.pending.lock().unwrap_or_else(PoisonError::into_inner).remove(approval_id);
+        card.is_some_and(|card| card.answer.send(decision).is_ok())
     }
 
     /// Sends a real desktop [`ApprovalPrompt`] card for a subagent or ACP action and resolves via
@@ -101,49 +141,66 @@ impl DesktopAcpApprovals {
         card: BoolApproval,
         cancel: CancellationToken,
     ) -> Result<bool, String> {
+        let BoolApproval { stream_id, background_chat, tool_call_id, tool_name, summary, details } = card;
         let approval_id = format!("subagent-approval-{}", ids.uuid());
-        let (tx, rx) = oneshot::channel::<ApprovalDecision>();
-        self.register(approval_id.clone(), tx);
-
-        let BoolApproval { stream_id, tool_call_id, tool_name, summary, details } = card;
-        let prompt = GenerationEvent {
+        let prompt = ApprovalPrompt {
+            approval_id: approval_id.clone(),
+            tool_call_id,
+            tool_name,
+            summary: JsString::from(summary),
+            details,
+            preview: None,
+            reading: None,
+            scopes: Some(vec![ToolApprovalScope::Once]),
+            auto_would_judge: false,
+        };
+        let (answer, answered) = oneshot::channel::<ApprovalDecision>();
+        let background = background_chat.is_some();
+        self.register(approval_id.clone(), PendingCard { answer, stream_id: stream_id.clone(), background });
+        if !background && self.run_ended(&stream_id) {
+            // main: a card asked for a generation that ended fails at once.
+            self.remove(&approval_id);
+            return Ok(false);
+        }
+        let mut open = OpenCard {
+            approvals: self,
+            ui: ui.clone(),
             owner: owner.clone(),
             stream_id: stream_id.clone(),
-            body: GenerationEventBody::Approval(ApprovalPrompt {
-                approval_id: approval_id.clone(),
-                tool_call_id,
-                tool_name,
-                summary: JsString::from(summary),
-                details,
-                preview: None,
-                reading: None,
-                scopes: Some(vec![ToolApprovalScope::Once]),
-                auto_would_judge: false,
-            }),
+            approval_id,
+            outcome: ApprovalOutcome::Cancelled,
         };
-        self.publish(ui, prompt);
-
-        let (allowed, withdrawn_outcome) = tokio::select! {
-            res = rx => match res {
-                Ok(ApprovalDecision::Allow { .. }) => (true, ApprovalOutcome::Allowed),
-                Ok(ApprovalDecision::Deny) => (false, ApprovalOutcome::Denied),
-                Ok(ApprovalDecision::Detached) => (false, ApprovalOutcome::Detached),
-                Err(_) => (false, ApprovalOutcome::Cancelled),
-            },
-            () = cancel.cancelled() => {
-                self.remove(&approval_id);
-                (false, ApprovalOutcome::Cancelled)
+        match background_chat {
+            Some(chat_id) => self.open_background_card(ui, chat_id, prompt),
+            None => {
+                let body = GenerationEventBody::Approval(prompt);
+                self.publish(ui, GenerationEvent { owner: owner.clone(), stream_id, body });
             }
+        }
+
+        let decision = tokio::select! {
+            decision = answered => decision.ok(),
+            () = cancel.cancelled() => None,
         };
-
-        let withdrawn = GenerationEventBody::ApprovalWithdrawn { approval_id, outcome: withdrawn_outcome };
-        self.publish(ui, GenerationEvent { owner: owner.clone(), stream_id, body: withdrawn });
-
-        Ok(allowed)
+        open.outcome = match decision {
+            Some(ApprovalDecision::Allow { .. }) => ApprovalOutcome::Allowed,
+            Some(ApprovalDecision::Deny) => ApprovalOutcome::Denied,
+            Some(ApprovalDecision::Detached) => ApprovalOutcome::Detached,
+            None => ApprovalOutcome::Cancelled,
+        };
+        Ok(open.outcome == ApprovalOutcome::Allowed)
     }
 
-    fn register(&self, approval_id: String, tx: oneshot::Sender<ApprovalDecision>) {
-        self.pending.lock().unwrap_or_else(PoisonError::into_inner).insert(approval_id, tx);
+    /// The run ended: every card asked for it is refused, except those of background helpers.
+    fn release_stream(&self, stream_id: &str) {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|_, card| card.background || card.stream_id != stream_id);
+    }
+
+    fn register(&self, approval_id: String, card: PendingCard) {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner).insert(approval_id, card);
     }
 
     fn remove(&self, approval_id: &str) {
@@ -198,7 +255,8 @@ impl GenerationApprovalPort for DesktopAcpApprovalPort {
     ) -> GenerationToolApprovalOutcome {
         let approval_id = format!("acp-approval-{}", self.ids.uuid());
         let (tx, rx) = oneshot::channel::<ApprovalDecision>();
-        self.approvals.register(approval_id.clone(), tx);
+        let asker = PendingCard { answer: tx, stream_id: prompt.stream_id.clone(), background: false };
+        self.approvals.register(approval_id.clone(), asker);
 
         let scopes = prompt.scopes.map(|list| {
             list.into_iter()
@@ -547,6 +605,7 @@ mod tests {
             &owner,
             BoolApproval {
                 stream_id: "stream-sub-1".to_owned(),
+                background_chat: None,
                 tool_call_id: "tc-2".to_owned(),
                 tool_name: "write_file".to_owned(),
                 summary: "Write src/lib.rs".to_owned(),

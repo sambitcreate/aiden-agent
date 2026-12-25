@@ -11,7 +11,7 @@ use super::{MODES, allow_until, call, launch, scenario};
 const DONE: &str = "The pipeline has settled.";
 
 /// Runs a pipeline of one stage and allows its cards.
-fn run_stage(app: &mut AppHarness, stage: Value, capabilities: Value) -> Vec<(String, String)> {
+pub(super) fn run_stage(app: &mut AppHarness, stage: Value, capabilities: Value) -> Vec<(String, String)> {
     let prompt = "Helper permissions: run the one-stage pipeline.";
     scenario(
         app,
@@ -33,28 +33,29 @@ fn run_stage(app: &mut AppHarness, stage: Value, capabilities: Value) -> Vec<(St
     allow_until(app, DONE)
 }
 
-/// F-E: a stage's `web_search` shows the query and waits, whatever the mode; nothing is sent before.
+/// "Allow for run" on an implementer stage covers the command that checks its work too
+/// (`subagent-foreground-persistence-v2.ts:1107-1121`).
 #[test]
-fn a_stages_web_search_asks_with_the_query_shown() {
-    for mode in MODES {
-        let mut app = launch(mode);
-        let marker = "E2E stage that searches the web";
-        let child = scenario(
-            &app,
-            marker,
-            vec![call("web_search", aiden_json::json!({ "query": "stage query for the web" }))],
-            "Searched as asked.",
-        );
-        let cards = run_stage(
-            &mut app,
-            aiden_json::json!({ "key": "look", "role": "scout", "label": "Look it up", "task": marker }),
-            aiden_json::json!({ "web": true }),
-        );
-        assert_eq!(cards.len(), 1, "{mode:?}: {cards:?}");
-        assert!(cards[0].1.contains("stage query for the web"), "{mode:?}: {}", cards[0].1);
-        let state = child.state();
-        assert!(state.completed && state.error.is_none(), "{mode:?}: {state:?}");
-    }
+fn an_implementer_stages_grant_covers_its_acceptance_check() {
+    let mut app = launch(super::Mode::Ask);
+    let marker = "E2E implementer stage with a check";
+    scenario(
+        &app,
+        marker,
+        vec![call("run_command", aiden_json::json!({ "command": "echo made > made.txt" }))],
+        "Made it.\nACCEPTANCE: passed",
+    );
+    let cards = run_stage(
+        &mut app,
+        aiden_json::json!({
+            "key": "make", "role": "implementer", "label": "Make it", "task": marker,
+            "acceptance": { "mode": "verified", "verify": { "command": "cp made.txt checked.txt", "timeoutMs": 5000 }, "reviewRequired": false }
+        }),
+        aiden_json::json!({ "workspaceRead": true, "workspaceWrite": true, "shell": true }),
+    );
+    assert_eq!(cards.len(), 1, "one card for the run: {cards:?}");
+    assert_eq!(cards[0].0, "Allow for run");
+    assert!(app.workspace_dir().join("checked.txt").exists(), "the check ran");
 }
 
 /// A stage works until it is done (TS `MAX_SUBAGENT_CHILD_TURNS`), not for two model turns.

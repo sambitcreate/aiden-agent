@@ -9,8 +9,8 @@ use aiden_mcp::server::{McpServer, McpTransport};
 use super::{Mode, allow_until, call, launch, scenario};
 use crate::mcp_provider_auth::fake_provider_mcp::FakeProviderMcpServer;
 
-/// An Ask workspace with one connector whose tools `names` change things.
-fn launch_with_connector(names: &[&str]) -> (AppHarness, std::sync::Arc<FakeProviderMcpServer>) {
+/// Adds one connector, "mail", whose tools `names` change things.
+pub(super) fn add_connector(app: &AppHarness, names: &[&str]) -> std::sync::Arc<FakeProviderMcpServer> {
     let schema =
         aiden_json::json!({"type": "object", "properties": {"to": {"type": "string"}, "text": {"type": "string"}}});
     let tools = names
@@ -26,7 +26,6 @@ fn launch_with_connector(names: &[&str]) -> (AppHarness, std::sync::Arc<FakeProv
         enabled: true,
         ..McpServer::default()
     };
-    let app = launch(Mode::Ask);
     app.state()
         .services
         .stores
@@ -42,6 +41,13 @@ fn launch_with_connector(names: &[&str]) -> (AppHarness, std::sync::Arc<FakeProv
             None,
         )
         .expect("save mcpServers");
+    fake
+}
+
+/// An Ask workspace with that connector.
+fn launch_with_connector(names: &[&str]) -> (AppHarness, std::sync::Arc<FakeProviderMcpServer>) {
+    let app = launch(Mode::Ask);
+    let fake = add_connector(&app, names);
     (app, fake)
 }
 
@@ -92,6 +98,17 @@ fn a_repeat_of_a_call_without_an_answer_warns_that_it_may_have_happened() {
     let labels: Vec<&str> = cards.iter().map(|(label, _)| label.as_str()).collect();
     assert_eq!(labels, ["Allow once", "Allow once after unknown outcome"], "{told}");
     assert_eq!(fake.called_tools(), ["silent_send"], "the helper's one outbound call is used up");
+}
+
+/// `isError` is optional in the protocol: a service that leaves it out did what it was asked.
+#[test]
+fn an_answer_without_is_error_is_a_success_and_a_repeat_gives_no_warning() {
+    let (mut app, fake) = launch_with_connector(&["plain_send"]);
+    let (cards, told) = send_twice(&mut app, "plain_send");
+    let labels: Vec<&str> = cards.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(labels, ["Allow once", "Allow once"], "{told}");
+    assert!(told.contains("plain_send answered"), "the helper hears the answer: {told}");
+    assert_eq!(fake.called_tools(), ["plain_send"]);
 }
 
 /// A helper in the background and the chat's own turn that ask at the same time: the second card

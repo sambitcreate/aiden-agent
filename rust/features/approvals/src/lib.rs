@@ -316,6 +316,17 @@ impl ApprovalsState {
         }
     }
 
+    /// The approval is no longer on this computer, and the person was told so: it goes without an
+    /// answered line, and the next one that waits takes the card.
+    pub fn drop_unavailable(&mut self, approval_id: &str) {
+        if self.pending.as_ref().is_none_or(|shown| shown.approval_id != approval_id) {
+            self.drop_waiting(approval_id);
+        } else if !self.show_next() {
+            self.ui.menu_open = false;
+            self.reply.present("");
+        }
+    }
+
     /// Clears any answered status line immediately (e.g. when changing chats).
     pub fn clear_answered(&mut self) {
         self.answered = None;
@@ -502,6 +513,25 @@ mod tests {
         assert_eq!((on_card(&state).as_deref(), state.pending_count), (Some("a4"), 1));
         state.withdraw("a4");
         assert_eq!((on_card(&state), state.answered), (None, Some(ApprovalStatus::Stale)));
+    }
+
+    #[test]
+    fn a_card_that_can_no_longer_be_answered_makes_room_for_the_next() {
+        let on_card = |state: &ApprovalsState| state.pending.as_ref().map(|p| p.approval_id.clone());
+        let mut state = ApprovalsState::default();
+        for id in ["a1", "a2", "a3"] {
+            state.enqueue(PendingApproval::new(id, "run_command", "Run it"));
+        }
+        assert!(state.reply.decide("a1", Decision::Allow, None).is_some());
+        state.drop_unavailable("a1");
+        assert_eq!((on_card(&state).as_deref(), state.pending_count), (Some("a2"), 2));
+        assert!(state.reply.decide("a2", Decision::Allow, None).is_some(), "the next card can be answered");
+
+        // One behind the card goes without touching the card.
+        state.drop_unavailable("a3");
+        assert_eq!((on_card(&state).as_deref(), state.pending_count), (Some("a2"), 1));
+        state.drop_unavailable("a2");
+        assert_eq!((on_card(&state), state.pending_count), (None, 0));
     }
 
     #[test]

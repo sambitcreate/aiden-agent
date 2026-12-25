@@ -546,8 +546,11 @@ async fn post_dispatch_transport_failure_and_timeout_seal_unknown_without_retry(
 #[tokio::test]
 async fn malformed_and_oversized_post_dispatch_responses_become_unknown() {
     let many_parts: Vec<Value> = (0..257).map(|_| json!({ "type": "text", "text": "x" })).collect();
+    // main counts an answer without `isError` here too (subagent-mcp-mutation.test.ts:393,
+    // subagent-mcp-mutation.ts:327-330); by the MCP specification it is a success, see below.
     for response in [
-        json!({ "content": [] }),
+        json!({}),
+        json!({ "isError": null, "content": [] }),
         json!({ "isError": "false", "content": [] }),
         json!({ "isError": false, "content": [{ "type": "text", "text": "x".repeat(256 * 1024) }] }),
         json!({ "isError": false, "content": many_parts }),
@@ -560,6 +563,18 @@ async fn malformed_and_oversized_post_dispatch_responses_become_unknown() {
         assert_eq!(run.raw_calls(), 1);
         assert_eq!(run.last_transition().as_deref(), Some("unknown"));
     }
+}
+
+/// The MCP specification: a missing `isError` means false. main reports "unknown"
+/// (`.orch/ELECTRON-DEFECTS.md`).
+#[tokio::test]
+async fn an_answer_without_is_error_is_a_finished_success() {
+    let run = harness(json!({ "content": [{ "type": "text", "text": "sent" }] }), HarnessOptions::default());
+    run.gate.before_tool_call(tool_context(), None).await;
+    let result = run.gate.execute(exact_call()).await.unwrap();
+    assert!(result.contains("sent"), "{result}");
+    assert_eq!(run.raw_calls(), 1);
+    assert_eq!(run.last_transition().as_deref(), Some("completed"));
 }
 
 /// ts: final fence, refreshed credential redaction, and schema drift fail closed

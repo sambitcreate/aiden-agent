@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use aiden_approvals::gate::GateAccess;
 use aiden_core::FakeClock;
 use aiden_subagents::authority_v2::{
     SubagentAuthorityV2, SubagentCapabilitySetV2, SubagentMcpDestructiveProfileV2, SubagentMcpIdempotencyProfileV2,
@@ -802,6 +803,42 @@ async fn shell_requests_require_v2_rollout_helper_permission_and_approval_withou
     assert!(authority(&prepared).capabilities.shell);
     // TS `typeof prepared.prepareShellApproval === "function"`.
     assert!(prepared.has_shell_approval);
+}
+
+/// An implementer's grant covers its acceptance check too, and ends with the run.
+#[tokio::test]
+async fn an_implementers_shell_grant_ends_when_its_run_completes_or_is_revoked() {
+    for revoke in [false, true] {
+        let mut config = input(SubagentRunStoreSelection::V2, writes());
+        config.shell_enabled = true;
+        config.shell_binary_available = true;
+        config.has_approval_callback = true;
+        let persistence = persistence(config);
+        let implementer = task(SubagentRole::Implementer, "Make it", "Run an approved command.", None);
+        let capabilities = Some(caps(true, false, Some(true), false, None));
+        let request = run(
+            "run-one",
+            "group-one",
+            "child-one",
+            implementer,
+            capabilities,
+            SubagentContextModeV2::Fresh,
+            "e".repeat(64),
+            5_000,
+        );
+        let prepared = persistence.prepare_run(request).await.unwrap();
+        let owner = authority(&prepared);
+        let grant = persistence.implementer_shell_grant("run-one", "ask").unwrap();
+        assert!(grant.ensure_sync(&owner, GateAccess::Ask, || Ok(true)));
+        let shared = persistence.shell_grant_for("run-one").unwrap();
+        assert!(shared.valid(&owner, GateAccess::Ask));
+        if revoke {
+            persistence.revoke_run("run-one");
+        } else {
+            persistence.complete_run("run-one", None).await;
+        }
+        assert!(!shared.valid(&owner, GateAccess::Ask));
+    }
 }
 
 /// ts: control snapshots reuse immutable authority and settle canonical persistence before acknowledgement

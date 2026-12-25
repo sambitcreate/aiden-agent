@@ -15,7 +15,7 @@ use aiden_subagent_tools::file_mutation::workspace_write::{
 };
 use aiden_subagent_tools::mcp::mutation::SubagentMcpMutationJournalV2;
 use aiden_subagent_tools::shell::acceptance_verify::{
-    SubagentAcceptanceHostShellDependencies, SubagentAcceptanceHostShellVerifier,
+    ShellRunGrantFn, SubagentAcceptanceHostShellDependencies, SubagentAcceptanceHostShellVerifier,
 };
 use aiden_subagent_tools::shell::broker::{RunShellFn, ShellApprovalDetails};
 use aiden_subagent_tools::shell::runner_io::{SubagentShellOutcome, SubagentShellResult};
@@ -201,7 +201,8 @@ fn make_host_shell(
             requests.lock().unwrap().push((descriptor.tool_name.clone(), command));
             Box::pin(async move { Ok(approve_shell) })
         }),
-        pre_granted_shell_run_grant: pre_granted,
+        pre_granted_shell_run_grant: pre_granted
+            .map(|grant| -> ShellRunGrantFn { Arc::new(move || Some(Arc::clone(&grant))) }),
         run_shell: Some(run_shell),
         binary: None,
         registry: None,

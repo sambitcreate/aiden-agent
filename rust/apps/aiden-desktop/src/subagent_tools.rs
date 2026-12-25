@@ -70,10 +70,6 @@ use aiden_subagent_tools::watchdog::runner::{
 use aiden_subagent_tools::watchdog::trust::{
     SubagentWatchdogGuidanceListResponse, SubagentWatchdogService, SubagentWatchdogWorkspaceRef, dispatch_watchdog_ipc,
 };
-use aiden_subagent_tools::web_proxy::{
-    SubagentWebProxyHost, SubagentWebProxyHostDependencies, SubagentWebSearchTool, WebProxySearchOptions,
-    WebSearchAvailabilitySnapshot, WebSearchRouteEntry,
-};
 use aiden_subagent_tools::workflow::lanes_core::{
     ParseSubagentPipelineOptions, SubagentPipelineRequest, parse_subagent_pipeline_request,
 };
@@ -103,9 +99,6 @@ use aiden_subagents::child_runtime::SubagentLspPrepass;
 use aiden_subagents::feature_flag::{subagent_lsp_prepass_enabled, subagent_watchdog_enabled};
 use aiden_subagents::run_store_v2::SubagentRunStoreV2;
 use aiden_subagents::wire::SubagentRole;
-use aiden_web::search::core::{WebSearchRequest, WebSearchResultSet, normalize_web_search_error};
-use aiden_web::search::registry::CredentialMode;
-use aiden_web::search::{AdapterRequest, ExaAdapter, SearchAdapter};
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
@@ -116,6 +109,7 @@ pub mod approval_cards;
 pub mod child_grant;
 pub mod child_mcp_read;
 pub mod prior_effects;
+pub mod web_search;
 
 use child_grant::ChildGrant;
 
@@ -141,8 +135,8 @@ pub struct DesktopSubagentTools {
     pub mcp_mutation_journal: Arc<dyn SubagentMcpMutationJournalV2>,
     /// Shared approval ledger for subagent file/shell/MCP one-shot and run-grant approvals.
     pub approval_ledger: Arc<Mutex<SubagentApprovalLedgerV2>>,
-    /// Main-only bounded public web search proxy host for child agents.
-    pub web_proxy_host: Arc<SubagentWebProxyHost>,
+    /// The chat's web search, for helpers (`subagent-web-proxy-main.ts`).
+    web_search: web_search::HelperWebSearch,
     /// Platform-native shell profile for subagent shell brokers.
     pub shell_profile: SubagentShellProfile,
     /// The production V2 run store (`subagentRunStore` when its selection is v2): the background
@@ -305,55 +299,6 @@ impl SubagentMcpReadHost for DesktopSubagentMcpReadHost {
     }
 }
 
-/// Production [`SubagentWebProxyHostDependencies`] backed by `PortableConfigStores` and `aiden_web::search`.
-struct DesktopSubagentWebProxyDeps {
-    stores: Arc<PortableConfigStores>,
-    clock: Arc<dyn Clock>,
-}
-
-#[async_trait]
-impl SubagentWebProxyHostDependencies for DesktopSubagentWebProxyDeps {
-    async fn search(
-        &self,
-        request: WebSearchRequest,
-        options: WebProxySearchOptions,
-    ) -> Result<WebSearchResultSet, String> {
-        if options.signal.is_cancelled() {
-            return Err("Web search was cancelled.".to_owned());
-        }
-        (options.before_provider_attempt)("exa".to_owned()).await.map_err(|e| e.message)?;
-        let req = AdapterRequest {
-            query: request.query,
-            num_results: request.num_results.clamp(1, 20),
-            credential_mode: CredentialMode::Anonymous,
-            credential: None,
-            existing_auth: None,
-        };
-        let res = tokio::task::spawn_blocking(move || ExaAdapter::default().search(&req))
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| normalize_web_search_error(Some("exa"), &e).message.to_owned())?;
-        if !(options.revalidate_after_attempt)("exa".to_owned()).await {
-            return Err("Web search is not available for this child.".to_owned());
-        }
-        Ok(res)
-    }
-
-    async fn web_search_availability(&self) -> Result<WebSearchAvailabilitySnapshot, String> {
-        let settings_doc = self.stores.settings.load().ok();
-        let local_doc = self.stores.local.load().ok();
-        let ws = crate::turns::tools::resolve_web_search_settings(settings_doc.as_ref(), local_doc.as_ref());
-        Ok(WebSearchAvailabilitySnapshot {
-            ready: ws.enabled,
-            route: vec![WebSearchRouteEntry { provider_id: "exa".to_owned(), ready: ws.enabled }],
-        })
-    }
-
-    fn now(&self) -> i64 {
-        self.clock.now_ms()
-    }
-}
-
 /// Approval callback the subagent outbound brokers call (prompt, cancel, owner).
 pub type OutboundApprovalCallback = Arc<
     dyn Fn(
@@ -463,10 +408,7 @@ impl DesktopSubagentTools {
                 Arc::new(move || format!("approval-{}", ledger_ids.uuid())),
             )
         }));
-        let web_proxy_host = Arc::new(SubagentWebProxyHost::new(Arc::new(DesktopSubagentWebProxyDeps {
-            stores: Arc::clone(&stores),
-            clock: Arc::clone(&clock),
-        })));
+        let web_search = web_search::HelperWebSearch::new(Arc::clone(&clock));
         let shell_profile = subagent_shell_profile(None);
         let health_metrics = Arc::new(crate::subagent_health_metrics::DesktopSubagentHealthMetrics::open(
             &user_data_abs,
@@ -487,7 +429,7 @@ impl DesktopSubagentTools {
             mcp_mutation_host,
             mcp_mutation_journal,
             approval_ledger,
-            web_proxy_host,
+            web_search,
             shell_profile,
             run_store_v2: run_store_v2_handle,
             health_metrics,
@@ -785,7 +727,7 @@ impl DesktopSubagentTools {
         parent_permission: Option<aiden_subagent_tools::file_mutation::workspace_write::WorkspacePermission>,
         current_authority: aiden_subagent_tools::shell::broker::ShellCurrentAuthorityFn,
         request_approval: ShellRequestApprovalFn,
-        pre_granted_shell_run_grant: Option<Arc<aiden_approvals::subagent_run_grant::SubagentRunGrantV2>>,
+        pre_granted_shell_run_grant: aiden_subagent_tools::shell::acceptance_verify::ShellRunGrantFn,
     ) -> aiden_subagent_tools::shell::acceptance_verify::SubagentAcceptanceHostShellVerifier {
         use aiden_subagent_tools::shell::acceptance_verify::{
             SubagentAcceptanceHostShellDependencies, SubagentAcceptanceHostShellVerifier,
@@ -806,7 +748,7 @@ impl DesktopSubagentTools {
             }),
             validate_workspace: Arc::new(|_| Box::pin(async { Ok(()) })),
             request_approval,
-            pre_granted_shell_run_grant,
+            pre_granted_shell_run_grant: Some(pre_granted_shell_run_grant),
             run_shell: None,
             binary: None,
             registry: Some(Arc::clone(&self.workspace_operations)),
@@ -814,16 +756,6 @@ impl DesktopSubagentTools {
             now: Some(Arc::new(move || clock.now_ms())),
             random_uuid: None,
         })
-    }
-
-    /// The bounded `web_search` proxy of a helper granted the web, on its one network budget.
-    pub fn create_web_proxy_tool(&self, grant: &ChildGrant) -> Option<SubagentWebSearchTool> {
-        let (current, run_id) = (grant.current(), grant.authority().run_id.clone());
-        self.web_proxy_host.tool_for_authority(
-            Some(grant.authority()),
-            Arc::new(move || current(&run_id)),
-            grant.consume(),
-        )
     }
 
     /// Creates read-only child MCP tools bound to `self.mcp_read_host` (`create_read_only_subagent_mcp_tools`).

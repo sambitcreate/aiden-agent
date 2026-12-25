@@ -1078,6 +1078,7 @@ impl Services {
             Arc::clone(&mcp),
         );
         let acp_approvals = Arc::new(crate::turns::acp::DesktopAcpApprovals::default());
+        acp_approvals.attach_runs(&host_runs, run_records.clone());
         let subagents_core = Arc::new(crate::subagents_core::DesktopSubagentCore::open(
             &paths.user_data,
             &env.env_snapshot,
@@ -1943,6 +1944,13 @@ impl App {
             let (settings, local) = (search_stores.settings.load().ok(), search_stores.local.load().ok());
             tools.web_search_for_turn(settings.as_ref(), local.as_ref()).1
         })));
+        // So does a helper or workflow stage.
+        let (search_tools, search_stores) = (Arc::downgrade(&tools), Arc::clone(&s.stores));
+        s.subagents.subagent_tools.set_web_search(Arc::new(move || {
+            let tools = search_tools.upgrade()?;
+            let (settings, local) = (search_stores.settings.load().ok(), search_stores.local.load().ok());
+            Some(tools.web_search_service(settings.as_ref(), local.as_ref()))
+        }));
         // NOTE D-remote-d: keep the computer awake while Aiden works (TS `startKeepAwake`), over
         // the host-run, usage-limit, goal, check and check-back services the window already runs.
         let keep_awake = crate::keep_awake::start(self);
@@ -1984,6 +1992,7 @@ impl App {
                 fork_summaries: s.fork_summaries.clone(),
                 titles: s.titles.clone(),
                 helper_cards: Arc::clone(&s.acp_approvals),
+                helpers: Arc::clone(&s.subagents),
                 tool_folders: s.tool_folders.clone(),
                 chat_workspaces: s.chat_workspaces.clone(),
                 skills: s.skills.clone(),

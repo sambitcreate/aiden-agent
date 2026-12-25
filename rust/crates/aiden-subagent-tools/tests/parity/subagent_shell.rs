@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aiden_approvals::gate::GateAccess;
+use aiden_approvals::subagent_run_grant::SubagentRunGrantV2;
 use aiden_json::json;
 use aiden_subagent_tools::abort::CancellationReasonExt;
 use aiden_subagent_tools::file_mutation::workspace_write::{
@@ -194,6 +196,7 @@ struct Options {
     on_dispatch_started: Option<Hook>,
     on_authorized_workspace_read: Option<Hook>,
     implementer_run_grant: bool,
+    pre_granted_run_grant: Option<Arc<SubagentRunGrantV2>>,
     parent_permission: Option<WorkspacePermission>,
 }
 
@@ -391,7 +394,7 @@ fn harness(fx: &Fixture, options: Options) -> Run {
         binary: None,
         run_signal: Some(controls.run_control.clone()),
         implementer_run_grant: options.implementer_run_grant,
-        pre_granted_run_grant: None,
+        pre_granted_run_grant: options.pre_granted_run_grant.clone(),
         registry: Some(Arc::clone(&registry)),
         now: Some(Arc::new(move || clock.load(Ordering::SeqCst))),
         random_uuid: Some(Arc::new(move || format!("shell-effect-{}", allocated.fetch_add(1, Ordering::SeqCst) + 1))),
@@ -484,6 +487,24 @@ async fn implementer_ask_grants_shell_once_for_two_commands_and_full_requires_no
         }
         run.gate.shutdown().await;
     }
+}
+
+/// The run's grant is still there for its acceptance check, which runs after the helper's shell has
+/// shut down; the shut down shell itself runs nothing more. Main revokes it here
+/// (`subagent-shell.ts:661`) and asks again (`.orch/ELECTRON-DEFECTS.md`).
+#[tokio::test]
+async fn a_shut_down_shell_leaves_the_grant_it_was_given_to_its_owner() {
+    let fx = fixture();
+    let owner = authority(&fx.workspace.lock().unwrap());
+    let grant = Arc::new(SubagentRunGrantV2::with_clock(&owner, GateAccess::Ask, None, Arc::new(|| 1_000)));
+    let run = harness(&fx, Options { pre_granted_run_grant: Some(Arc::clone(&grant)), ..Options::default() });
+    assert_eq!(run.gate.before_tool_call(call(SHELL_COMMAND, "call-shell"), None).await, None);
+    run.gate.execute(effect("call-shell", None)).await.unwrap();
+    assert_eq!(run.prompts.lock().unwrap().len(), 1);
+    run.gate.shutdown().await;
+    assert!(grant.valid(&owner, GateAccess::Ask));
+    assert!(run.gate.before_tool_call(call(SHELL_COMMAND, "call-late"), None).await.is_some());
+    assert_eq!(run.raw_calls(), 1);
 }
 
 /// ts: stored Full shell authority uses Ask when the active turn is narrowed
