@@ -450,6 +450,14 @@ impl Drop for NotifyWatchHandle {
     }
 }
 
+/// The listener closes its watch, which takes the listener out of `slot`: it is called with the slot free.
+fn report_watch_error(slot: &Mutex<Option<WatchErrorListener>>, code: &str) {
+    let on_error = slot.lock().ok().and_then(|slot| slot.clone());
+    if let Some(on_error) = on_error {
+        on_error(code);
+    }
+}
+
 /// Maps a `notify::EventKind` onto the `fs.watch` event string (`"rename"` / `"change"`),
 /// returning `None` for read/open `Access` events (which inotify emits on Linux when reading
 /// the watched folder itself) and non-rescan `Other` events.
@@ -492,13 +500,7 @@ pub fn native_notify_watch(path: &Path, listener: WatchEventListener) -> Result<
                     }
                 }
             }
-            Err(err) => {
-                // The listener closes this watch, which takes the listener out of its slot: call it with the slot free.
-                let on_error = err_slot.lock().ok().and_then(|slot| slot.clone());
-                if let Some(on_error) = on_error {
-                    on_error(&code_of_notify_error(&err));
-                }
-            }
+            Err(err) => report_watch_error(&err_slot, &code_of_notify_error(&err)),
         }
     })
     .map_err(|err| code_of_notify_error(&err))?;
@@ -1229,13 +1231,19 @@ impl WatcherInner {
         let err_handle = Arc::clone(&handle);
         handle.on_error(Arc::new(move |raw_code| {
             let code = sanitize_error_code(Some(raw_code));
-            if is_ref {
-                err_handle.close();
-                if let Ok(mut app) = err_app.lock()
-                    && app.folders.get(&err_rel).is_some_and(|f| f.id_token == id_token)
-                {
+            // A component folder can have become a DESIGN.md folder since it was opened.
+            let is_ref = err_app.lock().map_or(is_ref, |mut app| {
+                let Some(folder) = app.folders.get(&err_rel).filter(|f| f.id_token == id_token) else {
+                    return is_ref;
+                };
+                let is_ref = folder.is_ref;
+                if is_ref {
                     app.folders.shift_remove(&err_rel);
                 }
+                is_ref
+            });
+            if is_ref {
+                err_handle.close();
                 (err_inner.log)(&code);
             } else {
                 err_inner.fail_app(&err_app, &code);
@@ -1402,4 +1410,32 @@ fn evict_ref_locked(st: &mut WatcherState) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_listener_can_close_its_watch() {
+        let error_listener: Arc<Mutex<Option<WatchErrorListener>>> = Arc::default();
+        let watch =
+            Arc::new(NotifyWatchHandle { watcher: Mutex::new(None), error_listener: Arc::clone(&error_listener) });
+        let (closes, codes) = (Arc::clone(&watch), Arc::new(Mutex::new(Vec::new())));
+        let heard = Arc::clone(&codes);
+        watch.on_error(Arc::new(move |code| {
+            closes.close();
+            heard.lock().unwrap_or_else(|e| e.into_inner()).push(code.to_owned());
+        }));
+
+        // On a thread of its own, so that a close that waits for its own listener fails the test.
+        let (done, returned) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            report_watch_error(&error_listener, "EIO");
+            report_watch_error(&error_listener, "a closed watch is not heard");
+            done.send(()).ok();
+        });
+        assert_eq!(returned.recv_timeout(Duration::from_secs(20)), Ok(()), "the listener closed its watch");
+        assert_eq!(*codes.lock().unwrap_or_else(|e| e.into_inner()), ["EIO"]);
+    }
 }

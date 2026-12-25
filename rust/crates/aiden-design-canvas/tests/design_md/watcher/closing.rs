@@ -130,3 +130,30 @@ async fn evicting_a_watch_does_not_wait_for_an_event_that_wants_the_same_lock() 
     assert_eq!(h.events(), vec![]);
     h.watcher.close_all();
 }
+
+/// ts: the error listener reads `entry.isRef` when the error comes (`watcher.ts:560`)
+#[tokio::test]
+async fn an_error_of_a_component_folder_that_became_a_design_md_folder_is_reported() {
+    let (_g, ws) = workspace(&[("apps/a/DESIGN.md", f(DOC)), ("apps/Button.canvas.tsx", f("export {};\n"))]);
+    let components = ComponentRefWatchTarget { folder: "apps".to_owned(), name: "Button.canvas.tsx".to_owned() };
+    let ref_targets: RefTargetsFn = Arc::new(move |_, _, _| {
+        let targets = vec![components.clone()];
+        Box::pin(async move { Ok(targets) })
+    });
+    let h = harness(&ws, HarnessOverrides { ref_targets: Some(ref_targets), ..Default::default() });
+    let opened = h.watcher.set("chat-1", "ws-1", 1, &["apps/a"]).await;
+    assert_eq!(opened, WatchSetResult { failed: vec![] });
+    let apps = h.fake.open().into_iter().find(|r| r.real == ws.join("apps")).expect("the component folder is watched");
+
+    // Without its own DESIGN.md the app looks for one in the folders above, `apps` among them.
+    fs::remove_file(ws.join("apps/a/DESIGN.md")).expect("remove");
+    h.fire("apps/a", Some("DESIGN.md"), "rename");
+    h.tick(DESIGN_MD_WATCH_DEBOUNCE_MS).await;
+    until(|| h.events().len() == 1).await;
+    assert!(!apps.is_closed(), "the same watch now stands for a DESIGN.md folder");
+
+    apps.fire_error("EIO");
+    settle().await;
+    assert_eq!(h.events(), vec![changed("ws-1", "apps/a"), watch_failed("ws-1", "apps/a")]);
+    assert!(apps.is_closed());
+}

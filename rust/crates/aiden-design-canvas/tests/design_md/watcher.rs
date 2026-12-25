@@ -1699,7 +1699,6 @@ async fn design_md_watch_location_maps_locate_answer() {
     );
 }
 
-/// ts: 6b M6, m-r2-1, m-r2-2: refTargets watches emit designSystemChanged on canvas file events, skip refused folders, and yield budget to another root's primary DESIGN.md watch
 /// The cap of 64 folders is filled, 8 of them with `apps/a`'s component folders (`apps/a/r0` first); opening `apps/b`
 /// evicts some of those.
 async fn harness_at_the_folder_cap(watch: Option<WatchFn>) -> (TempDir, Harness) {
@@ -1772,6 +1771,7 @@ async fn harness_at_the_folder_cap(watch: Option<WatchFn>) -> (TempDir, Harness)
     (guard, h_cap)
 }
 
+/// ts: 6b M6, m-r2-1, m-r2-2: refTargets watches emit designSystemChanged on canvas file events, skip refused folders, and yield budget to another root's primary DESIGN.md watch
 #[tokio::test]
 async fn ref_targets_emit_events_skip_refused_and_yield_budget() {
     let mut tree: Vec<(String, Entry)> = vec![
