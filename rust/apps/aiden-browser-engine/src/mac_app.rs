@@ -11,6 +11,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObjectProtocol, Sel};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, define_class, extern_methods, msg_send, sel};
 use objc2_app_kit::{NSApp, NSApplication, NSEvent};
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, ns_string};
 
 #[derive(Default)]
 pub struct AppIvars {
@@ -109,6 +110,28 @@ pub fn keep_windows_off_screen() {
         }
         method(NSApplication::class(), sel!(activateIgnoringOtherApps:)).set_implementation(nothing_for);
     }
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C-unwind" {
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> *mut NSArray<NSDictionary<NSString>>;
+}
+
+/// The windows the window server has for this process: all of them, and those on the screen.
+pub fn own_windows() -> (usize, usize) {
+    const ALL: u32 = 0;
+    const ON_SCREEN_ONLY: u32 = 1;
+    let me = i64::from(std::process::id());
+    let count = |option: u32| {
+        // SAFETY: the "Copy" call hands over an array of dictionaries with string keys, which
+        // CoreFoundation shares with Foundation, or null.
+        let windows = unsafe { Retained::from_raw(CGWindowListCopyWindowInfo(option, 0)) };
+        let owner = |window: &NSDictionary<NSString>| {
+            window.objectForKey(ns_string!("kCGWindowOwnerPID"))?.downcast_ref::<NSNumber>().map(NSNumber::as_i64)
+        };
+        windows.map_or(0, |windows| windows.iter().filter(|window| owner(window) == Some(me)).count())
+    };
+    (count(ALL), count(ON_SCREEN_ONLY))
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]

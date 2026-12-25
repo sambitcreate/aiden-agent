@@ -808,8 +808,10 @@ silent change:
       engine's `isDevToolsOpened()` is for the grab spec.
       Chromium counts that window as its only browser window. Before CEF 156.0.27 (CEF issue
       4353), closing it, or the tab it inspects, therefore ended the renderer of every tab without
-      a crash event. `cef_runtime.rs` holds the application open for the engine's whole life; an
-      upgrade past 156.0.26 makes that hold unnecessary.
+      a crash event. `dev_tools.rs` holds the application open from the first DevTools window on;
+      an upgrade past 156.0.26 makes that hold unnecessary. Quitting closes the window and lets go
+      of the hold before `cef::shutdown`, which would abort otherwise. If that takes more than
+      1.5 s, the engine saves its cookies and leaves without `cef::shutdown`.
     - **Picture in Picture** (O-browser9). "Open separate preview window" (Browser menu and
       the floating header) opens a real always-on-top 480×320 Rune window
       (`aiden_desktop::browser_pip`, `rune::open_window`) fed through the ported `PipFeed` and

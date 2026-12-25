@@ -578,21 +578,10 @@ impl EngineManager {
             ),
             "devtools_state" => (self.with_tab(&params, |tab| json!({ "open": tab.host.has_dev_tools() == 1 })), true),
             "shutdown" => {
-                // Persistent partitions write their cookie store lazily: flush before CEF goes away.
-                for ctx in self.private_contexts.values() {
-                    if let Some(manager) = cef::ImplRequestContext::cookie_manager(ctx, None) {
-                        let _ = cef::ImplCookieManager::flush_store(&manager, None);
-                    }
-                }
-                let ids: Vec<String> = self.tabs.keys().cloned().collect();
-                for id in ids {
-                    if let Some(tab) = self.tabs.remove(&id) {
-                        tab.host.close_browser(1);
-                    }
-                }
-                for _ in 0..20 {
-                    Self::pump_once();
-                }
+                // Cookie stores are written lazily: flush before CEF goes away.
+                let flushed = crate::cookies::flush_all(self.private_contexts.values());
+                let hosts: Vec<BrowserHost> = self.tabs.drain().map(|(_, tab)| tab.host).collect();
+                crate::dev_tools::close_all(&hosts, &flushed);
                 (Ok(json!({ "ok": true })), false)
             }
             hook if hook.starts_with("test_") => (self.cmd_test_hook(hook, &params), true),
@@ -613,6 +602,12 @@ impl EngineManager {
             self.tabs.get(&tab_id).map(|t| Arc::clone(&t.meta)).ok_or_else(|| format!("Tab {tab_id} not found"))
         };
         match method {
+            // The DevTools windows Chromium still has, and this process's windows, also on the screen.
+            #[cfg(target_os = "macos")]
+            "test_windows" => {
+                let (windows, on_screen) = crate::mac_app::own_windows();
+                Ok(json!({ "devTools": crate::dev_tools::windows(), "windows": windows, "onScreen": on_screen }))
+            }
             // `guest.emit = …` holding the listed notification kinds.
             "test_hold_nav" => {
                 let kinds = params
@@ -1197,26 +1192,12 @@ impl EngineManager {
     }
 
     /// `webContents.openDevTools({mode:'detach'})`, reported by `has_dev_tools` as TS's
-    /// `isDevToolsOpened()` does. CEF 156 shows a window of its own whatever the window info asks for;
-    /// a test's engine keeps it off the screen (`mac_app::keep_windows_off_screen`).
+    /// `isDevToolsOpened()` does.
     fn cmd_devtools_open(&mut self, params: Value) -> Result<Value, String> {
         let tab_id = params.get("tabId").and_then(Value::as_str).ok_or("missing tabId")?.to_owned();
         let tab = self.tabs.get(&tab_id).ok_or_else(|| format!("Unknown tab: {tab_id}"))?;
         if tab.host.has_dev_tools() == 0 {
-            let render = TabRenderHandler::new(
-                format!("{tab_id}#devtools"),
-                Arc::new(Mutex::new(ViewRectState { width_pt: 800.0, height_pt: 600.0, scale: 1.0 })),
-                Arc::new(Mutex::new(None)),
-                Arc::new(AtomicU64::new(0)),
-                Arc::new(AtomicBool::new(false)),
-                self.sink.clone(),
-            );
-            let mut client = crate::handlers::DevToolsClient::new(render);
-            let mut win_info = WindowInfo::default().set_as_windowless(Default::default());
-            win_info.shared_texture_enabled = 0;
-            win_info.external_begin_frame_enabled = 0;
-            let settings = BrowserSettings { windowless_frame_rate: 1, ..Default::default() };
-            tab.host.show_dev_tools(Some(&win_info), Some(&mut client), Some(&settings), None);
+            crate::dev_tools::open(&tab.host, &tab_id, &self.sink);
         }
         for _ in 0..200 {
             if tab.host.has_dev_tools() == 1 {
