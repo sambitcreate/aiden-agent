@@ -1,11 +1,13 @@
 //! port-of: main/services/visual-snapshot-core.test.ts
 
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use aiden_genui_core::aiden_ui::{ChatUiVisualV1, CompileAumOptions, compile_aum};
 use aiden_genui_core::snapshot_core::{
-    CancelSignal, CapturedImage, CapturedSnapshot, SnapshotAttachment, SnapshotVisual, VisualSnapshotJob,
-    VisualSnapshotQueue, abortable_sleep, snapshot_attachment, visual_snapshot_attachment_id, visual_snapshot_images,
+    CancelSignal, CapturedImage, CapturedSnapshot, SnapshotAttachment, SnapshotVisual, VisualPreviewJob,
+    VisualPreviewOutcome, VisualSnapshotJob, VisualSnapshotQueue, abortable_sleep, snapshot_attachment,
+    visual_snapshot_attachment_id, visual_snapshot_images,
 };
 use aiden_genui_core::visual_snapshots::is_visual_snapshot_attachment_id;
 use aiden_shared::attachment_contract::MAX_INLINE_IMAGE_BYTES;
@@ -246,6 +248,74 @@ fn cancelling_a_chat_drops_its_queued_jobs_and_never_stores_an_in_flight_one() {
     }
     queue.idle();
     assert_eq!(*stored.lock().expect("lock"), vec!["b"]);
+}
+
+/// Captures by visual id: `slow` has a browser that starts for longer than a visual may take to draw,
+/// `down` one that never starts, and `busy` draws for ever.
+fn capture_with_a_browser(visual: &SnapshotVisual, signal: &CancelSignal) -> Option<CapturedImage> {
+    signal.browser_starting();
+    match visual.visual_id() {
+        "slow" => abortable_sleep(1_500, signal).ok()?,
+        "down" => abortable_sleep(60_000, signal).ok()?,
+        _ => {}
+    }
+    signal.browser_up();
+    if visual.visual_id() == "busy" {
+        abortable_sleep(60_000, signal).ok()?;
+    }
+    Some(CapturedImage { bytes: png_bytes(), mime_type: "image/png" })
+}
+
+/// Rust-only: each HTML visual starts a browser of its own; main's is already up.
+#[test]
+fn a_visual_has_its_whole_time_once_its_browser_is_up_and_the_start_has_a_limit_of_its_own() {
+    for (visual, browser_start, stored) in [("slow", 60_000, vec!["slow", "ok"]), ("down", 50, vec!["ok"])] {
+        let drawn = Arc::new(Mutex::new(Vec::new()));
+        let store = Arc::clone(&drawn);
+        let queue = VisualSnapshotQueue::new(
+            |visual, signal, _| capture_with_a_browser(visual, signal),
+            move |_, _, snapshots| {
+                store.lock().expect("lock").extend(snapshots.into_iter().map(|snapshot| snapshot.visual_id));
+            },
+            1_000,
+        )
+        .with_browser_start(Duration::from_millis(browser_start));
+        queue.enqueue(job("a", &[visual, "ok"]));
+        queue.idle();
+        assert_eq!(*drawn.lock().expect("lock"), stored);
+    }
+}
+
+/// What the model is told: a browser that did not start is not the visual's fault, and the time named
+/// for one that never settles is the time it had to be drawn.
+#[test]
+fn a_preview_says_which_limit_it_ran_into() {
+    let preview = |id: &str, stop: Option<&CancelSignal>| {
+        let queue = VisualSnapshotQueue::new_with_preview(
+            |_, _, _| None,
+            |visual, signal, _| Ok(capture_with_a_browser(visual, signal).map(Into::into)),
+            |_, _, _| {},
+            1_000,
+            1_000,
+            60_000,
+        )
+        .with_browser_start(Duration::from_millis(4_000));
+        let visual = job("a", &[id]).visuals.remove(0);
+        queue.preview(VisualPreviewJob { chat_id: "a".to_owned(), visual }, stop)
+    };
+    let message = "The browser that draws it did not start within 4 s.".to_owned();
+    assert_eq!(preview("down", None), VisualPreviewOutcome::Failed { message });
+    assert_eq!(preview("busy", None), VisualPreviewOutcome::Timeout { timeout_ms: 1_000, queued: false });
+    assert!(matches!(preview("slow", None), VisualPreviewOutcome::Captured { .. }));
+
+    // Stop, while the browser starts.
+    let stop = CancelSignal::new();
+    let stopper = stop.clone();
+    std::thread::spawn(move || {
+        drop(abortable_sleep(100, &CancelSignal::new()));
+        stopper.abort();
+    });
+    assert_eq!(preview("down", Some(&stop)), VisualPreviewOutcome::Cancelled);
 }
 
 /// ts: a disposed queue refuses new work
