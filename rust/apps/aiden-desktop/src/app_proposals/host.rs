@@ -8,7 +8,7 @@ use aiden_chat_orchestration::mcp::McpManager;
 use aiden_chats::ChatStore;
 use aiden_chats::triage::ChatTriageStore;
 use aiden_config::PortableConfigStores;
-use aiden_core::IdSource;
+use aiden_core::{Clock, IdSource};
 use aiden_git::GitService;
 use aiden_github::workspace_pull_request::GitHubServices;
 use aiden_hooks::HookService;
@@ -20,6 +20,7 @@ use super::window::Window;
 use crate::app::App;
 use crate::bots::DesktopBots;
 use crate::providers::services::ProviderServices;
+use crate::turns::limits::Limits;
 
 /// The workspace a chat with none belongs to.
 pub use aiden_chats::DEFAULT_WORKSPACE_ID;
@@ -37,6 +38,8 @@ pub struct Host {
     pub providers: ProviderServices,
     pub bots: Arc<DesktopBots>,
     pub hooks: HookService,
+    pub limits: Limits,
+    pub clock: Arc<dyn Clock>,
     pub home: PathBuf,
     pub config_dir: PathBuf,
     pub user_data: PathBuf,
@@ -90,6 +93,8 @@ impl Host {
             providers: services.provider_services.clone(),
             bots: Arc::clone(&services.bots),
             hooks: s.hooks.clone(),
+            limits: services.limits.clone(),
+            clock: Arc::clone(&s.env.clock),
             home: s.paths.home.clone(),
             config_dir: s.paths.config_dir.clone(),
             user_data: s.paths.user_data.clone(),

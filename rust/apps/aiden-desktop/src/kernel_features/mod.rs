@@ -40,6 +40,8 @@ pub struct FrameSeen {
     /// The system's `prefers-reduced-motion`, so a "System" Reduce Motion preference follows the
     /// OS as the TS appearance engine does.
     pub reduced_motion: Cell<Option<bool>>,
+    /// Whether the window is full screen.
+    pub full_screen: Cell<Option<bool>>,
     /// OS Increase Contrast (`Cx::system_increased_contrast`) or Forced Colors
     /// (`Cx::system_contrast().is_some()`).
     pub high_contrast: Cell<Option<bool>>,
@@ -301,6 +303,25 @@ pub(crate) fn observe_system(
     if dark_changed || motion_changed || hc_changed || sc_changed || tier_changed {
         s.services.wake.wake();
     }
+}
+
+/// The frame saw whether the window is full screen; a change wakes `poll` to apply it.
+pub(crate) fn observe_full_screen(s: &App, full_screen: bool) {
+    let Some(seen) = slots(s).peek(&FRAME_SEEN) else { return };
+    if seen.full_screen.replace(Some(full_screen)) != Some(full_screen)
+        && full_screen != s.shell_cores.native_full_screen_seen
+    {
+        s.services.wake.wake();
+    }
+}
+
+/// Applies a full-screen change the frame saw, during `poll`. Returns `true` when it did.
+pub(crate) fn apply_full_screen(s: &mut App) -> bool {
+    let observed = seen(s, |frame| frame.full_screen.get());
+    let Some(full) = observed.filter(|full| *full != s.shell_cores.native_full_screen_seen) else { return false };
+    s.shell_cores.native_full_screen_seen = full;
+    s.set_window_state(s.shell_cores.window.maximized, full);
+    true
 }
 
 /// Applies observed OS contrast / render-tier updates and optional Windfoil text-renderer changes

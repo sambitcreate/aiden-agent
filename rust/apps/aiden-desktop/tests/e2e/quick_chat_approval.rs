@@ -11,7 +11,7 @@ use aiden_feature_approvals::CARD_KEY;
 use aiden_json::{Object, Value, json};
 use aiden_shell_core::quick_chat::QuickChatOpenSource;
 
-fn open_quick_chat(app: &mut AppHarness) {
+pub(crate) fn open_quick_chat(app: &mut AppHarness) {
     app.h.update(|s, _| {
         assert!(aiden_desktop::quick_chat::toggle(s, QuickChatOpenSource::Command), "toggle opens Quick Chat");
     });
@@ -20,7 +20,7 @@ fn open_quick_chat(app: &mut AppHarness) {
     assert!(app.quick_chat.by_key(INPUT_KEY).is_some(), "Quick Chat input must appear");
 }
 
-fn quick_chat_send(app: &mut AppHarness, text: &str) {
+pub(crate) fn quick_chat_send(app: &mut AppHarness, text: &str) {
     app.quick_chat.focus(INPUT_KEY);
     app.quick_chat.type_text(text);
     app.quick_chat.press("Enter");
@@ -31,7 +31,7 @@ fn qc_text(app: &AppHarness) -> String {
     app.quick_chat.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join(" ")
 }
 
-fn qc_button_key(app: &AppHarness, label: &str) -> Option<String> {
+pub(crate) fn qc_button_key(app: &AppHarness, label: &str) -> Option<String> {
     app.quick_chat
         .elements()
         .into_iter()

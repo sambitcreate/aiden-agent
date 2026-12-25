@@ -18,6 +18,11 @@ pub(super) fn summarize(tool_name: &str, args: &Value) -> Option<String> {
         "aiden_git" => call.git(),
         "pull_request" => call.pull_request(),
         "aiden_bots" => call.bots(),
+        "terminal_panel" => call.terminal(),
+        "create_images_studio" => {
+            format!("Run Create Images Studio workflow {} (may incur provider charges)", call.shown("workflowId"))
+        }
+        "aiden_voice" => call.voice(),
         _ => return None,
     })
 }
@@ -68,6 +73,34 @@ impl Call<'_> {
                 format!("Test/reconnect MCP server {} (uses stored server credentials)", self.shown("serverId"))
             }
             _ => format!("Manage MCP ({})", self.shown("action")),
+        }
+    }
+
+    fn terminal(&self) -> String {
+        match self.text("action") {
+            Some("open") => "Open a new interactive shell session in the workspace terminal panel".to_owned(),
+            Some("read") => {
+                let session = self.text("sessionId").map(|id| format!(" ({id})")).unwrap_or_default();
+                format!("Read output from workspace terminal{session}")
+            }
+            Some("close") => {
+                format!("Close workspace terminal ({}) and stop what runs in it", self.shown("sessionId"))
+            }
+            _ => {
+                format!("Send input to workspace terminal ({}): {}", self.shown("sessionId"), self.complete("input"))
+            }
+        }
+    }
+
+    fn voice(&self) -> String {
+        match self.shown("action").as_str() {
+            "search_dictation_history" => {
+                let query = self.text("query").map(str::trim).filter(|query| !query.is_empty());
+                let query = query.map(|query| format!(" for {}", quoted(query))).unwrap_or_default();
+                let limit = if self.0.contains_key("limit") { self.shown("limit") } else { "10".to_owned() };
+                format!("Search global dictation history{query} (limit {limit})")
+            }
+            action => format!("Voice control ({action})"),
         }
     }
 

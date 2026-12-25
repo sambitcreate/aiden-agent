@@ -3911,7 +3911,9 @@ impl Runtime {
                 })
                 .collect();
         }
-        if let Some((context_key, context_text)) = lock(&self.session_context).clone() {
+        // Read apart from the test below, which would hold the lock that its other branch takes.
+        let started = lock(&self.session_context).clone();
+        if let Some((context_key, context_text)) = started {
             if context_key == run_key_of(&conversation) {
                 if let Some(index) =
                     messages.iter().rposition(|message| message.get("role").and_then(Value::as_str) == Some("user"))

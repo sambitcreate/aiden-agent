@@ -28,10 +28,11 @@ fn turn(chat_id: &str, folder: Option<&Path>) -> AppToolsTurn {
     AppToolsTurn {
         chat_id: chat_id.to_owned(),
         workspace_id: Some("default".to_owned()),
-        permission: Some("ask".to_owned()),
+        permission: "ask".to_owned(),
         folder: folder.map(Path::to_path_buf),
         on_this_computer: true,
         audience: UnattendedTurn::default(),
+        runs: true,
     }
 }
 
@@ -147,9 +148,13 @@ fn each_turn_gets_the_tools_it_may_use() {
     let s = test_app(&temp);
     let folder = temp.path().join("project");
     std::fs::create_dir_all(&folder).unwrap();
+    let stores = &s.app_proposals_service().host.stores;
+    stores.add_folder_workspace("project", &folder, None, "ask").unwrap();
+    let turn = |chat: &str, folder| AppToolsTurn { workspace_id: Some("project".to_owned()), ..turn(chat, folder) };
 
     let here = names(&s, turn("chat", Some(&folder)));
     assert!(DESKTOP_ONLY_TOOL_NAMES.iter().all(|name| here.iter().any(|tool| tool == name)), "{here:?}");
+    assert!(here.contains(&"aiden_usage".to_owned()), "{here:?}");
     assert!(here.contains(&"aiden_git".to_owned()) && here.contains(&"pull_request".to_owned()));
 
     // A phone's turn declares the same tools, so its prompt stays the same, but cannot run these.
@@ -160,8 +165,21 @@ fn each_turn_gets_the_tools_it_may_use() {
         assert!(refused.contains("only available in an attended desktop Aiden window"), "{tool}: {refused}");
     }
 
+    let usage = call(&s, away(), "aiden_usage", json!({})).expect("usage is the same from a phone");
+    assert!(usage.contains("botMonthSpends"), "{usage}");
+
+    // A terminal needs a folder it may change.
+    let offers = |turn: AppToolsTurn| names(&s, turn).contains(&"terminal_panel".to_owned());
+    assert!(offers(turn("chat", Some(&folder))) && !offers(turn("chat", None)));
+    let scratch = AppToolsTurn { workspace_id: Some("default".to_owned()), ..turn("chat", Some(&folder)) };
+    assert!(!offers(scratch), "No workspace has no terminals");
+    for permission in ["none", "read-only"] {
+        let limited = AppToolsTurn { permission: permission.to_owned(), ..turn("chat", Some(&folder)) };
+        assert!(!offers(limited), "{permission}");
+    }
+
     // No Access keeps the folder's tools away, an excluded tool is not declared, and a Bot gets none.
-    let none = names(&s, AppToolsTurn { permission: Some("none".to_owned()), ..turn("chat", Some(&folder)) });
+    let none = names(&s, AppToolsTurn { permission: "none".to_owned(), ..turn("chat", Some(&folder)) });
     assert!(!none.iter().any(|tool| tool == "aiden_git" || tool == "pull_request"), "{none:?}");
     let without = UnattendedTurn { excluded_tool_names: ["aiden_bots".to_owned()].into(), ..Default::default() };
     assert!(!names(&s, AppToolsTurn { audience: without, ..turn("chat", None) }).contains(&"aiden_bots".to_owned()));
@@ -170,7 +188,7 @@ fn each_turn_gets_the_tools_it_may_use() {
 
     // A scheduled run gets none either: a read-only task may run in a Full access workspace.
     let run = UnattendedTurn { scheduled_run: true, ..Default::default() };
-    let run = AppToolsTurn { permission: Some("full".to_owned()), audience: run, ..turn("chat", Some(&folder)) };
+    let run = AppToolsTurn { permission: "full".to_owned(), audience: run, ..turn("chat", Some(&folder)) };
     assert_eq!(names(&s, run), Vec::<String>::new());
 }
 
@@ -210,4 +228,90 @@ fn an_unsaved_file_keeps_its_workspace_and_its_chat() {
     run_until(&mut s, |_| opened.lock().unwrap().is_some());
     assert_eq!(opened.lock().unwrap().take().unwrap().unwrap(), json!({ "status": "blocked" }));
     assert!(matches!(s.route(), aiden_shell_core::route::Route::Home));
+}
+
+fn git(folder: &Path, args: &[&str]) -> String {
+    let identity = ["-c", "user.name=Aiden", "-c", "user.email=aiden@example.invalid", "-c", "commit.gpgsign=false"];
+    let run = std::process::Command::new("git").current_dir(folder).args(identity).args(args).output().unwrap();
+    assert!(run.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&run.stderr));
+    String::from_utf8_lossy(&run.stdout).trim().to_owned()
+}
+
+/// A repository with one pushed commit and one that is not pushed, and its remote.
+fn repository(root: &Path, name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let (folder, remote) = (root.join(name), root.join(format!("{name}.git")));
+    std::fs::create_dir_all(&folder).unwrap();
+    git(root, &["init", "--quiet", "--bare", &remote.to_string_lossy()]);
+    git(&folder, &["init", "--quiet", "--initial-branch=main"]);
+    git(&folder, &["remote", "add", "origin", &remote.to_string_lossy()]);
+    git(&folder, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    git(&folder, &["push", "--quiet", "-u", "origin", "main"]);
+    git(&folder, &["commit", "--quiet", "--allow-empty", "-m", "second"]);
+    (folder, remote)
+}
+
+#[test]
+fn an_approval_holds_only_for_the_chat_and_call_whose_card_gave_it() {
+    let temp = TempDir::new().unwrap();
+    let s = test_app(&temp);
+    let proposals = s.app_proposals_service();
+    let workspaces = &s.services.chat_workspaces;
+    let push = json!({ "action": "push" });
+    // Some providers use the same call ids in every chat and reply.
+    let ask = |chat: &str| {
+        start_tool_review(workspaces, chat, "call_0", "aiden_git");
+        app_tool_approval(workspaces, chat, "call_0", "aiden_git", push.as_object().unwrap()).unwrap().unwrap()
+    };
+    let start = |chat: &str, folder: &Path| {
+        workspaces.lock().unwrap().insert(chat.to_owned(), (chat.to_owned(), folder.to_path_buf()));
+        let mut tools = build_app_tools(&proposals, turn(chat, Some(folder)));
+        tools.retain(|spec| spec.name == "aiden_git");
+        tools.remove(0)
+    };
+    let run = |tool: &aiden_tools::seam::ToolSpec| {
+        (tool.execute)(&ToolCall::new("call_0", push.clone()), None).map_err(|error| error.to_string())
+    };
+
+    let (shop, shop_remote) = repository(temp.path(), "shop");
+    let (site, site_remote) = repository(temp.path(), "site");
+    let (in_shop, in_site) = (start("shop", &shop), start("site", &site));
+    // The prompt of the running turn names its tools too.
+    build_app_tools(&proposals, AppToolsTurn { runs: false, ..turn("shop", Some(&shop)) });
+    let head = |folder: &Path| git(folder, &["rev-parse", "main"]);
+    let (shop_card, site_card) = (ask("shop"), ask("site"));
+    assert!(shop_card.contains(&head(&shop)[..12]) && site_card.contains(&head(&site)[..12]));
+
+    git(&site, &["commit", "--quiet", "--allow-empty", "-m", "after the card"]);
+    run(&in_shop).expect("the approved push");
+    assert_eq!(head(&shop_remote), head(&shop));
+    run(&in_site).expect_err("the card did not name this commit");
+    assert_eq!(head(&site_remote), git(&site, &["rev-parse", "main~2"]), "nothing was pushed");
+
+    // The card was good for one run.
+    git(&shop, &["commit", "--quiet", "--allow-empty", "-m", "third"]);
+    let spent = run(&in_shop).expect_err("a second run needs its own approval");
+    assert!(spent.contains("Ask for approval again"), "{spent}");
+
+    // What a declined card named goes with the next call of the same id, and with the turn.
+    ask("shop");
+    start_tool_review(workspaces, "shop", "call_0", "aiden_git");
+    assert!(matches!(proposals.reviews.turn("shop").unwrap().git.take("call_0"), pins::Pinned::NotAsked));
+    ask("shop");
+    drop(in_shop);
+    assert!(proposals.reviews.turn("shop").is_none());
+    let _next = start("shop", &shop);
+    assert!(matches!(proposals.reviews.turn("shop").unwrap().git.take("call_0"), pins::Pinned::NotAsked));
+
+    // An image run is held the same way.
+    let turns = ["shop", "site"].map(|chat| proposals.reviews.turn(chat).unwrap());
+    let run_of = |workflow_id: &str| ports::StudioPin {
+        workflow_id: workflow_id.to_owned(),
+        revision: 1,
+        consent_id: format!("consent-{workflow_id}"),
+    };
+    turns[0].studio.hold("call_0", run_of("poster"));
+    turns[1].studio.hold("call_0", run_of("banner"));
+    for (turn, workflow) in turns.iter().zip(["poster", "banner"]) {
+        assert!(matches!(turn.studio.take("call_0"), pins::Pinned::Work(run) if run.workflow_id == workflow));
+    }
 }

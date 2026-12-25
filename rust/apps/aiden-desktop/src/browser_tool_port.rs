@@ -69,10 +69,11 @@ fn str_of<'a>(command: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 /// Agent commands (`ACTIONS_AGENT`); anything else is the person's only.
-const ACTIONS_AGENT: [&str; 15] = [
+const ACTIONS_AGENT: [&str; 16] = [
     "create",
     "open_file",
     "select",
+    "close",
     "navigate",
     "viewport",
     "appearance",
@@ -294,6 +295,10 @@ impl DesktopBrowserToolPort {
                 let res = self.service.select_tab(&ws, &id, Some(&chat)).map_err(err)?;
                 // `select` emits `show` for agents (never for a floating page).
                 self.emit_show(&id);
+                Ok(self.result(res.state, res.tab_id))
+            }
+            "close" => {
+                let res = self.service.close_tab(&ws, &tab()?).map_err(err)?;
                 Ok(self.result(res.state, res.tab_id))
             }
             "navigate" => {

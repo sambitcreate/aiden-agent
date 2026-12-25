@@ -886,7 +886,7 @@ fn map_side(side: HandlerSide) -> BotBubbleSide {
     }
 }
 
-fn state_to_value(state: &BotBubbleState) -> IpcResult<Value> {
+pub(crate) fn state_to_value(state: &BotBubbleState) -> IpcResult<Value> {
     let text = serde_json::to_string(state).map_err(|e| e.to_string())?;
     aiden_json::parse(&text).map_err(|e| e.to_string())
 }

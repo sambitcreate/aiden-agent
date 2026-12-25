@@ -83,6 +83,7 @@ pub mod profile_lock;
 pub mod tool_adapter;
 pub mod tools;
 
+pub use pi_session::{ServeSessionImport, import_serve_session};
 pub use proactive::session_compaction;
 pub use proactive::sqlite_preflight;
 pub use proactive::tools as bot_proactive_tools;

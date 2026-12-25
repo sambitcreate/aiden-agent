@@ -13,16 +13,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use aiden_agent_core::{AgentTool, AgentToolResult, CancelSignal, SpecTool, ToolFailure, ToolUpdates};
-use aiden_agent_runtime::codemode::{
-    CodemodeExecuteFuture, CodemodeToolOutcome, PiCodemodeHost, create_pi_codemode_tool,
-};
+use aiden_agent_core::AgentToolResult;
 use aiden_analytics::report::report_analytics_event;
 use aiden_approvals::approval_mode::ApprovalMode;
 use aiden_bot_runtime::bot_app_adapters::{
     BotStoreAdapter, ChatStoreAdapter, FileMigrationSealAdapter, LifecycleJournalAdapter, ManagedWorkspaceAdapter,
 };
-use aiden_bot_runtime::bot_extension::bot_script_may_call;
+use aiden_bot_runtime::bot_session_service::BotSessionService;
 use aiden_bots::application_service::{
     AppBotAccessUpdate, AppBotBinding, AppCatalogPort, AppCatalogSnapshot, AppChatAccessUpdate, AppRetainedProvider,
     BotApplicationDeps, BotApplicationError, BotApplicationService, BotCapabilityStoreAppPort,
@@ -69,7 +66,7 @@ use aiden_bots::mcp_inventory::{
     resolve_bot_mcp_inventory,
 };
 use aiden_bots::mutation_gate::BotMutationGate;
-use aiden_bots::pause_store::{BotPauseOrigin, BotPauseStore, BotPauseStoreOptions};
+use aiden_bots::pause_store::{BotPauseOrigin, BotPauseStore};
 use aiden_bots::proactive::{BotWaitStore, BotWaitStoreOptions};
 use aiden_bots::routine_notes::BotRoutineNotesStore;
 use aiden_bots::runtime_authority::{
@@ -101,7 +98,7 @@ use aiden_mcp_server::{
 };
 use aiden_pi_ai::{
     AbortHandle, AssistantMessage, Content, Context, ImageContent, Message, MessageContent, SimpleStreamOptions,
-    StopReason, ThinkingContent, Tool, ToolCall, ToolResultMessage, UserMessage,
+    StopReason, Tool, UserMessage,
 };
 use aiden_profile::{HostProbe as _, RealHost};
 use aiden_remote_host::approved_roots::{AddFolderOptions, ApprovedRootService};
@@ -215,9 +212,6 @@ use tokio::sync::OnceCell;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
-use crate::active_bot_turns::ActiveBotTurns;
-use crate::bot::hooks::{BotTurnHooks, HookedCall, Verdict, log_hook_lines};
-use crate::bot_sessions::{BotInput, BotSessions};
 use crate::daemon_turns::{
     BackgroundSubagentsPort, CliModelRuntime, CliModelStreamFn, DaemonApprovalDecision, DaemonBotRuntime, DaemonChats,
     DaemonTurnOwnerClient, DaemonTurnStartParams, ResolvedCliRuntime, delete_cli_bot_subagent_history, record_usages,
@@ -248,14 +242,13 @@ use crate::serve_parity::daemon_hooks_remote::daemon_approval_summary;
 use crate::serve_parity::mcp_and_oauth::{CliMcpPool, McpAgentToolHandle, mcp_turn_sign_ins};
 use crate::stopping::{self, Surfaces};
 
-mod bot_turn_run;
-mod bot_turns;
+mod bot;
 mod deliveries;
-mod phone_session;
 mod routine_host;
 
-use phone_session::{phone_view, snapshot_frame};
-use routine_host::{BotTurnRoutineTools, CliRoutineHost};
+use bot::host::{BotHost, PENDING_PURGE, open_bot_service};
+use bot::phone::{phone_view, snapshot_frame};
+use routine_host::CliRoutineHost;
 
 /// Usage string for `aiden serve` (`SERVE_USAGE` in `serve-command.ts`).
 pub const SERVE_USAGE: &str =
@@ -3702,743 +3695,6 @@ async fn execute_spec_tool_protected(
     result
 }
 
-fn build_user_pi_message(text: &str, attachments: Option<&[Value]>, supports_images: bool, ts: f64) -> Message {
-    if supports_images
-        && let Some(atts) = attachments
-        && !atts.is_empty()
-    {
-        let mut parts: Vec<Content> = vec![Content::text(text.to_owned())];
-        for att in atts {
-            if att.get("type").and_then(Value::as_str) == Some("image")
-                && let Some(data) = att.get("data").and_then(Value::as_str)
-            {
-                let mime = att.get("mimeType").and_then(Value::as_str).unwrap_or("image/png").to_owned();
-                parts.push(Content::Image(ImageContent { data: data.to_owned(), mime_type: mime }));
-            }
-        }
-        if parts.len() > 1 {
-            return Message::User(UserMessage { content: MessageContent::Blocks(parts), timestamp: ts });
-        }
-    }
-    Message::User(UserMessage { content: MessageContent::Text(text.to_owned()), timestamp: ts })
-}
-
-fn session_entry_to_pi_message(
-    entry: &Value,
-    provider_id: &str,
-    model_id: &str,
-    api: &str,
-    supports_images: bool,
-) -> Option<Message> {
-    let role = entry.get("role").and_then(Value::as_str)?;
-    // pi-ai leaves failed replies out of the next request too.
-    if entry["stopReason"] == "error" {
-        return None;
-    }
-    let ts = entry.get("createdAt").and_then(Value::as_f64).unwrap_or(0.0);
-    match role {
-        "user" => {
-            let content = entry.get("content").and_then(Value::as_str).unwrap_or("");
-            let atts = entry.get("attachments").and_then(Value::as_array).map(Vec::as_slice);
-            Some(build_user_pi_message(content, atts, supports_images, ts))
-        }
-        "assistant" => {
-            let blocks: Vec<Content> = if let Some(raw_blocks) = entry.get("contentBlocks")
-                && let Ok(parsed) = serde_json::from_value::<Vec<Content>>(raw_blocks.clone())
-                && !parsed.is_empty()
-            {
-                parsed
-            } else {
-                let mut rebuilt: Vec<Content> = Vec::new();
-                if let Some(thinking_blocks) = entry.get("thinkingBlocks").and_then(Value::as_array) {
-                    for tb in thinking_blocks {
-                        let thinking = tb.get("thinking").and_then(Value::as_str).unwrap_or("").to_owned();
-                        let thinking_signature = tb
-                            .get("thinkingSignature")
-                            .or_else(|| tb.get("thinking_signature"))
-                            .and_then(Value::as_str)
-                            .map(ToOwned::to_owned);
-                        let redacted = tb.get("redacted").and_then(Value::as_bool);
-                        if !thinking.is_empty() || thinking_signature.is_some() || redacted == Some(true) {
-                            rebuilt.push(Content::Thinking(ThinkingContent { thinking, thinking_signature, redacted }));
-                        }
-                    }
-                }
-                let text = entry.get("content").and_then(Value::as_str).unwrap_or("");
-                if !text.is_empty() {
-                    rebuilt.push(Content::text(text.to_owned()));
-                }
-                if let Some(tcs) = entry.get("toolCalls").and_then(Value::as_array) {
-                    for tc in tcs {
-                        let id = tc.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
-                        let name = tc.get("name").and_then(Value::as_str).unwrap_or("").to_owned();
-                        let args_obj = tc
-                            .get("arguments")
-                            .map(serde_to_aiden_json)
-                            .and_then(|v| v.as_object().cloned())
-                            .unwrap_or_default();
-                        let thought_signature = tc
-                            .get("thoughtSignature")
-                            .or_else(|| tc.get("thought_signature"))
-                            .and_then(Value::as_str)
-                            .map(ToOwned::to_owned);
-                        let namespace = tc.get("namespace").and_then(Value::as_str).map(ToOwned::to_owned);
-                        if !id.is_empty() && !name.is_empty() {
-                            rebuilt.push(Content::ToolCall(ToolCall {
-                                id,
-                                name,
-                                arguments: args_obj,
-                                thought_signature,
-                                arguments_error: None,
-                                namespace,
-                            }));
-                        }
-                    }
-                }
-                rebuilt
-            };
-            let stop_reason = if blocks.iter().any(|b| matches!(b, Content::ToolCall(_))) {
-                StopReason::ToolUse
-            } else {
-                StopReason::Stop
-            };
-            let mut msg = AssistantMessage::pending(
-                &aiden_pi_ai::Model {
-                    id: model_id.to_owned(),
-                    name: model_id.to_owned(),
-                    api: api.to_owned(),
-                    provider: provider_id.to_owned(),
-                    ..aiden_pi_ai::Model::default()
-                },
-                ts,
-            );
-            msg.content = blocks;
-            msg.stop_reason = stop_reason;
-            Some(Message::Assistant(msg))
-        }
-        "toolResult" | "tool" => {
-            let tool_call_id = entry
-                .get("toolCallId")
-                .or_else(|| entry.get("tool_call_id"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let tool_name = entry.get("toolName").and_then(Value::as_str).unwrap_or("tool").to_owned();
-            let content = entry.get("content").and_then(Value::as_str).unwrap_or("").to_owned();
-            let is_error = entry.get("isError").and_then(Value::as_bool).unwrap_or(false);
-            if tool_call_id.is_empty() {
-                return None;
-            }
-            Some(Message::ToolResult(ToolResultMessage {
-                tool_call_id,
-                tool_name,
-                content: vec![Content::text(content)],
-                details: None,
-                is_error,
-                timestamp: ts,
-            }))
-        }
-        _ => None,
-    }
-}
-
-#[derive(Clone)]
-struct DurableBotSkill {
-    tool_name: String,
-    label: String,
-    description: String,
-    instructions: String,
-    path: PathBuf,
-}
-
-struct DurableBotToolExecutor {
-    bot_id: String,
-    agent_dir: PathBuf,
-    env: EnvSnapshot,
-    clock: Arc<dyn aiden_core::Clock>,
-    pending_approvals: Arc<Mutex<HashMap<String, PendingBotApproval>>>,
-    signals: CliBotSignals,
-    sessions: BotSessions,
-    submission_id: String,
-    routine_tools: Option<BotTurnRoutineTools>,
-    memory_file: PathBuf,
-    admitted_specs: Vec<ToolSpec>,
-    admitted_mcp: Vec<(McpAgentToolHandle, BotRuntimeMcpToolAuthority)>,
-    admitted_skills: Vec<DurableBotSkill>,
-    web_search_tool: Option<ToolSpec>,
-    vision_grant: Option<(String, String)>,
-    subagent_tool: Option<Arc<BotSubagentTool>>,
-    attachments: Vec<Value>,
-    approval_required_all_writes: bool,
-    approval_required_shell: bool,
-    approval_tools: HashSet<String>,
-    routine_context: Option<crate::bot_routines_proactive::CliRoutineTurnContext>,
-    admission: BotToolAdmissionPort,
-    hooks: Arc<BotTurnHooks>,
-    /// Counts what this turn's scripts call.
-    script_calls: AtomicU64,
-}
-
-const BOT_CALL_DECLINED: &str = "The person declined this action.";
-const BOT_CONNECTION_TOOL_CHANGED: &str = "Error: The connection tool changed before invocation.";
-
-/// What the PreToolUse hooks, and the person a hook asked, say about a call.
-enum HooksSay {
-    /// It may not run, and why.
-    No(String),
-    /// It may run. `asked` when a hook heard of it, so time may have passed.
-    Yes { addition: Option<String>, asked: bool },
-}
-
-impl DurableBotToolExecutor {
-    /// Shows what the turn waits for. A turn that ended meanwhile shows nothing.
-    fn show_waiting(&self, pending: Option<Value>) {
-        let shown = self.sessions.update(&self.bot_id, |session| {
-            if session.running() == Some(&self.submission_id) {
-                session.wait_for_approval(pending);
-            }
-            Ok::<_, String>(())
-        });
-        if let Err(error) = shown {
-            eprintln!("aiden: Bot {} could not show its approval: {error}", self.bot_id);
-        }
-        self.sessions.emit(&self.bot_id);
-    }
-
-    fn requires_approval(&self, tool_name: &str, is_mcp: bool) -> bool {
-        if is_mcp {
-            return true;
-        }
-        if self.approval_tools.contains(tool_name) {
-            return true;
-        }
-        match tool_name {
-            "write_file" | "edit_file" => self.approval_required_all_writes,
-            "run_command" => self.approval_required_shell,
-            _ => false,
-        }
-    }
-
-    async fn request_approval(
-        &self,
-        tool_name: &str,
-        label: Option<&str>,
-        args: &Value,
-        cancel: &CancellationToken,
-    ) -> Result<bool, String> {
-        let summary = match label {
-            Some(lbl) => format!("Allow {lbl}?"),
-            None => daemon_approval_summary(tool_name, args),
-        };
-        self.ask_person(summary, cancel).await
-    }
-
-    async fn ask_person(&self, summary: String, cancel: &CancellationToken) -> Result<bool, String> {
-        let wait_id = format!("wait_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..16]);
-        let created_at = self.clock.now_ms();
-        let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
-        {
-            let mut map = self.pending_approvals.lock().unwrap_or_else(PoisonError::into_inner);
-            map.insert(
-                wait_id.clone(),
-                PendingBotApproval {
-                    wait_id: wait_id.clone(),
-                    bot_id: self.bot_id.clone(),
-                    summary: summary.clone(),
-                    created_at,
-                    responder: Arc::new(Mutex::new(Some(tx))),
-                },
-            );
-        }
-        self.signals.set_needs_you(&self.bot_id, true).await;
-        self.show_waiting(Some(json!({ "waitId": wait_id, "summary": summary, "createdAt": created_at })));
-
-        let decision = tokio::select! {
-            () = cancel.cancelled() => {
-                self.pending_approvals.lock().unwrap_or_else(PoisonError::into_inner).remove(&wait_id);
-                self.signals.set_needs_you(&self.bot_id, false).await;
-                self.show_waiting(None);
-                return Err("Bot turn interrupted while waiting for approval.".to_owned());
-            }
-            res = rx => res.unwrap_or(false),
-        };
-        self.pending_approvals.lock().unwrap_or_else(PoisonError::into_inner).remove(&wait_id);
-        self.signals.set_needs_you(&self.bot_id, false).await;
-        self.show_waiting(None);
-        Ok(decision)
-    }
-
-    async fn execute_tool(
-        &self,
-        call_id: &str,
-        name: &str,
-        args: &Value,
-        from_codemode: bool,
-        cancel: &CancellationToken,
-    ) -> Result<(String, bool), String> {
-        if from_codemode {
-            bot_script_may_call(name)?;
-        }
-        let refused = match self.planning_tools(name) {
-            Some(tools) => tools.refuses(name)?,
-            None => self.routine_context.as_ref().and_then(|turn| turn.refusal(name)),
-        };
-        if let Some(refusal) = refused {
-            return Ok((refusal, true));
-        }
-        if !self.offers(name) {
-            return Ok((format!("Error: Tool {name} is not granted to this Bot."), true));
-        }
-        (self.admission.revalidate_before_effect)()?;
-        // Each call of a script is a call of its own to the person's hooks.
-        let hook_id = match from_codemode {
-            true => format!("{call_id}/c{}", self.script_calls.fetch_add(1, Ordering::Relaxed) + 1),
-            false => call_id.to_owned(),
-        };
-        let call = HookedCall { id: &hook_id, name, args };
-        // Hooks hear only of calls Aiden's own rules allow, and can only tighten them.
-        if let Some(refusal) = self.refusal(name, args).await? {
-            return Ok((refusal, true));
-        }
-        let (addition, asked) = match self.ask_hooks(call, cancel).await? {
-            HooksSay::No(why) => return Ok((why, true)),
-            HooksSay::Yes { addition, asked } => (addition, asked),
-        };
-        // A hook, and above all its card, holds the call: decide on today's rules.
-        if asked && let Some(refusal) = self.refusal(name, args).await? {
-            return Ok((refusal, true));
-        }
-        if let Some(refusal) = self.unless_approved(name, args, cancel).await? {
-            return Ok((refusal, true));
-        }
-        self.run_hooked(call, cancel, addition, self.run_tool(call_id, name, args, cancel)).await
-    }
-
-    /// The tools this Bot plans its work with, when `name` is one of them.
-    fn planning_tools(&self, name: &str) -> Option<&BotTurnRoutineTools> {
-        self.routine_tools.as_ref().filter(|_| BotTurnRoutineTools::owns(name))
-    }
-
-    fn offers(&self, name: &str) -> bool {
-        matches!(name, "bot_memory" | "bot_recall")
-            || self.planning_tools(name).is_some()
-            || self.admitted_specs.iter().any(|spec| spec.name == name)
-            || self.web_search_tool.as_ref().is_some_and(|tool| tool.name == name)
-            || self.admitted_mcp.iter().any(|(handle, _)| handle.name == name)
-            || self.admitted_skills.iter().any(|skill| skill.tool_name == name)
-            || (name == "analyze_image" && self.vision_grant.is_some())
-            || (name == "subagents" && self.subagent_tool.is_some())
-    }
-
-    /// Runs one call Aiden's rules allow between the person's PreToolUse and PostToolUse hooks. No hook
-    /// hears of a call that never ran.
-    async fn with_hooks(
-        &self,
-        call: HookedCall<'_>,
-        cancel: &CancellationToken,
-        run: impl Future<Output = Result<(String, bool), String>>,
-    ) -> Result<(String, bool), String> {
-        match self.ask_hooks(call, cancel).await? {
-            HooksSay::No(why) => Ok((why, true)),
-            HooksSay::Yes { addition, .. } => self.run_hooked(call, cancel, addition, run).await,
-        }
-    }
-
-    /// Asks the PreToolUse hooks about a call, and the person when a hook wants that.
-    async fn ask_hooks(&self, call: HookedCall<'_>, cancel: &CancellationToken) -> Result<HooksSay, String> {
-        let before = self.hooks.before(call, cancel).await?;
-        log_hook_lines(&self.bot_id, &before.notices);
-        match before.verdict {
-            Verdict::Run => {}
-            Verdict::Block(why) => return Ok(HooksSay::No(why)),
-            Verdict::Ask(why) => {
-                if !self.ask_person(why, cancel).await? {
-                    return Ok(HooksSay::No(BOT_CALL_DECLINED.to_owned()));
-                }
-            }
-        }
-        (self.admission.revalidate_before_effect)()?;
-        Ok(HooksSay::Yes { addition: before.addition, asked: before.asked })
-    }
-
-    /// Runs a call and adds what the hooks before and after it have for the model.
-    async fn run_hooked(
-        &self,
-        call: HookedCall<'_>,
-        cancel: &CancellationToken,
-        addition: Option<String>,
-        run: impl Future<Output = Result<(String, bool), String>>,
-    ) -> Result<(String, bool), String> {
-        let (text, is_error) = match run.await {
-            Err(error) if !cancel.is_cancelled() => (format!("Error: {error}"), true),
-            ran => ran?,
-        };
-        let additions = [addition, self.after_call(call, &text, is_error, cancel).await];
-        let told = std::iter::once(text).chain(additions.into_iter().flatten().filter(|text| !text.is_empty()));
-        Ok((told.collect::<Vec<_>>().join("\n\n"), is_error))
-    }
-
-    /// What the PostToolUse hooks add for the model to a result.
-    async fn after_call(
-        &self,
-        call: HookedCall<'_>,
-        text: &str,
-        is_error: bool,
-        cancel: &CancellationToken,
-    ) -> Option<String> {
-        if cancel.is_cancelled() {
-            return None;
-        }
-        let after = self.hooks.after(call, text, is_error, cancel).await;
-        log_hook_lines(&self.bot_id, &after.notices);
-        after.addition
-    }
-
-    /// Why Aiden refuses a call without asking anyone.
-    async fn refusal(&self, name: &str, args: &Value) -> Result<Option<String>, String> {
-        if self.admitted_specs.iter().any(|spec| spec.name == name) {
-            let nobody_to_ask = self.routine_context.is_some() && self.requires_approval(name, false);
-            return Ok(
-                nobody_to_ask.then(|| crate::bot_routines_proactive::CLI_ROUTINE_STEP_APPROVAL_REFUSED.to_owned())
-            );
-        }
-        // Schema-fenced MCP tools (always approval-gated + re-verified against stored grant facts).
-        let Some((handle, stored_facts)) = self.admitted_mcp.iter().find(|(handle, _)| handle.name == name) else {
-            return Ok(None);
-        };
-        let live_desc = handle.live_remote_descriptor().await.unwrap_or(None);
-        if !bot_mcp_live_tool_matches_grant(stored_facts, Some(&handle.remote_descriptor))
-            || !bot_mcp_live_tool_matches_grant(stored_facts, live_desc.as_ref())
-        {
-            return Ok(Some(BOT_CONNECTION_TOOL_CHANGED.to_owned()));
-        }
-        let Some(routine_ctx) = &self.routine_context else { return Ok(None) };
-        let verified_desc = live_desc.as_ref().unwrap_or(&handle.remote_descriptor);
-        // Asked at every call: the person can take a read back while the turn runs.
-        let approved_reads = match (&self.routine_tools, &routine_ctx.task_id) {
-            (Some(tools), Some(task_id)) => tools.approved_reads(task_id).await,
-            _ => None,
-        };
-        let checked = crate::bot_routines_proactive::check_cli_routine_mcp_call(
-            approved_reads.as_deref(),
-            &handle.server_id,
-            verified_desc,
-            args,
-        );
-        Ok(checked.err().map(|reason| reason.to_owned()))
-    }
-
-    /// Asks the person about a call that needs their approval. Returns why it may not run after all.
-    async fn unless_approved(
-        &self,
-        name: &str,
-        args: &Value,
-        cancel: &CancellationToken,
-    ) -> Result<Option<String>, String> {
-        let connection = self.admitted_mcp.iter().find(|(handle, _)| handle.name == name);
-        let connection = connection.filter(|_| !self.admitted_specs.iter().any(|spec| spec.name == name));
-        let asks = match connection {
-            Some(_) => self.routine_context.is_none() && self.requires_approval(name, true),
-            None => self.admitted_specs.iter().any(|spec| spec.name == name) && self.requires_approval(name, false),
-        };
-        if !asks {
-            return Ok(None);
-        }
-        let label = connection.map(|(handle, _)| handle.label.as_str());
-        if !self.request_approval(name, label, args, cancel).await? {
-            return Ok(Some(BOT_CALL_DECLINED.to_owned()));
-        }
-        (self.admission.revalidate_before_effect)()?;
-        if let Some((handle, stored_facts)) = connection {
-            let live_desc = handle.live_remote_descriptor().await.unwrap_or(None);
-            if !bot_mcp_live_tool_matches_grant(stored_facts, live_desc.as_ref()) {
-                return Ok(Some(BOT_CONNECTION_TOOL_CHANGED.to_owned()));
-            }
-        }
-        Ok(None)
-    }
-
-    /// Runs a call that may run.
-    async fn run_tool(
-        &self,
-        call_id: &str,
-        name: &str,
-        args: &Value,
-        cancel: &CancellationToken,
-    ) -> Result<(String, bool), String> {
-        if let Some(tools) = self.planning_tools(name) {
-            return tools.call(call_id, name, args, cancel).await;
-        }
-
-        // Built-in Bot memory tools.
-        if name == "bot_memory" {
-            let action = args.get("action").and_then(Value::as_str).unwrap_or("view");
-            return match action {
-                "view" => Ok((fs::read_to_string(&self.memory_file).unwrap_or_default(), false)),
-                "write" => {
-                    let content = args.get("content").and_then(Value::as_str).unwrap_or("");
-                    if matches!(
-                        aiden_bots::memory::scan_memory_text(content),
-                        aiden_bots::memory::MemoryScanResult::Blocked(_)
-                    ) {
-                        return Ok((aiden_bots::memory::BOT_MEMORY_BLOCKED_MESSAGE.to_owned(), true));
-                    }
-                    let plans = self.routine_tools.as_ref().map(BotTurnRoutineTools::names).unwrap_or_default();
-                    if crate::bot_routines_proactive::usable_memory(content, &plans) != content {
-                        return Ok((aiden_bots::memory::BOT_MEMORY_REACH_OUT_CLAIM_ERROR.to_owned(), true));
-                    }
-                    if let Some(parent) = self.memory_file.parent() {
-                        ensure_private_dir_0700(parent)?;
-                    }
-                    fs::write(&self.memory_file, content).map_err(|e| e.to_string())?;
-                    #[cfg(unix)]
-                    {
-                        let _ignored = fs::set_permissions(&self.memory_file, fs::Permissions::from_mode(0o600));
-                    }
-                    Ok(("Bot memory updated.".to_owned(), false))
-                }
-                _ => Ok(("Unsupported bot_memory action.".to_owned(), true)),
-            };
-        }
-        if name == "bot_recall" {
-            let query = args.get("query").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-            let raw = fs::read_to_string(&self.memory_file).unwrap_or_default();
-            let matched: Vec<&str> =
-                raw.lines().filter(|line| query.is_empty() || line.to_ascii_lowercase().contains(&query)).collect();
-            return Ok((matched.join("\n"), false));
-        }
-
-        // Granted file / shell tools (wrapped via `protect_admitted_bot_tool`).
-        if let Some(spec) = self.admitted_specs.iter().find(|s| s.name == name) {
-            return match execute_spec_tool_protected(spec, &self.admission, call_id, args, cancel).await {
-                Ok(text) => Ok((text, false)),
-                Err(err) => Ok((format!("Error: {err}"), true)),
-            };
-        }
-
-        // Granted web_search tool.
-        if let Some(ref ws_tool) = self.web_search_tool
-            && ws_tool.name == name
-        {
-            return match execute_spec_tool_protected(ws_tool, &self.admission, call_id, args, cancel).await {
-                Ok(text) => Ok((text, false)),
-                Err(err) => Ok((format!("Error: {err}"), true)),
-            };
-        }
-
-        // Granted MCP tools.
-        if let Some((handle, _)) = self.admitted_mcp.iter().find(|(handle, _)| handle.name == name) {
-            return match handle.execute(call_id, args.clone()).await {
-                Ok(v) => Ok((v.to_string(), false)),
-                Err(err) => Ok((format!("Error: {err}"), true)),
-            };
-        }
-
-        // Granted skills (re-verified on disk before returning instructions).
-        if let Some(skill) = self.admitted_skills.iter().find(|s| s.tool_name == name) {
-            let live_disk =
-                fs::read_to_string(&skill.path).map_err(|_| "Bot skill is no longer available.".to_owned())?;
-            if !live_disk.contains(&skill.instructions) && live_disk != skill.instructions {
-                return Ok(("Error: Bot skill changed before invocation.".to_owned(), true));
-            }
-            return Ok((skill.instructions.clone(), false));
-        }
-
-        // Granted vision analysis tool (dispatches through `CliModelRuntime` + records usage).
-        if name == "analyze_image"
-            && let Some((ref vp, ref vm)) = self.vision_grant
-        {
-            let prompt = args.get("prompt").and_then(Value::as_str).unwrap_or("Describe this image.");
-            let idx = args.get("attachmentIndex").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let Some(att) = self.attachments.get(idx) else {
-                return Ok(("Error: No image attachment found at the requested index.".to_owned(), true));
-            };
-            let Some(data) = att.get("data").and_then(Value::as_str) else {
-                return Ok(("Error: Attachment has no image data.".to_owned(), true));
-            };
-            let mime = att.get("mimeType").and_then(Value::as_str).unwrap_or("image/png").to_owned();
-            let runtime = CliModelRuntime::open_with_env(&self.agent_dir, self.env.clone())?;
-            runtime.bind_authority(Arc::clone(&self.admission.revalidate_before_effect));
-            let resolved = runtime.resolve_runtime_for_provider_or_custom(vp, vm)?;
-            let context = Context {
-                system_prompt: Some("Analyze the attached image carefully and concisely.".to_owned()),
-                messages: vec![Message::User(UserMessage {
-                    content: MessageContent::Blocks(vec![
-                        Content::text(prompt.to_owned()),
-                        Content::Image(ImageContent { data: data.to_owned(), mime_type: mime }),
-                    ]),
-                    timestamp: self.clock.now_ms() as f64,
-                })],
-                tools: None,
-            };
-            let opts = SimpleStreamOptions { api_key: resolved.api_key.clone(), ..SimpleStreamOptions::default() };
-            let abort = AbortHandle::new();
-            let abort_c = abort.clone();
-            let cancel_c = cancel.clone();
-            let w = tokio::spawn(async move {
-                cancel_c.cancelled().await;
-                abort_c.abort();
-            });
-            let msg = tokio::task::spawn_blocking(move || resolved.stream_simple(&context, &opts, abort, None, None))
-                .await
-                .map_err(|e| e.to_string())??;
-            w.abort();
-            let dir = self.agent_dir.clone();
-            let produced = vec![msg.clone()];
-            let _ignored = tokio::task::spawn_blocking(move || record_usages(&dir, "chat", &produced)).await;
-            let text: String = msg
-                .content
-                .iter()
-                .filter_map(|c| match c {
-                    Content::Text(tb) => Some(tb.text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            return Ok((text, false));
-        }
-
-        // Granted live Bot subagents tool (sharing one 60-minute clock across the turn!).
-        if name == "subagents"
-            && let Some(ref subagent) = self.subagent_tool
-        {
-            let task = args
-                .get("prompt")
-                .or_else(|| args.get("task"))
-                .and_then(Value::as_str)
-                .unwrap_or("Investigate the workspace.");
-            let res = subagent.invoke(task, Vec::new(), cancel.clone()).await?;
-            let text = if !res.summary.is_empty() {
-                res.summary
-            } else {
-                res.warning.unwrap_or_else(|| "Helper completed.".to_owned())
-            };
-            return Ok((text, matches!(res.status, SubagentTaskStatus::Failed)));
-        }
-
-        Ok((format!("Error: Tool {name} is not granted to this Bot."), true))
-    }
-}
-
-struct McpCodemodeDeclTool {
-    name: String,
-    label: String,
-    description: String,
-    parameters: aiden_json::Value,
-}
-
-impl AgentTool for McpCodemodeDeclTool {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn label(&self) -> &str {
-        &self.label
-    }
-
-    fn description(&self) -> &str {
-        &self.description
-    }
-
-    fn parameters(&self) -> &aiden_json::Value {
-        &self.parameters
-    }
-
-    fn codemode(&self) -> Option<bool> {
-        Some(true)
-    }
-
-    fn execute<'a, 'b, 'c>(
-        &'a self,
-        _tool_call_id: &'b str,
-        _arguments: aiden_json::Object,
-        _signal: CancelSignal,
-        _updates: ToolUpdates,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<AgentToolResult, ToolFailure>> + Send + 'c>>
-    where
-        'a: 'c,
-        'b: 'c,
-        Self: 'c,
-    {
-        let name = self.name.clone();
-        Box::pin(async move { Err(ToolFailure(format!("Tool '{name}' runs through codemode host."))) })
-    }
-}
-
-struct DurableBotCodemodeHost {
-    executor: Arc<DurableBotToolExecutor>,
-    cancel: CancellationToken,
-}
-
-impl PiCodemodeHost for DurableBotCodemodeHost {
-    fn tools(&self) -> Vec<Arc<dyn AgentTool>> {
-        let mut out: Vec<Arc<dyn AgentTool>> = Vec::new();
-        for spec in &self.executor.admitted_specs {
-            if bot_script_may_call(&spec.name).is_ok() {
-                out.push(Arc::new(SpecTool(spec.clone())));
-            }
-        }
-        if let Some(ref ws) = self.executor.web_search_tool
-            && bot_script_may_call(&ws.name).is_ok()
-        {
-            out.push(Arc::new(SpecTool(ws.clone())));
-        }
-        for (handle, _) in &self.executor.admitted_mcp {
-            if bot_script_may_call(&handle.name).is_ok() {
-                out.push(Arc::new(McpCodemodeDeclTool {
-                    name: handle.name.clone(),
-                    label: handle.label.clone(),
-                    description: handle.remote_descriptor.description.clone().unwrap_or_else(|| handle.label.clone()),
-                    parameters: serde_to_aiden_json(&handle.parameters),
-                }));
-            }
-        }
-        out
-    }
-
-    fn execute_tool(
-        &self,
-        parent_tool_call_id: String,
-        name: String,
-        args: aiden_json::Value,
-        signal: CancelSignal,
-    ) -> CodemodeExecuteFuture {
-        let executor = Arc::clone(&self.executor);
-        let turn_cancel = self.cancel.child_token();
-        Box::pin(async move {
-            let sig_watch = {
-                let c = turn_cancel.clone();
-                tokio::spawn(async move {
-                    signal.cancelled().await;
-                    c.cancel();
-                })
-            };
-            let args_serde = aiden_json_to_serde(&args);
-            let outcome =
-                match executor.execute_tool(&parent_tool_call_id, &name, &args_serde, true, &turn_cancel).await {
-                    Ok((text, is_error)) => CodemodeToolOutcome {
-                        result: AgentToolResult {
-                            content: vec![Content::text(text)],
-                            is_error: is_error.then_some(true),
-                            ..AgentToolResult::default()
-                        },
-                        is_error,
-                    },
-                    Err(err) => CodemodeToolOutcome {
-                        result: AgentToolResult {
-                            content: vec![Content::text(err)],
-                            is_error: Some(true),
-                            ..AgentToolResult::default()
-                        },
-                        is_error: true,
-                    },
-                };
-            sig_watch.abort();
-            outcome
-        })
-    }
-}
-
 fn sanitize_bot_capability_public_text(raw: &str, max_chars: usize, fallback: &str) -> String {
     let cleaned: String = raw
         .chars()
@@ -4526,11 +3782,10 @@ pub struct CliBots {
     inventory_leases: Arc<BotRuntimeInventoryLeaseRegistry>,
     daemon_chats: Arc<DaemonChats>,
     chat_store: Arc<ChatStore>,
-    active_durable_turns: ActiveBotTurns,
-    /// The Bots that had a turn since this server started (SessionStart hooks).
-    sessions_begun: Mutex<HashSet<String>>,
     pending_approvals: Arc<Mutex<HashMap<String, PendingBotApproval>>>,
-    sessions: BotSessions,
+    /// The Bots' conversations, in the files the desktop app uses.
+    bot_service: BotSessionService,
+    host: Arc<BotHost>,
     /// What the Bots tell the person.
     deliveries: Arc<deliveries::CliBotDeliveries>,
     /// Runs the Bots' routines once a scheduler is attached.
@@ -4933,16 +4188,13 @@ impl CliBots {
             mint_chat_id: None,
             mint_operation_id: None,
         });
-        let pauses_dir = bot_service_dir;
-        let clock_for_pause = Arc::clone(&clock);
-        let pauses = Arc::new(BotPauseStore::new(
-            BotPauseStoreOptions::new(move || pauses_dir.clone()).with_now(move || clock_for_pause.now_ms()),
-        ));
+        let host = BotHost::new(agent_dir);
+        let bot_service = open_bot_service(&host, Arc::clone(&bot_store), clock.clone())?;
+        // The one record of paused Bots.
+        let pauses = bot_service.pause_store();
         let spending = CliBotSpending::new(agent_dir);
         let avatars = CliBotAvatars::new(agent_dir);
         let initially_durable = matches!(read_durable_bot_marker(agent_dir), Ok(Some(ref s)) if s == "enabled");
-        let active_durable_turns = ActiveBotTurns::default();
-        let sessions = BotSessions::new(agent_dir, Arc::clone(&pauses), active_durable_turns.clone());
 
         let deliveries = Arc::new(deliveries::CliBotDeliveries::new(agent_dir, &bot_store, Arc::clone(&clock) as _));
         let this = Self {
@@ -4962,10 +4214,9 @@ impl CliBots {
             inventory_leases,
             daemon_chats,
             chat_store,
-            active_durable_turns,
-            sessions_begun: Mutex::default(),
             pending_approvals: Arc::default(),
-            sessions,
+            bot_service,
+            host,
             routine_host: Mutex::default(),
             deliveries,
             stopping: CancellationToken::new(),
@@ -5013,10 +4264,6 @@ impl CliBots {
 
     fn bot_workspace_dir(&self, bot_id: &str) -> PathBuf {
         bot_folder(&self.agent_dir, bot_id)
-    }
-
-    fn bot_memory_file(&self, bot_id: &str) -> PathBuf {
-        self.agent_dir.join("bots").join(bot_id).join("memory.md")
     }
 
     fn mcp_config_fingerprint(&self) -> String {
@@ -5580,38 +4827,46 @@ impl CliBots {
         Ok(aiden_json_to_serde(&aiden_json::Value::Object(created)))
     }
 
-    /// Deletes a Bot, stops its active turns, forgets pause/avatar/grants/session, bumps anchor,
-    /// and purges Bot-to-Bot messages.
+    /// Deletes a Bot. First it takes no message and plans nothing more, then its turn ends, and only
+    /// then is what it had removed (bot-session-service.ts:1985-2005). A deletion that fails part-way is
+    /// finished at the next start.
     pub async fn delete_bot(self: &Arc<Self>, bot_id: &str) -> Result<(), String> {
-        // First the Bot takes no message and plans nothing more, then its turn ends, and only then is
-        // what it planned removed: a turn could still add to it (bot-session-service.ts:1985-2005).
-        self.sessions.close(bot_id);
-        let _ = self.stop_bot_active_turns(bot_id).await;
-        drop(timeout(Duration::from_secs(10), self.active_durable_turns.idle(bot_id)).await);
-        if let Err(error) = self.forget_routines(bot_id).await {
-            self.sessions.reopen(bot_id);
-            return Err(error);
+        self.host.bind(self);
+        self.host.close(bot_id);
+        self.stop_old_chats(bot_id).await;
+        let deleted = self.bot_service.delete_bot(bot_id).await;
+        self.bot_changed(bot_id);
+        deleted
+    }
+
+    /// Removes what a deleted Bot had besides its folder and conversation, the Bot itself last. What can't
+    /// be removed fails the deletion, which is then finished at the next start (application-service.ts,
+    /// `finishDeleteBot`). Only what it spent may stay behind (bot-durable.ts:697-703).
+    async fn erase_bot(self: &Arc<Self>, bot_id: &str) -> Result<(), String> {
+        self.ensure_init().await?;
+        self.purge_messages_for_bot(bot_id)?;
+        self.forget_routines(bot_id).await?;
+        if let Err(error) = self.spending.forget_bot(bot_id) {
+            eprintln!("aiden: Bot {bot_id} spending cleanup: {error}");
         }
-        let _ignored = self.bot_store.delete(bot_id);
-        let _ignored = self.capability_store.delete_bot_authority(bot_id);
-        let _ignored = self.managed_workspace.delete_home(bot_id);
-        let _ignored = self.pauses.forget_bot(bot_id);
-        let _ignored = self.deliveries.forget_bot(bot_id);
-        let _ignored = self.avatars.delete_bot(bot_id);
-        let _ignored = self.bump_anchor();
-        self.sessions.forget(bot_id);
+        self.deliveries.forget_bot(bot_id)?;
+        self.host.forget(bot_id);
+        self.host.remove_old_files(bot_id)?;
+        self.avatars.delete_bot(bot_id)?;
+        let _ = self.managed_workspace.delete_home(bot_id).map_err(|error| error.to_string())?;
+        let _ = self.capability_store.delete_bot_authority(bot_id).map_err(|error| error.to_string())?;
         if let Ok(Some(mut grants)) = read_json::<Value>(&self.grants_file())
             && let Some(obj) = grants.as_object_mut()
+            && obj.remove(bot_id).is_some()
         {
-            obj.remove(bot_id);
-            let _ignored = atomic_json(&self.grants_file(), &grants);
+            atomic_json(&self.grants_file(), &grants)?;
         }
-        let purge_dir = self.agent_dir.join("bots").join("pending-purge");
-        let _ignored = ensure_private_dir_0700(&purge_dir);
-        let purge_file = purge_dir.join(format!("{bot_id}.json"));
-        let _ignored = atomic_json(&purge_file, &json!({ "botId": bot_id, "deletedAt": self.clock.now_ms() }));
-        let _ignored = self.purge_messages_for_bot(bot_id);
-        Ok(())
+        let _ = self.bot_store.delete(bot_id).map_err(|error| error.to_string())?;
+        let _ignored = self.bump_anchor();
+        let purge_dir = self.agent_dir.join("bots").join(PENDING_PURGE);
+        ensure_private_dir_0700(&purge_dir)?;
+        let purged = json!({ "botId": bot_id, "deletedAt": self.clock.now_ms() });
+        atomic_json(&purge_dir.join(format!("{bot_id}.json")), &purged)
     }
 
     /// Returns whether `bot_id` is currently paused (fails closed on corrupt `bot-pauses.json`).
@@ -5621,13 +4876,17 @@ impl CliBots {
 
     /// Pauses `bot_id`, cancels any active durable or legacy turns, transitions a running durable
     /// submission to `"interrupted"`, updates signals, and emits an SSE snapshot.
-    pub async fn pause_bot(&self, bot_id: &str, by: BotPauseOrigin) -> Result<Value, String> {
+    pub async fn pause_bot(self: &Arc<Self>, bot_id: &str, by: BotPauseOrigin) -> Result<Value, String> {
         if self.get_bot(bot_id)?.is_none() {
             return Err(format!("Bot {bot_id} no longer exists."));
         }
-        let rec = self.pauses.pause(bot_id, by).map_err(|e| e.to_string())?;
-        let interrupted = self.stop_bot_active_turns(bot_id).await;
-        self.sessions.pause_changed();
+        self.host.bind(self);
+        self.bot_service.pause(bot_id, by).await?;
+        self.stop_old_chats(bot_id).await;
+        let rec = self.pauses.get(bot_id).map_err(|e| e.to_string())?;
+        let rec = rec.ok_or_else(|| format!("Bot {bot_id} is no longer paused."))?;
+        let interrupted = self.interrupted_turn(bot_id).await;
+        self.bot_changed(bot_id);
         self.signals.set_needs_you(bot_id, false).await;
         let mut out = json!({
             "botId": bot_id,
@@ -5644,38 +4903,16 @@ impl CliBots {
     /// Unpauses `bot_id`. An interrupted durable turn remains `"interrupted"` waiting for an
     /// explicit `resume`.
     pub async fn unpause_bot(self: &Arc<Self>, bot_id: &str) -> Result<Value, String> {
-        let cleared = self.pauses.unpause(bot_id).map_err(|e| e.to_string())?;
-        self.sessions.pause_changed();
-        self.sessions.emit(bot_id);
-        self.answer_queued(bot_id);
+        self.host.bind(self);
+        let was_paused = self.bot_service.unpause(bot_id).await?;
+        self.answer_queued(bot_id).await;
+        self.bot_changed(bot_id);
         self.signals.set_needs_you(bot_id, false).await;
         Ok(json!({
             "botId": bot_id,
             "paused": false,
-            "wasPaused": cleared.is_some(),
+            "wasPaused": was_paused,
         }))
-    }
-
-    /// Reads `bot_id`'s persisted markdown memory file.
-    pub fn view_memory(&self, bot_id: &str) -> String {
-        fs::read_to_string(self.bot_memory_file(bot_id)).unwrap_or_default()
-    }
-
-    /// Writes `bot_id`'s markdown memory file after scanning for prompt-injection threats.
-    pub fn write_memory(&self, bot_id: &str, content: &str) -> Result<(), String> {
-        if matches!(aiden_bots::memory::scan_memory_text(content), aiden_bots::memory::MemoryScanResult::Blocked(_)) {
-            return Err(aiden_bots::memory::BOT_MEMORY_BLOCKED_MESSAGE.to_owned());
-        }
-        let p = self.bot_memory_file(bot_id);
-        if let Some(parent) = p.parent() {
-            ensure_private_dir_0700(parent)?;
-        }
-        fs::write(&p, content).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            let _ignored = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
     }
 
     /// Returns whether global Bot-to-Bot messaging is enabled (`aiden.json` `botMessaging`).
@@ -5759,8 +4996,8 @@ impl CliBots {
         if !self.global_bot_messaging_enabled() {
             return Err("switched_off: Bot-to-Bot messaging is turned off in settings.".to_owned());
         }
-        if chain_depth >= 3 {
-            return Err("chain_too_deep: Bot reply chain limit reached (maximum 3 hops).".to_owned());
+        if chain_depth >= 2 {
+            return Err("chain_too_deep: Bot reply chain limit reached (maximum 2 hops).".to_owned());
         }
         let sender = self
             .get_bot(from_bot_id)?
@@ -5824,22 +5061,9 @@ impl CliBots {
         self.write_messages_doc(&doc)?;
 
         if deliver_to_recipient && self.is_durable_active() {
-            let framed = aiden_bots::messages::framing::bot_message_input_text(
-                sender.get("name").and_then(Value::as_str).unwrap_or(from_bot_id),
-                (chain_depth + 1) as u8,
-                text,
-            );
-            let req_id = format!("botreply:{msg_id}:{}", chain_depth + 1);
-            let mut input = BotInput::new(&framed, Some(&req_id), self.clock.now_ms());
-            input.chain_depth = chain_depth + 1;
-            input.data = Some(json!({
-                "kind": "request",
-                "deliveryId": msg_id,
-                "botId": from_bot_id,
-                "botName": sender.get("name").and_then(Value::as_str).unwrap_or(from_bot_id),
-                "text": text,
-            }));
-            let reply = Box::pin(self.send_and_wait(&to_bot_id, input, true)).await?;
+            let from = (from_bot_id, sender.get("name").and_then(Value::as_str).unwrap_or(from_bot_id));
+            let hop = if chain_depth == 0 { 1 } else { 2 };
+            let reply = Box::pin(self.deliver_bot_message(&to_bot_id, from, text, hop)).await?;
             return Ok(json!({
                 "id": msg_id,
                 "fromBotId": from_bot_id,
@@ -6083,10 +5307,10 @@ impl CliBots {
         Arc::new(CliRemoteBotSessionHost { bots: Arc::clone(self) })
     }
 
-    /// Stops all active durable Bot turns, pending approvals, and SSE streams, and waits for the turns to end.
+    /// Stops all active durable Bot turns and SSE streams, and waits for the turns to end. A question that
+    /// waits for the person ends with its turn, unanswered (bots.ts:882-886).
     pub async fn stop(&self) {
         self.stopping.cancel();
-        self.active_durable_turns.stop();
         let sse_cancels: Vec<CancellationToken> = self
             .device_sse_cancels
             .lock()
@@ -6097,17 +5321,14 @@ impl CliBots {
         for tok in sse_cancels {
             tok.cancel();
         }
-        let approvals: Vec<PendingBotApproval> =
-            self.pending_approvals.lock().unwrap_or_else(PoisonError::into_inner).drain().map(|(_, v)| v).collect();
-        for pending in approvals {
-            if let Some(tx) = pending.responder.lock().unwrap_or_else(PoisonError::into_inner).take() {
-                let _ignored = tx.send(false);
-            }
-        }
         self.inventory_leases
             .invalidate(aiden_bots::runtime_inventory_lease::BotRuntimeInventoryMutation::InventoryChanged);
-        // Each turn that was cut short still writes that it can be resumed.
-        self.active_durable_turns.all_ended().await;
+        // Each turn that was cut short waits for Resume at the next start.
+        self.host.changed.notify_waiters();
+        if let Err(error) = self.bot_service.shutdown().await {
+            eprintln!("aiden: the Bot sessions did not close cleanly: {error}");
+        }
+        self.host.mcp.close().await;
     }
 
     /// Executes a `bots <subcommand>` control operation.
@@ -6184,7 +5405,7 @@ impl CliBots {
                 let Some(bot_id) = id.filter(|s| !s.is_empty()) else {
                     return Err("Usage: bots stop <bot-id>".to_owned());
                 };
-                let _ = self.stop_bot_active_turns(bot_id).await;
+                self.stop_bot_active_turns(bot_id).await;
                 Ok(json!({ "botId": bot_id, "stopped": true }))
             }
             "delete" => {
@@ -6466,6 +5687,8 @@ impl CliBots {
 struct CliBotSessionSseCursor {
     bot_id: String,
     initial: Option<String>,
+    /// The last snapshot this device got. Saving a turn says "changed" more often than anything shows.
+    last: Value,
     pending: Vec<String>,
     rx: tokio::sync::broadcast::Receiver<(String, Value)>,
     cancel: CancellationToken,
@@ -6485,7 +5708,8 @@ impl SseCursor for CliBotSessionSseCursor {
         frames.append(&mut self.pending);
         loop {
             match self.rx.try_recv() {
-                Ok((bid, snap)) if bid == self.bot_id => {
+                Ok((bid, snap)) if bid == self.bot_id && snap != self.last => {
+                    self.last = snap.clone();
                     frames.push(snapshot_frame(snap));
                 }
                 Ok(_) => {}
@@ -6523,7 +5747,8 @@ impl SseCursor for CliBotSessionSseCursor {
                     }
                     msg = self.rx.recv() => {
                         match msg {
-                            Ok((bid, snap)) if bid == self.bot_id => {
+                            Ok((bid, snap)) if bid == self.bot_id && snap != self.last => {
+                                self.last = snap.clone();
                                 self.pending.push(snapshot_frame(snap));
                                 return true;
                             }
@@ -6576,7 +5801,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
     ) -> BoxFut<'a, HostResult<Box<dyn SseCursor>>> {
         Box::pin(async move {
             admit()?;
-            let rx = self.bots.sessions.subscribe();
+            let rx = self.bots.host.subscribe();
             let snap = self.bots.durable_session_snapshot(bot_id).await.map_err(HostError::msg)?;
             let cancel = CancellationToken::new();
             self.bots
@@ -6588,7 +5813,8 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
                 .push(cancel.clone());
             Ok(Box::new(CliBotSessionSseCursor {
                 bot_id: bot_id.to_owned(),
-                initial: Some(snapshot_frame(snap)),
+                initial: Some(snapshot_frame(snap.clone())),
+                last: snap,
                 pending: Vec::new(),
                 rx,
                 cancel,
@@ -6651,7 +5877,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
         _handoffs: bool,
     ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
         Box::pin(async move {
-            let _ = self.bots.stop_bot_active_turns(bot_id).await;
+            self.bots.stop_bot_active_turns(bot_id).await;
             let snap = self.bots.durable_session_snapshot(bot_id).await.map_err(HostError::msg)?;
             Ok(serde_to_aiden_json(&phone_view(snap)))
         })

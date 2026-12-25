@@ -270,11 +270,11 @@ fn measure_images(app: &App) -> MemoryBreakdownRow {
 
 fn measure_terminals(app: &App) -> MemoryBreakdownRow {
     let mut bytes = 0u64;
-    for pane in &app.terminal.panes {
+    for pane in app.terminal.all_panes() {
         let (cols, lines) = pane.with_screen(|vt| (u64::from(vt.cols()), vt.all_lines_count() as u64));
         bytes = bytes.saturating_add(cols.saturating_mul(lines).saturating_mul(BYTES_PER_TERMINAL_CELL));
     }
-    MemoryBreakdownRow { key: KEY_APP_TERMINALS, bytes, items: app.terminal.panes.len() as u64 }
+    MemoryBreakdownRow { key: KEY_APP_TERMINALS, bytes, items: app.terminal.all_panes().count() as u64 }
 }
 
 fn file_size_with_wal(db_path: &Path) -> (u64, u64) {
