@@ -20,7 +20,7 @@ use aiden_server::serve_parity::sessions_usage_cache::SessionManager;
 use aiden_server::serve_parity::state::{acquire_lease, atomic_json};
 use serde_json::{Value, json};
 
-use super::support::temp_dir;
+use super::support::{run_real_aiden_binary, temp_dir};
 
 fn aj(v: &Value) -> aiden_json::Value {
     aiden_json::parse(&v.to_string()).unwrap()
@@ -63,23 +63,6 @@ fn daemon_approval_summaries_read_like_desktop_without_hiding_any_argument() {
     );
 }
 
-fn run_real_aiden_binary(agent_dir: &std::path::Path, cwd: &std::path::Path, args: &[&str]) -> std::process::Output {
-    let home = agent_dir.parent().unwrap_or(agent_dir).join("home");
-    drop(fs::create_dir_all(&home));
-    Command::new(env!("CARGO_BIN_EXE_aiden-server"))
-        .args(args)
-        .current_dir(cwd)
-        .env("HOME", &home)
-        .env("AIDEN_CODING_AGENT_DIR", agent_dir)
-        .env("PI_OFFLINE", "1")
-        .env("AIDEN_ANALYTICS", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .expect("spawn real aiden-server binary")
-}
-
 /// ts: headless command output survives a pipe when it exceeds the kernel pipe buffer
 #[tokio::test]
 async fn headless_command_output_survives_pipe_exceeding_kernel_buffer() {
@@ -89,9 +72,10 @@ async fn headless_command_output_survives_pipe_exceeding_kernel_buffer() {
     fs::create_dir_all(&agent_dir).unwrap();
     fs::set_permissions(&agent_dir, fs::Permissions::from_mode(0o700)).unwrap();
     fs::create_dir(&cwd).unwrap();
-    let mut mgr = SessionManager::create(&cwd, &agent_dir.join("sessions"));
+    let mut mgr = SessionManager::create(&cwd, &agent_dir.join("sessions")).unwrap();
     let preview = format!("needle {}", "x".repeat(1_500_000));
     mgr.append_message(json!({ "role": "user", "content": preview, "timestamp": 100 }));
+    mgr.persist().unwrap();
     // Spawn the REAL shipped `aiden-server` binary with stdout connected to an OS pipe!
     let output = run_real_aiden_binary(&agent_dir, &cwd, &["search", "needle"]);
     assert!(output.status.success(), "stderr={}", String::from_utf8_lossy(&output.stderr));
@@ -286,6 +270,7 @@ fn built_cli_creates_and_safely_removes_its_own_managed_worktree() {
     let dir = temp_dir();
     let repo = dir.path().join("repo");
     let agent_dir = dir.path().join("agent");
+    let env = aiden_core::EnvSnapshot::capture_all();
     let run_git = |args: &[&str]| {
         let out = Command::new("git").args(args).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -304,13 +289,14 @@ fn built_cli_creates_and_safely_removes_its_own_managed_worktree() {
         "Initial",
     ]);
 
-    let created = worktree_command(&agent_dir, &repo, &["create".into(), "feature/cli-parity-test".into()]).unwrap();
+    let created =
+        worktree_command(&agent_dir, &repo, &["create".into(), "feature/cli-parity-test".into()], &env).unwrap();
     let wt_path = created["path"].as_str().unwrap();
     assert!(fs::metadata(wt_path).unwrap().is_dir());
-    assert_eq!(worktree_command(&agent_dir, &repo, &["list".into()]).unwrap().as_array().unwrap().len(), 1);
-    let removed = worktree_command(&agent_dir, &repo, &["remove".into(), wt_path.into()]).unwrap();
+    assert_eq!(worktree_command(&agent_dir, &repo, &["list".into()], &env).unwrap().as_array().unwrap().len(), 1);
+    let removed = worktree_command(&agent_dir, &repo, &["remove".into(), wt_path.into()], &env).unwrap();
     assert_eq!(removed["removed"].as_str(), Some(wt_path));
-    assert_eq!(worktree_command(&agent_dir, &repo, &["list".into()]).unwrap(), json!([]));
+    assert_eq!(worktree_command(&agent_dir, &repo, &["list".into()], &env).unwrap(), json!([]));
 }
 
 /// ts: shared auth coordinator commits a returned credential once and suppresses a cancelled login

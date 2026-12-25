@@ -707,10 +707,17 @@ mod tests {
         assert!(!settings_text.contains(secret));
         assert!(profile_files_without(temp.path(), secret));
 
+        // A key without a known shape is masked in this app's text while it is saved.
+        let plain = "poplar-walrus-eighty-bells";
+        let shown = || aiden_shared::command_output::redact_command_output_line(plain).contains(plain);
+        web_search_set_credential(&mut app, "brave", plain).unwrap();
+        assert!(!shown());
+
         // Removing clears the key store.
         let snap_after = web_search_remove_credential(&mut app, "brave").unwrap();
         let brave_after = snap_after.providers.iter().find(|p| p.id == "brave").unwrap();
         assert_eq!(brave_after.configuration_status, ConfigurationStatus::NeedsSetup);
+        assert!(shown());
         assert!(
             app.services
                 .provider_services
