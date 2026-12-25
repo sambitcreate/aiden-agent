@@ -1258,8 +1258,9 @@ Known differences and remaining caveats from the v0.6 wave (fixer/review reports
   colour picker; "Show all" at narrow canvas zooms below the live threshold shows a loading shape; a frame
   entered via the slash command does not mark canvas focus as the person's own action, and an entered
   frame's accessible name carries an ` (entered)` suffix React does not add; `Images` → "New from Starter"
-  is still a placeholder toast; there is no canvas status note sent to the model (so no automatic
-  `DESIGN.md` draft offer), and live-image/component snapshot export still returns an error.
+  is still a placeholder toast, and live-image/component snapshot export still returns an error. The
+  model hears of the canvas, is offered a missing `DESIGN.md`, and gets a report on each page it wrote
+  (`design/turn_notes.rs`).
 - **Design runtime/serve:** `aiden-server` serve parity rows are accepted from Wave I1; remaining later
   rows (Create Images release readiness, `chat-sidebar-scope` and other `later` integration entries) stay
   at `later` in the ledger.
@@ -1279,7 +1280,7 @@ Known differences and remaining caveats from the v0.7 wave (worker/reviewer repo
   close; Aiden Live reads chat activity directly instead of the shared `ChatActivityRegistry`; the
   Live pill hover lift is not ported (Rune has no hover translate); Images native drag is untested
   (harness restriction) and clearing image keys through onboarding reset is untested. v0.6
-  deviations in section 8.8 remain (canvas status note, minor comment/Tweaks/export gaps).
+  deviations in section 8.8 remain (minor comment/Tweaks/export gaps).
 - **v0.8 gap closure (wave V9, 2026-12-20):** the five desktop-parity gaps recorded after v0.7 are
   closed, with these residual limits:
   - **ChatGPT / Codex sign-in:** desktop OAuth sign-in (browser PKCE callback + pasted-code fallback,
