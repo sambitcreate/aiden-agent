@@ -85,6 +85,10 @@ pub enum Request {
         role: Role,
         #[serde(default)]
         takeover: bool,
+        /// Only Aiden's helper has this: the answer also has the screen as it is after the replay,
+        /// taken in the same moment.
+        #[serde(default)]
+        checkpoint: bool,
     },
     Terminate {
         id: u64,
@@ -148,6 +152,8 @@ pub enum Response {
         end_offset: u64,
         truncated: bool,
         replay_base64: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checkpoint_base64: Option<String>,
     },
     Handoff {
         ticket: String,

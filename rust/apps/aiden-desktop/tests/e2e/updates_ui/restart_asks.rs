@@ -12,7 +12,10 @@ const CLOSE_DIALOG: &str = "images-close-dialog";
 
 /// The app with a downloaded update and its toast open. The feed is on the loopback.
 fn with_an_update_ready() -> (AppHarness, tempfile::TempDir) {
-    let mut app = launched();
+    with_an_update_for(launched())
+}
+
+pub(super) fn with_an_update_for(mut app: AppHarness) -> (AppHarness, tempfile::TempDir) {
     let fixture = tempfile::tempdir().expect("tempdir");
     let mut archive = vec![0x42u8; 4 * 1024];
     archive[..4].copy_from_slice(b"PK\x05\x06");
