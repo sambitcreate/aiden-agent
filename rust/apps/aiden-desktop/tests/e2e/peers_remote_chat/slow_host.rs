@@ -7,6 +7,7 @@ use std::sync::{Arc, Barrier, Condvar, Mutex, PoisonError};
 
 use aiden_chat_orchestration::post_turn_settlement::PostTurnSettlementTaskOptions;
 use aiden_chats::store::AppendMeta;
+use aiden_composer_core::ask_user_question::{AskUserQuestionAnswer, AskUserQuestionResponse};
 use aiden_e2e::{AppHarness, ScriptedCall, ToolScenario};
 use aiden_json::{Object, Value, json};
 use aiden_limits::spending_core::SpendingOwner;
@@ -151,7 +152,7 @@ fn older_messages_of_a_slow_mac_load_while_this_window_goes_on() {
 }
 
 fn inert(app: &AppHarness, key: &str) -> bool {
-    app.h.elements().iter().any(|element| element.key.as_deref() == Some(key) && element.inert)
+    app.h.elements().iter().any(|element| element.key.as_deref() == Some(key) && !element.exiting && element.inert)
 }
 
 /// `RemoteNewChatView` while `starting`: the composer is `inert` and says "Sending…"
@@ -167,7 +168,9 @@ fn a_new_chat_on_a_slow_mac_stays_as_it_was_sent() {
         a.state().peers.active_new_chat.as_ref().is_some_and(|chat| chat.model.is_some()) && a.h.by_key(model).is_some()
     });
     let input = aiden_desktop::view::COMPOSER_INPUT_KEY;
-    assert!(!inert(&mac_a, input) && !mac_a.has_text("Sending\u{2026}"));
+    // The menu that chose Mac B holds the rest of the page until it is gone.
+    wait_both(&mut mac_a, &mut mac_b, "the composer takes a message", |a, _| !inert(a, input));
+    assert!(!mac_a.has_text("Sending\u{2026}"));
     let picker = mac_a.h.by_key(model).expect("the model picker").center();
 
     let stalled = Stalled::new(&mac_b);
@@ -252,7 +255,6 @@ fn an_answer_that_the_other_mac_refuses_is_said() {
     let mut mac_b = launch("Studio project");
     let mut mac_a = launch("Laptop project");
     paired_chat(&mut mac_a, &mut mac_b);
-    let chat_id = remote_chat_id(&mac_a);
     let question = json!({ "questions": [{
         "question": "Which format?", "header": "Format",
         "options": [{ "label": "JSON", "description": "Data." }, { "label": "YAML", "description": "Text." }],
@@ -270,24 +272,28 @@ fn an_answer_that_the_other_mac_refuses_is_said() {
         .expect("enqueue the question");
     mac_a.send("Ask me about the format");
     wait_both(&mut mac_a, &mut mac_b, "the question on both Macs", |a, _| a.role("heading", "Which format?").is_some());
-    let option = aiden_feature_composer::option_key(0, 1);
-    mac_a.click_key(&option);
-    mac_a.pump();
-    let submit = mac_a.button("Submit").expect("Submit");
 
-    // Mac B's owner answers first, so the answer from Mac A comes too late.
-    let theirs = chat_id.clone();
-    mac_b.h.update(move |s, tx| aiden_shell::host::SidebarHost::open_chat(s, &theirs, tx));
-    mac_b.wait_until("the question on Mac B", |b| b.role("heading", "Which format?").is_some());
-    mac_b.click_key(&aiden_feature_composer::option_key(0, 0));
-    mac_b.pump();
-    mac_b.click_button("Submit");
-    mac_b.wait_until("Mac B goes on", |_| scenario.state().completed);
-    let before = mac_a.state().live_toasts();
-    mac_a.h.click_node(&submit);
-    wait_both(&mut mac_a, &mut mac_b, "why the answer was not taken", |a, _| {
-        a.state().live_toasts().len() > before.len()
+    // An answer to a question that Mac B did not ask, as a chat that is out of date sends it.
+    let prompt = mac_a.state().composer_snap.question.clone().expect("the question");
+    let wrong = AskUserQuestionResponse {
+        prompt_id: prompt.prompt_id,
+        cancelled: false,
+        answers: vec![AskUserQuestionAnswer::Option { question_index: 3, answer: "XML".to_owned() }],
+        timed_out: false,
+    };
+    assert!(mac_a.state().live_toasts().is_empty());
+    mac_a.h.update(move |s, _| {
+        assert!(aiden_desktop::peers::answer_question_from_composer(s, &wrong), "a remote chat is open");
     });
+    wait_both(&mut mac_a, &mut mac_b, "why the answer was not taken", |a, _| !a.state().live_toasts().is_empty());
     let toasts = mac_a.state().live_toasts();
     assert!(toasts.iter().any(|toast| toast.to_lowercase().contains("question")), "{toasts:?}");
+
+    // The question still waits, and takes a right answer.
+    assert!(!scenario.state().completed);
+    mac_a.click_key(&aiden_feature_composer::option_key(0, 0));
+    mac_a.click_button("Submit");
+    wait_both(&mut mac_a, &mut mac_b, "Mac B goes on", |a, _| {
+        scenario.state().completed && a.role("heading", "Which format?").is_none()
+    });
 }

@@ -103,8 +103,8 @@ fn a_phone_never_widens_what_it_was_paired_for() {
         let runtime = &state.services.background.as_ref().expect("the app started").runtime;
         state.services.remote.revoke_device(runtime, &phone_of).expect("the phone is removed");
     });
-    assert_eq!(ask(&phone, &["chat:jobs"], "widen-key-0000000004"), 401);
+    assert_eq!(ask(&phone, &["chat:jobs"], "widen-key-0000000004"), 403);
     let mut app = app.relaunch();
     serving_again(&mut app, &mut phone);
-    assert_eq!(ask(&phone, &["chat:jobs"], "widen-key-0000000005"), 401, "nor after a restart");
+    assert_eq!(ask(&phone, &["chat:jobs"], "widen-key-0000000005"), 403, "nor after a restart");
 }

@@ -1468,7 +1468,8 @@ pub fn view(
     )
 }
 
-fn handlers() -> RemoteChatViewHandlers<App> {
+/// What the buttons of a remote chat do. Each request runs off the window's thread.
+pub(crate) fn handlers() -> RemoteChatViewHandlers<App> {
     RemoteChatViewHandlers {
         on_load_older: Box::new(|s, _tx| {
             if let Some((_, session, _)) = s.peers.active_session.clone() {

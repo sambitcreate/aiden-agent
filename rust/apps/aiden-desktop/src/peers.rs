@@ -1503,78 +1503,10 @@ pub fn route_view(app: &App, cx: &rune::Cx<App>, pathname: &str) -> El {
                 &snap,
                 Some(composer_slot()),
                 RemoteChatViewHandlers {
-                    on_load_older: Box::new(|s, _tx| {
-                        if let Some((_, session, _)) = s.peers.active_session.clone() {
-                            crate::remote_chat::background::run(
-                                s,
-                                async move { session.load_older().await },
-                                |_, _, ()| {},
-                            );
-                        }
-                    }),
-                    on_reconnect: Box::new(|s, hid, _tx| {
-                        drop(s.peers.reconnect(hid));
-                    }),
-                    on_manage: Box::new(|s, _tx| {
-                        s.settings_ui.section = SettingsSection::PeerHosts;
-                        s.navigate(Route::Settings { section: Some(SettingsSection::PeerHosts.id().to_owned()) });
-                    }),
-                    on_retry_unresolved: Box::new(|s, _tx| {
-                        if let Some((_, _, ctrl)) = s.peers.active_session.clone() {
-                            crate::remote_chat::background::run(
-                                s,
-                                async move { ctrl.retry_unresolved().await },
-                                |_, _, _| {},
-                            );
-                        }
-                    }),
-                    on_dismiss_unresolved: Box::new(|s, _tx| {
-                        if let Some((_, _, ctrl)) = s.peers.active_session.clone() {
-                            crate::remote_chat::background::run(
-                                s,
-                                async move { ctrl.dismiss_unresolved().await },
-                                |_, _, _| {},
-                            );
-                        }
-                        if let Some(chat) = s.peers.active_chat.as_mut() {
-                            chat.unresolved = None;
-                        }
-                    }),
-                    on_dismiss_elsewhere: Box::new(|s, _tx| {
-                        if let Some((_, _, ctrl)) = s.peers.active_session.clone() {
-                            ctrl.dismiss_elsewhere();
-                        }
-                        if let Some(chat) = s.peers.active_chat.as_mut() {
-                            chat.elsewhere = None;
-                        }
-                    }),
                     on_retry_recovery: Box::new(move |s, _tx| {
                         s.peers.open_remote_chat(&host_id, &chat_id);
                     }),
-                    on_dismiss_fork: Box::new(|s, _tx| {
-                        if let Some((_, _, ctrl)) = s.peers.active_session.clone() {
-                            s.peers.run_async(async move { ctrl.dismiss_fork().await });
-                        }
-                    }),
-                    on_approve: Box::new(|s, approval_id, allow, _tx| {
-                        if let Some((_, _, ctrl)) = s.peers.active_session.clone() {
-                            let decision = if allow { "allow" } else { "deny" }.to_owned();
-                            let ap = approval_id.to_owned();
-                            drop(s.peers.run_async(async move {
-                                ctrl.respond_approval(HostChatApprovalInput {
-                                    saved_intent: None,
-                                    run_id: None,
-                                    approval_id: ap,
-                                    decision,
-                                    scope: None,
-                                    source: None,
-                                    form_fill_excluded_orders: None,
-                                    idempotency_key: None,
-                                })
-                                .await
-                            }));
-                        }
-                    }),
+                    ..crate::remote_chat::handlers()
                 },
                 remote_header_frame(app),
                 &p,
@@ -1868,14 +1800,9 @@ fn clonable_draft_workspace(app: &App) -> Option<String> {
         app.composer_snap.active_workspace_id.as_deref().and_then(|id| app.workspaces.iter().find(|w| w.id == id))?;
     let folder = (!ws.no_workspace).then_some(ws.folder_path.as_deref()).flatten().filter(|f| !f.is_empty())?;
     // TS `git.data?.isRepo === true`: the draft folder is inside a Git work tree (the same read
-    // the top bar's Git chip uses; asked directly while that read is for another folder).
+    // the top bar's Git chip uses).
     let probe = &app.environment_ui.git_probe;
-    let is_repo = if probe.folder.as_deref() == Some(folder) {
-        probe.is_repo
-    } else {
-        crate::environment_ui::probe_git_info(std::path::Path::new(folder)).is_repo
-    };
-    is_repo.then(|| ws.id.clone())
+    (probe.is_repo && probe.folder.as_deref() == Some(folder)).then(|| ws.id.clone())
 }
 
 fn new_chat_menu_entries(app: &App, which: NewChatMenu) -> Vec<aiden_ui::components::overlay::MenuEntry> {

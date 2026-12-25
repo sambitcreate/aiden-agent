@@ -1,15 +1,17 @@
 //! rust-only: a managed worktree in a repository whose Git takes its time (a large checkout, a slow
-//! filter). In main Git runs in another process than the page (`git:createWorktree`,
+//! disk). In main Git runs in another process than the page (`git:createWorktree`,
 //! `git:deleteManagedWorktree`, `workspace-worktree-application-service.ts`), so the window goes on
 //! for whoever asked: the person here, or a paired phone. No real network or Keychain.
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use aiden_desktop::environment_ui::{NEW_WORKTREE_NAME_KEY, WORKTREE_CREATE_KEY};
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
 use aiden_e2e::AppHarness;
+use aiden_git::executable::{ExecPlatform, GitExecutableResolver};
+use aiden_git::service::{GitService, GitServiceOptions};
 use aiden_json::json;
 
 use crate::remote_restart_and_media::{Phone, launch_and_pair, text};
@@ -24,41 +26,56 @@ fn git(cwd: &Path, args: &[&str]) {
     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
 }
 
-/// A repository whose filter waits while this holds it. It gives up after 20 s, so a window that
-/// Git holds fails its test instead of hanging it.
+/// A repository whose Git waits before a command while this holds it. It gives up after 20 s, so a
+/// window that Git holds fails its test instead of hanging it.
 struct SlowGit {
     folder: PathBuf,
 }
 
 impl SlowGit {
-    fn in_repository(repository: &Path) -> Self {
-        git(repository, &["init", "-q", "-b", "main"]);
+    /// The checkout of a new worktree.
+    const CHECKOUT: &'static str = "worktree add";
+    /// What a removal asks first: whether anything in the worktree would be lost.
+    const LOOK: &'static str = "--ignored=matching";
+
+    fn in_repository(app: &mut AppHarness) -> Self {
+        let repository = app.workspace_dir().to_path_buf();
+        git(&repository, &["init", "-q", "-b", "main"]);
+        std::fs::write(repository.join("README.md"), "# Slow\n").expect("a file");
+        git(&repository, &["add", "-A"]);
+        git(&repository, &["commit", "-q", "-m", "Initial commit"]);
         let folder = repository.join(".git").join("slow");
-        std::fs::create_dir_all(&folder).expect("a folder for the filter");
-        let script = folder.join("filter.sh");
+        std::fs::create_dir_all(&folder).expect("a folder for the slow Git");
+        let program = folder.join("git");
         let at = folder.display();
-        std::fs::write(
-            &script,
-            format!(
-                "tries=0\nwhile [ -e '{at}/hold' ] && [ $tries -lt 400 ]; do\n  : > '{at}/waiting'\n  \
-                 tries=$((tries + 1))\n  sleep 0.05\ndone\nexec cat\n"
-            ),
-        )
-        .expect("the filter");
-        let run = format!("sh '{}'", script.display());
-        for side in ["filter.slow.smudge", "filter.slow.clean"] {
-            git(repository, &["config", side, &run]);
-        }
-        std::fs::write(repository.join(".gitattributes"), "*.slow filter=slow\n").expect("the attributes");
-        std::fs::write(repository.join("large.slow"), "large\n").expect("a file Git filters");
-        git(repository, &["add", "-A"]);
-        git(repository, &["commit", "-q", "-m", "Initial commit"]);
+        let script = format!(
+            "#!/bin/sh\ntries=0\nwhile [ -e '{at}/hold' ] && [ $tries -lt 400 ]; do\n  \
+             case \" $* \" in *\" $(cat '{at}/hold') \"*) ;; *) break ;; esac\n  : > '{at}/waiting'\n  \
+             tries=$((tries + 1))\n  sleep 0.05\ndone\nexec git \"$@\"\n"
+        );
+        std::fs::write(&program, script).expect("the slow Git");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("a program");
+        app.h.update(|s, _| {
+            let clock = std::sync::Arc::clone(&s.env.clock);
+            let slow = GitService::new(GitServiceOptions {
+                git_binary: Some(program.to_string_lossy().into_owned()),
+                max_buffer_bytes: None,
+                read_timeout_ms: None,
+                env: aiden_core::EnvSnapshot::from_pairs(s.env.child_env.iter().cloned()),
+                platform: if cfg!(target_os = "macos") { ExecPlatform::Darwin } else { ExecPlatform::Linux },
+                clock: std::sync::Arc::clone(&clock),
+                resolver: std::sync::Arc::new(GitExecutableResolver::system(clock)),
+            });
+            s.services.git = std::sync::Arc::new(aiden_worktrees::git_remover::with_native_remover(slow));
+        });
         Self { folder }
     }
 
-    fn hold(&self) {
+    fn hold(&self, command: &str) {
         let _ = std::fs::remove_file(self.folder.join("waiting"));
-        std::fs::write(self.folder.join("hold"), "").expect("Git is held");
+        let next = self.folder.join("next");
+        std::fs::write(&next, command).expect("the command to hold");
+        std::fs::rename(next, self.folder.join("hold")).expect("Git is held");
     }
 
     fn waiting(&self) -> bool {
@@ -81,23 +98,17 @@ fn managed(app: &AppHarness) -> Option<(String, PathBuf)> {
     Some((row.id.clone(), PathBuf::from(row.folder_path.clone()?)))
 }
 
-/// A checkout whose filtered file must be read again, so its next status waits for the filter.
-fn make_status_slow(checkout: &Path) {
-    aiden_e2e::pause(Duration::from_millis(1100));
-    std::fs::write(checkout.join("large.slow"), "large\n").expect("the file is written again");
-}
-
 #[test]
 fn the_window_goes_on_while_git_makes_and_removes_a_phones_worktree() {
     let _remote_ports = aiden_e2e::hold_remote_port_range();
     let (mut app, phone) = launch_and_pair();
-    let slow = SlowGit::in_repository(&app.workspace_dir().to_path_buf());
+    let slow = SlowGit::in_repository(&mut app);
     let ask = |phone: &Phone, request: Box<dyn FnOnce(Phone) -> (u16, String) + Send>| {
         let phone = phone.clone();
         std::thread::spawn(move || request(phone))
     };
 
-    slow.hold();
+    slow.hold(SlowGit::CHECKOUT);
     let make = format!("/workspaces/{}/git/worktrees", phone.workspace());
     let body = json!({ "branch": "feature/phone", "name": "Phone fix", "confirmedForeground": true });
     let made = ask(
@@ -120,8 +131,7 @@ fn the_window_goes_on_while_git_makes_and_removes_a_phones_worktree() {
     let revision =
         listed.iter().find(|workspace| text(workspace, "id") == id).map(|workspace| text(workspace, "revision"));
     let revision = revision.expect("the worktree on the phone").to_owned();
-    make_status_slow(&checkout);
-    slow.hold();
+    slow.hold(SlowGit::LOOK);
     let removed = ask(
         &phone,
         Box::new(move |phone| {
@@ -146,7 +156,7 @@ fn the_window_goes_on_while_git_makes_and_removes_a_phones_worktree() {
 #[test]
 fn the_window_goes_on_while_git_makes_and_removes_its_own_worktree() {
     let mut app = AppHarness::launch(aiden_e2e::Options::default().with_workspace("Slow repository"));
-    let slow = SlowGit::in_repository(&app.workspace_dir().to_path_buf());
+    let slow = SlowGit::in_repository(&mut app);
     app.finish_lm_studio_onboarding();
     app.resize((1600.0, 800.0));
     app.h.update(|s, _| {
@@ -159,7 +169,7 @@ fn the_window_goes_on_while_git_makes_and_removes_its_own_worktree() {
     app.click_key("branch-option-create-worktree");
     app.wait_until("the worktree form", |app| app.h.by_key(NEW_WORKTREE_NAME_KEY).is_some());
     app.fill(NEW_WORKTREE_NAME_KEY, "feature/window");
-    slow.hold();
+    slow.hold(SlowGit::CHECKOUT);
     app.click_key(WORKTREE_CREATE_KEY);
     app.wait_until("Git is checking out", |_| slow.waiting());
     app.wait_until("the form says so", |app| app.has_text("Creating workspace\u{2026}"));
@@ -170,7 +180,6 @@ fn the_window_goes_on_while_git_makes_and_removes_its_own_worktree() {
 
     let (id, checkout) = managed(&app).expect("the worktree");
     let name = app.state().workspaces.iter().find(|w| w.id == id).map(|w| w.name.clone()).expect("its name");
-    make_status_slow(&checkout);
     let actions = format!("Actions for {name}, feature/window");
     let (x, y) = app.button(&actions).expect("the worktree's menu button").center();
     app.h.rt.pointer_move(x, y);
@@ -178,7 +187,7 @@ fn the_window_goes_on_while_git_makes_and_removes_its_own_worktree() {
     app.click_button(&actions);
     app.click_role("menuitem", "Delete worktree\u{2026}");
     app.wait_until("the confirmation", |app| app.button("Delete worktree").is_some());
-    slow.hold();
+    slow.hold(SlowGit::LOOK);
     app.click_button("Delete worktree");
     app.wait_until("Git is looking at the checkout", |_| slow.waiting());
     app.wait_until("the confirmation says so", |app| app.has_text("Deleting\u{2026}"));

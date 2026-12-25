@@ -58,7 +58,8 @@ fn a_phones_fork_of_a_chat_without_a_workspace_gets_a_folder_of_its_own() {
 
     let (status, forked) = fork(&phone, &chat_id, "fork-folder-key-0003");
     assert_eq!(status, 201, "{forked:?}");
-    let saved = app.state().services.chats.get(text(&forked, "id")).expect("the store").expect("the fork");
+    let copy = forked.get("chat").expect("the fork on the phone");
+    let saved = app.state().services.chats.get(text(copy, "id")).expect("the store").expect("the fork");
     let own = saved.get("workspaceId").and_then(Value::as_str).expect("the fork's folder").to_owned();
     assert_ne!(own, source, "the fork does not share its source's private folder");
     let record = workspace_record(&app, &own);

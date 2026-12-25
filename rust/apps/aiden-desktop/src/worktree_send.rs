@@ -318,21 +318,14 @@ fn folder_of(s: &App, workspace_id: &str) -> Option<PathBuf> {
         .and_then(|r| r.get("folderPath").and_then(Value::as_str).filter(|p| !p.is_empty()).map(PathBuf::from))
 }
 
-/// Reads the draft workspace's branches (`useGitBranches`), keeping the last good read.
-pub fn refresh_branches(s: &mut App) {
-    let Some(ws) = s.composer_snap.active_workspace_id.clone() else { return };
-    let Some(folder) = folder_of(s, &ws).filter(|f| f.is_dir()) else {
-        s.worktree_sends.branches = None;
+/// `workspace_id`'s repository was read: a draft there offers these branches (`useGitBranches`).
+pub(crate) fn branches_read(s: &mut App, workspace_id: &str, branches: &GitBranches) {
+    if s.composer_snap.active_workspace_id.as_deref() != Some(workspace_id) {
         return;
-    };
-    // NOTE R-git: the one app-wide service (TS's module `gitService`), so branch reads share
-    // its display cache and its mutation epochs.
-    let git = crate::workspace_folder::shared_git_service(s);
-    match git.branches(&folder, None) {
-        Ok(branches) if branches.info.is_repo => s.worktree_sends.branches = Some((ws, branches)),
-        Ok(_) => s.worktree_sends.branches = None,
-        // A failed refresh keeps the known branches (`Refresh failed. Showing known branches.`).
-        Err(_) => {}
+    }
+    s.worktree_sends.branches = branches.info.is_repo.then(|| (workspace_id.to_owned(), branches.clone()));
+    if s.open_chat_id().is_none() {
+        ensure_draft_worktree_defaults(s);
     }
 }
 
@@ -401,8 +394,7 @@ pub fn select_new_worktree(s: &mut App) {
         s.toast_error_now(&error.to_string(), None);
         return;
     }
-    refresh_branches(s);
-    ensure_draft_worktree_defaults(s);
+    s.refresh_workspace_git_probe();
     s.sync();
 }
 
@@ -481,6 +473,8 @@ fn record_view(s: &mut App, key: &str) {
     }
 }
 
+const READING_GIT: &str = "Reading Git status…";
+
 /// What [`draft_worktree_send_blocker`] reads.
 #[derive(Debug, Clone, Copy)]
 pub struct DraftWorktreeSendState<'a> {
@@ -502,7 +496,7 @@ pub fn draft_worktree_send_blocker(state: &DraftWorktreeSendState<'_>) -> Option
         return None;
     }
     let can_host = state.is_repo && !state.unborn && !state.access_off;
-    (state.git_loading || (can_host && state.base_ref.is_none())).then_some("Reading Git status…")
+    (state.git_loading || (can_host && state.base_ref.is_none())).then_some(READING_GIT)
 }
 
 fn send_blocker(s: &App) -> Option<&'static str> {
@@ -534,8 +528,10 @@ pub fn begin(s: &mut App, draft: &SubmittedDraft) -> Result<bool, String> {
         return Err("Choose how to continue above.".to_owned());
     }
     if branches_for(s, s.composer_snap.active_workspace_id.as_deref().unwrap_or_default()).is_none() {
-        refresh_branches(s);
-        ensure_draft_worktree_defaults(s);
+        s.refresh_workspace_git_probe();
+        if s.git_queries.reading().is_some() {
+            return Err(READING_GIT.to_owned());
+        }
     }
     // A folder that can't host a worktree (not a repository, no commits yet, access off) sends
     // in this checkout.
@@ -1696,8 +1692,7 @@ pub fn composer_branch_control(s: &App, branch: &str, managed_worktree: bool, p:
             s.workspace_folder.branch_menu_programmatic = false;
             s.worktree_sends.branch_name_edit = None;
             if open {
-                refresh_branches(s);
-                ensure_draft_worktree_defaults(s);
+                s.refresh_workspace_git_probe();
             }
         });
     if let Some(label) = &chip.aria_label {
@@ -1825,8 +1820,6 @@ fn branch_list(s: &App, current: &str, branches: Option<&GitBranches>, p: &Pal, 
             option = option.hover_fill(p.list_hover).on_press(move |s: &mut App| {
                 if !active {
                     s.checkout_branch(&target);
-                    s.workspace_folder.cached_branch = None;
-                    refresh_branches(s);
                 }
                 s.workspace_folder.branch_menu_open = false;
                 s.sync();

@@ -76,7 +76,7 @@ impl ManagedWorktrees {
     ///
     /// # Errors
     /// The application service's refusal (bad branch, dirty source, capacity, …).
-    pub(crate) fn create(
+    pub fn create(
         &self,
         phone: Option<&WorkspaceOwner>,
         source_workspace_id: &str,
@@ -103,7 +103,7 @@ impl ManagedWorktrees {
     ///
     /// # Errors
     /// The refusal of `validate` or of the application service.
-    pub(crate) fn remove(
+    pub fn remove(
         &self,
         phone: Option<&WorkspaceOwner>,
         workspace_id: &str,

@@ -652,23 +652,10 @@ pub fn refresh_composer_branch(s: &mut App) {
     if s.workspace_folder.cached_branch.as_ref().is_some_and(|(id, _)| id == &ws_id) {
         return;
     }
-    let branch = workspace_record_value(s, &ws_id).and_then(|r| {
-        if r.get("noWorkspace").and_then(Value::as_bool) == Some(true) {
-            return None;
-        }
-        let folder = r.get("folderPath").and_then(Value::as_str).filter(|p| !p.is_empty())?;
-        let path = Path::new(folder);
-        if !path.is_dir() {
-            return None;
-        }
-        let info = shared_git_service(s).info(path, None).ok()?;
-        info.is_repo.then_some(info.branch).flatten()
-    });
-    s.workspace_folder.cached_branch = Some((ws_id, branch));
+    s.workspace_folder.cached_branch = Some((ws_id, None));
     // NOTE R-worktrees: a New worktree draft reads its branches while the menu is closed too,
     // to resolve its base (`useGitBranches(workspaceId, open || draftNewWorktree)`).
-    crate::worktree_send::refresh_branches(s);
-    crate::worktree_send::ensure_draft_worktree_defaults(s);
+    s.refresh_workspace_git_probe();
 }
 
 /// Renders the missing workspace/worktree folder callout above the composer.

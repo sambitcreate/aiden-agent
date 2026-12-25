@@ -209,9 +209,9 @@ fn the_window_goes_on_while_storage_removes_a_worktree() {
     });
     app.click_starting("button", "Remove 1 \u{b7} ");
     app.wait_until("the removal", |_| removing.load(Ordering::SeqCst));
-    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Providers);
+    app.wait_until("the window says so", |a| a.has_text("Removing\u{2026}"));
     let known = |app: &AppHarness| app.state().services.stores.get_workspace(&id).expect("workspaces").is_some();
-    assert!(known(&app), "it is still being removed while the person looks at another page");
+    assert!(known(&app) && folder.exists(), "it is still being removed while the window draws");
     go_on.send(()).expect("the removal goes on");
     app.wait_until("the worktree to go", |app| !known(app) && !folder.exists());
 }

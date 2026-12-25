@@ -36,7 +36,7 @@ use aiden_ui::toast::ToastKind;
 use async_trait::async_trait;
 
 use crate::app::{App, WakeSlot};
-use crate::app_proposals::window::Window;
+use crate::app_proposals::Window;
 use crate::worktree_delete::ManagedWorktrees;
 
 /// What the UI thread is asked to do for the service, with where to answer.
