@@ -81,7 +81,8 @@ fn discarding_a_chat_drops_its_pending_draft_so_a_later_timer_cannot_resurrect_i
     assert_eq!(drafts.load("chat-discard").text, "");
 }
 
-/// ts: sustained typing delays trailing debounce until pause or max-wait cap
+/// rust-only (main f50cd3847e, composer-draft-store.test.ts:206): sustained typing delays trailing debounce until pause
+/// or max-wait cap
 #[test]
 fn sustained_typing_delays_trailing_debounce_until_pause_or_max_wait_cap() {
     let mut drafts = store();
@@ -96,7 +97,8 @@ fn sustained_typing_delays_trailing_debounce_until_pause_or_max_wait_cap() {
     assert_eq!(stored_text(&drafts, "chat-debounce").as_deref(), Some("ab"));
 }
 
-/// ts: sustained typing flushes at COMPOSER_DRAFT_WRITE_MAX_WAIT_MS and flush/discard cancel timers
+/// rust-only (main f50cd3847e, composer-draft-store.test.ts:226): sustained typing flushes at
+/// COMPOSER_DRAFT_WRITE_MAX_WAIT_MS and flush/discard cancel timers
 #[test]
 fn sustained_typing_flushes_at_composer_draft_write_max_wait_ms_and_flush_discard_cancel_timers() {
     let mut drafts = store();

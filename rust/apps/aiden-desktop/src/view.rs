@@ -1326,7 +1326,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         root = root.child(layer(d));
     }
     // `/session`'s details and `/logout`'s provider list and question.
-    for d in crate::session_dialogs::dialogs(s) {
+    for d in crate::composer::session_dialogs::dialogs(s) {
         root = root.child(layer(d));
     }
     // Settings → Memory's permanent-delete confirmation (`memory-facts-section.tsx`).

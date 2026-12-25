@@ -135,7 +135,7 @@ pub(super) fn session_blocked_reason(app: &App) -> Option<&'static str> {
 
 /// Whether a command is still working on the chat (`sessionCommandBusy`).
 pub(super) fn session_command_busy(app: &App) -> bool {
-    app.chat_copy_export.export_active || crate::session_dialogs::signing_out(app)
+    app.chat_copy_export.export_active || crate::composer::session_dialogs::signing_out(app)
 }
 
 /// Whether the composer hears speech or waits for its text.
@@ -190,7 +190,7 @@ fn context(app: &App, payload: bool) -> SlashCommandActionContext<'_> {
             .iter()
             .rev()
             .any(|m| m.role == aiden_protocol::ChatRole::Assistant && !m.content.trim().is_empty()),
-        has_authenticated_provider: crate::session_dialogs::can_sign_out(app),
+        has_authenticated_provider: crate::composer::session_dialogs::can_sign_out(app),
         has_workspace: crate::workspaces::effective_composer_workspace_id(app).is_some(),
         inline_visuals_off: ComposerHost::inline_visuals_off(app),
         idle,
@@ -317,11 +317,11 @@ impl SlashCommandActionHandlers for Actions<'_> {
     }
 
     fn open_session_details(&mut self) -> Option<()> {
-        crate::session_dialogs::open_session_details(self.app, self.tx).then_some(())
+        crate::composer::session_dialogs::open_session_details(self.app, self.tx).then_some(())
     }
 
     fn open_logout(&mut self) -> Option<()> {
-        crate::session_dialogs::open_sign_out(self.app, self.tx);
+        crate::composer::session_dialogs::open_sign_out(self.app, self.tx);
         Some(())
     }
 

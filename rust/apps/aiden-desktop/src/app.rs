@@ -119,7 +119,7 @@ pub enum AppEvent {
         chat_id: String,
         result: Result<aiden_chat_orchestration::title::ChatTitleRenameResult, String>,
     },
-    /// `/logout`'s provider was signed out, or was not (`crate::session_dialogs`).
+    /// `/logout`'s provider was signed out, or was not (`crate::composer::session_dialogs`).
     ProviderSignedOut { provider_id: String, result: Result<bool, String> },
     /// Background external editor discovery finished (`workspaces:externalEditors`).
     ExternalEditorsLoaded { editors: Vec<ResolvedExternalEditor> },
@@ -1804,9 +1804,9 @@ impl App {
         }
         // `void interruptedWaits.prune()`: waits too old to offer leave the disk.
         app.services.interrupted_waits.prune();
-        crate::composer_drafts::restore(&mut app);
+        crate::composer::drafts::restore(&mut app);
         app.open_latest_chat_on_launch();
-        crate::composer_drafts::resume_new_chat(&mut app);
+        crate::composer::drafts::resume_new_chat(&mut app);
         app.sync_current_draft(None);
         app.open_onboarding_if_needed();
         crate::updates_ui::maybe_open_whats_new(&mut app);
@@ -2507,7 +2507,7 @@ impl App {
             || self.shortcuts_dialog.is_some()
             || self.command_palette.is_some()
             || self.chat_copy_export.modal_open()
-            || crate::session_dialogs::is_open(self)
+            || crate::composer::session_dialogs::is_open(self)
             || crate::hosts::settings::visit::modal_open(self)
             || providers.key_dialog.is_some()
             || providers.local_dialog.is_some()
@@ -2922,8 +2922,9 @@ impl App {
         self.composer_snap.compacting = compacting;
         self.composer_snap.session_command_status =
             self.chat_copy_export.export_active.then(|| crate::chat_copy_export::EXPORTING_CHAT_STATUS.to_owned());
-        if crate::session_dialogs::signing_out(self) {
-            self.composer_snap.session_command_status = Some(crate::session_dialogs::SIGNING_OUT_STATUS.to_owned());
+        if crate::composer::session_dialogs::signing_out(self) {
+            self.composer_snap.session_command_status =
+                Some(crate::composer::session_dialogs::SIGNING_OUT_STATUS.to_owned());
         }
         let compaction_run = self.turns.compaction_runs.get(&chat_id);
         if let Some(engine) = compaction_run.and_then(|run| run.engine) {
@@ -3770,7 +3771,7 @@ impl App {
                     self.toast_error_now(&format!("Couldn't open this workspace in {label}."), Some(&message));
                 }
                 AppEvent::ProviderSignedOut { provider_id, result } => {
-                    crate::session_dialogs::signed_out(self, &provider_id, result, tx);
+                    crate::composer::session_dialogs::signed_out(self, &provider_id, result, tx);
                 }
                 AppEvent::OpenFailed { message } => self.toast_error_now(&message, None),
                 AppEvent::ProfileSnapshotDrawn { result } => crate::profile_page::snapshot_drawn(self, result, tx),

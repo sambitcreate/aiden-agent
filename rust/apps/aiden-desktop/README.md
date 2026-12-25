@@ -36,7 +36,7 @@ The library is split along the wave-2 ownership seams:
 | `src/terminal.rs`, `src/environment_ui.rs`, `src/quick_view.rs`, `src/workspace_intake.rs`, `src/workspace_folder.rs` | terminal drawer, Environment surface (Quick View, Files, branch picker), workspace intake (inspect, create folder, explicit clone), missing-folder notice |
 | `src/dock_badge.rs`, `src/read_marks.rs` | Inbox state and triage writes (`chat-triage.json`), Dock badge (packaged builds only) and Dock icon, read markers (`chat-read-markers.json`) |
 | `src/quick_chat/` | Quick Chat: its own Rune window (`window.rs`), floating chat state and view, the global shortcut and the bridge to the main window's chat store and turn runner |
-| `src/hosts/slash_commands.rs`, `src/session_dialogs.rs`, `src/composer_drafts.rs` | what each composer slash command does and when it can run, the `/session` and `/logout` dialogs, unsent text saved in `rust-ui-state.json` |
+| `src/hosts/slash_commands.rs`, `src/composer/session_dialogs.rs`, `src/composer/drafts.rs` | what each composer slash command does and when it can run, the `/session` and `/logout` dialogs, unsent text saved in `rust-ui-state.json` |
 | `src/chat_copy_export.rs`, `src/chat_application.rs` | copy, Export…, Duplicate, the `/fork` picker and Fork with summary dialog; `ChatApplicationService` over the desktop stores (delete, rename, promote) |
 | `src/hosts/approval_rules.rs`, `src/hosts/web_search_existing_auth.rs` | Settings → Approvals rules page over `approval-rules.json`, with what each Bot is always allowed and its own rules; Web Search existing-provider-auth binding |
 | `src/turns/{titles,fork_summary}.rs` | chat titles (`ChatTitleService`) and fork summaries (`ForkSummaryService`, also used by the desktop-hosted Remote) |

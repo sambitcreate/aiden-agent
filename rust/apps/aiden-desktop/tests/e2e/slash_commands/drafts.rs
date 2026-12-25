@@ -9,7 +9,7 @@ use super::{draft, started};
 /// The words saved on disk for each chat.
 fn saved(app: &AppHarness) -> Vec<String> {
     let state = read_optional_json(&app.paths().user_data.join("rust-ui-state.json"));
-    let drafts = state.as_ref().and_then(|s| s.get(aiden_desktop::composer_drafts::SAVED_KEY)?.as_object());
+    let drafts = state.as_ref().and_then(|s| s.get(aiden_desktop::composer::drafts::SAVED_KEY)?.as_object());
     drafts
         .into_iter()
         .flatten()
