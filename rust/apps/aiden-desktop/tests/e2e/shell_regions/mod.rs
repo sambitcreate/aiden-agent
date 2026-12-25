@@ -8,7 +8,7 @@ use aiden_feature_settings::SettingsHost;
 use aiden_json::{Value, json};
 use aiden_shared::chat_row_state::ChatRowState;
 use aiden_shell::host::SidebarHost;
-use aiden_shell::look::{Look, collapsed_header_inset_for};
+use aiden_shell::look::Look;
 use aiden_shell::region_stamp::{sidebar_stamp, top_bar_stamp};
 use aiden_shell::sidebar::{SEARCH_KEY, SHORTCUT_REVEAL_DELAY_MS, chat_key};
 use aiden_shell_core::route::Route;
@@ -103,7 +103,7 @@ fn shell_regions_skip_rebuilds_on_typing_and_streaming_and_invalidate_on_mutatio
         let s = a.state();
         let ui = &s.shell;
         let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, s.applied.reduce_motion);
-        let inset = ui.split.state().collapsed.then(|| collapsed_header_inset_for(ui.window_chrome));
+        let inset = ui.collapsed_header_inset();
         (sidebar_stamp(s, &look), top_bar_stamp(s, inset, &look))
     };
 

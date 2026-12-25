@@ -12,7 +12,8 @@ use crate::preferences::DictationLinuxPasteMethod;
 pub const LINUX_PASTE_TOOLS: [LinuxPasteTool; 4] =
     [LinuxPasteTool::Xdotool, LinuxPasteTool::Wtype, LinuxPasteTool::Dotool, LinuxPasteTool::Ydotool];
 
-/// Delay before synthetic paste keys (ms).
+/// Delay before synthetic paste keys (ms): the clipboard write settles, and the modifiers of a hold
+/// shortcut released at stop are up before the synthetic chord lands.
 pub const PRE_KEYSTROKE_DELAY_MS: u64 = 60;
 /// Delay before restoring the previous clipboard (ms).
 pub const RESTORE_DELAY_MS: u64 = 500;
@@ -404,8 +405,10 @@ pub trait LinuxPasteDeps {
     fn run(&mut self, file: &str, args: &[String], options: LinuxRunOptions) -> LinuxRunResult;
     /// Read clipboard or primary selection.
     fn read_clipboard(&self, kind: ClipboardKind) -> String;
-    /// Write clipboard or primary selection.
-    fn write_clipboard(&mut self, text: &str, kind: ClipboardKind);
+    /// Write clipboard or primary selection. Returns whether something took the text.
+    fn write_clipboard(&mut self, text: &str, kind: ClipboardKind) -> bool;
+    /// Wait before the next step (`sleep`).
+    fn sleep(&mut self, delay_ms: u64);
     /// Return owner UID of a Unix socket, or `None` if absent.
     fn socket_owner(&self, socket_path: &str) -> Option<u32>;
     /// Current user's UID.
@@ -413,6 +416,13 @@ pub trait LinuxPasteDeps {
     /// Current epoch milliseconds.
     fn now(&self) -> u64;
 }
+
+/// Shown when no clipboard took the transcript, so there is nothing to paste. Electron always has
+/// its own clipboard; here the desktop may refuse Aiden's.
+pub const CLIPBOARD_UNAVAILABLE_MESSAGE: &str =
+    "Aiden couldn’t copy the transcript. Install wl-clipboard or xclip, then try again.";
+/// The Copy only method's answer, also used when only the clipboard took a Shift+Insert paste.
+const COPIED_MESSAGE: &str = "Copied — press Ctrl+V to paste.";
 
 #[derive(Clone, Debug)]
 struct PendingRestore {
@@ -567,6 +577,15 @@ impl<D: LinuxPasteDeps> LinuxPaster<D> {
         if matches!(result, LinuxRunResult::Timeout) { Attempt::Ambiguous } else { Attempt::Failed }
     }
 
+    /// Leaves `text` on the clipboard for the person to paste, saying `message`.
+    fn copy(&mut self, text: &str, message: String) -> Result<PasteDeliveryResult, String> {
+        if self.deps.write_clipboard(text, ClipboardKind::Clipboard) {
+            Ok(Self::copied(message))
+        } else {
+            Err(CLIPBOARD_UNAVAILABLE_MESSAGE.to_owned())
+        }
+    }
+
     fn copied(message: String) -> PasteDeliveryResult {
         PasteDeliveryResult {
             outcome: PasteOutcome::Copied,
@@ -602,11 +621,10 @@ impl<D: LinuxPasteDeps> LinuxPaster<D> {
         }
     }
 
-    fn type_transcript(&mut self, text: &str, session: LinuxSession) -> PasteDeliveryResult {
+    fn type_transcript(&mut self, text: &str, session: LinuxSession) -> Result<PasteDeliveryResult, String> {
         let available = self.candidates(session);
         if available.is_empty() {
-            self.deps.write_clipboard(text, ClipboardKind::Clipboard);
-            return Self::copied(Self::no_tool_message(session));
+            return self.copy(text, Self::no_tool_message(session));
         }
         let mut tried = Vec::new();
         for (tool, file) in available {
@@ -628,33 +646,40 @@ impl<D: LinuxPasteDeps> LinuxPaster<D> {
             }
             match outcome {
                 Attempt::Ok => {
-                    return PasteDeliveryResult { outcome: PasteOutcome::Pasted, reason: None, message: None };
+                    return Ok(PasteDeliveryResult { outcome: PasteOutcome::Pasted, reason: None, message: None });
                 }
                 Attempt::Ambiguous => {
-                    self.deps.write_clipboard(text, ClipboardKind::Clipboard);
-                    return Self::copied(CHECK_FIELD_MESSAGE.into());
+                    return self.copy(text, CHECK_FIELD_MESSAGE.into());
                 }
                 Attempt::Failed => {}
             }
         }
-        self.deps.write_clipboard(text, ClipboardKind::Clipboard);
-        Self::copied(Self::failed_message(&tried, "type", "Ctrl+V"))
+        self.copy(text, Self::failed_message(&tried, "type", "Ctrl+V"))
     }
 
-    fn paste_transcript(&mut self, text: &str, session: LinuxSession, chord: LinuxKeyChord) -> PasteDeliveryResult {
+    fn paste_transcript(
+        &mut self,
+        text: &str,
+        session: LinuxSession,
+        chord: LinuxKeyChord,
+    ) -> Result<PasteDeliveryResult, String> {
         let earlier = self.pending_restore.take();
         let available = self.candidates(session);
         if available.is_empty() {
-            self.deps.write_clipboard(text, ClipboardKind::Clipboard);
-            return Self::copied(Self::no_tool_message(session));
+            return self.copy(text, Self::no_tool_message(session));
         }
         let previous = self.previous_of(ClipboardKind::Clipboard, earlier.as_ref());
         let previous_selection =
             (chord == LinuxKeyChord::ShiftInsert).then(|| self.previous_of(ClipboardKind::Selection, earlier.as_ref()));
-        self.deps.write_clipboard(text, ClipboardKind::Clipboard);
-        if chord == LinuxKeyChord::ShiftInsert {
-            self.deps.write_clipboard(text, ClipboardKind::Selection);
+        // The keys paste whatever is there: without the transcript that is the old clipboard,
+        // perhaps a password.
+        if !self.deps.write_clipboard(text, ClipboardKind::Clipboard) {
+            return Err(CLIPBOARD_UNAVAILABLE_MESSAGE.to_owned());
         }
+        if chord == LinuxKeyChord::ShiftInsert && !self.deps.write_clipboard(text, ClipboardKind::Selection) {
+            return Ok(Self::copied(COPIED_MESSAGE.into()));
+        }
+        self.deps.sleep(PRE_KEYSTROKE_DELAY_MS);
 
         let mut tried = Vec::new();
         for (tool, file) in available {
@@ -675,23 +700,24 @@ impl<D: LinuxPasteDeps> LinuxPaster<D> {
                         previous_selection,
                         delay_ms: RESTORE_DELAY_MS,
                     });
-                    return PasteDeliveryResult { outcome: PasteOutcome::Pasted, reason: None, message: None };
+                    return Ok(PasteDeliveryResult { outcome: PasteOutcome::Pasted, reason: None, message: None });
                 }
-                Attempt::Ambiguous => return Self::copied(CHECK_FIELD_MESSAGE.into()),
+                Attempt::Ambiguous => return Ok(Self::copied(CHECK_FIELD_MESSAGE.into())),
                 Attempt::Failed => {}
             }
         }
-        Self::copied(Self::failed_message(&tried, "paste", chord.label()))
+        Ok(Self::copied(Self::failed_message(&tried, "paste", chord.label())))
     }
 
     /// Deliver `text` using `method` on Linux.
-    pub fn deliver(&mut self, text: &str, method: DictationLinuxPasteMethod) -> PasteDeliveryResult {
+    ///
+    /// # Errors
+    /// [`CLIPBOARD_UNAVAILABLE_MESSAGE`] when the text had to go through the clipboard and nothing
+    /// took it. No paste keys were sent then.
+    pub fn deliver(&mut self, text: &str, method: DictationLinuxPasteMethod) -> Result<PasteDeliveryResult, String> {
         let session = detect_linux_session(&self.deps.env());
         match method {
-            DictationLinuxPasteMethod::Copy => {
-                self.deps.write_clipboard(text, ClipboardKind::Clipboard);
-                Self::copied("Copied — press Ctrl+V to paste.".into())
-            }
+            DictationLinuxPasteMethod::Copy => self.copy(text, COPIED_MESSAGE.into()),
             DictationLinuxPasteMethod::Type => self.type_transcript(text, session),
             _ => self.paste_transcript(text, session, chord_for_method(method).unwrap_or(LinuxKeyChord::CtrlV)),
         }

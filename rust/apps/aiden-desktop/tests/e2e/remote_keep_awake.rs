@@ -242,7 +242,8 @@ fn the_settings_switch_holds_and_releases_the_power_save_blocker() {
 #[test]
 fn a_bot_routine_due_soon_holds_once_the_person_opts_in() {
     let mut app = launched();
-    app.wait_until("the Bot store", |app| app.state().services.bots.access_notice().is_ok());
+    // Startup refuses a Bot without saved access, so this one is added once it is over.
+    app.state().services.bots.runtime.app_service.initialize().expect("Bots start");
     let bot = app
         .state()
         .services

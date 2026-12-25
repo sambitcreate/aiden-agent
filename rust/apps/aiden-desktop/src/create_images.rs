@@ -550,8 +550,7 @@ impl ImagesHost for App {
 
     fn images_header_insets(&self) -> (f32, f32) {
         let chrome = self.shell.window_chrome;
-        let collapsed = self.shell.split.state().collapsed;
-        let leading = if collapsed { aiden_shell::look::collapsed_header_inset_for(chrome) } else { 16.0 };
+        let leading = self.shell.collapsed_header_inset().unwrap_or(16.0);
         (leading, 16.0 + aiden_shell::look::window_controls_inset(chrome, self.shell_cores.window.full_screen))
     }
 

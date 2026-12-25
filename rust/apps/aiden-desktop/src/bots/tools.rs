@@ -167,7 +167,8 @@ use aiden_bots::routine_notes::routine_notes_tool_declaration;
 use aiden_bots::routine_proposals::ProposalSuggestionBudgetPort;
 use aiden_bots::routine_proposals::{
     BotRoutineProposalService, BotRoutineProposalServiceDeps, CreatedEventRoutineRef, CreatedRoutineRef,
-    ProposalConversationEntry, ProposalEventRoutinesPort, ProposalScheduledRoutinesPort,
+    ProposalConversationEntry, ProposalEventRoutinesPort, ProposalScheduledRoutinesPort, RoutineChangeOutcome,
+    RoutineDefinition,
 };
 use aiden_bots::rules::classify::{BotActionClassification, BotClassifiableAction, classify_bot_action};
 use aiden_bots::rules::decide::{BotRuleDecision, decide_bot_rule};
@@ -1877,6 +1878,22 @@ impl ProposalScheduledRoutinesPort for DesktopRoutineProposalsPort {
             .routines()
             .find_by_source_proposal(bot_id, proposal_id)
             .map(|routine| CreatedRoutineRef { id: routine.id }))
+    }
+
+    fn definition(&self, bot_id: &str, routine_id: &str) -> Result<Option<RoutineDefinition>, String> {
+        let host = host_for_profile(&self.profile_dir);
+        Ok(host.and_then(|host| host.routines().definition(bot_id, routine_id)))
+    }
+
+    fn change(
+        &self,
+        bot_id: &str,
+        routine_id: &str,
+        from: &RoutineDefinition,
+        to: &RoutineDefinition,
+    ) -> Result<RoutineChangeOutcome, String> {
+        let host = host_for_profile(&self.profile_dir).ok_or(ROUTINES_STARTING)?;
+        host.routines().change_definition(bot_id, routine_id, from, to)
     }
 }
 

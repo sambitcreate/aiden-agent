@@ -663,6 +663,15 @@ impl ShellUi {
         self.window_menu_button.unwrap_or(self.window_chrome == aiden_shared::window_chrome::WindowChrome::Aiden)
     }
 
+    /// Left padding that keeps a full-width header clear of the window controls and the leading
+    /// cluster while the sidebar is collapsed; nothing while it is open
+    /// (`useSplitViewCollapsedHeaderInset`).
+    pub fn collapsed_header_inset(&self) -> Option<f32> {
+        let collapsed = self.split.state().collapsed;
+        collapsed
+            .then(|| crate::look::collapsed_header_inset_with_menu(self.window_chrome, self.has_window_menu_button()))
+    }
+
     /// Updates the top-bar tool strip's chat reset key: mid-chat updates animate, while the first
     /// render and chat switches land immediately with no slide.
     pub fn sync_top_bar_chat(&mut self, chat_id: Option<&str>) {

@@ -206,6 +206,8 @@ pub struct ShellCores {
     pub lifecycle_errors: Rc<RefCell<Vec<String>>>,
     pub close_flow: CloseFlow,
     pub window: WindowStateSnapshot,
+    /// The Linux tray icon while Aiden Remote runs with no window.
+    pub background_tray: crate::core::background_tray::BackgroundTray,
     pub window_controls: WindowControlsTracker,
     /// The native window's maximized state as last observed by `poll` (Electron's
     /// `maximize`/`unmaximize` events): the drawn controls follow `app:window-state`
@@ -364,6 +366,7 @@ impl ShellCores {
         let image_cache = Arc::new(rune::ImageCache::new(Arc::new(move || wake.wake())));
         let image_budget = Arc::new(ImageBudget::new(Arc::clone(&env.clock)));
         Self {
+            background_tray: crate::core::background_tray::BackgroundTray::new(env.platform),
             lifecycle_check,
             lifecycle_errors,
             close_flow: CloseFlow::new(),
@@ -483,6 +486,8 @@ impl App {
     /// Routes window close requests through `aiden_shell_core::lifecycle` (`CloseFlow`,
     /// `LifecycleCheck`, `should_quit_after_all_windows_close`).
     pub fn handle_close_request(&mut self, tx: &mut rune::Tx) -> rune::CloseResponse {
+        // Only an open window asks to close, so a closed one has been opened again.
+        self.window_reopened();
         // NOTE V7-2: unsaved Images edits and image requests on the wire ask first.
         if !crate::create_images::may_close(self, crate::create_images::CloseRequest::Window, tx) {
             return rune::CloseResponse::Defer;
@@ -536,7 +541,59 @@ impl App {
             }
         }
         self.shell_cores.lifecycle_check.release();
+        if response == rune::CloseResponse::Close && kind == CloseKind::Window {
+            self.report_goal_view();
+            self.show_background_tray();
+        }
         response
+    }
+
+    /// `linuxBackgroundTray.show()` after the last window closed (`shouldShowLinuxBackgroundTray`):
+    /// Quick Chat, the dictation pill and the Bot heads are auxiliary windows.
+    fn show_background_tray(&mut self) {
+        use aiden_shell_core::linux_background_tray::{LinuxBackgroundTrayInput, should_show_linux_background_tray};
+        if should_show_linux_background_tray(&LinuxBackgroundTrayInput {
+            platform: self.env.platform,
+            background_service_running: self.services.remote.keeps_application_alive(),
+            shutting_down: self.update_quit_requested || self.services.quit.is_committed(),
+            remaining_windows_auxiliary: Vec::new(),
+        }) {
+            self.shell_cores.background_tray.show();
+        }
+    }
+
+    /// `showMainWindow`: opens or raises Aiden's window.
+    pub fn show_main_window(&mut self) {
+        self.window_reopened();
+        self.navigation.main_window.bring_forward();
+    }
+
+    /// Opens Aiden's window again if it is closed.
+    pub(crate) fn show_closed_main_window(&mut self) {
+        if self.shell_cores.window.destroyed {
+            self.show_main_window();
+        }
+    }
+
+    /// A closed window is back (the Dock, the tray icon, a link or another launch): it is a new
+    /// document (`createMainWindow`), can be closed again, and the tray icon goes.
+    pub fn window_reopened(&mut self) {
+        if !self.shell_cores.window.destroyed {
+            return;
+        }
+        self.shell_cores.window.destroyed = false;
+        self.shell_cores.close_flow = CloseFlow::new();
+        self.renew_document();
+        self.shell_cores.background_tray.hide();
+    }
+
+    fn renew_document(&mut self) {
+        self.shell_cores.document_id = self.env.ids.uuid();
+        if let Some(codex) = &self.services.provider_services.codex {
+            codex.set_document_id(&self.shell_cores.document_id);
+        }
+        self.shell_cores.document_owner =
+            Arc::new(SafeDocumentOwner::new(self.shell_cores.document_id_num, self.shell_cores.document_id.clone()));
     }
 
     /// Invalidates in-flight document-owned requests (`app_navigation`, `transcript_images`, Codex auth).
@@ -589,9 +646,10 @@ impl App {
         self.emit_window_controls_state(event);
     }
 
-    /// Whether the desktop menu bar is visible (hidden when Aiden draws its own Linux title bar).
+    /// Whether the desktop menu bar is visible: not when Aiden draws its own Linux title bar, nor
+    /// in a tiling window manager, where the main menu button stands in for it.
     pub fn menu_bar_visible(&self) -> bool {
-        self.window_chrome != aiden_shared::window_chrome::WindowChrome::Aiden
+        !self.shell.has_window_menu_button()
     }
 
     /// Applies an observed `app:window-state` update (`maximized`, `fullScreen`).
@@ -671,12 +729,7 @@ impl App {
         self.shell_cores.readiness.reset();
         self.ready = self.shell_cores.readiness.is_ready();
         self.invalidate_document_owners();
-        self.shell_cores.document_id = self.env.ids.uuid();
-        if let Some(codex) = &self.services.provider_services.codex {
-            codex.set_document_id(&self.shell_cores.document_id);
-        }
-        self.shell_cores.document_owner =
-            Arc::new(SafeDocumentOwner::new(self.shell_cores.document_id_num, self.shell_cores.document_id.clone()));
+        self.renew_document();
         self.transcript_ui.images.clear();
         self.reload_settings();
         self.reload_providers();

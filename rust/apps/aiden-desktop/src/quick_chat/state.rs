@@ -324,6 +324,15 @@ impl Default for FloatingChatState {
 }
 
 impl FloatingChatState {
+    /// Forgets the running reply: its stream, its text and the approvals it waits for.
+    pub(crate) fn clear_stream(&mut self) {
+        self.active_stream_id = None;
+        self.streaming_text = None;
+        self.buffered_stream_text.clear();
+        self.stream_frame_dirty = false;
+        *self.approvals = quick_chat_approvals();
+    }
+
     /// The model popover is open.
     #[must_use]
     pub fn model_popover_open(&self) -> bool {
@@ -470,6 +479,10 @@ pub trait QuickChatHost: 'static {
     /// The platform, for shortcut labels.
     fn qc_platform(&self) -> aiden_core::Platform {
         aiden_core::Platform::MacOs
+    }
+    /// Whether the card is the whole window, on a Wayland tiling desktop.
+    fn qc_compact_stage(&self) -> bool {
+        false
     }
     /// The clock (ms).
     fn qc_now_ms(&self) -> i64 {
@@ -927,11 +940,7 @@ pub fn reset_to_starter<H: QuickChatHost>(host: &mut H, cancel_active: bool) {
     }
     dismiss_starter_popovers(host, false);
     let st = host.qc_state_mut();
-    st.active_stream_id = None;
-    st.streaming_text = None;
-    st.buffered_stream_text.clear();
-    st.stream_frame_dirty = false;
-    *st.approvals = quick_chat_approvals();
+    st.clear_stream();
     st.chat = None;
     st.sending = false;
     st.selection_saving = false;
@@ -1052,11 +1061,7 @@ pub fn on_chat_done<H: QuickChatHost>(host: &mut H, stream_id: &str, full_conten
         });
         chat.updated_at += 1;
     }
-    st.active_stream_id = None;
-    st.streaming_text = None;
-    st.buffered_stream_text.clear();
-    st.stream_frame_dirty = false;
-    *st.approvals = quick_chat_approvals();
+    st.clear_stream();
     drain_queued_follow_up(host);
 }
 
@@ -1317,11 +1322,9 @@ fn send_now<H: QuickChatHost>(host: &mut H) {
 fn start_turn_stream<H: QuickChatHost>(host: &mut H, active_chat: &QuickChatChat, selection: QuickChatSelection) {
     host.qc_state_mut().next_stream_seq += 1;
     let stream_id = format!("qc-stream-{}", host.qc_state().next_stream_seq);
+    host.qc_state_mut().clear_stream();
     host.qc_state_mut().active_stream_id = Some(stream_id.clone());
     host.qc_state_mut().streaming_text = Some(String::new());
-    host.qc_state_mut().buffered_stream_text.clear();
-    host.qc_state_mut().stream_frame_dirty = false;
-    *host.qc_state_mut().approvals = quick_chat_approvals();
 
     let start_res = host.qc_start_generation(StartGenerationReq {
         stream_id: stream_id.clone(),
@@ -1335,10 +1338,7 @@ fn start_turn_stream<H: QuickChatHost>(host: &mut H, active_chat: &QuickChatChat
 
     if !start_res.accepted || !start_res.started {
         let st = host.qc_state_mut();
-        st.active_stream_id = None;
-        st.streaming_text = None;
-        st.buffered_stream_text.clear();
-        st.stream_frame_dirty = false;
+        st.clear_stream();
         let reason = start_res.error.unwrap_or_else(|| "Generation was rejected.".to_owned());
         st.error = Some(format!("Generation was rejected: {reason}"));
     }
