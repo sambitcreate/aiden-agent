@@ -248,3 +248,15 @@ fn keys_encode_as_xterm_and_kitty_expect() {
     vt.write_bytes(b"\x1b[<2u", 0);
     check(&vt, press("Escape"), "\x1b");
 }
+
+/// rust-only: a flush on Ctrl+C can leave the ESC of a cut sequence in front of the echoed `^C`.
+#[test]
+fn a_sequence_cut_off_by_ctrl_c_does_not_hide_what_follows() {
+    for cut in ["\x1b^C", "\x1b]0;half a title", "\x1bPhalf"] {
+        let mut vt = VtScreen::new(40, 4);
+        vt.write_bytes(format!("{cut}\r\n\x1b[H\x1b[2Jready> ").as_bytes(), 0);
+        assert_eq!(vt.visible_text().trim(), "ready>", "after {cut:?}");
+        vt.write_bytes(format!("{cut}\x18\x1b[2J\x1b[Hagain").as_bytes(), 0);
+        assert_eq!(vt.visible_text().trim(), "again", "after {cut:?} and a cancel");
+    }
+}

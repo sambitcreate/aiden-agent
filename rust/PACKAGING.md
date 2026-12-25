@@ -46,6 +46,7 @@ Run the existing repo scripts on macOS to populate `build/native/`, `build/compu
   - `aiden-worktree-file-io`
   - `Aiden Foundation Models Helper.app`
   - `Aiden CUA-S1 Forms Helper.app`
+- `aiden-pty`, the terminal helper, is a cargo binary of this workspace. `xtask package` takes it from the folder `--binary` is in, so build both: `cargo build --release --locked -p aiden-terminal --bin aiden-pty`
 - Browser sidecar: `cd rust && cargo xtask build-browser-engine --release` → `rust/target/Aiden Browser Engine.app` (bundled into `Contents/Frameworks/Aiden Browser Engine.app`; required by default when `--distribution` is set unless `--allow-missing-browser-engine` is explicitly passed, or when `--require-browser-engine` is set). Because `bundle-macos.sh` defaults to ad-hoc signing without hardened runtime, `cargo xtask package macos` re-signs all nested CEF libraries, `Chromium Embedded Framework.framework`, all five `aiden-browser-engine Helper*.app` bundles, and outer `Aiden Browser Engine.app` strictly inside-out with Developer ID + `--options runtime --timestamp`.
 
 ### Linux helper prerequisites
@@ -57,6 +58,7 @@ Build the 7 native Linux ELF helpers for the target architecture (`x64` or `arm6
 - `aiden-subagent-run-store`
 - `aiden-subagent-file-mutator`
 - `aiden-subagent-shell-runner`
+- `aiden-pty` (terminal helper, cargo-built beside `--binary` as on macOS)
 - Root-run DEB/RPM package update installer script is copied automatically from `scripts/aiden-package-install.sh` → `Helpers/aiden-package-install` (mode `0755`).
 
 ---
@@ -76,6 +78,7 @@ Aiden Agent.app/
     Helpers/
       aiden-imcp-launcher                        # 0755, hardened runtime + minimal entitlements
       aiden-lease-flock                          # 0755, hardened runtime + minimal entitlements
+      aiden-pty                                  # 0755, hardened runtime + minimal entitlements (identifier `aiden-pty`)
       aiden-subagent-file-mutator                # 0755, hardened runtime + minimal entitlements
       aiden-subagent-run-store                   # 0755, hardened runtime + minimal entitlements
       aiden-subagent-shell-runner                # 0755, hardened runtime + minimal entitlements
@@ -110,6 +113,7 @@ Aiden Agent.app/
     aiden-global-shortcuts-portal                # 0755
     aiden-lease-flock                            # 0755
     aiden-package-install                        # 0755 (scripts/aiden-package-install.sh)
+    aiden-pty                                    # 0755 (terminal helper)
     aiden-secret-service-authority               # 0755
     aiden-subagent-file-mutator                  # 0755
     aiden-subagent-run-store                     # 0755
@@ -162,7 +166,7 @@ Signing & notarization sequence (fixed absolute paths, no shell; `--distribution
 2. Audit the staged `.app` tree for forbidden files (`.env`, `.p12`, `.pfx`, `.pem`, `.key`, `.p8`, `id_rsa`, `id_ed25519`, `*-test`, `*-fixture`, `*.stamp`, shared-writable modes), private key PEM headers, and `phc_` PostHog project keys outside the main `--distribution` binary.
 3. Verify pinned `CuaDriver.app/Contents/MacOS/cua-driver` (exact SHA-256 + upstream designated requirement) and `lume.app` (exact byte size + SHA-256 + upstream requirement + `com.apple.security.virtualization` & `com.apple.vm.networking` entitlements) **before** signing.
 4. When `Contents/Frameworks/Aiden Browser Engine.app` is bundled, sign its nested code strictly inside-out with `--options runtime --timestamp`: nested `.dylib`/`.so` and `.app`/`.xpc` inside `Chromium Embedded Framework.framework` → `Chromium Embedded Framework.framework` → all five `aiden-browser-engine Helper*.app` bundles (`entitlements.mac.inherit.plist`) → outer `Aiden Browser Engine.app` (`entitlements.mac.inherit.plist`). Then sign bundled speech `.dylib` files (`--options runtime --timestamp`) and both first-party Swift helper `.app` bundles (`Aiden Foundation Models Helper.app`, `Aiden CUA-S1 Forms Helper.app`) with `--options runtime --timestamp --entitlements resources/entitlements.mac.inherit.plist`.
-5. Sign all 7 minimal-entitlement CLI helpers (including `Contents/MacOS/aiden-imcp-launcher`), `CuaDriver.app/Contents/MacOS/aiden-cua-broker`, and `CuaDriver.app` itself with `--options runtime --timestamp --entitlements resources/entitlements.computer-use.plist` (never touching pinned `cua-driver` or `lume.app`).
+5. Sign all 8 minimal-entitlement CLI helpers (including `Contents/MacOS/aiden-imcp-launcher`), `CuaDriver.app/Contents/MacOS/aiden-cua-broker`, and `CuaDriver.app` itself with `--options runtime --timestamp --entitlements resources/entitlements.computer-use.plist` (never touching pinned `cua-driver` or `lume.app`). `aiden-pty` is signed with `--identifier aiden-pty`, and a `--distribution` build then verifies the requirement the app checks before it starts the helper (that identifier and Aiden's team); with any other signature terminals fall back to `script(1)` and end with the app.
 6. Sign `Aiden Agent.app` with `--options runtime --timestamp --entitlements resources/entitlements.mac.plist`.
 7. Re-verify pinned `cua-driver` and `lume.app` (untouched) and run `/usr/bin/codesign --verify --deep --strict --verbose=2` on `Chromium Embedded Framework.framework`, all five `aiden-browser-engine Helper*.app` bundles, `Aiden Browser Engine.app`, `aiden-cua-broker`, `CuaDriver.app`, and `Aiden Agent.app`.
 8. Build a temporary `.notarize-submission.zip` (`/usr/bin/ditto -c -k --norsrc --noextattr --keepParent`, emitting zero `__MACOSX` AppleDouble entries), submit to `/usr/bin/xcrun notarytool submit --wait`, staple `Aiden Agent.app` (`/usr/bin/xcrun stapler staple` + `stapler validate`), run `/usr/sbin/spctl --assess --type execute --verbose=4`, and delete the temporary ZIP.

@@ -14,7 +14,7 @@
 //! launch-time call: it hydrates offline first and refreshes only stale overlays whose auth resolves
 //! (a stored credential or Pi's environment API key), so a profile with none makes no request.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aiden_config::PortableConfigStores;
@@ -51,6 +51,7 @@ use aiden_providers::retired_model_scoring::{
 use aiden_secrets::pi_store::{EncryptedPiCredentialStore, PiStoreOptions};
 use aiden_secrets::provider_credential_rotation::ProviderCredentialRotation;
 use aiden_secrets::provider_keys::{ProviderConnection, ProviderKeyStore};
+use aiden_secrets::stored_secrets::remember_stored_secrets;
 use aiden_secrets::{ElectronSafeStorage, LinuxBackend, SafeStorageNames, SecureStorage, system_keyring};
 use zeroize::Zeroizing;
 
@@ -205,6 +206,18 @@ fn api_key_credential(key: &str) -> aiden_json::Value {
     aiden_json::json!({ "type": "api_key", "key": key })
 }
 
+/// The API key `env` has for a built-in provider. A key that was read is masked in command output,
+/// errors and logs, like a stored one.
+fn read_env_api_key(provider_id: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let key = if provider_id == CONCENTRATE_PROVIDER_ID {
+        env(CONCENTRATE_API_KEY_ENV).filter(|key| !key.is_empty())
+    } else {
+        aiden_pi_ai::env_api_keys::env_api_key(provider_id, env)
+    }?;
+    remember_stored_secrets(Path::new("environment"), provider_id, &key, [&key]);
+    Some(key)
+}
+
 /// Pi's `auth.apiKey` for a built-in provider: the stored credential's key, else the first of
 /// Pi's environment variables for it (`envApiKeyAuth`, `getApiKeyEnvVars`). Providers without
 /// API-key auth (Codex) resolve nothing.
@@ -217,8 +230,7 @@ fn provider_auth(provider_id: &str, env: &EnvSnapshot) -> Option<AuthConfig> {
             name: name.to_owned(),
             resolve: Arc::new(move |context| {
                 let lookup = |variable: &str| env.get(variable).map(str::to_owned).or_else(|| context.env(variable));
-                let key = aiden_pi_ai::env_api_keys::env_api_key(&id, &lookup);
-                Ok(key.map(|key| (key.clone(), api_key_credential(&key))))
+                Ok(read_env_api_key(&id, &lookup).map(|key| (key.clone(), api_key_credential(&key))))
             }),
         }),
         oauth: None,
@@ -514,11 +526,7 @@ impl ProviderServices {
 
     /// Pi's environment API key for built-in `provider_id` from the launch snapshot.
     pub fn env_api_key(&self, provider_id: &str) -> Option<String> {
-        let env = |name: &str| self.env.get(name).map(str::to_owned);
-        if provider_id == CONCENTRATE_PROVIDER_ID {
-            return env(CONCENTRATE_API_KEY_ENV).filter(|key| !key.is_empty());
-        }
-        aiden_pi_ai::env_api_keys::env_api_key(provider_id, &env)
+        read_env_api_key(provider_id, &|name| self.env.get(name).map(str::to_owned))
     }
 
     /// The API key a turn authenticates with: a built-in's stored Pi `api_key` credential, else
@@ -568,6 +576,18 @@ pub fn is_builtin(provider_id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_environment_key_without_a_known_shape_is_masked_once_it_was_read() {
+        let plain = "cedar-heron-forty-kettles";
+        let shown = || aiden_shared::command_output::redact_command_output_line(plain).contains(plain);
+        assert!(shown());
+        let env = |name: &str| (name == "OPENAI_API_KEY").then(|| plain.to_owned());
+        assert_eq!(read_env_api_key("anthropic", &env), None);
+        assert!(shown());
+        assert_eq!(read_env_api_key("openai", &env).as_deref(), Some(plain));
+        assert!(!shown());
+    }
 
     #[test]
     fn remove_retired_data_deletes_saved_telegram_tokens_and_state_while_keeping_chats_and_other_keys() {

@@ -1111,42 +1111,6 @@
     },
     "excludedCases": [
       {
-        "title": "a non-executable spawn-helper is chmod'd and verified before spawn",
-        "milestone": "n/a",
-        "naCategory": "js-runtime-only",
-        "reason": "node-pty's `spawn-helper` (its execute bit, prebuild folders and ASAR paths) has no counterpart: the Rust terminal starts shells through `script(1)`."
-      },
-      {
-        "title": "a missing prebuilds directory is a no-op (node-pty picks its own path)",
-        "milestone": "n/a",
-        "naCategory": "js-runtime-only",
-        "reason": "node-pty's `spawn-helper` (its execute bit, prebuild folders and ASAR paths) has no counterpart: the Rust terminal starts shells through `script(1)`."
-      },
-      {
-        "title": "packaged spawn-helper checks target the unpacked filesystem path",
-        "milestone": "n/a",
-        "naCategory": "js-runtime-only",
-        "reason": "node-pty's `spawn-helper` (its execute bit, prebuild folders and ASAR paths) has no counterpart: the Rust terminal starts shells through `script(1)`."
-      },
-      {
-        "title": "production spawn-helper discovery reads only the unpacked ASAR directory",
-        "milestone": "n/a",
-        "naCategory": "js-runtime-only",
-        "reason": "node-pty's `spawn-helper` (its execute bit, prebuild folders and ASAR paths) has no counterpart: the Rust terminal starts shells through `script(1)`."
-      },
-      {
-        "title": "spawn-helper discovery handles node_modules.asar and absent prebuilds",
-        "milestone": "n/a",
-        "naCategory": "js-runtime-only",
-        "reason": "node-pty's `spawn-helper` (its execute bit, prebuild folders and ASAR paths) has no counterpart: the Rust terminal starts shells through `script(1)`."
-      },
-      {
-        "title": "a spawn-helper that is already executable is left untouched",
-        "milestone": "n/a",
-        "naCategory": "js-runtime-only",
-        "reason": "node-pty's `spawn-helper` (its execute bit, prebuild folders and ASAR paths) has no counterpart: the Rust terminal starts shells through `script(1)`."
-      },
-      {
         "title": "renderer destruction during terminal revalidation prevents spawn",
         "milestone": "n/a",
         "naCategory": "js-runtime-only",
@@ -1207,22 +1171,58 @@
         "reason": "The history store is not injected: each Rust session always writes its own log, so neither a missing store nor a store without flush-all exists."
       },
       {
+        "title": "a non-executable spawn-helper is chmod'd and verified before spawn",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "node-pty's `spawn-helper` (its execute bit, prebuild folders and ASAR paths) has no counterpart: the Rust terminal starts shells in its own `aiden-pty` helper, or through `script(1)`."
+      },
+      {
+        "title": "a missing prebuilds directory is a no-op (node-pty picks its own path)",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "node-pty's `spawn-helper` (its execute bit, prebuild folders and ASAR paths) has no counterpart: the Rust terminal starts shells in its own `aiden-pty` helper, or through `script(1)`."
+      },
+      {
+        "title": "packaged spawn-helper checks target the unpacked filesystem path",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "node-pty's `spawn-helper` (its execute bit, prebuild folders and ASAR paths) has no counterpart: the Rust terminal starts shells in its own `aiden-pty` helper, or through `script(1)`."
+      },
+      {
+        "title": "production spawn-helper discovery reads only the unpacked ASAR directory",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "node-pty's `spawn-helper` (its execute bit, prebuild folders and ASAR paths) has no counterpart: the Rust terminal starts shells in its own `aiden-pty` helper, or through `script(1)`."
+      },
+      {
+        "title": "spawn-helper discovery handles node_modules.asar and absent prebuilds",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "node-pty's `spawn-helper` (its execute bit, prebuild folders and ASAR paths) has no counterpart: the Rust terminal starts shells in its own `aiden-pty` helper, or through `script(1)`."
+      },
+      {
+        "title": "a spawn-helper that is already executable is left untouched",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "node-pty's `spawn-helper` (its execute bit, prebuild folders and ASAR paths) has no counterpart: the Rust terminal starts shells in its own `aiden-pty` helper, or through `script(1)`."
+      },
+      {
         "title": "a close check waits for keystrokes sent before it, so Enter then Close asks",
         "milestone": "n/a",
         "naCategory": "js-runtime-only",
-        "reason": "Keystrokes are written to the PTY in the call that handles the key, so no write can be queued, refused or overtaken by a later one."
+        "reason": "A key counts as typed in the call that handles it, and one queue sends keys in order, so no check can run ahead of a write or let a later one overtake it."
       },
       {
         "title": "a write refused before it reached the shell does not count as typing for a close check",
         "milestone": "n/a",
         "naCategory": "js-runtime-only",
-        "reason": "Keystrokes are written to the PTY in the call that handles the key, so no write can be queued, refused or overtaken by a later one."
+        "reason": "A key counts as typed in the call that handles it, and one queue sends keys in order, so no check can run ahead of a write or let a later one overtake it."
       },
       {
         "title": "a session's input is written in the order it arrived, even when an earlier write's check finishes last",
         "milestone": "n/a",
         "naCategory": "js-runtime-only",
-        "reason": "Keystrokes are written to the PTY in the call that handles the key, so no write can be queued, refused or overtaken by a later one."
+        "reason": "A key counts as typed in the call that handles it, and one queue sends keys in order, so no check can run ahead of a write or let a later one overtake it."
       }
     ]
   },

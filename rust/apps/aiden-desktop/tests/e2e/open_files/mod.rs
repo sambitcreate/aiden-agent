@@ -6,6 +6,7 @@
 //! whole process, and the other tests here open theirs at the same time.
 
 mod helpers_at_quit;
+mod limit;
 
 use std::collections::BTreeMap;
 use std::path::Path;
