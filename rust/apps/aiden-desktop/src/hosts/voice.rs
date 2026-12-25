@@ -2,6 +2,7 @@
 //! `aiden-feature-voice` Rune views to `App` settings, composer draft,
 //! dictation history store, and on-device speech model manager.
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_feature_settings::Look;
 use aiden_feature_settings::save_banner::{SaveOptions, SettingsSaveState, save_banner, save_banner_over, save_patch};
 use aiden_feature_voice::composer_dictation::ComposerDictationState;
@@ -713,7 +714,7 @@ fn play_recording_with_player(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn()
+        .spawn_locked()
     {
         Ok(child) => Ok(crate::dictation::HistoryPlayback { id: id.to_owned(), child, path }),
         Err(_) => {

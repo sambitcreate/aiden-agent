@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::{Clock as _, EnvSnapshot, SystemClock};
 use aiden_mcp::transport::list_observed_processes;
 use regex::Regex;
@@ -846,37 +847,7 @@ fn same_owner(current: Option<&ServeOwner>, expected: &ServeOwner) -> bool {
 const PS_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn run_command_stdout_with_timeout(program: &str, args: &[&str], budget: Duration) -> Option<String> {
-    let child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let pid = i32::try_from(child.id()).ok();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let waiter = std::thread::spawn(move || {
-        drop(tx.send(child.wait_with_output()));
-    });
-    match rx.recv_timeout(budget) {
-        Ok(Ok(output)) => {
-            drop(waiter.join());
-            output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-        }
-        Ok(Err(_)) => {
-            drop(waiter.join());
-            None
-        }
-        Err(_) => {
-            if let Some(raw_pid) = pid
-                && let Some(target) = Pid::from_raw(raw_pid)
-            {
-                kill_process(target, Signal::KILL).ok();
-            }
-            drop(waiter.join());
-            None
-        }
-    }
+    aiden_core::run_bounded_command(Command::new(program).args(args), budget, 1024 * 1024).ok()
 }
 
 /// Reads a process's command line via `/proc/<pid>/cmdline` or `ps -o args= -p <pid>` (2 s timeout).
@@ -1484,7 +1455,7 @@ pub async fn start_daemon(
         command.env(k, v);
     }
 
-    let mut child = command.spawn().map_err(|e| format!("The daemon process could not be started: {e}"))?;
+    let mut child = command.spawn_locked().map_err(|e| format!("The daemon process could not be started: {e}"))?;
     let child_pid = child.id();
     let child_pid_i32 = i32::try_from(child_pid).unwrap_or(0);
     let socket = daemon_socket(agent_dir);

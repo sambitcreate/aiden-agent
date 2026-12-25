@@ -176,7 +176,7 @@ impl BridgePairLauncher for ProcessBridgePairLauncher {
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::piped());
-                let mut child = command.spawn().map_err(|err| {
+                let mut child = aiden_core::spawn_lock::with_spawn_lock(|| command.spawn()).map_err(|err| {
                     append_diagnostic(&diagnostic, &err.to_string());
                     CuaDriverError::with_retryable("bridge_failed", "Aiden could not start Computer Use.", true)
                 })?;
@@ -233,8 +233,8 @@ impl ProcessBridgePairLauncher {
             append_diagnostic(diagnostic, &err.to_string());
             CuaDriverError::with_retryable("bridge_failed", "Aiden could not start Computer Use.", true)
         };
-        let (ipc_parent, ipc_child) = UnixStream::pair().map_err(failed)?;
-        let (ready_reader, ready_writer) = std::io::pipe().map_err(failed)?;
+        let (ipc_parent, ipc_child) = aiden_core::spawn_lock::with_spawn_lock(UnixStream::pair).map_err(failed)?;
+        let (ready_reader, ready_writer) = aiden_core::spawn_lock::with_spawn_lock(std::io::pipe).map_err(failed)?;
         let ipc_child = OwnedFd::from(ipc_child);
         let ready_writer = OwnedFd::from(ready_writer);
         let mut command = Command::new(&self.invocation.command);
@@ -249,7 +249,7 @@ impl ProcessBridgePairLauncher {
             .stderr(Stdio::piped())
             .kill_on_drop(false);
         self.spawner.arrange(&mut command, &ipc_child, &ready_writer).map_err(failed)?;
-        let mut child = command.spawn().map_err(failed)?;
+        let mut child = aiden_core::spawn_lock::with_spawn_lock(|| command.spawn()).map_err(failed)?;
         // The child holds its own copies now; Aiden keeps only its ends.
         drop(ipc_child);
         drop(ready_writer);

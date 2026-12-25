@@ -869,20 +869,19 @@ impl SettingsHost for App {
     fn mcp_dependents(&self, server_id: &str) -> aiden_mcp::dependents::McpServerDependents {
         crate::bots::settings_links::mcp_dependents(self, server_id)
     }
-    fn mcp_mac_app_status(&self, preset_id: &str) -> aiden_feature_settings::mcp::McpMacAppStatusView {
-        super::mcp_controls::mcp_controls(self).mac_app_status(preset_id).map_or_else(
-            |_| aiden_feature_settings::mcp::McpMacAppStatusView::default(),
-            |status| aiden_feature_settings::mcp::McpMacAppStatusView {
-                supported: status.supported,
-                installed: status.installed,
-                open: status.open,
-                command: status.command,
-            },
-        )
+    fn mcp_mac_app_status(
+        &mut self,
+        preset_id: &str,
+        run: u64,
+    ) -> aiden_feature_settings::mcp::McpHostCall<aiden_feature_settings::mcp::McpMacAppStatusView> {
+        super::mcp_controls::start_mac_app_check(self, preset_id, run, false)
     }
-    fn mcp_open_mac_app(&mut self, preset_id: &str) -> Result<bool, String> {
-        super::mcp_controls::mcp_controls(self).open_mac_app(preset_id)?;
-        Ok(true)
+    fn mcp_open_mac_app(
+        &mut self,
+        preset_id: &str,
+        run: u64,
+    ) -> aiden_feature_settings::mcp::McpHostCall<aiden_feature_settings::mcp::McpMacAppStatusView> {
+        super::mcp_controls::start_mac_app_check(self, preset_id, run, true)
     }
     fn mcp_authorize(
         &mut self,

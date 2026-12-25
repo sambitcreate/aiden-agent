@@ -420,8 +420,8 @@ impl WorkflowProcessRegistry {
 
 /// Fail-soft live `git rev-parse HEAD` helper (`readGitHeadSha`).
 pub async fn read_git_head_sha(folder_path: &Path) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
+    let mut git = Command::new("git");
+    git.arg("-C")
         .arg(folder_path)
         .args(["rev-parse", "--verify", "HEAD"])
         .env_clear()
@@ -433,8 +433,10 @@ pub async fn read_git_head_sha(folder_path: &Path) -> Option<String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(3), aiden_core::spawn_lock::with_spawn_lock(|| git.output()))
         .await
+        .ok()?
         .ok()?;
     if !out.status.success() {
         return None;
@@ -445,8 +447,8 @@ pub async fn read_git_head_sha(folder_path: &Path) -> Option<String> {
 
 /// Fail-closed worktree cleanliness & HEAD SHA inspector (`inspectGitWorktreeAtPath`).
 pub async fn inspect_git_worktree_at_path(worktree_path: &Path) -> WorktreeReuseStatus {
-    let status_out = Command::new("git")
-        .arg("-C")
+    let mut git = Command::new("git");
+    git.arg("-C")
         .arg(worktree_path)
         .args(["status", "--porcelain", "--untracked-files=normal"])
         .env_clear()
@@ -458,11 +460,12 @@ pub async fn inspect_git_worktree_at_path(worktree_path: &Path) -> WorktreeReuse
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
-        .await;
+        .kill_on_drop(true);
+    let status_out =
+        tokio::time::timeout(Duration::from_secs(5), aiden_core::spawn_lock::with_spawn_lock(|| git.output())).await;
     let head = read_git_head_sha(worktree_path).await;
     match status_out {
-        Ok(out) if out.status.success() => {
+        Ok(Ok(out)) if out.status.success() => {
             let clean = String::from_utf8_lossy(&out.stdout).trim().is_empty() && head.is_some();
             WorktreeReuseStatus { clean, current_head_sha: head }
         }

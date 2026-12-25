@@ -7,8 +7,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use aiden_core::{Clock, EnvSnapshot, SystemClock};
+use aiden_core::{Clock, EnvSnapshot, SystemClock, bounded_output, run_bounded_command};
 use url::Url;
 
 use crate::chat_pull_requests::normalize_github_host;
@@ -192,6 +193,11 @@ fn rewrite_url(config: &GitConfigSnapshot, url: &str) -> String {
     }
 }
 
+/// `GIT_TIMEOUT_MS`.
+const GIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// `SSH_CONFIG_TIMEOUT_MS`.
+const SSH_CONFIG_TIMEOUT: Duration = Duration::from_secs(3);
+
 fn default_git(cwd: &Path, args: &[&str]) -> Result<GitCommandResult, String> {
     let snap = EnvSnapshot::capture(["PATH", "HOME", "USER", "TMPDIR", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"]);
     let mut base = HashMap::new();
@@ -200,11 +206,13 @@ fn default_git(cwd: &Path, args: &[&str]) -> Result<GitCommandResult, String> {
     }
     let mut env = github_cli_environment(&base);
     env.insert("GIT_OPTIONAL_LOCKS".into(), "0".into());
-    let output =
-        Command::new("git").args(args).current_dir(cwd).env_clear().envs(&env).output().map_err(|e| e.to_string())?;
+    let mut git = Command::new("git");
+    git.args(args).current_dir(cwd).env_clear().envs(&env);
+    let output = bounded_output(&mut git, GIT_TIMEOUT, 1024 * 1024).map_err(|e| e.to_string())?;
+    let status = output.status.ok_or("Git did not answer in time.")?;
     Ok(GitCommandResult {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        code: output.status.code().unwrap_or(1),
+        code: status.code().unwrap_or(1),
     })
 }
 
@@ -212,8 +220,8 @@ fn default_ssh_hostname(alias: &str) -> Option<String> {
     if alias.is_empty() || !alias.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) {
         return None;
     }
-    let output = Command::new("/usr/bin/ssh").args(["-G", "--", alias]).output().ok()?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut ssh = Command::new("/usr/bin/ssh");
+    let stdout = run_bounded_command(ssh.args(["-G", "--", alias]), SSH_CONFIG_TIMEOUT, 256 * 1024).ok()?;
     for line in stdout.lines() {
         if let Some(rest) = line.strip_prefix("hostname ") {
             let trimmed = rest.trim();

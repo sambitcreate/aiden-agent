@@ -6,6 +6,7 @@
 mod aiden_remote_approval_schedule;
 mod aiden_remote_schedules;
 mod automation_runtime_contract;
+mod cancel_before_listed;
 mod codemode {
     mod checks;
     mod scan;

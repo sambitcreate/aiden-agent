@@ -60,6 +60,13 @@ Rune type (`Tx`, `Cx`, `El`); host methods that need `&mut Tx` live in the featu
 `cargo xtask new-feature <id>` scaffolds a feature crate in this shape and adds it to the
 workspace manifest.
 
+## Programs and listeners
+
+Shipped code starts every program, and makes every listener, socket pair and pipe, under
+`aiden_core::spawn_lock`; its module text says what hangs otherwise. A call the window waits for goes
+through `run_bounded_command` or `bounded_output`, which have a time limit. `xtask hygiene` refuses
+other starts and listeners.
+
 ## Kernel state
 
 New window state does not add a field to `struct App` (`xtask hygiene` holds its field count to a

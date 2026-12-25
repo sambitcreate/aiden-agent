@@ -784,6 +784,38 @@ exit 0"#,
     assert!(!process_running(pid), "the helper holding the pipe is stopped with gh's group");
 }
 
+/// rust-only: the helper left gh's group, so the kill does not reach it and the output stays open
+#[test]
+fn a_helper_in_its_own_group_that_holds_the_output_does_not_hold_the_create() {
+    let (dir, binary) = fake_gh_cli(
+        r#"set -m
+sleep 60 &
+echo $! > "$(dirname "$0")/helper.pid"
+echo https://github.com/me/app/pull/12
+exit 0"#,
+    );
+    let mut p12 = pr(12);
+    p12.repository = "me/app".into();
+    let (service, _, _, _) =
+        setup(SetupOpts { prs: vec![p12], binary: Some(binary), create_timeout_ms: Some(1_200), ..Default::default() });
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let input = GitHubPullRequestCreateInput {
+            title: "T".into(),
+            repository: Some("github.com/me/app".into()),
+            ..Default::default()
+        };
+        done.send(service.create_pull_request(Path::new("/tmp"), &input, None)).ok();
+    });
+    let result = answer.recv_timeout(std::time::Duration::from_secs(20));
+    let pid: i32 = fs::read_to_string(dir.path().join("helper.pid")).expect("pid").trim().parse().expect("int");
+    let helper = rustix::process::Pid::from_raw(pid).expect("pid");
+    assert!(process_running(pid), "the helper must outlive gh's group for this test");
+    rustix::process::kill_process(helper, rustix::process::Signal::KILL).expect("stop the helper");
+    let result = result.expect("the create waits for the helper's output").expect("ok");
+    assert!(matches!(result, GitHubPullRequestCreateResult::Created { .. }), "{result:?}");
+}
+
 /// ts: gh exit failures keep their stderr for classification
 #[test]
 fn gh_exit_failures_keep_their_stderr_for_classification() {
