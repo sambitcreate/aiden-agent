@@ -36,7 +36,8 @@
 //!   changes with no state change);
 //! - a Markdown image (`![…](…)`) or an open code preview (an SVG drawing), loaded the same way;
 //! - native (local or remote-chat) or HTML visuals, which hide while the live reply draws the
-//!   same one, subagent cards (which register themselves as they draw), browser
+//!   same one, the host's message cards (`message_cards`), subagent cards (which register
+//!   themselves as they draw), browser
 //!   recordings (host-drawn cards), a provider failure callout, Read Aloud controls (animated
 //!   from the clock), and a fork-summary card from a host without a fingerprint.
 
@@ -299,7 +300,9 @@ pub(crate) fn settled_row_stamp(
     let prefix = format!("{key}-");
     let static_row = !ctx.math_unknown
         && message.provider_failure.is_none()
-        && !["uiVisuals", "visuals", "htmlArtifacts", "subagents"].iter().any(|k| message.extra.contains_key(*k))
+        && !["uiVisuals", "visuals", "htmlArtifacts", "subagents", "appProposals"]
+            .iter()
+            .any(|k| message.extra.contains_key(*k))
         && !snap.read_aloud.as_ref().is_some_and(|ra| ra.message_id == message.id)
         && !message.content.contains("![")
         && !has_recording(message.timeline.as_ref())

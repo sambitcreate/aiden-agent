@@ -417,6 +417,7 @@ fn parse_reason(reason: &str) -> Option<StorageProtectionReason> {
     use StorageProtectionReason as R;
     [
         R::UnknownGitState,
+        R::UncheckedGitState,
         R::Active,
         R::Terminal,
         R::Changing,

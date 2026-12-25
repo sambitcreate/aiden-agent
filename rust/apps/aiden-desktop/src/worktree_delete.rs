@@ -36,7 +36,8 @@ use rune::{El, Tx};
 
 mod service;
 
-pub(crate) use service::{ManagedWorktrees, WINDOW_UNAVAILABLE};
+pub use service::ManagedWorktrees;
+pub(crate) use service::WINDOW_UNAVAILABLE;
 
 use crate::app::App;
 

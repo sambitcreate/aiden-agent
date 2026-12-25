@@ -33,6 +33,7 @@ fn worktree() -> StorageWorktreeFacts {
         terminal_open: false,
         changing: false,
         git_state_known: true,
+        git_state_skipped: false,
         routine_count: Some(0),
     }
 }

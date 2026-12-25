@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use aiden_approvals::source_workspace::{WorktreeSource, resolve_worktree_source};
 use aiden_chats::application::{OwnedWorkspaceOperation, admit_owned_workspace_operation};
@@ -17,6 +16,7 @@ use aiden_json::Value;
 use aiden_remote_host::files::WorkspaceOwner;
 use aiden_remote_host::workspace_service::{FinishFollowThrough, WorkspaceHost as _};
 use aiden_skills::workspace_gate::{WORKSPACE_CHANGING, WorkspaceMutation};
+use aiden_terminal::pty::close_from_elsewhere;
 use aiden_worktrees::application_service::ValidateWorkspace;
 use aiden_worktrees::{
     CreateWorktreeOptions, GitCreatedWorktree, GitDeleteWorktreeResult, GitWorktreeBase, GitWorktreeBaseUpstream,
@@ -36,8 +36,6 @@ const OWNER: &str = "desktop";
 const CHANGED_BEFORE_START: &str = "The workspace changed before the operation could start.";
 /// The code of an error that came before anything changed, because the window did not answer.
 pub(crate) const WINDOW_UNAVAILABLE: &str = "window_unavailable";
-/// How often a removal asks whether the terminal helper has answered.
-const TERMINAL_POLL: Duration = Duration::from_millis(50);
 
 /// `workspaceWorktreeApplicationService`, for any thread but the window's: a removal waits for the
 /// window to close its terminals.
@@ -52,7 +50,7 @@ pub struct ManagedWorktrees {
 
 impl ManagedWorktrees {
     /// Those of this window's profile.
-    pub(crate) fn of(s: &App) -> Self {
+    pub fn of(s: &App) -> Self {
         Self {
             host: Arc::clone(&s.workspace_changes.host),
             git: crate::workspace_folder::shared_git_service(s),
@@ -70,7 +68,6 @@ impl ManagedWorktrees {
             owner: phone.unwrap_or(&self.window),
             admitted: BTreeMap::new(),
             mutations: BTreeMap::new(),
-            refused: None,
             follow_through: None,
         })
     }
@@ -119,28 +116,24 @@ impl ManagedWorktrees {
     ///
     /// # Errors
     /// The application service's refusal.
-    pub(crate) fn restore_deleted(&self, workspace_id: &str) -> ServiceResult<Value> {
+    pub fn restore_deleted(&self, workspace_id: &str) -> ServiceResult<Value> {
         self.service(None).restore_deleted(OWNER, workspace_id)
     }
 }
 
 /// `closeForWorkspaceAndWait(id)`: the window closes the panes, this thread waits for the shells.
 fn close_terminals_and_wait(window: &Window, workspace_id: &str) -> ServiceResult<()> {
-    let clock = aiden_core::SystemClock::new();
-    let deadline = aiden_core::Clock::monotonic(&clock) + aiden_terminal::sessions::WORKSPACE_EXIT_TIMEOUT;
-    loop {
+    let mut answered = true;
+    let closed = close_from_elsewhere(|| {
         let id = workspace_id.to_owned();
-        let closing = window
-            .call(move |s| Ok(s.terminal.close_workspace_to_wait(&id)))
-            .map_err(|message| WorktreeServiceError::with_code(WINDOW_UNAVAILABLE, message))?;
-        if let Some(wait) = closing {
-            return Ok(wait()?);
-        }
-        if aiden_core::Clock::monotonic(&clock) >= deadline {
-            return Err(aiden_terminal::sessions::AUDIT_FAILED.into());
-        }
-        std::thread::sleep(TERMINAL_POLL);
-    }
+        let closing = window.call(move |s| Ok(s.terminal.close_workspace_to_wait(&id)));
+        answered = closing.is_ok();
+        closing
+    });
+    closed.map_err(|message| match answered {
+        true => message.into(),
+        false => WorktreeServiceError::with_code(WINDOW_UNAVAILABLE, message),
+    })
 }
 
 /// The desktop host steps of the managed-worktree application service (TS
@@ -152,8 +145,6 @@ struct DesktopWorktrees<'a> {
     admitted: BTreeMap<String, OwnedWorkspaceOperation>,
     /// The workspaces this transaction holds closed to new work.
     mutations: BTreeMap<String, WorkspaceMutation>,
-    /// Why a workspace could not be closed to new work: someone else is changing it.
-    refused: Option<String>,
     follow_through: Option<FinishFollowThrough>,
 }
 
@@ -463,11 +454,10 @@ impl WorkspaceWorktreeDependencies for DesktopWorktrees<'_> {
         log_purge(host.forget_approval_rules(workspace_id), host.forget_tool_approvals(workspace_id));
         Ok(host.remove_design_canvas(workspace_id, None)?)
     }
-    fn begin_workspace_mutation(&mut self, workspace_id: &str) {
-        match self.host().mutations().begin(workspace_id) {
-            Ok(mutation) => drop(self.mutations.insert(workspace_id.to_owned(), mutation)),
-            Err(refusal) => self.refused = Some(refusal.to_string()),
-        }
+    fn begin_workspace_mutation(&mut self, workspace_id: &str) -> ServiceResult<()> {
+        let mutation = self.host().mutations().begin(workspace_id).map_err(|refused| refused.to_string())?;
+        self.mutations.insert(workspace_id.to_owned(), mutation);
+        Ok(())
     }
     fn finish_workspace_mutation(&mut self, workspace_id: &str) {
         self.mutations.remove(workspace_id);
@@ -476,10 +466,6 @@ impl WorkspaceWorktreeDependencies for DesktopWorktrees<'_> {
         self.host().mutations().is_changing(Some(workspace_id))
     }
     fn cancel_workspace_operations(&mut self, workspace_id: &str, _except: &CancelToken) -> ServiceResult<()> {
-        // The first step after `begin_workspace_mutation`: nothing has stopped yet.
-        if let Some(refused) = self.refused.take() {
-            return Err(refused.into());
-        }
         let own = self.admitted.get(workspace_id).map(OwnedWorkspaceOperation::admission);
         Ok(self.host().operations().cancel_and_settle(workspace_id, own, None)?)
     }

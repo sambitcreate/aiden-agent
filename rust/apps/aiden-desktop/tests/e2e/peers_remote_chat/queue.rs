@@ -114,6 +114,13 @@ fn another_macs_queue_pauses_on_stop_and_its_rows_can_be_edited_steered_and_dele
         queue_from_composer(&mut mac_a, &mut mac_b, text);
     }
 
+    // An editor left open closes with the page, so it does not hold the queue.
+    mac_a.click_button("Edit queued message 2");
+    mac_a.wait_until("the editor", |a| a.role("dialog", "Edit queued message").is_some());
+    leave_and_return(&mut mac_a, &mut mac_b, &host_id, &chat_id);
+    wait_both(&mut mac_a, &mut mac_b, "the rows again", |a, _| a.button("Edit queued message 2").is_some());
+    assert!(mac_a.role("dialog", "Edit queued message").is_none());
+
     // Edit and delete act on this chat's rows.
     mac_a.click_button("Edit queued message 2");
     mac_a.wait_until("the editor", |a| a.role("dialog", "Edit queued message").is_some());

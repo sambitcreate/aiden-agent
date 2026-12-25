@@ -172,6 +172,23 @@ fn turning_a_server_on_pins_everything_it_would_run_with() {
     );
 }
 
+/// Main's card says it approves the launch and connects; approving it does neither (service-main.ts
+/// saves with `approveLaunch: false`).
+#[test]
+fn a_card_for_a_local_server_says_its_command_is_approved_in_settings() {
+    let (reply, port) = (Reply::new(), port());
+    let tool = aiden_manage_mcp_tool(Arc::clone(&reply.turn), port.clone());
+    let add = json!({ "action": "propose_add", "name": "Docs", "transport": "stdio", "command": "docs-mcp" });
+    let added = reply.card(&answer(&tool, add));
+    *port.server.lock().unwrap() =
+        json!({ "id": "mcp-linear", "name": "Linear", "transport": "stdio", "command": "linear", "enabled": false });
+    let enabled = reply.card(&answer(&tool, json!({ "action": "propose_enable", "serverId": "mcp-linear" })));
+    for (card, button) in [(added, "Save"), (enabled, "Enable")] {
+        assert!(card.summary.ends_with("It starts only once its command is approved in Settings."), "{}", card.summary);
+        assert_eq!(card.approve_label.as_deref(), Some(button));
+    }
+}
+
 #[test]
 fn a_reply_holds_eight_cards() {
     let reply = Reply::new();

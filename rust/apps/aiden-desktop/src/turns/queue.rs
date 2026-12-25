@@ -26,6 +26,7 @@ use aiden_feature_composer::ComposerHost as _;
 use aiden_generation_core::contracts::RunInputMode;
 use aiden_kernel::AppFeedback;
 use aiden_protocol::Attachment;
+use aiden_shell_core::route::Route;
 use aiden_slash::catalog::{SkillInvocationV1, parse_skill_invocation_v1};
 use aiden_slash::core::SelectedSkillInvocation;
 
@@ -49,6 +50,8 @@ pub struct QueueState {
     paused_chats: BTreeSet<String>,
     /// The open chat whose composer is mounted.
     open_chat: String,
+    /// The chat whose queued-message editor is open.
+    editing: Option<String>,
     /// Steers waiting out a run's start (`admitRunInputOnceStarted`), retried from
     /// [`tick_steer`] so the UI thread never sleeps.
     pending_steers: Vec<PendingSteer>,
@@ -330,12 +333,28 @@ pub fn remove(app: &mut App, id: &str) {
 
 /// Opens the queued-message editor (`queue.edit`): `false` refuses while a row is sending.
 pub fn begin_edit(app: &mut App, chat_id: &str, id: &str) -> bool {
-    app.queue.queue(chat_id).edit(id)
+    let open = app.queue.queue(chat_id).edit(id);
+    if open {
+        app.queue.editing = Some(chat_id.to_owned());
+    }
+    open
 }
 
 /// Closes the editor without saving (`queue.closeEditor`).
 pub fn end_edit(app: &mut App, chat_id: &str) {
     app.queue.queue(chat_id).close_editor();
+    app.queue.editing = None;
+}
+
+/// Closes the editor when its chat is left (queued-messages.tsx:40), or its queue would wait for a
+/// save that can no longer happen.
+pub fn follow_route(app: &mut App) {
+    let shown = crate::remote_chat::active(app) || matches!(app.route(), Route::Home | Route::Chat { .. });
+    let shown = shown.then(|| crate::remote_chat::queue::composer_queue_id(app));
+    let Some(left) = app.queue.editing.clone().filter(|chat| shown.as_ref() != Some(chat)) else { return };
+    end_edit(app, &left);
+    app.composer.queued_editing_id = None;
+    app.composer.queued_edit_focused = false;
 }
 
 /// Replaces a queued row's text (`queue.update`).

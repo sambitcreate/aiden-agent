@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use aiden_core::{Clock, Platform, SystemClock};
 use aiden_terminal::helper::{Config, Trust};
-use aiden_terminal::pty::{DetachedPty, Hosting};
-use aiden_terminal::sessions::{AUDIT_FAILED, MAX_TERMINAL_SESSIONS, WORKSPACE_EXIT_TIMEOUT, WorkspaceSessions};
+use aiden_terminal::pty::{DetachedPty, Hosting, close_from_elsewhere};
+use aiden_terminal::sessions::{MAX_TERMINAL_SESSIONS, WORKSPACE_EXIT_TIMEOUT, WorkspaceSessions};
 use aiden_terminal::{LocalPty, PtySpec, TerminalPhase};
 
 use crate::Must;
@@ -63,18 +63,10 @@ impl App {
 
     /// `closeForWorkspaceAndWait(id)`, as a worktree's removal asks for it.
     fn remove_workspace(&mut self, workspace_id: &str) -> Result<(), String> {
-        let clock = SystemClock::new();
-        let deadline = clock.monotonic() + WORKSPACE_EXIT_TIMEOUT;
-        loop {
-            if let Some(wait) = self.hosting.close_to_wait(workspace_id, &self.sessions) {
-                return wait();
-            }
-            if clock.monotonic() >= deadline {
-                return Err(AUDIT_FAILED.to_owned());
-            }
-            std::thread::park_timeout(Duration::from_millis(10));
+        close_from_elsewhere(|| {
             self.hosting.take_arrived(&self.sessions);
-        }
+            Ok(self.hosting.close_to_wait(workspace_id, &self.sessions))
+        })
     }
 
     fn history(&self) -> PathBuf {

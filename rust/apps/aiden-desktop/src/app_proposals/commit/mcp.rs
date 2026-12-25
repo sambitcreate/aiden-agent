@@ -7,10 +7,12 @@ use aiden_feature_settings::mcp::{McpHostCall, McpSaveOptions};
 use aiden_json::{Object, Value, json};
 use aiden_mcp::catalog::McpPresetAuth;
 use aiden_mcp::presets::get_mcp_preset_for_server_id;
-use aiden_mcp::server::{McpServer, parse_mcp_server};
+use aiden_mcp::server::{McpServer, McpTransport, parse_mcp_server};
 
 use super::{Approved, Committed, changed, done, strings, workspace_record};
 use crate::app::App;
+use crate::app_proposals::card::APPROVE_COMMAND;
+use crate::hosts::settings::run_hooks_async;
 
 /// A server's stored record, as the tools pin it and the commits check it.
 pub fn stored_server(s: &App, id: &str) -> Option<Value> {
@@ -24,6 +26,11 @@ fn save_record(s: &mut App, record: &Value, same_destination: bool) -> Result<Mc
         McpHostCall::Ready(saved) => saved,
         McpHostCall::Pending => Err("The MCP server is still being saved.".to_owned()),
     }
+}
+
+/// A local server starts only once its command is approved in Settings, which no card does.
+fn awaits_launch_approval(s: &App, server: &McpServer) -> bool {
+    server.transport == McpTransport::Stdio && !run_hooks_async(s.services.mcp.approvals().is_approved(server))
 }
 
 /// Puts the typed values of `keys` (`{ name: field }`) in the record's `group`.
@@ -55,6 +62,10 @@ pub fn save(s: &mut App, change: &Approved) -> Committed {
     }
 
     let mut same_destination = false;
+    if change.text("editOfDigest").is_none() && stored_server(s, &id).is_some() {
+        // The card said this adds a server. One with its id arrived since. Main replaces it.
+        return Err(changed("MCP server", &name));
+    }
     if let Some(expected) = change.text("editOfDigest") {
         let current = stored_server(s, &id)
             .filter(|current| compute_proposal_digest(ProposalKind::McpSave, current) == expected)
@@ -103,6 +114,9 @@ pub fn save(s: &mut App, change: &Approved) -> Committed {
             oauth_server_id: Some(saved.id),
         });
     }
+    if awaits_launch_approval(s, &saved) {
+        return done(format!("Saved \"{}\". {APPROVE_COMMAND}", saved.name));
+    }
     done(format!("Saved and prewarmed \"{}\" live — ready for the next turn.", saved.name))
 }
 
@@ -133,6 +147,9 @@ pub fn enable(s: &mut App, change: &Approved) -> Committed {
             outcome_message: format!("Enabled \"{}\". Sign in below if needed.", saved.name),
             oauth_server_id: Some(saved.id),
         });
+    }
+    if awaits_launch_approval(s, &saved) {
+        return done(format!("Enabled \"{}\". {APPROVE_COMMAND}", saved.name));
     }
     done(format!("Enabled and prewarmed \"{}\" live.", saved.name))
 }

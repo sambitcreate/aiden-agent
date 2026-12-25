@@ -265,6 +265,32 @@ fn a_workspace_removed_before_its_shells_arrive_ends_them() {
     app.quit(Vec::new(), false);
 }
 
+/// rust-only: a card's removal of a worktree waits on a thread of its own, away from the window.
+#[test]
+fn a_removal_away_from_the_window_ends_the_shells_that_are_still_arriving() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut app, shell, show) = handed_out_of_reach(temp.path());
+    let asked = std::cell::Cell::new(0);
+    let close = |app: &mut App| {
+        asked.set(asked.get() + 1);
+        assert!(!app.arrived(), "it is not shown");
+        Ok(app.hosting.close_to_wait("ws", &app.sessions))
+    };
+    let refused = close_from_elsewhere(|| close(&mut app));
+    assert!(refused.unwrap_err().contains("could not verify"), "nobody can tell what runs there");
+    assert!(asked.get() > 1 && session_has_members(shell));
+    show();
+    assert_eq!(close_from_elsewhere(|| close(&mut app)), Ok(()));
+    assert!(!session_has_members(shell));
+
+    // A shell on nobody's list ends too, and an unreachable window is not a closed terminal.
+    let unknown = Helper::of(temp.path()).start_unknown(temp.path()).pid.unwrap();
+    assert_eq!(close_from_elsewhere(|| close(&mut app)), Ok(()));
+    assert!(!session_has_members(unknown));
+    assert_eq!(close_from_elsewhere(|| Err("closed".to_owned())), Err("closed".to_owned()));
+    app.quit(Vec::new(), false);
+}
+
 const IGNORING: &str = "AIDEN_TEST_IGNORES_SIGNALS";
 
 /// A shell of the app's own, when the app was started with `nohup` or as a background job.

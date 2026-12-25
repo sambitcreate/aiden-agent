@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use aiden_mcp::catalog::McpPresetAuth;
 use aiden_mcp::presets::{McpPresetHost, get_mcp_preset, server_from_preset};
 use aiden_mcp::secrets::is_mcp_field_secret_marker;
 use aiden_remote_crypto::{OsRandom, RandomSource as _};
@@ -15,6 +14,7 @@ use super::super::credentials::InsightCredentials;
 use super::super::hex_encode;
 use super::super::state::{acquire_lease, atomic_json, read_json_value};
 use super::migration::{is_retired, migrate_aiden_mcp_config_once, validate_mcp_server};
+use super::presets::check_preset;
 use super::sign_in::{delete_shared_sign_in, delete_sign_in};
 use super::{
     MCP_FIELD_SECRET_PREFIX, McpLoginOptions, cli_mcp_presets, client_secret_credential_id, is_mac_app_connector,
@@ -94,24 +94,10 @@ async fn store_client_secret(agent_dir: &Path, server: &mut Value, previous: Opt
 
 /// The server a preset stands for.
 fn preset_server(id: &str) -> Result<Value, String> {
+    check_preset(id)?;
     let preset = get_mcp_preset(id).ok_or("MCP preset not found.")?;
-    let name = &preset.name;
-    if preset.transport() == "stdio" {
-        return Err(format!("Set up {name} in Settings → Connectors in Aiden Agent."));
-    }
     let server = server_from_preset(&preset, None, &McpPresetHost::current())?;
-    let mut server: Value =
-        serde_json::from_str(&aiden_json::to_string(&server.to_value())).map_err(|error| error.to_string())?;
-    // Without its key the server could never connect, and a key typed on the command line would
-    // land in the shell's history: the key goes in a server file.
-    if let McpPresetAuth::ApiKey { header_name, header_value_prefix, key_label, .. } = &preset.auth {
-        let prefix = header_value_prefix.as_deref().unwrap_or_default();
-        server["headers"] = json!({ header_name.as_str(): format!("{prefix}<key>") });
-        return Err(format!(
-            "{name}: {key_label} needed, and the CLI doesn't take keys on the command line. Save this in a file, replace <key> with yours, and run `aiden mcp add <file>`: {server}"
-        ));
-    }
-    Ok(server)
+    serde_json::from_str(&aiden_json::to_string(&server.to_value())).map_err(|error| error.to_string())
 }
 
 /// `mcp add` and `mcp preset`: saves a server in place of the one with the same id.

@@ -243,3 +243,35 @@ fn restore_worktree_brings_a_deleted_checkout_back_under_a_fresh_ownership_token
     app.press("Enter");
     app.wait_until("a reply in the restored worktree", |a| reply_count(a) == 2);
 }
+
+/// rust-only: main refuses a Delete or Restore while another change holds the workspace
+/// (workspace-environment-application-service.ts:104, workspace-mutation-gate.ts `begin`)
+///
+/// A card's removal runs on its own thread, so the window can ask for the same checkout meanwhile.
+#[test]
+fn delete_and_restore_are_refused_while_the_worktree_is_being_changed_elsewhere() {
+    const CHANGING: &str = "The workspace is changing. Try again in a moment.";
+    let (mut app, _repository, checkout) = launch_with_managed_worktree();
+    let (workspace_id, name) = worktree_workspace(&app);
+    let before = managed_record(&app, &workspace_id);
+    let gate = std::sync::Arc::clone(&app.state().workspace_changes.mutations);
+    let held = gate.begin(&workspace_id).expect("a card's removal");
+
+    open_delete_confirmation(&mut app, &name);
+    app.click_button("Delete worktree");
+    app.wait_until("the refusal", |a| a.state().live_toasts().iter().any(|t| t == CHANGING));
+    assert!(checkout.is_dir());
+    assert_eq!(managed_record(&app, &workspace_id), before);
+    assert!(gate.is_changing(Some(&workspace_id)), "the other change still holds it");
+
+    // The other change has taken the folder away: Restore must not check it out again under it.
+    std::fs::remove_dir_all(&checkout).expect("the folder goes");
+    let worktrees = aiden_desktop::worktree_delete::ManagedWorktrees::of(app.state());
+    assert_eq!(worktrees.restore_deleted(&workspace_id).expect_err("refused").message, CHANGING);
+    assert!(!checkout.exists());
+    assert_eq!(managed_record(&app, &workspace_id), before);
+
+    drop(held);
+    worktrees.restore_deleted(&workspace_id).expect("restored");
+    assert!(checkout.is_dir());
+}

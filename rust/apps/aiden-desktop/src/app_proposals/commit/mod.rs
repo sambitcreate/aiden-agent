@@ -1,7 +1,7 @@
 //! What approving a card does (`app-proposals/service-main.ts`).
 //!
-//! Each change runs on the window's thread through the same code Settings uses, and checks again
-//! that what the card showed is still true.
+//! Each change runs through the same code Settings uses, on the window's thread unless it takes long
+//! ([`apply_here`]), and checks again that what the card showed is still true.
 
 mod bots;
 mod files;
@@ -24,6 +24,7 @@ pub use workspaces::update as update_workspace_list;
 type Committed = Result<CommitResult, String>;
 
 /// One approved change.
+#[derive(Clone)]
 pub struct Approved {
     pub kind: ProposalKind,
     pub payload: Value,
@@ -50,17 +51,17 @@ impl Approved {
     }
 }
 
-/// The changes that wait for Git and apply themselves on the card's own thread; `None` for one that
-/// belongs on the window.
-pub fn off_window(host: &Host, change: &Approved) -> Option<Committed> {
+/// Applies a change that takes its own time on the calling worker; `None` when [`apply`] does it.
+pub fn apply_here(host: &Host, change: &Approved) -> Option<Committed> {
     match change.kind {
         ProposalKind::WorkspaceWorktreeCreate => Some(workspaces::create_worktree(host, change)),
         ProposalKind::WorkspaceWorktreeRemove => Some(workspaces::remove_worktree(host, change)),
+        ProposalKind::SystemUpdateRestart => system::install_package_update(host, change),
         _ => None,
     }
 }
 
-/// Applies an approved change.
+/// Applies an approved change on the window's thread.
 pub fn apply(s: &mut App, change: &Approved) -> Committed {
     use ProposalKind as K;
     match change.kind {
@@ -72,8 +73,6 @@ pub fn apply(s: &mut App, change: &Approved) -> Committed {
         K::ProviderSettings => providers::settings(s, change),
         K::WorkspaceAdd => workspaces::add(s, change),
         K::WorkspaceRemove => workspaces::remove(s, change),
-        // [`off_window`] applies these.
-        K::WorkspaceWorktreeCreate | K::WorkspaceWorktreeRemove => Err("Invalid proposal payload.".to_owned()),
         K::WorkspaceToggleMcp => workspaces::toggle(s, change),
         K::BotCreate => bots::create(s, change),
         K::BotMcpGrant => bots::grant(s, change),
@@ -84,6 +83,7 @@ pub fn apply(s: &mut App, change: &Approved) -> Committed {
         K::SystemShortcut => system::shortcut(s, change),
         K::SystemWebSearch => system::web_search(s, change),
         K::SystemUpdateRestart => system::restart(s, change),
+        K::WorkspaceWorktreeCreate | K::WorkspaceWorktreeRemove => Err("Invalid proposal payload.".to_owned()),
     }
 }
 

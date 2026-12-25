@@ -21,6 +21,7 @@ use crate::app::App;
 use crate::bots::DesktopBots;
 use crate::providers::services::ProviderServices;
 use crate::turns::limits::Limits;
+use crate::worktree_delete::ManagedWorktrees;
 
 /// The workspace a chat with none belongs to.
 pub use aiden_chats::DEFAULT_WORKSPACE_ID;
@@ -33,12 +34,12 @@ pub struct Host {
     pub chats: Arc<ChatStore>,
     pub triage: Arc<ChatTriageStore>,
     pub git: Arc<GitService>,
-    pub worktrees: crate::worktree_delete::ManagedWorktrees,
     pub github: Arc<GitHubServices>,
     pub mcp: Arc<McpManager>,
     pub providers: ProviderServices,
     pub bots: Arc<DesktopBots>,
     pub hooks: HookService,
+    pub worktrees: ManagedWorktrees,
     pub limits: Limits,
     pub clock: Arc<dyn Clock>,
     pub home: PathBuf,
@@ -89,12 +90,12 @@ impl Host {
             chats: Arc::clone(&services.chats),
             triage: Arc::clone(&s.inbox.triage_store),
             git: Arc::clone(&services.git),
-            worktrees: crate::worktree_delete::ManagedWorktrees::of(s),
             github: Arc::clone(&services.github.services),
             mcp: Arc::clone(&services.mcp),
             providers: services.provider_services.clone(),
             bots: Arc::clone(&services.bots),
             hooks: s.hooks.clone(),
+            worktrees: ManagedWorktrees::of(s),
             limits: services.limits.clone(),
             clock: Arc::clone(&s.env.clock),
             home: s.paths.home.clone(),

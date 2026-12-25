@@ -39,7 +39,7 @@ use commit::Approved;
 use host::Host;
 use review::ToolReviews;
 
-pub use card::{AppProposalsUi, proposal_cards, sign_in_finished};
+pub use card::{AppProposalsUi, message_cards, sign_in_finished};
 pub use remote::{RemoteCards, controls_enabled};
 pub use review::{app_tool_approval, start_tool_review};
 pub use tools::{AppToolsTurn, build_app_tools};
@@ -89,7 +89,7 @@ impl DesktopAppProposals {
         ));
         for &kind in ProposalKind::ALL {
             let host = Arc::clone(&host);
-            service.register(kind, Arc::new(move |context| commit_on(&host, kind, context)));
+            service.register(kind, Arc::new(move |context| commit_with(&host, kind, context)));
         }
         let git = Arc::clone(&s.services.git);
         let reviews = ToolReviews::open(git, host.window.clone(), &s.services.chat_workspaces);
@@ -122,14 +122,14 @@ impl DesktopAppProposals {
     }
 }
 
-/// Runs one approved change on the window, where the person's own clicks run, or here when it waits
-/// for Git.
-fn commit_on(host: &Host, kind: ProposalKind, context: &CommitContext<'_>) -> Result<CommitResult, String> {
+/// Runs one approved change on the window, where the person's own clicks run. A change that waits for
+/// Git or for a package installer runs on this thread, so the window stays usable.
+fn commit_with(host: &Host, kind: ProposalKind, context: &CommitContext<'_>) -> Result<CommitResult, String> {
     context.assert_current()?;
     let change =
         Approved { kind, payload: context.payload.clone(), secrets: context.secrets.clone(), remote: context.remote };
-    if let Some(done) = commit::off_window(host, &change) {
-        return done;
+    if let Some(committed) = commit::apply_here(host, &change) {
+        return committed;
     }
     let is_current = Arc::clone(&context.is_current);
     host.window.call(move |s| {
@@ -144,7 +144,10 @@ fn commit_on(host: &Host, kind: ProposalKind, context: &CommitContext<'_>) -> Re
 /// What happens once a card's answer is on disk.
 fn after_approval(s: &mut App, kind: ProposalKind) {
     use aiden_feature_settings::SettingsHost as _;
-    if kind == ProposalKind::SystemUpdateRestart {
+    // A package that `commit` already installed only needs Aiden to leave.
+    if kind == ProposalKind::SystemUpdateRestart && s.post_exit_update.is_armed() {
+        s.services.ui.send(crate::app::UiEvent::App(crate::app::AppEvent::UpdaterQuitForUpdate));
+    } else if kind == ProposalKind::SystemUpdateRestart {
         s.settings_ui.update_watch.restarting = true;
         if let Some(result) = s.start_restart_to_update() {
             crate::updates_ui::on_restart_finished(s, &result);
