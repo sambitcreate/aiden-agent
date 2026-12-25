@@ -4,6 +4,7 @@
 //! 1. Reads one `HtmlSnapshotRequest` JSON line from stdin.
 //! 2. Boots CEF in an ephemeral throwaway profile with strict offline request blocking
 //!    (only `data:`, `about:`, and `blob:` loads are allowed; every network request is canceled).
+//!    Says `{"browserUp":true}` when it is up, if the request asks for that.
 //! 3. Loads the host page hosting `<iframe sandbox="allow-scripts" srcdoc="...">` on `#f6f7f9`
 //!    with `padding` around `columnWidth`, listening for the guest bridge's `aiden:generative-ui:resize` messages.
 //! 4. Waits for the guest height to settle (400 ms quiet window, matching `SETTLE_MS`), resizes
@@ -123,6 +124,12 @@ pub fn run_html_snapshot() -> i32 {
     let profile = Profile::open(true);
     let downloads_dir = profile.root.join("downloads");
     let cef = CefRuntime::initialize(profile, pump_tx);
+    let mut stdout = std::io::stdout();
+    if req.announce_browser {
+        // The host's time limit for the visual starts here, as ours does.
+        writeln!(stdout, r#"{{"browserUp":true}}"#).ok();
+        stdout.flush().ok();
+    }
 
     let result = capture_once(&req, downloads_dir);
 
@@ -134,7 +141,6 @@ pub fn run_html_snapshot() -> i32 {
         }),
         Err(err) => json!({ "error": err }),
     };
-    let mut stdout = std::io::stdout();
     writeln!(stdout, "{out}").ok();
     stdout.flush().ok();
     // Only now: it takes seconds on a busy computer, and the host's time limit runs until the answer.
