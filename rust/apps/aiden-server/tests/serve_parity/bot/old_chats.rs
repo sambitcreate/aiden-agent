@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 use crate::serve_parity::bot::phones::Phone;
 use crate::serve_parity::bot::routine_turns::{Host, Reply};
-use crate::serve_parity::bot::setup::{Ticked, create_bot_chat, custom_access, managed_home, save_access, tick};
+use crate::serve_parity::bot::setup::{
+    Ticked, create_bot_chat, custom_access, managed_home, save_access, tick, with_file,
+};
 use crate::serve_parity::support::{make_solid_png_1x1, temp_dir};
 
 fn offered(request: &str) -> Vec<String> {
@@ -71,6 +73,39 @@ async fn a_bot_works_in_an_old_chat_with_what_the_person_gave_it() {
         assert!(last.contains(told), "{told}: {last}");
     }
     assert_eq!(asked.len(), 6, "five steps of the Bot and one of its helper");
+    phone.remote.stop().await;
+    calendar.close();
+    host.close().await;
+}
+
+/// A chat the person gave less than its Bot offers only that much, though the Bot has more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_with_less_access_gets_only_its_own_tools() {
+    let tmp = temp_dir();
+    let host = Host::open_with_chats(tmp.path()).await;
+    let phone = Phone::pair(&host).await;
+    let (calendar, calls) = host.connect_calendar(&["add_event"]).await;
+    let wide = Ticked { shell: true, connections: &["Calendar"], ..Ticked::default() };
+    tick(&host.bots, &host.bot_id, &wide).await;
+    let chat_id = create_bot_chat(&host.bots, &host.bot_id, "test").await;
+    let before = host.bots.capability_store.get_chat_policy(&chat_id).unwrap();
+    let less = custom_access(&host.bots, &Ticked::default()).await;
+    let file = json!({
+        "botId": host.bot_id, "chatId": chat_id, "expectedRevision": before.revision,
+        "access": {
+            "mode": "custom", "catalogRevision": less["catalogRevision"], "custom": less["custom"],
+            "expectedBotPolicyRevision": before.bot_policy_revision,
+        },
+    });
+    let _ = with_file(&host.bots, &["chat-access"], &file).await.unwrap();
+    let call = Reply::Call("srv-cal__add_event", json!({ "title": "Lunch" }));
+    host.script([touch_ran(), call, Reply::Say("I can't.")]);
+    send(&host, &phone, &chat_id, json!({ "text": "Plan lunch." })).await;
+    let tools = offered(&host.asked.lock().unwrap()[0]);
+    assert!(tools.contains(&"read_file".to_owned()), "{tools:?}");
+    assert!(!tools.iter().any(|tool| tool == "run_command" || tool.contains("cal")), "{tools:?}");
+    assert_eq!((host.asked(), calls.lock().unwrap().len()), (3, 0));
+    assert!(!managed_home(&host.dir, &host.bot_id).join("ran").exists());
     phone.remote.stop().await;
     calendar.close();
     host.close().await;
