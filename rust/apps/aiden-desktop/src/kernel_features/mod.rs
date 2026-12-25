@@ -414,7 +414,15 @@ mod tests {
         // The order the view paints them in, bottom to top.
         assert_eq!(
             kernel.overlays.stacking_order(),
-            ["discard-file-edits", "remove-workspace", "whats-new", "app-popup-menu"]
+            [
+                "discard-file-edits",
+                "remove-workspace",
+                "session-details",
+                "sign-out-provider",
+                "confirm-provider-sign-out",
+                "whats-new",
+                "app-popup-menu"
+            ]
         );
 
         let order = kernel.lifecycle.order();
@@ -427,6 +435,7 @@ mod tests {
                 "composer.question-countdown",
                 "sidebar.update-banner",
                 "updates.toast-pulse",
+                "composer.save-drafts",
                 "shell.hover-preview",
                 "environment.quick-view",
                 "palette.result-count",

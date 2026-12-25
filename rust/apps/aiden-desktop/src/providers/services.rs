@@ -138,6 +138,9 @@ pub fn key_store(user_data: PathBuf, platform: Platform, env: &EnvSnapshot) -> A
 
 /// `secureStorage`: the one Electron-compatible Safe Storage both credential files encrypt with.
 pub fn secure_storage(app_name: &str, platform: Platform, env: &EnvSnapshot) -> SecureStorage {
+    // The app's own unit tests never reach this computer's keychain.
+    #[cfg(test)]
+    install_memory_keyring_for_test();
     let session_bus = if platform == Platform::Linux { aiden_secrets::linux_session_bus_address(env) } else { None };
     let keyring = system_keyring(platform, session_bus);
     let linux_backend = LinuxBackend::select(env, env.get(crate::launch::PASSWORD_STORE_VALUE));

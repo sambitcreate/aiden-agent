@@ -128,7 +128,7 @@ fn plain_dialog(
 /// `/session`: false when no saved chat is open.
 pub(crate) fn open_session_details(s: &mut App, tx: &mut Tx) -> bool {
     let Some(chat_id) = s.open_chat_id().map(str::to_owned) else { return false };
-    let Ok(Some(chat)) = s.services.chats.get(&chat_id) else { return false };
+    let Ok(Some(chat)) = s.services.chats.get_meta(&chat_id) else { return false };
     let details = details_of(s, &chat);
     kernel_features::open(s, SESSION_DETAILS_KEY, &SESSION, details);
     tx.focus_when_shown(format!("{SESSION_DETAILS_KEY}-cancel"), tx.focus_visible());
@@ -136,12 +136,12 @@ pub(crate) fn open_session_details(s: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
-/// The rows of the dialog. Times are this computer's.
+/// The rows of the dialog, from the chat's index row and the messages on screen: the chat's file is
+/// not read here. Times are this computer's.
 fn details_of(s: &App, chat: &Object) -> Vec<Detail> {
     let field = |name: &str| chat.get(name).and_then(Value::as_str).filter(|value| !value.is_empty());
-    let messages = chat.get("messages").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-    let attachments: usize =
-        messages.iter().filter_map(|m| m.get("attachments").and_then(Value::as_array)).map(Vec::len).sum();
+    let messages = &s.transcript.messages;
+    let attachments: usize = messages.iter().filter_map(|m| m.attachments.as_ref()).map(Vec::len).sum();
     let workspace = field("workspaceId");
     let workspace = workspace
         .and_then(|id| s.workspace_by_id(id))

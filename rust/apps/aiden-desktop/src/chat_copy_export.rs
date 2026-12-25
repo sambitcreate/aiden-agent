@@ -227,7 +227,7 @@ fn confirm_fork_summary(app: &mut App, tx: &mut Tx) {
 /// A Bot has one canonical chat, so its forks may only keep a reply (`editInFork: !botId`).
 fn open_chat_is_bot(app: &App) -> bool {
     app.open_chat_id()
-        .and_then(|id| app.services.chats.get(id).ok().flatten())
+        .and_then(|id| app.services.chats.get_meta(id).ok().flatten())
         .is_some_and(|chat| chat.get("botId").and_then(Value::as_str).is_some_and(|id| !id.is_empty()))
 }
 
