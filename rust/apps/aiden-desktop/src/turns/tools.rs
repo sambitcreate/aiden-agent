@@ -360,6 +360,10 @@ impl ToolCatalog for WorkspaceTools {
         self.turn_audiences.record(chat_id, turn);
     }
 
+    fn call_refusal(&self, chat_id: &str, tool_name: &str) -> Option<String> {
+        self.app_proposals.as_ref()?.turn_refusal(chat_id, tool_name)
+    }
+
     /// `windowOnlyToolNames` (`llm-client.ts`): the browser gateway and the tools it discloses,
     /// and Aiden's settings tools (`createAidenAppTools`). A windowless turn declares them and
     /// refuses their calls.
@@ -435,6 +439,25 @@ impl WorkspaceTools {
             return Some("none".to_owned());
         }
         permission
+    }
+
+    /// The workspace and access of the tools that manage Aiden, which main reads from the chat's
+    /// workspace whether or not it has a folder: `workspace?.permission ?? "ask"`. `with_folder` is
+    /// the workspace the turn's folder belongs to. An unreadable config gives no access.
+    fn app_tools_workspace(
+        &self,
+        chat_id: &str,
+        local_doc: Option<&Value>,
+        with_folder: Option<String>,
+    ) -> (Option<String>, String) {
+        let stored = || {
+            let meta = self.chats.get_meta(chat_id).ok().flatten()?;
+            meta.get("workspaceId").and_then(Value::as_str).map(str::to_owned)
+        };
+        let id = with_folder.or_else(stored);
+        let access = if local_doc.is_some() { "ask" } else { "none" };
+        let access = self.chat_workspace_access(chat_id, local_doc, id.as_deref()).unwrap_or_else(|| access.to_owned());
+        (id, access)
     }
 
     /// `webSearchService.toolForGeneration()`: the saved settings, and the tool when an attempt is
@@ -751,15 +774,18 @@ impl WorkspaceTools {
                 specs.extend(crate::app_controls::build_app_control_tools(controls, turn, ui));
             }
             if let Some(proposals) = &self.app_proposals {
+                let (workspace_id, permission) =
+                    self.app_tools_workspace(chat_id, local_doc.as_ref(), workspace_id.clone());
                 specs.extend(crate::app_proposals::build_app_tools(
                     proposals,
                     crate::app_proposals::AppToolsTurn {
                         chat_id: chat_id.to_owned(),
-                        workspace_id: workspace_id.clone(),
-                        permission: permission.clone(),
+                        workspace_id,
+                        permission,
                         folder: save_folder.clone(),
                         on_this_computer: window_attends(chat_id, turn),
                         audience: self.turn_audiences.of(chat_id),
+                        runs: turn.is_some(),
                     },
                 ));
             }
@@ -1819,6 +1845,7 @@ pub fn review_workspace_tool_call_in_run_with_ceiling(
     if ceiling.is_some_and(|ceiling| ceiling.chat_only) && CHAT_ONLY_WITHHELD_TOOL_NAMES.contains(&tool_name) {
         return ApprovalNeed::Refuse(CHAT_ONLY_REFUSAL.to_owned());
     }
+    crate::app_proposals::start_tool_review(workspaces, chat_id, tool_call_id, tool_name);
     if crate::app_controls::is_app_control_tool(tool_name) {
         return ApprovalNeed::Allow;
     }
@@ -1890,10 +1917,11 @@ pub fn review_workspace_tool_call_in_run_with_ceiling(
             rule_target: None,
         })),
         WorkspaceToolApproval::Ask { rule_target, mac_grant } => {
-            let summary = match crate::app_proposals::git_approval(workspaces, chat_id, tool_call_id, tool_name, args) {
-                Ok(pinned) => browser_file_summary.or(pinned),
-                Err(reason) => return ApprovalNeed::Refuse(reason),
-            };
+            let summary =
+                match crate::app_proposals::app_tool_approval(workspaces, chat_id, tool_call_id, tool_name, args) {
+                    Ok(pinned) => browser_file_summary.or(pinned),
+                    Err(reason) => return ApprovalNeed::Refuse(reason),
+                };
             let summary = if let Some(summary) = summary {
                 summary
             } else if aiden_browser::tools::is_browser_mutation_tool(tool_name) {

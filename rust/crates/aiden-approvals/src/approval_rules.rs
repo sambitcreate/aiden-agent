@@ -467,7 +467,7 @@ pub fn parse_approval_rule_owner(value: &Value) -> Option<ApprovalRuleOwner> {
 }
 
 /// `DISCLOSURE_TOOL_NAMES`: always asks once, so no Allow rule may skip their card.
-pub const DISCLOSURE_TOOL_NAMES: [&str; 3] = ["share_image", "generate_image", "classify"];
+pub const DISCLOSURE_TOOL_NAMES: [&str; 4] = ["share_image", "generate_image", "classify", "create_images_studio"];
 
 /// `approvalRuleDecisionsFor`.
 pub fn approval_rule_decisions_for(target: &ApprovalRuleTarget) -> &'static [ApprovalRuleDecision] {

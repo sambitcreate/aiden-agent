@@ -141,6 +141,16 @@ impl MainWindowHandle {
         }
     }
 
+    /// Whether the window is minimized, or `None` before the app runs in a window.
+    pub(crate) fn minimized(&self) -> Option<bool> {
+        self.handle.as_ref().map(|handle| handle.is_minimized().unwrap_or(false))
+    }
+
+    /// Whether the person closed the window while the app runs on.
+    pub(crate) fn closed(&self) -> bool {
+        self.handle.as_ref().is_some_and(|handle| !handle.is_visible())
+    }
+
     #[must_use]
     pub fn open_requests(&self) -> usize {
         self.open_requests

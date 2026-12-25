@@ -2,6 +2,7 @@
 //! real settings, credentials and usage stores), `main/handlers/tts.ts` (what the window may ask of
 //! it), and the two `useReadAloud` controllers: the chat footer's and Settings' voice preview.
 
+pub(crate) mod agent;
 pub mod audio;
 pub mod remote_speech;
 pub mod voice_recorder;
@@ -306,6 +307,8 @@ pub struct DesktopTtsState {
     pub speech_downloads: remote_speech::SpeechDownloads,
     /// What `/speech*` requests ask of the window.
     jobs: remote_speech::UiJobs,
+    /// Replies a chat asked to have read aloud.
+    queue: agent::Queue,
 }
 
 impl DesktopTtsState {
@@ -381,6 +384,7 @@ impl DesktopTtsState {
             settings_open: false,
             speech_downloads: remote_speech::SpeechDownloads::default(),
             jobs,
+            queue: agent::Queue::default(),
         }
     }
 
@@ -717,6 +721,7 @@ pub fn handle_settings_action(app: &mut App, action: TtsSettingsAction) {
 /// `App::poll` hook: the service's events and ended segments reach both controllers' surfaces.
 pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
     let served = remote_speech::UiJobs::run(app);
+    agent::read_due(app);
     let events = std::mem::take(&mut *locked(&app.tts.events));
     let mut changed = app.tts.nudge.dirty.swap(false, Ordering::SeqCst) || served || !events.is_empty();
     let mut status = false;
