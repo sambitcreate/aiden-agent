@@ -25,6 +25,8 @@ pub struct Watched {
 struct Log {
     /// The path and `authorization` header of each `tools/call` it ran.
     calls: Mutex<Vec<String>>,
+    /// The `authorization` header each connection began with.
+    connections: Mutex<Vec<String>>,
     /// The `authorization` headers it takes; every request passes while there are none.
     accepted: Mutex<Vec<String>>,
     /// Each refresh token its authorization server was shown.
@@ -44,6 +46,9 @@ impl Log {
         let accepted = self.accepted.lock().unwrap();
         if !accepted.is_empty() && !accepted.iter().any(|accepted| accepted == authorization) {
             return Some((401, json!({})));
+        }
+        if body.contains(r#""method":"initialize""#) {
+            self.connections.lock().unwrap().push(authorization.to_owned());
         }
         if body.contains("tools/call") {
             self.calls.lock().unwrap().push(format!("{path} {authorization}"));
@@ -234,6 +239,8 @@ async fn a_sign_in_changed_during_a_turn_counts_for_the_next_call() {
     assert!(told[0].contains("echoed") && told[1].contains("echoed"), "{told:?}");
     assert!(told[2].contains("Sign in with aiden mcp login web."), "{}", told[2]);
     assert_eq!(mcp.calls(), ["/mcp Bearer first", "/mcp Bearer second"]);
+    let connections = mcp.log.connections.lock().unwrap().clone();
+    assert_eq!(connections, ["Bearer first", "Bearer second"], "no account goes on in another's session");
     f.daemon.stop().await;
 }
 
