@@ -329,16 +329,6 @@ pub fn write_known_host(paths: &GuestSshPaths, host_public_key: &str) -> Result<
     if !pinned.contains(&line) {
         pinned.push(line);
     }
-    if let Some(parent) = paths.known_hosts.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| BotComputerError::new(BotComputerErrorCode::StartFailed, e.to_string()))?;
-    }
-    let tmp = paths.known_hosts.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
-    let content = format!("{}\n", pinned.join("\n"));
-    std::fs::write(&tmp, content.as_bytes())
-        .map_err(|e| BotComputerError::new(BotComputerErrorCode::StartFailed, e.to_string()))?;
-    set_mode_0600(&tmp);
-    std::fs::rename(&tmp, &paths.known_hosts)
-        .map_err(|e| BotComputerError::new(BotComputerErrorCode::StartFailed, e.to_string()))?;
-    Ok(())
+    crate::store::write_private_file(&paths.known_hosts, format!("{}\n", pinned.join("\n")).as_bytes())
+        .map_err(|message| BotComputerError::new(BotComputerErrorCode::StartFailed, message))
 }

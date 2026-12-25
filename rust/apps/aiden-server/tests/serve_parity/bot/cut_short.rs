@@ -257,7 +257,11 @@ async fn a_deletion_that_failed_is_finished_later() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
     host.bots.spending().record_request(&host.bot_id, None, 0.01, false, Some("api_key")).unwrap();
-    let spent = || std::fs::read_to_string(host.dir.join("spending.json")).unwrap().contains(&host.bot_id);
+    // The receipts of its requests stay, so that none is counted twice.
+    let spent = || {
+        let saved = std::fs::read(host.dir.join("spending.json")).unwrap();
+        serde_json::from_slice::<Value>(&saved).unwrap()["bots"].get(&host.bot_id).is_some()
+    };
     assert!(spent());
     std::fs::create_dir_all(host.bot_dir()).unwrap();
     std::fs::write(host.bot_dir().join("memory.md"), "Likes tea.").unwrap();

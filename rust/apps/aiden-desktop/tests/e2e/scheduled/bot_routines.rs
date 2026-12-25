@@ -2,7 +2,10 @@
 //! repair request for a failed one (`renderer/main/scheduled-tasks-view.tsx`,
 //! `renderer/main/bots/bot-advanced.tsx`, `renderer/main/bots/bot-routines.tsx`).
 
+use std::sync::{Arc, Mutex};
+
 use aiden_bots::scheduled_routines::{BotRoutineCreateInput, BotRoutineSchedule, BotRoutineUpdateInput};
+use aiden_bots::settings_changes::{BotSettingsChangeContext, BotSettingsChangeDecision, BotSettingsChangeStatus};
 use aiden_desktop::bots::panel::BotPanelPart;
 use aiden_desktop::bots::routine_events::host_for_profile;
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
@@ -179,4 +182,36 @@ fn the_bots_fix_waits_on_a_card_and_changes_the_routine_it_was_asked_about() {
     app.wait_until("the settled card", |a| a.has_text("Not changed: Morning review"));
     assert!(app.button("Change").is_none());
     assert_eq!(prompt_now().0, "Review my own list.");
+}
+
+/// `update_bot` with `schedules: true`, from a Bot that may not use schedules while they are off for
+/// everyone. Nothing changes before Apply, which turns on both.
+#[test]
+fn a_bot_that_asks_for_schedules_gets_them_when_the_person_applies_the_card() {
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    let bot_id = crate::bot_access_requests::create_custom_bot(&mut app, "Ops");
+    let mut off = aiden_json::Object::new();
+    off.insert("scheduledTasksEnabled", false.into());
+    app.state().services.stores.patch_settings(off).expect("scheduled tasks off");
+
+    let services = &app.state().services.bots.runtime.services;
+    let changes = Arc::clone(&services.settings_changes);
+    let cards = Mutex::new(Vec::new());
+    let append = |_: &str, card: serde_json::Value| {
+        cards.lock().unwrap().push(card);
+        Ok(())
+    };
+    let context = BotSettingsChangeContext { owner: true, read_outside: false, append: Some(&append) };
+    let ask = |input| changes.call(&bot_id, &input, &context).expect("update_bot");
+    let granted =
+        || serde_json::from_str::<serde_json::Value>(&ask(json!({}))).unwrap()["settings"]["schedules"].clone();
+    assert_eq!(granted(), json!(false));
+    ask(json!({ "schedules": true }));
+    assert_eq!((granted(), &settings(&app)["scheduledTasksEnabled"]), (json!(false), &json!(false)));
+
+    let id = cards.lock().unwrap()[0]["changeId"].as_str().unwrap().to_owned();
+    let answered = changes.respond(&bot_id, &id, BotSettingsChangeDecision::Apply, None).expect("Apply");
+    assert_eq!((answered.status, answered.message), (Some(BotSettingsChangeStatus::Applied), None));
+    assert_eq!((granted(), &settings(&app)["scheduledTasksEnabled"]), (json!(true), &json!(true)));
 }

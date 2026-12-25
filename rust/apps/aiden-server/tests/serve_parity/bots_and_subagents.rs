@@ -2122,7 +2122,7 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
     // 9. Crash/interrupted recovery across restart -> resume once + dedupe -> crash again -> dismiss idempotently:
     // The turn was cut off by a crash of the server before this one, which kept a JSON file.
     let crashed_in = |request_id: &str| {
-        for name in ["session.sqlite", "session.sqlite-wal", "session.sqlite-shm"] {
+        for name in ["session.sqlite", "session.sqlite-wal", "session.sqlite-shm", "session.sqlite.serve-import"] {
             drop(fs::remove_file(dir.join("bots").join(&bot_id).join(name)));
         }
         let sessions = dir.join("bot-service").join("sessions");
