@@ -7,6 +7,7 @@ mod error_summary;
 mod full_turn_parity {
     mod provider_errors;
     mod release;
+    mod sources;
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::future::Future;
     use std::path::{Path, PathBuf};
@@ -1525,16 +1526,7 @@ mod full_turn_parity {
             claim_id: String,
             submission_id: String,
         ) -> BoxFuture<Result<(), String>> {
-            if let Some(claim) = self.claims.lock().unwrap().values_mut().find(|claim| claim.id == claim_id) {
-                if let Some(existing) = &claim.submission_id
-                    && existing != &submission_id
-                {
-                    return Box::pin(async { Err("Execution submission mismatch.".to_owned()) });
-                }
-                claim.submission_id = Some(submission_id);
-            }
-            self.save_authority();
-            Box::pin(async { Ok(()) })
+            sources::record_submission(self, claim_id, submission_id)
         }
     }
 
