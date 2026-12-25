@@ -72,10 +72,10 @@ fn interrupted(
             let done = done.clone();
             std::thread::spawn(move || {
                 other();
-                drop(between.send(()));
-                drop(done.send(()));
+                between.send(()).ok();
+                done.send(()).ok();
             });
-            drop(passed.recv_timeout(Duration::from_millis(300)));
+            passed.recv_timeout(Duration::from_millis(300)).ok();
         }
         NOW
     });
