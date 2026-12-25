@@ -35,6 +35,11 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 mod cards;
+mod turns;
+
+use turns::{
+    ProjectedTurn, continue_turn, continues_turn, find_active_turn_boundary, has_same_raw_prefix, silence_turn,
+};
 
 use crate::active_transcript_watch::{ActiveConversationView, watch_active_conversation};
 use crate::bot_activity::{BotActivityPhase, BotToolPhase};
@@ -244,6 +249,9 @@ pub fn project_bot_transcript(entries: &[EntryRecord]) -> Vec<BotTranscriptEntry
         }
         if entry.kind == "aiden.bot-notice" {
             current_turn.extend(projected_notice(entry));
+            continue;
+        }
+        if continues_turn(entry) {
             continue;
         }
         if is_bot_input_entry_kind(&entry.kind) {
@@ -1899,14 +1907,6 @@ pub fn bot_transcript_rows_summary(
 // Checkpointed active-turn transcript projection
 // =========================================================================
 
-#[derive(Debug, Clone)]
-struct ProjectedTurn {
-    silent: bool,
-    retry_text: Option<String>,
-    entry_id: Option<String>,
-    is_person: bool,
-}
-
 #[derive(Default)]
 struct ChangedStatusKeys {
     proposals: HashSet<String>,
@@ -1985,27 +1985,6 @@ impl BotTranscriptCheckpoint {
             _ => {}
         }
     }
-}
-
-fn find_active_turn_boundary(entries: &[EntryRecord]) -> usize {
-    for (i, record) in entries.iter().enumerate().rev() {
-        if record.kind == BOT_PEER_INPUT_KIND {
-            return i;
-        }
-        if is_bot_input_entry_kind(&record.kind)
-            && record.model.first().and_then(|m| m.get("role")).and_then(Value::as_str) == Some("user")
-        {
-            return i;
-        }
-    }
-    0
-}
-
-fn has_same_raw_prefix(entries: &[EntryRecord], prefix: &[EntryRecord]) -> bool {
-    if entries.len() < prefix.len() {
-        return false;
-    }
-    entries[..prefix.len()] == prefix[..]
 }
 
 fn tail_references_prefix_call(entries: &[EntryRecord], start_index: usize, cp: &BotTranscriptCheckpoint) -> bool {
@@ -2365,7 +2344,7 @@ fn project_range(
                 Some("silent") => {
                     let iter = turns.iter().enumerate().map(|(i, t)| (i, t.entry_id.as_deref(), t.is_person));
                     if let Some(idx) = crate::bot_proactive_tools::resolve_silent_notice_target(data, iter) {
-                        turns[idx].silent = true;
+                        silence_turn(&mut turns, idx);
                     }
                 }
                 Some(notice @ ("interrupted" | "session_reset")) => {
@@ -2624,6 +2603,10 @@ fn project_range(
                     current_turn,
                 ));
             }
+            continue;
+        }
+        if continues_turn(record) {
+            current_turn = continue_turn(&mut turns, current_turn);
             continue;
         }
         if is_bot_input_entry_kind(&record.kind)

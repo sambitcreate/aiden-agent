@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use aiden_bot_runtime::bot_input_entry::{BOT_MESSAGE_INPUT_KIND, BOT_PERSON_INPUT_KIND, BOT_ROUTINE_INPUT_KIND};
-use aiden_bot_runtime::durable_harness::{EntryRecord, TOOL_INTERRUPTED};
+use aiden_bot_runtime::durable_harness::{ANSWER_HOOK_INPUT_KEY, EntryRecord, TOOL_INTERRUPTED, USER_ENTRY_KIND};
 use aiden_bots::ingress::bot_turn_attended;
 use aiden_bots::pause_store::BotPauseStore;
 use serde::{Deserialize, Serialize};
@@ -100,6 +100,17 @@ impl BotInput {
 /// An entry the model never reads: a card or a notice.
 pub(crate) fn display_entry(kind: &str, data: Value, created_at: i64) -> Value {
     json!({ "id": fresh_id("msg"), "kind": kind, "data": data, "createdAt": created_at })
+}
+
+/// What a Stop hook asked for after an answer, saved as a message of the same turn.
+pub(crate) fn hook_entry(text: &str, created_at: i64) -> Value {
+    let id = fresh_id("msg");
+    let data = json!({ (ANSWER_HOOK_INPUT_KEY): true });
+    json!({ "id": id, "role": "user", "kind": USER_ENTRY_KIND, "content": text, "data": data, "createdAt": created_at })
+}
+
+pub(crate) fn by_hook(entry: &Value) -> bool {
+    entry["data"].get(ANSWER_HOOK_INPUT_KEY).is_some()
 }
 
 /// The reply of a turn that failed. The model never reads it.
@@ -273,16 +284,22 @@ impl Session {
         Ok(())
     }
 
-    /// Takes a message whose turn only failed out of the conversation; it comes back as it is sent
-    /// again. What a turn did before it failed stays.
+    /// Takes a message whose turn only failed out of the conversation, with what it answered before a Stop
+    /// hook made it go on; it comes back as it is sent again. A turn that used tools stays.
     fn forget_failed(&mut self, submission_id: &str) {
         let entries = self.entries();
         let sent = entries.iter().rposition(|entry| entry["submissionId"].as_str() == Some(submission_id));
-        let Some(at) = sent.filter(|at| entries.get(at + 1).is_some_and(|reply| reply["stopReason"] == "error")) else {
+        let Some(at) = sent else { return };
+        let turn = entries[at + 1..].iter().take_while(|entry| entry["role"] != "user" || by_hook(entry));
+        let only_said =
+            |entry: &&Value| by_hook(entry) || (entry["role"] == "assistant" && entry["toolCalls"].is_null());
+        let said = turn.take_while(|entry| entry["stopReason"] != "error" && only_said(entry)).count();
+        let failed = at + 1 + said;
+        if entries.get(failed).is_none_or(|reply| reply["stopReason"] != "error") {
             return;
-        };
+        }
         let mut left = entries.to_vec();
-        left.drain(at..=at + 1);
+        left.drain(at..=failed);
         self.set("entries", left);
     }
 
@@ -364,6 +381,18 @@ impl Session {
             self.append("runningEntries", [entry]);
         }
         running
+    }
+
+    /// Adds the answer of the turn of `submission_id`, with what a Stop hook asked for next. A message
+    /// that waits is answered instead. Whether the turn goes on; `None` when it no longer runs.
+    pub(crate) fn write_answer(&mut self, submission_id: &str, answer: Value, next: Option<Value>) -> Option<bool> {
+        let next = next.filter(|_| self.list("queued").is_empty());
+        let goes_on = next.is_some();
+        let running = self.running() == Some(submission_id);
+        if running {
+            self.append("runningEntries", std::iter::once(answer).chain(next));
+        }
+        running.then_some(goes_on)
     }
 
     /// Adds a card or notice to the conversation, after the turn's own entries while one runs.
@@ -529,14 +558,14 @@ fn record_of(entry: &Value, id: u64, bot_id: &str) -> EntryRecord {
 
 /// The error a turn ended with, from what it wrote up to the next message.
 fn failure_of(entries: &[Value]) -> Option<String> {
-    let turn = entries.iter().take_while(|entry| entry["role"] != "user");
+    let turn = entries.iter().take_while(|entry| entry["role"] != "user" || by_hook(entry));
     let last = turn.filter(|entry| entry["role"] == "assistant").last()?;
     (last["stopReason"] == "error").then(|| last["errorMessage"].as_str().unwrap_or_default().to_owned())
 }
 
 /// The text a turn answered with, from what it wrote up to the next message.
 fn reply_of(entries: &[Value]) -> String {
-    let turn = entries.iter().take_while(|entry| entry["role"] != "user");
+    let turn = entries.iter().take_while(|entry| entry["role"] != "user" || by_hook(entry));
     let texts = turn.filter(|entry| entry["role"] == "assistant").filter_map(|entry| entry["content"].as_str());
     texts.filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
 }

@@ -19,6 +19,7 @@ pub mod file_access;
 pub mod files;
 pub mod handlers;
 mod health;
+pub(crate) mod hooks;
 pub mod issues;
 mod learning;
 mod linked_work;

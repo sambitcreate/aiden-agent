@@ -1750,6 +1750,10 @@ impl App {
         app.devices.attach_peers(Arc::clone(&app.peers.registry));
         app.devices.set_wake(app.services.wake.clone());
         app.services.bot_computers.set_wake(app.services.wake.clone());
+        app.services.bots.runtime.set_person_rules(crate::bots::hooks::BotPersonRules::new(
+            app.hooks.clone(),
+            Arc::clone(&app.approval_rules.book),
+        ));
         app.services.bot_computers.share_key_store(Arc::clone(&app.services.provider_services.key_store));
         app.services.remote.configure_speech(crate::tts::remote_speech::create(&app));
         app.services.remote.configure_read_aloud(app.tts.remote_read_aloud());

@@ -33,6 +33,25 @@ pub const BOT_ROUTINE_REPAIR_INPUT_KEY: &str = "routineRepair";
 /// How that request opens, in both apps (`buildFixBotRoutinePrompt`).
 pub const BOT_ROUTINE_REPAIR_HEADING: &str = "Fix the failing routine (ID: ";
 
+/// Entry data key of a message a Stop hook wrote (`{ "answerHook": true }`): nobody sent it. Rust only,
+/// like [`BOT_CHAT_BRIDGE_INPUT_KEY`].
+pub const BOT_ANSWER_HOOK_INPUT_KEY: &str = "answerHook";
+/// How that message opens in both apps (`hookStopContinuation`), around the hook's name.
+const BOT_ANSWER_HOOK_HEADING: (&str, &str) = ("[Aiden hook] ", " asked you to keep going before you finish:\n");
+
+/// Whether a Stop hook wrote an input. The Electron app marks its own with nothing but the heading.
+pub fn input_from_answer_hook(data: Option<&Value>, text: &str) -> bool {
+    let (opens, asks) = BOT_ANSWER_HOOK_HEADING;
+    data.and_then(|data| data.get(BOT_ANSWER_HOOK_INPUT_KEY)).is_some_and(|value| !value.is_null())
+        || text.trim_start().strip_prefix(opens).is_some_and(|rest| rest.contains(asks))
+}
+
+/// Whether an entry only goes on with the turn before it: what a Stop hook asked for after an answer.
+/// Every other input starts a turn.
+pub fn entry_continues_turn(kind: &str, data: Option<&Value>, text: &str) -> bool {
+    kind == "pi.user" && input_from_answer_hook(data, text)
+}
+
 /// Whether an input holds a paired Bot's, a desktop chat's or a failed run's words, whatever kind it
 /// was saved as.
 ///
@@ -52,10 +71,10 @@ pub fn input_holds_others_words(data: Option<&Value>, text: &str) -> bool {
             .any(|heading| text.trim_start().starts_with(heading))
 }
 
-/// What Retry on a failed turn sends again as the person's message: nothing for a blank input or
-/// somebody else's words. Main offers those too.
+/// What Retry on a failed turn sends again as the person's message: nothing for a blank input,
+/// somebody else's words or a hook's output. Main offers those too.
 pub fn words_to_retry(data: Option<&Value>, text: &str) -> Option<String> {
-    let own = !text.trim().is_empty() && !input_holds_others_words(data, text);
+    let own = !text.trim().is_empty() && !input_holds_others_words(data, text) && !input_from_answer_hook(data, text);
     own.then(|| text.to_owned())
 }
 
@@ -247,6 +266,7 @@ pub fn resolve_bot_open_work_origin(
             || request_id.starts_with(BOT_PEER_REQUEST_PREFIX)
             || request_id.starts_with(crate::messages::shared::BOT_CHAT_BRIDGE_REQUEST_PREFIX)
             || input_holds_others_words(entry.data.as_ref(), &entry.text)
+            || input_from_answer_hook(entry.data.as_ref(), &entry.text)
         {
             return Err("This input's host provenance is not a person request.".to_owned());
         }
