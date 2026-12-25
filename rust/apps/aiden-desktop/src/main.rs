@@ -47,6 +47,7 @@ fn main() {
     let env = aiden_core::EnvSnapshot::capture(aiden_desktop::launch::ENV_NAMES);
     let platform = aiden_core::Platform::current();
     let env = aiden_desktop::launch::with_linux_password_store(env, platform, &argv);
+    let env = aiden_desktop::launch::attended_or_headless(env, &args);
     let paths = match &args.profile_dir {
         Some(dir) => aiden_desktop::launch::test_profile(dir),
         None => match aiden_desktop::launch::resolve_paths(&env, platform) {

@@ -14,7 +14,7 @@ use aiden_profile::RuntimeProfileInput;
 use crate::app::{AppPaths, LaunchEnv};
 
 /// The variables the launch reads (and nothing else).
-pub const ENV_NAMES: [&str; 38] = [
+pub const ENV_NAMES: [&str; 45] = [
     "HOME",
     "XDG_CONFIG_HOME",
     "AIDEN_CONFIG_DIR",
@@ -60,7 +60,19 @@ pub const ENV_NAMES: [&str; 38] = [
     "XDG_DATA_HOME",
     "XDG_DATA_DIRS",
     "DISPLAY",
+    // Automated starts, where nobody sits at the window: no banner, and no interrupted workflow
+    // goes on by itself (`isInteractiveAttendedDesktopLaunch`); and that resume's kill switch.
+    "NODE_ENV",
+    "CI",
+    "AIDEN_E2E",
+    "AIDEN_SMOKE",
+    "AIDEN_PACKAGED_SOAK",
+    HEADLESS_ENV,
+    aiden_subagents::feature_flag::SUBAGENT_WORKFLOW_RESUME_FEATURE_FLAG,
 ];
+
+/// Set for every `--profile-dir` launch: a test or a render on a scratch profile.
+pub const HEADLESS_ENV: &str = "AIDEN_HEADLESS";
 
 /// The snapshot entry [`with_linux_password_store`] adds: never read from the environment.
 pub const PASSWORD_STORE_VALUE: &str = "--password-store";
@@ -73,6 +85,12 @@ pub fn with_linux_password_store(env: EnvSnapshot, platform: Platform, argv: &[S
         Some(store) => env.with(PASSWORD_STORE_VALUE, store),
         None => env,
     }
+}
+
+/// A launch on a scratch profile (`--profile-dir`) is a test or a render, never a person's own.
+#[must_use]
+pub fn attended_or_headless(env: EnvSnapshot, args: &DesktopArgs) -> EnvSnapshot {
+    if args.profile_dir.is_some() { env.with(HEADLESS_ENV, "1") } else { env }
 }
 
 /// The desktop's own arguments (Rune's tooling flags are parsed by Rune).

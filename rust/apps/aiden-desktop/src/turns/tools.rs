@@ -692,11 +692,15 @@ impl WorkspaceTools {
             }
             // `runCommandLeftovers`: a command's leftovers become this chat's background jobs.
             if let Some(jobs) = &self.background_jobs {
-                options.leftovers = Some(aiden_chat_orchestration::background_jobs::run_command_leftovers(
+                let leftovers = aiden_chat_orchestration::background_jobs::run_command_leftovers(
                     Arc::clone(jobs),
                     chat_id,
                     workspace_id.clone().unwrap_or_default(),
-                ));
+                );
+                options.leftovers = Some(match &self.follow_through {
+                    Some(follow_through) => follow_through.watch_commands(chat_id, leftovers),
+                    None => leftovers,
+                });
             }
             let folder_for_jobs = folder.clone();
             // `captureWorkspaceApprovalIdentity`: under Ask the tools are bound to the folder as it

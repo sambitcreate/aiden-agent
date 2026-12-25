@@ -1075,7 +1075,12 @@ impl GoalEngine {
         drop(self.invoke(aiden_goals::GOAL_VIEW_CHANNEL, serde_json::Value::Object(arg)));
     }
 
-    /// The settle notifications shown, newest last.
+    /// Shows a system notification about `chat_id`; a click on it opens the chat.
+    pub fn show_notice(&self, chat_id: &str, notice: GoalNotification) {
+        self.shared.show_notice(chat_id, notice);
+    }
+
+    /// The notifications shown, newest last.
     #[must_use]
     pub fn notifications(&self) -> Vec<GoalNotification> {
         lock(&self.shared.notices).clone()

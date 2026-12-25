@@ -1905,6 +1905,7 @@ impl App {
         self.services
             .subagents
             .install_background_controls(Arc::clone(&self.services.subagents_core.control), runtime.handle());
+        crate::subagent_panel_resume::resume_interrupted_workflows(self, runtime.handle());
         // NOTE G-subui: attach tokio runtime handle to child-chat completion notifications.
         self.services.child_chats.attach_runtime(runtime.handle().clone());
         // NOTE G-sched: attach tokio runtime handle to Storage/Schedule/MCP-server host.
@@ -2534,9 +2535,6 @@ impl App {
         self.reload_onboarding_state(false);
     }
 
-    /// Rebuilds every snapshot the views read from the state above.
-    /// Each sidebar row's live state (`chatRowState`): a waiting approval outranks a waiting
-    /// question, which outranks a running turn.
     /// Every running turn, background run and waiting prompt, per chat.
     fn chat_activity_now(&self) -> aiden_chat_orchestration::chat_activity::ChatActivityNow {
         use aiden_chat_orchestration::chat_activity::{ChatActivityNow, ChatAttentionKind};
@@ -2560,12 +2558,15 @@ impl App {
                 .map(|(id, turn)| (turn.stream_id.clone().unwrap_or_else(|| format!("starting:{id}")), id.clone()))
                 .collect(),
             background_runs: self.subagents_ui.active_background_runs(),
-            prompts: approvals.chain(questions).collect(),
+            prompts: approvals.chain(questions).chain(self.subagents_ui.waiting_workflows()).collect(),
         }
     }
 
+    /// Each sidebar row's live state (`chatRowState`): a waiting approval outranks a waiting
+    /// question, which outranks a running turn.
     fn sync_chat_row_states(&mut self) {
         use aiden_shared::chat_activity::{ChatActivityState, apply_chat_activity_snapshot, chat_row_state_for};
+        self.subagents_ui.paused_workflows.retain(|_, chat| !self.turns.live.contains_key(chat));
         let now = self.chat_activity_now();
         self.chat_activity.reconcile(&now);
         let mut state = ChatActivityState::default();
