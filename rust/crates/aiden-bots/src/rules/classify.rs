@@ -423,10 +423,12 @@ fn lower(value: Option<&str>) -> String {
     value.unwrap_or("").trim().to_lowercase()
 }
 
-/// `AXSecureTextField`, a secure text field subrole, or a web password input role.
+/// `AXSecureTextField`, a secure text field subrole, an AT-SPI password text role, or a web password input role.
 fn is_secure_role(role: Option<&str>) -> bool {
     let value: String = lower(role).chars().filter(|character| character.is_ascii_lowercase()).collect();
-    value.contains("securetextfield") || value == "secure" || value == "password" || value == "passwordfield"
+    value.contains("securetextfield")
+        || value.contains("passwordtext")
+        || matches!(value.as_str(), "secure" | "password" | "passwordfield")
 }
 
 fn is_finder(app: Option<&str>) -> bool {

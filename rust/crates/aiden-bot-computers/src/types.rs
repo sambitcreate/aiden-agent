@@ -5,10 +5,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use crate::shared::{
-    BotComputerBuildStep, BotComputerController, BotComputerGuestPermissions, BotComputerPointer, BotComputerRunState,
-    BotComputerSetupState, BotComputerStatus, BotComputerUnsupportedReason, BotComputerViewerGrant,
-    BotComputerViewerRequest, BotComputersRequirements, BotComputersSettings, BotComputersSettingsPatch,
-    BotComputersStatus, DeviceStreamGrant,
+    BotComputerBuildStep, BotComputerController, BotComputerPointer, BotComputerRunState, BotComputerSetupState,
+    BotComputerStatus, BotComputerUnsupportedReason, BotComputerViewerGrant, BotComputerViewerRequest,
+    BotComputersRequirements, BotComputersSettings, BotComputersSettingsPatch, BotComputersStatus, DeviceStreamGrant,
 };
 
 /// Tool names fixed here so policy and catalog agree.
@@ -211,3 +210,9 @@ impl BotComputerError {
         Self { code, message: message.into() }
     }
 }
+
+/// The guest account a Bot's commands run as (`BOT_COMPUTER_LINUX_SHELL_USER`).
+pub const BOT_COMPUTER_LINUX_SHELL_USER: &str = "aiden-bot";
+
+/// The memory note each Bot whose macOS computer was removed gets.
+pub const BOT_COMPUTER_LINUX_MIGRATION_BOT_NOTE: &str = "Your computer was upgraded from macOS to Linux (Debian with XFCE); files and browser sign-ins from your old Mac computer were removed.";

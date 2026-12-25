@@ -24,9 +24,9 @@ pub const CUA_DRIVER_HELPER_EXECUTABLE: &str = "aiden-cua-broker";
 /// Pinned `lume.app` bundle identifier (`scripts/bot-computers-lume-pins.mjs:22`).
 pub const LUME_BUNDLE_IDENTIFIER: &str = "com.trycua.lume";
 /// Pinned `lume` binary SHA-256 (`scripts/bot-computers-lume-pins.mjs:25`).
-pub const LUME_BINARY_SHA256: &str = "a369d63746690afe79626e357241df2f95b523e7f6f60ac9bc7665762abfc904";
+pub const LUME_BINARY_SHA256: &str = "0a51a37a11b94f82f431f259cf4437f2b2fac52881b16c44de94e081c8e98955";
 /// Pinned `lume` binary exact size in bytes (`scripts/bot-computers-lume-pins.mjs:26`).
-pub const LUME_BINARY_BYTES: u64 = 21_425_024;
+pub const LUME_BINARY_BYTES: u64 = 21_890_832;
 /// Pinned `lume.app` upstream Apple Team ID (`scripts/bot-computers-lume-pins.mjs:27`).
 pub const LUME_SIGNING_TEAM_ID: &str = "YCK386LBJ7";
 /// Required entitlements preserved on upstream `lume.app` (`scripts/bot-computers-lume-pins.mjs:78-81`).

@@ -5,25 +5,13 @@
 //! tokens) through the exact `bot-computer-tab.spec.ts` low-memory failure path (zero raw snapshot
 //! injection, zero Keychain/network/VM touches).
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::let_underscore_must_use)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
 
-use aiden_bot_computers::bounded_process::{BoundedProcessOptions, BoundedProcessResult, CancelToken};
-use aiden_bot_computers::host::{
-    BotComputerHostDependencies, BotComputerSecrets, HostSupport, LumeResolver, LumeRunner, VncExposureProbe,
-};
-use aiden_bot_computers::lume_cli::{LumeCommand, LumeInvocation, LumeRun, LumeRunResult, RunLumeOptions};
-use aiden_bot_computers::resources::BotComputerResourceProbe;
-use aiden_bot_computers::restore_image_download::{RestoreImageFetcher, RestoreImageSpec};
 use aiden_bot_computers::shared::{BotComputerController, BotComputerRunState, BotComputerViewerRequest};
-use aiden_bot_computers::ssh::ProcessRunner;
-use aiden_bot_computers::types::{BotComputerError, BotComputerErrorCode};
-use aiden_bot_computers::vm_names::BOT_COMPUTER_BASE_VM;
+use aiden_bot_computers::vm_names::BOT_COMPUTER_SHARED_VM as VM;
 use aiden_bots::application_service::CreateBotApplicationInput;
 use aiden_bots::types::BotCreateInput;
 use aiden_core::Platform;
@@ -35,245 +23,26 @@ use aiden_theme::statics::Cascade;
 use aiden_ui::pal::{Tone, to_color};
 use aiden_ui::{Pal, Type};
 use rune::{Cx, El, col};
+use serde_json::json;
+
+use crate::bot_computers::fakes::{BUILD, Computers, World};
 
 const BOT_ID: &str = "bot-planner";
-const VM: &str = "aiden-bot-0123456789abcdef";
 const EMPTY_NOTE: &str = "It starts when Planner needs it, or when you start it here.";
-const HOST_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKfakeHostKeyForAidenDesktopE2eTests0123456789";
 
-/* ───────────────────────── deterministic Bot computer edges ───────────────────────── */
-
-#[derive(Default)]
-struct FakeCounts {
-    started: AtomicUsize,
-    memory_checks: AtomicUsize,
-}
-
-struct FakeResolver;
-
-#[async_trait::async_trait]
-impl LumeResolver for FakeResolver {
-    async fn resolve(&self) -> Result<LumeInvocation, BotComputerError> {
-        Ok(LumeInvocation { command: "fake-lume".to_owned(), prefix_args: Vec::new() })
-    }
-}
-
-struct FakeLume {
-    counts: Arc<FakeCounts>,
-    vms_dir: PathBuf,
-    vms: Mutex<HashMap<String, String>>,
-}
-
-impl FakeLume {
-    fn new(counts: Arc<FakeCounts>, vms_dir: PathBuf) -> Self {
-        let mut vms = HashMap::new();
-        vms.insert(BOT_COMPUTER_BASE_VM.to_owned(), "stopped".to_owned());
-        vms.insert(VM.to_owned(), "stopped".to_owned());
-        for name in [BOT_COMPUTER_BASE_VM, VM] {
-            let dir = vms_dir.join(name);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("disk.img"), b"vm").unwrap();
-        }
-        Self { counts, vms_dir, vms: Mutex::new(vms) }
-    }
-
-    fn details(&self, name: &str, status: &str) -> serde_json::Value {
-        serde_json::json!({
-            "name": name,
-            "os": "macOS",
-            "status": status,
-            "provisioningOperation": serde_json::Value::Null,
-            "vncUrl": serde_json::Value::Null,
-            "ipAddress": serde_json::Value::Null,
-            "sshAvailable": serde_json::Value::Null,
-            "locationName": self.vms_dir.to_string_lossy(),
-            "macAddress": "a6:4f:2c:9e:13:10",
-        })
-    }
-
-    fn fail(message: &str) -> LumeRunResult {
-        LumeRunResult { exit_code: Some(1), stdout: String::new(), stderr: format!("Error: {message}\n") }
-    }
-}
-
-#[async_trait::async_trait]
-impl LumeRunner for FakeLume {
-    async fn run(
-        &self,
-        _invocation: &LumeInvocation,
-        command: &LumeCommand,
-        _options: RunLumeOptions,
-    ) -> Result<LumeRunResult, BotComputerError> {
-        match command {
-            LumeCommand::Get { name } => {
-                let vms = self.vms.lock().unwrap();
-                let Some(status) = vms.get(name) else {
-                    return Ok(Self::fail(&format!("Virtual machine not found: {name}")));
-                };
-                let details = self.details(name, status);
-                Ok(LumeRunResult {
-                    exit_code: Some(0),
-                    stdout: format!("{}\n", serde_json::to_string(&serde_json::json!([details])).unwrap()),
-                    stderr: String::new(),
-                })
-            }
-            LumeCommand::List => {
-                let vms = self.vms.lock().unwrap();
-                let entries: Vec<serde_json::Value> =
-                    vms.iter().map(|(name, status)| self.details(name, status)).collect();
-                Ok(LumeRunResult {
-                    exit_code: Some(0),
-                    stdout: format!("{}\n", serde_json::to_string(&serde_json::json!(entries)).unwrap()),
-                    stderr: String::new(),
-                })
-            }
-            LumeCommand::Run(LumeRun { name, .. }) => {
-                self.counts.started.fetch_add(1, Ordering::SeqCst);
-                Ok(Self::fail(&format!("unexpected start of {name} under low memory")))
-            }
-            LumeCommand::Ssh { .. } => Ok(LumeRunResult {
-                exit_code: Some(0),
-                stdout: format!("{HOST_KEY} root@guest\n"),
-                stderr: String::new(),
-            }),
-            _ => Ok(LumeRunResult { exit_code: Some(0), stdout: String::new(), stderr: String::new() }),
-        }
-    }
-}
-
-struct MemorySecrets {
-    values: Mutex<BTreeMap<String, String>>,
-}
-
-impl MemorySecrets {
-    fn new() -> Self {
-        Self { values: Mutex::new(BTreeMap::new()) }
-    }
-}
-
-#[async_trait::async_trait]
-impl BotComputerSecrets for MemorySecrets {
-    async fn get(&self, name: &str) -> Result<Option<String>, String> {
-        Ok(self.values.lock().unwrap().get(name).cloned())
-    }
-
-    async fn set(&self, name: &str, value: &str) -> Result<(), String> {
-        self.values.lock().unwrap().insert(name.to_owned(), value.to_owned());
-        Ok(())
-    }
-
-    async fn delete_family(&self, prefix: &str) -> Result<(), String> {
-        self.values.lock().unwrap().retain(|key, _| key != prefix && !key.starts_with(&format!("{prefix}:")));
-        Ok(())
-    }
-}
-
-/// Reports 1 GiB free memory (less than the 8 GiB a Bot computer requires), so the real
-/// `BotComputerHost::ensure_running` -> `require_resources` refuses the start with a memory error.
-struct LowMemoryProbe {
-    counts: Arc<FakeCounts>,
-}
-
-#[async_trait::async_trait]
-impl BotComputerResourceProbe for LowMemoryProbe {
-    async fn free_disk_bytes(&self, _dir: &Path) -> Result<u64, String> {
-        Ok(250 * 1024 * 1024 * 1024)
-    }
-
-    async fn available_memory_bytes(&self) -> Result<u64, String> {
-        self.counts.memory_checks.fetch_add(1, Ordering::SeqCst);
-        Ok(1024 * 1024 * 1024)
-    }
-}
-
-struct NeverExposed;
-
-#[async_trait::async_trait]
-impl VncExposureProbe for NeverExposed {
-    async fn exposed(&self, _port: u16) -> bool {
-        false
-    }
-}
-
-struct UnusedFetcher;
-
-#[async_trait::async_trait]
-impl RestoreImageFetcher for UnusedFetcher {
-    async fn download(
-        &self,
-        _url: &str,
-        _have: u64,
-        _partial_path: &Path,
-        _total_bytes: u64,
-        _cancel: CancelToken,
-        _on_received: Arc<dyn Fn(u64) + Send + Sync>,
-    ) -> Result<(), BotComputerError> {
-        Err(BotComputerError::new(BotComputerErrorCode::Cancelled, "unexpected download"))
-    }
-}
-
-struct FakeProcessRunner;
-
-#[async_trait::async_trait]
-impl ProcessRunner for FakeProcessRunner {
-    async fn run(
-        &self,
-        _command: &str,
-        _args: &[String],
-        _options: BoundedProcessOptions,
-    ) -> Result<BoundedProcessResult, BotComputerError> {
-        Ok(BoundedProcessResult {
-            exit_code: Some(0),
-            stdout: String::new(),
-            stderr: String::new(),
-            truncated: false,
-            timed_out: false,
-        })
-    }
-}
-
-fn install_low_memory_computers(app: &mut AppHarness) -> (tempfile::TempDir, Arc<FakeCounts>) {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("bot-computers");
-    std::fs::create_dir_all(&root).unwrap();
-    let persisted = serde_json::json!({
-        "version": 1,
-        "settings": { "maxRunning": 2, "idleStopMinutes": 10 },
-        "setup": { "baseBuild": "25G83", "baseVersion": "26.6.2" },
-        "computers": {
-            BOT_ID: {
-                "vmName": VM,
-                "baseBuild": "25G83",
-                "createdAt": 1000,
-            }
-        }
+/// Planner's computer, stopped, as a launch reads it back, and too little memory to start it.
+fn install_low_memory_computers(app: &mut AppHarness) -> Computers {
+    let computer = json!({
+        "id": "shared", "name": "Shared computer", "kind": "shared", "vmName": VM, "baseBuild": BUILD, "createdAt": 1000,
     });
-    std::fs::write(root.join("state.json"), serde_json::to_vec_pretty(&persisted).unwrap()).unwrap();
-
-    let counts = Arc::new(FakeCounts::default());
-    let lume = Arc::new(FakeLume::new(Arc::clone(&counts), root.join("vms")));
-    let mut deps = BotComputerHostDependencies::new(root);
-    deps.lume_resolver = Arc::new(FakeResolver);
-    deps.lume_runner = lume;
-    deps.support = Arc::new(HostSupport::supported);
-    deps.secrets = Arc::new(MemorySecrets::new());
-    deps.resources = Arc::new(LowMemoryProbe { counts: Arc::clone(&counts) });
-    deps.fetcher = Some(Arc::new(UnusedFetcher));
-    deps.image = RestoreImageSpec {
-        version: "26.6.2".to_owned(),
-        build: "25G83".to_owned(),
-        url: "https://updates.cdn-apple.com/test/UniversalMac_26.6.2_25G83_Restore.ipsw".to_owned(),
-        bytes: 2688,
-        sha256: "275fa1ad7bca9b1c0df6717905db621829c027ebe8568c46fd66315346f19e40".to_owned(),
-    };
-    deps.poll_interval_ms = 5;
-    deps.launch_settle_ms = 1;
-    deps.run_process = Arc::new(FakeProcessRunner);
-    deps.vnc_exposed = Arc::new(NeverExposed);
-    deps.guest_driver_executable = None;
-    deps.guest_driver_notice = None;
-    app.state().services.bot_computers.install_dependencies(true, deps);
-    (tmp, counts)
+    let saved = json!({
+        "version": 1,
+        "settings": { "maxRunning": 2, "idleStopMinutes": 10, "defaultComputerMode": "shared" },
+        "setup": { "guestOs": "linux", "baseBuild": BUILD, "baseVersion": "13" },
+        "vms": { "shared": computer },
+        "assignments": { BOT_ID: "shared" },
+    });
+    Computers::install_over(app, World { free_memory: 1024 * 1024 * 1024, ..World::default() }, Some(&saved))
 }
 
 struct ActivityCardHost {
@@ -327,7 +96,9 @@ fn a_computer_that_fails_to_start_says_why_in_the_status_red_not_in_the_empty_st
     assert_eq!(app.state().services.bots.get_bot(BOT_ID).expect("get Bot").map(|b| b.name), Some("Planner".to_owned()));
 
     // Real DesktopBotComputers backed by fake Lume/secrets/low-memory resource probe.
-    let (_tmp, counts) = install_low_memory_computers(&mut app);
+    let computers = install_low_memory_computers(&mut app);
+    let checks = || computers.calls.memory_checks.load(Ordering::SeqCst);
+    let started = || computers.calls.lume("run").len();
     let status = app
         .state()
         .services
@@ -343,8 +114,7 @@ fn a_computer_that_fails_to_start_says_why_in_the_status_red_not_in_the_empty_st
     assert_eq!(computer.vm_name, VM);
     assert_eq!(computer.state, BotComputerRunState::Stopped);
     assert_eq!(computer.controller, BotComputerController::Bot);
-    assert_eq!(counts.started.load(Ordering::SeqCst), 0, "status listing must never start a VM");
-    assert_eq!(counts.memory_checks.load(Ordering::SeqCst), 0, "status listing must never check start resources");
+    assert_eq!(started(), 0, "status listing must never start a VM");
 
     // Navigate to Planner through the real Bots sidebar and let the real live feed deliver its snapshot.
     app.click_role("button", "Bots");
@@ -396,8 +166,7 @@ fn a_computer_that_fails_to_start_says_why_in_the_status_red_not_in_the_empty_st
     app.wait_until("Computer tab loaded Planner's stopped computer", |a| {
         a.h.by_key("bot-computer-tab").is_some() && a.button("Start").is_some()
     });
-    assert_eq!(counts.started.load(Ordering::SeqCst), 0, "opening Computer tab did not start a VM");
-    assert_eq!(counts.memory_checks.load(Ordering::SeqCst), 0);
+    assert_eq!(started(), 0, "opening Computer tab did not start a VM");
 
     // Clicking Start in the real mounted Computer tab invokes `start_computer_async` ->
     // `DesktopBotComputers::viewer_grant(BOT_ID, true)` -> `require_resources` low-memory refusal.
@@ -406,8 +175,7 @@ fn a_computer_that_fails_to_start_says_why_in_the_status_red_not_in_the_empty_st
         a.h.by_key("bot-computer-start-error").is_some() && a.button("Try again").is_some()
     });
 
-    assert_eq!(counts.memory_checks.load(Ordering::SeqCst), 1, "real resource check ran on start");
-    assert_eq!(counts.started.load(Ordering::SeqCst), 0, "low memory refused before starting any VM");
+    assert_eq!(started(), 0, "low memory refused before starting any VM");
 
     let start_error = app.state().bots_ui.computer_tab.start_error.clone().expect("real memory refusal error");
     assert!(
@@ -428,11 +196,13 @@ fn a_computer_that_fails_to_start_says_why_in_the_status_red_not_in_the_empty_st
     assert_eq!(note_color, resolved_secondary, "the note keeps --text-secondary");
 
     // Clicking "Try again" asks DesktopBotComputers::viewer_grant again and keeps the alert red.
+    // Listing a status reads the memory too, for how many may run at once (main host.ts:2343).
+    let before = checks();
     app.click_button("Try again");
-    app.wait_until("Try again re-ran the real resource check", |_| counts.memory_checks.load(Ordering::SeqCst) >= 2);
+    app.wait_until("Try again re-ran the real resource check", |_| checks() > before);
     app.wait_until("alert remains visible after Try again", |a| {
         a.h.by_key("bot-computer-start-error").is_some() && a.button("Try again").is_some()
     });
-    assert_eq!(counts.started.load(Ordering::SeqCst), 0, "Try again still refused before starting a VM");
+    assert_eq!(started(), 0, "Try again still refused before starting a VM");
     assert_eq!(app_color_of_text(&app, &start_error), resolved_red);
 }

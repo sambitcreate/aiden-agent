@@ -5,22 +5,14 @@
 //! computer may bring that computer forward when the person taps "Finish on your Mac".
 
 use std::collections::{HashMap, HashSet};
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 
-use aiden_bot_computers::types::{
-    BotComputerConnection, BotComputerError, BotComputerGuestCommandResult, BotComputerStartReason, BotComputerStatus,
-};
 use aiden_bot_handlers::AsyncBotMutationGate;
 use aiden_bot_routine_events::connector_service::BotConnectorWatchService;
 use aiden_bot_runtime::bot_access_requests::{
     BotAccessAnswerOutcome, BotAccessAuthorizationReceipt, BotAccessAuthorize, BotAccessOwner, BotAccessRequestPrompt,
 };
 use aiden_bot_runtime::bot_approvals::AssertCurrent;
-use aiden_bot_runtime::bot_computer_handoff::{
-    BotComputerHandoffDeps, BotComputerHandoffHost, BotComputerHandoffOpener, create_bot_computer_handoff_opener,
-};
 use aiden_bot_runtime::bot_handoff_open::{BotHandoffOpenFrom, BotHandoffOpeners, open_bot_handoff, opened_str};
 use aiden_bot_runtime::bot_run_access::{BotRunAccessGrant, RunAccessIdentity, RunAccessOwner};
 use aiden_bot_runtime::bot_session_service::bot_session_deletion_pending;
@@ -642,43 +634,11 @@ fn project_bot_health(runtime: &DesktopBotRuntime, bot_id: &str, full_ready: Opt
     }
 }
 
-/// The Bot's own computer, used only when a hand-off card explicitly targets it.
-struct DesktopRemoteComputerHandoffHost(aiden_bot_computers::host::BotComputerHostService);
-
-impl BotComputerHandoffHost for DesktopRemoteComputerHandoffHost {
-    fn computer(&self, bot_id: &str) -> Pin<Box<dyn Future<Output = Option<BotComputerStatus>> + Send>> {
-        let (host, bot_id) = (self.0.clone(), bot_id.to_owned());
-        Box::pin(async move { host.computer(&bot_id).await })
-    }
-
-    fn ensure_running(
-        &self,
-        bot_id: &str,
-        reason: BotComputerStartReason,
-    ) -> Pin<Box<dyn Future<Output = Result<BotComputerConnection, BotComputerError>> + Send>> {
-        let (host, bot_id) = (self.0.clone(), bot_id.to_owned());
-        Box::pin(async move { host.ensure_running(&bot_id, reason, None).await })
-    }
-
-    fn run_guest_command(
-        &self,
-        bot_id: &str,
-        command: &str,
-        timeout_ms: u64,
-        max_output_bytes: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<BotComputerGuestCommandResult, BotComputerError>> + Send>> {
-        let (host, bot_id, command) = (self.0.clone(), bot_id.to_owned(), command.to_owned());
-        Box::pin(async move { host.run_guest_command(&bot_id, &command, timeout_ms, max_output_bytes, None).await })
-    }
-}
-
 /// Opens a waiting hand-off on this Mac when a paired phone taps "Finish on your Mac".
 fn build_open_handoff_on_mac(runtime: &Arc<DesktopBotRuntime>) -> OpenHandoffOnMacFn {
     let runtime = Arc::clone(runtime);
-    let computer_slot: Arc<OnceLock<BotComputerHandoffOpener>> = Arc::default();
     Arc::new(move |bot_id: String, wait_id: String| {
         let runtime = Arc::clone(&runtime);
-        let computer_slot = Arc::clone(&computer_slot);
         Box::pin(async move {
             let Some(prompt) = runtime.handoffs.get(&bot_id, &wait_id) else {
                 return Ok("none".to_owned());
@@ -700,20 +660,7 @@ fn build_open_handoff_on_mac(runtime: &Arc<DesktopBotRuntime>) -> OpenHandoffOnM
                     (b_id.to_owned(), w_id.to_owned(), url.map(str::to_owned), hold.to_owned());
                 Box::pin(async move { opener(b_id, w_id, url, hold, None).await })
             }));
-            if runtime.bot_computers.supported() {
-                let computers = Arc::clone(&runtime.bot_computers);
-                let handoffs = (*runtime.handoffs).clone();
-                let computer = Arc::clone(computer_slot.get_or_init(|| {
-                    create_bot_computer_handoff_opener(BotComputerHandoffDeps {
-                        host: Arc::new(DesktopRemoteComputerHandoffHost(computers.host())),
-                        control: computers.tool_services().control,
-                        handoffs,
-                        enabled: true,
-                        on_error: Some(Arc::new(|error| {
-                            eprintln!("[bots] A phone hand-off couldn't open on the Bot's computer: {error}");
-                        })),
-                    })
-                }));
+            if let Some(computer) = runtime.computer_handoff_opener() {
                 openers.bot_computer = Some(Arc::new(move |b_id: &str, w_id: &str, url: Option<&str>| {
                     computer(b_id.to_owned(), w_id.to_owned(), url.map(str::to_owned))
                 }));

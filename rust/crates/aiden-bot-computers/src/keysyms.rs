@@ -296,10 +296,11 @@ pub fn chord_key_strokes(chord: &str) -> Result<Vec<KeyStroke>, String> {
     let mut modifiers = Vec::new();
     for modifier in &parsed.modifiers {
         let keysym = match modifier.as_str() {
-            "ctrl" => xk::Control_L,
+            // Linux has no Command key: its shortcuts are Ctrl's.
+            "ctrl" | "cmd" => xk::Control_L,
             "option" => xk::Alt_L,
             "shift" => xk::Shift_L,
-            "cmd" | "win" => xk::Super_L,
+            "win" => xk::Super_L,
             other => return Err(format!("The {other} key can't be sent to a Bot computer.")),
         };
         if !modifiers.contains(&keysym) {
