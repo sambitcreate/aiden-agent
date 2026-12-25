@@ -14,6 +14,7 @@ use tempfile::TempDir;
 
 use super::*;
 mod answers;
+mod sign_in;
 
 use crate::app::{AppEvent, UiEvent};
 use crate::launch::{bootstrap, launch_env, test_profile};

@@ -16,7 +16,7 @@ use aiden_updater::{
 use super::*;
 
 /// Approves the card and returns it as it is stored then, and what the window says is wrong.
-fn approve(s: &mut App, card: &ProposalView) -> (ProposalView, Option<String>) {
+pub(super) fn approve(s: &mut App, card: &ProposalView) -> (ProposalView, Option<String>) {
     s.answer_proposal(card, true);
     run_until(s, |s| !s.app_controls.proposals.answering(&card.id));
     let stored = s.app_proposals_service().service.get(&card.id).unwrap().unwrap();

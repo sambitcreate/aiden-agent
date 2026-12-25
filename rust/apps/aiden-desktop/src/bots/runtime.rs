@@ -820,6 +820,8 @@ pub struct DesktopBotRuntime {
     extension_handles: Arc<Mutex<HashMap<String, BotExtensionRuntimeHandle>>>,
     /// The open chats' listener on the connections, which those chats reach themselves.
     connection_listener: Mutex<Option<McpStatusSubscription>>,
+    /// The phones' chats, which show the same connect cards.
+    remote_cards: Mutex<Weak<AidenRemoteBotSessionService>>,
     /// Empties the slots that let the session and execution services reach parts built after them.
     untie: Box<dyn Fn() + Send + Sync>,
 }
@@ -1726,6 +1728,7 @@ impl DesktopBotRuntime {
             composio_watch_inspector: Mutex::new(None),
             extension_handles,
             connection_listener: Mutex::default(),
+            remote_cards: Mutex::default(),
             untie: Box::new(move || {
                 linked_sessions.clear();
                 tool_ctx_slot.clear();
@@ -1854,6 +1857,7 @@ impl DesktopBotRuntime {
         sessions: AidenRemoteBotSessionService,
     ) -> Arc<AidenRemoteBotSessionService> {
         let sessions = Arc::new(sessions);
+        *locked(&self.remote_cards) = Arc::downgrade(&sessions);
         let (follower, tasks) = (Arc::downgrade(&sessions), super::peers::runtime_handle());
         drop(self.services.mcp_manager().status_registry().subscribe(move |_| {
             if let Some(sessions) = follower.upgrade() {
@@ -1861,6 +1865,17 @@ impl DesktopBotRuntime {
             }
         }));
         sessions
+    }
+
+    /// `refreshConnectCards`: an app was saved, turned off, removed, signed out or lost its key, so
+    /// every open chat, here and on a phone, looks its connect cards up again.
+    pub fn refresh_connect_cards(&self) {
+        let tasks = super::peers::runtime_handle();
+        let live = self.live_projection.clone();
+        tasks.spawn(async move { live.refresh_connect_cards(None).await });
+        if let Some(phones) = locked(&self.remote_cards).upgrade() {
+            tasks.spawn(async move { phones.refresh_connect_cards().await });
+        }
     }
 
     /// Attach desktop's shared OAuth/secret-aware [`McpManager`] to both Bot services and catalog.

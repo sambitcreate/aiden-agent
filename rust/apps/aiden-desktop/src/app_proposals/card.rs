@@ -31,11 +31,11 @@ const GONE: &str = "Proposal no longer active.";
 pub const APPROVE_COMMAND: &str = "Approve its command in Settings before it can start.";
 const DETAIL_MAX_H: f32 = 192.0;
 
-/// Where a settled card's sign-in got to.
+/// Where a settled card's sign-in got to. Whether the server is signed in is read, never kept here:
+/// it can also be signed in or out in Settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SignIn {
     Running,
-    Done,
     Failed(String),
 }
 
@@ -73,8 +73,8 @@ pub struct AppProposalsUi {
     focused: Option<FieldId>,
     /// Sign-ins started from a card, by MCP server.
     sign_ins: HashMap<String, SignIn>,
-    /// Whether an MCP server is signed in, with the generation it was read at.
-    signed_in: RefCell<HashMap<String, (u64, bool)>>,
+    /// Whether an MCP server is signed in, as far as it was read since that could last have changed.
+    signed_in: RefCell<HashMap<String, bool>>,
     /// The chat whose cards are on screen.
     chat: Option<String>,
 }
@@ -83,6 +83,12 @@ impl AppProposalsUi {
     /// Reads the cards again on the next frame.
     pub fn refresh(&mut self) {
         self.generation += 1;
+        self.sign_ins_changed();
+    }
+
+    /// Reads on the next frame whether the cards' servers are signed in.
+    pub fn sign_ins_changed(&mut self) {
+        self.signed_in.get_mut().clear();
     }
 
     /// Whether an answer to the card is being applied.
@@ -95,6 +101,8 @@ impl AppProposalsUi {
         if self.chat != chat {
             self.chat = chat;
             self.secrets.clear();
+            self.sign_ins.retain(|_, state| *state == SignIn::Running);
+            self.sign_ins_changed();
             self.focused = None;
             self.open_scope = None;
         }
@@ -109,6 +117,11 @@ impl AppProposalsUi {
 impl AppProposalsUi {
     pub(super) fn error(&self, id: &str) -> Option<String> {
         self.errors.get(id).cloned()
+    }
+
+    /// As pressing **Sign in** on the server's card does, without a browser.
+    pub(super) fn signing_in(&mut self, server_id: &str) {
+        self.sign_ins.insert(server_id.to_owned(), SignIn::Running);
     }
 
     pub(super) fn type_secret(&mut self, id: &str, field: &str, value: &str) {
@@ -192,13 +205,8 @@ impl App {
     }
 
     fn signed_in(&self, server_id: &str) -> bool {
-        let ui = &self.app_controls.proposals;
-        let mut known = ui.signed_in.borrow_mut();
-        let read = known.entry(server_id.to_owned()).or_insert((u64::MAX, false));
-        if read.0 != ui.generation {
-            *read = (ui.generation, self.mcp_oauth_status(server_id).authorized);
-        }
-        read.1
+        let mut known = self.app_controls.proposals.signed_in.borrow_mut();
+        *known.entry(server_id.to_owned()).or_insert_with(|| self.mcp_oauth_status(server_id).authorized)
     }
 
     /// Sends the person's answer. It is applied off the window's thread, which the commit needs.
@@ -290,17 +298,19 @@ fn typed_secrets(view: &ProposalView, typed: &HashMap<FieldId, TextEdit>) -> Res
 
 /// Settles a sign-in a card started; false when no card started it.
 pub fn sign_in_finished(s: &mut App, server_id: &str, result: &Result<McpAuthorizeResult, String>) -> bool {
-    let Some(state) = s.app_controls.proposals.sign_ins.get_mut(server_id) else { return false };
-    if *state != SignIn::Running {
+    let sign_ins = &mut s.app_controls.proposals.sign_ins;
+    if sign_ins.get(server_id) != Some(&SignIn::Running) {
         return false;
     }
-    *state = match result {
-        Ok(result) if result.authorized => SignIn::Done,
-        Ok(result) => {
-            SignIn::Failed(result.connection_error.clone().unwrap_or_else(|| "Sign-in was not completed.".to_owned()))
-        }
-        Err(error) => SignIn::Failed(error.clone()),
+    let failed = match result {
+        Ok(result) if result.authorized => None,
+        Ok(result) => Some(result.connection_error.clone().unwrap_or_else(|| "Sign-in was not completed.".to_owned())),
+        Err(error) => Some(error.clone()),
     };
+    match failed {
+        Some(why) => drop(sign_ins.insert(server_id.to_owned(), SignIn::Failed(why))),
+        None => drop(sign_ins.remove(server_id)),
+    }
     s.app_controls.proposals.refresh();
     s.sync();
     true
@@ -586,11 +596,11 @@ fn settled_card(ui: &AppProposalsUi, view: &ProposalView, signed_in: bool, p: &P
         None
     } else if let Some(server_id) = view.oauth_server_id.clone() {
         let state = ui.sign_ins.get(&server_id);
-        if let Some(SignIn::Failed(why)) = state {
+        if let Some(SignIn::Failed(why)) = state.filter(|_| !signed_in) {
             error = Some(error_line(why, p, t));
         }
         let running = state == Some(&SignIn::Running);
-        Some(if signed_in || state == Some(&SignIn::Done) {
+        Some(if signed_in {
             text("Signed in").role("status").font(t.mini).color(p.text2)
         } else {
             button("sign-in", if running { "Signing in…" } else { "Sign in" })
