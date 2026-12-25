@@ -1,8 +1,5 @@
-//! port-of: main/services/bot-settings-changes/ports.test.ts
-//! port-of: main/services/bot-settings-changes/service.test.ts
-//! port-of: main/services/bot-settings-changes/tool.test.ts
-//!
-//! The Bot's Linux computer and its schedules, asked for from chat.
+//! The Bot's Linux computer and its schedules, asked for from chat: main's own cases of
+//! `bot-settings-changes/ports.test.ts` and `service.test.ts` that aren't on this branch yet.
 
 use std::sync::{Arc, Mutex};
 
@@ -337,7 +334,7 @@ fn renamed(name: &str, computer: BotComputerAssignTarget) -> BotSettingsPatch {
     BotSettingsPatch { name: Some(name.into()), computer: Some(Some(computer)), ..Default::default() }
 }
 
-/// ts: a failed computer assignment in a combined settings patch leaves identity and model untouched
+/// main: a failed computer assignment in a combined settings patch leaves identity and model untouched
 #[test]
 fn a_failed_computer_assignment_leaves_identity_and_model_untouched() {
     let computers = Computers::new(Some(BotComputerAssignTarget::Shared), vec![shared_vm()]);
@@ -351,8 +348,8 @@ fn a_failed_computer_assignment_leaves_identity_and_model_untouched() {
     assert_eq!(*stores.broadcasts.lock().unwrap(), 0);
 }
 
-/// ts: a combined computer + identity + model write rolls back the assignment and deletes a newly cloned VM when identity or model fails
-/// ts: rollback restores prior assignment before non-forced deleteComputer and preserves VM when another Bot attached
+/// main: a combined computer + identity + model write rolls back the assignment and deletes a newly cloned VM when identity or model fails
+/// main: rollback restores prior assignment before non-forced deleteComputer and preserves VM when another Bot attached
 #[test]
 fn a_refused_change_puts_the_bot_back_and_deletes_only_the_computer_it_made() {
     for joined in [false, true] {
@@ -371,7 +368,7 @@ fn a_refused_change_puts_the_bot_back_and_deletes_only_the_computer_it_made() {
     }
 }
 
-/// ts: rollbackComputer unassigns a previously computer-less Bot and deletes a freshly cloned shared VM on conflict
+/// main: rollbackComputer unassigns a previously computer-less Bot and deletes a freshly cloned shared VM on conflict
 #[test]
 fn a_refused_change_goes_back_to_no_computer_or_the_one_before() {
     let dedicated = || vm("vm-old", "Old Box", BotComputerKind::Dedicated, &[BOT]);
@@ -399,7 +396,7 @@ fn a_refused_change_goes_back_to_no_computer_or_the_one_before() {
     }
 }
 
-/// ts: computer write fails before assignComputer when readComputer or listComputers fails
+/// main: computer write fails before assignComputer when readComputer or listComputers fails
 #[test]
 fn the_bot_stays_put_when_where_it_was_cant_be_read() {
     let computers = Computers::new(None, vec![]);
@@ -425,7 +422,7 @@ fn a_bot_is_put_back_even_when_its_name_cant_be() {
     assert_eq!(*stores.broadcasts.lock().unwrap(), 1, "the name that stayed is shown");
 }
 
-/// ts: enabling schedules enables global schedules before writing the real opaque capability id and rolls back on failure
+/// main: enabling schedules enables global schedules before writing the real opaque capability id and rolls back on failure
 #[test]
 fn schedules_are_turned_on_for_all_before_the_grant_and_off_again_when_it_is_refused() {
     let schedules = Arc::new(Schedules::default());
@@ -511,7 +508,7 @@ impl Chat {
     }
 }
 
-/// ts: update_bot computer selection always waits for the person to apply, while computerMode stays person-only
+/// main: update_bot computer selection always waits for the person to apply, while computerMode stays person-only
 #[test]
 fn a_computer_change_always_waits_for_the_person() {
     let computers = Computers::new(Some(BotComputerAssignTarget::Shared), vec![shared_vm()]);
@@ -549,7 +546,7 @@ fn a_computer_change_always_waits_for_the_person() {
     assert_eq!(computers.assigned(), Some(BotComputerAssignTarget::Shared));
 }
 
-/// ts: update_bot scopes listed computers per calling Bot and refuses attaching to another Bot's dedicated VM
+/// main: update_bot scopes listed computers per calling Bot and refuses attaching to another Bot's dedicated VM
 #[test]
 fn another_bots_own_computer_is_neither_listed_nor_taken() {
     let other = vm("vm-other", "Other Bot's box", BotComputerKind::Dedicated, &["bot:two"]);
@@ -585,8 +582,8 @@ fn a_device_without_bot_computers_says_so() {
     assert_eq!(write(&stores, &patch).unwrap_err().to_string(), "Bot computers aren't available on this device.");
 }
 
-/// ts: update_bot schedules: true always holds on a card and enables Schedules when the person applies
-/// ts: update_bot schedules: true discloses when applying will also enable global Scheduled tasks
+/// main: update_bot schedules: true always holds on a card and enables Schedules when the person applies
+/// main: update_bot schedules: true discloses when applying will also enable global Scheduled tasks
 #[test]
 fn schedules_wait_for_the_person_and_say_what_else_they_turn_on() {
     let schedules = Arc::new(Schedules::default());
