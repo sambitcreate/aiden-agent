@@ -286,7 +286,7 @@ impl MissingWorktreeGit for GitService {
         GitService::branch_exists(self, repository, branch).map_err(|error| error.to_string())
     }
     fn worktrees(&self, repository: &Path) -> Result<Vec<(PathBuf, Option<String>)>, String> {
-        let worktrees = self.list_worktrees(repository).map_err(|error| error.to_string())?;
+        let worktrees = self.list_worktrees(repository, None).map_err(|error| error.to_string())?;
         Ok(worktrees.into_iter().map(|entry| (entry.path, entry.branch)).collect())
     }
     fn deletion_pending(&self, worktree: &Path, git_dir: &Path, token: &str) -> Result<bool, String> {

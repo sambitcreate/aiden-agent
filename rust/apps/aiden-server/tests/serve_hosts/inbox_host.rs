@@ -862,15 +862,15 @@ async fn serve_host_populates_live_bots_catalog_and_authorizes_retained_bot_chat
     }
     write_json(
         &fixture.agent_dir.join("aiden-mcp.json"),
-        &json!({
-            "mcpServers": [{
-                "id": "linear-demo",
-                "name": "Linear Demo",
-                "enabled": true,
-                "command": mcp_script.to_string_lossy().as_ref(),
-                "args": []
-            }]
-        }),
+        // A list, as `storeFor` keeps it (packages/cli/src/mcp.ts:140-143).
+        &json!([{
+            "id": "linear-demo",
+            "name": "Linear Demo",
+            "transport": "stdio",
+            "enabled": true,
+            "command": mcp_script.to_string_lossy().as_ref(),
+            "args": []
+        }]),
     );
 
     // 2. Live global skill in `<agent_dir>/skills/triage-skill/SKILL.md`.

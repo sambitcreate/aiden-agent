@@ -387,9 +387,7 @@ impl App {
         if let Some(chat_id) = self.open_chat_id().map(str::to_owned) {
             self.pause_goal(&chat_id);
         }
-        let bot = self.services.bots.get_bot(bot_id).ok().flatten();
-        self.bots_ui.open_bot(bot.as_ref(), bot_id);
-        self.services.bots.watch_bot(bot_id);
+        super::ui::show_bot(self, bot_id);
         self.navigate(Route::NotFound { pathname: format!("/bots/{bot_id}") });
     }
 }

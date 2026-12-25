@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use aiden_mcp::secrets::is_mcp_field_secret_marker;
 use aiden_mcp::server::{McpServer, mcp_oauth_metadata_url_for_server};
+use aiden_mcp_oauth::cleanup::mcp_authority_connection_snapshot;
 use aiden_mcp_oauth::client::{DiscoveryOptions, discover_mcp_oauth, refresh_tokens, select_resource};
 use aiden_mcp_oauth::hook::challenge_resource_metadata_url;
 use aiden_mcp_oauth::http::UreqHttp;
@@ -24,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::credentials::{InsightCredentials, with_credential_writer_lease};
 use super::super::state::http_request;
-use super::super::{now_ms, sha256_hex, sj_to_aj};
+use super::super::{aj_to_sj, now_ms, sha256_hex, sj_to_aj};
 use super::resolve_client_secret;
 
 /// What [`current_sign_in`] tells a person who has to sign in, before the server's id.
@@ -352,7 +353,6 @@ pub async fn mcp_credential_signature(agent_dir: &Path, server: &Value) -> Resul
     } else {
         Value::Null
     };
-    let connection =
-        ["transport", "url", "headers", "authServerMetadataUrl", "oauthClientId"].map(|key| server.get(key));
-    Ok(sha256_hex(json!({ "connection": connection, "oauth": sign_in }).to_string().as_bytes()))
+    let connection = mcp_authority_connection_snapshot(&McpServer::from_value(&sj_to_aj(server))).to_value();
+    Ok(sha256_hex(json!({ "connection": aj_to_sj(&connection), "oauth": sign_in }).to_string().as_bytes()))
 }

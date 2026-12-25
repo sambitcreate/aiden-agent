@@ -951,6 +951,14 @@ struct InvalidationState {
     startup_epoch: u64,
 }
 
+/// Ends one of the holds that keep new runs out of a chat or workspace.
+fn unblock(blocked: &mut HashMap<String, usize>, id: &str) {
+    match blocked.get_mut(id) {
+        Some(holds) if *holds > 1 => *holds -= 1,
+        _ => drop(blocked.remove(id)),
+    }
+}
+
 impl InvalidationState {
     fn check_active_barrier(&self, chat_id: &str, workspace_id: &str) -> Option<&'static str> {
         if self.shutting_down {
@@ -1509,41 +1517,33 @@ impl BackgroundSubagentCoordinatorV2 {
             Ok::<usize, String>(total)
         }
         .await;
-        {
-            let mut inv = self.invalidation.lock().await;
-            if let Some(c) = inv.blocked_chats.get_mut(chat_id) {
-                *c = c.saturating_sub(1);
-                if *c == 0 {
-                    inv.blocked_chats.remove(chat_id);
-                }
-            }
-        }
+        unblock(&mut self.invalidation.lock().await.blocked_chats, chat_id);
         res
     }
 
     pub async fn workspace_revoked(&self, workspace_id: &str) -> Result<usize, String> {
+        let stop_active =
+            || self.stop_matching_active(|e| e.workspace_id == workspace_id, "workspace access was revoked");
         {
             let mut inv = self.invalidation.lock().await;
+            if inv.shutting_down {
+                // The shutdown ends every run itself, and may have closed their store already.
+                drop(inv);
+                stop_active().await;
+                return Ok(0);
+            }
             *inv.blocked_workspaces.entry(workspace_id.to_owned()).or_insert(0) += 1;
             *inv.workspace_epochs.entry(workspace_id.to_owned()).or_insert(0) += 1;
         }
         let res = async {
             let mut total = self.lifecycle.workspace_revoked(workspace_id).await?;
-            self.stop_matching_active(|e| e.workspace_id == workspace_id, "workspace access was revoked").await;
+            stop_active().await;
             total += self.lifecycle.workspace_revoked(workspace_id).await?;
-            self.stop_matching_active(|e| e.workspace_id == workspace_id, "workspace access was revoked").await;
+            stop_active().await;
             Ok::<usize, String>(total)
         }
         .await;
-        {
-            let mut inv = self.invalidation.lock().await;
-            if let Some(c) = inv.blocked_workspaces.get_mut(workspace_id) {
-                *c = c.saturating_sub(1);
-                if *c == 0 {
-                    inv.blocked_workspaces.remove(workspace_id);
-                }
-            }
-        }
+        unblock(&mut self.invalidation.lock().await.blocked_workspaces, workspace_id);
         res
     }
 

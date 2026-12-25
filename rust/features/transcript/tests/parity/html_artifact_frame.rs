@@ -610,10 +610,7 @@ fn a_visual_s_height_is_kept_once_it_settles_with_one_write_for_a_burst_of_resiz
     unmount(&mut h);
     assert_eq!(
         h.state().remembered_html_heights,
-        vec![
-            ("chat-1".to_owned(), visual.media_id.clone(), 513),
-            ("chat-1".to_owned(), visual.media_id.clone(), 800),
-        ]
+        vec![("chat-1".to_owned(), visual.media_id.clone(), 513), ("chat-1".to_owned(), visual.media_id.clone(), 800),]
     );
 }
 

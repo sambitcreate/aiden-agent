@@ -9,6 +9,7 @@ use aiden_bot_runtime::durable_harness::TOOL_INTERRUPTED;
 use aiden_schedule::store::ScheduleStoreGate;
 use aiden_schedule::types::{ScheduledRunResult, ScheduledTask};
 use aiden_server::serve_parity::state::{atomic_json, read_json_value};
+use aiden_server::serve_startup::CliScheduler;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -16,6 +17,7 @@ use tokio::sync::Notify;
 use crate::serve_parity::bot::planning::{daily, say};
 use crate::serve_parity::bot::queue::FIRE;
 use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK};
+use crate::serve_parity::bot::setup::{Ticked, tick};
 use crate::serve_parity::bot::shared_store::{old_exchange, old_queued};
 use crate::serve_parity::support::temp_dir;
 
@@ -100,11 +102,71 @@ async fn an_edit_keeps_the_fire_that_waits_for_the_bot() {
     }
 }
 
+/// rust-only: the same for a routine that comes due by itself while the Bot answers (`run` of the
+/// routine host, not a fire replayed after a restart): a Bot that changes the routine in the turn before
+/// still answers that fire once, and turning the routine off takes it back
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_keeps_a_fire_that_came_due_while_the_bot_answered() {
+    for keeps in [true, false] {
+        let tmp = temp_dir();
+        let host = Host::open(tmp.path()).await;
+        let edit = if keeps { json!({ "name": "Morning digest" }) } else { json!({ "enabled": false }) };
+        let mut update = json!({ "action": "update", "id": TASK });
+        update.as_object_mut().unwrap().extend(edit.as_object().unwrap().clone());
+        let due = Arc::new(Notify::new());
+        host.script([
+            Reply::After(Arc::clone(&due), Box::new(Reply::Call("routines", update))),
+            Reply::Say("Changed."),
+            Reply::Say("Digest."),
+        ]);
+        // Due a second ago, so it runs as soon as the scheduler starts.
+        let due_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() - 1_000;
+        let mut task = serde_json::to_value(host.task()).unwrap();
+        task["nextRunAt"] = json!(u64::try_from(due_at).unwrap());
+        atomic_json(&host.dir.join("schedules.json"), &json!({ "version": 1, "tasks": [task] })).unwrap();
+        let scheduler = CliScheduler::open(host.dir.clone());
+        host.bots.attach_scheduler(&scheduler);
+        let changed = host.say("Change my digest.");
+        host.wait_asked(1).await;
+        scheduler.start().await.unwrap();
+        host.wait_queued(1).await;
+        due.notify_one();
+        assert_eq!(ends(changed).await.unwrap()["reply"], "Changed.");
+        let asked = if keeps { 3 } else { 2 };
+        until("the Bot is done", async || {
+            let session = host.status().await;
+            host.asked() >= asked && session["status"] == "idle" && session["queued"].is_null()
+        })
+        .await;
+        let task = scheduler.store.get(TASK).await.unwrap();
+        assert_eq!((task.name == "Morning digest", task.enabled), (keeps, keeps), "{}", host.last_asked());
+        scheduler.stop_and_settle().await;
+        host.bots.stop().await;
+
+        // What the edit cut off is recorded when the fire is looked at again.
+        let serve = host.serve().await;
+        until("the fire is settled", async || {
+            let task = serve.scheduler.store.get(TASK).await.unwrap();
+            task.pending_routine_fires.is_none_or(|fires| fires.is_empty())
+        })
+        .await;
+        let runs = serve.scheduler.store.runs(TASK, 10).await;
+        let done: Vec<&str> = runs
+            .iter()
+            .filter(|run| run.result == ScheduledRunResult::Success)
+            .map(|run| run.output.as_str())
+            .collect();
+        assert_eq!(done, if keeps { vec!["Digest."] } else { vec![] }, "{runs:?}");
+        assert_eq!(host.asked(), asked, "the Bot answers it once");
+        serve.stop().await;
+    }
+}
+
 /// rust-only: a turn cut off between two calls of one step goes on from there, as on the desktop. The
 /// first call keeps its result and never runs again; the second only waited for the person, who is asked
 /// again (tool-adapter.ts, `run_single_tool` in the shared durable harness). A new message instead tells
 /// the model the second was interrupted
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_finished_call_is_never_made_twice() {
     for how in ["resume", "next message"] {
         let tmp = temp_dir();
@@ -220,7 +282,7 @@ async fn stopping_declines_nothing() {
     let mut waiting = vec![host.bot_id.clone()];
     for name in ["Bea", "Cem", "Dan"] {
         let bot_id = host.add_bot(name).await;
-        let _ = host.bots.update_access(&bot_id, &json!({ "mcpServers": ["srv-cal"] })).await.unwrap();
+        tick(&host.bots, &bot_id, &Ticked { connections: &["Calendar"], ..Ticked::default() }).await;
         waiting.push(bot_id);
     }
     let mut sent = Vec::new();
@@ -257,29 +319,31 @@ async fn a_deletion_that_failed_is_finished_later() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
     host.bots.spending().record_request(&host.bot_id, None, 0.01, false, Some("api_key")).unwrap();
-    // The receipts of its requests stay, so that none is counted twice.
+    // Its past requests stay in `dispatches`, as in main (spending-core.ts:435-445).
     let spent = || {
-        let saved = std::fs::read(host.dir.join("spending.json")).unwrap();
-        let mut saved: Value = serde_json::from_slice(&saved).unwrap();
-        let _ = saved.as_object_mut().unwrap().remove("dispatches").expect("the receipts");
-        saved.to_string().contains(&host.bot_id)
+        let spending = read_json_value(&host.dir.join("spending.json"), json!({})).unwrap();
+        spending["botPeriods"].to_string().contains(&host.bot_id)
     };
     assert!(spent());
-    std::fs::create_dir_all(host.bot_dir()).unwrap();
-    std::fs::write(host.bot_dir().join("memory.md"), "Likes tea.").unwrap();
+    // Where those versions kept it.
+    let old_folder = host.dir.join("bots").join(&host.bot_id);
+    std::fs::create_dir_all(&old_folder).unwrap();
+    std::fs::write(old_folder.join("memory.md"), "Likes tea.").unwrap();
 
-    // Its conversation from before the shared session can't be removed.
-    let stuck = host.old_session_file();
-    std::fs::create_dir_all(stuck.join("in the way")).unwrap();
+    // The list of Bots takes no change.
+    let list = host.dir.join("bot-service").join("bots.json");
+    let good = std::fs::read(&list).unwrap();
+    std::fs::remove_file(&list).unwrap();
+    std::fs::create_dir(&list).unwrap();
     let _ = host.bots.delete_bot(&host.bot_id).await.unwrap_err();
-    assert!(host.bots.get_bot(&host.bot_id).unwrap().is_some(), "the Bot is removed last");
-    std::fs::remove_dir_all(&stuck).unwrap();
+    std::fs::remove_dir(&list).unwrap();
+    std::fs::write(&list, good).unwrap();
     assert!(host.say("Hello?").await.unwrap().is_err(), "a Bot being deleted takes nothing");
     host.bots.stop().await;
 
     let serve = host.serve().await;
     until("the restarted server finishes it", async || serve.bots.get_bot(&host.bot_id).unwrap().is_none()).await;
-    until("nothing is left to finish", async || !host.bot_dir().exists()).await;
+    until("nothing is left to finish", async || !host.bot_dir().exists() && !old_folder.exists()).await;
     assert!(!spent());
     serve.stop().await;
     host.close().await;

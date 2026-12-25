@@ -79,6 +79,10 @@ message box.
 Global keys (`⇧⌘Space` quick chat, `⌥⌘Space` focus composer, `⇧⌘D` dictation, `⌥⌘A` open Aiden)
 work while Aiden is in the background.
 
+**Rust app:** if another app already holds one of them, only that one stays off; Settings → Keyboard
+shortcuts says which and why. A new shortcut the system refuses is not saved and the old one keeps
+working. `⌥⌘Space` isn't registered yet.
+
 ## In a chat
 
 | Key | Does |

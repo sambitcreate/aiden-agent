@@ -8,6 +8,7 @@ use aiden_server::serve_parity::state::atomic_json;
 use aiden_server::serve_startup::{CliScheduler, LegacyBotChatFence, enable_cli_durable_bots};
 use serde_json::{Value, json};
 
+use crate::serve_parity::bot::setup::{Ticked, accept_notice, create_custom_bot, create_full_bot, tick};
 use crate::serve_parity::bots_and_subagents::{mutable_http_mcp_server, open_live_bots};
 use crate::serve_parity::support::{
     LoopbackServer, openai_sse_text, openai_sse_tool_call, temp_dir, write_models_json_for,
@@ -16,7 +17,7 @@ use crate::serve_parity::support::{
 /// rust-only: a routine needs durable Bots, uses the `routine:<task>:<fireTime>` run id its spending
 /// limit and restart check go by, runs an approved read and refuses every other connector call at
 /// once, and is skipped when it already ran or the Bot is paused
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn serve_bot_routines_enforce_durable_mode_routine_run_id_spending_and_unattended_approvals() {
     use aiden_schedule::service::ScheduledRunTrigger;
     use aiden_schedule::types::{ScheduledRunResult, ScheduledTask, ScheduledTaskMode};
@@ -81,17 +82,9 @@ async fn serve_bot_routines_enforce_durable_mode_routine_run_id_spending_and_una
 
     let daemon = DaemonChats::new(&dir);
     let legacy_bots = open_live_bots(&dir, daemon.clone()).await;
-    legacy_bots.acknowledge_notice(true).unwrap();
-    let bot = legacy_bots
-        .create_bot(&json!({
-            "name": "RoutineCalBot",
-            "instructions": "Check calendar on schedule.",
-            "providerId": "cli-test",
-            "model": "test"
-        }))
-        .await
-        .unwrap();
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
+    accept_notice(&legacy_bots);
+    let instructions = "Check calendar on schedule.";
+    let bot_id = create_custom_bot(&legacy_bots, "RoutineCalBot", instructions, &Ticked::default()).await;
 
     let routine_task = ScheduledTask {
         id: "r-serve-1".to_owned(),
@@ -128,8 +121,8 @@ async fn serve_bot_routines_enforce_durable_mode_routine_run_id_spending_and_una
     let fence = LegacyBotChatFence::new();
     let _ = enable_cli_durable_bots(&dir, &daemon, &fence, 500).await.unwrap();
     let bots = open_live_bots(&dir, daemon.clone()).await;
-    bots.acknowledge_notice(true).unwrap();
-    let _ = bots.update_access(&bot_id, &json!({ "mcpServers": ["srv-cal"] })).await.unwrap();
+    accept_notice(&bots);
+    tick(&bots, &bot_id, &Ticked { connections: &["Calendar"], ..Ticked::default() }).await;
 
     // B2: Unattended routine allows approved read (`srv-cal:list_events`) immediately and refuses
     // unapproved (`srv-cal:delete_event`) immediately without waiting for approval.
@@ -159,7 +152,7 @@ async fn serve_bot_routines_enforce_durable_mode_routine_run_id_spending_and_una
         .filter_map(|call| call.get("params").and_then(|p| p.get("name")).and_then(Value::as_str).map(str::to_owned))
         .collect();
     assert_eq!(called_names, vec!["list_events".to_owned()]);
-    assert_eq!(bots.command(&["approvals".into(), bot_id.clone()]).await.unwrap()["pending"], json!([]));
+    assert_eq!(bots.command(&["approvals".into(), bot_id.clone()]).await.unwrap(), json!([]));
 
     // Round 3 request to the LLM carries the immediate refusal message for `delete_event`.
     let round3_body = requests.lock().unwrap()[2].to_string();
@@ -221,7 +214,7 @@ async fn serve_bot_routines_enforce_durable_mode_routine_run_id_spending_and_una
 
 /// rust-only: a routine that fires while its Bot answers a message waits for that turn, then runs in
 /// the same conversation; a stop while it waits ends the fire without a turn
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_serve_routine_fire_waits_for_the_bots_running_turn() {
     use aiden_schedule::service::ScheduledRunTrigger;
     use aiden_schedule::types::{ScheduledRunResult, ScheduledTask, ScheduledTaskMode};
@@ -255,12 +248,8 @@ async fn a_serve_routine_fire_waits_for_the_bots_running_turn() {
     let daemon = DaemonChats::new(&dir);
     let _ = enable_cli_durable_bots(&dir, &daemon, &LegacyBotChatFence::new(), 500).await.unwrap();
     let bots = open_live_bots(&dir, daemon.clone()).await;
-    bots.acknowledge_notice(true).unwrap();
-    let bot = bots
-        .create_bot(&json!({ "name": "Busy", "instructions": "", "providerId": "cli-test", "model": "test" }))
-        .await
-        .unwrap();
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
+    accept_notice(&bots);
+    let bot_id = create_full_bot(&bots, "Busy", "Help").await;
     let task = ScheduledTask {
         id: "r-busy".to_owned(),
         name: "Digest".to_owned(),
