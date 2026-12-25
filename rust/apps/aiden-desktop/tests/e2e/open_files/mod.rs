@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use aiden_core::Platform;
 use aiden_desktop::bots::routine_events::host_for_profile;
+use aiden_desktop::environment_ui::launcher::LAUNCHER_MORE_KEY;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options, Stopwatch, pause};
 use aiden_shell::top_bar::ENVIRONMENT_TOGGLE_KEY;
 
@@ -150,7 +151,8 @@ fn use_app() -> AppHarness {
 /// the viewer connects a second one.
 fn watch_a_simulator(app: &mut AppHarness, hub: &FakeDeviceBackend) {
     app.click_key(ENVIRONMENT_TOGGLE_KEY);
-    app.wait_until("the environment panel", |a| a.h.by_key("env-launch-devices").is_some());
+    app.wait_until("the environment panel", |a| a.h.by_key(LAUNCHER_MORE_KEY).is_some());
+    app.click_key(LAUNCHER_MORE_KEY);
     app.click_key("env-launch-devices");
     app.wait_until("the devices panel", |a| a.h.by_key("environment-devices-panel").is_some());
     click_in_view(app, "devices-enable-consent");

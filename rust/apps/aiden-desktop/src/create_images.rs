@@ -782,7 +782,7 @@ fn lifecycle_guard(s: &App) -> LifecycleGuard {
     let design = &s.design_pane.shell.sync;
     guard.set(
         CloseGuardSurface::Editor,
-        GuardPatch { git_busy: Some(s.environment_ui.git_busy), ..held(s.environment_ui.file_dirty, false) },
+        GuardPatch { git_busy: Some(s.environment_ui.git_busy), ..held(s.environment_ui.any_unsaved_file(), false) },
     );
     guard.set(
         CloseGuardSurface::Images,

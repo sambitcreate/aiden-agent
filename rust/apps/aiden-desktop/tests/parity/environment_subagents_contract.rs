@@ -814,7 +814,8 @@ mod app_wiring {
     /// ts: the composed Subagents UI routes activity and detail lifecycle through one polite region
     #[test]
     fn the_composed_subagents_ui_routes_activity_and_detail_lifecycle_through_one_polite_region() {
-        let mut app = launched(Options::default());
+        // Wide enough that the open Environment stands beside the chat, not over the chip.
+        let mut app = launched(Options { viewport: (1600.0, 900.0), ..Options::default() });
         let child = start_scout(
             &mut app,
             "Contract: run the voice scout.",

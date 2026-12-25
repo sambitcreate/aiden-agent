@@ -560,14 +560,15 @@ fn shortcuts_dialog(s: &App) -> Option<El> {
     let surface = CommandSurface::v0_2();
     let mut bindings = s.bindings().clone();
     for cmd in aiden_keymap::COMMANDS {
-        let design_or_images = matches!(
+        let past_v0_2 = matches!(
             cmd.id,
             aiden_keymap::CommandId::DesignToggle
                 | aiden_keymap::CommandId::DesignExpand
                 | aiden_keymap::CommandId::DesignCanvasFind
                 | aiden_keymap::CommandId::ImagesOpen
+                | aiden_keymap::CommandId::FileSave
         );
-        if !surface.has(cmd.id) && !design_or_images {
+        if !surface.has(cmd.id) && !past_v0_2 {
             bindings.set(cmd.id, None);
         }
     }
@@ -1303,7 +1304,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         root = root.child(layer(d));
     }
     // Files' "Discard unsaved edits?" before another file opens.
-    if let Some(d) = crate::environment_ui::file_open::dialog(s) {
+    if let Some(d) = crate::environment_ui::files::open::dialog(s) {
         root = root.child(layer(d));
     }
     // The sidebar's Remove “name” confirmation.

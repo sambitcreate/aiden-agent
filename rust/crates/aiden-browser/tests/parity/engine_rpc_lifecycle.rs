@@ -108,3 +108,33 @@ fn only_an_engine_given_the_os_keychain_is_allowed_to_use_it() {
     assert_eq!(asked["mockKeychain"], "");
     engine.shutdown();
 }
+
+/// Emptying a cache on a busy disk outlasts the 10 s one command gets: the host asks until it is done,
+/// but not for ever. The stub's cache clear times out `slow` times.
+fn slow_cache_engine(slow: u32) -> (tempfile::TempDir, SidecarBrowserEngine) {
+    let (dir, bin) = stub(&format!(
+        r#"asked=0
+while IFS= read -r line; do
+  id=${{line#*'"id":'}}; id=${{id%%,*}}
+  reply='"result":{{"tabId":"t","url":"","title":""}}'
+  case "$line" in *Network.clearBrowserCache*)
+    asked=$((asked + 1))
+    [ $asked -le {slow} ] && reply='"error":"CDP Network.clearBrowserCache timed out"';;
+  esac
+  printf '{{"id":%d,%s}}\n' "$id" "$reply"
+done"#
+    ));
+    (dir, SidecarBrowserEngine::with_binary(bin).with_rpc_timeout(Duration::from_secs(5)))
+}
+
+#[test]
+fn a_cache_that_takes_longer_than_one_command_to_empty_is_waited_for() {
+    use aiden_browser::engine::BrowsingData;
+    let (_dir, engine) = slow_cache_engine(3);
+    engine.clear_browsing_data("default", BrowsingData::Cache).expect("done at the fourth ask");
+    engine.shutdown();
+    let (_dir, engine) = slow_cache_engine(100);
+    let error = engine.clear_browsing_data("default", BrowsingData::Cache).expect_err("it never ends");
+    assert!(error.to_string().contains("timed out"), "{error}");
+    engine.shutdown();
+}

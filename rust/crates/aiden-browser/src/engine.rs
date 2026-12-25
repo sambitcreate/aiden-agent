@@ -18,8 +18,10 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
+mod clear_data;
 mod tab_residency;
 
+pub use clear_data::{BrowsingData, PrivateSessionPart};
 pub use tab_residency::{TabStep, TabSweep};
 
 pub use crate::bot_boundary::{
@@ -553,6 +555,13 @@ pub trait BrowserEngine: Send + Sync {
         Ok(())
     }
 
+    /// Clears what sites kept in `profile_id` (`clear_cookies`) or its cache (`clear_cache`), with
+    /// its pages open. Starts the engine: only the person's menu asks. Takes as long as the disk
+    /// needs, so not for the UI thread.
+    fn clear_browsing_data(&self, _profile_id: &str, _data: BrowsingData) -> Result<(), BrowserEngineError> {
+        Err(BrowserEngineError::SidecarUnavailable("This browser engine cannot clear browsing data.".to_owned()))
+    }
+
     /// Shut down the sidecar process cleanly (e.g. on app exit).
     fn shutdown(&self) {}
 
@@ -676,27 +685,6 @@ pub trait BrowserEngine: Send + Sync {
     /// The requests a [`BrowserEngine::create_routed_page`] tab aborted, in order.
     fn routed_requests(&self, _tab_id: &str) -> Result<Vec<String>, BrowserEngineError> {
         Ok(Vec::new())
-    }
-}
-
-/// A part of a private session [`BrowserEngine::clear_private_session`] clears.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PrivateSessionPart {
-    /// `session.clearStorageData()`: cookies, local storage, IndexedDB, service workers.
-    Storage,
-    /// `session.clearCache()`: the HTTP cache.
-    Cache,
-    /// `session.clearAuthCache()`: HTTP Basic/NTLM credentials.
-    Auth,
-}
-
-impl PrivateSessionPart {
-    fn wire(self) -> &'static str {
-        match self {
-            Self::Storage => "storage",
-            Self::Cache => "cache",
-            Self::Auth => "auth",
-        }
     }
 }
 
@@ -1933,14 +1921,16 @@ impl BrowserEngine for SidecarBrowserEngine {
         Ok(reply.get("open").and_then(serde_json::Value::as_bool).unwrap_or(false))
     }
 
+    fn clear_browsing_data(&self, profile_id: &str, data: BrowsingData) -> Result<(), BrowserEngineError> {
+        self.clear_sites_or_cache(profile_id, data)
+    }
+
+    fn clear_profile_data(&self, profile_id: &str) -> Result<(), BrowserEngineError> {
+        self.erase_profile(profile_id)
+    }
+
     fn clear_private_session(&self, profile_id: &str, part: PrivateSessionPart) -> Result<(), BrowserEngineError> {
-        // A stopped engine kept nothing: private sessions live in memory only.
-        if !self.is_running() {
-            return Ok(());
-        }
-        let _ =
-            self.rpc("private_session_clear", serde_json::json!({ "profileId": profile_id, "part": part.wire() }))?;
-        Ok(())
+        self.clear_private_part(profile_id, part)
     }
 }
 
@@ -4017,43 +4007,6 @@ impl BrowserService {
             ws.revision += 1;
         }
         self.build_state(&guard, workspace_id)
-    }
-
-    /// Delete a custom profile (`action: "profile_delete"`): built-in profiles are refused, its
-    /// tabs close, then its storage and cache are erased; only then is it forgotten (and the
-    /// default profile falls back to `default`). A failed erase keeps the profile and returns the
-    /// engine's message, which the panel shows.
-    pub fn delete_profile(&self, workspace_id: &str, profile_id: &str) -> Result<BrowserState, String> {
-        let tabs: Vec<(String, String)> = {
-            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(profile) = guard.profiles.iter().find(|p| p.id == profile_id) else {
-                return Err("Browser profile not found.".to_owned());
-            };
-            if !profile.id.starts_with("profile-") {
-                return Err("Built-in profiles cannot be deleted.".to_owned());
-            }
-            guard
-                .workspaces
-                .iter()
-                .flat_map(|(ws, w)| {
-                    w.tabs.iter().filter(|t| t.profile_id == profile_id).map(|t| (ws.clone(), t.id.clone()))
-                })
-                .collect()
-        };
-        for (ws, tab) in tabs {
-            drop(self.close_tab(&ws, &tab));
-        }
-        self.engine().clear_profile_data(profile_id).map_err(|e| e.to_string())?;
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.profiles.retain(|p| p.id != profile_id);
-        if guard.defaults.profile_id == profile_id {
-            guard.defaults.profile_id = "default".to_owned();
-        }
-        for ws in guard.workspaces.values_mut() {
-            ws.revision += 1;
-        }
-        self.save(&guard);
-        Ok(self.build_state(&guard, workspace_id))
     }
 
     /// Stop loading an active tab (`action: "stop"`).

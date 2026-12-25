@@ -66,6 +66,9 @@ impl SidebarHost for App {
         aiden_feature_settings::update_banner::update_banner(self, blocked, app_icon_pixels().as_ref(), &look)
     }
     fn open_chat(&mut self, id: &str, tx: &mut Tx) {
+        if self.held_by_open_work() {
+            return;
+        }
         // One chat replaces another in the same frame: the outgoing reply never fades over it.
         tx.instant();
         if self.is_draft(id) && self.sidebar.chats.iter().any(|c| c.id == id && c.draft) {
@@ -83,6 +86,9 @@ impl SidebarHost for App {
         }
     }
     fn new_chat(&mut self, workspace_id: Option<&str>, tx: &mut Tx) {
+        if self.held_by_open_work() {
+            return;
+        }
         App::new_chat(self, workspace_id);
         tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
     }

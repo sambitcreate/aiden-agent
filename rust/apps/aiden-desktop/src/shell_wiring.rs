@@ -825,9 +825,8 @@ impl App {
                 self.shell_cores.pending_traversals.insert(id, direction as isize);
             }
             TraversalOutcome::Blocked | TraversalOutcome::Superseded => {
-                if self.environment_ui.file_dirty {
-                    self.environment_ui.unsaved_nav_warning = true;
-                }
+                // `environmentWorkBlockedReason` (history-nav.tsx).
+                self.held_by_open_work();
             }
         }
     }

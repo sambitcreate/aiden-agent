@@ -77,6 +77,7 @@ mod environment_devices_stream;
 mod environment_devices_support;
 mod environment_devices_tab;
 mod environment_focus;
+mod environment_tools;
 mod extensions_flows;
 mod floating_chat;
 mod follow_through_chips;

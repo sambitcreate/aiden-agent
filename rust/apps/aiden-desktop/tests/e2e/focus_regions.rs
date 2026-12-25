@@ -5,6 +5,7 @@
 
 use aiden_core::Platform;
 use aiden_desktop::devices::DEVICE_TAB_RENAME_KEY;
+use aiden_desktop::environment_ui::launcher::LAUNCHER_MORE_KEY;
 use aiden_desktop::menu;
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
@@ -53,7 +54,8 @@ fn f6_leaves_the_real_device_surfaces_a_saved_key_wins_and_disabling_restores_na
     app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
     let open_chat = aiden_shell::sidebar::chat_key(app.state().open_chat_id().expect("the open chat"));
     app.click_key(ENVIRONMENT_TOGGLE_KEY);
-    app.wait_until("the environment panel", |a| a.h.by_key("env-launch-devices").is_some());
+    app.wait_until("the environment panel", |a| a.h.by_key(LAUNCHER_MORE_KEY).is_some());
+    app.click_key(LAUNCHER_MORE_KEY);
     app.click_key("env-launch-devices");
     app.wait_until("devices panel", |a| a.h.by_key("environment-devices-panel").is_some());
     click_in_view(&mut app, "devices-enable-consent");

@@ -135,6 +135,13 @@ pub enum AppEvent {
     McpCheckFinished(crate::hosts::mcp_controls::McpCheckFinished),
     /// A folder's files were listed for the `@` picker, or could not be (`crate::mention_index`).
     MentionFilesListed { root: PathBuf, files: Option<Vec<aiden_composer_core::mentions::MentionCandidate>> },
+    /// Files' listing of `folder` ended (`environment_ui::files::index`).
+    WorkspaceFilesListed {
+        folder: PathBuf,
+        result: Result<aiden_remote_host::workspace_files::WorkspaceFileIndex, String>,
+    },
+    /// Clearing a browser profile's cookies or cache, or deleting the profile, ended (`crate::browser`).
+    BrowsingDataErased { deletes_profile: bool, result: Result<(), String> },
     /// The Changes card's background line totals for `folder` (`environment_ui::workspace_line_counts`).
     WorkspaceLineCounts { folder: String, additions: usize, deletions: usize },
     /// `aiden_show_controls` presented an inert settings card in `chat_id`.
@@ -3818,6 +3825,10 @@ impl App {
                 }
                 AppEvent::PromptCacheChanged => self.sync(),
                 AppEvent::MentionFilesListed { root, files } => self.mention_files_listed(root, files),
+                AppEvent::WorkspaceFilesListed { folder, result } => self.workspace_files_listed(folder, result, tx),
+                AppEvent::BrowsingDataErased { deletes_profile, result } => {
+                    self.browsing_data_erased(deletes_profile, result);
+                }
                 AppEvent::WorkspaceLineCounts { folder, additions, deletions } => {
                     self.apply_workspace_line_counts(&folder, additions, deletions);
                 }
@@ -4377,17 +4388,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         s.periodic_wakes.ask(tx, "subagent-transcript-reads", std::time::Duration::from_millis(250));
     }
     crate::quick_chat::sync_live_turn(s);
-    if s.environment_ui.open_file.is_some() {
-        let dirty = s.environment_ui.file_editor.text != s.environment_ui.file_saved_content;
-        if dirty != s.environment_ui.file_dirty {
-            s.environment_ui.file_dirty = dirty;
-            if dirty {
-                s.environment_ui.file_saved_notice = false;
-            }
-            s.update_file_nav_blocker(dirty);
-            changed = true;
-        }
-    }
+    changed |= s.files_tick(tx);
     let inspect_seq = s.composer.picker.inspect_seq;
     aiden_feature_composer::sync_picker_queries(s);
     // A typed path answered after the keystroke's frame: draw its row now.

@@ -6,6 +6,7 @@ pub mod annotation;
 pub mod fault;
 pub mod floating;
 pub mod host;
+mod more_menu;
 pub mod panel;
 pub mod recording;
 pub mod residency;

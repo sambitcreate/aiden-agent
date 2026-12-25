@@ -32,6 +32,9 @@ fn displayed_chats(s: &App) -> Vec<String> {
 /// otherwise). Fresh taps navigate synchronously (`0 ms`); held-key repeats (`tx.key_repeat()`)
 /// advance a virtual cursor and flush once before the frame presents via `tx.request_poll()`.
 fn step_chat(s: &mut App, previous: bool, tx: &mut Tx) {
+    if s.held_by_open_work() {
+        return;
+    }
     tx.instant();
     let repeat = tx.key_repeat();
     let current = if repeat { crate::navigation_queue::virtual_chat_id(s) } else { s.open_chat_id() };
@@ -67,6 +70,9 @@ fn step_chat(s: &mut App, previous: bool, tx: &mut Tx) {
 
 /// `chat.jump.N`: the chat the sidebar numbers N (`createSidebarChatShortcutAssignments`).
 fn jump(s: &mut App, number: usize, tx: &mut Tx) {
+    if s.held_by_open_work() {
+        return;
+    }
     tx.instant();
     let chats = displayed_chats(s);
     let assignments = aiden_keymap::chat_shortcuts::create_sidebar_chat_shortcut_assignments([chats.as_slice()]);
@@ -93,7 +99,11 @@ fn open_chat(s: &App) -> bool {
 /// The handlers.
 pub fn handlers() -> Vec<CommandHandler<App>> {
     let mut out = vec![
-        CommandHandler::new(CommandId::ChatNew, |s: &mut App, _| s.new_chat(None)),
+        CommandHandler::new(CommandId::ChatNew, |s: &mut App, _| {
+            if !s.held_by_open_work() {
+                s.new_chat(None);
+            }
+        }),
         CommandHandler::new(CommandId::ChatNewIn, |s: &mut App, tx| aiden_shell::host::SidebarHost::new_chat_in(s, tx)),
         CommandHandler::new(CommandId::ChatPrevious, |s: &mut App, tx| step_chat(s, true, tx)),
         CommandHandler::new(CommandId::ChatNext, |s: &mut App, tx| step_chat(s, false, tx)),
@@ -114,7 +124,13 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
                 crate::navigation_queue::traverse_from_tx(s, 1, crate::navigation_queue::NavTrigger::Immediate, tx);
             }
         }),
-        CommandHandler::new(CommandId::SettingsOpen, |s: &mut App, _| s.navigate(Route::Settings { section: None })),
+        CommandHandler::new(CommandId::SettingsOpen, |s: &mut App, _| {
+            if !s.held_by_open_work() {
+                s.navigate(Route::Settings { section: None });
+            }
+        }),
+        CommandHandler::new(CommandId::FileSave, |s: &mut App, _| s.save_open_workspace_file())
+            .enabled_when(App::can_save_open_file),
         // NOTE R-sched-A2: Go → Scheduled (`scheduled.open`) opens the Scheduled view.
         CommandHandler::new(CommandId::ScheduledOpen, |s: &mut App, _| crate::hosts::scheduled::open_scheduled_view(s)),
         CommandHandler::new(CommandId::ChatStop, |s: &mut App, _| s.stop()).enabled_when(App::open_chat_busy),
@@ -293,12 +309,17 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
     out
 }
 
-/// Commands dispatched by the desktop window: the v0.2 surface plus Design Mode and Create Images.
+/// Commands dispatched by the desktop window: the v0.2 surface plus Design Mode, Create Images
+/// and the Files editor's Save.
 fn desktop_dispatchable(id: CommandId) -> bool {
     CommandSurface::v0_2().dispatchable(id)
         || matches!(
             id,
-            CommandId::DesignToggle | CommandId::DesignExpand | CommandId::DesignCanvasFind | CommandId::ImagesOpen
+            CommandId::DesignToggle
+                | CommandId::DesignExpand
+                | CommandId::DesignCanvasFind
+                | CommandId::ImagesOpen
+                | CommandId::FileSave
         )
 }
 
@@ -423,8 +444,14 @@ pub fn command_for_key(s: &App, ev: &KeyEvent, tx: &Tx) -> Option<CommandId> {
     let editable = is_typing(s, tx);
     let terminal = tx.focus_within(crate::terminal::TERMINAL_DRAWER_KEY);
     let browser_viewport = tx.focus_within(aiden_feature_browser::BROWSER_VIEWPORT_SLOT_KEY);
-    let flags =
-        DispatchFlags { editable, terminal, modal: s.modal_open(), repeat: dom.repeat, ..DispatchFlags::default() };
+    let flags = DispatchFlags {
+        editable,
+        terminal,
+        file_editor: tx.focus_within(crate::environment_ui::FILE_EDITOR_KEY),
+        modal: s.modal_open(),
+        repeat: dom.repeat,
+        ..DispatchFlags::default()
+    };
     let platform = KeyboardPlatform::from_host(s.env.platform);
     let resolved = resolve_command_for_key_event(&dom.event, s.bindings(), &flags, platform)
         .or_else(|| {
@@ -524,8 +551,14 @@ pub fn dispatch_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     let terminal = tx.focus_within(crate::terminal::TERMINAL_DRAWER_KEY);
-    let flags =
-        DispatchFlags { editable, terminal, modal: s.modal_open(), repeat: dom.repeat, ..DispatchFlags::default() };
+    let flags = DispatchFlags {
+        editable,
+        terminal,
+        file_editor: tx.focus_within(crate::environment_ui::FILE_EDITOR_KEY),
+        modal: s.modal_open(),
+        repeat: dom.repeat,
+        ..DispatchFlags::default()
+    };
     let platform = KeyboardPlatform::from_host(s.env.platform);
     match resolve_command_for_key_event(&dom.event, s.bindings(), &flags, platform) {
         Some(CommandId::AssistantOpen) => {
