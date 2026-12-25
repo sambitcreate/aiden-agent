@@ -44,6 +44,10 @@ use crate::plans::domain::{
 use crate::plans::model::without_bot_handoff_controls;
 use crate::types::{BotCreateInput, BotDefinition, BotUpdateInput};
 
+mod vision_model;
+use vision_model::resolve_vision_model_binding;
+pub use vision_model::vision_model_choice;
+
 /// Drift refusal message for folder grants (`BOT_FOLDER_GRANT_DRIFT_MESSAGE`).
 pub const BOT_FOLDER_GRANT_DRIFT_MESSAGE: &str =
     "Some of this Bot's access changed since you last saved it. Review it in the Bot's settings first.";
@@ -288,13 +292,6 @@ pub struct AppBotAccessUpdate {
     /// takes it away.
     #[serde(skip)]
     pub vision_model: Option<Option<(String, String)>>,
-}
-
-/// The `visionModel` of a `BotAccessUpdate` in JSON. One without names binds to no model.
-pub fn vision_model_choice(update: &Value) -> Option<Option<(String, String)>> {
-    let chosen = update.get("visionModel")?;
-    let name = |key: &str| chosen.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-    Some((!chosen.is_null()).then(|| (name("providerId"), name("modelId"))))
 }
 
 /// Chat access update command (`BotChatAccessUpdate`).
@@ -3359,29 +3356,6 @@ fn resolve_provider_model_binding(
         catalog_revision: &access.catalog_revision,
         snapshot: full_snapshot,
         require_images: None,
-    })
-    .map(Some)
-    .map_err(map_capability_error)
-}
-
-fn resolve_vision_model_binding(
-    access: &AppBotAccessUpdate,
-    snapshot: Option<&BotCapabilityCatalogSnapshot>,
-) -> Result<Option<BoundBotProviderModel>, BotApplicationError> {
-    let Some(Some((provider_id, model_id))) = &access.vision_model else {
-        return Ok(None);
-    };
-    let Some(full_snapshot) = snapshot else {
-        return Err(BotApplicationError::CapabilityUnavailable(
-            "Bot capability catalog snapshot is required to bind a companion vision model.".into(),
-        ));
-    };
-    bind_bot_provider_model(&BindBotProviderModelInput {
-        provider_id,
-        model_id,
-        catalog_revision: &access.catalog_revision,
-        snapshot: full_snapshot,
-        require_images: Some(true),
     })
     .map(Some)
     .map_err(map_capability_error)

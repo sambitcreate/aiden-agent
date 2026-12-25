@@ -113,8 +113,8 @@ async fn a_bot_whose_saved_access_cannot_be_trusted_does_nothing() {
     host.close().await;
 }
 
-/// ts: MCP Bot credential signatures ignore token refreshes and display fields but follow sign-in; here
-/// through the Bot whose access holds the connection (`inspectMcpScopes`, packages/cli/src/bots.ts:380-388)
+/// The signature of `inspectMcpScopes` (packages/cli/src/bots.ts:380-388), through the Bot whose access
+/// holds the connection.
 #[tokio::test(flavor = "multi_thread")]
 async fn another_account_behind_a_connection_needs_the_person_again() {
     let tmp = temp_dir();
@@ -160,8 +160,7 @@ async fn another_account_behind_a_connection_needs_the_person_again() {
     host.close().await;
 }
 
-/// ts: Bots retain one-shot notice, exact Custom tools, revocation and independent rollback anchors
-/// (`watch(agentDir)`, packages/cli/src/bots.ts:433-451)
+/// `watch(agentDir)` (packages/cli/src/bots.ts:433-451).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_changed_connection_ends_the_turn_that_stands_on_it() {
     let tmp = temp_dir();

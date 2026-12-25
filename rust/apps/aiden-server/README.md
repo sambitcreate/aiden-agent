@@ -108,6 +108,26 @@ waits for Resume, and a message sent again under the same request id is not answ
 conversation is damaged, the Bot starts without it, `serve.log` says so, and the import is tried again
 the next time the Bot is opened.
 
+What a Bot may use is saved in the npm CLI's capability store: `bot-service/`, with
+`authority/bot-anchor.json` and `authority/bot-bootstrap.json`. A store that can't be read, or whose
+anchor doesn't match, turns every Bot off. It is never replaced by an empty one. No Bot runs before the
+full-access notice is answered: `aiden bots notice` prints its version, and `aiden bots acknowledge` takes
+exactly `{"version":"<that version>","decision":"continue_full","confirmedForeground":true}`.
+`"customize_first"` allows only Bots whose access was chosen.
+
+Earlier versions of this server kept grants in `authority/bot-grants.json`, the notice in
+`authority/bot-notice.json` and extra limits in `bot-meta.json`. These aren't brought over. The notice has
+to be answered again, and a Bot that had limits there refuses to work until its access is saved again.
+
+Each turn and each tool call asks for the Bot's access anew. A changed grant, connection, sign-in,
+provider or approved folder ends the work that stood on the old one. Paired phones can change a Bot's
+photo, delete a Bot, and read its inbox and live state. A repeated request gets its first answer, also
+after a restart.
+
+Pictures are read with `inspect_image` and helpers are started with `subagent`. Helpers only read, share
+one hour per message, and keep their history in `bot-subagent-history/<hash of the chat>/`.
+`AIDEN_SUBAGENTS_ENABLED=0` turns them off.
+
 ## Routes
 
 v0.1 wired `GET /health`, `POST /pairing/manual-bootstrap`, `POST /pairing/exchange`, `GET /server`,

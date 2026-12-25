@@ -81,7 +81,6 @@ pub trait SupervisorHealthMetricsSink: Send + Sync {
 pub struct SupervisorStopHookEvent {
     pub event: String,
     pub agent_id: String,
-    /// The helper's kind of work (`agent_type`).
     pub role: SubagentRole,
     pub label: String,
     pub status: String,
