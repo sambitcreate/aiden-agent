@@ -2,6 +2,7 @@
 //! `aiden-feature-voice` Rune views to `App` settings, composer draft,
 //! dictation history store, and on-device speech model manager.
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_feature_settings::Look;
 use aiden_feature_settings::save_banner::{SaveOptions, SettingsSaveState, save_banner, save_banner_over, save_patch};
 use aiden_feature_voice::composer_dictation::ComposerDictationState;
@@ -713,7 +714,7 @@ fn play_recording_with_player(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn()
+        .spawn_locked()
     {
         Ok(child) => Ok(crate::dictation::HistoryPlayback { id: id.to_owned(), child, path }),
         Err(_) => {
@@ -1209,7 +1210,7 @@ mod gemini_key_guard_tests {
         };
         crate::menu::save_keybinding_override(&mut app, bind).unwrap();
         let stalled = dir.path().join("stalled-portal.sh");
-        std::fs::write(&stalled, "#!/bin/sh\nwhile :; do sleep 0.05; done\n").unwrap();
+        std::fs::write(&stalled, "#!/bin/sh\nwhile [ -e \"$0\" ]; do sleep 0.05; done\n").unwrap();
         std::fs::set_permissions(&stalled, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let portal = crate::dictation_linux::LinuxPortalHost::with_platform_override(true, true, Some(stalled));

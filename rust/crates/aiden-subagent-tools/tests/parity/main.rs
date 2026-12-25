@@ -9,6 +9,7 @@ mod forked_context_pruned_retry;
 mod lsp_prepass_core;
 mod lsp_prepass_io;
 mod mcp_remote_transport;
+mod retry_permission_limit;
 mod subagent_acceptance_gate;
 mod subagent_child_harness_compat;
 mod subagent_child_watchdog;

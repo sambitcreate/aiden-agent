@@ -174,7 +174,7 @@ pub async fn run_bounded_process(
     let has_stdin = options.stdin.is_some() || stdin_file.is_some();
     cmd.stdin(if has_stdin { Stdio::piped() } else { Stdio::null() });
 
-    let mut child = cmd.spawn().map_err(|err| {
+    let mut child = aiden_core::spawn_lock::with_spawn_lock(|| cmd.spawn()).map_err(|err| {
         let msg = if err.kind() == std::io::ErrorKind::NotFound {
             format!("{command} is missing.")
         } else {
@@ -305,7 +305,7 @@ mod tests {
         let ready = dir.path().join("ready");
         let cleaned = dir.path().join("cleaned");
         let script = format!(
-            "trap 'echo done > {}; exit 0' TERM; echo > {}; while :; do /bin/sleep 0.05; done",
+            "trap 'echo done > {0}; exit 0' TERM; echo > {1}; while [ -e {1} ]; do /bin/sleep 0.05; done",
             cleaned.display(),
             ready.display()
         );

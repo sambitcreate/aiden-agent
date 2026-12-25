@@ -159,11 +159,7 @@ fn act(app: &mut App, action: BotOverviewAction) {
         BotOverviewAction::ToggleRoutine { id, enabled } => {
             ui::handle_bot_routines_action(app, BotRoutinesAction::ToggleEnabled { id, enabled });
         }
-        BotOverviewAction::CancelWakeUp(id) => {
-            if let Some(bot_id) = app.bots_ui.active_bot_id.clone() {
-                app.services.bots.cancel_wake_up_async(&bot_id, id);
-            }
-        }
+        BotOverviewAction::CancelWakeUp(id) => ui::cancel_wake_up(app, id),
         BotOverviewAction::OpenComputer => super::open(app, "computer"),
         BotOverviewAction::OpenBrowser => super::open(app, "browser"),
         BotOverviewAction::OpenMemory => super::open(app, "memory"),

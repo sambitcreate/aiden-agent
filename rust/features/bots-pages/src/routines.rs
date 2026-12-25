@@ -1,6 +1,7 @@
 //! Bot scheduled routines list & editor (`renderer/main/bots/bot-routines.tsx`).
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
@@ -48,8 +49,30 @@ pub struct BotScheduledRoutine {
 impl BotScheduledRoutine {
     /// `routineHasError`: its last run failed, so "Fix with Aiden" is offered.
     pub fn has_error(&self) -> bool {
-        self.last_error.as_ref().is_some_and(|error| !error.is_empty()) || self.last_result.as_deref() == Some("error")
+        has_error(self.last_error.as_deref(), self.last_result.as_deref())
     }
+}
+
+pub(crate) fn has_error(last_error: Option<&str>, last_result: Option<&str>) -> bool {
+    last_error.is_some_and(|error| !error.is_empty()) || last_result == Some("error")
+}
+
+/// "Fix with Aiden" on a failed routine or wake-up.
+pub(crate) fn fix_button<S: 'static>(
+    id: &str,
+    name: &str,
+    fixing: bool,
+    on_fix: crate::ActionCallback<S, String>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let routine = id.to_owned();
+    Button::new(format!("routine-fix-{id}"), "Fix with Aiden")
+        .aria_label(format!("Fix {name} with Aiden"))
+        .size(Size::Small)
+        .disabled(fixing)
+        .on_press(move |s: &mut S, _tx| on_fix(s, routine.clone()))
+        .build(p, t)
 }
 
 /// Actions emitted by `BotRoutines`.
@@ -71,11 +94,13 @@ pub enum BotRoutinesAction {
 }
 
 /// Renders `BotRoutines` with real Rune text inputs for the editor and a Model button per routine.
-/// `fixing` holds the routines whose fix request is being sent.
+/// `fixing` holds the routines whose fix request is being sent. `more_below` says that wake-ups are
+/// listed under this view, so an empty list here is not the Bot's first routine.
 #[allow(clippy::too_many_arguments, reason = "view function mirrors component props")]
 pub fn bot_routines_view_with_edits<S: 'static>(
     bot_name: &str,
     routines: Option<&[BotScheduledRoutine]>,
+    more_below: bool,
     load_error: bool,
     fixing: &HashSet<String>,
     editor: Option<&RoutineEditorDraft>,
@@ -119,7 +144,7 @@ pub fn bot_routines_view_with_edits<S: 'static>(
     );
 
     if let Some(list_data) = routines {
-        if list_data.is_empty() {
+        if list_data.is_empty() && !more_below {
             let cb_ci = on_action.clone();
             root = root.child(
                 Button::new("bot-routines-try-checkin", "Try a daily check-in · Every day at 9:00 AM")
@@ -128,7 +153,7 @@ pub fn bot_routines_view_with_edits<S: 'static>(
                     .on_press(move |s: &mut S, _tx| cb_ci(s, BotRoutinesAction::OpenDailyCheckIn))
                     .build(p, t),
             );
-        } else {
+        } else if !list_data.is_empty() {
             let mut list = col().key("bot-routines-list").role("list").label("Routines").gap(6.0);
             for r in list_data {
                 let id_edit = r.id.clone();
@@ -163,13 +188,9 @@ pub fn bot_routines_view_with_edits<S: 'static>(
                     item_col = item_col.child(error.truncate().min_w(0.0));
                 }
                 let fix = r.has_error().then(|| {
-                    let (id, cb) = (r.id.clone(), on_action.clone());
-                    Button::new(format!("routine-fix-{}", r.id), "Fix with Aiden")
-                        .aria_label(format!("Fix {} with Aiden", r.name))
-                        .size(Size::Small)
-                        .disabled(fixing.contains(&r.id))
-                        .on_press(move |s: &mut S, _tx| cb(s, BotRoutinesAction::FixWithAiden(id.clone())))
-                        .build(p, t)
+                    let cb = on_action.clone();
+                    let on_fix = Rc::new(move |s: &mut S, id: String| cb(s, BotRoutinesAction::FixWithAiden(id)));
+                    fix_button(&r.id, &r.name, fixing.contains(&r.id), on_fix, p, t)
                 });
                 list = list.child(
                     row()

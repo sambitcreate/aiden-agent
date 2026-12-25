@@ -22,6 +22,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::{Clock, EnvSnapshot, Platform, SystemClock};
 use aiden_devices::client::ax::AxNode;
 use aiden_devices::client::{
@@ -525,7 +526,7 @@ impl DeviceRecorderDeps for DesktopRecorderDeps {
             cmd.env_clear().envs(env);
         }
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        let child = cmd.spawn().map_err(|e| e.to_string())?;
+        let child = cmd.spawn_locked().map_err(|e| e.to_string())?;
         Ok(Box::new(DesktopRecorderChild { child: Mutex::new(Some(child)), exited: Mutex::new(None) }))
     }
 

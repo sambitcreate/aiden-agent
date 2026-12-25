@@ -216,7 +216,7 @@ pub(super) fn start_chosen_computer(app: &mut App) {
 }
 
 /// Reads what the view on screen shows.
-fn load(app: &mut App) {
+pub(super) fn load(app: &mut App) {
     let Some(bot_id) = app.bots_ui.active_bot_id.clone() else { return };
     let id = shown_view(app).to_owned();
     if id == "settings" {

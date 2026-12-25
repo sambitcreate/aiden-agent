@@ -660,7 +660,7 @@
       "commit": "bc5766395",
       "sha256": "d3d588b3958daffc1cefa112fb13796c4591d49907a2c85d346fffd094b5a62d"
     },
-    "reason": "Gate-sub-i 2026-12-14: 19/19 cases 1:1 with full TS assertions (no condensed tests). foreground_persistence.rs ports TS prepareRun/prepareAuthority: TS validation order and error strings, resolveSubagentCapabilitiesV2 (requested/root/parent/role/rollout/userGrant/workspace permission/per-call egress), safe grant-/tree- ids, real provider/model fingerprints (scheduledProviderFingerprint / modelFingerprint over the resolved runtime), depth-2 minting only from an exact live parent (live, depth 1, foreground, delegation, unexpired, same workspace revision, no widening), TS budgets and expiry (escalation pause headroom), revocation on stop/complete/abort, shared approval ledger cancelRun, network budget, implementer shell grant. The desktop reaches it: every foreground grant (supervisor batches, nested batches, workflow stages) is minted by one per-generation ForegroundSubagentPersistenceV2 (subagent_supervisor_bridge.rs mint_authority, subagent_workflow_bridge.rs prepare_run); child tools and the outbound broker check the live grant through it; subagent_tools.rs build_child_authority (placeholder fingerprints) deleted; background launches mint the TS background authority with real fingerprints. Approval brokers are still constructed in the bridge, on the persistence ledger and grants. e2e subagent_nested_delegation asserts persisted grants carry real sha256 fingerprints and the depth-2 parent/tree binding (placeholder-fingerprint mutation caught); e2e subagent 31/31."
+    "reason": "Gate-sub-i 2026-12-14: 19/19 cases 1:1 with full TS assertions (no condensed tests). foreground_persistence.rs ports TS prepareRun/prepareAuthority: TS validation order and error strings, resolveSubagentCapabilitiesV2 (requested/root/parent/role/rollout/userGrant/workspace permission/per-call egress), safe grant-/tree- ids, real provider/model fingerprints (scheduledProviderFingerprint / modelFingerprint over the resolved runtime), depth-2 minting only from an exact live parent (live, depth 1, foreground, delegation, unexpired, same workspace revision, no widening), TS budgets and expiry (escalation pause headroom), revocation on stop/complete/abort, shared approval ledger cancelRun, network budget, implementer shell grant. The desktop reaches it: every foreground grant (supervisor batches, nested batches, workflow stages) is minted by one per-generation ForegroundSubagentPersistenceV2 (subagent_supervisor_bridge.rs mint_authority, subagent_workflow_bridge.rs prepare_run and subagents_ui/stage_runs.rs); child tools and the outbound broker check the live grant through it; subagent_tools.rs build_child_authority (placeholder fingerprints) deleted; background launches mint the TS background authority with real fingerprints. Approval brokers are still constructed in the bridge, on the persistence ledger and grants. e2e subagent_nested_delegation asserts persisted grants carry real sha256 fingerprints and the depth-2 parent/tree binding (placeholder-fingerprint mutation caught); e2e subagent 31/31. A2-HELPER-PERMISSIONS 2026-12-25: only implementers get a run grant, a started chat's lower limit reaches helpers, stages and re-runs, and a saved run's task is the row's preview; proved through the app by tests/e2e/helper_permissions."
   },
   {
     "ts": "main/services/subagents/subagent-health-metrics-core.test.ts",
@@ -724,7 +724,7 @@
       "commit": "bc5766395",
       "sha256": "85d33ac0a0c20773a0c24df20987db0f9311d699477fd4f6b6a97b81018114d7"
     },
-    "reason": "Gate-sub-e 2026-12-14: 36/36 cases faithful. Owner decision recorded in plan 8.6 (v0.4 deviations, Helper inference runs in-process): the Rust app runs helper model calls in-process by design. The real path now uses the ported core: aiden-desktop subagent_inference::stream_helper_call routes every helper call (PiChildSession in the supervisor bridge, the Watchdog caller, and the subagent panel run_one_child) through InferenceProcessStreamOwner (request shaping via toSubagentInferenceWireMessage, outbound/IPC byte budgets, ready/terminal acks, sequence checks, stream reconstruction, cancellation, stop escalation) talking to aiden_subagents::inference_in_process::InProcessInferenceWorker, which speaks the worker protocol over an in-memory channel. Worker unit tests (5) in inference_in_process.rs; subagent e2e 23/23 green through the new path."
+    "reason": "Gate-sub-e 2026-12-14: 36/36 cases faithful. Owner decision recorded in plan 8.6 (v0.4 deviations, Helper inference runs in-process): the Rust app runs helper model calls in-process by design. The real path now uses the ported core: aiden-desktop subagent_inference::stream_helper_call routes every helper call (PiChildSession in the supervisor bridge, workflow stages included, and the Watchdog caller) through InferenceProcessStreamOwner (request shaping via toSubagentInferenceWireMessage, outbound/IPC byte budgets, ready/terminal acks, sequence checks, stream reconstruction, cancellation, stop escalation) talking to aiden_subagents::inference_in_process::InProcessInferenceWorker, which speaks the worker protocol over an in-memory channel. Worker unit tests (5) in inference_in_process.rs; subagent e2e 23/23 green through the new path."
   },
   {
     "ts": "main/services/subagents/subagent-mcp-bounded-fetch.test.ts",
@@ -818,7 +818,7 @@
       "commit": "bc5766395",
       "sha256": "bc7f7dd2901e99a010d2b53dd24fc0ac7e0fa6808757ff2c44d8c401402e5c31"
     },
-    "reason": "O-subtools3 2026-12-12: rewritten 1:1 with the TS harness (same binding/authority/clock/ids, per-session inspect/redact/dispatch hooks, journal failing at the named transition); like TS the broker cases use the test-local remote host/journal and the last case drives production create_subagent_mcp_mutation_host. Fixed production double cancel_effect_before_dispatch on explicit before_tool_call blocks. Broker reached by apps/aiden-desktop/src/subagent_supervisor_bridge.rs + subagent_tools.rs."
+    "reason": "O-subtools3 2026-12-12: rewritten 1:1 with the TS harness (same binding/authority/clock/ids, per-session inspect/redact/dispatch hooks, journal failing at the named transition); like TS the broker cases use the test-local remote host/journal and the last case drives production create_subagent_mcp_mutation_host. Fixed production double cancel_effect_before_dispatch on explicit before_tool_call blocks. Broker reached by apps/aiden-desktop/src/subagent_supervisor_bridge.rs + subagent_tools.rs. A2-HELPER-PERMISSIONS 2026-12-25: findPriorUnknownEffect reads the V2 store, the card shows the arguments, and only a sent call spends the network budget (tests/e2e/helper_permissions/connector_cards.rs). A2-HELPER-PERMISSIONS 2026-12-25 (decision 114a): an answer without `isError` is a success, not \"unknown\" as in subagent-mcp-mutation.test.ts:393; an_answer_without_is_error_is_a_finished_success."
   },
   {
     "ts": "main/services/subagents/subagent-mcp-read.test.ts",
@@ -833,7 +833,8 @@
     "portedAgainst": {
       "commit": "bc5766395",
       "sha256": "5d841a48dcc1b775819b850290c83463302210209ffebbea80e04680d3ea341e"
-    }
+    },
+    "reason": "A2-HELPER-PERMISSIONS 2026-12-25: the desktop passes assertRetryAuthority, so a repeat after a refusal is sent only while the grant holds (subagent_tools/child_mcp_read.rs)."
   },
   {
     "ts": "main/services/subagents/subagent-memory-refinements.test.ts",
@@ -1405,7 +1406,8 @@
     "portedAgainst": {
       "commit": "bc5766395",
       "sha256": "fdb86a394df7f2f02468dd7528d6a25d8ae4452f2e262fec82232e0a2fa49e5d"
-    }
+    },
+    "reason": "A2-HELPER-PERMISSIONS 2026-12-25: a workflow stage starts the project's language server only under main's whole condition (aiden-subagents child_runtime/lsp_prepass.rs; tests/e2e/helper_permissions/workflow_stages.rs)."
   },
   {
     "ts": "main/services/subagents/watchdog/lsp-prepass-io.test.ts",

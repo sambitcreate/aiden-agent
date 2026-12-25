@@ -354,11 +354,11 @@ pub fn paste_transcript<D: PasteDeps>(text: &str, deps: &mut D) -> PasteDelivery
 /// Returns an error on spawn failure or non-zero exit.
 #[cfg(target_os = "macos")]
 pub fn run_jxa(script: &str) -> Result<String, String> {
-    let out = std::process::Command::new("/usr/bin/osascript")
-        .args(["-l", "JavaScript", "-e", script])
-        .output()
+    let mut osascript = std::process::Command::new("/usr/bin/osascript");
+    osascript.args(["-l", "JavaScript", "-e", script]);
+    let out = aiden_core::bounded_output(&mut osascript, std::time::Duration::from_secs(2), 1024 * 1024)
         .map_err(|e| e.to_string())?;
-    if !out.status.success() {
+    if !out.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())

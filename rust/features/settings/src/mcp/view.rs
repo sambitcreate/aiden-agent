@@ -11,8 +11,7 @@ use aiden_mcp::dependents::McpServerDependents;
 use aiden_mcp::handlers::McpPresetStateRecord;
 use aiden_mcp::preset_state::{
     McpCardStatus, McpCardStatusColor, McpLiveStatusView, McpPresetStateView, mcp_connection_changed,
-    mcp_dependents_summary, mcp_preset_credential_ready, mcp_server_draft_for_editor, mcp_server_editor_kind,
-    mcp_server_tile_status,
+    mcp_preset_credential_ready, mcp_server_draft_for_editor, mcp_server_editor_kind, mcp_server_tile_status,
 };
 use aiden_mcp::server::{McpServer, McpTransport};
 use aiden_mcp::status_events::McpLiveStatus;
@@ -32,12 +31,12 @@ use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 
 use crate::mcp::detail;
-use crate::mcp::probe::{save_preset, test_editor, test_preset};
+use crate::mcp::probe::{check_mac_app, save_preset, test_editor, test_preset};
 use crate::mcp::{
     McpAuthorizeResult, McpDisableState, McpEditorState, McpHostCall, McpPendingLaunchApproval,
     McpProviderAuthHandlers, McpRemoveState, McpSaveOptions, McpSecretFieldDraft, PresetHostingMode, PresetSetupState,
-    mcp_oauth_metadata_field, mcp_oauth_metadata_field_error, mcp_preset_icon, mcp_provider_auth_fields,
-    mcp_shareable_providers, new_secret_value, provider_connection,
+    dependents_who_use, mcp_oauth_metadata_field, mcp_oauth_metadata_field_error, mcp_preset_icon,
+    mcp_provider_auth_fields, mcp_shareable_providers, new_secret_value, provider_connection,
 };
 use crate::widgets::{field, info_hint};
 use crate::{Look, SettingsHost};
@@ -129,11 +128,7 @@ pub(crate) fn badge_color(color: McpCardStatusColor) -> BadgeColor {
 }
 
 fn dependents_note_text(dependents: &McpServerDependents, consequence: &str) -> Option<String> {
-    let schedules: Vec<String> = dependents.schedules.iter().map(|s| s.name.clone()).collect();
-    let bots: Vec<String> = dependents.bots.iter().map(|b| b.name.clone()).collect();
-    let summary = mcp_dependents_summary(&schedules, &bots)?;
-    let verb = if schedules.len() + bots.len() == 1 { "uses" } else { "use" };
-    Some(format!("{summary} {verb} this connector. {consequence}"))
+    dependents_who_use(dependents).map(|who| format!("{who} this connector. {consequence}"))
 }
 
 fn search_access<H: SettingsHost>(host: &mut H) -> &mut TextEdit {
@@ -192,7 +187,8 @@ fn open_custom_editor(host: &mut dyn SettingsHost, server: McpServer, is_new: bo
     } else {
         None
     };
-    let mut state = McpEditorState::open_for(server, is_new, oauth_status);
+    let dependents = if is_new { McpServerDependents::default() } else { host.mcp_dependents(&server.id) };
+    let mut state = McpEditorState { dependents, ..McpEditorState::open_for(server, is_new, oauth_status) };
     let ui = host.settings_ui_mut();
     state.dialog.open(&mut ui.layers, None);
     ui.mcp.editing = Some(state);
@@ -213,12 +209,14 @@ pub fn open_preset_setup(
 /// Opens the catalog preset setup dialog without requiring a view [`Tx`] (used by Bot connect
 /// cards and paired-device connection requests outside Settings).
 pub fn open_preset_setup_for(host: &mut dyn SettingsHost, state: McpPresetStateRecord, existing: Option<McpServer>) {
-    let mac_app =
-        if state.preset.transport() == "stdio" { Some(host.mcp_mac_app_status(&state.preset.id)) } else { None };
-    let mut setup = PresetSetupState::open_for(state, existing, mac_app);
+    let is_mac_app = state.preset.transport() == "stdio";
+    let mut setup = PresetSetupState::open_for(state, existing);
     let ui = host.settings_ui_mut();
     setup.dialog.open(&mut ui.layers, None);
     ui.mcp.setup = Some(setup);
+    if is_mac_app {
+        check_mac_app(host, false);
+    }
 }
 
 /// Modal dialogs opened by the Connectors settings page, mounted at the Settings shell root so
@@ -273,10 +271,11 @@ pub(crate) fn open_server_editor(
 }
 
 pub(crate) fn open_remove_dialog(host: &mut dyn SettingsHost, server: McpServer) {
+    let dependents = host.mcp_dependents(&server.id);
     let ui = host.settings_ui_mut();
     let mut dialog_state = aiden_ui::components::overlay::DialogState::default();
     dialog_state.open(&mut ui.layers, None);
-    ui.mcp.removing = Some(McpRemoveState { server, dialog: dialog_state, busy: false, error: None });
+    ui.mcp.removing = Some(McpRemoveState { server, dependents, dialog: dialog_state, busy: false, error: None });
 }
 
 pub(crate) fn toggle_server(host: &mut dyn SettingsHost, server: McpServer, enabled: bool, confirmed: bool) {
@@ -286,9 +285,7 @@ pub(crate) fn toggle_server(host: &mut dyn SettingsHost, server: McpServer, enab
     }
     if !enabled && !confirmed {
         let dependents = host.mcp_dependents(&server.id);
-        let schedules: Vec<String> = dependents.schedules.iter().map(|s| s.name.clone()).collect();
-        let bots: Vec<String> = dependents.bots.iter().map(|b| b.name.clone()).collect();
-        if mcp_dependents_summary(&schedules, &bots).is_some() {
+        if dependents_who_use(&dependents).is_some() {
             let ui = host.settings_ui_mut();
             let mut dialog_state = aiden_ui::components::overlay::DialogState::default();
             dialog_state.open(&mut ui.layers, None);
@@ -888,27 +885,20 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
     let mut body = col().w_full().gap(12.0);
 
     // Dependents warning when editing an existing server's connection.
-    if !editor.is_new && mcp_connection_changed(&editor.original, &draft) {
-        let deps = host.mcp_dependents(&editor.original.id);
-        let schedules: Vec<String> = deps.schedules.iter().map(|s| s.name.clone()).collect();
-        let bots: Vec<String> = deps.bots.iter().map(|b| b.name.clone()).collect();
-        if let Some(summary) = mcp_dependents_summary(&schedules, &bots) {
-            let verb = if schedules.len() + bots.len() == 1 { "uses" } else { "use" };
-            body = body.child(
-                el().w_full()
-                    .padding(12.0)
-                    .radius(RADII.card)
-                    .fill(p.status(Tone::Warning).surface)
-                    .child(
-                        text(format!(
-                            "{summary} {verb} this server. Changing how Aiden connects to it asks for their approval again after you save."
-                        ))
-                        .font(t.small)
-                        .color(p.status(Tone::Warning).ink)
-                        .wrap(),
-                    ),
-            );
-        }
+    if !editor.is_new
+        && mcp_connection_changed(&editor.original, &draft)
+        && let Some(who) = dependents_who_use(&editor.dependents)
+    {
+        body = body.child(
+            el().w_full().padding(12.0).radius(RADII.card).fill(p.status(Tone::Warning).surface).child(
+                text(format!(
+                    "{who} this server. Changing how Aiden connects to it asks for their approval again after you save."
+                ))
+                .font(t.small)
+                .color(p.status(Tone::Warning).ink)
+                .wrap(),
+            ),
+        );
     }
 
     // Name, Description, Connection transport selector.
@@ -2060,51 +2050,38 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
 
     if is_mac_app {
         let mac = setup.mac_app.clone().unwrap_or_default();
-        let preset_id = preset.id.clone();
+        let checking = setup.mac_app_check.is_some();
         let app_name = preset.name.clone();
+        let found = match &setup.mac_app {
+            None => format!("Looking for {app_name}…"),
+            Some(_) if mac.installed => "Installed".to_owned(),
+            Some(_) => "Not installed".to_owned(),
+        };
         body = body
             .child(
                 row()
                     .gap(8.0)
                     .items_center()
-                    .child(
-                        text(if mac.installed { "Installed" } else { "Not installed" })
-                            .font(t.small_strong)
-                            .color(p.text),
-                    )
+                    .child(text(found).font(t.small_strong).color(p.text))
                     .child(text(if mac.open { "Open" } else { "Closed" }).font(t.small).color(p.text2)),
             )
             .child(
                 row()
                     .gap(8.0)
                     .child(
-                        Button::new("mcp-mac-check-again", "Check again")
+                        Button::new("mcp-mac-check-again", if checking { "Checking…" } else { "Check again" })
                             .variant(Variant::Filled)
                             .size(Size::Small)
-                            .on_press({
-                                let pid = preset_id.clone();
-                                move |h: &mut H, _tx| {
-                                    let refreshed = h.mcp_mac_app_status(&pid);
-                                    if let Some(st) = h.settings_ui_mut().mcp.setup.as_mut() {
-                                        st.mac_app = Some(refreshed);
-                                    }
-                                }
-                            })
+                            .disabled(checking)
+                            .on_press(|h: &mut H, _tx| check_mac_app(h, false))
                             .build(p, t),
                     )
                     .child(
                         Button::new("mcp-mac-open-app", format!("Open {app_name}"))
                             .variant(Variant::Filled)
                             .size(Size::Small)
-                            .disabled(!mac.installed)
-                            .on_press(move |h: &mut H, _tx| {
-                                if h.mcp_open_mac_app(&preset_id).is_ok() {
-                                    let refreshed = h.mcp_mac_app_status(&preset_id);
-                                    if let Some(st) = h.settings_ui_mut().mcp.setup.as_mut() {
-                                        st.mac_app = Some(refreshed);
-                                    }
-                                }
-                            })
+                            .disabled(!mac.installed || checking)
+                            .on_press(|h: &mut H, _tx| check_mac_app(h, true))
                             .build(p, t),
                     ),
             );
@@ -2637,13 +2614,12 @@ pub(super) fn close_preset_setup(host: &mut dyn SettingsHost) {
 fn remove_dialog<H: SettingsHost + 'static>(host: &H, removing: &McpRemoveState, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let name = if removing.server.name.is_empty() { "Untitled connector" } else { &removing.server.name };
-    let deps = host.mcp_dependents(&removing.server.id);
     let mut body = col()
         .w_full()
         .gap(8.0)
         .child(text(format!("“{name}” will be disconnected and removed.")).font(t.small).color(p.text2).wrap());
     if let Some(note) =
-        dependents_note_text(&deps, "They will stop running with it until you choose another connector.")
+        dependents_note_text(&removing.dependents, "They will stop running with it until you choose another connector.")
     {
         body = body.child(el().role("note").child(text(note).font(t.small).color(p.text2).wrap()));
     }

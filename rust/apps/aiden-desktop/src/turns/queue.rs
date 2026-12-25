@@ -26,6 +26,7 @@ use aiden_feature_composer::ComposerHost as _;
 use aiden_generation_core::contracts::RunInputMode;
 use aiden_kernel::AppFeedback;
 use aiden_protocol::Attachment;
+use aiden_shell_core::route::Route;
 use aiden_slash::catalog::{SkillInvocationV1, parse_skill_invocation_v1};
 use aiden_slash::core::SelectedSkillInvocation;
 
@@ -49,6 +50,8 @@ pub struct QueueState {
     paused_chats: BTreeSet<String>,
     /// The open chat whose composer is mounted.
     open_chat: String,
+    /// The chat whose queued-message editor is open.
+    editing: Option<String>,
     /// Steers waiting out a run's start (`admitRunInputOnceStarted`), retried from
     /// [`tick_steer`] so the UI thread never sleeps.
     pending_steers: Vec<PendingSteer>,
@@ -325,12 +328,28 @@ pub fn remove(app: &mut App, id: &str) {
 
 /// Opens the queued-message editor (`queue.edit`): `false` refuses while a row is sending.
 pub fn begin_edit(app: &mut App, chat_id: &str, id: &str) -> bool {
-    app.queue.queue(chat_id).edit(id)
+    let open = app.queue.queue(chat_id).edit(id);
+    if open {
+        app.queue.editing = Some(chat_id.to_owned());
+    }
+    open
 }
 
 /// Closes the editor without saving (`queue.closeEditor`).
 pub fn end_edit(app: &mut App, chat_id: &str) {
     app.queue.queue(chat_id).close_editor();
+    app.queue.editing = None;
+}
+
+/// Closes the editor when its chat is left (queued-messages.tsx:40), or its queue would wait for a
+/// save that can no longer happen.
+pub fn follow_route(app: &mut App) {
+    let shown = crate::remote_chat::active(app) || matches!(app.route(), Route::Home | Route::Chat { .. });
+    let shown = shown.then(|| crate::remote_chat::queue::composer_queue_id(app));
+    let Some(left) = app.queue.editing.clone().filter(|chat| shown.as_ref() != Some(chat)) else { return };
+    end_edit(app, &left);
+    app.composer.queued_editing_id = None;
+    app.composer.queued_edit_focused = false;
 }
 
 /// Replaces a queued row's text (`queue.update`).
@@ -385,6 +404,14 @@ pub fn resume(app: &mut App, chat_id: &str) {
     app.queue.queue(chat_id).resume();
     app.queue.refresh_paused(chat_id);
     app.sync();
+}
+
+/// A new reply resumes a queue that holds nothing (`handleSend` in `chat-pane.tsx`): Stop pauses it
+/// even then, and what is queued next would wait for a Resume nobody offered.
+pub(crate) fn resume_empty(app: &mut App, chat_id: &str) {
+    if queued_count(app, chat_id) == 0 && paused(app, chat_id) {
+        resume(app, chat_id);
+    }
 }
 
 /// Stop pauses this chat's queued follow-ups instead of erasing them (`onStop` in
@@ -447,11 +474,6 @@ pub fn tick(app: &mut App) -> bool {
         }
     }
     app.queue.observed_live = live.clone();
-    // `composer.tsx`: the per-reply busy mode choice resets once generation settles.
-    if !app.open_chat_busy() && app.turns.busy_mode != aiden_composer_core::submission::BusySendMode::Queue {
-        app.turns.busy_mode = aiden_composer_core::submission::BusySendMode::Queue;
-        changed = true;
-    }
     if app.services.background.is_some() {
         // `deliverQueuedMessage`'s `isCurrent`: only the open chat delivers its queue ("Open this
         // chat to continue its queue."), and only once the chat's admission lease and background

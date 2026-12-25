@@ -1,9 +1,12 @@
 //! A Bot chat end to end through the real runtime: nothing here injects a snapshot.
 
+mod composer;
 mod hooks;
 mod keyring;
 mod outside_content;
 mod peer_open_work;
+mod self_readout;
+mod settings_links;
 mod unknown_cost;
 
 pub(crate) use outside_content::saved_inputs;

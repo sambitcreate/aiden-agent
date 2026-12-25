@@ -47,6 +47,33 @@ fn the_other_app_tools_say_what_the_person_is_agreeing_to() {
         ),
         ("aiden_manage_chats", json!({"action": "create"}), "Create new chat in current workspace"),
         (
+            "terminal_panel",
+            json!({"action": "open"}),
+            "Open a new interactive shell session in the workspace terminal panel",
+        ),
+        ("terminal_panel", json!({"action": "read"}), "Read output from workspace terminal"),
+        (
+            "terminal_panel",
+            json!({"action": "close", "sessionId": "3"}),
+            "Close workspace terminal (3) and stop what runs in it",
+        ),
+        (
+            "terminal_panel",
+            json!({"action": "send", "sessionId": "3", "input": "rm -rf \"x\"\n"}),
+            r#"Send input to workspace terminal (3): "rm -rf \"x\"\n""#,
+        ),
+        (
+            "create_images_studio",
+            json!({"action": "run_workflow", "workflowId": "wf-1"}),
+            "Run Create Images Studio workflow wf-1 (may incur provider charges)",
+        ),
+        (
+            "aiden_voice",
+            json!({"action": "search_dictation_history", "query": " wave 6 ", "limit": 5}),
+            "Search global dictation history for \"wave 6\" (limit 5)",
+        ),
+        ("aiden_voice", json!({"action": "search_dictation_history"}), "Search global dictation history (limit 10)"),
+        (
             "pull_request",
             json!({"action": "enable_auto_merge", "pullNumber": 12, "expectedHeadSha": "abc"}),
             "Enable auto-merge PR #12 (squash, head abc)",
@@ -69,8 +96,22 @@ fn the_other_app_tools_say_what_the_person_is_agreeing_to() {
     ] {
         assert_eq!(summarize_tool_call(tool, &args), summary);
     }
-    // Only the start of a long reply fits on the card.
-    let reply = json!({"action": "reply_thread", "threadId": "T1", "body": "x".repeat(900)});
-    let reply = summarize_tool_call("pull_request", &reply);
-    assert_eq!(reply, format!("Reply to PR review thread T1: \"{}\"", "x".repeat(500)));
+}
+
+/// Main leaves the description of a new pull request out and cuts a reply at 500 characters
+/// (coding-tools.ts:922-933), so the person approves text they never saw.
+#[test]
+fn text_posted_to_github_is_shown_whole() {
+    let body = format!("{}\nand a secret", "x".repeat(15_000));
+    let shown = aiden_json::to_string(&json!(body.as_str()));
+    let reply = json!({"action": "reply_thread", "threadId": "T1", "isHumanThread": true, "body": body.as_str()});
+    assert_eq!(
+        summarize_tool_call("pull_request", &reply),
+        format!("Reply to human PR review thread T1. Complete text (JSON-quoted): {shown}")
+    );
+    let create = json!({"action": "create", "title": "Fix it", "body": body.as_str()});
+    assert_eq!(
+        summarize_tool_call("pull_request", &create),
+        format!("Create pull request: Fix it. Complete description (JSON-quoted): {shown}")
+    );
 }

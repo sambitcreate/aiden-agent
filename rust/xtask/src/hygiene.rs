@@ -10,6 +10,8 @@
 //!   (except Tailscale MagicDNS `100.100.100.200`), and personal `/Users/<name>` or `C:\Users\<name>`.
 //! - `net-trust`: ensures `ureq` agents and `rustls` client configs outside `aiden-net-trust` route
 //!   through `aiden-net-trust` OS roots + shared `ring` provider.
+//! - `spawn-lock`: ensures shipped code starts programs and makes listeners, socket pairs and pipes
+//!   under `aiden_core::spawn_lock`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -710,6 +712,184 @@ pub fn check_net_trust(repo: &Repo, report: &mut HygieneReport) -> Result<(), St
     Ok(())
 }
 
+// ---------------------------------------------------------------------------------------------
+// 6. spawn-lock
+
+/// Starts of a program (`spawn()` takes no argument only on a command) and calls that make a
+/// listener, a socket pair or a pipe. macOS sets close-on-exec on those in a second step.
+static SPAWN_LOCK_RE: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
+    Regex::new(
+        r"\.\s*(?P<start>spawn|output|status)\s*\(\s*\)|\b(?:(?:TcpListener|UnixListener|UnixDatagram|UdpSocket)::bind|UnixStream::pair|UnixDatagram::pair|io::pipe)\b",
+    )
+});
+
+/// A function that returns a command, alone or in a `Result` or `Option`.
+static COMMAND_FN_RE: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
+    Regex::new(r"\bfn\s+(\w+)\b[^{};]*->\s*(?:(?:\w+::)*(?:Result|Option)\s*<\s*)?(?:\w+::)*Command\b")
+});
+
+/// The programs only tests run, besides [`DEV_CRATES`](crate::arch::DEV_CRATES).
+const TEST_PROGRAMS: [&str; 2] =
+    ["rust/crates/aiden-acp-fake-agent/", "rust/crates/aiden-mcp/src/bin/aiden-mcp-stdio-fixture.rs"];
+
+/// Check that shipped Rust code starts programs and makes listeners, socket pairs and pipes under
+/// `aiden_core::spawn_lock`: a long-lived program that inherits one keeps a port taken, or an output
+/// open whose reader then never sees the end.
+pub fn check_spawn_lock(repo: &Repo, report: &mut HygieneReport) -> Result<(), String> {
+    let start_re = SPAWN_LOCK_RE.as_ref().map_err(|e| format!("spawn-lock regex: {e}"))?;
+    let command_fn_re = COMMAND_FN_RE.as_ref().map_err(|e| format!("spawn-lock regex: {e}"))?;
+    let baseline = parse_path_count_baseline(&baselines_dir(repo).join("spawn-lock-exceptions.txt"))?;
+    let mut seen = BTreeSet::new();
+
+    let mut files = Vec::new();
+    for (rel, path) in walk_workspace_rs_files(repo) {
+        if !rel.contains("/src/") || spawn_lock_exempt(&rel) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{rel}: {e}"))?;
+        files.push((rel, mask_rust_source(&mask_cfg_test_items(&text), true)));
+    }
+    let command_fns: BTreeSet<String> = files
+        .iter()
+        .filter(|(_, code)| code.contains("Command"))
+        .flat_map(|(_, code)| {
+            command_fn_re.captures_iter(code).filter_map(|found| Some(found.get(1)?.as_str().to_owned()))
+        })
+        .collect();
+
+    for (rel, code) in files {
+        let locked = spawn_locked_ranges(&code);
+        let starts_programs = code.contains("Command");
+        let hit_lines: Vec<usize> = start_re
+            .captures_iter(&code)
+            .filter_map(|found| {
+                let at = found.get(0)?.start();
+                let unlocked = !locked.iter().any(|range| range.contains(&at));
+                let counts = match found.name("start").map(|start| start.as_str()) {
+                    None => true,
+                    Some("spawn") => chain_before(&code, at) != "self",
+                    // Answers of a server and the like have these too.
+                    Some(_) => starts_programs && is_command_call(&code, at, &command_fns),
+                };
+                (unlocked && counts).then(|| code[..at].matches('\n').count() + 1)
+            })
+            .collect();
+        if hit_lines.is_empty() {
+            continue;
+        }
+        seen.insert(rel.clone());
+        let count = hit_lines.len();
+        match baseline.get(&rel) {
+            None => report.errors.extend(hit_lines.into_iter().map(|line_no| {
+                format!(
+                    "spawn-lock: {rel}:{line_no} is not under aiden_core::spawn_lock (use spawn_locked / output_locked / status_locked, run_bounded_command, bind_nonblocking or with_spawn_lock)"
+                )
+            })),
+            Some(&max) if count > max => report.errors.push(format!(
+                "spawn-lock: {rel} has {count} start(s) or listener(s) outside aiden_core::spawn_lock (down-only baseline is {max})"
+            )),
+            Some(&max) if count < max => report.errors.push(format!(
+                "spawn-lock: {rel} shrank to {count} start(s) or listener(s) outside aiden_core::spawn_lock — lower its baseline from {max}"
+            )),
+            Some(_) => {}
+        }
+    }
+
+    for rel in baseline.keys().filter(|rel| !seen.contains(*rel)) {
+        report.errors.push(format!("spawn-lock: stale baseline entry for {rel} (0 hits or removed) — remove it"));
+    }
+    Ok(())
+}
+
+fn spawn_lock_exempt(rel: &str) -> bool {
+    rel == "rust/crates/aiden-core/src/spawn_lock.rs"
+        || rel.starts_with("rust/xtask/")
+        || rel.contains("/tests/")
+        || rel.ends_with("/tests.rs")
+        || rel.ends_with("_tests.rs")
+        || TEST_PROGRAMS.iter().any(|program| rel.starts_with(program))
+        || crate::arch::DEV_CRATES.iter().any(|name| rel.split('/').nth(2) == Some(name))
+}
+
+/// What the parentheses of each `with_spawn_lock(..)` hold.
+fn spawn_locked_ranges(code: &str) -> Vec<std::ops::Range<usize>> {
+    code.match_indices("with_spawn_lock(")
+        .map(|(at, call)| {
+            let open = at + call.len();
+            let mut depth = 1_usize;
+            let end = code[open..].char_indices().find_map(|(offset, c)| {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                (depth == 0).then_some(open + offset)
+            });
+            open..end.unwrap_or(code.len())
+        })
+        .collect()
+}
+
+/// Whether the call at `at` is on a command: one built in the same chain, or a variable that this
+/// file makes or takes as a `Command`, or names so. `command_fns` are the functions that return one.
+fn is_command_call(code: &str, at: usize, command_fns: &BTreeSet<String>) -> bool {
+    // Whether `callee`, all before a `(`, gives a command.
+    let makes = |callee: &str| {
+        let name = callee.trim_end().rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or_default();
+        callee.ends_with("Command::new") || callee.ends_with("Command::from") || command_fns.contains(name)
+    };
+    let chain = chain_before(code, at);
+    if chain.match_indices('(').any(|(open, _)| makes(&chain[..open])) {
+        return true;
+    }
+    let root: String = chain.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    if root.is_empty() {
+        return false;
+    }
+    if ["cmd", "command"].contains(&root.as_str()) {
+        return true;
+    }
+    code.match_indices(root.as_str()).any(|(from, _)| {
+        let rest = code[from + root.len()..].trim_start();
+        let typed = rest.strip_prefix(':').is_some_and(|ty| {
+            let ty = ty.trim_start().trim_start_matches("&mut ").trim_start_matches('&');
+            ty.split(|c: char| !(c.is_alphanumeric() || c == ':' || c == '_'))
+                .next()
+                .is_some_and(|ty| ty.ends_with("Command"))
+        });
+        let made = rest.strip_prefix('=').is_some_and(|value| {
+            value.split(';').next().unwrap_or_default().split_once('(').is_some_and(|(callee, _)| makes(callee))
+        });
+        typed || made
+    })
+}
+
+/// The method chain that ends at `end`.
+fn chain_before(source: &str, end: usize) -> &str {
+    let code = source.as_bytes();
+    let mut at = end;
+    let mut depth = 0_usize;
+    while at > 0 {
+        let c = code[at - 1];
+        match c {
+            b')' | b']' => depth += 1,
+            b'(' | b'[' if depth == 0 => break,
+            b'(' | b'[' => depth -= 1,
+            _ if depth > 0 => {}
+            _ if c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b':' | b'?' | b'"') => {}
+            // A line break inside a chain comes before the dot of the next call.
+            _ if c.is_ascii_whitespace() && next_byte(code, at) == Some(b'.') => {}
+            _ => break,
+        }
+        at -= 1;
+    }
+    source[at..end].trim()
+}
+
+fn next_byte(code: &[u8], from: usize) -> Option<u8> {
+    code[from..].iter().copied().find(|c| !c.is_ascii_whitespace())
+}
+
 /// Run every hygiene check against `repo`.
 pub fn run(repo: &Repo) -> Result<HygieneReport, String> {
     let mut report = HygieneReport::default();
@@ -718,6 +898,7 @@ pub fn run(repo: &Repo) -> Result<HygieneReport, String> {
     check_desktop_ceilings(repo, &mut report)?;
     check_private_strings(repo, &mut report)?;
     check_net_trust(repo, &mut report)?;
+    check_spawn_lock(repo, &mut report)?;
     Ok(report)
 }
 

@@ -45,6 +45,24 @@ impl RunningTask {
         drop(done.wait_for(|done| *done).await);
     }
 
+    /// Awaits `run`, passing on a cancel that came before the execution had listed the run: whoever
+    /// cancels sets `cancel_requested` and then looks for the listed run, the run lists itself when
+    /// it is polled, and the flag is read after that, so one of the two sees the other. `cancel`
+    /// says whether it found the run. Losing the slot otherwise is no cancel: a one-time routine
+    /// gives its job up before it runs.
+    pub(super) async fn passing_cancel_on<T>(&self, run: impl Future<Output = T>, cancel: impl Fn() -> bool) -> T {
+        let mut run = std::pin::pin!(run);
+        let mut passed_on = false;
+        std::future::poll_fn(|context| {
+            let polled = run.as_mut().poll(context);
+            if polled.is_pending() && !passed_on && self.cancel_requested.load(Ordering::SeqCst) {
+                passed_on = cancel();
+            }
+            polled
+        })
+        .await
+    }
+
     pub(super) async fn workspace_resolved(&self) {
         let mut ready = self.workspace_ready.subscribe();
         drop(ready.wait_for(|ready| *ready).await);

@@ -147,6 +147,7 @@ mod scheduled_trigger_book;
 #[path = "scheduled/webhooks.rs"]
 mod scheduled_webhooks;
 mod search_and_read_ranges;
+mod self_tools;
 mod session_end_on_delete;
 mod settings_connectors;
 mod settings_simulator_ssh_hosts;
@@ -325,6 +326,7 @@ mod editor_preference;
 mod environment_docked_chat_column;
 mod environment_overview;
 mod focus_regions;
+mod helper_permissions;
 #[cfg(target_os = "macos")]
 mod html_guest_expand;
 mod html_guest_worker;

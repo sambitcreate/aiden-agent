@@ -1078,6 +1078,7 @@ impl Services {
             Arc::clone(&mcp),
         );
         let acp_approvals = Arc::new(crate::turns::acp::DesktopAcpApprovals::default());
+        let owed_runs = acp_approvals.attach_runs(&host_runs, run_records.clone());
         let subagents_core = Arc::new(crate::subagents_core::DesktopSubagentCore::open(
             &paths.user_data,
             &env.env_snapshot,
@@ -1220,7 +1221,7 @@ impl Services {
             run_records,
             progress_events,
             todo_snapshots,
-            owed_runs: aiden_chat_orchestration::owed_turn_approvals::OwedTurnRuns::new(),
+            owed_runs,
             detached_prompts: Arc::default(),
             titles: Arc::default(),
             limits,
@@ -1333,18 +1334,8 @@ impl App {
         if let Some(chat_id) = self.open_chat_id().map(str::to_owned) {
             self.pause_goal(&chat_id);
         }
-        self.select_bot(bot_id);
-        self.services.bots.watch_bot(bot_id);
+        crate::bots::ui::show_bot(self, bot_id);
         self.navigate(Route::NotFound { pathname: format!("/bots/{bot_id}") });
-    }
-
-    /// Puts `bot_id` on screen. What the person did to the Bot shown before is carried out first.
-    fn select_bot(&mut self, bot_id: &str) {
-        if self.bots_ui.memory_page.bot_id != bot_id {
-            crate::bots::side_panel::memory::flush_delete(self);
-        }
-        let bot = self.services.bots.get_bot(bot_id).ok().flatten();
-        self.bots_ui.open_bot(bot.as_ref(), bot_id);
     }
 
     /// Replace the current route (e.g. `/bots` index redirect) with `/bots/<bot_id>` without
@@ -1353,8 +1344,7 @@ impl App {
         if let Some(chat_id) = self.open_chat_id().map(str::to_owned) {
             self.pause_goal(&chat_id);
         }
-        self.select_bot(bot_id);
-        self.services.bots.watch_bot(bot_id);
+        crate::bots::ui::show_bot(self, bot_id);
         self.replace_route(Route::NotFound { pathname: format!("/bots/{bot_id}") });
     }
     /// Opens the profile at `paths` with the launch environment `env`. Nothing runs in the
@@ -1956,6 +1946,7 @@ impl App {
             let (settings, local) = (search_stores.settings.load().ok(), search_stores.local.load().ok());
             tools.web_search_for_turn(settings.as_ref(), local.as_ref()).1
         })));
+        s.subagents.attach_chats(&s.child_chats.links, &tools, &s.stores);
         // NOTE D-remote-d: keep the computer awake while Aiden works (TS `startKeepAwake`), over
         // the host-run, usage-limit, goal, check and check-back services the window already runs.
         let keep_awake = crate::keep_awake::start(self);
@@ -2002,6 +1993,8 @@ impl App {
                 post_turn_settlement: Arc::clone(&s.post_turn_settlement),
                 fork_summaries: s.fork_summaries.clone(),
                 titles: s.titles.clone(),
+                helper_cards: Arc::clone(&s.acp_approvals),
+                helpers: Arc::clone(&s.subagents),
                 tool_folders: s.tool_folders.clone(),
                 chat_workspaces: s.chat_workspaces.clone(),
                 skills: s.skills.clone(),
@@ -2032,6 +2025,7 @@ impl App {
                 spending: Arc::clone(&s.limits.spending),
             }));
         remote_runtime.set_provider_services(s.provider_services.clone());
+        s.acp_approvals.attach_phones(&remote_runtime.mirror());
         // NOTE D-remote-d: `/server/keep-awake` reads and applies this window's controller.
         remote_runtime.set_keep_awake(self.keep_awake.slot());
         // NOTE R-remote/F3: `answerQuestionnaireAsHost` — a paired controller answers a window
@@ -2889,10 +2883,11 @@ impl App {
             self.appearance.show_composer_context_usage && self.composer_snap.context.is_some();
         self.composer_snap.quiet_context_meter = self.appearance.chat_view_style == aiden_theme::ChatViewStyle::Cards;
         self.composer_snap.chat_id = chat_id.clone();
-        if let Some(live_prompt) = self.turns.pending_questions.get(&chat_id).cloned() {
+        let (late_prompt, late_notice) = crate::turns::late_answers::shown(self, &chat_id);
+        if let Some(prompt) = self.turns.pending_questions.get(&chat_id).cloned().or(late_prompt) {
             self.turns.recovered_question_waits.remove(&chat_id);
-            self.composer_snap.question = Some(live_prompt);
-            self.composer_snap.expiry = None;
+            self.composer_snap.question = Some(prompt);
+            self.composer_snap.expiry = late_notice;
         } else if !busy && let Some((wait_id, recovered_prompt)) = recovered_question {
             self.turns.recovered_question_waits.insert(chat_id.clone(), wait_id);
             self.composer_snap.question = Some(recovered_prompt);
@@ -2900,7 +2895,7 @@ impl App {
         } else {
             self.turns.recovered_question_waits.remove(&chat_id);
             self.composer_snap.question = None;
-            self.composer_snap.expiry = None;
+            self.composer_snap.expiry = late_notice;
         }
         if let Some(prompt) = self.composer_snap.question.as_ref() {
             if self.composer.question.prompt_id != prompt.prompt_id {
@@ -2949,7 +2944,6 @@ impl App {
         if self.composer_snap.workspaces != self.workspaces {
             self.composer_snap.workspaces = self.workspaces.clone();
         }
-        self.composer_snap.busy_mode = self.turns.busy_mode;
         let model_ready = !self.providers.selection.model.is_empty();
         let chat_readiness_message = if reconciliation_required {
             Some(crate::turns::recovery::APPEND_RECONCILIATION_COMPOSER.to_owned())
@@ -2988,6 +2982,7 @@ impl App {
         // NOTE O-peers2: a remote chat's composer follows its host (question, readiness).
         crate::peers::sync_remote_composer(self);
         crate::remote_chat::sync_composer(self);
+        crate::turns::busy_send::sync(self);
         // Last: a return compacts only when everything above says the chat is idle.
         if tokio::runtime::Handle::try_current().is_err() {
             self.sync_expired_cache_return();
@@ -3512,10 +3507,9 @@ impl App {
             }
             Some(crate::bots::ui::DesktopBotsRoute::Bot { bot_id }) => {
                 self.bots_ui.bots_home_entered_at_ms = None;
-                self.select_bot(&bot_id);
+                crate::bots::ui::show_bot(self, &bot_id);
                 let now = self.now();
                 self.bots_ui.chat_pane.on_mount(now);
-                self.services.bots.watch_bot(&bot_id);
             }
             Some(_) => {
                 self.bots_ui.bots_home_entered_at_ms = None;
@@ -3557,6 +3551,9 @@ impl App {
         }
         crate::profile_page::sync_route(self);
         crate::remote_chat::hold::follow_route(self);
+        let chat = matches!(self.route(), Route::Home | Route::Chat { .. }).then(|| self.composer_chat_id());
+        self.app_controls.proposals.follow_chat(chat);
+        crate::turns::queue::follow_route(self);
         self.sync();
     }
 
@@ -3572,11 +3569,7 @@ impl App {
         let mut state = std::mem::take(&mut self.approvals);
         state.clear_answered();
         if !previous.is_empty() {
-            if let Some(pending) = state.pending.clone()
-                && self.detach_local_approval_on_leave(&previous, &pending)
-            {
-                state.pending = None;
-            }
+            state.keep_waiting(|pending| !self.detach_local_approval_on_leave(&previous, pending));
             if state.pending.is_some() {
                 self.approvals_by_chat.insert(previous, state);
             }
@@ -3610,6 +3603,8 @@ impl App {
         if let Some(sent) = aiden_feature_composer::detach_pending_send(self) {
             self.detached_sends.insert(sent.chat_id.clone(), sent);
         }
+        // A message that was only being looked at is nobody's draft, in this chat or the next.
+        aiden_feature_composer::close_history_for_external_update(self);
         let edit = std::mem::take(&mut self.composer.edit);
         let attachments = std::mem::take(&mut self.composer.attachments);
         let previous = std::mem::replace(&mut self.composer_owner, owner.clone());
@@ -3636,6 +3631,7 @@ impl App {
             return;
         }
         let edit = if self.composer_owner == chat_id {
+            aiden_feature_composer::close_history_for_external_update(self);
             &mut self.composer.edit
         } else {
             &mut self.composer_drafts.entry(chat_id.to_owned()).or_default().0
@@ -3852,7 +3848,7 @@ impl App {
                     self.external_editors.discovering = false;
                 }
                 AppEvent::AppControlPanelShown { chat_id, panel } => self.app_controls.show(chat_id, panel),
-                AppEvent::WindowTask(task) => task.run(self),
+                AppEvent::WindowTask(task) => self.run_window_task(task, tx),
                 AppEvent::AppControlChanged { control, value } => {
                     self.apply_app_control_change(&control, &value);
                 }
@@ -3869,6 +3865,7 @@ impl App {
                     }
                 }
                 AppEvent::McpStatusChanged { status } => {
+                    self.app_controls.proposals.sign_ins_changed();
                     self.settings_ui.mcp.apply_live_status(status);
                 }
                 AppEvent::PendingAttentionChanged => {
@@ -4367,6 +4364,9 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     // NOTE R-voice: global dictation / composer voice (recorder, transcription jobs, pill, timers).
     changed |= crate::dictation::poll(s, tx);
     changed |= crate::bots::chat_sync::sync_voice(s);
+    changed |= crate::bots::composer_sync::poll(s);
+    changed |= aiden_feature_composer::settle_history(s);
+    changed |= crate::bots::settings_links::poll_connected(s);
     changed |= crate::hosts::voice::poll_model_downloads(s);
     changed |= crate::tts::poll(s, tx);
     // NOTE Fix-H1-live: Live window port commands, composer Live slot, ribbon and deferred opens.
@@ -4443,6 +4443,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         let ev = if tx.window_maximized() { "maximize" } else { "unmaximize" };
         s.sync_window_controls(ev, tx);
     }
+    changed |= crate::kernel_features::apply_full_screen(s);
     let _ = s.shell_cores.app_navigation.tick(&*s.env.clock);
     let now = s.now();
     // `mainWindowState.save`: a size or maximized change is written after its debounce, and a

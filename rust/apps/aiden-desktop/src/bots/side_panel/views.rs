@@ -24,10 +24,8 @@ use aiden_feature_bots_pages::open_work_page::{
 };
 use aiden_feature_bots_pages::peers::{BotPeerDialogAction, bot_peer_manager_dialog_with_edits};
 use aiden_feature_bots_pages::routine_models::{BotRoutineModelUiAction, bot_routine_model_dialog_with_picker};
-use aiden_feature_bots_pages::routines::{
-    BotRoutinesAction, RoutineEditorChange, RoutineEditorDraft, bot_routines_view_with_edits,
-};
-use aiden_feature_bots_pages::wake_ups::{bot_routines_with_wake_ups_list, bot_self_wake_ups_switch};
+use aiden_feature_bots_pages::routines::{BotRoutinesAction, RoutineEditorChange, bot_routines_view_with_edits};
+use aiden_feature_bots_pages::wake_ups::{bot_self_wake_ups_switch, bot_wake_ups_list};
 use aiden_feature_browser::browser_hold_notice;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::{Pal, Type};
@@ -249,7 +247,8 @@ pub(super) fn view(s: &App, id: &str, mut body: El, p: &Pal, t: &Type) -> El {
             body = body
                 .child(bot_routines_view_with_edits::<App>(
                     bot_name,
-                    Some(&s.bots_ui.routines),
+                    (!s.bots_ui.routines_load_error || !s.bots_ui.routines.is_empty()).then_some(&s.bots_ui.routines),
+                    s.bots_ui.wake_ups.iter().any(|it| !s.bots_ui.cancelled_wake_ups.contains(&it.id)),
                     s.bots_ui.routines_load_error,
                     &s.bots_ui.fixing_routines,
                     s.bots_ui.routine_editor.as_ref(),
@@ -263,6 +262,18 @@ pub(super) fn view(s: &App, id: &str, mut body: El, p: &Pal, t: &Type) -> El {
                     }),
                     Rc::new(|app: &mut App, (routine_id, routine_name): (String, String)| {
                         ui::open_routine_model_dialog(app, &routine_id, &routine_name);
+                    }),
+                    p,
+                    t,
+                ))
+                .children(bot_wake_ups_list::<App>(
+                    &s.bots_ui.wake_ups,
+                    now_ms,
+                    &s.bots_ui.cancelled_wake_ups,
+                    &s.bots_ui.fixing_routines,
+                    Rc::new(ui::cancel_wake_up),
+                    Rc::new(|app: &mut App, id: String| {
+                        ui::handle_bot_routines_action(app, BotRoutinesAction::FixWithAiden(id));
                     }),
                     p,
                     t,
@@ -301,28 +312,6 @@ pub(super) fn view(s: &App, id: &str, mut body: El, p: &Pal, t: &Type) -> El {
                             }
                         }
                         app.sync();
-                    }),
-                    p,
-                    t,
-                ))
-                .child(bot_routines_with_wake_ups_list::<App>(
-                    &s.bots_ui.wake_ups,
-                    now_ms,
-                    &s.bots_ui.cancelled_wake_ups,
-                    Rc::new(|app: &mut App, routine_id: String| {
-                        if let Some(routine) =
-                            app.bots_ui.routines.iter().find(|routine| routine.id == routine_id).cloned()
-                        {
-                            app.bots_ui.routine_editor =
-                                Some(RoutineEditorDraft::from_existing(&routine, ui::local_today(app)));
-                            app.bots_ui.routine_editor_edits.sync(app.bots_ui.routine_editor.as_ref());
-                        }
-                        app.sync();
-                    }),
-                    Rc::new(|app: &mut App, wake_up_id: String| {
-                        if let Some(bot_id) = app.bots_ui.active_bot_id.clone() {
-                            app.services.bots.cancel_wake_up_async(&bot_id, wake_up_id);
-                        }
                     }),
                     p,
                     t,

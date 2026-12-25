@@ -84,3 +84,4 @@ The Rust desktop app and its `aiden serve` follow this page, with these differen
 - The editor's starter code and help for a check use the results a check may return: `{ wake: { prompt } }` to wake Aiden, and `{}` or `{ state }` to stay quiet. `wake: true` is refused.
 - A stored task whose schedule or check can't be read is listed as switched off with "Needs attention: ..." and its file is left alone. It can't be turned on until it is saved again.
 - Clicking a scheduled run's system notification doesn't open its chat yet.
+- The Scheduled list is read again when a task starts, so Pause, Edit and Delete work while it runs. Pausing a running chat task records the run as cancelled and says so in its chat.

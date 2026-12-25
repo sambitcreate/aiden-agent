@@ -57,7 +57,7 @@ fn write_stdio_mcp_script(dir: &Path, name: &str, js_body: &str) -> String {
     script.to_string_lossy().to_string()
 }
 
-fn write_json_arg(dir: &Path, name: &str, value: &Value) -> String {
+pub fn write_json_arg(dir: &Path, name: &str, value: &Value) -> String {
     let p = dir.join(name);
     fs::write(&p, serde_json::to_string_pretty(value).unwrap()).unwrap();
     p.to_string_lossy().to_string()
@@ -281,7 +281,7 @@ rl.on('line', (line) => {{
   if (!line.trim()) return;
   const msg = JSON.parse(line);
   if (msg.method === 'initialize') {{
-    process.stdout.write(JSON.stringify({{ jsonrpc: '2.0', id: msg.id, result: {{ protocolVersion: '2024-11-05' }} }}) + '\n');
+    process.stdout.write(JSON.stringify({{ jsonrpc: '2.0', id: msg.id, result: {{ protocolVersion: '2024-11-05', capabilities: {{ tools: {{ listChanged: true }} }} }} }}) + '\n');
   }} else if (msg.method === 'tools/list') {{
     const cursor = msg.params?.cursor;
     if (!cursor) {{
@@ -371,6 +371,9 @@ rl.on('line', (line) => {{
 }
 
 /// ts: MCP reuses a live inventory until tools/list_changed, fails closed on drift or config change, and admits large servers
+///
+/// Reuse until the notification is checked with a stdio server above. Nothing listens for notifications
+/// of a server reached over HTTP, so its tools are listed before every call (mcp-tool-inventory.ts:611-612).
 #[tokio::test]
 async fn mcp_reuses_live_inventory_until_list_changed_fails_closed_on_drift_and_admits_large_servers() {
     let _tmp = temp_dir();
@@ -461,15 +464,10 @@ async fn mcp_reuses_live_inventory_until_list_changed_fails_closed_on_drift_and_
     assert!(r1.to_string().contains("Echo one"), "{r1}");
     let r2 = tools[0].execute("b", json!({ "value": "two" })).await.unwrap();
     assert!(r2.to_string().contains("Echo two"), "{r2}");
-    assert_eq!(
-        watched_list_count.load(Ordering::SeqCst),
-        lists_after_open,
-        "calls reuse the complete inventory of the live connection"
-    );
+    assert!(watched_list_count.load(Ordering::SeqCst) > lists_after_open + 1, "each call looks at the tools of now");
 
-    // Server changes its tools and notifies `tools/list_changed`: next call re-reads and fails closed.
+    // The server changes its tools: the next call reads them and fails closed.
     let _ = tools[0].execute("c", json!({ "value": "notify" })).await.unwrap();
-    pool.connection(&watched_cfg).await.unwrap().mark_list_changed();
     let drift_err = tools[0].execute("d", json!({ "value": "stale" })).await.unwrap_err();
     assert!(drift_err.contains("changed"), "{drift_err}");
     assert!(watched_list_count.load(Ordering::SeqCst) > lists_after_open);

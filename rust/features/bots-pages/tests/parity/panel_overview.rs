@@ -98,12 +98,12 @@ fn wake_up(id: &str, prompt: &str, pending_fire_count: usize) -> BotWakeUpRoutin
         bot_id: "bot-1".to_owned(),
         name: "Wake-up".to_owned(),
         prompt: prompt.to_owned(),
-        label: "Once".to_owned(),
         enabled: false,
-        next_run_at: None,
+        next_run_at: Some(NOW + 3_600_000),
         pending_fire_count,
-        is_wake_up: true,
-        fire_at: Some(NOW + 3_600_000),
+        last_result: None,
+        last_error: None,
+        updated_at: 1,
     }
 }
 

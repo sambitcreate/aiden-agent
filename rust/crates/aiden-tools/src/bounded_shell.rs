@@ -370,17 +370,15 @@ pub fn process_group_still_runs(group: i32) -> bool {
     if !group_exists(pid) {
         return false;
     }
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        tx.send(Command::new("ps").args(["-A", "-o", "pgid=,stat="]).stdin(Stdio::null()).output()).ok();
-    });
-    match rx.recv_timeout(Duration::from_millis(2_000)) {
-        Ok(Ok(output)) if output.status.success() => String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+    let mut ps = Command::new("ps");
+    ps.args(["-A", "-o", "pgid=,stat="]);
+    match aiden_core::run_bounded_command(&mut ps, Duration::from_millis(2_000), 16 * 1024 * 1024) {
+        Ok(text) => text.lines().any(|line| {
             let mut fields = line.split_whitespace();
             fields.next().and_then(|pgid| pgid.parse::<i32>().ok()) == Some(group)
                 && fields.next().is_some_and(|stat| !stat.starts_with('Z'))
         }),
-        _ => true,
+        Err(_) => true,
     }
 }
 

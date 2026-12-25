@@ -6,6 +6,7 @@ use aiden_approvals::approval_rules::{ApprovalRuleSubject, approval_rule_host_of
 use aiden_approvals::gate::PageRule;
 use aiden_approvals::rules_page::{ApprovalRuleBook, file_approval_rule_store};
 use aiden_approvals::source_workspace::{WorktreeSource, resolve_page_rule_with_source, resolve_worktree_source};
+use aiden_approvals::workspace_tool_approval::{file_write_rule_tool, shell_rule_tool, stricter_page_rule};
 use aiden_config::PortableConfigStores;
 use aiden_json::Value;
 
@@ -15,7 +16,23 @@ use aiden_json::Value;
 /// Anything that can't be read (the rules file, the workspaces, or a worktree's project) asks once
 /// in every mode: the Block it can't show may be the one that should refuse the call. A question
 /// to the person never reaches here.
+///
+/// A call that writes a workspace file answers to `write_file`'s Block and Ask as well, and one
+/// that reaches a Terminal panel shell to `run_command`'s.
 pub(super) fn page_rule_for(
+    stores: &PortableConfigStores,
+    tool_name: &str,
+    args: &Value,
+    workspace_id: Option<&str>,
+) -> Option<PageRule> {
+    let own = rule_for_tool(stores, tool_name, args, workspace_id);
+    [file_write_rule_tool(tool_name, args), shell_rule_tool(tool_name, args)]
+        .into_iter()
+        .flatten()
+        .fold(own, |own, also| stricter_page_rule(own, rule_for_tool(stores, also, &Value::Null, workspace_id)))
+}
+
+fn rule_for_tool(
     stores: &PortableConfigStores,
     tool_name: &str,
     args: &Value,
@@ -107,6 +124,10 @@ mod tests {
         assert_eq!(rule("worktree", "web_fetch"), Some(PageRule::Ask));
         assert_eq!(rule("worktree", "read_file"), None, "the project's Allow stays with the project");
         assert_eq!(rule("project", "read_file"), Some(PageRule::Allow));
+        let terminal =
+            |action: &str| page_rule_for(&stores, "terminal_panel", &json!({ "action": action }), Some("project"));
+        assert_eq!(terminal("send"), Some(PageRule::Block), "a terminal is a shell too");
+        assert_eq!(terminal("list"), None);
         assert_eq!(rule("lost", "read_file"), Some(PageRule::Unreadable), "no project to ask: the person decides");
     }
 }

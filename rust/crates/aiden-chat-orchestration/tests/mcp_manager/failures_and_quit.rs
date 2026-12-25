@@ -102,7 +102,7 @@ while read -r line; do
     *'"tools/list"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"tools":[{tool}]}}}}\n' "$id";;
   esac
 done
-while :; do sleep 0.05; done
+while [ -e "$0" ]; do sleep 0.05; done
 "#,
             log = Self::log_in(dir.path()).display(),
             tool = tool("local_tool", ""),

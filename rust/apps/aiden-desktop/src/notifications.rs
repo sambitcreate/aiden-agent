@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_remote_host::pairing_requests::{PairingRequestNotificationContent, PairingRequestNotifierSystem};
 
 /// The platform notification backend.
@@ -81,7 +82,7 @@ impl PairingRequestNotifierSystem for SystemNotifications {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .spawn()
+            .spawn_locked()
             .map(drop)
             .map_err(|_| ())
     }

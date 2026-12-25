@@ -34,6 +34,8 @@ pub struct FakeOAuthServerOptions {
     pub require_secret: bool,
     /// Offer dynamic registration.
     pub registration: bool,
+    /// The authorization server has no metadata document.
+    pub undescribed: bool,
     /// Refuse to register a client that names one of these redirect hosts, with this status and body.
     pub refuse_redirect_hosts: Option<(Vec<&'static str>, u16, &'static str)>,
     /// Advertise `client_id_metadata_document_supported` and accept this URL as a client id.
@@ -61,6 +63,7 @@ impl Default for FakeOAuthServerOptions {
             issue_secret: false,
             require_secret: false,
             registration: true,
+            undescribed: false,
             refuse_redirect_hosts: None,
             cimd_client_id: None,
             pre_registered: None,
@@ -374,7 +377,7 @@ impl FakeOAuthServer {
             self.handle_protected_resource()
         } else if path == "/moved/oauth-protected-resource" {
             Reply::json(200, &self.protected_resource())
-        } else if path.starts_with("/.well-known/oauth-authorization-server") {
+        } else if path.starts_with("/.well-known/oauth-authorization-server") && !self.options.undescribed {
             Reply::json(200, &self.authorization_server_metadata())
         } else if path.starts_with("/.well-known/") {
             Reply::empty(404)

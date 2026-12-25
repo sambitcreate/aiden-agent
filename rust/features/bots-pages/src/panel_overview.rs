@@ -394,10 +394,7 @@ fn wake_up_row<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    let when = wake_up
-        .next_run_at
-        .or(wake_up.fire_at)
-        .map(|at| bot_wake_up_when((props.to_local)(at), (props.to_local)(props.now)));
+    let when = wake_up.next_run_at.map(|at| bot_wake_up_when(at, props.now));
     let title = row()
         .min_w(0.0)
         .gap(4.0)

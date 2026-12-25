@@ -391,7 +391,8 @@ impl AidenMcpHost {
         let mut bound = None;
         let mut failure = AidenMcpServerProblem::PortInUse;
         for port in candidates {
-            match TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)).await {
+            let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+            match aiden_core::spawn_lock::bind_nonblocking(address).and_then(TcpListener::from_std) {
                 Ok(listener) => {
                     bound = Some(listener);
                     break;

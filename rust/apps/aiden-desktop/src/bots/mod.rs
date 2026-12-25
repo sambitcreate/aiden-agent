@@ -8,6 +8,7 @@ pub mod authority;
 pub mod bubble_feed;
 pub mod bubbles;
 pub(crate) mod chat_sync;
+pub(crate) mod composer_sync;
 mod computer_handoff;
 pub mod computer_screen;
 pub(crate) mod computers;
@@ -31,6 +32,8 @@ pub mod remote;
 pub mod remote_lists;
 pub mod routine_events;
 pub mod runtime;
+mod self_readout;
+pub(crate) mod settings_links;
 pub mod side_panel;
 pub mod sidebar;
 mod spending;
@@ -525,11 +528,11 @@ impl DesktopBots {
         });
     }
 
-    /// Reads a Bot's open chats again (`botLiveProjection().refresh`).
-    pub fn refresh_live_async(self: &Arc<Self>, bot_id: &str) {
+    /// A connect card was answered: the Bot's open chats show its new status.
+    pub fn refresh_connect_cards_async(self: &Arc<Self>, bot_id: &str) {
         let live = self.runtime.live_projection.clone();
         let bot_id = bot_id.to_owned();
-        self.run(|_| async move { live.refresh(&bot_id).await });
+        self.run(|_| async move { live.refresh_connect_cards(Some(&bot_id)).await });
     }
 
     pub fn unpause_bot_async(self: &Arc<Self>, bot_id: &str) {

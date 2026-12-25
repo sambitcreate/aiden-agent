@@ -2,14 +2,14 @@
 # Format: <repo-relative-path> <max_lines>
 rust/apps/aiden-browser-engine/src/engine.rs 2315
 rust/apps/aiden-browser-engine/src/handlers.rs 1741
-rust/apps/aiden-desktop/src/app.rs 5051
+rust/apps/aiden-desktop/src/app.rs 5052
 rust/apps/aiden-desktop/src/bots/bubbles.rs 2049
 rust/apps/aiden-desktop/src/bots/handlers.rs 2145
 rust/apps/aiden-desktop/src/bots/remote.rs 3164
 rust/apps/aiden-desktop/src/bots/routine_events.rs 4829
 rust/apps/aiden-desktop/src/bots/runtime.rs 3094
 rust/apps/aiden-desktop/src/bots/tools.rs 6153
-rust/apps/aiden-desktop/src/bots/ui.rs 7670
+rust/apps/aiden-desktop/src/bots/ui.rs 7726
 rust/apps/aiden-desktop/src/design/ipc.rs 2869
 rust/apps/aiden-desktop/src/design/runtime.rs 3153
 rust/apps/aiden-desktop/src/devices.rs 4930

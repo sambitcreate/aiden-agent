@@ -357,8 +357,11 @@ fn poll_mail(app: &mut App, tx: &mut rune::Tx) -> bool {
     for summary in summaries {
         super::bubble_feed::take_summary(app, summary);
     }
-    for outcome in outcomes {
-        land(app, outcome);
+    if !outcomes.is_empty() {
+        for outcome in outcomes {
+            land(app, outcome);
+        }
+        super::composer_sync::show_draft(app);
     }
     if app.route().path().starts_with("/bots/")
         && let Some(bot_id) = app.bots_ui.active_bot_id.clone()
@@ -377,7 +380,10 @@ fn land(app: &mut App, outcome: BotUiOutcome) {
         BotUiOutcome::Summary { bot_id, result } => super::bubble_feed::land_summary(app, &bot_id, result),
         BotUiOutcome::Send { bot_id, request_id, result } => match (request_id.filter(|_| bot_id == open), result) {
             (Some(request_id), Ok(())) => app.bots_ui.chat_pane.on_send_ack(&request_id),
-            (Some(request_id), Err(error)) => app.bots_ui.chat_pane.on_send_failed(&request_id, &error),
+            (Some(request_id), Err(error)) => {
+                super::composer_sync::before_give_back(app, &request_id);
+                app.bots_ui.chat_pane.on_send_failed(&request_id, &error);
+            }
             (None, Ok(())) => {}
             (None, Err(error)) => app.toast_error_now(&error, None),
         },

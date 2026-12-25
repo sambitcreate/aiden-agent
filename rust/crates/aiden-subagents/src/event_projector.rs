@@ -134,6 +134,12 @@ pub fn closed_activity_for_tool(tool_name: &str) -> (&'static str, Option<Subage
     }
 }
 
+/// The task as a run's snapshot shows it (`taskPreview`); its launch manifest stores the same text.
+#[must_use]
+pub fn subagent_task_preview(task: &str) -> String {
+    sanitize_task_preview(task).0
+}
+
 fn sanitize_task_preview(value: &str) -> (String, bool, bool) {
     let first = sanitize_subagent_snapshot_text_with_facts(&normalize_subagent_model_text(value));
     let collapsed = collapse_subagent_text_to_single_line(&first.text);

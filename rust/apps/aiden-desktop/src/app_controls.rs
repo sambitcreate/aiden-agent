@@ -859,31 +859,38 @@ fn app_control_card(s: &App, panel: &AppControlPanel, p: &Pal, t: &Type) -> El {
     card.child(foot)
 }
 
-/// Renders the settings cards of the open chat, and the question a card asks.
-pub fn app_controls_overlay(s: &App) -> Option<El> {
+/// Below the chat's header.
+const CARDS_TOP: f32 = 64.0;
+/// Between the cards and the window's edge.
+const CARDS_MARGIN: f32 = 24.0;
+
+/// Renders the settings cards of the open chat, and the question a card asks over the window.
+pub fn app_controls_overlays(s: &App) -> Vec<El> {
     if let Some(controls) = s.app_controls.service.get() {
         // The agent's tools run off the window's thread and need to know (`admit`).
         let pending = s.settings_ui.appearance.pending_save.is_some();
         controls.service.host().appearance_pending.store(pending, Ordering::Relaxed);
     }
     if !matches!(s.route(), aiden_shell_core::route::Route::Home | aiden_shell_core::route::Route::Chat { .. }) {
-        return None;
+        return Vec::new();
     }
     let chat_id = s.composer_chat_id();
     let panels = s.app_controls.panels_by_chat.get(&chat_id).map(Vec::as_slice).unwrap_or_default();
     let (p, t, m) = kit(s);
-    let proposals = crate::app_proposals::proposal_cards(s, &chat_id, &p, &t);
-    if panels.is_empty() && proposals.is_empty() {
-        return None;
+    if panels.is_empty() {
+        return Vec::new();
     }
-    let mut stack =
-        col().key("app-controls-cards").pin(Some(64.0), None, Some(24.0), None).w(360.0).gap(8.0).paint_order(45);
+    let mut cards = col()
+        .key("app-controls-cards")
+        .w_full()
+        .max_h((s.viewport().1 - CARDS_TOP - CARDS_MARGIN).max(0.0))
+        .scroll(rune::ScrollSpec::default())
+        .gap(8.0);
     for panel in panels {
-        stack = stack.child(app_control_card(s, panel, &p, &t));
+        cards = cards.child(app_control_card(s, panel, &p, &t));
     }
-    for card in proposals {
-        stack = stack.child(card);
-    }
+    let mut overlays =
+        vec![col().pin(None, Some(CARDS_TOP), Some(CARDS_MARGIN), None).w(360.0).paint_order(45).child(cards)];
 
     if let Some(change) = &s.app_controls.confirmation {
         let title = format!("Change {}?", change.label);
@@ -909,7 +916,7 @@ pub fn app_controls_overlay(s: &App) -> Option<El> {
                     })
                     .build(&p, &t),
             );
-        stack = stack.child(dialog(
+        overlays.push(dialog(
             DialogFrame {
                 key: "app-control-confirmation",
                 title: &title,
@@ -927,7 +934,7 @@ pub fn app_controls_overlay(s: &App) -> Option<El> {
             &t,
         ));
     }
-    Some(stack)
+    overlays
 }
 
 #[cfg(test)]
