@@ -64,11 +64,11 @@ pub fn port_candidates_for_profile(profile: RuntimeProfileId, preferred: Option<
 /// A free even loopback port, held until the listener drops. Remote needs an even port, but Linux
 /// answers port 0 with odd ones until they run out, so there the port below an odd one is tried.
 pub fn hold_even_loopback_port() -> Option<(TcpListener, u32)> {
-    let mut held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
+    let mut held = aiden_core::spawn_lock::with_spawn_lock(|| TcpListener::bind((Ipv4Addr::LOCALHOST, 0))).ok()?;
     let mut port = held.local_addr().ok()?.port();
     if cfg!(target_os = "linux") && !port.is_multiple_of(2) {
         port -= 1;
-        held = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()?;
+        held = aiden_core::spawn_lock::with_spawn_lock(|| TcpListener::bind((Ipv4Addr::LOCALHOST, port))).ok()?;
     }
     (port.is_multiple_of(2) && (1024..65_534).contains(&port)).then(|| (held, u32::from(port)))
 }

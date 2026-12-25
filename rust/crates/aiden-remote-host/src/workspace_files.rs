@@ -1192,21 +1192,19 @@ pub fn system_recovery_use(recovery_path: &Path) -> RecoveryUse {
     if !cfg!(target_os = "macos") {
         return RecoveryUse::Unknown;
     }
-    let output = std::process::Command::new("/usr/sbin/lsof")
-        .args(["-F", "p", "--"])
-        .arg(recovery_path)
-        .stdin(std::process::Stdio::null())
-        .output();
-    match output {
+    let mut lsof = std::process::Command::new("/usr/sbin/lsof");
+    lsof.args(["-F", "p", "--"]).arg(recovery_path);
+    // One that does not answer says nothing about the folder: unknown.
+    match aiden_core::bounded_output(&mut lsof, std::time::Duration::from_secs(10), 1024 * 1024) {
         Ok(output) => {
             let stdout = String::from_utf8_lossy(&output.stdout);
-            if output.status.success() {
+            if output.success() {
                 if stdout.lines().any(|line| line.starts_with('p') && line[1..].bytes().all(|b| b.is_ascii_digit())) {
                     RecoveryUse::Open
                 } else {
                     RecoveryUse::Clear
                 }
-            } else if output.status.code() == Some(1) && stdout.trim().is_empty() {
+            } else if output.status.and_then(|status| status.code()) == Some(1) && stdout.trim().is_empty() {
                 RecoveryUse::Clear
             } else {
                 RecoveryUse::Unknown

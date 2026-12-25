@@ -2171,13 +2171,7 @@ impl App {
         }))
         // NOTE R-hooksgoals: the person's Aiden hooks run on every ordinary chat turn.
         .with_chat_hooks(crate::chat_hooks::factory(self));
-        let inbox = crate::remote_api::window_inbox::WindowInbox {
-            markers: Arc::clone(&self.read_marks.store),
-            triage: Arc::clone(&self.inbox.triage_store),
-            ui: s.ui.clone(),
-        };
-        let clock = self.env.clock.clone();
-        let service = crate::turns::person_turns::connect(service, s, inbox, clock, runtime.handle());
+        let service = crate::turns::person_turns::connect(service, self, runtime.handle());
         // NOTE R-hooksgoals: `initializeHookService`: load `<userData>/hooks/` before any turn.
         crate::chat_hooks::load(self, &runtime);
         let commands = {

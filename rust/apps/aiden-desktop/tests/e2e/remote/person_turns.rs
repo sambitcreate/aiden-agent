@@ -190,7 +190,10 @@ fn a_started_chat_the_phone_steered_is_the_persons() {
     let task = "Started from the lead: check the links.";
     let held = app.provider.enqueue_streamed_reply(task).expect("enqueue the started chat");
     let (lead, started) = start_a_chat(&mut app, task);
-    app.wait_until("the started chat's run", |a| is_running(a, &started));
+    held.push("The first links");
+    app.wait_until("the started chat's reply", |a| {
+        a.state().turns.live.get(&started).is_some_and(|live| live.text.contains("The first links"))
+    });
     wait_for_the_end(&mut app, &lead);
 
     let took_over = |a: &AppHarness| a.state().services.child_chats.links.get(&started).expect("a link").took_over_at;
@@ -200,7 +203,7 @@ fn a_started_chat_the_phone_steered_is_the_persons() {
     let input = json!({ "mode": "steer", "text": "Skip the archive." });
     let (status, accepted) =
         post(port, &format!("/runs/{}/inputs", run.run_id), &credential, "run-steer-key-started001", &input);
-    assert!((200..300).contains(&status), "steer: {status} {accepted:?}");
+    assert_eq!(accepted.get("status").and_then(Value::as_str), Some("admitted"), "steer: {status} {accepted:?}");
     app.wait_until("the chat to be the person's", |a| took_over(a).is_some());
 
     let long = "Think about the next release.";
@@ -261,11 +264,18 @@ fn a_steer_from_the_phone_comes_before_the_helpers_its_reply_asked_for() {
     ] {
         let chat_id = create_chat(port, &credential);
         let prompt = format!("Have the logs audited: {name}.");
-        let reply = app.provider.enqueue_streamed_reply(&prompt).expect("enqueue the reply");
+        // The first step loads the tool, the next one calls it.
+        let call = |id: &str, function: Value| json!({ "tool_calls": [{ "index": 0, "id": id, "type": "function", "function": function }] });
+        let loading = app.provider.enqueue_streamed_reply(&prompt).expect("enqueue the first step");
+        loading.push_delta(call("load", json!({ "name": "load_tools", "arguments": "{\"names\":[\"subagent\"]}" })));
+        loading.finish(true);
+        let reply = app.provider.enqueue_streamed_reply(&format!("logs audited: {name}")).expect("enqueue the call");
         let stream = phone_turn(port, &credential, &chat_id, &format!("turn-start-key-early-{name}"), &prompt);
-        let call = |function: Value| json!({ "tool_calls": [{ "index": 0, "id": "call-1", "type": "function", "function": function }] });
-        reply.push_delta(call(json!({ "name": "subagent", "arguments": "" })));
-        app.wait_until("the reply asks for helpers", |a| is_running(a, &chat_id));
+        reply.push("They can do it.");
+        reply.push_delta(call("call-1", json!({ "name": "subagent", "arguments": "" })));
+        app.wait_until("the reply to ask for helpers", |a| {
+            a.state().turns.live.get(&chat_id).is_some_and(|live| live.text.contains("They can do it."))
+        });
 
         let steer = format!("Not the logs: {name}.");
         let answer = app.provider.enqueue_streamed_reply(&steer).expect("enqueue the answer");

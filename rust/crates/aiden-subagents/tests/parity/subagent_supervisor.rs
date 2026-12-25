@@ -3125,6 +3125,12 @@ async fn subagent_call_while_guidance_waits_launches_nothing() {
     assert!(matches_in_order(&stopped, &["Status: interrupted", "user sent new guidance"]));
     assert_eq!(launched.load(Ordering::Acquire), 0);
 
+    // `launchBackgroundBatch` comes after the check too.
+    let mut apart = scout_req(&["Apart"]);
+    apart.execution = Some(SubagentExecutionModeV2::Background);
+    let stopped = sup.execute(apart).await.expect("no background batch is asked for");
+    assert!(matches_in_order(&stopped, &["Status: interrupted", "user sent new guidance"]));
+
     pending.store(false, Ordering::Release);
     let next = sup.execute(scout_req(&["Next"])).await.unwrap();
     assert!(next.contains("Status: completed"));

@@ -272,7 +272,7 @@ impl DeviceRecorderDeps for SystemRecorderDeps {
             cmd.env_clear().envs(env);
         }
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        let child = cmd.spawn().map_err(|e| e.to_string())?;
+        let child = aiden_core::spawn_lock::spawn(&mut cmd).map_err(|e| e.to_string())?;
         Ok(Box::new(SystemRecorderChild { child: Mutex::new(child), exited: Mutex::new(None) }))
     }
 
@@ -594,7 +594,7 @@ impl crate::local_ssh_target::LocalSshTargetDeps for SystemSshTargetDeps<'_> {
             .filter(|address| {
                 address
                     .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| !ip.is_unspecified() && std::net::UdpSocket::bind((ip, 0)).is_ok())
+                    .is_ok_and(|ip| !ip.is_unspecified() && aiden_core::spawn_lock::with_spawn_lock(|| std::net::UdpSocket::bind((ip, 0))).is_ok())
             })
             .cloned()
             .collect()
@@ -651,12 +651,10 @@ impl ProductionSshHost {
         for _ in 0..3 {
             let local_port = Self::reserve_local_port()
                 .ok_or_else(|| HostPortError::Failed("No loopback port was available.".to_string()))?;
-            let mut child = Command::new("ssh")
-                .args(ssh_tunnel_args(&self.config, local_port, remote_port))
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
+            let mut ssh = Command::new("ssh");
+            ssh.args(ssh_tunnel_args(&self.config, local_port, remote_port));
+            ssh.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            let mut child = aiden_core::spawn_lock::spawn(&mut ssh)
                 .map_err(|e| HostPortError::Failed(e.to_string()))?;
             let started = monotonic_now();
             while started.elapsed() < Duration::from_secs(15) && matches!(child.try_wait(), Ok(None)) {
@@ -672,7 +670,7 @@ impl ProductionSshHost {
     }
 
     fn reserve_local_port() -> Option<u16> {
-        let listener = TcpListener::bind("127.0.0.1:0").ok()?;
+        let listener = aiden_core::spawn_lock::with_spawn_lock(|| TcpListener::bind("127.0.0.1:0")).ok()?;
         let port = listener.local_addr().ok()?.port();
         drop(listener);
         Some(port)

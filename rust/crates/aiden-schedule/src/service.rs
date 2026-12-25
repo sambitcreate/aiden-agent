@@ -1440,7 +1440,8 @@ impl ScheduleServiceCore {
                 }),
             },
         };
-        let run = self.execution.run(claimed.clone(), options.run_id.clone(), trigger).await?;
+        let run = self.execution.run(claimed.clone(), options.run_id.clone(), trigger);
+        let run = slot.passing_cancel_on(run, || self.execution.cancel(task_id)).await?;
         if automatic {
             self.maybe_complete_after_run(&task, &claimed, &current).await?;
         }

@@ -67,6 +67,7 @@ fn asked_titles() -> (ChatTitleService, mpsc::UnboundedReceiver<String>) {
 fn phone_start(rig: &Rig, chat: &str, titles: &ChatTitleService) -> (RemoteGenerationStart, ChatGenerationStartParams) {
     let admission = ChatTurnAdmission::new(ChatTurnAdmissionOptions::default());
     let lease = admission.try_begin(chat, "turn-1", "phone-doc", false).expect("lease");
+    lease.settle_async_work(false).expect("the message is saved");
     let turn = StartTurnParams {
         chat_id: chat.to_owned(),
         provider_id: "faux".to_owned(),
@@ -108,7 +109,8 @@ async fn a_first_turn_stopped_while_it_was_starting_asks_for_no_title() {
         connects.recv().await.unwrap();
         rig.stop("s-slow", "remote:phone", CancelOrigin::UserStop);
     };
-    let (accepted, ()) = tokio::join!(starting, stopping);
+    let both = async { tokio::join!(starting, stopping) };
+    let (accepted, ()) = tokio::time::timeout(SOON, both).await.expect("the Stop ends the start");
     assert!(accepted, "the phone's turn was accepted; its stream says that it was stopped");
     tokio::time::timeout(SOON, rig.until_end()).await.expect("the turn ends");
     assert!(rig.model.requests().is_empty());

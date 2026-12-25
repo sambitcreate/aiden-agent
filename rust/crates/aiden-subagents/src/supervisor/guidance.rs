@@ -6,8 +6,8 @@ use std::sync::atomic::Ordering;
 
 use tokio_util::sync::CancellationToken;
 
-use super::{ActiveRunHandle, GUIDANCE_STOP_WARNING, SubagentSupervisor};
-use crate::contracts::SubagentManagementToolAction;
+use super::{ActiveRunHandle, GUIDANCE_STOP_WARNING, SubagentSupervisor, format_supervisor_results, make_sup_result};
+use crate::contracts::{SubagentManagementToolAction, SubagentTaskRequest, SubagentTaskResult, SubagentTaskStatus};
 
 /// What a management action of a reply that was stopped already answers.
 const PARENT_CANCELLED: &str = "Parent generation cancelled.";
@@ -21,6 +21,17 @@ impl SubagentSupervisor {
     pub(super) fn has_pending_user_guidance(&self) -> bool {
         let cb = self.pending_guidance_fn.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         cb.is_some_and(|f| f())
+    }
+
+    /// What a batch answers that guidance kept from starting: each task reads as interrupted.
+    pub(super) fn guided_away(&self, tasks: &[SubagentTaskRequest]) -> String {
+        let warning = || Some(GUIDANCE_STOP_WARNING.to_owned());
+        let results: Vec<SubagentTaskResult> = tasks
+            .iter()
+            .map(|task| make_sup_result(task, SubagentTaskStatus::Interrupted, String::new(), warning()))
+            .collect();
+        let config = &self.config;
+        format_supervisor_results(&results, &config.provider_id, &config.model_id, &config.thinking_level)
     }
 
     /// Stops all currently live (running + queued) children for user guidance while allowing the

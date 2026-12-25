@@ -9,7 +9,7 @@ use aiden_chat_orchestration::service::PersonTurnHook;
 use aiden_core::Clock;
 use aiden_remote_server::chats::SummaryTriage as _;
 
-use crate::app::Services;
+use crate::app::App;
 use crate::child_chats::DesktopChildChats;
 use crate::remote_api::window_inbox::WindowInbox;
 use crate::subagents_ui::DesktopSubagentRuntime;
@@ -42,17 +42,17 @@ impl PersonTurnHook for PersonTurns {
 }
 
 /// Connects the chats' helpers and started chats to the person's Stop and messages.
-pub(crate) fn connect(
-    service: GenerationService,
-    services: &Services,
-    inbox: WindowInbox,
-    clock: Arc<dyn Clock>,
-    runtime: &tokio::runtime::Handle,
-) -> GenerationService {
+pub(crate) fn connect(service: GenerationService, app: &App, runtime: &tokio::runtime::Handle) -> GenerationService {
+    let services = &app.services;
+    let inbox = WindowInbox {
+        markers: Arc::clone(&app.read_marks.store),
+        triage: Arc::clone(&app.inbox.triage_store),
+        ui: services.ui.clone(),
+    };
     let turns = Arc::new(PersonTurns {
         subagents: Arc::clone(&services.subagents),
         child_chats: Arc::clone(&services.child_chats),
-        clock,
+        clock: Arc::clone(&app.env.clock),
         runtime: runtime.clone(),
     });
     let steered = Arc::clone(&turns);

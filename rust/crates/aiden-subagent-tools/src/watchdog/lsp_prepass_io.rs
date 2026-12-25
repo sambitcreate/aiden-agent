@@ -475,7 +475,7 @@ pub async fn run_workspace_lsp_prepass(input: RunWorkspaceLspPrepassInput) -> Wo
         .stderr(Stdio::piped())
         .process_group(0);
 
-    let Ok(mut child) = cmd.spawn() else {
+    let Ok(mut child) = aiden_core::spawn_lock::with_spawn_lock(|| cmd.spawn()) else {
         return empty_result(true, true);
     };
     let child_pid = child.id().unwrap_or(0);

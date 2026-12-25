@@ -1587,10 +1587,15 @@ impl SubagentSupervisor {
             } else {
                 request.execution.unwrap_or(self.config.default_execution)
             };
-            if effective_execution == SubagentExecutionModeV2::Background {
-                if request.context == SubagentContextModeV2::Fork {
-                    return Err("Background subagents require a fresh context.".to_owned());
-                }
+            let is_background = effective_execution == SubagentExecutionModeV2::Background;
+            if is_background && request.context == SubagentContextModeV2::Fork {
+                return Err("Background subagents require a fresh context.".to_owned());
+            }
+            // Pending user guidance starts nothing, in either mode, and spends no launch budget.
+            if !is_nested && self.has_pending_user_guidance() {
+                return Ok(self.guided_away(&request.tasks));
+            }
+            if is_background {
                 return self.hooks.launch_background_batch(request).await;
             }
 
@@ -1607,28 +1612,6 @@ impl SubagentSupervisor {
                     self.config.policy.reply_clock.mark_limit_reached();
                     return Ok(BOT_SUBAGENT_LIMIT_REACHED_RESULT.to_owned());
                 }
-            }
-
-            // Check pending user guidance before spending any launch budget.
-            if !is_nested && self.has_pending_user_guidance() {
-                let results: Vec<SubagentTaskResult> = request
-                    .tasks
-                    .iter()
-                    .map(|t| {
-                        make_sup_result(
-                            t,
-                            SubagentTaskStatus::Interrupted,
-                            String::new(),
-                            Some(GUIDANCE_STOP_WARNING.to_owned()),
-                        )
-                    })
-                    .collect();
-                return Ok(format_supervisor_results(
-                    &results,
-                    &self.config.provider_id,
-                    &self.config.model_id,
-                    &self.config.thinking_level,
-                ));
             }
 
             // Check shared tree budget ceiling (only a user-renewed single follow-up may continue).

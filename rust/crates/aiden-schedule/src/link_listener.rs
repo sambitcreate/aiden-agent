@@ -48,12 +48,14 @@ impl LinkListener {
         let file = state_dir.join(LINK_LISTENER_FILE);
         let saved = saved_port(&file);
         let kept = match saved {
-            Some(port) => TcpListener::bind(("127.0.0.1", port)).await.ok(),
+            Some(port) => {
+                aiden_core::spawn_lock::bind_nonblocking(("127.0.0.1", port)).and_then(TcpListener::from_std).ok()
+            }
             None => None,
         };
         let listener = match kept {
             Some(listener) => listener,
-            None => TcpListener::bind(("127.0.0.1", 0)).await?,
+            None => aiden_core::spawn_lock::bind_nonblocking(("127.0.0.1", 0)).and_then(TcpListener::from_std)?,
         };
         let port = listener.local_addr()?.port();
         if saved != Some(port) {

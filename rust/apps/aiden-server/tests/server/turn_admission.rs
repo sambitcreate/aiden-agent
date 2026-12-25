@@ -6,6 +6,7 @@
 //! (`aiden-remote-chats.test.ts`); this drives a held lease through the real `aiden-server` host
 //! so the phone turn path provably reaches `Turns`' `ChatTurnAdmission`.
 
+use aiden_core::Clock as _;
 use aiden_json::Value;
 use aiden_json::json;
 
@@ -35,7 +36,8 @@ async fn a_steer_from_a_phone_ends_the_chats_snooze() {
     let reply = served.provider.enqueue_streamed_reply("Write the report").unwrap();
     let asked = json!({"text": "Write the report"});
     let stream = text(&post(format!("/chats/{chat_id}/turns"), "steer-turn-key-0001", asked).await, "streamId");
-    let later = json!({"snoozeUntil": "2099-01-01T00:00:00.000Z"});
+    let in_an_hour = aiden_core::SystemClock::new().now_ms() + 3_600_000;
+    let later = json!({"snoozeUntil": aiden_remote_proto::time::iso_millis(in_an_hour).expect("a time")});
     post(format!("/chats/{chat_id}/triage"), "steer-snooze-key-001", later).await;
     assert!(snoozed(&chat_id).await);
 

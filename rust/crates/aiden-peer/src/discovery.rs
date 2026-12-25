@@ -771,13 +771,14 @@ pub fn create_peer_discovery_tailscale_runner(binary: String, timeout_ms: Option
         let owned_args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
         Box::pin(async move {
             use tokio::io::AsyncReadExt as _;
-            let mut child = tokio::process::Command::new(&bin)
+            let mut command = tokio::process::Command::new(&bin);
+            command
                 .args(&owned_args)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .spawn()
+                .kill_on_drop(true);
+            let mut child = aiden_core::spawn_lock::with_spawn_lock(|| command.spawn())
                 .map_err(|e| TailscaleRunError::CommandFailed(e.to_string()))?;
             let mut stdout =
                 child.stdout.take().ok_or_else(|| TailscaleRunError::CommandFailed("missing stdout".to_owned()))?;

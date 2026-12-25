@@ -67,6 +67,9 @@ impl IntervalScheduler for ThreadScheduler {
             while !stop.load(Ordering::SeqCst) {
                 #[allow(clippy::disallowed_methods, reason = "the real active-time scheduler thread")]
                 std::thread::sleep(tick);
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
                 ticks += 1;
                 if ticks >= ticks_per_check {
                     ticks = 0;
@@ -108,12 +111,10 @@ fn os_major() -> i64 {
     static OS_MAJOR: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
     *OS_MAJOR.get_or_init(|| {
         // macOS reports its own major (26); elsewhere this is the kernel major.
-        let output = if cfg!(target_os = "macos") {
-            std::process::Command::new("sw_vers").arg("-productVersion").output()
-        } else {
-            std::process::Command::new("uname").arg("-r").output()
-        };
-        let text = output.ok().and_then(|output| String::from_utf8(output.stdout).ok()).unwrap_or_default();
+        let (tool, argument) = if cfg!(target_os = "macos") { ("sw_vers", "-productVersion") } else { ("uname", "-r") };
+        let mut command = std::process::Command::new(tool);
+        let text = aiden_core::run_bounded_command(command.arg(argument), std::time::Duration::from_secs(2), 4096)
+            .unwrap_or_default();
         let digits: String = text.trim().chars().take_while(char::is_ascii_digit).collect();
         digits.parse::<i64>().ok().filter(|major| (0..=999).contains(major)).unwrap_or(0)
     })
