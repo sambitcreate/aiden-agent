@@ -115,7 +115,7 @@ mod summary;
 mod system_prompt;
 mod thinking;
 mod turn_prompt;
-mod usage;
+pub(crate) mod usage;
 mod visuals;
 
 pub use advisor::{AdvisorQuestion, run_advisor_consultation};
@@ -134,7 +134,6 @@ pub use summary::{CachedSessionPrefix, CompactionInput, WrittenSummary, compact_
 use system_prompt::workspace_prompt;
 use thinking::turn_thinking_level;
 use turn_prompt::{Intake, copied_prompt, turn_prompt};
-pub(crate) use usage::record_usage_request;
 pub use usage::{record_usages, usage_summary, usage_summary_for_range};
 use visuals::TurnVisuals;
 pub use visuals::VisualDrawing;
