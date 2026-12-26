@@ -1046,6 +1046,13 @@ impl DesktopExtensions {
         self.visual_snapshots.idle();
     }
 
+    /// `disposeVisualSnapshots()`: draws no more snapshots, and returns once the browser of the one that
+    /// is being drawn has ended.
+    pub fn end_visual_snapshots(&self) {
+        self.visual_snapshots.dispose();
+        self.visual_snapshots.idle();
+    }
+
     /// Clears per-chat extension state when a chat is deleted.
     pub fn clear_chat(&self, chat_id: &str) {
         self.visual_snapshots.cancel_chat(chat_id);

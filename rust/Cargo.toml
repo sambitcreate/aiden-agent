@@ -467,7 +467,7 @@ futures-util = "0.3.34"
 async-trait = "0.1.92"
 
 # Outbound HTTP: one stack (ureq through aiden-net-trust), ring provider only.
-ureq = { version = "3.4", default-features = false, features = ["rustls", "gzip"] }
+ureq = { version = "3.5", default-features = false, features = ["rustls", "gzip"] }
 url = "2.5.9"
 rustls-native-certs = "0.8.5"
 webpki-root-certs = "1.0.12"

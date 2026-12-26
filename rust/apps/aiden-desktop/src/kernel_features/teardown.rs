@@ -157,8 +157,11 @@ fn steps() -> Vec<TeardownStep<App>> {
         })
         .in_group(SUBSYSTEMS),
         Step::on_worker("the browser", order::SUBSYSTEMS, ms(4_000), |s| {
-            let engine = s.services.browser.engine();
-            work(move || engine.shutdown())
+            let (engine, extensions) = (s.services.browser.engine(), Arc::clone(&s.services.extensions));
+            work(move || {
+                extensions.end_visual_snapshots();
+                engine.shutdown();
+            })
         })
         .in_group(SUBSYSTEMS),
         Step::on_worker("Bot computers", order::SUBSYSTEMS, ms(5_000), |s| {

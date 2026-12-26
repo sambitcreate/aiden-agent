@@ -15,15 +15,15 @@ use crate::serve_parity::bot::setup::{Ticked, bot_folder, managed_home, tick};
 use crate::serve_parity::bots_and_subagents::open_live_bots;
 use crate::serve_parity::support::{https_remote_request, make_solid_png_1x1, start_https_remote, temp_dir};
 
-struct Phone {
-    remote: CliRemote,
+pub struct Phone {
+    pub remote: CliRemote,
     port: u16,
     ca: PathBuf,
     credential: String,
 }
 
 impl Phone {
-    async fn pair(host: &Host) -> Self {
+    pub async fn pair(host: &Host) -> Self {
         let remote = start_https_remote(&host.dir, Arc::clone(&host.daemon), Some(Arc::clone(&host.bots))).await;
         let grants = vec![
             Capability::BotRead,
@@ -41,7 +41,7 @@ impl Phone {
         Self { port: remote.port().await, ca: remote.ca_cert_path(), remote, credential }
     }
 
-    async fn ask(&self, method: &str, path: &str, body: Option<Value>, headers: &[(&str, &str)]) -> (u16, Value) {
+    pub async fn ask(&self, method: &str, path: &str, body: Option<Value>, headers: &[(&str, &str)]) -> (u16, Value) {
         let credential = Some(self.credential.as_str());
         let (status, answer, _) =
             https_remote_request(self.port, &self.ca, path, method, credential, body.as_ref(), headers).await;

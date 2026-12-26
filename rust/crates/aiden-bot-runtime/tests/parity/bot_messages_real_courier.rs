@@ -486,11 +486,11 @@ impl RuntimeCourierFixture {
 
         let hooks = BotSessionServiceHooks {
             spending_refusal: opts.spending_refusal.clone().map(|refusal| {
-                Arc::new(move |bot_id: String| {
+                Arc::new(move |bot_id: String, _| {
                     let refusal = refusal(&bot_id);
                     Box::pin(async move { Ok(refusal) })
                         as Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send>>
-                }) as Arc<dyn Fn(String) -> _ + Send + Sync>
+                }) as Arc<dyn Fn(String, _) -> _ + Send + Sync>
             }),
             ..BotSessionServiceHooks::default()
         };

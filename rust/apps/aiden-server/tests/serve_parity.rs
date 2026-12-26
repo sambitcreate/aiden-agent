@@ -16,6 +16,7 @@ mod serve_parity {
         pub mod erase;
         pub mod hooks;
         pub mod limits;
+        pub mod old_chats;
         pub mod outside_words;
         pub mod phone_errors;
         pub mod phones;
@@ -41,6 +42,7 @@ mod serve_parity {
     pub mod schedules_and_watchdog;
     pub mod session_transfer;
     pub mod sessions_usage_and_cache;
+    pub mod speech_command;
     pub mod stored_sign_in;
     pub mod stores_and_lifecycle;
     pub mod support;

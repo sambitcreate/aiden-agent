@@ -211,9 +211,18 @@ pub fn bot_tool_call_from_api(api: ToolExecutionApi, signal: BotSignal) -> crate
         append_entry: Some(Arc::new(move |kind, data| {
             append_api.append_entry(kind, data).map(|_| ()).map_err(|error| BotError::new(error.to_string()))
         })),
+        append_entry_once: Some(call_append_once(&api)),
         entries: Some(Arc::new(move || call_entries(&entries_api))),
         full_entries: Some(Arc::new(move || call_full_entries(&full_entries_api))),
     }
+}
+
+/// [`BotToolCall::append_entry_once`] for a call of this conversation.
+pub(crate) fn call_append_once(api: &ToolExecutionApi) -> crate::tools::BotCallAppendOnce {
+    let api = api.clone();
+    Arc::new(move |request_id, kind, data| {
+        api.append_entry_once(request_id, kind, data).map_err(|error| BotError::new(error.to_string()))
+    })
 }
 
 /// The calling conversation's committed entries, newest first, as [`BotToolCall::full_entries`].

@@ -7,6 +7,7 @@ use std::net::TcpListener;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -38,8 +39,17 @@ struct ServerState {
 struct TestServer {
     url: String,
     state: Arc<Mutex<ServerState>>,
+    /// A message for each stalled connection the app closed.
+    dropped: Receiver<()>,
     stop: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
+}
+
+impl TestServer {
+    /// Waits for the app to close the connection the server left hanging.
+    fn assert_stalled_connection_closed(&self) {
+        self.dropped.recv_timeout(Duration::from_secs(10)).expect("the download closes its connection");
+    }
 }
 
 impl Drop for TestServer {
@@ -60,6 +70,7 @@ fn serve(bytes: Vec<u8>, initial_mode: Mode) -> TestServer {
     let addr = listener.local_addr().expect("local_addr");
     let state = Arc::new(Mutex::new(ServerState { mode: initial_mode, requests: Vec::new() }));
     let stop = Arc::new(AtomicBool::new(false));
+    let (closed, dropped) = channel();
     let state_clone = Arc::clone(&state);
     let stop_clone = Arc::clone(&stop);
 
@@ -74,6 +85,7 @@ fn serve(bytes: Vec<u8>, initial_mode: Mode) -> TestServer {
             let bytes_clone = bytes.clone();
             let st_clone = Arc::clone(&state_clone);
             let stop_conn = Arc::clone(&stop_clone);
+            let closed = closed.clone();
             thread::spawn(move || {
                 let mut req_buf = [0u8; 4096];
                 let Ok(n) = stream.read(&mut req_buf) else {
@@ -147,9 +159,14 @@ fn serve(bytes: Vec<u8>, initial_mode: Mode) -> TestServer {
                     let _ = stream.write_all(&slice[..100.min(slice.len())]);
                     let _ = stream.flush();
                     // Hold socket open until client closes or read returns EOF/error.
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
                     let mut drain = [0u8; 16];
-                    let _ = stream.read(&mut drain);
+                    let timed_out = stream.read(&mut drain).is_err_and(|err| {
+                        matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+                    });
+                    if !timed_out {
+                        closed.send(()).ok();
+                    }
                     let _ = &stop_conn;
                     return;
                 }
@@ -164,7 +181,7 @@ fn serve(bytes: Vec<u8>, initial_mode: Mode) -> TestServer {
         }
     });
 
-    TestServer { url: format!("http://{addr}/fixture.tar.bz2"), state, stop, handle: Some(handle) }
+    TestServer { url: format!("http://{addr}/fixture.tar.bz2"), state, dropped, stop, handle: Some(handle) }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -338,6 +355,7 @@ fn a_stalled_stream_aborts_with_a_retryable_error() {
     let err = manager.download_model("fixture").unwrap_err();
     assert!(err.to_ascii_lowercase().contains("stalled"), "{err}");
     assert!(root.path().join(".partial/fixture.tar.bz2.part").exists());
+    server.assert_stalled_connection_closed();
 }
 
 /// ts: progress passes through verify before extract
@@ -537,6 +555,7 @@ fn cancel_keeps_the_partial_and_the_next_download_resumes_from_it() {
     assert!(manager.local_model_download_states().is_empty());
     let partial = fs::metadata(root.path().join(".partial/fixture.tar.bz2.part")).unwrap().len();
     assert!(partial > 0 && partial < bytes.len() as u64);
+    server.assert_stalled_connection_closed();
 
     server.state.lock().unwrap().mode = Mode::Normal;
     manager.download_model("fixture").unwrap();
@@ -689,4 +708,130 @@ fn a_tar_failure_from_a_full_disk_or_a_timeout_is_reported_as_a_disk_problem() {
     );
     let bad = extract_failure_message("tar: Unrecognized archive format", false, None);
     assert!(!bad.to_ascii_lowercase().contains("free up space"), "{bad}");
+}
+
+fn manager_over(root: &Path, spec: DownloadModelSpec) -> SpeechModelManager {
+    let mut opts = SpeechModelManagerOptions::new(root.to_path_buf());
+    opts.catalog = Some(vec![spec]);
+    SpeechModelManager::new(opts)
+}
+
+/// Runs `probe` until it answers, for at most five seconds.
+fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
+    let (_open, tick) = std::sync::mpsc::channel::<()>();
+    for _ in 0..500 {
+        if let Some(found) = probe() {
+            return found;
+        }
+        tick.recv_timeout(Duration::from_millis(10)).ok();
+    }
+    panic!("{what} did not happen in time");
+}
+
+/// `deleteModel` resolves the id in the catalog first (local-speech-downloads.ts:546-549). The id
+/// comes from a paired phone: `..` once named the profile folder itself.
+#[test]
+fn delete_model_refuses_ids_that_are_not_models() {
+    let profile = tempfile::tempdir().unwrap();
+    let root = profile.path().join("voice-models");
+    fs::create_dir_all(root.join("fixture")).unwrap();
+    fs::write(root.join("fixture/tokens.txt"), "kept").unwrap();
+    fs::write(profile.path().join("settings.json"), "{}").unwrap();
+    let manager = manager_over(&root, fixture_spec("http://127.0.0.1:1/x", 10, &"0".repeat(64)));
+    for id in ["..", ".", ".partial", "", "gone"] {
+        assert_eq!(manager.delete_model(id).unwrap_err(), format!("Unknown model \"{id}\"."));
+    }
+    assert!(profile.path().join("settings.json").exists());
+    assert_eq!(fs::read_to_string(root.join("fixture/tokens.txt")).unwrap(), "kept");
+}
+
+/// local-speech-downloads.ts:265 and :549, across the managers the desktop makes per download, and
+/// `stopDownloads` (:541-544), which cancels and waits.
+#[test]
+fn a_running_download_is_neither_started_twice_nor_deleted_and_stops_on_request() {
+    let (bytes, sha256) = fixture_archive();
+    let server = serve(bytes.clone(), Mode::Stall);
+    let root = tempfile::tempdir().unwrap();
+    let spec = fixture_spec(&server.url, bytes.len() as u64, &sha256);
+    let manager = Arc::new(manager_over(root.path(), spec.clone()));
+    let other = manager_over(root.path(), spec);
+    let running = Arc::clone(&manager);
+    let download = thread::spawn(move || running.download_model("fixture"));
+    wait_for("the first bytes", || {
+        fs::metadata(root.path().join(".partial/fixture.tar.bz2.part")).is_ok_and(|m| m.len() > 0).then_some(())
+    });
+
+    for manager in [manager.as_ref(), &other] {
+        assert_eq!(manager.download_model("fixture").unwrap_err(), "This model is already downloading.");
+        assert_eq!(manager.delete_model("fixture").unwrap_err(), "Cancel the model download before deleting it.");
+    }
+    other.cleanup_leftovers().unwrap();
+    assert!(root.path().join(".partial/fixture.tar.bz2.part").exists(), "a running download keeps its partial");
+
+    assert!(manager.stop_downloads(Duration::from_secs(5)), "every download settled");
+    assert_eq!(download.join().unwrap().unwrap_err(), "Download cancelled.");
+    assert!(manager.local_model_download_states().is_empty());
+    other.delete_model("fixture").unwrap();
+}
+
+/// A cancel aborts the request itself (local-speech-downloads.ts:533-539): it does not wait for a
+/// server that has not answered.
+#[test]
+fn a_cancel_does_not_wait_for_a_server_that_never_answers() {
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/x", silent.local_addr().unwrap());
+    let root = tempfile::tempdir().unwrap();
+    let mut opts = SpeechModelManagerOptions::new(root.path().to_path_buf());
+    opts.catalog = Some(vec![fixture_spec(&url, 10, &"0".repeat(64))]);
+    opts.connect_timeout = Duration::from_secs(3600);
+    let manager = Arc::new(SpeechModelManager::new(opts));
+    let running = Arc::clone(&manager);
+    let download = thread::spawn(move || running.download_model("fixture"));
+    let (stream, _) = silent.accept().unwrap();
+    assert!(manager.stop_downloads(Duration::from_secs(5)));
+    assert_eq!(download.join().unwrap().unwrap_err(), "Download cancelled.");
+    drop(stream);
+}
+
+/// local-speech-downloads.ts:82, :369: no answer within the connect limit.
+#[test]
+fn a_server_that_never_answers_is_reported_as_unreachable() {
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/x", silent.local_addr().unwrap());
+    let root = tempfile::tempdir().unwrap();
+    let mut opts = SpeechModelManagerOptions::new(root.path().to_path_buf());
+    opts.catalog = Some(vec![fixture_spec(&url, 10, &"0".repeat(64))]);
+    opts.connect_timeout = Duration::from_millis(200);
+    let err = SpeechModelManager::new(opts).download_model("fixture").unwrap_err();
+    assert_eq!(err, "Could not reach the download server. Press Download to try again.");
+}
+
+/// local-speech-downloads.ts:293-296: a partial of the full size is verified, not fetched again.
+#[test]
+fn a_complete_partial_is_verified_without_a_request() {
+    let (bytes, sha256) = fixture_archive();
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join(".partial")).unwrap();
+    fs::write(root.path().join(".partial/fixture.tar.bz2.part"), &bytes).unwrap();
+    // Port 1 answers nobody.
+    let manager = manager_over(root.path(), fixture_spec("http://127.0.0.1:1/x", bytes.len() as u64, &sha256));
+    manager.cleanup_leftovers().unwrap();
+    manager.download_model("fixture").unwrap();
+    assert!(manager.is_model_installed("fixture"));
+}
+
+/// local-speech-downloads.ts:340-347: a failed download stays listed where it stopped.
+#[test]
+fn a_failed_download_keeps_how_far_it_got() {
+    let (bytes, sha256) = fixture_archive();
+    let server = serve(bytes.clone(), Mode::CutAfterHalf);
+    let root = tempfile::tempdir().unwrap();
+    let manager = manager_over(root.path(), fixture_spec(&server.url, bytes.len() as u64, &sha256));
+    let err = manager.download_model("fixture").unwrap_err();
+    assert_eq!(err, "The download was interrupted. Press Download to resume.");
+    let states = manager.local_model_download_states();
+    assert_eq!(states.len(), 1);
+    assert_eq!((states[0].status, states[0].phase), (LocalModelDownloadStatus::Failed, DownloadPhase::Download));
+    assert_eq!(states[0].percentage, 45, "half of the download's share");
+    assert_eq!(states[0].error.as_deref(), Some(err.as_str()));
 }
