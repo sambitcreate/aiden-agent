@@ -1083,11 +1083,9 @@ impl WorkspaceTools {
             tools.extend(device_agent_tools(&context).into_iter().filter(|tool| !excluded.contains(tool.name())));
         }
         // A turn that may not have the canvas tools never inherits an earlier turn's held ones.
-        if let Some(design) = &self.design {
-            if turn.is_some() {
-                design.canvas_turns.end(chat_id);
-                drop(design.design_md_turns.take(chat_id));
-            }
+        if let Some(design) = self.design.as_ref().filter(|_| turn.is_some()) {
+            design.canvas_turns.end(chat_id);
+            drop(design.design_md_turns.take(chat_id));
         }
         // Live Design Mode tools (`canvas_*`, `design_system`, `design_app`, `design_mode`).
         if let Some(design) = &self.design
@@ -1269,8 +1267,10 @@ fn device_tool_parameters(name: &str) -> Value {
                 props.insert(
                     "platform".to_string(),
                     aiden_json::json!({
-                        "type": "string",
-                        "enum": ["ios", "android"],
+                        "anyOf": [
+                            { "type": "string", "const": "ios" },
+                            { "type": "string", "const": "android" }
+                        ],
                         "description": "ios or android. Needed when deviceId is omitted and both platforms are available.",
                     }),
                 );
@@ -2193,6 +2193,19 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[test]
+    fn the_device_tools_are_declared_as_main_declares_them() {
+        let declared = [
+            ("device_list", DEVICE_LIST_DESCRIPTION),
+            ("device_open", DEVICE_OPEN_DESCRIPTION),
+            ("device_screenshot", DEVICE_SCREENSHOT_DESCRIPTION),
+            ("device_close", DEVICE_CLOSE_DESCRIPTION),
+        ];
+        for (name, description) in declared {
+            aiden_testkit::assert_published(name, "default", description, &device_tool_parameters(name));
+        }
+    }
 
     fn test_stores(root: &Path) -> Arc<PortableConfigStores> {
         let user_data = root.join("userData");

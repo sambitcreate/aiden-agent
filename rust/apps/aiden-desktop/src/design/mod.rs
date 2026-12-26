@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+mod canvas_snapshot;
 pub mod design_md_turn;
 pub mod export_render;
 pub mod hidden_pages;

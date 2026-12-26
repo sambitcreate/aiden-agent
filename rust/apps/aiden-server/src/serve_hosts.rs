@@ -79,15 +79,17 @@ use aiden_subagents::background_runtime::{
 };
 use aiden_subagents::capability_profile::{SubagentCapabilityRequest, build_subagent_capability_tools};
 use aiden_subagents::child_runtime::{
-    AssembledChildTool, SUBAGENT_PARTIAL_WORK_NOTE, project_subagent_completed_summary, subagent_partial_work_notes,
+    AssembledChildTool, SUBAGENT_PARTIAL_WORK_NOTE, create_subagent_submit_result_tool,
+    project_subagent_completed_summary, subagent_partial_work_notes,
 };
 use aiden_subagents::contracts::{SubagentTaskRequest, SubagentTaskResult, SubagentTaskStatus};
 use aiden_subagents::custom_agents::subagent_scope_key_for_workspace;
 use aiden_subagents::escalation_v2::{
-    CONTACT_SUPERVISOR_TOOL_NAME, MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS, OpenBlockingEscalationInput,
-    OpenBlockingRefusal, OpenedBlockingEscalation, ParentEscalationNotice, SubagentEscalationBlockingKind,
-    SubagentEscalationKind, SubagentEscalationRegistryV2, SubagentEscalationResolution, SubagentPendingEscalationView,
-    format_need_decision_parent_notice, parse_contact_supervisor_params,
+    CONTACT_SUPERVISOR_TOOL_DESCRIPTION, CONTACT_SUPERVISOR_TOOL_NAME, MAX_SUBAGENT_ESCALATION_PAUSE_TOTAL_MS,
+    OpenBlockingEscalationInput, OpenBlockingRefusal, OpenedBlockingEscalation, ParentEscalationNotice,
+    SubagentEscalationBlockingKind, SubagentEscalationKind, SubagentEscalationRegistryV2, SubagentEscalationResolution,
+    SubagentPendingEscalationView, contact_supervisor_parameters, format_need_decision_parent_notice,
+    parse_contact_supervisor_params,
 };
 use aiden_subagents::feature_flag::{
     subagent_agent_memory_enabled, subagent_response_model_verify_enabled, subagent_structured_output_enabled,
@@ -2844,38 +2846,11 @@ async fn run_cli_subagent_with_deadline(
             Ok(c) => Arc::new(Mutex::new(c)),
             Err(err) => return fail_early(err, String::new()),
         };
-        let col_for_tool = Arc::clone(&collector);
-        effective_tools.push(AssembledChildTool {
-            name: SUBMIT_RESULT_TOOL_NAME.to_owned(),
-            label: "Submit Result".to_owned(),
-            description: "Submit the final structured JSON result matching outputSchema.".to_owned(),
-            parameters: serde_json::json!({
-                "type": "object",
-                "required": ["result"],
-                "properties": {
-                    "result": schema
-                }
-            }),
-            execute: Arc::new(move |_id, args| {
-                let col = Arc::clone(&col_for_tool);
-                Box::pin(async move {
-                    let candidate = args.get("result").unwrap_or(&args);
-                    let mut guard = lock(&col);
-                    match guard.submit(candidate) {
-                        Ok(_) => Ok(aiden_agent_core::AgentToolResult {
-                            content: vec![Content::text("Structured result accepted.")],
-                            details: Some(json!({ "ok": true })),
-                            ..aiden_agent_core::AgentToolResult::default()
-                        }),
-                        Err(err) => Ok(aiden_agent_core::AgentToolResult {
-                            content: vec![Content::text(format!("Structured result rejected: {err}"))],
-                            details: Some(json!({ "ok": false, "error": err })),
-                            ..aiden_agent_core::AgentToolResult::default()
-                        }),
-                    }
-                })
-            }),
-        });
+        effective_tools.push(create_subagent_submit_result_tool(
+            Arc::clone(&collector),
+            Arc::new(|| false),
+            Some(input.cancel.clone()),
+        ));
         structured_collector = Some(collector);
     }
 
@@ -3675,19 +3650,9 @@ fn default_cli_background_child_runner(
                 let dl = deadline_ctrl.clone();
                 tools.push(AssembledChildTool {
                     name: CONTACT_SUPERVISOR_TOOL_NAME.to_owned(),
-                    label: "Contact Supervisor".to_owned(),
-                    description: "Send a progress update, request a decision, or ask the human an interview question."
-                        .to_owned(),
-                    parameters: serde_json::json!({
-                        "type": "object",
-                        "required": ["kind", "summary"],
-                        "properties": {
-                            "kind": { "type": "string", "enum": ["need_decision", "interview_request", "progress_update"] },
-                            "summary": { "type": "string" },
-                            "options": { "type": "array", "items": { "type": "string" } },
-                            "blocking": { "type": "boolean" }
-                        }
-                    }),
+                    label: "Contact supervisor".to_owned(),
+                    description: CONTACT_SUPERVISOR_TOOL_DESCRIPTION.to_owned(),
+                    parameters: contact_supervisor_parameters(),
                     execute: Arc::new(move |_id, args| {
                         let esc_reg = Arc::clone(&esc_reg);
                         let run_id = run_id.clone();

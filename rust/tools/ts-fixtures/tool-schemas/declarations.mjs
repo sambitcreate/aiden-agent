@@ -161,16 +161,15 @@ const { createDeviceAgentTools } = await load("devices/device-tools.ts");
 await add("chat", createDeviceAgentTools({ chatId: "chat-1", port: everything }));
 const schedule = await load("schedule-tool.ts");
 await add("workspace", schedule.createScheduleTaskTool("workspace-1"));
-await add(
-  "assistant",
-  schedule.createAssistantEditAutomationTool({
-    providerId: "openai",
-    providerName: "OpenAI",
-    model: "model",
-    modelName: "Model",
-    providerFingerprint: "0".repeat(64),
-  }),
-);
+const modelSelection = {
+  providerId: "openai",
+  providerName: "OpenAI",
+  model: "model",
+  modelName: "Model",
+  providerFingerprint: "0".repeat(64),
+};
+await add("assistant", schedule.createScheduleTaskTool({ kind: "assistant-attended", modelSelection }));
+await add("assistant", schedule.createAssistantEditAutomationTool(modelSelection));
 await add("bot-routine", schedule.createBotRoutinesTool(...stubs(everything)));
 
 // Live app frames add fields and words to the canvas tools.
@@ -179,6 +178,47 @@ const [canvas] = stubs(everything);
 const canvasDeps = { chatId: "chat-1", workspaceRoot: "/workspace", store: canvas, broadcast: canvas, seesImages: true };
 await add("live", createDesignCanvasTools({ ...canvasDeps, designLive: true, apps: canvas, boards: canvas, inspectApp: canvas }));
 await add("limited", createDesignCanvasTools(canvasDeps));
+
+// Tools only a Bot has.
+const [port] = stubs(everything);
+const { routineNoUpdateCandidate } = await load("bot-routine-no-update.ts");
+await add("bot", routineNoUpdateCandidate("bot", port));
+const { signInCandidate } = await load("bot-runtime/bot-sign-in-tool.ts");
+const { botHandoffCandidate } = await load("bot-runtime/bot-handoff-tool.ts");
+const places = {
+  "no-place": { browser: false, computer: false },
+  browser: { browser: true, computer: false },
+  computer: { browser: false, computer: true },
+  "browser-computer": { browser: true, computer: true },
+};
+for (const [variant, targets] of Object.entries(places)) {
+  await add(variant, botHandoffCandidate("bot", port, { targets }));
+  if (variant !== "no-place") await add(variant, signInCandidate("bot", port, { targets }));
+}
+const { proposePlanCandidate, planStepCandidate } = await load("bot-runtime/bot-plan-tools.ts");
+await add("bot", proposePlanCandidate("bot", port));
+await add("bot", planStepCandidate("bot", port));
+const { updateBotCandidate } = await load("bot-settings-changes/tool.ts");
+await add("bot", updateBotCandidate("bot", port));
+const { botOpenWorkCandidate } = await load("bot-open-work/tool.ts");
+await add("bot", botOpenWorkCandidate("bot", port));
+const { botPeerCandidate } = await load("bot-peers/tool.ts");
+await add("bot", botPeerCandidate("bot", port));
+const { createBotComputerTool } = await load("bot-computers/computer-tool.ts");
+await add("elements", createBotComputerTool("bot", port, { elementControl: true }));
+const { botAwaitEventCandidate } = await load("bot-waits/tool.ts");
+await add("bot", botAwaitEventCandidate("bot", port));
+const { botQuestionCandidate } = await load("bot-runtime/bot-question-tool.ts");
+await add("bot", botQuestionCandidate("bot", port));
+const { createBotBrowser } = await load("bot-runtime/bot-browser-tools.ts");
+const botTurn = { ...browser, botName: "Bot", supportsImages: true };
+const botBrowser = await createBotBrowser(port).candidates("bot", botTurn);
+await add("bot", botBrowser.map((candidate) => candidate.tool));
+
+// The tool that loads the others, over one example: its description ends with their list.
+const { createOnDemandTools } = await load("on-demand-tools.ts");
+const example = { name: "example", label: "Example", description: "An example.", parameters: {} };
+await add("example", createOnDemandTools([example], new Set(["example"])).initialTools([]));
 
 const { createVccRecallTool } = await load("pi-vcc/recall.ts");
 await add("chat", createVccRecallTool(everything));
@@ -260,7 +300,13 @@ try {
   rmSync(home, { recursive: true, force: true });
 }
 
-/** One declaration for every stub is one variant. */
+/** One declaration for both stubs is one variant, and so is one for all variants. */
+for (const [name, variants] of Object.entries(declared)) {
+  const { full, minimal, ...others } = variants;
+  if (full && minimal && JSON.stringify(full) === JSON.stringify(minimal)) {
+    declared[name] = { default: full, ...others };
+  }
+}
 for (const variants of Object.values(declared)) {
   const distinct = new Set(Object.values(variants).map((entry) => JSON.stringify(entry)));
   if (distinct.size === 1 && Object.keys(variants).length > 0) {

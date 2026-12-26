@@ -293,6 +293,18 @@ pub enum DesignUiEvent {
     },
     /// Host UI request (`PickFile`, `SaveFile`, `WriteClipboardImage`).
     HostRequest(DesignHostRequest),
+    /// A turn asks for a picture of `chat_id`'s canvas (`designCanvas:snapshot`).
+    SnapshotRequested {
+        request_id: String,
+        chat_id: String,
+    },
+    /// The picture taken for a [`DesignUiEvent::SnapshotRequested`], and what the canvas showed then.
+    SnapshotCaptured {
+        request_id: String,
+        chat_id: String,
+        epoch: u64,
+        data_url: Option<String>,
+    },
     /// Broadcast `designCanvas:updated`.
     CanvasUpdated(DesignCanvasUpdatedEvent),
     /// Broadcast `designCanvas:filesChanged`.
@@ -557,6 +569,9 @@ impl DesktopDesignCanvasIpc {
                 }
                 DesignRuntimeNotification::ModeConsentClosed(request_id) => {
                     self.emit(DesignUiEvent::ModeConsentClosed(request_id));
+                }
+                DesignRuntimeNotification::SnapshotRequested { request_id, chat_id } => {
+                    self.emit(DesignUiEvent::SnapshotRequested { request_id, chat_id });
                 }
                 DesignRuntimeNotification::HostRequest(req) => {
                     self.emit(DesignUiEvent::HostRequest(req));
@@ -862,6 +877,18 @@ impl DesktopDesignCanvasIpc {
                 });
             }
         }
+    }
+
+    /// Takes a picture of the whole canvas, `size` points large, for a turn's request
+    /// (`captureDesignFrame`) and emits [`DesignUiEvent::SnapshotCaptured`].
+    pub fn capture_snapshot(&self, request_id: String, chat_id: String, epoch: u64, size: (f64, f64)) {
+        let (ipc, sender) = (self.runtime.ipc_registry.clone(), self.event_for_sender());
+        let args = vec![json!({ "x": 0, "y": 0, "width": size.0, "height": size.1 })];
+        self.reply_with(async move {
+            let shot = ipc.invoke("designCanvas:capture", sender, args).await.ok();
+            let data_url = shot.and_then(|shot| parse_capture_rect_reply(&shot));
+            DesignUiEvent::SnapshotCaptured { request_id, chat_id, epoch, data_url }
+        });
     }
 
     /// Stops a component board server asynchronously and emits `DesignUiEvent::BoardActionSettled`.

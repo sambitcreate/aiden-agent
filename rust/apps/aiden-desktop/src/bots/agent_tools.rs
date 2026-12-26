@@ -387,10 +387,10 @@ pub fn message_peer_candidate(bot_id: &str, host: Arc<dyn DesktopBotPeerHost>) -
     let parameters = aiden_json::json!({
         "type": "object",
         "properties": {
-            "action": { "anyOf": [{ "const": "list" }, { "const": "send" }] },
+            "action": { "anyOf": [{ "type": "string", "const": "list" }, { "type": "string", "const": "send" }] },
             "peerId": { "type": "string" },
             "kind": { "anyOf": [
-                { "const": "request" }, { "const": "question" }, { "const": "status" }, { "const": "fyi" }
+                { "type": "string", "const": "request" }, { "type": "string", "const": "question" }, { "type": "string", "const": "status" }, { "type": "string", "const": "fyi" }
             ] },
             "title": { "type": "string", "maxLength": 160 },
             "text": { "type": "string", "maxLength": 8192 },

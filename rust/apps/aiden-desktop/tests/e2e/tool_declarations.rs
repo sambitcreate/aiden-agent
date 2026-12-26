@@ -1,0 +1,152 @@
+//! rust-only: what a model is told about its tools in a real chat is what main tells it
+//! (`parity/fixtures/tool-schemas/declarations.json`, written by main's own factories).
+
+use std::collections::BTreeMap;
+
+use aiden_computer_use::fake_driver::FakeCuaDriver;
+use aiden_core::Platform;
+use aiden_e2e::{AppHarness, Options};
+use aiden_json::{Object, Value};
+use aiden_testkit::published_nowhere;
+
+use crate::design_mode::{scripted, type_slash_command};
+
+/// Main writes `maxLength` where it means a list's `maxItems` (mcp-manage-tool.ts and
+/// provider-manage-tool.ts), so its limit never applies; here it does (ELECTRON-DEFECTS.md).
+const LIMITS_FIXED: [&str; 2] = ["aiden_manage_mcp", "aiden_manage_providers"];
+
+/// Still the older text: A2-APP-CONTROLS-FROM-CHAT changes these with what they do.
+const WAITING_FOR_APP_CONTROLS: [&str; 3] = ["aiden_open", "aiden_get_state", "aiden_show_controls"];
+
+/// The tools of the newest chat request: name, then description and parameters.
+fn declared(app: &AppHarness) -> BTreeMap<String, (String, Value)> {
+    let requests = app.provider.requests();
+    let chat = requests.iter().rev().find(|request| request.body.get("tools").is_some()).expect("a chat request");
+    let tools = chat.body.get("tools").and_then(Value::as_array).expect("tools");
+    tools
+        .iter()
+        .map(|tool| {
+            let tool = tool.get("function").unwrap_or(tool);
+            let text = |key: &str| tool.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+            (text("name"), (text("description"), tool.get("parameters").cloned().unwrap_or(Value::Null)))
+        })
+        .collect()
+}
+
+/// Sends `prompt`; the model answers with these calls, then a last word.
+fn ask(app: &mut AppHarness, prompt: &str, calls: Vec<(&str, Object)>) {
+    let scenario = scripted(app, prompt, calls, "Done.");
+    app.send(prompt);
+    app.wait_until("the turn to end", |a| scenario.state().completed && a.state().turns.live.is_empty());
+    assert_eq!(scenario.state().error, None);
+}
+
+/// Starts a chat and turns its design canvas on; the last request then declares the tools.
+fn open_design_chat(app: &mut AppHarness, number: usize) {
+    ask(app, &format!("Tools test: hello {number}."), Vec::new());
+    app.wait_until("the saved chat", |a| a.state().top.persisted);
+    type_slash_command(app, "/design");
+    ask(app, &format!("Tools test: what can you load {number}?"), Vec::new());
+}
+
+#[test]
+fn a_workspace_chat_s_tools_are_declared_as_main_declares_them() {
+    let mut app = AppHarness::launch(
+        Options::default().with_platform(Platform::MacOs).with_workspace("Website").with_workspace_permission("full"),
+    );
+    app.finish_lm_studio_onboarding();
+    let driver = FakeCuaDriver::default_macos_desktop();
+    app.state().services.computer_use.set_driver_factory_for_tests(Some(driver.factory()));
+    app.state().services.computer_use.set_enabled(true).expect("Computer Use is on");
+    app.h.update(|s, _| {
+        s.services
+            .stores
+            .settings
+            .mutate(|doc| {
+                let root = doc.as_object_mut().expect("settings.json is an object");
+                if !root.contains_key("settings") {
+                    root.insert("settings", Value::Object(Object::new()));
+                }
+                let settings = root.get_mut("settings").and_then(Value::as_object_mut).expect("the settings");
+                settings.insert("appControlPolicy", Value::from("safe"));
+                settings.insert("memoryEnabled", Value::Bool(true));
+                Ok(())
+            })
+            .expect("save the settings");
+        s.reload_settings();
+        s.sync();
+    });
+    open_design_chat(&mut app, 0);
+    let mut tools = declared(&app);
+
+    // The rarely used tools are declared once the model loads them. All of them at once do not fit
+    // the test model's context, so each chat loads a few.
+    let held: Vec<Value> = tools["load_tools"]
+        .0
+        .lines()
+        .filter_map(|line| line.strip_prefix("- ")?.split_once(": ").map(|(name, _)| Value::from(name)))
+        .collect();
+    for (index, names) in held.chunks(8).enumerate() {
+        app.click_button("New Agent");
+        open_design_chat(&mut app, index + 1);
+        let mut arguments = Object::new();
+        arguments.insert("names", Value::Array(names.to_vec()));
+        ask(&mut app, &format!("Tools test: load part {index}."), vec![("load_tools", arguments)]);
+        tools.extend(declared(&app));
+    }
+
+    let names: Vec<&str> = tools.keys().map(String::as_str).collect();
+    for name in OFFERED {
+        assert!(names.contains(name), "{name} is not offered: {names:?}");
+    }
+    tools.remove("load_tools");
+    let mut wrong = Vec::new();
+    for (name, (description, parameters)) in &tools {
+        let Some(difference) = published_nowhere(name, description, parameters) else { continue };
+        let fixed_limit =
+            |line: &str| line.contains(".maxLength is missing: ") || line.contains(".maxItems is not main's: ");
+        if LIMITS_FIXED.contains(&name.as_str()) && difference.lines().all(fixed_limit) {
+            continue;
+        }
+        if !WAITING_FOR_APP_CONTROLS.contains(&name.as_str()) {
+            wrong.push(difference);
+        }
+    }
+    assert!(wrong.is_empty(), "{} tools differ from main's:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// What such a chat offers, so that a lost tool is not taken for an equal one.
+const OFFERED: &[&str] = &[
+    "advisor",
+    "aiden_manage_mcp",
+    "aiden_usage",
+    "ask_user_question",
+    "background_job",
+    "browser",
+    "canvas_inspect",
+    "canvas_place_frame",
+    "canvas_read",
+    "canvas_update_frame",
+    "child_chats",
+    "codemode",
+    "computer_use",
+    "design_app",
+    "design_system",
+    "display_image",
+    "edit_file",
+    "forget_fact",
+    "generate_image",
+    "hooks",
+    "read_file",
+    "remember_fact",
+    "render_artifact",
+    "render_ui",
+    "run_command",
+    "schedule_task",
+    "subagent",
+    "todo",
+    "tool_search",
+    "vcc_recall",
+    "workspace_artifact",
+    "write_file",
+];

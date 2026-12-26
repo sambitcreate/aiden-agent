@@ -23,6 +23,13 @@ fn turn_of(app: &mut AppHarness, prompt: &str, calls: Vec<(&str, Object)>) -> (V
     (requests, results_text(&scenario))
 }
 
+/// The canvas lines in the chat's history. A request shows its model the latest one.
+fn noted(app: &AppHarness) -> usize {
+    let chat_id = app.state().open_chat_id().expect("an open chat").to_owned();
+    let entries = app.state().services.sessions.branch_values(&chat_id).expect("the chat's history");
+    entries.iter().filter(|entry| aiden_json::to_string(entry).contains(NOTED)).count()
+}
+
 /// Waits for the scenario's last reply; a page may be drawn on the way.
 #[track_caller]
 fn wait_for_turn(app: &mut AppHarness, scenario: &aiden_e2e::ToolScenarioHandle) {
@@ -49,29 +56,30 @@ fn a_design_turn_starts_with_what_is_on_the_canvas() {
         assert!(request.contains(&format!("{NOTED}The canvas is empty.")), "{request}");
     }
     app.wait_until("the note", |a| frame(a, "Hero").is_some());
+    assert_eq!(noted(&app), 1);
     click_empty_canvas(&mut app);
 
     let (second, _) = turn_of(&mut app, "Notes test: read it.", read());
-    assert_eq!(second[0].matches(NOTED).count(), 2, "{}", second[0]);
     assert!(second[0].contains(&format!("{NOTED}The canvas has 1 frame, 0 open comments.")), "{}", second[0]);
+    assert_eq!(noted(&app), 2);
     // Nothing changed: the history already says it.
     let (third, _) = turn_of(&mut app, "Notes test: read it again.", read());
-    assert_eq!(third[0].matches(NOTED).count(), 2, "{}", third[0]);
+    assert!(third[0].contains(&format!("{NOTED}The canvas has 1 frame, 0 open comments.")), "{}", third[0]);
+    assert_eq!(noted(&app), 2);
 
     let hero = frame(&app, "Hero").expect("the note");
     app.h.click_node(&hero);
     app.pump();
     let (fourth, _) = turn_of(&mut app, "Notes test: make this shorter.", read());
-    assert_eq!(fourth[0].matches(NOTED).count(), 3, "{}", fourth[0]);
     assert!(fourth[0].contains("The person has selected "), "{}", fourth[0]);
-    let said_by_the_canvas = fourth.last().expect("a last request").matches(NOTED).count();
-    assert_eq!(said_by_the_canvas, 3, "said once in a turn");
+    assert_eq!(noted(&app), 3, "said once in a turn");
 }
 
 /// rust-only: a chat hears of its own comments only; the canvas is the workspace's
 #[test]
 fn the_canvas_line_counts_the_chats_own_comments() {
     let mut app = open_design_chat();
+    click_empty_canvas(&mut app);
     app.press("t");
     click_on_canvas(&mut app, (60.0, 660.0));
     app.wait_until("the text field's focus", |a| {
@@ -122,9 +130,11 @@ fn a_turn_that_enters_design_mode_hears_of_the_canvas_from_then_on() {
     app.click_button("Enter design mode");
     wait_for_turn(&mut app, &scenario);
     let requests: Vec<String> = asked(&app).into_iter().filter(|request| request.contains(prompt)).collect();
-    assert_eq!(requests.len(), 3, "two tool calls, then the reply");
-    assert!(!requests[0].contains(NOTED), "{}", requests[0]);
-    for request in &requests[1..] {
+    assert_eq!(requests.len(), 4, "the tool is loaded, then two calls and the reply");
+    for request in &requests[..2] {
+        assert!(!request.contains(NOTED), "{request}");
+    }
+    for request in &requests[2..] {
         assert_eq!(request.matches(NOTED).count(), 1, "{request}");
     }
 }
@@ -145,7 +155,7 @@ fn an_app_without_a_design_md_is_offered_one_once() {
     let (first, _) = turn_of(&mut app, "Notes test: look around.", vec![("canvas_read", Object::new())]);
     assert_eq!(first[0].matches(OFFER).count(), 1, "{}", first[0]);
     let (second, _) = turn_of(&mut app, "Notes test: look again.", vec![("canvas_read", Object::new())]);
-    assert_eq!(second[0].matches(OFFER).count(), 1, "only the first one, in the history: {}", second[0]);
+    assert!(!second[0].contains(OFFER), "{}", second[0]);
     assert!(second[0].contains("No DESIGN.md for"), "{}", second[0]);
 }
 
@@ -181,7 +191,7 @@ throw new Error("no such price");
     assert!(checked.contains("gone.css"), "{checked}");
     assert!(checked.contains("A script failed on line 3"), "{checked}");
     assert!(checked.contains("no such price"), "{checked}");
-    assert_eq!(clean.matches(CHECKED).count(), 2, "each write has its own report: {clean}");
+    assert!(clean.contains("no problems found") && !clean.contains("A script failed"), "{clean}");
 
     // The tool draws the same page when Aiden asks.
     let (_, before) = turn_of(&mut app, "Notes test: write it badly.", vec![write(broken)]);

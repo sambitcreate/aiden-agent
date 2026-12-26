@@ -176,6 +176,13 @@ impl DesktopDesignPane {
         }
     }
 
+    /// Whether the window shows `chat_id`'s canvas now.
+    fn shows_canvas_of(&self, chat_id: &str) -> bool {
+        let shell = &self.shell;
+        let (width, height) = shell.view_size;
+        self.canvas_active && shell.chat_id == chat_id && !shell.hidden && width >= 1.0 && height >= 1.0
+    }
+
     /// The view saw the canvas region laid out at `size`; returns true when a poll must apply it.
     pub fn observe_canvas_size(&self, size: (f64, f64)) -> bool {
         self.canvas_size_seen.replace(Some(size)) != Some(size) && size != self.shell.view_size
@@ -714,6 +721,19 @@ impl DesktopDesignPane {
                 }
                 DesignUiEvent::ModeConsentAnswerSettled { request_id, result } => {
                     self.mode_consent_store.finish_answer(&request_id, result, &mut self.mode_store);
+                }
+                // `onDesignCanvasSnapshot`: a picture of the canvas, or none when it is not on screen.
+                DesignUiEvent::SnapshotRequested { request_id, chat_id } => {
+                    if self.shows_canvas_of(&chat_id) {
+                        let (epoch, size) = (self.shell.visible_epoch, self.shell.view_size);
+                        self.ipc.borrow().capture_snapshot(request_id, chat_id, epoch, size);
+                    } else {
+                        self.runtime.answer_snapshot(&request_id, None);
+                    }
+                }
+                DesignUiEvent::SnapshotCaptured { request_id, chat_id, epoch, data_url } => {
+                    let same = self.shows_canvas_of(&chat_id) && self.shell.visible_epoch == epoch;
+                    self.runtime.answer_snapshot(&request_id, data_url.filter(|_| same).as_deref());
                 }
                 DesignUiEvent::HostRequest(req) => {
                     effects.push(DesignPaneHostEffect::HostRequest(req));

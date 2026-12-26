@@ -365,17 +365,16 @@ fn pipeline_schema(
     stage.insert("role".into(), json!({ "type": "string", "enum": roles }));
     stage.insert("label".into(), safe_label_schema());
     stage.insert("task".into(), json!({ "type": "string", "minLength": 1, "maxLength": MAX_SUBAGENT_TASK_CHARS }));
-    stage.insert(
-        "maxTurns".into(),
-        json!({ "type": "integer", "minimum": 1, "maximum": MAX_SUBAGENT_REQUESTED_TURNS }),
-    );
+    stage
+        .insert("maxTurns".into(), json!({ "type": "integer", "minimum": 1, "maximum": MAX_SUBAGENT_REQUESTED_TURNS }));
     stage.insert("capabilities".into(), capabilities.clone());
     if model_choice_declared {
         stage.insert("model".into(), json!({ "type": "string", "minLength": 1 }));
         stage.insert("effort".into(), json!({ "type": "string", "enum": GENERATION_THINKING_LEVELS }));
     }
     if declaration.structured_output_declared {
-        stage.insert("outputSchema".into(), json!({ "type": "object", "properties": {}, "additionalProperties": true }));
+        stage
+            .insert("outputSchema".into(), json!({ "type": "object", "properties": {}, "additionalProperties": true }));
     }
     if let Some((acceptance, gate)) = gate_schemas {
         stage.insert("acceptance".into(), acceptance.clone());
@@ -717,6 +716,7 @@ pub fn create_subagent_tool(
             "outputSchema".into(),
             json!({
                 "type": "object",
+                "properties": {},
                 "additionalProperties": true,
                 "description": "Optional JSON Schema (<= 16 KiB, no regex keywords, local #/$defs only) requiring the child to call submit_result with matching JSON."
             }),
@@ -741,7 +741,7 @@ pub fn create_subagent_tool(
                     "properties": {
                         "command": { "type": "string", "minLength": 1, "maxLength": 16_384 },
                         "output": { "type": "string", "enum": ["json"] },
-                        "schema": { "type": "object", "additionalProperties": true },
+                        "schema": { "type": "object", "properties": {}, "additionalProperties": true },
                         "timeoutMs": { "type": "integer", "minimum": 1_000, "maximum": 120_000 }
                     }
                 }
