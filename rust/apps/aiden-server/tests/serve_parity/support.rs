@@ -51,6 +51,9 @@ pub fn run_real_aiden_binary(agent_dir: &Path, cwd: &Path, args: &[&str]) -> std
     real_aiden_command(agent_dir, cwd, args).output().expect("spawn real aiden-server binary")
 }
 
+/// The process has one analytics reporter: a test that listens to it holds this.
+pub static ANALYTICS_REPORTER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Deterministic test clock implementing `aiden_core::Clock` (no production clock-mutation methods).
 #[derive(Clone)]
 pub struct ManualClock {

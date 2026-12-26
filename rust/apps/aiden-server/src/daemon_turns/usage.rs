@@ -127,6 +127,14 @@ pub fn record_usages(agent_dir: &Path, source: &str, messages: &[AssistantMessag
     record_batch(agent_dir, &AgentLedger(agent_dir), &records)
 }
 
+/// Records one request that no assistant message stands for (`recordUsageRecord`).
+///
+/// # Errors
+/// Returns why it could not be counted.
+pub(crate) fn record_usage_request(agent_dir: &Path, record: UsageRequestRecord) -> Result<(), String> {
+    record_batch(agent_dir, &AgentLedger(agent_dir), &[record])
+}
+
 /// One write for all of `records`. When that write cannot have reached the file, each is tried once more
 /// on its own; a write that may have is never repeated, so nothing counts twice.
 fn record_batch(agent_dir: &Path, file: &dyn LedgerFile, records: &[UsageRequestRecord]) -> Result<(), String> {
