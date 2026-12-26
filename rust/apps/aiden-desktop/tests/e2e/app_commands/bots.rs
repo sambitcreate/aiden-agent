@@ -88,3 +88,91 @@ fn a_bots_chat_has_its_areas_and_shrinks_into_a_bubble() {
     let bubbles = app.state().services.bots.bubbles.current_state();
     assert!(aiden_feature_bot_bubbles::shared::is_bot_bubbled(&bubbles, "bot-planner"));
 }
+
+const PLANNER_BOX: &str = "bcp-composer";
+
+fn open_planner(app: &mut AppHarness) {
+    app.h.update(|s, _| s.open_bot_route("bot-planner"));
+    app.wait_until("the Bot's chat", |a| a.role("textbox", "Message Planner").is_some());
+}
+
+fn path(app: &AppHarness) -> String {
+    app.state().route().path()
+}
+
+/// Beside a Bot the sidebar shows the Bots, and ⌘1–⌘9, Previous Chat and Next Chat go through them
+/// (`bot-sidebar.tsx`), from the message box and from the Go menu too.
+#[test]
+fn chat_steps_and_numbers_go_through_the_bots_while_their_list_shows() {
+    let mut app = with_bots();
+    open_planner(&mut app);
+    let list = app.state().bots_ui.sidebar.visible_ids();
+    assert_eq!(list.len(), 2, "{list:?}");
+    let at = list.iter().position(|id| id == "bot-planner").expect("the open Bot is listed");
+    let other = format!("/bots/{}", list[1 - at]);
+    let (to_other, back) = if at == 0 {
+        (CommandId::ChatNext, CommandId::ChatPrevious)
+    } else {
+        (CommandId::ChatPrevious, CommandId::ChatNext)
+    };
+    assert!(can_run(&app, to_other));
+    assert!(!can_run(&app, back), "there is no Bot past the end of the list");
+
+    app.h.focus(PLANNER_BOX);
+    app.press(&format!("mod+{}", 2 - at));
+    assert_eq!(path(&app), other);
+    app.wait_until("the other Bot's message box", |a| a.role("textbox", "Message Inbox Helper").is_some());
+    app.h.focus(PLANNER_BOX);
+    app.press(&format!("mod+{}", at + 1));
+    assert_eq!(path(&app), "/bots/bot-planner");
+
+    let pick = |app: &mut AppHarness, id: CommandId| {
+        app.h.update(|s, tx| assert!(menu::popup_pick(s, id.as_str(), tx), "{id:?}"));
+        app.pump();
+    };
+    pick(&mut app, to_other);
+    assert_eq!(path(&app), other);
+    pick(&mut app, back);
+    assert_eq!(path(&app), "/bots/bot-planner");
+    // A number past the end opens no hidden project chat.
+    run(&mut app, CommandId::ChatJump3);
+    assert_eq!(path(&app), "/bots/bot-planner");
+}
+
+/// Go to Bots asks for the list itself, as the sidebar's Bots row does (`navigateToBotList`), also
+/// from Inbox, whose own list stays beside a Bot otherwise.
+#[test]
+fn go_to_bots_shows_the_bot_list_from_inbox_too() {
+    let mut app = with_bots();
+    let list = |app: &AppHarness| app.role("navigation", "Bots").is_some();
+    app.h.update(|s, _| s.shell.view = aiden_shell_core::sidebar::organize::SidebarView::Inbox);
+    app.pump();
+    run(&mut app, CommandId::BotsOpen);
+    app.wait_until("the Bot list", list);
+
+    // On the Bots page without having asked for the list, it still brings it.
+    app.h.update(|s, _| s.navigate(Route::Home));
+    app.h.update(|s, _| s.navigate(Route::parse("/bots")));
+    app.pump();
+    if path(&app) == "/bots" {
+        assert!(!list(&app), "Inbox keeps its list");
+    }
+    run(&mut app, CommandId::BotsOpen);
+    app.wait_until("the Bot list", list);
+}
+
+/// The terminal and the message box of the workspace are not in a Bot's chat.
+#[test]
+fn a_bots_chat_has_no_terminal_and_settings_has_no_message_box() {
+    let mut app = with_bots();
+    assert!(can_run(&app, CommandId::TerminalToggle) && can_run(&app, CommandId::ComposerAttach));
+    open_planner(&mut app);
+    assert!(!can_run(&app, CommandId::TerminalToggle));
+    app.h.update(|s, _| s.navigate(Route::Settings { section: None }));
+    app.pump();
+    for id in [CommandId::ComposerAttach, CommandId::TerminalToggle, CommandId::ChatPrevious, CommandId::ChatNext] {
+        assert!(!can_run(&app, id), "{id:?}");
+    }
+    app.press("mod+u");
+    assert!(app.h.rt.file_dialog().is_none(), "no dialog opens for a message box that is not there");
+}

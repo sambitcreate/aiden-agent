@@ -13,6 +13,7 @@ use rune::{KeyEvent, Tx};
 use crate::app::App;
 use crate::hosts::slash_commands;
 
+mod conversation;
 pub(crate) mod focus_areas;
 pub(crate) mod pages;
 mod tools;
@@ -32,18 +33,10 @@ fn displayed_chats(s: &App) -> Vec<String> {
     aiden_shell::sidebar::SidebarModel::of(s).selectable
 }
 
-/// `chat.previous` / `chat.next` (`sidebarChatNavigationTargets` / `inboxShortcutTargets`):
-/// the neighbour in the displayed order (Inbox order while in Inbox view, Workspaces/Recent order
-/// otherwise). Fresh taps navigate synchronously (`0 ms`); held-key repeats (`tx.key_repeat()`)
-/// advance a virtual cursor and flush once before the frame presents via `tx.request_poll()`.
-fn step_chat(s: &mut App, previous: bool, tx: &mut Tx) {
-    if s.held_by_open_work() {
-        return;
-    }
-    tx.instant();
-    let repeat = tx.key_repeat();
-    let current = if repeat { crate::navigation_queue::virtual_chat_id(s) } else { s.open_chat_id() };
-    let target_id = if s.shell.view == aiden_shell_core::sidebar::organize::SidebarView::Inbox {
+/// The chat before or after `current` in the displayed order: Inbox order while in Inbox view,
+/// Workspaces/Recent order otherwise (`sidebarChatNavigationTargets` / `inboxShortcutTargets`).
+fn step_target(s: &App, previous: bool, current: Option<&str>) -> Option<String> {
+    if s.shell.view == aiden_shell_core::sidebar::organize::SidebarView::Inbox {
         let keys = displayed_chats(s);
         let last_order = &s.shell.inbox_last_active_order;
         let targets = aiden_shell_core::inbox::inbox_shortcut_targets(
@@ -58,8 +51,37 @@ fn step_chat(s: &mut App, previous: bool, tx: &mut Tx) {
         let targets = aiden_keymap::chat_shortcuts::sidebar_chat_navigation_targets(&rows, current);
         let target = if previous { targets.previous } else { targets.next };
         target.map(|DisplayedChat(id)| id.clone())
-    };
-    if let Some(id) = target_id {
+    }
+}
+
+const fn step_command(previous: bool) -> CommandId {
+    if previous { CommandId::ChatPrevious } else { CommandId::ChatNext }
+}
+
+/// Whether there is a chat to step to (`chat-sidebar.tsx` registers each command only then). Settings
+/// shows its own pages in place of the chats.
+fn can_step(s: &App, previous: bool) -> bool {
+    if crate::bots::sidebar::takes_chat_commands(s) {
+        return crate::bots::sidebar::chat_command_available(s, step_command(previous));
+    }
+    !in_settings(s) && (s.navigation.queue.is_queued() || step_target(s, previous, s.open_chat_id()).is_some())
+}
+
+/// `chat.previous` / `chat.next`: the neighbour in the list the sidebar shows, which beside a Bot is
+/// the Bot list. Fresh taps navigate synchronously (`0 ms`); held-key repeats (`tx.key_repeat()`)
+/// advance a virtual cursor and flush once before the frame presents via `tx.request_poll()`.
+fn step_chat(s: &mut App, previous: bool, tx: &mut Tx) {
+    if crate::bots::sidebar::takes_chat_commands(s) {
+        crate::bots::sidebar::run_chat_command(s, step_command(previous), tx);
+        return;
+    }
+    if s.held_by_open_work() {
+        return;
+    }
+    tx.instant();
+    let repeat = tx.key_repeat();
+    let current = if repeat { crate::navigation_queue::virtual_chat_id(s) } else { s.open_chat_id() };
+    if let Some(id) = step_target(s, previous, current) {
         if repeat {
             crate::navigation_queue::queue_chat_step(s, id, tx);
         } else {
@@ -73,8 +95,13 @@ fn step_chat(s: &mut App, previous: bool, tx: &mut Tx) {
     }
 }
 
-/// `chat.jump.N`: the chat the sidebar numbers N (`createSidebarChatShortcutAssignments`).
-fn jump(s: &mut App, number: usize, tx: &mut Tx) {
+/// `chat.jump.N`: the chat, or beside a Bot the Bot, that the sidebar numbers N
+/// (`createSidebarChatShortcutAssignments`).
+fn jump(s: &mut App, id: CommandId, number: usize, tx: &mut Tx) {
+    if crate::bots::sidebar::takes_chat_commands(s) {
+        crate::bots::sidebar::run_chat_command(s, id, tx);
+        return;
+    }
     if s.held_by_open_work() {
         return;
     }
@@ -93,7 +120,10 @@ fn jump(s: &mut App, number: usize, tx: &mut Tx) {
 
 macro_rules! jumps {
     ($($id:ident => $n:expr),* $(,)?) => {
-        [$(CommandHandler::new(CommandId::$id, |s: &mut App, tx| jump(s, $n, tx))),*]
+        [$(
+            CommandHandler::new(CommandId::$id, |s: &mut App, tx| jump(s, CommandId::$id, $n, tx))
+                .enabled_when(|s| !in_settings(s))
+        ),*]
     };
 }
 
@@ -147,8 +177,10 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
             }
         }),
         CommandHandler::new(CommandId::ChatNewIn, |s: &mut App, tx| aiden_shell::host::SidebarHost::new_chat_in(s, tx)),
-        CommandHandler::new(CommandId::ChatPrevious, |s: &mut App, tx| step_chat(s, true, tx)),
-        CommandHandler::new(CommandId::ChatNext, |s: &mut App, tx| step_chat(s, false, tx)),
+        CommandHandler::new(CommandId::ChatPrevious, |s: &mut App, tx| step_chat(s, true, tx))
+            .enabled_when(|s| can_step(s, true)),
+        CommandHandler::new(CommandId::ChatNext, |s: &mut App, tx| step_chat(s, false, tx))
+            .enabled_when(|s| can_step(s, false)),
         CommandHandler::new(CommandId::SidebarToggle, |s: &mut App, tx| split_event(s, SplitEvent::Toggle, tx)),
         CommandHandler::new(CommandId::NavigateBack, |s: &mut App, tx| {
             tx.instant();
@@ -178,7 +210,6 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
             .enabled_when(App::can_save_open_file),
         // NOTE R-sched-A2: Go → Scheduled (`scheduled.open`) opens the Scheduled view.
         CommandHandler::new(CommandId::ScheduledOpen, |s: &mut App, _| crate::hosts::scheduled::open_scheduled_view(s)),
-        CommandHandler::new(CommandId::ChatStop, |s: &mut App, _| s.stop()).enabled_when(App::open_chat_busy),
         CommandHandler::new(CommandId::ChatRename, |s: &mut App, tx| {
             if let Some(id) = s.open_chat_id().map(str::to_owned) {
                 let title = s.top.title.clone();
@@ -232,10 +263,6 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
             crate::chat_copy_export::copy_open_chat_link(s, tx);
         })
         .enabled_when(|s| crate::chat_copy_export::copyable_open_chat_link(s).is_some()),
-        CommandHandler::new(CommandId::ChatFind, |s: &mut App, tx| {
-            s.transcript_ui.find.open(tx);
-        })
-        .enabled_when(|s| open_chat(s) && !matches!(s.route(), Route::Settings { .. })),
         CommandHandler::new(CommandId::ChatDelete, |s: &mut App, tx| {
             if let Some(id) = s.open_chat_id().map(str::to_owned) {
                 let title = s.top.title.clone();
@@ -267,9 +294,6 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
         }),
         CommandHandler::new(CommandId::SettingsSearch, |s: &mut App, tx| {
             crate::command_palette::open(s, crate::command_palette::PaletteMode::Settings, tx);
-        }),
-        CommandHandler::new(CommandId::ComposerAttach, |s: &mut App, tx| {
-            aiden_feature_composer::ComposerHost::pick_files(s, tx);
         }),
         CommandHandler::new(CommandId::WorkspaceOpenFolder, |_s: &mut App, tx| {
             aiden_shell::sidebar::open_folder_as_workspace::<App>(tx);
@@ -304,7 +328,7 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
                 _ => crate::terminal::toggle(s, tx),
             }
         })
-        .enabled_when(|s| !in_settings(s)),
+        .enabled_when(on_chat_page),
         CommandHandler::new(CommandId::QuickViewToggle, |s: &mut App, tx| {
             // Quick View is not shown beside a Bot, where toggling it would change hidden state.
             if !on_bots_page(s) && panels_free(s) {
@@ -351,6 +375,7 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
     out.extend(slash_commands![
         ChatCompact => "compact", ChatDetails => "session", WorkspaceAccess => "access",
     ]);
+    out.extend(conversation::handlers());
     out.extend(pages::handlers());
     out.extend(tools::handlers());
     out

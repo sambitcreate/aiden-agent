@@ -21,7 +21,9 @@ use std::sync::Arc;
 
 use aiden_json::{Object, Value};
 use aiden_keymap::accelerator::{KeyboardPlatform, pretty_accelerator_for_platform};
-use aiden_keymap::menu::{CommandItemMode, MenuAction, MenuNode, MenuTemplateInput, application_menu_template};
+use aiden_keymap::menu::{
+    CommandItemMode, MenuAction, MenuNode, MenuRole, MenuTemplateInput, application_menu_template,
+};
 use aiden_keymap::overrides::{
     KeybindingMutation, KeybindingOverrides, LegacyAssistantHotkey, LegacyGlobalKeybindings, Undefined,
     apply_keybinding_mutation, effective_bindings, migrate_legacy_keybindings, should_persist_canonical_keybindings,
@@ -174,6 +176,10 @@ pub fn run_action(s: &mut App, action: MenuAction, tx: &mut Tx) -> bool {
 pub fn popup_menu(s: &App) -> PopupMenu {
     let mut menu = PopupMenu::new();
     for node in template(s) {
+        if let Some((title, items)) = node.role.and_then(role_menu) {
+            menu = menu.submenu(title, items);
+            continue;
+        }
         let Some(items) = &node.submenu else { continue };
         let Some(title) = node.name() else { continue };
         let submenu = popup_items(s, items);
@@ -182,6 +188,109 @@ pub fn popup_menu(s: &App) -> PopupMenu {
         }
     }
     menu
+}
+
+/// The menus Electron fills in itself off macOS (`role: "editMenu"` and `"windowMenu"`), without its
+/// Zoom, which only macOS has.
+fn role_menu(role: MenuRole) -> Option<(&'static str, PopupMenu)> {
+    let item = |id: &str, label: &str, keys: &str| {
+        let item = PopupItem::new(id, label);
+        match rune_shortcut(keys) {
+            Some(shortcut) => item.key_equivalent(shortcut),
+            None => item,
+        }
+    };
+    match role {
+        MenuRole::EditMenu => {
+            let mut menu = PopupMenu::new();
+            for edit in EditItem::ALL {
+                if matches!(edit, EditItem::Cut | EditItem::Delete) {
+                    menu = menu.separator();
+                }
+                menu = menu.item(item(edit.id(), edit.label(), edit.keys()));
+            }
+            Some(("Edit", menu))
+        }
+        MenuRole::WindowMenu => Some((
+            "Window",
+            PopupMenu::new().item(item("role:minimize", "Minimize", "mod+m")).item(item(
+                "role:close",
+                "Close",
+                "mod+w",
+            )),
+        )),
+        _ => None,
+    }
+}
+
+/// An item of the Edit menu. Each does what its keys do in the field that has the keyboard.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditItem {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    Delete,
+    SelectAll,
+}
+
+impl EditItem {
+    const ALL: [Self; 7] = [Self::Undo, Self::Redo, Self::Cut, Self::Copy, Self::Paste, Self::Delete, Self::SelectAll];
+
+    const fn id(self) -> &'static str {
+        match self {
+            Self::Undo => "role:undo",
+            Self::Redo => "role:redo",
+            Self::Cut => "role:cut",
+            Self::Copy => "role:copy",
+            Self::Paste => "role:paste",
+            Self::Delete => "role:delete",
+            Self::SelectAll => "role:select-all",
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Undo => "Undo",
+            Self::Redo => "Redo",
+            Self::Cut => "Cut",
+            Self::Copy => "Copy",
+            Self::Paste => "Paste",
+            Self::Delete => "Delete",
+            Self::SelectAll => "Select All",
+        }
+    }
+
+    const fn keys(self) -> &'static str {
+        match self {
+            Self::Undo => "mod+z",
+            Self::Redo => "mod+shift+z",
+            Self::Cut => "mod+x",
+            Self::Copy => "mod+c",
+            Self::Paste => "mod+v",
+            // Electron shows none.
+            Self::Delete => "",
+            Self::SelectAll => "mod+a",
+        }
+    }
+
+    /// The press that does it.
+    fn press(self, mac: bool) -> rune::KeyEvent {
+        let command = |letter: char, shift: bool| rune::KeyEvent {
+            key: rune::Key::Command(letter),
+            mods: rune::Mods { cmd: true, ctrl: !mac, logo: mac, shift, ..rune::Mods::default() },
+        };
+        match self {
+            Self::Undo => command('z', false),
+            Self::Redo => command('z', true),
+            Self::Cut => command('x', false),
+            Self::Copy => command('c', false),
+            Self::Paste => command('v', false),
+            Self::Delete => rune::KeyEvent { key: rune::Key::Delete, mods: rune::Mods::default() },
+            Self::SelectAll => command('a', false),
+        }
+    }
 }
 
 fn popup_items(_s: &App, items: &[MenuNode]) -> PopupMenu {
@@ -227,9 +336,9 @@ fn popup_items(_s: &App, items: &[MenuNode]) -> PopupMenu {
     out
 }
 
-fn role_item(role: aiden_keymap::menu::MenuRole) -> Option<(&'static str, &'static str, Option<Shortcut>)> {
-    use aiden_keymap::menu::MenuRole;
+fn role_item(role: MenuRole) -> Option<(&'static str, &'static str, Option<Shortcut>)> {
     match role {
+        MenuRole::About => Some(("role:about", "About Aiden", None)),
         MenuRole::Quit => Some(("role:quit", "Quit Aiden", rune_shortcut("mod+q"))),
         MenuRole::Close => Some(("role:close", "Close Window", rune_shortcut("mod+w"))),
         MenuRole::ToggleFullscreen => Some((
@@ -258,7 +367,24 @@ pub fn popup_pick(s: &mut App, picked: &str, tx: &mut Tx) -> bool {
     if let Some(id) = CommandId::parse(picked) {
         return deliver(s, id, tx);
     }
+    if let Some(edit) = EditItem::ALL.into_iter().find(|item| item.id() == picked) {
+        // The menu took the keyboard from the field the item is for.
+        if let Some(field) = s.menu.edits.take() {
+            tx.focus(field, true);
+        }
+        tx.send_key(edit.press(s.env.platform == aiden_core::Platform::MacOs));
+        return true;
+    }
     match picked {
+        // Electron's own About window shows the version. Here that is on Settings' About page.
+        "role:about" => {
+            s.go_to(aiden_shell_core::route::Route::Settings { section: Some("about".to_owned()) });
+            true
+        }
+        "role:minimize" => {
+            tx.minimize();
+            true
+        }
         "role:quit" => {
             crate::create_images::quit(s, tx);
             true
@@ -301,6 +427,7 @@ fn close_window(s: &mut App, tx: &mut Tx) {
 /// v1.0).
 pub fn open_popup(s: &mut App, point: (f32, f32), tx: &mut Tx) {
     let menu = popup_menu(s);
+    s.menu.edits = tx.focused().map(str::to_owned);
     tx.popup_menu(menu, PopupAnchor::Point(point.0, point.1), |s: &mut App, picked, tx| {
         if let Some(id) = picked {
             let _ = popup_pick(s, id, tx);
@@ -450,8 +577,7 @@ fn shown_item(id: CommandId, label: &str) -> MenuItem<App> {
     .id(id.as_str())
 }
 
-fn role_menu_item(role: aiden_keymap::menu::MenuRole) -> Option<MenuItem<App>> {
-    use aiden_keymap::menu::MenuRole;
+fn role_menu_item(role: MenuRole) -> Option<MenuItem<App>> {
     let mut item = match role {
         MenuRole::Quit => {
             MenuItem::with_action("Quit Aiden", crate::create_images::quit).key_equivalent(rune_shortcut("mod+q")?)
@@ -524,8 +650,12 @@ pub struct Menu {
     /// `recordingSuspended`: the shortcut recorder is capturing a chord, so every global
     /// accelerator is released until it ends (`setShortcutRecordingSuspended`).
     recording_suspended: bool,
+    /// What had the keyboard when the popup menu opened: its Edit items are for that field.
+    edits: Option<String>,
     /// What the menu bar's items were last enabled for, and when that was looked at.
-    shown_commands: Vec<CommandId>,
+    pub shown_commands: Vec<CommandId>,
+    /// How often the menu bar was built again for that.
+    pub rebuilds: u64,
     commands_seen_at: i64,
     /// `lastUnavailable`: the global shortcuts the system refused, with what to tell the person.
     refused: BTreeMap<CommandId, String>,
@@ -583,9 +713,6 @@ const FOLLOW_COMMANDS_MS: i64 = 250;
 /// `app:setMenuCommands`: enables in the menu bar what the window can run now. Another chat, page or
 /// panel changes that, and an item that is off does nothing, whatever its key.
 pub(crate) fn follow_commands(s: &mut App, tx: &mut Tx) {
-    if s.menu.handle.is_none() {
-        return;
-    }
     let now = s.now();
     let wait = s.menu.commands_seen_at + FOLLOW_COMMANDS_MS - now;
     if (1..=FOLLOW_COMMANDS_MS).contains(&wait) {
@@ -596,6 +723,7 @@ pub(crate) fn follow_commands(s: &mut App, tx: &mut Tx) {
     let commands = runnable_commands(s);
     if commands != s.menu.shown_commands {
         s.menu.shown_commands = commands;
+        s.menu.rebuilds += 1;
         s.menu.refresh_native(s);
     }
 }
@@ -767,6 +895,21 @@ struct RuneShortcutPort<'a> {
     held: &'a mut BTreeMap<String, Option<rune::ShortcutId>>,
 }
 
+/// Does what the system-wide key of `command` is for, whichever app is in front.
+pub fn run_global(s: &mut App, command: CommandId, tx: &mut Tx) {
+    match command {
+        // `toggleDictation`: the pill records without activating Aiden.
+        CommandId::DictationToggle => crate::dictation::toggle(s),
+        CommandId::AssistantOpen => crate::live::trigger_from_shortcut(s, tx),
+        CommandId::ComposerFocus => crate::commands::pages::focus_composer_from_anywhere(s, tx),
+        // Quick Chat runs in its own `launcher_panel()` secondary window: toggling it
+        // opens/hides that panel without activating or raising the main window.
+        _ => {
+            crate::quick_chat::toggle(s, aiden_shell_core::quick_chat::QuickChatOpenSource::Hotkey);
+        }
+    }
+}
+
 impl ShortcutRegistrationPort<CommandId> for RuneShortcutPort<'_> {
     fn register(&mut self, accelerator: &str, handler: &CommandId) -> bool {
         #[cfg(test)]
@@ -784,22 +927,7 @@ impl ShortcutRegistrationPort<CommandId> for RuneShortcutPort<'_> {
         let Some(shortcut) = rune_shortcut(&native) else { return false };
         let command = *handler;
         match handle.register_shortcut(shortcut, move |s: &mut App, tx: &mut Tx| {
-            if command == CommandId::DictationToggle {
-                // `toggleDictation`: the pill records without activating Aiden.
-                crate::dictation::toggle(s);
-                return;
-            }
-            if command == CommandId::AssistantOpen {
-                crate::live::trigger_from_shortcut(s, tx);
-                return;
-            }
-            if command == CommandId::ComposerFocus {
-                crate::commands::pages::focus_composer_from_anywhere(s, tx);
-                return;
-            }
-            // Quick Chat runs in its own `launcher_panel()` secondary window: toggling it
-            // opens/hides that panel without activating or raising the main window.
-            crate::quick_chat::toggle(s, aiden_shell_core::quick_chat::QuickChatOpenSource::Hotkey);
+            run_global(s, command, tx);
         }) {
             Ok(id) => {
                 self.held.insert(accelerator.to_owned(), Some(id));

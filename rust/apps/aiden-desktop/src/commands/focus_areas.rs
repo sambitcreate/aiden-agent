@@ -40,15 +40,8 @@ pub(crate) fn regions(s: &App) -> Vec<RegionSpec> {
     if !matches!(remote, Some(PeerRoute::NewChat { .. })) {
         regions.push(RegionSpec::new(FocusRegion::Chat, "conversation", "conversation"));
     }
-    if s.terminal.is_open() {
-        regions.push(RegionSpec::new(
-            FocusRegion::Panel,
-            crate::terminal::TERMINAL_DRAWER_KEY,
-            crate::terminal::TERMINAL_INPUT_KEY,
-        ));
-    }
-    // The work surface beside the chat is the same area (`workbench-panel.tsx`); F6 lands on its
-    // selected tab.
+    // The side panel is the work surface beside the chat, not the terminal under it
+    // (`workbench-panel.tsx` is the only `data-focus-region="panel"`). F6 lands on its selected tab.
     if s.environment_ui.tools_presented(s.environment_container_width()) {
         regions.push(RegionSpec::new(
             FocusRegion::Panel,

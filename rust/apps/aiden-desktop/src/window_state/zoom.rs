@@ -154,7 +154,10 @@ pub(crate) fn step(s: &mut App, step: ZoomStep, tx: &mut Tx) {
     s.window_state.zoom.level = level;
     let ratio = before / s.zoom_factor();
     let (width, height) = s.viewport();
-    s.set_viewport((width * ratio, height * ratio), tx);
+    let size = (width * ratio, height * ratio);
+    s.set_viewport(size, tx);
+    // The next poll compares with the last frame, which was laid out before the step.
+    s.observe_viewport(size);
     crate::ui_state::persist(s, STORAGE_KEY, &level.to_string());
     s.sync();
 }

@@ -527,6 +527,8 @@ pub struct BotsUiState {
     pub recorded_access_updates: Vec<RecordedBotAccessUpdate>,
     pub chat_pane: BotChatPaneState,
     pub chat_edits: BotChatPaneEdits,
+    /// Find in the open chat.
+    pub find: super::find::BotFind,
     /// The live feeds the open chat has been drawn from.
     pub live_epochs: super::live::LiveEpochs,
     /// Text waiting for the clipboard, which only the event loop can reach.
@@ -820,6 +822,7 @@ impl BotsUiState {
             recorded_access_updates: Vec::new(),
             chat_pane: BotChatPaneState::default(),
             chat_edits: BotChatPaneEdits::default(),
+            find: super::find::BotFind::default(),
             voice_bot: None,
             pick_files_for: None,
             pick_photo_for: None,
@@ -1227,7 +1230,10 @@ fn bots_home_index_view(s: &App, look: &aiden_feature_bots::Look) -> El {
 
 fn bot_chat_pane_route_view(s: &App, collapsed_header_inset: Option<f32>) -> El {
     let (p, t, _) = kit(s);
-    let hooks = BotChatPaneViewHooks::<App>::default();
+    let hooks = BotChatPaneViewHooks::<App> {
+        over_transcript: Some(super::find::over_transcript(s, &p, &t)),
+        ..BotChatPaneViewHooks::default()
+    };
     let slash_options = bot_slash_options(&s.bots_ui.chat_pane.draft);
     let slash_open = !slash_options.is_empty()
         && s.bots_ui.composer_slash_dismissed.as_deref() != Some(s.bots_ui.chat_pane.draft.as_str());
@@ -4065,7 +4071,7 @@ fn text_files_body(attachments: &[BotChatAttachment]) -> Result<String, String> 
 }
 
 /// Opens the file dialog the Bot composer asked for, and drains settled remote Bot peer events.
-pub(super) fn pick_bot_files(app: &mut App, tx: &mut Tx) {
+pub(crate) fn pick_bot_files(app: &mut App, tx: &mut Tx) {
     if poll_remote_bot(app, tx) {
         app.bots_ui.remote_bot_transport.dirty = true;
     }
@@ -4211,7 +4217,7 @@ fn read_attachments(attachments: &[BotChatAttachment]) -> Result<Vec<BotInputAtt
         .collect()
 }
 
-fn handle_bot_pane_action(app: &mut App, action: BotChatPaneAction) {
+pub(crate) fn handle_bot_pane_action(app: &mut App, action: BotChatPaneAction) {
     super::composer_sync::detach(app);
     let effects = app.bots_ui.chat_pane.dispatch(action, &mut app.bots_ui.chat_edits);
     run_effects(app, effects);
@@ -6102,7 +6108,7 @@ fn ensure_active_remote_bot(app: &mut App, host_id: &str, bot_id: &str) {
     }
 }
 
-fn handle_remote_bot_action(app: &mut App, host_id: &str, bot_id: &str, action: RemoteBotChatAction) {
+pub(crate) fn handle_remote_bot_action(app: &mut App, host_id: &str, bot_id: &str, action: RemoteBotChatAction) {
     ensure_active_remote_bot(app, host_id, bot_id);
     if matches!(action, RemoteBotChatAction::Reload) {
         app.peers.manager.wake();
@@ -6250,6 +6256,7 @@ mod tests {
     mod bot_switch;
     mod remote_bot_composer;
     mod remote_bot_offline;
+    mod window_commands;
 
     use std::sync::Arc;
 

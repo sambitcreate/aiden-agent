@@ -4311,6 +4311,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     changed |= crate::dictation::poll(s, tx);
     changed |= crate::bots::chat_sync::sync_voice(s);
     changed |= crate::bots::composer_sync::poll(s);
+    changed |= crate::bots::find::poll(s);
     changed |= aiden_feature_composer::settle_history(s);
     changed |= crate::bots::settings_links::poll_connected(s);
     changed |= crate::hosts::voice::poll_model_downloads(s);

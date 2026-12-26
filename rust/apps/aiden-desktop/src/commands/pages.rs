@@ -10,13 +10,18 @@ use rune::Tx;
 
 use super::on_chat_page;
 use crate::app::App;
-use crate::bots::ui::{BOTS_PATH, DesktopBotsRoute, parse_bots_route};
+use crate::bots::ui::{DesktopBotsRoute, parse_bots_route};
 use crate::command_palette::{self, PaletteMode};
 
 pub(super) fn handlers() -> Vec<CommandHandler<App>> {
     vec![
-        CommandHandler::new(CommandId::BotsOpen, |s: &mut App, _| s.go_to(Route::parse(BOTS_PATH)))
-            .enabled_when(has_bots),
+        // The Bot list, whichever list the sidebar shows (`navigateToBotList`).
+        CommandHandler::new(CommandId::BotsOpen, |s: &mut App, _| {
+            if !s.held_by_open_work() {
+                s.navigate_to_bot_list();
+            }
+        })
+        .enabled_when(has_bots),
         CommandHandler::new(CommandId::BotsSearch, |s: &mut App, tx| {
             command_palette::open(s, PaletteMode::Bots, tx);
         })

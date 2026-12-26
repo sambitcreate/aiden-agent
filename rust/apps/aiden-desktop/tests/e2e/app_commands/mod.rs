@@ -186,3 +186,53 @@ fn back_and_forward_run_only_with_somewhere_to_go() {
     assert!(can_run(&app, CommandId::NavigateBack));
     assert!(!can_run(&app, CommandId::NavigateForward));
 }
+
+/// Previous Chat and Next Chat are on only with a chat there (`chat-sidebar.tsx:1884-1897`).
+#[test]
+fn a_step_is_offered_only_with_a_chat_to_step_to() {
+    let mut app = started();
+    let step = |app: &AppHarness| (can_run(app, CommandId::ChatPrevious), can_run(app, CommandId::ChatNext));
+    assert_eq!(step(&app), (false, false), "one chat has no neighbour");
+    app.h.update(|s, _| s.new_chat(None));
+    app.send("A second chat");
+    app.wait_for_reply(aiden_e2e::E2E_ASSISTANT_RESPONSE);
+    let (previous, next) = step(&app);
+    assert!(previous != next, "the open chat is at one end of the list");
+    let open = app.state().open_chat_id().map(str::to_owned);
+    run(&mut app, if next { CommandId::ChatNext } else { CommandId::ChatPrevious });
+    assert_ne!(app.state().open_chat_id().map(str::to_owned), open);
+    assert_eq!(step(&app), (next, previous), "and now at the other");
+}
+
+/// The side panel is the work surface beside the chat, not the terminal under it
+/// (`workbench-panel.tsx:448`).
+#[test]
+fn focus_side_panel_passes_the_terminal() {
+    let mut app = started();
+    run(&mut app, CommandId::TerminalToggle);
+    assert!(app.state().terminal.is_open());
+    app.h.focus(COMPOSER_INPUT_KEY);
+    run(&mut app, CommandId::FocusPanel);
+    assert!(app.has_text("No side panel is open."));
+    assert_eq!(focused(&app), COMPOSER_INPUT_KEY);
+
+    pick(&mut app, "Open Context");
+    app.h.focus(COMPOSER_INPUT_KEY);
+    run(&mut app, CommandId::FocusPanel);
+    assert_eq!(focused(&app), aiden_desktop::environment_ui::selected_strip_key(app.state()));
+}
+
+/// The system-wide key for the message box goes to it, and not to Quick Chat.
+#[test]
+fn the_global_composer_key_focuses_the_message_box() {
+    let mut app = started();
+    run(&mut app, CommandId::FocusSidebar);
+    assert_ne!(focused(&app), COMPOSER_INPUT_KEY);
+    app.h.update(|s, tx| menu::run_global(s, CommandId::ComposerFocus, tx));
+    app.pump();
+    assert_eq!(focused(&app), COMPOSER_INPUT_KEY);
+    assert!(!app.quick_chat_visible());
+    app.h.update(|s, tx| menu::run_global(s, CommandId::QuickChatToggle, tx));
+    app.pump();
+    assert!(app.quick_chat_visible(), "its own key opens Quick Chat");
+}

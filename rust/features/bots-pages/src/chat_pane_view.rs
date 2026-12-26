@@ -45,6 +45,9 @@ pub type ApprovalCardRenderer<S> = Rc<dyn Fn(&BotApprovalCardSlotProps, &Cb<S>, 
 /// Host-supplied shared-image resolver callback type for [`BotChatPaneViewHooks`].
 pub type SharedImageResolver = Rc<dyn Fn(&BotSharedImageRef<'_>) -> Option<rune::Image>>;
 
+/// Host callback type for [`BotChatPaneViewHooks::over_transcript`].
+pub type TranscriptOverlay = Rc<dyn Fn(El) -> El>;
+
 /// Host-supplied rendering and image-resolution hooks for [`bot_chat_pane_view_with_hooks`].
 ///
 /// Every hook defaults to `None`, falling back to the built-in Rune views so existing tests and
@@ -57,11 +60,13 @@ pub struct BotChatPaneViewHooks<S> {
     pub render_approval_card: Option<ApprovalCardRenderer<S>>,
     /// Custom shared-image resolver returning a decoded [`rune::Image`] for a transcript image row.
     pub resolve_shared_image: Option<SharedImageResolver>,
+    /// Adds what the app lays over the conversation (Find in chat) to the finished transcript.
+    pub over_transcript: Option<TranscriptOverlay>,
 }
 
 impl<S> Default for BotChatPaneViewHooks<S> {
     fn default() -> Self {
-        Self { render_approval_card: None, resolve_shared_image: None }
+        Self { render_approval_card: None, resolve_shared_image: None, over_transcript: None }
     }
 }
 
@@ -70,6 +75,7 @@ impl<S> Clone for BotChatPaneViewHooks<S> {
         Self {
             render_approval_card: self.render_approval_card.clone(),
             resolve_shared_image: self.resolve_shared_image.clone(),
+            over_transcript: self.over_transcript.clone(),
         }
     }
 }
@@ -1789,7 +1795,10 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
             t,
         ));
     }
-    root = root.child(transcript);
+    root = root.child(match &hooks.over_transcript {
+        Some(add) => add(transcript),
+        None => transcript,
+    });
 
     // ---- Status line --------------------------------------------------------------------
     if let Some(activity) = &status_activity {

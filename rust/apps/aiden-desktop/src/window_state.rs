@@ -134,6 +134,8 @@ impl WindowState {
     /// scheduled).
     fn observe(&mut self, observed: Observed, now: i64) -> bool {
         if observed == self.baseline {
+            // Back where the file has it: there is nothing left to save.
+            self.pending = None;
             return false;
         }
         match self.pending {

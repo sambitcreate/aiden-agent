@@ -20,6 +20,7 @@ mod execution_issues;
 pub mod execution_port;
 pub mod file_access;
 pub mod files;
+pub(crate) mod find;
 pub mod handlers;
 mod health;
 pub(crate) mod hooks;

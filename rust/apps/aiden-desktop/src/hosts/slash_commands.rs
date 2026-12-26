@@ -124,7 +124,7 @@ pub(super) fn session_blocked_reason(app: &App) -> Option<&'static str> {
 }
 
 /// Whether a command is still working on the chat (`sessionCommandBusy`).
-pub(super) fn session_command_busy(app: &App) -> bool {
+pub(crate) fn session_command_busy(app: &App) -> bool {
     app.chat_copy_export.export_active || crate::composer::session_dialogs::signing_out(app)
 }
 

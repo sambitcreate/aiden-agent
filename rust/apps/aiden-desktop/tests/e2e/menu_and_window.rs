@@ -181,6 +181,77 @@ fn e2e_the_linux_menu_popup_lists_the_model_and_dispatches_a_pick() {
     }
 }
 
+/// Off macOS Electron fills in Edit and Window, and Help has About (`application-menu-core.ts:191-201`).
+#[test]
+fn e2e_the_linux_menu_popup_has_edit_window_and_about() {
+    let mut app = AppHarness::launch(Options::default().with_platform(aiden_core::Platform::Linux));
+    app.finish_lm_studio_onboarding();
+    let menu = menu::popup_menu(app.state());
+    let labels = |title: &str| -> Vec<String> {
+        let items = menu
+            .entries()
+            .iter()
+            .find_map(|entry| match entry {
+                rune::PopupEntry::Submenu { title: found, menu, .. } if found == title => Some(menu),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no {title} menu"));
+        items
+            .entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                rune::PopupEntry::Item(item) => Some(item.title().to_owned()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(labels("Edit"), ["Undo", "Redo", "Cut", "Copy", "Paste", "Delete", "Select All"]);
+    assert_eq!(labels("Window"), ["Minimize", "Close"]);
+
+    // Edit works on the field that had the keyboard when the menu opened.
+    app.h.rt.set_in_window_popup_menus(true);
+    app.h.rt.set_on_popup_menu(Some(aiden_desktop::on_popup_menu));
+    app.h.focus(COMPOSER_INPUT_KEY);
+    app.type_text("buy lemons");
+    let edit = |app: &mut AppHarness, item: &str| {
+        app.h.update(|s, tx| menu::open_popup(s, (12.0, 52.0), tx));
+        app.pump();
+        app.click_role("menuitem", "Edit");
+        app.wait_until(item, |a| a.role("menuitem", item).is_some());
+        app.click_role("menuitem", item);
+        app.pump();
+        app.state().composer.edit.text.clone()
+    };
+    edit(&mut app, "Select All");
+    assert_eq!(edit(&mut app, "Cut"), "");
+    assert_eq!(edit(&mut app, "Undo"), "buy lemons");
+    assert_eq!(edit(&mut app, "Redo"), "");
+
+    assert!(labels("Help").contains(&"About Aiden".to_owned()));
+    app.h.update(|s, tx| assert!(menu::popup_pick(s, "role:about", tx)));
+    app.wait_until("the version", |a| a.has_state("tab", "About", "selected"));
+}
+
+/// The menu bar is built again when another page or chat changes what can run, and only then.
+#[test]
+fn e2e_the_menu_bar_follows_what_can_run() {
+    let mut app = launched();
+    app.advance_clock(1_000);
+    assert!(!app.state().menu.shown_commands.contains(&CommandId::ChatRename));
+    app.send("Start the conversation");
+    app.wait_for_reply(aiden_e2e::E2E_ASSISTANT_RESPONSE);
+    app.advance_clock(1_000);
+    assert!(app.state().menu.shown_commands.contains(&CommandId::ChatRename));
+
+    let built = app.state().menu.rebuilds;
+    app.advance_clock(1_000);
+    assert_eq!(app.state().menu.rebuilds, built, "nothing changed");
+    app.h.update(|s, _| s.navigate(Route::Settings { section: None }));
+    app.advance_clock(1_000);
+    assert_eq!(app.state().menu.rebuilds, built + 1);
+    assert!(!app.state().menu.shown_commands.contains(&CommandId::ChatRename));
+}
+
 /// The menu shows what can be done now, as main's does after each `app:setMenuCommands`.
 #[test]
 fn e2e_the_menu_offers_a_chats_commands_while_one_is_open() {
