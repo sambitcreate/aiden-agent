@@ -24,7 +24,7 @@ use crate::capability_support::digest;
 const KEY: [u8; 32] = [17; 32];
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../fixtures/electron-skill-grants.json")).expect("main's fixture")
+    serde_json::from_str(include_str!("../../fixtures/electron-skill-grants.json")).expect("main's fixture")
 }
 
 fn text(value: &Value, key: &str) -> String {

@@ -8,7 +8,7 @@ use aiden_desktop::environment_ui::FILE_EDITOR_KEY;
 use aiden_e2e::{AppHarness, Options};
 use aiden_json::json;
 
-use super::files::{WORKSPACE, editor_text, open, open_files, select};
+use super::files::{WORKSPACE, editor_text, open, select};
 use crate::remote_restart_and_media::{pair, text};
 use crate::scheduled_storage_mcp::{open_storage, pushed_repository, seed_managed_worktree};
 

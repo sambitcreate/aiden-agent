@@ -12,10 +12,26 @@ use aiden_remote_proto::Capability;
 use aiden_remote_server::background_jobs::{BackgroundJobRegistry, RemoteBackgroundJobService};
 use aiden_remote_server::catalog::RemoteModels;
 use aiden_remote_server::chats::{AgentSlider, AsyncFlagLookup, BotSkillCatalogLookup, ChatSkills, NoWorkspace};
+use aiden_remote_server::turn_extensions::RemoteTurnExtensions;
 use aiden_skills::host::HostSkills;
 
 use super::DesktopRemoteDeps;
-use crate::app::{AppEvent, UiEvent};
+use crate::app::{AppEvent, Services, UiEvent};
+
+/// A phone's turn asks its questions on the phone (`aiden serve`'s extensions). The window shows them
+/// too (`remote:approval-changed`), and they are journaled with this computer's runs.
+pub(crate) fn turn_extensions(services: &Services) -> Arc<RemoteTurnExtensions> {
+    let extensions = RemoteTurnExtensions::new();
+    extensions.set_run_records(services.run_records.clone());
+    let ui = services.ui.clone();
+    extensions.set_question_listener(Arc::new(move |chat_id: &str, prompt_id: &str| {
+        ui.send(UiEvent::Turns(crate::turns::Event::RemoteQuestionChanged {
+            chat_id: chat_id.to_owned(),
+            prompt_id: prompt_id.to_owned(),
+        }));
+    }));
+    extensions
+}
 
 /// Whether a live device negotiated `capability`.
 fn device_grant(registry: Arc<StateRegistry>, capability: Capability) -> AsyncFlagLookup {

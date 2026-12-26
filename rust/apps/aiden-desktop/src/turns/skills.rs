@@ -250,6 +250,16 @@ pub(crate) fn prepared_prompt_for_generation(
     Ok(prepared.formatted_prompt.clone())
 }
 
+/// `reportSkillUsed`'s props: a user skill reports only its source, a bundled one its name too.
+pub(crate) fn skill_used_props(event: &aiden_skills::invocation::SkillUsedEvent) -> aiden_json::Object {
+    let mut props = aiden_json::Object::new();
+    props.insert("source", event.source.into());
+    if let Some(skill_id) = &event.skill_id {
+        props.insert("skill_id", skill_id.as_str().into());
+    }
+    props
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,14 +352,4 @@ mod tests {
         assert!(prompt.contains("HANDOFF_MARKER: Follow the checklist."));
         assert!(prompt.contains("Run the checklist"));
     }
-}
-
-/// `reportSkillUsed`'s props: a user skill reports only its source, a bundled one its name too.
-pub(crate) fn skill_used_props(event: &aiden_skills::invocation::SkillUsedEvent) -> aiden_json::Object {
-    let mut props = aiden_json::Object::new();
-    props.insert("source", event.source.into());
-    if let Some(skill_id) = &event.skill_id {
-        props.insert("skill_id", skill_id.as_str().into());
-    }
-    props
 }

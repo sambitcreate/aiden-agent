@@ -15,8 +15,8 @@ use aiden_subagents::wire::{
 };
 
 use crate::support::{
-    HOST_ANALYTICS_LOCK, ServeFixture, TestServeHost, WORKSPACE_ID, enqueue_list_dir_then_text, enqueue_text,
-    fake_provider, issue_input, parse_sse_frames, start_host, wait_until, write_json,
+    HOST_ANALYTICS_LOCK, ServeFixture, TestServeHost, WORKSPACE_ID, create_durable_bot, enqueue_list_dir_then_text,
+    enqueue_text, fake_provider, issue_input, parse_sse_frames, start_host, wait_until, write_json,
 };
 
 fn cap_strings(value: &Value, field: &str) -> Vec<String> {
@@ -1023,19 +1023,7 @@ async fn a_paired_desktop_sees_the_servers_bots_and_hears_when_one_replies() {
     enqueue_text(&provider, "What is due today?", "Two invoices are due today.");
     let fixture = ServeFixture::new(Some(&provider.base_url()));
     let (host, _) = start_host(&fixture, false, EnvSnapshot::default()).await;
-    host.bots.acknowledge_notice(true).unwrap();
-    let bot = host
-        .bots
-        .create_bot(&serde_json::json!({
-            "name": "Ledger",
-            "instructions": "Keep the books.",
-            "providerId": LM_STUDIO_PROVIDER_ID,
-            "model": E2E_MODEL_ID,
-        }))
-        .await
-        .unwrap();
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
-    host.bots.command(&["enable-durable".to_owned()]).await.unwrap();
+    let bot_id = create_durable_bot(&host, &fixture, "Ledger", "Keep the books.").await;
     host.stop().await;
 
     let (host, client) = start_host(&fixture, false, EnvSnapshot::default()).await;

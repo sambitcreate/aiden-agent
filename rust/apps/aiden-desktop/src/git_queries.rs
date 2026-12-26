@@ -510,7 +510,7 @@ mod tests {
         let git_service = service();
         let mut queries = GitQueries::new();
         let now = 5_000;
-        let mut read = |queries: &mut GitQueries| {
+        let read = |queries: &mut GitQueries| {
             let answer = workspace_read::ask(&git_service, &folder, None, &aiden_git::CancelToken::new()).unwrap();
             queries.entries.insert(
                 "ws".to_owned(),

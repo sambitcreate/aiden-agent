@@ -67,7 +67,7 @@ mod agents;
 mod approvals;
 pub mod inbox_hints;
 mod media;
-mod phone_chats;
+pub(crate) mod phone_chats;
 pub mod push;
 pub mod window_inbox;
 pub(crate) mod worktrees;

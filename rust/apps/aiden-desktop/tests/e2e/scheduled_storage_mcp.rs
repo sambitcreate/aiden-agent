@@ -208,7 +208,7 @@ fn the_window_goes_on_while_storage_removes_a_worktree() {
     remove_directories_with(&mut app, move |request| {
         began.get_or_init(|| request.path.to_path_buf());
         // A window that waits for this fails its test instead of hanging it.
-        let _ = held.lock().expect("the gate").recv_timeout(std::time::Duration::from_secs(20));
+        held.lock().expect("the gate").recv_timeout(std::time::Duration::from_secs(20)).ok();
         remove_directory(request)
     });
     app.click_starting("button", "Remove 1 \u{b7} ");

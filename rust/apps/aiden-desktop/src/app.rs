@@ -1950,20 +1950,8 @@ impl App {
         self.keep_awake = keep_awake;
         // Desktop-hosted Remote: the phone's chats, streams, workspaces, models and usage, and
         // the bridge that mirrors its turns into the same generation service the window uses.
-        // A phone's turn asks its questions on the phone (`aiden serve`'s extensions).
-        let remote_extensions = aiden_remote_server::turn_extensions::RemoteTurnExtensions::new();
-        remote_extensions.set_run_records(s.run_records.clone());
+        let remote_extensions = crate::remote_api::phone_chats::turn_extensions(s);
         s.extensions.set_remote(Arc::clone(&remote_extensions));
-        // NOTE R-remote: `remote:approval-changed` — the window shows a phone turn's question too.
-        {
-            let ui = s.ui.clone();
-            remote_extensions.set_question_listener(Arc::new(move |chat_id: &str, prompt_id: &str| {
-                ui.send(crate::app::UiEvent::Turns(crate::turns::Event::RemoteQuestionChanged {
-                    chat_id: chat_id.to_owned(),
-                    prompt_id: prompt_id.to_owned(),
-                }));
-            }));
-        }
         let remote_runtime =
             Arc::new(crate::remote_api::DesktopRemoteRuntime::new(crate::remote_api::DesktopRemoteDeps {
                 workspaces: Arc::clone(&self.workspace_changes.service),

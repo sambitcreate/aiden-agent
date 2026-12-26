@@ -131,11 +131,11 @@ mod remote_connection_popover;
 mod remote_desktop_host_feed;
 mod remote_desktop_workspace;
 mod remote_keep_awake;
-#[path = "remote/phone_features.rs"]
+#[path = "remote/phone/features.rs"]
 mod remote_phone_features;
-#[path = "remote/phone_forks.rs"]
+#[path = "remote/phone/forks.rs"]
 mod remote_phone_forks;
-#[path = "remote/phone_helpers.rs"]
+#[path = "remote/phone/helpers.rs"]
 mod remote_phone_helpers;
 mod remote_provider_creation;
 #[path = "remote/restart_and_media.rs"]
@@ -187,6 +187,7 @@ mod workspace_panel;
 mod workspace_settings;
 mod worktree_dialog;
 mod worktree_folder_deleted;
+#[path = "worktree/slow_git.rs"]
 mod worktree_slow_git;
 
 /// A snapshot/debug switch (`AIDEN_SNAP_DIR`, `AIDEN_SNAP_DARK`) read through

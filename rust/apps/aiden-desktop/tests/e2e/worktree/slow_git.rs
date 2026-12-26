@@ -64,7 +64,7 @@ impl SlowGit {
     }
 
     fn hold(&self, command: &str) {
-        let _ = std::fs::remove_file(self.folder.path().join("waiting"));
+        drop(std::fs::remove_file(self.folder.path().join("waiting")));
         let next = self.folder.path().join("next");
         std::fs::write(&next, command).expect("the command to hold");
         std::fs::rename(next, self.folder.path().join("hold")).expect("Git is held");
