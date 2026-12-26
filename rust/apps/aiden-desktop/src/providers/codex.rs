@@ -300,6 +300,15 @@ impl DesktopCodex {
         self.flow.logout(OPENAI_CODEX_PROVIDER_ID).map(|_| ()).map_err(|error| error.0)
     }
 
+    /// `providers:logout` of a built-in provider other than ChatGPT / Codex, whose sign-out is
+    /// `backend`. The app has one sign-in or sign-out at a time, and quitting waits for it.
+    ///
+    /// # Errors
+    /// As [`Self::logout`].
+    pub(super) fn logout_through(&self, provider_id: &str, backend: Arc<dyn LogoutBackend>) -> Result<(), String> {
+        self.flow.logout_through(provider_id, |_| Ok(backend)).map(|_| ()).map_err(|error| error.0)
+    }
+
     /// `createCodexAuthSession`: a session whose notifications reach the UI thread.
     ///
     /// # Errors

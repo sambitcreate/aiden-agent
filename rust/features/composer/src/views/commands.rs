@@ -1,16 +1,20 @@
 //! Aiden's slash commands in the composer: which of them the draft may run, the palette's session
 //! and picks, and what Send does with a typed command (`selectSlashResult` in `composer.tsx`).
 
-use aiden_slash::actions::validate_slash_command_argument;
+use aiden_slash::actions::{SlashCommandAvailabilityResult, validate_slash_command_argument};
 use aiden_slash::catalog::{SLASH_COMMANDS, SkillCatalogEntry, SkillInvocationV1, SlashCommandDefinition};
 use aiden_slash::core::{
-    SelectedSkillComposerAction, SelectedSkillInvocation, SlashSession, SlashSessionKind, SlashTriggerInput,
-    complete_slash_command_token, consume_slash_token, derive_slash_session, parse_submitted_slash_command,
-    selected_skill_composer_reducer, slash_command_takes_argument, slash_command_waits_for_argument,
+    Direction, SLASH_PAGE_SIZE, SelectedSkillComposerAction, SelectedSkillInvocation, SlashSession, SlashSessionKind,
+    SlashTriggerInput, complete_slash_command_token, consume_slash_token, derive_slash_session,
+    move_slash_selection_id, page_slash_selection_id, parse_submitted_slash_command, selected_skill_composer_reducer,
+    slash_command_takes_argument, slash_command_waits_for_argument, slash_tab_accepts_selection,
 };
-use rune::Tx;
+use rune::{Key, KeyEvent, Tx};
 
-use super::shell::{COMPOSER_INPUT_KEY, active_design_controls, submit_with_alternate};
+use super::shell::{
+    COMPOSER_INPUT_KEY, SLASH_KEY, active_design_controls, active_skill_catalog, skill_option_key, skill_rows,
+    slash_option_key, slash_rows, submit_with_alternate,
+};
 use crate::{ComposerHost, DesignModeSource};
 
 /// What the composer says when the app could not run a command it offered.
@@ -113,15 +117,116 @@ pub(crate) fn slash_session(h: &dyn ComposerHost) -> Option<SlashSession> {
 pub(super) fn selected_command(
     h: &dyn ComposerHost,
     session: &SlashSession,
-    rows: &[(String, SlashCommandDefinition)],
+    rows: &[CommandRow],
+    availabilities: &[SlashCommandAvailabilityResult],
 ) -> Option<usize> {
-    let can_run = |row: usize| h.slash_command_availability(&rows[row].1).available;
+    let can_run = |row: usize| availabilities.get(row).is_some_and(|availability| availability.available);
     let chosen = h.composer().slash.selected.as_deref();
     let chosen = chosen.and_then(|id| rows.iter().position(|(row_id, _)| row_id == id)).filter(|&row| can_run(row));
     chosen.or_else(|| match rows.iter().position(|(_, command)| is_named(command, &session.query)) {
         Some(named) => can_run(named).then_some(named),
         None => (0..rows.len()).find(|&row| can_run(row)),
     })
+}
+
+/// A command in the palette, with its row's id.
+type CommandRow = (String, SlashCommandDefinition);
+
+/// Whether each row can run, in the rows' order.
+pub(super) fn row_availabilities(h: &dyn ComposerHost, rows: &[CommandRow]) -> Vec<SlashCommandAvailabilityResult> {
+    let commands: Vec<SlashCommandDefinition> = rows.iter().map(|(_, command)| *command).collect();
+    h.slash_command_availabilities(&commands)
+}
+
+/// A key while the palette is open. False leaves it to the message box and, for Tab, to the next
+/// control.
+pub(super) fn palette_key(h: &mut dyn ComposerHost, session: &SlashSession, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    match session.kind {
+        SlashSessionKind::Command => command_key(h, session, ev, tx),
+        SlashSessionKind::Skill => skill_key(h, session, ev, tx),
+    }
+}
+
+fn command_key(h: &mut dyn ComposerHost, session: &SlashSession, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let rows = slash_rows(session, &active_commands_for(h));
+    if rows.is_empty() {
+        return false;
+    }
+    let availabilities = row_availabilities(h, &rows);
+    let current = selected_command(h, session, &rows, &availabilities);
+    let ids: Vec<&str> =
+        rows.iter().zip(&availabilities).filter(|(_, can)| can.available).map(|((id, _), _)| id.as_str()).collect();
+    if let Some(next) = moved_selection(&ev.key, &ids, current.map(|row| rows[row].0.as_str())) {
+        if let Some((_, command)) = rows.iter().find(|(id, _)| *id == next) {
+            // The listbox scrolls; keep the keyboard's row in view.
+            tx.scroll_into_view_in(SLASH_KEY, slash_option_key(command));
+        }
+        h.composer_mut().slash.selected = Some(next);
+        return true;
+    }
+    if ev.key == Key::Escape {
+        h.composer_mut().slash.dismissed = Some(session.token.clone());
+        return true;
+    }
+    if accepts_selection(ev, ids.len())
+        && let Some(row) = current
+    {
+        pick_command(h, session, &rows[row].1, tx);
+        return true;
+    }
+    false
+}
+
+fn skill_key(h: &mut dyn ComposerHost, session: &SlashSession, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::Escape {
+        h.composer_mut().slash.dismissed = Some(session.token.clone());
+        return true;
+    }
+    let (_, skills) = active_skill_catalog(h);
+    let rows = skill_rows(session, &skills);
+    let ids: Vec<&str> = rows.iter().filter(|(_, skill)| skill.available).map(|(id, _)| id.as_str()).collect();
+    let selected = h.composer().slash.selected.as_deref();
+    let current = ids.iter().find(|id| Some(**id) == selected).or(ids.first()).copied();
+    let skill = |id: &str| rows.iter().find(|(row, _)| row == id).map(|(_, skill)| skill);
+    if let Some(next) = moved_selection(&ev.key, &ids, current) {
+        if let Some(skill) = skill(&next) {
+            tx.scroll_into_view_in(SLASH_KEY, skill_option_key(skill));
+        }
+        h.composer_mut().slash.selected = Some(next);
+        return true;
+    }
+    if accepts_selection(ev, ids.len())
+        && let Some(skill) = current.and_then(skill)
+    {
+        pick_skill(h, session, skill, tx);
+        return true;
+    }
+    false
+}
+
+/// The row a key moves the selection to, from the rows that can run: the arrows go round, a page
+/// stops at the ends.
+fn moved_selection(key: &Key, ids: &[&str], current: Option<&str>) -> Option<String> {
+    let next = match key {
+        Key::Down => move_slash_selection_id(ids, current, Direction::Next),
+        Key::Up => move_slash_selection_id(ids, current, Direction::Previous),
+        Key::Home => move_slash_selection_id(ids, None, Direction::Next),
+        Key::End => move_slash_selection_id(ids, None, Direction::Previous),
+        Key::PageDown => page_slash_selection_id(ids, current, Direction::Next, SLASH_PAGE_SIZE),
+        Key::PageUp => page_slash_selection_id(ids, current, Direction::Previous, SLASH_PAGE_SIZE),
+        _ => None,
+    };
+    next.map(str::to_owned)
+}
+
+/// Enter takes the selected row. Tab takes it only when no other row could be meant; otherwise it
+/// moves on to the next control, as it does without a palette.
+fn accepts_selection(ev: &KeyEvent, selectable: usize) -> bool {
+    match ev.key {
+        Key::Enter => !ev.mods.shift,
+        Key::Tab => !ev.mods.shift && slash_tab_accepts_selection(selectable, false),
+        _ => false,
+    }
 }
 
 /// Whether `name` is the command's name or one of its aliases, in any spelling.
@@ -247,15 +352,8 @@ pub(super) fn run_command(
 ) -> CommandRun {
     // `slashCommandAvailability` first: it says why (no chat, no folder, access off).
     let availability = h.slash_command_availability(command);
-    // A prompt to draw is a message: it also starts a chat, and waits its turn in a busy one. Only
-    // turning visuals off stops it.
-    let blocked = if command.name == "visualize" { h.inline_visuals_off() } else { !availability.available };
-    if blocked {
-        let reason = if command.name == "visualize" {
-            aiden_slash::actions::INLINE_VISUALS_OFF.to_owned()
-        } else {
-            availability.reason.unwrap_or_else(|| "That command is unavailable right now.".to_owned())
-        };
+    if !availability.available {
+        let reason = availability.reason.unwrap_or_else(|| "That command is unavailable right now.".to_owned());
         h.command_refused(&reason);
         match command.name {
             "goal" | "follow" | "worktree" => h.toast(&reason, None),

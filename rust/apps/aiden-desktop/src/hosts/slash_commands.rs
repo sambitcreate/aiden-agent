@@ -11,7 +11,7 @@ use aiden_shell::host::TopBarToolTab;
 use aiden_shell_core::route::Route;
 use aiden_slash::actions::{
     HandlerOutcome, SlashCommandActionAttempt, SlashCommandActionContext, SlashCommandActionHandlers,
-    attempt_slash_command_action,
+    SlashCommandAvailabilityResult, attempt_slash_command_action,
 };
 use aiden_slash::catalog::{FollowThroughAction, SlashCommandDefinition};
 use aiden_ui::toast::ToastKind;
@@ -182,7 +182,7 @@ fn context(app: &App, payload: bool) -> SlashCommandActionContext<'_> {
             .any(|m| m.role == aiden_protocol::ChatRole::Assistant && !m.content.trim().is_empty()),
         has_authenticated_provider: crate::composer::session_dialogs::can_sign_out(app),
         has_workspace: crate::workspaces::effective_composer_workspace_id(app).is_some(),
-        inline_visuals_off: ComposerHost::inline_visuals_off(app),
+        inline_visuals_off: app.appearance.inline_visuals == aiden_theme::InlineVisuals::Off,
         idle,
         idle_blocked_reason: if attaching {
             Some("Wait for the selected attachments to finish loading.".to_owned())
@@ -231,12 +231,26 @@ fn context(app: &App, payload: bool) -> SlashCommandActionContext<'_> {
     }
 }
 
-/// `slashCommandAvailability(command, slashActionContext)` for the draft in the composer.
+/// `slashActionContext` for the draft in the composer.
+pub(super) fn composer_context(app: &App) -> SlashCommandActionContext<'_> {
+    context(app, true)
+}
+
+/// `slashCommandAvailability(command, context)`, except that `/visualize` is only stopped by the
+/// setting that turns visuals off. Its words are a message: they also start a chat, and wait their
+/// turn in a busy one. Electron's list says such a chat must have started and be idle, while its
+/// Send runs the command all the same.
 pub(super) fn availability(
-    app: &App,
     command: &SlashCommandDefinition,
-) -> aiden_slash::actions::SlashCommandAvailabilityResult {
-    aiden_slash::actions::slash_command_availability(command, &context(app, true))
+    context: &SlashCommandActionContext<'_>,
+) -> SlashCommandAvailabilityResult {
+    if command.name != "visualize" {
+        aiden_slash::actions::slash_command_availability(command, context)
+    } else if context.inline_visuals_off {
+        SlashCommandAvailabilityResult::unavailable(aiden_slash::actions::INLINE_VISUALS_OFF)
+    } else {
+        SlashCommandAvailabilityResult::ok()
+    }
 }
 
 /// One command's handlers, with this event's `Tx`.
