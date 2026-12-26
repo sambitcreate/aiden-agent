@@ -4188,12 +4188,104 @@
     "rust": [
       "rust/features/bots/tests/parity/bot_panel.rs",
       "rust/features/bots-pages/tests/parity/panel_overview.rs",
-      "rust/apps/aiden-desktop/tests/e2e/bot_side_panel/mod.rs"
+      "rust/apps/aiden-desktop/tests/e2e/bot_side_panel/mod.rs",
+      "rust/apps/aiden-desktop/tests/e2e/bot_side_panel/chat.rs",
+      "rust/apps/aiden-desktop/tests/e2e/bot_side_panel/library.rs",
+      "rust/apps/aiden-desktop/tests/e2e/bot_side_panel/saved.rs",
+      "rust/apps/aiden-desktop/src/bots/live/tests.rs"
     ],
     "portedAgainst": {
       "commit": "7aaa78340",
       "sha256": "3dad745f6624b1ca57cfe6dbbe6706eb6164f78ef3bdbe9964a3cc9385a8b9ee"
-    }
+    },
+    "excludedCases": [
+      {
+        "title": "a path asked for without its Bot selects nothing, and the same path twice is two requests",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "A file is asked for in the open Bot's chat only (`side_panel::open_file`), so there is no request without its Bot. The same file twice is tested through the app.",
+        "coveredBy": [
+          "aiden_desktop::e2e::bot_side_panel::chat::a_file_asked_for_in_one_bots_chat_is_dropped_when_the_chat_moves_to_another_bot",
+          "aiden_desktop::e2e::bot_side_panel::saved::a_file_asked_for_twice_is_two_requests_and_the_toggle_closes_and_reopens_on_the_same_tab"
+        ]
+      },
+      {
+        "title": "the routed provider follows the router: a request for one Bot is dropped on reaching another, and it stops listening when it unmounts",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "The panel is part of the app's state and has no provider that listens to a router. Going from Bot to Bot is tested through the app.",
+        "coveredBy": [
+          "aiden_desktop::e2e::bot_side_panel::chat::a_file_asked_for_in_one_bots_chat_is_dropped_when_the_chat_moves_to_another_bot",
+          "aiden_desktop::e2e::bot_side_panel::chat::a_page_that_is_not_a_bot_chat_keeps_a_file_request_so_it_lands_when_that_bots_chat_opens"
+        ]
+      },
+      {
+        "title": "a component that only acts keeps one stable set of actions while panel state changes",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "React identity of a context value; actions are plain functions here."
+      },
+      {
+        "title": "independent consumers of one Bot still make a single subscribe, and the last one out closes it",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "The Rust window has one feed per open chat, which the panel reads too: there are no consumers to join, leave or be counted.",
+        "coveredBy": [
+          "aiden_desktop::e2e::bot_side_panel::chat::a_bots_chat_and_its_activity_tab_share_one_live_subscription_and_closing_the_tab_never_stops_the_chats"
+        ]
+      },
+      {
+        "title": "a subscribe that failed is retried when a later consumer joins, instead of wedging it",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "The Rust window has one feed per open chat, which the panel reads too: there are no consumers to join, leave or be counted. A feed that failed is read again with Try again, or when the chat opens again.",
+        "coveredBy": [
+          "aiden_feature_bots_pages::parity::bot_chat_pane::a_chat_that_fails_to_open_says_so_and_try_again_opens_it"
+        ]
+      },
+      {
+        "title": "remounting a consumer in one commit, then a second root joining mid-subscribe, still leaves one open subscription",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust window has one feed per open chat, which the panel reads too: there are no consumers to join, leave or be counted."
+      },
+      {
+        "title": "a consumer joining a store that failed after it had a view retries it",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "The Rust window has one feed per open chat, which the panel reads too: there are no consumers to join, leave or be counted. A feed that breaks is tried again by itself.",
+        "coveredBy": [
+          "aiden_desktop::bots::live::tests::a_gap_that_cannot_be_resubscribed_keeps_the_last_view_flagged_as_failed_once_retries_run_out"
+        ]
+      },
+      {
+        "title": "a joining consumer's retry that fails too keeps the last view on screen, flagged as failed",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "The Rust window has one feed per open chat, which the panel reads too: there are no consumers to join, leave or be counted. A feed that breaks keeps the last view.",
+        "coveredBy": [
+          "aiden_desktop::bots::live::tests::a_gap_that_cannot_be_resubscribed_keeps_the_last_view_flagged_as_failed_once_retries_run_out"
+        ]
+      },
+      {
+        "title": "a live event re-renders the Activity tab and leaves the Library tab alone",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Counts React renders. Rune draws a frame from the state as it is, so there is no component to leave out."
+      },
+      {
+        "title": "a streamed token leaves a mounted Activity log alone; a new step redraws it",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Counts React renders. Rune draws a frame from the state as it is, so there is no component to leave out."
+      },
+      {
+        "title": "another Bot's pin or visit leaves the open chat alone; its own pin redraws it",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Counts React renders. Rune draws a frame from the state as it is, so there is no component to leave out."
+      }
+    ]
   },
   {
     "ts": "renderer/main/bots/bot-profile-photo.test.tsx",

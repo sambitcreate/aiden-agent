@@ -1,6 +1,30 @@
+//! port-of: renderer/main/bots/bot-panel.test.tsx
+//!
 //! Long files in the panel's Library.
 
-use super::{open_file, open_library, planner, write_files};
+use super::{BOT_ID, is_open, open_file, open_library, planner, planner_who_wrote_groceries, write_files};
+
+/// ts: Files opens a requested file only for its own Bot, once, and not again after a remount
+#[test]
+fn files_opens_a_requested_file_only_for_its_own_bot_once_and_not_again_after_a_remount() {
+    let mut app = planner_who_wrote_groceries();
+    app.click_button("Open groceries.md");
+    app.wait_until("the file", |a| a.h.by_key("library-contents").is_some());
+    app.click_button("All files");
+    app.wait_until("the list", |a| a.h.by_key("library-contents").is_none());
+    app.click_button("Close Bot panel");
+    assert!(!is_open(&app));
+    app.click_button("Show panel");
+    app.wait_until("the list again", |a| a.button("groceries.md").is_some());
+    for _ in 0..5 {
+        app.pump();
+        assert!(app.h.by_key("library-contents").is_none(), "the file was asked for once");
+    }
+    // The chip again is a new request.
+    app.click_button("Open groceries.md");
+    app.wait_until("the file again", |a| a.h.by_key("library-contents").is_some());
+    assert_eq!(app.state().bots_ui.side_panel.library.state.bot_id, BOT_ID);
+}
 
 /// rust-only: main puts the whole file in the page (`bot-panel-files.tsx`), however long it is.
 #[test]

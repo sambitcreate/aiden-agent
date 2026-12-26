@@ -236,8 +236,8 @@ fn a_switch_being_saved_shows_the_choice_and_takes_no_other() {
 #[test]
 fn a_starting_computers_mark_moves_with_the_clock() {
     let computer: BotComputerStatus = serde_json::from_value(serde_json::json!({
-        "botId": "bot-1", "computerId": "bot-1", "computerName": "Planner’s computer", "shared": false,
-        "state": "starting", "enabled": true, "network": true, "folders": [],
+        "botId": "bot-1", "vmName": "vm-1", "computerId": "bot-1", "computerName": "Planner’s computer",
+        "shared": false, "state": "starting", "baseBuild": "1", "outdated": false, "controller": "bot",
     }))
     .expect("a computer");
     assert_eq!(computer.state, BotComputerRunState::Starting);

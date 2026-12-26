@@ -61,7 +61,8 @@ fn a_memory_deleted_before_another_bot_opens_leaves_its_own_bot() {
     app.wait_until("Reader's chat", |a| a.role("textbox", "Message Reader").is_some());
     app.wait_until("Planner's delete", |a| saved(a, BOT_ID).is_empty());
     app.wait_until("Reader's own memory", |a| a.has_text("Likes long books."));
-    assert!(app.button("Undo").is_none(), "Planner's Undo never shows under Reader");
+    assert!(app.state().live_toasts().is_empty(), "Planner's Undo went with its chat");
+    app.wait_until("its toast gone", |a| a.button("Undo").is_none());
     assert_eq!(saved(&app, "bot-reader"), ["Likes long books."]);
 }
 

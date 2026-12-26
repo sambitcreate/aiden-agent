@@ -3,6 +3,8 @@
 //! `bot-routine-events/sources-main.ts:72`, `use-bot-memory.ts:19-24`).
 
 use aiden_bots::memory::BotMemoryTarget;
+use aiden_bots::scheduled_routines::BotRoutineRunNowInput;
+use aiden_desktop::bots::routine_events::host_for_profile;
 use aiden_e2e::{AppHarness, ScriptedCall, ToolScenario};
 use aiden_json::{Value, json};
 
@@ -83,4 +85,15 @@ fn a_wake_up_and_a_routine_the_bot_makes_show_in_the_open_panel() {
     });
     planner_runs(&mut app, "routines", digest);
     app.wait_until("the routine", |a| a.role("switch", "Enable Daily digest").is_some());
+
+    // Its run goes on without the person and without a turn of theirs, and the panel tells how it ended.
+    let host = host_for_profile(&app.state().paths.user_data).expect("the routine host");
+    let routine = host.routines().list(BOT_ID).into_iter().find(|it| it.name == "Daily digest").expect("the routine");
+    let run =
+        BotRoutineRunNowInput { bot_id: BOT_ID.to_owned(), routine_id: routine.id.clone(), expected_updated_at: None };
+    host.routines().run_now(run).expect("run it now");
+    app.wait_until("how the run ended", |a| {
+        let shown = a.state().bots_ui.routines.iter().find(|it| it.id == routine.id);
+        shown.is_some_and(|it| it.last_result.is_some())
+    });
 }

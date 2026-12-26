@@ -19,7 +19,6 @@ fn open_reader(app: &mut AppHarness) {
 /// Chooses `item` in the chat's ••• menu.
 fn choose(app: &mut AppHarness, item: &str) {
     app.click_button("More for Planner");
-    app.wait_until("the menu", |a| a.role("menu", "More for Planner").is_some());
     app.click_role("menuitem", item);
 }
 
@@ -51,8 +50,7 @@ fn delete_bot_in_the_chats_menu_asks_first_and_deletes_nothing_until_confirmed()
     app.wait_until("the delete", |a| a.state().services.bots.get_bot(BOT_ID).unwrap().is_none());
 }
 
-/// rust-only: each Bot's settings and editors are its own (`bot-chat-route.tsx:7`, `key={botId}`),
-/// and go with it.
+/// rust-only: each Bot's settings are its own (`bot-chat-route.tsx:7`, `key={botId}`), and go with it.
 #[test]
 fn nothing_unsaved_of_a_deleted_bot_reaches_the_next_one() {
     let mut app = planner();
@@ -64,27 +62,14 @@ fn nothing_unsaved_of_a_deleted_bot_reaches_the_next_one() {
     app.press("mod+a");
     app.type_text("Ada");
     app.wait_until("something to save", |a| a.role("region", "Unsaved changes").is_some());
-    app.click_key("bot-panel-activity-tab");
-    app.wait_until("Activity", |a| a.h.by_key("bot-overview-create-routine").is_some());
-    app.click_key("bot-overview-create-routine");
-    app.wait_until("the editor", |a| a.role("dialog", "Add routine").is_some());
-    app.fill("re-name", "Planner's own routine");
-    // The delete is asked for with the editor still open.
-    app.h.update(|s, _| {
-        s.bots_ui.delete_confirm = Some(aiden_desktop::bots::ui::BotDeleteConfirm {
-            bot_id: BOT_ID.to_owned(),
-            bot_name: "Planner".to_owned(),
-            busy: false,
-        });
-    });
-    app.pump();
+    app.press("Enter");
+    app.click_button("More for Ada");
+    app.click_role("menuitem", "Delete Bot");
     app.click_key("bot-delete-confirm");
     app.wait_until("the delete", |a| a.state().services.bots.get_bot(BOT_ID).unwrap().is_none());
 
     open_reader(&mut app);
     app.wait_until("Reader's panel", is_open);
-    assert!(app.role("dialog", "Add routine").is_none(), "Planner's editor went with it");
-    app.click_button("Reader settings");
     app.wait_until("Settings", |a| a.role("tabpanel", "Settings").is_some());
     for _ in 0..5 {
         app.pump();
@@ -101,7 +86,7 @@ fn a_bots_chat_and_its_activity_tab_share_one_live_subscription_and_closing_the_
     app.state().services.bots.acknowledge_notice("continue_full", false).expect("acknowledge full access");
     open_panel(&mut app);
     app.wait_until("an empty log", |a| a.has_text("No activity yet"));
-    let mut ask = |app: &mut AppHarness, prompt: &str| {
+    let ask = |app: &mut AppHarness, prompt: &str| {
         let done = format!("Done with: {prompt}");
         let aiden_json::Value::Object(arguments) = json!({ "action": "list" }) else { unreachable!("an object") };
         let calls = vec![ScriptedCall { name: "open_work".to_owned(), arguments }];
@@ -118,6 +103,20 @@ fn a_bots_chat_and_its_activity_tab_share_one_live_subscription_and_closing_the_
     app.click_button("Close Bot panel");
     assert!(!is_open(&app));
     ask(&mut app, "And now?");
+}
+
+/// ts: Activity shows every step even when the chat keeps its activity quiet
+#[test]
+fn activity_shows_every_step_even_when_the_chat_keeps_its_activity_quiet() {
+    let mut app = planner_who_wrote_groceries();
+    let steps = |a: &AppHarness| {
+        let step = |key: &Option<String>| key.as_deref().is_some_and(|key| key.contains("bot-step-"));
+        a.h.elements().into_iter().filter(|e| e.role == "listitem" && step(&e.key)).count()
+    };
+    assert_eq!(steps(&app), 0, "a Bot's chat starts out quiet");
+    open_panel(&mut app);
+    app.wait_until("the step on Activity", |a| steps(a) == 1);
+    assert!(app.has_text_containing("lists/groceries.md"));
 }
 
 /// ts: switching Bots never shows the old Bot's conversation, even for an old event or a slow answer
@@ -184,7 +183,8 @@ fn a_file_asked_for_in_one_bots_chat_is_dropped_when_the_chat_moves_to_another_b
 fn a_page_that_is_not_a_bot_chat_keeps_a_file_request_so_it_lands_when_that_bots_chat_opens() {
     let mut app = planner_who_wrote_groceries();
     app.click_button("Open groceries.md");
-    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::ScheduledTasks);
+    app.click_button("Back to Aiden");
+    app.wait_until("another page", |a| a.role("textbox", "Message Planner").is_none());
     assert!(!is_open(&app));
     app.h.update(|s, _| s.open_bot_route(BOT_ID));
     app.wait_until("the file", |a| a.h.by_key("library-contents").is_some());

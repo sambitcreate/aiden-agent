@@ -296,7 +296,7 @@ fn file_text<S: 'static>(content: &str, read: fn(&S) -> &BotFilesState, p: &Pal,
     if blocks <= 1 {
         return lines(content);
     }
-    col().key("library-lines").w_full().min_w(0.0).growth(GrowthSpec::default()).virtual_rows(
+    col().key("library-lines").w_full().min_w(0.0).growth(GrowthSpec::default()).whole_rows().virtual_rows(
         blocks,
         BLOCK_LINES as f32 * font.line_height,
         |_: &S, index| format!("library-lines-{index}").into(),

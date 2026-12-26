@@ -120,9 +120,9 @@ fn a_page_another_bot_shows_leaves_the_open_chat_alone() {
     // Planner, still at work, shows another page.
     let browser = &app.state().services.browser;
     let planners = aiden_browser::bot_workspaces::browser_workspaces_of_bot(BOT_ID).pop().expect("Planner's browser");
-    browser.create_tab(UserAction::explicit(), &planners, None, None, None, true).expect("another page");
-    let tabs = |a: &AppHarness| a.state().services.browser.get_state(&planners).tabs.len();
-    assert_eq!(tabs(&app), 2);
+    let page = browser.create_tab(UserAction::explicit(), &planners, None, None, None, true).expect("another page");
+    let shown = page.tab_id.expect("its tab");
+    assert!(browser.get_state(&planners).tabs.iter().any(|tab| tab.id == shown));
     for _ in 0..5 {
         app.pump();
     }

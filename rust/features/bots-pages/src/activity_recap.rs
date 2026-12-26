@@ -122,7 +122,7 @@ pub fn bot_step_row(step: &BotRecapStep, moves: bool, p: &Pal, t: &Type) -> El {
         .opacity(SHIMMER_OPACITY)
         .looping(sweep)
         .a11y_hidden();
-    item.child(row().min_w(0.0).clip_rounded(0.0).child(words).child(veil))
+    item.child(row().min_w(0.0).shrink().clip_rounded(0.0).child(words.shrink()).child(veil))
 }
 
 /// Renders `BotActivityRecap` (`bot-activity-recap.tsx`).

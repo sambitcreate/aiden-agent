@@ -263,7 +263,6 @@ rust/features/bots-pages/src/chat_pane_view.rs 2886
 rust/features/bots-pages/src/remote_bot_chat_view.rs 3900
 rust/features/bots-pages/tests/parity/bot_chat_pane.rs 4324
 rust/features/bots/src/bot_create_flow.rs 1900
-rust/features/bots/src/bot_panel.rs 3364
 rust/features/bots/src/bot_sidebar.rs 3198
 rust/features/bots/tests/parity/bot_sidebar.rs 1667
 rust/features/composer/src/views/shell.rs 3291
