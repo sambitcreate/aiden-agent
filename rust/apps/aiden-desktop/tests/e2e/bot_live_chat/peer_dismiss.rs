@@ -2,11 +2,13 @@
 //! (`dismissPaused` in `main/services/bot-runtime/bot-session-service.ts`).
 
 use aiden_bot_runtime::bot_session_service::BotSessionState;
-use aiden_e2e::{AppHarness, Options};
+use aiden_bot_runtime::live_projection::BOT_PEER_MESSAGE_ENTRY_KIND;
+use aiden_e2e::{AppHarness, Options, ToolScenario};
 use aiden_json::json;
 
+use super::hooks::{folder, of, save_hook};
 use super::outside_content::{approve_peer, ask, call, create_bot, launch, open, saved_inputs};
-use super::pause_and_stop::{asked_model, block_on, running};
+use super::pause_and_stop::{block_on, running};
 
 const SENDER: &str = "bot-sender";
 const RECEIVER: &str = "bot-receiver";
@@ -24,12 +26,22 @@ fn interrupted_with_a_message_waiting() -> AppHarness {
     create_bot(&app, SENDER);
     create_bot(&app, RECEIVER);
     let pair = approve_peer(&app, SENDER, RECEIVER);
-    let _never_finished = app.provider.enqueue_streamed_reply(REQUEST).expect("a reply that hangs");
+    // Held in a step, not in a request to the model: the cost of a request that was cut off can be unknown, and
+    // then the person is asked about that first.
+    let started = folder(&app, RECEIVER).join("started");
+    save_hook(&app, of(RECEIVER), "PreToolUse", None, held(&started));
+    app.provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: REQUEST.to_owned(),
+            calls: vec![call("bot_recall", json!({ "query": "spoons" }))],
+            final_text: "Counted.".to_owned(),
+        })
+        .expect("scripted reply");
     open(&mut app, SENDER);
     let message = json!({ "action": "send", "peerId": pair, "kind": "request", "title": "Spoons", "text": REQUEST });
     let answers = ask(&mut app, "Have the spoons counted.", vec![call("message_peer", message)]);
     assert!(answers[0].1.contains("accepted"), "{answers:?}");
-    app.wait_until("the other Bot works on it", |a| asked_model(a, RECEIVER, REQUEST));
+    app.wait_until("the other Bot works on it", |_| started.exists());
     app.h.update(|s, _| s.open_bot_route(RECEIVER));
     app.wait_until("its chat opens", |a| {
         let pane = &a.state().bots_ui.chat_pane;
@@ -51,6 +63,18 @@ fn interrupted_with_a_message_waiting() -> AppHarness {
     app
 }
 
+fn held(started: &std::path::Path) -> serde_json::Value {
+    let wait = format!("touch '{}'; exec sleep 60", started.display());
+    serde_json::json!({ "command": wait })
+}
+
+/// How often `bot`'s chat shows its request, and the answer of the other Bot.
+fn exchange_rows(app: &AppHarness, bot: &str) -> usize {
+    let sessions = app.state().services.bots.runtime.sessions.clone();
+    let entries = block_on(sessions.conversation(bot)).expect("its chat").all_entries().expect("entries");
+    entries.iter().filter(|entry| entry.kind == BOT_PEER_MESSAGE_ENTRY_KIND).count()
+}
+
 fn asked(app: &AppHarness, words: &str) -> bool {
     app.provider.requests().iter().any(|request| format!("{:?}", request.body).contains(words))
 }
@@ -65,6 +89,8 @@ fn dismissing_a_reply_to_another_bot_answers_the_message_behind_it() {
     assert_eq!(state(&app), BotSessionState::Idle);
     assert_eq!(saved_inputs(&app, RECEIVER, WAITING).len(), 1);
     assert!(app.button("Dismiss").is_none());
+    // However often the exchange is looked at, its request and its end are each one row.
+    assert_eq!((exchange_rows(&app, SENDER), exchange_rows(&app, RECEIVER)), (1, 1));
 }
 
 /// rust-only: a new message ends that reply too, and comes after the one that waited

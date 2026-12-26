@@ -3480,6 +3480,7 @@ impl Runtime {
             append_entry: Some(Arc::new(move |kind, data| {
                 append_api.append_entry(kind, data).map(|_| ()).map_err(|error| BotError::new(error.to_string()))
             })),
+            append_entry_once: Some(crate::tool_adapter::call_append_once(&api)),
             entries: Some(Arc::new(move || crate::tool_adapter::call_entries(&entries_api))),
             full_entries: Some(Arc::new(move || crate::tool_adapter::call_full_entries(&full_entries_api))),
         };

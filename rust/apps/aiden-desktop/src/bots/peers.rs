@@ -251,13 +251,6 @@ impl BotPeerRuntimePort for DesktopPeerRuntime {
         if let Some(p) = publication {
             p.assert_current()?;
         }
-        let conversation = run_sync(self.sessions.conversation(bot_id))?;
-        if conversation.submission_by_request(event_id).map_err(|e| e.to_string())?.is_some() {
-            return Ok(());
-        }
-        if let Some(p) = publication {
-            p.assert_current()?;
-        }
         let mut data = serde_json::json!({
             "exchangeId": row.exchange_id,
             "direction": row.direction,
@@ -271,13 +264,8 @@ impl BotPeerRuntimePort for DesktopPeerRuntime {
         if row.at >= 0 {
             data["at"] = serde_json::from_str::<serde_json::Value>(&row.at.to_string()).map_err(|e| e.to_string())?;
         }
-        run_sync(self.sessions.append_entry(
-            bot_id,
-            aiden_bot_runtime::live_projection::BOT_PEER_MESSAGE_ENTRY_KIND,
-            Some(data),
-            None,
-        ))?;
-        Ok(())
+        let current = || publication.map_or(Ok(()), BotPeerPublication::assert_current);
+        run_sync(self.sessions.append_peer_row(bot_id, event_id, data, &current))
     }
 
     fn evidence(

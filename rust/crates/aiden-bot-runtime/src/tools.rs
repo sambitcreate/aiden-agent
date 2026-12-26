@@ -54,6 +54,8 @@ pub struct BotToolCall {
     pub memo: Option<Arc<dyn Fn(&str, serde_json::Value) -> BotResult<serde_json::Value> + Send + Sync>>,
     /// Append a display entry (a card) to the calling conversation.
     pub append_entry: Option<BotCallAppend>,
+    /// [`Self::append_entry`], but only the first time for this request id, also after a restart.
+    pub append_entry_once: Option<BotCallAppendOnce>,
     /// The calling conversation's committed entries, as `(kind, data)`.
     pub entries: Option<BotCallEntries>,
     /// Full committed conversation entries (including `id`, `kind`, `data`, and `model`), newest-first.
@@ -62,6 +64,8 @@ pub struct BotToolCall {
 
 /// `appendEntry(kind, data)` of a tool call.
 pub type BotCallAppend = Arc<dyn Fn(&str, serde_json::Value) -> BotResult<()> + Send + Sync>;
+/// `appendEntryOnce(requestId, kind, data)` of a tool call.
+pub type BotCallAppendOnce = Arc<dyn Fn(&str, &str, serde_json::Value) -> BotResult<()> + Send + Sync>;
 /// `entries()` of a tool call, as `(kind, data)`.
 pub type BotCallEntries = Arc<dyn Fn() -> BotResult<Vec<(String, serde_json::Value)>> + Send + Sync>;
 /// Full `entries()` of a tool call (`EntryRecord`s in descending / newest-first order).
@@ -80,6 +84,7 @@ impl BotToolCall {
             read_memo: None,
             memo: None,
             append_entry: None,
+            append_entry_once: None,
             entries: None,
             full_entries: None,
         }

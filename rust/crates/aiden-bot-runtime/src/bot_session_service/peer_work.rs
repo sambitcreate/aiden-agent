@@ -3,9 +3,12 @@
 
 use std::sync::Arc;
 
-use super::{BotSessionErrorReason, BotSessionFailure, ServiceInner};
+use serde_json::Value;
+
+use super::{BotSessionErrorReason, BotSessionFailure, BotSessionService, ServiceInner};
 use crate::bot_linked_work::parse_submission_id;
 use crate::durable_harness::DurableConversation;
+use crate::live_projection::BOT_PEER_MESSAGE_ENTRY_KIND;
 
 const SHARED_STOP: &str = "This peer task shares inputs. Use its linked exchange Stop to preserve the other work.";
 const SHARED_DISMISS: &str = "This peer task shares inputs. Its Stop cannot isolate the other work.";
@@ -143,6 +146,22 @@ impl ServiceInner {
 
     async fn stop_peer_work(&self, bot_id: &str, request_ids: Vec<String>) -> Result<bool, BotSessionFailure> {
         self.with_peer_work(bot_id, request_ids, |work, bot, ids| work.stop_source(bot, ids)).await
+    }
+}
+
+impl BotSessionService {
+    /// Write a row about an exchange with another Bot in `bot_id`'s chat, once per `event_id`
+    /// (`appendPeerRow`). `assert_current` says whether the exchange may still be shown.
+    pub async fn append_peer_row(
+        &self,
+        bot_id: &str,
+        event_id: &str,
+        data: Value,
+        assert_current: &(dyn Fn() -> Result<(), String> + Sync),
+    ) -> Result<(), String> {
+        let conversation = self.conversation(bot_id).await?;
+        assert_current()?;
+        conversation.append_entry_once(event_id, BOT_PEER_MESSAGE_ENTRY_KIND, data).map_err(|error| error.to_string())
     }
 }
 

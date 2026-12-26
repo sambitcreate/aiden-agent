@@ -64,7 +64,7 @@ fn notes(app: &AppHarness, bot: &str) -> Vec<String> {
     memory.user.entries.iter().map(|entry| entry.text.clone()).collect()
 }
 
-fn folder(app: &AppHarness, bot: &str) -> PathBuf {
+pub(super) fn folder(app: &AppHarness, bot: &str) -> PathBuf {
     app.state().services.bots.runtime.managed_workspace.resolve(bot).expect("the Bot's folder").home_path.into()
 }
 

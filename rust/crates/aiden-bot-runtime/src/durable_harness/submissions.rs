@@ -3,6 +3,8 @@
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
+use serde_json::Value;
+
 use super::{DurableConversation, DurableError, SubmissionRecord, lock};
 
 impl DurableConversation {
@@ -20,6 +22,13 @@ impl DurableConversation {
     /// did: one that was answered, stopped or still waits keeps its id.
     pub fn release_failed_request(&self, request_id: &str) -> Result<bool, DurableError> {
         self.inner.storage.release_failed_request(&self.inner.id, request_id)
+    }
+
+    /// Appends an entry the first time it is asked for under `request_id`, also across restarts.
+    pub fn append_entry_once(&self, request_id: &str, kind: &str, data: Value) -> Result<(), DurableError> {
+        self.inner.storage.append_entry_once(&self.inner.id, request_id, kind, data)?;
+        let _ = self.inner.notifier.send(());
+        Ok(())
     }
 
     /// The entries of messages that failed and were sent again since.
