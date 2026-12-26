@@ -227,6 +227,7 @@ use crate::serve_lifetime::{
 };
 use crate::serve_parity::bots_and_subagents::{CliBotAvatars, CliBotSpending};
 use crate::serve_parity::mcp_and_oauth::{CliMcpPool, McpAgentToolHandle};
+use crate::speech::{CliSpeech, SpeechParts};
 use crate::stopping::{self, Surfaces};
 
 mod bot;
@@ -3632,6 +3633,7 @@ pub struct CliRemote {
     bot_sessions: Option<Arc<AidenRemoteBotSessionService>>,
     bot_signals: Option<Arc<CliBotSignals>>,
     mcp: Arc<AidenMcpHost>,
+    speech: CliSpeech,
     stderr: OutputSink,
     _triage_wake: Mutex<Option<ChatSubscription>>,
     _chat_index_sub: Mutex<Option<ChatSubscription>>,
@@ -3829,6 +3831,8 @@ struct CliRemoteDeps {
     state_deps: Option<Arc<dyn StateDependencies>>,
     /// `None`: the relay this build and `env` name, if any.
     push_sender: Option<Arc<dyn PushSender>>,
+    /// `None`: this build's own.
+    speech: Option<SpeechParts>,
     stderr: OutputSink,
 }
 
@@ -3848,8 +3852,10 @@ impl CliRemote {
             mcp_port,
             state_deps,
             push_sender,
+            speech,
             stderr,
         } = deps_in;
+        let speech = CliSpeech::new(agent_dir, speech.unwrap_or_else(SpeechParts::of_this_build), Arc::clone(&stderr));
         let clock: Arc<dyn aiden_core::Clock> = Arc::new(SystemClock::new());
         let random: Arc<dyn aiden_remote_crypto::RandomSource> = Arc::new(aiden_remote_crypto::OsRandom);
         let default_port = port_candidates
@@ -4796,6 +4802,7 @@ impl CliRemote {
             host_runs: Some(Arc::clone(&host_runs) as Arc<dyn HostRunsPort>),
             progress_port: Some(Arc::new(CliChatProgressPort { service: Arc::clone(&progress) })),
             memory_settings: Some(memory_settings),
+            speech: Some(speech.service()),
             bots: RemoteBotsExtensions {
                 bots: Some(remote_bots),
                 files: Some(bot_files),
@@ -4946,6 +4953,7 @@ impl CliRemote {
             bot_sessions,
             bot_signals,
             mcp,
+            speech,
             stderr,
             _triage_wake: Mutex::new(Some(triage_wake)),
             _chat_index_sub: Mutex::new(Some(chat_index_sub)),
@@ -5027,6 +5035,7 @@ impl CliRemote {
                 mcp_port: Some(0),
                 state_deps: None,
                 push_sender: None,
+                speech: None,
                 stderr,
             },
             env,
@@ -5142,6 +5151,7 @@ impl CliRemote {
         };
         stopping::end_replies(self.mcp.stop(), quiet, async { tokio::join!(bots, self.daemon_chats.stop()).1 }).await;
         self.service.stop_and_settle().await;
+        self.speech.stop().await;
         self.owners.revoke_all();
     }
 
@@ -5717,6 +5727,8 @@ pub struct ServeOptions {
     pub state_deps: Option<Arc<dyn StateDependencies>>,
     /// Optional sender of phone alerts (defaults to the built-in relay, which is off).
     pub push_sender: Option<Arc<dyn PushSender>>,
+    /// Optional speech worker and model catalog (defaults to this build's).
+    pub speech: Option<SpeechParts>,
     /// When `true`, starts server analytics inside `serve_owned` and flushes it on teardown.
     pub start_analytics: bool,
     #[doc(hidden)]
@@ -5747,6 +5759,7 @@ impl Default for ServeOptions {
             mcp_port: None,
             state_deps: None,
             push_sender: None,
+            speech: None,
             start_analytics: false,
             test_hooks: ServeTestHooks::default(),
         }
@@ -6151,6 +6164,7 @@ async fn serve_owned(
                     mcp_port: options.mcp_port,
                     state_deps: options.state_deps.clone(),
                     push_sender: options.push_sender.clone(),
+                    speech: options.speech.clone(),
                     stderr: Arc::clone(&options.stderr),
                 },
                 env,

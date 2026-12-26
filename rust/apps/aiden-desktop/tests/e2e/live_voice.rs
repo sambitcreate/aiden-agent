@@ -3,6 +3,9 @@
 //! ribbon. All provider/audio/capture seams are silent in-memory fakes: no network, microphone
 //! or screen capture.
 
+#[path = "live_voice/audio_devices.rs"]
+mod audio_devices;
+
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -328,7 +331,7 @@ impl DisplayFrameSourcePort for FakeFrameSource {
     fn stop(&self) {}
 }
 
-type UserMediaFn = Arc<dyn Fn() -> BoxFuture<Result<Arc<dyn MicrophoneStreamPort>, String>> + Send + Sync>;
+type UserMediaFn = Arc<dyn Fn() -> BoxFuture<Result<Arc<dyn MicrophoneStreamPort>, AssistantLiveError>> + Send + Sync>;
 type DisplayMediaFn = Arc<dyn Fn() -> BoxFuture<Result<Arc<dyn DisplayMediaStream>, AssistantLiveError>> + Send + Sync>;
 type DisplayFrameSourceFn = Arc<
     dyn Fn(Arc<dyn DisplayMediaStream>) -> BoxFuture<Result<Arc<dyn DisplayFrameSourcePort>, String>> + Send + Sync,

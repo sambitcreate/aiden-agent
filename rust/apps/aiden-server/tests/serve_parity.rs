@@ -45,6 +45,7 @@ mod serve_parity {
     pub mod schedules_and_watchdog;
     pub mod session_transfer;
     pub mod sessions_usage_and_cache;
+    pub mod speech_command;
     pub mod stored_sign_in;
     pub mod stores_and_lifecycle;
     pub mod support;

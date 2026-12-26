@@ -1283,7 +1283,8 @@
       "rust/apps/aiden-server/tests/serve_parity/daemon_hooks_and_remote.rs",
       "rust/apps/aiden-server/tests/serve_parity/bots_and_subagents.rs",
       "rust/apps/aiden-server/tests/serve_daemon_turns/advisor.rs",
-      "rust/apps/aiden-server/src/daemon_turns/usage/tests.rs"
+      "rust/apps/aiden-server/src/daemon_turns/usage/tests.rs",
+      "rust/apps/aiden-server/tests/serve_parity/speech_command.rs"
     ],
     "excludedCases": [
       {

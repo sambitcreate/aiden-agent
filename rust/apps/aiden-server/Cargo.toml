@@ -62,6 +62,10 @@ aiden-subagent-tools.workspace = true
 aiden-mcp-server.workspace = true
 aiden-secrets.workspace = true
 aiden-web.workspace = true
+# `speech`: on-device dictation for paired phones and `aiden speech`.
+aiden-tts.workspace = true
+aiden-voice.workspace = true
+aiden-voice-native.workspace = true
 aiden-genui-core.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
