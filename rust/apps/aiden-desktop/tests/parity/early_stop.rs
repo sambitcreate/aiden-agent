@@ -7,6 +7,8 @@
 //! The race of typing while `chats:takeBackUserMessage` is on its way has no Rust shape: the
 //! window takes the prompt out and fills the composer in one step.
 
+use std::time::Duration;
+
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
 use aiden_json::Value;
@@ -299,6 +301,13 @@ fn a_failed_start_shows_its_error_under_an_early_stop() {
     app.h.update(|s, _| {
         s.providers.selection.provider_id = "removed-provider".to_owned();
         s.send_message("Explain quantum tunneling").expect("sent");
+        // The start is over once it lets the chat go. A Stop that comes before the failure is a
+        // stopped turn (llm-client.ts:6992-7009).
+        let chat = s.composer_chat_id();
+        let (_open, pause) = std::sync::mpsc::channel::<()>();
+        let failed = || !s.services.admission.is_admitted(&chat);
+        let has_failed = (0..2_000).any(|_| failed() || pause.recv_timeout(Duration::from_millis(5)).is_ok());
+        assert!(has_failed, "the start did not end");
         s.stop();
         // Asked here: the frame that ends this update may already read the failure.
         assert!(s.turns.live.contains_key(&s.composer_chat_id()), "the failure was read before the Stop");
