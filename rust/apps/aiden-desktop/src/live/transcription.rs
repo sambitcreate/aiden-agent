@@ -236,17 +236,19 @@ pub struct GeminiLiveTranscriptionManager {
 
 impl Default for GeminiLiveTranscriptionManager {
     fn default() -> Self {
-        Self {
-            records: Records::default(),
-            connector: Arc::new(|api_key| {
-                create_owned_google_genai_connector(OwnedGoogleGenAiConnectorOptions {
-                    api_key,
-                    api_version: String::new(),
-                    base_url: String::new(),
-                })
-            }),
-        }
+        Self { records: Records::default(), connector: google_connector() }
     }
+}
+
+/// Connects to Google itself.
+pub(super) fn google_connector() -> LiveTranscriptionConnector {
+    Arc::new(|api_key| {
+        create_owned_google_genai_connector(OwnedGoogleGenAiConnectorOptions {
+            api_key,
+            api_version: String::new(),
+            base_url: String::new(),
+        })
+    })
 }
 
 impl GeminiLiveTranscriptionManager {
