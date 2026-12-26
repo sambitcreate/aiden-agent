@@ -89,6 +89,8 @@ Every runtime row, receipt read, link activation, evidence read, and final publi
 
 **Rust host.** `BotPeerWakeScheduler` (`aiden-bots` `peers/service/wake.rs`) runs its rounds on another thread, so a round can end before its timer is noted. A round is therefore marked as due before the timer is set; noting it afterwards would keep every later wake from running. Rounds run on a blocking thread, because they wait for the replies they stop.
 
+**Dismiss of a reply to another Bot (Rust: `bot_session_service/peer_work.rs`).** Only that reply and its request end. Messages that waited behind it stay in the queue and are answered at once, oldest first; a new message comes after them. In the Electron app they wait until Resume or a new message.
+
 ### A running reply and changed access (Rust: `bots/reply_admission.rs`)
 
 A reply is admitted once and checked before every effect. The Rust desktop admits it again only when all of this holds; otherwise the reply ends as in the Electron app:
