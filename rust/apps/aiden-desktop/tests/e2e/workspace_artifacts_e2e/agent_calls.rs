@@ -63,6 +63,16 @@ fn ran(app: &AppHarness, name: &str) -> PathBuf {
     app.workspace_dir().join(name)
 }
 
+/// How the tool calls of the open chat's last reply ended, as the chat keeps them.
+fn saved_steps(app: &AppHarness) -> Vec<String> {
+    let s = app.state();
+    let chat = s.services.chats.get(&s.transcript.chat_id).expect("read the chat").expect("the chat");
+    let chat: serde_json::Value = serde_json::from_str(&aiden_json::to_string(&chat.into())).unwrap();
+    let reply = chat["messages"].as_array().unwrap().last().expect("the reply");
+    let steps = reply["timeline"]["steps"].as_array().unwrap_or_else(|| panic!("no steps in {reply}"));
+    steps.iter().map(|step| step["status"].as_str().unwrap_or_default().to_owned()).collect()
+}
+
 /// A page the agent saves without any commands asks nothing.
 fn save_plain_page(app: &mut AppHarness) -> String {
     let create = call(json!({ "operation": "create", "title": "Release metrics", "markup": MARKUP }));
@@ -159,6 +169,8 @@ fn a_page_that_cannot_be_read_for_the_card_is_not_touched() {
         app.wait_for_reply("Could not delete it.");
         assert!(app.button("Deny").is_none(), "nobody is asked about a page nobody can read");
         assert!(!last_result(&handle).contains("Deleted"), "{}", last_result(&handle));
+        // Refused before the tool ran: a tool that fails at reading the page is "failed".
+        assert_eq!(saved_steps(&app), ["blocked"]);
         std::fs::set_permissions(&file, readable).unwrap();
         assert_eq!(pages(&app).len(), 1);
     });

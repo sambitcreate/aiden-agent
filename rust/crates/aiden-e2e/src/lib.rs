@@ -13,6 +13,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod env_names;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::Duration;
@@ -523,6 +525,7 @@ impl AppHarness {
                 env_pairs.push((k.clone(), v.clone()));
             }
         }
+        env_names::assert_known(env_pairs.iter().map(|(name, _)| name.as_str()));
         let env = LaunchEnv {
             platform: options.platform.unwrap_or_else(Platform::current),
             env_snapshot: aiden_core::EnvSnapshot::from_pairs(env_pairs),

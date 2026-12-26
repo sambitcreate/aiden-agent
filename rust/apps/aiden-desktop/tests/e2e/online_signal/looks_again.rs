@@ -1,16 +1,21 @@
 //! rust-only: what makes a followed pull request look again soon in the real app besides the
 //! network coming back: a push from the Push dialog (`pullRequestBranchPushed`), a command of the
 //! agent that may have changed it (`finished` of `runCommandLeftovers`, `follow-through-main.ts`),
-//! and the window coming to the front (`main/index.ts:4035`). GitHub is the fake server; the push
+//! the window coming to the front, a wake-up and an unlock (`main/index.ts:4035-4042`, where a due
+//! check-back fires too). GitHub is the fake server; the push
 //! goes to a bare repository on disk behind an ssh command that is a local script.
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
+use aiden_desktop::app::{AppEvent, UiEvent};
 use aiden_desktop::environment_ui::EnvironmentTab;
 use aiden_desktop::git_review_ui::{PUSH_CONFIRM_KEY, REVIEW_PUSH_KEY};
+use aiden_desktop::online_signal::{PeerWakeWatcher, WakeReading};
 use aiden_e2e::{AppHarness, ScriptedCall, ToolScenario};
 use aiden_github::chat_pull_requests::ChatPullRequestAvailability;
+use aiden_github::follow_through::check_backs::CheckBackOutcome;
+use aiden_github::follow_through::wake_up_time::WakeUpWhen;
 use aiden_json::{Value, json};
 
 use super::{following_a_pull_request, git, pending_nudges};
@@ -129,4 +134,51 @@ fn a_window_that_comes_to_the_front_asks_followed_pull_requests_to_look_again() 
     app.h.rt.window_focus(true);
     app.pump();
     app.wait_until("the followed pull request is nudged", |a| pending_nudges(a) == 1);
+}
+
+/// rust-only: awake again, with the window in front all the time, followed pull requests may have
+/// moved meanwhile.
+#[test]
+fn a_computer_that_wakes_up_asks_followed_pull_requests_to_look_again() {
+    let mut app = following_a_pull_request();
+    assert_eq!(pending_nudges(&app), 0);
+    app.state().services.ui.send(UiEvent::App(AppEvent::PeerWake));
+    app.pump();
+    app.wait_until("the followed pull request is nudged", |a| pending_nudges(a) == 1);
+}
+
+/// rust-only: an unlock without a sleep counts as a wake-up: the followed pull request looks again
+/// and a check-back that came due behind the lock fires, not up to an hour later.
+#[test]
+fn an_unlocked_screen_asks_followed_pull_requests_and_fires_a_due_check_back() {
+    let mut app = following_a_pull_request();
+    let chat_id = app.state().transcript.chat_id.clone();
+    let check_backs = app.state().services.github.check_backs.clone();
+    let set = check_backs.set(&chat_id, WakeUpWhen::InMinutes(1), "Look at the deploy.", None);
+    assert!(matches!(set, CheckBackOutcome::Ok(_)), "{set:?}");
+
+    let mut watcher = PeerWakeWatcher::new(app.state().services.ui.clone());
+    let reading = |seconds: i64, locked: bool| WakeReading {
+        wall_ms: seconds * 1_000,
+        mono_ms: seconds * 1_000,
+        fingerprint: None,
+        locked,
+    };
+    assert!(watcher.report(reading(0, false)));
+    assert!(watcher.report(reading(15, true)), "locked");
+    // While the Mac slept only the wall clock went on: the timer still has its minute to run.
+    let due = aiden_core::Clock::now_ms(&*app.clock) + 61_000;
+    app.clock.set_now_ms(due);
+    app.pump();
+    assert_eq!(pending_nudges(&app), 0, "nobody came back yet");
+    assert_eq!(check_backs.list(&chat_id).len(), 1, "due, but its timer has not run");
+
+    assert!(watcher.report(reading(30, false)), "unlocked");
+    app.wait_until("the followed pull request is nudged", |a| pending_nudges(a) == 1);
+    app.wait_until("the check-back has fired", |_| check_backs.list(&chat_id).is_empty());
+    let note = |a: &AppHarness| {
+        let chat = a.state().services.chats.get(&chat_id).ok().flatten();
+        chat.is_some_and(|chat| aiden_json::to_string(&chat.into()).contains("Look at the deploy."))
+    };
+    app.wait_until("its note is in the chat", note);
 }

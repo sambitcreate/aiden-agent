@@ -1138,12 +1138,11 @@ impl Services {
         env.opener
             .on_late_failure(Box::new(move |message| late_ui.send(UiEvent::App(AppEvent::OpenFailed { message }))));
         bots.runtime.set_mcp_manager(Arc::clone(&mcp));
-        let design_mode_enabled = env.env_snapshot.get("AIDEN_DESIGN_MODE").map(str::trim) != Some("0");
-        let design_live_enabled = design_mode_enabled
-            && env.env_snapshot.get("AIDEN_DESIGN_LIVE").map(str::trim) != Some("0")
-            && env.env_snapshot.get("AIDEN_E2E_DESIGN_LIVE_OFF_ALL").map(str::trim) != Some("1");
-        let create_images_enabled =
-            env.env_snapshot.get("AIDEN_EXPERIMENTAL_CREATE_IMAGES").map(str::trim) == Some("1");
+        let studio = aiden_design_core::feature_flags::studio_capabilities(&env.env_snapshot);
+        let design_mode_enabled = studio.design_mode;
+        let design_live_enabled =
+            studio.design_live && env.env_snapshot.get("AIDEN_E2E_DESIGN_LIVE_OFF_ALL").map(str::trim) != Some("1");
+        let create_images_enabled = studio.create_images;
         let (design, design_runtime_owner) = crate::design::DesktopDesignRuntime::new_for_desktop_with_env(
             &paths.user_data,
             &paths.home,
@@ -3003,7 +3002,7 @@ impl App {
         self.services.design.design_live_enabled()
     }
 
-    /// Whether Create Images Studio is enabled (`AIDEN_EXPERIMENTAL_CREATE_IMAGES == "1"`).
+    /// Whether Create Images Studio is enabled (`AIDEN_EXPERIMENTAL_CREATE_IMAGES`).
     pub fn create_images_enabled(&self) -> bool {
         self.services.design.create_images_enabled()
     }

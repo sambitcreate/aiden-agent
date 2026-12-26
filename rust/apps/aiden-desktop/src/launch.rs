@@ -1,6 +1,7 @@
 //! Launch: the environment is read once into an [`EnvSnapshot`], the profile resolved and
 //! bootstrapped, and the single-writer lease taken before any profile file is opened.
 
+pub mod env_names;
 pub mod run;
 
 use std::path::{Path, PathBuf};
@@ -13,8 +14,9 @@ use aiden_profile::RuntimeProfileInput;
 
 use crate::app::{AppPaths, LaunchEnv};
 
-/// The variables the launch reads (and nothing else).
-pub const ENV_NAMES: [&str; 45] = [
+/// The variables the app reads by itself. What its other modules look up is in
+/// [`env_names::MODULE_ENV_NAMES`]; [`env_names::all`] is both, and nothing else reaches the app.
+pub const ENV_NAMES: [&str; 44] = [
     "HOME",
     "XDG_CONFIG_HOME",
     "AIDEN_CONFIG_DIR",
@@ -61,14 +63,13 @@ pub const ENV_NAMES: [&str; 45] = [
     "XDG_DATA_DIRS",
     "DISPLAY",
     // Automated starts, where nobody sits at the window: no banner, and no interrupted workflow
-    // goes on by itself (`isInteractiveAttendedDesktopLaunch`); and that resume's kill switch.
+    // goes on by itself (`isInteractiveAttendedDesktopLaunch`).
     "NODE_ENV",
     "CI",
     "AIDEN_E2E",
     "AIDEN_SMOKE",
     "AIDEN_PACKAGED_SOAK",
     HEADLESS_ENV,
-    aiden_subagents::feature_flag::SUBAGENT_WORKFLOW_RESUME_FEATURE_FLAG,
 ];
 
 /// Set for every `--profile-dir` launch: a test or a render on a scratch profile.

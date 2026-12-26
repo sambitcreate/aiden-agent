@@ -101,6 +101,42 @@ fn the_setting_keeps_a_cut_off_workflow_stopped() {
     assert!(!asked_to_resume(&app));
 }
 
+/// rust-only: with `AIDEN_SUBAGENT_WORKFLOW_RESUME_ENABLED=0` nothing starts by itself
+#[test]
+fn the_kill_switch_keeps_a_cut_off_workflow_stopped() {
+    let off = |name: &str| (name.to_owned(), "0".to_owned());
+    let app = opened_by_a_person(true)
+        .relaunch_with_env(vec![off("AIDEN_E2E"), off("AIDEN_SUBAGENT_WORKFLOW_RESUME_ENABLED")]);
+    let mut app = reopened(app, HOUR_MS, |_| {});
+    work_in_another_chat(&mut app);
+    assert!(!asked_to_resume(&app));
+}
+
+/// rust-only: deleting a chat takes its workflows along, and a record that a crash in the middle of
+/// it left behind starts nothing and brings no chat back
+#[test]
+fn a_workflow_of_a_deleted_chat_never_goes_on() {
+    let mut app = opened_by_a_person(true);
+    let runs = app.paths().user_data.join("subagent-runs-v2/runs.json");
+    let workflows = || {
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&runs).unwrap()).unwrap();
+        saved["workflows"].clone()
+    };
+    let left_behind = workflows();
+    let chat_id = left_behind[0]["chatId"].as_str().unwrap().to_owned();
+    app.h.update(|s, _| aiden_shell::host::SidebarHost::delete_chat(s, &chat_id).expect("the chat is deleted"));
+    app.wait_until("the chat's workflow is deleted with it", |_| workflows().as_array().is_none_or(Vec::is_empty));
+
+    let now = aiden_core::Clock::now_ms(&*app.clock);
+    let mut app = app.relaunch_with(|profile| {
+        edit_json(&runs, |database| database["workflows"] = left_behind);
+        cut_off(profile, now, HOUR_MS, |_| {});
+    });
+    work_in_another_chat(&mut app);
+    assert!(!asked_to_resume(&app));
+    assert!(app.state().services.chats.get_meta(&chat_id).unwrap().is_none(), "the chat stays deleted");
+}
+
 /// rust-only: a start with nobody at the window (tests, CI, smoke, `--profile-dir`) resumes nothing
 #[test]
 fn an_automated_start_resumes_nothing() {

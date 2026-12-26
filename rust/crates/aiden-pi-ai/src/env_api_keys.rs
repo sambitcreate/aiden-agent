@@ -67,6 +67,11 @@ pub fn api_key_env_providers() -> Vec<&'static str> {
     API_KEY_ENV_VARS.iter().map(|(id, _)| *id).collect()
 }
 
+/// Every variable a provider's key is read from, for an app that captures named variables only.
+pub fn api_key_env_names() -> impl Iterator<Item = &'static str> {
+    API_KEY_ENV_VARS.iter().flat_map(|(_, vars)| vars.iter().copied())
+}
+
 /// `findEnvKeys(provider, env)`: the provider's variables that hold a non-empty value.
 pub fn find_env_keys(provider: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<Vec<&'static str>> {
     let found: Vec<&'static str> = api_key_env_vars(provider)?

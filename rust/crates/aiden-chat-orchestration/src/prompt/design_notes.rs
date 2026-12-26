@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 
 use aiden_agent_core::{AgentMessage, AgentTool, AgentToolResult, CancelSignal, ToolFailure, ToolUpdates};
 use aiden_core::EnvSnapshot;
-use aiden_design_core::feature_flags::{self as design_feature_flags, EnvLookup};
+use aiden_design_core::feature_flags as design_feature_flags;
 use aiden_fs::read::open_no_follow;
 use aiden_fs::sha256::sha256;
 use aiden_json::{Object, Value, json};
@@ -58,14 +58,6 @@ const MAX_PATH_LENGTH: usize = 200;
 const MAX_NAMED_ROOTS: usize = 3;
 const DESIGN_MD_CACHE_MAX_ENTRIES: usize = 16;
 
-struct SnapshotEnv<'a>(&'a EnvSnapshot);
-
-impl EnvLookup for SnapshotEnv<'_> {
-    fn get_var(&self, name: &str) -> Option<&str> {
-        self.0.get(name)
-    }
-}
-
 /// Whether design mode is enabled under `lookup` (`designModeEnabled`).
 pub fn design_mode_enabled_with(lookup: impl Fn(&str) -> Option<String>) -> bool {
     let mode = lookup(DESIGN_MODE_KILL_SWITCH);
@@ -76,7 +68,7 @@ pub fn design_mode_enabled_with(lookup: impl Fn(&str) -> Option<String>) -> bool
 /// Whether design mode is enabled in `env` (`designModeEnabled`).
 #[must_use]
 pub fn design_mode_enabled(env: &EnvSnapshot) -> bool {
-    design_feature_flags::design_mode_enabled(&SnapshotEnv(env))
+    design_feature_flags::design_mode_enabled(env)
 }
 
 /// Whether design live mode (`DESIGN.md` and live apps) is enabled under `lookup`
@@ -92,7 +84,7 @@ pub fn design_live_enabled_with(lookup: impl Fn(&str) -> Option<String>) -> bool
 /// (`designLiveEnabled`).
 #[must_use]
 pub fn design_live_enabled(env: &EnvSnapshot) -> bool {
-    design_feature_flags::design_live_enabled(&SnapshotEnv(env))
+    design_feature_flags::design_live_enabled(env)
 }
 
 /// The `DESIGN.md` bullet added when `design_system` is offered (`LIVE_DESIGN_MD_PROMPT_BULLET`).
