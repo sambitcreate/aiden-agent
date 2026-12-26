@@ -10,11 +10,14 @@
 #![allow(clippy::type_complexity, reason = "the seams spell out the controller's own function types")]
 
 pub mod app_control;
+mod audio_devices;
 mod chat;
 pub mod computer_use;
 mod cues;
 mod media;
 pub mod transcription;
+
+pub use audio_devices::{LiveAudioDevice, LiveAudioHost};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,7 +42,7 @@ use aiden_feature_live::live_session::{
     assistant_live_mark_state, assistant_live_setup_dialog, live_dock_status_view, live_dock_surfaces,
 };
 use aiden_feature_live::settings::{
-    AidenLiveSettings, AidenLiveSettingsAction, AidenLiveSettingsPageState, LiveAudioDevices,
+    AidenLiveSettings, AidenLiveSettingsAction, AidenLiveSettingsPageState,
     aiden_live_settings_page as feature_live_settings_page,
 };
 use aiden_feature_settings::SettingsHost;
@@ -66,9 +69,6 @@ use aiden_live::gemini_live::live_chat_tools_main::live_chat_tool_provider_facto
 use aiden_live::gemini_live::live_tool_providers::{
     LiveToolProviderFactory, LiveToolProviderFactoryFuture, prepare_live_tool_providers,
 };
-use aiden_live::gemini_live::owned_sdk_connector::{
-    OwnedGoogleGenAiConnectorOptions, create_owned_google_genai_connector,
-};
 use aiden_live::gemini_live::service::{
     ASSISTANT_LIVE_EVENT_CHANNEL, GeminiLiveCredential, GeminiLiveService, GeminiLiveServiceOptions, LiveThreadJournal,
     PrepareLiveToolsFn, RendererDocumentOwner, safe_gemini_live_start_error,
@@ -90,6 +90,7 @@ use aiden_ui::components::overlay::{DialogFrame, DialogLayer, DialogSize, Dialog
 use aiden_ui::{Pal, Type};
 use rune::{El, Tx, col, el};
 
+use self::audio_devices::LiveAudio;
 use self::computer_use::LiveComputerUse;
 use crate::app::{App, LaunchEnv, Services, WakeSlot};
 
@@ -210,6 +211,12 @@ impl LiveThreadJournal for DiskThreads {
 // ---------------------------------------------------------------------------------------------
 // Injectable seams (production by default; e2e/parity install fakes).
 
+type ConnectorSlot = Arc<Mutex<transcription::LiveTranscriptionConnector>>;
+
+/// Opens the microphone.
+pub type UserMediaFn =
+    Arc<dyn Fn() -> BoxFuture<Result<Arc<dyn MicrophoneStreamPort>, AssistantLiveError>> + Send + Sync>;
+
 /// Every outside-the-controller dependency the Live desktop controller uses.
 #[derive(Clone)]
 pub struct LiveSeams {
@@ -220,7 +227,7 @@ pub struct LiveSeams {
     /// Reads microphone permission status.
     pub get_microphone_status: Arc<dyn Fn() -> BoxFuture<Result<String, String>> + Send + Sync>,
     /// Opens the microphone.
-    pub get_user_media: Arc<dyn Fn() -> BoxFuture<Result<Arc<dyn MicrophoneStreamPort>, String>> + Send + Sync>,
+    pub get_user_media: UserMediaFn,
     /// Creates the capture context.
     pub create_capture_context: Arc<dyn Fn() -> Arc<dyn CaptureContextPort> + Send + Sync>,
     /// Creates the audio worklet.
@@ -258,6 +265,11 @@ pub struct LiveDesktop {
     /// The ribbon's activity changed since the last frame; it usually does off the UI thread.
     activity_changed: Arc<AtomicBool>,
     speaker_test: cues::SpeakerTest,
+    /// The microphone and speaker Live uses.
+    audio: Arc<LiveAudio>,
+    /// This computer's devices, while the page that lists them shows.
+    device_list: Option<audio_devices::DeviceList>,
+    connector: ConnectorSlot,
     /// Open chat snapshot store.
     pub open_chat: Arc<Mutex<LiveOpenChatStore>>,
     /// Pending approvals store.
@@ -386,7 +398,10 @@ impl LiveDesktop {
         let pending_open_settings = Arc::new(Mutex::new(None));
         let computer_use = LiveComputerUse::new(Arc::clone(&services.computer_use));
 
-        let microphone = media::LiveMicrophone::device(user_data);
+        let audio_choice = audio_devices::saved_choice(&ui_state);
+        let audio = LiveAudio::new(audio_choice.clone());
+        let microphone = media::LiveMicrophone::device(user_data, &audio);
+        let connector = Arc::new(Mutex::new(transcription::google_connector()));
         let (service, seams) = production_seams(
             user_data,
             services,
@@ -394,7 +409,8 @@ impl LiveDesktop {
             &saved,
             &owner,
             &bridge,
-            &microphone,
+            (&microphone, &audio),
+            &connector,
             env_map,
             screen_enabled,
             &wake,
@@ -478,16 +494,16 @@ impl LiveDesktop {
         let dock = LiveDock { stop_arm: ribbon.stop_arm.clone() };
         let preference_saver = LivePreferenceSaver::new(fields_from_preferences(&preferences));
         let mut settings_page = AidenLiveSettingsPageState::default();
-        settings_page.audio.value = saved_audio_devices(&ui_state);
-        // The recorder uses the system's microphone and lists no other, as Chromium does before it may.
-        settings_page.audio.devices = Some(Vec::new());
-        // Playback always goes to the system's speaker (`Playback::set_sink_id` has no device to pick).
-        settings_page.audio.output_supported = false;
+        settings_page.audio.value = audio_choice;
+        settings_page.audio.computer_noun = aiden_settings_core::copy::local_computer_noun(env.platform).to_owned();
 
         let mut live = Self {
             activity,
             activity_changed,
             speaker_test: cues::SpeakerTest::default(),
+            audio,
+            device_list: None,
+            connector,
             open_chat,
             approvals,
             bus,
@@ -556,6 +572,21 @@ impl LiveDesktop {
             Arc::clone(&self.pending_open_settings),
             self.wake.clone(),
         )
+    }
+
+    /// The outside seams, for a test that replaces some of them.
+    pub fn seams(&self) -> LiveSeams {
+        self.seams.clone()
+    }
+
+    /// Replaces how sessions reach Google (tests/e2e).
+    pub fn set_connector(&self, connector: transcription::LiveTranscriptionConnector) {
+        *locked(&self.connector) = connector;
+    }
+
+    /// Replaces this computer's microphones and speakers (tests/e2e).
+    pub fn set_audio_host(&self, host: Arc<dyn LiveAudioHost>) {
+        self.audio.set_host(host);
     }
 
     /// Replaces the outside seams (tests/e2e) and rebuilds the controller over them.
@@ -731,25 +762,6 @@ impl LiveDesktop {
         let enabled = self.enabled_ui && self.gemini_live;
         live_dock_surfaces(&self.controller.view(), enabled, self.setup_completed.load(Ordering::SeqCst))
     }
-}
-
-/// The window's saved layout as the `localStorage` the Live device choice is kept in.
-struct UiStateDevices<'a>(&'a Object);
-
-impl aiden_voice::sounds::DeviceStorage for UiStateDevices<'_> {
-    fn get_item(&self, key: &str) -> Option<String> {
-        self.0.get(key).and_then(Value::as_str).map(ToOwned::to_owned)
-    }
-
-    fn set_item(&mut self, _key: &str, _value: &str) -> Result<(), String> {
-        Err("read only".to_owned())
-    }
-}
-
-/// `readLiveAudioDevices`.
-fn saved_audio_devices(ui_state: &Object) -> LiveAudioDevices {
-    let saved = aiden_voice::sounds::read_live_audio_devices(&UiStateDevices(ui_state));
-    LiveAudioDevices { input: saved.input, output: saved.output }
 }
 
 fn fields_from_preferences(prefs: &AidenLivePreferences) -> AidenLiveSettingsFields {
@@ -1003,7 +1015,8 @@ fn production_seams(
     saved: &Arc<Mutex<Object>>,
     owner: &Arc<DesktopLiveOwner>,
     bridge: &Arc<app_control::Bridge>,
-    microphone: &Arc<media::LiveMicrophone>,
+    (microphone, audio): (&Arc<media::LiveMicrophone>, &Arc<LiveAudio>),
+    connector: &ConnectorSlot,
     env_map: HashMap<String, String>,
     screen_enabled: bool,
     wake: &WakeSlot,
@@ -1053,13 +1066,10 @@ fn production_seams(
                     && locked(&saved).get("aidenLiveEnabled").and_then(Value::as_bool) != Some(false)
             })
         })),
-        create_connector: Arc::new(|api_key: String| {
-            create_owned_google_genai_connector(OwnedGoogleGenAiConnectorOptions {
-                api_key,
-                api_version: String::new(),
-                base_url: String::new(),
-            })
-        }),
+        create_connector: {
+            let connector = Arc::clone(connector);
+            Arc::new(move |api_key: String| Arc::clone(&locked(&connector))(api_key))
+        },
         resolve_model: Arc::new(move || {
             let model = resolve_model_model.clone();
             Box::pin(async move { model })
@@ -1076,7 +1086,9 @@ fn production_seams(
         create_session_id: Some(Arc::new(move || ids_for_sessions.uuid())),
         threads: Some(journal),
         acceptance_evidence: None,
-        on_analytics: None,
+        on_analytics: Some(Arc::new(|event, props| {
+            aiden_analytics::report::report_analytics_event(event, props.as_object());
+        })),
         prepare_tools: Some(prepare_tools),
         prepare_computer_use: Some(computer_use.prepare_fn()),
     }));
@@ -1121,11 +1133,15 @@ fn production_seams(
         })
     });
     let mic_for_media = Arc::clone(microphone);
-    let get_user_media: Arc<dyn Fn() -> BoxFuture<Result<Arc<dyn MicrophoneStreamPort>, String>> + Send + Sync> =
-        Arc::new(move || {
-            let microphone = Arc::clone(&mic_for_media);
-            Box::pin(async move { microphone.open() })
-        });
+    let get_user_media: UserMediaFn = Arc::new(move || {
+        let microphone = Arc::clone(&mic_for_media);
+        // Opening a device waits for it.
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || microphone.open())
+                .await
+                .unwrap_or_else(|error| Err(AssistantLiveError::Message(error.to_string())))
+        })
+    });
     let mic_context = Arc::clone(microphone);
     let create_capture_context: Arc<dyn Fn() -> Arc<dyn CaptureContextPort> + Send + Sync> =
         Arc::new(move || mic_context.context());
@@ -1134,30 +1150,30 @@ fn production_seams(
         Arc::new(move |_| mic_worklet.worklet());
     let load_worklet: Arc<dyn Fn(&Arc<dyn CaptureContextPort>) -> BoxFuture<Result<(), String>> + Send + Sync> =
         Arc::new(|_| Box::pin(async { Ok(()) }));
-    let player = PcmPlayerHandle::new(Arc::new(|| {
-        Arc::new(media::Playback(media::PlaybackContext::device())) as Arc<dyn PlaybackContextPort>
+    let audio_for_player = Arc::clone(audio);
+    let player = PcmPlayerHandle::new(Arc::new(move || {
+        Arc::new(media::Playback(media::PlaybackContext::device(&audio_for_player))) as Arc<dyn PlaybackContextPort>
     }));
     let player_for_factory = player.clone();
     let create_player: Arc<dyn Fn() -> Arc<dyn PcmPlayerPort> + Send + Sync> =
         Arc::new(move || Arc::new(player_for_factory.clone()) as Arc<dyn PcmPlayerPort>);
-    let player_for_prepare = player.clone();
+    let (player_for_prepare, audio_for_prepare) = (player.clone(), Arc::clone(audio));
     let prepare_audio_session: Option<
         Arc<dyn Fn(AbortSignal) -> BoxFuture<Result<(), AssistantLiveError>> + Send + Sync>,
     > = Some(Arc::new(move |signal: AbortSignal| {
         let player = player_for_prepare.clone();
-        let future: BoxFuture<Result<(), AssistantLiveError>> = Box::pin(async move {
-            player.prepare_output("default".to_owned(), signal).await.map_err(AssistantLiveError::Message)
-        });
+        let speaker = audio_for_prepare.begin_session();
+        // Only a chosen speaker's error is for the person to read.
+        let failed = if speaker == "default" { AssistantLiveError::Message } else { AssistantLiveError::Device };
+        let future: BoxFuture<Result<(), AssistantLiveError>> =
+            Box::pin(async move { player.prepare_output(speaker, signal).await.map_err(failed) });
         future
     }));
-    let cue_dir = user_data.to_path_buf();
+    let audio_for_cues = Arc::clone(audio);
     let play_connection_cue: Option<Arc<dyn Fn(LiveConnectionCue) -> BoxFuture<Result<(), String>> + Send + Sync>> =
         Some(Arc::new(move |cue: LiveConnectionCue| {
-            let dir = cue_dir.clone();
-            Box::pin(async move {
-                drop(cues::play(&dir, cue, cues::player()));
-                Ok(())
-            })
+            let audio = Arc::clone(&audio_for_cues);
+            Box::pin(async move { cues::play(&audio, cue, &audio.session_output()).await })
         }));
     // The controller asks for a stream only after the user chose the one source offered above.
     let get_display_media: Option<
@@ -1452,12 +1468,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let mut changed = app_control::poll(app, tx);
     changed |= chat::poll(app);
     changed |= app.live.activity_changed.swap(false, Ordering::SeqCst);
-    if let Some(played) = app.live.speaker_test.finished() {
-        let audio = &mut app.live.settings_page.audio;
-        audio.testing = false;
-        audio.error = (!played).then(|| cues::TEST_SOUND_FAILED.to_owned());
-        changed = true;
-    }
+    changed |= audio_devices::poll(app);
     drain_dictation_handoffs(app);
 
     // Drain ribbon preference patches through the shared `LivePreferenceSaver`.
@@ -2065,27 +2076,8 @@ fn on_live_settings_action(app: &mut App, action: AidenLiveSettingsAction) {
                 "Couldn’t change whether Live can move through Aiden.",
             );
         }
-        AidenLiveSettingsAction::RefreshAudio => {
-            app.live.settings_page.audio.error = None;
-            app.live.settings_page.audio.testing = false;
-        }
-        AidenLiveSettingsAction::TestSpeaker => {
-            let (dir, wake) = (app.paths.user_data.clone(), app.services.wake.clone());
-            let audio = &mut app.live.settings_page.audio;
-            (audio.testing, audio.error) = (true, None);
-            app.live.speaker_test.start(&dir, cues::player(), wake);
-        }
-        AidenLiveSettingsAction::SetAudioDevices(devices) => {
-            // `saveLiveAudioDevices`: a choice for this computer, kept beside the window's layout.
-            let value = aiden_json::json!({ "input": devices.input.clone(), "output": devices.output.clone() });
-            let key = aiden_voice::sounds::LIVE_AUDIO_DEVICES_STORAGE_KEY;
-            let saved = crate::ui_state::try_persist(app, key, &aiden_json::to_string(&value));
-            let audio = &mut app.live.settings_page.audio;
-            if saved {
-                (audio.value, audio.error) = (devices, None);
-            } else {
-                audio.error = Some("Could not save the audio device selection. Try again.".to_owned());
-            }
-        }
+        AidenLiveSettingsAction::RefreshAudio => audio_devices::refresh(app),
+        AidenLiveSettingsAction::TestSpeaker => audio_devices::test_speaker(app),
+        AidenLiveSettingsAction::SetAudioDevices(devices) => audio_devices::save_choice(app, devices),
     }
 }
