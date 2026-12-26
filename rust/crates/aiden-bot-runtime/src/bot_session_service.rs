@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::time::Duration;
 
 use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, SpecTool, ToolFailure, ToolUpdates};
@@ -57,6 +58,9 @@ use crate::tools::{BotToolCall, BotToolCandidate, BotToolReplay};
 
 mod input_origin;
 mod stop;
+
+/// How long [`BotSessionService::initialize_when_free`] waits before it tries again.
+const INITIALIZE_AGAIN: Duration = Duration::from_secs(2);
 
 pub use input_origin::{BotChatBridgeInput, BotRoutineRepairInput};
 use input_origin::{check_provenance, input_entry, is_quiet_request, verified_peer};
@@ -478,6 +482,9 @@ struct ServiceInner {
     suspending: Mutex<HashSet<String>>,
     /// Dismiss outcomes by request id.
     answered: Mutex<Vec<(String, BotSessionState)>>,
+    /// One [`BotSessionService::initialize`] at a time, and whether one succeeded.
+    initializing: AsyncMutex<()>,
+    initialized: AtomicBool,
     shut_down: AtomicBool,
     /// The app's fence: a committed quit refuses new Bot work before the service itself closes.
     quit: OnceLock<QuitFence>,
@@ -740,6 +747,8 @@ pub fn create_bot_session_service_with_hooks(
             blocked: Mutex::new(HashMap::new()),
             suspending: Mutex::new(HashSet::new()),
             answered: Mutex::new(Vec::new()),
+            initializing: AsyncMutex::default(),
+            initialized: AtomicBool::new(false),
             shut_down: AtomicBool::new(false),
             quit: OnceLock::new(),
         }),
@@ -1180,6 +1189,7 @@ impl BotSessionService {
     /// Startup: finish deletes a crash cut short, remove sessions of Bots that no longer exist, and
     /// report Bots with interrupted turns. Never runs a provider request.
     pub async fn initialize(&self) -> Result<BotSessionInitReport, String> {
+        let _one = self.inner.initializing.lock().await;
         let mut report = BotSessionInitReport::default();
         for bot_id in read_pending_deletes(&self.inner.pending_deletes)? {
             if let Err(error) = self.delete_bot(&bot_id).await {
@@ -1196,14 +1206,58 @@ impl BotSessionService {
                 Err(error) => self.inner.report(&interrupted.bot_id, &error.message),
             }
         }
+        self.inner.initialized.store(true, Ordering::SeqCst);
         Ok(report)
+    }
+
+    /// [`Self::initialize`], tried again until it succeeds: another Aiden may have the Bots for now. A
+    /// new reason is reported once. `None` when the service closed first. Between tries nothing keeps
+    /// the service.
+    pub fn initialize_when_free(
+        &self,
+        report: impl Fn(&str) + Send + 'static,
+    ) -> impl Future<Output = Option<BotSessionInitReport>> + Send + 'static {
+        let service = self.downgrade();
+        async move {
+            let mut reported = None;
+            loop {
+                let opened = {
+                    let service = service.upgrade().filter(|service| !service.inner.is_shut_down())?;
+                    service.initialize().await
+                };
+                match opened {
+                    Ok(found) => return Some(found),
+                    Err(error) if reported.as_ref() != Some(&error) => {
+                        report(&error);
+                        reported = Some(error);
+                    }
+                    Err(_) => {}
+                }
+                tokio::time::sleep(INITIALIZE_AGAIN).await;
+            }
+        }
+    }
+
+    /// Whether the Bots' sessions are this service's: it initialized, and no other Aiden has them. Until
+    /// then a Bot that can't be asked says nothing about the work that waits for it.
+    pub fn has_sessions(&self) -> bool {
+        self.inner.initialized.load(Ordering::SeqCst) && self.inner.host.has_profile()
     }
 
     /// Look up the submission id previously accepted for `(bot_id, request_id)`, if any.
     pub async fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String> {
+        self.try_submission_for_request(bot_id, request_id).await.map_err(|error| error.message)
+    }
+
+    /// [`Self::submission_for_request`] with the reason a refusal carries.
+    pub async fn try_submission_for_request(
+        &self,
+        bot_id: &str,
+        request_id: &str,
+    ) -> Result<Option<String>, BotSessionFailure> {
         let _lane = self.inner.lane(bot_id).await;
-        let conversation = self.conversation(bot_id).await?;
-        let record = conversation.submission_by_request(request_id).map_err(|e| e.to_string())?;
+        let conversation = self.try_conversation(bot_id).await?;
+        let record = conversation.submission_by_request(request_id).map_err(BotSessionFailure::plain)?;
         Ok(record.map(|record| record.id.to_string()))
     }
 
@@ -1914,6 +1968,8 @@ impl BotSessionService {
         lock(&inner.deleted).insert(bot_id.to_owned());
         lock(&inner.blocked).remove(bot_id);
         inner.record_pending_delete(bot_id, true).await.map_err(|error| error.message)?;
+        // Nothing of the Bot goes while another Aiden has it.
+        inner.host.hold_profile().map_err(|error| error.to_string())?;
         if let Some(before_delete) = &inner.hooks.before_delete {
             before_delete(bot_id.to_owned()).await?;
         }

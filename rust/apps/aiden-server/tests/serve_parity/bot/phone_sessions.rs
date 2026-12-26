@@ -89,7 +89,7 @@ impl Phone {
     }
 
     /// Reads the session until `ready`.
-    async fn session_when(&self, host: &Host, ready: impl Fn(&Value) -> bool) -> Value {
+    pub async fn session_when(&self, host: &Host, ready: impl Fn(&Value) -> bool) -> Value {
         let read = async {
             loop {
                 let session = self.session(host).await;

@@ -135,6 +135,10 @@ fn session_error(error: BotSessionFailure) -> BotSessionError {
 }
 
 impl BotMessageSessions for BotSessionServiceCourierAdapter {
+    fn ready(&self) -> bool {
+        self.service.has_sessions()
+    }
+
     fn send(&self, bot_id: &str, input: &CourierSendInput) -> Result<CourierSendResult, BotSessionError> {
         let mut send = RuntimeSendInput::new(input.text.clone());
         send.request_id = Some(input.request_id.clone());

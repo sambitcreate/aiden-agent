@@ -26,6 +26,15 @@ fn report(error: &str) {
     eprintln!("aiden: Bot messages: {error}");
 }
 
+fn unavailable(message: impl Into<String>) -> BotMessagePostResult {
+    BotMessagePostResult::Refused {
+        code: BotMessageRefusal::Unavailable,
+        message: message.into(),
+        retry_after: None,
+        bots: None,
+    }
+}
+
 /// What earlier versions of this server kept in the ledger's place: a list of the messages they had
 /// already sent.
 const OLD_MESSAGES: &str = "bot-messages.json.serve-old";
@@ -128,16 +137,27 @@ impl CliBots {
     pub(in crate::serve_startup) fn follow_messages(self: &Arc<Self>) {
         let messages = self.messages();
         let mut started = messages.started.lock().unwrap_or_else(PoisonError::into_inner);
-        if !*started && !self.stopping.is_cancelled() {
+        if !*started && !self.stopping.is_cancelled() && self.bot_service.has_sessions() {
             blocking_here(|| messages.lifecycle.start());
             *started = true;
         }
     }
 
+    /// `bots enable-durable` turns the Bots on in a server that runs already.
+    fn open_sessions(&self) -> Result<(), String> {
+        if self.bot_service.has_sessions() {
+            return Ok(());
+        }
+        let runtime = tokio::runtime::Handle::current();
+        blocking_here(|| runtime.block_on(self.bot_service.initialize())).map(drop)
+    }
+
     /// Takes one Bot's message to another. It is saved when this returns, and answered later.
     pub fn post_bot_message(self: &Arc<Self>, message: BotMessagePost) -> BotMessagePostResult {
         self.host.bind(self);
-        // `bots enable-durable` turns this on in a server that runs already.
+        if let Err(error) = self.open_sessions() {
+            return unavailable(error);
+        }
         self.follow_messages();
         blocking_here(|| self.messages().lifecycle.post(message))
     }
@@ -170,12 +190,7 @@ impl CliBots {
                 tool: MessageBotToolDeps::new(
                     Arc::new(move |message| match posts.upgrade() {
                         Some(bots) => bots.post_bot_message(message),
-                        None => BotMessagePostResult::Refused {
-                            code: BotMessageRefusal::Unavailable,
-                            message: STOPPING.to_owned(),
-                            retry_after: None,
-                            bots: None,
-                        },
+                        None => unavailable(STOPPING),
                     }),
                     Arc::new(move || lists.upgrade().ok_or_else(|| STOPPING.to_owned())?.message_roster()),
                 ),

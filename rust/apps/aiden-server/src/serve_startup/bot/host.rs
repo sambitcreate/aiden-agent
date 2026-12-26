@@ -260,6 +260,7 @@ pub(in crate::serve_startup) fn open_bot_service(
     let (models, registries, opened) = (Arc::clone(host), Arc::clone(host), Arc::clone(host));
     let (resolving, limits, readmits) = (Arc::clone(host), Arc::clone(host), Arc::clone(host));
     let (preparing, states, erased) = (Arc::clone(host), Arc::clone(host), Arc::clone(host));
+    let writers = Arc::clone(host);
     let bots_dir = host.agent_dir.join("bots");
     let known: Arc<dyn Fn() -> BoxFuture<Result<HashSet<String>, String>> + Send + Sync> = Arc::new(move || {
         let (bot_store, bots_dir) = (Arc::clone(&bot_store), bots_dir.clone());
@@ -311,6 +312,10 @@ pub(in crate::serve_startup) fn open_bot_service(
             Box::pin(async move { host.prepare(&bot_id).await })
         })),
         on_session_open: Some(Arc::new(move |bot_id| opened.bring_over(bot_id))),
+        before_delete: Some(Arc::new(move |bot_id| {
+            let host = Arc::clone(&writers);
+            Box::pin(async move { host.owner()?.stop_writing(&bot_id).await })
+        })),
         // Another `aiden` command may look at the Bots of a running server.
         defer_profile_lock: true,
         idle_compaction: Some(DEFAULT_BOT_IDLE_COMPACTION),

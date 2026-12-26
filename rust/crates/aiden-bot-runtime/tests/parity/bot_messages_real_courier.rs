@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use aiden_bot_runtime::bot_message_sessions::{BotSessionServiceCourierAdapter, tokio_bot_message_timer};
+use aiden_bot_runtime::bot_message_sessions::{
+    BotSessionServiceCourierAdapter, block_on_handle, tokio_bot_message_timer,
+};
 use aiden_bot_runtime::bot_session_service::{
     BotReplyOutcome as RuntimeReplyOutcome, BotSendInput as RuntimeSendInput, BotSessionServiceHooks,
     BotSessionServiceOptions, create_bot_session_service_with_hooks,
@@ -329,6 +331,10 @@ struct CountingSessions {
 }
 
 impl BotMessageSessions for CountingSessions {
+    fn ready(&self) -> bool {
+        self.inner.ready()
+    }
+
     fn send(&self, bot_id: &str, input: &BotSendInput) -> Result<BotSendResult, BotSessionError> {
         let res = self.inner.send(bot_id, input);
         if let Err(error) = &res {
@@ -547,6 +553,7 @@ impl RuntimeCourierFixture {
             Arc::new(move || c.now_ms())
         };
 
+        let opening = handle.clone();
         let base_timer = tokio_bot_message_timer(handle);
         let counts_timer = Arc::clone(&counts);
         let set_timer = Arc::new(move |cb, delay| {
@@ -592,6 +599,9 @@ impl RuntimeCourierFixture {
 
         let courier = Arc::new(BotMessageCourier::new(deps));
         assert!(shared_courier.set(Arc::clone(&courier)).is_ok());
+        // As main does before it starts the messages (bot-session-lifecycle-core.ts:93-98).
+        let opened = adapter.service().clone();
+        block_on_handle(&opening, async move { opened.initialize().await }).unwrap();
         courier.start().unwrap();
 
         Self {

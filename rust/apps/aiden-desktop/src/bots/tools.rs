@@ -259,6 +259,8 @@ impl BotMemoryAccess for RuntimeMemoryAccess {
 pub struct DesktopBotToolContext {
     pub profile_dir: PathBuf,
     pub config_dir: PathBuf,
+    /// What the Bots told the person. The one log of this app, so that a deleted Bot's stays gone.
+    pub deliveries: BotDeliveryLog,
     pub pauses: Arc<BotPauseStore>,
     pub bot_store: Arc<BotStore>,
     pub capability_store: Arc<BotCapabilityStore>,
@@ -1819,14 +1821,8 @@ impl DesktopBotServices {
         let mcp_manager = Mutex::new(default_mcp_manager(ctx));
         let mcp_metadata: Arc<Mutex<HashMap<String, Vec<McpAgentTool>>>> = Arc::default();
         let connection_dismissals = Arc::clone(&ctx.connection_dismissals);
-        let profile_for_delivery = ctx.profile_dir.clone();
-        let clock_for_delivery_log = Arc::clone(&ctx.clock);
         let clock_for_delivery = Arc::clone(&ctx.clock);
         let bots_for_delivery_name = Arc::clone(&ctx.bot_store);
-        let delivery_log = BotDeliveryLog::new(
-            Arc::new(move || profile_for_delivery.clone()),
-            Arc::new(move || clock_for_delivery_log.now_ms()),
-        );
         let mac_banners = Arc::clone(&banner_hub);
         let mac_focused = Arc::clone(&window_focused);
         let mac_navigation = Arc::clone(&navigation);
@@ -1834,10 +1830,10 @@ impl DesktopBotServices {
         let push_sink = crate::remote_api::push::BotPushSink::default();
         let delivery_push = push_sink.clone();
         let delivery_funnel = Arc::new(BotDeliveryFunnel::new(BotDeliveryFunnelDeps {
-            log: delivery_log.clone(),
+            log: ctx.deliveries.clone(),
             gate: Arc::new(StoredBotDeliveryGate {
                 bots: Arc::clone(&ctx.bot_store),
-                log: delivery_log,
+                log: ctx.deliveries.clone(),
                 time_zone: system_timezone,
             }),
             mac: Arc::new(move |input: &BotDeliveryInput| {
@@ -5004,6 +5000,7 @@ pub(super) mod tests {
         DesktopBotToolContext {
             profile_dir: runtime.profile_dir.clone(),
             config_dir: runtime.config_dir.clone(),
+            deliveries: runtime.tool_ctx.deliveries.clone(),
             pauses: Arc::clone(&runtime.pause_store),
             bot_store: Arc::clone(&runtime.bot_store),
             capability_store: Arc::clone(&runtime.capability_store),

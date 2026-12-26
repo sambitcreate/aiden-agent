@@ -2,6 +2,7 @@
 
 use aiden_bot_runtime::bot_session_service::bot_session_deletion_pending;
 
+use super::super::routine_host::blocking;
 use super::super::*;
 use super::authority::forget_old_limits;
 use super::host::PENDING_PURGE;
@@ -29,6 +30,13 @@ impl CliBots {
         deleted
     }
 
+    /// Ends what still writes into the folder of a Bot that is being deleted, before it is removed: a
+    /// message to the person that is saved right now is waited for, and a later one writes nothing.
+    pub(in crate::serve_startup) async fn stop_writing(self: &Arc<Self>, bot_id: &str) -> Result<(), String> {
+        let (deliveries, bot_id) = (Arc::clone(&self.deliveries), bot_id.to_owned());
+        blocking(move || deliveries.forget_bot(&bot_id)).await
+    }
+
     /// Removes what a deleted Bot had besides its session. Its access goes before the folder an earlier
     /// version of this server gave it. An error keeps the deletion pending, for the next start to finish.
     pub(in crate::serve_startup) async fn erase_bot(self: &Arc<Self>, bot_id: &str) -> Result<(), String> {
@@ -38,7 +46,6 @@ impl CliBots {
         if let Err(error) = self.spending.forget_bot(bot_id) {
             eprintln!("aiden: Bot {bot_id} spending cleanup: {error}");
         }
-        self.deliveries.forget_bot(bot_id)?;
         self.host.forget(bot_id);
         let deleted = bot_id.to_owned();
         self.with_application(move |application| application.delete_bot(&deleted)).await?;
@@ -55,3 +62,6 @@ impl CliBots {
         atomic_json(&purge_dir.join(format!("{bot_id}.json")), &purged)
     }
 }
+
+#[cfg(test)]
+mod tests;

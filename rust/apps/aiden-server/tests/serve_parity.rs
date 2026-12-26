@@ -14,11 +14,13 @@ mod serve_parity {
         pub mod access_files;
         pub mod cut_short;
         pub mod erase;
+        pub mod held_elsewhere;
         pub mod hooks;
         pub mod limits;
         pub mod messages;
         pub mod outside_words;
         pub mod phone_errors;
+        pub mod phone_refusals;
         pub mod phone_sessions;
         pub mod phones;
         pub mod planning;

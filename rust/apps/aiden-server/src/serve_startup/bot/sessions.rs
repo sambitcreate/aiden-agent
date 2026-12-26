@@ -60,8 +60,12 @@ impl AidenRemoteBotSessionRuntime for ServeSessionRuntime {
                 attachments: images.collect(),
                 ..BotSendInput::new(input.text)
             };
-            let sent = bots.accept(&bot_id, message).await.map_err(|refused| {
-                BotSessionError::with_message(refused.reason.unwrap_or_default(), refused.message)
+            let sent = bots.accept(&bot_id, message).await.map_err(|refused| match refused.reason {
+                // `aiden bots` has words of its own for these.
+                Some(reason @ ("paused_by_person" | "needs_model" | "bot_busy" | "bot_paused")) => {
+                    BotSessionError::new(reason)
+                }
+                reason => BotSessionError::with_message(reason.unwrap_or_default(), refused.message),
             })?;
             Ok(RuntimeSendResult { submission_id: sent.submission_id, deduped: sent.deduped })
         })

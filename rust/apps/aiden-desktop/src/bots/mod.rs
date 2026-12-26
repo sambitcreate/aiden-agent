@@ -201,14 +201,12 @@ impl DesktopBots {
             if outcome != BotStartupOutcome::Started {
                 bots.initialize();
             }
-            // Finish deletes a quit cut short, and find the turns it interrupted.
-            let recovered = match started {
-                Ok(()) => runtime.sessions.initialize().await.map(|_| ()),
-                Err(error) => Err(error),
-            };
-            if let Err(error) = recovered {
+            if let Err(error) = started {
                 eprintln!("[bots] Bots could not finish starting: {error}");
             }
+            let opened = runtime.open_sessions();
+            drop((handlers, runtime, bots));
+            opened.await;
             ui.wake();
         });
     }

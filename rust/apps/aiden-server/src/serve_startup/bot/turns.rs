@@ -6,7 +6,7 @@ use aiden_bot_runtime::bot_session_service::{
     BotInputAttachment, BotReplyOutcome, BotSendInput, BotSessionErrorReason, BotSessionFailure, BotStopTarget,
     BotWithdrawResult,
 };
-use aiden_bot_runtime::durable_harness::SubmissionRecord;
+use aiden_bot_runtime::durable_harness::{DurableConversation, SubmissionRecord};
 use aiden_bot_runtime::error::BotSignal;
 use tokio::time::sleep;
 
@@ -31,6 +31,18 @@ pub(crate) struct BotSendError {
     pub(crate) message: String,
 }
 
+impl BotSendError {
+    fn because(reason: BotSessionErrorReason, message: impl Into<String>) -> Self {
+        Self { reason: Some(reason.as_str()), message: message.into() }
+    }
+
+    /// The Bot's model, or what the Bot may use, is not there (`bot-session-service.ts:1406-1414`).
+    fn model(message: String) -> Self {
+        Self::because(BotSessionErrorReason::ModelError, message)
+    }
+}
+
+/// An error of this server's files, which main gives no reason either.
 impl From<String> for BotSendError {
     fn from(message: String) -> Self {
         Self { reason: None, message }
@@ -71,7 +83,7 @@ pub(crate) enum TurnEnd {
 }
 
 fn paused_refusal(bot_id: &str) -> BotSendError {
-    BotSendError { reason: Some("paused_by_person"), message: format!("paused_by_person: Bot {bot_id} is paused.") }
+    BotSendError::because(BotSessionErrorReason::PausedByPerson, format!("paused_by_person: Bot {bot_id} is paused."))
 }
 
 /// The Bot has not finished with this message.
@@ -174,7 +186,11 @@ impl CliBots {
         let request_id = input.request_id.clone();
         let mut sent_again = false;
         if let Some(request_id) = request_id.as_deref()
-            && let Some(submission_id) = self.bot_service.submission_for_request(bot_id, request_id).await?
+            && let Some(submission_id) = self
+                .bot_service
+                .try_submission_for_request(bot_id, request_id)
+                .await
+                .map_err(|failure| send_refusal(bot_id, failure))?
         {
             // A message whose turn failed may be sent again. A routine's fire runs once.
             sent_again = run_id_of(Some(request_id)).is_none()
@@ -187,7 +203,7 @@ impl CliBots {
         }
         self.may_work(bot_id, run_id_of(request_id.as_deref()))?;
         if let (true, Some(request_id)) = (sent_again, request_id.as_deref()) {
-            let conversation = self.bot_service.conversation(bot_id).await?;
+            let conversation = self.open_conversation(bot_id).await?;
             let _ = conversation.release_failed_request(request_id).map_err(|error| error.to_string())?;
         }
         self.answer_queued(bot_id).await;
@@ -224,12 +240,17 @@ impl CliBots {
         self.outcome(bot_id, submission_id).await.ok()
     }
 
+    async fn open_conversation(&self, bot_id: &str) -> Result<DurableConversation, BotSendError> {
+        self.bot_service.try_conversation(bot_id).await.map_err(|failure| send_refusal(bot_id, failure))
+    }
+
     fn durable_bot(&self, bot_id: &str) -> Result<(), BotSendError> {
+        use BotSessionErrorReason as Reason;
         if self.stopping.is_cancelled() {
-            return Err(STOPPING.to_owned().into());
+            return Err(BotSendError::because(Reason::Unavailable, STOPPING));
         }
         let bot = self.get_bot(bot_id)?.filter(|_| !self.host.is_closing(bot_id));
-        bot.map(drop).ok_or_else(|| "This Bot no longer exists.".to_owned().into())
+        bot.map(drop).ok_or_else(|| BotSendError::because(Reason::BotDeleted, "This Bot no longer exists."))
     }
 
     /// Refuses a turn the Bot may not or can not run, in the words the CLI uses.
@@ -238,16 +259,16 @@ impl CliBots {
             return Err(paused_refusal(bot_id));
         }
         // Refuse at once if the Bot has no model, and never fall back to another.
-        if !self.has_model(bot_id)? {
+        if !self.has_model(bot_id).map_err(BotSendError::model)? {
             let message =
                 format!("Bot {bot_id} has no bound model. Configure a provider and model for this Bot before sending.");
-            return Err(BotSendError { reason: Some("needs_model"), message });
+            return Err(BotSendError::because(BotSessionErrorReason::NeedsModel, message));
         }
-        let admitted = self.authority.admit(bot_id)?;
+        let admitted = self.authority.admit(bot_id).map_err(BotSendError::model)?;
         if let Some(message) = self.spending_refusal(bot_id, run)? {
-            return Err(BotSendError { reason: Some("spending_limit"), message });
+            return Err(BotSendError::because(BotSessionErrorReason::SpendingLimit, message));
         }
-        self.admitted_model(&admitted, &admitted.authority().provider).map(drop).map_err(Into::into)
+        self.admitted_model(&admitted, &admitted.authority().provider).map(drop).map_err(BotSendError::model)
     }
 
     /// Answers the messages waiting for `bot_id` when nothing else will: the server took them and
@@ -279,8 +300,14 @@ impl CliBots {
         if !self.is_durable_active() {
             return;
         }
-        if let Err(error) = self.bot_service.initialize().await {
-            eprintln!("aiden: some Bot sessions could not be checked: {error}");
+        // While another Aiden has the Bots, the messages between them are its to answer
+        // (bot-durable.ts:725-734).
+        let opened = self.bot_service.initialize_when_free(|error| {
+            eprintln!("aiden: the Bots wait: {error}");
+        });
+        tokio::select! {
+            () = self.stopping.cancelled() => return,
+            opened = opened => if opened.is_none() { return },
         }
         self.follow_messages();
         self.answer_unsaved().await;
@@ -407,7 +434,7 @@ impl CliBots {
     ) -> Result<Option<String>, BotSendError> {
         self.host.bind(self);
         self.durable_bot(bot_id)?;
-        let conversation = self.bot_service.conversation(bot_id).await?;
+        let conversation = self.open_conversation(bot_id).await?;
         let failed = |error: aiden_bot_runtime::durable_harness::DurableError| error.to_string();
         let first = conversation.placed_inputs().map_err(failed)?.first().copied();
         let waiting = match first {
@@ -430,10 +457,8 @@ impl CliBots {
             return Ok(None);
         }
         if let Some(blocked) = resumed.blocked {
-            return Err(BotSendError {
-                reason: Some("access_changed"),
-                message: format!("Bot {bot_id} may not go on with this turn: {blocked}."),
-            });
+            let message = format!("Bot {bot_id} may not go on with this turn: {blocked}.");
+            return Err(BotSendError::because(BotSessionErrorReason::AccessChanged, message));
         }
         match waiting.filter(|_| resumed.resumed) {
             Some(waiting) => Ok(Some(waiting.id.to_string())),

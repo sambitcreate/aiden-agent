@@ -346,19 +346,19 @@ enum ParkedKind {
 
 struct WorkerEntry {
     cancel: BotMessageCancel,
+    lane: Lane,
     parked: Option<ParkedKind>,
 }
 
 struct SharedWait {
     users: Vec<String>,
-    outcome: Option<BotReplyOutcome>,
     cancel: Option<Box<dyn FnOnce() + Send>>,
 }
 
-/// A queued continuation; TS runs these as promise callbacks.
+/// What waits for its turn; TS runs these as promise callbacks.
 enum Action {
     /// Dispatch one delivery to its worker (a zero-delay timer).
-    Launch(String),
+    Launch(String, Lane),
     /// A delivery deadline passed.
     Deadline(String),
     /// Resume a parked worker.
@@ -373,20 +373,40 @@ enum Action {
     PublishWaiting(String),
 }
 
+/// Actions of one lane run one after the other. Lanes don't wait for each other, so a Bot that takes
+/// long holds back only the deliveries it gets itself, and none of the deadlines.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Lane {
+    /// The deliveries this Bot has to take next, in the order they were queued.
+    Bot(String),
+    /// A delivery whose Bot isn't known.
+    Delivery(String),
+    Deadline(String),
+    Notices(String),
+    Receipt(String),
+    Approvals(String),
+    Wake,
+}
+
 struct CourierState {
     disposed: bool,
     started: bool,
     workers: HashMap<String, WorkerEntry>,
     dirty: HashSet<String>,
-    scheduled: HashMap<String, BotMessageTimer>,
-    timers: HashMap<String, BotMessageTimer>,
+    /// Deliveries waiting for a worker, and the timers that each start the first of them.
+    ready: VecDeque<String>,
+    starts: HashMap<u64, Option<BotMessageTimer>>,
+    next_start: u64,
+    /// A timer is empty while it is being set.
+    notices: HashMap<String, Option<BotMessageTimer>>,
+    timers: HashMap<String, Option<BotMessageTimer>>,
     deleted: HashSet<String>,
     waits: HashMap<String, SharedWait>,
     receipt_watches: HashSet<String>,
     receipt_watch_cancels: HashMap<String, Box<dyn FnOnce() + Send>>,
     publications: HashSet<String>,
-    pending: VecDeque<Action>,
-    draining: bool,
+    /// The lanes something runs in now, with what waits there.
+    lanes: HashMap<Lane, VecDeque<Action>>,
     remove_state: Option<Box<dyn FnOnce() + Send>>,
     remove_approvals: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -395,6 +415,15 @@ struct CourierCore {
     weak: Weak<CourierCore>,
     deps: BotMessageCourierDeps,
     state: Mutex<CourierState>,
+    /// Held while a delivery moves from `ready` to its lane, so that none overtakes another.
+    order: Mutex<()>,
+}
+
+/// The Bot that has to take `row` next.
+fn next_bot(row: &BotMessageDelivery) -> &str {
+    let replies =
+        row.effects.iter().any(|effect| effect.kind == BotMessageEffectKind::Reply && effect.acknowledged_at.is_none());
+    if row.is_unfinished() && !replies { &row.to_bot_id } else { &row.from_bot_id }
 }
 
 fn notice(
@@ -486,23 +515,35 @@ impl CourierCore {
         self.lock().deleted.contains(bot_id)
     }
 
-    fn enqueue(&self, action: Action) {
-        self.lock().pending.push_back(action);
+    /// Runs `action` after those before it in `lane`: here, or on the thread that runs that lane now.
+    fn act(&self, lane: Lane, action: Action) {
+        if let Some(action) = self.line_up(&lane, action) {
+            self.run(&lane, action);
+        }
     }
 
-    /// Run queued continuations unless already draining (re-entrant calls just enqueue).
-    fn run(&self) {
-        if std::mem::replace(&mut self.lock().draining, true) {
-            return;
+    /// Puts `action` behind the others in `lane`, or gives it back when nothing runs there. The caller
+    /// then has the lane, and must [`Self::run`] it.
+    fn line_up(&self, lane: &Lane, action: Action) -> Option<Action> {
+        let mut state = self.lock();
+        if let Some(waiting) = state.lanes.get_mut(lane) {
+            waiting.push_back(action);
+            return None;
         }
-        loop {
-            let mut state = self.lock();
-            let action = state.pending.pop_front();
-            // With the lock held: an action queued from now on finds nobody draining, and runs.
-            state.draining = action.is_some();
-            drop(state);
-            let Some(action) = action else { return };
+        state.lanes.insert(lane.clone(), VecDeque::new());
+        Some(action)
+    }
+
+    fn run(&self, lane: &Lane, first: Action) {
+        let mut next = Some(first);
+        while let Some(action) = next {
             self.run_action(action);
+            let mut state = self.lock();
+            next = state.lanes.get_mut(lane).and_then(VecDeque::pop_front);
+            if next.is_none() {
+                // With the lock held: the next action finds the lane free, and runs.
+                state.lanes.remove(lane);
+            }
         }
     }
 
@@ -511,7 +552,7 @@ impl CourierCore {
             return;
         }
         match action {
-            Action::Launch(id) => self.launch(&id),
+            Action::Launch(id, lane) => self.launch(&id, lane),
             Action::Deadline(id) => self.on_deadline(&id),
             Action::Resume { delivery_id, outcome } => self.resume(&delivery_id, outcome),
             Action::Wake(bot_id) => match self.wake(bot_id.as_deref()) {
@@ -542,7 +583,7 @@ impl CourierCore {
     }
 
     fn queue(&self, id: &str) {
-        {
+        let start = {
             let mut state = self.lock();
             if state.disposed {
                 return;
@@ -551,26 +592,58 @@ impl CourierCore {
                 state.dirty.insert(id.to_owned());
                 return;
             }
-            if state.scheduled.contains_key(id) {
+            if state.ready.iter().any(|waiting| waiting == id) {
                 return;
             }
-            state.scheduled.insert(id.to_owned(), Box::new(|| {}));
-        }
-        let Some(core) = self.handle() else { return };
-        let callback_id = id.to_owned();
+            state.ready.push_back(id.to_owned());
+            state.next_start += 1;
+            let start = state.next_start;
+            state.starts.insert(start, None);
+            start
+        };
+        let core = self.weak.clone();
         let callback = Box::new(move || {
-            if let Some(core) = core.handle() {
-                core.on_scheduled(&callback_id);
+            if let Some(core) = core.upgrade() {
+                core.start_next(start);
             }
         });
-        let cancel = (self.deps.set_timer)(callback, 0);
-        self.lock().scheduled.insert(id.to_owned(), cancel);
+        let timer = (self.deps.set_timer)(callback, 0);
+        self.keep_timer(timer, |state| state.starts.get_mut(&start));
     }
 
-    fn on_scheduled(&self, id: &str) {
-        self.lock().scheduled.remove(id);
-        self.enqueue(Action::Launch(id.to_owned()));
-        self.run();
+    /// Keeps `timer` in its slot. Without one it has fired or was cancelled while it was being set.
+    fn keep_timer(
+        &self,
+        timer: BotMessageTimer,
+        slot: impl FnOnce(&mut CourierState) -> Option<&mut Option<BotMessageTimer>>,
+    ) {
+        let mut state = self.lock();
+        let Some(slot) = slot(&mut state) else {
+            drop(state);
+            return timer();
+        };
+        *slot = Some(timer);
+    }
+
+    /// Hands the delivery that waits longest to its worker.
+    fn start_next(&self, start: u64) {
+        let order = self.order.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let next = {
+            let mut state = self.lock();
+            state.starts.remove(&start);
+            state.ready.pop_front()
+        };
+        let Some(id) = next else { return };
+        let lane = match self.deps.ledger.get(&id) {
+            Ok(Some(row)) => Lane::Bot(next_bot(&row).to_owned()),
+            // The worker reports it.
+            Ok(None) | Err(_) => Lane::Delivery(id.clone()),
+        };
+        let first = self.line_up(&lane, Action::Launch(id, lane.clone()));
+        drop(order);
+        if let Some(action) = first {
+            self.run(&lane, action);
+        }
     }
 
     fn live_deadline(&self, row: &BotMessageDelivery) -> bool {
@@ -583,54 +656,49 @@ impl CourierCore {
     }
 
     fn arm(&self, row: &BotMessageDelivery) {
-        if self.is_disposed() {
-            return;
-        }
         let now = self.now();
-        let live = self.live_deadline(row);
-        let cancelled = {
+        let live = self.live_deadline(row) && row.deadline > now;
+        {
             let mut state = self.lock();
-            if !live || row.deadline <= now { state.timers.remove(&row.id) } else { None }
-        };
-        if let Some(cancel) = cancelled {
-            cancel();
-            return;
+            if state.disposed {
+                return;
+            }
+            if !live {
+                let timer = state.timers.remove(&row.id).flatten();
+                drop(state);
+                if let Some(cancel) = timer {
+                    cancel();
+                }
+                return;
+            }
+            if state.timers.contains_key(&row.id) {
+                return;
+            }
+            state.timers.insert(row.id.clone(), None);
         }
-        if !live || row.deadline <= now {
-            return;
-        }
-        let mut state = self.lock();
-        if state.timers.contains_key(&row.id) {
-            return;
-        }
-        state.timers.insert(row.id.clone(), Box::new(|| {}));
-        drop(state);
-        let Some(core) = self.handle() else { return };
-        let callback_id = row.id.clone();
+        let (core, id) = (self.weak.clone(), row.id.clone());
         let callback = Box::new(move || {
-            if let Some(core) = core.handle() {
-                core.on_deadline_timer(&callback_id);
+            if let Some(core) = core.upgrade() {
+                core.on_deadline_timer(&id);
             }
         });
-        let delay = row.deadline.saturating_sub(now);
-        let cancel = (self.deps.set_timer)(callback, delay);
-        self.lock().timers.insert(row.id.clone(), cancel);
+        let timer = (self.deps.set_timer)(callback, row.deadline.saturating_sub(now));
+        self.keep_timer(timer, |state| state.timers.get_mut(&row.id));
     }
 
     fn on_deadline_timer(&self, id: &str) {
-        self.lock().timers.remove(id);
-        if self.is_disposed() {
-            return;
-        }
         let worker_cancel = {
-            let state = self.lock();
+            let mut state = self.lock();
+            state.timers.remove(id);
+            if state.disposed {
+                return;
+            }
             state.workers.get(id).map(|worker| worker.cancel.clone())
         };
         if let Some(cancel) = worker_cancel {
             cancel.cancel();
         }
-        self.enqueue(Action::Deadline(id.to_owned()));
-        self.run();
+        self.act(Lane::Deadline(id.to_owned()), Action::Deadline(id.to_owned()));
     }
 
     fn on_deadline(&self, id: &str) {
@@ -652,20 +720,23 @@ impl CourierCore {
         Ok(!self.is_disposed() && !self.is_deleted(bot_id) && known)
     }
 
-    fn launch(&self, id: &str) {
+    fn launch(&self, id: &str, lane: Lane) {
+        // Whoever has the Bots answers them. `start` looks at every open delivery again.
+        if !self.deps.sessions.ready() {
+            return;
+        }
+        let cancel = BotMessageCancel::new();
         {
             let mut state = self.lock();
-            if state.disposed || state.workers.contains_key(id) {
+            if state.disposed {
                 return;
             }
-            let cancel = BotMessageCancel::new();
-            state.workers.insert(id.to_owned(), WorkerEntry { cancel: cancel.clone(), parked: None });
+            if state.workers.contains_key(id) {
+                state.dirty.insert(id.to_owned());
+                return;
+            }
+            state.workers.insert(id.to_owned(), WorkerEntry { cancel: cancel.clone(), lane, parked: None });
         }
-        let cancel = {
-            let state = self.lock();
-            state.workers.get(id).map(|worker| worker.cancel.clone())
-        };
-        let Some(cancel) = cancel else { return };
         match self.work(id, &cancel) {
             Ok(WorkState::Done) => self.finish_worker(id),
             Ok(WorkState::Parked) => {}
@@ -710,9 +781,15 @@ impl CourierCore {
         state.workers.get(id).map(|worker| worker.cancel.is_cancelled()).unwrap_or(false)
     }
 
+    /// The lane of the worker `id` has, if it has one.
+    fn lane_of(&self, id: &str) -> Option<Lane> {
+        self.lock().workers.get(id).map(|worker| worker.lane.clone())
+    }
+
     fn enqueue_resume(&self, delivery_id: &str, outcome: Option<BotReplyOutcome>) {
-        self.enqueue(Action::Resume { delivery_id: delivery_id.to_owned(), outcome });
-        self.run();
+        if let Some(lane) = self.lane_of(delivery_id) {
+            self.act(lane, Action::Resume { delivery_id: delivery_id.to_owned(), outcome });
+        }
     }
 
     fn wait_key(bot_id: &str, submission_id: &str) -> String {
@@ -725,57 +802,46 @@ impl CourierCore {
             return;
         }
         let key = Self::wait_key(bot_id, submission_id);
-        {
+        let first = {
             let mut state = self.lock();
-            if let Some(wait) = state.waits.get_mut(&key) {
-                if let Some(outcome) = wait.outcome.clone() {
-                    drop(state);
-                    self.enqueue_resume(delivery_id, Some(outcome));
-                    return;
-                }
-                if !wait.users.iter().any(|user| user == delivery_id) {
-                    wait.users.push(delivery_id.to_owned());
-                }
-            } else {
-                state.waits.insert(
-                    key.clone(),
-                    SharedWait { users: vec![delivery_id.to_owned()], outcome: None, cancel: None },
-                );
+            let known = state.waits.contains_key(&key);
+            let wait = state.waits.entry(key.clone()).or_insert_with(|| SharedWait { users: Vec::new(), cancel: None });
+            if !wait.users.iter().any(|user| user == delivery_id) {
+                wait.users.push(delivery_id.to_owned());
             }
-        }
-        let already_shared = {
-            let state = self.lock();
-            state.waits.get(&key).is_some_and(|wait| wait.cancel.is_some())
+            !known
         };
-        if !already_shared {
-            let Some(core) = self.handle() else { return };
-            let callback_key = key.clone();
+        if first {
+            let (core, callback_key) = (self.weak.clone(), key.clone());
             let done = Box::new(move |outcome: BotReplyOutcome| {
-                if let Some(core) = core.handle() {
+                if let Some(core) = core.upgrade() {
                     core.complete_wait(&callback_key, outcome);
                 }
             });
             let cancel = self.deps.sessions.await_reply(bot_id, submission_id, done);
-            let store = {
+            let unwanted = {
                 let mut state = self.lock();
                 match state.waits.get_mut(&key) {
-                    Some(wait) if wait.outcome.is_none() => {
+                    Some(wait) if !wait.users.is_empty() => {
                         wait.cancel = Some(cancel);
-                        false
+                        None
                     }
-                    _ => true,
+                    // Everybody left while the wait began.
+                    Some(_) => {
+                        state.waits.remove(&key);
+                        Some(cancel)
+                    }
+                    // It is answered already.
+                    None => None,
                 }
             };
-            if store {
-                // The wait already completed or was cancelled while registering.
-                // The handle is dropped; a delivered outcome is queued either way.
+            if let Some(cancel) = unwanted {
+                cancel();
             }
         }
-        let Some(core) = self.handle() else { return };
-        let cancel_key = key.clone();
-        let cancel_delivery = delivery_id.to_owned();
+        let (core, cancel_key, cancel_delivery) = (self.weak.clone(), key, delivery_id.to_owned());
         signal.on_cancel(move || {
-            if let Some(core) = core.handle() {
+            if let Some(core) = core.upgrade() {
                 core.leave_wait(&cancel_key, &cancel_delivery);
                 core.enqueue_resume(&cancel_delivery, None);
             }
@@ -783,36 +849,30 @@ impl CourierCore {
     }
 
     fn complete_wait(&self, key: &str, outcome: BotReplyOutcome) {
-        let users = {
-            let mut state = self.lock();
-            match state.waits.get_mut(key) {
-                Some(wait) => {
-                    if wait.outcome.is_some() {
-                        return;
-                    }
-                    wait.outcome = Some(outcome.clone());
-                    let users = wait.users.clone();
-                    state.waits.remove(key);
-                    users
-                }
-                None => return,
-            }
-        };
+        let mut free = Vec::new();
+        let users = self.lock().waits.remove(key).map(|wait| wait.users).unwrap_or_default();
         for user in users {
-            self.enqueue(Action::Resume { delivery_id: user, outcome: Some(outcome.clone()) });
+            let Some(lane) = self.lane_of(&user) else { continue };
+            let resume = Action::Resume { delivery_id: user, outcome: Some(outcome.clone()) };
+            if let Some(resume) = self.line_up(&lane, resume) {
+                free.push((lane, resume));
+            }
         }
-        self.run();
+        for (lane, resume) in free {
+            self.run(&lane, resume);
+        }
     }
 
     fn leave_wait(&self, key: &str, delivery_id: &str) {
         let cancel = {
             let mut state = self.lock();
-            match state.waits.get_mut(key) {
-                Some(wait) => {
-                    wait.users.retain(|user| user != delivery_id);
-                    if wait.users.is_empty() { state.waits.remove(key).and_then(|wait| wait.cancel) } else { None }
-                }
-                None => None,
+            let Some(wait) = state.waits.get_mut(key) else { return };
+            wait.users.retain(|user| user != delivery_id);
+            // One that is just beginning is stopped by whoever began it.
+            if wait.users.is_empty() && wait.cancel.is_some() {
+                state.waits.remove(key).and_then(|wait| wait.cancel)
+            } else {
+                None
             }
         };
         if let Some(cancel) = cancel {
@@ -961,6 +1021,17 @@ impl CourierCore {
     }
 
     fn quiet(&self, id: &str, outcome: BotMessageStatusOutcome) -> Result<(), String> {
+        self.quiet_after(id, outcome, None)
+    }
+
+    /// `asked` is what the delivery waited for the person with: a prompt decided just now may be gone
+    /// from the saved delivery already.
+    fn quiet_after(
+        &self,
+        id: &str,
+        outcome: BotMessageStatusOutcome,
+        asked: Option<&BotMessageWaiting>,
+    ) -> Result<(), String> {
         let now = self.now();
         let row = self
             .deps
@@ -988,7 +1059,7 @@ impl CourierCore {
                         _ => effect.clone(),
                     })
                     .collect();
-                let summary = current.waiting.last().map(|wait| wait.summary.clone());
+                let summary = current.waiting.last().or(asked).map(|wait| wait.summary.clone());
                 push_missing_effects(
                     &mut next.effects,
                     notice(current, outcome, None, None, summary.as_deref(), &current.to_bot_id),
@@ -1051,7 +1122,7 @@ impl CourierCore {
             }
             if parent.as_ref().is_none_or(|parent| !parent.is_unfinished()) {
                 if !prompts.is_empty() {
-                    return self.quiet(id, BotMessageStatusOutcome::GaveUp);
+                    return self.quiet_after(id, BotMessageStatusOutcome::GaveUp, row.waiting.last());
                 }
                 self.queue(id);
                 return Ok(());
@@ -1060,7 +1131,7 @@ impl CourierCore {
         if row.is_unfinished() {
             let outcome =
                 if prompts.is_empty() { BotMessageStatusOutcome::Expired } else { BotMessageStatusOutcome::GaveUp };
-            self.quiet(id, outcome)
+            self.quiet_after(id, outcome, row.waiting.last())
         } else {
             self.queue(id);
             Ok(())
@@ -1516,29 +1587,26 @@ impl CourierCore {
     }
 
     fn publish_waiting(&self, id: &str) {
-        let key = format!("notice:{id}");
         {
             let mut state = self.lock();
-            if state.disposed || state.scheduled.contains_key(&key) {
+            if state.disposed || state.notices.contains_key(id) {
                 return;
             }
-            state.scheduled.insert(key.clone(), Box::new(|| {}));
+            state.notices.insert(id.to_owned(), None);
         }
-        let Some(core) = self.handle() else { return };
-        let callback_id = id.to_owned();
+        let (core, callback_id) = (self.weak.clone(), id.to_owned());
         let callback = Box::new(move || {
-            if let Some(core) = core.handle() {
+            if let Some(core) = core.upgrade() {
                 core.on_scheduled_notice(&callback_id);
             }
         });
-        let cancel = (self.deps.set_timer)(callback, 0);
-        self.lock().scheduled.insert(key, cancel);
+        let timer = (self.deps.set_timer)(callback, 0);
+        self.keep_timer(timer, |state| state.notices.get_mut(id));
     }
 
     fn on_scheduled_notice(&self, id: &str) {
-        self.lock().scheduled.remove(&format!("notice:{id}"));
-        self.enqueue(Action::PublishWaiting(id.to_owned()));
-        self.run();
+        self.lock().notices.remove(id);
+        self.act(Lane::Notices(id.to_owned()), Action::PublishWaiting(id.to_owned()));
     }
 
     fn publish_waiting_rows(&self, id: &str) -> Result<(), String> {
@@ -1562,31 +1630,29 @@ impl CourierCore {
         for receipt in self.deps.ledger.receipts().map_err(|error| error.to_string())? {
             let Some(task_id) = receipt.task_id.clone() else { continue };
             {
-                let state = self.lock();
-                if state.receipt_watches.contains(&receipt.id) || state.deleted.contains(&receipt.from_bot_id) {
+                let mut state = self.lock();
+                if state.deleted.contains(&receipt.from_bot_id) || !state.receipt_watches.insert(receipt.id.clone()) {
                     continue;
                 }
             }
-            let Some(core) = self.handle() else { return Ok(()) };
-            let receipt_id = receipt.id.clone();
-            let callback_task = task_id.clone();
+            let (core, receipt_id, callback_task) = (self.weak.clone(), receipt.id.clone(), task_id.clone());
             let done = Box::new(move |settled: bool| {
-                if let Some(core) = core.handle() {
-                    core.enqueue(Action::TaskSettled {
-                        receipt_id: receipt_id.clone(),
-                        task_id: callback_task.clone(),
-                        settled,
-                    });
-                    core.run();
+                if let Some(core) = core.upgrade() {
+                    let lane = Lane::Receipt(receipt_id.clone());
+                    core.act(lane, Action::TaskSettled { receipt_id, task_id: callback_task, settled });
                 }
             });
-            let Some(cancel) = self.deps.sessions.await_message_task_settlement(&receipt.from_bot_id, &task_id, done)
-            else {
-                continue;
-            };
+            let cancel = self.deps.sessions.await_message_task_settlement(&receipt.from_bot_id, &task_id, done);
             let mut state = self.lock();
-            if state.receipt_watches.insert(receipt.id.clone()) {
-                state.receipt_watch_cancels.insert(receipt.id.clone(), cancel);
+            match cancel {
+                // Unless it settled already.
+                Some(cancel) if state.receipt_watches.contains(&receipt.id) => {
+                    state.receipt_watch_cancels.insert(receipt.id.clone(), cancel);
+                }
+                Some(_) => {}
+                None => {
+                    state.receipt_watches.remove(&receipt.id);
+                }
             }
         }
         Ok(())
@@ -1723,7 +1789,7 @@ impl CourierCore {
                 } else if outcome == BotMessageStatusOutcome::GaveUp {
                     outcome = BotMessageStatusOutcome::Failed;
                 }
-                self.quiet(id, outcome)?;
+                self.quiet_after(id, outcome, row.waiting.last())?;
                 return Ok(WorkState::Done);
             }
         }
@@ -1964,7 +2030,7 @@ impl CourierCore {
             retry_after: None,
             bots: None,
         };
-        if self.is_disposed() || self.is_deleted(&input.from_bot_id) {
+        if self.is_disposed() || self.is_deleted(&input.from_bot_id) || !self.deps.sessions.ready() {
             return Ok(refuse(BotMessageRefusal::Unavailable, "Bot messaging is unavailable."));
         }
         let chain = bot_message_chain_of(&input.run_request_ids);
@@ -2214,27 +2280,28 @@ impl BotMessageCourier {
                 started: false,
                 workers: HashMap::new(),
                 dirty: HashSet::new(),
-                scheduled: HashMap::new(),
+                ready: VecDeque::new(),
+                starts: HashMap::new(),
+                next_start: 0,
+                notices: HashMap::new(),
                 timers: HashMap::new(),
                 deleted: HashSet::new(),
                 waits: HashMap::new(),
                 receipt_watches: HashSet::new(),
                 receipt_watch_cancels: HashMap::new(),
                 publications: HashSet::new(),
-                pending: VecDeque::new(),
-                draining: false,
+                lanes: HashMap::new(),
                 remove_state: None,
                 remove_approvals: None,
             }),
+            order: Mutex::default(),
         });
         Self { core }
     }
 
-    /// The approval prompt's owning Bot.
+    /// Accepts one message. Its delivery begins after this returned.
     pub fn post(&self, input: BotMessagePost) -> BotMessagePostResult {
-        let result = self.core.post_inner(&input);
-        self.core.run();
-        match result {
+        match self.core.post_inner(&input) {
             Ok(result) => result,
             Err(error) => {
                 self.core.report(&error);
@@ -2248,10 +2315,15 @@ impl BotMessageCourier {
         }
     }
 
-    /// Subscribe to state and approval changes, then recover open work.
+    /// Subscribe to state and approval changes, then recover open work. Refused, with nothing changed,
+    /// until the sessions are this process's: another one that has them delivers the same messages, and
+    /// every Bot would look as if it couldn't answer (bot-session-lifecycle-core.ts:93-98).
     pub fn start(&self) -> Result<(), String> {
         if self.core.is_disposed() {
             return Ok(());
+        }
+        if !self.core.deps.sessions.ready() {
+            return Err("Bot messages wait until this Aiden has the Bots.".to_owned());
         }
         let first = {
             let mut state = self.core.lock();
@@ -2266,16 +2338,14 @@ impl BotMessageCourier {
             let Some(core) = self.core.handle() else { return Ok(()) };
             let state_listener: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |bot_id: &str| {
                 if let Some(core) = core.handle() {
-                    core.enqueue(Action::Wake(Some(bot_id.to_owned())));
-                    core.run();
+                    core.act(Lane::Wake, Action::Wake(Some(bot_id.to_owned())));
                 }
             });
             let remove_state = (self.core.deps.on_state_change)(state_listener);
             let Some(core) = self.core.handle() else { return Ok(()) };
             let approval_listener: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |bot_id: &str| {
                 if let Some(core) = core.handle() {
-                    core.enqueue(Action::ApprovalChange(bot_id.to_owned()));
-                    core.run();
+                    core.act(Lane::Approvals(bot_id.to_owned()), Action::ApprovalChange(bot_id.to_owned()));
                 }
             });
             let remove_approvals = self.core.deps.approvals.on_change(approval_listener);
@@ -2284,9 +2354,7 @@ impl BotMessageCourier {
             state.remove_approvals = Some(remove_approvals);
         }
         self.core.collect_receipts()?;
-        self.core.wake(None)?;
-        self.core.run();
-        Ok(())
+        self.core.wake(None)
     }
 
     /// Deny a deleted Bot's waits, purge its rows and stop observing them.
@@ -2334,14 +2402,16 @@ impl BotMessageCourier {
             Ok(live) => live,
             Err(error) => {
                 self.core.report(&error.to_string());
-                let cancels: Vec<_> = {
+                let (workers, timers): (Vec<_>, Vec<_>) = {
                     let mut state = self.core.lock();
-                    let cancels: Vec<_> = state.workers.values().map(|worker| worker.cancel.clone()).collect();
-                    state.timers.clear();
-                    cancels
+                    let workers = state.workers.values().map(|worker| worker.cancel.clone()).collect();
+                    (workers, state.timers.drain().filter_map(|(_, timer)| timer).collect())
                 };
-                for cancel in cancels {
-                    cancel.cancel();
+                for worker in workers {
+                    worker.cancel();
+                }
+                for cancel in timers {
+                    cancel();
                 }
                 return Ok(());
             }
@@ -2355,12 +2425,8 @@ impl BotMessageCourier {
                 if let Some(worker) = state.workers.get(&row.id) {
                     stop.push(worker.cancel.clone());
                 }
-                if let Some(timer) = state.timers.remove(&row.id) {
-                    stop_timers.push(timer);
-                }
-                if let Some(timer) = state.scheduled.remove(&row.id) {
-                    stop_timers.push(timer);
-                }
+                stop_timers.extend(state.timers.remove(&row.id).flatten());
+                state.ready.retain(|waiting| *waiting != row.id);
                 if let Some(watch) = state.receipt_watch_cancels.remove(&row.id) {
                     stop_watches.push(watch);
                 }
@@ -2379,7 +2445,6 @@ impl BotMessageCourier {
         for row in live {
             self.core.queue(&row.id);
         }
-        self.core.run();
         Ok(())
     }
 
@@ -2391,9 +2456,7 @@ impl BotMessageCourier {
         summary: &str,
         wait_id: &str,
     ) -> Result<Option<BotMessageWaitWindow>, String> {
-        let result = self.core.announce_waiting_inner(bot_id, ids, summary, wait_id);
-        self.core.run();
-        result
+        self.core.announce_waiting_inner(bot_id, ids, summary, wait_id)
     }
 
     /// Shut the courier down. Late posts are refused; accepted deliveries stay durable.
@@ -2411,11 +2474,13 @@ impl BotMessageCourier {
         }
         let (timers, workers, watches): (Vec<BotMessageTimer>, Vec<BotMessageCancel>, Vec<BotMessageCallback>) = {
             let mut state = self.core.lock();
-            let handles: Vec<_> = state.timers.drain().map(|(_, handle)| handle).collect();
-            let scheduled: Vec<_> = state.scheduled.drain().map(|(_, handle)| handle).collect();
+            state.ready.clear();
+            let mut handles: Vec<_> = state.timers.drain().filter_map(|(_, timer)| timer).collect();
+            handles.extend(state.starts.drain().filter_map(|(_, timer)| timer));
+            handles.extend(state.notices.drain().filter_map(|(_, timer)| timer));
             let workers: Vec<_> = state.workers.values().map(|worker| worker.cancel.clone()).collect();
             let watches: Vec<_> = state.receipt_watch_cancels.drain().map(|(_, cancel)| cancel).collect();
-            (handles.into_iter().chain(scheduled).collect(), workers, watches)
+            (handles, workers, watches)
         };
         for cancel in timers {
             cancel();
@@ -2430,7 +2495,9 @@ impl BotMessageCourier {
             let mut state = self.core.lock();
             let waits: Vec<_> = state.waits.drain().filter_map(|(_, wait)| wait.cancel).collect();
             state.receipt_watches.clear();
-            state.pending.clear();
+            for waiting in state.lanes.values_mut() {
+                waiting.clear();
+            }
             waits
         };
         for cancel in waits {

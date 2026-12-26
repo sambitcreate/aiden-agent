@@ -91,6 +91,7 @@ use crate::support::{
     child_arguments, faux_call, faux_text, faux_tool_use, kill_child, print_tag, spawn_child, wait_for_child_tag,
 };
 
+mod initialize;
 mod input_origin;
 mod quit_fence;
 mod stall_stop;
@@ -1860,6 +1861,8 @@ async fn courier_expiry_leaves_a_busy_real_harness_and_queued_human_follow_ups_i
         }),
     );
     let courier = Arc::new(BotMessageCourier::new(deps));
+    // As main does before it starts the messages (bot-session-lifecycle-core.ts:93-98).
+    service.initialize().await.unwrap();
 
     let first = service.send("bot:b", input("human work", "human-first")).await.unwrap();
     let follow_up = BotSendInput { when_busy: Some("followUp".to_owned()), ..input("queued human", "human-second") };
@@ -2063,6 +2066,7 @@ async fn simultaneous_cross_message_tools_remain_host_free_through_pause_delete_
         tokio_bot_message_timer(handle),
     )));
     courier_slot.set(Arc::clone(&courier)).ok().unwrap();
+    service.initialize().await.unwrap();
     courier.start().unwrap();
     let first = service.send("bot:a", input("ask the peer", "person-bot:a")).await.unwrap();
     let second = service.send("bot:b", input("ask the peer", "person-bot:b")).await.unwrap();

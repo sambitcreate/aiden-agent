@@ -114,6 +114,10 @@ fn late_tools_cannot_recreate_messaging_during_quit_only_explicit_start_reopens_
 struct PanickingSessions;
 
 impl BotMessageSessions for PanickingSessions {
+    fn ready(&self) -> bool {
+        true
+    }
+
     fn send(&self, _bot_id: &str, _input: &BotSendInput) -> Result<BotSendResult, BotSessionError> {
         panic!("startup must not call a session")
     }

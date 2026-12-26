@@ -1424,6 +1424,10 @@ struct CourierSessions {
 }
 
 impl BotMessageSessions for CourierSessions {
+    fn ready(&self) -> bool {
+        true
+    }
+
     fn send(&self, _bot_id: &str, _input: &BotSendInput) -> Result<BotSendResult, BotSessionError> {
         Err(BotSessionError { message: "No model or session starts in this test".to_owned(), reason: None, name: None })
     }

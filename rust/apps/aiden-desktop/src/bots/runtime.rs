@@ -444,9 +444,6 @@ fn bot_registry_builder(
 type PeersSlot = Arc<Mutex<Weak<super::peers::DesktopBotPeersService>>>;
 
 struct BotDeleteDeps {
-    peers: PeersSlot,
-    open_work: Arc<BotOpenWorkService>,
-    deliveries: BotDeliveryLog,
     memory: Arc<dyn BotMemoryRuntime>,
     event_routines: BotEventRoutineStore,
     models: BotRuntimeModels,
@@ -465,22 +462,34 @@ struct BotDeleteDeps {
     services: ServicesSlot,
 }
 
+/// What other Bots and its own tasks hold about it goes before anything it owns, and nothing writes into
+/// its folder any more when that goes (`beforeDelete` in main/services/bot-runtime/bot-session-main.ts).
+fn before_bot_delete(
+    peers: PeersSlot,
+    open_work: Arc<BotOpenWorkService>,
+    deliveries: BotDeliveryLog,
+) -> BotDeleteEffect {
+    Arc::new(move |bot: String| {
+        let (peers, open_work, deliveries) = (Arc::clone(&peers), Arc::clone(&open_work), deliveries.clone());
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                if let Some(peers) = locked(&peers).upgrade() {
+                    peers.service().forget_bot(&bot)?;
+                }
+                open_work.forget_bot(&bot)?;
+                deliveries.forget_bot(&bot).map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        })
+    })
+}
+
 fn bot_delete_effects(deps: BotDeleteDeps) -> Vec<BotDeleteEffect> {
     let deps = Arc::new(deps);
     vec![Arc::new(move |bot_id: String| {
         let deps = Arc::clone(&deps);
         Box::pin(async move {
-            // What other Bots and its own tasks hold about it goes before anything it owns.
-            let (early, bot) = (Arc::clone(&deps), bot_id.clone());
-            tokio::task::spawn_blocking(move || {
-                if let Some(peers) = locked(&early.peers).upgrade() {
-                    peers.service().forget_bot(&bot)?;
-                }
-                early.open_work.forget_bot(&bot)?;
-                early.deliveries.forget_bot(&bot).map_err(|e| e.to_string())
-            })
-            .await
-            .map_err(|e| e.to_string())??;
             forget_bot_browser_workspace(&bot_id);
             deps.memory.forget_bot(&bot_id);
             for routine in deps.event_routines.list(&bot_id).await? {
@@ -1288,6 +1297,10 @@ impl DesktopBotRuntime {
             Arc::clone(&extension_handles),
         );
         let capability_for_model = Arc::clone(&capability_store);
+        let deliveries = {
+            let (profile, clock) = (profile_dir.to_path_buf(), Arc::clone(&clock));
+            BotDeliveryLog::new(Arc::new(move || profile.clone()), Arc::new(move || clock.now_ms()))
+        };
         // The live view is built over the session service, whose changes it then follows.
         let live_slot: Arc<LateSlot<SessionBotLiveProjection>> = Arc::default();
         let live_for_state = Arc::clone(&live_slot);
@@ -1343,12 +1356,6 @@ impl DesktopBotRuntime {
                     Arc::clone(&bot_computers),
                 ),
                 delete_effects: bot_delete_effects(BotDeleteDeps {
-                    peers: Arc::clone(&peers_slot),
-                    open_work: Arc::clone(&open_work),
-                    deliveries: {
-                        let (profile, clock) = (profile_dir.to_path_buf(), Arc::clone(&clock));
-                        BotDeliveryLog::new(Arc::new(move || profile.clone()), Arc::new(move || clock.now_ms()))
-                    },
                     memory: Arc::clone(&memory),
                     event_routines: event_routines.clone(),
                     models: models.clone(),
@@ -1386,6 +1393,11 @@ impl DesktopBotRuntime {
                 },
             },
             hooks: BotSessionServiceHooks {
+                before_delete: Some(before_bot_delete(
+                    Arc::clone(&peers_slot),
+                    Arc::clone(&open_work),
+                    deliveries.clone(),
+                )),
                 // Notes saved since the last session reach the next prompt.
                 on_session_open: Some({
                     let memory = Arc::clone(&memory);
@@ -1515,6 +1527,7 @@ impl DesktopBotRuntime {
         let tool_ctx = DesktopBotToolContext {
             profile_dir: profile_dir.to_path_buf(),
             config_dir: config_dir.to_path_buf(),
+            deliveries,
             pauses: Arc::clone(&pause_store),
             host_env,
             stores: stores_for_tools,
@@ -1870,7 +1883,7 @@ impl DesktopBotRuntime {
     pub fn attach_host(&self, env: BotHostEnv, remote: Arc<DesktopRemoteHost>) {
         self.remote.set(remote);
         if self.tool_ctx.host_env.set(env).is_ok() {
-            self.startup.follow_messages(Arc::clone(&self.services.message_lifecycle));
+            self.startup.attach_messages(Arc::clone(&self.services.message_lifecycle));
         }
     }
 
