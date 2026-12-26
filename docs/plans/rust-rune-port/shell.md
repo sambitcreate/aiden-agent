@@ -225,7 +225,7 @@ The desktop app runs every command of the catalog; a command that cannot run now
 off in the menu and, when it belongs to what is on screen (`paletteWhenAvailable`),
 absent from the palette. `menu::follow_commands` rebuilds the native menu when that
 set changes, as `app:setMenuCommands` does. Actual Size, Zoom In and Zoom Out
-(`window_zoom.rs`) draw the main window through `rune::Cx::zoom` in Chromium's steps
+(`window_state/zoom.rs`) draw the main window through `rune::Cx::zoom` in Chromium's steps
 (half a level, 1.2 per level, 25% to 500%). The level is `aiden-agent.window-zoom-level`
 in `rust-ui-state.json`; before the first change it is the one Electron keeps for its
 main window in the profile's `Preferences`, which is only read. A picture, a diagram
