@@ -1,38 +1,27 @@
-//! Live's device code over a scripted recorder and the silent output. No device opens.
+//! Live's device code over a synthetic microphone and the silent output. No device opens.
 
-use std::io::Write;
+use aiden_feature_live::settings::LiveAudioDevices;
 
 use super::*;
 
-/// A recorder that writes whatever the test appends.
-struct ScriptedRecorder(Arc<AtomicBool>);
+type Feeder = Arc<Mutex<Option<rune::AudioInputFeeder>>>;
 
-impl CaptureRecorder for ScriptedRecorder {
-    fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
-    }
+/// A microphone that hears what the test pushes into the feeder.
+fn synthetic() -> (Arc<LiveMicrophone>, Feeder) {
+    let feeder = Feeder::default();
+    let slot = Arc::clone(&feeder);
+    let microphone = LiveMicrophone::new(Arc::new(move |config| {
+        let (stream, feeder) = rune::AudioInputStream::open_synthetic(config)
+            .map_err(|error| AssistantLiveError::Message(error.to_string()))?;
+        *locked(&slot) = Some(feeder);
+        Ok(stream)
+    }));
+    (microphone, feeder)
 }
 
-fn wav(samples: &[i16]) -> Vec<u8> {
-    aiden_voice::wav_audio::encode_mono_int16_wav(samples, MIC_RATE as u32)
-}
-
-fn append(path: &Path, samples: &[i16]) {
-    let bytes: Vec<u8> = samples.iter().flat_map(|sample| sample.to_le_bytes()).collect();
-    std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(&bytes).unwrap();
-}
-
-fn scripted(dir: &Path) -> (Arc<LiveMicrophone>, Arc<AtomicBool>) {
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&cancelled);
-    let microphone = LiveMicrophone::new(
-        dir.to_path_buf(),
-        Arc::new(move |path| {
-            std::fs::write(path, wav(&[])).unwrap();
-            Ok(Box::new(ScriptedRecorder(Arc::clone(&flag))))
-        }),
-    );
-    (microphone, cancelled)
+/// The `f32` a device reports for a 16-bit sample.
+fn device_sample(sample: i16) -> f32 {
+    f32::from(sample) / 32_767.0
 }
 
 fn wait_for(what: &str, done: impl Fn() -> bool) {
@@ -44,47 +33,37 @@ fn wait_for(what: &str, done: impl Fn() -> bool) {
 }
 
 #[test]
-fn recorded_speech_reaches_live_unchanged_and_in_order() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("mic.wav");
-    let spoken: Vec<i16> = (1..=1_000).collect();
-    std::fs::write(&path, wav(&spoken)).unwrap();
-    let mut follower = Follower::default();
+fn captured_speech_reaches_live_unchanged_and_in_order() {
+    let mut packets = Packets::new().unwrap();
+    let spoken: Vec<f32> = (1..=1_280).map(device_sample).collect();
     let mut heard: Vec<u8> = Vec::new();
-    for (data, _) in follower.read(&path, || 1.0).unwrap() {
-        assert_eq!(data.len(), 640, "20 ms packets");
-        heard.extend(data);
-    }
-    append(&path, &(1_001..=1_280).collect::<Vec<i16>>());
-    for (data, _) in follower.read(&path, || 1.02).unwrap() {
-        heard.extend(data);
+    // The device's buffers do not line up with the packets.
+    for (index, buffer) in spoken.chunks(500).enumerate() {
+        for (data, _) in packets.push(buffer, index as f64) {
+            assert_eq!(data.len(), 640, "20 ms packets");
+            heard.extend(data);
+        }
     }
     let samples: Vec<i16> = heard.chunks(2).map(|pair| i16::from_le_bytes([pair[0], pair[1]])).collect();
-    // The resampler keeps one sample of look-ahead at most.
-    assert!(samples.len() >= 960, "{} samples", samples.len());
-    assert_eq!(samples, (1..=samples.len() as i16).collect::<Vec<i16>>());
+    assert_eq!(samples, (1..=1_280).collect::<Vec<i16>>());
 }
 
 #[test]
-fn a_packet_is_stamped_when_it_was_spoken_not_when_the_file_was_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("mic.wav");
-    std::fs::write(&path, wav(&vec![100; MIC_PACKET_SAMPLES * 5])).unwrap();
-    let mut follower = Follower::default();
-    // The recording began at 2.0 s; its first 100 ms land together at 2.1 s.
-    let first = follower.read(&path, || 2.1).unwrap();
+fn a_packet_is_stamped_when_it_was_spoken_not_when_it_arrived() {
+    let tenth = [0.1; MIC_RATE as usize / 10];
+    let mut packets = Packets::new().unwrap();
+    // The capture began at 2.0 s; its first 100 ms land together at 2.1 s.
+    let first = packets.push(&tenth, 2.1);
     assert!((first[0].1 - 2.02).abs() < 0.002, "{}", first[0].1);
     assert!(first.iter().all(|(_, until)| *until <= 2.1 + 1e-9));
-    // A late read of the next 100 ms keeps the same clock instead of claiming 2.9 s.
-    append(&path, &vec![100; MIC_PACKET_SAMPLES * 5]);
-    let second = follower.read(&path, || 2.9).unwrap();
+    // A late arrival of the next 100 ms keeps the same clock instead of claiming 2.9 s.
+    let second = packets.push(&tenth, 2.9);
     assert!(second.last().unwrap().1 <= 2.2 + 1e-9, "{}", second.last().unwrap().1);
 }
 
 #[test]
-fn a_session_hears_packets_until_it_ends_and_leaves_no_recording() {
-    let dir = tempfile::tempdir().unwrap();
-    let (microphone, cancelled) = scripted(&dir.path().join("capture"));
+fn a_session_hears_packets_until_it_ends_and_releases_the_microphone() {
+    let (microphone, feeder) = synthetic();
     let stream = microphone.open().unwrap();
     let context = microphone.context();
     let worklet = microphone.worklet();
@@ -95,20 +74,24 @@ fn a_session_hears_packets_until_it_ends_and_leaves_no_recording() {
             locked(&sink).push((data, until));
         }
     })));
+    let feeder = locked(&feeder).take().unwrap();
+    feeder.push_samples(&[device_sample(700); 640]);
     live_runtime().expect("live runtime").block_on(context.resume()).unwrap();
     std::thread::sleep(Duration::from_millis(60));
-    let path = dir.path().join("capture/mic-1.wav");
-    append(&path, &vec![900; MIC_PACKET_SAMPLES * 2]);
-    wait_for("the spoken packets", || !locked(&heard).is_empty());
-    let (data, until) = locked(&heard)[0].clone();
-    assert!(data.chunks(2).all(|pair| i16::from_le_bytes([pair[0], pair[1]]) == 900), "the spoken audio, not zeros");
-    assert!(until <= context.current_time(), "packets use the context's clock");
+    feeder.push_samples(&[device_sample(900); 640]);
+    wait_for("the spoken packets", || locked(&heard).len() == 2);
+    for (data, until) in locked(&heard).iter() {
+        assert!(
+            data.chunks(2).all(|pair| i16::from_le_bytes([pair[0], pair[1]]) == 900),
+            "what was said after Live began to listen"
+        );
+        assert!(*until <= context.current_time(), "packets use the context's clock");
+    }
 
     for track in stream.tracks() {
         track.stop();
     }
-    assert!(cancelled.load(Ordering::SeqCst), "the microphone is released");
-    assert!(!path.exists(), "the recording is deleted");
+    assert!(!feeder.is_active(), "the microphone is released");
     assert!(live_runtime().expect("live runtime").block_on(context.resume()).is_err(), "an ended capture can't resume");
 }
 
@@ -121,7 +104,7 @@ fn a_crash_leftover_is_removed_and_other_files_stay() {
         std::fs::write(captures.join(name), b"x").unwrap();
     }
     std::fs::write(dir.path().join("live-mic.wav"), b"x").unwrap();
-    drop(LiveMicrophone::device(dir.path()));
+    drop(LiveMicrophone::device(dir.path(), &LiveAudio::new(LiveAudioDevices::default())));
     assert!(!captures.join("mic-3.wav").exists());
     assert!(!captures.join("frame-1.png").exists());
     assert!(!dir.path().join("live-mic.wav").exists());
@@ -129,9 +112,10 @@ fn a_crash_leftover_is_removed_and_other_files_stay() {
 }
 
 fn silent() -> Playback {
-    Playback(PlaybackContext::new(Arc::new(|spec| {
-        rune::AudioOutput::open_silent(spec).map_err(|error| error.to_string())
-    })))
+    Playback(PlaybackContext::new(
+        Arc::new(|spec, _| rune::AudioOutput::open_silent(spec).map_err(|error| error.to_string())),
+        "default".to_owned(),
+    ))
 }
 
 fn source(playback: &Playback, samples: usize) -> (Arc<dyn PlaybackSourcePort>, Arc<AtomicBool>) {
@@ -176,7 +160,7 @@ fn stopping_a_reply_silences_it_and_never_reports_it_ended() {
 
 #[test]
 fn an_output_that_cannot_open_fails_the_start() {
-    let playback = Playback(PlaybackContext::new(Arc::new(|_| Err("no speakers".to_owned()))));
+    let playback = Playback(PlaybackContext::new(Arc::new(|_, _| Err("no speakers".to_owned())), "default".to_owned()));
     assert_eq!(
         live_runtime().expect("live runtime").block_on(playback.set_sink_id("default".to_owned())),
         Err("no speakers".to_owned())

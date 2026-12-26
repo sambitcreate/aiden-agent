@@ -781,6 +781,8 @@ pub(crate) struct FakeGeminiLive(Arc<Mutex<GeminiLiveCalls>>);
 #[derive(Default)]
 struct GeminiLiveCalls {
     refuse: bool,
+    /// Aiden Live, which talks as well; dictation only sends audio.
+    conversation: bool,
     keys: Vec<String>,
     setups: Vec<Value>,
     audio_bytes: usize,
@@ -795,27 +797,45 @@ impl FakeGeminiLive {
         self.0.lock().unwrap().refuse = true;
     }
     fn install(&self, app: &mut AppHarness) {
+        let connector = self.connector();
+        app.h.update(move |s, _| s.dictation.gemini_live_transcription.set_connector(connector));
+    }
+
+    /// An endpoint for Aiden Live itself; its sessions are ready at once.
+    pub(crate) fn for_conversation() -> Self {
+        Self(Arc::new(Mutex::new(GeminiLiveCalls { conversation: true, ..GeminiLiveCalls::default() })))
+    }
+
+    /// Connects here instead of to Google.
+    pub(crate) fn connector(&self) -> aiden_desktop::live::transcription::LiveTranscriptionConnector {
         use aiden_live::gemini_live::protocol::{GeminiLiveConnector, LiveConnectError, LiveConnectParams};
         let fake = self.clone();
-        app.h.update(move |s, _| {
-            s.dictation.gemini_live_transcription.set_connector(Arc::new(move |key| {
-                let fake = fake.clone();
-                let connector: GeminiLiveConnector = Arc::new(move |params: LiveConnectParams| {
-                    let (fake, key) = (fake.clone(), key.clone());
-                    Box::pin(async move {
-                        let mut calls = fake.0.lock().unwrap();
-                        calls.keys.push(key);
-                        calls.setups.push(params.setup_json());
-                        calls.callbacks = Some(params.callbacks);
-                        if calls.refuse {
-                            return Err(LiveConnectError::Other("refused".to_owned()));
-                        }
-                        Ok(Arc::new(FakeGeminiSocket(Arc::clone(&fake.0))) as _)
-                    })
-                });
-                connector
-            }));
-        });
+        Arc::new(move |key| {
+            let fake = fake.clone();
+            let connector: GeminiLiveConnector = Arc::new(move |params: LiveConnectParams| {
+                let (fake, key) = (fake.clone(), key.clone());
+                Box::pin(async move {
+                    let mut calls = fake.0.lock().unwrap();
+                    calls.keys.push(key);
+                    calls.setups.push(params.setup_json());
+                    calls.callbacks = Some(params.callbacks);
+                    if calls.refuse {
+                        return Err(LiveConnectError::Other("refused".to_owned()));
+                    }
+                    if calls.conversation {
+                        let on_message = calls.callbacks.as_ref().map(|callbacks| Arc::clone(&callbacks.on_message));
+                        tokio::spawn(async move { on_message.map(|say| say(json!({ "setupComplete": {} }))) });
+                    }
+                    Ok(Arc::new(FakeGeminiSocket(Arc::clone(&fake.0))) as _)
+                })
+            });
+            connector
+        })
+    }
+
+    /// How much audio the app has sent.
+    pub(crate) fn audio_bytes(&self) -> usize {
+        self.calls(|calls| calls.audio_bytes)
     }
 
     fn hears(&self, message: Value) {
@@ -838,6 +858,9 @@ struct FakeGeminiSocket(Arc<Mutex<GeminiLiveCalls>>);
 
 impl aiden_live::gemini_live::protocol::GeminiLiveWireSession for FakeGeminiSocket {
     fn send_client_content(&self, _value: &Value) -> Result<(), String> {
+        if self.0.lock().unwrap().conversation {
+            return Ok(());
+        }
         Err("dictation only sends audio".to_owned())
     }
     fn send_tool_response(&self, _value: &Value) -> Result<(), String> {
