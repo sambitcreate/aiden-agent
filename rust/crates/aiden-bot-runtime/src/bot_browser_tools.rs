@@ -26,7 +26,7 @@ use crate::bot_browser_types::{
     BotBrowserCommandContext, BotBrowserService, BrowserFieldProbe, BrowserOwnerMint, BrowserProbeTarget,
     BrowserServiceLoader,
 };
-use crate::error::{BotError, BotResult};
+use crate::error::{BotError, BotResult, BotSignal};
 use crate::tools::{
     BotLiveApproval, BotToolCallCheck, BotToolCandidate, BotToolReplay, arguments_to_serde, empty_object_schema,
     text_result, to_aiden, to_aiden_object,
@@ -457,6 +457,7 @@ impl BotBrowser {
             state: Arc<BotBrowserState>,
             service: Arc<dyn BotBrowserService>,
             current_tab: Option<String>,
+            signal: Option<BotSignal>,
         }
         impl BotBrowserApprovalPort for ServiceApprovalPort {
             fn current_tab_id(&self) -> Option<String> {
@@ -483,16 +484,28 @@ impl BotBrowser {
                 let service = Arc::clone(&self.service);
                 let workspace = self.state.workspace_id.clone();
                 let tab_id = tab_id.to_owned();
-                Box::pin(
-                    async move { service.probe_agent_target(&workspace, &tab_id, target).await.map_err(BotError::new) },
-                )
+                let signal = self.signal.clone();
+                Box::pin(async move {
+                    let probe = service.probe_agent_target(&workspace, &tab_id, target);
+                    let Some(signal) = signal else { return probe.await.map_err(BotError::new) };
+                    tokio::select! {
+                        biased;
+                        () = signal.cancelled() => signal.check().map(|()| None),
+                        probed = probe => probed.map_err(BotError::new),
+                    }
+                })
             }
             fn authorize(&self, call_id: &str, approval: BrowserToolApproval, args: Value) {
                 lock(&self.state.approvals).insert(call_id.to_owned(), Approved { approval, args });
             }
         }
         let port: Arc<dyn BotBrowserApprovalPort> =
-            Arc::new(ServiceApprovalPort { state: Arc::clone(&state), service, current_tab });
+            Arc::new(ServiceApprovalPort {
+                state: Arc::clone(&state),
+                service,
+                current_tab,
+                signal: call.signal.clone(),
+            });
         let approval = bot_browser_approval(tool_name, call, port).await?;
         Ok(Some(approval))
     }

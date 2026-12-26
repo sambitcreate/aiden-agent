@@ -33,7 +33,7 @@ fn controller(app: &AppHarness, bot_id: &str) -> BotComputerController {
 }
 
 /// Set up done, and every Bot in `bots` on the computer Bots share, which nobody has started.
-fn with_computer(app: &mut AppHarness, bots: &[&'static str]) -> (Computers, Arc<FakeScreens>) {
+pub(super) fn with_computer(app: &mut AppHarness, bots: &[&'static str]) -> (Computers, Arc<FakeScreens>) {
     let computers = Computers::install(app, World::default());
     let service = Arc::clone(&app.state().services.bot_computers);
     let screens = Arc::new(FakeScreens::default());
@@ -49,14 +49,14 @@ fn with_computer(app: &mut AppHarness, bots: &[&'static str]) -> (Computers, Arc
     (computers, screens)
 }
 
-fn start(app: &AppHarness, bot_id: &'static str) {
+pub(super) fn start(app: &AppHarness, bot_id: &'static str) {
     let service = Arc::clone(&app.state().services.bot_computers);
     let host = service.host();
     let run = async move { host.ensure_running(bot_id, BotComputerStartReason::Tool, None).await.map(drop) };
     service.handle().unwrap().block_on(run).unwrap();
 }
 
-fn open_chat(app: &mut AppHarness) {
+pub(super) fn open_chat(app: &mut AppHarness) {
     app.click_role("button", "Bots");
     app.wait_until("Planner", |a| a.button("Planner").is_some());
     app.click_button("Planner");

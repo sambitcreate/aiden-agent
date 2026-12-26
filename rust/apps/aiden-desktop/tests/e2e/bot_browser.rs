@@ -66,15 +66,26 @@ struct EnginePage {
 }
 
 #[derive(Default)]
-struct FixtureBrowserEngine {
+pub(crate) struct FixtureBrowserEngine {
     pages: Mutex<HashMap<String, EnginePage>>,
     /// `profile_id -> (cookie_name -> cookie_value)`.
     cookies: Mutex<HashMap<String, BTreeMap<String, String>>>,
     /// Whether the focused element is a password field (for press-x typing guards).
     focused_sensitive: Mutex<bool>,
+    /// The presses, keys and words that reached a page, in order.
+    effects: Mutex<Vec<String>>,
 }
 
 impl FixtureBrowserEngine {
+    /// What reached a page since the last look.
+    pub(crate) fn take_effects(&self) -> Vec<String> {
+        std::mem::take(&mut *self.effects.lock().unwrap())
+    }
+
+    fn effect(&self, what: String) {
+        self.effects.lock().unwrap().push(what);
+    }
+
     fn visit(&self, tab_id: &str, profile_id: &str, raw_url: &str) -> EnginePageInfo {
         let parsed = url::Url::parse(raw_url).ok();
         if let Some(url) = &parsed
@@ -260,6 +271,9 @@ impl FixtureBrowserEngine {
             if expression.contains("Pay") {
                 return Ok(json!({ "tag": "button", "role": "button", "accessibleName": "Pay" }));
             }
+            if expression.contains("\"#note\"") {
+                return Ok(json!({ "tag": "input", "type": "text", "role": "textbox", "accessibleName": "Note" }));
+            }
             return Ok(Value::Null);
         }
         if expression.contains("expectHitTarget") {
@@ -292,6 +306,10 @@ impl FixtureBrowserEngine {
                 return Err(format!("Error: {BROWSER_SENSITIVE_TYPING_REFUSED}"));
             }
             return Ok(Value::Bool(true));
+        }
+        if let Some(typed) = expression.strip_prefix("document.execCommand('insertText', false, ") {
+            self.effect(format!("type {}", typed.trim_end_matches(')')));
+            return Ok(Value::Null);
         }
         if expression.starts_with("(()=>{return ") {
             return Ok(Value::Bool(true));
@@ -502,6 +520,36 @@ impl BrowserEngine for FixtureBrowserEngine {
             }
             _ => Ok(json!({ "value": null })),
         }
+    }
+
+    fn send_mouse(
+        &self,
+        _tab_id: &str,
+        kind: &str,
+        x: f32,
+        y: f32,
+        _button: &str,
+        _modifiers: u32,
+        _click_count: i32,
+    ) -> Result<(), BrowserEngineError> {
+        if kind == "down" {
+            self.effect(format!("click {x},{y}"));
+        }
+        Ok(())
+    }
+
+    fn send_key(
+        &self,
+        _tab_id: &str,
+        kind: &str,
+        key: &str,
+        _text: Option<&str>,
+        _modifiers: u32,
+    ) -> Result<(), BrowserEngineError> {
+        if kind == "down" {
+            self.effect(format!("key {key}"));
+        }
+        Ok(())
     }
 
     fn screenshot(&self, tab_id: &str) -> Result<BrowserImage, BrowserEngineError> {

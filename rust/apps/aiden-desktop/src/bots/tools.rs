@@ -236,6 +236,7 @@ use crate::turns::generation::{PiRuntime, ProviderBook};
 
 mod closing;
 mod helper_ends;
+mod live_approvals;
 mod model_calls;
 mod settings;
 
@@ -1506,6 +1507,8 @@ pub struct DesktopBotServices {
     runtime_slot: RuntimeSlot,
     /// The app's web search with the person's saved keys; `None` when it is off or nothing is ready.
     pub web_search: OnceLock<BotWebSearch>,
+    /// The app's Computer Use, once it is running.
+    pub computer_use: OnceLock<Arc<crate::computer_use::DesktopComputerUse>>,
     /// Where the messages paired phones should hear about go.
     pub push_sink: crate::remote_api::push::BotPushSink,
     /// The app's started chats, once it is running.
@@ -2698,6 +2701,7 @@ impl DesktopBotServices {
             chat_in_front,
             runtime_slot,
             web_search: OnceLock::new(),
+            computer_use: OnceLock::new(),
             push_sink,
             child_chats: OnceLock::new(),
             person_rules: OnceLock::new(),
@@ -3999,6 +4003,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
             self.ctx.bot_store.get(bot_id).ok().flatten().map(|b| b.name).unwrap_or_else(|| "Bot".to_owned());
 
         let mut tools: Vec<BotToolCandidate> = Vec::new();
+        tools.extend(self.computer_use_candidate(bot_id, &authority, facts.supports_images).await?);
         let skill_snapshot = bot_skills_facts(&self.ctx, &self.services.skill_reviews, bot_id, &authority)
             .ok()
             .map(|facts| facts.snapshot);
@@ -4552,7 +4557,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
         call: &BotAssemblyCall,
     ) -> Result<Option<BotLiveApproval>, String> {
         if tool_name != aiden_bots::workspace_chats::tool::BOT_WORKSPACE_CHATS_TOOL_NAME {
-            return Ok(None);
+            return self.live_approval_for(bot_id, tool_name, call).await;
         }
         let host = DesktopWorkspaceChatsHost::new(&self.ctx, &self.services, bot_id);
         let cards = self.services.cards_for_bot(bot_id);

@@ -49,6 +49,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::{AppEvent, UiEvent, UiSender};
 
+pub(crate) mod bots;
+
 /// Injectable driver host factory (real signed broker in packaged macOS builds, fake in tests).
 pub type DriverFactorySlot = Arc<Mutex<Option<Arc<dyn CuaDriverHostFactory>>>>;
 
@@ -1149,17 +1151,7 @@ impl AgentTool for DesktopComputerUseTool {
             return Err(ToolFailure("Computer Use is not enabled for this response.".to_owned()));
         };
         let controller = Arc::clone(&stream.controller);
-        let token = CancellationToken::new();
-        // The run's abort reaches the driver call (`controller.execute(..., signal)`).
-        let linked = {
-            let token = token.clone();
-            let cancel = cancel.clone();
-            tokio::spawn(async move {
-                cancel.cancelled().await;
-                token.cancel();
-            })
-        };
-        let _unlink = AbortOnDrop(linked);
+        let (token, _unlink) = bots::linked_token(&cancel);
         let value = Value::Object(arguments);
         // Once the chat-level `computer-use-access` gate has admitted this call, authorize any
         // controller action grant before executing.
@@ -1169,17 +1161,7 @@ impl AgentTool for DesktopComputerUseTool {
             controller.authorize(tool_call_id, &value, &approval).map_err(|e| ToolFailure(e.to_string()))?;
         }
         match controller.execute(tool_call_id, &value, Some(token)).await {
-            Ok(result) => {
-                let content = result
-                    .content
-                    .into_iter()
-                    .map(|block| match block {
-                        ToolContentBlock::Text { text } => Content::text(text),
-                        ToolContentBlock::Image { data, mime_type } => Content::Image(ImageContent { data, mime_type }),
-                    })
-                    .collect();
-                Ok(AgentToolResult { content, ..AgentToolResult::default() })
-            }
+            Ok(result) => Ok(bots::tool_result(result)),
             Err(err) => {
                 if err.code() == Some("permission_required") {
                     drop(self.service.chats.set_computer_use_pending_continue(&stream.chat_id, true));

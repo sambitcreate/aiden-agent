@@ -64,7 +64,7 @@ fn echo(server: &str, text: &str) -> ScriptedCall {
     call(&format!("{server}__echo"), json!({ "text": text }))
 }
 
-fn send(app: &mut AppHarness, prompt: &str, calls: Vec<ScriptedCall>) -> ToolScenarioHandle {
+pub(super) fn send(app: &mut AppHarness, prompt: &str, calls: Vec<ScriptedCall>) -> ToolScenarioHandle {
     let final_text = format!("Done with: {prompt}");
     let scenario = ToolScenario { prompt: prompt.to_owned(), calls, final_text };
     let scenario = app.provider.enqueue_tool_scenario(scenario).expect("scripted reply");
@@ -73,12 +73,12 @@ fn send(app: &mut AppHarness, prompt: &str, calls: Vec<ScriptedCall>) -> ToolSce
     scenario
 }
 
-fn finished(app: &mut AppHarness, prompt: &str) {
+pub(super) fn finished(app: &mut AppHarness, prompt: &str) {
     let done = format!("Done with: {prompt}");
     app.wait_until("the reply", |a| a.has_text_containing(&done) && !a.state().bots_ui.chat_pane.is_running());
 }
 
-fn results(scenario: &ToolScenarioHandle) -> String {
+pub(super) fn results(scenario: &ToolScenarioHandle) -> String {
     let played = scenario.state();
     assert_eq!(played.error, None, "{played:?}");
     played.results.iter().map(|(_, answer)| aiden_json::to_string(answer)).collect()

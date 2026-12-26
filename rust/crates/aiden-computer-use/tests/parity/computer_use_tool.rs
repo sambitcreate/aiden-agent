@@ -254,12 +254,11 @@ struct MockBotAccess {
     revoked: Arc<AtomicUsize>,
 }
 
-#[async_trait]
 impl BotComputerUseAccess for MockBotAccess {
-    async fn granted(&self) -> bool {
-        self.granted.load(Ordering::SeqCst)
+    fn granted(&self) -> Result<bool, String> {
+        Ok(self.granted.load(Ordering::SeqCst))
     }
-    async fn revoke(&self) {
+    fn revoke(&self) {
         self.revoked.fetch_add(1, Ordering::SeqCst);
     }
 }
@@ -2203,7 +2202,7 @@ async fn a_durable_bots_input_action_whose_grant_is_revoked_while_its_card_waits
     let approval = res.approval.expect("an input action carries an onAllow card");
     // Reset chat permissions runs while the card waits; then the person allows.
     granted.store(false, Ordering::SeqCst);
-    let err = (approval.on_allow)().await.unwrap_err();
+    let err = (approval.on_allow)().unwrap_err();
     assert_eq!(err, BOT_COMPUTER_USE_REVOKED_REASON);
     let not_approved = h.controller.execute("bot-click", &click, None).await.unwrap_err();
     assert!(not_approved.to_string().contains("not approved"), "{not_approved}");

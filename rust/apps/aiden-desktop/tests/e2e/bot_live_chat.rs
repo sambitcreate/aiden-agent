@@ -1,5 +1,6 @@
 //! A Bot chat end to end through the real runtime: nothing here injects a snapshot.
 
+mod browser_actions;
 mod composer;
 mod folder_answer_ends;
 mod folder_answers;
