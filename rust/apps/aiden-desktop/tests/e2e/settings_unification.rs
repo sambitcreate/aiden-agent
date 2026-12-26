@@ -901,24 +901,14 @@ fn text_fields_rest_on_a_fill_and_deepen_it_on_focus_without_an_accent_edge() {
 #[test]
 fn live_audio_selectors_keep_long_labels_and_chevrons_inside_their_bounds() {
     let mut app = launched();
+    app.live_audio.plug_in(&[
+        ("audioinput", "fixture-mic", "MacBook Pro Microphone (Built-in) with a deliberately very long device name"),
+        ("audiooutput", "fixture-speaker", "MacBook Pro Speakers (Built-in) with a deliberately very long device name"),
+    ]);
     app.h.update(|s, _| {
-        use aiden_feature_live::settings::{LiveAudioDevice, LiveAudioDevices};
+        use aiden_feature_live::settings::LiveAudioDevices;
         s.live.settings_page.audio.value =
             LiveAudioDevices { input: "fixture-mic".to_owned(), output: "fixture-speaker".to_owned() };
-        // Chromium can choose a speaker (`setSinkId`), so the long name shows.
-        s.live.settings_page.audio.output_supported = true;
-        s.live.settings_page.audio.devices = Some(vec![
-            LiveAudioDevice {
-                device_id: "fixture-mic".to_owned(),
-                kind: "audioinput".to_owned(),
-                label: "MacBook Pro Microphone (Built-in) with a deliberately very long device name".to_owned(),
-            },
-            LiveAudioDevice {
-                device_id: "fixture-speaker".to_owned(),
-                kind: "audiooutput".to_owned(),
-                label: "MacBook Pro Speakers (Built-in) with a deliberately very long device name".to_owned(),
-            },
-        ]);
     });
     app.click_button("Settings");
     app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
@@ -962,27 +952,18 @@ fn live_audio_selectors_keep_long_labels_and_chevrons_inside_their_bounds() {
 /// rust-only: Aiden Live's audio settings say when the test sound or a saved device choice fails
 #[test]
 fn aiden_lives_audio_settings_say_when_the_test_sound_or_a_saved_choice_fails() {
-    use aiden_feature_live::settings::LiveAudioDevice;
     let mut app = launched();
     let user_data = app.paths().user_data.clone();
-    // Files where folders go: no sound is written, so none is played, and no choice is saved.
-    std::fs::remove_dir_all(user_data.join("live")).ok();
-    std::fs::write(user_data.join("live"), b"").unwrap();
-    app.h.update(|s, _| {
-        s.live.settings_page.audio.devices = Some(vec![LiveAudioDevice {
-            device_id: "fixture-mic".to_owned(),
-            kind: "audioinput".to_owned(),
-            label: "Desk microphone".to_owned(),
-        }]);
-    });
+    app.live_audio.plug_in(&[("audioinput", "fixture-mic", "Desk microphone")]);
+    // A speaker that is not there any more.
+    app.h.update(|s, _| s.live.settings_page.audio.value.output = "gone-speaker".to_owned());
     app.click_button("Settings");
     app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
     app.click_button("Voice & Speech");
     app.wait_until("Aiden Live tab", |a| a.role("tab", "Aiden Live").is_some());
     app.click_role("tab", "Aiden Live");
-    app.wait_until("Audio devices fold", |a| a.starting_with("button", "Audio devices").is_some());
-    click_revealed(&mut app, "live-audio-group");
-    app.h.settle();
+    // A missing device opens the group by itself.
+    app.wait_until("the open devices", |a| a.role("combobox", "Live output device").is_some());
     click_revealed(&mut app, "live-audio-test");
     app.wait_until("the test sound failure", |a| {
         a.has_text("Could not play the test sound. Reconnect your speaker or choose System default.")

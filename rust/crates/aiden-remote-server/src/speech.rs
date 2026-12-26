@@ -1,9 +1,12 @@
 //! Remote `/speech*` routes and core service (`main/services/aiden-remote-speech-{codec,lane,transcription,core}.ts`).
 
+use aiden_limits::usage_store::{UsageCostStatus, UsageRequestRecord, UsageRequestStatus};
 use aiden_remote_host::error::{HostError, HostResult, ServiceError};
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_proto::ErrorCode;
 use aiden_tts::effective_local_model_id;
+use aiden_voice::local_speech::catalog::{languages_label, speech_model};
+use aiden_voice::local_speech::downloads::{DownloadModelSpec, ListedSpeechModel};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
@@ -259,6 +262,27 @@ pub struct RemoteSpeechUsageRecord {
     pub status: String,
 }
 
+impl RemoteSpeechUsageRecord {
+    /// The usage ledger's request: a decode on this computer has no tokens and no price.
+    pub fn into_usage_request(self) -> UsageRequestRecord {
+        let status =
+            if self.status == "completed" { UsageRequestStatus::Completed } else { UsageRequestStatus::Failed };
+        UsageRequestRecord {
+            timestamp: None,
+            source: self.source,
+            provider_id: self.provider_id,
+            provider_label: self.provider_label,
+            model_label: self.model_id.clone(),
+            model_id: self.model_id,
+            local: self.local,
+            status,
+            tokens: None,
+            cost_status: UsageCostStatus::NotApplicable,
+            cost_usd: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteSpeechTranscript {
@@ -397,7 +421,43 @@ pub trait AidenRemoteSpeechDependencies: Send + Sync {
     fn release_recognizer(&self, id: String) -> BoxFut<'_, HostResult<()>>;
     fn transcribe_pcm16_base64(&self, pcm_base64: String, id: String) -> BoxFut<'_, HostResult<String>>;
     fn record_usage(&self, record: RemoteSpeechUsageRecord) -> BoxFut<'_, HostResult<()>>;
-    fn record_analytics(&self, _event: &str, _mode: &str, _engine: &str) {}
+    /// `reportAnalyticsEvent("voice_used", …)`.
+    fn record_voice_used(&self, mode: &str, engine: &str) {
+        aiden_analytics::feature_reports::report_voice_used(mode, engine);
+    }
+}
+
+/// `LocalModel` as `listModels()` projects it for a phone (local-speech-downloads.ts).
+pub fn remote_speech_model(model: ListedSpeechModel, catalog: &[DownloadModelSpec]) -> RemoteSpeechModel {
+    let spec = speech_model(&model.id);
+    let (accuracy, speed) =
+        catalog.iter().find(|entry| entry.id == model.id).map_or((0.0, 0.0), |entry| (entry.accuracy, entry.speed));
+    let languages: Vec<&str> = model.languages.iter().map(String::as_str).collect();
+    RemoteSpeechModel {
+        languages_label: languages_label(&languages),
+        accuracy,
+        speed,
+        capabilities: RemoteSpeechCapabilities {
+            auto_detect: model.capabilities.auto_detect,
+            language_hint: model.capabilities.language_hint,
+            translate_to_english: model.capabilities.translate_to_english,
+            max_window_seconds: model.capabilities.max_window_seconds,
+        },
+        license: RemoteSpeechLicense {
+            name: spec.map(|s| s.license.name).unwrap_or_default().to_owned(),
+            url: spec.map(|s| s.license.url).unwrap_or_default().to_owned(),
+            attribution: spec.and_then(|s| s.license.attribution).map(str::to_owned),
+        },
+        id: model.id,
+        name: model.name,
+        description: model.description,
+        size_label: model.size_label,
+        quant: model.quant,
+        recommended: model.recommended,
+        installed: model.installed,
+        languages: model.languages,
+        download: None,
+    }
 }
 
 fn validate_model_id(value: Option<&Value>) -> HostResult<String> {
@@ -520,6 +580,17 @@ impl AidenRemoteSpeechServiceCore {
 
     pub async fn delete_model(&self, id_str: &str) -> HostResult<AidenRemoteSpeechStatus> {
         let id = validate_model_id(Some(&Value::String(id_str.to_owned())))?;
+        if !self.deps.list_models().iter().any(|m| m.id == id) {
+            return Err(service_err(ErrorCode::NotFound, "That speech model is unavailable.", 404, false));
+        }
+        if self.deps.local_model_download_states().await.iter().any(|s| s.id == id && s.status == "downloading") {
+            return Err(service_err(
+                ErrorCode::OperationStale,
+                "Cancel the model download before deleting it.",
+                409,
+                true,
+            ));
+        }
         self.lane
             .run(|| async {
                 self.deps.release_recognizer(id.clone()).await?;
@@ -589,7 +660,7 @@ impl AidenRemoteSpeechServiceCore {
                 )
                 .await?;
                 if !transcript.text.trim().is_empty() {
-                    self.deps.record_analytics("voice_used", "dictation", "local");
+                    self.deps.record_voice_used("dictation", "local");
                 }
                 Ok(transcript)
             })

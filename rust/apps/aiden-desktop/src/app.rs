@@ -1592,6 +1592,7 @@ impl App {
                 env.clock.clone(),
                 env.platform,
                 services.ui.clone(),
+                Arc::clone(&services.diagnostics),
             ),
             tts: crate::tts::DesktopTtsState::new(&paths.user_data, &services, &env),
             // NOTE Fix-H1-live: real LiveDesktop over production seams (lazy until Start/Choose).

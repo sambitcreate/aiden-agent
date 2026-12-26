@@ -153,6 +153,15 @@ pub fn report_connector_added(preset_id: Option<&str>, transport: &str, known_pr
     report_analytics_event("connector_added", Some(&props));
 }
 
+/// Speech was used: `mode` is `dictation`, `live` or `read_aloud`, `engine` `local` or `cloud`.
+/// Never what was said.
+pub fn report_voice_used(mode: &str, engine: &str) {
+    let mut props = Object::new();
+    props.insert("mode", mode.into());
+    props.insert("engine", engine.into());
+    report_analytics_event("voice_used", Some(&props));
+}
+
 /// A profile's own kind, as `analyticsWorkspaceKind` names it.
 pub fn analytics_workspace_kind(no_workspace: bool, managed_worktree: bool, scratch: bool) -> &'static str {
     if no_workspace {
