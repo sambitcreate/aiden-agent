@@ -612,7 +612,7 @@ pub(crate) struct Options {
     pub(crate) ask_for_microphone: Option<Arc<dyn Fn() -> BoxFuture<Result<bool, String>> + Send + Sync>>,
     pub(crate) get_microphone_status: Option<Arc<dyn Fn() -> BoxFuture<Result<String, String>> + Send + Sync>>,
     pub(crate) get_user_media:
-        Option<Arc<dyn Fn() -> BoxFuture<Result<Arc<dyn MicrophoneStreamPort>, String>> + Send + Sync>>,
+        Option<Arc<dyn Fn() -> BoxFuture<Result<Arc<dyn MicrophoneStreamPort>, AssistantLiveError>> + Send + Sync>>,
     pub(crate) create_capture_context: Option<Arc<dyn Fn() -> Arc<dyn CaptureContextPort> + Send + Sync>>,
     pub(crate) create_worklet: Option<Arc<dyn Fn(&Arc<dyn CaptureContextPort>) -> Arc<dyn WorkletPort> + Send + Sync>>,
     pub(crate) load_worklet:

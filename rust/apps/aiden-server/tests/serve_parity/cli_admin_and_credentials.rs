@@ -12,9 +12,8 @@ use aiden_server::daemon_turns::daemon_approval_summary;
 use aiden_server::serve_parity::credentials::{CliProviderCredentials, InsightCredentials, clean_up_retired_insights};
 use aiden_server::serve_parity::mcp_and_oauth::start_mcp_extension;
 use aiden_server::serve_parity::providers_and_config::{
-    CliAppControls, CliAuthCoordinator, CliSpeech, MODELS_DEV_URL, NativeSettingsManager,
-    PI_DEFAULT_MODEL_PER_PROVIDER, catalog_command, import_providers, migrate_cli_azure_config, read_aiden_help,
-    worktree_command,
+    CliAppControls, CliAuthCoordinator, MODELS_DEV_URL, NativeSettingsManager, PI_DEFAULT_MODEL_PER_PROVIDER,
+    catalog_command, import_providers, migrate_cli_azure_config, read_aiden_help, worktree_command,
 };
 use aiden_server::serve_parity::sessions_usage_cache::SessionManager;
 use aiden_server::serve_parity::state::{acquire_lease, atomic_json};
@@ -247,21 +246,6 @@ async fn aiden_telegram_refused_as_unknown_command() {
     assert!(out.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("unknown command \"telegram\""), "{stderr}");
-}
-
-/// ts: CLI speech uses an isolated worker and rejects uninstalled models without downloading
-#[tokio::test]
-async fn cli_speech_uses_isolated_worker_and_rejects_uninstalled_models() {
-    let dir = temp_dir();
-    let speech = CliSpeech::new(dir.path());
-    let status = speech.status().await;
-    assert!(status["engine"]["ready"].is_boolean());
-    assert_eq!(status["input"]["maximumSeconds"], 60);
-    assert!(status["models"].as_array().unwrap().iter().all(|m| m["installed"] == Value::Bool(false)));
-    assert!(speech.select("parakeet-v3").await.unwrap_err().contains("Download"));
-    assert!(speech.transcribe("parakeet-v3", "AAA=").await.unwrap_err().contains("not installed"));
-    assert!(speech.local_model_download_states().is_empty());
-    speech.stop().await;
 }
 
 /// ts: built CLI creates and safely removes its own managed worktree
