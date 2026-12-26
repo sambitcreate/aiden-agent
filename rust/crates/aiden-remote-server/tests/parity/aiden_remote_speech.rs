@@ -101,7 +101,7 @@ pub(crate) struct MockDeps {
     pub(crate) calls: AtomicUsize,
     pub(crate) released: AtomicBool,
     pub(crate) transcribe_result: Mutex<Result<String, String>>,
-    pub(crate) analytics: Mutex<Vec<(String, String, String)>>,
+    pub(crate) analytics: Mutex<Vec<(String, String)>>,
 }
 
 impl MockDeps {
@@ -169,8 +169,8 @@ impl AidenRemoteSpeechDependencies for MockDeps {
     fn record_usage(&self, _record: RemoteSpeechUsageRecord) -> BoxFut<'_, HostResult<()>> {
         Box::pin(async { Ok(()) })
     }
-    fn record_analytics(&self, event: &str, mode: &str, engine: &str) {
-        self.analytics.lock().unwrap().push((event.to_owned(), mode.to_owned(), engine.to_owned()));
+    fn record_voice_used(&self, mode: &str, engine: &str) {
+        self.analytics.lock().unwrap().push((mode.to_owned(), engine.to_owned()));
     }
 }
 
@@ -493,7 +493,7 @@ async fn a_phone_transcription_counts_once_as_local_dictation_a_failed_or_silent
 
     *deps.transcribe_result.lock().unwrap() = Ok("Hello".into());
     service.transcribe(&req).await.unwrap();
-    assert_eq!(*deps.analytics.lock().unwrap(), vec![("voice_used".into(), "dictation".into(), "local".into())]);
+    assert_eq!(*deps.analytics.lock().unwrap(), vec![("dictation".into(), "local".into())]);
 }
 
 /// Rust-only: `void downloadModel(id)`. The reply says the download started; it never waits for it.

@@ -70,6 +70,7 @@ aiden-schedule.workspace = true
 aiden-devices.workspace = true
 # `speech`: the Remote `/speech*` port over `aiden-voice` and `aiden-tts`.
 aiden-tts.workspace = true
+aiden-voice.workspace = true
 # `live_voice`: the Remote `/live*` port over `aiden-live`.
 aiden-live.workspace = true
 aiden-analytics.workspace = true
@@ -87,7 +88,6 @@ aiden-pi-ai.workspace = true
 # `aiden_remote_bot_allowed`: the real Bot allow list, as the TypeScript suite runs it.
 aiden-bot-runtime.workspace = true
 aiden-extensions.workspace = true
-aiden-voice.workspace = true
 aiden-testkit.workspace = true
 aiden-profile.workspace = true
 aiden-config.workspace = true

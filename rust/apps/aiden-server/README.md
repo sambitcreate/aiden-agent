@@ -80,6 +80,15 @@ These read and write `<agentDir>` in the formats of main's `packages/cli`:
   scheduled runs use it and renew it. They read the entry and the sign-in again before each call, so one
   that `aiden mcp` removes, switches off, changes or signs out takes no more calls, also in a turn that
   has begun.
+- `speech status|download <id>|select <id>|delete <id>|transcribe <pcm16-file> <model-id>` runs speech
+  recognition on this computer. A model is downloaded only when you ask for it here or on a paired phone,
+  from the fixed address and checked against the size and SHA-256 built into the app. Models are in
+  `voice-models/` and the choice is in `speech.json`; a stopped download goes on where it was. The file
+  holds at most 60 s of 16 kHz mono PCM16. Stop `serve` first. While it runs, a paired phone does the
+  same through `/speech`. The engine runs in a process of its own and is looked for in `resources/`
+  next to `aiden-server`: `sherpa-onnx-<platform>-<arch>/` and `speech/silero_vad.onnx`
+  (`SHERPA_ONNX_LIBRARY` names another library). Without it, `status` answers `"ready": false` and
+  `transcribe` fails; the reason is written to stderr, also by `serve`.
 - `search <words>` lists the sessions, imported ones too, whose title and first message have every
   word. `export <session.jsonl> [file]` writes the current branch as `.aiden-chat.json`.
   `import <file>` reads such a file, a Pi journal, or a chat journal of the desktop app, at most

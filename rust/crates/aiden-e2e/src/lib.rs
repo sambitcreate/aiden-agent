@@ -13,6 +13,8 @@
 
 #![forbid(unsafe_code)]
 
+mod live_audio;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::Duration;
@@ -31,6 +33,7 @@ pub use aiden_fake_provider::{
     LM_STUDIO_PROVIDER_ID, ScriptedCall, ToolScenario, ToolScenarioHandle, ToolScenarioState,
 };
 pub use aiden_rune_test::Node;
+pub use live_audio::FakeLiveAudio;
 
 /// `E2E_PROFILE_NAME`.
 pub const E2E_PROFILE_NAME: &str = "E2E Local User";
@@ -439,6 +442,8 @@ pub struct AppHarness {
     pub clock: Arc<FakeClock>,
     /// Links and folders the app asked to open.
     pub opener: Arc<RecordingOpener>,
+    /// The microphones and speakers Aiden Live finds; none until a test plugs some in.
+    pub live_audio: Arc<FakeLiveAudio>,
     profile: Arc<Profile>,
     options: Options,
     signal: Arc<Signal>,
@@ -562,6 +567,9 @@ impl AppHarness {
         app.create_images.open_router_redirect = open_router
             .as_ref()
             .map(|fake| OriginRedirect { from: "https://openrouter.ai".to_owned(), to: fake.origin() });
+        // Tests never list, open or follow this computer's microphones and speakers.
+        let live_audio = Arc::new(FakeLiveAudio::default());
+        app.live.set_audio_host(live_audio.clone());
         let qc_bridge = Arc::clone(&app.quick_chat_bridge);
         let mut h = if options.golden {
             let contract = aiden_rune_test::golden::contract::contract();
@@ -597,6 +605,7 @@ impl AppHarness {
             open_router,
             clock,
             opener,
+            live_audio,
             profile,
             options,
             signal,
