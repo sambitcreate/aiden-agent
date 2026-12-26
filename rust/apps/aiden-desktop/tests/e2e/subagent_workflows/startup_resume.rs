@@ -26,6 +26,19 @@ fn cut_off(profile: &Profile, now: i64, age_ms: i64, edit: impl FnOnce(&mut Valu
     });
 }
 
+/// The workflow's helper may write.
+fn may_change_files(workflow: &mut Value) {
+    let payload = &mut workflow["descriptor"]["sanitizedPayloadJson"];
+    let text = payload.as_str().unwrap().replace("\"role\":\"scout\"", "\"role\":\"implementer\"");
+    *payload = json!(text);
+}
+
+fn workspace_asks(profile: &Profile) {
+    edit_json(&profile.paths.user_data.join("config.json"), |config| {
+        config["workspaces"][0]["permission"] = json!("ask");
+    });
+}
+
 /// A workflow ran and Aiden was opened by a person, with the setting (on by default) as given.
 fn opened_by_a_person(auto_resume: bool) -> AppHarness {
     let mut app = run_blocked_pipeline().relaunch_with_env(vec![("AIDEN_E2E".to_owned(), "0".to_owned())]);
@@ -56,10 +69,14 @@ fn asked_to_resume(app: &AppHarness) -> bool {
 
 /// A new chat gets its whole reply, long after a startup resume would have asked the model.
 fn work_in_another_chat(app: &mut AppHarness) {
-    let reply = app.provider.enqueue_streamed_reply("Work in another chat").expect("reply");
+    work_on(app, "Work in another chat");
+}
+
+fn work_on(app: &mut AppHarness, prompt: &str) {
+    let reply = app.provider.enqueue_streamed_reply(prompt).expect("reply");
     reply.push("Another chat works.");
     reply.finish(false);
-    app.send_with_button("Work in another chat");
+    app.send_with_button(prompt);
     app.wait_until("the other chat's reply", |a| a.has_text_containing("Another chat works."));
 }
 
@@ -128,11 +145,21 @@ fn a_workflow_of_a_deleted_chat_never_goes_on() {
     app.wait_until("the chat's workflow is deleted with it", |_| workflows().as_array().is_none_or(Vec::is_empty));
 
     let now = aiden_core::Clock::now_ms(&*app.clock);
-    let mut app = app.relaunch_with(|profile| {
-        edit_json(&runs, |database| database["workflows"] = left_behind);
-        cut_off(profile, now, HOUR_MS, |_| {});
-    });
+    let put_back = |profile: &Profile, edit: fn(&mut Value)| {
+        edit_json(&runs, |database| database["workflows"] = left_behind.clone());
+        cut_off(profile, now, HOUR_MS, edit);
+    };
+    let mut app = app.relaunch_with(|profile| put_back(profile, |_| {}));
     work_in_another_chat(&mut app);
+    assert!(!asked_to_resume(&app));
+
+    // Nor does one that would first wait for approval ask for it.
+    let mut app = app.relaunch_with(|profile| {
+        put_back(profile, may_change_files);
+        workspace_asks(profile);
+    });
+    work_on(&mut app, "Work in one more chat");
+    assert!(app.state().subagents_ui.paused_workflows.is_empty(), "nothing waits for approval");
     assert!(!asked_to_resume(&app));
     assert!(app.state().services.chats.get_meta(&chat_id).unwrap().is_none(), "the chat stays deleted");
 }
@@ -155,14 +182,8 @@ fn a_workflow_that_may_change_files_waits_for_approval() {
     let app = opened_by_a_person(true);
     let now = aiden_core::Clock::now_ms(&*app.clock);
     let mut app = app.relaunch_with(|profile| {
-        cut_off(profile, now, HOUR_MS, |workflow| {
-            let payload = &mut workflow["descriptor"]["sanitizedPayloadJson"];
-            let text = payload.as_str().unwrap().replace("\"role\":\"scout\"", "\"role\":\"implementer\"");
-            *payload = json!(text);
-        });
-        edit_json(&profile.paths.user_data.join("config.json"), |config| {
-            config["workspaces"][0]["permission"] = json!("ask");
-        });
+        cut_off(profile, now, HOUR_MS, may_change_files);
+        workspace_asks(profile);
     });
     app.wait_until("the chat waits for approval", |a| {
         a.state().sidebar.chats.iter().any(|chat| chat.state == ChatRowState::NeedsApproval)
