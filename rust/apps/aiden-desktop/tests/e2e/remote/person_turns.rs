@@ -281,8 +281,9 @@ fn a_stop_ends_a_reply_that_waits_for_a_helper() {
     let (status, stopped) =
         post(port, &format!("/streams/{stream}/cancel"), &credential, "turn-stop-key-wait000001", &json!({}));
     assert!((200..300).contains(&status), "cancel: {status} {stopped:?}");
-    // The wait itself would last 30 seconds.
-    assert!(app.try_wait_until(10_000, &|a| !is_running(a, &chat_id)), "the Stop ends the wait");
+    // The wait itself would last 30 seconds. The harness counts frames, which take longer than the
+    // five milliseconds it reckons for each, so the limit stays far below that.
+    assert!(app.try_wait_until(2_000, &|a| !is_running(a, &chat_id)), "the Stop ends the wait");
     let helper = app.state().open_chat_subagent_views().into_iter().find(|view| view.run_id == run_id);
     assert!(helper.expect("the helper").state.is_active(), "the helper goes on");
 }
