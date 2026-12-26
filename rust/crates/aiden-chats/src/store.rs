@@ -56,6 +56,7 @@ use crate::images::{ChatImageStore, ImageStoreError};
 use crate::message_fields::{insert_stored_message_fields, node_base64_decode, safe_stored_attachments};
 use crate::summary_revision::{chat_summary_revision, is_chat_summary_revision, new_chat_summary_revision};
 
+mod app_panels;
 mod file_stamp;
 mod index_coalescer;
 mod shared_reads;

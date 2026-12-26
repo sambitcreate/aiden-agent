@@ -114,6 +114,11 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 /// The desktop with one workspace, onboarded, Remote Access on (loopback only) and a phone paired
 /// through a real pairing window. Returns `(port, credential, device id)`.
 fn launch_and_pair(accepts_progress: bool) -> (AppHarness, u32, String, String) {
+    launch_and_pair_with(accepts_progress, Value::Null)
+}
+
+/// [`launch_and_pair`] with `settings` saved before the phone pairs.
+fn launch_and_pair_with(accepts_progress: bool, settings: Value) -> (AppHarness, u32, String, String) {
     let mut app = AppHarness::launch(
         Options::default()
             .with_workspace("Aiden E2E workspace")
@@ -121,6 +126,11 @@ fn launch_and_pair(accepts_progress: bool) -> (AppHarness, u32, String, String) 
             .with_env("AIDEN_REMOTE_LOOPBACK_ONLY", "1"),
     );
     app.finish_lm_studio_onboarding();
+    if !settings.is_null() {
+        app.h.update(move |state, _| {
+            aiden_feature_settings::SettingsHost::save_settings(state, &settings).expect("the settings are saved");
+        });
+    }
     let mut port = 0u32;
     let mut secret = String::new();
     app.h.update(|state, _| {
@@ -768,4 +778,62 @@ fn a_phone_created_workspace_reaches_the_desktop_sidebar() {
             .is_some_and(|workspaces| workspaces.iter().any(|workspace| text(workspace, "id") == workspace_id)),
         "the phone lists the workspace it made: {listed:?}"
     );
+}
+
+/// rust-only: a card a phone's turn shows is part of its saved reply (`appPanels`, `llm-client.ts:7528`
+/// at main), so the phone reads it, changes the setting on it, and the window shows it too
+#[test]
+fn a_phone_gets_the_settings_card_its_turn_showed_and_changes_the_setting_on_it() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let (mut app, port, credential, _device) =
+        launch_and_pair_with(true, json!({ "appControlPolicy": "safe", "remoteAppControlsEnabled": true }));
+    let chat_id = create_chat(port, &credential);
+    let call = |name: &str, args: Value| ScriptedCall {
+        name: name.to_owned(),
+        arguments: args.as_object().cloned().expect("arguments"),
+    };
+    let prompt = "Show me the skill settings";
+    app.provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: prompt.to_owned(),
+            calls: vec![call("aiden_show_controls", json!({ "topic": "skills" }))],
+            final_text: "Here they are.".to_owned(),
+        })
+        .expect("enqueue the scenario");
+    let turns = format!("/chats/{chat_id}/turns");
+    let (status, start) = post(port, &turns, &credential, "turn-start-key-0000011", &json!({ "text": prompt }));
+    assert_eq!(status, 202, "turn start: {start:?}");
+    let events = stream_until_end(port, text(&start, "streamId"), &credential);
+    assert!(events.contains("\"type\":\"done\""), "{events}");
+
+    let (status, chat) = get(port, &format!("/chats/{chat_id}"), &credential);
+    assert_eq!(status, 200, "{chat:?}");
+    let messages = chat.get("messages").and_then(Value::as_array).expect("messages");
+    let cards: Vec<&Value> =
+        messages.iter().filter_map(|message| message.get("appPanels")?.as_array()).flatten().collect();
+    assert_eq!(cards.len(), 1, "{messages:?}");
+    assert_eq!(text(cards[0], "topic"), "skills");
+
+    let card = format!("/chats/{chat_id}/controls/{}", text(cards[0], "id"));
+    let enabled = |snapshot: &Value| {
+        let rows = snapshot.get("rows").and_then(Value::as_array).expect("rows");
+        rows.iter().find(|row| text(row, "id") == "skills.enabled").cloned().expect("the skills row")
+    };
+    let (status, shown) = get(port, &card, &credential);
+    assert_eq!(status, 200, "{shown:?}");
+    let row = enabled(&shown);
+    assert_eq!(row.get("value"), Some(&Value::Bool(true)));
+    let off = json!({
+        "control": "skills.enabled",
+        "value": false,
+        "expectedRevision": text(&row, "revision"),
+        "operationId": "phone-skills-off",
+    });
+    let (status, receipt) = post(port, &card, &credential, "controls-key-00000001", &off);
+    assert_eq!(status, 200, "{receipt:?}");
+    assert_eq!(text(&receipt, "status"), "applied");
+    assert_eq!(enabled(&get(port, &card, &credential).1).get("value"), Some(&Value::Bool(false)));
+
+    app.h.update(move |s, tx| aiden_shell::host::SidebarHost::open_chat(s, &chat_id, tx));
+    app.wait_until("the card in the window", |app| app.role("region", "skills controls").is_some());
 }

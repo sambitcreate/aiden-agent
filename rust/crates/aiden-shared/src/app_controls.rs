@@ -10,7 +10,8 @@ pub const APP_CONTROL_TOPICS: [&str; 6] =
 /// or a topic it does not know, so the later ones stay off the Remote surface.
 pub const REMOTE_APP_CONTROL_TOPICS: [&str; 4] = ["appearance", "memory", "web-search", "skills"];
 
-const MAX_PANELS: usize = 4;
+/// A reply shows at most this many cards.
+pub const MAX_APP_CONTROL_PANELS: usize = 4;
 const MAX_FALLBACK_CHARS: usize = 500;
 
 fn is_id(value: &str) -> bool {
@@ -51,7 +52,7 @@ fn parse_panel(entry: &Value) -> Option<Value> {
 /// The cards of a reply: `(card, known)`, or `None` when a card is malformed (the whole list is
 /// refused, as `parseAppControlPanels` does) or there is none.
 fn panels(value: Option<&Value>) -> Option<Vec<(Value, bool)>> {
-    let entries = value?.as_array().filter(|entries| (1..=MAX_PANELS).contains(&entries.len()))?;
+    let entries = value?.as_array().filter(|entries| (1..=MAX_APP_CONTROL_PANELS).contains(&entries.len()))?;
     let mut ids = std::collections::HashSet::new();
     entries
         .iter()

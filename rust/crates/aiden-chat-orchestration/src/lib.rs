@@ -69,6 +69,7 @@ pub mod service;
 pub mod title;
 pub mod turn_compaction;
 pub mod turn_prompt_cache;
+pub mod turn_tool_context;
 pub mod unattended_turn;
 pub mod usage;
 

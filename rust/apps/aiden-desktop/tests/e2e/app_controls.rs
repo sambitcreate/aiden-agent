@@ -427,3 +427,57 @@ fn a_change_that_needs_a_click_shows_its_card_in_one_call() {
     assert!(app.role("region", "appearance controls").is_some(), "the card is there without a second call");
     assert!(!app.state().applied.dark(), "nothing changed yet");
 }
+
+/// rust-only: every call puts its own card in its own reply, for the workspace the chat is in at that
+/// time (`aiden-app-tools.ts` `present` at main), and a card of the workspace the chat left changes nothing
+#[test]
+fn a_card_asked_for_again_after_the_chat_moved_changes_only_the_new_workspace() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    mutate_settings(&mut app, |s| {
+        s.insert("appControlPolicy", Value::from("safe"));
+    });
+    let show = |topic: &str| call("aiden_show_controls", json!({ "topic": topic }));
+    let state = call("aiden_get_state", json!({ "topic": "memory" }));
+    let answers = play(&mut app, "Show my memory settings.", vec![state, show("memory")], "The first card.");
+    // Main tells the agent what it runs on (`llm-client.ts:4256`).
+    let runs_on =
+        format!("\\\"providerId\\\":\\\"{LM_STUDIO_PROVIDER_ID}\\\",\\\"modelId\\\":\\\"{}", aiden_e2e::E2E_MODEL_ID);
+    assert!(answers[0].contains(&runs_on), "{answers:?}");
+
+    let chat_id = app.state().open_chat_id().expect("the open chat").to_owned();
+    let mut other = String::new();
+    app.h.update(|s, _| {
+        other = aiden_desktop::workspaces::create(s, "Another workspace", None).expect("another workspace");
+        s.move_empty_chat_to_workspace(&chat_id, &other).expect("the chat moves");
+    });
+    app.pump();
+    assert!(app.role("region", "memory controls").is_some(), "the card stays where it was shown");
+    assert!(app.all("switch").iter().all(|node| !node.name().unwrap_or_default().starts_with("Workspace memory")));
+    assert!(app.has_text_containing("These settings are for “Aiden E2E workspace”"));
+
+    play(&mut app, "Show them again.", vec![show("memory")], "The second card.");
+    let cards = app.all("region").into_iter().filter(|node| node.name() == Some("memory controls")).count();
+    assert_eq!(cards, 2);
+    let memory_of = |app: &AppHarness, id: &str| {
+        let local = app.state().services.stores.local.load().expect("the workspaces");
+        let listed = local.get("workspaces").and_then(Value::as_array).cloned().expect("a list");
+        let found = listed.iter().find(|workspace| workspace.get("id").and_then(Value::as_str) == Some(id));
+        found.expect("the workspace").get("memoryEnabled").and_then(Value::as_bool)
+    };
+    let before = memory_of(&app, E2E_WORKSPACE_ID);
+    let workspace_memory: Vec<String> = app
+        .all("switch")
+        .iter()
+        .filter_map(|node| node.name().filter(|name| name.starts_with("Workspace memory")).map(str::to_owned))
+        .collect();
+    assert_eq!(workspace_memory.len(), 1, "{workspace_memory:?}");
+    let on = app.has_state("switch", &workspace_memory[0], "checked");
+    app.click_role("switch", &workspace_memory[0]);
+    app.pump();
+    if app.button("Apply change").is_some() {
+        app.click_button("Apply change");
+    }
+    app.wait_until("the change is saved", |app| memory_of(app, &other) == Some(!on));
+    assert_eq!(memory_of(&app, E2E_WORKSPACE_ID), before, "the first workspace keeps its setting");
+}

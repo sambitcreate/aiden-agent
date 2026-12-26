@@ -2268,14 +2268,14 @@ impl App {
         self.turns.approval_since.remove(chat_id);
         let failure = aiden_shared::provider_failure::parse_provider_failure_v1(end.provider_failure.as_ref());
         let visuals = reply_visuals::TurnVisuals::take(&self.services.extensions, &live.chat_id);
-        let app_proposals = self.take_shown_proposals(&live.chat_id);
+        let cards = self.take_reply_cards(&live.chat_id);
         let stream_id = live.stream_id.clone();
         let service = self.services.background.as_ref().map(|background| background.service.clone());
         let mut saved_message_id: Option<String> = None;
         let mut save_failed = false;
         let mut settlement: Option<aiden_chats::ChatTurnSettlement> = None;
         let mut persisted: Option<Object> = None;
-        if aiden_chat_orchestration::reply::should_save_reply(end) || !visuals.is_empty() || app_proposals.is_some() {
+        if aiden_chat_orchestration::reply::should_save_reply(end) || !visuals.is_empty() || !cards.is_empty() {
             let previous_summary_revision = self
                 .services
                 .chats
@@ -2291,9 +2291,7 @@ impl App {
                 self.now() as f64,
             );
             visuals.attach(&mut message, end.public_tool_call_ids.as_ref());
-            if let (Some(refs), Some(object)) = (app_proposals, message.as_object_mut()) {
-                object.insert("appProposals", refs);
-            }
+            cards.attach(&mut message);
             match self.services.chats.append_message(&live.chat_id, &message, AppendMeta::default()) {
                 Ok(persisted_chat) => {
                     // `turnLease.commit(persisted.messageId)`: the persisted assistant is marked

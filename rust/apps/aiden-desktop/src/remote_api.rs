@@ -140,6 +140,8 @@ pub struct DesktopRemoteDeps {
     pub extensions: Arc<RemoteTurnExtensions>,
     /// The window's turn extensions: a phone's run presents its images and visuals through them.
     pub window_extensions: Arc<crate::turns::extensions::DesktopExtensions>,
+    /// The settings and proposal cards a phone's turn shows, saved with its reply like the window's.
+    pub shown_cards: crate::app_controls::ShownCards,
     /// `displayImageArtifactStore`.
     pub display_image_artifacts: Arc<aiden_chats::display_image_store::DisplayImageArtifactStore>,
     /// `hostRunRegistry`: a phone's run is journaled like the window's (`origin: "remote"`), so
@@ -314,7 +316,8 @@ impl DesktopRemoteMirror {
     fn save_reply(&self, stream_id: &str, route: &Route, end: &mut GenerationEnd) -> Result<(), String> {
         let service = self.service.get();
         let visuals = TurnVisuals::take(&self.deps.window_extensions, &route.chat_id);
-        if !aiden_chat_orchestration::reply::should_save_reply(end) && visuals.is_empty() {
+        let cards = self.deps.shown_cards.take(&route.chat_id);
+        if !aiden_chat_orchestration::reply::should_save_reply(end) && visuals.is_empty() && cards.is_empty() {
             if let Some(service) = &service {
                 service.rollback_visible_turn(stream_id, false);
             }
@@ -328,6 +331,7 @@ impl DesktopRemoteMirror {
             self.deps.clock.now_ms() as f64,
         );
         visuals.attach(&mut message, end.public_tool_call_ids.as_ref());
+        cards.attach(&mut message);
         let chat = match self.deps.chats.append_message(
             &route.chat_id,
             &message,

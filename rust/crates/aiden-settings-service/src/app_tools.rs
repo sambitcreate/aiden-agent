@@ -151,6 +151,22 @@ pub struct AppControlPanel {
     pub fallback: String,
 }
 
+impl AppControlPanel {
+    /// The card as the reply's `appPanels` keeps it.
+    #[must_use]
+    pub fn to_value(&self) -> Value {
+        let mut out = Object::new();
+        out.insert("version", 1.into());
+        out.insert("id", self.id.as_str().into());
+        out.insert("topic", self.topic.as_str().into());
+        if let Some(workspace) = &self.workspace_id {
+            out.insert("workspaceId", workspace.as_str().into());
+        }
+        out.insert("fallback", self.fallback.as_str().into());
+        Value::Object(out)
+    }
+}
+
 /// The chat a call came from.
 pub trait AppToolChat {
     /// Puts `panel` into the reply.

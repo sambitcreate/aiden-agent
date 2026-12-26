@@ -1,12 +1,11 @@
 //! App-control tools (`aiden_help`, `aiden_get_state`, `aiden_show_controls`, `aiden_set_preference`,
-//! `aiden_open`) and inert in-chat settings cards (`tests/e2e/app-controls.spec.ts`).
+//! `aiden_open`) and the settings cards of a reply (`tests/e2e/app-controls.spec.ts`).
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
@@ -15,6 +14,7 @@ use aiden_core::{Clock, Platform};
 use aiden_feature_design_mode::panels::tweaks_panel::whole_hex;
 use aiden_fs::{DataStore, DataStoreOptions};
 use aiden_json::{Object, Value, json};
+use aiden_protocol::ChatMessage;
 use aiden_settings_service::app_controls::{AppControlOperation, turns_a_capability_on};
 use aiden_settings_service::app_controls_service::{
     AppControlContext, AppControlHost, AppControlReceipt, AppControlRow, AppControlSnapshot, AppControlState,
@@ -22,6 +22,7 @@ use aiden_settings_service::app_controls_service::{
     new_chat_model_choices, operations_to_value, parse_operations,
 };
 use aiden_settings_service::app_tools::{AidenAppTools, AppToolChat, AppToolTurn, aiden_app_tool_declarations};
+use aiden_shared::app_controls::parse_app_control_panels;
 use aiden_theme::generated::RADII;
 use aiden_tools::seam::{ExecutionMode, ReplayPolicy, ToolError, ToolResult, ToolSpec};
 use aiden_ui::components::button::{Button, Size, Variant};
@@ -34,23 +35,59 @@ use rune::{El, Key, TextEdit, col, el, row, text};
 use crate::app::{App, AppEvent, UiEvent, UiSender};
 use crate::hosts::kit;
 
+mod old_cards;
+mod shown;
+
+pub use old_cards::move_old_cards;
+pub use shown::{ReplyCards, ShownCards};
+
 pub use aiden_settings_service::app_tools::AIDEN_APP_TOOL_NAMES;
 
 pub fn is_app_control_tool(name: &str) -> bool {
     AIDEN_APP_TOOL_NAMES.contains(&name)
 }
 
+/// A card of the open chat's saved replies.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AppControlPanel {
-    pub id: String,
-    pub topic: String,
-    pub workspace_id: Option<String>,
+struct Card {
+    chat_id: String,
+    id: String,
+    topic: String,
+    /// The workspace the chat belonged to when the card was shown.
+    workspace_id: Option<String>,
+    /// What the card says when its settings cannot be read.
+    fallback: String,
 }
+
+impl Card {
+    /// The cards `message` shows in `chat_id`.
+    fn of(chat_id: &str, message: &ChatMessage) -> Vec<Self> {
+        let panels = parse_app_control_panels(message.extra.get("appPanels")).unwrap_or_default();
+        let card = |panel: &Value| {
+            let text = |key: &str| panel.get(key).and_then(Value::as_str).map(str::to_owned);
+            Some(Self {
+                chat_id: chat_id.to_owned(),
+                id: text("id")?,
+                topic: text("topic")?,
+                workspace_id: text("workspaceId"),
+                fallback: text("fallback")?,
+            })
+        };
+        panels.iter().filter_map(card).collect()
+    }
+
+    fn key(&self) -> CardKey {
+        (self.chat_id.clone(), self.id.clone())
+    }
+}
+
+/// A chat and one of its cards.
+type CardKey = (String, String);
 
 /// A change a card asked for.
 #[derive(Clone, Debug)]
-pub struct CardChange {
-    panel: AppControlPanel,
+struct CardChange {
+    card: Card,
     label: String,
     scope: String,
     /// `AppControlOperation`.
@@ -61,43 +98,29 @@ pub struct CardChange {
 pub struct AppControlsUi {
     /// The service behind the cards and the agent's tools, opened when first needed.
     service: OnceCell<Arc<DesktopAppControls>>,
-    /// Chat id -> panels shown in that chat (loaded from `<userData>/app-control-panels.json`).
-    pub panels_by_chat: HashMap<String, Vec<AppControlPanel>>,
-    /// Per-panel status text (`"Saved."`).
-    pub status_by_panel: HashMap<String, String>,
+    /// Per-card status text (`"Saved."`).
+    status: HashMap<CardKey, String>,
     /// The card and row whose choices are open.
-    pub open_select: Option<(String, String)>,
+    open_select: Option<(CardKey, String)>,
     /// The color being typed on a card.
-    pub color_draft: ColorDraft,
+    color_draft: ColorDraft,
     /// A change waiting for "Apply change".
-    pub confirmation: Option<CardChange>,
-    pub confirmation_dialog: DialogState,
-    /// Changes that were not confirmed, by panel ("Check change").
-    retry: HashMap<String, CardChange>,
+    confirmation: Option<CardChange>,
+    confirmation_dialog: DialogState,
+    /// Changes that were not confirmed ("Check change").
+    retry: HashMap<CardKey, CardChange>,
     /// Raised when a card should read its settings again.
     pub generation: u64,
-    snapshots: RefCell<HashMap<String, ReadSnapshot>>,
+    snapshots: RefCell<HashMap<CardKey, ReadSnapshot>>,
     /// The App Proposal cards beside them.
     pub proposals: crate::app_proposals::AppProposalsUi,
 }
 
-/// The [`AppControlsUi::generation`] a card read its settings at, and what it read.
-type ReadSnapshot = (u64, Result<AppControlSnapshot, String>);
+/// The [`AppControlsUi::generation`] a card read its settings at and the workspace its chat was in,
+/// and what it read.
+type ReadSnapshot = ((u64, Option<String>), Result<AppControlSnapshot, String>);
 
-impl AppControlsUi {
-    /// The panels saved under `user_data`, with nothing open or waiting.
-    pub fn with_saved_panels(user_data: &std::path::Path) -> Self {
-        Self { panels_by_chat: load_panels(user_data), ..Self::default() }
-    }
-
-    /// Adds a card a tool showed, one per topic.
-    pub fn show(&mut self, chat_id: String, panel: AppControlPanel) {
-        let panels = self.panels_by_chat.entry(chat_id).or_default();
-        if !panels.iter().any(|shown| shown.topic == panel.topic) {
-            panels.push(panel);
-        }
-    }
-}
+const GONE: &str = "This control panel is unavailable.";
 
 /// `appControlRevision(state, control)` over the runtime projection of a settings document
 /// (the shared `aiden_settings_service::app_controls` implementation the settings lease checks).
@@ -114,70 +137,8 @@ pub fn app_control_revision(settings_doc: &Value, control: &str, workspace_id: O
     aiden_settings_service::app_controls::app_control_revision(&state, workspace.as_ref(), control)
 }
 
-fn panels_file(user_data: &Path) -> PathBuf {
-    user_data.join("app-control-panels.json")
-}
-
-pub fn load_panels(user_data: &Path) -> HashMap<String, Vec<AppControlPanel>> {
-    let Ok(raw) = std::fs::read_to_string(panels_file(user_data)) else {
-        return HashMap::new();
-    };
-    let Ok(val) = aiden_json::parse(&raw) else {
-        return HashMap::new();
-    };
-    let Some(obj) = val.as_object() else {
-        return HashMap::new();
-    };
-    let mut out = HashMap::new();
-    for (chat_id, list) in obj {
-        let Some(arr) = list.as_array() else { continue };
-        let panels: Vec<AppControlPanel> = arr
-            .iter()
-            .filter_map(|item| {
-                Some(AppControlPanel {
-                    id: item.get("id")?.as_str()?.to_owned(),
-                    topic: item.get("topic")?.as_str()?.to_owned(),
-                    workspace_id: item.get("workspaceId").and_then(Value::as_str).map(str::to_owned),
-                })
-            })
-            .collect();
-        if !panels.is_empty() {
-            out.insert(chat_id.clone(), panels);
-        }
-    }
-    out
-}
-
-pub fn persist_panel(user_data: &Path, chat_id: &str, panel: &AppControlPanel) {
-    let mut all = load_panels(user_data);
-    let entry = all.entry(chat_id.to_owned()).or_default();
-    if !entry.iter().any(|p| p.topic == panel.topic) {
-        entry.push(panel.clone());
-    }
-    let mut root = Object::new();
-    for (cid, panels) in all {
-        let arr: Vec<Value> = panels
-            .into_iter()
-            .map(|p| {
-                let mut o = Object::new();
-                o.insert("id", Value::from(p.id));
-                o.insert("topic", Value::from(p.topic));
-                if let Some(ws) = p.workspace_id {
-                    o.insert("workspaceId", Value::from(ws));
-                }
-                Value::Object(o)
-            })
-            .collect();
-        root.insert(cid, Value::Array(arr));
-    }
-    let text = aiden_json::to_string_pretty(&Value::Object(root));
-    drop(std::fs::write(panels_file(user_data), format!("{text}\n")));
-}
-
 /// `app-control-operations.json`: every change written down before it runs.
 const OPERATIONS_FILE: &str = "app-control-operations.json";
-/// A reply shows at most this many cards.
-const MAX_PANELS_PER_REPLY: usize = 4;
 
 /// What [`AppControlsService`] reads and writes through in the app (`app-controls-main.ts`).
 pub struct DesktopAppControlHost {
@@ -284,13 +245,6 @@ impl AppControlHost for DesktopAppControlHost {
         operation: &AppControlOperation,
         context: &AppControlContext<'_>,
     ) -> Result<Option<CommitNote>, String> {
-        if operation.control == "webSearch.enabled" {
-            aiden_web::search::rollout::assert_web_search_rollout_mutation_allowed(
-                aiden_web::search::rollout::WebSearchRolloutMutation::SetEnabled,
-                None,
-                self.rollout,
-            )?;
-        }
         if operation.control == "memory.workspace" {
             self.commit_workspace_memory(operation, context)?;
         } else {
@@ -333,6 +287,7 @@ impl AppControlHost for DesktopAppControlHost {
         self.phones.app_controls_changed();
     }
 
+    // What is refused here is not written down, so it leaves no change that may or may not have run.
     // Settings → Appearance saves its whole edited look shortly after each change, so a change made
     // now would be overwritten by that save.
     fn admit(&self, operation: &AppControlOperation) -> Result<(), String> {
@@ -341,6 +296,13 @@ impl AppControlHost for DesktopAppControlHost {
                 "Settings → Appearance has changes that are still being saved. Try again in a moment, or change it there."
                     .to_owned(),
             );
+        }
+        if operation.control == "webSearch.enabled" {
+            aiden_web::search::rollout::assert_web_search_rollout_mutation_allowed(
+                aiden_web::search::rollout::WebSearchRolloutMutation::SetEnabled,
+                None,
+                self.rollout,
+            )?;
         }
         Ok(())
     }
@@ -355,7 +317,8 @@ pub struct DesktopAppControls {
     pub(crate) service: AppControlsService<DesktopAppControlHost>,
     ids: Arc<dyn aiden_core::IdSource>,
     target: String,
-    user_data: PathBuf,
+    /// The cards each chat's running turn has shown.
+    shown: shown::ShownPanels,
 }
 
 impl std::fmt::Debug for DesktopAppControls {
@@ -407,7 +370,7 @@ impl DesktopAppControls {
             service: AppControlsService::new(host),
             ids: Arc::clone(&app.env.ids),
             target: aiden_shared::bots::computer_noun::this_computer_label(Some(platform)),
-            user_data: app.paths.user_data.clone(),
+            shown: shown::ShownPanels::default(),
         }
     }
 }
@@ -419,6 +382,9 @@ pub struct AppToolTurnContext {
     /// Someone at this computer's own window asked; a paired device did otherwise.
     pub on_this_computer: bool,
     pub workspace_permission: Option<String>,
+    /// The ids of the provider and model the turn runs on; `None` when the tools only describe a prompt
+    /// and no turn runs.
+    pub model: Option<(String, String)>,
     /// The turn's other tools, as `aiden_get_state` reports them.
     pub available_tools: Vec<String>,
 }
@@ -428,7 +394,7 @@ struct TurnChat {
     controls: Arc<DesktopAppControls>,
     turn: AppToolTurnContext,
     ui: UiSender,
-    shown: AtomicUsize,
+    shown: shown::TurnPanels,
 }
 
 /// One call, which can be stopped.
@@ -439,15 +405,7 @@ struct CallChat<'a> {
 
 impl AppToolChat for CallChat<'_> {
     fn present(&self, panel: aiden_settings_service::app_tools::AppControlPanel) -> Result<(), String> {
-        if self.chat.shown.fetch_add(1, Ordering::Relaxed) >= MAX_PANELS_PER_REPLY {
-            return Err("This response already has four settings panels.".to_owned());
-        }
-        let panel = AppControlPanel { id: panel.id, topic: panel.topic, workspace_id: panel.workspace_id };
-        persist_panel(&self.chat.controls.user_data, &self.chat.turn.chat_id, &panel);
-        self.chat
-            .ui
-            .send(UiEvent::App(AppEvent::AppControlPanelShown { chat_id: self.chat.turn.chat_id.clone(), panel }));
-        Ok(())
+        self.chat.shown.show(panel.to_value())
     }
 
     fn open(&self, destination: &str) -> Result<Value, String> {
@@ -475,6 +433,10 @@ impl AppToolChat for CallChat<'_> {
         if let Some(permission) = &turn.workspace_permission {
             runtime.insert("workspacePermission", permission.as_str().into());
         }
+        if let Some((provider, model)) = &turn.model {
+            runtime.insert("providerId", provider.as_str().into());
+            runtime.insert("modelId", model.as_str().into());
+        }
         let tools: Vec<Value> = turn.available_tools.iter().map(|name| Value::from(name.as_str())).collect();
         runtime.insert("availableTools", Value::from(tools));
         Some(Value::Object(runtime))
@@ -487,7 +449,9 @@ pub fn build_app_control_tools(
     turn: AppToolTurnContext,
     ui: UiSender,
 ) -> Vec<Arc<ToolSpec>> {
-    let chat = Arc::new(TurnChat { controls: Arc::clone(controls), turn, ui, shown: AtomicUsize::new(0) });
+    let shown =
+        if turn.model.is_some() { controls.shown.begin_turn(&turn.chat_id) } else { shown::TurnPanels::default() };
+    let chat = Arc::new(TurnChat { controls: Arc::clone(controls), turn, ui, shown });
     aiden_app_tool_declarations()
         .into_iter()
         .map(|declaration| {
@@ -567,29 +531,72 @@ impl App {
         Arc::clone(self.app_controls.service.get_or_init(|| Arc::new(DesktopAppControls::open(self))))
     }
 
-    fn card_snapshot(&self, panel: &AppControlPanel) -> Result<AppControlSnapshot, String> {
-        let generation = self.app_controls.generation;
-        if let Some((read_at, snapshot)) = self.app_controls.snapshots.borrow().get(&panel.id)
-            && *read_at == generation
+    /// The window shows `chat` now: what was open on another chat's cards closes with it.
+    pub(crate) fn cards_follow_chat(&mut self, chat: Option<String>) {
+        if self.app_controls.confirmation.as_ref().is_some_and(|change| Some(&change.card.chat_id) != chat.as_ref()) {
+            drop(self.close_card_confirmation());
+        }
+        self.app_controls.open_select.take_if(|((shown, _), _)| Some(&*shown) != chat.as_ref());
+        self.app_controls.proposals.follow_chat(chat);
+    }
+
+    /// The chat was deleted, and its cards with it.
+    pub(crate) fn forget_chat_cards(&mut self, chat_id: &str) {
+        if self.app_controls.confirmation.as_ref().is_some_and(|change| change.card.chat_id == chat_id) {
+            drop(self.close_card_confirmation());
+        }
+        let ui = &mut self.app_controls;
+        ui.open_select.take_if(|((shown, _), _)| shown == chat_id);
+        ui.status.retain(|(chat, _), _| chat != chat_id);
+        ui.retry.retain(|(chat, _), _| chat != chat_id);
+        ui.snapshots.get_mut().retain(|(chat, _), _| chat != chat_id);
+        ui.proposals.forget_chat(chat_id);
+        drop(self.shown_cards().take(chat_id));
+    }
+
+    /// The workspace the card's chat is in now, as the sidebar lists it.
+    fn listed_workspace(&self, card: &Card) -> Option<&str> {
+        let chat = self.sidebar.chats.iter().find(|chat| chat.id == card.chat_id && !chat.draft)?;
+        Some(&chat.workspace_id)
+    }
+
+    /// What a card without settings says. A chat that moved leaves its cards with the workspace they
+    /// were shown for.
+    fn unavailable_card(&self, card: &Card) -> String {
+        let left = card.workspace_id.as_deref().filter(|id| self.listed_workspace(card).is_some_and(|now| now != *id));
+        match left.and_then(|id| self.workspaces.iter().find(|workspace| workspace.id == id)) {
+            Some(workspace) => format!(
+                "These settings are for “{}”, which this chat has left. Ask Aiden to show them again.",
+                workspace.name
+            ),
+            None => "Current settings are unavailable. Refresh when the computer is connected.".to_owned(),
+        }
+    }
+
+    fn card_snapshot(&self, card: &Card) -> Result<AppControlSnapshot, String> {
+        let read_at = (self.app_controls.generation, self.listed_workspace(card).map(str::to_owned));
+        if let Some((known, snapshot)) = self.app_controls.snapshots.borrow().get(&card.key())
+            && *known == read_at
         {
             return snapshot.clone();
         }
         let controls = self.app_controls_service();
-        let snapshot = controls.service.snapshot(&panel.topic, &card_context(&controls, panel));
-        self.app_controls.snapshots.borrow_mut().insert(panel.id.clone(), (generation, snapshot.clone()));
+        let snapshot = card_chat_unchanged(&self.services.chats, card)
+            .and_then(|()| controls.service.snapshot(&card.topic, &card_context(&controls, card)));
+        self.app_controls.snapshots.borrow_mut().insert(card.key(), (read_at, snapshot.clone()));
         snapshot
     }
 
     /// `change`: a click on a card. Turning a capability on, and everything under Ask, asks first; a
     /// look can be changed back, so it does not.
-    fn change_card_control(&mut self, panel: &AppControlPanel, control: &str, value: Value) {
-        let Ok(snapshot) = self.card_snapshot(panel) else { return };
+    fn change_card_control(&mut self, card: &Card, control: &str, value: Value) {
+        let Ok(snapshot) = self.card_snapshot(card) else { return };
         let Some(row) = snapshot.rows.iter().find(|row| row.id == control) else { return };
         if row.value == value || row.disabled_reason.is_some() {
             return;
         }
         let change = CardChange {
-            panel: panel.clone(),
+            card: card.clone(),
             label: row.label.to_owned(),
             scope: row.scope.clone(),
             operation: json!({
@@ -608,27 +615,46 @@ impl App {
         }
     }
 
+    /// Runs a click's change if the open chat still shows its card and has the card's workspace
+    /// (`handlers/app-controls.ts`).
+    fn run_card_change(&self, change: &CardChange) -> Result<AppControlReceipt, String> {
+        let card = &change.card;
+        let shown = self.transcript.chat_id == card.chat_id
+            && self.transcript.messages.iter().any(|message| Card::of(&card.chat_id, message).contains(card));
+        if !shown {
+            return Err(GONE.to_owned());
+        }
+        let chats = &self.services.chats;
+        card_chat_unchanged(chats, card)?;
+        let controls = self.app_controls_service();
+        let pending = self.settings_ui.appearance.pending_save.is_some();
+        controls.service.host().appearance_pending.store(pending, Ordering::Relaxed);
+        let context = card_context(&controls, card);
+        let offered = controls.service.snapshot(&card.topic, &context)?;
+        let offered: Vec<&str> = offered.rows.iter().map(|row| row.id).collect();
+        let authorize = || {
+            card_chat_unchanged(chats, card)
+                .map_err(|_| "This panel's chat target changed. Ask for fresh controls.".to_owned())
+        };
+        let context = AppControlContext { allowed_controls: Some(&offered), authorize: Some(&authorize), ..context };
+        controls.service.apply(&change.operation, &context)
+    }
+
     /// `apply`: the same operation may be checked again; it never runs twice.
     fn apply_card_change(&mut self, change: CardChange) {
-        let controls = self.app_controls_service();
-        controls
-            .service
-            .host()
-            .appearance_pending
-            .store(self.settings_ui.appearance.pending_save.is_some(), Ordering::Relaxed);
-        let panel_id = change.panel.id.clone();
-        let result = controls.service.apply(&change.operation, &card_context(&controls, &change.panel));
+        let key = change.card.key();
+        let result = self.run_card_change(&change);
         if result.as_ref().is_ok_and(|receipt| receipt.status == ReceiptStatus::Applied) {
             let field = |key: &str| change.operation.get(key).cloned().unwrap_or(Value::Null);
             self.apply_app_control_change(field("control").as_str().unwrap_or_default(), &field("value"));
         }
         let (message, settled) = card_message(result);
         if settled {
-            self.app_controls.retry.remove(&panel_id);
+            self.app_controls.retry.remove(&key);
         } else {
-            self.app_controls.retry.insert(panel_id.clone(), change);
+            self.app_controls.retry.insert(key.clone(), change);
         }
-        self.app_controls.status_by_panel.insert(panel_id, message);
+        self.app_controls.status.insert(key, message);
         self.app_controls.generation += 1;
         self.sync();
     }
@@ -639,11 +665,22 @@ impl App {
     }
 }
 
-/// A click on `panel`.
-fn card_context<'a>(controls: &'a DesktopAppControls, panel: &'a AppControlPanel) -> AppControlContext<'a> {
+/// The card's chat is there, is no Bot's, and is still in the workspace the card was shown for.
+fn card_chat_unchanged(chats: &aiden_chats::ChatStore, card: &Card) -> Result<(), String> {
+    let chat = chats.get_meta(&card.chat_id).map_err(|error| error.to_string())?;
+    let text = |key: &str| chat.as_ref()?.get(key)?.as_str().map(str::to_owned);
+    if chat.is_some() && text("botId").is_none() && text("workspaceId") == card.workspace_id {
+        Ok(())
+    } else {
+        Err(GONE.to_owned())
+    }
+}
+
+/// A click on `card`.
+fn card_context<'a>(controls: &'a DesktopAppControls, card: &'a Card) -> AppControlContext<'a> {
     AppControlContext {
         actor: "desktop",
-        workspace_id: panel.workspace_id.as_deref(),
+        workspace_id: card.workspace_id.as_deref(),
         target: &controls.target,
         human_gesture: true,
         allowed_controls: None,
@@ -885,8 +922,9 @@ pub fn app_controls_view<S: 'static>(
 }
 
 /// `AppControlsPanel`: one card.
-fn app_control_card(s: &App, panel: &AppControlPanel, p: &Pal, t: &Type) -> El {
+fn app_control_card(s: &App, panel: &Card, p: &Pal, t: &Type) -> El {
     let snapshot = s.card_snapshot(panel).ok();
+    let this = panel.key();
     let key = format!("app-control-card-{}", panel.id);
     let title = snapshot.as_ref().map_or("Aiden settings", |snapshot| snapshot.title);
     let target = snapshot.as_ref().map_or("Current settings", |snapshot| &snapshot.target);
@@ -903,6 +941,7 @@ fn app_control_card(s: &App, panel: &AppControlPanel, p: &Pal, t: &Type) -> El {
         .role("region")
         .label(format!("{} controls", panel.topic))
         .w_full()
+        .my(8.0)
         .radius(RADII.card)
         .fill(p.well)
         .px(16.0)
@@ -911,7 +950,7 @@ fn app_control_card(s: &App, panel: &AppControlPanel, p: &Pal, t: &Type) -> El {
         .child(heading);
     let failed = snapshot.is_none();
     if let Some(snapshot) = &snapshot {
-        let (changed, toggled) = (panel.clone(), panel.id.clone());
+        let (changed, toggled) = (panel.clone(), this.clone());
         let handlers = AppControlsHandlers {
             change: Rc::new(move |s: &mut App, control: &str, value| {
                 s.app_controls.open_select = None;
@@ -923,25 +962,23 @@ fn app_control_card(s: &App, panel: &AppControlPanel, p: &Pal, t: &Type) -> El {
             }),
             color_draft: |s: &mut App| &mut s.app_controls.color_draft,
         };
-        let open = s.app_controls.open_select.as_ref().filter(|(id, _)| *id == panel.id);
+        let open = s.app_controls.open_select.as_ref().filter(|(card, _)| *card == this);
         let open = open.map(|(_, control)| control.as_str());
         card = card.child(app_controls_view(&key, snapshot, open, &s.app_controls.color_draft, &handlers, p, t));
     } else {
-        card = card.child(el().py(12.0).child(
-            text("Ask Aiden about these settings or use the app's Settings page.").font(t.small).color(p.text2),
-        ));
+        card = card.child(el().py(12.0).child(text(panel.fallback.clone()).font(t.small).color(p.text2).wrap()));
     }
-    let status = match s.app_controls.status_by_panel.get(&panel.id) {
-        Some(status) => status.as_str(),
-        None if failed => "Current settings are unavailable. Refresh when the computer is connected.",
-        None => "",
+    let status = match s.app_controls.status.get(&this) {
+        Some(status) => status.clone(),
+        None if failed => s.unavailable_card(panel),
+        None => String::new(),
     };
     let mut foot = row()
         .w_full()
         .items_center()
         .gap(8.0)
-        .child(text(status.to_owned()).role("status").font(t.mini).color(p.text2).grow(1.0).min_w(0.0));
-    if let Some(change) = s.app_controls.retry.get(&panel.id).cloned() {
+        .child(text(status).role("status").font(t.mini).color(p.text2).wrap().grow(1.0).min_w(0.0));
+    if let Some(change) = s.app_controls.retry.get(&this).cloned() {
         foot = foot.child(
             Button::<App>::new(format!("{key}-check"), "Check change")
                 .variant(Variant::Muted)
@@ -960,40 +997,26 @@ fn app_control_card(s: &App, panel: &AppControlPanel, p: &Pal, t: &Type) -> El {
     card.child(foot)
 }
 
-/// Below the chat's header.
-const CARDS_TOP: f32 = 64.0;
-/// Between the cards and the window's edge.
-const CARDS_MARGIN: f32 = 24.0;
+/// The settings cards a saved reply of the open chat shows (`message.appPanels`).
+pub fn message_cards(s: &App, message: &ChatMessage) -> Vec<El> {
+    // Another computer's settings are not this one's.
+    if !message.extra.contains_key("appPanels") || crate::remote_chat::active(s) {
+        return Vec::new();
+    }
+    let (p, t, _) = kit(s);
+    Card::of(&s.transcript.chat_id, message).iter().map(|card| app_control_card(s, card, &p, &t)).collect()
+}
 
-/// Renders the settings cards of the open chat, and the question a card asks over the window.
+/// The question a card asks over the window.
 pub fn app_controls_overlays(s: &App) -> Vec<El> {
     if let Some(controls) = s.app_controls.service.get() {
         // The agent's tools run off the window's thread and need to know (`admit`).
         let pending = s.settings_ui.appearance.pending_save.is_some();
         controls.service.host().appearance_pending.store(pending, Ordering::Relaxed);
     }
-    if !matches!(s.route(), aiden_shell_core::route::Route::Home | aiden_shell_core::route::Route::Chat { .. }) {
-        return Vec::new();
-    }
-    let chat_id = s.composer_chat_id();
-    let panels = s.app_controls.panels_by_chat.get(&chat_id).map(Vec::as_slice).unwrap_or_default();
-    let (p, t, m) = kit(s);
-    if panels.is_empty() {
-        return Vec::new();
-    }
-    let mut cards = col()
-        .key("app-controls-cards")
-        .w_full()
-        .max_h((s.viewport().1 - CARDS_TOP - CARDS_MARGIN).max(0.0))
-        .scroll(rune::ScrollSpec::default())
-        .gap(8.0);
-    for panel in panels {
-        cards = cards.child(app_control_card(s, panel, &p, &t));
-    }
-    let mut overlays =
-        vec![col().pin(None, Some(CARDS_TOP), Some(CARDS_MARGIN), None).w(360.0).paint_order(45).child(cards)];
-
+    let mut overlays = Vec::new();
     if let Some(change) = &s.app_controls.confirmation {
+        let (p, t, m) = kit(s);
         let title = format!("Change {}?", change.label);
         let description = format!("This changes {}. Existing permissions and setup still apply.", change.scope);
         let footer = row()
@@ -1040,7 +1063,12 @@ pub fn app_controls_overlays(s: &App) -> Vec<El> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppControlContext, AppControlState, Object, Value, json};
+    use aiden_chats::{AppendMeta, NewChat};
+    use tempfile::TempDir;
+
+    use super::{AppControlContext, AppControlState, Card, CardChange, DialogState, Object, Value, json};
+    use crate::app::App;
+    use crate::app_proposals::tests::test_app;
     use aiden_settings_service::app_controls_service::authorize_operation;
 
     /// What the agent hears when it asks for `control` under the settings in `document`.
@@ -1101,5 +1129,111 @@ mod tests {
         } });
         assert_eq!(agent_operation_gate(&custom, "appearance.theme", &json!("moss")), Ok(()));
         assert_eq!(agent_operation_gate(&custom, "appearance.pointerCursors", &json!(true)), Ok(()));
+    }
+
+    /// Opens a chat whose reply shows the settings of `topic`.
+    fn open_chat_with_card(s: &mut App, topic: &str) -> (String, Card) {
+        let chat = s.services.chats.create(NewChat { workspace_id: Some("default".into()), ..Default::default() });
+        let chat_id = chat.unwrap().get("id").and_then(Value::as_str).unwrap().to_owned();
+        let panel =
+            json!({ "version": 1, "id": "panel", "topic": topic, "workspaceId": "default", "fallback": "Settings" });
+        let reply = json!({ "role": "assistant", "content": "", "appPanels": [panel] });
+        s.services.chats.append_message(&chat_id, &reply, AppendMeta::default()).unwrap();
+        s.reload_chats();
+        s.transcript.chat_id.clone_from(&chat_id);
+        s.reload_transcript();
+        let card = Card::of(&chat_id, s.transcript.messages.last().unwrap()).remove(0);
+        (chat_id, card)
+    }
+
+    fn status(s: &App, card: &Card) -> String {
+        s.app_controls.status.get(&card.key()).cloned().unwrap_or_default()
+    }
+
+    fn operations(s: &App) -> String {
+        std::fs::read_to_string(s.paths.user_data.join(super::OPERATIONS_FILE)).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_click_counts_only_while_the_chat_shows_the_card_in_its_workspace() {
+        let temp = TempDir::new().unwrap();
+        let mut s = test_app(&temp);
+        let (chat_id, card) = open_chat_with_card(&mut s, "skills");
+        s.change_card_control(&card, "skills.enabled", false.into());
+        assert_eq!(status(&s, &card), "Saved. Applies to subsequent agent work.");
+
+        // A change that was waiting while the reply went away, or while the chat moved.
+        let row = s.card_snapshot(&card).unwrap().rows.remove(0);
+        let change = |operation: &str| CardChange {
+            card: card.clone(),
+            label: String::new(),
+            scope: String::new(),
+            operation: json!({
+                "control": "skills.enabled", "value": true, "expectedRevision": row.revision.as_str(),
+                "operationId": operation,
+            }),
+        };
+        let messages = std::mem::take(&mut s.transcript.messages);
+        assert_eq!(s.run_card_change(&change("one")).unwrap_err(), super::GONE);
+        s.transcript.messages = messages;
+        s.services.chats.move_to_workspace(&chat_id, "elsewhere").unwrap();
+        assert_eq!(s.run_card_change(&change("two")).unwrap_err(), super::GONE);
+        s.reload_chats();
+        assert_eq!(s.card_snapshot(&card).map(|_| ()).unwrap_err(), super::GONE, "the card asks again after a move");
+    }
+
+    #[test]
+    fn a_color_the_theme_refuses_is_not_written_down() {
+        let temp = TempDir::new().unwrap();
+        let mut s = test_app(&temp);
+        let (_, card) = open_chat_with_card(&mut s, "appearance-details");
+        let rows = s.card_snapshot(&card).unwrap().rows;
+        let background = rows.iter().find(|row| row.id == "appearance.light.background").expect("the background");
+        let background = background.value.clone();
+        s.change_card_control(&card, "appearance.light.foreground", background);
+        assert!(status(&s, &card).to_lowercase().contains("contrast"), "{}", status(&s, &card));
+        assert!(!operations(&s).contains("foreground"), "{}", operations(&s));
+    }
+
+    #[test]
+    fn a_deleted_chat_takes_everything_of_its_cards_with_it() {
+        let temp = TempDir::new().unwrap();
+        let mut s = test_app(&temp);
+        let (chat_id, card) = open_chat_with_card(&mut s, "skills");
+        s.change_card_control(&card, "skills.enabled", false.into());
+        let row = s.card_snapshot(&card).unwrap().rows.remove(0);
+        let change =
+            CardChange { card: card.clone(), label: row.label.to_owned(), scope: row.scope, operation: json!({}) };
+        s.app_controls.retry.insert(card.key(), change.clone());
+        s.app_controls.open_select = Some((card.key(), "skills.enabled".to_owned()));
+        s.app_controls.confirmation = Some(change);
+        s.app_controls.confirmation_dialog = DialogState::new();
+        s.app_controls.confirmation_dialog.open(&mut s.shell.layers, None);
+        s.app_controls_service().shown.begin_turn(&chat_id).show(json!({ "id": "late" })).unwrap();
+
+        // What a paired phone's delete runs too.
+        s.after_chat_removed(&chat_id, None);
+        let ui = &s.app_controls;
+        assert!(ui.status.is_empty() && ui.retry.is_empty() && ui.snapshots.borrow().is_empty());
+        assert!(ui.open_select.is_none() && ui.confirmation.is_none() && ui.confirmation_dialog.layer().is_none());
+        assert!(s.shown_cards().take(&chat_id).is_empty());
+    }
+
+    #[test]
+    fn a_reply_has_room_for_four_cards_and_the_next_turn_starts_with_none() {
+        let temp = TempDir::new().unwrap();
+        let s = test_app(&temp);
+        let controls = s.app_controls_service();
+        let turn = controls.shown.begin_turn("chat");
+        for card in 0..4 {
+            turn.show(json!({ "id": card })).unwrap();
+        }
+        assert_eq!(turn.show(json!({ "id": 4 })).unwrap_err(), "This response already has four settings panels.");
+        controls.shown.begin_turn("chat").show(json!({ "id": "next" })).unwrap();
+        // An abandoned turn's late call reaches nobody.
+        drop(turn);
+        let mut reply = json!({ "role": "assistant" });
+        s.shown_cards().take("chat").attach(&mut reply);
+        assert_eq!(reply.get("appPanels"), Some(&json!([{ "id": "next" }])));
     }
 }

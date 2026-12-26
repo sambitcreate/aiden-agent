@@ -792,6 +792,7 @@ impl WorkspaceTools {
                 let turn = crate::app_controls::AppToolTurnContext {
                     chat_id: chat_id.to_owned(),
                     workspace_id: app_workspace.clone(),
+                    model: turn.and_then(|turn| turn.model).map(|(id, model)| (id.to_owned(), model.to_owned())),
                     on_this_computer: window_attends(chat_id, turn),
                     workspace_permission: Some(app_access.clone()),
                     available_tools: specs.iter().map(|spec| spec.name.clone()).collect(),
@@ -2400,12 +2401,12 @@ mod tests {
 
         // No live turn, an unattended owner, or no durable turn id: recall only.
         assert_eq!(names(&catalog.tools("c1")), vec!["recall_memory"]);
-        let unattended = TurnToolContext { turn_id: Some("turn-1"), owner: &remote, supports_images: None };
+        let no_turn = TurnToolContext { turn_id: None, owner: &window, supports_images: None, model: None };
+        let unattended = TurnToolContext { turn_id: Some("turn-1"), owner: &remote, ..no_turn };
         assert_eq!(names(&catalog.tools_for_turn("c1", &unattended)), vec!["recall_memory"]);
-        let no_turn = TurnToolContext { turn_id: None, owner: &window, supports_images: None };
         assert_eq!(names(&catalog.tools_for_turn("c1", &no_turn)), vec!["recall_memory"]);
 
-        let attended = TurnToolContext { turn_id: Some("turn-1"), owner: &window, supports_images: None };
+        let attended = TurnToolContext { turn_id: Some("turn-1"), owner: &window, supports_images: None, model: None };
         let tools = catalog.tools_for_turn("c1", &attended);
         assert_eq!(names(&tools), vec!["recall_memory", "remember_fact", "forget_fact"]);
         let remember = tools.iter().find(|tool| tool.name() == "remember_fact").unwrap();

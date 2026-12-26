@@ -498,6 +498,19 @@ fn appearance_controls_apply_freely_here_unknown_models_are_refused_and_phones_s
     assert_eq!(ids("models"), Vec::<&str>::new());
 }
 
+/// rust-only: main writes the change down first, so a color the theme refuses stays an unknown outcome
+/// for good and counts against the history's limit (`app-controls-core.ts:577-630`).
+#[test]
+fn a_color_nobody_could_read_is_refused_and_leaves_no_operation_behind() {
+    let service = service(custom_light_state());
+    let white = change(&service, "appearance.light.foreground", "#ffffff", "white-on-white");
+    for _ in 0..2 {
+        assert!(refusal(&service, &white, &USER).to_lowercase().contains("contrast"));
+    }
+    assert_eq!(service.host().commits.get(), 0);
+    assert_eq!(*service.host().durable.borrow(), None, "nothing to check again, and nothing kept");
+}
+
 /// `parseAppControlOperation` (`app-controls.ts:330`): the value comes back as it is saved.
 #[test]
 fn a_value_is_checked_and_comes_back_as_it_is_saved() {

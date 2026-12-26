@@ -174,6 +174,15 @@ pub(crate) fn apply_appearance_control(
     Ok(())
 }
 
+/// Whether [`apply_appearance_control`] would take this change to the look in `settings`.
+pub(crate) fn check_appearance_control(
+    settings: &aiden_json::Object,
+    control: &str,
+    value: &aiden_json::Value,
+) -> Result<(), String> {
+    apply_appearance_control(&mut settings.clone(), control, value)
+}
+
 #[cfg(test)]
 mod tests {
     use aiden_json::{Object, json};
