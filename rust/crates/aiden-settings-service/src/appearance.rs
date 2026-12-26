@@ -174,8 +174,12 @@ pub(crate) fn apply_appearance_control(
     Ok(())
 }
 
-/// Whether [`apply_appearance_control`] would take this change to the look in `settings`.
-pub(crate) fn check_appearance_control(
+/// Whether the look in `settings` can take this `appearance.*` change: the theme refuses, among others,
+/// a color that nobody could read on its background.
+///
+/// # Errors
+/// Why it cannot.
+pub fn check_appearance_control(
     settings: &aiden_json::Object,
     control: &str,
     value: &aiden_json::Value,

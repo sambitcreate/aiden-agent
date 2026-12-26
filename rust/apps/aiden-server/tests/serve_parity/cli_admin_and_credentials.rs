@@ -431,7 +431,7 @@ async fn app_controls_read_back_web_search_and_refuse_old_revisions_and_reused_o
     let shown = controls.snapshot("web-search").await.unwrap();
     assert_eq!(
         (&shown["title"], &shown["target"], &shown["policy"]),
-        (&json!("Web search"), &json!("This server"), &json!("safe"))
+        (&json!("Web Search"), &json!("This server"), &json!("safe"))
     );
     let before = cli_row(&shown, "webSearch.enabled");
     assert_eq!(before["value"], true);
@@ -508,6 +508,7 @@ async fn app_controls_follow_the_policy_and_mend_a_search_file_with_enabled_alon
     assert!(refused.contains("not authorized"), "{refused}");
 
     fs::write(&settings, json!({ "appControlPolicy": "ask" }).to_string()).unwrap();
+    let row = cli_row(&controls.snapshot("web-search").await.unwrap(), "webSearch.enabled");
     assert_eq!(controls.apply(&cli_change(&row, true, "on")).await.unwrap()["status"], "applied");
     let mended = read_json(&search);
     assert_eq!((&mended["version"], &mended["enabled"]), (&json!(2), &json!(true)));

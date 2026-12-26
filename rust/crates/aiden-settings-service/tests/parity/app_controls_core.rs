@@ -18,6 +18,7 @@ use aiden_settings_service::app_tools::{
     AIDEN_APP_TOOL_NAMES, AidenAppTools, AppControlPanel, AppToolChat, AppToolTurn, aiden_app_tool_declarations,
     aiden_app_tool_unavailable_reason,
 };
+use aiden_settings_service::appearance::check_appearance_control;
 use pretty_assertions::assert_eq;
 
 #[derive(Default)]
@@ -28,6 +29,8 @@ struct Host {
     commits: Cell<u32>,
     crash: Cell<bool>,
     busy: Cell<bool>,
+    /// Checks a look before it is written down, as the app does.
+    checks_looks: Cell<bool>,
 }
 
 impl AppControlHost for Host {
@@ -65,7 +68,11 @@ impl AppControlHost for Host {
         Ok(())
     }
     fn changed(&self) {}
-    fn admit(&self, _operation: &AppControlOperation) -> Result<(), String> {
+    fn admit(&self, operation: &AppControlOperation) -> Result<(), String> {
+        if self.checks_looks.get() {
+            let settings = &self.state.borrow().settings;
+            check_appearance_control(settings, &operation.control, &operation.value)?;
+        }
         if self.busy.get() { Err("Appearance is still saving".to_owned()) } else { Ok(()) }
     }
     fn now(&self) -> i64 {
@@ -503,6 +510,7 @@ fn appearance_controls_apply_freely_here_unknown_models_are_refused_and_phones_s
 #[test]
 fn a_color_nobody_could_read_is_refused_and_leaves_no_operation_behind() {
     let service = service(custom_light_state());
+    service.host().checks_looks.set(true);
     let white = change(&service, "appearance.light.foreground", "#ffffff", "white-on-white");
     for _ in 0..2 {
         assert!(refusal(&service, &white, &USER).to_lowercase().contains("contrast"));

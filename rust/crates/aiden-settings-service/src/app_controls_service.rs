@@ -544,8 +544,8 @@ pub trait AppControlHost {
     fn save_operations(&self, operations: &[StoredAppOperation]) -> Result<(), String>;
     /// Cards that are open should read again.
     fn changed(&self);
-    /// Refuses a change that cannot take effect cleanly right now, before it is written down, so the
-    /// same one can be tried again.
+    /// Refuses a change that cannot take effect cleanly right now, or that `commit` would refuse
+    /// anyway, before it is written down: a change `commit` refuses counts as an unknown outcome for good.
     ///
     /// # Errors
     /// Why not now.
@@ -642,11 +642,6 @@ impl<H: AppControlHost> AppControlsService<H> {
             return Err("Settings changed. Refresh this control before trying again.".to_owned());
         }
         self.host.admit(&operation)?;
-        // A look the theme refuses (text nobody could read) is refused here, not in `commit`: once it
-        // is written down, a refused change counts as an unknown outcome for good.
-        if operation.control.starts_with("appearance.") {
-            crate::appearance::check_appearance_control(&state.settings, &operation.control, &operation.value)?;
-        }
         context.require_current()?;
         if operations.len() >= MAX_OPERATIONS {
             return Err("Control operation history is full. Completed operations expire after 30 days.".to_owned());

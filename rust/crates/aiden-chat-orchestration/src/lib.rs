@@ -67,9 +67,9 @@ pub mod run_approval;
 pub mod scheduled_checks;
 pub mod service;
 pub mod title;
+pub mod tool_context;
 pub mod turn_compaction;
 pub mod turn_prompt_cache;
-pub mod turn_tool_context;
 pub mod unattended_turn;
 pub mod usage;
 

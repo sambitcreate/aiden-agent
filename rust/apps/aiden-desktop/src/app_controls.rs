@@ -22,6 +22,7 @@ use aiden_settings_service::app_controls_service::{
     new_chat_model_choices, operations_to_value, parse_operations,
 };
 use aiden_settings_service::app_tools::{AidenAppTools, AppToolChat, AppToolTurn, aiden_app_tool_declarations};
+use aiden_settings_service::appearance::check_appearance_control;
 use aiden_shared::app_controls::parse_app_control_panels;
 use aiden_theme::generated::RADII;
 use aiden_tools::seam::{ExecutionMode, ReplayPolicy, ToolError, ToolResult, ToolSpec};
@@ -291,11 +292,14 @@ impl AppControlHost for DesktopAppControlHost {
     // Settings → Appearance saves its whole edited look shortly after each change, so a change made
     // now would be overwritten by that save.
     fn admit(&self, operation: &AppControlOperation) -> Result<(), String> {
-        if operation.control.starts_with("appearance.") && self.appearance_pending.load(Ordering::Relaxed) {
-            return Err(
-                "Settings → Appearance has changes that are still being saved. Try again in a moment, or change it there."
-                    .to_owned(),
-            );
+        if operation.control.starts_with("appearance.") {
+            if self.appearance_pending.load(Ordering::Relaxed) {
+                return Err(
+                    "Settings → Appearance has changes that are still being saved. Try again in a moment, or change it there."
+                        .to_owned(),
+                );
+            }
+            check_appearance_control(&self.settings()?, &operation.control, &operation.value)?;
         }
         if operation.control == "webSearch.enabled" {
             aiden_web::search::rollout::assert_web_search_rollout_mutation_allowed(

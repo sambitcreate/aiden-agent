@@ -171,7 +171,7 @@ pub trait ToolCatalog: Send + Sync {
     }
 }
 
-pub use crate::turn_tool_context::TurnToolContext;
+pub use crate::tool_context::TurnToolContext;
 
 /// An Assistant-mode turn, as its prompt states it.
 pub struct AssistantModeTurn<'a> {
