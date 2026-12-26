@@ -765,7 +765,7 @@ type AskMicrophoneFn = Arc<dyn Fn() -> BoxFuture<Result<bool, String>> + Send + 
 /// Reads microphone permission status.
 type MicrophoneStatusFn = Arc<dyn Fn() -> BoxFuture<Result<String, String>> + Send + Sync>;
 /// Opens the microphone.
-type UserMediaFn = Arc<dyn Fn() -> BoxFuture<Result<Arc<dyn MicrophoneStreamPort>, String>> + Send + Sync>;
+type UserMediaFn = Arc<dyn Fn() -> BoxFuture<Result<Arc<dyn MicrophoneStreamPort>, AssistantLiveError>> + Send + Sync>;
 /// Creates the capture context.
 type CaptureContextFactory = Arc<dyn Fn() -> Arc<dyn CaptureContextPort> + Send + Sync>;
 /// Creates the worklet.
@@ -2822,7 +2822,7 @@ impl AssistantLiveController {
             return Err(AssistantLiveError::Message("Microphone permission denied".to_owned()));
         }
         self.update(|state| state.microphone_permission = AssistantLiveMicrophonePermission::Granted);
-        let stream = (self.inner.deps.get_user_media)().await.map_err(AssistantLiveError::Message)?;
+        let stream = (self.inner.deps.get_user_media)().await?;
         if !is_current() {
             for track in stream.tracks() {
                 track.stop();

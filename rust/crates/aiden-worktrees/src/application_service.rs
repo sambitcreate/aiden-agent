@@ -1216,11 +1216,12 @@ impl<D: WorkspaceWorktreeDependencies> WorkspaceWorktreeApplicationService<D> {
             Some(lifecycle)
         } else {
             if unknown_ignored {
-                return Err(
+                // Git's own code for it, so a phone hears a plain refusal instead of an unknown outcome.
+                return Err(WorktreeServiceError::with_code(
+                    "dirty_worktree",
                     "This managed worktree contains ignored files Aiden did not provision. Remove them or confirm a \
-                     force deletion."
-                        .into(),
-                );
+                     force deletion.",
+                ));
             }
             if needs_snapshot {
                 let snapshot =

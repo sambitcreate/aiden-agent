@@ -34,9 +34,7 @@ use aiden_remote_host::workspace_files::{
     WorkspaceFileDocument, WorkspaceFileIndex, WorkspaceFileKind, list_workspace_files, read_workspace_file,
 };
 use aiden_remote_server::server::{BindMode, DRAIN_TIMEOUT};
-use aiden_remote_server::speech::{AIDEN_REMOTE_MAX_PCM16_BYTES, validate_aiden_remote_pcm16_base64};
 use aiden_web::search::registry::normalize_web_search_settings;
-use base64::Engine as _;
 use tokio_util::sync::CancellationToken;
 
 use crate::daemon_turns::{
@@ -54,15 +52,12 @@ use crate::serve_hosts::{
     CLI_APPS_TOKEN_STDERR_WARNING, CliAppConnection, cli_apps_command_via_socket, cli_daemon_control_socket_path,
     render_app_connection,
 };
-use crate::serve_lifetime::{
-    SERVE_LOG, acquire_lease, atomic_json, bots_args_for_daemon, read_json, remote_daemon_command,
-};
+use crate::serve_lifetime::{SERVE_LOG, atomic_json, bots_args_for_daemon, read_json, remote_daemon_command};
 use crate::serve_parity::credentials::CliProviderCredentials;
 use crate::serve_parity::mcp_and_oauth::{mcp_command_with_warnings, migrate_aiden_mcp_config_once};
 use crate::serve_parity::providers_and_config::worktrees::cli_git_service;
 use crate::serve_parity::providers_and_config::{
-    CliAppControls, CliSpeech, catalog_command, import_providers, migrate_cli_azure_config, read_aiden_help,
-    worktree_command,
+    CliAppControls, catalog_command, import_providers, migrate_cli_azure_config, read_aiden_help, worktree_command,
 };
 use crate::serve_parity::sessions_usage_cache::{export_session_file, import_session, search_sessions};
 use crate::serve_startup::{
@@ -70,6 +65,7 @@ use crate::serve_startup::{
     render_pairing_terminal, schedule_admin_command, serve_command, workspace_admin_command,
 };
 use crate::service::{ServiceCommandOptions, service_command, system_host_with_env};
+use crate::speech::{SpeechParts, speech_command};
 
 const USAGE: &str = "usage: aiden-server <serve|pair|status|revoke <device-id>> [--profile-dir <dir>] [--port <n>]";
 
@@ -846,7 +842,7 @@ fn run_web_search_command(agent_dir: &Path, cwd: &Path, rest: &[String]) -> Resu
     }
 }
 
-fn read_regular_file_capped(path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn read_regular_file_capped(path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u8>, String> {
     let mut open_opts = OpenOptions::new();
     open_opts.read(true);
     #[cfg(unix)]
@@ -867,34 +863,6 @@ fn read_regular_file_capped(path: &Path, max_bytes: usize, label: &str) -> Resul
         return Err(format!("{label} exceeds the maximum allowed size ({max_bytes} bytes)."));
     }
     Ok(buf)
-}
-
-async fn run_speech_command(agent_dir: &Path, cwd: &Path, rest: &[String]) -> Result<serde_json::Value, String> {
-    const SPEECH_USAGE: &str =
-        "Usage: speech status|download <id>|select <id>|delete <id>|transcribe <pcm16-file> <model-id>";
-    let mut lease = acquire_lease(&agent_dir.join("serve"), false, None)?;
-    let speech = CliSpeech::new(agent_dir);
-    let outcome = async {
-        let action = rest.first().map_or("status", String::as_str);
-        match action {
-            "status" if rest.len() <= 1 => Ok(speech.status().await),
-            "download" if rest.len() == 2 => speech.download(&rest[1]).await,
-            "select" if rest.len() == 2 => speech.select(&rest[1]).await,
-            "delete" if rest.len() == 2 => speech.delete(&rest[1]).await,
-            "transcribe" if rest.len() == 3 => {
-                let full = if Path::new(&rest[1]).is_absolute() { PathBuf::from(&rest[1]) } else { cwd.join(&rest[1]) };
-                let bytes = read_regular_file_capped(&full, AIDEN_REMOTE_MAX_PCM16_BYTES, "Audio recording")?;
-                let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-                validate_aiden_remote_pcm16_base64(&encoded).map_err(|e| e.to_string())?;
-                speech.transcribe(&rest[2], &encoded).await
-            }
-            _ => Err(SPEECH_USAGE.to_owned()),
-        }
-    }
-    .await;
-    speech.stop().await;
-    lease.release();
-    outcome
 }
 
 fn project_workspace_file_index(index: WorkspaceFileIndex) -> serde_json::Value {
@@ -1118,7 +1086,9 @@ async fn dispatch_v06(agent_dir: &Path, cwd: &Path, argv: &[String], env: &EnvSn
             Ok(0)
         }
         "speech" => {
-            let val = run_speech_command(agent_dir, cwd, rest).await?;
+            let val =
+                speech_command(agent_dir, cwd, rest, SpeechParts::of_this_build(), Arc::new(|text| eprint!("{text}")))
+                    .await?;
             write_pretty_serde(&val)?;
             Ok(0)
         }

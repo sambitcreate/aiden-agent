@@ -1,7 +1,7 @@
 //! Where the native speech files live: the transcribe.cpp library (`transcribeCppPackage`,
 //! `TRANSCRIBE_LIBRARY`) and the bundled Silero VAD model (`vadModelPath`).
 //!
-//! A packaged app carries them in its resources folder (`Contents/Resources` on macOS, the
+//! A packaged program carries them in its resources folder (`Contents/Resources` in a macOS app, the
 //! `resources` folder next to the executable elsewhere): `<package name>/<library>` and
 //! `speech/silero_vad.onnx`, the same relative paths the Electron app unpacks. A development
 //! build uses the repository's `node_modules` and `resources` copies, as the TS dev app does.
@@ -36,11 +36,13 @@ pub fn host_package() -> Option<TranscribeCppPackage> {
     transcribe_cpp_package(platform, arch)
 }
 
-/// The resources folder of a packaged app whose executable is `exe`.
+/// The resources folder of a packaged program whose executable is `exe`: an app bundle's
+/// `Contents/Resources`, else the `resources` folder next to the executable (the headless server
+/// has no bundle on macOS either).
 #[must_use]
 pub fn packaged_resources(exe: &Path) -> Option<PathBuf> {
     let dir = exe.parent()?;
-    if cfg!(target_os = "macos") { Some(dir.parent()?.join("Resources")) } else { Some(dir.join("resources")) }
+    if dir.ends_with("Contents/MacOS") { Some(dir.parent()?.join("Resources")) } else { Some(dir.join("resources")) }
 }
 
 /// The candidate locations of `package` in order: an explicit override (`TRANSCRIBE_LIBRARY`),
@@ -128,14 +130,12 @@ mod tests {
         let exe = Path::new("/Applications/Aiden Agent.app/Contents/MacOS/aiden-desktop");
         let candidates = library_candidates(package, Some(Path::new("/opt/lib/libtranscribe.dylib")), exe);
         assert_eq!(candidates[0], Path::new("/opt/lib/libtranscribe.dylib"));
-        if cfg!(target_os = "macos") {
-            assert_eq!(
-                candidates[1],
-                Path::new(
-                    "/Applications/Aiden Agent.app/Contents/Resources/@transcribe-cpp/darwin-arm64-metal/libtranscribe.dylib"
-                )
-            );
-        }
+        assert_eq!(
+            candidates[1],
+            Path::new(
+                "/Applications/Aiden Agent.app/Contents/Resources/@transcribe-cpp/darwin-arm64-metal/libtranscribe.dylib"
+            )
+        );
         assert!(candidates[2].ends_with("node_modules/@transcribe-cpp/darwin-arm64-metal/libtranscribe.dylib"));
     }
 
@@ -147,6 +147,14 @@ mod tests {
         let candidates = sherpa_candidates("sherpa-onnx-darwin-arm64", "libsherpa-onnx-c-api.dylib", None, exe);
         assert!(
             candidates.last().unwrap().ends_with("node_modules/sherpa-onnx-darwin-arm64/libsherpa-onnx-c-api.dylib")
+        );
+    }
+
+    #[test]
+    fn a_program_outside_a_bundle_keeps_its_resources_next_to_it() {
+        assert_eq!(
+            packaged_resources(Path::new("/opt/aiden/aiden-server")).unwrap(),
+            Path::new("/opt/aiden/resources")
         );
     }
 
