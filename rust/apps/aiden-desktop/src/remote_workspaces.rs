@@ -30,7 +30,10 @@ use aiden_remote_host::workspaces::{
     WorkspaceSelectionPort, WorkspaceServiceOptions,
 };
 use aiden_remote_host::{HostError, HostResult};
+use aiden_remote_proto::ErrorCode;
 use aiden_worktrees::remote_git_cache::{RemoteWorkspaceGitCache, RemoteWorkspaceGitSummary};
+
+use crate::environment_ui::files::session::UnsavedFiles;
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -39,6 +42,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// The Remote workspace surface over the shared [`WorkspaceService`].
 pub struct DesktopWorkspaceApplication {
     service: Arc<WorkspaceService>,
+    unsaved_files: Arc<UnsavedFiles>,
 }
 
 impl DesktopWorkspaceApplication {
@@ -64,12 +68,12 @@ impl DesktopWorkspaceApplication {
             operations: Arc::new(aiden_chats::application::WorkspaceOperationRegistry::new()),
             mutations: Arc::new(aiden_skills::workspace_gate::WorkspaceMutationGate::new()),
         };
-        Self { service: crate::workspace_host::DesktopWorkspaceHost::service(profile, None) }
+        Self::over(crate::workspace_host::DesktopWorkspaceHost::service(profile, None), Arc::default())
     }
 
     /// The same workspaces and rules the window uses.
-    pub fn over(service: Arc<WorkspaceService>) -> Self {
-        Self { service }
+    pub fn over(service: Arc<WorkspaceService>, unsaved_files: Arc<UnsavedFiles>) -> Self {
+        Self { service, unsaved_files }
     }
 }
 
@@ -149,6 +153,16 @@ impl WorkspaceApplicationPort for DesktopWorkspaceApplication {
         workspace_id: &str,
         assert_current: &(dyn Fn(&Object) -> HostResult<()> + Send + Sync),
     ) -> HostResult<()> {
+        // The window asks the person before an unsaved edit goes; a phone has nobody there to ask.
+        let folder = WorkspaceApplicationPort::get(self, workspace_id)?
+            .and_then(|workspace| workspace.get("folderPath").and_then(Value::as_str).map(PathBuf::from));
+        if let Some(file) = folder.and_then(|folder| self.unsaved_files.file_in(&folder)) {
+            return Err(HostError::service(
+                ErrorCode::WorkspaceUnavailable,
+                format!("Save or discard the unsaved edits to {file} on the computer first."),
+                409,
+            ));
+        }
         checked(assert_current, |check| {
             self.service.remove(workspace_id, MutationOptions { assert_current: Some(check), before_save: None })
         })
@@ -235,6 +249,8 @@ impl WorkspaceGitSummaries for DesktopGitSummaries {
 pub struct DesktopWorkspaceHooks {
     /// The window's workspace service; without it only the stores change.
     pub workspaces: Option<Arc<WorkspaceService>>,
+    /// The files the person still edits in the window.
+    pub unsaved_files: Arc<UnsavedFiles>,
     /// A remote create/update/remove happened: the host feed re-reads its workspaces.
     pub notify_changed: Option<Arc<dyn Fn() + Send + Sync>>,
     /// `POST /workspaces` with `mode: "clone"` (desktop devices with folder browsing only).
@@ -304,7 +320,7 @@ impl DesktopRemoteWorkspaces {
         let settings = Arc::clone(&stores);
         let owners = Arc::new(WorkspaceOwnerRegistry::new());
         let application = Arc::new(match hooks.workspaces.clone() {
-            Some(service) => DesktopWorkspaceApplication::over(service),
+            Some(service) => DesktopWorkspaceApplication::over(service, hooks.unsaved_files),
             None => DesktopWorkspaceApplication::new(
                 Arc::clone(&stores),
                 Arc::clone(&ids),

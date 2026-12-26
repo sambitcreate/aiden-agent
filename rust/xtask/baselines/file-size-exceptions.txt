@@ -14,7 +14,7 @@ rust/apps/aiden-desktop/src/design/ipc.rs 2869
 rust/apps/aiden-desktop/src/design/runtime.rs 3153
 rust/apps/aiden-desktop/src/devices.rs 4930
 rust/apps/aiden-desktop/src/dictation.rs 4143
-rust/apps/aiden-desktop/src/environment_ui.rs 3330
+rust/apps/aiden-desktop/src/environment_ui.rs 2976
 rust/apps/aiden-desktop/src/git_review_ui.rs 1536
 rust/apps/aiden-desktop/src/hosts/settings.rs 3077
 rust/apps/aiden-desktop/src/live.rs 2091
@@ -106,7 +106,7 @@ rust/crates/aiden-bots/tests/parity/bot_issues_service.rs 1522
 rust/crates/aiden-bots/tests/parity/bot_messages_courier.rs 2322
 rust/crates/aiden-bots/tests/parity/bot_plans_plans.rs 1536
 rust/crates/aiden-bots/tests/parity/scheduled_bot_routines.rs 3117
-rust/crates/aiden-browser/src/engine.rs 5466
+rust/crates/aiden-browser/src/engine.rs 5434
 rust/crates/aiden-browser/src/files.rs 2001
 rust/crates/aiden-chat-orchestration/src/background_jobs.rs 1968
 rust/crates/aiden-chat-orchestration/src/generation/context.rs 1921
@@ -266,7 +266,6 @@ rust/features/bots/src/bot_create_flow.rs 1900
 rust/features/bots/src/bot_panel.rs 3364
 rust/features/bots/src/bot_sidebar.rs 3198
 rust/features/bots/tests/parity/bot_sidebar.rs 1667
-rust/features/browser/src/panel.rs 1554
 rust/features/composer/src/views/shell.rs 3291
 rust/features/composer/tests/parity/composer_attachments_mounted.rs 1645
 rust/features/design-mode/src/app_actions/app_frame_menus.rs 2109

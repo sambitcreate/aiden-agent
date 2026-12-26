@@ -545,5 +545,5 @@ pub(super) fn view(s: &App, layout: PanelLayout, p: &Pal, t: &Type) -> El {
         .child(el().w(1.0).h_full().fill(p.separator))
         .child(panel_body);
     // Too narrow to sit beside the chat, the panel floats over it (`WorkbenchPanel`).
-    aiden_shell::workbench::workbench_surface(surface, layout.inline, p)
+    aiden_shell::workbench::workbench_surface::<App>(surface, layout.inline, true, 0.0, p)
 }

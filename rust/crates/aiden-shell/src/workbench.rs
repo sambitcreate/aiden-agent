@@ -434,6 +434,8 @@ pub struct WorkbenchPanel<S> {
     pub notice: Option<El>,
     /// Floats over the content even where there is room beside it.
     pub floating: bool,
+    /// What stands below the content, which the floating sheet leaves free.
+    pub floating_above: f32,
     pub view: WorkbenchView,
 }
 
@@ -506,18 +508,21 @@ pub fn workbench_panel<S: 'static>(panel: WorkbenchPanel<S>, look: &WorkbenchLoo
         .child(divider)
         .child(el().w(1.0).h_full().fill(p.separator))
         .child(content);
-    surface = workbench_surface(surface, inline, p);
+    surface = workbench_surface::<S>(surface, inline, open, panel.floating_above, p);
     if panel.state == WorkbenchState::Open { surface } else { surface.opacity(0.0).inert().a11y_hidden() }
 }
 
-/// The surface of a panel: the content's full height beside it, or a sheet over it below the top bar.
-pub fn workbench_surface(surface: El, inline: bool, p: &Pal) -> El {
+/// The surface of a panel: the content's full height beside it, or a sheet over it below the top bar
+/// that stays clear of the `floating_above` points under it.
+pub fn workbench_surface<S: 'static>(surface: El, inline: bool, open: bool, floating_above: f32, p: &Pal) -> El {
     if inline {
         return surface.fill(p.window_base).h_full();
     }
-    let sheet = surface
+    // The sheet lies over the chat: a press on its blank space stays on it.
+    let sheet = if open { surface.on_background_press(|_: &mut S| {}) } else { surface };
+    let sheet = sheet
         .fill(p.popover)
-        .pin(None, Some(FLOATING_TOP), Some(FLOATING_EDGE), Some(FLOATING_EDGE))
+        .pin(None, Some(FLOATING_TOP), Some(FLOATING_EDGE), Some(floating_above + FLOATING_EDGE))
         .radius(RADII.sheet)
         .clip_rounded(RADII.sheet)
         .paint_order(55);

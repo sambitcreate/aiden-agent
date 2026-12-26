@@ -108,6 +108,15 @@ wrap_delete_cookies_callback! {
     }
 }
 
+/// Waits until `ctx` can hold cookies: a new on-disk profile is read in after its context is made.
+pub fn ready(ctx: &RequestContext) -> Result<(), String> {
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    drop(ctx.cookie_manager(Some(&mut CompletionDone::new(Arc::clone(&done)))));
+    pump_until(|| done.load(std::sync::atomic::Ordering::Acquire), Duration::from_secs(5));
+    let opened = done.load(std::sync::atomic::Ordering::Acquire);
+    opened.then_some(()).ok_or_else(|| "The browser profile could not be opened.".to_owned())
+}
+
 pub fn list_cookies(ctx: Option<&RequestContext>, url: Option<&str>) -> Vec<WireCookie> {
     let Some(mgr) = cookie_manager(ctx) else { return Vec::new() };
     let out = Arc::new(Mutex::new(Vec::new()));

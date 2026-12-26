@@ -864,6 +864,6 @@ pub(super) fn toast_action(app: &mut App, action: &str) -> bool {
     if action != NOTICE_SETTINGS_ACTION {
         return false;
     }
-    app.navigate(Route::Settings { section: Some(SettingsSection::GeminiLive.id().to_owned()) });
+    app.go_to(Route::Settings { section: Some(SettingsSection::GeminiLive.id().to_owned()) });
     true
 }

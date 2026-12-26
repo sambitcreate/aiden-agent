@@ -233,7 +233,7 @@ impl ModelsHost for App {
         // `settingsBlockedReason` (chat-pane.tsx): Git work or the open file's edits hold Settings.
         if self.environment_ui.git_busy {
             Some("Wait for the current Git operation to finish".to_owned())
-        } else if self.environment_ui.file_dirty {
+        } else if self.file_holds() {
             Some("Save or discard the open file's edits first".to_owned())
         } else {
             None
@@ -326,7 +326,7 @@ impl ModelsHost for App {
         self.open_chat_busy()
     }
     fn open_settings_section(&mut self, section: &str) {
-        App::navigate(self, Route::Settings { section: Some(section.to_owned()) });
+        self.go_to(Route::Settings { section: Some(section.to_owned()) });
     }
     fn provider_artwork(&self, artwork: &Value) -> Option<rune::Pixels> {
         crate::providers::artwork::provider_artwork_pixels(artwork)
