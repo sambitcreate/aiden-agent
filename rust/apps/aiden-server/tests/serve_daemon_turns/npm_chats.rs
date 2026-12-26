@@ -119,10 +119,7 @@ async fn a_chat_of_the_npm_server_goes_on_with_all_the_model_saw() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_old_bot_chat_of_the_npm_server_goes_on_too() {
     let f = profile_of("tools", Some("bot")).await;
-    f.daemon.set_bots(admitting(DaemonBotTurn {
-        working_directory: f.dir.clone(),
-        ..brief_bot(Vec::new())
-    }));
+    f.daemon.set_bots(admitting(DaemonBotTurn { working_directory: f.dir.clone(), ..brief_bot(Vec::new()) }));
     let next = fixture_json("tools.next.json");
     go_on_for(&f, "tools", field(&next, "text"), "stream-next", Some("audience".to_owned())).await;
     let sent = f.server.request_bodies();
