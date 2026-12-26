@@ -275,11 +275,20 @@ fn stop_ends_a_run_that_waits_for_a_silent_connector() {
     let mut app = AppHarness::launch(Options::default());
     app.finish_lm_studio_onboarding();
     let connector = crate::mcp_turn::ShellConnector::add_silent(&app);
+    connector.set_ready(true);
     let prompt = "Scheduled e2e: echo the silence.";
     let (task_id, _) = save_scheduled_task(&mut app, "Echo the silence", prompt);
     let mut app = relaunch_with_connector(app, &task_id);
+    // It goes quiet once Aiden's own start has connected and read it: only the run waits for it then.
+    crate::mcp_turn::connect_as_a_save_does(&mut app, &connector.server.id);
+    drop(app.state().services.bots.runtime.capability_catalog_snapshot().expect("the Bots' first look"));
+    connector.set_ready(false);
+    app.state().services.mcp.disconnect(&connector.server.id);
+    let starts = connector.starts();
     app.h.update(|s, _| s.scheduled_run_now(task_id.clone()));
-    app.wait_until("the run to wait for the connector", |a| !a.state().turns.live.is_empty() && connector.runs());
+    app.wait_until("the run to wait for the connector", |a| {
+        !a.state().turns.live.is_empty() && connector.starts() > starts
+    });
     let chat_id = app.state().turns.live.keys().next().expect("the run's chat").clone();
     app.h.update(|s, _| s.navigate(aiden_shell_core::route::Route::Chat { chat_id: chat_id.clone() }));
     app.wait_until("Stop", |a| a.button("Stop generating").is_some());

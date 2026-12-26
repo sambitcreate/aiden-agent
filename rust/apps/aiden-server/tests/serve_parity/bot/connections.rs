@@ -11,7 +11,9 @@ use aiden_server::serve_startup::CliBots;
 use serde_json::{Value, json};
 
 use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK};
-use crate::serve_parity::bot::setup::{Ticked, create_custom_bot, create_full_bot};
+use crate::serve_parity::bot::setup::{
+    Ticked, catalog, create_custom_bot, create_full_bot, custom_access, save_access,
+};
 use crate::serve_parity::bots_and_subagents::open_live_bots;
 use crate::serve_parity::support::{LoopbackServer, ManualClock, temp_dir};
 
@@ -107,6 +109,35 @@ async fn a_bot_never_answers_without_a_connection_the_person_chose() {
     let answer = host.bots.send_durable(&host.bot_id, "What is on today?", None, None).await.unwrap();
     assert_eq!(answer["reply"], "Nothing.");
     assert!(host.asked.lock().unwrap()[0].contains("list_events"), "the Bot has the connection's tools");
+    host.close().await;
+}
+
+/// rust-only: a Bot is not given a connection that is away: nobody could check its tools. What the Bot
+/// may do stays as it was
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_is_away_cannot_be_given_to_a_bot() {
+    let tmp = temp_dir();
+    let mut host = Host::open(tmp.path()).await;
+    let up = Arc::new(AtomicBool::new(true));
+    let server = calendar(Arc::clone(&up)).await;
+    save_connection(&host.dir, &over_http(&server));
+    let ticked = Ticked { connections: &["Calendar"], ..Ticked::default() };
+    let mut wanted = custom_access(&host.bots, &ticked).await;
+    host.bot_id = create_custom_bot(&host.bots, "Planner", "Plan", &Ticked::default()).await;
+    up.store(false, Ordering::SeqCst);
+    let _ = host.restart().await;
+
+    let offered = catalog(&host.bots).await;
+    assert_eq!(offered["connections"][0]["available"], false, "{offered}");
+    wanted["catalogRevision"] = offered["revision"].clone();
+    let refused = save_access(&host.bots, &host.bot_id, wanted).await.unwrap_err();
+    // Main's words (bot-capability-bindings.ts:1156).
+    assert!(refused.contains("Bot Custom access contains an unavailable connection."), "{refused}");
+
+    up.store(true, Ordering::SeqCst);
+    host.script([Reply::Say("Nothing.")]);
+    let _ = host.bots.send_durable(&host.bot_id, "What is on today?", None, None).await.unwrap();
+    assert!(!host.asked.lock().unwrap()[0].contains("list_events"), "the Bot got the connection's tools");
     host.close().await;
 }
 
