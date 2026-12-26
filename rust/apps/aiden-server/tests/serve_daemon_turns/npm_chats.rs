@@ -5,13 +5,13 @@
 //! (`generate.mjs` there makes them).
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use aiden_json::{Value, json};
-use aiden_server::daemon_turns::{DaemonBotRuntime, create_daemon_chat};
+use aiden_server::daemon_turns::{DaemonBotTurn, create_daemon_chat};
 
 mod files;
 
+use super::bot_fixtures::{admitting, brief_bot};
 use super::support::{BeginTurnOpts, DaemonFixture, FixtureOptions, begin_turn};
 
 fn fixture_file(name: &str) -> String {
@@ -119,14 +119,10 @@ async fn a_chat_of_the_npm_server_goes_on_with_all_the_model_saw() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_old_bot_chat_of_the_npm_server_goes_on_too() {
     let f = profile_of("tools", Some("bot")).await;
-    let folder = f.dir.clone();
-    f.daemon.set_bots(DaemonBotRuntime {
-        managed_workspace_id: "bot-workspace".to_owned(),
-        instructions: Arc::new(|_| Box::pin(async { Ok("Be brief.".to_owned()) })),
-        working_directory: Arc::new(move |_| Box::pin(std::future::ready(Ok(folder.clone())))),
-        tools: Vec::new(),
-        revalidate_before_effect: Arc::new(|_| Box::pin(async { Ok(()) })),
-    });
+    f.daemon.set_bots(admitting(DaemonBotTurn {
+        working_directory: f.dir.clone(),
+        ..brief_bot(Vec::new())
+    }));
     let next = fixture_json("tools.next.json");
     go_on_for(&f, "tools", field(&next, "text"), "stream-next", Some("audience".to_owned())).await;
     let sent = f.server.request_bodies();
