@@ -493,8 +493,11 @@ pub fn navigate_from_tx(s: &mut App, route: Route, trigger: NavTrigger, tx: &mut
 /// Traverses browser-style route history from a Rune input handler (`tx`), deferring non-visual
 /// chat side effects according to `trigger`.
 pub fn traverse_from_tx(s: &mut App, direction: i32, trigger: NavTrigger, tx: &mut Tx) {
-    s.navigation.requests = s.navigation.requests.wrapping_add(1);
     s.navigation.queue = ChatNavQueue::Idle;
+    if s.held_by_open_work() {
+        return;
+    }
+    s.navigation.requests = s.navigation.requests.wrapping_add(1);
     let next_idx = s.history_index as isize + direction as isize;
     let next_chat = (next_idx >= 0).then(|| s.history.get(next_idx as usize)).flatten().and_then(|r| match r {
         Route::Chat { chat_id } if !s.is_chat_deleted(chat_id) => Some(chat_id.clone()),

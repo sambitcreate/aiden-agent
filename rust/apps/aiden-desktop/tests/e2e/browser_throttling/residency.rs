@@ -2,7 +2,7 @@
 //! typed text keeps its page open, and showing a hibernated tab opens its address again.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use aiden_browser::engine::{BrowserService, UserAction};
@@ -12,43 +12,74 @@ use aiden_e2e::{AppHarness, Options};
 
 use super::bundled_browser_engine;
 
-/// A page that asks for `/beat` as long as its script runs, and has a field to type in.
+/// A page that asks for `/beat` as long as its script runs, and has a field to type in. Its icon
+/// is sent unless `icon_held`, which leaves the request open.
+#[derive(Clone)]
 struct Page {
     port: u16,
     loads: Arc<AtomicU64>,
     beats: Arc<AtomicU64>,
+    icons: Arc<AtomicU64>,
+    icon_held: Arc<AtomicBool>,
 }
 
 impl Page {
     fn serve() -> Self {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().expect("addr").port();
-        let page = Self { port, loads: Arc::default(), beats: Arc::default() };
-        let (loads, beats) = (Arc::clone(&page.loads), Arc::clone(&page.beats));
+        let page = Self {
+            port,
+            loads: Arc::default(),
+            beats: Arc::default(),
+            icons: Arc::default(),
+            icon_held: Arc::default(),
+        };
+        let site = page.clone();
+        // Each connection has a thread: the browser opens some ahead and says nothing on them for a while.
         std::thread::spawn(move || {
-            use std::io::{Read, Write};
             for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { break };
-                let mut buf = [0u8; 2048];
-                let read = stream.read(&mut buf).unwrap_or_default();
-                let request = String::from_utf8_lossy(&buf[..read]);
-                if request.starts_with("GET /beat") {
-                    beats.fetch_add(1, Ordering::SeqCst);
-                } else if request.starts_with("GET /article") {
-                    loads.fetch_add(1, Ordering::SeqCst);
-                }
-                let body = "<!doctype html><title>Residency fixture</title><input autofocus>\
-                    <script>setInterval(() => fetch('/beat', { cache: 'no-store' }), 100)</script>";
-                drop(stream.write_all(
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .as_bytes(),
-                ));
+                let Ok(stream) = stream else { break };
+                let site = site.clone();
+                std::thread::spawn(move || site.answer(stream));
             }
         });
         page
+    }
+
+    fn answer(&self, mut stream: std::net::TcpStream) {
+        use std::io::{Read, Write};
+        let mut buf = [0u8; 2048];
+        let read = stream.read(&mut buf).unwrap_or_default();
+        let request = String::from_utf8_lossy(&buf[..read]);
+        if request.starts_with("GET /icon.png") {
+            if self.icon_held.load(Ordering::SeqCst) {
+                self.icons.fetch_add(1, Ordering::SeqCst);
+                // Until the browser gives up.
+                drop(stream.read(&mut buf));
+                return;
+            }
+            let icon = crate::browser_favicon::png();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                icon.len()
+            );
+            drop(stream.write_all(&[head.into_bytes(), icon].concat()));
+            return;
+        }
+        if request.starts_with("GET /beat") {
+            self.beats.fetch_add(1, Ordering::SeqCst);
+        } else if request.starts_with("GET /article") {
+            self.loads.fetch_add(1, Ordering::SeqCst);
+        }
+        let body = "<!doctype html><title>Residency fixture</title><link rel=icon href=/icon.png><input autofocus>\
+            <script>setInterval(() => fetch('/beat', { cache: 'no-store' }), 100)</script>";
+        drop(stream.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        ));
     }
 
     fn url(&self) -> String {
@@ -75,7 +106,7 @@ struct Fixture {
     service: Arc<BrowserService>,
     ws: String,
     clock: FakeClock,
-    _app: AppHarness,
+    app: AppHarness,
 }
 
 impl Fixture {
@@ -91,7 +122,7 @@ impl Fixture {
         let service = Arc::clone(&app.h.state().services.browser);
         let clock = FakeClock::new(0);
         service.set_residency_clock(Arc::new(clock.clone()));
-        Self { service, ws, clock, _app: app }
+        Self { service, ws, clock, app }
     }
 
     fn open_hidden(&self, url: &str) -> String {
@@ -118,6 +149,17 @@ impl Fixture {
 
     fn state(&self, tab: &str) -> TabResidency {
         self.service.tab_residency(tab)
+    }
+
+    /// Runs the app for `ms`, with the tabs as the service has them now.
+    fn run_app(&mut self, ms: u64) {
+        let state = self.service.get_state(&self.ws);
+        self.app.h.update(|app, _| app.accept_browser_snapshot(state));
+        let watch = aiden_e2e::Stopwatch::start();
+        while !watch.passed(Duration::from_millis(ms)) {
+            self.app.pump();
+            aiden_e2e::pause(Duration::from_millis(20));
+        }
     }
 }
 
@@ -171,4 +213,55 @@ fn typed_text_keeps_a_frozen_page_open() {
     f.idle(40);
     assert!(matches!(f.state(&tab), TabResidency::Frozen { .. }), "{:?}", f.state(&tab));
     assert_eq!(f.service.tab_residency_blockers(&tab), [ResidencyBlocker::TypedText]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_icon_that_never_came_does_not_wake_its_hibernated_tab() {
+    let page = Page::serve();
+    page.icon_held.store(true, Ordering::SeqCst);
+    let mut f = Fixture::launch();
+    let tab = f.open_hidden(&page.url());
+    let icon = format!("http://127.0.0.1:{}/icon.png", page.port);
+    f.run_app(2_000);
+    assert!(page.icons.load(Ordering::SeqCst) > 0, "the icon is being loaded");
+    f.idle(20);
+    assert!(f.state(&tab).is_hibernated(), "{:?} {:?}", f.state(&tab), f.service.tab_residency_blockers(&tab));
+
+    // The app's request ended with the page, and it may ask again after half a second.
+    f.run_app(3_000);
+    assert!(f.state(&tab).is_hibernated(), "{:?}", f.state(&tab));
+    assert_eq!(page.loads.load(Ordering::SeqCst), 1, "the page was not opened again");
+    assert!(!f.app.state().browser.favicons.failed(&icon), "nor does the icon count as failed");
+
+    page.icon_held.store(false, Ordering::SeqCst);
+    f.service.present_tab(&f.ws, &tab, true, None, None);
+    f.sweep();
+    f.run_app(3_000);
+    assert_eq!(page.loads.load(Ordering::SeqCst), 2);
+    assert!(f.app.state().browser.favicons.image(&icon).is_some(), "the page that is back brings its icon");
+}
+
+/// A page runs again for any request that reaches into it, and nobody would freeze it anew.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_frozen_tab_stays_frozen_and_loads_its_icon_when_it_is_shown() {
+    let page = Page::serve();
+    let mut f = Fixture::launch();
+    let tab = f.open_hidden(&page.url());
+    let icon = format!("http://127.0.0.1:{}/icon.png", page.port);
+    f.idle(3);
+    assert!(matches!(f.state(&tab), TabResidency::Frozen { .. }), "{:?}", f.state(&tab));
+    f.run_app(1_000);
+    let named = f.service.get_state(&f.ws).tabs.into_iter().find(|t| t.id == tab).and_then(|t| t.favicon);
+    assert_eq!(named.as_ref(), Some(&icon), "the page named its icon before it froze");
+    assert!(!page.beats_within(3_000), "the page still runs no script");
+    assert!(f.app.state().browser.favicons.image(&icon).is_none());
+
+    f.service.present_tab(&f.ws, &tab, true, None, None);
+    // The sweep that sees it again is at most a second away.
+    f.clock.advance(1_000);
+    f.sweep();
+    f.run_app(3_000);
+    assert!(f.app.state().browser.favicons.image(&icon).is_some(), "the shown tab loads its icon");
 }

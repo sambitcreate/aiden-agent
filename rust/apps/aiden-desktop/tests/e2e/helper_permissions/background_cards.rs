@@ -49,8 +49,8 @@ fn a_background_helpers_card_outlives_the_turn_and_leaving_the_chat() {
     // In Full the chat's own commands do not ask; a helper's connector calls do.
     let mut app = launch(Mode::Full);
     let fake = add_connector(&app, &["send_mail"]);
-    let child =
-        start_background(&mut app, &["first mail", "second mail"], Some("while [ ! -f go.txt ]; do sleep 0.1; done"));
+    let wait = "while [ ! -f go.txt ] && [ -d \"$PWD\" ]; do sleep 0.1; done";
+    let child = start_background(&mut app, &["first mail", "second mail"], Some(wait));
     app.wait_until("the helper's card in the turn", |a| allow_button(a).is_some());
     assert!(app.button("Stop generating").is_some(), "the turn goes on");
     std::fs::write(app.workspace_dir().join("go.txt"), "go").expect("let the turn end");
