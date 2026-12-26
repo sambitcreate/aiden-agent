@@ -15,7 +15,7 @@ use aiden_chats::store::{AppendMeta, NewChat};
 use aiden_core::EnvSnapshot;
 use aiden_pi_ai::{Content, Message, MessageContent, UserMessage};
 use aiden_remote_proto::Capability;
-use aiden_server::daemon_turns::{CliModelRuntime, CliModelStreamFn, DaemonChats, workspace_command};
+use aiden_server::daemon_turns::{CliModelRuntime, CliModelStreamFn, DaemonChats};
 use aiden_server::serve_hosts::{
     CliSubagentBudgets, CliSubagentModelVerifyOptions, CliSubagentRunInput, run_cli_subagent,
 };
@@ -23,6 +23,7 @@ use aiden_server::serve_parity::bots_and_subagents::{CliBotAvatars, CliBotSpendi
 use aiden_server::serve_parity::state::{atomic_json, read_json_value};
 use aiden_server::serve_startup::{
     CLI_DURABLE_BOT_MARKER, CliBots, LegacyBotChatFence, cli_durable_bot_marker, enable_cli_durable_bots,
+    workspace_admin_command,
 };
 use aiden_subagents::child_runtime::AssembledChildTool;
 use aiden_subagents::contracts::SubagentTaskStatus;
@@ -503,8 +504,9 @@ async fn an_unreadable_durable_bot_marker_refuses_bot_chat_writes_and_leaves_ord
     let dir = _tmp.path().to_path_buf();
     write_models_json_for(&dir, "cli-test", "openai-completions", "http://127.0.0.1:9", "test");
     let dir_str = dir.to_string_lossy().into_owned();
-    let ws = workspace_command(&dir, &["add", &dir_str]).unwrap();
-    let ws_id = ws.id;
+    let env = EnvSnapshot::from_pairs(Vec::<(String, String)>::new());
+    let ws = workspace_admin_command(&dir, &["add".to_owned(), dir_str], &env).await.unwrap();
+    let ws_id = &ws["id"];
 
     let daemon = DaemonChats::new(&dir);
     let bots = open_live_bots(&dir, daemon.clone()).await;

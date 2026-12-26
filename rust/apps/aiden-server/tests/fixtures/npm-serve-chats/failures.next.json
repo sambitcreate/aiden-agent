@@ -1,0 +1,47 @@
+{
+ "text": "What did we decide?",
+ "model": "test",
+ "reasoningEffort": "medium",
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "Try this."
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": "It worked the second time."
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "This is refused."
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "This is stopped."
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "What did we decide?"
+    }
+   ]
+  }
+ ]
+}

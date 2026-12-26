@@ -108,6 +108,7 @@ mod compaction;
 mod config_value;
 mod connectors;
 mod instructions;
+mod npm_session;
 mod one_shot_turn;
 mod own_tools;
 mod recovery;
@@ -4125,10 +4126,12 @@ impl DaemonChats {
     }
 
     /// Opens an existing Pi v4 JSONL session journal for `chat_id`, or creates a new one at
-    /// [`Self::session_path`]. Write/parse errors are surfaced to the caller.
+    /// [`Self::session_path`]. Write/parse errors are surfaced to the caller, which holds the lease of
+    /// the session: a journal of main's npm server is written again in this format first.
     /// `session_id` names a new one.
     fn open_or_create_session(&self, chat_id: &str, session_id: &str, cwd: &str) -> Result<JournalSession, String> {
         let path = self.session_path(chat_id);
+        npm_session::bring_up_to_date(&path, chat_id)?;
         let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
         let ids: Arc<dyn IdSource> = Arc::new(RandomIds);
         if path.exists() {
@@ -4414,9 +4417,13 @@ impl DaemonChats {
         *lock(&self.background_subagents) = Some(port);
     }
 
-    /// Removes the Pi session journal file for `chat_id` (`journals/<sha256(chat_id)>.jsonl`).
+    /// Removes the Pi session journal file for `chat_id` (`journals/<sha256(chat_id)>.jsonl`), and the
+    /// one main's npm server wrote before it.
     pub fn remove_session_journal(&self, chat_id: &str) -> Result<(), String> {
         let session = self.session_path(chat_id);
+        for kept in npm_session::left_beside(&session)? {
+            self.storage.remove_session_file(&kept)?;
+        }
         self.storage.remove_session_file(&session)
     }
 
@@ -4467,8 +4474,7 @@ impl DaemonChats {
         let ids: Vec<String> = lock(&self.interrupted).keys().cloned().collect();
         let bg = lock(&self.background_subagents).clone();
         for id in ids {
-            let session = self.session_path(&id);
-            self.storage.remove_session_file(&session)?;
+            self.remove_session_journal(&id)?;
             delete_cli_bot_subagent_history(&self.state_dir, &id)?;
             if let Some(ref bg) = bg {
                 bg.delete_chat(&id).await?;
@@ -5132,6 +5138,8 @@ impl DaemonChats {
         // Every `aiden run` has the same chat id, so its session gets an id of its own.
         let session_id = if one_shot.is_some() { uuid::Uuid::new_v4().to_string() } else { params.chat_id.clone() };
         let session = self.open_or_create_session(&params.chat_id, &session_id, &workspace.folder_path)?;
+        // The session's own id, which the provider's prompt cache goes by (`manager.getSessionId()`).
+        let session_id = session.id().to_owned();
         if let Some(one_shot) = one_shot {
             (one_shot.on_event)(&TurnEvent::Session {
                 id: session.id().to_owned(),

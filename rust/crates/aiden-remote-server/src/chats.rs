@@ -272,8 +272,7 @@ impl ChatBackend for aiden_chats::store::ChatStore {
     }
 
     fn move_empty(&self, chat_id: &str, workspace_id: &str, revision: &str) -> HostResult<Object> {
-        // The store's move has no revision fence of its own, so the revision is checked just
-        // before it; the store still refuses a chat that has messages by then.
+        // The store still refuses a chat that has messages by the time it moves.
         let current = self
             .get_with_image_references(chat_id)
             .map_err(store_error)?
@@ -1965,12 +1964,14 @@ impl ChatService {
                     }
                     created
                 })
-                .map_err(|_| {
-                    ActionError::Failed(HostError::service(
+                .map_err(|error| match error {
+                    // A host's own refusal says why; anything else stays general.
+                    HostError::Service(_) => ActionError::Failed(error),
+                    HostError::Message(_) => ActionError::Failed(HostError::service(
                         ErrorCode::InternalError,
                         "Aiden could not create the chat.",
                         500,
-                    ))
+                    )),
                 })?;
             let created_id = created.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
             let projected = self.project(&created, &created_id).map_err(ActionError::Failed)?;

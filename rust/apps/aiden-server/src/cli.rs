@@ -1081,7 +1081,7 @@ async fn dispatch_v06(agent_dir: &Path, cwd: &Path, argv: &[String], env: &EnvSn
                 }
                 None => PathBuf::from(format!("{}.aiden-chat.json", full.display())),
             };
-            export_session_file(&full, &target)?;
+            export_session_file(agent_dir, &full, &target)?;
             write_pretty_serde(&serde_json::json!(target))?;
             Ok(0)
         }
