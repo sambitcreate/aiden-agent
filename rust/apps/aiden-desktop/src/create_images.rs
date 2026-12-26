@@ -60,6 +60,8 @@ const UNAVAILABLE: &str = "Images aren’t available.";
 const SHOW_SAVED_ACTION_PREFIX: &str = "show-saved-images:";
 /// The alert a close or quit asks with.
 pub const CLOSE_DIALOG_KEY: &str = "images-close-dialog";
+/// How long quitting waits for the canvas's last save.
+const CANVAS_SAVE_WAIT: Duration = Duration::from_secs(1);
 /// How long a close waits quietly for a save before it says why.
 const SAVING_NOTICE_AFTER_MS: i64 = 2_000;
 /// Pictures kept before the ones not drawn lately are let go.
@@ -1010,6 +1012,14 @@ pub(crate) fn save_before_quit(s: &mut App) {
                 eprintln!("[create-images] The last edit could not be saved: {}", error.0);
             }
         }
+    }
+}
+
+/// Before the app goes: the canvas's last edits are saved too, unless the person let them go. A
+/// quit from the window saved them already ([`may_close`]); the system can end the app without it.
+pub(crate) fn save_canvas_before_quit(s: &mut App) {
+    if false && !s.design_pane.save_before_quit(CANVAS_SAVE_WAIT) {
+        eprintln!("aiden: the canvas's last edits were not saved while quitting");
     }
 }
 

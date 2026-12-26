@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use aiden_browser::engine::{BrowserEngine, SidecarBrowserEngine};
 use aiden_design_canvas::canvas_tools::handlers::DesignCanvasEvent;
-use aiden_e2e::{AppHarness, Node, Options, ScriptedCall, Stopwatch, ToolScenario, ToolScenarioState};
+use aiden_e2e::{AppHarness, Node, Options, RealWait, ScriptedCall, ToolScenario, ToolScenarioState};
 use serde_json::{Value, json};
 
 pub(crate) const WORKSPACE_NAME: &str = "Aiden E2E workspace";
@@ -80,11 +80,10 @@ pub(crate) fn edit_design_md(workspace: &Path, from: &str, to: &str) {
 /// `expect.poll` against work outside the app (dev servers, file watchers): real time, short sleeps.
 #[track_caller]
 pub(crate) fn poll_until(app: &mut AppHarness, seconds: u64, what: &str, pred: impl Fn(&AppHarness) -> bool) {
-    let watch = Stopwatch::start();
+    let mut watch = RealWait::start();
     while !pred(app) {
         assert!(!watch.passed(Duration::from_secs(seconds)), "timed out after {seconds} s waiting for {what}");
-        app.pump();
-        aiden_e2e::pause(Duration::from_millis(20));
+        watch.round(app);
     }
 }
 
@@ -256,7 +255,7 @@ pub(crate) fn page_text(app: &AppHarness, frame_id: &str, selector: &str) -> Opt
 /// Waits until the frame's own page shows `text` in `selector`.
 #[track_caller]
 pub(crate) fn wait_page_text(app: &mut AppHarness, frame_id: &str, selector: &str, text: &str, seconds: u64) {
-    let watch = Stopwatch::start();
+    let mut watch = RealWait::start();
     loop {
         let shown = page_text(app, frame_id, selector);
         if shown.as_deref() == Some(text) {
@@ -268,7 +267,6 @@ pub(crate) fn wait_page_text(app: &mut AppHarness, frame_id: &str, selector: &st
             ask_page(app, frame_id, "location.href + ' ' + document.body.innerText.slice(0, 400)"),
             app.state().design_pane.pages,
         );
-        app.pump();
-        aiden_e2e::pause(Duration::from_millis(50));
+        watch.round(app);
     }
 }

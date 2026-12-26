@@ -263,6 +263,42 @@ impl Stopwatch {
     }
 }
 
+/// A wait on work outside the app during which the app's clock keeps up with the real one, as wall
+/// time does under Playwright. Rounds of [`AppHarness::pump`] move it 16 ms each however long they
+/// take: on a busy computer ten real seconds were then half a second for the app, and what it does
+/// after a delay of its own (the canvas saves 800 ms after an edit) never came due.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RealWait {
+    watch: Stopwatch,
+    /// How far the app's clock moved in this wait.
+    app: Duration,
+}
+
+impl RealWait {
+    /// A wait that starts now.
+    pub fn start() -> Self {
+        Self { watch: Stopwatch::start(), app: Duration::ZERO }
+    }
+
+    /// Whether `limit` of real time has passed.
+    pub fn passed(&self, limit: Duration) -> bool {
+        self.watch.passed(limit)
+    }
+
+    /// One frame of `app`, a short rest for the work outside it, and the time it took.
+    pub fn round(&mut self, app: &mut AppHarness) {
+        app.pump();
+        self.app += Duration::from_millis(16);
+        pause(Duration::from_millis(20));
+        let behind = self.watch.elapsed().saturating_sub(self.app).as_millis() as u64;
+        if behind > 0 {
+            app.clock.advance(behind);
+            app.h.advance_in_steps(behind as f64, 1_000.0);
+            self.app += Duration::from_millis(behind);
+        }
+    }
+}
+
 /// Launches hold this shared; [`hold_process_seams`] holds it alone.
 static PROCESS_SEAMS: RwLock<()> = RwLock::new(());
 
@@ -742,6 +778,7 @@ impl AppHarness {
     /// as wall time does under Playwright. Advances the secondary Quick Chat window when open or
     /// when commands are pending on the bridge.
     pub fn pump(&mut self) {
+        std::thread::sleep(Duration::from_millis(200)); // RED ONLY
         self.clock.advance(16);
         self.h.advance(16.0);
         // The app asked for another window size (design mode widening): the harness is the window.

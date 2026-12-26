@@ -135,10 +135,21 @@ fn steps() -> Vec<TeardownStep<App>> {
         // Before the studio asset store closes: the last Images edit, then the runs and their ledger.
         Step::on_host("the last image edit", order::SUBSYSTEMS, ms(1_000), crate::create_images::save_before_quit),
         Step::on_worker("image runs", order::SUBSYSTEMS, ms(5_000), crate::create_images::stop_runs),
+        Step::on_host(
+            "the last canvas edit",
+            order::SUBSYSTEMS,
+            ms(1_500),
+            crate::create_images::save_canvas_before_quit,
+        ),
         Step::on_worker("design canvas", order::SUBSYSTEMS, ms(3_000), |s| {
             let design = Arc::clone(&s.services.design);
-            work(move || design.shutdown())
+            work(move || design.close_canvas())
         }),
+        Step::on_worker("the design's app servers", order::SUBSYSTEMS, ms(3_000), |s| {
+            let design = Arc::clone(&s.services.design);
+            work(move || design.stop_apps())
+        })
+        .in_group(SUBSYSTEMS),
         Step::on_worker("Bots", order::SUBSYSTEMS, ms(5_000), |s| {
             let bots = Arc::clone(&s.services.bots);
             work(move || bots.shutdown())
@@ -519,6 +530,9 @@ mod tests {
             ("the last image edit", "image runs"),
             // The runs write into the asset store the design canvas closes.
             ("image runs", "design canvas"),
+            ("the last canvas edit", "design canvas"),
+            // A dev server takes its time to stop. Nothing that is saved waits for it.
+            ("design canvas", "the design's app servers"),
             // The canvas saves its views through the browser engine.
             ("design canvas", "the browser"),
         ] {

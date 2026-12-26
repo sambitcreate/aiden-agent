@@ -9,7 +9,7 @@
 //! Everything here runs on the engine's reader thread and answers without waiting for the engine.
 //! A request whose page is already gone, or that comes before the policy is installed, is refused.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 
@@ -34,7 +34,11 @@ use aiden_design_canvas::canvas_store::protocol::{DesignProtocolHandlerFn, Desig
 use aiden_design_core::app_frame_events::{AppFrameDialogKind, AppFrameLoadFailure, DesignAppFrameEvent};
 use url::Url;
 
+use self::notices::PageNotices;
 use super::ipc::DesignWakeFn;
+
+pub mod notices;
+pub use self::notices::PageNotice;
 
 /// The renderer's origin in a packaged app (`loadFile`).
 const RENDERER_ORIGIN: &str = "file://";
@@ -45,24 +49,8 @@ const MAIN_FRAME_ID: i64 = 1;
 const NOT_LOAD_FAILURES: [i64; 3] = [-3, -27, -30];
 /// `DIALOG_EVERY_MS`.
 const DIALOG_EVERY_MS: i64 = 5_000;
-/// Page events waiting for the canvas; a page that floods loses its oldest ones.
-const MAX_EVENTS: usize = 4_096;
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Something the canvas's frame should see.
-#[derive(Clone, Debug)]
-pub enum PageNotice {
-    /// The iframe's `load` event.
-    Load { tab_id: String },
-    /// A `message` event from the iframe's window.
-    Message { tab_id: String, origin: String, data: serde_json::Value },
-    /// The page's process died.
-    Gone { tab_id: String },
-    /// `designCanvas:appFrame`.
-    AppFrame(DesignAppFrameEvent),
 }
 
 struct PageRecord {
@@ -168,20 +156,14 @@ impl Pages {
 /// The window the installed policy sees: every live page's iframe is one of its subframes.
 struct PageWindow {
     pages: Mutex<Pages>,
-    notices: Mutex<VecDeque<PageNotice>>,
+    notices: Mutex<PageNotices>,
     wake: Mutex<Option<DesignWakeFn>>,
     closed: AtomicBool,
 }
 
 impl PageWindow {
     fn notify(&self, notice: PageNotice) {
-        {
-            let mut notices = lock(&self.notices);
-            if notices.len() >= MAX_EVENTS {
-                notices.pop_front();
-            }
-            notices.push_back(notice);
-        }
+        lock(&self.notices).push(notice);
         let wake = lock(&self.wake).clone();
         if let Some(wake) = wake {
             wake();
@@ -438,7 +420,7 @@ impl DesignPageBroker {
 
     /// What happened on the pages since the last call, oldest first.
     pub fn take_notices(&self) -> Vec<PageNotice> {
-        lock(&self.window.notices).drain(..).collect()
+        lock(&self.window.notices).take()
     }
 
     /// Takes the policy down; every later request is refused.
@@ -496,7 +478,8 @@ impl DesignPageBroker {
             }
             DesignPageEvent::Load { tab_id } => self.window.notify(PageNotice::Load { tab_id }),
             DesignPageEvent::Message { tab_id, origin, data } => {
-                self.window.notify(PageNotice::Message { tab_id, origin, data });
+                // Read here: the window's thread must not work through what a page posts without end.
+                self.window.notify(PageNotice::Message { tab_id, origin, data: data.into() });
             }
             DesignPageEvent::Console { tab_id, message } => self.console(&tab_id, &message),
             DesignPageEvent::Blocked { tab_id, url, navigation, frames } => {

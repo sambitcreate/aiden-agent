@@ -18,7 +18,7 @@ use std::time::Duration;
 use aiden_design_canvas::components::board_runtime_install::read_bundled_runner_spec;
 use aiden_design_canvas::components::common::{DesignBoardRuntime, DesignBoardStatus};
 use aiden_design_core::design_app::{DesignAppPhase, design_app_problem_message};
-use aiden_e2e::{AppHarness, Node, Stopwatch};
+use aiden_e2e::{AppHarness, Node, RealWait};
 use aiden_feature_design_mode::app_chrome::app_consent::{consent_card_key, consent_not_now_key};
 use aiden_feature_design_mode::app_chrome::types::DesignAppConsentRequest;
 use aiden_feature_design_mode::canvas_core::canvas_focus_requests::CANVAS_REGION_KEY;
@@ -74,7 +74,7 @@ fn run_card(app: &AppHarness) -> Option<Node> {
 /// board and the canvas were doing.
 #[track_caller]
 pub(crate) fn poll_until(app: &mut AppHarness, seconds: u64, what: &str, pred: impl Fn(&AppHarness) -> bool) {
-    let watch = Stopwatch::start();
+    let mut watch = RealWait::start();
     while !pred(app) {
         if watch.passed(Duration::from_secs(seconds)) {
             let pane = &app.state().design_pane;
@@ -116,8 +116,7 @@ pub(crate) fn poll_until(app: &mut AppHarness, seconds: u64, what: &str, pred: i
                 },
             );
         }
-        app.pump();
-        aiden_e2e::pause(Duration::from_millis(20));
+        watch.round(app);
     }
 }
 

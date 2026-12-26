@@ -30,13 +30,13 @@ use aiden_design_canvas::components::common::{
 use aiden_design_core::design_app::{DesignAppPhase, DesignAppProblem, FrameworkId};
 use tokio::sync::oneshot;
 
-type SentConsents = Arc<Mutex<Vec<(String, serde_json::Value)>>>;
+pub(super) type SentConsents = Arc<Mutex<Vec<(String, serde_json::Value)>>>;
 type PresenceListenerSlot = Arc<Mutex<Option<Arc<dyn Fn(&str, usize) + Send + Sync>>>>;
-type OnStartedSlot = Arc<Mutex<Option<Box<dyn Fn(String) + Send + Sync>>>>;
-type JobListenerSlot = Arc<Mutex<Option<Arc<dyn Fn(DesignJobView) + Send + Sync>>>>;
-type ChoosePortOpt = Option<Arc<dyn Fn(Option<u16>, u16) -> BoxFuture<u16> + Send + Sync>>;
+pub(super) type OnStartedSlot = Arc<Mutex<Option<Box<dyn Fn(String) + Send + Sync>>>>;
+pub(super) type JobListenerSlot = Arc<Mutex<Option<Arc<dyn Fn(DesignJobView) + Send + Sync>>>>;
+pub(super) type ChoosePortOpt = Option<Arc<dyn Fn(Option<u16>, u16) -> BoxFuture<u16> + Send + Sync>>;
 
-struct FakeOwner {
+pub(super) struct FakeOwner {
     kind: ConsentOwnerKind,
     id: u64,
     doc_id: String,
@@ -202,20 +202,20 @@ impl BoardMutationGate for FakeGate {
     }
 }
 
-struct JobRecord {
-    view: DesignJobView,
-    tail: String,
+pub(super) struct JobRecord {
+    pub(super) view: DesignJobView,
+    pub(super) tail: String,
 }
 
-struct FakeJobs {
+pub(super) struct FakeJobs {
     now: Arc<AtomicU64>,
     next_id: AtomicU64,
     start_calls: Arc<AtomicUsize>,
     stopped_jobs: Arc<Mutex<Vec<String>>>,
-    records: Arc<Mutex<HashMap<String, JobRecord>>>,
+    pub(super) records: Arc<Mutex<HashMap<String, JobRecord>>>,
     sockets: Arc<Mutex<HashMap<String, DesignSocketsReply>>>,
     next_tail: Arc<Mutex<String>>,
-    on_started: OnStartedSlot,
+    pub(super) on_started: OnStartedSlot,
     last_config_json: Arc<Mutex<Option<serde_json::Value>>>,
 }
 
@@ -502,20 +502,20 @@ async fn never_auto_starts_checks_pre_card_refusals_persists_consent_tracks_stop
     server.dispose();
 }
 
-struct LifecycleHarness {
+pub(super) struct LifecycleHarness {
     _tmp: tempfile::TempDir,
     user_data: PathBuf,
-    server: DesignBoardServers,
-    owner: Arc<FakeOwner>,
+    pub(super) server: DesignBoardServers,
+    pub(super) owner: Arc<FakeOwner>,
     real_consent: BoardAppConsent,
     sent_consents: SentConsents,
-    jobs: Arc<FakeJobs>,
-    job_listener: JobListenerSlot,
+    pub(super) jobs: Arc<FakeJobs>,
+    pub(super) job_listener: JobListenerSlot,
     gate_signal: Arc<Mutex<CancellationToken>>,
 }
 
 impl LifecycleHarness {
-    async fn new(seed_consent: bool, choose_port: ChoosePortOpt) -> Self {
+    pub(super) async fn new(seed_consent: bool, choose_port: ChoosePortOpt) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let ws = tmp.path().join("ws");
         let user_data = tmp.path().join("userData");

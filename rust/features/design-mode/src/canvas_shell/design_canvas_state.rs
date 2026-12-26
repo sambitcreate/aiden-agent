@@ -113,6 +113,7 @@ pub use crate::canvas_shell::ipc::{
 use crate::canvas_shell::live_feedback::LiveFeedback;
 use crate::canvas_shell::page_text::PageTextState;
 use crate::canvas_shell::present::presentation_key;
+use crate::canvas_shell::save_notice::SaveNotice;
 use crate::canvas_shell::text_editing::TextEditingState;
 use crate::canvas_shell::tweaks::{PendingBake, TweaksState};
 pub use crate::frame_helpers::app_frame_feedback::{FrameFeedbackStore, FrameSignalKind, PAGE_ERROR_CLEAR_MS};
@@ -620,7 +621,7 @@ pub struct DesignCanvasShell {
     pub visible_epoch: u64,
     pending_whole_snapshots: Vec<PendingWholeSnapshot>,
     next_ipc_req_id: u64,
-    pub last_error_toast_status: DesignCanvasStatus,
+    pub(super) save_notice: SaveNotice,
     pub active_focus_lost_keys: BTreeSet<String>,
     // CS-1 / CS-8 / CS-10 inspect IPC correlation, forwarded state, & real pointer press coordinates
     pending_inspect_captures: BTreeMap<u64, (u64, u64)>,
@@ -885,7 +886,7 @@ impl DesignCanvasShell {
             visible_epoch: 0,
             pending_whole_snapshots: Vec::new(),
             next_ipc_req_id,
-            last_error_toast_status: DesignCanvasStatus::Ready,
+            save_notice: SaveNotice::default(),
             active_focus_lost_keys: BTreeSet::new(),
             pending_inspect_captures: BTreeMap::new(),
             pending_inspect_element_sources: BTreeMap::new(),
@@ -1507,16 +1508,7 @@ impl DesignCanvasShell {
         self.note_canvas_changes();
         self.settle_drawing();
         self.settle_presentation();
-        let status = self.sync.view().status;
-        if status == DesignCanvasStatus::Error && self.last_error_toast_status != DesignCanvasStatus::Error {
-            self.push_toast(
-                ToastKind::Error,
-                "The canvas couldn't save your latest changes.",
-                Some("save-error"),
-                None,
-            );
-        }
-        self.last_error_toast_status = status;
+        self.notice_save();
 
         let Some(doc) = self.shown_doc() else {
             return;
