@@ -1009,18 +1009,9 @@ pub fn contact_supervisor_child_tool(
 ) -> AssembledChildTool {
     AssembledChildTool {
         name: crate::escalation_v2::CONTACT_SUPERVISOR_TOOL_NAME.to_owned(),
-        label: "Contact Supervisor".to_owned(),
-        description: "Send a bounded progress update, decision request, or user interview request.".to_owned(),
-        parameters: json!({
-            "type": "object",
-            "properties": {
-                "kind": { "type": "string", "enum": ["need_decision", "interview_request", "progress_update"] },
-                "summary": { "type": "string" },
-                "options": { "type": "array", "items": { "type": "string" } },
-                "blocking": { "type": "boolean" }
-            },
-            "required": ["kind", "summary"]
-        }),
+        label: "Contact supervisor".to_owned(),
+        description: crate::escalation_v2::CONTACT_SUPERVISOR_TOOL_DESCRIPTION.to_owned(),
+        parameters: crate::escalation_v2::contact_supervisor_parameters(),
         execute: Arc::new(move |call_id, args| {
             let a = auth.clone();
             let cur_fn = current_authority.clone();

@@ -57,6 +57,7 @@ use aiden_design_canvas::components::component_discovery::{
 use aiden_design_canvas::design_md::support::CancellationToken as MdCancelToken;
 use aiden_design_core::canvas_summary::DesignViewState;
 use aiden_design_core::design_app::DesignAppsSnapshot as CoreAppsSnapshot;
+use aiden_json::schema::literals;
 use aiden_json::{Object as AidenObject, Value as AidenValue, json as aiden_json};
 use aiden_pi_ai::{Content, ImageContent};
 use aiden_tools::seam::ReplayPolicy;
@@ -364,7 +365,8 @@ fn design_system_parameters() -> AidenValue {
             },
             "appRoot": {
                 "type": "string",
-                "description": "Workspace-relative app root, e.g. \".\" or \"apps/web\"."
+                "maxLength": 200,
+                "description": "The app's folder, workspace-relative (\".\" for the root). Defaults to the app the canvas note names first."
             },
             "format": {
                 "type": "string",
@@ -372,7 +374,8 @@ fn design_system_parameters() -> AidenValue {
             },
             "content": {
                 "type": "string",
-                "description": "Raw DESIGN.md text for lint action."
+                "maxLength": 65_536,
+                "description": "lint only: DESIGN.md text to check before you write it."
             }
         },
         "required": ["action"]
@@ -546,17 +549,19 @@ fn design_app_parameters() -> AidenValue {
     aiden_json!({
         "type": "object",
         "properties": {
-            "action": {
-                "type": "string",
-                "enum": [
-                    "status", "start", "stop", "restart", "logs", "choose", "routes",
-                    "scaffold", "components", "board_start", "board_stop", "board_restart", "board_logs"
-                ]
-            },
-            "root": { "type": "string" },
-            "script": { "type": "string" },
-            "install": { "type": "boolean" },
-            "lines": { "type": "integer" }
+            "action": literals(&[
+                "status", "start", "stop", "restart", "logs", "choose", "routes",
+                "scaffold", "components", "board_start", "board_stop", "board_restart", "board_logs",
+            ]),
+            "root": { "type": "string", "maxLength": 200, "description": "An app root from status, such as \".\" or \"apps/web\"." },
+            "script": { "type": "string", "maxLength": 200, "description": "choose: the package.json script that runs the app." },
+            "install": { "type": "boolean", "description": "restart: install the dependencies first." },
+            "lines": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "description": "logs: how many of the newest lines, default 50."
+            }
         },
         "required": ["action"]
     })

@@ -13,6 +13,7 @@ use crate::contracts::{
     MAX_SUBAGENT_REQUESTED_MCP_TOOLS_PER_SERVER, MAX_SUBAGENT_REQUESTED_TURNS, MAX_SUBAGENT_STEER_INSTRUCTION_CHARS,
     MAX_SUBAGENT_TASK_CHARS, MAX_SUBAGENT_TASKS_PER_CALL, MAX_SUBAGENT_WAIT_TIMEOUT_MS, SUBAGENT_SAFE_LABEL_PATTERN,
 };
+use crate::custom_agents::MAX_CUSTOM_AGENT_NAME_CHARS;
 use crate::request_capabilities_v2::SubagentRequestableMcpInventoryV2;
 use crate::role_catalog::SUBAGENT_PARENT_SECURITY_GUIDANCE;
 
@@ -283,6 +284,240 @@ fn capability_schema(
     })
 }
 
+/// Request limits of `workflow-lanes-core.ts`, `workflow-script-ast.ts` and `subagent-runs.ts`. The
+/// parser that enforces them is in `aiden-subagent-tools`, which depends on this crate; the
+/// declaration golden holds both to main's numbers.
+const MAX_SUBAGENT_WORKFLOW_ID_CHARS: usize = 64;
+const MAX_WORKFLOW_LANES: usize = 8;
+const MAX_STAGES_PER_LANE: usize = 8;
+const MIN_WORKFLOW_STAGE0_CONCURRENCY: usize = 1;
+const MAX_WORKFLOW_STAGE0_CONCURRENCY: usize = 4;
+const MAX_WORKFLOW_BLOCK_ON_VERDICTS: usize = 16;
+const MAX_WORKFLOW_SCRIPT_BYTES: usize = 65_536;
+const WORKFLOW_ISOLATION_MODES: [&str; 2] = ["shared", "lane-worktree"];
+const WORKFLOW_HANDOFF_MODES: [&str; 3] = ["none", "previous_summary", "previous_structured_only"];
+
+fn described(mut schema: Value, description: &str) -> Value {
+    if let Some(object) = schema.as_object_mut() {
+        object.insert("description".into(), json!(description));
+    }
+    schema
+}
+
+/// The `action` description: main words it for each set of declared actions.
+fn action_description(declaration: &SubagentToolDeclarationOptions) -> &'static str {
+    match (
+        declaration.background_declared,
+        declaration.pipelines_declared,
+        declaration.pipelines_declared && declaration.workflow_scripts_declared,
+    ) {
+        (true, true, true) => {
+            "\"run\" (default) launches tasks; \"list\" returns requestable MCP tools, models and efforts; \"run_pipeline\" executes a declarative multi-stage lane pipeline; \"run_workflow\" executes a sandboxed JS workflow or named resource (\"validate_workflow\" dry-checks with zero launches); \"status\", \"wait\", \"stop\", \"steer\", \"retry\", \"resume\", and \"detach\" manage existing subagent runs."
+        }
+        (true, true, false) => {
+            "\"run\" (default) launches tasks; \"list\" returns requestable MCP tools, models and efforts; \"run_pipeline\" executes a declarative multi-stage lane pipeline; \"status\", \"wait\", \"stop\", \"steer\", \"retry\", \"resume\", and \"detach\" manage existing subagent runs."
+        }
+        (true, false, _) => {
+            "\"run\" (default) launches tasks; \"list\" returns requestable MCP tools, models and efforts; \"status\", \"wait\", \"stop\", \"steer\", \"retry\", \"resume\", and \"detach\" manage existing subagent runs."
+        }
+        (false, true, true) => {
+            "\"list\" returns the requestable MCP tools, models and efforts and launches nothing; \"run_pipeline\" executes a declarative multi-stage lane pipeline; \"run_workflow\" executes a sandboxed JS workflow or named resource (\"validate_workflow\" dry-checks with zero launches); \"run\" (the default) launches the tasks."
+        }
+        (false, true, false) => {
+            "\"list\" returns the requestable MCP tools, models and efforts and launches nothing; \"run_pipeline\" executes a declarative multi-stage lane pipeline; \"run\" (the default) launches the tasks."
+        }
+        (false, false, _) => {
+            "\"list\" returns the requestable MCP tools, models and efforts and launches nothing; \"run\" (the default) launches the tasks."
+        }
+    }
+}
+
+fn safe_label_schema() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": MAX_SUBAGENT_LABEL_CHARS,
+        "pattern": SUBAGENT_SAFE_LABEL_PATTERN
+    })
+}
+
+/// `reuseFrom` on a pipeline or a workflow.
+fn reuse_from_schema() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": MAX_SUBAGENT_WORKFLOW_ID_CHARS,
+        "description": "Optional prior workflow ID in this same chat and workspace whose verified completed steps may be reused."
+    })
+}
+
+/// The `pipeline` object of action `run_pipeline`: lanes of stages, with the task fields that are
+/// declared for this chat.
+fn pipeline_schema(
+    declaration: &SubagentToolDeclarationOptions,
+    model_choice_declared: bool,
+    roles: &[&str],
+    capabilities: &Value,
+    gate_schemas: Option<&(Value, Value)>,
+) -> Value {
+    let mut stage = Map::new();
+    stage.insert("key".into(), json!({ "type": "string", "minLength": 1, "maxLength": 64 }));
+    stage.insert("role".into(), json!({ "type": "string", "enum": roles }));
+    stage.insert("label".into(), safe_label_schema());
+    stage.insert("task".into(), json!({ "type": "string", "minLength": 1, "maxLength": MAX_SUBAGENT_TASK_CHARS }));
+    stage.insert(
+        "maxTurns".into(),
+        json!({ "type": "integer", "minimum": 1, "maximum": MAX_SUBAGENT_REQUESTED_TURNS }),
+    );
+    stage.insert("capabilities".into(), capabilities.clone());
+    if model_choice_declared {
+        stage.insert("model".into(), json!({ "type": "string", "minLength": 1 }));
+        stage.insert("effort".into(), json!({ "type": "string", "enum": GENERATION_THINKING_LEVELS }));
+    }
+    if declaration.structured_output_declared {
+        stage.insert("outputSchema".into(), json!({ "type": "object", "properties": {}, "additionalProperties": true }));
+    }
+    if let Some((acceptance, gate)) = gate_schemas {
+        stage.insert("acceptance".into(), acceptance.clone());
+        stage.insert("gate".into(), gate.clone());
+    }
+    if declaration.custom_agents_declared {
+        stage.insert(
+            "agent".into(),
+            json!({ "type": "string", "minLength": 1, "maxLength": MAX_CUSTOM_AGENT_NAME_CHARS }),
+        );
+    }
+    stage.insert("handoff".into(), json!({ "type": "string", "enum": WORKFLOW_HANDOFF_MODES }));
+    stage.insert(
+        "blockOnVerdicts".into(),
+        json!({
+            "type": "array",
+            "minItems": 1,
+            "maxItems": MAX_WORKFLOW_BLOCK_ON_VERDICTS,
+            "items": { "type": "string", "minLength": 1, "maxLength": 32 }
+        }),
+    );
+
+    let mut pipeline = Map::new();
+    pipeline.insert("label".into(), described(safe_label_schema(), "Short user-facing label for this pipeline."));
+    pipeline.insert("context".into(), json!({ "type": "string", "enum": ["fresh", "fork"] }));
+    if declaration.fork_mode_declared {
+        // Stages never fork the warm cache: only "auto" and "pruned".
+        pipeline.insert("forkMode".into(), json!({ "type": "string", "enum": ["auto", "pruned"] }));
+    }
+    pipeline.insert("execution".into(), json!({ "type": "string", "enum": ["foreground"] }));
+    pipeline.insert(
+        "concurrency".into(),
+        json!({
+            "type": "integer",
+            "minimum": MIN_WORKFLOW_STAGE0_CONCURRENCY,
+            "maximum": MAX_WORKFLOW_STAGE0_CONCURRENCY,
+            "description": format!(
+                "Stage-0 lane fan-out concurrency ({MIN_WORKFLOW_STAGE0_CONCURRENCY}..{MAX_WORKFLOW_STAGE0_CONCURRENCY})."
+            )
+        }),
+    );
+    pipeline.insert(
+        "failFast".into(),
+        json!({
+            "type": "boolean",
+            "description": "When true, a blocked or failed lane cancels sibling lanes; default false isolates failures per lane."
+        }),
+    );
+    pipeline.insert(
+        "isolation".into(),
+        json!({
+            "type": "string",
+            "enum": WORKFLOW_ISOLATION_MODES,
+            "description": "Default lane isolation: \"shared\" or \"lane-worktree\" (one Git worktree per lane shared across sequential stages)."
+        }),
+    );
+    pipeline.insert("capabilities".into(), capabilities.clone());
+    if declaration.workflow_resume_declared {
+        pipeline.insert("reuseFrom".into(), reuse_from_schema());
+    }
+    pipeline.insert(
+        "lanes".into(),
+        json!({
+            "type": "array",
+            "minItems": 1,
+            "maxItems": MAX_WORKFLOW_LANES,
+            "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["laneId", "stages"],
+                "properties": {
+                    "laneId": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "label": safe_label_schema(),
+                    "isolation": { "type": "string", "enum": WORKFLOW_ISOLATION_MODES },
+                    "stages": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": MAX_STAGES_PER_LANE,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["key", "role", "task"],
+                            "properties": Value::Object(stage)
+                        }
+                    }
+                }
+            }
+        }),
+    );
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["lanes"],
+        "description": "Required when action is \"run_pipeline\".",
+        "properties": Value::Object(pipeline)
+    })
+}
+
+/// The `workflow` object of actions `run_workflow` and `validate_workflow`.
+fn workflow_schema(declaration: &SubagentToolDeclarationOptions, capabilities: &Value) -> Value {
+    let mut workflow = Map::new();
+    workflow.insert(
+        "script".into(),
+        json!({
+            "type": "string",
+            "minLength": 1,
+            "maxLength": MAX_WORKFLOW_SCRIPT_BYTES,
+            "description": "Ad-hoc sandboxed JS async body (<= 64 KiB; no import/export/eval/Function/nested async; runs.host forbidden)."
+        }),
+    );
+    workflow.insert(
+        "resource".into(),
+        json!({
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Built-in named resource (\"parallel\", \"review-loop\", \"verify-and-fix\") or project .aiden/workflows/<name>.mjs resource."
+        }),
+    );
+    workflow.insert("label".into(), safe_label_schema());
+    workflow.insert(
+        "args".into(),
+        json!({
+            "type": "object",
+            "properties": {},
+            "additionalProperties": true,
+            "description": "Plain JSON args object (<= 16 KiB, <= 16 fields, <= 64 items, depth <= 8)."
+        }),
+    );
+    workflow.insert("isolation".into(), json!({ "type": "string", "enum": WORKFLOW_ISOLATION_MODES }));
+    workflow.insert("capabilities".into(), capabilities.clone());
+    if declaration.workflow_resume_declared {
+        workflow.insert("reuseFrom".into(), reuse_from_schema());
+    }
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Required when action is \"run_workflow\" or \"validate_workflow\".",
+        "properties": Value::Object(workflow)
+    })
+}
+
 /// Creates the cache-stable `subagent` tool declaration (`createSubagentTool`).
 #[allow(clippy::too_many_arguments)]
 pub fn create_subagent_tool(
@@ -468,7 +703,11 @@ pub fn create_subagent_tool(
                 "additionalProperties": false,
                 "required": ["mode"],
                 "properties": {
-                    "mode": { "type": "string", "enum": ["auto", "isolated", "none"] }
+                    "mode": {
+                        "type": "string",
+                        "enum": ["auto", "isolated", "none"],
+                        "description": "\"auto\" (default) isolates background writers and concurrent writers in a managed Git worktree; \"isolated\" forces a dedicated worktree; \"none\" stays in the shared checkout."
+                    }
                 }
             }),
         );
@@ -483,10 +722,11 @@ pub fn create_subagent_tool(
             }),
         );
     }
-    if declaration.acceptance_gates_declared {
-        // TS `verifyGateSchema` (`SUBAGENT_ACCEPTANCE_COMMAND_MAX_CHARS` = the shell model command
-        // cap; timeouts within the shell timeout).
-        let verify_gate_schema = json!({
+    // TS `verifyGateSchema` (`SUBAGENT_ACCEPTANCE_COMMAND_MAX_CHARS` = the shell model command cap;
+    // timeouts within the shell timeout) and the `acceptance` union, which pipeline stages declare
+    // without its description.
+    let gate_schemas = declaration.acceptance_gates_declared.then(|| {
+        let gate = json!({
             "anyOf": [
                 {
                     "type": "string",
@@ -507,25 +747,31 @@ pub fn create_subagent_tool(
                 }
             ]
         });
+        let acceptance = json!({
+            "anyOf": [
+                { "type": "string", "enum": ["auto", "none", "attested", "checked"] },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "mode": { "type": "string", "enum": ["auto", "none", "attested", "checked", "verified"] },
+                        "verify": gate.clone(),
+                        "reviewRequired": { "type": "boolean" }
+                    }
+                }
+            ]
+        });
+        (acceptance, gate)
+    });
+    if let Some((acceptance, gate)) = gate_schemas.as_ref() {
         task_props.insert(
             "acceptance".into(),
-            json!({
-                "anyOf": [
-                    { "type": "string", "enum": ["auto", "none", "attested", "checked"] },
-                    {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                            "mode": { "type": "string", "enum": ["auto", "none", "attested", "checked", "verified"] },
-                            "verify": verify_gate_schema.clone(),
-                            "reviewRequired": { "type": "boolean" }
-                        }
-                    }
-                ],
-                "description": "Optional acceptance gate (\"auto\" | \"none\" | \"attested\" | \"checked\" | { mode, verify, reviewRequired }). Never combine with gate."
-            }),
+            described(
+                acceptance.clone(),
+                "Optional acceptance gate (\"auto\" | \"none\" | \"attested\" | \"checked\" | { mode, verify, reviewRequired }). Never combine with gate.",
+            ),
         );
-        task_props.insert("gate".into(), verify_gate_schema);
+        task_props.insert("gate".into(), gate.clone());
     }
     if declaration.custom_agents_declared {
         task_props.insert(
@@ -533,37 +779,87 @@ pub fn create_subagent_tool(
             json!({
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 64
+                "maxLength": MAX_CUSTOM_AGENT_NAME_CHARS,
+                "description": "Optional approved custom Markdown agent name returned by action \"list\"."
             }),
         );
     }
 
     let mut root_props = Map::new();
-    root_props.insert("action".into(), json!({ "type": "string", "enum": action_enum }));
+    root_props.insert(
+        "action".into(),
+        json!({ "type": "string", "enum": action_enum, "description": action_description(&declaration) }),
+    );
     if declaration.background_declared {
-        root_props.insert("execution".into(), json!({ "type": "string", "enum": ["background", "foreground"] }));
-        root_props.insert("runId".into(), json!({ "type": "string", "minLength": 1 }));
-        root_props.insert("groupId".into(), json!({ "type": "string", "minLength": 1 }));
+        root_props.insert(
+            "execution".into(),
+            json!({
+                "type": "string",
+                "enum": ["background", "foreground"],
+                "description": "Default \"background\" returns immediately and delivers reports as chat notices. Pass \"foreground\" only when you need the result synchronously in this turn."
+            }),
+        );
+        root_props.insert(
+            "runId".into(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "description": "Target subagent run ID for \"status\", \"wait\", \"stop\", \"steer\", \"retry\", \"resume\", or \"detach\"."
+            }),
+        );
+        root_props.insert(
+            "groupId".into(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "description": "Target subagent batch group ID for \"status\" or \"wait\"."
+            }),
+        );
         root_props.insert(
             "timeoutMs".into(),
-            json!({ "type": "integer", "minimum": 1, "maximum": MAX_SUBAGENT_WAIT_TIMEOUT_MS }),
+            json!({
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_SUBAGENT_WAIT_TIMEOUT_MS,
+                "description": format!("Maximum wait time in milliseconds for action \"wait\" (up to {MAX_SUBAGENT_WAIT_TIMEOUT_MS} ms).")
+            }),
         );
         root_props.insert(
             "instruction".into(),
-            json!({ "type": "string", "minLength": 1, "maxLength": MAX_SUBAGENT_STEER_INSTRUCTION_CHARS }),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "maxLength": MAX_SUBAGENT_STEER_INSTRUCTION_CHARS,
+                "description": "Follow-up guidance for action \"steer\" or \"resume\"."
+            }),
         );
     }
-    root_props.insert("context".into(), json!({ "type": "string", "enum": ["fresh", "fork"] }));
+    root_props.insert(
+        "context".into(),
+        json!({
+            "type": "string",
+            "enum": ["fresh", "fork"],
+            "description": "Use fresh by default. Use fork only when the task depends on decisions or user-visible attachments in this persisted conversation."
+        }),
+    );
     if declaration.fork_mode_declared {
-        root_props.insert("forkMode".into(), json!({ "type": "string", "enum": ["auto", "full", "pruned"] }));
+        root_props.insert(
+            "forkMode".into(),
+            json!({
+                "type": "string",
+                "enum": ["auto", "full", "pruned"],
+                "description": "Valid only when context is \"fork\". \"auto\" (default) reuses the warm parent prompt cache (\"full\") when all preconditions match and falls back to bounded 64 KiB \"pruned\"; \"full\" requires a warm cache match; \"pruned\" always uses the bounded 64 KiB projection."
+            }),
+        );
     }
-    root_props.insert("capabilities".into(), caps);
+    root_props.insert("capabilities".into(), caps.clone());
     root_props.insert(
         "tasks".into(),
         json!({
             "type": "array",
             "minItems": 1,
             "maxItems": MAX_SUBAGENT_TASKS_PER_CALL,
+            "description": "Required to delegate; omit with action \"list\".",
             "items": {
                 "type": "object",
                 "additionalProperties": false,
@@ -573,12 +869,23 @@ pub fn create_subagent_tool(
         }),
     );
     if declaration.pipelines_declared {
-        root_props.insert("pipeline".into(), json!({ "type": "object" }));
+        root_props.insert(
+            "pipeline".into(),
+            pipeline_schema(&declaration, model_choice_declared, &roles, &caps, gate_schemas.as_ref()),
+        );
         if declaration.workflow_scripts_declared {
-            root_props.insert("workflow".into(), json!({ "type": "object" }));
+            root_props.insert("workflow".into(), workflow_schema(&declaration, &caps));
         }
         if declaration.workflow_resume_declared {
-            root_props.insert("workflowId".into(), json!({ "type": "string", "minLength": 1 }));
+            root_props.insert(
+                "workflowId".into(),
+                json!({
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": MAX_SUBAGENT_WORKFLOW_ID_CHARS,
+                    "description": "Target workflow ID for action \"resume_workflow\"."
+                }),
+            );
         }
     }
 

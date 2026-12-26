@@ -629,6 +629,7 @@ pub fn memory_tools(
                     "expiresAt": { "type": "integer", "minimum": 1 },
                     "supersedesId": { "type": "string", "minLength": 1, "maxLength": 160 }
                 },
+                "required": ["fact"],
                 "additionalProperties": false
             }),
             store: store.clone(),
@@ -640,6 +641,7 @@ pub fn memory_tools(
             parameters: aiden_json::json!({
                 "type": "object",
                 "properties": { "factId": { "type": "string", "minLength": 1, "maxLength": 160 } },
+                "required": ["factId"],
                 "additionalProperties": false
             }),
             store,
