@@ -8,7 +8,6 @@ use aiden_keymap::accelerator::{KeyboardPlatform, pretty_accelerator_for_platfor
 use aiden_shell::focus_regions::RegionSpec;
 use aiden_shell::host::{ChatTopBarHost, SidebarData, SidebarHost, TopBarData};
 use aiden_shell::top_bar_presence::{EditorAccess, TitleReveal};
-use aiden_shell_core::focus::FocusRegion;
 use aiden_shell_core::route::Route;
 use aiden_shell_core::sidebar::GroupMenuItem;
 use rune::{KeyEvent, Tx};
@@ -213,38 +212,7 @@ impl SidebarHost for App {
         crate::navigation_queue::traverse_from_tx(self, direction, crate::navigation_queue::NavTrigger::Immediate, tx);
     }
     fn regions(&self) -> Vec<RegionSpec> {
-        let remote = crate::peers::active_peer_route(self);
-        // A paired computer's page has its own composer slot, and a new chat there no conversation.
-        let composer = if remote.is_some() { crate::peers::REMOTE_COMPOSER_KEY } else { "chat-footer" };
-        let mut regions = vec![
-            // Composer comes first so `current_region` picks it over `conversation` when the
-            // composer dock overlays the scrollport inside `"conversation"`.
-            RegionSpec {
-                region: FocusRegion::Composer,
-                container: composer.to_owned(),
-                entry: Some(aiden_feature_composer::COMPOSER_INPUT_KEY.to_owned()),
-            },
-        ];
-        if !matches!(remote, Some(crate::peers::PeerRoute::NewChat { .. })) {
-            regions.push(RegionSpec::new(FocusRegion::Chat, "conversation", "conversation"));
-        }
-        if self.terminal.is_open() {
-            regions.push(RegionSpec::new(
-                FocusRegion::Panel,
-                crate::terminal::TERMINAL_DRAWER_KEY,
-                crate::terminal::TERMINAL_INPUT_KEY,
-            ));
-        }
-        // The work surface beside the chat is the same area (`workbench-panel.tsx`); F6 lands on its
-        // selected tab.
-        if self.environment_ui.tools_presented(self.environment_container_width()) {
-            regions.push(RegionSpec::new(
-                FocusRegion::Panel,
-                crate::environment_ui::TOOLS_SURFACE_KEY,
-                crate::environment_ui::selected_strip_key(self),
-            ));
-        }
-        regions
+        crate::commands::focus_areas::regions(self)
     }
     fn sidebar_title_reveal(&self) -> Option<&TitleReveal> {
         self.title_reveal.as_ref()

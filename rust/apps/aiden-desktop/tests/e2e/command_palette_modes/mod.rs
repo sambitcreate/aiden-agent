@@ -103,7 +103,7 @@ fn mode_tabs_switch_by_click_and_by_arrow_keys_and_keep_the_query() {
     let strip = app.role("tablist", "Search in").expect("the mode tabs");
     let names: Vec<String> =
         app.within(&strip.info.path, "tab").iter().map(|n| n.name().unwrap_or_default().to_owned()).collect();
-    assert_eq!(names, ["All", "Chats", "Models", "Providers", "Settings", "Workspaces"]);
+    assert_eq!(names, ["All", "Chats", "Bots", "Models", "Providers", "Settings", "Workspaces"]);
     assert_eq!(selected_tabs(&app), ["All"]);
 
     // A click searches the new mode for the same words, and typing goes on in the field.

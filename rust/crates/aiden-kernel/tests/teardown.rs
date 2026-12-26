@@ -2,7 +2,7 @@
 //! TypeScript does not have yet.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::{Arc, Barrier, Mutex, PoisonError};
 use std::time::Duration;
 
 use aiden_kernel::{Kernel, KernelError, KernelHost, TeardownEvent, TeardownOutcome, TeardownStep};
@@ -31,10 +31,10 @@ impl KernelHost for App {
 
 impl App {
     fn note(&self, what: &'static str) {
-        self.log.lock().unwrap().push(what);
+        self.log.lock().unwrap_or_else(PoisonError::into_inner).push(what);
     }
     fn log(&self) -> Vec<&'static str> {
-        self.log.lock().unwrap().clone()
+        self.log.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
     fn quit(&mut self) -> Vec<(&'static str, TeardownOutcome)> {
         let mut ended = Vec::new();
@@ -50,11 +50,11 @@ impl App {
 fn app(steps: Vec<TeardownStep<App>>) -> (App, Sender<()>) {
     let mut builder = Kernel::builder(CommandSurface::full());
     for step in steps {
-        builder.add_teardown_step(step).unwrap();
+        builder.add_teardown_step(step).unwrap_or_else(|error| panic!("add the step: {error}"));
     }
     let (open, gate) = channel();
     let app = App {
-        kernel: builder.build().unwrap(),
+        kernel: builder.build().unwrap_or_else(|error| panic!("build the kernel: {error}")),
         log: Arc::default(),
         gate: Some(gate),
         pair: Arc::new(Barrier::new(2)),
@@ -67,7 +67,7 @@ fn gated(app: &mut App) -> Option<aiden_kernel::TeardownWork> {
     let (gate, log) = (app.gate.take()?, Arc::clone(&app.log));
     Some(Box::new(move || {
         gate.recv_timeout(LONG).ok();
-        log.lock().unwrap().push("gated work ended");
+        log.lock().unwrap_or_else(PoisonError::into_inner).push("gated work ended");
     }))
 }
 

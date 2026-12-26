@@ -917,6 +917,14 @@ impl RemoteBotChatViewState {
         self.has_capability("bot:activity") && self.has_feature("bot-activity-v1")
     }
 
+    /// Whether the page shows the conversation, and not why it cannot.
+    pub fn shows_conversation(&self) -> bool {
+        !self.host_unpaired
+            && self.shares_sessions()
+            && !self.follower.gone
+            && self.snapshot().is_some_and(|snapshot| snapshot.state != BotSessionState::NeedsModel)
+    }
+
     pub fn session(&self) -> Option<&RemoteBotSessionView> {
         self.follower.view.as_ref()
     }
@@ -2611,6 +2619,8 @@ pub fn remote_bot_chat_view_with_composer<S: 'static>(
         .key("remote-bot-transcript")
         .role("region")
         .label("Chat")
+        .focusable(true)
+        .tab_index(-1)
         .w_full()
         .min_w(0.0)
         .grow(1.0)

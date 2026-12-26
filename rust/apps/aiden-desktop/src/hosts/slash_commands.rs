@@ -239,6 +239,25 @@ pub(super) fn availability(
     aiden_slash::actions::slash_command_availability(command, &context(app, true))
 }
 
+/// Whether the command palette, the menus and the shortcuts can run `name` now. The words in the
+/// message box are not theirs, so they do not count.
+pub(crate) fn available_without_draft(app: &App, name: &str) -> bool {
+    slash_command(name).is_some_and(|command| {
+        aiden_slash::actions::slash_command_availability(command, &context(app, false)).available
+    })
+}
+
+/// Runs `name` for them, and leaves the message box as it is.
+pub(crate) fn run_without_draft(app: &mut App, name: &str, tx: &mut Tx) {
+    if let Some(command) = slash_command(name) {
+        run(app, command, "", tx);
+    }
+}
+
+fn slash_command(name: &str) -> Option<&'static SlashCommandDefinition> {
+    aiden_slash::catalog::SLASH_COMMANDS.iter().find(|command| command.name == name)
+}
+
 /// One command's handlers, with this event's `Tx`.
 struct Actions<'a> {
     app: &'a mut App,

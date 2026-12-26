@@ -1,5 +1,5 @@
-//! The v0.1 command table (master plan D10): the kernel's handlers for every dispatchable
-//! command, and key routing from a Rune key press through the keymap's resolver.
+//! The command table: the kernel's handler for every command of the keymap, and key routing from a
+//! Rune key press through the keymap's resolver.
 
 use aiden_kernel::{CommandHandler, Kernel, KernelBuilder, KernelHost};
 use aiden_keymap::accelerator::KeyboardPlatform;
@@ -11,6 +11,11 @@ use aiden_ui::components::shell::SplitEvent;
 use rune::{KeyEvent, Tx};
 
 use crate::app::App;
+use crate::hosts::slash_commands;
+
+pub(crate) mod focus_areas;
+pub(crate) mod pages;
+mod tools;
 
 /// A displayed sidebar chat, for the keymap's navigation helpers.
 struct DisplayedChat(String);
@@ -116,6 +121,23 @@ fn open_chat(s: &App) -> bool {
     s.open_chat_id().is_some()
 }
 
+/// Whether a project chat or the new-chat page is open: the page with the message box, the chat
+/// header and the Environment panel.
+fn on_chat_page(s: &App) -> bool {
+    matches!(s.route(), Route::Home | Route::Chat { .. })
+}
+
+/// The chat commands that a slash command of the message box does too (`PALETTE_SLASH_COMMANDS`).
+/// What is typed there stays as it is.
+macro_rules! slash_commands {
+    ($($id:ident => $name:literal),* $(,)?) => {
+        [$(
+            CommandHandler::new(CommandId::$id, |s: &mut App, tx| slash_commands::run_without_draft(s, $name, tx))
+                .enabled_when(|s| on_chat_page(s) && slash_commands::available_without_draft(s, $name))
+        ),*]
+    };
+}
+
 /// The handlers.
 pub fn handlers() -> Vec<CommandHandler<App>> {
     let mut out = vec![
@@ -135,7 +157,8 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
             } else {
                 crate::navigation_queue::traverse_from_tx(s, -1, crate::navigation_queue::NavTrigger::Immediate, tx);
             }
-        }),
+        })
+        .enabled_when(|s| s.navigation.queue.is_queued() || aiden_shell::host::SidebarHost::history(s).0),
         CommandHandler::new(CommandId::NavigateForward, |s: &mut App, tx| {
             tx.instant();
             if tx.key_repeat() {
@@ -143,9 +166,13 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
             } else {
                 crate::navigation_queue::traverse_from_tx(s, 1, crate::navigation_queue::NavTrigger::Immediate, tx);
             }
-        }),
+        })
+        .enabled_when(|s| s.navigation.queue.is_queued() || aiden_shell::host::SidebarHost::history(s).1),
         CommandHandler::new(CommandId::SettingsOpen, |s: &mut App, _| {
-            s.go_to(Route::Settings { section: None });
+            // Asked for again, Settings stays on its page.
+            if !in_settings(s) {
+                s.go_to(Route::Settings { section: None });
+            }
         }),
         CommandHandler::new(CommandId::FileSave, |s: &mut App, _| s.save_open_workspace_file())
             .enabled_when(App::can_save_open_file),
@@ -187,7 +214,7 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
                 crate::attach_workspace::open(s, &id, tx);
             }
         })
-        .enabled_when(|s| s.open_chat_id().is_some_and(|id| crate::attach_workspace::blocked_reason(s, id).is_none())),
+        .enabled_when(|s| s.open_chat_id().is_some_and(|id| crate::attach_workspace::can_move(s, id))),
         CommandHandler::new(CommandId::ChatCopyLatest, |s: &mut App, tx| {
             if let Some(id) = s.open_chat_id().map(str::to_owned) {
                 crate::chat_copy_export::copy_latest_response(s, &id, tx);
@@ -218,12 +245,6 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
         .enabled_when(|s| {
             open_chat(s)
                 && s.open_chat_id().is_none_or(|id| s.foundation_models_ui.renaming_chat_id.as_deref() != Some(id))
-        }),
-        CommandHandler::new(CommandId::FocusSidebar, |_s: &mut App, tx| {
-            tx.focus(aiden_shell::sidebar::SEARCH_KEY, true);
-        }),
-        CommandHandler::new(CommandId::FocusChat, |_s: &mut App, tx| {
-            tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, true);
         }),
         CommandHandler::new(CommandId::ShortcutsShow, |s: &mut App, tx| {
             s.open_shortcuts_dialog(tx);
@@ -295,13 +316,10 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
             s.toggle_subagents_tray(tx);
         })
         .enabled_when(|s| s.subagents_enabled() && !matches!(s.route(), Route::Settings { .. })),
-        CommandHandler::new(CommandId::ToolsSubagents, |s: &mut App, tx| {
-            s.open_subagents_panel(None, None, tx);
-        })
-        .enabled_when(|s| s.subagents_enabled() && !matches!(s.route(), Route::Settings { .. })),
         CommandHandler::new(CommandId::AssistantOpen, |s: &mut App, tx| {
             crate::live::trigger_from_shortcut(s, tx);
-        }),
+        })
+        .enabled_when(crate::live::app_control::live_offered),
         CommandHandler::new(CommandId::DesignToggle, |s: &mut App, _| {
             s.toggle_open_chat_design_mode(
                 aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Shortcut,
@@ -330,21 +348,12 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
         ChatJump1 => 1, ChatJump2 => 2, ChatJump3 => 3, ChatJump4 => 4, ChatJump5 => 5,
         ChatJump6 => 6, ChatJump7 => 7, ChatJump8 => 8, ChatJump9 => 9,
     ]);
+    out.extend(slash_commands![
+        ChatCompact => "compact", ChatDetails => "session", WorkspaceAccess => "access",
+    ]);
+    out.extend(pages::handlers());
+    out.extend(tools::handlers());
     out
-}
-
-/// Commands dispatched by the desktop window: the v0.2 surface plus Design Mode, Create Images
-/// and the Files editor's Save.
-fn desktop_dispatchable(id: CommandId) -> bool {
-    CommandSurface::v0_2().dispatchable(id)
-        || matches!(
-            id,
-            CommandId::DesignToggle
-                | CommandId::DesignExpand
-                | CommandId::DesignCanvasFind
-                | CommandId::ImagesOpen
-                | CommandId::FileSave
-        )
 }
 
 /// Commands that may coalesce across held-key auto-repeats via [`crate::navigation_queue`].
@@ -389,15 +398,28 @@ pub const fn claims_from_browser(id: CommandId) -> bool {
             | CommandId::SettingsSearch
             | CommandId::AssistantOpen
             | CommandId::SubagentsToggleTray
+            | CommandId::BotsOpen
+            | CommandId::BotsSearch
+            | CommandId::BotsBubble
+            | CommandId::ProfileOpen
+            | CommandId::FocusPanel
+            | CommandId::ToolsReview
+            | CommandId::ToolsFiles
+            | CommandId::ToolsBrowser
+            | CommandId::ToolsDevices
+            | CommandId::ToolsContext
             | CommandId::ToolsSubagents
+            | CommandId::ToolsArtifacts
     )
 }
 
-/// Desktop-dispatchable commands registered outside [`handlers`] (`providers::register_slider_commands`).
-const EXTERNALLY_HANDLED: [CommandId; 2] = [CommandId::AgentSliderPrevious, CommandId::AgentSliderNext];
+/// Commands without a handler here: the Agent slider registers its own
+/// (`providers::register_slider_commands`), and dictation types into the app in front, so only its
+/// system-wide key starts it (`menu.rs`).
+const HANDLED_ELSEWHERE: [CommandId; 3] =
+    [CommandId::AgentSliderPrevious, CommandId::AgentSliderNext, CommandId::DictationToggle];
 
-/// Validates `handlers` for duplicate registrations and ensures every desktop-dispatchable command
-/// is either registered or explicitly listed in [`EXTERNALLY_HANDLED`].
+/// Checks `handlers` for a command registered twice, or one that nothing handles.
 pub fn validate_handlers(handlers: &[CommandHandler<App>]) -> Result<(), Vec<String>> {
     use std::collections::HashSet;
     let mut seen = HashSet::with_capacity(handlers.len());
@@ -408,7 +430,7 @@ pub fn validate_handlers(handlers: &[CommandHandler<App>]) -> Result<(), Vec<Str
         }
     }
     for def in &aiden_keymap::commands::COMMANDS {
-        if desktop_dispatchable(def.id) && !seen.contains(&def.id) && !EXTERNALLY_HANDLED.contains(&def.id) {
+        if !seen.contains(&def.id) && !HANDLED_ELSEWHERE.contains(&def.id) {
             errors.push(format!("missing desktop command handler for {:?}", def.id));
         }
     }
@@ -420,8 +442,7 @@ pub fn validate() -> Result<(), Vec<String>> {
     validate_handlers(&handlers())
 }
 
-/// The assembled kernel: the desktop features (`crate::kernel_features`) and every command on the
-/// desktop surface. Commands outside it are never registered.
+/// The assembled kernel: the desktop features (`crate::kernel_features`) and every command.
 pub fn kernel() -> Kernel<App> {
     let table = handlers();
     if let Err(errors) = validate_handlers(&table) {
@@ -432,9 +453,7 @@ pub fn kernel() -> Kernel<App> {
     }
     let built = crate::kernel_features::builder().and_then(|mut builder| {
         for handler in table {
-            if desktop_dispatchable(handler.id) {
-                builder.add_command(handler).ok();
-            }
+            builder.add_command(handler).ok();
         }
         builder.build()
     });
@@ -475,16 +494,14 @@ pub fn command_for_key(s: &App, ev: &KeyEvent, tx: &Tx) -> Option<CommandId> {
         ..DispatchFlags::default()
     };
     let platform = KeyboardPlatform::from_host(s.env.platform);
-    let resolved = resolve_command_for_key_event(&dom.event, s.bindings(), &flags, platform)
-        .or_else(|| {
-            if !dom.repeat {
-                return None;
-            }
-            let non_repeat = DispatchFlags { repeat: false, ..flags };
-            resolve_command_for_key_event(&dom.event, s.bindings(), &non_repeat, platform)
-                .filter(|id| allows_held_repeat(*id))
-        })
-        .filter(|id| desktop_dispatchable(*id))?;
+    let resolved = resolve_command_for_key_event(&dom.event, s.bindings(), &flags, platform).or_else(|| {
+        if !dom.repeat {
+            return None;
+        }
+        let non_repeat = DispatchFlags { repeat: false, ..flags };
+        resolve_command_for_key_event(&dom.event, s.bindings(), &non_repeat, platform)
+            .filter(|id| allows_held_repeat(*id))
+    })?;
     if browser_viewport && !claims_from_browser(resolved) {
         return None;
     }
@@ -572,32 +589,7 @@ pub fn dispatch_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
-    let terminal = tx.focus_within(crate::terminal::TERMINAL_DRAWER_KEY);
-    let flags = DispatchFlags {
-        editable,
-        terminal,
-        file_editor: tx.focus_within(crate::environment_ui::FILE_EDITOR_KEY),
-        modal: s.modal_open(),
-        repeat: dom.repeat,
-        ..DispatchFlags::default()
-    };
-    let platform = KeyboardPlatform::from_host(s.env.platform);
-    match resolve_command_for_key_event(&dom.event, s.bindings(), &flags, platform) {
-        Some(CommandId::AssistantOpen) => {
-            crate::live::trigger_from_shortcut(s, tx);
-            true
-        }
-        Some(CommandId::DesignToggle)
-            if s.design_mode_enabled()
-                && !matches!(s.route(), Route::Settings { .. })
-                && s.open_chat_id().is_some_and(|cid| s.design_pane.mode_store.available(Some(cid))) =>
-        {
-            s.toggle_open_chat_design_mode(
-                aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Shortcut,
-            )
-        }
-        _ => false,
-    }
+    false
 }
 
 #[cfg(test)]

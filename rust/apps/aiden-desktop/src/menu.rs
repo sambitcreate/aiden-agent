@@ -1,11 +1,11 @@
 //! The native menu: the macOS menu bar and the Linux popup menu built from `aiden-keymap`'s
-//! menu model (`application-menu-core` semantics, capability-filtered per D10), with the
-//! effective keybinding overrides as key equivalents.
+//! menu model (`application-menu-core` semantics), with the keybinding overrides as key
+//! equivalents.
 //!
 //! Two layers:
 //!
-//! - [`template`] is the model the tests and the Linux popup read: the TS template with the
-//!   commands v0.1 has no surface for removed and the updater item dropped (no update traffic).
+//! - [`template`] is the model the tests and the Linux popup read: the TS template, with what the
+//!   window cannot run now disabled ([`follow_commands`] keeps the menu bar level with that).
 //! - [`install`] turns the same model into Rune `MenuItem`s. Registered command items carry their
 //!   chord as a key equivalent, so the menu takes Cmd+N / Cmd+, before a focused text field does,
 //!   exactly as Electron's `commandItem` does; shown items (`registerAccelerator: false`) use
@@ -26,7 +26,7 @@ use aiden_keymap::overrides::{
     KeybindingMutation, KeybindingOverrides, LegacyAssistantHotkey, LegacyGlobalKeybindings, Undefined,
     apply_keybinding_mutation, effective_bindings, migrate_legacy_keybindings, should_persist_canonical_keybindings,
 };
-use aiden_keymap::{COMMANDS, CommandId, CommandSurface, V0_2_COMMANDS, normalize_accelerator};
+use aiden_keymap::{COMMANDS, CommandId, normalize_accelerator};
 use rune::{MenuItem, PopupAnchor, PopupItem, PopupMenu, Shortcut, Tx};
 
 use crate::app::App;
@@ -35,23 +35,23 @@ use crate::core::shortcut_registration::{
     can_bind_portal_dictation_shortcut, exclude_portal_dictation_shortcut, reconcile_global_shortcuts,
 };
 use crate::core::shortcut_transaction::ShortcutTransactionQueue;
+use crate::window_state::zoom::ZoomStep;
 
 /// The app menu label (Electron's `app.getName()`).
 pub const APP_NAME: &str = "Aiden";
 
-/// The menu model: the TS `applicationMenuTemplate` with v0.2's surface.
-///
-/// Commands without a v0.2 surface are removed (`requiresCapability` filtering per D10), and the
-/// updater item is dropped because this build never checks for updates.
+/// The menu model: the TS `applicationMenuTemplate`.
 #[must_use]
 pub fn template(s: &App) -> Vec<MenuNode> {
+    template_with(s, Some(&runnable_commands(s)))
+}
+
+/// [`template`] with only `available` enabled, or everything.
+fn template_with(s: &App, available: Option<&[CommandId]>) -> Vec<MenuNode> {
     let platform = s.env.platform;
     let bindings = |id: CommandId| s.bindings().get(id).map(str::to_owned);
-    let available: Vec<CommandId> =
-        V0_2_COMMANDS.iter().copied().filter(|&id| s.kernel.commands.can_run(id, s)).collect();
-    let input = MenuTemplateInput { platform, app_name: APP_NAME, bindings: &bindings, available: Some(&available) };
-    let nodes = application_menu_template(&input);
-    let mut filtered = CommandSurface::v0_2().filter_menu(drop_unavailable_actions(nodes));
+    let mut nodes =
+        application_menu_template(&MenuTemplateInput { platform, app_name: APP_NAME, bindings: &bindings, available });
     if s.design_mode_enabled() {
         let enabled = !matches!(s.route(), aiden_shell_core::route::Route::Settings { .. })
             && s.open_chat_id().is_some_and(|cid| s.design_pane.mode_store.available(Some(cid)));
@@ -63,7 +63,7 @@ pub fn template(s: &App) -> Vec<MenuNode> {
             command: Some((CommandId::DesignToggle, CommandItemMode::Shown)),
             ..MenuNode::default()
         };
-        if let Some(view_menu) = filtered.iter_mut().find(|n| n.name() == Some("View"))
+        if let Some(view_menu) = nodes.iter_mut().find(|n| n.name() == Some("View"))
             && let Some(items) = view_menu.submenu.as_mut()
         {
             let insert_at = items
@@ -73,23 +73,12 @@ pub fn template(s: &App) -> Vec<MenuNode> {
             items.insert(insert_at, design_item);
         }
     }
-    filtered
+    nodes
 }
 
-/// Drop menu actions v0.1 cannot run: the updater (zero update traffic in v0.1).
-fn drop_unavailable_actions(nodes: Vec<MenuNode>) -> Vec<MenuNode> {
-    nodes
-        .into_iter()
-        .filter_map(|mut node| {
-            if node.action == Some(MenuAction::CheckForUpdates) {
-                return None;
-            }
-            if let Some(items) = node.submenu.take() {
-                node.submenu = Some(drop_unavailable_actions(items));
-            }
-            Some(node)
-        })
-        .collect()
+/// The commands the window can run now (`app:setMenuCommands`).
+fn runnable_commands(s: &App) -> Vec<CommandId> {
+    COMMANDS.iter().map(|command| command.id).filter(|id| s.kernel.commands.can_run(*id, s)).collect()
 }
 
 /// Every command in `items`, depth first.
@@ -109,7 +98,7 @@ fn commands_in(items: &[MenuNode], out: &mut Vec<(CommandId, CommandItemMode)>) 
 #[must_use]
 pub fn registered_commands(s: &App) -> Vec<CommandId> {
     let mut found = Vec::new();
-    commands_in(&template(s), &mut found);
+    commands_in(&template_with(s, None), &mut found);
     let mut out: Vec<CommandId> = Vec::new();
     for (id, mode) in found {
         if mode == CommandItemMode::Registered && !out.contains(&id) {
@@ -150,9 +139,6 @@ pub fn deliver(s: &mut App, id: CommandId, tx: &mut Tx) -> bool {
         return s.toggle_open_chat_design_mode(
             aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Shortcut,
         );
-    }
-    if !CommandSurface::v0_2().dispatchable(id) {
-        return false;
     }
     if s.modal_open() && id != CommandId::CommandPaletteToggle {
         return false;
@@ -251,6 +237,9 @@ fn role_item(role: aiden_keymap::menu::MenuRole) -> Option<(&'static str, &'stat
             "Toggle Full Screen",
             rune_shortcut(if cfg!(target_os = "macos") { "cmd+ctrl+f" } else { "f11" }),
         )),
+        MenuRole::ResetZoom => Some(("role:reset-zoom", "Actual Size", rune_shortcut("mod+0"))),
+        MenuRole::ZoomIn => Some(("role:zoom-in", "Zoom In", rune_shortcut("mod+plus"))),
+        MenuRole::ZoomOut => Some(("role:zoom-out", "Zoom Out", rune_shortcut("mod+-"))),
         _ => None,
     }
 }
@@ -282,11 +271,19 @@ pub fn popup_pick(s: &mut App, picked: &str, tx: &mut Tx) -> bool {
             tx.toggle_full_screen();
             true
         }
+        "role:reset-zoom" => zoom(s, ZoomStep::Reset, tx),
+        "role:zoom-in" => zoom(s, ZoomStep::In, tx),
+        "role:zoom-out" => zoom(s, ZoomStep::Out, tx),
         "action:check-updates" => run_action(s, MenuAction::CheckForUpdates, tx),
         "action:reload" => run_action(s, MenuAction::Reload { ignore_cache: false }, tx),
         "action:force-reload" => run_action(s, MenuAction::Reload { ignore_cache: true }, tx),
         _ => false,
     }
+}
+
+fn zoom(s: &mut App, step: ZoomStep, tx: &mut Tx) -> bool {
+    crate::window_state::zoom::step(s, step, tx);
+    true
 }
 
 /// Electron's `role: "close"` (`BrowserWindow.close()`): a user close request, so the app's
@@ -465,10 +462,22 @@ fn role_menu_item(role: aiden_keymap::menu::MenuRole) -> Option<MenuItem<App>> {
             tx.toggle_full_screen();
         })
         .key_equivalent(rune_shortcut(if cfg!(target_os = "macos") { "cmd+ctrl+f" } else { "f11" })?),
+        MenuRole::ResetZoom => zoom_menu_item("Actual Size", "mod+0", ZoomStep::Reset)?,
+        MenuRole::ZoomIn => zoom_menu_item("Zoom In", "mod+plus", ZoomStep::In)?,
+        MenuRole::ZoomOut => zoom_menu_item("Zoom Out", "mod+-", ZoomStep::Out)?,
         _ => return None,
     };
     item = item.id(format!("role:{}", role.as_str()));
     Some(item)
+}
+
+/// A picture, a diagram or a canvas with the keyboard zooms itself, so the window hears the keys
+/// before the menu does ([`crate::window_state::zoom::on_key`]).
+fn zoom_menu_item(title: &str, keys: &str, step: ZoomStep) -> Option<MenuItem<App>> {
+    let item = MenuItem::with_action(title, move |s: &mut App, tx: &mut Tx| {
+        zoom(s, step, tx);
+    });
+    Some(item.key_equivalent(rune_shortcut(keys)?).keys_first())
 }
 
 /// An Electron accelerator ("Command+Shift+K", "CmdOrCtrl+R") as a Rune [`Shortcut`].
@@ -515,6 +524,9 @@ pub struct Menu {
     /// `recordingSuspended`: the shortcut recorder is capturing a chord, so every global
     /// accelerator is released until it ends (`setShortcutRecordingSuspended`).
     recording_suspended: bool,
+    /// What the menu bar's items were last enabled for, and when that was looked at.
+    shown_commands: Vec<CommandId>,
+    commands_seen_at: i64,
     /// `lastUnavailable`: the global shortcuts the system refused, with what to tell the person.
     refused: BTreeMap<CommandId, String>,
 }
@@ -565,6 +577,29 @@ impl Menu {
     }
 }
 
+/// How often the menu bar looks at what can run, at most: a reply that streams polls every frame.
+const FOLLOW_COMMANDS_MS: i64 = 250;
+
+/// `app:setMenuCommands`: enables in the menu bar what the window can run now. Another chat, page or
+/// panel changes that, and an item that is off does nothing, whatever its key.
+pub(crate) fn follow_commands(s: &mut App, tx: &mut Tx) {
+    if s.menu.handle.is_none() {
+        return;
+    }
+    let now = s.now();
+    let wait = s.menu.commands_seen_at + FOLLOW_COMMANDS_MS - now;
+    if (1..=FOLLOW_COMMANDS_MS).contains(&wait) {
+        s.periodic_wakes.ask(tx, "menu-commands", std::time::Duration::from_millis(wait.unsigned_abs()));
+        return;
+    }
+    s.menu.commands_seen_at = now;
+    let commands = runnable_commands(s);
+    if commands != s.menu.shown_commands {
+        s.menu.shown_commands = commands;
+        s.menu.refresh_native(s);
+    }
+}
+
 /// `setShortcutRecordingSuspended(suspended)` (`main/services/shortcut.ts`): while the Keyboard
 /// shortcuts recorder captures a chord the OS gets every global accelerator back (so pressing
 /// ⇧⌘Space records it instead of toggling Quick Chat); ending the recording re-applies them.
@@ -583,12 +618,8 @@ impl std::fmt::Debug for Menu {
 }
 
 /// `applyShortcutFromSettings`: read the profile's keybindings, persist the canonical document
-/// when it needs migration, and register the global commands that have a v0.1 handler.
-///
-/// v0.1 registers none: Quick Chat, dictation and the assistant are hidden (8.2), so every
-/// desired global shortcut is `None` and [`reconcile_global_shortcuts`] reconciles an empty set.
-/// The rules still run, so the settings document is normalized and any registration the profile
-/// once left behind is released.
+/// when it needs migration, and register the global commands. A development run claims none
+/// ([`global_shortcuts_enabled`]); the rules still run, so the settings document is normalized.
 pub fn apply_shortcuts(s: &mut App) {
     let queue = Arc::clone(&s.menu.transactions);
     let stores = s.services.stores.clone();
@@ -682,14 +713,7 @@ fn reconcile_globals(s: &mut App, overrides: &KeybindingOverrides) -> ShortcutRe
         .iter()
         .filter(|definition| definition.global)
         .map(|definition| {
-            // NOTE R-voice: `dictation.toggle` (off by default; on once the user binds it) runs
-            // `toggleDictation` like Quick Chat's toggle.
-            let accelerator = if globals_enabled
-                && !s.menu.refused.contains_key(&definition.id)
-                && matches!(
-                    definition.id,
-                    CommandId::QuickChatToggle | CommandId::DictationToggle | CommandId::AssistantOpen
-                ) {
+            let accelerator = if globals_enabled && !s.menu.refused.contains_key(&definition.id) {
                 bindings.get(definition.id).and_then(normalize_accelerator)
             } else {
                 None
@@ -767,6 +791,10 @@ impl ShortcutRegistrationPort<CommandId> for RuneShortcutPort<'_> {
             }
             if command == CommandId::AssistantOpen {
                 crate::live::trigger_from_shortcut(s, tx);
+                return;
+            }
+            if command == CommandId::ComposerFocus {
+                crate::commands::pages::focus_composer_from_anywhere(s, tx);
                 return;
             }
             // Quick Chat runs in its own `launcher_panel()` secondary window: toggling it
@@ -939,7 +967,7 @@ mod tests {
     }
 
     #[test]
-    fn the_model_keeps_only_v0_1_commands() {
+    fn the_commands_of_a_menu_are_read_with_their_submenus() {
         // `template` needs an App; the conversion helpers are the pure part here. The full model
         // is asserted through `AppHarness` in tests/e2e/menu_and_window.rs.
         let mut all = Vec::new();

@@ -5,7 +5,7 @@ pub use aiden_feature_composer::COMPOSER_INPUT_KEY;
 use aiden_feature_providers::providers_overlays;
 use aiden_kernel::KernelHost;
 use aiden_keymap::accelerator::{KeyboardPlatform, pretty_accelerator_for_platform};
-use aiden_keymap::{CommandSurface, shortcut_sheet};
+use aiden_keymap::shortcut_sheet;
 use aiden_shell::split::{chat_shell, chat_shell_with_custom_sidebar, chat_shell_with_top_bar};
 use aiden_shell::top_bar_presence::{CHOOSE_EDITOR_KEY, Editor};
 use aiden_shell_core::route::Route;
@@ -557,24 +557,9 @@ fn shortcuts_dialog(s: &App) -> Option<El> {
     let state = s.shortcuts_dialog.as_ref()?;
     let (p, t, m) = kit(s);
     let kp = KeyboardPlatform::from_host(s.env.platform);
-    let surface = CommandSurface::v0_2();
-    let mut bindings = s.bindings().clone();
-    for cmd in aiden_keymap::COMMANDS {
-        let past_v0_2 = matches!(
-            cmd.id,
-            aiden_keymap::CommandId::DesignToggle
-                | aiden_keymap::CommandId::DesignExpand
-                | aiden_keymap::CommandId::DesignCanvasFind
-                | aiden_keymap::CommandId::ImagesOpen
-                | aiden_keymap::CommandId::FileSave
-        );
-        if !surface.has(cmd.id) && !past_v0_2 {
-            bindings.set(cmd.id, None);
-        }
-    }
     let query = &state.query.text;
     let sections = shortcut_sheet(
-        &bindings,
+        s.bindings(),
         |cap| match cap {
             aiden_keymap::CommandCapability::DesignMode => s.design_mode_enabled(),
             aiden_keymap::CommandCapability::DesignLive => s.design_live_enabled(),
@@ -1077,6 +1062,7 @@ fn presentation_overlay(s: &App) -> Option<El> {
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // Every control is a `<button>` in main, which Return presses as Space does.
     cx.press_on_return();
+    let sizes_count = s.window_state.zoom.lay_out(cx);
     let cx: &Cx<App> = cx;
     let dark = cx.system_dark();
     crate::kernel_features::observe_system(
@@ -1090,7 +1076,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     crate::kernel_features::observe_full_screen(s, cx.is_full_screen());
     // The root's size is the window's: the shell, Settings, onboarding and the toaster lay
     // out at it (`App::set_viewport` applies a change on the next poll).
-    if let Some([w, h]) = cx.layout_size("app") {
+    if let Some([w, h]) = cx.layout_size("app").filter(|_| sizes_count) {
         s.observe_viewport((w, h));
     }
     let is_chat_route = matches!(s.route(), Route::Home | Route::Chat { .. });

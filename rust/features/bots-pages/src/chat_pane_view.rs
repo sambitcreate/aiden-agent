@@ -1341,6 +1341,8 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
         .key("bcp-transcript")
         .role("region")
         .label("Chat")
+        .focusable(true)
+        .tab_index(-1)
         .w_full()
         .min_w(0.0)
         .grow(1.0)
