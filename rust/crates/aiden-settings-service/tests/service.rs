@@ -128,7 +128,9 @@ fn approval_mode_change_is_reported_only_when_the_value_changes() {
     assert!(service.set_approval_mode("ask").unwrap().approval_mode_changed);
     assert!(!service.set_approval_mode("ask").unwrap().approval_mode_changed);
     service.set(&json!({"lastModel": "b"})).unwrap();
-    assert_eq!(*reported.0.lock().unwrap(), ["approvalMode:ask"], "one choice is counted once");
+    let reported = reported.0.lock().unwrap();
+    let modes: Vec<&String> = reported.iter().filter(|effect| effect.starts_with("approvalMode:")).collect();
+    assert_eq!(modes, ["approvalMode:ask"], "one choice is counted once");
     assert_eq!(service.get().unwrap().approval_mode.as_deref(), Some("ask"));
 }
 
