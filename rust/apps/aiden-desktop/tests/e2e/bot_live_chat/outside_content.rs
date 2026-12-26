@@ -169,7 +169,7 @@ pub(crate) fn launch(options: Options) -> AppHarness {
     app
 }
 
-pub(super) fn open(app: &mut AppHarness, bot: &str) {
+pub(crate) fn open(app: &mut AppHarness, bot: &str) {
     app.h.update(|s, _| s.open_bot_route(bot));
     app.wait_until("the Bot's chat opens", |a| {
         let pane = &a.state().bots_ui.chat_pane;
@@ -223,7 +223,7 @@ pub(super) fn approve_peer(app: &AppHarness, sender: &str, receiver: &str) -> St
 }
 
 /// Sends `prompt` in the Bot's own chat and returns what each scripted tool answered.
-pub(super) fn ask(app: &mut AppHarness, prompt: &str, calls: Vec<ScriptedCall>) -> Vec<(String, String)> {
+pub(crate) fn ask(app: &mut AppHarness, prompt: &str, calls: Vec<ScriptedCall>) -> Vec<(String, String)> {
     let done = format!("Done with: {prompt}");
     let scenario = app
         .provider

@@ -71,6 +71,7 @@ fn the_messages_wait_while_another_aiden_has_the_bots() {
     let app = launch(Options::default().empty());
     create_bot(&app, "bot-asks");
     create_bot(&app, "bot-answers");
+    eprintln!("DEBUGX relaunch");
     let other = RefCell::new(None);
     let mut app = app.relaunch_with(|profile| {
         let reserved = ledger(&profile.paths.user_data).reserve(waiting()).unwrap();
@@ -91,6 +92,8 @@ fn the_messages_wait_while_another_aiden_has_the_bots() {
     assert_eq!(std::fs::read(&file).unwrap(), saved, "{:#?}", row());
 
     other.take().expect("the lock").release().unwrap();
-    app.wait_until("the message is answered", |_| row().outcome == Some(BotMessageOutcome::Replied));
+    let answered = app.try_wait_until(5_000, &|_| row().outcome == Some(BotMessageOutcome::Replied));
+    eprintln!("DEBUGX answered {answered}");
+    assert!(answered, "{:#?}", row());
     assert!(app.provider.requests().iter().any(|request| aiden_json::to_string(&request.body).contains(ASKED)));
 }

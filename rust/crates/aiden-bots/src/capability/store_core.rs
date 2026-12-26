@@ -2135,6 +2135,12 @@ impl BotCapabilityStateEditor {
         if !is_incarnation_id(&partition) {
             return Err(unavailable("Bot capability incarnation partition is invalid."));
         }
+        eprintln!(
+            "DEBUGX reconcile {namespace:?} {partition} n={} had={:?} now={:?}",
+            resources.len(),
+            self.state.incarnations.namespace_mut(namespace).iter().find(|e| e.source_id == "custom:lmstudio"),
+            resources.iter().find(|r| r.source_id == "custom:lmstudio").map(|r| &r.credential_signature),
+        );
         let mut seen: HashSet<String> = HashSet::new();
         for resource in resources {
             if !is_incarnation_id(&resource.source_id)
@@ -2219,6 +2225,7 @@ impl BotCapabilityStateEditor {
             namespace_entries[index].present = present;
         }
         if changed {
+            eprintln!("DEBUGX changed at {}", std::backtrace::Backtrace::force_capture().to_string().lines().filter(|l| l.contains("aiden_")).take(40).collect::<Vec<_>>().join(" <"));
             namespace_entries.sort_by(|left, right| {
                 let left_key = format!("{}\0{}", left.partition, left.source_id);
                 let right_key = format!("{}\0{}", right.partition, right.source_id);

@@ -1871,6 +1871,7 @@ impl CourierCore {
                             return Ok(WorkState::Done);
                         }
                         if !matches!(state, BotSessionState::Idle | BotSessionState::Running { .. }) {
+                            eprintln!("DEBUGX state {state:?}");
                             self.quiet(id, BotMessageStatusOutcome::Failed)?;
                             return Ok(WorkState::Done);
                         }
@@ -1908,6 +1909,7 @@ impl CourierCore {
                                 if error.reason_code() == "bot_busy" {
                                     return self.observe_busy(id, &effect.bot_id, signal, None);
                                 }
+                                eprintln!("DEBUGX send {error:?}");
                                 self.quiet(id, BotMessageStatusOutcome::Failed)?;
                                 return Ok(WorkState::Done);
                             }

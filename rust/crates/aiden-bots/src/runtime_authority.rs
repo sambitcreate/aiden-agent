@@ -612,6 +612,7 @@ const LEASE_INVALIDATED: &str = "Bot access changed while this work was active."
 const ADMISSION_ATTEMPTS: usize = 3;
 
 fn binding_drift_classification(err: &BotCapabilityBindingDriftError) -> BotRuntimeAuthorityFailure {
+    eprintln!("DEBUGX issues {:?}", err.issues);
     if err.issues.iter().any(|i| matches!(i.group, BotCapabilityDriftGroup::Provider | BotCapabilityDriftGroup::Model))
     {
         BotRuntimeAuthorityFailure::ModelChanged
