@@ -89,6 +89,8 @@ fn dismissing_a_reply_to_another_bot_answers_the_message_behind_it() {
     assert_eq!(state(&app), BotSessionState::Idle);
     assert_eq!(saved_inputs(&app, RECEIVER, WAITING).len(), 1);
     assert!(app.button("Dismiss").is_none());
+    // The end is written by the next round of the peers service, which can come after the answer.
+    app.wait_until("the end of the exchange is shown", |a| exchange_rows(a, RECEIVER) > 0);
     // However often the exchange is looked at, its request and its end are each one row.
     assert_eq!((exchange_rows(&app, SENDER), exchange_rows(&app, RECEIVER)), (1, 1));
 }
