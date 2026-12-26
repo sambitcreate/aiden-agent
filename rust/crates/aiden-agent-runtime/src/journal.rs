@@ -20,7 +20,9 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::OpenOptionsExt;
 
-use crate::session::{CompactionAppend, EntryKind, SessionContext, SessionEntry, SessionError, SessionPort};
+use crate::session::{
+    CompactionAppend, EntryKind, SessionContext, SessionEntry, SessionError, SessionPort, root_to_leaf,
+};
 
 /// `JSONL_FORMAT_VERSION`.
 pub const JSONL_FORMAT_VERSION: f64 = 4.0;
@@ -144,19 +146,7 @@ struct JournalState {
 
 impl JournalState {
     fn branch(&self) -> Vec<SessionEntry> {
-        let mut out = Vec::new();
-        let mut cursor = self.leaf_id.clone();
-        while let Some(id) = cursor {
-            match self.entries.iter().find(|e| e.id == id) {
-                Some(entry) => {
-                    cursor = entry.parent_id.clone();
-                    out.push(entry.clone());
-                }
-                None => break,
-            }
-        }
-        out.reverse();
-        out
+        root_to_leaf(&self.entries, self.leaf_id.as_deref())
     }
 }
 
@@ -1251,6 +1241,28 @@ mod tests {
             JournalSession::open(&path, Arc::new(FakeClock::new(10)), Arc::new(SequentialIds::new(1, 0))).unwrap();
         assert_eq!(reopened.branch().await.unwrap().len(), 1);
         assert!(!PathBuf::from(format!("{}.tmp", path.display())).exists());
+    }
+
+    /// Only a damaged file has such a loop. Reading it must end, not fill the memory.
+    #[tokio::test]
+    async fn a_branch_whose_parents_form_a_loop_ends() {
+        let (_dir, session) = journal();
+        for text in ["one", "two", "three"] {
+            session.append_message(&aiden_agent_core::AgentMessage::user_text(text, 1.0)).await.unwrap();
+        }
+        let ids: Vec<String> = session.branch().await.unwrap().into_iter().map(|e| e.id).collect();
+        let path = session.path().to_path_buf();
+        drop(session);
+        let text = fs::read_to_string(&path).unwrap();
+        for parent in &ids {
+            let looped = text.replacen("\"parentId\":null", &format!("\"parentId\":\"{parent}\""), 1);
+            assert_ne!(looped, text);
+            fs::write(&path, looped).unwrap();
+            let reopened =
+                JournalSession::open(&path, Arc::new(FakeClock::new(10)), Arc::new(SequentialIds::new(1, 0))).unwrap();
+            let read: Vec<String> = reopened.branch().await.unwrap().into_iter().map(|e| e.id).collect();
+            assert_eq!(read, ids, "the first entry follows {parent}");
+        }
     }
 
     #[tokio::test]

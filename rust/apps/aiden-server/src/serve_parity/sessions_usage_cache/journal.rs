@@ -28,6 +28,8 @@ pub struct SessionManager {
     entries: Vec<Value>,
     ids: HashSet<String>,
     leaf: Option<String>,
+    /// See [`Self::lost_line`].
+    lost_line: Option<usize>,
 }
 
 pub(crate) fn text<'v>(entry: &'v Value, key: &str) -> Option<&'v str> {
@@ -174,7 +176,7 @@ impl SessionManager {
         let random = <[u8; 10]>::try_from(random).map_err(|_| "No random bytes.".to_owned())?;
         let id = uuid::Builder::from_unix_timestamp_millis(now.unsigned_abs(), &random).into_uuid().to_string();
         let header = json!({ "type": "session", "version": VERSION, "id": id, "timestamp": iso_utc(now), "cwd": cwd });
-        Ok(Self { file: None, header, entries: Vec::new(), ids: HashSet::new(), leaf: None })
+        Ok(Self { file: None, header, entries: Vec::new(), ids: HashSet::new(), leaf: None, lost_line: None })
     }
 
     /// A new session [`Self::persist`] writes to a file in `sessions_dir`.
@@ -193,7 +195,18 @@ impl SessionManager {
     /// # Errors
     /// Returns an error when the text is no Pi session.
     pub fn parse(journal: &str) -> Result<Self, String> {
-        let mut lines = journal.lines().filter_map(read_line);
+        let mut unreadable = None;
+        let mut lost_line = None;
+        let mut lines =
+            journal.lines().enumerate().filter(|(_, line)| !line.trim().is_empty()).filter_map(|(at, line)| {
+                // One that nothing follows is a write a crash cut off, not a loss.
+                lost_line = lost_line.or(unreadable);
+                let read = read_line(line);
+                if !read.as_ref().is_some_and(Value::is_object) {
+                    unreadable = unreadable.or(Some(at + 1));
+                }
+                read
+            });
         let mut header = lines
             .find(|line| !line.is_null())
             .filter(|header| is(header, "session") && text(header, "id").is_some())
@@ -202,6 +215,8 @@ impl SessionManager {
         let version = header.get("version").and_then(Value::as_u64).unwrap_or(1);
         if version < 2 {
             add_tree(&mut entries);
+        } else {
+            lost_line = None;
         }
         if version < VERSION {
             for entry in entries.iter_mut().filter(|entry| is(entry, "message") && role(entry) == Some("hookMessage")) {
@@ -211,7 +226,7 @@ impl SessionManager {
         }
         let leaf = entries.last().and_then(|entry| text(entry, "id")).map(str::to_owned);
         let ids = entries.iter().filter_map(|entry| text(entry, "id")).map(str::to_owned).collect();
-        Ok(Self { file: None, header, entries, ids, leaf })
+        Ok(Self { file: None, header, entries, ids, leaf, lost_line })
     }
 
     /// Reads the journal at `path`.
@@ -231,6 +246,12 @@ impl SessionManager {
 
     pub(crate) fn header(&self) -> &Value {
         &self.header
+    }
+
+    /// The number of a line in the middle that could not be read, where nothing else shows the loss:
+    /// the entries of Pi's first format name no parent, so [`Self::parse`] links what is left.
+    pub(crate) fn lost_line(&self) -> Option<usize> {
+        self.lost_line
     }
 
     pub(crate) fn id(&self) -> &str {

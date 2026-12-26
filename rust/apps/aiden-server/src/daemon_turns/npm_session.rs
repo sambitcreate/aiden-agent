@@ -202,14 +202,23 @@ fn newest_of_each(entries: &[Value]) -> Vec<&Value> {
 /// Pi goes on without a word from the first entry it finds, when a line before it was lost. Here the
 /// chat stops instead, unless a summary covers what is missing.
 fn check_whole(manager: &SessionManager, branch: &[&Value]) -> Result<(), String> {
+    if let Some(line) = manager.lost_line() {
+        return Err(format!("The session of this chat is damaged: line {line} cannot be read."));
+    }
     if manager.entries().iter().any(|entry| id_of(entry).is_empty()) {
         return Err("The session of this chat is damaged: an entry has no id.".to_owned());
+    }
+    let before_first = branch.first().and_then(|first| Some((*first, text(first, "parentId")?)));
+    if let Some((first, parent)) = before_first
+        && branch.iter().any(|entry| id_of(entry) == parent)
+    {
+        return Err(format!("The session of this chat is damaged: its entries form a loop at {}.", id_of(first)));
     }
     let damaged = |entry: &Value, missing: &str| {
         Err(format!("The session of this chat is damaged: entry {} follows {missing}, which is missing.", id_of(entry)))
     };
     let Some(summary) = branch.iter().rposition(|entry| is(entry, "compaction")) else {
-        return match branch.first().and_then(|first| Some((*first, text(first, "parentId")?))) {
+        return match before_first {
             Some((first, missing)) => damaged(first, missing),
             None => Ok(()),
         };

@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_json::Value;
 use aiden_server::daemon_turns::{DaemonChats, atomic_json};
 
@@ -163,6 +165,53 @@ async fn a_second_journal_of_the_npm_server_is_kept_beside_the_first() {
     f.daemon.stop().await;
 }
 
+/// Runs the loop `docs/electron-cutover.md` gives for going back to the npm server, for this profile.
+fn go_back(f: &DaemonFixture) {
+    let guide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/electron-cutover.md");
+    let guide = std::fs::read_to_string(guide).unwrap();
+    let section = guide.split("**Going back to the npm server").nth(1).unwrap();
+    let commands = section.split("```sh\n").nth(1).and_then(|rest| rest.split("```").next()).unwrap();
+    let (home, journals) = (tempfile::tempdir().unwrap(), f.daemon.session_path("tools"));
+    let agent = home.path().join(".aiden/agent");
+    std::fs::create_dir_all(&agent).unwrap();
+    std::os::unix::fs::symlink(journals.parent().unwrap().parent().unwrap(), agent.join("daemon-chats")).unwrap();
+    let ran = Command::new("sh").args(["-e", "-c", commands]).env("HOME", home.path()).output_locked().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+}
+
+/// The guide's loop puts back what the npm server wrote last. A chat that is there already is left
+/// alone, so running the loop again does not bring back an older session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn going_back_to_the_npm_server_twice_keeps_what_it_wrote_last() {
+    let f = profile_with("tools").await;
+    let path = f.daemon.session_path("tools");
+    go_on(&f, "tools", "And now?", "stream-1").await;
+    // The second stay on the npm server, after a return that left the first backup in its place.
+    let newest = fixture_file("compacted.jsonl");
+    std::fs::write(&path, &newest).unwrap();
+    go_on(&f, "tools", "And then?", "stream-2").await;
+    let here = std::fs::read(&path).unwrap();
+
+    go_back(&f);
+    let files = left(&f, "tools");
+    assert_eq!(files.keys().map(String::as_str).collect::<Vec<_>>(), ["", KEPT, ".rust"]);
+    assert_eq!(files[""], newest.as_bytes());
+    assert_eq!(files[".rust"], here);
+
+    // The npm server goes on with it, and the person runs the loop again.
+    std::fs::write(&path, newest + "{\"type\":\"label\"}\n").unwrap();
+    let files = left(&f, "tools");
+    go_back(&f);
+    assert_eq!(left(&f, "tools"), files);
+
+    // A chat the npm server deleted since does not come back.
+    std::fs::remove_file(&path).unwrap();
+    let files = left(&f, "tools");
+    go_back(&f);
+    assert_eq!(left(&f, "tools"), files);
+    f.daemon.stop().await;
+}
+
 /// A journal that lost something the model saw is not continued without it, and nothing touches it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_damaged_journal_is_left_alone_and_the_chat_says_so() {
@@ -184,9 +233,27 @@ async fn a_damaged_journal_is_left_alone_and_the_chat_says_so() {
     let kept = format!("\"id\":\"{}\"", field(&summary, "firstKeptEntryId"));
     let without_kept: Vec<&str> = compacted.lines().filter(|line| !line.contains(&kept)).collect();
     let id = format!("\"id\":\"{}\",", field(&rows(&whole)[4], "id"));
+    // The first entry follows itself or a later one, with a summary after it and without.
+    let looped = |journal: &str, parent: usize| {
+        let parent = format!("\"parentId\":\"{}\"", field(&rows(journal)[parent], "id"));
+        journal.replacen("\"parentId\":null", &parent, 1)
+    };
+    // The entries of version 1 name no parent, so nothing but the line itself shows this loss.
+    let first_version = fixture_file("version-1.jsonl");
+    let cut_line = |at: usize| {
+        let lines = first_version.lines().enumerate();
+        let lines = lines.map(|(index, line)| if index == at { &line[..line.len() / 2] } else { line });
+        lines.collect::<Vec<_>>().join("\n") + "\n"
+    };
     for (damage, text, says) in [
         ("a line is missing", without(5), "is damaged"),
         ("a line is cut", half, "is damaged"),
+        ("the first entry follows itself", looped(&whole, 1), "form a loop"),
+        ("the first entry follows a later one", looped(&whole, 4), "form a loop"),
+        ("a summarized entry follows itself", looped(&compacted, 1), "form a loop"),
+        ("a summarized entry follows the last one", looped(&compacted, compacted.lines().count() - 1), "form a loop"),
+        ("a line of version 1 is cut", cut_line(5), "line 6 cannot be read"),
+        ("two lines of version 1 are cut", cut_line(5).replacen("{\"type\":\"compaction\"", "{\"type", 1), "line 6"),
         ("what a summary kept is missing", without_kept.join("\n") + "\n", "is damaged"),
         ("an entry has no id", whole.replacen(&id, "", 1), "is damaged"),
         (
@@ -231,6 +298,15 @@ async fn a_torn_end_and_an_empty_file_do_not_stop_a_chat() {
     assert_eq!(sent.len(), fixture_json("tools.next.json").get("messages").and_then(Value::as_array).unwrap().len());
     assert!(sent.iter().any(|message| field(message, "content").starts_with("On Mondays.")));
     assert_eq!(left(&f, "tools")[KEPT], torn.as_bytes());
+
+    let old = profile_with("version-1").await;
+    let next = fixture_json("version-1.next.json");
+    let torn = fixture_file("version-1.jsonl") + "{\"type\":\"mess\n\n";
+    std::fs::write(old.daemon.session_path("version-1"), torn).unwrap();
+    go_on(&old, "version-1", field(&next, "text"), "stream-1").await;
+    let sent = conversation(old.server.request_bodies()[0].get("messages").unwrap());
+    assert_eq!(sent, conversation(next.get("messages").unwrap()));
+    old.daemon.stop().await;
 
     std::fs::remove_file(beside(&path, KEPT)).unwrap();
     std::fs::write(&path, "").unwrap();

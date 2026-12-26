@@ -2,6 +2,7 @@
 //! with a leaf pointer. D11: the Rust port persists to a Rust-owned `rust-runs/` document and
 //! never writes Pi JSONL journals.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -355,6 +356,23 @@ pub fn build_context_entries(branch: &[SessionEntry]) -> Vec<AgentMessage> {
     messages
 }
 
+/// The entries from the first one to `leaf`. A damaged journal can hold a loop of parents: the walk
+/// ends where it would meet an entry again.
+pub(crate) fn root_to_leaf(entries: &[SessionEntry], leaf: Option<&str>) -> Vec<SessionEntry> {
+    let mut left: HashMap<&str, &SessionEntry> = HashMap::with_capacity(entries.len());
+    for entry in entries {
+        left.entry(&entry.id).or_insert(entry);
+    }
+    let mut branch = Vec::new();
+    let mut next = leaf;
+    while let Some(entry) = next.and_then(|id| left.remove(id)) {
+        branch.push(entry.clone());
+        next = entry.parent_id.as_deref();
+    }
+    branch.reverse();
+    branch
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Journal {
@@ -364,19 +382,7 @@ struct Journal {
 
 impl Journal {
     fn branch(&self) -> Vec<SessionEntry> {
-        let mut out = Vec::new();
-        let mut cursor = self.leaf_id.clone();
-        while let Some(id) = cursor {
-            match self.entries.iter().find(|e| e.id == id) {
-                Some(entry) => {
-                    cursor = entry.parent_id.clone();
-                    out.push(entry.clone());
-                }
-                None => break,
-            }
-        }
-        out.reverse();
-        out
+        root_to_leaf(&self.entries, self.leaf_id.as_deref())
     }
 
     fn append(&mut self, id: String, timestamp: f64, kind: EntryKind) -> String {
