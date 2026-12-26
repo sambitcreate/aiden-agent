@@ -4,8 +4,9 @@ use std::sync::{Arc, Mutex};
 
 use aiden_hooks::{HookOrigin, HookProposalInput, HookScope, HookService, HookServiceDeps};
 use aiden_json::json;
-use aiden_server::daemon_turns::{DaemonBotRuntime, DaemonCustomTool};
+use aiden_server::daemon_turns::{DaemonBotTurn, DaemonCustomTool};
 
+use super::bot_fixtures::{admitting, brief_bot, plain_tool};
 use super::support::{BeginTurnOpts, DaemonFixture, FixtureOptions, begin_turn, call_tool, call_tools, reply};
 
 /// rust-only: a legacy Bot chat runs the person's global hooks and that Bot's own around its tools, in
@@ -18,28 +19,19 @@ async fn a_legacy_bot_chats_tools_run_the_persons_and_the_bots_hooks() {
     let tool = |name: &str| {
         let (ran, told) = (Arc::clone(&ran), name.to_owned());
         DaemonCustomTool {
-            name: name.to_owned(),
-            description: name.to_owned(),
-            parameters: json!({ "type": "object", "properties": {} }),
-            sequential: true,
             execute: Arc::new(move |_, _, _| {
                 ran.lock().unwrap().push(told.clone());
                 Box::pin(async { Ok("probed".to_owned()) })
             }),
+            ..plain_tool(name)
         }
     };
     let folder = f.dir.join("home");
     std::fs::create_dir_all(&folder).unwrap();
-    f.daemon.set_bots(DaemonBotRuntime {
-        managed_workspace_id: "bot-workspace".to_owned(),
-        instructions: Arc::new(|_| Box::pin(async { Ok("Be brief.".to_owned()) })),
-        working_directory: Arc::new({
-            let folder = folder.clone();
-            move |_| Box::pin(std::future::ready(Ok(folder.clone())))
-        }),
-        tools: ["probe", "other", "last"].map(tool).into(),
-        revalidate_before_effect: Arc::new(|_| Box::pin(async { Ok(()) })),
-    });
+    f.daemon.set_bots(admitting(DaemonBotTurn {
+        working_directory: folder.clone(),
+        ..brief_bot(["probe", "other", "last"].map(tool).into())
+    }));
     let service = Arc::new(HookService::new(HookServiceDeps::new(f.dir.join("hooks"), f.dir.clone())));
     let bot = |id: &str| HookScope::Bot { bot_id: id.to_owned() };
     let ask = r#"echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"look first"}}'"#;
