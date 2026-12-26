@@ -113,7 +113,8 @@ fn codex_stream(clock: Arc<dyn Clock>) -> Arc<CodexStream> {
     })
 }
 
-/// The service Codex requests and the provider list read. Reads and contacts nothing.
+/// The service Codex requests and the provider list read. Reads and contacts nothing. `fence_bots`
+/// ends the Bot replies that the sign-in was checked for.
 ///
 /// # Errors
 /// Pi has no Codex sign-in.
@@ -122,6 +123,7 @@ pub fn service(
     oauth: &CodexOAuth,
     clock: Arc<dyn Clock>,
     env: EnvSnapshot,
+    fence_bots: Arc<dyn Fn() + Send + Sync>,
     ui: UiSender,
 ) -> Result<CodexProviderService, String> {
     let models = PiCodexModels {
@@ -144,11 +146,7 @@ pub fn service(
             let event = CodexUiEvent::StatusChanged { needs_attention: event.needs_attention };
             ui.send(UiEvent::Providers(super::Event::Codex(event)));
         },
-        || {
-            aiden_bots::runtime_inventory_lease::invalidate_bot_runtime_inventory_authority(
-                aiden_bots::runtime_inventory_lease::BotRuntimeInventoryMutation::ProviderCredential,
-            );
-        },
+        move || fence_bots(),
     ));
     Ok(service)
 }
@@ -244,6 +242,7 @@ mod tests {
 
     use super::*;
     use crate::app::{AppPaths, LaunchEnv, WakeSlot};
+    use crate::bots::inventory_changes::BotInventoryChanges;
     use crate::generation::OriginRedirect;
     use crate::providers::services::{ProviderServices, install_memory_keyring_for_test};
     use crate::turns::generation::{PiRuntime, ProviderBook};
@@ -297,7 +296,7 @@ mod tests {
         };
         let (ui, events) = UiSender::channel(WakeSlot::default());
         let book = ProviderBook::default();
-        let services = ProviderServices::new(&paths, &env, stores, book.clone(), ui);
+        let services = ProviderServices::new(&paths, &env, stores, book.clone(), ui, &BotInventoryChanges::default());
         Desk { services, book, redirect, events, _profile: profile }
     }
 

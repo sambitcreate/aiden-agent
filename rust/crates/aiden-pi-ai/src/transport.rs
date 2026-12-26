@@ -68,6 +68,15 @@ impl Client {
         self.on_response = Some(observer);
         self
     }
+
+    /// [`Self::with_response_observer`] beside the observer there already is.
+    pub fn and_response_observer(self, observer: Arc<ResponseObserver>) -> Self {
+        let Some(first) = self.on_response.clone() else { return self.with_response_observer(observer) };
+        self.with_response_observer(Arc::new(move |status, headers| {
+            first(status, headers.clone());
+            observer(status, headers);
+        }))
+    }
 }
 
 /// The request and parser for `model.api`.

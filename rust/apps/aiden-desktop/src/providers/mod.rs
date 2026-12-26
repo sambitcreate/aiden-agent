@@ -1474,7 +1474,7 @@ mod tests {
             transcript_image_allow_address: None,
         };
         let (ui, _rx) = UiSender::channel(WakeSlot::default());
-        let services = ProviderServices::new(&paths, &env, stores, ProviderBook::default(), ui);
+        let services = ProviderServices::new(&paths, &env, stores, ProviderBook::default(), ui, &Default::default());
         (temp, services)
     }
 

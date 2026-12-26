@@ -133,6 +133,11 @@ journals, Pi compaction sessions), and the v0.2 shared files (`logs/`, `tool-out
 
 ### Bots
 
+Without durable Bots, a Bot answers in ordinary chats, and works there with what the person gave it: its
+folders, command line, connections, skills, web search, helpers and the model for pictures. Each turn keeps
+the access it started with, so a call after that access changed is refused. The code is in
+`src/serve_startup/bot/old_chats.rs`.
+
 With durable Bots on (`aiden bots enable-durable`), each Bot lives in `bots/<encoded id>/`, in the
 files Aiden Agent and the npm CLI use: the conversation in `session.sqlite`, memory in `MEMORY.md`
 (the Bot's notes) and `USER.md` (what it knows about the person). Only one of these apps can have the

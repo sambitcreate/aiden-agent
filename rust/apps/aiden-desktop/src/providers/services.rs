@@ -17,6 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use aiden_bots::runtime_inventory_lease::BotRuntimeInventoryMutation;
 use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, EnvSnapshot, IdSource, Platform};
 use aiden_json::Value;
@@ -59,6 +60,7 @@ use aiden_secrets::{ElectronSafeStorage, LinuxBackend, SafeStorageNames, SecureS
 use zeroize::Zeroizing;
 
 use crate::app::{AppPaths, LaunchEnv, UiEvent, UiSender};
+use crate::bots::inventory_changes::BotInventoryChanges;
 use crate::providers::account_auth::{AccountAuth, RequestKey};
 use crate::providers::analytics::ConsentHandle;
 use crate::providers::sign_in::{BuiltinAccounts, account_sign_ins};
@@ -155,17 +157,17 @@ pub fn secure_storage(app_name: &str, platform: Platform, env: &EnvSnapshot) -> 
     SecureStorage::new(platform, Arc::new(cipher))
 }
 
-/// `pi-credential-store.ts`' production store over `secure`. A changed grant ends what Custom Bots
-/// were allowed to do with the old one.
-pub fn pi_credential_store(user_data: &std::path::Path, secure: SecureStorage) -> EncryptedPiCredentialStore {
+/// `pi-credential-store.ts`' production store over `secure`. `fence_bots` runs around each changed
+/// sign-in, which ends the Bot replies that use it.
+pub fn pi_credential_store(
+    user_data: &std::path::Path,
+    secure: SecureStorage,
+    fence_bots: Arc<dyn Fn() + Send + Sync>,
+) -> EncryptedPiCredentialStore {
     EncryptedPiCredentialStore::new(PiStoreOptions::production(
         user_data.to_path_buf(),
         Arc::new(secure),
-        Arc::new(|| {
-            aiden_bots::runtime_inventory_lease::invalidate_bot_runtime_inventory_authority(
-                aiden_bots::runtime_inventory_lease::BotRuntimeInventoryMutation::ProviderCredential,
-            );
-        }),
+        fence_bots,
         Arc::new(|error| eprintln!("Pi credentials were saved, but durability could not be confirmed: {error}")),
     ))
 }
@@ -307,11 +309,15 @@ impl ProviderServices {
         stores: Arc<PortableConfigStores>,
         providers: ProviderBook,
         ui: UiSender,
+        bot_inventory: &BotInventoryChanges,
     ) -> Self {
+        let fence_bots = bot_inventory.hook(BotRuntimeInventoryMutation::ProviderCredential);
         let snapshot = crate::providers::launch_snapshot(env);
         let secure = secure_storage(&safe_storage_app_name(&paths.user_data), env.platform, &snapshot);
-        let key_store = Arc::new(ProviderKeyStore::new(paths.user_data.clone(), secure.clone()));
-        let pi_credentials = pi_credential_store(&paths.user_data, secure);
+        let key_store = Arc::new(
+            ProviderKeyStore::new(paths.user_data.clone(), secure.clone()).with_publish_hook(Arc::clone(&fence_bots)),
+        );
+        let pi_credentials = pi_credential_store(&paths.user_data, secure, Arc::clone(&fence_bots));
         let models_dev =
             models_dev_runtime(&paths.user_data, &env.version, env.clock.clone(), env.ids.clone(), Arc::new(UreqFetch));
         let catalog_reader = Arc::new(ModelsCatalogReader::new(
@@ -420,6 +426,7 @@ impl ProviderServices {
             &codex_oauth,
             env.clock.clone(),
             snapshot.clone(),
+            fence_bots,
             codex_ui.clone(),
         )
         .map_err(|error| eprintln!("aiden: ChatGPT / Codex is unavailable: {error}"))
@@ -671,14 +678,17 @@ mod tests {
         assert!(!shown());
     }
 
-    /// That a refresh ends nothing is tested where it is decided, in `aiden-secrets`: the leases are
-    /// the whole process's, and other tests end them too.
+    /// That a refresh ends nothing is tested where it is decided, in `aiden-secrets`.
     #[test]
     fn signing_in_with_another_account_ends_what_bots_were_allowed_with_the_first() {
         install_memory_keyring_for_test();
         let tmp = tempfile::tempdir().expect("tempdir");
         let secure = secure_storage("Aiden Agent", Platform::MacOs, &EnvSnapshot::empty());
-        let store = pi_credential_store(tmp.path(), secure);
+        let changes = BotInventoryChanges::default();
+        let leases = Arc::new(aiden_bots::runtime_inventory_lease::BotRuntimeInventoryLeaseRegistry::new());
+        changes.follow(&leases);
+        let store =
+            pi_credential_store(tmp.path(), secure, changes.hook(BotRuntimeInventoryMutation::ProviderCredential));
         let sign_in = |access: &str| {
             let account = aiden_json::json!({ "type": "oauth", "access": access, "refresh": "r", "expires": 1 });
             let account = account.as_object().cloned().expect("an object");
@@ -686,7 +696,7 @@ mod tests {
             store.modify("anthropic", Box::new(move |_| Ok(Some(account))), None).expect("stored");
         };
         sign_in("first");
-        let lease = aiden_bots::runtime_inventory_lease::bot_runtime_inventory_leases().acquire();
+        let lease = leases.acquire();
         sign_in("second");
         assert!(lease.assert_current().is_err());
         lease.release();
@@ -700,7 +710,8 @@ mod tests {
         let env = EnvSnapshot::empty();
         let key_store =
             Arc::new(ProviderKeyStore::new(user_data, secure_storage("Aiden Agent", Platform::MacOs, &env)));
-        let pi_credentials = pi_credential_store(user_data, secure_storage("Aiden Agent", Platform::MacOs, &env));
+        let pi_credentials =
+            pi_credential_store(user_data, secure_storage("Aiden Agent", Platform::MacOs, &env), Arc::new(|| {}));
 
         key_store.set_key("custom:keep", "sk-keep").expect("save kept provider key");
         key_store.set_key("telegram", "123:default-bot").expect("save default telegram token");

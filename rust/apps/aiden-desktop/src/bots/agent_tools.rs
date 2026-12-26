@@ -441,11 +441,14 @@ pub fn message_peer_candidate(bot_id: &str, host: Arc<dyn DesktopBotPeerHost>) -
                             "messageKind": accepted.kind,
                             "at": accepted.at,
                         });
-                        let append = call
-                            .append_entry
-                            .as_ref()
-                            .ok_or_else(|| failed("The owning Bot conversation is unavailable."))?;
-                        append(BOT_PEER_MESSAGE_ENTRY_KIND, row).map_err(|error| failed(error.message().to_owned()))?;
+                        // The peers service writes this row too, under the same id.
+                        let event = format!("peer-row:{}:sent", accepted.exchange_id);
+                        match (&call.append_entry_once, &call.append_entry) {
+                            (Some(once), _) => once(&event, BOT_PEER_MESSAGE_ENTRY_KIND, row),
+                            (None, Some(append)) => append(BOT_PEER_MESSAGE_ENTRY_KIND, row),
+                            (None, None) => return Err(failed("The owning Bot conversation is unavailable.")),
+                        }
+                        .map_err(|error| failed(error.message().to_owned()))?;
                         let body = json!({
                             "accepted": true,
                             "exchangeId": accepted.exchange_id,

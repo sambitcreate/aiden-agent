@@ -144,6 +144,11 @@ impl McpOAuthSessionStore for MemoryStore {
         Ok(())
     }
 
+    fn clear_all(&self, _is_current: &dyn Fn() -> bool) -> Result<(), McpOAuthStoreError> {
+        self.file.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        Ok(())
+    }
+
     fn clear(&self, server_id: &str, is_current: &dyn Fn() -> bool) -> Result<(), McpOAuthStoreError> {
         if !is_current() {
             return Err(McpOAuthStoreError::plain(

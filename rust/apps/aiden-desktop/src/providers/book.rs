@@ -1,5 +1,6 @@
 //! The configured providers, as every service thread resolves models and sign-ins through them.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_chat_orchestration::ModelCatalog;
@@ -20,6 +21,7 @@ pub struct ProviderBook(
     Arc<std::sync::OnceLock<aiden_providers::pi_catalog_refresh::PiModelsRegistry>>,
     Arc<std::sync::OnceLock<Arc<crate::providers::codex::DesktopCodex>>>,
     Arc<std::sync::OnceLock<crate::providers::account_auth::AccountAuth>>,
+    Arc<AtomicBool>,
 );
 
 impl ProviderBook {
@@ -82,6 +84,12 @@ impl ProviderBook {
     /// Replaces the list.
     pub fn set(&self, providers: Vec<Provider>) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = providers;
+        self.5.store(true, Ordering::Release);
+    }
+
+    /// Whether the providers were read. Until then an empty list doesn't mean there are none.
+    pub fn is_read(&self) -> bool {
+        self.5.load(Ordering::Acquire)
     }
 
     /// Every configured provider (`GET /models` on a paired phone).
