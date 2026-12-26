@@ -16,6 +16,7 @@ use aiden_mcp::status_events::McpLiveState;
 use aiden_schedule::codemode::{ScheduledCodemodeOutcome, create_scheduled_codemode_binding};
 use serde_json::json;
 
+use crate::tool_catalogs::{Service, listed_before, session, tool};
 use crate::{FakeService, SERVER_ID, ids, names, server};
 
 fn manager_of(fake: &Arc<FakeService>, servers: Vec<McpServer>) -> (Arc<McpManager>, tempfile::TempDir) {
@@ -93,6 +94,25 @@ fn exact_connectors_are_named_when_away_and_never_wait_out_an_earlier_failure() 
     assert_eq!(facts, ["remote__lookup"], "each tool comes with what its server says about it");
     assert!(found.metadata[0].descriptor.is_some());
     assert_eq!(mcp.turn_tools(None, None, false).tools.len(), 1, "and chats have it again too");
+}
+
+/// rust-only: a connector that connects but can't list its tools is named with its own error, although an
+/// earlier listing is kept, and none of the kept tools is used. Main's strict discovery passes the kept
+/// ones over too (mcp.ts:1723)
+#[test]
+fn a_failed_listing_is_named_with_its_own_error_although_an_earlier_one_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(&tool("lookup", ""));
+    listed_before(&service, vec![server()], dir.path());
+    let mcp = session(&service, vec![server()], dir.path());
+    service.refuse(Some("tools/list"));
+    for _ in 0..2 {
+        let refused = mcp.strict_tools(Some(&ids(&[SERVER_ID])), None, None).map(drop).expect_err("no list came");
+        assert_eq!(refused, "MCP server \"Remote\" is unavailable: server unreachable");
+    }
+    assert_eq!(names(&mcp.turn_tools(None, None, false).tools)[0], "remote__lookup", "a chat still gets the kept one");
+    service.refuse(None);
+    assert!(mcp.strict_tools(Some(&ids(&[SERVER_ID])), None, None).is_ok());
 }
 
 /// A service that takes requests and answers none until `answers` is set.

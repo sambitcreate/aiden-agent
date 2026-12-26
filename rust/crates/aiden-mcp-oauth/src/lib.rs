@@ -15,6 +15,7 @@
 //! - [`loopback`]: the RFC 8252 loopback redirect listener (`mcp-oauth-loopback.ts`).
 //! - [`provider`]: the background/interactive/verify provider and the attended sign-in
 //!   (`mcp-oauth-provider-core.ts`).
+//! - [`renewals`]: token refreshes on their way, which the end of the process waits for.
 //! - [`cleanup`]: credential cleanup journals (`mcp-credential-cleanup-core.ts`).
 //! - [`journal`]: the durable pending-cleanup journal (`mcp-credential-cleanup.ts`).
 //! - [`provider_auth`] and [`handlers`]: sharing a built-in provider's API key with a custom
@@ -43,6 +44,7 @@ pub mod metadata;
 pub mod operation;
 pub mod provider;
 pub mod provider_auth;
+pub mod renewals;
 mod rt;
 pub mod session;
 pub mod signal;

@@ -1277,17 +1277,20 @@ fn an_unusable_inventory_is_reported_without_starting_a_backoff() {
     let names = Arc::new(Mutex::new(vec!["bad name!"]));
     let reports: Arc<Mutex<Vec<BotMcpInspectionFailureReport>>> = Arc::default();
     let (listed, reported) = (names.clone(), reports.clone());
+    let cache = BotMcpScopeCache::new(BotMcpScopeCacheOptions::default());
     let deps = BotMcpInventoryDeps {
         list_servers: Arc::new(|| Ok(vec![stdio_server("odd")])),
         credential_signature: Arc::new(|_, _| Ok("sig".into())),
         inspect_tools: Arc::new(move |_, _| Ok(listed.lock().unwrap().iter().map(|name| read_tool(name)).collect())),
         reconcile_incarnations: fixed_incarnations(),
         deadline_ms: None,
-        scope_cache: Some(BotMcpScopeCache::new(BotMcpScopeCacheOptions::default())),
+        scope_cache: Some(cache.clone()),
         report_failure: Some(Arc::new(move |report| reported.lock().unwrap().push(report))),
     };
     assert!(resolve_bot_mcp_inventory(&BotAbortSignal::new(), &deps).unwrap().is_empty());
     assert_eq!(report_rows(&reports.lock().unwrap()), vec![("odd".into(), BotMcpInspectionFailure::Failed, false)]);
+    assert!(cache.lists_unusable_tools("odd"));
     *names.lock().unwrap() = vec!["good"];
     assert_eq!(resolve_bot_mcp_inventory(&BotAbortSignal::new(), &deps).unwrap()[0].tools[0].tool_name(), "good");
+    assert!(!cache.lists_unusable_tools("odd"));
 }

@@ -13,9 +13,10 @@
     reason = "shared verbatim with aiden-mcp-oauth's flow suite; this file uses part of it"
 )]
 #[path = "../../../../crates/aiden-mcp-oauth/tests/parity/fake_oauth_server.rs"]
-mod fake_oauth_server;
+pub(crate) mod fake_oauth_server;
 
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use aiden_core::OpenRequest;
@@ -232,4 +233,79 @@ fn removing_a_signed_in_connector_clears_its_stored_sign_in() {
     app.wait_until("connector removed", |a| a.button("Remove Fake").is_none());
     assert!(app.state().services.mcp.configured_servers().is_empty());
     assert!(!oauth.sign_in_state(&server).has_session, "the stored sign-in was removed with the server");
+}
+
+/// Signs the connector `Fake` in as the person does, in Settings.
+pub(crate) fn sign_in(app: &mut AppHarness, fake: &FakeOAuthServer) -> McpServer {
+    let server = oauth_server(fake);
+    save_servers(app, std::slice::from_ref(&server));
+    bind_test_loopback(app);
+    open_connectors(app);
+    crate::open_connector_advanced(app, SERVER_ID);
+    app.click_button("Edit Fake");
+    app.wait_until("Authorize button", |a| a.button("Authorize").is_some());
+    click_in_view(app, "mcp-authorize-btn", "Authorize");
+    browse_opened_tab(app);
+    app.wait_until("signed in", |a| a.has_text("Authorized"));
+    server
+}
+
+/// The next token refresh: the authorization server took the old refresh token and holds its answer back.
+pub(crate) struct HeldRefresh {
+    new_tokens: Receiver<fake_oauth_server::FakeTokens>,
+    pub(crate) answer: Sender<()>,
+}
+
+impl HeldRefresh {
+    /// Ends the access token, so that the next connection has to renew it.
+    pub(crate) fn next(fake: &FakeOAuthServer) -> Self {
+        let (renewed, new_tokens) = channel();
+        let (answer, answered) = channel();
+        let mut answered = Some(answered);
+        *fake.control.before_refresh_response.lock().expect("the fake server") = Some(Box::new(move |tokens| {
+            renewed.send(tokens.clone()).ok();
+            answered.take()
+        }));
+        fake.expire_access_tokens();
+        Self { new_tokens, answer }
+    }
+
+    /// Waits for the request, and gives the refresh token of the answer.
+    pub(crate) fn new_token(&self) -> Option<String> {
+        self.new_tokens.recv_timeout(Duration::from_secs(20)).expect("the refresh").refresh_token
+    }
+}
+
+/// The refresh token the app has saved for the connector.
+pub(crate) fn saved_refresh_token(app: &AppHarness) -> Option<String> {
+    let oauth = app.state().services.mcp.oauth().expect("installed");
+    oauth.store().get(SERVER_ID, &|| true).expect("stored session").tokens.and_then(|tokens| tokens.refresh_token)
+}
+
+/// rust-only: a quit in the middle of a token refresh waits for the tokens, because the authorization server
+/// took the old refresh token already. After the next launch the connector is still signed in
+#[test]
+fn a_quit_while_a_sign_in_is_renewed_keeps_the_new_one() {
+    let fake = FakeOAuthServer::start(FakeOAuthServerOptions::default());
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    let server = sign_in(&mut app, &fake);
+    let held = HeldRefresh::next(&fake);
+    app.state().services.mcp.disconnect(SERVER_ID);
+    app.state().services.mcp.prewarm(Some(SERVER_ID));
+    let new_token = held.new_token();
+
+    // The answer comes when the quit is under way.
+    let (quitting, quit) = channel::<()>();
+    let answering = std::thread::spawn(move || {
+        let gone = quit.recv_timeout(Duration::from_millis(700)).is_ok();
+        held.answer.send(()).ok();
+        gone
+    });
+    let app = app.relaunch_with(|_| {
+        quitting.send(()).ok();
+    });
+    assert!(!answering.join().expect("the answer"), "the app quit without the new sign-in");
+    assert_eq!(saved_refresh_token(&app), new_token);
+    assert!(app.state().services.mcp.oauth().expect("installed").sign_in_state(&server).authorized);
 }

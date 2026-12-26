@@ -386,6 +386,16 @@ pub trait BotSessionExecution: Send + Sync {
     ) -> BoxFuture<Result<(), String>>;
     /// Release an unsubmitted plain message's claim.
     fn release_unsubmitted(&self, bot_id: &str, request_id: Option<&str>) -> BoxFuture<Result<(), String>>;
+    /// Waits for what the claim of an interrupted turn reads, as [`Self::prepare`] does for a new one.
+    fn prepare_to_resume(
+        &self,
+        _bot_id: &str,
+        _conversation: &DurableConversation,
+        _interrupted_submission_id: &str,
+        _stop: BotSignal,
+    ) -> BoxFuture<Result<(), BotSessionFailure>> {
+        Box::pin(async { Ok(()) })
+    }
     /// Reconcile and apply cost-consent / Resume CAS before the harness resumes.
     fn prepare_resume(
         &self,
@@ -1787,6 +1797,9 @@ impl BotSessionService {
             Some(BotSessionState::Interrupted { submission_id }) => Some(submission_id),
             _ => None,
         };
+        if !inner.ready_to_resume(bot_id, &conversation, interrupted.as_deref()).await? {
+            return Ok(BotResumeResult { resumed: false, replayed: false, blocked: None });
+        }
         match operation_id {
             Some(id) => {
                 let now = (inner.now)();
@@ -1812,12 +1825,8 @@ impl BotSessionService {
             let Some(submission_id) = interrupted.as_deref() else {
                 return Ok(BotResumeResult { resumed: false, replayed: false, blocked: None });
             };
-            if let Some(readmit) = &inner.hooks.readmit
-                && let Err(reason) = readmit(bot_id.to_owned()).await
-            {
-                lock(&inner.blocked).insert(bot_id.to_owned(), reason.clone());
-                inner.publish_current(bot_id).await?;
-                return Ok(BotResumeResult { resumed: false, replayed: false, blocked: Some(reason) });
+            if let Some(refused) = inner.readmit(bot_id).await? {
+                return Ok(refused);
             }
             let model = execution
                 .prepare_resume(bot_id, &conversation, submission_id, operation_id, options, automatic)
@@ -1834,12 +1843,8 @@ impl BotSessionService {
             inner.publish_current(bot_id).await?;
             return Ok(BotResumeResult { resumed: true, replayed: false, blocked: None });
         }
-        if let Some(readmit) = &inner.hooks.readmit
-            && let Err(reason) = readmit(bot_id.to_owned()).await
-        {
-            lock(&inner.blocked).insert(bot_id.to_owned(), reason.clone());
-            inner.publish_current(bot_id).await?;
-            return Ok(BotResumeResult { resumed: false, replayed: false, blocked: Some(reason) });
+        if let Some(refused) = inner.readmit(bot_id).await? {
+            return Ok(refused);
         }
         lock(&inner.blocked).remove(bot_id);
         let stop = inner.stops_sending(bot_id, None);

@@ -8,20 +8,20 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use aiden_bot_runtime::bot_execution::{BotExecutionError, BotExecutionErrorKind, bot_execution_runtime};
-use aiden_bot_runtime::bot_session_service::{BOT_NOTICE_ENTRY_KIND, BotSessionService};
+use aiden_bot_runtime::bot_session_service::BOT_NOTICE_ENTRY_KIND;
 use aiden_bot_runtime::error::BotSignal;
 use aiden_bot_runtime::live_projection::{BotLeftOutConnector, connectors_left_out_notice};
 use aiden_bots::capability::bindings::BoundBotCustomSelection;
+use aiden_bots::mcp_inventory::UNUSABLE_TOOL_LIST;
 use aiden_chat_orchestration::mcp::{McpManager, McpTurnTools};
-use aiden_mcp::exposure::mcp_server_offers_tools;
+use aiden_mcp::exposure::{is_mcp_tool_hidden, mcp_server_offers_tools};
 use aiden_mcp::inventory::bot_connector_inventory_server;
 use aiden_mcp::server::McpServer;
 use aiden_mcp::status_events::McpLiveState;
 
+use super::authority::DesktopBotCatalog;
 use super::locked;
-
-/// Longest reason a turn shows for one connector, in characters.
-const LEFT_OUT_REASON_LIMIT: usize = 200;
+use super::tools::DesktopBotToolContext;
 
 /// Why a stopped run has no connectors, when its Stop gave no reason.
 const STOPPED: &str = "This Bot reply was stopped.";
@@ -98,7 +98,7 @@ impl BotRunConnectors {
     pub(super) async fn tell_left_out(
         &self,
         manager: &Arc<McpManager>,
-        sessions: &BotSessionService,
+        ctx: &DesktopBotToolContext,
         bot_id: &str,
         servers: &[String],
     ) {
@@ -110,13 +110,16 @@ impl BotRunConnectors {
             Some(run) if !run.told => run.told = true,
             _ => return,
         }
-        let left_out = left_out(manager, servers);
+        let left_out = left_out(manager, &ctx.catalog, servers);
         if left_out.is_empty() {
             return;
         }
-        let (ids, connectors): (Vec<_>, Vec<_>) = left_out.into_iter().unzip();
+        let connectors: Vec<_> = left_out.iter().map(|(_, left_out)| left_out.clone()).collect();
+        // One that sent a list Aiden can't use is connected, so there is nothing to try again.
+        let away = left_out.into_iter().filter(|(_, left_out)| left_out.reason != UNUSABLE_TOOL_LIST);
+        let ids: Vec<String> = away.map(|(id, _)| id).collect();
         let notice = connectors_left_out_notice(&connectors);
-        if let Err(error) = sessions.append_entry(bot_id, BOT_NOTICE_ENTRY_KIND, Some(notice), None).await {
+        if let Err(error) = ctx.sessions.append_entry(bot_id, BOT_NOTICE_ENTRY_KIND, Some(notice), None).await {
             eprintln!("aiden-desktop: Bot {bot_id} could not say which connectors it went without: {error}");
         }
         let manager = Arc::clone(manager);
@@ -166,20 +169,38 @@ pub(super) fn usable_connectors(manager: &McpManager, wanted: impl Fn(&str) -> b
     usable.map(|server| server.id).filter(|id| wanted(id)).collect()
 }
 
+/// Whether a connector that listed `count` tools has none that is switched on.
+fn offers_nothing(manager: &McpManager, server: &McpServer, count: usize) -> bool {
+    // A long list is kept in part. What is missing from it may be on.
+    let listed = manager.tool_list(&server.id).filter(|tools| tools.len() == count).unwrap_or_default();
+    let hidden = |name: &str| is_mcp_tool_hidden(Some(server.exposure), &server.hidden_tools, name);
+    listed.len() == count && listed.iter().all(|tool| hidden(&tool.name))
+}
+
 /// The connectors that are on and not among `servers`, by id, each with why. One that answered and has
-/// no tools is not missed.
-fn left_out(manager: &McpManager, servers: &[String]) -> Vec<(String, BotLeftOutConnector)> {
+/// no tools, or none that is switched on, is not missed.
+fn left_out(
+    manager: &McpManager,
+    catalog: &DesktopBotCatalog,
+    servers: &[String],
+) -> Vec<(String, BotLeftOutConnector)> {
     let statuses = manager.live_statuses();
     let missing = manager.configured_servers().into_iter().filter(|s| usable(s) && !servers.contains(&s.id));
     missing
         .filter_map(|server| {
             let status = statuses.iter().find(|status| status.server_id == server.id);
             let state = status.and_then(|status| status.state);
+            let tools = status.and_then(|status| status.tool_count);
             let reason = match (state, status.and_then(|status| status.error.as_deref())) {
-                (Some(McpLiveState::Connected), _) if status.is_some_and(|status| status.tool_count == Some(0)) => {
+                (Some(McpLiveState::Connected), _)
+                    if tools.is_some_and(|count| offers_nothing(manager, &server, count)) =>
+                {
                     return None;
                 }
-                (Some(McpLiveState::Failed), Some(error)) => error.chars().take(LEFT_OUT_REASON_LIMIT).collect(),
+                (Some(McpLiveState::Failed), Some(error)) => error.to_owned(),
+                (Some(McpLiveState::Connected), _) if catalog.lists_unusable_tools(&server.id) => {
+                    UNUSABLE_TOOL_LIST.to_owned()
+                }
                 _ => "It did not answer in time.".to_owned(),
             };
             Some((server.id, BotLeftOutConnector { name: server.name, reason }))

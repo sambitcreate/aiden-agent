@@ -271,6 +271,12 @@ impl McpOAuthServices {
         Ok(())
     }
 
+    /// For the end of the app: waits at most `limit` until the tokens of every refresh on its way are saved,
+    /// and sends no other. False when one is still without an answer. Blocks.
+    pub fn finish_renewals(&self, limit: Duration) -> bool {
+        self.refresh_locks.renewals.finish(limit)
+    }
+
     /// Remove every stored credential of a deleted server (`mcp-credential-cleanup`'s OAuth half).
     pub fn forget(&self, server_id: &str) -> Result<(), String> {
         self.cancel_authorization(server_id);

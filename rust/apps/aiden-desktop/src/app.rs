@@ -327,6 +327,7 @@ impl Drop for Background {
             self.remote.stop_and_settle(self.runtime.handle());
             self.foundation_models.settle_stops();
         }
+        crate::quit::finish_renewals(&self.mcp);
         crate::quit::end_runtime(&mut self.runtime);
     }
 }

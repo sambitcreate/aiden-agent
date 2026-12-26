@@ -115,12 +115,7 @@ impl BotRoutineExecutorPorts for CliRoutinePorts {
             reason: error.reason.map(ToOwned::to_owned),
             authority: None,
         })?;
-        let sent = self.sessions.send(bot_id, request, signal)?;
-        if !sent.deduped {
-            let bot_id = bot_id.to_owned();
-            block_on_handle(&self.runtime, async move { bots.tell_left_out(&bot_id).await });
-        }
-        Ok(sent)
+        self.sessions.send(bot_id, request, signal)
     }
 
     fn await_reply(

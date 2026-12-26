@@ -4,7 +4,7 @@
 use aiden_bot_runtime::bot_session_service::BOT_NOTICE_ENTRY_KIND;
 use aiden_bot_runtime::live_projection::{BotLeftOutConnector, connectors_left_out_notice};
 use aiden_bots::capability::shared::{BotNoticeDecision, BotNoticeStatus};
-use aiden_bots::mcp_inventory::{BotMcpRemoteTool, BotMcpServer};
+use aiden_bots::mcp_inventory::{BotMcpRemoteTool, BotMcpServer, UNUSABLE_TOOL_LIST};
 use aiden_mcp::discovery::{MCP_DISCOVERY_DEADLINES, mcp_server_discovery_budget_ms, race_deadline};
 use aiden_mcp::exposure::mcp_server_offers_tools;
 use futures_util::stream::StreamExt;
@@ -12,6 +12,7 @@ use futures_util::stream::StreamExt;
 use super::super::*;
 use super::access::CONNECTIONS_AT_ONCE;
 use super::authority::refuse_old_limits;
+use super::host::locked;
 
 /// Why each connection that is away did not answer, by id.
 #[derive(Clone, Default)]
@@ -90,7 +91,8 @@ impl CliBots {
     /// and can't be stopped; the wait happens here first, and dropping this future ends it.
     ///
     /// Every connection the person chose has to answer. One that a Bot with full access only may use is
-    /// left out of the turn.
+    /// left out of the turn. Reading the access also asks the connections a Bot was not given, once each,
+    /// so those are waited for here too; how they answer makes no difference to the Bot.
     pub(super) async fn open_connections(&self, bot_id: &str) -> Result<(), String> {
         let (pool, scopes, away) = (&self.host.mcp, self.catalog.mcp_scopes(), self.catalog.away());
         refuse_old_limits(&self.agent_dir, bot_id)?;
@@ -113,51 +115,65 @@ impl CliBots {
         let mut asked = Vec::new();
         for server in self.usable_connections().await {
             let id = id_of(&server);
-            let ask = if chosen {
-                held.iter().any(|grant| grant.source_id == id) && !pool.is_open(id).await
-            } else {
-                scopes.is_unknown(id) || scopes.is_due(id)
-            };
+            let given = held.iter().any(|grant| grant.source_id == id);
+            let ask =
+                if given { !pool.is_open(id).await } else { scopes.is_unknown(id) || (!chosen && scopes.is_due(id)) };
             if ask {
-                asked.push(server);
+                asked.push((server, given));
             }
         }
         let limit = mcp_server_discovery_budget_ms(MCP_DISCOVERY_DEADLINES);
-        let answers = asked.into_iter().map(|server| async move {
+        let answers = asked.into_iter().map(|(server, given)| async move {
             let answer = listed_in_time(pool, &server, limit).await;
-            (server, answer)
+            (server, given, answer)
         });
         let mut answers = futures_util::stream::iter(answers).buffer_unordered(CONNECTIONS_AT_ONCE);
-        while let Some((server, answer)) = answers.next().await {
-            away.keep(id_of(&server), &answer, !chosen);
+        while let Some((server, given, answer)) = answers.next().await {
+            away.keep(id_of(&server), &answer, !given);
             match answer {
                 Ok(_) => scopes.forget_failure(id_of(&server)),
-                Err(reason) if chosen => return Err(unavailable(&server, &reason)),
+                Err(reason) if given => return Err(unavailable(&server, &reason)),
                 Err(_) => {}
             }
         }
         Ok(())
     }
 
-    /// Says in the conversation which connections a Bot with full access goes without.
-    pub(in crate::serve_startup) async fn tell_left_out(&self, bot_id: &str) {
-        if self.capability_store.get_bot_policy(bot_id).is_ok_and(|policy| policy.access_mode == "custom") {
-            return;
-        }
-        let usable = self.usable_connections().await;
-        let left_out: Vec<BotLeftOutConnector> = {
+    /// Keeps which connections the tools of a Bot with full access, made for `authority`, go without.
+    pub(super) async fn note_left_out(&self, authority: &BotRuntimeEffectiveAuthority) {
+        let mut left_out = Vec::new();
+        if authority.access_mode == "full" {
+            let usable = self.usable_connections().await;
             let away = self.catalog.away().away();
-            let each = usable.iter().filter_map(|server| {
-                let reason = away.get(id_of(server))?.reason.clone();
+            let missing =
+                usable.iter().filter(|server| authority.connections.iter().all(|has| has.source_id != id_of(server)));
+            let scopes = self.catalog.mcp_scopes();
+            // One that answered and has no tools is not missed.
+            left_out.extend(missing.filter_map(|server| {
+                let unusable = || scopes.lists_unusable_tools(id_of(server)).then(|| UNUSABLE_TOOL_LIST.to_owned());
+                let reason = away.get(id_of(server)).map(|away| away.reason.clone()).or_else(unusable)?;
                 Some(BotLeftOutConnector { name: name_of(server).to_owned(), reason })
-            });
-            each.collect()
-        };
+            }));
+        }
+        let _ = locked(&self.host.left_out).insert(authority.bot_id.clone(), left_out);
+    }
+
+    /// Says in the conversation, once a turn, which connections the turn that runs goes without.
+    pub(super) async fn tell_left_out(&self, bot_id: &str) {
+        let left_out = locked(&self.host.left_out).get(bot_id).cloned().unwrap_or_default();
         if left_out.is_empty() {
             return;
         }
-        let notice = connectors_left_out_notice(&left_out);
-        if let Err(error) = self.bot_service.append_entry(bot_id, BOT_NOTICE_ENTRY_KIND, Some(notice), None).await {
+        let told = async {
+            let running = self.bot_service.conversation(bot_id).await?.running_inputs();
+            let Some(turn) = running.first() else { return Ok(false) };
+            // A turn that goes on after it was cut off may lack others than before.
+            let names: Vec<&str> = left_out.iter().map(|connector| connector.name.as_str()).collect();
+            let once = format!("{turn}:{}", names.join("\n"));
+            let notice = connectors_left_out_notice(&left_out);
+            self.bot_service.append_entry(bot_id, BOT_NOTICE_ENTRY_KIND, Some(notice), Some(&once)).await
+        };
+        if let Err(error) = told.await {
             eprintln!("aiden: Bot {bot_id} could not say which connections it went without: {error}");
         }
     }

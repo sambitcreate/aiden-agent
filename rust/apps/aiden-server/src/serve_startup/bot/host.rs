@@ -23,6 +23,7 @@ use aiden_bot_runtime::harness_host::{
     create_bot_runtime_models,
 };
 use aiden_bot_runtime::import_serve_session;
+use aiden_bot_runtime::live_projection::BotLeftOutConnector;
 use aiden_bot_runtime::session_compaction::DEFAULT_BOT_IDLE_COMPACTION;
 use aiden_bot_runtime::tools::to_aiden;
 use aiden_bots::ingress::{bot_ingress_allows_tool, bot_ingress_refusal};
@@ -44,7 +45,7 @@ pub(in crate::serve_startup) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> 
 
 pub(in crate::serve_startup) const STOPPING: &str = "Aiden is stopping.";
 
-fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(super) fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -69,6 +70,8 @@ pub(in crate::serve_startup) struct BotHost {
     reply_clocks: Mutex<HashMap<String, TurnClock>>,
     /// Whether the model each Bot answers with reads images.
     image_inputs: Mutex<HashMap<String, bool>>,
+    /// The connections each Bot's tools were last made without.
+    pub(super) left_out: Mutex<HashMap<String, Vec<BotLeftOutConnector>>>,
     managed_workspace: Arc<BotManagedWorkspaceCore>,
     /// Bots that are being deleted.
     closing: Mutex<HashSet<String>>,
@@ -99,6 +102,7 @@ impl BotHost {
             answering: Mutex::default(),
             reply_clocks: Mutex::default(),
             image_inputs: Mutex::default(),
+            left_out: Mutex::default(),
             managed_workspace,
             closing: Mutex::default(),
             changed: Notify::new(),
@@ -139,6 +143,7 @@ impl BotHost {
         locked(&self.answering).remove(bot_id);
         locked(&self.reply_clocks).remove(bot_id);
         locked(&self.image_inputs).remove(bot_id);
+        locked(&self.left_out).remove(bot_id);
     }
 
     /// The hour the helpers of the turn that answers `run` share.
@@ -393,7 +398,12 @@ fn extension_config(bots: &Arc<CliBots>, bot_id: &str) -> BotExtensionRuntimeCon
                 let bots = bots?;
                 locked(&bots.host.answering).insert(bot_id.clone(), ids);
                 let run = bots.host.routine_run(&bot_id);
-                bots.spending_refusal(&bot_id, run.as_deref())
+                let refusal = bots.spending_refusal(&bot_id, run.as_deref())?;
+                if refusal.is_none() {
+                    // The model is asked now, so the turn has begun and its message is in the conversation.
+                    bots.tell_left_out(&bot_id).await;
+                }
+                Ok(refusal)
             })
         }),
         // Counted once for each response as it arrives, in [`ServeModelStream`]. This callback is given

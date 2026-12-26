@@ -4076,7 +4076,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
         let scope: Vec<String> = authority.connections.iter().map(|connection| connection.source_id.clone()).collect();
         let built = self.services.connectors.tools(&manager, bot_id, &scope).await?;
         if authority.access_mode == "full" {
-            self.services.connectors.tell_left_out(&manager, &self.ctx.sessions, bot_id, &scope).await;
+            self.services.connectors.tell_left_out(&manager, &self.ctx, bot_id, &scope).await;
         }
         if !scope.is_empty() {
             locked(&self.services.mcp_metadata).insert(bot_id.to_owned(), built.metadata.clone());

@@ -122,6 +122,9 @@ pub struct BotMcpIncarnationRow {
     pub credential_incarnation: String,
 }
 
+/// Why a turn goes without a connector whose list of tools Aiden can't use.
+pub const UNUSABLE_TOOL_LIST: &str = "Aiden couldn't use the list of tools it sent.";
+
 /// Inspection failure kind (`BotMcpInspectionFailure`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BotMcpInspectionFailure {
@@ -373,6 +376,8 @@ struct CacheState {
     entries: HashMap<String, ScopeCacheEntry>,
     failures: HashMap<String, FailureRecord>,
     inflight: HashMap<String, Arc<InFlight>>,
+    /// Servers whose last answer was a list Aiden can't use.
+    unusable: HashSet<String>,
 }
 
 /// Shared MCP scope cache (`createBotMcpScopeCache`).
@@ -529,6 +534,11 @@ impl CacheInner {
                 if current {
                     st.inflight.remove(&key);
                 }
+                if unusable {
+                    st.unusable.insert(srv.id.clone());
+                } else {
+                    st.unusable.remove(&srv.id);
+                }
                 match &outcome {
                     Ok(tools) => {
                         if (me.opts.generation)() == cur_gen {
@@ -582,6 +592,7 @@ impl BotMcpScopeCache {
                     entries: HashMap::new(),
                     failures: HashMap::new(),
                     inflight: HashMap::new(),
+                    unusable: HashSet::new(),
                 }),
             }),
         }
@@ -691,6 +702,11 @@ impl BotMcpScopeCache {
         st.failures.get(server_id).is_some_and(|failure| (self.inner.opts.now)() >= failure.retry_at)
     }
 
+    /// Whether `server_id` answered, with a list of tools that Aiden can't use.
+    pub fn lists_unusable_tools(&self, server_id: &str) -> bool {
+        self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).unusable.contains(server_id)
+    }
+
     /// Forgets that `server_id` failed or had no tools, also in a look that has not ended yet, so the
     /// next one asks it again.
     pub fn forget_failure(&self, server_id: &str) {
@@ -709,6 +725,7 @@ impl BotMcpScopeCache {
         let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         st.entries.clear();
         st.failures.clear();
+        st.unusable.clear();
     }
 }
 

@@ -31,6 +31,7 @@ use crate::loopback::{
 };
 use crate::metadata::AuthorizationServerMetadata;
 use crate::operation::{McpOAuthGeneration, McpOAuthOperation, McpOAuthOperationGate};
+use crate::renewals::Renewals;
 use crate::session::{
     CallbackResult, ClientInformation, McpOAuthAuthorizationFlow, McpOAuthSession, McpOAuthSessionTransaction,
     McpOAuthSignInState, OAuthTokens, ObservedTokens, has_mcp_oauth_session_data, mcp_interactive_authorization_scope,
@@ -146,6 +147,8 @@ impl McpOAuthConnectionPorts for NoConnectionPorts {
 #[derive(Debug, Default)]
 pub struct RefreshLocks {
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// The refreshes on their way.
+    pub renewals: Renewals,
 }
 
 impl RefreshLocks {
@@ -405,11 +408,16 @@ impl McpOAuthProvider {
     }
 
     fn mutation_is_current(&self) -> bool {
-        (self.is_current)()
-            && match &self.guard {
-                ProviderGuard::Generation(generation) => self.runtime.gate.is_current(generation),
-                ProviderGuard::Operation(operation) => self.runtime.gate.is_current_operation(operation),
-            }
+        (self.is_current)() && self.sign_in_is_current()
+    }
+
+    /// Whether the sign-in is still the one this provider was made for, also when nobody waits for its
+    /// connection any more.
+    fn sign_in_is_current(&self) -> bool {
+        match &self.guard {
+            ProviderGuard::Generation(generation) => self.runtime.gate.is_current(generation),
+            ProviderGuard::Operation(operation) => self.runtime.gate.is_current_operation(operation),
+        }
     }
 
     fn assert_can_mutate(&self) -> Result<(), String> {
@@ -471,8 +479,33 @@ impl McpOAuthProvider {
             return Ok(next);
         }
         self.assert_can_mutate()?;
+        self.update_stored(mutate, &|| self.mutation_is_current())
+    }
+
+    /// Saves what the authorization server handed out for a refresh token it takes back. A connection that
+    /// was given up meanwhile changes nothing about that: without them the sign-in would be lost. Main
+    /// drops them then (`assertCanMutate`, mcp-oauth-provider-core.ts:282).
+    fn save_refreshed(
+        &self,
+        presented: &ObservedTokens,
+        tokens: &OAuthTokens,
+    ) -> Result<Option<McpOAuthSession>, String> {
+        let mut refreshed = |current: &McpOAuthSession| {
+            let now = self.runtime.now_ms();
+            session_with_refreshed_mcp_tokens(current, &self.binding, Some(presented), tokens, None, now)
+        };
+        if self.transaction.is_some() {
+            return self.mutate_session(&mut refreshed);
+        }
+        self.update_stored(&mut refreshed, &|| self.sign_in_is_current())
+    }
+
+    fn update_stored(
+        &self,
+        mutate: &mut dyn FnMut(&McpOAuthSession) -> Option<McpOAuthSession>,
+        is_current: &dyn Fn() -> bool,
+    ) -> Result<Option<McpOAuthSession>, String> {
         let binding = self.binding.clone();
-        let is_current = || self.mutation_is_current();
         let mut next: Option<McpOAuthSession> = None;
         self.runtime
             .store
@@ -487,7 +520,7 @@ impl McpOAuthProvider {
                     next = mutate(&base);
                     next.clone()
                 },
-                &is_current,
+                is_current,
             )
             .map_err(|error| error.to_string())?;
         Ok(next)
@@ -778,6 +811,10 @@ impl McpOAuthProvider {
             },
         };
         let resource = self.server.as_ref().and_then(|server| server.url.clone()).unwrap_or_default();
+        // Held until the tokens are saved.
+        let Some(_on_its_way) = self.runtime.refresh_locks.renewals.begin() else {
+            return Err(BackgroundAuthError::Other("Aiden is quitting.".to_owned()));
+        };
         let result = refresh_tokens(
             &*self.runtime.http,
             &metadata.token_endpoint,
@@ -838,18 +875,8 @@ impl McpOAuthProvider {
             let refresh_token = tokens.refresh_token.clone().or_else(|| Some(refresh_token.clone()));
             observe(&OAuthTokens { refresh_token, ..tokens.clone() });
         }
-        let saved = self
-            .mutate_session(&mut |current| {
-                session_with_refreshed_mcp_tokens(
-                    current,
-                    &self.binding,
-                    Some(&ObservedTokens::of(&stored, session.grant_id.as_deref())),
-                    &tokens,
-                    None,
-                    self.runtime.now_ms(),
-                )
-            })
-            .map_err(BackgroundAuthError::Other)?;
+        let presented = ObservedTokens::of(&stored, session.grant_id.as_deref());
+        let saved = self.save_refreshed(&presented, &tokens).map_err(BackgroundAuthError::Other)?;
         if let Some(saved) = saved {
             *self.last_tokens.lock().unwrap_or_else(PoisonError::into_inner) =
                 Some(ObservedTokens::of(&tokens, saved.grant_id.as_deref()));

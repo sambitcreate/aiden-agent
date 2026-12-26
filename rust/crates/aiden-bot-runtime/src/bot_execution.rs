@@ -3907,6 +3907,25 @@ impl BotSessionExecution for SessionExecution {
         Box::pin(async move { inner.port.release_unsubmitted_claim(bot_id, request_id).await })
     }
 
+    fn prepare_to_resume(
+        &self,
+        bot_id: &str,
+        conversation: &DurableConversation,
+        interrupted_submission_id: &str,
+        stop: BotSignal,
+    ) -> BoxFuture<Result<(), BotSessionFailure>> {
+        let inner = Arc::clone(&self.inner);
+        let (bot_id, conversation) = (bot_id.to_owned(), conversation.clone());
+        let submission_id = interrupted_submission_id.to_owned();
+        Box::pin(async move {
+            // `resume_prepare` says what is wrong with a turn that has no claim.
+            let claim = inner.execution_source_claim(&bot_id, &conversation, &submission_id).await;
+            let Ok(claim) = claim else { return Ok(()) };
+            let prepared = inner.port.prepare_claim(bot_id, claim.connector_server_id, stop.clone()).await;
+            prepared.map_err(|error| refusal(&stop, error))
+        })
+    }
+
     fn prepare_resume(
         &self,
         bot_id: &str,

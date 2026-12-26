@@ -160,10 +160,34 @@ pub struct BotLeftOutConnector {
 }
 
 /// The `aiden.bot-notice` payload that says which connectors a turn worked without. The Electron app
-/// skips notices it doesn't know.
+/// skips notices it doesn't know. A reason is what the connector answered, so it is put on one line and cut.
 pub fn connectors_left_out_notice(connectors: &[BotLeftOutConnector]) -> Value {
+    let short = |connector: &BotLeftOutConnector| {
+        let line = connector.reason.split_whitespace().collect::<Vec<_>>().join(" ");
+        let reason = line.chars().take(LEFT_OUT_REASON_LIMIT).collect();
+        BotLeftOutConnector { name: connector.name.clone(), reason }
+    };
+    let connectors: Vec<_> = connectors.iter().map(short).collect();
     json!({ "notice": CONNECTORS_LEFT_OUT_NOTICE, "connectors": connectors })
 }
+
+/// The connectors a saved entry says its turn worked without. None when it says something else.
+pub fn left_out_connectors(kind: &str, data: Option<&Value>) -> Option<Vec<BotLeftOutConnector>> {
+    let data = data.filter(|data| kind == BOT_NOTICE_ENTRY_KIND && data["notice"] == CONNECTORS_LEFT_OUT_NOTICE)?;
+    let connectors = data["connectors"].as_array().into_iter().flatten();
+    let connectors: Vec<_> = connectors.filter_map(|entry| serde_json::from_value(entry.clone()).ok()).collect();
+    (!connectors.is_empty()).then_some(connectors)
+}
+
+/// The same as a message, for the phone apps: they know no entry for it. The desktop's chat has these
+/// words too.
+pub fn connectors_left_out_text(connectors: &[BotLeftOutConnector]) -> String {
+    let line = |left: &BotLeftOutConnector| format!("{} was left out of this reply: {}", left.name, left.reason);
+    connectors.iter().map(line).collect::<Vec<_>>().join("\n\n")
+}
+
+/// Longest reason a turn shows for one connector, in characters.
+const LEFT_OUT_REASON_LIMIT: usize = 200;
 
 const CONNECTORS_LEFT_OUT_NOTICE: &str = "connectors_left_out";
 
@@ -2372,10 +2396,7 @@ fn project_range(
                     mapped.push((LiveTranscriptEntry::Notice { id, notice: notice.to_owned() }, current_turn));
                 }
                 Some(CONNECTORS_LEFT_OUT_NOTICE) => {
-                    let connectors = data.get("connectors").and_then(Value::as_array).into_iter().flatten();
-                    let connectors: Vec<BotLeftOutConnector> =
-                        connectors.filter_map(|entry| serde_json::from_value(entry.clone()).ok()).collect();
-                    if !connectors.is_empty() {
+                    if let Some(connectors) = left_out_connectors(&record.kind, record.data.as_ref()) {
                         mapped.push((LiveTranscriptEntry::ConnectorsLeftOut { id, connectors }, current_turn));
                     }
                 }

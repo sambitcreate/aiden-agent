@@ -1885,7 +1885,7 @@ pub mod mcp_and_oauth {
         validate_mcp_server,
     };
     pub use presets::{cli_mcp_presets, is_mac_app_connector};
-    pub use sign_in::{mcp_credential_id, mcp_credential_signature, mcp_oauth_binding_for_server};
+    pub use sign_in::{finish_renewals, mcp_credential_id, mcp_credential_signature, mcp_oauth_binding_for_server};
     pub use turn_sign_ins::mcp_turn_sign_ins;
 
     /// Prefix used for encrypted OAuth client-secret markers stored in `aiden-mcp.json`.

@@ -751,6 +751,11 @@ impl DesktopBotCatalog {
         self.mcp_scope_cache.forget_failure(server_id);
     }
 
+    /// Whether this connector answered, with a list of tools that Aiden can't use.
+    pub(super) fn lists_unusable_tools(&self, server_id: &str) -> bool {
+        self.mcp_scope_cache.lists_unusable_tools(server_id)
+    }
+
     /// Whether reading what the Bots may use would wait for this connector's answer.
     pub(super) fn waits_for_connector(&self, server_id: &str) -> bool {
         self.mcp_scope_cache.is_unknown(server_id)

@@ -7,8 +7,8 @@ use aiden_bot_runtime::durable_harness::{ASSISTANT_ENTRY_KIND, EntryRecord, TOOL
 use aiden_bot_runtime::live_projection::{
     BOT_LIVE_COLLAPSE_THRESHOLD, BotLeftOutConnector, BotLiveEvent, BotLivePhase, BotLivePhaseInputs,
     BotToolResultStatus, BotTranscriptEntry, LiveTranscriptEntry, compute_bot_live_phase, connectors_left_out_notice,
-    create_bot_live_projection, filter_queued_person_ids, last_bot_reply_time, project_bot_transcript,
-    project_bot_transcript_full, recent_bot_reply_times,
+    create_bot_live_projection, filter_queued_person_ids, last_bot_reply_time, left_out_connectors,
+    project_bot_transcript, project_bot_transcript_full, recent_bot_reply_times,
 };
 use serde_json::json;
 
@@ -161,6 +161,17 @@ fn a_turn_says_which_connectors_it_worked_without() {
     };
     assert_eq!(turn("Found an alert"), Some(vec![left_out.clone()]));
     assert_eq!(turn("[SILENT]"), None);
+}
+
+/// rust-only: a server's own words fit on one line, whoever shows them
+#[test]
+fn the_reason_a_connector_was_left_out_is_one_short_line() {
+    let reason = |reason: String| {
+        let notice = connectors_left_out_notice(&[BotLeftOutConnector { name: "Mail".into(), reason }]);
+        left_out_connectors("aiden.bot-notice", Some(&notice)).expect("the notice")[0].reason.clone()
+    };
+    assert_eq!(reason(" HTTP 503:\n\n\tdown ".into()), "HTTP 503: down");
+    assert_eq!(reason("é ".repeat(900)), "é ".repeat(100), "200 characters");
 }
 
 /// rust-only: a repeated phase is sent once

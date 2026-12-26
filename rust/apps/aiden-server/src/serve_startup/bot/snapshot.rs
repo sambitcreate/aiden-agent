@@ -4,6 +4,7 @@ use aiden_bot_runtime::durable_harness::{
     DurableConversation, EntryRecord, EntryScanOrder, SYSTEM_ENTRY_KIND, SubmissionRecord,
 };
 
+use aiden_bot_runtime::live_projection::left_out_connectors;
 use aiden_bots::open_work::provenance::entry_continues_turn;
 
 use super::super::*;
@@ -140,8 +141,9 @@ fn leave_out_resent(entries: &mut Vec<EntryRecord>, resent: &HashSet<u64>) {
 fn only_failed(after: &[EntryRecord]) -> Option<usize> {
     let mut failed = None;
     for (index, entry) in after.iter().enumerate() {
-        // What only the model reads may stand between the message and its reply.
-        if entry.kind == SYSTEM_ENTRY_KIND {
+        // What only the model reads may stand between the message and its reply, and so may what the turn
+        // went without.
+        if entry.kind == SYSTEM_ENTRY_KIND || left_out_connectors(&entry.kind, entry.data.as_ref()).is_some() {
             continue;
         }
         let shown = shown_entry(entry, None);

@@ -16,6 +16,8 @@ use aiden_mcp::server::{McpServer, McpTransport};
 
 use super::outside_content::{ask, call, create_bot, launch, open};
 use crate::bot_access_requests::create_custom_bot_with;
+use crate::mcp_oauth_sign_in::fake_oauth_server::{FakeOAuthServer, FakeOAuthServerOptions};
+use crate::mcp_oauth_sign_in::{HeldRefresh, saved_refresh_token, sign_in};
 use crate::mcp_turn::{ShellConnector, connect_as_a_save_does, save_servers};
 
 const BOT: &str = "bot-linked";
@@ -150,6 +152,94 @@ fn a_bot_with_chosen_access_names_the_connector_it_waits_for() {
     assert!(offered(&app, prompt).iter().any(|tool| tool == "fixture__echo"));
 }
 
+/// rust-only: a reply that Aiden's end cut off is resumed only with the connector its Bot was given. While
+/// that one is away, Resume says so and stays; what the Bot may do has not changed, so there is nothing to
+/// review in its settings. Main refuses it the same way (`registry.refresh()` in `resume`,
+/// bot-session-service.ts:1733)
+#[test]
+fn resuming_a_cut_off_reply_names_the_connector_that_is_away() {
+    let mut app = launch(Options::default().empty());
+    never_ask(&app);
+    let connector = ShellConnector::add_that_needs_to_be_ready(&app);
+    connector.set_ready(true);
+    connect_as_a_save_does(&mut app, &connector.server.id);
+    let bot = create_custom_bot_with(&mut app, BOT, &["Fixture"]);
+    app.h.update(|s, _| s.open_bot_route(&bot));
+    app.wait_until("the Bot's chat opens", |a| a.state().bots_ui.chat_pane.bot_found);
+    let prompt = "Write the long report.";
+    let reply = app.provider.enqueue_streamed_reply(prompt).expect("scripted reply");
+    send(&mut app, prompt);
+    reply.push("The first section");
+    app.wait_until("the reply to begin", |a| a.has_text_containing("The first section"));
+
+    connector.set_ready(false);
+    let mut app = app.relaunch_after_crash(|_| {});
+    let asked = offered(&app, prompt).len();
+    app.h.update(|s, _| s.open_bot_route(&bot));
+    app.wait_until("the cut-off reply", |a| a.button("Resume").is_some());
+    app.click_button("Resume");
+    app.wait_until("Aiden asks about the charge", |a| a.h.by_key("bcp-cost-confirm").is_some());
+    app.click_key("bcp-cost-confirm");
+    wait_for_start(&mut app, "the reason", UNAVAILABLE);
+    app.wait_until("Resume to stay", |a| a.button("Resume").is_some());
+    assert!(app.button("Open Settings").is_none(), "{}", app.h.tree());
+    assert_eq!(offered(&app, prompt).len(), asked, "the model was not asked");
+    super::snap(&mut app, "bot-connector-resume");
+
+    connector.set_ready(true);
+    // The refused Resume was not used up: the same one goes through now.
+    app.click_button("Resume");
+    app.wait_until("the reply", |a| a.has_text_containing(E2E_ASSISTANT_RESPONSE));
+    assert!(offered(&app, prompt)[asked..].iter().any(|tool| tool == "fixture__echo"));
+}
+
+/// rust-only: a connector whose tools the person switched off, every one, has answered: the reply says
+/// nothing of it, and it is not started again
+#[test]
+fn a_connector_with_every_tool_switched_off_is_not_missed() {
+    let mut app = launch(Options::default().empty());
+    let connector = ShellConnector::add(&app, "true");
+    save_servers(&app, &[McpServer { hidden_tools: vec!["echo".to_owned()], ..connector.server.clone() }]);
+    connect_as_a_save_does(&mut app, &connector.server.id);
+    create_bot(&app, BOT);
+    open(&mut app, BOT);
+    let starts = connector.starts();
+    for prompt in ["What is new?", "And now?"] {
+        ask(&mut app, prompt, Vec::new());
+        assert!(!offered(&app, prompt).iter().any(|tool| tool == "fixture__echo"));
+    }
+    assert!(!app.has_text_containing(LEFT_OUT), "{}", app.h.tree());
+    assert_eq!(connector.starts(), starts);
+}
+
+/// rust-only: a connector that sends a list Aiden can't use has answered in time, so the reply gives that
+/// reason, and it is not started again
+#[test]
+fn a_connector_with_an_unusable_list_of_tools_is_left_out_for_that() {
+    let mut app = launch(Options::default().empty());
+    let tools = r#"
+while read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) result='{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"f","version":"1"}}' ;;
+    *'"tools/list"'*) result='{"tools":[{"name":"bad name!","inputSchema":{"type":"object"}}]}' ;;
+    *) result='{}' ;;
+  esac
+  if [ -n "$id" ]; then printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"; fi
+done
+exit"#;
+    let connector = ShellConnector::add(&app, tools);
+    connect_as_a_save_does(&mut app, &connector.server.id);
+    create_bot(&app, BOT);
+    open(&mut app, BOT);
+    let starts = connector.starts();
+    ask(&mut app, "What is new?", Vec::new());
+    let reason = format!("{LEFT_OUT}{}", aiden_bots::mcp_inventory::UNUSABLE_TOOL_LIST);
+    assert!(app.has_text_containing(&reason), "{}", app.h.tree());
+    ask(&mut app, "And now?", Vec::new());
+    assert_eq!(connector.starts(), starts);
+}
+
 /// rust-only: a connector the person turned off is not started for the Bot that was given it; the message
 /// is refused as main refuses it (`BotCapabilityBindingDriftError`, bot-capability-bindings.ts:141)
 #[test]
@@ -229,7 +319,30 @@ fn stop_ends_the_wait_for_a_silent_connector() {
     echo(&mut app, "Echo the second line.");
 }
 
-/// rust-only: the same for a Bot with chosen access
+/// rust-only: Stop while the connector's sign-in is renewed ends the wait, not the renewal: the
+/// authorization server took the old refresh token already. Main drops the new one
+/// (mcp-oauth-provider-core.ts:282)
+#[test]
+fn stop_keeps_the_sign_in_that_is_renewed_meanwhile() {
+    let fake = FakeOAuthServer::start(FakeOAuthServerOptions::default());
+    let mut app = launch(Options::default().empty());
+    never_ask(&app);
+    create_bot(&app, BOT);
+    let server = sign_in(&mut app, &fake);
+    open(&mut app, BOT);
+    let held = HeldRefresh::next(&fake);
+    app.state().services.mcp.disconnect(&server.id);
+    send(&mut app, "What is new?");
+    let new_token = held.new_token();
+    app.wait_until("Stop", |a| a.button("Stop generating").is_some());
+    app.click_button("Stop generating");
+    app.wait_until("the wait to end", |a| a.button("Stop generating").is_none());
+    assert_ne!(saved_refresh_token(&app), new_token, "the answer is held");
+    held.answer.send(()).expect("the answer");
+    app.wait_until("the new sign-in", |a| saved_refresh_token(a) == new_token);
+}
+
+/// rust-only: Stop ends the wait for a silent connector of a Bot with chosen access too
 #[test]
 fn stop_ends_the_wait_for_a_silent_connector_that_was_chosen() {
     let mut app = launch(Options::default().empty());

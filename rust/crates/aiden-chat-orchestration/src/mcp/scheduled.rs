@@ -193,8 +193,7 @@ impl McpManager {
                 self.ensure_connected(server).await?;
                 // The failure of an earlier attempt says nothing about the connection that is open now.
                 self.recent_failures.clear(&server.id);
-                let tools = self.discover_server(server, naming).await?;
-                if tools.from_cache { Err(McpError::io("The MCP connection was superseded.")) } else { Ok(tools) }
+                self.discover_server(server, naming, true).await
             };
             let result = match race_deadline(live, budget_ms, &format!("MCP server \"{}\"", server.name), None).await {
                 Ok(result) => result,
