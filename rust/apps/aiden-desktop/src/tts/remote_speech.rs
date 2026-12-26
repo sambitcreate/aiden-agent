@@ -13,19 +13,16 @@ use std::time::Duration;
 
 use aiden_feature_voice::local_voice::ModelDownloadPhase;
 use aiden_json::{Object, Value, json};
-use aiden_limits::usage_store::{UsageCostStatus, UsageRequestRecord, UsageRequestStatus, UsageStore};
+use aiden_limits::usage_store::UsageStore;
 use aiden_remote_host::error::{HostError, HostResult};
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_server::speech::{
-    AidenRemoteSpeechDependencies, AidenRemoteSpeechServiceCore, RemoteSpeechCapabilities, RemoteSpeechDownloadState,
-    RemoteSpeechEngineStatus, RemoteSpeechLicense, RemoteSpeechModel, RemoteSpeechUsageRecord,
-    decode_aiden_remote_pcm16_to_int16,
+    AidenRemoteSpeechDependencies, AidenRemoteSpeechServiceCore, RemoteSpeechDownloadState, RemoteSpeechEngineStatus,
+    RemoteSpeechModel, RemoteSpeechUsageRecord, decode_aiden_remote_pcm16_to_int16, remote_speech_model,
 };
 use aiden_tts::effective_local_model_id;
-use aiden_voice::local_speech::catalog::{SpeechModelFamily, effective_language, languages_label, speech_model};
-use aiden_voice::local_speech::downloads::{
-    DownloadModelSpec, ListedSpeechModel, SpeechModelManager, SpeechModelManagerOptions,
-};
+use aiden_voice::local_speech::catalog::{SpeechModelFamily, effective_language, speech_model};
+use aiden_voice::local_speech::downloads::{DownloadModelSpec, SpeechModelManager, SpeechModelManagerOptions};
 use aiden_voice_native::host::{LocalTranscribeRequest, NativeSpeechHost};
 use tokio::sync::oneshot;
 
@@ -267,39 +264,6 @@ impl Parts {
     }
 }
 
-/// `LocalModel` as `listModels()` projects it.
-fn remote_model(model: ListedSpeechModel, catalog: &[DownloadModelSpec]) -> RemoteSpeechModel {
-    let spec = speech_model(&model.id);
-    let (accuracy, speed) =
-        catalog.iter().find(|entry| entry.id == model.id).map_or((0.0, 0.0), |entry| (entry.accuracy, entry.speed));
-    let languages: Vec<&str> = model.languages.iter().map(String::as_str).collect();
-    RemoteSpeechModel {
-        languages_label: languages_label(&languages),
-        accuracy,
-        speed,
-        capabilities: RemoteSpeechCapabilities {
-            auto_detect: model.capabilities.auto_detect,
-            language_hint: model.capabilities.language_hint,
-            translate_to_english: model.capabilities.translate_to_english,
-            max_window_seconds: model.capabilities.max_window_seconds,
-        },
-        license: RemoteSpeechLicense {
-            name: spec.map(|s| s.license.name).unwrap_or_default().to_owned(),
-            url: spec.map(|s| s.license.url).unwrap_or_default().to_owned(),
-            attribution: spec.and_then(|s| s.license.attribution).map(str::to_owned),
-        },
-        id: model.id,
-        name: model.name,
-        description: model.description,
-        size_label: model.size_label,
-        quant: model.quant,
-        recommended: model.recommended,
-        installed: model.installed,
-        languages: model.languages,
-        download: None,
-    }
-}
-
 struct DesktopSpeech(Arc<Parts>);
 
 impl DesktopSpeech {
@@ -333,7 +297,7 @@ impl AidenRemoteSpeechDependencies for DesktopSpeech {
     }
 
     fn list_models(&self) -> Vec<RemoteSpeechModel> {
-        self.0.manager().list_models().into_iter().map(|model| remote_model(model, &self.0.catalog)).collect()
+        self.0.manager().list_models().into_iter().map(|model| remote_speech_model(model, &self.0.catalog)).collect()
     }
 
     fn local_model_download_states(&self) -> BoxFut<'_, Vec<RemoteSpeechDownloadState>> {
@@ -382,10 +346,10 @@ impl AidenRemoteSpeechDependencies for DesktopSpeech {
 
     fn delete_model(&self, id: String) -> BoxFut<'_, HostResult<()>> {
         self.blocking(move |parts| {
-            let deleted = parts.manager().delete_model(&id).map_err(|e| HostError::msg(e.to_string()));
+            let deleted = crate::dictation::delete_local_speech_model(&parts.host, &parts.idle, &parts.manager(), &id);
             parts.downloads.forget(&id);
             parts.jobs.post(crate::hosts::voice::reload_voice_models);
-            deleted
+            deleted.map_err(HostError::msg)
         })
     }
 
@@ -395,10 +359,7 @@ impl AidenRemoteSpeechDependencies for DesktopSpeech {
 
     fn release_recognizer(&self, id: String) -> BoxFut<'_, HostResult<()>> {
         self.blocking(move |parts| {
-            if parts.host.held_model_id().as_deref() == Some(id.as_str()) {
-                parts.host.release();
-            }
-            Ok(())
+            parts.host.with_model_released(&id, || ()).map_err(|stopped| HostError::msg(stopped.to_string()))
         })
     }
 
@@ -408,27 +369,7 @@ impl AidenRemoteSpeechDependencies for DesktopSpeech {
 
     fn record_usage(&self, record: RemoteSpeechUsageRecord) -> BoxFut<'_, HostResult<()>> {
         self.blocking(move |parts| {
-            parts
-                .usage
-                .record(&UsageRequestRecord {
-                    timestamp: None,
-                    source: record.source,
-                    provider_id: record.provider_id,
-                    provider_label: record.provider_label,
-                    model_label: record.model_id.clone(),
-                    model_id: record.model_id,
-                    local: record.local,
-                    status: if record.status == "completed" {
-                        UsageRequestStatus::Completed
-                    } else {
-                        UsageRequestStatus::Failed
-                    },
-                    tokens: None,
-                    cost_status: UsageCostStatus::NotApplicable,
-                    cost_usd: None,
-                })
-                .map(drop)
-                .map_err(|e| HostError::msg(e.to_string()))
+            parts.usage.record(&record.into_usage_request()).map(drop).map_err(|e| HostError::msg(e.to_string()))
         })
     }
 }

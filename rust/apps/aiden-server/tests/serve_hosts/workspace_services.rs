@@ -26,6 +26,9 @@ mod managed_worktrees;
 #[path = "workspace_services/changes.rs"]
 mod changes;
 
+#[path = "workspace_services/speech.rs"]
+mod speech;
+
 /// Runs Git the way a person in a terminal would, without this Mac's own settings.
 fn git(folder: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
