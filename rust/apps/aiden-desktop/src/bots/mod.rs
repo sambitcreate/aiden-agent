@@ -2,6 +2,7 @@
 //! `aiden-bot-handlers`, `aiden-bot-computers`, `aiden-feature-bots`,
 //! `aiden-feature-bots-pages`, `aiden-feature-bot-bubbles`, and Remote Access Bot routes).
 
+mod access_answers;
 pub mod agent_tools;
 pub mod approved_folders;
 pub mod authority;
@@ -13,6 +14,7 @@ mod computer_handoff;
 pub mod computer_screen;
 pub(crate) mod computers;
 pub mod connect_cards;
+mod connector_sources;
 mod connector_transport;
 mod execution_issues;
 pub mod execution_port;
@@ -21,24 +23,30 @@ pub mod files;
 pub mod handlers;
 mod health;
 pub(crate) mod hooks;
+pub mod inventory_changes;
 pub mod issues;
 mod learning;
+mod lifecycle_effects;
 mod linked_work;
 pub mod live;
 pub mod panel;
 mod peer_tool_host;
 pub mod peers;
 pub mod pending_changes;
+mod person_answers;
 pub mod phone_skills;
 pub mod remote;
 pub mod remote_lists;
+mod reply_admission;
 pub mod routine_events;
 pub mod runtime;
 mod self_readout;
 pub(crate) mod settings_links;
 pub mod sidebar;
 mod skill_files;
+mod skill_reviews;
 mod spending;
+mod spending_gate;
 mod started_chats;
 pub mod starter;
 mod startup;
@@ -203,6 +211,7 @@ impl DesktopBots {
             if outcome != BotStartupOutcome::Started {
                 bots.initialize();
             }
+            access_answers::repair_approval_history(&runtime.tool_ctx).await;
             // Finish deletes a quit cut short, and find the turns it interrupted.
             let recovered = match started {
                 Ok(()) => runtime.sessions.initialize().await.map(|_| ()),

@@ -61,6 +61,7 @@ fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// A memory-work request on the Bot's own model, tools and tool calls included.
 pub(super) struct DesktopMemoryModel {
     pub pi_runtime: Arc<Mutex<Option<PiRuntime>>>,
+    pub bot_id: String,
     pub provider_id: String,
     pub model_id: String,
     pub max_tokens: i64,
@@ -135,6 +136,7 @@ impl MemoryModel for DesktopMemoryModel {
             .clone()
             .ok_or_else(|| BotMemoryError::Store("Model runtime is not ready yet.".to_owned()))?;
         let provider_request = BotProviderRequest {
+            bot_id: self.bot_id.clone(),
             provider_id: self.provider_id.clone(),
             model_id: self.model_id.clone(),
             thinking_level: None,

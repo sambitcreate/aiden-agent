@@ -810,6 +810,7 @@ impl Services {
             stores.clone(),
             provider_book.clone(),
             ui.clone(),
+            &remote_changes.bot_inventory,
         );
         // `createConfigStore(...).ensureSeeded()` over the real key store: a deferred migration
         // leaves the profile read-only, and a keychain failure defers only key migration.
@@ -1137,6 +1138,7 @@ impl Services {
         let late_ui = ui.clone();
         env.opener
             .on_late_failure(Box::new(move |message| late_ui.send(UiEvent::App(AppEvent::OpenFailed { message }))));
+        bots.runtime.follow_inventory_changes(&remote_changes.bot_inventory, &mcp);
         bots.runtime.set_mcp_manager(Arc::clone(&mcp));
         let design_mode_enabled = env.env_snapshot.get("AIDEN_DESIGN_MODE").map(str::trim) != Some("0");
         let design_live_enabled = design_mode_enabled
@@ -1765,8 +1767,6 @@ impl App {
         }
         app.terminal.restore_height(&app.paths.user_data, app.viewport().1);
         app.reload_settings();
-        crate::hosts::approval_rules::refresh_cache(&mut app);
-        crate::hosts::approval_rules::follow(&app);
         {
             let pref = match app.appearance.linux_title_bar {
                 aiden_theme::LinuxTitleBar::Auto => aiden_shared::window_chrome::LinuxTitleBarPreference::Auto,
@@ -1783,6 +1783,8 @@ impl App {
             ));
         }
         app.reload_providers();
+        crate::hosts::approval_rules::refresh_cache(&mut app);
+        crate::hosts::approval_rules::follow(&app);
         app.reconcile_mcp_credential_cleanup();
         app.workspace_changes.runtime.chat_application.set(app.chat_application());
         crate::workspaces::prepare_no_workspace_chats(&app);
@@ -1961,11 +1963,7 @@ impl App {
                 workspace_mutations: Arc::clone(&self.workspace_changes.mutations),
                 chat_delete_guard: Arc::new(|_chat_id: &str| Ok(())),
                 chat_bots: s.bots.capabilities.bots.then(|| crate::bots::remote::build_chat_bots(&s.bots.runtime)),
-                bot_skills: s
-                    .bots
-                    .capabilities
-                    .bots
-                    .then(|| crate::bots::phone_skills::bot_skill_catalog(&s.bots.runtime)),
+                bot_skills: s.bots.capabilities.bots.then(|| crate::bots::phone_skills::catalog(&s.bots.runtime)),
                 bot_feed: s
                     .remote
                     .bots_host()

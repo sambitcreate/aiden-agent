@@ -201,7 +201,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
 use crate::daemon_turns::{
-    BackgroundSubagentsPort, CliModelRuntime, CliModelStreamFn, DaemonApprovalDecision, DaemonBotRuntime, DaemonChats,
+    BackgroundSubagentsPort, CliModelRuntime, CliModelStreamFn, DaemonApprovalDecision, DaemonChats,
     DaemonTurnOwnerClient, DaemonTurnStartParams, ResolvedCliRuntime, delete_cli_bot_subagent_history, record_usages,
     usage_summary_for_range,
 };
@@ -5512,7 +5512,7 @@ impl CliRemote {
             None => Arc::new(CliBots::create(agent_dir, Arc::clone(&daemon_chats), env)?),
         };
         bots.ensure_init().await?;
-        daemon_chats.set_bots(bots.daemon_bot_runtime());
+        daemon_chats.set_bots(bots.old_chat_admission());
         bots.attach_scheduler(&scheduler);
         let notice_poster: Arc<dyn aiden_subagents::background_runtime::NoticePoster> = Arc::new(CliChatNoticePoster {
             chat_store: Arc::clone(&daemon_chats.chat_store),
@@ -6635,7 +6635,7 @@ async fn serve_owned(
     };
 
     let bots = Arc::new(CliBots::create(agent_dir, Arc::clone(&chats), env)?);
-    chats.set_bots(bots.daemon_bot_runtime());
+    chats.set_bots(bots.old_chat_admission());
     bots.attach_scheduler(&scheduler);
 
     let mut remote: Option<Arc<CliRemote>> = None;

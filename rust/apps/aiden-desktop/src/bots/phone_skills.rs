@@ -14,6 +14,7 @@ use aiden_shared::skill_provenance::{SkillInvocationError, SkillInvocationErrorC
 use aiden_skills::{SkillCatalogEntry, SkillSource};
 
 use super::runtime::{DESKTOP_AUDIENCE_ID, DesktopBotRuntime};
+use super::skill_reviews::HomeSkillReviews;
 use super::tools::{DesktopBotToolContext, bot_skills_facts, bot_tool_catalog};
 
 /// Always lets go of the Bot's access, whatever the list ends with.
@@ -32,11 +33,16 @@ fn source(name: &str) -> Option<SkillSource> {
 }
 
 /// The skills the Bot of `chat_id` may use, or why they cannot be told now.
-fn listed(ctx: &DesktopBotToolContext, bot_id: &str, chat_id: &str) -> Result<Vec<SkillCatalogEntry>, String> {
+fn listed(
+    ctx: &DesktopBotToolContext,
+    reviews: &HomeSkillReviews,
+    bot_id: &str,
+    chat_id: &str,
+) -> Result<Vec<SkillCatalogEntry>, String> {
     let held = Held(ctx.authority.admit(DESKTOP_AUDIENCE_ID, bot_id, chat_id).map_err(|error| error.message)?);
     let authority = &held.0.authority;
     let catalog = bot_tool_catalog(ctx, bot_id, authority)?;
-    let facts = bot_skills_facts(ctx, bot_id, authority)?;
+    let facts = bot_skills_facts(ctx, reviews, bot_id, authority)?;
     let names = exact_bot_skill_tool_names(authority, &catalog.skills, &facts.resolved, &facts.snapshot)?;
     held.0.revalidate_before_effect().map_err(|error| error.message)?;
     Ok(filter_skill_snapshot(&facts.snapshot, &names)
@@ -58,13 +64,13 @@ fn listed(ctx: &DesktopBotToolContext, bot_id: &str, chat_id: &str) -> Result<Ve
 
 /// `botSkillCatalog(deviceId, botId, chatId, workspaceId)`. The Bot's own admission names its
 /// workspace, so the phone's is not asked.
-pub fn bot_skill_catalog(runtime: &Arc<DesktopBotRuntime>) -> BotSkillCatalogLookup {
-    let ctx = runtime.tool_ctx.clone();
+pub fn catalog(runtime: &Arc<DesktopBotRuntime>) -> BotSkillCatalogLookup {
+    let (ctx, reviews) = (runtime.tool_ctx.clone(), runtime.services.skill_reviews.clone());
     Arc::new(move |_device_id: &str, bot_id: &str, chat_id: &str, _workspace_id: &str| {
-        let ctx = ctx.clone();
+        let (ctx, reviews) = (ctx.clone(), reviews.clone());
         let (bot_id, chat_id) = (bot_id.to_owned(), chat_id.to_owned());
         Box::pin(async move {
-            let skills = tokio::task::spawn_blocking(move || listed(&ctx, &bot_id, &chat_id)).await;
+            let skills = tokio::task::spawn_blocking(move || listed(&ctx, &reviews, &bot_id, &chat_id)).await;
             skills.map_err(|error| error.to_string()).and_then(|skills| skills).map_err(|error| {
                 eprintln!("aiden remote: a Bot's skills could not be listed for a phone: {error}");
                 SkillInvocationError::new(
