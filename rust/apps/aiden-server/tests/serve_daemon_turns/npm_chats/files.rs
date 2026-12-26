@@ -388,3 +388,29 @@ async fn a_fact_mains_prompt_told_stays_out_of_a_summary_made_here() {
         f.daemon.stop().await;
     }
 }
+
+/// Pi's next summary names the files of an earlier one, but not of one main's own hook made
+/// (`extractFileOperations`, `!prevCompaction.fromHook`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_summary_takes_over_the_files_of_an_old_one_only_as_main_does() {
+    for by_hook in [true, false] {
+        let f = profile_with("compacted").await;
+        let settings = aiden_json::json!({ "compaction": { "keepRecentTokens": 1 } });
+        atomic_json(&f.dir.join("settings.json"), &settings).unwrap();
+        let journal = fixture_file("compacted.jsonl");
+        let listed = journal.replacen("\"readFiles\":[]", "\"readFiles\":[\"seeds.txt\"]", 1);
+        assert_ne!(listed, journal);
+        let listed = listed.replacen("\"fromHook\":true", &format!("\"fromHook\":{by_hook}"), 1);
+        std::fs::write(f.daemon.session_path("compacted"), listed).unwrap();
+        f.server.push_step(reply_at_context("Noted.", 31_000));
+        f.server.push_step(reply("## Goal\nPlan the beds again."));
+        go_on(&f, "compacted", "And now?", "stream-1").await;
+        let summaries = f.daemon.compaction_summaries("compacted");
+        assert_eq!(summaries.len(), 2, "{summaries:?}");
+        assert_eq!(summaries[1].contains("seeds.txt"), !by_hook, "{}", summaries[1]);
+        let kept = entries(&f.daemon.session_path("compacted"));
+        let kept: Vec<_> = kept.iter().filter(|(_, entry)| field(entry, "type") == "compaction").collect();
+        assert_eq!(kept[0].1.get("fromHook"), Some(&Value::from(by_hook)));
+        f.daemon.stop().await;
+    }
+}

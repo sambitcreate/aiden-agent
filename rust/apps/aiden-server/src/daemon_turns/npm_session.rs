@@ -342,6 +342,7 @@ fn compaction(entry: &Value, retained_tail: Vec<AgentMessage>) -> Option<EntryKi
         tokens_before: entry.get("tokensBefore").and_then(Value::as_f64).unwrap_or_default(),
         details: details.as_ref().map(sj_to_aj),
         usage: usage.and_then(|usage| aiden_json::from_value(sj_to_aj(&usage)).ok()),
+        from_hook: entry.get("fromHook").and_then(Value::as_bool).unwrap_or(false),
     })
 }
 

@@ -48,6 +48,10 @@ pub enum EntryKind {
         /// Summary request usage.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<Usage>,
+        /// Whether a hook made this summary (`fromHook`). Pi then leaves its file lists out of the
+        /// next one.
+        #[serde(rename = "fromHook", default)]
+        from_hook: bool,
     },
     /// `branch_summary`.
     BranchSummary {
@@ -484,6 +488,7 @@ impl SessionPort for MemorySession {
                 tokens_before: c.tokens_before,
                 details: c.details,
                 usage: c.usage,
+                from_hook: false,
             },
             Some(c.id),
         )

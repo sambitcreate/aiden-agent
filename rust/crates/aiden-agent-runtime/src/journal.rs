@@ -184,7 +184,7 @@ fn entry_to_value(seq: f64, entry: &SessionEntry) -> Result<Value, SessionError>
             object.insert("customType", Value::from(custom_type.as_str()));
             object.insert("data", data.clone());
         }
-        EntryKind::Compaction { summary, retained_tail, tokens_before, details, usage } => {
+        EntryKind::Compaction { summary, retained_tail, tokens_before, details, usage, from_hook } => {
             object.insert("type", Value::from("compaction"));
             object.insert("id", Value::from(entry.id.as_str()));
             object.insert("parentId", parent);
@@ -197,7 +197,7 @@ fn entry_to_value(seq: f64, entry: &SessionEntry) -> Result<Value, SessionError>
             if let Some(usage) = usage {
                 object.insert("usage", to_value(usage)?);
             }
-            object.insert("fromHook", Value::Bool(false));
+            object.insert("fromHook", Value::Bool(*from_hook));
         }
         EntryKind::BranchSummary { summary, from_id, details, from_hook } => {
             object.insert("type", Value::from("branch_summary"));
@@ -640,6 +640,7 @@ impl SessionPort for JournalSession {
                 tokens_before: compaction.tokens_before,
                 details: compaction.details,
                 usage: compaction.usage,
+                from_hook: false,
             },
             Some(compaction.id),
         )
