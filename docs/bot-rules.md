@@ -193,6 +193,8 @@ the mode and the switch fresh at every tool call (`checkPolicy` in
 `bot-tool-assembly.ts`). The CLI's durable Bot host has no rules or judge,
 runs in Ask and keeps asking for every MCP call.
 
+**Rust app, two accounts of one app:** when two connectors offer the same tool, a remembered answer, a rule, a plan or a routine's approved read counts only for the account its card named. The Electron app takes the first connector with such a tool, so an answer for one account can apply to the other.
+
 ## The rules page
 
 Settings → Approvals lists every rule under the mode, in

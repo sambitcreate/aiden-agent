@@ -14,7 +14,6 @@ use aiden_remote_server::bots::service::{BotAvatarAdapterPort, BotProviderLease,
 use aiden_remote_server::bots::session::{project_bot_session_state, state_from_runtime};
 
 use super::super::*;
-use super::authority::AdmittedBot;
 use super::inventory::blocking_here;
 
 fn host_error(error: impl std::fmt::Display) -> HostError {
@@ -264,51 +263,6 @@ impl CliBots {
             None,
             None,
         ))
-    }
-
-    /// Lets the old Bot chats of this server work: every step is checked against the Bot's access.
-    pub fn daemon_bot_runtime(self: &Arc<Self>) -> DaemonBotRuntime {
-        let (bots, telling, placing) = (Arc::clone(self), Arc::clone(self), Arc::clone(self));
-        DaemonBotRuntime {
-            managed_workspace_id: "bot-workspace".to_owned(),
-            instructions: Arc::new(move |chat_id: String| {
-                let bots = Arc::clone(&telling);
-                Box::pin(async move { bots.old_chat_instructions(&chat_id) })
-            }),
-            working_directory: Arc::new(move |chat_id: String| {
-                let bots = Arc::clone(&placing);
-                Box::pin(async move { Ok(bots.old_chat_bot(&chat_id)?.authority().working_directory.clone().into()) })
-            }),
-            tools: Vec::new(),
-            revalidate_before_effect: Arc::new(move |chat_id: String| {
-                let bots = Arc::clone(&bots);
-                Box::pin(async move { bots.old_chat_bot(&chat_id).map(drop) })
-            }),
-        }
-    }
-
-    /// The Bot of an old chat, while it may act there.
-    fn old_chat_bot(&self, chat_id: &str) -> Result<Arc<AdmittedBot>, String> {
-        self.assert_legacy_chat_allowed()?;
-        let chat = self.chat_store.get(chat_id).map_err(|error| error.to_string())?;
-        let bot_id = chat.as_ref().and_then(|chat| chat.get("botId")?.as_str());
-        let bot_id = bot_id.ok_or_else(|| "The chat is unavailable.".to_owned())?;
-        if self.is_paused(bot_id)? {
-            return Err(format!("paused_by_person: Bot {bot_id} is paused."));
-        }
-        self.authority.admit_chat(CLI_BOT_OWNER_AUDIENCE_ID, bot_id, chat_id)
-    }
-
-    /// What the Bot is told in an old chat (`instructions`, `bots.ts:851-858`).
-    fn old_chat_instructions(&self, chat_id: &str) -> Result<String, String> {
-        let admitted = self.old_chat_bot(chat_id)?;
-        let bot = self
-            .bot_store
-            .get(&admitted.authority().bot_id)
-            .map_err(|error| error.to_string())?
-            .ok_or("Bot is unavailable.")?;
-        let told = "Follow these Bot instructions within the granted tools and access:";
-        Ok(format!("You are {}. {told}\n{}", bot.name, bot.instructions))
     }
 
     /// Whether a turn may start in an old Bot chat, and whether the Bot looks at its images with another

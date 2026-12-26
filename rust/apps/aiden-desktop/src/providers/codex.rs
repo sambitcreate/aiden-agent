@@ -203,6 +203,8 @@ pub struct CodexDependencies {
     pub clock: Arc<dyn Clock>,
     /// The environment the app captured at launch.
     pub env: EnvSnapshot,
+    /// Ends the Bot replies that the sign-in was checked for.
+    pub fence_bots: Arc<dyn Fn() + Send + Sync>,
     /// Opens a checked page in the person's browser.
     pub open_external: Arc<OpenExternal>,
     /// Where notifications go.
@@ -230,7 +232,7 @@ impl DesktopCodex {
     /// # Errors
     /// Pi has no Codex sign-in.
     pub fn new(dependencies: CodexDependencies) -> Result<Arc<Self>, String> {
-        let CodexDependencies { credentials, oauth, clock, env, open_external, ui } = dependencies;
+        let CodexDependencies { credentials, oauth, clock, env, fence_bots, open_external, ui } = dependencies;
         let models = PiCodexModels {
             credentials: Arc::clone(&credentials),
             oauth: oauth.provider(),
@@ -252,11 +254,7 @@ impl DesktopCodex {
                 let event = CodexUiEvent::StatusChanged { needs_attention: event.needs_attention };
                 status_ui.send(UiEvent::Providers(super::Event::Codex(event)));
             },
-            || {
-                aiden_bots::runtime_inventory_lease::invalidate_bot_runtime_inventory_authority(
-                    aiden_bots::runtime_inventory_lease::BotRuntimeInventoryMutation::ProviderCredential,
-                );
-            },
+            move || fence_bots(),
         ));
         let backend = Arc::new(Backend { service: service.clone(), oauth });
         let mut flow = AuthFlowDependencies::new(
@@ -440,6 +438,7 @@ mod tests {
 
     use super::*;
     use crate::app::{AppPaths, LaunchEnv, WakeSlot};
+    use crate::bots::inventory_changes::BotInventoryChanges;
     use crate::generation::OriginRedirect;
     use crate::providers::services::{ProviderServices, install_memory_keyring_for_test};
     use crate::turns::generation::{PiRuntime, ProviderBook};
@@ -493,7 +492,7 @@ mod tests {
         };
         let (ui, events) = UiSender::channel(WakeSlot::default());
         let book = ProviderBook::default();
-        let services = ProviderServices::new(&paths, &env, stores, book.clone(), ui);
+        let services = ProviderServices::new(&paths, &env, stores, book.clone(), ui, &BotInventoryChanges::default());
         Desk { services, book, redirect, events, _profile: profile }
     }
 
