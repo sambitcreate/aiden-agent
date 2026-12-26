@@ -277,6 +277,7 @@ pub(super) fn view(s: &App, p: &Pal, t: &Type) -> El {
     let props = BotLibraryProps::<App> {
         state: &library.state,
         access: state,
+        read: |app| &app.bots_ui.side_panel.library.state,
         search_edit: |app| &mut state(app).search_query_edit,
         search_focus: Focus {
             focused: library.search_focused,

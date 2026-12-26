@@ -4,12 +4,13 @@
 //!
 //! Times are shown on the clock `to_local` gives, so the caller decides the time zone.
 
+use std::collections::HashMap;
+
 use aiden_bot_computers::shared::{BotComputerRunState, BotComputerStatus};
 use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::activity_mark::{self, ActivityMark, MarkProps};
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::controls::switch;
 use aiden_ui::components::marks::memory_card_icon;
 use aiden_ui::components::skeleton::pulsing;
 use aiden_ui::components::text::empty_state;
@@ -22,7 +23,7 @@ use rune::{El, TextStyle, col, el, icon, row, text};
 use crate::activity_log::{BotActivityReply, format_bot_activity_when, format_bot_local_date_time};
 use crate::activity_recap::bot_step_row;
 use crate::computer_tab::bot_computer_overview_status;
-use crate::routines::BotScheduledRoutine;
+use crate::routines::{BotScheduledRoutine, enable_switch};
 use crate::wake_ups::{BotWakeUpRoutine, bot_wake_up_when};
 use crate::{ActionCallback, SimpleCallback};
 
@@ -67,7 +68,12 @@ pub enum BotOverviewAction {
 pub enum BotOverviewRoutines<'a> {
     Loading,
     Failed,
-    Ready { routines: &'a [BotScheduledRoutine], wake_ups: &'a [BotWakeUpRoutine] },
+    Ready {
+        routines: &'a [BotScheduledRoutine],
+        wake_ups: &'a [BotWakeUpRoutine],
+        /// The switches still being saved, and what each was set to.
+        toggling: &'a HashMap<String, bool>,
+    },
 }
 
 /// The Bot's conversation as the overview shows it.
@@ -227,7 +233,7 @@ fn routines_section<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> Option<El> {
-    let (routines, wake_ups) = match props.routines {
+    let (routines, wake_ups, toggling) = match props.routines {
         BotOverviewRoutines::Loading => {
             let body = card(p)
                 .role("status")
@@ -260,7 +266,7 @@ fn routines_section<S: 'static>(
             );
             return Some(section("bot-overview-routines", "Routines", Vec::new(), body, p, t));
         }
-        BotOverviewRoutines::Ready { routines, wake_ups } => (routines, wake_ups),
+        BotOverviewRoutines::Ready { routines, wake_ups, toggling } => (routines, wake_ups, toggling),
     };
     if routines.is_empty() && wake_ups.is_empty() {
         if props.suggested_hidden {
@@ -313,12 +319,17 @@ fn routines_section<S: 'static>(
     ];
     // Without its last row the section makes way for the suggestion, and Add routine leaves too.
     let after_cancel = if routines.len() + wake_ups.len() > 1 { ADD_ROUTINE_KEY } else { MEMORY_ROW_KEY };
-    let rows = routines
+    // One list, oldest first, whoever set each (`scheduled-bot-routines.ts:1187`).
+    let mut rows: Vec<(usize, El)> = routines
         .iter()
-        .map(|routine| routine_row(routine, props, on_action, p, t))
-        .chain(wake_ups.iter().map(|wake_up| wake_up_row(wake_up, after_cancel, props, on_action, p, t)));
+        .map(|routine| (routine.order, routine_row(routine, toggling, props, on_action, p, t)))
+        .chain(
+            wake_ups.iter().map(|wake_up| (wake_up.order, wake_up_row(wake_up, after_cancel, props, on_action, p, t))),
+        )
+        .collect();
+    rows.sort_by_key(|(order, _)| *order);
     let mut list = card(p).key("bot-overview-routine-list").role("list").label("Routines");
-    for (index, item) in rows.enumerate() {
+    for (index, (_, item)) in rows.into_iter().enumerate() {
         if index > 0 {
             list = list.child(between_rows(p));
         }
@@ -330,6 +341,7 @@ fn routines_section<S: 'static>(
 /// `BotRoutineRowSummary` with its switch.
 fn routine_row<S: 'static>(
     routine: &BotScheduledRoutine,
+    toggling: &HashMap<String, bool>,
     props: &BotOverviewProps<'_>,
     on_action: &ActionCallback<S, BotOverviewAction>,
     p: &Pal,
@@ -354,34 +366,33 @@ fn routine_row<S: 'static>(
             note.map(|note| text(note).font(t.small).color(p.status(Tone::Warning).ink).wrap().min_w(0.0).mt(2.0)),
         );
     let (edit, toggle) = (on_action.clone(), on_action.clone());
-    let (edit_id, toggle_id, next) = (routine.id.clone(), routine.id.clone(), !routine.enabled);
+    let edit_id = routine.id.clone();
+    let mut open = row_button(
+        format!("bot-overview-routine-open-{}", routine.id),
+        &routine.name,
+        Some(&described),
+        12.0,
+        move |s: &mut S| edit(s, BotOverviewAction::EditRoutine(edit_id.clone())),
+        p,
+    )
+    .w(0.0)
+    .grow(1.0)
+    .child(lead(&lucide::CLOCK, p))
+    .child(copy);
+    if toggling.contains_key(&routine.id) {
+        // `disabled:opacity-70`.
+        open = open.disabled(true).opacity(0.7);
+    }
+    let toggle =
+        std::rc::Rc::new(move |s: &mut S, (id, enabled)| toggle(s, BotOverviewAction::ToggleRoutine { id, enabled }));
     row()
         .key(format!("bot-overview-routine-{}", routine.id))
         .role("listitem")
         .w_full()
         .min_w(0.0)
         .items_center()
-        .child(
-            row_button(
-                format!("bot-overview-routine-open-{}", routine.id),
-                &routine.name,
-                Some(&described),
-                12.0,
-                move |s: &mut S| edit(s, BotOverviewAction::EditRoutine(edit_id.clone())),
-                p,
-            )
-            .w(0.0)
-            .grow(1.0)
-            .child(lead(&lucide::CLOCK, p))
-            .child(copy),
-        )
-        .child(el().pl(8.0).pr(14.0).child(switch(
-            &format!("bot-overview-routine-switch-{}", routine.id),
-            &format!("Enable {}", routine.name),
-            routine.enabled,
-            move |s: &mut S| toggle(s, BotOverviewAction::ToggleRoutine { id: toggle_id.clone(), enabled: next }),
-            p,
-        )))
+        .child(open)
+        .child(el().pl(8.0).pr(14.0).child(enable_switch("bot-overview-routine-switch", routine, toggling, toggle, p)))
 }
 
 /// `BotWakeUpRow`: the note, when it fires, and Cancel. The row leaves at once, so the keyboard goes
@@ -582,7 +593,7 @@ fn reply_card(reply: &BotActivityReply, props: &BotOverviewProps<'_>, p: &Pal, t
     let label = format!("{when} · {title}");
     let mut steps = col().role("list").label(format!("Steps for {title}")).w_full().min_w(0.0);
     for step in &reply.steps {
-        steps = steps.child(bot_step_row(step, p, t));
+        steps = steps.child(bot_step_row(step, !props.reduced_motion, p, t));
     }
     card(p)
         .key(format!("bot-activity-reply-{}", reply.id))

@@ -1,4 +1,6 @@
 //! port-of: renderer/main/bots/bot-panel.test.tsx
+//!
+//! The Library's files state. The panel around it runs in the desktop's `bot_side_panel`.
 
 #![allow(
     clippy::unwrap_used,
@@ -10,25 +12,14 @@
 )]
 
 use std::cell::{Cell, RefCell};
-
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use aiden_feature_bots::bot_panel::{
-    ActivityTabModel, BOT_PANEL_ID, BOT_PANEL_OPEN_KEY, BOT_PANEL_TAB_KEY, BOT_PANEL_WIDTH_BOUNDS, BotChatHeaderState,
-    BotChatPaneState, BotDeleteHost, BotFilesHost, BotFilesState, BotLibraryFileKind, BotLibraryFilter, BotLiveEvent,
-    BotLiveHost, BotLiveRuntime, BotLiveSnapshot, BotPanelFileRequest, BotPanelShowOptions, BotPanelStore, BotPanelTab,
-    BotPanelWidthState, BotToolPhase, BotTranscriptEntry, BotTranscriptToolCall, FilesReply, LiveSubscribeReply, Load,
-    MemoryPanelStorage, MemoryRouter, PanelStorage, RoutedBotPanelProvider, StopReason, ToolResultStatus,
-    WorkspaceFileDocument, WorkspaceFileEntry, WorkspaceFileIndex, WorkspaceImageDocument, bot_activity_log,
-    bot_chat_route_bot_id, bot_step_row_text, build_library_sections, classify_library_file, format_bot_activity_when,
+    BotFilesHost, BotFilesState, BotLibraryFileKind, BotLibraryFilter, FilesReply, Load, WorkspaceFileDocument,
+    WorkspaceFileEntry, WorkspaceFileIndex, WorkspaceImageDocument, build_library_sections, classify_library_file,
+    library_visible_count,
 };
-use aiden_feature_bots::sidebar_preferences::{
-    BOT_SIDEBAR_PREFERENCES_KEY, BotSidebarPreferencesStore, SidebarPreferencesStorage, parse_bot_sidebar_preferences,
-};
-use rune::Key;
-
-use aiden_feature_bots::bot_panel::library_visible_count;
 
 // ---------------------------------------------------------------------------------------------
 // Helpers
@@ -37,88 +28,6 @@ use aiden_feature_bots::bot_panel::library_visible_count;
 /// The start of the UTC day of `now`: the tests' own time zone.
 fn day_start(now: f64) -> f64 {
     now - now.rem_euclid(86_400_000.0)
-}
-
-fn new_storage() -> MemoryPanelStorage {
-    MemoryPanelStorage::new()
-}
-
-fn panel_store(storage: &MemoryPanelStorage) -> BotPanelStore {
-    let shared: Rc<dyn PanelStorage> = Rc::new(storage.clone());
-    BotPanelStore::new(shared)
-}
-
-fn panel_state_text(panel: &BotPanelStore) -> String {
-    let state = panel.state();
-    let request = match &state.file_request {
-        Some(req) => format!("{}:{}#{}", req.bot_id, req.path, req.key),
-        None => "none".to_owned(),
-    };
-    format!("{} {} {}", if state.open { "open" } else { "closed" }, state.tab.as_str(), request)
-}
-
-struct BlockedStorage;
-
-impl PanelStorage for BlockedStorage {
-    fn get_item(&self, _key: &str) -> Result<Option<String>, String> {
-        Err("storage is blocked".to_owned())
-    }
-
-    fn set_item(&self, _key: &str, _value: &str) -> Result<(), String> {
-        Err("storage is blocked".to_owned())
-    }
-}
-
-#[derive(Clone)]
-struct LiveHostState {
-    subscribe: Rc<RefCell<Box<dyn FnMut(&str) -> LiveSubscribeReply>>>,
-    unsub: Rc<RefCell<Vec<String>>>,
-}
-
-struct TestLiveHost {
-    state: Rc<LiveHostState>,
-}
-
-impl BotLiveHost for TestLiveHost {
-    fn subscribe(&mut self, bot_id: &str) -> LiveSubscribeReply {
-        (self.state.subscribe.borrow_mut())(bot_id)
-    }
-
-    fn unsubscribe(&mut self, bot_id: &str) {
-        self.state.unsub.borrow_mut().push(bot_id.to_owned());
-    }
-}
-
-fn live_runtime(mut subscribe: impl FnMut(&str) -> LiveSubscribeReply + 'static) -> BotLiveRuntime {
-    let state = Rc::new(LiveHostState {
-        subscribe: Rc::new(RefCell::new(Box::new(move |bot_id: &str| subscribe(bot_id)))),
-        unsub: Rc::new(RefCell::new(Vec::new())),
-    });
-    BotLiveRuntime::new(Box::new(TestLiveHost { state }))
-}
-
-fn live_subscribe_calls(runtime: &BotLiveRuntime) -> usize {
-    runtime.calls_with_channel("bots:live:subscribe")
-}
-
-fn live_unsubscribe_calls(runtime: &BotLiveRuntime) -> usize {
-    runtime.calls_with_channel("bots:live:unsubscribe")
-}
-
-fn live_view_text(consumer: &aiden_feature_bots::bot_panel::LiveConsumer) -> String {
-    let view = consumer.view();
-    if let Some(snapshot) = view.snapshot {
-        format!(
-            "{} entries {} {}",
-            snapshot.entries.len(),
-            if view.stale { "stale" } else { "fresh" },
-            if view.failed { "failed" } else { "ok" }
-        )
-    } else if view.failed {
-        "failed".to_owned()
-    } else {
-        "loading".to_owned()
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,64 +173,6 @@ fn groceries_doc(path: &str) -> WorkspaceFileDocument {
     }
 }
 
-fn groceries_host() -> TestFilesHost {
-    TestFilesHost::new()
-        .list(|_| FilesReply::Ready(Ok(groceries_index())))
-        .read(|_, path| FilesReply::Ready(Ok(groceries_doc(path))))
-}
-
-struct TestDeleteHost {
-    calls: Rc<RefCell<Vec<String>>>,
-}
-
-impl BotDeleteHost for TestDeleteHost {
-    fn delete_bot(&mut self, bot_id: &str) -> Result<(), String> {
-        self.calls.borrow_mut().push(bot_id.to_owned());
-        Ok(())
-    }
-}
-
-#[derive(Clone)]
-struct SidebarMemory(Rc<MemoryPanelStorage>);
-
-impl SidebarPreferencesStorage for SidebarMemory {
-    fn get_item(&self, key: &str) -> Option<String> {
-        self.0.get(key)
-    }
-
-    fn set_item(&self, key: &str, value: &str) -> Result<(), String> {
-        self.0.set(key, value);
-        Ok(())
-    }
-}
-
-fn sidebar_store(storage: Rc<MemoryPanelStorage>) -> Rc<RefCell<BotSidebarPreferencesStore>> {
-    let backend: Rc<dyn SidebarPreferencesStorage> = Rc::new(SidebarMemory(storage));
-    let store = BotSidebarPreferencesStore::new(backend, Rc::new(|| 1000));
-    Rc::new(RefCell::new(store))
-}
-
-fn live_snapshot(bot_id: &str, text: Option<&str>) -> BotLiveSnapshot {
-    match text {
-        Some(text) => BotLiveSnapshot::with_user_text(bot_id, text),
-        None => BotLiveSnapshot::idle(bot_id),
-    }
-}
-
-fn chat_snapshot(entries: Vec<BotTranscriptEntry>) -> BotLiveSnapshot {
-    BotLiveSnapshot::with_entries("bot-1", entries)
-}
-
-fn document_title(replies: &[aiden_feature_bots::bot_panel::BotActivityReply], index: usize, now: i64) -> String {
-    let reply = &replies[index];
-    let title = if reply.routine { format!("{} (routine)", reply.title) } else { reply.title.clone() };
-    format!("{} · {title}", format_bot_activity_when(reply.at, now))
-}
-
-fn step_texts(reply: &aiden_feature_bots::bot_panel::BotActivityReply) -> Vec<String> {
-    reply.steps.iter().map(bot_step_row_text).collect()
-}
-
 fn temp_root(name: &str) -> PathBuf {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -349,564 +200,6 @@ fn base64_decode(input: &str) -> Vec<u8> {
         }
     }
     out
-}
-
-// ---------------------------------------------------------------------------------------------
-// Panel persistence, context and routing
-// ---------------------------------------------------------------------------------------------
-
-/// ts: a file asked for twice is two requests, and the toggle closes and reopens on the same tab
-#[test]
-fn a_file_asked_for_twice_is_two_requests_and_the_toggle_closes_and_reopens_on_the_same_tab() {
-    let storage = new_storage();
-    let panel = panel_store(&storage);
-    assert_eq!(panel_state_text(&panel), "closed activity none");
-
-    panel.actions().show(BotPanelTab::Files, BotPanelShowOptions::path("bot-a", "lists/groceries.md"));
-    let first = panel_state_text(&panel);
-    assert!(first.starts_with("open files bot-a:lists/groceries.md#"), "{first}");
-    let first_key = panel.file_request().unwrap().key;
-    assert!(first.ends_with(&format!("#{first_key}")));
-
-    panel.actions().show(BotPanelTab::Files, BotPanelShowOptions::path("bot-a", "lists/groceries.md"));
-    let second_key = panel.file_request().unwrap().key;
-    assert_ne!(second_key, first_key, "the same chip clicked again selects its file again");
-
-    panel.actions().toggle();
-    assert!(panel_state_text(&panel).starts_with("closed files "), "{}", panel_state_text(&panel));
-    panel.actions().toggle();
-    assert!(panel_state_text(&panel).starts_with("open files "), "{}", panel_state_text(&panel));
-}
-
-/// ts: the Bot panel comes back open on its last tab after a relaunch, under its own keys only
-#[test]
-fn the_bot_panel_comes_back_open_on_its_last_tab_after_a_relaunch_under_its_own_keys_only() {
-    let storage = new_storage();
-    let panel = panel_store(&storage);
-    panel.actions().show(BotPanelTab::Memory, BotPanelShowOptions::default());
-    drop(panel);
-
-    let reopened = panel_store(&storage);
-    assert_eq!(panel_state_text(&reopened), "open memory none");
-    assert_eq!(storage.get(BOT_PANEL_OPEN_KEY).as_deref(), Some("true"));
-    assert_eq!(storage.get(BOT_PANEL_TAB_KEY).as_deref(), Some("memory"));
-    for key in [
-        "aiden-agent.environment.open",
-        "aiden-agent.environment.open-tabs-v1",
-        "aiden-agent.environment.tab",
-        "aiden-agent.quick-view.open",
-    ] {
-        assert_eq!(storage.get(key), None, "{key}");
-    }
-}
-
-/// ts: a saved tab this build doesn't know, or a garbled open flag, opens closed on Activity
-#[test]
-fn a_saved_tab_this_build_doesnt_know_or_a_garbled_open_flag_opens_closed_on_activity() {
-    let storage = new_storage();
-    storage.set(BOT_PANEL_TAB_KEY, "sketchbook");
-    storage.set(BOT_PANEL_OPEN_KEY, "yes");
-    let panel = panel_store(&storage);
-    assert_eq!(panel_state_text(&panel), "closed activity none");
-}
-
-/// ts: the panel persists under its literal keys, so a relaunch finds them
-#[test]
-fn the_panel_persists_under_its_literal_keys_so_a_relaunch_finds_them() {
-    let storage = new_storage();
-    let panel = panel_store(&storage);
-    panel.actions().show(BotPanelTab::Memory, BotPanelShowOptions::default());
-    assert_eq!(storage.get("aiden-agent.bot-panel.open").as_deref(), Some("true"));
-    assert_eq!(storage.get("aiden-agent.bot-panel.tab").as_deref(), Some("memory"));
-}
-
-/// ts: storage that throws leaves the panel closed on Activity, and it still works
-#[test]
-fn storage_that_throws_leaves_the_panel_closed_on_activity_and_it_still_works() {
-    let storage: Rc<dyn PanelStorage> = Rc::new(BlockedStorage);
-    let panel = BotPanelStore::new(storage);
-    assert_eq!(panel_state_text(&panel), "closed activity none");
-    panel.actions().show(BotPanelTab::Memory, BotPanelShowOptions::default());
-    assert_eq!(panel_state_text(&panel), "open memory none");
-}
-
-/// ts: a path asked for without its Bot selects nothing, and the same path twice is two requests
-#[test]
-fn a_path_asked_for_without_its_bot_selects_nothing_and_the_same_path_twice_is_two_requests() {
-    let storage = new_storage();
-    let panel = panel_store(&storage);
-    panel.actions().show(BotPanelTab::Files, BotPanelShowOptions::unscoped_path("a.md"));
-    assert_eq!(panel.file_request().map(|r| r.key), None, "an unscoped path selects nothing");
-    panel.actions().show(BotPanelTab::Files, BotPanelShowOptions::path("bot-a", "a.md"));
-    let first = panel.file_request().map(|r| r.key);
-    assert!(first.is_some());
-    panel.actions().show(BotPanelTab::Files, BotPanelShowOptions::path("bot-a", "a.md"));
-    let second = panel.file_request().map(|r| r.key);
-    assert!(second.is_some());
-    assert_ne!(second, first);
-}
-
-/// ts: a file asked for in one Bot's chat is dropped when the chat moves to another Bot
-#[test]
-fn a_file_asked_for_in_one_bots_chat_is_dropped_when_the_chat_moves_to_another_bot() {
-    let storage = new_storage();
-    let panel = panel_store(&storage);
-    panel.set_routed_bot_id(Some("bot-a".to_owned()));
-    panel.actions().show(BotPanelTab::Files, BotPanelShowOptions::path("bot-a", "lists/groceries.md"));
-    assert!(panel_state_text(&panel).starts_with("open files bot-a:lists/groceries.md#"));
-    panel.set_routed_bot_id(Some("bot-b".to_owned()));
-    assert_eq!(
-        panel_state_text(&panel),
-        "open files none",
-        "the panel stays open on its tab; only the stale file request goes"
-    );
-}
-
-/// ts: a page that is not a Bot chat keeps a file request, so it lands when that Bot's chat opens
-#[test]
-fn a_page_that_is_not_a_bot_chat_keeps_a_file_request_so_it_lands_when_that_bots_chat_opens() {
-    let storage = new_storage();
-    let panel = panel_store(&storage);
-    panel.set_routed_bot_id(Some("bot-b".to_owned()));
-    panel.actions().show(BotPanelTab::Files, BotPanelShowOptions::path("bot-a", "lists/groceries.md"));
-    let request = panel_state_text(&panel);
-    assert!(request.starts_with("open files bot-a:lists/groceries.md#"));
-    panel.set_routed_bot_id(None);
-    assert_eq!(panel_state_text(&panel), request, "a page that is no Bot's chat keeps it");
-    panel.set_routed_bot_id(Some("bot-a".to_owned()));
-    assert_eq!(panel_state_text(&panel), request, "B → nowhere → A keeps the request made for A");
-    panel.set_routed_bot_id(None);
-    panel.set_routed_bot_id(Some("bot-b".to_owned()));
-    assert_eq!(panel_state_text(&panel), "open files none", "reaching a different Bot drops it");
-}
-
-/// ts: the routed provider follows the router: a request for one Bot is dropped on reaching another, and it stops listening when it unmounts
-#[test]
-fn the_routed_provider_follows_the_router_a_request_for_one_bot_is_dropped_on_reaching_another_and_it_stops_listening_when_it_unmounts()
- {
-    let router = MemoryRouter::new("/bots/bot-a/chat");
-    let storage = new_storage();
-    let panel = panel_store(&storage);
-    let provider = RoutedBotPanelProvider::mount(router.clone(), panel.clone());
-    assert_eq!(provider.store.routed_bot_id().as_deref(), Some("bot-a"));
-    provider.store.actions().show(BotPanelTab::Files, BotPanelShowOptions::path("bot-a", "lists/groceries.md"));
-    assert!(panel_state_text(&provider.store).starts_with("open files bot-a:"));
-
-    router.load();
-    router.navigate("/bots");
-    router.emit_on_resolved();
-    assert!(panel_state_text(&provider.store).starts_with("open files bot-a:"), "the Bots home is not another Bot");
-
-    router.navigate("/bots/bot-b/chat");
-    router.emit_on_resolved();
-    assert_eq!(panel_state_text(&provider.store), "open files none");
-    assert_eq!(router.listener_count(), 1);
-    drop(provider);
-    assert_eq!(router.listener_count(), 0, "unmounting removes its router listener");
-    router.emit_on_resolved();
-    assert_eq!(bot_chat_route_bot_id("/bots/bot-b/chat").as_deref(), Some("bot-b"));
-}
-
-/// ts: a component that only acts keeps one stable set of actions while panel state changes
-#[test]
-fn a_component_that_only_acts_keeps_one_stable_set_of_actions_while_panel_state_changes() {
-    let storage = new_storage();
-    let panel = panel_store(&storage);
-    let seen_before = panel.actions().clone();
-    panel.actions().show(BotPanelTab::Memory, BotPanelShowOptions::default());
-    panel.actions().toggle();
-    let seen_after = panel.actions().clone();
-    assert_eq!(seen_before, seen_after);
-    assert_eq!(seen_before.stable_id(), seen_after.stable_id());
-}
-
-// ---------------------------------------------------------------------------------------------
-// Shared live subscription store
-// ---------------------------------------------------------------------------------------------
-
-/// ts: a Bot's chat and its Activity tab share one live subscription, and closing the tab never stops the chat's
-#[test]
-fn a_bots_chat_and_its_activity_tab_share_one_live_subscription_and_closing_the_tab_never_stops_the_chats() {
-    let runtime = live_runtime(|bot_id| LiveSubscribeReply::Ready(Ok(live_snapshot(bot_id, None))));
-    let chat = runtime.use_live(Some("bot-1"));
-    let activity = runtime.use_live(Some("bot-1"));
-    assert_eq!(live_view_text(&activity), "0 entries fresh ok");
-    drop(activity);
-    runtime.emit_event(BotLiveEvent::entry("bot-1", "e1", 1, BotTranscriptEntry::user("u1", "Plan dinners")));
-    assert_eq!(chat.view().snapshot.as_ref().unwrap().entries.len(), 1);
-    assert_eq!(live_subscribe_calls(&runtime), 1);
-    assert_eq!(live_unsubscribe_calls(&runtime), 0);
-}
-
-/// ts: independent consumers of one Bot still make a single subscribe, and the last one out closes it
-#[test]
-fn independent_consumers_of_one_bot_still_make_a_single_subscribe_and_the_last_one_out_closes_it() {
-    let runtime = live_runtime(|bot_id| LiveSubscribeReply::Ready(Ok(live_snapshot(bot_id, None))));
-    let one = runtime.use_live(Some("bot-1"));
-    let two = runtime.use_live(Some("bot-1"));
-    let three = runtime.use_live(Some("bot-1"));
-    assert_eq!(live_view_text(&three), "0 entries fresh ok");
-    assert_eq!(one.view().snapshot.as_ref().unwrap().entries.len(), 0);
-    assert_eq!(two.view().snapshot.as_ref().unwrap().entries.len(), 0);
-    drop(one);
-    drop(three);
-    runtime.flush_microtasks();
-    assert_eq!(live_unsubscribe_calls(&runtime), 0, "one consumer is still watching");
-    drop(two);
-    runtime.flush_microtasks();
-    assert_eq!(live_unsubscribe_calls(&runtime), 1);
-    assert_eq!(live_subscribe_calls(&runtime), 1);
-}
-
-/// ts: switching Bots never shows the old Bot's conversation, even for an old event or a slow answer
-#[test]
-fn switching_bots_never_shows_the_old_bots_conversation_even_for_an_old_event_or_a_slow_answer() {
-    let runtime = live_runtime(|bot_id| {
-        if bot_id == "bot-1" {
-            LiveSubscribeReply::Ready(Ok(live_snapshot("bot-1", Some("first Bot's message"))))
-        } else {
-            LiveSubscribeReply::Pending
-        }
-    });
-    let mut switched = runtime.use_live(Some("bot-1"));
-    let other = runtime.use_live(Some("bot-1"));
-    assert_eq!(live_view_text(&switched), "1 entries fresh ok");
-    let snap = switched.view().snapshot.unwrap();
-    assert_eq!(format!("{}:{}", snap.bot_id, snap.entries[0].id()), "bot-1:bot-1-u0");
-
-    switched.set_bot(Some("bot-2"));
-    assert_eq!(switched.view().snapshot, None, "not the old Bot's view, not even for one render");
-    runtime.emit_event(BotLiveEvent::entry("bot-1", "e1", 1, BotTranscriptEntry::user("late", "too late")));
-    assert_eq!(switched.view().snapshot, None);
-
-    let token = runtime.last_pending_token().expect("bot-2 subscribe pending");
-    runtime.complete_pending(token, Ok(live_snapshot("bot-2", Some("second Bot's message"))));
-    let snap = switched.view().snapshot.unwrap();
-    assert_eq!(snap.bot_id, "bot-2");
-    assert_eq!(snap.entries[0].id(), "bot-2-u0");
-    assert_eq!(runtime.live_channel_calls(), ["bots:live:subscribe:bot-1", "bots:live:subscribe:bot-2"]);
-    drop(other);
-}
-
-/// ts: a subscribe that failed is retried when a later consumer joins, instead of wedging it
-#[test]
-fn a_subscribe_that_failed_is_retried_when_a_later_consumer_joins_instead_of_wedging_it() {
-    let attempts = Rc::new(Cell::new(0u32));
-    let attempts_for_host = Rc::clone(&attempts);
-    let runtime = live_runtime(move |bot_id| {
-        attempts_for_host.set(attempts_for_host.get() + 1);
-        if attempts_for_host.get() == 1 {
-            LiveSubscribeReply::Ready(Err("main was busy".to_owned()))
-        } else {
-            LiveSubscribeReply::Ready(Ok(live_snapshot(bot_id, None)))
-        }
-    });
-    let first = runtime.use_live(Some("bot-1"));
-    assert_eq!(live_view_text(&first), "failed");
-    let later = runtime.use_live(Some("bot-1"));
-    assert!(later.view().snapshot.is_some() && !later.view().failed);
-    assert!(first.view().snapshot.is_some() && !first.view().failed);
-    assert_eq!(live_subscribe_calls(&runtime), 2);
-    drop(first);
-    drop(later);
-    runtime.flush_microtasks();
-    let after = runtime.use_live(Some("bot-1"));
-    assert!(after.view().snapshot.is_some() && !after.view().failed);
-}
-
-/// ts: remounting a consumer in one commit, then a second root joining mid-subscribe, still leaves one open subscription
-#[test]
-fn remounting_a_consumer_in_one_commit_then_a_second_root_joining_mid_subscribe_still_leaves_one_open_subscription() {
-    let runtime = live_runtime(|_| LiveSubscribeReply::Pending);
-    let chat_before = runtime.use_live(Some("bot-1"));
-    drop(chat_before);
-    let chat = runtime.use_live(Some("bot-1"));
-    let panel = runtime.use_live(Some("bot-1"));
-    runtime.flush_microtasks();
-    let token = runtime.last_pending_token().expect("one pending subscribe");
-    runtime.complete_pending(token, Ok(live_snapshot("bot-1", None)));
-    assert!(!panel.view().failed && panel.view().snapshot.is_some());
-    assert!(!chat.view().failed && chat.view().snapshot.is_some());
-    assert_eq!(live_subscribe_calls(&runtime), 1);
-    let live_calls = runtime.live_channel_calls();
-    assert_ne!(live_calls.last().map(String::as_str), Some("bots:live:unsubscribe:"), "main is still subscribed");
-    assert_ne!(live_calls.last().map(String::as_str), Some("bots:live:unsubscribe:bot-1"));
-    drop(panel);
-    drop(chat);
-    runtime.flush_microtasks();
-    assert_eq!(live_unsubscribe_calls(&runtime), 1);
-}
-
-/// ts: a gap that cannot be re-subscribed keeps the last view, flagged as failed, once retries run out
-#[test]
-fn a_gap_that_cannot_be_resubscribed_keeps_the_last_view_flagged_as_failed_once_retries_run_out() {
-    let calls = Rc::new(Cell::new(0u32));
-    let calls_for_host = Rc::clone(&calls);
-    let runtime = live_runtime(move |bot_id| {
-        calls_for_host.set(calls_for_host.get() + 1);
-        if calls_for_host.get() == 1 {
-            LiveSubscribeReply::Ready(Ok(live_snapshot(bot_id, Some("still here"))))
-        } else {
-            LiveSubscribeReply::Ready(Err("main went away".to_owned()))
-        }
-    });
-    let last = runtime.use_live(Some("bot-1"));
-    assert_eq!(live_view_text(&last), "1 entries fresh ok");
-    runtime.emit_event(BotLiveEvent::partial("bot-1", "e1", 9, "x"));
-    assert_eq!(last.view().snapshot.as_ref().unwrap().entries.len(), 1);
-    assert!(!last.view().failed);
-    for delay in [500.0, 1000.0, 1500.0] {
-        let view = last.view();
-        assert_eq!(view.snapshot.as_ref().unwrap().entries.len(), 1);
-        assert!(!view.failed, "still retrying");
-        runtime.tick(delay);
-        runtime.flush_microtasks();
-    }
-    let view = last.view();
-    assert_eq!(view.snapshot.as_ref().unwrap().entries.len(), 1);
-    assert!(view.failed);
-}
-
-/// ts: a consumer joining a store that failed after it had a view retries it
-#[test]
-fn a_consumer_joining_a_store_that_failed_after_it_had_a_view_retries_it() {
-    let calls = Rc::new(Cell::new(0u32));
-    let calls_for_host = Rc::clone(&calls);
-    let runtime = live_runtime(move |bot_id| {
-        calls_for_host.set(calls_for_host.get() + 1);
-        let n = calls_for_host.get();
-        if (2..=5).contains(&n) {
-            LiveSubscribeReply::Ready(Err("main went away".to_owned()))
-        } else {
-            LiveSubscribeReply::Ready(Ok(live_snapshot(bot_id, Some(&format!("reply {n}")))))
-        }
-    });
-    let chat = runtime.use_live(Some("bot-1"));
-    assert!(chat.view().snapshot.is_some() && !chat.view().failed);
-    runtime.emit_event(BotLiveEvent::partial("bot-1", "e1", 9, "x"));
-    for delay in [500.0, 1000.0, 1500.0] {
-        runtime.tick(delay);
-        runtime.flush_microtasks();
-    }
-    assert!(chat.view().snapshot.is_some(), "failed, but its last view is kept");
-    let panel = runtime.use_live(Some("bot-1"));
-    runtime.flush_microtasks();
-    assert_eq!(calls.get(), 6, "joining retried the subscription once");
-    assert_eq!(live_subscribe_calls(&runtime), 6);
-    assert!(panel.view().snapshot.is_some() && !panel.view().failed);
-}
-
-/// ts: a joining consumer's retry that fails too keeps the last view on screen, flagged as failed
-#[test]
-fn a_joining_consumers_retry_that_fails_too_keeps_the_last_view_on_screen_flagged_as_failed() {
-    let calls = Rc::new(Cell::new(0u32));
-    let calls_for_host = Rc::clone(&calls);
-    let runtime = live_runtime(move |bot_id| {
-        calls_for_host.set(calls_for_host.get() + 1);
-        if calls_for_host.get() == 1 {
-            LiveSubscribeReply::Ready(Ok(live_snapshot(bot_id, Some("still here"))))
-        } else {
-            LiveSubscribeReply::Ready(Err("main went away".to_owned()))
-        }
-    });
-    let chat = runtime.use_live(Some("bot-1"));
-    assert!(chat.view().snapshot.is_some());
-    runtime.emit_event(BotLiveEvent::partial("bot-1", "e1", 9, "x"));
-    for delay in [500.0, 1000.0, 1500.0] {
-        runtime.tick(delay);
-        runtime.flush_microtasks();
-    }
-    let view = chat.view();
-    assert_eq!(view.snapshot.as_ref().unwrap().entries.len(), 1);
-    assert!(view.failed);
-    assert_eq!(calls.get(), 5, "the first view, the gap's re-subscribe and three retries");
-    let panel = runtime.use_live(Some("bot-1"));
-    let panel_view = panel.view();
-    assert_eq!(panel_view.snapshot.as_ref().unwrap().entries.len(), 1);
-    assert!(panel_view.failed, "the joiner sees the kept view while it retries");
-    runtime.flush_microtasks();
-    assert_eq!(calls.get(), 6, "joining retried the subscription once");
-    let chat_view = chat.view();
-    assert_eq!(chat_view.snapshot.as_ref().unwrap().entries.len(), 1, "the retry failed, and the view is still there");
-    assert!(chat_view.failed);
-    let panel_view = panel.view();
-    assert_eq!(panel_view.snapshot.as_ref().unwrap().entries.len(), 1);
-    assert!(panel_view.failed);
-}
-
-/// ts: Activity lists every step newest reply first, names a routine run, and tells failed from blocked
-#[test]
-fn activity_lists_every_step_newest_reply_first_names_a_routine_run_and_tells_failed_from_blocked() {
-    let day_ms = 86_400_000_i64;
-    let today = 20_000 * day_ms + 12 * 3_600_000;
-    let yesterday = today - day_ms;
-    let entries = vec![
-        BotTranscriptEntry::routine("r1", "Sunday plan", "Plan next week", yesterday),
-        BotTranscriptEntry::assistant(
-            "a1",
-            "",
-            vec![
-                BotTranscriptToolCall::new("c1", "read_file", BotToolPhase::Reading, "Read 1 file").detail("pantry.md"),
-            ],
-            StopReason::ToolUse,
-            Some(yesterday),
-        ),
-        BotTranscriptEntry::tool_result("t1", "c1", "read_file", false, ToolResultStatus::Ok),
-        BotTranscriptEntry::assistant("a2", "Planned.", Vec::new(), StopReason::Stop, Some(yesterday)),
-        BotTranscriptEntry::User {
-            id: "u1".to_owned(),
-            text: "Plan dinners for this week".to_owned(),
-            image_count: 0,
-            at: Some(today),
-        },
-        BotTranscriptEntry::assistant(
-            "a3",
-            "",
-            vec![
-                BotTranscriptToolCall::new("c2", "web_search", BotToolPhase::Searching, "Searched the web")
-                    .detail("dairy-free dinners"),
-                BotTranscriptToolCall::new("c3", "run_command", BotToolPhase::Command, "Ran a command"),
-                BotTranscriptToolCall::new("c4", "edit_file", BotToolPhase::Editing, "Edited 1 file")
-                    .detail("meal-plan.md"),
-            ],
-            StopReason::ToolUse,
-            Some(today),
-        ),
-        BotTranscriptEntry::tool_result("t2", "c2", "web_search", false, ToolResultStatus::Ok),
-        BotTranscriptEntry::tool_result("t3", "c3", "run_command", true, ToolResultStatus::Failed),
-        BotTranscriptEntry::tool_result("t4", "c4", "edit_file", true, ToolResultStatus::Blocked),
-        BotTranscriptEntry::assistant("a4", "Here's your week.", Vec::new(), StopReason::Stop, Some(today)),
-    ];
-    let replies = bot_activity_log(&entries, false);
-    let headings: Vec<String> = (0..replies.len()).map(|i| document_title(&replies, i, today)).collect();
-    assert_eq!(headings.len(), 2);
-    assert!(
-        headings[0].starts_with("Today, ") && headings[0].ends_with(" · Plan dinners for this week"),
-        "{}",
-        headings[0]
-    );
-    assert!(
-        headings[1].starts_with("Yesterday, ") && headings[1].ends_with(" · Sunday plan (routine)"),
-        "{}",
-        headings[1]
-    );
-    let steps: Vec<String> = replies.iter().flat_map(step_texts).collect();
-    assert_eq!(
-        steps,
-        [
-            "Searched the web · dairy-free dinners",
-            "Couldn’t run a command",
-            "Blocked: edit a file · meal-plan.md",
-            "Read 1 file · pantry.md",
-        ]
-    );
-    // The chat and Activity share one subscription.
-    let runtime = live_runtime(move |_| LiveSubscribeReply::Ready(Ok(chat_snapshot(entries.clone()))));
-    let chat = runtime.use_live(Some("bot-1"));
-    let activity = runtime.use_live(Some("bot-1"));
-    assert_eq!(live_subscribe_calls(&runtime), 1);
-    assert!(chat.view().snapshot.is_some());
-    assert!(activity.view().snapshot.is_some());
-}
-
-/// ts: Activity shows every step even when the chat keeps its activity quiet
-#[test]
-fn activity_shows_every_step_even_when_the_chat_keeps_its_activity_quiet() {
-    let entries = vec![
-        BotTranscriptEntry::User { id: "u1".to_owned(), text: "Go".to_owned(), image_count: 0, at: Some(1000) },
-        BotTranscriptEntry::assistant(
-            "a1",
-            "",
-            vec![BotTranscriptToolCall::new("c1", "read_file", BotToolPhase::Reading, "Read 1 file")],
-            StopReason::ToolUse,
-            None,
-        ),
-        BotTranscriptEntry::tool_result("t1", "c1", "read_file", false, ToolResultStatus::Ok),
-        BotTranscriptEntry::assistant("a2", "Done.", Vec::new(), StopReason::Stop, None),
-    ];
-    let replies = bot_activity_log(&entries, false);
-    let steps: Vec<String> = replies.iter().flat_map(step_texts).collect();
-    assert_eq!(steps, ["Read 1 file"]);
-}
-
-/// ts: Files opens a requested file only for its own Bot, once, and not again after a remount
-#[test]
-fn files_opens_a_requested_file_only_for_its_own_bot_once_and_not_again_after_a_remount() {
-    let storage = new_storage();
-    let panel = panel_store(&storage);
-    let host = groceries_host();
-    let host_rc = host.clone().into_rc();
-    let mut files = BotFilesState::new("bot-1", "Planner", true, host_rc);
-    files.mount(None);
-    assert!(matches!(files.index, Load::Ready { .. }));
-    assert!(files.path.is_none());
-
-    panel.actions().show(BotPanelTab::Files, BotPanelShowOptions::path("bot-2", "lists/groceries.md"));
-    let other_request: BotPanelFileRequest = panel.file_request().unwrap();
-    files.apply_request(Some(&other_request));
-    assert!(files.path.is_none(), "another Bot's request is not this Bot's file");
-    assert_eq!(host.count("bots:files:read"), 0);
-
-    panel.actions().show(BotPanelTab::Files, BotPanelShowOptions::path("bot-1", "lists/groceries.md"));
-    let request: BotPanelFileRequest = panel.file_request().unwrap();
-    files.apply_request(Some(&request));
-    assert_eq!(files.path.as_deref(), Some("lists/groceries.md"));
-    assert_eq!(files.viewer.as_ref().and_then(|v| v.text_content()), Some("eggs\nmilk"));
-    files.show_all_files();
-    assert!(files.path.is_none());
-
-    // Remount with the same (handled) request: it does not reopen.
-    let mut remounted = BotFilesState::new("bot-1", "Planner", true, host.clone().into_rc());
-    remounted.mount(Some(&request));
-    assert!(remounted.path.is_none(), "a remount does not reopen an old request");
-    assert_eq!(host.count("bots:files:read"), 1);
-
-    panel.actions().show(BotPanelTab::Files, BotPanelShowOptions::path("bot-1", "lists/groceries.md"));
-    let fresh: BotPanelFileRequest = panel.file_request().unwrap();
-    remounted.apply_request(Some(&fresh));
-    assert_eq!(remounted.viewer.as_ref().and_then(|v| v.text_content()), Some("eggs\nmilk"));
-    assert_eq!(host.count("bots:files:read"), 2, "the same chip again is a new request");
-}
-
-/// ts: the Bot's name opens the panel on its settings, and Pin to top in ••• pins the Bot
-#[test]
-fn the_bots_name_opens_the_panel_on_its_settings_and_pin_to_top_in_pins_the_bot() {
-    let storage = new_storage();
-    let panel = panel_store(&storage);
-    let prefs_storage = Rc::new(new_storage());
-    let prefs = sidebar_store(prefs_storage.clone());
-    let mut header = BotChatHeaderState::new("bot-1", "Planner", panel.clone(), prefs);
-    assert_eq!(BOT_PANEL_ID, "bot-panel");
-    let focus_target = header.click_name();
-    assert_eq!(focus_target, "bot-panel-advanced-tab");
-    assert!(panel.is_open());
-    assert_eq!(panel.tab(), BotPanelTab::Advanced);
-    header.open_more_menu();
-    assert!(header.menu_items().contains(&"Pin to top"));
-    header.choose_menu_item("Pin to top");
-    let raw = prefs_storage.get(BOT_SIDEBAR_PREFERENCES_KEY);
-    assert_eq!(parse_bot_sidebar_preferences(raw.as_deref(), 0).pinned_bot_id.as_deref(), Some("bot-1"));
-    header.open_more_menu();
-    assert!(header.menu_items().contains(&"Unpin"));
-}
-
-/// ts: Delete Bot in the chat's ••• menu asks first and deletes nothing until confirmed
-#[test]
-fn delete_bot_in_the_chats_menu_asks_first_and_deletes_nothing_until_confirmed() {
-    let storage = new_storage();
-    let panel = panel_store(&storage);
-    let prefs_storage = Rc::new(new_storage());
-    let prefs = sidebar_store(prefs_storage);
-    let mut header = BotChatHeaderState::new("bot-1", "Planner", panel, prefs);
-    let calls = Rc::new(RefCell::new(Vec::new()));
-    let mut host = TestDeleteHost { calls: Rc::clone(&calls) };
-    header.open_more_menu();
-    header.choose_menu_item("Delete Bot");
-    assert!(header.delete_dialog_open);
-    assert_eq!(header.delete_dialog_title(), "Delete Planner?");
-    assert!(!calls.borrow().iter().any(|c| c == "bot-1"), "nothing is deleted before confirming");
-    assert!(header.confirm_delete(&mut host));
-    assert_eq!(calls.borrow().as_slice(), ["bot-1"]);
 }
 
 /// ts: buildLibrarySections handles NaN modifiedAt and NFD macOS filenames cleanly
@@ -947,52 +240,6 @@ fn build_library_sections_handles_nan_modified_at_and_nfd_macos_filenames_cleanl
     assert_eq!(matched[0].items[0].ranges, vec![std::ops::Range { start: 0usize, end: 4 }]);
 }
 
-/// ts: resizing the Bot panel saves its width under its own key and leaves the workspace width alone
-#[test]
-fn resizing_the_bot_panel_saves_its_width_under_its_own_key_and_leaves_the_workspace_width_alone() {
-    let storage = new_storage();
-    storage.set("aiden-agent.environment.width", "512");
-    let shared: Rc<dyn PanelStorage> = Rc::new(storage.clone());
-    let mut width = BotPanelWidthState::new(shared, BOT_PANEL_WIDTH_BOUNDS);
-    assert!(width.handle_separator_key(Key::End));
-    let saved = storage.get("aiden-agent.bot-panel.width");
-    assert!(saved.as_deref().is_some_and(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())));
-    assert_eq!(storage.get("aiden-agent.environment.width").as_deref(), Some("512"));
-    assert_eq!(width.preferred_width, BOT_PANEL_WIDTH_BOUNDS.max);
-}
-
-/// ts: Activity says when the conversation couldn't be read, and Try again reads it
-#[test]
-fn activity_says_when_the_conversation_couldnt_be_read_and_try_again_reads_it() {
-    let failing = Rc::new(Cell::new(true));
-    let failing_for_host = Rc::clone(&failing);
-    let runtime = live_runtime(move |_bot_id| {
-        if failing_for_host.get() {
-            LiveSubscribeReply::Ready(Err("main was busy".to_owned()))
-        } else {
-            LiveSubscribeReply::Ready(Ok(chat_snapshot(vec![
-                BotTranscriptEntry::User { id: "u1".to_owned(), text: "Go".to_owned(), image_count: 0, at: Some(1) },
-                BotTranscriptEntry::assistant(
-                    "a1",
-                    "",
-                    vec![BotTranscriptToolCall::new("c1", "read_file", BotToolPhase::Reading, "Read 1 file")],
-                    StopReason::ToolUse,
-                    None,
-                ),
-                BotTranscriptEntry::tool_result("t1", "c1", "read_file", false, ToolResultStatus::Ok),
-            ])))
-        }
-    });
-    let mut activity = ActivityTabModel::mount_live(&runtime, Some("bot-1"), "Planner", true);
-    assert!(activity.failed());
-    assert!(activity.replies(1).is_empty(), "a failure is not an empty log");
-    failing.set(false);
-    activity.retry();
-    let replies = activity.replies(1);
-    let steps: Vec<String> = replies.iter().flat_map(step_texts).collect();
-    assert_eq!(steps, ["Read 1 file"]);
-}
-
 /// ts: coming back to Library keeps the list and the open file on screen while they are read again
 #[test]
 fn coming_back_to_library_keeps_the_list_and_the_open_file_on_screen_while_they_are_read_again() {
@@ -1009,8 +256,8 @@ fn coming_back_to_library_keeps_the_list_and_the_open_file_on_screen_while_they_
             read_calls_host.set(read_calls_host.get() + 1);
             if read_calls_host.get() == 1 { FilesReply::Ready(Ok(groceries_doc(path))) } else { FilesReply::Pending }
         });
-    let mut files = BotFilesState::new("bot-1", "Planner", true, host.clone().into_rc());
-    files.mount(None);
+    let mut files = BotFilesState::new("bot-1", "Planner", false, host.clone().into_rc());
+    files.set_active(true);
     assert!(matches!(files.index, Load::Ready { .. }));
     files.set_active(false);
     files.set_active(true);
@@ -1057,8 +304,8 @@ fn a_list_that_fails_to_refresh_stays_on_screen_with_the_failure_above_it_and_tr
         })
         .read(|_, path| FilesReply::Ready(Ok(groceries_doc(path))));
     let host_handle = host.clone();
-    let mut files = BotFilesState::new("bot-1", "Planner", true, host.into_rc());
-    files.mount(None);
+    let mut files = BotFilesState::new("bot-1", "Planner", false, host.into_rc());
+    files.set_active(true);
     assert!(matches!(files.index, Load::Ready { .. }));
     files.set_active(false);
     files.set_active(true);
@@ -1088,8 +335,8 @@ fn a_bots_turn_ending_rereads_the_open_library_list_so_a_file_it_just_wrote_show
         }
         FilesReply::Ready(Ok(index))
     });
-    let mut files = BotFilesState::new("bot-1", "Planner", true, host.into_rc());
-    files.mount(None);
+    let mut files = BotFilesState::new("bot-1", "Planner", false, host.into_rc());
+    files.set_active(true);
     assert!(!files.sections(0.0).iter().any(|s| s.items.iter().any(|i| i.entry.name == "todo.md")));
     written.set(true);
     files.on_bot_changed("bot-1", true);
@@ -1116,12 +363,9 @@ fn a_chip_whose_file_cant_be_read_shows_why_try_again_reads_only_that_file_and_a
                 FilesReply::Ready(Ok(groceries_doc(path)))
             }
         });
-    let storage = new_storage();
-    let panel = panel_store(&storage);
-    panel.actions().show(BotPanelTab::Files, BotPanelShowOptions::path("bot-1", "lists/groceries.md"));
-    let request = panel.file_request();
-    let mut files = BotFilesState::new("bot-1", "Planner", true, host.into_rc());
-    files.mount(request.as_ref());
+    let mut files = BotFilesState::new("bot-1", "Planner", false, host.into_rc());
+    files.open_file("lists/groceries.md");
+    files.set_active(true);
     match &files.viewer {
         Some(aiden_feature_bots::bot_panel::FileViewerState::Failed { message }) => {
             assert_eq!(message, "permission denied");
@@ -1135,29 +379,6 @@ fn a_chip_whose_file_cant_be_read_shows_why_try_again_reads_only_that_file_and_a
     assert_eq!(list_calls.get(), 1, "the list was not read again");
     files.show_all_files();
     assert!(matches!(files.index, Load::Ready { .. }));
-}
-
-/// ts: a live event re-renders the Activity tab and leaves the Library tab alone
-#[test]
-fn a_live_event_rerenders_the_activity_tab_and_leaves_the_library_tab_alone() {
-    let runtime = live_runtime(|_| LiveSubscribeReply::Ready(Ok(chat_snapshot(Vec::new()))));
-    let mut activity = ActivityTabModel::mount_live(&runtime, Some("bot-1"), "Planner", true);
-    // Library is not a live consumer: only the Activity consumer subscribes.
-    assert_eq!(live_subscribe_calls(&runtime), 1);
-    let activity_before = activity.render_count;
-    for seq in 1..=3 {
-        runtime.emit_event(BotLiveEvent::entry(
-            "bot-1",
-            "e1",
-            seq,
-            BotTranscriptEntry::user(&format!("u{seq}"), &format!("Message {seq}")),
-        ));
-        activity.refresh();
-    }
-    assert!(activity.render_count >= activity_before + 3, "the probe sees Activity re-render");
-    // Library holds no live subscription, so no live event redrew it.
-    let live_channels = runtime.live_channel_calls();
-    assert_eq!(live_channels, ["bots:live:subscribe:bot-1"], "Library did not subscribe");
 }
 
 /// ts: Library filters by All/Media/Files, searches, and folds long groups behind Show more
@@ -1196,8 +417,8 @@ fn library_filters_by_all_media_files_searches_and_folds_long_groups_behind_show
             }))
         }
     });
-    let mut files = BotFilesState::new("bot-1", "Planner", true, host.into_rc());
-    files.mount(None);
+    let mut files = BotFilesState::new("bot-1", "Planner", false, host.into_rc());
+    files.set_active(true);
     let sections = files.sections(day_start(now));
     let older = sections.iter().find(|s| s.id.label() == "Older").expect("Older");
     let visible = library_visible_count(older.items.len(), files.expanded_buckets.contains(&older.id), false);
@@ -1218,24 +439,15 @@ fn library_filters_by_all_media_files_searches_and_folds_long_groups_behind_show
     assert!(searched.iter().any(|s| s.items.iter().any(|i| i.entry.name == "roadster.zip")));
     assert!(!searched.iter().any(|s| s.items.iter().any(|i| i.entry.name == "claims.csv")));
 
-    // Search box Escape clears the query without closing the panel; a second closes search and returns focus.
+    // Search box Escape clears the query; a second closes search and returns focus.
     files.set_search_open(true);
     files.set_query("roadster");
-    let storage = new_storage();
-    let mut panel = panel_store(&storage);
-    panel.actions().toggle();
     assert!(files.on_search_escape());
     assert_eq!(files.query(), "", "first Escape clears query");
     assert!(files.search_open);
-    assert!(panel.is_open());
     assert!(files.on_search_escape());
     assert!(!files.search_open);
     assert_eq!(files.focus_target.as_deref(), Some("library-search-button"));
-    // Focus returned to Search so Escape closes the panel.
-    panel.set_focused(Some("bot-panel-files-tab"));
-    assert!(panel.focus_inside_panel());
-    panel.actions().close();
-    assert!(!panel.is_open());
 }
 
 /// ts: Library search ranks prefix and word-start matches ahead of scattered-letter matches within a bucket
@@ -1336,8 +548,8 @@ fn library_previews_real_binary_pngs_via_read_image_and_opens_binary_videos_arch
             Ok(text)
         });
     let host_handle = host.clone();
-    let mut files = BotFilesState::new("bot-1", "Planner", true, host.into_rc());
-    files.mount(None);
+    let mut files = BotFilesState::new("bot-1", "Planner", false, host.into_rc());
+    files.set_active(true);
     files.set_filter(BotLibraryFilter::Media);
     files.open_file("media/shot-1.png");
     let preview = files.viewer.as_ref().and_then(|v| v.image_preview()).expect("PNG preview");
@@ -1407,88 +619,4 @@ fn library_previews_real_binary_pngs_via_read_image_and_opens_binary_videos_arch
     assert_eq!(revealed.borrow().len(), 4);
     assert_eq!(revealed.borrow()[3], std::fs::canonicalize(root.join("dump.dat")).unwrap().to_string_lossy());
     let _ignored = std::fs::remove_dir_all(&root);
-}
-
-/// ts: a streamed token leaves a mounted Activity log alone; a new step redraws it
-#[test]
-fn a_streamed_token_leaves_a_mounted_activity_log_alone_a_new_step_redraws_it() {
-    let runtime = live_runtime(|_| LiveSubscribeReply::Ready(Ok(chat_snapshot(Vec::new()))));
-    let mut activity = ActivityTabModel::mount_live(&runtime, Some("bot-1"), "Planner", true);
-    assert!(activity.replies(1).is_empty(), "No activity yet");
-    let before = activity.render_count;
-    for seq in 1..=3 {
-        runtime.emit_event(BotLiveEvent::partial("bot-1", "e1", seq as u64, &"Here".repeat(seq)));
-        activity.refresh();
-    }
-    assert_eq!(activity.render_count, before, "tokens don't redraw the log");
-    runtime.emit_event(BotLiveEvent::entry("bot-1", "e1", 4, BotTranscriptEntry::user("u1", "Plan dinners")));
-    activity.refresh();
-    assert!(activity.render_count > before, "an entry does");
-}
-
-/// ts: another Bot's pin or visit leaves the open chat alone; its own pin redraws it
-#[test]
-fn another_bots_pin_or_visit_leaves_the_open_chat_alone_its_own_pin_redraws_it() {
-    let storage = Rc::new(new_storage());
-    let prefs = sidebar_store(storage);
-    let mut chat = BotChatPaneState::new(Rc::clone(&prefs), "bot-1");
-    let before = chat.render_count;
-    prefs.borrow_mut().toggle_pin("bot-9");
-    chat.flush();
-    prefs.borrow_mut().mark_viewed("bot-9", Some(5));
-    chat.flush();
-    assert_eq!(chat.render_count, before, "the transcript is not redrawn for another Bot");
-    prefs.borrow_mut().toggle_pin("bot-1");
-    chat.flush();
-    assert!(chat.render_count > before, "its own pin is shown in its menu");
-}
-
-/// ts: coming back to a Bot shows its last view at once, marked stale, until the fresh snapshot lands
-#[test]
-fn coming_back_to_a_bot_shows_its_last_view_at_once_marked_stale_until_the_fresh_snapshot_lands() {
-    let opens = Rc::new(Cell::new(0u32));
-    let opens_host = Rc::clone(&opens);
-    let runtime = live_runtime(move |bot_id| {
-        opens_host.set(opens_host.get() + 1);
-        if opens_host.get() == 1 {
-            LiveSubscribeReply::Ready(Ok(live_snapshot(bot_id, Some("Welcome back"))))
-        } else {
-            LiveSubscribeReply::Pending
-        }
-    });
-    let first = runtime.use_live(Some("bot-1"));
-    assert_eq!(live_view_text(&first), "1 entries fresh ok");
-    drop(first);
-    runtime.flush_microtasks();
-    let reopened = runtime.use_live(Some("bot-1"));
-    assert_eq!(live_view_text(&reopened), "1 entries stale ok", "the remembered view shows on the first render");
-    assert_eq!(opens.get(), 2);
-    let token = runtime.last_pending_token().expect("fresh subscribe pending");
-    let mut snapshot = live_snapshot("bot-1", Some("Welcome back"));
-    snapshot.entries.push(BotTranscriptEntry::assistant("a2", "New", Vec::new(), StopReason::Stop, None));
-    runtime.complete_pending(token, Ok(snapshot));
-    assert_eq!(live_view_text(&reopened), "2 entries fresh ok");
-}
-
-/// ts: reload keeps the conversation on screen, marked stale, instead of blanking it
-#[test]
-fn reload_keeps_the_conversation_on_screen_marked_stale_instead_of_blanking_it() {
-    let opens = Rc::new(Cell::new(0u32));
-    let opens_host = Rc::clone(&opens);
-    let runtime = live_runtime(move |bot_id| {
-        opens_host.set(opens_host.get() + 1);
-        if opens_host.get() == 1 {
-            LiveSubscribeReply::Ready(Ok(live_snapshot(bot_id, Some("Hello"))))
-        } else {
-            LiveSubscribeReply::Pending
-        }
-    });
-    let view = runtime.use_live(Some("bot-1"));
-    assert_eq!(live_view_text(&view), "1 entries fresh ok");
-    view.reload();
-    assert_eq!(live_view_text(&view), "1 entries stale ok");
-    assert_eq!(opens.get(), 2);
-    let token = runtime.last_pending_token().expect("reload subscribe pending");
-    runtime.complete_pending(token, Ok(live_snapshot("bot-1", Some("Hello again"))));
-    assert_eq!(live_view_text(&view), "1 entries fresh ok");
 }

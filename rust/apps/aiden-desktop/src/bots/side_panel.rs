@@ -11,6 +11,7 @@ pub(crate) mod memory;
 mod overview;
 mod views;
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use aiden_feature_bots::bot_panel::header::{
@@ -27,12 +28,14 @@ use aiden_feature_bots_pages::chat_pane_view::bot_panel_handoff;
 use aiden_feature_bots_pages::panel_overview::SUGGESTED_HIDDEN_KEY_PREFIX;
 use aiden_icons::lucide;
 use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::overlay::{PopupMotion, popup_motion};
 use aiden_ui::{Pal, Type};
-use rune::{El, ScrollSpec, Tx, col, el, row};
+use rune::{Anim, El, ScrollSpec, Transition, Tx, col, el, row};
 
 pub use self::library::BotFilesRead;
 pub(super) use self::library::land as land_files;
 pub(super) use self::overview::{landed, routine_dialog};
+use super::panel::BotPanelPart;
 use super::ui;
 use crate::app::App;
 use crate::environment_ui::PanelLayout;
@@ -40,6 +43,8 @@ use crate::hosts::kit;
 
 /// The panel, as the keyboard and a screen reader know it (`BOT_PANEL_ID`).
 pub const PANEL_KEY: &str = "bot-side-panel";
+/// The room the panel takes beside the chat.
+pub const PANEL_ROOM_KEY: &str = "bot-side-panel-room";
 
 /// What the panel keeps besides which view shows.
 #[derive(Default)]
@@ -47,8 +52,8 @@ pub struct BotSidePanel {
     pub library: library::Library,
     pub rename: BotPanelRename,
     overview: overview::Overview,
-    /// When the memory the person deleted can no longer be brought back.
-    memory_delete_due: i64,
+    /// When each part on screen was read or changed last (`DesktopBots::report_panel`).
+    landed: HashMap<BotPanelPart, u64>,
     /// The view Back returns to.
     last_primary: Option<BotPanelTab>,
     /// The person opened the panel or a view: the keyboard goes there.
@@ -81,6 +86,14 @@ impl BotSidePanel {
         self.browser_seen = false;
         self.start_computer = false;
         self.was_running = false;
+    }
+
+    /// Whether what happened to `part` at `at` is news. What was read before it is not any more.
+    pub(super) fn advance(&mut self, part: BotPanelPart, at: u64) -> bool {
+        let last = self.landed.entry(part).or_default();
+        let news = at > *last;
+        *last = at.max(*last);
+        news
     }
 }
 
@@ -176,8 +189,21 @@ pub(super) fn reveal(app: &mut App, id: &str) {
     show(app, id);
 }
 
+/// A tab a Bot opened to show brings the Browser view forward in that Bot's open chat (`onShow`,
+/// `bot-browser-tab.tsx:89-91`). Returns whether the tab was a Bot's.
+pub(crate) fn browser_tab_shown(app: &mut App, workspace_id: &str, tab_id: &str) -> bool {
+    let Some(bot_id) = aiden_browser::bot_workspaces::bot_id_for_browser_workspace(workspace_id) else { return false };
+    if chat_open(app) && app.bots_ui.active_bot_id.as_ref() == Some(&bot_id) {
+        let state = app.services.bots.runtime.browser.get_state(workspace_id);
+        ui::apply_browser_state(app, &state);
+        app.bots_ui.browser_tab.on_browser_show(workspace_id, tab_id);
+        app.bots_ui.side_panel.browser_seen = true;
+        reveal(app, "browser");
+    }
+    true
+}
+
 fn show(app: &mut App, id: &str) {
-    memory::flush_delete(app);
     let ui = &mut app.bots_ui;
     ui.side_panel.start_computer = false;
     ui.panel_open = true;
@@ -270,7 +296,7 @@ pub(crate) fn toggle(app: &mut App, tx: &mut Tx) {
 /// Closes the panel. The keyboard goes back only when it was inside.
 pub(super) fn close(app: &mut App, tx: &mut Tx) {
     let inside = tx.focus_within(PANEL_KEY);
-    memory::flush_delete(app);
+    memory::send_deletes(app);
     let ui = &mut app.bots_ui;
     ui.panel_open = false;
     ui.browser_tab.panel_open = false;
@@ -299,7 +325,8 @@ pub(crate) fn handle_escape(app: &mut App, tx: &mut Tx) -> bool {
 /// Keeps the panel level with the page: reads a view that opened with its Bot, moves the keyboard to
 /// what the person opened, and saves what shows for the next launch.
 pub(super) fn poll(app: &mut App, tx: &mut Tx) -> bool {
-    let mut changed = follow_browser(app) | overview::poll(app);
+    let mut changed = follow_browser(app) | overview::poll(app, tx);
+    follow_changes(app);
     let id = shown_view(app).to_owned();
     let open = app.bots_ui.panel_open && chat_open(app);
     if open && app.services.bots.can_run() {
@@ -331,13 +358,42 @@ pub(super) fn poll(app: &mut App, tx: &mut Tx) -> bool {
     changed
 }
 
+/// Reads again what the view on screen shows of a store that changed, whoever changed it.
+fn follow_changes(app: &mut App) {
+    let changes = app.services.bots.runtime.panel_changes.take();
+    if changes.is_empty() || !app.bots_ui.panel_open {
+        // Opening the panel reads its view again.
+        return;
+    }
+    let Some(bot_id) = app.bots_ui.active_bot_id.clone() else { return };
+    let shown = BotPanelPart::of_tab(shown_view(app));
+    let page = &app.bots_ui.memory_page;
+    let parts: Vec<BotPanelPart> = changes
+        .into_iter()
+        .filter(|((bot, part), revision)| {
+            *bot == bot_id
+                && shown.contains(part)
+                && revision.as_deref().is_none_or(|revision| page.should_reload_on_push(bot, revision))
+        })
+        .map(|((_, part), _)| part)
+        .collect();
+    if !parts.is_empty() {
+        app.services.bots.load_panel_async(&bot_id, &parts);
+    }
+}
+
 /// Shows the Bot's browser as it is now: a tab the Bot opened, one held for a sign-in, or none.
 fn follow_browser(app: &mut App) -> bool {
     if !chat_open(app) {
         return false;
     }
-    let workspace = &app.bots_ui.browser_tab.workspace_id;
-    let state = app.services.bots.runtime.browser.get_state(workspace);
+    let mut workspace = app.bots_ui.browser_tab.workspace_id.clone();
+    if aiden_browser::bot_workspaces::bot_id_for_browser_workspace(&workspace).is_none() {
+        // The chat opens before anything asked where this Bot's browser is.
+        let bot_id = &app.bots_ui.chat_pane.bot_id;
+        workspace = aiden_browser::bot_workspaces::browser_workspaces_of_bot(bot_id).pop().unwrap_or(workspace);
+    }
+    let state = app.services.bots.runtime.browser.get_state(&workspace);
     let before = app.bots_ui.side_panel.browser_revision.replace(state.revision);
     // Revision 0 is a browser nothing has used yet.
     let changed = before != Some(state.revision) && state.revision != 0;
@@ -405,10 +461,14 @@ fn header_action(app: &mut App, tx: &mut Tx, action: BotPanelHeaderAction) {
             let saved = app.bots_ui.chat_pane.bot_name.clone();
             if settings {
                 app.bots_ui.side_panel.rename.cancel();
-            } else if let Some(name) = app.bots_ui.side_panel.rename.commit(&saved)
-                && let Err(error) = ui::update_open_bot(app, |input| input.name = name)
-            {
-                app.toast_error_now(&error, None);
+            } else if let Some(name) = app.bots_ui.side_panel.rename.commit(&saved) {
+                // A name typed in Settings and not saved gives way to this one (`onDraftNameRevert`).
+                let settings = &mut app.bots_ui;
+                settings.advanced.draft.name = None;
+                settings.advanced_edits.sync(&settings.advanced);
+                if let Err(error) = ui::update_open_bot(app, |input| input.name = name) {
+                    app.toast_error_now(&error, None);
+                }
             }
             if refocus {
                 tx.focus_when_shown(NAME_KEY, false);
@@ -455,8 +515,36 @@ fn shortcut(s: &App) -> (String, Option<String>) {
     )
 }
 
+/// The room the open panel takes beside the chat, and the panel over it (`bot-workbench.tsx:366-382`).
+pub(super) fn beside(s: &App, chat: El, p: &Pal, t: &Type) -> El {
+    let open = s.bots_ui.panel_open;
+    let layout = ui::bot_panel_layout(s);
+    let m = kit(s).2;
+    let moves = if s.bots_ui.panel_width.resizing { Anim::INSTANT } else { m.small() };
+    let room = el()
+        .key(PANEL_ROOM_KEY)
+        .w(if open && layout.inline { layout.width } else { 0.0 })
+        .h_full()
+        .frame_motion(moves)
+        .a11y_hidden();
+    let split = chat.clip_rounded(0.0).child(room);
+    if !open {
+        return split;
+    }
+    let panel = view(s, layout, p, t);
+    split.child(if m.reduced {
+        popup_motion(panel, PopupMotion::None, &m)
+    } else {
+        // It comes in from the side it stands on (`workbench-panel.tsx:466-476`).
+        let away = if layout.inline { layout.width } else { layout.width + aiden_shell::workbench::FLOATING_EDGE };
+        panel
+            .transition(Transition::offset(away, 0.0).combined(Transition::opacity()))
+            .transition_motion(m.large(), m.large())
+    })
+}
+
 /// The open panel.
-pub(super) fn view(s: &App, layout: PanelLayout, p: &Pal, t: &Type) -> El {
+fn view(s: &App, layout: PanelLayout, p: &Pal, t: &Type) -> El {
     let bots = &s.bots_ui;
     let id = shown_view(s);
     let primary_tab = primary(id);
@@ -473,6 +561,7 @@ pub(super) fn view(s: &App, layout: PanelLayout, p: &Pal, t: &Type) -> El {
             bot_name: (!name.is_empty()).then_some(name),
             settings_name: bots.advanced.draft.name.as_deref().filter(|_| id == "settings"),
             look: el().key("bot-look-section").child(bot_profile_photo_panel::<App>(s, &look)),
+            name_limit: aiden_bots::types::BOT_NAME_CHARS,
             rename: &bots.side_panel.rename,
             access: |app: &mut App| &mut app.bots_ui.side_panel.rename,
             search_pressed: bots.side_panel.library.state.search_pressed(),
@@ -545,5 +634,6 @@ pub(super) fn view(s: &App, layout: PanelLayout, p: &Pal, t: &Type) -> El {
         .child(el().w(1.0).h_full().fill(p.separator))
         .child(panel_body);
     // Too narrow to sit beside the chat, the panel floats over it (`WorkbenchPanel`).
-    aiden_shell::workbench::workbench_surface::<App>(surface, layout.inline, true, 0.0, p)
+    let surface = aiden_shell::workbench::workbench_surface::<App>(surface, layout.inline, true, 0.0, p);
+    if layout.inline { surface.pin(None, Some(0.0), Some(0.0), Some(0.0)).paint_order(30) } else { surface }
 }

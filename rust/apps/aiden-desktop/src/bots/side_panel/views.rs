@@ -251,6 +251,7 @@ pub(super) fn view(s: &App, id: &str, mut body: El, p: &Pal, t: &Type) -> El {
                     s.bots_ui.wake_ups.iter().any(|it| !s.bots_ui.cancelled_wake_ups.contains(&it.id)),
                     s.bots_ui.routines_load_error,
                     &s.bots_ui.fixing_routines,
+                    &s.bots_ui.toggling_routines,
                     s.bots_ui.routine_editor.as_ref(),
                     &s.bots_ui.routine_editor_edits,
                     |app: &mut App| &mut app.bots_ui.routine_editor_edits,

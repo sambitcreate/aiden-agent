@@ -45,6 +45,7 @@ pub mod ui;
 
 use std::future::Future;
 use std::path::Path;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_bot_handlers::bot_lazy_groups::{BotPlatformCapabilities, BotStartupOutcome};
@@ -92,6 +93,8 @@ pub struct DesktopBots {
     tokio_handle: Mutex<Option<tokio::runtime::Handle>>,
     /// Bots that started or stopped needing the person.
     attention: Arc<Mutex<Vec<String>>>,
+    /// How many reads and changes the panel asked for (`panel::next_read`).
+    panel_reads: AtomicU64,
     /// Why Bots could not start. Until they do, every list of them is this error (`list`).
     startup_error: Mutex<Option<String>>,
     ui: UiSender,
@@ -164,6 +167,7 @@ impl DesktopBots {
             locked(&needing).push(payload.bot_id);
             attention_ui.wake();
         }));
+        runtime.panel_changes.show_in(ui.clone());
         let handlers = DesktopBotHandlers::new(platform, &runtime, &bubbles, ui.clone());
 
         let live = BotLiveFeed::new(runtime.live_projection.clone(), ui.clone());
@@ -179,6 +183,7 @@ impl DesktopBots {
             starter,
             tokio_handle: Mutex::new(None),
             attention,
+            panel_reads: AtomicU64::new(0),
             startup_error: Mutex::default(),
             ui,
         })

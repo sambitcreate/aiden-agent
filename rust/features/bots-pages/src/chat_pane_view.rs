@@ -57,11 +57,13 @@ pub struct BotChatPaneViewHooks<S> {
     pub render_approval_card: Option<ApprovalCardRenderer<S>>,
     /// Custom shared-image resolver returning a decoded [`rune::Image`] for a transcript image row.
     pub resolve_shared_image: Option<SharedImageResolver>,
+    /// The person allows motion, so a running step shimmers.
+    pub moves: bool,
 }
 
 impl<S> Default for BotChatPaneViewHooks<S> {
     fn default() -> Self {
-        Self { render_approval_card: None, resolve_shared_image: None }
+        Self { render_approval_card: None, resolve_shared_image: None, moves: false }
     }
 }
 
@@ -70,6 +72,7 @@ impl<S> Clone for BotChatPaneViewHooks<S> {
         Self {
             render_approval_card: self.render_approval_card.clone(),
             resolve_shared_image: self.resolve_shared_image.clone(),
+            moves: self.moves,
         }
     }
 }
@@ -1454,6 +1457,7 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
                     level,
                     mode: WorkDetailsMode::Standard,
                     retain_details: false,
+                    moves: hooks.moves,
                 };
                 let cb_recap = on_action.clone();
                 let recap_id = id.clone();

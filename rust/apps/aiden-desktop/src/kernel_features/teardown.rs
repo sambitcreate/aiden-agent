@@ -124,6 +124,10 @@ fn steps() -> Vec<TeardownStep<App>> {
             s.services.browser_files.shutdown();
             s.services.updater.dispose();
         }),
+        // Before the Bots end: what the person deleted from a Bot's memory stays deleted.
+        Step::on_host("deleted memories", order::SYNC_CLEANUP, ms(1_000), |s| {
+            crate::bots::side_panel::memory::delete_before_quit(s);
+        }),
         Step::on_worker("Bot startup", order::BOT_STARTUP_DRAIN, ms(2_000), |s| {
             let started = s.services.bots.runtime.take_startup()?;
             work(move || drop(started.join()))

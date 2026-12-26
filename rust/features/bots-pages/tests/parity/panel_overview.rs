@@ -2,15 +2,20 @@
 //!
 //! The panel's Activity overview on its own; the running app is in the desktop's `bot_side_panel`.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
-use aiden_feature_bots_pages::activity_log::BotActivityReply;
-use aiden_feature_bots_pages::activity_steps::{BotRecapStep, BotRecapStepStatus, BotToolPhase};
+use aiden_bot_computers::shared::{BotComputerRunState, BotComputerStatus};
+use aiden_feature_bots_pages::activity_log::{BotActivityReply, bot_activity_log};
+use aiden_feature_bots_pages::activity_steps::{
+    BotRecapStep, BotRecapStepStatus, BotToolPhase, BotToolResultStatus, BotTranscriptToolCall,
+};
 use aiden_feature_bots_pages::panel_overview::{
     BotOverviewAction, BotOverviewActivity, BotOverviewProps, BotOverviewRoutines, INITIAL_REPLIES, bot_memory_value,
     bot_open_work_value, bot_panel_overview, first_instruction_line,
 };
 use aiden_feature_bots_pages::routines::BotScheduledRoutine;
+use aiden_feature_bots_pages::turns::BotTranscriptEntry;
 use aiden_feature_bots_pages::wake_ups::BotWakeUpRoutine;
 use aiden_rune_test::Harness;
 use rune::{Cx, El, el};
@@ -29,6 +34,10 @@ struct Panel {
     replies: Vec<BotActivityReply>,
     unread: bool,
     show_all: bool,
+    toggling: HashMap<String, bool>,
+    computer: Option<BotComputerStatus>,
+    /// The time in seconds, for a person who allows motion.
+    clock: Option<f64>,
     asked: Vec<BotOverviewAction>,
 }
 
@@ -50,14 +59,14 @@ fn view(panel: &Panel, _: &mut Cx<Panel>) -> El {
     let routines = if panel.failed {
         BotOverviewRoutines::Failed
     } else {
-        BotOverviewRoutines::Ready { routines: &panel.routines, wake_ups: &panel.wake_ups }
+        BotOverviewRoutines::Ready { routines: &panel.routines, wake_ups: &panel.wake_ups, toggling: &panel.toggling }
     };
     let props = BotOverviewProps {
         bot_id: "bot-1",
         bot_name: "Planner",
         routines,
         suggested_hidden: panel.suggested_hidden,
-        computer: None,
+        computer: panel.computer.as_ref(),
         avatar: el(),
         browser_shown: false,
         memory: Some(bot_memory_value(true, 2)),
@@ -67,8 +76,8 @@ fn view(panel: &Panel, _: &mut Cx<Panel>) -> El {
         show_all_activity: panel.show_all,
         now: NOW,
         to_local: &|at| at,
-        reduced_motion: true,
-        clock: 0.0,
+        reduced_motion: panel.clock.is_none(),
+        clock: panel.clock.unwrap_or_default(),
     };
     bot_panel_overview(props, Rc::new(act), &p, &t)
 }
@@ -84,6 +93,7 @@ fn routine(id: &str, name: &str) -> BotScheduledRoutine {
         label: "Every Sunday at 8:41 AM".to_owned(),
         enabled: true,
         updated_at: 10,
+        order: 0,
         pending_fire_count: 0,
         overdue_since: None,
         approved_read_actions: Vec::new(),
@@ -104,6 +114,7 @@ fn wake_up(id: &str, prompt: &str, pending_fire_count: usize) -> BotWakeUpRoutin
         last_result: None,
         last_error: None,
         updated_at: 1,
+        order: 0,
     }
 }
 
@@ -190,6 +201,88 @@ fn a_routines_row_says_what_it_waits_for_and_opens_or_switches_it() {
     );
 }
 
+/// rust-only: main lists routines and wake-ups together, by when each was made
+/// (`scheduled-bot-routines.ts:1187`, `bot-panel-overview.tsx:287-289`).
+#[test]
+fn wake_ups_stand_among_the_routines_in_the_order_they_were_made() {
+    let routines = vec![
+        BotScheduledRoutine { order: 0, ..routine("first", "Morning plan") },
+        BotScheduledRoutine { order: 2, ..routine("third", "Weekly review") },
+    ];
+    let wake_ups = vec![BotWakeUpRoutine { order: 1, ..wake_up("second", "Check the oven.", 0) }];
+    let h = mount_with(Panel { routines, wake_ups, ..Panel::default() }, view);
+    let said = all_text(&h);
+    let at = |words: &str| said.find(words).unwrap_or_else(|| panic!("{words}: {said}"));
+    assert!(at("Morning plan") < at("Check the oven.") && at("Check the oven.") < at("Weekly review"), "{said}");
+}
+
+/// rust-only: v0.74's `BotRoutineEnableSwitch` (`bot-routines.tsx:87-121`): the switch shows the choice at
+/// once, and neither it nor the row can be pressed until it is saved.
+#[test]
+fn a_switch_being_saved_shows_the_choice_and_takes_no_other() {
+    let mut h = mount_with(Panel { routines: vec![routine("task-1", "Meal prep")], ..Panel::default() }, view);
+    assert!(states(&h, "switch", "Enable Meal prep").contains(&"checked".to_owned()));
+    h.update(|panel, _| panel.toggling = HashMap::from([("task-1".to_owned(), false)]));
+    h.settle();
+    let state = states(&h, "switch", "Enable Meal prep");
+    assert!(!state.contains(&"checked".to_owned()) && state.contains(&"disabled".to_owned()), "{state:?}");
+    for key in ["bot-overview-routine-switch-task-1", "bot-overview-routine-open-task-1"] {
+        h.click(key);
+    }
+    assert!(h.state().asked.is_empty());
+}
+
+/// rust-only: the mark on a computer that is starting moves (`ActivityMark`), unless motion is reduced.
+#[test]
+fn a_starting_computers_mark_moves_with_the_clock() {
+    let computer: BotComputerStatus = serde_json::from_value(serde_json::json!({
+        "botId": "bot-1", "computerId": "bot-1", "computerName": "Planner’s computer", "shared": false,
+        "state": "starting", "enabled": true, "network": true, "folders": [],
+    }))
+    .expect("a computer");
+    assert_eq!(computer.state, BotComputerRunState::Starting);
+    let mark = |h: &Harness<Panel>| -> Vec<[f32; 4]> {
+        let inside = |path: &str| path.contains("aiden-mark-");
+        h.elements().iter().filter(|e| inside(&e.path)).map(|e| e.rect).collect()
+    };
+    let mut h = mount_with(Panel { computer: Some(computer), clock: Some(0.0), ..Panel::default() }, view);
+    let before = mark(&h);
+    assert!(!before.is_empty());
+    h.update(|panel, _| panel.clock = Some(0.3));
+    h.settle();
+    assert_ne!(mark(&h), before);
+    h.update(|panel, _| panel.clock = None);
+    h.settle();
+    let still = mark(&h);
+    assert_eq!(still, before, "reduced motion holds its first pose");
+}
+
+/// rust-only: v0.74's `.agent-thinking-shimmer` (`styles.css:1631-1656`) crosses a step that still runs,
+/// whole lines of it, and never under reduced motion.
+#[test]
+fn a_running_step_shimmers_across_its_words() {
+    let step = |id: &str, status| BotRecapStep {
+        id: id.to_owned(),
+        kind: BotToolPhase::Reading,
+        label: "Read 1 file".to_owned(),
+        detail: Some("lists/of/the/week/ ".repeat(40)),
+        app: None,
+        status,
+        count: None,
+    };
+    let steps = vec![step("done", BotRecapStepStatus::Ok), step("now", BotRecapStepStatus::Running)];
+    let reply = BotActivityReply { id: "r1".into(), title: "Plan".into(), routine: false, at: Some(NOW), steps };
+    let mut h = mount_with(Panel { replies: vec![reply], clock: Some(0.0), ..Panel::default() }, view);
+    let rect = |h: &Harness<Panel>, key: &str| h.by_key(key).expect("the step").info.rect;
+    let (row, veil) = (rect(&h, "bot-step-now"), rect(&h, "bot-step-now-shimmer"));
+    assert!(row[3] > 40.0 && row[2] <= 800.0, "it still wraps: {row:?}");
+    assert!((row[3] - 4.0 - veil[3]).abs() < 1.0 && veil[2] <= row[2], "{veil:?} over {row:?}");
+    assert!(h.by_key("bot-step-done-shimmer").is_none());
+    h.update(|panel, _| panel.clock = None);
+    h.settle();
+    assert!(h.by_key("bot-step-now-shimmer").is_none());
+}
+
 /// rust-only: the workspace rows (`bot-panel-overview.tsx`) carry their values and open their views.
 #[test]
 fn the_workspace_rows_say_what_is_there_and_open_it() {
@@ -246,6 +339,80 @@ fn the_log_shows_five_replies_and_the_rest_on_request() {
     h.settle();
     let wrapped = step(&h, "s0");
     assert!(wrapped[3] > one_line * 2.0 && wrapped[2] <= 800.0, "{wrapped:?} from {one_line}");
+}
+
+fn tool(id: &str, label: &str, detail: Option<&str>, kind: BotToolPhase) -> BotTranscriptToolCall {
+    BotTranscriptToolCall {
+        id: id.to_owned(),
+        name: "tool".to_owned(),
+        kind,
+        label: label.to_owned(),
+        detail: detail.map(str::to_owned),
+        app: None,
+    }
+}
+
+fn assistant(id: &str, text: &str, tool_calls: Vec<BotTranscriptToolCall>, at: i64) -> BotTranscriptEntry {
+    let stop_reason = Some(if tool_calls.is_empty() { "stop" } else { "toolUse" }.to_owned());
+    BotTranscriptEntry::Assistant { id: id.to_owned(), text: text.to_owned(), tool_calls, stop_reason, at: Some(at) }
+}
+
+fn answered(call: &str, status: BotToolResultStatus) -> BotTranscriptEntry {
+    BotTranscriptEntry::ToolResult {
+        id: format!("{call}:result"),
+        tool_call_id: call.to_owned(),
+        tool_name: "tool".to_owned(),
+        is_error: status != BotToolResultStatus::Ok,
+        status,
+        at: None,
+    }
+}
+
+/// ts: Activity lists every step newest reply first, names a routine run, and tells failed from blocked
+#[test]
+fn activity_lists_every_step_newest_reply_first_names_a_routine_run_and_tells_failed_from_blocked() {
+    let entries = [
+        BotTranscriptEntry::Routine {
+            id: "r1".to_owned(),
+            label: "Sunday plan".to_owned(),
+            text: "Plan next week".to_owned(),
+            at: Some(NOW - DAY),
+        },
+        assistant("a1", "", vec![tool("c1", "Read 1 file", Some("pantry.md"), BotToolPhase::Reading)], NOW - DAY),
+        answered("c1", BotToolResultStatus::Ok),
+        assistant("a2", "Planned.", Vec::new(), NOW - DAY),
+        BotTranscriptEntry::User {
+            id: "u1".to_owned(),
+            text: "Plan dinners for this week".to_owned(),
+            image_count: 0,
+            at: Some(NOW),
+        },
+        assistant(
+            "a3",
+            "",
+            vec![
+                tool("c2", "Searched the web", Some("dairy-free dinners"), BotToolPhase::Searching),
+                tool("c3", "Ran a command", None, BotToolPhase::Command),
+                tool("c4", "Edited 1 file", Some("meal-plan.md"), BotToolPhase::Editing),
+            ],
+            NOW,
+        ),
+        answered("c2", BotToolResultStatus::Ok),
+        answered("c3", BotToolResultStatus::Failed),
+        answered("c4", BotToolResultStatus::Blocked),
+        assistant("a4", "Here's your week.", Vec::new(), NOW),
+    ];
+    let h = mount_with(Panel { replies: bot_activity_log(&entries, false), ..Panel::default() }, view);
+    let headings: Vec<String> = role_names(&h, "region").into_iter().filter(|name| name.contains(" · ")).collect();
+    assert_eq!(headings.len(), 2, "{headings:?}");
+    assert!(headings[0].starts_with("Today, ") && headings[0].ends_with(" · Plan dinners for this week"));
+    assert!(headings[1].starts_with("Yesterday, ") && headings[1].ends_with(" · Sunday plan (routine)"));
+    let said = all_text(&h);
+    let mut from = 0;
+    for step in ["dairy-free dinners", "Couldn’t run a command", "Blocked: edit a file", "meal-plan.md", "pantry.md"]
+    {
+        from += said[from..].find(step).unwrap_or_else(|| panic!("{step} in its place: {said}"));
+    }
 }
 
 /// ts: Activity says when the conversation couldn't be read, and Try again reads it

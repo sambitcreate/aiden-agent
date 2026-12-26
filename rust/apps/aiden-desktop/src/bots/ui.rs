@@ -61,7 +61,6 @@ use aiden_feature_bots_pages::interruptions_page::{BotInterruptions, BotInterrup
 use aiden_feature_bots_pages::learning_page::BotLearningOverview;
 use aiden_feature_bots_pages::memory_page::{
     BotMemoryAction, BotMemoryEdit, BotMemoryPageState, BotMemoryView, MemoryEditDialog, MemoryPageEdits,
-    PendingMemoryDelete,
 };
 use aiden_feature_bots_pages::open_work_page::{
     BotOpenWorkAction, BotOpenWorkItem, BotOpenWorkMutation, BotOpenWorkPageState, BotOpenWorkSnapshot, OpenWorkEditor,
@@ -518,6 +517,7 @@ pub struct BotsUiState {
     pub chat_edits: BotChatPaneEdits,
     /// The live feeds the open chat has been drawn from.
     pub live_epochs: super::live::LiveEpochs,
+    pub last_views: super::live::LastViews,
     /// Text waiting for the clipboard, which only the event loop can reach.
     pub copy_next: Option<String>,
     /// The Bot whose composer dictation writes to; `None` while it writes to the main one.
@@ -600,6 +600,8 @@ pub struct BotsUiState {
     pub routine_model_pending: Vec<RoutineModelAttempt>,
     pub wake_ups: Vec<BotWakeUpRoutine>,
     pub cancelled_wake_ups: HashSet<String>,
+    /// The routines whose switch is being saved, and what each was set to.
+    pub toggling_routines: HashMap<String, bool>,
     pub self_wake_ups_enabled: bool,
     pub memory_page: BotMemoryPageState,
     pub memory_edits: MemoryPageEdits,
@@ -740,7 +742,7 @@ fn default_memory_page() -> BotMemoryPageState {
         bot_id: String::new(),
         bot_name: String::new(),
         view: BotMemoryView { readable: true, ..BotMemoryView::default() },
-        pending_delete: None,
+        pending_deletes: Vec::new(),
         edit_dialog: None,
         confirm_forget_all: false,
     }
@@ -818,6 +820,7 @@ impl BotsUiState {
             image_preview: None,
             chat_details_read: None,
             live_epochs: Default::default(),
+            last_views: Default::default(),
             copy_next: None,
             active_bot_id: None,
             panel_open,
@@ -889,6 +892,7 @@ impl BotsUiState {
             routine_model_pending: Vec::new(),
             wake_ups: Vec::new(),
             cancelled_wake_ups: HashSet::new(),
+            toggling_routines: HashMap::new(),
             self_wake_ups_enabled: false,
             memory_page: default_memory_page(),
             memory_edits: MemoryPageEdits::default(),
@@ -993,9 +997,13 @@ impl BotsUiState {
     /// Bot was open before.
     pub fn open_bot(&mut self, bot: Option<&BotDefinition>, bot_id: &str) -> bool {
         self.active_bot_id = Some(bot_id.to_owned());
-        let changed = !self.chat_pane.bot_id.is_empty() && self.chat_pane.bot_id != bot_id;
+        // Deleting a Bot empties its chat, so the panel's files say whose settings and editors these are.
+        let of_chat = &self.chat_pane.bot_id;
+        let last = if of_chat.is_empty() { &self.side_panel.library.state.bot_id } else { of_chat };
+        let changed = !last.is_empty() && last != bot_id;
         if changed {
             // Another Bot's conversation, draft and cards never show under this one's name.
+            self.last_views.keep(&self.chat_pane);
             self.chat_pane = BotChatPaneState::default();
             self.chat_edits = BotChatPaneEdits::default();
             self.live_epochs.clear();
@@ -1024,6 +1032,7 @@ impl BotsUiState {
             self.routines_load_error = false;
             self.wake_ups.clear();
             self.cancelled_wake_ups.clear();
+            self.toggling_routines.clear();
             self.event_routines.clear();
             self.connector_watches = default_connector_watches();
             self.memory_page = default_memory_page();
@@ -1071,6 +1080,9 @@ impl BotsUiState {
             let journal = super::chat_sync::resume_journal_at(&self.resume_journal_path);
             self.chat_pane.attach_resume_journal_store(journal);
         }
+        if bot.is_some() {
+            self.last_views.show(&mut self.chat_pane, &mut self.live_epochs);
+        }
         changed
     }
 }
@@ -1079,7 +1091,7 @@ impl BotsUiState {
 pub(crate) fn show_bot(app: &mut App, bot_id: &str) {
     if app.bots_ui.memory_page.bot_id != bot_id {
         // What the person deleted in the last Bot's memory is carried out for that Bot.
-        super::side_panel::memory::flush_delete(app);
+        super::side_panel::memory::send_deletes(app);
     }
     let bot = app.services.bots.get_bot(bot_id).ok().flatten();
     if app.bots_ui.open_bot(bot.as_ref(), bot_id) && app.bots_ui.panel_open {
@@ -1241,7 +1253,7 @@ fn bots_home_index_view(s: &App, look: &aiden_feature_bots::Look) -> El {
 
 fn bot_chat_pane_route_view(s: &App, collapsed_header_inset: Option<f32>) -> El {
     let (p, t, _) = kit(s);
-    let hooks = BotChatPaneViewHooks::<App>::default();
+    let hooks = BotChatPaneViewHooks::<App> { moves: !kit(s).2.reduced, ..Default::default() };
     let slash_options = bot_slash_options(&s.bots_ui.chat_pane.draft);
     let slash_open = !slash_options.is_empty()
         && s.bots_ui.composer_slash_dismissed.as_deref() != Some(s.bots_ui.chat_pane.draft.as_str());
@@ -1412,12 +1424,8 @@ fn bot_chat_pane_route_view(s: &App, collapsed_header_inset: Option<f32>) -> El 
         ));
     }
 
-    let mut container = row().key("bot-chat-split").w_full().h_full().min_w(0.0).min_h(0.0).child(main_col);
-    if s.bots_ui.panel_open {
-        let layout = bot_panel_layout(s);
-        container = container.child(super::side_panel::view(s, layout, &p, &t));
-    }
-    container
+    let container = row().key("bot-chat-split").w_full().h_full().min_w(0.0).min_h(0.0).child(main_col);
+    super::side_panel::beside(s, container, &p, &t)
 }
 
 /// Where the Bot panel goes: beside the chat while the chat keeps a usable column, else over it.
@@ -1698,7 +1706,12 @@ pub(super) fn handle_bot_routines_action(app: &mut App, action: BotRoutinesActio
         }
         BotRoutinesAction::RetryLoad => load_bot_panel(app, "routines"),
         BotRoutinesAction::ToggleEnabled { id, enabled } => {
-            if let Some((bot_id, updated_at)) = shown_routine(app, &id) {
+            if let Some((bot_id, updated_at)) = shown_routine(app, &id)
+                && !app.bots_ui.toggling_routines.contains_key(&id)
+            {
+                if app.services.bots.can_run() {
+                    app.bots_ui.toggling_routines.insert(id.clone(), enabled);
+                }
                 app.services.bots.set_routine_enabled_async(&bot_id, id, updated_at, enabled);
             }
         }
@@ -2443,13 +2456,12 @@ pub(super) fn handle_bot_memory_action(app: &mut App, action: BotMemoryAction) {
         }
         BotMemoryAction::ConfirmForgetAll => {
             app.bots_ui.memory_page.confirm_forget_all = false;
-            app.bots_ui.memory_page.pending_delete = None;
+            super::side_panel::memory::drop_deletes(app);
             edit_bot_memory(app, &BotMemoryEdit::Clear);
         }
         BotMemoryAction::StageDelete { target, entry } => {
-            super::side_panel::memory::stage_delete(app, PendingMemoryDelete { target, entry });
+            super::side_panel::memory::stage_delete(app, target, entry.id);
         }
-        BotMemoryAction::UndoDelete => app.bots_ui.memory_page.pending_delete = None,
         BotMemoryAction::OpenEdit { target, entry } => {
             app.bots_ui.memory_page.edit_dialog =
                 Some(MemoryEditDialog { target, entry_id: entry.id, draft: entry.text, error: None });
@@ -3252,7 +3264,6 @@ fn show_bot_settings(app: &mut App, bot: &BotDefinition) {
     ui.advanced_edits.sync(&ui.advanced);
 }
 
-/// Saves part of the open Bot's settings and shows what was saved.
 /// Cancels a wake-up, which leaves the lists at once.
 pub(super) fn cancel_wake_up(app: &mut App, id: String) {
     let shown = app.bots_ui.wake_ups.iter().find(|it| it.id == id);
@@ -3264,6 +3275,47 @@ pub(super) fn cancel_wake_up(app: &mut App, id: String) {
     }
 }
 
+/// The person's delete of a routine or wake-up was answered: it is gone, or back.
+pub(super) fn settle_routine_delete(app: &mut App, shown: bool, id: &str, at: u64, result: Result<(), String>) {
+    if shown {
+        let ui = &mut app.bots_ui;
+        ui.side_panel.advance(BotPanelPart::Routines, at);
+        ui.cancelled_wake_ups.remove(id);
+        if result.is_ok() {
+            ui.routines.retain(|routine| routine.id != id);
+            ui.wake_ups.retain(|wake_up| wake_up.id != id);
+        }
+    }
+    if let Err(error) = result {
+        app.toast_error_now(&error, None);
+    }
+}
+
+/// A routine's switch was answered: the row shows what was saved.
+pub(super) fn settle_routine_toggle(
+    app: &mut App,
+    shown: bool,
+    id: &str,
+    at: u64,
+    result: Result<serde_json::Value, String>,
+) {
+    if shown {
+        let ui = &mut app.bots_ui;
+        ui.side_panel.advance(BotPanelPart::Routines, at);
+        ui.toggling_routines.remove(id);
+        let row = ui.routines.iter_mut().find(|routine| routine.id == id);
+        if let (Some(row), Ok(saved)) = (row, &result)
+            && let Ok(saved) = serde_json::from_value::<BotScheduledRoutine>(saved.clone())
+        {
+            *row = BotScheduledRoutine { order: row.order, ..saved };
+        }
+    }
+    if let Err(error) = result {
+        app.toast_error_now(&error, None);
+    }
+}
+
+/// Saves part of the open Bot's settings and shows what was saved.
 pub(super) fn update_open_bot(
     app: &mut App,
     change: impl FnOnce(&mut aiden_bots::types::BotUpdateInput),
@@ -4244,10 +4296,12 @@ fn confirm_delete_bot(app: &mut App) {
     match app.services.bots.delete_bot(&confirm.bot_id) {
         Ok(()) => {
             app.bots_ui.delete_confirm = None;
+            app.bots_ui.last_views.forget(&confirm.bot_id);
             let _ = app.bots_ui.sidebar.prefs.forget(&confirm.bot_id);
             app.bots_ui.sidebar.prefs_snapshot = app.bots_ui.sidebar.prefs.snapshot();
             app.bots_ui.cached_bots.retain(|bot| bot.id != confirm.bot_id);
             if app.bots_ui.active_bot_id.as_deref() == Some(confirm.bot_id.as_str()) {
+                super::side_panel::memory::drop_deletes(app);
                 app.bots_ui.active_bot_id = None;
                 app.bots_ui.chat_pane = BotChatPaneState::default();
                 app.bots_ui.chat_edits = BotChatPaneEdits::default();
@@ -5874,6 +5928,7 @@ mod tests {
                         last_result: None,
                         last_error: None,
                         updated_at: 1,
+                        order: 0,
                     }];
                     s.bots_ui.routine_model_dialog = Some(BotRoutineModelDialogState {
                         routine_name: "Morning check".to_owned(),

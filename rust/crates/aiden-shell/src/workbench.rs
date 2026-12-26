@@ -24,7 +24,7 @@ const TAB_FADE: f32 = 16.0;
 /// The floating panel's top edge, below the top bar.
 const FLOATING_TOP: f32 = 56.0;
 /// The floating panel's right and bottom inset.
-const FLOATING_EDGE: f32 = 12.0;
+pub const FLOATING_EDGE: f32 = 12.0;
 
 /// Preferred width of a workbench and whether it is being dragged (`useWorkbenchWidth`).
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -1,8 +1,9 @@
 //! Bot scheduled routines list & editor (`renderer/main/bots/bot-routines.tsx`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use aiden_ui::components::DISABLED_OPACITY;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::pal::Tone;
@@ -32,6 +33,9 @@ pub struct BotScheduledRoutine {
     pub label: String,
     pub enabled: bool,
     pub updated_at: i64,
+    /// Its place among the Bot's routines and wake-ups, oldest first.
+    #[serde(default)]
+    pub order: usize,
     #[serde(default)]
     pub pending_fire_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -55,6 +59,24 @@ impl BotScheduledRoutine {
 
 pub(crate) fn has_error(last_error: Option<&str>, last_result: Option<&str>) -> bool {
     last_error.is_some_and(|error| !error.is_empty()) || last_result == Some("error")
+}
+
+/// `BotRoutineEnableSwitch`: on or off as the person last chose. `toggling` holds the choices still
+/// being saved; until one is, its switch takes no other.
+pub(crate) fn enable_switch<S: 'static>(
+    key: &str,
+    routine: &BotScheduledRoutine,
+    toggling: &HashMap<String, bool>,
+    on_toggle: crate::ActionCallback<S, (String, bool)>,
+    p: &Pal,
+) -> El {
+    let choice = toggling.get(&routine.id);
+    let on = choice.copied().unwrap_or(routine.enabled);
+    let id = routine.id.clone();
+    let key = format!("{key}-{}", routine.id);
+    let made =
+        switch(&key, &format!("Enable {}", routine.name), on, move |s: &mut S| on_toggle(s, (id.clone(), !on)), p);
+    if choice.is_some() { made.disabled(true).opacity(DISABLED_OPACITY) } else { made }
 }
 
 /// "Fix with Aiden" on a failed routine or wake-up.
@@ -103,6 +125,7 @@ pub fn bot_routines_view_with_edits<S: 'static>(
     more_below: bool,
     load_error: bool,
     fixing: &HashSet<String>,
+    toggling: &HashMap<String, bool>,
     editor: Option<&RoutineEditorDraft>,
     edits: &RoutineEditorEdits,
     access: fn(&mut S) -> &mut RoutineEditorEdits,
@@ -155,12 +178,13 @@ pub fn bot_routines_view_with_edits<S: 'static>(
             );
         } else if !list_data.is_empty() {
             let mut list = col().key("bot-routines-list").role("list").label("Routines").gap(6.0);
+            let toggle = {
+                let cb = on_action.clone();
+                Rc::new(move |s: &mut S, (id, enabled)| cb(s, BotRoutinesAction::ToggleEnabled { id, enabled }))
+            };
             for r in list_data {
                 let id_edit = r.id.clone();
                 let cb_edit = on_action.clone();
-                let id_tog = r.id.clone();
-                let next_en = !r.enabled;
-                let cb_tog = on_action.clone();
                 let id_model = r.id.clone();
                 let name_model = r.name.clone();
                 let cb_model = on_models.clone();
@@ -171,6 +195,7 @@ pub fn bot_routines_view_with_edits<S: 'static>(
                         Button::new(format!("routine-btn-{}", r.id), &r.name)
                             .size(Size::Small)
                             .variant(Variant::Transparent)
+                            .disabled(toggling.contains_key(&r.id))
                             .on_press(move |s: &mut S, _tx| cb_edit(s, BotRoutinesAction::OpenEdit(id_edit.clone())))
                             .build(p, t),
                     )
@@ -208,15 +233,7 @@ pub fn bot_routines_view_with_edits<S: 'static>(
                                 .on_press(move |s: &mut S, _tx| cb_model(s, (id_model.clone(), name_model.clone())))
                                 .build(p, t),
                         )
-                        .child(switch(
-                            &format!("routine-switch-{}", r.id),
-                            &format!("Enable {}", r.name),
-                            r.enabled,
-                            move |s: &mut S| {
-                                cb_tog(s, BotRoutinesAction::ToggleEnabled { id: id_tog.clone(), enabled: next_en })
-                            },
-                            p,
-                        )),
+                        .child(enable_switch("routine-switch", r, toggling, toggle.clone(), p)),
                 );
             }
             root = root.child(list);

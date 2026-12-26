@@ -9,7 +9,7 @@ use aiden_ui::components::button::{Button, Size, Variant, control_shadows};
 use aiden_ui::live_guard::live_guard_you;
 use aiden_ui::typo::weight;
 use aiden_ui::{FocusExt, Pal, Type};
-use rune::{Align, El, Key, TextEdit, TextStyle, Tx, col, edit_access, el, row, text, text_input};
+use rune::{Align, El, InputBudget, Key, TextEdit, TextStyle, Tx, col, edit_access, el, row, text, text_input};
 
 use crate::bot_panel::{BOT_PANEL_PRIMARY_TABS, BotPanelTab, LIBRARY_SEARCH_BUTTON_KEY};
 
@@ -101,6 +101,8 @@ pub struct BotPanelHeaderProps<'a, S> {
     pub settings_name: Option<&'a str>,
     /// The avatar button with its look popover.
     pub look: El,
+    /// The longest name a Bot takes (`BOT_LIMITS.nameChars`).
+    pub name_limit: usize,
     pub rename: &'a BotPanelRename,
     pub access: fn(&mut S) -> &mut BotPanelRename,
     /// The Library search box is open over the list.
@@ -244,6 +246,8 @@ fn name_control<S: 'static>(
             .role("textbox")
             .label("Name")
             .single_line()
+            // `maxLength` counts UTF-16 units.
+            .input_budget(InputBudget::utf16_user(props.name_limit))
             .no_focus_ring()
             .align(Align::Center)
             .caret(p.text, p.list_selection)

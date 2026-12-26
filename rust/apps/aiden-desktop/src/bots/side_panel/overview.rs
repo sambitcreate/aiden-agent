@@ -1,7 +1,9 @@
 //! The panel's Activity view on this app's state, and the routine editor over it.
 
 use std::rc::Rc;
+use std::time::Duration;
 
+use aiden_bot_computers::shared::BotComputerRunState;
 use aiden_feature_bots::bot_avatar::{BotAvatarProps, BotAvatarSize, bot_avatar};
 use aiden_feature_bots_pages::activity_log::{BotActivityReply, bot_activity_log};
 use aiden_feature_bots_pages::chat_pane::BotChatPaneAction;
@@ -20,6 +22,9 @@ use super::super::ui;
 use super::{shown_view, sync_editor_fields};
 use crate::app::App;
 use crate::hosts::kit;
+
+/// How often the starting computer's mark is drawn again.
+const MARK_FRAME: Duration = Duration::from_millis(16);
 
 /// What the overview keeps about the open Bot.
 #[derive(Default)]
@@ -55,16 +60,24 @@ pub(in crate::bots) fn landed(app: &mut App, part: BotPanelPart, read: bool) {
 }
 
 /// Reads the steps of the conversation again when it moved on, while they are on screen.
-pub(super) fn poll(app: &mut App) -> bool {
+pub(super) fn poll(app: &mut App, tx: &mut Tx) -> bool {
     if !app.bots_ui.panel_open || shown_view(app) != "activity" {
         return false;
+    }
+    // The mark of a computer that is starting moves.
+    let starting = app.bots_ui.computer_tab.computer.as_ref().is_some_and(|computer| {
+        matches!(computer.state, BotComputerRunState::Starting | BotComputerRunState::WaitingForSlot)
+    });
+    let moves = starting && super::chat_open(app) && !kit(app).2.reduced;
+    if moves {
+        tx.wake_after(MARK_FRAME);
     }
     let bots = &mut app.bots_ui;
     let overview = &mut bots.side_panel.overview;
     let shown = bots.chat_pane.snapshot();
     let now = shown.map(|shown| (shown.epoch.clone(), shown.seq));
     if overview.replies_of == now {
-        return false;
+        return moves;
     }
     overview.replies =
         shown.map(|shown| bot_activity_log(&shown.entries, shown.state.is_running())).unwrap_or_default();
@@ -93,7 +106,7 @@ pub(super) fn view(s: &App, p: &Pal, t: &Type) -> El {
     let routines = if bots.routines_load_error {
         BotOverviewRoutines::Failed
     } else if overview.routines_read {
-        BotOverviewRoutines::Ready { routines: &bots.routines, wake_ups: &wake_ups }
+        BotOverviewRoutines::Ready { routines: &bots.routines, wake_ups: &wake_ups, toggling: &bots.toggling_routines }
     } else {
         BotOverviewRoutines::Loading
     };
@@ -133,7 +146,7 @@ pub(super) fn view(s: &App, p: &Pal, t: &Type) -> El {
         now: s.now(),
         to_local: &to_local,
         reduced_motion: kit(s).2.reduced,
-        clock: 0.0,
+        clock: s.now() as f64 / 1_000.0,
     };
     bot_panel_overview(props, Rc::new(act), p, t)
 }

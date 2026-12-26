@@ -3,7 +3,7 @@
 use aiden_ui::pal::Tone;
 use aiden_ui::typo::weight;
 use aiden_ui::{Pal, Type};
-use rune::{El, Span, col, rich, row, text};
+use rune::{Easing, El, LoopSpec, Span, col, el, rich, row, text};
 use serde::{Deserialize, Serialize};
 
 use crate::activity_steps::{
@@ -12,6 +12,9 @@ use crate::activity_steps::{
 use crate::transcript_rows::BotChatActivityLevel;
 
 const LIVE_ROWS: usize = 3;
+/// `aiden-thinking-shimmer` (`renderer/styles.css:1631-1646`).
+const SHIMMER_PERIOD_S: f64 = 1.8;
+const SHIMMER_OPACITY: f32 = 0.65;
 
 /// Global work details mode (`WorkDetailsMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -40,6 +43,8 @@ pub struct BotActivityRecapProps<'a> {
     pub level: BotChatActivityLevel,
     pub mode: WorkDetailsMode,
     pub retain_details: bool,
+    /// The person allows motion, so a running step shimmers.
+    pub moves: bool,
 }
 
 impl BotActivityRecapProps<'_> {
@@ -85,8 +90,10 @@ fn step_tone_color(tone: BotStepTone, p: &Pal) -> rune::Color {
 }
 
 /// One step as a list item (`BotStepRow`, small): what it did in its tone, then what it did it to. A
-/// long line wraps.
-pub fn bot_step_row(step: &BotRecapStep, p: &Pal, t: &Type) -> El {
+/// long line wraps. While the step runs and `moves`, a veil of the page's colour crosses it
+/// (`.agent-thinking-shimmer`): the transcript's own sweep repeats a line of known width, and this
+/// one may wrap.
+pub fn bot_step_row(step: &BotRecapStep, moves: bool, p: &Pal, t: &Type) -> El {
     let line = bot_step_line(step);
     let ink = step_tone_color(line.tone, p);
     let mut said = line.text;
@@ -97,14 +104,25 @@ pub fn bot_step_row(step: &BotRecapStep, p: &Pal, t: &Type) -> El {
         said.push_str(&detail);
         spans.push(Span::new(start, said.len()).color(p.text3));
     }
-    row()
-        .key(format!("bot-step-{}", step.id))
-        .role("listitem")
+    let item = row().key(format!("bot-step-{}", step.id)).role("listitem").w_full().min_w(0.0).min_h(24.0).py(2.0);
+    let words = rich(said, spans).font(t.small).color(ink).wrap().min_w(0.0);
+    if !(line.active && moves) {
+        return item.child(words.w(0.0).grow(1.0));
+    }
+    let sweep = LoopSpec::slide(SHIMMER_PERIOD_S, [-1.0, 0.0], [1.0, 0.0]).easing(Easing::EASE_IN_OUT);
+    let veil = el()
+        .key(format!("bot-step-{}-shimmer", step.id))
+        .absolute(0.0, 0.0)
         .w_full()
-        .min_w(0.0)
-        .min_h(24.0)
-        .py(2.0)
-        .child(rich(said, spans).font(t.small).color(ink).wrap().w(0.0).grow(1.0).min_w(0.0))
+        .h_full()
+        .linear_gradient(
+            std::f32::consts::FRAC_PI_2,
+            [(0.0, p.background.alpha(0.0)), (0.5, p.background), (1.0, p.background.alpha(0.0))],
+        )
+        .opacity(SHIMMER_OPACITY)
+        .looping(sweep)
+        .a11y_hidden();
+    item.child(row().min_w(0.0).clip_rounded(0.0).child(words).child(veil))
 }
 
 /// Renders `BotActivityRecap` (`bot-activity-recap.tsx`).
@@ -144,7 +162,7 @@ pub fn bot_activity_recap<S: 'static>(
     if open {
         let mut list = col().key("bot-recap-steps").role("list").label("Steps").gap(2.0);
         for step in props.visible_steps(state) {
-            list = list.child(bot_step_row(&step, p, t));
+            list = list.child(bot_step_row(&step, props.moves, p, t));
         }
         root = root.child(list);
     }

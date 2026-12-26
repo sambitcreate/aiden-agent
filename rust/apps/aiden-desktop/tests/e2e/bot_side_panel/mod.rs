@@ -11,13 +11,19 @@ use aiden_bots::application_service::CreateBotApplicationInput;
 use aiden_bots::memory::{BotMemoryOperation, BotMemoryTarget};
 use aiden_bots::types::BotCreateInput;
 use aiden_core::Platform;
-use aiden_desktop::bots::routine_events::host_for_profile;
 use aiden_e2e::{AppHarness, Options, read_json};
 
 use crate::bot_open_work::snap_if_requested;
 
+mod browser;
+mod chat;
+mod follow;
+mod library;
 mod memory;
+mod motion;
 mod rename;
+mod routines;
+mod saved;
 
 const BOT_ID: &str = "bot-planner";
 const TOGGLE: &str = "bot-panel-toggle";
@@ -322,6 +328,9 @@ fn clicking_search_library_while_viewing_an_open_file_returns_directly_to_search
     app.press("Escape");
     app.wait_until("no box", |a| a.role("searchbox", "Search library").is_none());
     assert!(is_open(&app));
+    // The keyboard is back on Search, inside the panel, so once more closes the panel.
+    app.press("Escape");
+    assert!(!is_open(&app));
 }
 
 /// ts: Home and End in the tab strip jump to the first and last tab, and focus follows
@@ -391,56 +400,4 @@ fn activity_shows_the_bots_routines_with_inline_enable_toggles_and_add_routine()
     app.wait_until("no editor", |a| a.role("dialog", "Add routine").is_none());
     wait_for_focus(&mut app, "bot-overview-add-routine");
     assert!(is_open(&app), "Escape closed the editor, not the panel");
-}
-
-/// rust-only: v0.74's `bot-panel.test.tsx:1293`:
-/// "Activity rolls back a failed inline routine toggle to its saved state".
-#[test]
-fn activity_rolls_back_a_failed_inline_routine_toggle_to_its_saved_state() {
-    let mut app = planner();
-    open_panel(&mut app);
-    app.wait_until("the suggestion", |a| a.h.by_key("bot-overview-create-routine").is_some());
-    app.click_key("bot-overview-create-routine");
-    app.wait_until("the editor over the panel", |a| a.role("dialog", "Add routine").is_some());
-    app.fill("re-name", "Weekly meal prep");
-    app.fill("re-prompt", "Plan this week's meals.");
-    app.click_key("re-save");
-    app.wait_until("the routine", |a| a.has_state("switch", "Enable Weekly meal prep", "checked"));
-    // It changed somewhere else since it was read, so the change is refused.
-    app.h.update(|s, _| s.bots_ui.routines[0].updated_at = 1);
-    app.click_role("switch", "Enable Weekly meal prep");
-    app.wait_until("the refusal", |a| !a.state().live_toasts().is_empty());
-    app.wait_until("the switch as it is saved", |a| a.has_state("switch", "Enable Weekly meal prep", "checked"));
-}
-
-/// rust-only: v0.74's `bot-panel.test.tsx:1378`:
-/// "Activity restores a refused wake-up cancel and still returns focus to Add routine".
-#[test]
-fn activity_restores_a_refused_wake_up_cancel_and_still_returns_focus_to_add_routine() {
-    let mut app = planner();
-    let host = host_for_profile(&app.state().paths.user_data).expect("the routine host");
-    for (minutes, note) in [(60, "check the oven"), (90, "call the baker")] {
-        let input = serde_json::json!({ "action": "set", "in_minutes": minutes, "note": note });
-        let set = host.execute_wake_up_tool(BOT_ID, &input, |_, _| Ok(())).expect("the Bot sets a wake-up");
-        assert!(!set.is_error, "{}", set.body);
-    }
-    open_panel(&mut app);
-    app.wait_until("the wake-ups", |a| a.has_text("check the oven") && a.has_text("call the baker"));
-    // It changed somewhere else since it was read, so the cancel is refused.
-    let shown = |app: &AppHarness| {
-        let wake_ups = &app.state().bots_ui.wake_ups;
-        wake_ups.iter().position(|it| it.prompt == "check the oven").expect("the wake-up")
-    };
-    let at = shown(&app);
-    let id = app.state().bots_ui.wake_ups[at].id.clone();
-    app.h.update(|s, _| s.bots_ui.wake_ups[at].updated_at = 1);
-    app.click_key(&format!("bot-overview-wake-up-cancel-{id}"));
-    assert!(!app.has_text("check the oven"), "the row is gone at once");
-    app.wait_until("the refusal", |a| !a.state().live_toasts().is_empty());
-    app.wait_until("the row again", |a| a.has_text("check the oven"));
-    wait_for_focus(&mut app, "bot-overview-add-routine");
-    // Read again, it can be cancelled.
-    app.click_key(&format!("bot-overview-wake-up-cancel-{id}"));
-    app.wait_until("one wake-up left", |_| host.wake_ups().pending(BOT_ID).len() == 1);
-    assert!(app.has_text("call the baker") && !app.has_text("check the oven"));
 }

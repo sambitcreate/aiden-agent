@@ -3,16 +3,19 @@
 //! Every read and change goes through the same `bots:*` handlers or routine host the rest of the
 //! app uses. A change is shown only after the service confirms it; a refusal is shown as one.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use aiden_bot_handlers::ipc::RendererDocumentOwner;
 use aiden_bot_runtime::bot_session_service::BotSendInput;
-use aiden_bots::scheduled_routines::{BotRoutineDeleteInput, BotRoutineRunNowInput, BotRoutineUpdateInput};
+use aiden_bots::scheduled_routines::{BotRoutine, BotRoutineDeleteInput, BotRoutineRunNowInput, BotRoutineUpdateInput};
 use aiden_bots::types::{BotDefinition, BotUpdateInput};
 use aiden_feature_bots_pages::browser_tab::{BotBrowserTabInfo, BrowserTabHold};
 use aiden_feature_bots_pages::chat_pane::BotCard;
 use aiden_feature_bots_pages::connector_watches::ConnectorSourceChoice;
 use aiden_feature_bots_pages::health_section::{BotHealthCheckStatus, BotHealthReport, BotHealthStatus};
+use aiden_feature_bots_pages::memory_page::BotMemoryEdit;
 use aiden_feature_bots_pages::peers::BotPeerStopMutation;
 use aiden_feature_bots_pages::routine_models::{
     BotRoutineModelCatalog, BotRoutineModelSave, BotRoutineModelSelection, BotRoutineModelSettings, BotRoutineRunRecord,
@@ -27,12 +30,12 @@ use aiden_feature_bots_pages::chat_places::{BotChatPlacesView, bot_chat_places_s
 use super::live::BotUiOutcome;
 use super::pending_changes::{Attempt, ChangeOutcome, ChangeSlot, NotSent, SentChange};
 use super::routine_events::{DesktopBotEventRoutinesHost, host_for_profile};
-use crate::app::App;
+use crate::app::{App, UiSender};
 
 const ROUTINES_STARTING: &str = "Routines are still starting. Try again.";
 
 /// One part of the panel with data of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BotPanelPart {
     Health,
     Memory,
@@ -74,6 +77,38 @@ impl BotPanelPart {
             "watches" => &[Self::Watches],
             _ => &[],
         }
+    }
+}
+
+/// The parts of Bots' panels that changed in their stores, whoever changed them, until the window
+/// reads them again (`bots:changed`, `bots:memory:changed` and `bots:openWork:changed`).
+#[derive(Clone, Default)]
+pub struct PanelChanges {
+    /// With each part, the revision it is at now where its store tells.
+    waiting: Arc<Mutex<HashMap<(String, BotPanelPart), Option<String>>>>,
+    ui: Arc<OnceLock<UiSender>>,
+}
+
+impl PanelChanges {
+    /// The window to wake when something changed.
+    pub(super) fn show_in(&self, ui: UiSender) {
+        drop(self.ui.set(ui));
+    }
+
+    pub(super) fn add(&self, bot_id: &str, parts: &[BotPanelPart], revision: Option<&str>) {
+        {
+            let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+            for part in parts {
+                waiting.insert((bot_id.to_owned(), *part), revision.map(str::to_owned));
+            }
+        }
+        if let Some(ui) = self.ui.get() {
+            ui.wake();
+        }
+    }
+
+    pub(super) fn take(&self) -> HashMap<(String, BotPanelPart), Option<String>> {
+        std::mem::take(&mut *self.waiting.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -177,8 +212,13 @@ impl DesktopBots {
             BotPanelPart::Routines => {
                 let id = bot_id.to_owned();
                 self.on_routines(move |host| {
-                    let (wake_ups, routines): (Vec<_>, Vec<_>) =
-                        host.routines().list(&id).into_iter().partition(|routine| routine.wake_up.is_some());
+                    let (mut wake_ups, mut routines) = (Vec::new(), Vec::new());
+                    for (order, routine) in host.routines().list(&id).into_iter().enumerate() {
+                        let list = if routine.wake_up.is_some() { &mut wake_ups } else { &mut routines };
+                        let mut row = json!(routine);
+                        row["order"] = json!(order);
+                        list.push(row);
+                    }
                     Ok(json!({ "routines": routines, "wakeUps": wake_ups }))
                 })
                 .await
@@ -236,17 +276,28 @@ impl DesktopBots {
         Ok(json!({ "supported": true, "status": status }))
     }
 
+    /// The next place in the order the panel's reads and changes happened in.
+    fn next_read(&self) -> u64 {
+        self.panel_reads.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Shows what a part is now.
+    pub(super) fn report_panel(&self, bot_id: String, part: BotPanelPart, result: Result<Value, String>) {
+        self.live.report(BotUiOutcome::Panel { bot_id, part, asked: self.next_read(), result });
+    }
+
     async fn report_part(self: &Arc<Self>, bot_id: &str, part: BotPanelPart) {
+        let asked = self.next_read();
         let result = self.read_part(bot_id, part).await;
-        self.live.report(BotUiOutcome::Panel { bot_id: bot_id.to_owned(), part, result });
+        self.live.report(BotUiOutcome::Panel { bot_id: bot_id.to_owned(), part, asked, result });
     }
 
     /// Reads `parts` for the open panel.
-    pub fn load_panel_async(self: &Arc<Self>, bot_id: &str, parts: &'static [BotPanelPart]) {
-        let bot_id = bot_id.to_owned();
+    pub fn load_panel_async(self: &Arc<Self>, bot_id: &str, parts: &[BotPanelPart]) {
+        let (bot_id, parts) = (bot_id.to_owned(), parts.to_vec());
         self.run(|bots| async move {
             for part in parts {
-                bots.report_part(&bot_id, *part).await;
+                bots.report_part(&bot_id, part).await;
             }
         });
     }
@@ -335,7 +386,7 @@ impl DesktopBots {
                 })),
                 Err(error) => Ok(json!({ "waitId": wait_id, "opened": "none", "error": error })),
             };
-            bots.live.report(BotUiOutcome::Panel { bot_id, part: BotPanelPart::Handoff, result });
+            bots.report_panel(bot_id, BotPanelPart::Handoff, result);
         });
     }
 
@@ -345,7 +396,7 @@ impl DesktopBots {
         let routine_id = routine_id.to_owned();
         self.run(|bots| async move {
             let result = bots.read_routine_model(&bot_id, &routine_id).await;
-            bots.live.report(BotUiOutcome::Panel { bot_id, part: BotPanelPart::RoutineModelLoad, result });
+            bots.report_panel(bot_id, BotPanelPart::RoutineModelLoad, result);
         });
     }
 
@@ -376,14 +427,10 @@ impl DesktopBots {
             let outcome = change_outcome("bots:routineModels:save", &input, &result);
             bots.settle_change(&sent, outcome);
             let ok = outcome == ChangeOutcome::Confirmed;
-            bots.live.report(BotUiOutcome::Panel {
-                bot_id: bot_id.clone(),
-                part: BotPanelPart::RoutineModelSave,
-                result,
-            });
+            bots.report_panel(bot_id.clone(), BotPanelPart::RoutineModelSave, result);
             if ok {
                 let loaded = bots.read_routine_model(&bot_id, &routine_id).await;
-                bots.live.report(BotUiOutcome::Panel { bot_id, part: BotPanelPart::RoutineModelLoad, result: loaded });
+                bots.report_panel(bot_id, BotPanelPart::RoutineModelLoad, loaded);
             }
         });
     }
@@ -393,7 +440,7 @@ impl DesktopBots {
         let bot_id = bot_id.to_owned();
         self.run(|bots| async move {
             let result = bots.call("bots:connectorWatches:discoverSources", json!({ "botId": bot_id })).await;
-            bots.live.report(BotUiOutcome::Panel { bot_id, part: BotPanelPart::WatchDiscover, result });
+            bots.report_panel(bot_id, BotPanelPart::WatchDiscover, result);
         });
     }
 
@@ -402,7 +449,7 @@ impl DesktopBots {
         let bot_id = bot_id.to_owned();
         self.run(|bots| async move {
             let result = bots.call("bots:connectorWatches:testCheck", input).await;
-            bots.live.report(BotUiOutcome::Panel { bot_id, part: BotPanelPart::WatchPreview, result });
+            bots.report_panel(bot_id, BotPanelPart::WatchPreview, result);
         });
     }
 
@@ -414,7 +461,7 @@ impl DesktopBots {
         self.run(|bots| async move {
             let input = json!({ "botId": bot_id, "id": item_id, "kind": kind });
             let result = bots.call("bots:openWork:evidence", input).await;
-            bots.live.report(BotUiOutcome::Panel { bot_id, part: BotPanelPart::OpenWorkEvidence, result });
+            bots.report_panel(bot_id, BotPanelPart::OpenWorkEvidence, result);
         });
     }
 
@@ -423,7 +470,7 @@ impl DesktopBots {
         let (bot_id, exchange_id) = (bot_id.to_owned(), exchange_id.to_owned());
         self.run(|bots| async move {
             let result = bots.read_peer_exchange(&bot_id, &exchange_id).await;
-            bots.live.report(BotUiOutcome::Panel { bot_id, part: BotPanelPart::PeerExchange, result });
+            bots.report_panel(bot_id, BotPanelPart::PeerExchange, result);
         });
     }
 
@@ -448,7 +495,7 @@ impl DesktopBots {
             let stopped = bots.stop_peer_exchange(&bot_id, &request, now_ms, retry).await;
             bots.live.report(BotUiOutcome::Stop { result: stopped });
             let result = bots.read_peer_exchange(&bot_id, &request.exchange_id).await;
-            bots.live.report(BotUiOutcome::Panel { bot_id: bot_id.clone(), part: BotPanelPart::PeerExchange, result });
+            bots.report_panel(bot_id.clone(), BotPanelPart::PeerExchange, result);
             bots.report_part(&bot_id, BotPanelPart::PeerExchanges).await;
         });
     }
@@ -490,7 +537,7 @@ impl DesktopBots {
         self.run(|bots| async move {
             let input = json!({ "botId": bot_id, "id": routine_id });
             let result = bots.call("bots:eventRoutines:rotateLink", input).await;
-            bots.live.report(BotUiOutcome::Panel { bot_id, part: BotPanelPart::EventRoutineLink, result });
+            bots.report_panel(bot_id, BotPanelPart::EventRoutineLink, result);
         });
     }
 
@@ -499,7 +546,7 @@ impl DesktopBots {
         let bot_id = bot_id.to_owned();
         self.run(|bots| async move {
             let result = bots.fresh_computer_status().await;
-            bots.live.report(BotUiOutcome::Panel { bot_id, part: BotPanelPart::Computer, result });
+            bots.report_panel(bot_id, BotPanelPart::Computer, result);
         });
     }
 
@@ -517,7 +564,7 @@ impl DesktopBots {
                 Ok(()) => bots.fresh_computer_status().await,
                 Err(error) => Err(error),
             };
-            bots.live.report(BotUiOutcome::Panel { bot_id, part: BotPanelPart::Computer, result });
+            bots.report_panel(bot_id, BotPanelPart::Computer, result);
         });
     }
 
@@ -532,7 +579,7 @@ impl DesktopBots {
                 computers.control.give_back(&bot_id);
             }
             let result = bots.fresh_computer_status().await;
-            bots.live.report(BotUiOutcome::Panel { bot_id, part: BotPanelPart::Computer, result });
+            bots.report_panel(bot_id, BotPanelPart::Computer, result);
         });
     }
 
@@ -541,7 +588,7 @@ impl DesktopBots {
         let bot_id = bot_id.to_owned();
         self.run(|bots| async move {
             let result = bots.call("bots:health:check", json!({ "botId": bot_id })).await;
-            bots.live.report(BotUiOutcome::Panel { bot_id, part: BotPanelPart::Health, result });
+            bots.report_panel(bot_id, BotPanelPart::Health, result);
         });
     }
 
@@ -670,14 +717,30 @@ impl DesktopBots {
         });
     }
 
-    /// Pauses or resumes a routine; an open Routines tab follows.
-    pub(crate) async fn set_routine_enabled(
-        self: &Arc<Self>,
+    /// Removes a memory the person deleted, then reads what is left.
+    pub fn remove_memory_async(self: &Arc<Self>, bot_id: &str, edit: BotMemoryEdit) {
+        let bot_id = bot_id.to_owned();
+        self.run(|bots| async move {
+            let input = json!({ "botId": bot_id, "edit": edit });
+            let result = match bots.invoke_raw("bots:memory:edit", input).await {
+                // Already gone is what the person wanted.
+                Ok(reply) if text_at(Some(&reply), "code") == Some("entry_not_found") => Ok(()),
+                Ok(reply) => refusal(&reply).map_or(Ok(()), Err),
+                Err(error) => Err(error),
+            };
+            let at = bots.next_read();
+            bots.live.report(BotUiOutcome::MemoryRemoved { bot_id: bot_id.clone(), edit, at, result });
+            bots.report_part(&bot_id, BotPanelPart::Memory).await;
+        });
+    }
+
+    async fn update_routine_enabled(
+        &self,
         bot_id: &str,
         id: String,
         updated_at: i64,
         enabled: bool,
-    ) -> Result<(), String> {
+    ) -> Result<BotRoutine, String> {
         let input = BotRoutineUpdateInput {
             bot_id: bot_id.to_owned(),
             id,
@@ -688,16 +751,30 @@ impl DesktopBots {
             timezone: None,
             enabled: Some(enabled),
         };
-        let result = self.on_routines(move |host| host.routines().update(input).map(drop)).await;
+        self.on_routines(move |host| host.routines().update(input)).await
+    }
+
+    /// Pauses or resumes a routine; an open Routines tab follows.
+    pub(crate) async fn set_routine_enabled(
+        self: &Arc<Self>,
+        bot_id: &str,
+        id: String,
+        updated_at: i64,
+        enabled: bool,
+    ) -> Result<(), String> {
+        let result = self.update_routine_enabled(bot_id, id, updated_at, enabled).await;
         self.report_part(bot_id, BotPanelPart::Routines).await;
-        result
+        result.map(drop)
     }
 
     pub fn set_routine_enabled_async(self: &Arc<Self>, bot_id: &str, id: String, updated_at: i64, enabled: bool) {
         let bot_id = bot_id.to_owned();
         self.run(|bots| async move {
-            let result = bots.set_routine_enabled(&bot_id, id, updated_at, enabled).await;
-            bots.live.report(BotUiOutcome::Stop { result });
+            let saved = bots.update_routine_enabled(&bot_id, id.clone(), updated_at, enabled).await;
+            let result = saved.and_then(|routine| serde_json::to_value(routine).map_err(|error| error.to_string()));
+            let at = bots.next_read();
+            bots.live.report(BotUiOutcome::RoutineToggled { bot_id: bot_id.clone(), id, at, result });
+            bots.report_part(&bot_id, BotPanelPart::Routines).await;
         });
     }
 
@@ -711,19 +788,13 @@ impl DesktopBots {
     }
 
     pub fn delete_routine_async(self: &Arc<Self>, bot_id: &str, id: String, updated_at: i64) {
-        let input = BotRoutineDeleteInput { bot_id: bot_id.to_owned(), id, expected_updated_at: Some(updated_at) };
-        self.change_routines(bot_id, move |host| host.routines().delete_in_background(input));
-    }
-
-    fn change_routines(
-        self: &Arc<Self>,
-        bot_id: &str,
-        work: impl FnOnce(&DesktopBotEventRoutinesHost) -> Result<(), String> + Send + 'static,
-    ) {
         let bot_id = bot_id.to_owned();
+        let input =
+            BotRoutineDeleteInput { bot_id: bot_id.clone(), id: id.clone(), expected_updated_at: Some(updated_at) };
         self.run(|bots| async move {
-            let result = bots.on_routines(work).await;
-            bots.live.report(BotUiOutcome::Stop { result });
+            let result = bots.on_routines(move |host| host.routines().delete_in_background(input)).await;
+            let at = bots.next_read();
+            bots.live.report(BotUiOutcome::RoutineDeleted { bot_id: bot_id.clone(), id, at, result });
             bots.report_part(&bot_id, BotPanelPart::Routines).await;
         });
     }
@@ -911,8 +982,6 @@ fn show(app: &mut App, part: BotPanelPart, mut value: Value) -> Result<(), Strin
                 .filter_map(|routine| serde_json::from_value(routine).ok())
                 .collect();
             app.bots_ui.wake_ups = read_list::<BotWakeUpRoutine>(value.get("wakeUps"))?;
-            // A cancel main refused comes back with the list.
-            app.bots_ui.cancelled_wake_ups.clear();
         }
         BotPanelPart::Watches => {
             app.bots_ui.connector_watches.supported = value.get("supported").and_then(Value::as_bool) == Some(true);

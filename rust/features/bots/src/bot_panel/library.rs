@@ -11,7 +11,7 @@ use aiden_ui::components::text::empty_state;
 use aiden_ui::pal::{CLEAR, Tone};
 use aiden_ui::typo::weight;
 use aiden_ui::{FocusExt, Pal, Type};
-use rune::{El, Key, LiveRegion, TextStyle, Tx, col, el, icon, row, text};
+use rune::{El, GrowthSpec, Key, LiveRegion, TextStyle, Tx, col, el, icon, row, text};
 
 use crate::bot_panel::{
     BotFilesState, BotLibraryFileKind, BotLibraryFilter, BotLibraryItem, BotLibrarySection, FileViewerState, FocusSwap,
@@ -21,8 +21,8 @@ use crate::bot_panel::{
 
 /// The tallest an image preview gets.
 const IMAGE_MAX_H: f32 = 420.0;
-/// Only the start of a longer file is drawn.
-const SHOWN_LINES: usize = 1_000;
+/// A longer file is drawn in blocks of this many lines, the ones near the view only.
+const BLOCK_LINES: usize = 200;
 
 const FILTERS: [(BotLibraryFilter, &str, &str); 3] = [
     (BotLibraryFilter::All, "all", "All"),
@@ -34,6 +34,7 @@ const FILTERS: [(BotLibraryFilter, &str, &str); 3] = [
 pub struct BotLibraryProps<'a, S> {
     pub state: &'a BotFilesState,
     pub access: fn(&mut S) -> &mut BotFilesState,
+    pub read: fn(&S) -> &BotFilesState,
     pub search_edit: fn(&mut S) -> &mut rune::TextEdit,
     pub search_focus: Focus<S>,
     /// When the person's day began, in milliseconds since the epoch.
@@ -271,9 +272,7 @@ fn open_file<S: 'static>(props: &BotLibraryProps<'_, S>, path: &str, p: &Pal, t:
             body.children(refresh_error.as_deref().map(retry_file)).child(picture)
         }
         Some(FileViewerState::Text { refresh_error, document }) => {
-            let end = document.content.match_indices('\n').nth(SHOWN_LINES - 1).map(|(at, _)| at);
-            let shown = end.map_or(document.content.as_str(), |end| &document.content[..end]);
-            let contents = el()
+            let contents = col()
                 .key("library-contents")
                 .role("region")
                 .label(format!("Contents of {}", document.path))
@@ -282,19 +281,41 @@ fn open_file<S: 'static>(props: &BotLibraryProps<'_, S>, path: &str, p: &Pal, t:
                 .padding(14.0)
                 .radius(RADII.card)
                 .fill(p.well)
-                .child(
-                    text(shown.to_owned())
-                        .font(TextStyle { size: t.small.size, line_height: t.small.line_height, ..t.code })
-                        .color(p.text)
-                        .wrap_anywhere()
-                        .selectable(true)
-                        .w_full()
-                        .min_w(0.0),
-                );
-            let cut = end.map(|_| text("Only the start of this file is shown.").font(t.small).color(p.text2));
-            body.children(refresh_error.as_deref().map(retry_file)).child(contents).children(cut)
+                .child(file_text(&document.content, props.read, p, t));
+            body.children(refresh_error.as_deref().map(retry_file)).child(contents)
         }
     }
+}
+
+fn file_text<S: 'static>(content: &str, read: fn(&S) -> &BotFilesState, p: &Pal, t: &Type) -> El {
+    let (font, ink) = (TextStyle { size: t.small.size, line_height: t.small.line_height, ..t.code }, p.text);
+    let lines = move |shown: &str| {
+        text(shown.to_owned()).font(font).color(ink).wrap_anywhere().selectable(true).w_full().min_w(0.0)
+    };
+    let blocks = content.split('\n').count().div_ceil(BLOCK_LINES);
+    if blocks <= 1 {
+        return lines(content);
+    }
+    col().key("library-lines").w_full().min_w(0.0).growth(GrowthSpec::default()).virtual_rows(
+        blocks,
+        BLOCK_LINES as f32 * font.line_height,
+        |_: &S, index| format!("library-lines-{index}").into(),
+        move |s: &S, index| match &read(s).viewer {
+            Some(FileViewerState::Text { document, .. }) => lines(block(&document.content, index)),
+            _ => el(),
+        },
+    )
+}
+
+/// The lines of block `index`, without the line break that ends it.
+fn block(content: &str, index: usize) -> &str {
+    let mut breaks = content.match_indices('\n').map(|(at, _)| at);
+    let start = match index * BLOCK_LINES {
+        0 => 0,
+        before => breaks.nth(before - 1).map_or(content.len(), |at| at + 1),
+    };
+    let end = breaks.nth(BLOCK_LINES - 1).unwrap_or(content.len());
+    &content[start..end]
 }
 
 fn image_preview(picture: El, [w, h]: [u32; 2], path: &str, p: &Pal) -> El {
