@@ -12,7 +12,11 @@ const credentialReads = new ForegroundReadOperations();
 const SEARCH_DURATION_MS = 5_000;
 
 /** Desktop file/shell tools with the CLI credential-read policy applied. */
-export function cliWorkspaceCodingTools(cwd: string, readOnly = false) {
+export function cliWorkspaceCodingTools(
+  cwd: string,
+  readOnly = false,
+  options: { commandTimeoutMs?: number; killCommandsOnExit?: boolean } = {},
+) {
   const cliEntry = process.env.AIDEN_CLI_ENTRY;
   const fileMutatorBinary = cliEntry
     ? join(dirname(cliEntry), "native", "aiden-subagent-file-mutator")
@@ -38,7 +42,12 @@ export function cliWorkspaceCodingTools(cwd: string, readOnly = false) {
       );
     }
   };
-  const tools = buildCodingTools(cwd, undefined, { fileMutatorBinary, assertReadPath });
+  const tools = buildCodingTools(cwd, undefined, {
+    fileMutatorBinary,
+    assertReadPath,
+    commandTimeoutMs: options.commandTimeoutMs,
+    killCommandsOnExit: options.killCommandsOnExit,
+  });
   for (const tool of tools) {
     if (!["read_file", "list_dir", "grep"].includes(tool.name)) continue;
     const execute = tool.execute;
