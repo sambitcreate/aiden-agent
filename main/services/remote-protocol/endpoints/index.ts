@@ -112,6 +112,7 @@ export const AIDEN_REMOTE_OPENAPI_PATH_ORDER = [
   "/speech/transcriptions",
   "/usage",
   "/workspaces/{workspaceId}/files",
+  "/workspaces/{workspaceId}/files/by-path",
   "/workspaces/{workspaceId}/files/{fileId}",
   "/workspaces/{workspaceId}/git/review",
   "/workspaces/{workspaceId}/git/diff",
