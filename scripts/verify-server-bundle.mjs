@@ -183,32 +183,41 @@ function verifyRuntimeFromIsolatedDir(packageRoot, workDir, expectedVersion) {
   // inside the unpacked package without reaching back into the repository.
   const externalsScript = `
     import assert from "node:assert/strict";
-    import { existsSync, statSync } from "node:fs";
+    import { existsSync, realpathSync, statSync } from "node:fs";
     import { createRequire } from "node:module";
+    import { sep } from "node:path";
     import { pathToFileURL } from "node:url";
 
     const cliEntry = process.argv[1];
-    const packageRoot = process.argv[2];
+    const packageRoot = realpathSync(process.argv[2]);
+    const packagePrefix = packageRoot.endsWith(sep) ? packageRoot : packageRoot + sep;
     const req = createRequire(cliEntry);
+    const assertInsideArchive = (resolvedPath, label) => {
+      const canonicalPath = realpathSync(resolvedPath);
+      assert.ok(
+        canonicalPath.startsWith(packagePrefix),
+        label + " resolved outside archive: " + canonicalPath + " (expected under " + packagePrefix + ")",
+      );
+    };
 
     const photonPath = req.resolve("@silvia-odwyer/photon-node");
-    assert.ok(photonPath.startsWith(packageRoot), "photon-node resolved outside archive: " + photonPath);
+    assertInsideArchive(photonPath, "photon-node");
     const photon = await import(pathToFileURL(photonPath).href);
     assert.equal(typeof photon.PhotonImage?.new_from_byteslice, "function");
     assert.equal(typeof photon.crop, "function");
     assert.equal(typeof photon.resize, "function");
 
     const quickjsWasm = req.resolve("quickjs-wasi/quickjs.wasm");
-    assert.ok(quickjsWasm.startsWith(packageRoot), "quickjs.wasm resolved outside archive: " + quickjsWasm);
+    assertInsideArchive(quickjsWasm, "quickjs.wasm");
     assert.ok(existsSync(quickjsWasm) && statSync(quickjsWasm).size > 0);
 
     const minimatchPath = req.resolve("minimatch");
-    assert.ok(minimatchPath.startsWith(packageRoot), "minimatch resolved outside archive: " + minimatchPath);
+    assertInsideArchive(minimatchPath, "minimatch");
     const { Minimatch } = req(minimatchPath);
     assert.equal(new Minimatch("**/*.ts").match("src/index.ts"), true);
 
     const sherpaPath = req.resolve("sherpa-onnx-node");
-    assert.ok(sherpaPath.startsWith(packageRoot), "sherpa-onnx-node resolved outside archive: " + sherpaPath);
+    assertInsideArchive(sherpaPath, "sherpa-onnx-node");
   `;
   runOrThrow(
     process.execPath,

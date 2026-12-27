@@ -4959,24 +4959,35 @@ test("dependency review, scheduled OSV-Scanner, release preflight audits, and os
   assert.ok([releaseYaml.jobs["macos-build"].needs].flat().includes("dependency-audit"));
   assert.ok([releaseYaml.jobs["linux-release"].needs].flat().includes("dependency-audit"));
 
-  // 4. Server bundle preflight audit in server-bundle.yml
-  const bundleSteps = serverBundleYaml.jobs.bundle.steps;
-  const bundleOsvIdx = bundleSteps.findIndex((s) =>
+  // 4. Server bundle preflight audit in server-bundle.yml (Linux-only Docker action gates matrix)
+  const serverBundleAudit = serverBundleYaml.jobs["dependency-audit"];
+  assert.ok(serverBundleAudit, "server-bundle.yml must define dependency-audit job");
+  assert.equal(serverBundleAudit["runs-on"], "ubuntu-24.04");
+  assert.ok(serverBundleAudit["timeout-minutes"] > 0);
+  assert.deepEqual(serverBundleAudit.permissions, { contents: "read" });
+  const serverBundleAuditCheckout = serverBundleAudit.steps.find((s) =>
+    s.uses?.startsWith("actions/checkout@"),
+  );
+  assert.equal(serverBundleAuditCheckout?.with?.["persist-credentials"], false);
+  const bundleOsvIdx = serverBundleAudit.steps.findIndex((s) =>
     s.uses?.startsWith("google/osv-scanner-action/osv-scanner-action@"),
   );
-  const bundleGateIdx = bundleSteps.findIndex((s) =>
+  const bundleGateIdx = serverBundleAudit.steps.findIndex((s) =>
     String(s.run ?? "").includes("node scripts/audit-deps.mjs --evaluate-json"),
   );
-  const bundleDistIdx = bundleSteps.findIndex((s) => s.run === "npm run cli:dist");
   assert.ok(
-    bundleOsvIdx >= 0 && bundleGateIdx > bundleOsvIdx && bundleGateIdx < bundleDistIdx,
-    "server-bundle.yml must run blocking OSV-Scanner check before npm run cli:dist",
+    bundleOsvIdx >= 0 && bundleGateIdx > bundleOsvIdx,
+    "server-bundle.yml:dependency-audit must run blocking OSV-Scanner check",
   );
   assert.match(
-    String(bundleSteps[bundleOsvIdx].with?.["scan-args"] ?? ""),
+    String(serverBundleAudit.steps[bundleOsvIdx].with?.["scan-args"] ?? ""),
     /packages\/cli\/package-lock\.json/u,
   );
-  assert.equal(bundleSteps[bundleGateIdx]["continue-on-error"], undefined);
+  assert.equal(serverBundleAudit.steps[bundleGateIdx]["continue-on-error"], undefined);
+  assert.ok(
+    [serverBundleYaml.jobs.bundle.needs].flat().includes("dependency-audit"),
+    "server-bundle.yml:bundle must depend on dependency-audit",
+  );
 
   // 5. osv-scanner.toml waiver discipline
   const osvConfigWithoutComments = osvConfigRaw.replace(/^\s*#.*$/gmu, "");
