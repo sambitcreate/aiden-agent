@@ -21,6 +21,7 @@ import {
   gitCaptureTurnCheckpoint,
   gitDiffTurnCheckpoints,
   gitInfo,
+  gitListTurnCheckpointRefs,
   gitPruneTurnCheckpoints,
   gitRestoreTurnCheckpoint,
   type TurnCheckpointCapture,
@@ -138,23 +139,30 @@ export async function capturePostTurnCheckpointAndPrune(
   }
 }
 
-/** Extract persisted per-turn checkpoint summaries for a chat, newest last. */
+/** Extract persisted per-turn checkpoint summaries for a chat whose Git refs still exist, newest last. */
 export async function listChatTurnCheckpoints(
   folderPath: string,
   chatId: string,
   chatStore: Pick<TurnCheckpointChatStore, "get">,
+  workspaceId?: string,
 ): Promise<GitTurnCheckpointsResult> {
   const info = await gitInfo(folderPath);
   if (!info.isRepo) {
     return { isRepo: false, chatId, checkpoints: [] };
   }
   const chat = await chatStore.get(chatId);
-  if (!chat) {
+  if (!chat || (workspaceId && chat.workspaceId !== workspaceId)) {
     return { isRepo: true, chatId, checkpoints: [] };
   }
+  const existingRefs = await gitListTurnCheckpointRefs(folderPath, chatId);
   const checkpoints: GitTurnCheckpointListItem[] = [];
   for (const message of chat.messages) {
-    if (message.role === "assistant" && message.turnCheckpoint) {
+    if (
+      message.role === "assistant" &&
+      message.turnCheckpoint &&
+      existingRefs.has(message.turnCheckpoint.preRef) &&
+      existingRefs.has(message.turnCheckpoint.postRef)
+    ) {
       checkpoints.push({
         messageId: message.id,
         createdAt: message.createdAt,
@@ -171,8 +179,12 @@ export async function queryTurnCheckpointDiff(
   input: GitTurnDiffInput,
   chatStore: Pick<TurnCheckpointChatStore, "get">,
   signal?: AbortSignal,
+  workspaceId?: string,
 ): Promise<GitTurnDiffResult> {
   const chat = await chatStore.get(input.chatId);
+  if (workspaceId && chat && chat.workspaceId !== workspaceId) {
+    throw new Error("This chat does not belong to the selected workspace.");
+  }
   const checkpoint = chat?.messages.find(
     (message) => message.role === "assistant" && message.turnCheckpoint?.turnId === input.turnId,
   )?.turnCheckpoint;
@@ -198,8 +210,9 @@ export async function queryTurnCheckpointDiff(
 
 /**
  * Guarded rollback: runs the shared-checkout isolation guard first, failing
- * closed on shared checkouts or active generations. Only restores working-tree
- * files when isolation is verified.
+ * closed on shared checkouts, workspace mismatches, active generations, or
+ * post-turn worktree divergence. Only restores working-tree files when
+ * isolation and worktree state are verified.
  */
 export async function rollbackChatTurnCheckpoint(
   folderPath: string,
@@ -227,6 +240,23 @@ export async function rollbackChatTurnCheckpoint(
   }
 
   const chat = await deps.chatStore.get(input.chatId);
+  if (chat && chat.workspaceId !== targetWorkspace.id) {
+    const blocked = {
+      allowed: false,
+      reason: "unverifiable_isolation" as const,
+      message:
+        "Rollback is blocked because this chat is no longer bound to the selected workspace. View the turn diff or copy a reverse patch instead.",
+      alternatives: ["view_diff" as const, "copy_reverse_patch" as const],
+    };
+    return {
+      ok: false,
+      chatId: input.chatId,
+      turnId: input.turnId,
+      blocked,
+      error: blocked.message,
+    };
+  }
+
   const checkpoint = chat?.messages.find(
     (message) => message.role === "assistant" && message.turnCheckpoint?.turnId === input.turnId,
   )?.turnCheckpoint;
@@ -239,7 +269,46 @@ export async function rollbackChatTurnCheckpoint(
     };
   }
 
-  await gitRestoreTurnCheckpoint(folderPath, checkpoint.preRef, signal);
+  if (deps.safety.isChatBusy(input.chatId)) {
+    const blocked = {
+      allowed: false,
+      reason: "active_generation" as const,
+      message:
+        "Cannot roll back while this chat is actively generating. Stop or wait for the current turn to finish first.",
+      conflictingChatIds: [input.chatId],
+      alternatives: ["view_diff" as const, "copy_reverse_patch" as const],
+    };
+    return {
+      ok: false,
+      chatId: input.chatId,
+      turnId: input.turnId,
+      blocked,
+      error: blocked.message,
+    };
+  }
+
+  const restoreResult = await gitRestoreTurnCheckpoint(folderPath, checkpoint.preRef, {
+    expectedPostRef: checkpoint.postRef,
+    expectedPostHead: checkpoint.postHead,
+    signal,
+  });
+  if (!restoreResult.restored) {
+    const blocked = {
+      allowed: false,
+      reason: "worktree_diverged" as const,
+      message:
+        "Rollback is blocked because files or HEAD changed after this turn finished. View the turn diff or copy a reverse patch instead.",
+      alternatives: ["view_diff" as const, "copy_reverse_patch" as const],
+    };
+    return {
+      ok: false,
+      chatId: input.chatId,
+      turnId: input.turnId,
+      blocked,
+      error: blocked.message,
+    };
+  }
+
   const rolledBackAt = Date.now();
   await deps.chatStore.markTurnCheckpointRolledBack(input.chatId, input.turnId, rolledBackAt);
   return {

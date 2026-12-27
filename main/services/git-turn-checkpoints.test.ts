@@ -16,8 +16,12 @@ import {
 import {
   capturePostTurnCheckpointAndPrune,
   capturePreTurnCheckpoint,
+  listChatTurnCheckpoints,
   pruneDeletedChatCheckpoints,
+  rollbackChatTurnCheckpoint,
 } from "./git-turn-checkpoints.js";
+import type { Workspace } from "../../renderer/shared/ipc-workspace-git-contracts.js";
+import type { Chat } from "./types.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -231,4 +235,196 @@ test("pruneTurnCheckpoints enforces retention count and removes all refs on chat
     .split("\n")
     .filter(Boolean);
   assert.deepEqual(afterDelete, []);
+});
+
+test("restoreTurnCheckpoint preserves real .git/index byte-for-byte including staged new files", async (t) => {
+  const repo = await initTempRepo();
+  t.after(() => repo.cleanup());
+
+  await fs.writeFile(path.join(repo.dir, "staged-before.txt"), "keep staged\n", "utf8");
+  await git(repo.dir, ["add", "staged-before.txt"]);
+
+  const pre = await gitCaptureTurnCheckpoint(repo.dir, "chat-idx", "turn-1", "pre");
+  await fs.writeFile(path.join(repo.dir, "turn-added.txt"), "added in turn\n", "utf8");
+  await git(repo.dir, ["add", "turn-added.txt"]);
+  const post = await gitCaptureTurnCheckpoint(repo.dir, "chat-idx", "turn-1", "post");
+
+  const indexPath = path.join(repo.dir, ".git", "index");
+  const indexBefore = await fs.readFile(indexPath);
+
+  const restored = await gitRestoreTurnCheckpoint(repo.dir, pre.ref, {
+    expectedPostRef: post.ref,
+    expectedPostHead: post.head,
+  });
+  assert.equal(restored.restored, true);
+
+  const indexAfter = await fs.readFile(indexPath);
+  assert.deepEqual(indexAfter, indexBefore);
+  await assert.rejects(() => fs.access(path.join(repo.dir, "turn-added.txt")));
+  assert.equal(
+    await fs.readFile(path.join(repo.dir, "staged-before.txt"), "utf8"),
+    "keep staged\n",
+  );
+});
+
+test("rollbackChatTurnCheckpoint blocks when worktree or HEAD diverges after turn and preserves user edits", async (t) => {
+  const repo = await initTempRepo();
+  t.after(() => repo.cleanup());
+
+  const head = await git(repo.dir, ["rev-parse", "HEAD"]);
+  const workspace: Workspace = {
+    id: "ws-wt-1",
+    name: "wt-1",
+    folderPath: repo.dir,
+    permission: "full",
+    createdAt: 1,
+    updatedAt: 1,
+    managedWorktree: {
+      repositoryPath: repo.dir,
+      worktreePath: repo.dir,
+      branch: "main",
+      createdFromHead: head,
+    },
+  };
+
+  const pre = await capturePreTurnCheckpoint(repo.dir, "chat-diverge", "turn-1");
+  await fs.writeFile(path.join(repo.dir, "README.md"), "# Demo\nchanged by turn 1\n", "utf8");
+  const summary = await capturePostTurnCheckpointAndPrune(repo.dir, "chat-diverge", "turn-1", pre);
+  assert.ok(summary);
+
+  // User makes an uncommitted edit after the turn settled.
+  await fs.writeFile(path.join(repo.dir, "user-work.txt"), "precious user work\n", "utf8");
+
+  const chat: Chat = {
+    id: "chat-diverge",
+    title: "Test",
+    workspaceId: workspace.id,
+    createdAt: 1,
+    updatedAt: 1,
+    messages: [
+      {
+        id: "msg-1",
+        role: "assistant",
+        content: "Done",
+        createdAt: 2,
+        turnCheckpoint: summary,
+      },
+    ],
+  };
+
+  let markedRolledBack = false;
+  const chatStore = {
+    async get(id: string) {
+      return id === chat.id ? chat : null;
+    },
+    async markTurnCheckpointRolledBack() {
+      markedRolledBack = true;
+      return chat;
+    },
+  };
+
+  const result = await rollbackChatTurnCheckpoint(
+    repo.dir,
+    workspace,
+    { chatId: chat.id, turnId: "turn-1" },
+    {
+      chatStore,
+      safety: {
+        isChatBusy: () => false,
+        listWorkspaces: async () => [workspace],
+        listChats: async () => [],
+        readChat: async () => null,
+        listActiveSubagentRuns: async () => [],
+      },
+    },
+  );
+
+  assert.equal(result.ok, false);
+  assert.equal(result.blocked?.reason, "worktree_diverged");
+  assert.equal(markedRolledBack, false);
+  assert.equal(
+    await fs.readFile(path.join(repo.dir, "user-work.txt"), "utf8"),
+    "precious user work\n",
+  );
+  assert.equal(
+    await fs.readFile(path.join(repo.dir, "README.md"), "utf8"),
+    "# Demo\nchanged by turn 1\n",
+  );
+
+  // Removing the post-turn edit allows rollback to succeed cleanly.
+  await fs.rm(path.join(repo.dir, "user-work.txt"));
+  const retry = await rollbackChatTurnCheckpoint(
+    repo.dir,
+    workspace,
+    { chatId: chat.id, turnId: "turn-1" },
+    {
+      chatStore,
+      safety: {
+        isChatBusy: () => false,
+        listWorkspaces: async () => [workspace],
+        listChats: async () => [],
+        readChat: async () => null,
+        listActiveSubagentRuns: async () => [],
+      },
+    },
+  );
+  assert.equal(retry.ok, true);
+  assert.equal(markedRolledBack, true);
+  assert.equal(
+    await fs.readFile(path.join(repo.dir, "README.md"), "utf8"),
+    "# Demo\ninitial line\n",
+  );
+});
+
+test("listChatTurnCheckpoints omits pruned refs and enforces workspace binding", async (t) => {
+  const repo = await initTempRepo();
+  t.after(() => repo.cleanup());
+
+  const summaries = [];
+  for (let i = 1; i <= 3; i += 1) {
+    const pre = await capturePreTurnCheckpoint(repo.dir, "chat-list", `turn-${i}`);
+    await fs.writeFile(path.join(repo.dir, "README.md"), `# Demo\nturn ${i}\n`, "utf8");
+    const summary = await capturePostTurnCheckpointAndPrune(
+      repo.dir,
+      "chat-list",
+      `turn-${i}`,
+      pre,
+      { retentionCount: 1 },
+    );
+    assert.ok(summary);
+    summaries.push(summary);
+  }
+  await gitPruneTurnCheckpoints(repo.dir, "chat-list", { retentionCount: 1 });
+
+  const chat: Chat = {
+    id: "chat-list",
+    title: "Test",
+    workspaceId: "ws-owner",
+    createdAt: 1,
+    updatedAt: 1,
+    messages: summaries.map((summary, index) => ({
+      id: `msg-${index + 1}`,
+      role: "assistant" as const,
+      content: `Turn ${index + 1}`,
+      createdAt: index + 2,
+      turnCheckpoint: summary,
+    })),
+  };
+
+  const listed = await listChatTurnCheckpoints(
+    repo.dir,
+    "chat-list",
+    { get: async () => chat },
+    "ws-owner",
+  );
+  assert.equal(listed.isRepo, true);
+  assert.equal(listed.checkpoints.length, 1);
+
+  const wrongWorkspace = await listChatTurnCheckpoints(
+    repo.dir,
+    "chat-list",
+    { get: async () => chat },
+    "ws-other",
+  );
+  assert.deepEqual(wrongWorkspace.checkpoints, []);
 });

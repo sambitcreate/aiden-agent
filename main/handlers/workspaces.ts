@@ -438,7 +438,12 @@ export function registerWorkspaceHandlers(): void {
   ipcMain.handle("git:turnCheckpoints", async (event, workspaceId: unknown, chatId: unknown) =>
     withWorkspaceOperation(event, workspaceId, async (resolved) => {
       const { chatStore } = await import("../services/chat-store.js");
-      return listChatTurnCheckpoints(resolved.folderPath, asString(chatId, "chatId"), chatStore);
+      return listChatTurnCheckpoints(
+        resolved.folderPath,
+        asString(chatId, "chatId"),
+        chatStore,
+        resolved.workspace.id,
+      );
     }),
   );
 
@@ -450,6 +455,7 @@ export function registerWorkspaceHandlers(): void {
         asGitTurnDiffInput(input),
         chatStore,
         signal,
+        resolved.workspace.id,
       );
     }),
   );

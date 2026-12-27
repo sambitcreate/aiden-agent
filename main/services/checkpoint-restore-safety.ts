@@ -241,7 +241,7 @@ export async function checkTurnRollbackSafety(
     const otherChats: CheckpointRestoreSafetyChatCandidate[] = [];
     for (const meta of chats) {
       if (meta.id === deps.targetChatId) continue;
-      if (meta.owner) continue;
+      if (meta.owner && !deps.isChatBusy(meta.id)) continue;
       const wsId = meta.workspaceId;
       if (!wsId) continue;
       const resolvedPath = workspacePathById.get(wsId) ?? undefined;

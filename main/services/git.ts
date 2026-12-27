@@ -478,6 +478,16 @@ export interface PruneTurnCheckpointsOptions {
   retentionCount?: number;
 }
 
+export interface RestoreTurnCheckpointOptions {
+  expectedPostRef?: string;
+  expectedPostHead?: string;
+  signal?: AbortSignal;
+}
+
+export type RestoreTurnCheckpointResult =
+  | { restored: true; restoredTree: string }
+  | { restored: false; reason: "worktree_diverged" };
+
 function managedWorktreeSnapshotRef(snapshotId: string): string {
   if (!MANAGED_WORKTREE_SNAPSHOT_ID.test(snapshotId)) {
     throw new GitServiceError("invalid_input", "The managed worktree snapshot id is invalid.");
@@ -9211,11 +9221,34 @@ export class GitService {
       const tabIndex = entry.indexOf("\t");
       if (tabIndex < 0) continue;
       const meta = entry.slice(0, tabIndex).split(" ");
+      if (meta[1] !== "blob") continue;
       const oid = meta[2];
       const filePath = entry.slice(tabIndex + 1);
       if (oid && filePath) blobs.set(filePath, oid);
     }
     return blobs;
+  }
+
+  /**
+   * List existing checkpoint refs under `refs/aiden/checkpoints/<chatId>/`.
+   */
+  async listTurnCheckpointRefs(
+    cwd: string,
+    chatId: string,
+    signal?: AbortSignal,
+  ): Promise<Set<string>> {
+    const prefix = turnCheckpointChatRefPrefix(chatId);
+    const repo = await this.repository(cwd);
+    if (!repo) return new Set();
+    const list = await this.run(repo.cwd, ["for-each-ref", "--format=%(refname)", prefix], {
+      signal,
+    });
+    const refs = new Set<string>();
+    for (const line of list.stdout.split("\n")) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith(prefix)) refs.add(trimmed);
+    }
+    return refs;
   }
 
   /**
@@ -9445,16 +9478,26 @@ export class GitService {
 
   /**
    * Restore tracked and untracked non-ignored files in the worktree to the
-   * tree recorded at `preRef`, without mutating `HEAD`, user branches, or
-   * ignored files.
+   * tree recorded at `preRef`, without mutating `HEAD`, user branches, the
+   * user's real Git index, or ignored files. When `expectedPostRef` or
+   * `expectedPostHead` is supplied, refuses to overwrite if the worktree or
+   * `HEAD` has diverged since the turn completed.
    */
   async restoreTurnCheckpoint(
     cwd: string,
     preRef: string,
-    signal?: AbortSignal,
-  ): Promise<{ restoredTree: string }> {
+    optionsOrSignal?: AbortSignal | RestoreTurnCheckpointOptions,
+  ): Promise<RestoreTurnCheckpointResult> {
+    const options: RestoreTurnCheckpointOptions =
+      optionsOrSignal && "aborted" in optionsOrSignal
+        ? { signal: optionsOrSignal }
+        : (optionsOrSignal ?? {});
+    const { expectedPostRef, expectedPostHead, signal } = options;
     if (!preRef.startsWith(TURN_CHECKPOINT_REF_PREFIX)) {
       throw new GitServiceError("invalid_input", "The checkpoint reference is invalid.");
+    }
+    if (expectedPostRef && !expectedPostRef.startsWith(TURN_CHECKPOINT_REF_PREFIX)) {
+      throw new GitServiceError("invalid_input", "The post-turn checkpoint reference is invalid.");
     }
     const repo = this.requireRepository(await this.repository(cwd));
     return this.enqueueMutation(repo.commonDir, async () => {
@@ -9467,22 +9510,53 @@ export class GitService {
         throw new GitServiceError("invalid_ref", "The checkpoint target tree no longer exists.");
       }
 
+      if (expectedPostHead) {
+        const headResult = await this.run(repo.topLevel, ["rev-parse", "--verify", "HEAD"], {
+          allowExitCodes: [1, 128],
+          signal,
+        });
+        const currentHead = headResult.exitCode === 0 ? headResult.stdout.trim() : "";
+        if (currentHead !== expectedPostHead) {
+          return { restored: false, reason: "worktree_diverged" };
+        }
+      }
+
       const [currentTree, targetFiles] = await Promise.all([
         this.temporaryIndexPath((indexPath) =>
           this.captureWorktreeTreeOid(repo.topLevel, { indexPath, signal }),
         ),
         this.listTreeBlobs(repo.cwd, targetTree, signal),
       ]);
+
+      if (expectedPostRef) {
+        const postTreeResult = await this.run(
+          repo.cwd,
+          ["rev-parse", "--verify", `${expectedPostRef}^{tree}`],
+          {
+            allowExitCodes: [1, 128],
+            signal,
+          },
+        );
+        const expectedPostTree = postTreeResult.stdout.trim();
+        if (postTreeResult.exitCode !== 0 || !GIT_OBJECT_ID.test(expectedPostTree)) {
+          throw new GitServiceError(
+            "invalid_ref",
+            "The post-turn checkpoint tree no longer exists.",
+          );
+        }
+        if (currentTree !== expectedPostTree && currentTree !== targetTree) {
+          return { restored: false, reason: "worktree_diverged" };
+        }
+      }
+
       const currentFiles = await this.listTreeBlobs(repo.cwd, currentTree, signal);
 
-      const removedPaths: string[] = [];
       for (const filePath of currentFiles.keys()) {
         if (targetFiles.has(filePath)) continue;
         const normalized = normalizedRelativeWorktreePath(filePath);
         if (!normalized) continue;
         const absolute = path.join(repo.topLevel, normalized);
         await fs.rm(absolute, { force: true, recursive: true });
-        removedPaths.push(normalized);
         // Prune now-empty parent directories within the worktree root.
         let parent = path.dirname(absolute);
         while (parent !== repo.topLevel && parent.startsWith(`${repo.topLevel}${path.sep}`)) {
@@ -9493,16 +9567,6 @@ export class GitService {
           }
           parent = path.dirname(parent);
         }
-      }
-
-      if (removedPaths.length > 0) {
-        // Unstage any newly-added paths that were removed from disk so the
-        // index does not retain dangling intent-to-add entries.
-        await this.run(repo.topLevel, ["reset", "-q", "--", ...removedPaths], {
-          allowExitCodes: [0, 1, 128],
-          mutation: true,
-          signal,
-        });
       }
 
       await this.temporaryIndexPath(async (indexPath) => {
@@ -9519,7 +9583,7 @@ export class GitService {
       });
 
       this.invalidateWorktreeDisplayCache(repo.topLevel);
-      return { restoredTree: targetTree };
+      return { restored: true, restoredTree: targetTree };
     });
   }
 
@@ -10056,11 +10120,16 @@ export const gitDiffTurnCheckpoints = (
   options: TurnCheckpointDiffOptions,
   signal?: AbortSignal,
 ) => gitService.diffTurnCheckpoints(folderPath, options, signal);
+export const gitListTurnCheckpointRefs = (
+  folderPath: string,
+  chatId: string,
+  signal?: AbortSignal,
+) => gitService.listTurnCheckpointRefs(folderPath, chatId, signal);
 export const gitRestoreTurnCheckpoint = (
   folderPath: string,
   preRef: string,
-  signal?: AbortSignal,
-) => gitService.restoreTurnCheckpoint(folderPath, preRef, signal);
+  optionsOrSignal?: AbortSignal | RestoreTurnCheckpointOptions,
+) => gitService.restoreTurnCheckpoint(folderPath, preRef, optionsOrSignal);
 export const gitPruneTurnCheckpoints = (
   folderPath: string,
   chatId: string,

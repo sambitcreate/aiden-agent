@@ -85,7 +85,8 @@ export type CheckpointRestoreBlockReason =
   | "unverifiable_isolation"
   | "shared_active_chat"
   | "child_chat_with_edits"
-  | "running_subagent";
+  | "running_subagent"
+  | "worktree_diverged";
 
 export type CheckpointRestoreAlternative = "view_diff" | "copy_reverse_patch";
 
