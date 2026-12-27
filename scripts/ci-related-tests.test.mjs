@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 import { FILE_SECONDS, discoverSpecs } from "./ci-e2e-shards.mjs";
 import { mergeTimings } from "./ci-e2e-timings.mjs";
 import {
+  isSupplementalUnitTest,
+  listSourceFiles,
   parseImportSpecifiers,
   planMacE2E,
   readE2ESpecMap,
@@ -16,8 +18,11 @@ import {
   selectRelatedCli,
   selectRelatedE2ESpecs,
   selectRelatedUnitFiles,
+  sourcePathReferences,
+  sourceWalkReferences,
   validateE2ESpecMap,
 } from "./ci-related-tests.mjs";
+import { readRegistry } from "./ci-test-registry.mjs";
 
 const files = {
   "main/services/x.ts": 'import { helper } from "./helper.js";\nexport const x = helper;\n',
@@ -117,27 +122,58 @@ test("a test that reads a component's source as text is selected when that compo
   }
 });
 
-test("a test that joins production path segments is selected when that file changes", () => {
+test("targeted subdirectory walks and path.join segments select their test while top-level root walks are ignored", () => {
   const sources = {
     "renderer/preload.ts": "export const preload = 1;\n",
     "main/handlers/chats.ts": "export const chats = 1;\n",
+    "main/services/unrelated.ts": "export const unrelated = 1;\n",
+    "main/services/bot-runtime/test-support/question-scenario.ts": "export const scenario = 1;\n",
     "main/handlers/ipc-walk.test.ts": `
       import * as fs from "node:fs/promises";
       import * as path from "node:path";
       import { fileURLToPath } from "node:url";
       const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
       const MAIN_ROOT = path.join(REPO_ROOT, "main");
+      const HANDLERS_DIR = path.join(REPO_ROOT, "main", "handlers");
       const PRELOAD_PATH = path.join(REPO_ROOT, "renderer", "preload.ts");
       await fs.readdir(MAIN_ROOT, { withFileTypes: true });
+      await fs.readdir(HANDLERS_DIR, { withFileTypes: true });
       await fs.readFile(PRELOAD_PATH, "utf8");
+    `,
+    "main/services/bot-runtime/bot-question-tool.test.ts": `
+      import * as path from "node:path";
+      import { fileURLToPath } from "node:url";
+      const scenarioFile = path.join(
+        path.dirname(fileURLToPath(import.meta.url)),
+        "test-support",
+        "question-scenario.ts",
+      );
+      export const ref = scenarioFile;
     `,
     "main/handlers/other.test.ts": 'import test from "node:test";\n',
   };
-  const tests = ["main/handlers/ipc-walk.test.ts", "main/handlers/other.test.ts"];
+  const tests = [
+    "main/handlers/ipc-walk.test.ts",
+    "main/handlers/other.test.ts",
+    "main/services/bot-runtime/bot-question-tool.test.ts",
+  ];
   const read = (file) => sources[file];
+  const walkRefs = sourceWalkReferences(
+    "main/handlers/ipc-walk.test.ts",
+    sources["main/handlers/ipc-walk.test.ts"],
+    new Set(Object.keys(sources)),
+  );
+  assert.ok(walkRefs.includes("main/handlers/chats.ts"));
+  assert.ok(walkRefs.includes("renderer/preload.ts"));
+  assert.ok(!walkRefs.includes("main/services/unrelated.ts"));
+
   for (const [changed, expected] of [
     ["main/handlers/chats.ts", "main/handlers/ipc-walk.test.ts"],
     ["renderer/preload.ts", "main/handlers/ipc-walk.test.ts"],
+    [
+      "main/services/bot-runtime/test-support/question-scenario.ts",
+      "main/services/bot-runtime/bot-question-tool.test.ts",
+    ],
   ]) {
     const selected = selectRelatedUnitFiles({
       changedPaths: [changed],
@@ -148,6 +184,16 @@ test("a test that joins production path segments is selected when that file chan
     assert.equal(selected.mode, "related", changed);
     assert.deepEqual(selected.files, [expected], changed);
   }
+
+  // An unowned file under main/ is no longer masked by the top-level MAIN_ROOT readdir.
+  const unowned = selectRelatedUnitFiles({
+    changedPaths: ["main/services/unrelated.ts"],
+    testFiles: tests,
+    sourceFiles: Object.keys(sources),
+    readFile: read,
+  });
+  assert.equal(unowned.mode, "all");
+  assert.equal(unowned.reason, "unmapped-path");
 });
 
 test("a handler change selects the registered IPC contract inventory test", () => {
@@ -953,4 +999,143 @@ test("buildTestSelection scales macOS PR shards from cached Darwin timings and c
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test("sourcePathReferences strips query suffixes and resolves compiled worker scripts to TypeScript sources", () => {
+  const present = new Set([
+    "main/services/local-speech.ts",
+    "main/services/local-speech-worker.ts",
+    "renderer/lib/live-pcm-capture.ts",
+    "renderer/worklets/gemini-live-pcm-worklet.js",
+  ]);
+  assert.deepEqual(
+    sourcePathReferences(
+      "main/services/local-speech.ts",
+      'const entry = fileURLToPath(new URL("./local-speech-worker.js", import.meta.url));',
+      present,
+    ),
+    ["main/services/local-speech-worker.ts"],
+  );
+  assert.deepEqual(
+    sourcePathReferences(
+      "renderer/lib/live-pcm-capture.ts",
+      'await context.audioWorklet.addModule(new URL("../worklets/gemini-live-pcm-worklet.js?no-inline", import.meta.url));',
+      present,
+    ),
+    ["renderer/worklets/gemini-live-pcm-worklet.js"],
+  );
+});
+
+test("workers, worklets, Browser Grab, fixtures, preloads, and window entrypoints select behavioral unit suites", () => {
+  const registry = readRegistry();
+  const registeredTests = (registry.lanes ?? []).flatMap((lane) => lane.files ?? []);
+
+  const cases = [
+    ["main/services/local-speech-worker.ts", "main/services/local-speech-worker-host.test.ts"],
+    ["main/services/pi-vcc/worker.ts", "main/services/pi-vcc/vcc.test.ts"],
+    [
+      "main/services/subagents/subagent-inference-worker.ts",
+      "main/services/subagents/subagent-inference-process-core.test.ts",
+    ],
+    [
+      "main/services/subagents/subagent-inference-worker-bootstrap.ts",
+      "main/services/subagents/subagent-inference-process-core.test.ts",
+    ],
+    ["renderer/worklets/gemini-live-pcm-worklet.js", "renderer/lib/live-pcm-capture.test.ts"],
+    ["main/services/browser/grab-runtime/index.ts", "renderer/shared/browser-element-grab.test.ts"],
+    [
+      "main/services/browser/grab-runtime/overlay.ts",
+      "renderer/components/composer-browser-grab.test.tsx",
+    ],
+    [
+      "main/services/fixtures/brave-search/json-success.json",
+      "main/services/web-search-wave1-adapters.test.ts",
+    ],
+    [
+      "main/services/bot-computers/fixtures/lume-get-running.json",
+      "main/services/bot-computers/lume-output.test.ts",
+    ],
+    [
+      "renderer/assets/devices/models/sources.json",
+      "renderer/lib/device-3d/bundled-models.test.ts",
+    ],
+    ["renderer/preload-pill.ts", "renderer/pill-preload-channels.test.ts"],
+    ["renderer/preload-quick-chat.ts", "renderer/quick-chat-preload-channels.test.ts"],
+    ["renderer/preload-bot-bubbles.ts", "renderer/bot-bubbles-preload-channels.test.ts"],
+    ["renderer/quick-chat/main.tsx", "renderer/quick-chat/floating-chat-app.test.tsx"],
+    ["renderer/pill/main.tsx", "renderer/pill/pill-app.test.tsx"],
+    ["renderer/bot-bubbles/main.tsx", "renderer/bot-bubbles/bot-bubble-heads.test.tsx"],
+    ["renderer/lib/secondary-window-root.tsx", "renderer/quick-chat/floating-chat-app.test.tsx"],
+  ];
+
+  for (const [changed, expectedTest] of cases) {
+    const selected = selectRelatedUnitFiles({
+      changedPaths: [changed],
+      testFiles: registeredTests,
+    });
+    assert.equal(selected.mode, "related", changed);
+    assert.ok(selected.files.includes(expectedTest), `${changed} -> ${expectedTest}`);
+    assert.ok(
+      selected.files.includes("main/handlers/ipc-contract.test.ts"),
+      `${changed} appends IPC contract supplemental check`,
+    );
+  }
+});
+
+test("unowned main/ and renderer/ files fall back to mode all with reason unmapped-path", () => {
+  const registry = readRegistry();
+  const registeredTests = (registry.lanes ?? []).flatMap((lane) => lane.files ?? []);
+
+  for (const unowned of [
+    "renderer/global.d.ts",
+    "main/bootstrap.ts",
+    "main/services/brand-new-unreferenced.ts",
+  ]) {
+    const selected = selectRelatedUnitFiles({
+      changedPaths: [unowned],
+      testFiles: registeredTests,
+    });
+    assert.equal(selected.mode, "all", unowned);
+    assert.equal(selected.reason, "unmapped-path", unowned);
+    assert.equal(selected.files.length, registeredTests.length, unowned);
+  }
+
+  // Supplemental script/packaging checks never mask an unowned desktop file.
+  const syntheticSources = {
+    "main/bootstrap.ts": "export const boot = 1;\n",
+    "scripts/build-electron.mjs": 'export const entry = "main/bootstrap.ts";\n',
+    "scripts/build-electron.test.mjs": 'import { entry } from "./build-electron.mjs";\n',
+    "main/handlers/ipc-contract.test.ts": 'import test from "node:test";\n',
+  };
+  const syntheticTests = ["scripts/build-electron.test.mjs", "main/handlers/ipc-contract.test.ts"];
+  const fallback = selectRelatedUnitFiles({
+    changedPaths: ["main/bootstrap.ts"],
+    testFiles: syntheticTests,
+    sourceFiles: Object.keys(syntheticSources),
+    readFile: (file) => syntheticSources[file],
+  });
+  assert.equal(fallback.mode, "all");
+  assert.equal(fallback.reason, "unmapped-path");
+});
+
+test("every main/ and renderer/ source file selects behavioral unit suites or falls back to mode all", () => {
+  const registry = readRegistry();
+  const registeredTests = (registry.lanes ?? []).flatMap((lane) => lane.files ?? []);
+  const desktopFiles = listSourceFiles().filter(
+    (file) =>
+      (file.startsWith("main/") || file.startsWith("renderer/")) &&
+      !/\.test\.(?:cjs|mjs|js|ts|tsx)$/u.test(file),
+  );
+  assert.ok(desktopFiles.length > 0);
+  const masked = [];
+  for (const file of desktopFiles) {
+    const selected = selectRelatedUnitFiles({
+      changedPaths: [file],
+      testFiles: registeredTests,
+    });
+    if (selected.mode !== "related") continue;
+    const behavioral = selected.files.filter((testFile) => !isSupplementalUnitTest(testFile, file));
+    if (behavioral.length === 0) masked.push(file);
+  }
+  assert.deepEqual(masked, []);
 });
