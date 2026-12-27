@@ -950,10 +950,6 @@
 .browser-device-toolbar input[aria-invalid="true"] {
   background: var(--status-red-surface);
 }
-.browser-device-toolbar button {
-  width: 26px;
-  height: 26px;
-}
 .browser-agent-status,
 .browser-picker-status {
   flex: 0 0 auto;
