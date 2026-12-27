@@ -135,10 +135,20 @@ export function buildSchedulingTools(
   });
 }
 
+function readOwnerKey(
+  ctx: Pick<ToolContext, "scheduleOriginChatId" | "workspaceId" | "workspaceRoot">,
+): string | undefined {
+  if (ctx.scheduleOriginChatId) return `chat:${ctx.scheduleOriginChatId}`;
+  if (ctx.workspaceId) return `workspace:${ctx.workspaceId}`;
+  if (ctx.workspaceRoot) return `workspace-root:${ctx.workspaceRoot}`;
+  return undefined;
+}
+
 export async function assembleAgentTools(
   ctx: ToolContext,
   sources: AgentToolSources,
 ): Promise<AgentTool[]> {
+  const ownerKey = readOwnerKey(ctx);
   const hasCapabilityProfile = Object.prototype.hasOwnProperty.call(ctx, "capabilityProfile");
   if (ctx.mode === "subagent" || hasCapabilityProfile) {
     if (ctx.mode !== "subagent") {
@@ -148,6 +158,7 @@ export async function assembleAgentTools(
       workspaceRoot: ctx.workspaceRoot,
       permission: ctx.permission,
       capabilityProfile: ctx.capabilityProfile,
+      ownerKey,
     }).tools;
   }
   if (ctx.mode !== undefined && ctx.mode !== "assistant" && ctx.mode !== "assistant-automation") {
@@ -179,7 +190,7 @@ export async function assembleAgentTools(
       throw new Error("Assistant project automations cannot use MCP connectors.");
     }
     return ctx.workspaceRoot && ctx.permission !== "none"
-      ? buildCodingTools(ctx.workspaceRoot)
+      ? buildCodingTools(ctx.workspaceRoot, undefined, { ownerKey })
       : [];
   }
 
@@ -223,6 +234,7 @@ export async function assembleAgentTools(
     const codingToolOptions = {
       ...(ctx.shellPathPrefix ? { pathPrefix: ctx.shellPathPrefix } : {}),
       ...(ctx.shellLeftovers ? { leftovers: ctx.shellLeftovers } : {}),
+      ...(ownerKey ? { ownerKey } : {}),
     };
     tools.push(
       ...(ctx.pinnedWorkspaceIdentity
@@ -235,7 +247,13 @@ export async function assembleAgentTools(
         : buildCodingTools(ctx.workspaceRoot, undefined, codingToolOptions)),
     );
     if (ctx.shareImage) {
-      tools.push(createShareImageTool({ workspaceRoot: ctx.workspaceRoot, share: ctx.shareImage }));
+      tools.push(
+        createShareImageTool({
+          workspaceRoot: ctx.workspaceRoot,
+          share: ctx.shareImage,
+          ownerKey,
+        }),
+      );
     }
   }
 

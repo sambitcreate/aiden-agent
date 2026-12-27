@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { UtilityProcess } from "electron";
 import type {
@@ -40,11 +39,16 @@ import {
   waitForSubagentStartupRetry,
 } from "./subagent-startup-retry.js";
 import {
-  BoundedSubagentDiagnosticCapture,
   createSubagentDiagnosticId,
   type SubagentProcessDiagnostic,
   writeSubagentRuntimeFailure,
 } from "./subagent-runtime-diagnostics.js";
+import {
+  attachBoundedSubagentStdio,
+  createOwnedProcessLifecycle,
+  type BoundedSubagentStdio,
+  type OwnedProcessLifecycle,
+} from "./subagent-owned-process.js";
 import { canDispatchSubagentModel } from "./eligibility.js";
 import { subagentProviderAuthority } from "./subagent-runtime-authority.js";
 
@@ -179,10 +183,9 @@ export function withZeroActivityStartupRetry(
 }
 
 class ElectronInferenceProcess implements KillableInferenceProcess {
-  private exited: boolean;
-  private launchIdentity: string | undefined;
   private launchError: Error | undefined;
-  private readonly startupStderr = new BoundedSubagentDiagnosticCapture();
+  private readonly startupStdio: BoundedSubagentStdio;
+  private readonly lifecycle: OwnedProcessLifecycle;
 
   constructor(
     private readonly child: UtilityProcess,
@@ -191,23 +194,34 @@ class ElectronInferenceProcess implements KillableInferenceProcess {
     launchError?: Error,
     initiallyExited = false,
   ) {
-    this.exited = initiallyExited;
-    this.launchIdentity = launchIdentity;
     this.launchError = launchError;
+    this.startupStdio = attachBoundedSubagentStdio(child);
+    this.lifecycle = createOwnedProcessLifecycle({
+      getPid: () => this.child.pid,
+      initialLaunchIdentity: launchIdentity,
+      initiallyExited,
+      onMissingIdentityKillHard: {
+        mode: "throw",
+        errorMessage: "The isolated inference process launch identity is unavailable.",
+      },
+      onMissingIdentityHasExited: {
+        mode: "throw",
+        errorMessage: "The isolated inference process launch identity is unavailable.",
+      },
+      indeterminateKillHardErrorMessage:
+        "Could not verify the isolated inference process identity before SIGKILL.",
+      indeterminateHasExitedErrorMessage:
+        "Could not verify isolated inference process termination.",
+      unavailablePidErrorMessage: "The isolated inference process PID is unavailable.",
+    });
     child.once("spawn", () => {
       void this.captureLaunchIdentity();
     });
-    child.stderr?.on("data", (chunk: Buffer | string) => {
-      this.startupStderr.append(chunk);
-    });
-    // UtilityProcess pipes stdout and stderr together. Always drain stdout so
-    // a noisy provider dependency cannot fill the pipe and stall settlement.
-    child.stdout?.on("data", () => {});
     // Continue draining stderr after readiness, but retain nothing that could
     // be emitted during a provider request.
-    child.once("message", () => this.startupStderr.stop());
+    child.once("message", () => this.startupStdio.stop());
     child.once("exit", () => {
-      this.exited = true;
+      this.lifecycle.markExited();
     });
   }
 
@@ -215,26 +229,14 @@ class ElectronInferenceProcess implements KillableInferenceProcess {
     this.launchError = error;
   }
 
-  private identityCapture: Promise<boolean> | undefined;
-
   /** Read the launch identity off the event loop; concurrent callers share one `ps`. */
   captureLaunchIdentity(): Promise<boolean> {
-    if (this.launchIdentity) return Promise.resolve(true);
-    this.identityCapture ??= readOwnedProcessIdentity(this.child.pid)
-      .then((identity) => {
-        if (identity.kind !== "found") return false;
-        this.launchIdentity ??= identity.identity;
-        return true;
-      })
-      .finally(() => {
-        this.identityCapture = undefined;
-      });
-    return this.identityCapture;
+    return this.lifecycle.captureLaunchIdentity();
   }
 
   /** Launch resolves only after the identity was captured, so this reads cached state. */
   isLaunchVerified(): boolean {
-    return this.launchError === undefined && this.launchIdentity !== undefined;
+    return this.launchError === undefined && this.lifecycle.hasLaunchIdentity();
   }
 
   verifyReadyIdentity(launchToken: string): boolean {
@@ -250,40 +252,12 @@ class ElectronInferenceProcess implements KillableInferenceProcess {
     return this.child.kill();
   }
 
-  async killHard(): Promise<void> {
-    const pid = this.child.pid;
-    if (this.exited) return;
-    if (!this.launchIdentity) {
-      throw new Error("The isolated inference process launch identity is unavailable.");
-    }
-    const current = await readOwnedProcessIdentity(pid);
-    if (this.exited) return;
-    if (
-      current.kind === "missing" ||
-      (current.kind === "found" && current.identity !== this.launchIdentity)
-    ) {
-      return;
-    }
-    if (current.kind === "indeterminate") {
-      throw new Error("Could not verify the isolated inference process identity before SIGKILL.");
-    }
-    if (typeof pid !== "number") {
-      throw new Error("The isolated inference process PID is unavailable.");
-    }
-    process.kill(pid, "SIGKILL");
+  killHard(): Promise<void> {
+    return this.lifecycle.killHard();
   }
 
-  async hasExited(): Promise<boolean> {
-    if (this.exited) return true;
-    const current = await readOwnedProcessIdentity(this.child.pid);
-    if (this.exited || current.kind === "missing") return true;
-    if (current.kind === "indeterminate") {
-      throw new Error("Could not verify isolated inference process termination.");
-    }
-    if (!this.launchIdentity) {
-      throw new Error("The isolated inference process launch identity is unavailable.");
-    }
-    return current.identity !== this.launchIdentity;
+  hasExited(): Promise<boolean> {
+    return this.lifecycle.hasExited();
   }
 
   onMessage(listener: (message: unknown) => void): () => void {
@@ -304,47 +278,7 @@ class ElectronInferenceProcess implements KillableInferenceProcess {
   }
 
   startupDiagnostic(): string | undefined {
-    return this.startupStderr.text() ?? this.launchError?.message;
-  }
-}
-
-type OwnedProcessIdentityResult =
-  | { kind: "found"; identity: string }
-  | { kind: "missing" }
-  | { kind: "indeterminate" };
-
-function readProcessTable(pid: number): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(
-      "ps",
-      ["-p", String(pid), "-o", "lstart=", "-o", "command="],
-      { encoding: "utf8", timeout: 1_000, maxBuffer: 16 * 1024 },
-      (error, stdout) => (error ? reject(error) : resolve(stdout)),
-    );
-  });
-}
-
-async function readOwnedProcessIdentity(
-  pid: number | undefined,
-): Promise<OwnedProcessIdentityResult> {
-  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1) {
-    return { kind: "indeterminate" };
-  }
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "ESRCH") {
-      return { kind: "missing" };
-    }
-  }
-  if (process.platform !== "darwin" && process.platform !== "linux") {
-    return { kind: "indeterminate" };
-  }
-  try {
-    const identity = (await readProcessTable(pid)).trim();
-    return identity ? { kind: "found", identity } : { kind: "indeterminate" };
-  } catch {
-    return { kind: "indeterminate" };
+    return this.startupStdio.text() ?? this.launchError?.message;
   }
 }
 
