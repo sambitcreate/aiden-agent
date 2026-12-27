@@ -12,12 +12,9 @@ import type {
 } from "../../shared/peer-host";
 import { hostQueryKeys } from "./host-query-keys";
 import { animationFrame } from "./frame-scheduler";
-import {
-  createPeerHostFeedBatcher,
-  createPeerHostStatusSync,
-  FEED_RESYNC,
-  replayPeerHostFeedMessages,
-} from "./peer-host-feed-state";
+
+type PeerHostFeedStateModule = typeof import("./peer-host-feed-state");
+let cachedFeedStateModule: PeerHostFeedStateModule | null = null;
 
 /** A snapshot that keeps racing a reset is re-read at most this many times per fetch. */
 const MAX_FEED_READS = 3;
@@ -40,6 +37,7 @@ const NO_FEEDS: ReadonlyMap<string, PeerHostFeedSnapshot> = new Map();
 async function readPeerHostFeed(
   pending: Map<string, PeerHostFeedMessage[]>,
   hostId: string,
+  feedState: PeerHostFeedStateModule,
 ): Promise<PeerHostFeedSnapshot | null> {
   for (let read = 0; read < MAX_FEED_READS; read += 1) {
     const buffered: PeerHostFeedMessage[] = [];
@@ -47,8 +45,8 @@ async function readPeerHostFeed(
     try {
       const snapshot = await peerHostsApi.feed(hostId);
       if (!snapshot) return null;
-      const replayed = replayPeerHostFeedMessages(snapshot, buffered);
-      if (replayed !== FEED_RESYNC) return replayed;
+      const replayed = feedState.replayPeerHostFeedMessages(snapshot, buffered);
+      if (replayed !== feedState.FEED_RESYNC) return replayed;
     } finally {
       if (pending.get(hostId) === buffered) pending.delete(hostId);
     }
@@ -109,20 +107,36 @@ export function usePeerHostSidebar(): PeerHostSidebarData {
     }
   }, [enabledIds, list.data, queryClient]);
 
+  const [feedState, setFeedState] = useState<PeerHostFeedStateModule | null>(
+    () => cachedFeedStateModule,
+  );
+  useEffect(() => {
+    if (!supervised || feedState) return;
+    let cancelled = false;
+    void import("./peer-host-feed-state").then((mod) => {
+      cachedFeedStateModule = mod;
+      if (!cancelled) setFeedState(mod);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [feedState, supervised]);
+
   const statusSync = useMemo(
-    () => createPeerHostStatusSync(queryClient, peerHostsApi.statuses),
-    [queryClient],
+    () =>
+      feedState ? feedState.createPeerHostStatusSync(queryClient, peerHostsApi.statuses) : null,
+    [feedState, queryClient],
   );
   // Messages that arrive while a snapshot read is in flight, per host.
   const pending = useRef(new Map<string, PeerHostFeedMessage[]>());
   // Status and feed reads wait for the broadcast listeners so no change can slip between them.
   const [listening, setListening] = useState(false);
   useEffect(() => {
-    if (!supervised) return;
+    if (!supervised || !feedState || !statusSync) return;
     const unsubscribeState = peerHostsApi.onHostState(statusSync.receive);
     // Each host's rows change at most once per frame, so a burst of feed
     // messages re-organizes the sidebar once.
-    const batcher = createPeerHostFeedBatcher(animationFrame, {
+    const batcher = feedState.createPeerHostFeedBatcher(animationFrame, {
       read: (hostId) =>
         queryClient.getQueryData<PeerHostFeedSnapshot | null>(hostQueryKeys.feed(hostId)),
       write: (hostId, next) => queryClient.setQueryData(hostQueryKeys.feed(hostId), next),
@@ -150,7 +164,7 @@ export function usePeerHostSidebar(): PeerHostSidebarData {
       if (kind !== "feed" || typeof hostId !== "string" || query.state.data === undefined) continue;
       void queryClient.prefetchQuery({
         queryKey: hostQueryKeys.feed(hostId),
-        queryFn: () => readPeerHostFeed(pending.current, hostId),
+        queryFn: () => readPeerHostFeed(pending.current, hostId, feedState),
         staleTime: 0,
       });
     }
@@ -161,28 +175,23 @@ export function usePeerHostSidebar(): PeerHostSidebarData {
       batcher.dispose();
       setListening(false);
     };
-  }, [queryClient, statusSync, supervised]);
+  }, [feedState, queryClient, statusSync, supervised]);
 
   const statuses = useQuery({
     queryKey: hostQueryKeys.statuses(),
-    queryFn: statusSync.read,
-    enabled: supervised && listening,
+    queryFn: () => statusSync!.read(),
+    enabled: supervised && listening && statusSync !== null,
     staleTime: Infinity,
   });
 
   useEffect(() => {
-    if (!supervised || !list.data?.length || !statuses.data?.length) return;
-    if (
-      !statuses.data.some((entry) => entry.state.kind === "connected" && entry.lastEventLoopStall)
-    ) {
-      return;
-    }
-    let cancelled = false;
     const hosts = list.data;
-    const currentStatuses = statuses.data;
-    void import("../peer-connections").then(({ collectPeerHostFreezeNotices }) => {
+    const next = statuses.data;
+    if (!supervised || !hosts?.length || !next?.some((entry) => entry.lastEventLoopStall)) return;
+    let cancelled = false;
+    void import("../peer-connections").then((peerConnections) => {
       if (cancelled) return;
-      for (const notice of collectPeerHostFreezeNotices(hosts, currentStatuses)) {
+      for (const notice of peerConnections.collectPeerHostFreezeNotices(hosts, next)) {
         toast.warning(notice.title, { description: notice.description });
       }
     });
@@ -194,8 +203,8 @@ export function usePeerHostSidebar(): PeerHostSidebarData {
   const feeds = useQueries({
     queries: enabledIds.map((hostId) => ({
       queryKey: hostQueryKeys.feed(hostId),
-      queryFn: () => readPeerHostFeed(pending.current, hostId),
-      enabled: listening,
+      queryFn: () => readPeerHostFeed(pending.current, hostId, feedState!),
+      enabled: listening && feedState !== null,
       staleTime: Infinity,
     })),
     combine: feedsByHost,
