@@ -13,6 +13,9 @@ export const WEB_SEARCH_RESULTS_DEFAULT_COUNT = 5;
 export const WEB_SEARCH_RESULTS_MAX_COUNT = 10;
 export const WEB_SEARCH_API_KEY_MAX_CHARACTERS = 4_096;
 export const WEB_SEARCH_API_KEY_MAX_UTF8_BYTES = 8_192;
+export const WEB_SEARCH_CORE_MAX_REQUEST_BYTES = 32 * 1024;
+export const WEB_SEARCH_CORE_MAX_RESPONSE_BYTES = 256 * 1024;
+export const WEB_SEARCH_MCP_JSON_RPC_ID = 1;
 export const WEB_SEARCH_MCP_MAX_SSE_EVENTS = 64;
 
 const CONTROL_CHARACTERS = /\p{Cc}/u;
@@ -391,11 +394,7 @@ export function parseWebSearchMcpCandidates(
   }
 }
 
-export interface WebSearchFormattedResult {
-  title: string;
-  url: string;
-  text: string;
-}
+export type WebSearchFormattedResult = WebSearchCoreResult;
 
 export interface WebSearchFormattedResultOptions {
   readonly maximumResults: number;
@@ -443,4 +442,323 @@ export function parseWebSearchFormattedResults(
     if (results.length >= options.maximumResults) break;
   }
   return results.length > 0 ? results : undefined;
+}
+
+export interface WebSearchCoreApiKeyCredential {
+  readonly mode: "api-key";
+  readonly apiKey: string;
+}
+
+export type WebSearchCoreOptionalApiKeyCredential =
+  | { mode: "anonymous" }
+  | { mode: "api-key"; apiKey: string };
+
+export interface WebSearchCoreBaseRequestInit {
+  method: "POST";
+  redirect: "error";
+  headers: Readonly<Record<string, string>>;
+  body: string;
+}
+
+export interface WebSearchCoreHardenedRequestInit extends WebSearchCoreBaseRequestInit {
+  credentials: "omit";
+  cache: "no-store";
+  referrerPolicy: "no-referrer";
+}
+
+export interface WebSearchCoreRequestContract<
+  U extends string = string,
+  Hardened extends boolean = true,
+> {
+  url: U;
+  init: Hardened extends true ? WebSearchCoreHardenedRequestInit : WebSearchCoreBaseRequestInit;
+}
+
+export interface WebSearchCoreResult {
+  title: string;
+  url: string;
+  text: string;
+}
+
+export interface WebSearchCoreEvidence<P extends string = string> {
+  providerId: P;
+  trust: "untrusted-web-evidence";
+  results: WebSearchCoreResult[];
+}
+
+export type WebSearchCoreParseOutcome<P extends string = string> =
+  | { ok: true; value: WebSearchCoreEvidence<P> }
+  | { ok: false; error: WebSearchCoreErrorContract<P> };
+
+export interface WebSearchCoreResponseContract {
+  status: number;
+  body: string | Uint8Array;
+  contentType?: string;
+}
+
+export function requireWebSearchCoreApiKeyCredential<P extends string>(
+  credential: string | WebSearchCoreApiKeyCredential,
+  providerId: P,
+  providerLabel: string,
+): string {
+  const rawApiKey =
+    typeof credential === "string"
+      ? credential
+      : credential?.mode === "api-key"
+        ? credential.apiKey
+        : undefined;
+  return requireWebSearchCoreApiKey(rawApiKey, providerId, providerLabel);
+}
+
+export function resolveWebSearchCoreOptionalApiKey<P extends string>(
+  credential: WebSearchCoreOptionalApiKeyCredential,
+  providerId: P,
+  providerLabel: string,
+): string | undefined {
+  if (credential?.mode === "api-key") {
+    return requireWebSearchCoreApiKey(credential.apiKey, providerId, providerLabel);
+  }
+  if (credential?.mode === "anonymous") return undefined;
+  throw new Error(createWebSearchCoreError(providerId, providerLabel, "authentication").message);
+}
+
+export interface BuildWebSearchCorePostRequestOptions<
+  P extends string,
+  U extends string,
+  Hardened extends boolean = true,
+> {
+  readonly providerId: P;
+  readonly providerLabel: string;
+  readonly url: U;
+  readonly query: string;
+  readonly numResults: number | undefined;
+  readonly maxRequestBytes?: number;
+  readonly hardened?: Hardened;
+  readonly buildHeaders: () => Record<string, string>;
+  readonly buildBody: (query: string, numResults: number) => string;
+}
+
+export function buildWebSearchCorePostRequest<
+  P extends string,
+  U extends string,
+  Hardened extends boolean = true,
+>(
+  options: BuildWebSearchCorePostRequestOptions<P, U, Hardened>,
+): WebSearchCoreRequestContract<U, Hardened> {
+  const query = requireWebSearchCoreQuery(options.query, options.providerId, options.providerLabel);
+  const numResults = requireWebSearchCoreResultCount(
+    options.numResults,
+    options.providerId,
+    options.providerLabel,
+  );
+  const headers = Object.freeze({ ...options.buildHeaders() });
+  const body = options.buildBody(query, numResults);
+  const maxRequestBytes = options.maxRequestBytes ?? WEB_SEARCH_CORE_MAX_REQUEST_BYTES;
+  if (webSearchBodyByteLength(body) > maxRequestBytes) {
+    throw new Error(
+      createWebSearchCoreError(options.providerId, options.providerLabel, "invalid_request")
+        .message,
+    );
+  }
+  const baseInit: WebSearchCoreBaseRequestInit = {
+    method: "POST",
+    redirect: "error",
+    headers,
+    body,
+  };
+  const init = (
+    options.hardened === false
+      ? Object.freeze(baseInit)
+      : Object.freeze({
+          ...baseInit,
+          credentials: "omit" as const,
+          cache: "no-store" as const,
+          referrerPolicy: "no-referrer" as const,
+        })
+  ) as WebSearchCoreRequestContract<U, Hardened>["init"];
+  return Object.freeze({
+    url: options.url,
+    init,
+  });
+}
+
+export function buildWebSearchMcpToolCallBody(
+  toolName: string,
+  toolArguments: Record<string, unknown>,
+  id = WEB_SEARCH_MCP_JSON_RPC_ID,
+): string {
+  return JSON.stringify({
+    jsonrpc: "2.0",
+    id,
+    method: "tools/call",
+    params: {
+      name: toolName,
+      arguments: toolArguments,
+    },
+  });
+}
+
+function failCoreParse<P extends string>(
+  providerId: P,
+  providerLabel: string,
+  category: WebSearchCoreErrorCategory,
+): { ok: false; error: WebSearchCoreErrorContract<P> } {
+  return { ok: false, error: createWebSearchCoreError(providerId, providerLabel, category) };
+}
+
+function okCoreParse<P extends string>(
+  providerId: P,
+  results: WebSearchCoreResult[],
+): WebSearchCoreParseOutcome<P> {
+  return { ok: true, value: { providerId, trust: "untrusted-web-evidence", results } };
+}
+
+function decodeCoreSuccessResponse<P extends string>(
+  response: WebSearchCoreResponseContract,
+  maximumResults: number,
+  providerId: P,
+  providerLabel: string,
+  maxResponseBytes: number,
+  requiredMediaType?: "application/json",
+):
+  | { ok: true; body: string; contentType: unknown }
+  | { ok: false; error: WebSearchCoreErrorContract<P> } {
+  if (!isValidWebSearchResultCount(maximumResults)) {
+    return failCoreParse(providerId, providerLabel, "invalid_request");
+  }
+  const status = isRecord(response) ? response.status : undefined;
+  if (
+    typeof status !== "number" ||
+    !Number.isSafeInteger(status) ||
+    status < 200 ||
+    status >= 300
+  ) {
+    return { ok: false, error: mapWebSearchCoreHttpError(providerId, providerLabel, status) };
+  }
+  if (requiredMediaType !== undefined) {
+    const mediaType = parseWebSearchMediaType(response.contentType);
+    if (mediaType !== undefined && mediaType !== requiredMediaType) {
+      return failCoreParse(providerId, providerLabel, "invalid_response");
+    }
+  }
+  const body = decodeWebSearchBody(response.body, maxResponseBytes);
+  if (body === undefined) return failCoreParse(providerId, providerLabel, "invalid_response");
+  return { ok: true, body, contentType: response.contentType };
+}
+
+export interface ParseWebSearchCoreResponseOptions<P extends string> {
+  readonly providerId: P;
+  readonly providerLabel: string;
+  readonly response: WebSearchCoreResponseContract;
+  readonly maximumResults?: number;
+  readonly maxResponseBytes?: number;
+  readonly parsePayload: (
+    payload: unknown,
+    maximumResults: number,
+  ) => WebSearchCoreResult[] | undefined;
+}
+
+export function parseWebSearchCoreJsonResponse<P extends string>(
+  options: ParseWebSearchCoreResponseOptions<P>,
+): WebSearchCoreParseOutcome<P> {
+  const { providerId, providerLabel, response, parsePayload } = options;
+  const maximumResults = options.maximumResults ?? WEB_SEARCH_RESULTS_MAX_COUNT;
+  const decoded = decodeCoreSuccessResponse(
+    response,
+    maximumResults,
+    providerId,
+    providerLabel,
+    options.maxResponseBytes ?? WEB_SEARCH_CORE_MAX_RESPONSE_BYTES,
+    "application/json",
+  );
+  if (!decoded.ok) return decoded;
+  let payload: unknown;
+  try {
+    payload = JSON.parse(decoded.body) as unknown;
+  } catch {
+    return failCoreParse(providerId, providerLabel, "invalid_response");
+  }
+  const results = parsePayload(payload, maximumResults);
+  return results
+    ? okCoreParse(providerId, results)
+    : failCoreParse(providerId, providerLabel, "invalid_response");
+}
+
+export type WebSearchMcpRpcPayload =
+  | { kind: "error"; category: WebSearchCoreErrorCategory }
+  | { kind: "payload"; payload: unknown };
+
+export interface ExtractWebSearchMcpRpcPayloadOptions {
+  readonly expectedId?: number;
+  readonly includeStructuredContent?: boolean;
+  readonly rpcErrorCategory?: WebSearchCoreErrorCategory;
+}
+
+export function extractWebSearchMcpRpcPayload(
+  candidate: unknown,
+  options: ExtractWebSearchMcpRpcPayloadOptions = {},
+): WebSearchMcpRpcPayload | undefined {
+  const expectedId = options.expectedId ?? WEB_SEARCH_MCP_JSON_RPC_ID;
+  if (!isRecord(candidate) || candidate.jsonrpc !== "2.0" || candidate.id !== expectedId) {
+    return undefined;
+  }
+  if (
+    isRecord(candidate.error) ||
+    (isRecord(candidate.result) && candidate.result.isError === true)
+  ) {
+    return options.rpcErrorCategory
+      ? { kind: "error", category: options.rpcErrorCategory }
+      : undefined;
+  }
+  if (!isRecord(candidate.result)) return undefined;
+  if (
+    options.includeStructuredContent &&
+    Object.prototype.hasOwnProperty.call(candidate.result, "structuredContent") &&
+    candidate.result.structuredContent !== undefined &&
+    candidate.result.structuredContent !== null
+  ) {
+    return { kind: "payload", payload: candidate.result.structuredContent };
+  }
+  const content = candidate.result.content;
+  if (!Array.isArray(content)) return undefined;
+  for (const item of content) {
+    if (
+      isRecord(item) &&
+      item.type === "text" &&
+      typeof item.text === "string" &&
+      item.text.trim()
+    ) {
+      return { kind: "payload", payload: item.text };
+    }
+  }
+  return undefined;
+}
+
+export interface ParseWebSearchCoreMcpResponseOptions<P extends string>
+  extends ParseWebSearchCoreResponseOptions<P>, ExtractWebSearchMcpRpcPayloadOptions {}
+
+export function parseWebSearchCoreMcpResponse<P extends string>(
+  options: ParseWebSearchCoreMcpResponseOptions<P>,
+): WebSearchCoreParseOutcome<P> {
+  const { providerId, providerLabel, response, parsePayload } = options;
+  const maximumResults = options.maximumResults ?? WEB_SEARCH_RESULTS_MAX_COUNT;
+  const decoded = decodeCoreSuccessResponse(
+    response,
+    maximumResults,
+    providerId,
+    providerLabel,
+    options.maxResponseBytes ?? WEB_SEARCH_CORE_MAX_RESPONSE_BYTES,
+  );
+  if (!decoded.ok) return decoded;
+  const candidates = parseWebSearchMcpCandidates(decoded.body, decoded.contentType);
+  if (!candidates) return failCoreParse(providerId, providerLabel, "invalid_response");
+  for (const candidate of candidates) {
+    const extracted = extractWebSearchMcpRpcPayload(candidate, options);
+    if (!extracted) continue;
+    if (extracted.kind === "error")
+      return failCoreParse(providerId, providerLabel, extracted.category);
+    const results = parsePayload(extracted.payload, maximumResults);
+    if (results) return okCoreParse(providerId, results);
+  }
+  return failCoreParse(providerId, providerLabel, "invalid_response");
 }
