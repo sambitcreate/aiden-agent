@@ -113,7 +113,7 @@ async function smoke() {
     cancellationMs.push(performance.now() - start);
     await settleForegroundOperations();
   }
-  assert.match(await invoke("grep", { pattern: "^(a+)+$" }), /search stopped after 5000 ms/);
+  assert.match(await invoke("grep", { pattern: "^(a+)+$" }), /search stopped after 4500 ms/);
   await settleForegroundOperations();
   assert.equal(await invoke("grep", { pattern: "missing" }), "[no matches]");
   const resources = process

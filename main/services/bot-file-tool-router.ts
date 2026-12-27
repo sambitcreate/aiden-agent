@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { Type, type TSchema } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { buildPinnedCodingTools, type PinnedWorkspaceRootIdentity } from "./coding-tools.js";
+import type { ForegroundReadOperations } from "./foreground-read-scope.js";
 
 export const BOT_FILE_TOOL_NAMES = Object.freeze([
   "read_file",
@@ -49,6 +50,12 @@ export interface BotFileToolRouterOptions {
   readonly fileMutatorBinary?: string;
   /** After write_file or edit_file succeeds: the real absolute path it changed. */
   readonly onWrite?: (absolutePath: string) => void | Promise<void>;
+  /** Stable owner key (e.g. `bot:<botId>`) for per-owner stuck-read fencing. */
+  readonly ownerKey?: string;
+  /** Optional test seam to inject an isolated ForegroundReadOperations instance. */
+  readonly foregroundReads?: ForegroundReadOperations;
+  /** Optional test seam to shorten the 60-second read timeout. */
+  readonly readTimeoutMs?: number;
 }
 
 /** Fixed locations retain the legacy write-only protected-root policy. */
@@ -237,12 +244,20 @@ function checkedLocation(location: BotFileToolLocation, role: string): BotFileTo
 
 function underlyingTools(
   location: BotFileToolLocation,
-  fileMutatorBinary?: string,
-  assertReadPath?: (canonicalPath: string) => Promise<void>,
+  options: {
+    fileMutatorBinary?: string;
+    assertReadPath?: (canonicalPath: string) => Promise<void>;
+    ownerKey?: string;
+    foregroundReads?: ForegroundReadOperations;
+    readTimeoutMs?: number;
+  },
 ): ReadonlyMap<BotFileToolName, AgentTool> {
   const selected = buildPinnedCodingTools(location.root, undefined, location.expectedIdentity, {
-    fileMutatorBinary,
-    assertReadPath,
+    fileMutatorBinary: options.fileMutatorBinary,
+    assertReadPath: options.assertReadPath,
+    ownerKey: options.ownerKey,
+    foregroundReads: options.foregroundReads,
+    readTimeoutMs: options.readTimeoutMs,
   }).filter((tool) => TOOL_NAMES.has(tool.name));
   const map = new Map<BotFileToolName, AgentTool>();
   for (const tool of selected) {
@@ -343,7 +358,12 @@ export function buildBotFileTools(options: BotFileToolRouterOptions): AgentTool[
 
   const prepared = locations.map<PreparedLocation>((location) => ({
     ...location,
-    tools: underlyingTools(location, options.fileMutatorBinary),
+    tools: underlyingTools(location, {
+      fileMutatorBinary: options.fileMutatorBinary,
+      ownerKey: options.ownerKey,
+      foregroundReads: options.foregroundReads,
+      readTimeoutMs: options.readTimeoutMs,
+    }),
   }));
   const byId = new Map(prepared.map((location) => [location.id, location] as const));
   const schemaLocations = prepared.map(({ id, label }) => ({ id, label }));
@@ -409,7 +429,13 @@ export function buildBotFileTools(options: BotFileToolRouterOptions): AgentTool[
           };
           selected = {
             ...checked,
-            tools: underlyingTools(checked, options.fileMutatorBinary, assertReadPath),
+            tools: underlyingTools(checked, {
+              fileMutatorBinary: options.fileMutatorBinary,
+              assertReadPath,
+              ownerKey: options.ownerKey,
+              foregroundReads: options.foregroundReads,
+              readTimeoutMs: options.readTimeoutMs,
+            }),
           };
         }
         if (!selected) throw unknownLocationError();

@@ -194,3 +194,14 @@ test("a prompt cache window survives parsing, and a malformed one is dropped wit
     assert.equal("promptCache" in parsed, false);
   }
 });
+
+test("optional compacted boolean round-trips, stays backward-compatible when absent, and rejects non-booleans", () => {
+  const withoutFlag = parseChatContextPressure(pressure());
+  assert.ok(withoutFlag);
+  assert.equal("compacted" in withoutFlag, false);
+
+  assert.equal(parseChatContextPressure({ ...pressure(), compacted: true })?.compacted, true);
+  assert.equal(parseChatContextPressure({ ...pressure(), compacted: false })?.compacted, false);
+  assert.equal(parseChatContextPressure({ ...pressure(), compacted: "true" }), undefined);
+  assert.equal(parseChatContextPressure({ ...pressure(), compacted: 1 }), undefined);
+});

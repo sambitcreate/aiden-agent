@@ -74,6 +74,8 @@ export type HookLinesReporter = (lines: string[]) => void;
 export interface SurfaceHookOptions {
   /** The default reporter for `observe` and for background (`async`) hooks' messages. */
   report?: HookLinesReporter;
+  /** Kill a hook's process group if this process exits while it still runs. */
+  killOnExit?: boolean;
 }
 
 export function createSurfaceHooks(
@@ -106,6 +108,7 @@ export function createSurfaceHooks(
           ...(options?.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
           ...(options?.signal ? { signal: options.signal } : {}),
           ...(reportAsync ? { reportAsync } : {}),
+          ...(surfaceOptions.killOnExit ? { killOnExit: true } : {}),
         },
       );
     } catch (error) {

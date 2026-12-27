@@ -1582,6 +1582,44 @@ test("provisioned blob storage captures bytes with mode and sha256 digest", asyn
   );
 });
 
+test("deferred-sync batch capture followed by persistManagedWorktreeSnapshot stores verified blobs", async (t) => {
+  const snapshotRoot = await temporaryDirectory(t);
+  const worktree = await temporaryDirectory(t);
+  const snapshotId = randomUUID();
+  const snapshotDir = path.join(snapshotRoot, snapshotId);
+  await fs.mkdir(path.join(snapshotDir, "files"), { recursive: true, mode: 0o700 });
+  await fs.writeFile(path.join(worktree, ".env.local"), "ONE=1\n", { mode: 0o600 });
+  await fs.writeFile(path.join(worktree, ".env.test"), "TWO=2\n", { mode: 0o600 });
+
+  const first = await captureProvisionedFile(snapshotDir, worktree, ".env.local", undefined, {
+    syncDir: false,
+  });
+  const second = await captureProvisionedFile(snapshotDir, worktree, ".env.test", undefined, {
+    syncDir: false,
+  });
+  await persistManagedWorktreeSnapshot(snapshotRoot, {
+    id: snapshotId,
+    workspaceId: "w-batch",
+    repositoryPath: "/tmp/repo",
+    worktreePath: worktree,
+    workspaceSubpath: "",
+    branch: "aiden/batch",
+    originalHead: "a".repeat(40),
+    snapshotRef: `refs/aiden/snapshots/${snapshotId}`,
+    snapshotCommit: "b".repeat(40),
+    snapshotTree: "c".repeat(40),
+    createdAt: 1,
+    provisionedFiles: [first, second],
+    state: "ready",
+  });
+  assert.equal(await fs.readFile(path.join(snapshotDir, first.blobPath), "utf8"), "ONE=1\n");
+  assert.equal(await fs.readFile(path.join(snapshotDir, second.blobPath), "utf8"), "TWO=2\n");
+  const manifest = JSON.parse(
+    await fs.readFile(path.join(snapshotDir, "manifest.json"), "utf8"),
+  ) as ManagedWorktreeSnapshot;
+  assert.equal(manifest.provisionedFiles.length, 2);
+});
+
 test("snapshot manifests persist durably and reject invalid records", async (t) => {
   const snapshotRoot = await temporaryDirectory(t);
   const snapshotId = randomUUID();
