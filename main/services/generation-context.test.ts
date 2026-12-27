@@ -1643,6 +1643,24 @@ test("extraLastUserTextChars matches full string expansion token estimates bit f
   }
 });
 
+test("projectChatContextPressure sets compacted when projected history includes a compactionSummary", () => {
+  const uncompacted = projectChatContextPressure([user("hello"), assistant("hi")], options, 1_000);
+  assert.equal(uncompacted.compacted, undefined);
+  assert.equal("compacted" in uncompacted, false);
+
+  const summary = {
+    role: "compactionSummary" as const,
+    summary: "## Goal\nContinue work.",
+    tokensBefore: 50_000,
+    timestamp: 500,
+  };
+  const projection = projectNextContextUsage([summary, user("next")], options);
+  assert.equal(projection.compacted, true);
+
+  const compacted = projectChatContextPressure([summary, user("next")], options, 1_000);
+  assert.equal(compacted.compacted, true);
+});
+
 test("ignores pre-compaction provider usage carried in a split-turn retained tail while anchoring post-compaction usage", () => {
   const preCompaction = assistant("pre-call", "write_file");
   preCompaction.timestamp = 1_000;
