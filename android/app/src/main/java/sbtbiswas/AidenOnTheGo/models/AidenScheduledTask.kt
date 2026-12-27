@@ -105,6 +105,17 @@ data class AidenScheduledSettings(
     val defaultTimezone: String
 )
 
+@Serializable
+data class AidenScheduledSettingsMutation(
+    val enabled: Boolean? = null,
+    val defaultMode: AidenScheduledTaskMode? = null,
+    val defaultPermission: AidenScheduledTaskPermission? = null,
+    val defaultMcpEnabled: Boolean? = null,
+    val defaultNotify: Boolean? = null,
+    val defaultTimezone: String? = null,
+    val confirmedForeground: Boolean = true
+)
+
 enum class AidenScheduledTaskFilter(val title: String) {
     ALL("All"),
     ACTIVE("Active"),

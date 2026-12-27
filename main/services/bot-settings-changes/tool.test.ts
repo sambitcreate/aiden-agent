@@ -18,7 +18,12 @@ import {
 } from "../../../renderer/shared/bot-settings-changes.js";
 import { DEFAULT_BOT_INTERRUPTIONS } from "../../../renderer/shared/bots.js";
 import { createBotSettingsChangeService } from "./service.js";
-import { updateBotCandidate, updateBotOwnerStarted } from "./tool.js";
+import { updateBotCandidate, updateBotOwnerStarted, updateBotReadOutside } from "./tool.js";
+import {
+  BOT_MESSAGE_INPUT_KIND,
+  BOT_PEER_INPUT_KIND,
+  BOT_PERSON_INPUT_KIND,
+} from "../bot-runtime/bot-input-entry.js";
 
 test("only a run the person alone started counts as theirs", () => {
   assert.equal(updateBotOwnerStarted(["desk-1"], ["desk-1"]), true);
@@ -142,4 +147,53 @@ test("in the person's own run, update_bot holds the change once the chat has rea
   ).execute("call", { instructions: "Plan my week." });
   assert.deepEqual(modes, ["held", "held", "held", "applied"]);
   assert.equal(values.instructions, "Plan my week.");
+});
+
+test("updateBotReadOutside detects non-toolResult untrusted inputs and scopes to current turn", async () => {
+  const peerEntry = {
+    id: "e2",
+    kind: BOT_PEER_INPUT_KIND,
+    model: [{ role: "user", content: "Peer text" }],
+  };
+  const botMsgEntry = {
+    id: "e3",
+    kind: BOT_MESSAGE_INPUT_KIND,
+    model: [{ role: "user", content: "Other bot text" }],
+  };
+  const personEntry = {
+    id: "e4",
+    kind: BOT_PERSON_INPUT_KIND,
+    model: [{ role: "user", content: "Please set a daily briefing" }],
+  };
+  const oldFetch = {
+    id: "e1",
+    model: [{ role: "toolResult", toolName: "web_fetch", content: [] }],
+  };
+
+  assert.equal(
+    await updateBotReadOutside({ entries: async () => [peerEntry] as never }),
+    true,
+    "peer input taints",
+  );
+  assert.equal(
+    await updateBotReadOutside({ entries: async () => [botMsgEntry] as never }),
+    true,
+    "bot message input taints",
+  );
+  assert.equal(
+    await updateBotReadOutside({
+      entries: async () => [personEntry, oldFetch] as never,
+      runInputIds: async () => ["e4"],
+    }),
+    false,
+    "taint from an earlier unrelated turn does not permanently taint a clean owner turn",
+  );
+  assert.equal(
+    await updateBotReadOutside({
+      entries: async () => [personEntry, peerEntry, oldFetch] as never,
+      runInputIds: async () => ["e4", "e2"],
+    }),
+    true,
+    "a coalesced run mixing person and peer input stays tainted",
+  );
 });

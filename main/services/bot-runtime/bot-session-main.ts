@@ -514,6 +514,13 @@ const tools = createBotToolAssembly({
       (rule) =>
         rule.owner.kind === "mac" || (rule.owner.kind === "bot" && rule.owner.botId === botId),
     ),
+  routineApprovedReadActions: async (botId, taskId) => {
+    const { scheduleStore } = await import("../schedule-store.js");
+    const task = await scheduleStore.get(taskId);
+    return task?.botId === botId && task.wakeUp === undefined
+      ? task.approvedReadActions
+      : undefined;
+  },
   judge: botApprovalJudge,
 });
 
@@ -1283,7 +1290,10 @@ const extension: BotExtensionDeps = {
       .catch(() => undefined);
   }),
   memorySection: async (botId, offer) =>
-    renderBotMemorySection(await memory.snapshot(botId), offer),
+    renderBotMemorySection(await memory.snapshot(botId), {
+      ...offer,
+      canSchedule: await botCanSchedule(botId).catch(() => false),
+    }),
   currentTools: async (bot, turn) => [
     ...(await tools.currentTools(bot.id, turn)),
     botMemoryToolEntry(bot.id, memory, { canSchedule: () => botCanSchedule(bot.id) }),
@@ -1888,6 +1898,14 @@ const botSessionLifecycle = createBotSessionLifecycleController<BotSessionRuntim
           await spending.forgetBot(botId);
         },
         deleteRoutines,
+        async (botId) => {
+          const [{ botWaits }, { botRoutineNoUpdateTracker }] = await Promise.all([
+            import("../bot-waits/service-main.js"),
+            import("../bot-routine-no-update.js"),
+          ]);
+          botRoutineNoUpdateTracker.clear(botId);
+          await botWaits.forgetBot(botId);
+        },
         forgetDeliveries,
         (botId) => botMessages().forgetBot(botId),
         (botId) => {

@@ -25,6 +25,7 @@ import type { ScheduledTask as RendererScheduledTask } from "../../renderer/shar
 import { validateScheduledMcpServerBindings } from "./schedule-mcp-binding.js";
 import { acpHarnessUnavailableReason } from "../../renderer/shared/acp-harness.js";
 import { parseBotRoutineFailure } from "../../renderer/shared/bot-routine-failure.js";
+import { parseBotRoutineApprovedReadActions } from "../../renderer/shared/bot-routine-read-scope.js";
 import { parseBotRoutineTiming } from "./bot-routines-port.js";
 import {
   botRoutineCron,
@@ -140,6 +141,8 @@ export function projectScheduledTaskForRenderer(task: ScheduledTask): RendererSc
     routineSchedule: _routineSchedule,
     sourceProposalId: _sourceProposalId,
     wakeUp: _wakeUp,
+    approvedReadActions: _approvedReadActions,
+    modelAuthoredPrompt: _modelAuthoredPrompt,
     failurePausedAt: _failurePausedAt,
     ...projected
   } = task;
@@ -667,6 +670,26 @@ function normalizeInput(
     ...(botId !== undefined && isWakeUpMarker(existing ? existing.wakeUp : input.wakeUp)
       ? { wakeUp: existing ? existing.wakeUp : input.wakeUp }
       : {}),
+    ...(botId !== undefined && !isWakeUpMarker(existing ? existing.wakeUp : input.wakeUp)
+      ? (() => {
+          const promptChanged = existing !== undefined && existing.prompt !== prompt;
+          const nextReads =
+            input.approvedReadActions !== undefined
+              ? input.approvedReadActions
+              : promptChanged
+                ? undefined
+                : existing?.approvedReadActions;
+          const parsedReads = parseBotRoutineApprovedReadActions(nextReads);
+          const modelAuthoredPrompt =
+            input.modelAuthoredPrompt !== undefined
+              ? input.modelAuthoredPrompt === true
+              : existing?.modelAuthoredPrompt === true;
+          return {
+            ...(parsedReads ? { approvedReadActions: parsedReads } : {}),
+            ...(modelAuthoredPrompt ? { modelAuthoredPrompt: true } : {}),
+          };
+        })()
+      : {}),
     notify: input.notify ?? existing?.notify ?? true,
     lastResult: existing?.lastResult,
     // "Needs its source" belongs to a connected-app task; saving it as anything else clears it.
@@ -974,6 +997,20 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
       ? { sourceProposalId: task.sourceProposalId }
       : {}),
     ...(botId !== undefined && isWakeUpMarker(task.wakeUp) ? { wakeUp: task.wakeUp } : {}),
+    ...(botId !== undefined && !isWakeUpMarker(task.wakeUp)
+      ? (() => {
+          let approvedReadActions: string[] | undefined;
+          try {
+            approvedReadActions = parseBotRoutineApprovedReadActions(task.approvedReadActions);
+          } catch {
+            approvedReadActions = undefined;
+          }
+          return {
+            ...(approvedReadActions ? { approvedReadActions } : {}),
+            ...(task.modelAuthoredPrompt === true ? { modelAuthoredPrompt: true } : {}),
+          };
+        })()
+      : {}),
     notify: task.notify !== false,
     lastResult: scheduleError
       ? "error"

@@ -15,7 +15,7 @@ const inventoryCache = new SubagentMcpInventoryCache();
  */
 export async function resolveProductionSubagentMcpInventory(
   signal: AbortSignal,
-  options: { fresh?: boolean; disabledMcpServerIds?: readonly string[] } = {},
+  options: { fresh?: boolean; disabledMcpServerIds?: readonly string[]; workspaceId?: string } = {},
 ): Promise<SubagentMcpScopeV2[]> {
   return resolveBoundedSubagentMcpInventory(signal, {
     listServers: () => configStore.listMcpServers(),
@@ -25,5 +25,6 @@ export async function resolveProductionSubagentMcpInventory(
     cache: inventoryCache,
     bypassCache: options.fresh === true,
     disabledMcpServerIds: options.disabledMcpServerIds,
+    workspaceId: options.workspaceId,
   });
 }

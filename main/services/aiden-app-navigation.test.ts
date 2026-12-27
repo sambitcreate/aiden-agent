@@ -30,7 +30,7 @@ test("navigation acknowledges only its requesting live document and closed desti
     "unavailable",
   );
 });
-test("the limits destination opens Context & Limits", async () => {
+test("the limits destination opens Context & Limits and extended destinations map to exact Settings sections", async () => {
   const navigation = new AidenAppNavigation();
   let payload: { requestId: string; path: string } | undefined;
   const owner: ChatGenerationOwner = {
@@ -46,6 +46,20 @@ test("the limits destination opens Context & Limits", async () => {
   assert.equal(payload?.path, "/settings?section=limits");
   navigation.acknowledge(payload?.requestId, "opened", owner);
   assert.deepEqual(await result, { status: "opened", destination: "limits" });
+
+  for (const [dest, section] of [
+    ["mcp", "mcp"],
+    ["aiden-live", "geminiLive"],
+    ["scheduled-tasks", "scheduledTasks"],
+    ["computer-use", "computerUse"],
+    ["bot-bubbles", "botBubbles"],
+    ["approvals", "approvals"],
+  ] as const) {
+    const req = navigation.open(dest, owner);
+    assert.equal(payload?.path, `/settings?section=${section}`);
+    navigation.acknowledge(payload?.requestId, "opened", owner);
+    assert.deepEqual(await req, { status: "opened", destination: dest });
+  }
 });
 test("document invalidation cannot be reported as successful navigation", async () => {
   const navigation = new AidenAppNavigation();

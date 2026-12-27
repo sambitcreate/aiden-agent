@@ -6,8 +6,8 @@
 
 import { randomUUID } from "node:crypto";
 import { utilityProcess } from "electron";
+import { attachBoundedSubagentStdio } from "./subagent-owned-process.js";
 import {
-  captureWorkflowStderr,
   createWorkflowScriptProcessHandle,
   resolveRealWorkflowSpawnCwd,
   resolveWorkflowScriptHostBundlePath,
@@ -33,7 +33,7 @@ export async function launchElectronWorkflowScriptProcess(
     stdio: "pipe",
     allowLoadingUnsignedLibraries: false,
   });
-  const getStderr = captureWorkflowStderr(child.stderr);
+  const stdio = attachBoundedSubagentStdio(child);
   const handle = createWorkflowScriptProcessHandle({
     getPid: () => child.pid,
     launchToken,
@@ -53,7 +53,8 @@ export async function launchElectronWorkflowScriptProcess(
       child.on("error", handler);
       return () => child.off("error", handler);
     },
-    getStderr,
+    getStderr: () => stdio.text(),
+    onReady: () => stdio.stop(),
   });
   child.once("spawn", () => {
     void handle.captureLaunchIdentity();
@@ -63,6 +64,7 @@ export async function launchElectronWorkflowScriptProcess(
     options.readyTimeoutMs ?? 10_000,
     options.signal,
   );
+  stdio.stop();
   await handle.captureLaunchIdentity();
   return ready;
 }

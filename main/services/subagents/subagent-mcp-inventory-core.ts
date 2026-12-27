@@ -101,6 +101,7 @@ export interface SubagentMcpInventoryCoreDependencies {
   discoveryDeadlineMs?: number;
   bypassCache?: boolean;
   disabledMcpServerIds?: readonly string[];
+  workspaceId?: string;
 }
 
 function abortReason(signal: AbortSignal): unknown {
@@ -178,6 +179,7 @@ export async function resolveBoundedSubagentMcpInventory(
     const servers = withoutWorkspaceDisabledMcpServers(
       listed.servers,
       dependencies.disabledMcpServerIds,
+      dependencies.workspaceId,
     )
       .filter(
         (server) =>
