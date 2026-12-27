@@ -428,6 +428,12 @@ test("malformed or non-string YAML metadata does not admit a skill or hide valid
     "name: duplicate\nname: duplicate\ndescription: Use when: x",
     "description: { nested: value: extra }",
     "description: [first: second]",
+    "description: - item: value",
+    "description: ? key: value",
+    "description: : value",
+    "description: ] foo: bar",
+    "description: } foo: bar",
+    "description: , foo: bar",
   ];
   for (const [index, metadata] of invalid.entries()) {
     await writeSkill(
@@ -480,6 +486,14 @@ test("unquoted colons in top-level plain scalars are recovered in memory for LF 
       description: 'Explain "strict" mode when: enabled',
       instructions: "Quote instructions.",
     },
+    {
+      directory: "inline-comments",
+      content:
+        "---\nname: inline-comments # note: keep short\ndescription: Use when: writing C# code # internal: note\ndisable-model-invocation: true # see: docs\n---\nComment instructions.\n",
+      description: "Use when: writing C# code",
+      instructions: "Comment instructions.",
+      modelInvocable: false,
+    },
   ];
   for (const fixture of fixtures) {
     await writeSkill(root, fixture.directory, fixture.content);
@@ -492,6 +506,9 @@ test("unquoted colons in top-level plain scalars are recovered in memory for LF 
     assert.ok(skill, fixture.directory);
     assert.equal(skill.description, fixture.description);
     assert.equal(skill.instructions, fixture.instructions);
+    if (fixture.modelInvocable !== undefined) {
+      assert.equal(skill.modelInvocable, fixture.modelInvocable);
+    }
     // Recovery is strictly in-memory: files on disk stay untouched.
     const onDisk = await fs.readFile(path.join(root, fixture.directory, "SKILL.md"), "utf8");
     assert.equal(onDisk, fixture.content);

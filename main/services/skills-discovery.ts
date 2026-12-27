@@ -40,7 +40,7 @@ const YAML_PARSE_OPTIONS = {
   uniqueKeys: true,
 } as const;
 
-const YAML_INDICATOR_START = /^["'|>[{&*!%@`#]/;
+const YAML_INDICATOR_START = /^(?:["'|>[{\]},&*!%@`#]|[-?:](?:[ \t]|$))/;
 const TOP_LEVEL_PLAIN_SCALAR = /^([A-Za-z0-9_][A-Za-z0-9_.-]*)(:[ \t]+)(.+)$/;
 
 /**
@@ -56,11 +56,14 @@ function quoteUnquotedFrontmatterColons(frontmatter: string): string {
     const separator = match[2];
     const rawValue = match[3];
     if (!key || !separator || !rawValue) return line;
-    const value = rawValue.trimEnd();
+    const commentIndex = rawValue.search(/[ \t]+#/);
+    const scalarPart = commentIndex === -1 ? rawValue : rawValue.slice(0, commentIndex);
+    const commentPart = commentIndex === -1 ? "" : rawValue.slice(commentIndex);
+    const value = scalarPart.trimEnd();
     if (!value || YAML_INDICATOR_START.test(value) || !/:(?:[ \t]|$)/.test(value)) {
       return line;
     }
-    return `${key}${separator}${JSON.stringify(value)}`;
+    return `${key}${separator}${JSON.stringify(value)}${commentPart}`;
   });
 }
 
