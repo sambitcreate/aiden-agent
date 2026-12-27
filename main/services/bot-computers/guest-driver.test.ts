@@ -181,9 +181,17 @@ test("the probe passes only with both grants, the pinned version, apps, and a re
 test("Linux check_permissions x11 and atspi booleans map to readiness and veto when either is false", async (t) => {
   const dir = scratch(t);
   const permissions = path.join(dir, "permissions.json");
+  // Full 0.84.1 Linux check_permissions structured payload (`platform-linux/src/tools/check_permissions.rs`).
   writeFileSync(
     permissions,
-    JSON.stringify({ x11: true, atspi: true, xsend_event: true, wayland: false }),
+    JSON.stringify({
+      x11: true,
+      wayland: false,
+      wayland_enabled: false,
+      atspi: true,
+      dbus_session_bus_address: "unix:path=/run/user/1000/bus",
+      xsend_event: true,
+    }),
   );
   const session = await (await host(t, "--permissions-file", permissions)).createSession();
 
@@ -194,7 +202,14 @@ test("Linux check_permissions x11 and atspi booleans map to readiness and veto w
 
   writeFileSync(
     permissions,
-    JSON.stringify({ x11: true, atspi: false, xsend_event: true, wayland: false }),
+    JSON.stringify({
+      x11: true,
+      wayland: false,
+      wayland_enabled: false,
+      atspi: false,
+      dbus_session_bus_address: null,
+      xsend_event: true,
+    }),
   );
   assert.deepEqual(await probeGuestDriver(session), {
     ready: false,
@@ -204,7 +219,14 @@ test("Linux check_permissions x11 and atspi booleans map to readiness and veto w
 
   writeFileSync(
     permissions,
-    JSON.stringify({ x11: false, atspi: true, xsend_event: false, wayland: false }),
+    JSON.stringify({
+      x11: false,
+      wayland: true,
+      wayland_enabled: false,
+      atspi: true,
+      dbus_session_bus_address: "unix:path=/run/user/1000/bus",
+      xsend_event: false,
+    }),
   );
   assert.deepEqual(await guestDriverPermissions(session, { prompt: false }), {
     accessibility: false,
@@ -237,8 +259,8 @@ test("asking for the grants prompts in the guest; checking never does", async (t
 });
 
 test("only a recorded pass for the pinned driver opens the driver lane", () => {
-  assert.equal(guestDriverReady({ version: "0.38.0" }), true);
-  assert.equal(guestDriverReady({ version: "0.36.0" }), false);
+  assert.equal(guestDriverReady({ version: "0.84.1" }), true);
+  assert.equal(guestDriverReady({ version: "0.38.0" }), false);
   assert.equal(guestDriverReady(undefined), false);
 });
 
