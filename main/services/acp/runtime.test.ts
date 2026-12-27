@@ -1509,7 +1509,7 @@ test("an idle agent between turns cannot read the chat's files", async () => {
   await h.runtime.close();
 });
 
-test("disconnecting a bridged tool call clears pendingTools immediately and allows idle eviction", async (t) => {
+test("disconnecting a bridged tool call clears pendingTools, cancels the orphaned turn, and allows idle eviction", async (t) => {
   const h = harness(undefined, undefined, {
     toolTimeoutMs: 60_000,
     idleTimeoutMs: 150,
@@ -1517,29 +1517,32 @@ test("disconnecting a bridged tool call clears pendingTools immediately and allo
   });
   t.after(() => h.runtime.close());
   h.hosts.register(new RecordingHost("chat-1", h.dir));
-  const controller = new AbortController();
   const first = await turn(h, [userMessage("bridge-disconnect:aiden_lookup")], {
     tools: lookupTools,
-    signal: controller.signal,
   });
   assert.equal(first.stopReason, "toolUse");
   await waitForAgentLog(h.env, (entry) => entry.method === "bridgeDisconnected");
+  await waitForAgentLog(h.env, (entry) => entry.method === "cancel");
 
-  const deadline = Date.now() + 2_000;
-  while (Date.now() < deadline) {
-    const session = h.runtime.snapshot().sessions[0];
-    if (session && session.pendingTools === 0) break;
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  const midTurn = h.runtime.snapshot().sessions[0];
-  assert.ok(midTurn, "session is still live while the turn runs");
-  assert.equal(midTurn.busy, true, "disconnect cleared pendingTools before the turn ended");
-  assert.equal(midTurn.pendingTools, 0, "disconnected bridged call is removed from pendingTools");
-
-  controller.abort();
   const idleDeadline = Date.now() + 2_000;
   while (Date.now() < idleDeadline && h.runtime.liveCount > 0) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  assert.equal(h.runtime.liveCount, 0, "idle eviction runs once no pendingTools remain");
+  assert.equal(h.runtime.liveCount, 0, "idle eviction runs once the orphaned turn settles");
+});
+
+test("a chat's next generation proceeds cleanly after a bridged tool call disconnects", async (t) => {
+  const h = harness(undefined, undefined, { toolTimeoutMs: 60_000 });
+  t.after(() => h.runtime.close());
+  h.hosts.register(new RecordingHost("chat-1", h.dir));
+  const messages: Message[] = [userMessage("bridge-disconnect:aiden_lookup")];
+  const first = await turn(h, messages, { tools: lookupTools });
+  assert.equal(first.stopReason, "toolUse");
+  await waitForAgentLog(h.env, (entry) => entry.method === "bridgeDisconnected");
+  await waitForAgentLog(h.env, (entry) => entry.method === "cancel");
+
+  messages.push(first, toolResultFor(first, "late result"), userMessage("echo:recovered"));
+  const second = await turn(h, messages, { tools: lookupTools });
+  assert.equal(second.stopReason, "stop", second.errorMessage);
+  assert.equal(text(second), "recovered");
 });

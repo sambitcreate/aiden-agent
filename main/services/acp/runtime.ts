@@ -1178,9 +1178,15 @@ export class AcpHarnessRuntime {
         signal?.removeEventListener("abort", onAbort);
       };
       const onAbort = () => {
-        if (!binding.pendingTools.delete(invocation.id)) return;
+        const pending = binding.pendingTools.get(invocation.id);
+        if (!pending) return;
+        binding.pendingTools.delete(invocation.id);
         cleanup();
         resolve(toolError("The tool call was cancelled."));
+        // If Pi already received this tool call, end the agent's turn now so
+        // the next generation starts a clean prompt instead of blocking behind
+        // an orphaned turn whose bridged client disconnected.
+        if (pending.announced && binding.turn) this.requestCancel(binding, binding.turn);
       };
       const timer = setTimeout(() => {
         if (!binding.pendingTools.delete(invocation.id)) return;
