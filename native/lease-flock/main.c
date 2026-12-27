@@ -122,7 +122,7 @@ static int check_open(const char *path) {
       errno = 0;
       int needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
       if (needed < 0 || (needed == 0 && errno != 0)) {
-        if (errno == ESRCH || errno == ENOENT) {
+        if (errno == ESRCH || errno == ENOENT || errno == EPERM || errno == EACCES) {
           fetched = 1;
           fd_bytes = 0;
           break;
@@ -151,7 +151,7 @@ static int check_open(const char *path) {
       errno = 0;
       int bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, (int)fd_capacity);
       if (bytes < 0 || (bytes == 0 && errno != 0)) {
-        if (errno == ESRCH || errno == ENOENT) {
+        if (errno == ESRCH || errno == ENOENT || errno == EPERM || errno == EACCES) {
           fetched = 1;
           fd_bytes = 0;
           break;
@@ -178,7 +178,10 @@ static int check_open(const char *path) {
       int info_bytes = proc_pidfdinfo(
           pid, fds[i].proc_fd, PROC_PIDFDVNODEINFO, &vinfo, (int)sizeof(vinfo));
       if (info_bytes <= 0) {
-        if (errno == ESRCH || errno == ENOENT) continue;
+        if (errno == ESRCH || errno == ENOENT || errno == EBADF || errno == ENOTSUP ||
+            errno == EPERM || errno == EACCES) {
+          continue;
+        }
         result = 11;
         goto cleanup;
       }
