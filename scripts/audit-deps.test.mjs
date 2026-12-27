@@ -154,6 +154,72 @@ test("normalizeAuditSourcePath aligns base, head, and generated Android lockfile
     ),
     "android/gradle/libs.versions.toml",
   );
+  assert.equal(
+    normalizeAuditSourcePath(
+      "/github/workspace/package-lock.json",
+      "/home/runner/work/aiden-agent/aiden-agent",
+    ),
+    "package-lock.json",
+  );
+  assert.equal(
+    normalizeAuditSourcePath(
+      "/github/workspace/.osv-base/package-lock.json",
+      "/home/runner/work/aiden-agent/aiden-agent",
+    ),
+    "package-lock.json",
+  );
+});
+
+test("evaluateOsvDelta aligns Docker /github/workspace paths when evaluated from host runner repoRoot", () => {
+  const baseReport = {
+    results: [
+      {
+        source: { path: "/github/workspace/.osv-base/package-lock.json", type: "lockfile" },
+        packages: [
+          {
+            package: { name: "parse5", version: "7.3.0", ecosystem: "npm" },
+            groups: [{ ids: ["GHSA-wp8c-jm64-5g84"], max_severity: "7.5" }],
+            vulnerabilities: [
+              {
+                id: "GHSA-wp8c-jm64-5g84",
+                database_specific: { severity: "HIGH" },
+                summary: "Pre-existing DoS",
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const headReport = {
+    results: [
+      {
+        source: { path: "/github/workspace/package-lock.json", type: "lockfile" },
+        packages: [
+          {
+            package: { name: "parse5", version: "7.3.0", ecosystem: "npm" },
+            groups: [{ ids: ["GHSA-wp8c-jm64-5g84"], max_severity: "7.5" }],
+            vulnerabilities: [
+              {
+                id: "GHSA-wp8c-jm64-5g84",
+                database_specific: { severity: "HIGH" },
+                summary: "Pre-existing DoS",
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const delta = evaluateOsvDelta(headReport, baseReport, {
+    minSeverity: "high",
+    repoRoot: "/home/runner/work/aiden-agent/aiden-agent",
+  });
+  assert.equal(delta.ok, true);
+  assert.equal(delta.blockingCount, 0);
+  assert.equal(delta.preExistingBlockingCount, 1);
 });
 
 test("evaluateOsvDelta ignores pre-existing base advisories and blocks newly introduced high/critical advisories", () => {

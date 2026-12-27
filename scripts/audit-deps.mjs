@@ -206,6 +206,12 @@ export function normalizeAuditSourcePath(sourcePath, repoRoot = "", baseDirName 
       normalized = normalized.slice(normalizedRoot.length);
     }
   }
+  // GitHub Actions Docker actions (such as google/osv-scanner-action) mount the
+  // repository at /github/workspace even though subsequent host steps resolve
+  // repoRoot to /home/runner/work/<repo>/<repo>.
+  if (normalized.startsWith("/github/workspace/")) {
+    normalized = normalized.slice("/github/workspace/".length);
+  }
   normalized = normalized.replace(/^\.\//u, "");
   const normalizedBasePrefix = `${baseDirName.replace(/\\/gu, "/").replace(/^\/+|\/+$/gu, "")}/`;
   if (normalizedBasePrefix !== "/" && normalized.startsWith(normalizedBasePrefix)) {
