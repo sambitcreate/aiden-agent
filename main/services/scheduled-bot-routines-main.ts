@@ -1,11 +1,4 @@
-import * as fs from "node:fs/promises";
-import * as path from "node:path";
 import { app, ipcMain, logger } from "../platform.js";
-import {
-  BOT_ROUTINES_DIR,
-  botDirectoryName,
-  routineDirectoryName,
-} from "./bot-runtime/harness-host.js";
 import { botApplicationService } from "./bot-application-service-main.js";
 import { botRoutineNoUpdateTracker } from "./bot-routine-no-update.js";
 import { createBotRoutineNotesStore } from "./bot-routine-notes.js";
@@ -212,23 +205,7 @@ export const botRoutineService = createBotRoutineService({
       const { botSessionRuntime } = await import("./bot-runtime/bot-session-main.js");
       await (await botSessionRuntime()).destroyRoutine(botId, routineId);
     } catch (error) {
-      // Fallback if runtime is unavailable: remove the isolated routine directory directly.
-      try {
-        const dir = path.join(
-          app.getPath("userData"),
-          "bots",
-          botDirectoryName(botId),
-          BOT_ROUTINES_DIR,
-          routineDirectoryName(routineId),
-        );
-        await fs.rm(dir, { recursive: true, force: true });
-      } catch {
-        logger.warn(
-          "bots",
-          `Bot ${botId} routine ${routineId} harness could not be removed.`,
-          error,
-        );
-      }
+      logger.warn("bots", `Bot ${botId} routine ${routineId} harness could not be removed.`, error);
     }
     try {
       const { settleBotIssuesForRoutine } = await import("./bot-issues/service-main.js");
