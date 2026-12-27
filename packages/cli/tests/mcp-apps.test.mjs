@@ -275,10 +275,12 @@ test("aiden serve keeps /mcp off until an app is connected, then the app runs a 
   // A restarted server opens the same URL, so a configured app keeps working.
   await first.stop();
   const second = await serve(t, env);
-  assert.match(
-    second.output.text,
-    new RegExp(`Aiden MCP server listening at ${url.replace(/[.]/g, "\\.")}`),
-  );
+  // `serve` returns on the Remote line; the MCP line follows once its status is read.
+  const mcpLine = `Aiden MCP server listening at ${url}`;
+  const deadline = Date.now() + 10_000;
+  while (!second.output.text.includes(mcpLine) && Date.now() < deadline)
+    await new Promise((done) => setTimeout(done, 50));
+  assert.ok(second.output.text.includes(mcpLine), second.output.text);
   assert.ok((await toolNames(url, reader.token)).length > 0);
 });
 
