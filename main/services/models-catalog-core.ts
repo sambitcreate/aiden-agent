@@ -530,15 +530,24 @@ export function resolveRuntimeLimits(
   const exactVision = supportsImage(exact?.input);
   const vision = exactVision ?? bundledVision ?? false;
 
+  const exactContextWindow = positiveInteger(exact?.contextWindow);
+  const bundledContext = positiveInteger(bundled?.limit?.context);
+  const bundledInput = positiveInteger(bundled?.limit?.input);
+  const contextWindow =
+    exactContextWindow ??
+    bundledInputContextWindow(bundled?.limit) ??
+    CONSERVATIVE_RUNTIME_LIMITS.contextWindow;
+  const rawMaxTokens =
+    positiveInteger(exact?.maxTokens) ??
+    positiveInteger(bundled?.limit?.output) ??
+    CONSERVATIVE_RUNTIME_LIMITS.maxTokens;
+  const inputCapped =
+    exactContextWindow === undefined &&
+    bundledInput !== undefined &&
+    (bundledContext === undefined || bundledInput < bundledContext);
   const limits: RuntimeModelLimits = {
-    contextWindow:
-      positiveInteger(exact?.contextWindow) ??
-      bundledInputContextWindow(bundled?.limit) ??
-      CONSERVATIVE_RUNTIME_LIMITS.contextWindow,
-    maxTokens:
-      positiveInteger(exact?.maxTokens) ??
-      positiveInteger(bundled?.limit?.output) ??
-      CONSERVATIVE_RUNTIME_LIMITS.maxTokens,
+    contextWindow,
+    maxTokens: inputCapped ? Math.min(rawMaxTokens, contextWindow) : rawMaxTokens,
     reasoning:
       exact?.reasoning ??
       (typeof bundled?.reasoning === "boolean"

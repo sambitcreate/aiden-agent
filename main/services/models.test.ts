@@ -1319,6 +1319,10 @@ test("resolveRuntimeLimits uses min(limit.input, limit.context) for 400k models 
           limit: { context: 128_000, input: 256_000 },
         },
         "input-only": { name: "Input Only", limit: { input: 192_000 } },
+        "input-lt-output": {
+          name: "Input < Output",
+          limit: { context: 400_000, input: 100_000, output: 128_000 },
+        },
       },
     },
   });
@@ -1327,6 +1331,16 @@ test("resolveRuntimeLimits uses min(limit.input, limit.context) for 400k models 
     128_000,
   );
   assert.equal(resolveRuntimeLimits(synthetic, "openai", "input-only").contextWindow, 192_000);
+  const clampedDirect = resolveRuntimeLimits(synthetic, "openai", "input-lt-output");
+  assert.equal(clampedDirect.contextWindow, 100_000);
+  assert.equal(clampedDirect.maxTokens, 100_000);
+  const clampedProvider = resolveProviderRuntimeLimits(
+    synthetic,
+    { id: "openai", kind: "openai", baseUrl: "https://api.openai.com/v1" },
+    "input-lt-output",
+  );
+  assert.equal(clampedProvider.contextWindow, 100_000);
+  assert.equal(clampedProvider.maxTokens, 100_000);
 });
 
 test("resolveProviderRuntimeLimits applies Claude, OpenAI/Codex, and GPT tier working caps", async () => {
