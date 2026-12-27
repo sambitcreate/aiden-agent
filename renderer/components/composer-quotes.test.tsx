@@ -8,6 +8,7 @@ import * as React from "react";
 import { Composer } from "./composer";
 import { FilesPanel } from "./files-panel";
 import { MessageBubble } from "./message-bubble";
+import { SelectionQuoteToolbar } from "./selection-quote-toolbar";
 import { TooltipProvider } from "./ui";
 import { CommandSystemProvider } from "../lib/command-system";
 import { discardComposerDraft, loadComposerDraftQuotes } from "../lib/composer-draft-store";
@@ -237,4 +238,67 @@ test("FilesPanel offers a Preview/Edit toggle for Markdown files and renders for
     assert.equal(document.querySelector('[data-markdown-preview=""]'), null);
     assert.ok(screen.getByRole("textbox", { name: "Edit docs/ARCHITECTURE.md" }));
   });
+});
+
+test("SelectionQuoteToolbar evaluates an already-settled selection on mount (lazy-load first selection)", async () => {
+  const container = document.createElement("div");
+  const row = document.createElement("div");
+  row.setAttribute("data-quote-role", "assistant");
+  const textNode = document.createTextNode("Already selected before mount");
+  row.appendChild(textNode);
+  container.appendChild(row);
+  document.body.appendChild(container);
+
+  const originalGetSelection = window.getSelection;
+  const quoted: Array<{ text: string }> = [];
+  const fakeSelection = {
+    isCollapsed: false,
+    rangeCount: 1,
+    anchorNode: textNode,
+    anchorOffset: 0,
+    focusNode: textNode,
+    focusOffset: textNode.data.length,
+    toString: () => textNode.data,
+    removeAllRanges: () => {},
+    getRangeAt: () => ({
+      startContainer: textNode,
+      endContainer: textNode,
+      commonAncestorContainer: textNode,
+      getBoundingClientRect: () => ({
+        top: 200,
+        bottom: 220,
+        left: 100,
+        right: 300,
+        width: 200,
+        height: 20,
+      }),
+      getClientRects: () => [
+        { top: 200, bottom: 220, left: 100, right: 300, width: 200, height: 20 },
+      ],
+    }),
+  } as unknown as Selection;
+
+  window.getSelection = () => fakeSelection;
+  try {
+    const containerRef = { current: container };
+    render(
+      <SelectionQuoteToolbar
+        containerRef={containerRef}
+        resolveSource={() => ({ kind: "message", role: "assistant" })}
+        onQuote={(q) => quoted.push(q)}
+      />,
+    );
+
+    const quoteBtn = await waitFor(() => {
+      const btn = document.querySelector<HTMLButtonElement>("[data-selection-quote-button]");
+      assert.ok(btn, "toolbar should appear for pre-existing selection on mount");
+      return btn;
+    });
+    fireEvent.click(quoteBtn);
+    assert.equal(quoted.length, 1);
+    assert.equal(quoted[0]?.text, "Already selected before mount");
+  } finally {
+    window.getSelection = originalGetSelection;
+    container.remove();
+  }
 });

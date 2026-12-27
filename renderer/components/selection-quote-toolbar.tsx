@@ -147,6 +147,8 @@ export function SelectionQuoteToolbar({
     document.addEventListener("scroll", onScrollOrResize, true);
     window.addEventListener("resize", onScrollOrResize);
     document.addEventListener("keydown", onKeyDown);
+    // Evaluate any selection that already settled before this toolbar mounted (e.g. via React.lazy).
+    scheduleEvaluate();
 
     return () => {
       cancelScheduled();
