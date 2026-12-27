@@ -61,7 +61,8 @@ export async function guestDriverPermissions(
       { signal: options.signal, timeoutMs: PROBE_TIMEOUT_MS },
     ),
   );
-  // Linux cua-driver 0.38.0 reports X11 + AT-SPI readiness (`{ x11, atspi, xsend_event, wayland }`)
+  // Linux cua-driver 0.84.1 reports X11 + AT-SPI readiness
+  // (`{ x11, wayland, wayland_enabled, atspi, dbus_session_bus_address, xsend_event }`)
   // instead of macOS TCC grants (`accessibility` / `screen_recording`).
   if (typeof report?.x11 === "boolean" || typeof report?.atspi === "boolean") {
     const x11Ready = report.x11 === true;
