@@ -6,84 +6,48 @@
  */
 
 import {
+  WEB_SEARCH_CORE_MAX_REQUEST_BYTES,
+  WEB_SEARCH_CORE_MAX_RESPONSE_BYTES,
   WEB_SEARCH_RESULTS_MAX_COUNT,
   boundWebSearchText,
-  createWebSearchCoreError,
-  decodeWebSearchBody,
+  buildWebSearchCorePostRequest,
   isRecord,
-  isValidWebSearchResultCount,
   mapWebSearchCoreHttpError,
   mapWebSearchCoreTransportError,
-  parseWebSearchMediaType,
-  requireWebSearchCoreApiKey,
-  requireWebSearchCoreQuery,
-  requireWebSearchCoreResultCount,
+  parseWebSearchCoreJsonResponse,
+  requireWebSearchCoreApiKeyCredential,
   validateWebSearchResultUrl,
-  webSearchBodyByteLength,
+  type WebSearchCoreApiKeyCredential,
   type WebSearchCoreErrorCategory,
   type WebSearchCoreErrorContract,
+  type WebSearchCoreEvidence,
+  type WebSearchCoreParseOutcome,
+  type WebSearchCoreRequestContract,
+  type WebSearchCoreResponseContract,
+  type WebSearchCoreResult,
 } from "./web-search-adapter-kit.js";
 
 export const PERPLEXITY_ORIGIN = "https://api.perplexity.ai";
 export const PERPLEXITY_ENDPOINT = `${PERPLEXITY_ORIGIN}/chat/completions`;
 export const PERPLEXITY_MODEL = "sonar";
-export const MAX_PERPLEXITY_REQUEST_BYTES = 32 * 1024;
-export const MAX_PERPLEXITY_RESPONSE_BYTES = 256 * 1024;
+export const MAX_PERPLEXITY_REQUEST_BYTES = WEB_SEARCH_CORE_MAX_REQUEST_BYTES;
+export const MAX_PERPLEXITY_RESPONSE_BYTES = WEB_SEARCH_CORE_MAX_RESPONSE_BYTES;
 export const MAX_PERPLEXITY_RESULT_TITLE_BYTES = 512;
 export const MAX_PERPLEXITY_RESULT_URL_BYTES = 2_048;
 export const MAX_PERPLEXITY_RESULT_TEXT_BYTES = 4_096;
 
 const PERPLEXITY_LABEL = "Perplexity";
 
-export interface PerplexityRequestContract {
-  url: typeof PERPLEXITY_ENDPOINT;
-  init: {
-    method: "POST";
-    redirect: "error";
-    credentials: "omit";
-    cache: "no-store";
-    referrerPolicy: "no-referrer";
-    headers: Readonly<Record<string, string>>;
-    body: string;
-  };
-}
-
-export interface PerplexityApiKeyCredential {
-  readonly mode: "api-key";
-  readonly apiKey: string;
-}
-
+export type PerplexityRequestContract = WebSearchCoreRequestContract<typeof PERPLEXITY_ENDPOINT>;
+export type PerplexityApiKeyCredential = WebSearchCoreApiKeyCredential;
 export type PerplexityErrorCategory = WebSearchCoreErrorCategory;
-
 export type PerplexityErrorContract = WebSearchCoreErrorContract<"perplexity">;
-
-export interface PerplexityResult {
-  title: string;
-  url: string;
-  text: string;
-}
-
-export interface PerplexityEvidence {
-  providerId: "perplexity";
-  trust: "untrusted-web-evidence";
-  results: PerplexityResult[];
-}
-
-export type PerplexityParseOutcome =
-  | { ok: true; value: PerplexityEvidence }
-  | { ok: false; error: PerplexityErrorContract };
-
-export interface PerplexityResponseContract {
-  status: number;
-  body: string | Uint8Array;
-  contentType?: string;
-}
+export type PerplexityResult = WebSearchCoreResult;
+export type PerplexityEvidence = WebSearchCoreEvidence<"perplexity">;
+export type PerplexityParseOutcome = WebSearchCoreParseOutcome<"perplexity">;
+export type PerplexityResponseContract = WebSearchCoreResponseContract;
 
 type JsonRecord = Record<string, unknown>;
-
-function closedError(category: PerplexityErrorCategory): PerplexityErrorContract {
-  return createWebSearchCoreError("perplexity", PERPLEXITY_LABEL, category);
-}
 
 /** Build the fixed-origin Perplexity Sonar chat-completions request. */
 export function buildPerplexityRequest(
@@ -91,41 +55,30 @@ export function buildPerplexityRequest(
   numResultsValue: number | undefined,
   apiKeyValue: string | PerplexityApiKeyCredential,
 ): PerplexityRequestContract {
-  const query = requireWebSearchCoreQuery(queryValue, "perplexity", PERPLEXITY_LABEL);
   // Validate the requested projection bound even though Sonar's chat
   // completions route does not expose a result-count field.
-  requireWebSearchCoreResultCount(numResultsValue, "perplexity", PERPLEXITY_LABEL);
-  const rawApiKey =
-    typeof apiKeyValue === "string"
-      ? apiKeyValue
-      : apiKeyValue?.mode === "api-key"
-        ? apiKeyValue.apiKey
-        : undefined;
-  const apiKey = requireWebSearchCoreApiKey(rawApiKey, "perplexity", PERPLEXITY_LABEL);
-  const body = JSON.stringify({
-    model: PERPLEXITY_MODEL,
-    messages: [{ role: "user", content: query }],
-    max_tokens: 1_024,
-    return_related_questions: false,
-  });
-  if (webSearchBodyByteLength(body) > MAX_PERPLEXITY_REQUEST_BYTES) {
-    throw new Error(closedError("invalid_request").message);
-  }
-  return Object.freeze({
+  return buildWebSearchCorePostRequest({
+    providerId: "perplexity",
+    providerLabel: PERPLEXITY_LABEL,
     url: PERPLEXITY_ENDPOINT,
-    init: Object.freeze({
-      method: "POST",
-      redirect: "error",
-      credentials: "omit",
-      cache: "no-store",
-      referrerPolicy: "no-referrer",
-      headers: Object.freeze({
-        Accept: "application/json",
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      }),
-      body,
+    query: queryValue,
+    numResults: numResultsValue,
+    buildHeaders: () => ({
+      Accept: "application/json",
+      Authorization: `Bearer ${requireWebSearchCoreApiKeyCredential(
+        apiKeyValue,
+        "perplexity",
+        PERPLEXITY_LABEL,
+      )}`,
+      "Content-Type": "application/json",
     }),
+    buildBody: (query) =>
+      JSON.stringify({
+        model: PERPLEXITY_MODEL,
+        messages: [{ role: "user", content: query }],
+        max_tokens: 1_024,
+        return_related_questions: false,
+      }),
   });
 }
 
@@ -201,37 +154,11 @@ export function parsePerplexityResponse(
   response: PerplexityResponseContract,
   maximumResults = WEB_SEARCH_RESULTS_MAX_COUNT,
 ): PerplexityParseOutcome {
-  if (!isValidWebSearchResultCount(maximumResults)) {
-    return { ok: false, error: closedError("invalid_request") };
-  }
-  if (
-    typeof response?.status !== "number" ||
-    !Number.isSafeInteger(response.status) ||
-    response.status < 200 ||
-    response.status >= 300
-  ) {
-    return { ok: false, error: perplexityHttpError(response?.status) };
-  }
-  const mediaType = parseWebSearchMediaType(response.contentType);
-  if (mediaType !== undefined && mediaType !== "application/json") {
-    return { ok: false, error: closedError("invalid_response") };
-  }
-  const body = decodeWebSearchBody(response?.body, MAX_PERPLEXITY_RESPONSE_BYTES);
-  if (body === undefined) return { ok: false, error: closedError("invalid_response") };
-  let payload: unknown;
-  try {
-    payload = JSON.parse(body) as unknown;
-  } catch {
-    return { ok: false, error: closedError("invalid_response") };
-  }
-  const results = parsePayload(payload, maximumResults);
-  if (!results) return { ok: false, error: closedError("invalid_response") };
-  return {
-    ok: true,
-    value: {
-      providerId: "perplexity",
-      trust: "untrusted-web-evidence",
-      results,
-    },
-  };
+  return parseWebSearchCoreJsonResponse({
+    providerId: "perplexity",
+    providerLabel: PERPLEXITY_LABEL,
+    response,
+    maximumResults,
+    parsePayload,
+  });
 }
