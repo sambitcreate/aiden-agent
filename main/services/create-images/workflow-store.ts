@@ -54,6 +54,7 @@ export class ImageWorkflowLoadError extends Error {
 }
 
 const JSON_FILE = { mode: 0o600, mkdirMode: 0o700 } as const;
+const INDEX_FILE = { mode: 0o600, mkdirMode: 0o700, fsync: false } as const;
 
 function summary(doc: WorkflowDocV1): WorkflowSummary {
   return { id: doc.id, title: doc.title, revision: doc.revision, updatedAt: doc.updatedAt };
@@ -469,7 +470,7 @@ export class ImageWorkflowStore {
   private writeIndex(): Promise<void> {
     // A failed cache write is reported, never thrown: the index is rebuilt from the documents.
     const write = this.indexWrites
-      .then(() => this.writeJson(this.indexFile(), this.list(), JSON_FILE))
+      .then(() => this.writeJson(this.indexFile(), this.list(), INDEX_FILE))
       .catch((error: unknown) =>
         this.reportIssue("Could not write the image workflow index.", error),
       );

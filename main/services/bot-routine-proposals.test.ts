@@ -1562,3 +1562,44 @@ test("accepting a proposed URL watch whose hostname resolves to 127.0.0.1 record
   );
   assert.equal(hits.length, 0);
 });
+
+test("withdrawing a pending routine frees its slot without counting as a person decline", async () => {
+  const { proposals, routines, appended } = harness();
+  const conversation: BotToolCall = {
+    ...call([]),
+    appendEntry: async (kind, data) =>
+      void appended.push({ botId: "bot-a", kind, data: data as Record<string, unknown> }),
+  };
+  const tool = routinesCandidate("bot-a", {
+    list: (botId) => routines.list(botId),
+    pause: (botId, id) => routines.pause(botId, id),
+    propose: async (botId, input, append) => {
+      const outcome = await proposals.propose(botId, input, append);
+      return outcome.ok ? { ok: true, proposalId: outcome.proposal.proposalId } : outcome;
+    },
+    withdraw: (botId, proposalId, append, entries) =>
+      proposals.withdraw(botId, proposalId, append, entries),
+    pending: (botId) => proposals.pending(botId),
+  }).bind!(conversation);
+
+  const first = json(await tool.execute("w1", { action: "propose", ...dailyPlan }));
+  assert.equal(first.ok, true);
+  assert.equal((await proposals.pending("bot-a")).length, 1);
+
+  const withdrawn = json(
+    await tool.execute("w2", { action: "withdraw", proposalId: first.proposalId }),
+  );
+  assert.equal(withdrawn.ok, true);
+  assert.equal((await proposals.pending("bot-a")).length, 0);
+
+  // Withdrawing a second time returns not_pending.
+  const again = json(
+    await tool.execute("w3", { action: "withdraw", proposalId: first.proposalId }),
+  );
+  assert.equal(again.ok, false);
+  assert.equal(again.code, "not_pending");
+
+  // Re-proposing the same routine name succeeds (host withdrawal never triggers decline backoff).
+  const retry = json(await tool.execute("w4", { action: "propose", ...dailyPlan }));
+  assert.equal(retry.ok, true);
+});

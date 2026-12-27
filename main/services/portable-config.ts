@@ -14,6 +14,16 @@ import {
   invalidateChangedBotSettingsAuthority,
 } from "./bot-runtime-inventory-publication.js";
 
+const portableWriteObservers = new Set<() => void>();
+
+/** Observe app-authored publishes to `~/.aiden/config.json` (e.g. to suppress fs.watch self-echoes). */
+export function registerPortableWriteObserver(listener: () => void): () => void {
+  portableWriteObservers.add(listener);
+  return () => {
+    portableWriteObservers.delete(listener);
+  };
+}
+
 export const configStores = createPortableConfigStores(() => aidenConfigDir(), undefined, {
   beforePortableExternalCacheCommit: (previous, next) => {
     resetLegacyPiCredentialMigration();
@@ -29,6 +39,7 @@ export const configStores = createPortableConfigStores(() => aidenConfigDir(), u
   afterPortableWritePublish: (previous, next) => {
     resetLegacyPiCredentialMigration();
     invalidateChangedBotPortableAuthority(previous, next, invalidateBotRuntimeInventoryAuthority);
+    for (const listener of portableWriteObservers) listener();
   },
   beforeSettingsExternalCacheCommit: (previous, next) =>
     invalidateChangedBotSettingsAuthority(previous, next, invalidateBotRuntimeInventoryAuthority),

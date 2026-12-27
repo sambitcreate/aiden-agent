@@ -593,10 +593,17 @@ test("a labelled routine turn and a silent reply are recorded as notices", async
     assert.deepEqual(outcome, { kind: "completed", text: "[SILENT]" });
     assert.ok((await entryKinds(service, "bot:a")).includes("aiden.routine-input"));
     await service.markSilent("bot:a", sent.submissionId);
-    assert.deepEqual(await notices(service, "bot:a"), [
-      { notice: "routine", label: "Inbox check", requestId: "routine:t1:1" },
-      { notice: "silent", submissionId: sent.submissionId },
-    ]);
+    const recordedNotices = (await notices(service, "bot:a")) as Array<Record<string, unknown>>;
+    assert.equal(recordedNotices.length, 2);
+    assert.deepEqual(recordedNotices[0], {
+      notice: "routine",
+      label: "Inbox check",
+      requestId: "routine:t1:1",
+    });
+    assert.equal(recordedNotices[1]?.notice, "silent");
+    assert.equal(recordedNotices[1]?.submissionId, sent.submissionId);
+    assert.equal(typeof recordedNotices[1]?.entryId, "string");
+    assert.ok((recordedNotices[1]?.entryId as string).length > 0);
   } finally {
     await service.shutdown();
   }
@@ -3054,6 +3061,28 @@ test("initialize isolates per-bot state publication errors and still publishes r
       ),
       "state publication error was reported through onReport",
     );
+  } finally {
+    await service.shutdown();
+  }
+});
+
+test("consumeRoutineNoUpdate atomically consumes persisted markers once so retries with the same requestId are not silenced", async () => {
+  const profile = await tempProfile();
+  const service = await serviceFor(profile, createFauxModels(), {
+    knownBotIds: async () => new Set(["bot:quiet"]),
+  });
+  try {
+    await service.initialize();
+    const requestId = "bot-routine:task-1:1700000000000";
+    assert.equal(await service.consumeRoutineNoUpdate("bot:quiet", requestId), false);
+    await service.appendEntry("bot:quiet", "aiden.routine-no-update", { requestId });
+    assert.equal(await service.consumeRoutineNoUpdate("bot:quiet", requestId), true);
+    // Second consumption (e.g. retry after restart with the same requestId) must return false.
+    assert.equal(await service.consumeRoutineNoUpdate("bot:quiet", requestId), false);
+    // A fresh marker on a later attempt can be consumed once again.
+    await service.appendEntry("bot:quiet", "aiden.routine-no-update", { requestId });
+    assert.equal(await service.consumeRoutineNoUpdate("bot:quiet", requestId), true);
+    assert.equal(await service.consumeRoutineNoUpdate("bot:quiet", requestId), false);
   } finally {
     await service.shutdown();
   }

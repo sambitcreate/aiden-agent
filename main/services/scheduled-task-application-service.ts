@@ -92,7 +92,11 @@ export interface ScheduledTaskApplicationDependencies {
   ): Promise<AppSettings & ScheduledNotificationAppSettings>;
   getWorkspace(id: string): Promise<Workspace | undefined>;
   listMcpServers(): Promise<McpServer[]>;
-  validateMcpSelection(configured: readonly McpServer[], selected: readonly string[]): void;
+  validateMcpSelection(
+    configured: readonly McpServer[],
+    selected: readonly string[],
+    workspaceId?: string,
+  ): void;
   listScripts(input: { workspaceRoot?: string }): Promise<string[]>;
   nextRuns(cron: string, timezone: string, count: number): number[];
   systemTimezone(): string;
@@ -125,6 +129,7 @@ function settingsValue(
     defaultMcpEnabled: input.scheduledDefaultMcpEnabled === true,
     defaultNotify: input.scheduledDefaultNotify !== false,
     keepAwakeWhileWorking: input.keepAwakeWhileWorking !== false,
+    ...(input.keepAwakeForBotRoutines === true ? { keepAwakeForBotRoutines: true } : {}),
     defaultTimezone: dependencies.validateTimezone(
       input.scheduledDefaultTimezone ?? dependencies.systemTimezone(),
     ),
@@ -255,9 +260,11 @@ export function createScheduledTaskApplicationService(
     });
     await validateInput(input, scriptName);
     if (effectiveTrigger?.kind === "mcp_event") {
-      dependencies.validateMcpSelection(await dependencies.listMcpServers(), [
-        effectiveTrigger.serverId,
-      ]);
+      dependencies.validateMcpSelection(
+        await dependencies.listMcpServers(),
+        [effectiveTrigger.serverId],
+        input.workspaceId,
+      );
     }
     if (scriptName !== undefined) {
       const selected = input.scriptSelection
@@ -363,7 +370,11 @@ export function createScheduledTaskApplicationService(
       dependencies.validateMcpSelection(configured, mcpServerIds);
       const selectedIds = new Set(mcpServerIds);
       const servers = configured.filter(
-        (server) => selectedIds.has(server.id) && server.enabled && mcpServerOffersTools(server),
+        (server) =>
+          selectedIds.has(server.id) &&
+          server.enabled &&
+          mcpServerOffersTools(server) &&
+          !server.allowedWorkspaceIds?.length,
       );
       if (input.mcpServerBindings) {
         assertScheduledMcpServerBindings(servers, input.mcpServerBindings);

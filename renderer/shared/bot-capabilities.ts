@@ -64,6 +64,13 @@ export interface BotModelSelection {
  */
 export const BOT_WEB_SEARCH_CAPABILITY_LABEL = "Web search";
 
+/**
+ * The Schedules capability's label. Catalog options carry opaque HMAC-minted
+ * ids (`bc_other_...`), so UI and settings-change ports resolve Schedules by
+ * this shared label; main names it with the same constant.
+ */
+export const BOT_SCHEDULES_CAPABILITY_LABEL = "Schedules";
+
 export interface BotCapabilityOption {
   /** Opaque, main-minted grant id. It is not a provider/server/skill id. */
   id: string;
