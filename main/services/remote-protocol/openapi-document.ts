@@ -18,7 +18,9 @@ export function buildAidenRemoteOpenApiDocument(): Record<string, unknown> {
       schemas: AIDEN_REMOTE_OPENAPI_SCHEMAS,
     },
   };
-  return JSON.parse(JSON.stringify(raw)) as Record<string, unknown>;
+  return JSON.parse(
+    JSON.stringify(raw, (key, value: unknown) => (key.startsWith("~") ? undefined : value)),
+  ) as Record<string, unknown>;
 }
 
 /** Deterministic 2-space JSON serialization matching `protocol/aiden-remote/v1/openapi.json`. */

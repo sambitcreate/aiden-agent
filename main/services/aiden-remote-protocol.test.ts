@@ -7734,6 +7734,11 @@ test("OpenAPI generator emits protocol/aiden-remote/v1/openapi.json deterministi
   );
   const generated = serializeAidenRemoteOpenApiDocument();
   assert.equal(generated, checkedIn, "openapi.json must match generated TypeBox contract");
+  assert.equal(
+    /"~[^"]+"\s*:/.test(generated),
+    false,
+    "generated OpenAPI document must not leak TypeBox internal ~* metadata keys",
+  );
 
   const doc = buildAidenRemoteOpenApiDocument() as {
     openapi: string;

@@ -14735,8 +14735,7 @@
           },
           "chatActivity": {
             "$ref": "#/components/schemas/BotChatActivity",
-            "description": "Contract revision 30, only for devices holding bot:activity.",
-            "~optional": true
+            "description": "Contract revision 30, only for devices holding bot:activity."
           },
           "sessionState": {
             "description": "Present when the host advertises bot-durable-session-v1. Contract revision 37: paused reaches only devices holding bot:handoffs; every other device sees a paused Bot as unavailable.",
@@ -14768,8 +14767,7 @@
           },
           "botMessaging": {
             "$ref": "#/components/schemas/BotMessaging",
-            "description": "Revision 54, only for devices holding bot:messaging. Absent switches default on.",
-            "~optional": true
+            "description": "Revision 54, only for devices holding bot:messaging. Absent switches default on."
           }
         },
         "additionalProperties": false,
@@ -14829,8 +14827,7 @@
           },
           "access": {
             "$ref": "#/components/schemas/BotAccessUpdateRequest",
-            "description": "Optional.",
-            "~optional": true
+            "description": "Optional."
           }
         },
         "additionalProperties": false,
@@ -14864,8 +14861,7 @@
           },
           "chatActivity": {
             "$ref": "#/components/schemas/BotChatActivity",
-            "description": "Contract revision 30, only on hosts announcing bot-activity-v1. Absent keeps the saved choice.",
-            "~optional": true
+            "description": "Contract revision 30, only on hosts announcing bot-activity-v1. Absent keeps the saved choice."
           },
           "botMessaging": {
             "$ref": "#/components/schemas/BotMessagingPatch"
@@ -16483,8 +16479,7 @@
           },
           "skill": {
             "$ref": "#/components/schemas/SkillInvocation",
-            "description": "Optional explicit skill invocation lease from GET /chats/{chatId}/skills. The Mac resolves, expands, and binds it to the appended user message exactly like a desktop slash selection; requires the negotiated skills:invoke grant.",
-            "~optional": true
+            "description": "Optional explicit skill invocation lease from GET /chats/{chatId}/skills. The Mac resolves, expands, and binds it to the appended user message exactly like a desktop slash selection; requires the negotiated skills:invoke grant."
           }
         },
         "additionalProperties": false,
@@ -20613,8 +20608,7 @@
           },
           "scope": {
             "$ref": "#/components/schemas/ToolApprovalScope",
-            "description": "Optional and valid only with decision allow; must be offered by the approval.",
-            "~optional": true
+            "description": "Optional and valid only with decision allow; must be offered by the approval."
           }
         },
         "additionalProperties": false,
