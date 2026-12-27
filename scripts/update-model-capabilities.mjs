@@ -171,18 +171,39 @@ export function preserveCuratedModels(
   }
   let merged = upstreamSnapshot;
   for (const [providerId, modelIds] of Object.entries(curatedModelIds)) {
-    const priorModels = priorSnapshot[providerId]?.models;
+    const priorProvider = priorSnapshot[providerId];
+    const priorModels = priorProvider?.models;
+    if (!priorModels || typeof priorModels !== "object" || Array.isArray(priorModels)) continue;
     const upstreamProvider = merged[providerId];
-    if (!priorModels || !upstreamProvider?.models) continue;
+    const upstreamModels =
+      upstreamProvider &&
+      typeof upstreamProvider.models === "object" &&
+      upstreamProvider.models !== null &&
+      !Array.isArray(upstreamProvider.models)
+        ? upstreamProvider.models
+        : null;
     for (const modelId of modelIds) {
       if (
-        Object.prototype.hasOwnProperty.call(upstreamProvider.models, modelId) ||
+        (upstreamModels && Object.prototype.hasOwnProperty.call(upstreamModels, modelId)) ||
         !Object.prototype.hasOwnProperty.call(priorModels, modelId)
       ) {
         continue;
       }
       if (merged === upstreamSnapshot) {
         merged = structuredClone(upstreamSnapshot);
+      }
+      if (
+        !merged[providerId] ||
+        typeof merged[providerId] !== "object" ||
+        Array.isArray(merged[providerId])
+      ) {
+        merged[providerId] = { ...structuredClone(priorProvider), models: {} };
+      } else if (
+        !merged[providerId].models ||
+        typeof merged[providerId].models !== "object" ||
+        Array.isArray(merged[providerId].models)
+      ) {
+        merged[providerId].models = {};
       }
       merged[providerId].models[modelId] = structuredClone(priorModels[modelId]);
     }

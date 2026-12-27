@@ -336,7 +336,9 @@ test("refreshing against an upstream fixture without gpt-6.2-sol or gpt-6.2-astr
     assert.equal(written.azure.models["gpt-6.2-sol"]?.limit?.context, 1_050_000);
     assert.equal(written.azure.models["gpt-6.2-astra"]?.limit?.context, 1_050_000);
 
-    // When upstream explicitly publishes gpt-6.2-sol, upstream takes precedence.
+    // When upstream explicitly publishes gpt-6.2-sol, upstream takes precedence;
+    // when upstream omits an entire provider (azure), curated entries are still preserved
+    // without carrying over non-curated models.
     const upstreamWithSol = {
       openai: {
         models: {
@@ -355,6 +357,9 @@ test("refreshing against an upstream fixture without gpt-6.2-sol or gpt-6.2-astr
     assert.equal(updated.openai.models["gpt-6.2-sol"]?.name, "GPT-6.2 Sol Upstream");
     assert.equal(updated.openai.models["gpt-6.2-sol"]?.limit?.context, 2_000_000);
     assert.equal(updated.openai.models["gpt-6.2-astra"]?.limit?.context, 1_050_000);
+    assert.equal(updated.azure?.models?.["gpt-6.2-sol"]?.limit?.context, 1_050_000);
+    assert.equal(updated.azure?.models?.["gpt-6.2-astra"]?.limit?.context, 1_050_000);
+    assert.equal(updated.azure?.models?.["gpt-5"], undefined);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
