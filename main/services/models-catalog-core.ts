@@ -410,7 +410,10 @@ export function resolveRuntimeLimits(
           : undefined;
   const exactVision = supportsImage(exact?.input);
   const vision = exactVision ?? bundledVision ?? false;
-  const exactPdf = supportsPdf(exact?.input);
+  // Provider-discovered and Pi-exact `input` arrays only represent `"text"` and
+  // `"image"` (never a dedicated PDF-negative override), so only a positive
+  // `"pdf"` entry overrides the bundled catalog's PDF capability.
+  const exactPdf = supportsPdf(exact?.input) === true ? true : undefined;
   const bundledPdf = bundled === null ? undefined : supportsPdf(bundledInputs);
   const pdf = exactPdf ?? bundledPdf ?? false;
   const input: Array<"text" | "image" | "pdf"> = ["text"];

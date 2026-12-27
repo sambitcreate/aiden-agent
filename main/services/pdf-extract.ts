@@ -162,6 +162,23 @@ export async function extractPdfTextIsolated(
 }
 
 /**
+ * Pre-warm the PDF extraction cache via the isolated worker thread for any
+ * base64 PDFs that will be projected to text synchronously.
+ */
+export async function warmPdfTextCacheFromBase64(
+  base64Payloads: Iterable<string>,
+  maxChars = DEFAULT_MAX_PDF_TEXT_CHARS,
+): Promise<void> {
+  const unique = new Set<string>();
+  for (const data of base64Payloads) {
+    if (data) unique.add(data);
+  }
+  await Promise.all(
+    [...unique].map((data) => extractPdfTextIsolated(Buffer.from(data, "base64"), { maxChars })),
+  );
+}
+
+/**
  * Synchronous cached helper for prompt projection (`generation-messages.ts` and
  * `generation-context.ts`). Reuses cached results populated by isolated extraction.
  */

@@ -107,6 +107,10 @@ export function runtimeSupportsPdf(
   catalogInput?: readonly string[],
 ): boolean {
   if (!NATIVE_PDF_APIS.has(model.api)) return false;
+  // Native PDFs travel through Pi's message pipeline as image blocks until
+  // provider payload rewriting; Pi replaces all user image blocks when the
+  // model lacks `"image"`, so non-vision models must use text extraction.
+  if (!model.input.includes("image")) return false;
   return (
     (model.input as readonly string[]).includes("pdf") || Boolean(catalogInput?.includes("pdf"))
   );

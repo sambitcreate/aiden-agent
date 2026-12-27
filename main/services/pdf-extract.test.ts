@@ -13,7 +13,7 @@ import {
   isPdfMagicBytes,
   DEFAULT_MAX_PDF_TEXT_CHARS,
 } from "./pdf-extract-core.js";
-import { extractPdfTextIsolated } from "./pdf-extract.js";
+import { extractPdfTextIsolated, warmPdfTextCacheFromBase64 } from "./pdf-extract.js";
 import { MAX_PDF_BYTES, readPickedAttachments } from "./attachments.js";
 import {
   attachmentInlineBytes,
@@ -32,8 +32,14 @@ import {
 } from "./chat-attachment-request-handler.js";
 import { resolveProviderRuntimeLimits, resolveRuntimeLimits } from "./models-catalog-core.js";
 import { runtimeSupportsPdf } from "./generation-runtime.js";
-import { chatMessageToPiMessage, toPiMessages } from "./generation-messages.js";
+import {
+  chatMessageToPiMessage,
+  draftAttachmentsForProjection,
+  draftUserPiMessage,
+  toPiMessages,
+} from "./generation-messages.js";
 import { projectMessagesForModel } from "./generation-context.js";
+import { measureInlineMedia, trimScreenshots } from "./screenshot-trimming.js";
 import { transformNativePdfPayload } from "./pi-provider-compatibility.js";
 import { buildCodingTools, buildSubagentCodingTools } from "./coding-tools.js";
 import { inlineDocumentSource } from "../../renderer/components/message-attachments.js";
@@ -595,4 +601,138 @@ test("workspace read_file extracts bounded page-delimited text from PDFs for par
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test("bundled PDF capability survives vision-only provider metadata and non-vision PDF models fall back to text", () => {
+  const catalog = {
+    google: {
+      models: {
+        "gemini-2.5-pro": {
+          modalities: { input: ["text", "image", "pdf"] },
+          limit: { context: 1_048_576, output: 65_536 },
+          reasoning: true,
+        },
+      },
+    },
+  };
+  const limitsWithProviderVision = resolveProviderRuntimeLimits(
+    catalog,
+    {
+      id: "google",
+      kind: "openai",
+      baseUrl: "https://generativelanguage.googleapis.com",
+      modelMetadata: { "gemini-2.5-pro": { source: "provider", vision: true } },
+    },
+    "gemini-2.5-pro",
+    { input: ["text", "image"] },
+  );
+  assert.deepEqual(limitsWithProviderVision.input, ["text", "image", "pdf"]);
+
+  const nonVisionVertexModel = {
+    id: "deepseek-v3.1-maas",
+    provider: "google-vertex",
+    api: "google-vertex",
+    input: ["text"] as Array<"text" | "image">,
+  } as unknown as Model<Api>;
+  assert.equal(runtimeSupportsPdf(nonVisionVertexModel, ["text", "pdf"]), false);
+
+  const visionVertexModel = {
+    id: "gemini-2.5-pro",
+    provider: "google-vertex",
+    api: "google-vertex",
+    input: ["text", "image"] as Array<"text" | "image">,
+  } as unknown as Model<Api>;
+  assert.equal(runtimeSupportsPdf(visionVertexModel, ["text", "image", "pdf"]), true);
+});
+
+test("screenshot trimming preserves native PDF parts while trimming older screenshots", () => {
+  const pdfPart = { type: "image", mimeType: "application/pdf", data: "JVBERi0xLjQ=" };
+  const imgA = { type: "image", mimeType: "image/png", data: "a".repeat(200) };
+  const imgB = { type: "image", mimeType: "image/png", data: "b".repeat(200) };
+  const messages = [{ role: "user", content: [pdfPart, imgA, imgB], timestamp: 1 }];
+  const measured = measureInlineMedia(messages);
+  assert.equal(measured.imageCount, 2);
+
+  const trimmed = trimScreenshots(messages, undefined, {
+    maxImages: 1,
+    maxBytes: 1024,
+    keepImages: 1,
+    keepBytes: 1024,
+  });
+  const content = trimmed[0]!.content;
+  assert.deepEqual(content[0], pdfPart);
+  assert.equal(content[1]?.type, "text");
+  assert.deepEqual(content[2], imgB);
+});
+
+test("context pressure draft projection charges bounded fallback text for staged PDFs on non-PDF models", async () => {
+  const nonPdfDraft = draftAttachmentsForProjection(
+    [
+      {
+        id: "doc-1",
+        name: "report.pdf",
+        kind: "document",
+        mimeType: "application/pdf",
+        textLength: 24_000,
+      },
+    ],
+    false,
+  );
+  assert.equal(nonPdfDraft.extraTextChars, 23_999);
+  assert.equal(nonPdfDraft.attachments?.[0]?.kind, "text");
+
+  const nonPdfWithoutLength = draftAttachmentsForProjection(
+    [{ id: "doc-2", name: "scan.pdf", kind: "document", mimeType: "application/pdf" }],
+    false,
+  );
+  assert.equal(nonPdfWithoutLength.extraTextChars, DEFAULT_MAX_PDF_TEXT_CHARS - 1);
+
+  const nativePdfDraft = draftAttachmentsForProjection(
+    [
+      {
+        id: "doc-1",
+        name: "report.pdf",
+        kind: "document",
+        mimeType: "application/pdf",
+        textLength: 24_000,
+      },
+    ],
+    true,
+  );
+  assert.equal(nativePdfDraft.extraTextChars, 0);
+  assert.equal(nativePdfDraft.attachments?.[0]?.kind, "document");
+  const nativeMsg = draftUserPiMessage(
+    "Check this",
+    nativePdfDraft.attachments,
+    true,
+    undefined,
+    true,
+  );
+  assert.ok(
+    Array.isArray(nativeMsg.content) &&
+      nativeMsg.content.some(
+        (part) => part.type === "image" && part.mimeType === "application/pdf",
+      ),
+  );
+
+  // Verify async worker cache warming populates extraction for synchronous prompt projection
+  const pdfBase64 = buildSyntheticPdf(["Warmed worker text."]).toString("base64");
+  await warmPdfTextCacheFromBase64([pdfBase64]);
+  const fallbackMsg = draftUserPiMessage(
+    "Summarize",
+    [
+      {
+        id: "doc-3",
+        name: "warmed.pdf",
+        kind: "document",
+        mimeType: "application/pdf",
+        size: Buffer.from(pdfBase64, "base64").length,
+        data: pdfBase64,
+      },
+    ],
+    false,
+    undefined,
+    false,
+  );
+  assert.match(JSON.stringify(fallbackMsg.content), /Warmed worker text\./u);
 });

@@ -922,7 +922,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const visionSupported = model ? modelInfo.data?.[model]?.vision : undefined;
   const pdfSupported =
     model && modelInfo.data?.[model]
-      ? Boolean(modelInfo.data[model].inputModalities?.includes("pdf"))
+      ? Boolean(
+          modelInfo.data[model].vision && modelInfo.data[model].inputModalities?.includes("pdf"),
+        )
       : undefined;
 
   // Composer context meter: the runtime's next-request projection, refreshed

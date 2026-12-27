@@ -8,7 +8,7 @@ import {
   withoutGrabbedElementThumbnails,
   type GrabbedElementContextV1,
 } from "../../renderer/shared/browser-element-grab.js";
-import { extractPdfTextFromBase64ForPrompt } from "./pdf-extract.js";
+import { DEFAULT_MAX_PDF_TEXT_CHARS, extractPdfTextFromBase64ForPrompt } from "./pdf-extract.js";
 
 const MAX_REMEMBERED_PDF_FILENAMES = 256;
 const rememberedPdfFilenames = new Map<string, string>();
@@ -219,6 +219,62 @@ export function chatUserTextWithAttachments(
   }
   const textPrefix = textFiles.join("\n\n");
   return [textPrefix, grabbedText, content].filter(Boolean).join("\n\n");
+}
+
+export interface DraftAttachmentDescriptor {
+  id: string;
+  name: string;
+  kind: "image" | "text" | "document";
+  mimeType: string;
+  textLength?: number;
+}
+
+/**
+ * Rebuild draft attachment descriptors into the shape `draftUserPiMessage`
+ * consumes. Images and native PDFs are priced flat; text attachments and
+ * non-PDF-model document fallbacks are priced by bounded character count.
+ */
+export function draftAttachmentsForProjection(
+  attachments: readonly DraftAttachmentDescriptor[] | undefined,
+  supportsPdf = false,
+): {
+  attachments: Parameters<typeof draftUserPiMessage>[1];
+  extraTextChars: number;
+} {
+  let extraTextChars = 0;
+  const normalized = attachments?.map((attachment) => {
+    const textLength = attachment.textLength ?? 0;
+    if (attachment.kind === "document" && !supportsPdf) {
+      const fallbackChars =
+        attachment.textLength !== undefined
+          ? Math.min(attachment.textLength, DEFAULT_MAX_PDF_TEXT_CHARS)
+          : DEFAULT_MAX_PDF_TEXT_CHARS;
+      if (fallbackChars > 1) {
+        extraTextChars += fallbackChars - 1;
+      }
+      return {
+        id: attachment.id,
+        name: attachment.name,
+        mimeType: attachment.mimeType,
+        kind: "text" as const,
+        size: fallbackChars,
+        text: fallbackChars > 0 ? "x" : "",
+      };
+    }
+    const isBinary = attachment.kind === "image" || attachment.kind === "document";
+    if (!isBinary && textLength > 1) {
+      extraTextChars += textLength - 1;
+    }
+    return {
+      id: attachment.id,
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      kind: attachment.kind,
+      size: textLength,
+      ...(isBinary ? { data: "x" } : { text: textLength > 0 ? "x" : "" }),
+    };
+  });
+  return { attachments: normalized, extraTextChars };
 }
 
 /** Shape a not-yet-sent draft exactly as the next request will carry it. */

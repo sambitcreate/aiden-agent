@@ -394,6 +394,7 @@ import {
 } from "./tool-approval-rules.js";
 import { toolApprovalRules } from "./tool-approval-rules-main.js";
 import { chatMessageToPiMessage, chatUserTextWithAttachments } from "./generation-messages.js";
+import { warmPdfTextCacheFromBase64 } from "./pdf-extract.js";
 import { createPiCompactionModels, type PiCompactionEvent } from "./pi-compaction-core.js";
 import {
   AIDEN_CHAT_MESSAGE_MARKER,
@@ -8440,6 +8441,27 @@ export const llmClient = {
               chatId: effect.chatId,
             })),
           );
+        }
+      }
+      if (!supportsPdf) {
+        const pdfPayloads: string[] = [];
+        for (const attachment of effectiveCurrentUser?.attachments ?? []) {
+          if (attachment.kind === "document" && attachment.data) {
+            pdfPayloads.push(attachment.data);
+          }
+        }
+        const journalContext = await promptJournal.buildContext();
+        for (const msg of journalContext.messages) {
+          if ((msg.role === "user" || msg.role === "toolResult") && Array.isArray(msg.content)) {
+            for (const part of msg.content) {
+              if (part.type === "image" && part.mimeType === "application/pdf" && part.data) {
+                pdfPayloads.push(part.data);
+              }
+            }
+          }
+        }
+        if (pdfPayloads.length > 0) {
+          await warmPdfTextCacheFromBase64(pdfPayloads);
         }
       }
       currentPromptMessage = effectiveCurrentUser
