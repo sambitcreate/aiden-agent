@@ -78,7 +78,7 @@ try {
     timings.push(performance.now() - start);
   }
   await fs.rm(path.join(root, "tiny.txt"));
-  for (let offset = 0; offset < 10_100; offset += 100) {
+  for (let offset = 0; offset < 50_100; offset += 100) {
     await Promise.all(
       Array.from({ length: 100 }, (_, index) =>
         fs.writeFile(path.join(root, `file-${offset + index}.txt`), ""),
@@ -116,7 +116,7 @@ try {
         read,
         abortedGrep,
         smallGrepMs: timings,
-        wideFixtureEntries: 10_100,
+        wideFixtureEntries: 50_100,
         scans,
       },
       null,
