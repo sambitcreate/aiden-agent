@@ -1,6 +1,7 @@
 export const BOT_MESSAGE_TOOL_NAME = "message_bot";
 export const BOT_MESSAGE_REQUEST_PREFIX = "bot:";
 export const BOT_REPLY_REQUEST_PREFIX = "botreply:";
+export const BOT_CHAT_BRIDGE_REQUEST_PREFIX = "chat-bridge:";
 export const BOT_MESSAGE_STATUS_ENTRY_KIND = "aiden.bot-message-status";
 export const BOT_MESSAGE_LIMITS = {
   messageChars: 4000,
@@ -58,8 +59,10 @@ export function botMessageTurnOf(id: string | undefined): BotMessageTurnKind {
       ? { kind: "message", fromBotId, hop: Number(hop) as 1 | 2, deliveryId }
       : { kind: "unattended" };
   }
-  // `tg:` inputs come from a removed channel; kept ones stay unattended.
-  return /^(routine|tg|intro):/u.test(id ?? "") ? { kind: "unattended" } : { kind: "person" };
+  // `tg:` inputs come from a removed channel; `chat-bridge:` inputs are bridged from a desktop chat; both stay unattended.
+  return /^(routine|tg|intro|chat-bridge):/u.test(id ?? "")
+    ? { kind: "unattended" }
+    : { kind: "person" };
 }
 export type BotMessageChain =
   | {

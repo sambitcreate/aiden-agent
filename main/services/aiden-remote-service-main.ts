@@ -9,6 +9,7 @@ import { localComputerNoun } from "../../renderer/shared/computer-noun.js";
 import { workspaceIntakeService } from "./workspace-intake-main.js";
 import { mcpLiveStatus } from "./mcp-status-events.js";
 import { remoteAppControls } from "./aiden-remote-app-controls.js";
+import { remoteAppProposals } from "./aiden-remote-app-proposals.js";
 import { publishAppControlsChanged } from "./app-controls-events-main.js";
 import { AidenRemoteProviderService } from "./aiden-remote-providers.js";
 import {
@@ -188,7 +189,15 @@ import { botMemoryService } from "./bot-memory/bot-memory-main.js";
 import { botRoutineProposals } from "./bot-routine-proposals-main.js";
 import { createBotNotificationFeed } from "./bot-routine-notifications.js";
 import { botIssues } from "./bot-issues/service-main.js";
-import { botDeliveryLog } from "./bot-delivery/funnel-main.js";
+import { botDeliveryLog, setBotDeliveryPushSink } from "./bot-delivery/funnel-main.js";
+import { AIDEN_PUSH_RELAY_ORIGIN } from "./push/push-relay-origin.js";
+import { createPushSender } from "./push/push-client.js";
+import {
+  eventForBotHandoff,
+  eventForBotIssue,
+  eventForBotRoutineDelivery,
+} from "./push/push-events.js";
+import { createPushService, type PushService } from "./push/push-service.js";
 import {
   AidenRemoteBotSessionService,
   projectBotSessionState,
@@ -559,6 +568,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     git: AidenRemoteGitService;
     schedules: AidenRemoteScheduleService;
     appControls: typeof remoteAppControls;
+    appProposals: typeof remoteAppProposals;
     providers: AidenRemoteProviderService;
     memorySettings: AidenRemoteMemorySettingsService;
     approvalSettings: AidenRemoteApprovalSettingsService;
@@ -579,6 +589,9 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
   let activeHostRuns: AidenRemoteHostRunService | undefined;
   let activeHostFeed: AidenRemoteHostFeedService | undefined;
   let activeInboxHints: AidenRemoteInboxHintService | undefined;
+  let activePush: PushService | undefined;
+  let activePushAbort: AbortController | undefined;
+  let resumeActivePush: (() => void) | undefined;
   let activeBotSessions: AidenRemoteBotSessionService | undefined;
   // A connect card a phone shows as pending turns Connected once the app is set up here.
   mcpLiveStatus.subscribe(() => void activeBotSessions?.refreshConnectCards());
@@ -615,6 +628,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     // Revocation drains host-wide subscriptions; it never cancels a run.
     activeHostFeed?.revokeDevice(deviceId);
     activeInboxHints?.revokeDevice(deviceId);
+    activePush?.revokeDevice(deviceId);
     activeHostRuns?.revokeDevice(deviceId);
     activeBotSessions?.revokeDevice(deviceId);
     if (hostPlatformCapabilities().bots) {
@@ -637,6 +651,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     simulatorShareRelay.revokeDevice(deviceId);
     activeHostFeed?.revokeDevice(deviceId);
     activeInboxHints?.revokeDevice(deviceId);
+    activePush?.revokeDevice(deviceId);
     activeHostRuns?.revokeDevice(deviceId);
     activeBotSessions?.revokeDevice(deviceId);
     // Cleanup is intentionally idempotent: a retry after a crash between the
@@ -1539,6 +1554,91 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
         detachHostFeed?.();
         activeHostFeed?.close();
         activeInboxHints?.close();
+        activePushAbort?.abort();
+        activePush?.dispose();
+        setBotDeliveryPushSink(undefined);
+        const buildPushService = (signal: AbortSignal): PushService =>
+          createPushService({
+            registry: state,
+            sender: createPushSender({
+              origin: AIDEN_PUSH_RELAY_ORIGIN,
+              fetch: globalThis.fetch,
+              env: process.env,
+              signal,
+            }),
+            onLog: (phase) => logger.warn("aiden-remote", phase),
+          });
+        let pushAbort = new AbortController();
+        let pushService = buildPushService(pushAbort.signal);
+        let pushDisposed = false;
+        activePushAbort = pushAbort;
+        activePush = pushService;
+        const pushFacade: Pick<
+          PushService,
+          | "isConfigured"
+          | "sendTest"
+          | "registerLiveActivity"
+          | "removeLiveActivity"
+          | "revokeDevice"
+        > = {
+          isConfigured: () => pushService.isConfigured(),
+          sendTest: (deviceId, id) => pushService.sendTest(deviceId, id),
+          registerLiveActivity: (deviceId, runId, token) =>
+            pushService.registerLiveActivity(deviceId, runId, token),
+          removeLiveActivity: (deviceId, runId) => pushService.removeLiveActivity(deviceId, runId),
+          revokeDevice: (deviceId) => pushService.revokeDevice(deviceId),
+        };
+        const attachPushDeliverySink = () => {
+          setBotDeliveryPushSink((row) => {
+            if (row.quiet) return;
+            void botStore
+              .get(row.botId)
+              .then((bot) => {
+                if (!bot) return;
+                if (row.class === "issue") {
+                  const reminder = row.title.startsWith("Reminder:");
+                  const event = eventForBotIssue({
+                    id: row.id,
+                    botId: row.botId,
+                    botName: bot.name,
+                    body: row.body,
+                    asking: !row.quiet,
+                    reminder,
+                    ...(row.requiredCapability
+                      ? { requiredCapability: row.requiredCapability }
+                      : {}),
+                    instanceId,
+                  });
+                  if (event) return pushService.notify(event);
+                } else if (row.class === "routine_result" || row.class === "digest") {
+                  const event = eventForBotRoutineDelivery({
+                    id: row.id,
+                    botId: row.botId,
+                    botName: bot.name,
+                    routineName: row.title,
+                    body: row.body,
+                    ...(row.status ? { status: row.status } : {}),
+                    quiet: row.quiet,
+                    instanceId,
+                  });
+                  if (event) return pushService.notify(event);
+                }
+                return undefined;
+              })
+              .catch(() => undefined);
+          });
+        };
+        const resumePush = () => {
+          if (pushDisposed) {
+            pushAbort = new AbortController();
+            pushService = buildPushService(pushAbort.signal);
+            pushDisposed = false;
+            activePushAbort = pushAbort;
+            activePush = pushService;
+          }
+          attachPushDeliverySink();
+        };
+        resumeActivePush = resumePush;
         const isEphemeralOnlyNoWorkspace = async (workspace: {
           id: string;
           noWorkspace?: boolean;
@@ -1648,8 +1748,52 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           hostRunRegistry.onChange((summary, removed) => {
             hostFeed.noteRun(summary, removed);
             void inboxHintTracker.noteRunChanged(summary.chatId, removed);
+            let cachedFeed:
+              | Promise<{
+                  summaries: { id: string; title: string }[];
+                  botChatIds: ReadonlySet<string>;
+                }>
+              | undefined;
+            const loadFeed = () => (cachedFeed ??= chats.hostFeedChats());
+            void pushService
+              .noteRunChange(summary, removed, {
+                instanceId,
+                chatAllowed: async (chatId) => {
+                  const feed = await loadFeed();
+                  if (feed.botChatIds.has(chatId)) return false;
+                  return feed.summaries.some((entry) => entry.id === chatId);
+                },
+                chatTitle: async (chatId) => {
+                  const feed = await loadFeed();
+                  return feed.summaries.find((entry) => entry.id === chatId)?.title ?? "Aiden";
+                },
+                prompt: (id) => hostRunRegistry.pendingPrompt(id),
+              })
+              .catch(() => undefined);
           }),
+          botHandoffs.onChange((botId) => {
+            const pending = botHandoffs.pending(botId);
+            if (pending.length === 0) return;
+            void botStore
+              .get(botId)
+              .then(async (bot) => {
+                if (!bot) return;
+                for (const item of pending) {
+                  await pushService.notify(
+                    eventForBotHandoff({
+                      botId,
+                      botName: bot.name,
+                      waitId: item.waitId,
+                      instanceId,
+                    }),
+                  );
+                }
+              })
+              .catch(() => undefined);
+          }),
+          () => setBotDeliveryPushSink(undefined),
         ];
+        attachPushDeliverySink();
         detachHostFeed = () => {
           for (const detach of detachers) detach();
         };
@@ -1725,6 +1869,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           git,
           schedules,
           appControls: remoteAppControls,
+          appProposals: remoteAppProposals,
           providers,
           memorySettings,
           approvalSettings,
@@ -1807,6 +1952,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             : {}),
           hostFeed,
           inboxHints,
+          push: pushFacade,
           hostRuns,
           // Revision 71: a workspace's saved pages, opened on phones as read-only snapshots.
           workspaceArtifacts: new AidenRemoteWorkspaceArtifactService({
@@ -1830,6 +1976,10 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             readAloud.suspend();
             liveVoice?.endAll();
             inboxHints.disconnectAll();
+            setBotDeliveryPushSink(undefined);
+            pushDisposed = true;
+            pushAbort.abort();
+            pushService.dispose();
             return streams.settlePersistence();
           },
           workspaces: new AidenRemoteWorkspaceService({
@@ -1848,6 +1998,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
         };
       });
       api.readAloud.resume();
+      resumeActivePush?.();
       return api;
     }),
     loadTlsIdentity: () =>

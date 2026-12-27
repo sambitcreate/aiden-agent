@@ -76,12 +76,20 @@ export function workspaceSkillOff(
   return workspace.disabledSkills.includes(identity);
 }
 
-/** Drops connectors this workspace switched off; order is preserved. */
-export function withoutWorkspaceDisabledMcpServers<T extends Pick<McpServer, "id">>(
+/** Drops connectors this workspace switched off or that are restricted to other workspaces; order is preserved. */
+export function withoutWorkspaceDisabledMcpServers<
+  T extends Pick<McpServer, "id"> & { allowedWorkspaceIds?: readonly string[] },
+>(
   servers: readonly T[],
   disabledMcpServerIds: readonly string[] | undefined,
+  workspaceId?: string,
 ): T[] {
-  if (!disabledMcpServerIds?.length) return [...servers];
-  const off = new Set(disabledMcpServerIds);
-  return servers.filter((server) => !off.has(server.id));
+  const off = disabledMcpServerIds?.length ? new Set(disabledMcpServerIds) : undefined;
+  return servers.filter((server) => {
+    if (off?.has(server.id)) return false;
+    if (server.allowedWorkspaceIds?.length) {
+      return workspaceId !== undefined && server.allowedWorkspaceIds.includes(workspaceId);
+    }
+    return true;
+  });
 }

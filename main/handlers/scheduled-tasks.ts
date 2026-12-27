@@ -1,4 +1,4 @@
-import { ipcMain } from "../platform.js";
+import { createTrustedIpc } from "../platform.js";
 import {
   optionalString,
   parseScheduledTaskInput,
@@ -23,6 +23,9 @@ import {
   type ScheduledTaskCodemodePrecheck,
 } from "../../renderer/shared/scheduled-task-trigger.js";
 import type { ScheduledTaskInput, ScheduledTaskPermission } from "../services/types.js";
+import { singleArg, tripleArgs, tupleArgs } from "../trusted-ipc-core.js";
+import { bindTrustedIpcGroup } from "./define-ipc-group.js";
+import { SCHEDULED_TASK_IPC_GROUP } from "./scheduled-tasks-ipc-group.js";
 
 function parseSafeTimestamp(value: unknown, name: string): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
@@ -136,119 +139,154 @@ async function revisionFor(id: string, updatedAt: unknown): Promise<string> {
   return scheduledTaskRevision(task);
 }
 
-async function idWithRevision(
-  rawId: unknown,
-  updatedAt: unknown,
-): Promise<{ id: string; revision: string }> {
-  const id = requiredString(rawId, "id");
-  return { id, revision: await revisionFor(id, updatedAt) };
+function parseScheduledSettingsPatch(patch: unknown): Record<string, unknown> | undefined {
+  if (patch === undefined) return undefined;
+  const raw = (patch && typeof patch === "object" && !Array.isArray(patch) ? patch : {}) as Record<
+    string,
+    unknown
+  >;
+  const input: Record<string, unknown> = { ...raw };
+  if (input.quietHours !== undefined) {
+    input.quietHours = parseScheduledQuietHours(input.quietHours);
+  }
+  if (input.dailyNotificationLimit !== undefined) {
+    input.dailyNotificationLimit = parseScheduledDailyNotificationLimit(
+      input.dailyNotificationLimit,
+    );
+  }
+  return input;
 }
 
 export function registerScheduledTaskHandlers(): void {
-  ipcMain.handle("schedule:list", () => scheduledTaskApplicationService.list());
-  ipcMain.handle("schedule:save", async (_event, input: unknown, updatedAt?: unknown) => {
-    const parsed = parseScheduledTaskSaveInput(input);
-    const revision = parsed.id ? await revisionFor(parsed.id, updatedAt) : undefined;
-    if (parsed.trigger?.kind !== "connector")
-      return scheduledTaskApplicationService.save(parsed, { expectedRevision: revision });
-    // A connected-app task: its Find sources choice becomes its exact source,
-    // which stays in main and is bound once the task is saved.
-    const triggers = await import("../services/scheduled-task-triggers-main.js");
-    const existing = parsed.id
-      ? (await scheduledTaskApplicationService.get(parsed.id)).trigger
-      : undefined;
-    return saveConnectorTask(parsed.trigger, existing, {
-      connector: triggers.taskConnectorChoices,
-      save: (trigger) =>
-        scheduledTaskApplicationService.save(
-          { ...parsed, trigger },
-          { expectedRevision: revision },
+  const registrar = createTrustedIpc();
+  const decodeId = singleArg((raw) => requiredString(raw, "id"));
+  const decodeIdAndRevision = tupleArgs((raw) => requiredString(raw, "id"), requiredUpdatedAt);
+
+  bindTrustedIpcGroup(SCHEDULED_TASK_IPC_GROUP, registrar, {
+    "schedule:list": {
+      handle: () => scheduledTaskApplicationService.list(),
+    },
+    "schedule:save": {
+      decode: tupleArgs(parseScheduledTaskSaveInput, (raw) =>
+        raw === undefined ? undefined : requiredUpdatedAt(raw),
+      ),
+      handle: async (_event, parsed, updatedAt) => {
+        const revision = parsed.id ? await revisionFor(parsed.id, updatedAt) : undefined;
+        if (parsed.trigger?.kind !== "connector")
+          return scheduledTaskApplicationService.save(parsed, { expectedRevision: revision });
+        // A connected-app task: its Find sources choice becomes its exact source,
+        // which stays in main and is bound once the task is saved.
+        const triggers = await import("../services/scheduled-task-triggers-main.js");
+        const existing = parsed.id
+          ? (await scheduledTaskApplicationService.get(parsed.id)).trigger
+          : undefined;
+        return saveConnectorTask(parsed.trigger, existing, {
+          connector: triggers.taskConnectorChoices,
+          save: (trigger) =>
+            scheduledTaskApplicationService.save(
+              { ...parsed, trigger },
+              { expectedRevision: revision },
+            ),
+          bind: triggers.bindTaskConnectorSource,
+          needsSource: triggers.markTaskNeedsSource,
+        });
+      },
+    },
+    "schedule:remove": {
+      decode: decodeIdAndRevision,
+      handle: async (_event, id, updatedAt) => {
+        const revision = await revisionFor(id, updatedAt);
+        return scheduledTaskApplicationService.remove(id, revision);
+      },
+    },
+    "schedule:pause": {
+      decode: decodeIdAndRevision,
+      handle: async (_event, id, updatedAt) => {
+        const revision = await revisionFor(id, updatedAt);
+        return scheduledTaskApplicationService.pause(id, revision);
+      },
+    },
+    "schedule:resume": {
+      decode: decodeIdAndRevision,
+      handle: async (_event, id, updatedAt) => {
+        const revision = await revisionFor(id, updatedAt);
+        return scheduledTaskApplicationService.resume(id, revision);
+      },
+    },
+    // A link task's link is shown once, when made or rotated; reads never include it.
+    "schedule:trigger-link:rotate": {
+      decode: decodeId,
+      handle: async (_event, id) =>
+        (await import("../services/scheduled-task-triggers-main.js")).rotateTaskTriggerLink(id),
+    },
+    // Find sources for a connected-app task: foreground, through connections that are already open.
+    "schedule:trigger-connector:find-sources": {
+      handle: async () =>
+        (await import("../services/scheduled-task-triggers-main.js")).findTaskConnectorSources(
+          AbortSignal.timeout(60_000),
         ),
-      bind: triggers.bindTaskConnectorSource,
-      needsSource: triggers.markTaskNeedsSource,
-    });
-  });
-  ipcMain.handle("schedule:remove", async (_event, rawId: unknown, updatedAt: unknown) => {
-    const { id, revision } = await idWithRevision(rawId, updatedAt);
-    return scheduledTaskApplicationService.remove(id, revision);
-  });
-  ipcMain.handle("schedule:pause", async (_event, rawId: unknown, updatedAt: unknown) => {
-    const { id, revision } = await idWithRevision(rawId, updatedAt);
-    return scheduledTaskApplicationService.pause(id, revision);
-  });
-  ipcMain.handle("schedule:resume", async (_event, rawId: unknown, updatedAt: unknown) => {
-    const { id, revision } = await idWithRevision(rawId, updatedAt);
-    return scheduledTaskApplicationService.resume(id, revision);
-  });
-  // A link task's link is shown once, when made or rotated; reads never include it.
-  ipcMain.handle("schedule:trigger-link:rotate", async (_event, id: unknown) =>
-    (await import("../services/scheduled-task-triggers-main.js")).rotateTaskTriggerLink(
-      requiredString(id, "id"),
-    ),
-  );
-  // Find sources for a connected-app task: foreground, through connections that are already open.
-  ipcMain.handle("schedule:trigger-connector:find-sources", async () =>
-    (await import("../services/scheduled-task-triggers-main.js")).findTaskConnectorSources(
-      AbortSignal.timeout(60_000),
-    ),
-  );
-  ipcMain.handle("schedule:trigger-link:state", async (_event, id: unknown) =>
-    (await import("../services/scheduled-task-triggers-main.js")).taskTriggerLinkState(
-      requiredString(id, "id"),
-    ),
-  );
-  ipcMain.handle("schedule:use-own-chat", async (_event, rawId: unknown, updatedAt: unknown) => {
-    const { id, revision } = await idWithRevision(rawId, updatedAt);
-    return scheduledTaskApplicationService.useOwnChat(id, revision);
-  });
-  ipcMain.handle("schedule:runNow", async (_event, rawId: unknown, updatedAt: unknown) => {
-    const { id, revision } = await idWithRevision(rawId, updatedAt);
-    return scheduledTaskApplicationService.runNow(id, undefined, revision);
-  });
-  ipcMain.handle("schedule:preview", (_event, cron: unknown, timezone: unknown, count: unknown) =>
-    scheduledTaskApplicationService.preview(
-      requiredString(cron, "cron"),
-      optionalString(timezone) ?? systemTimezone(),
-      typeof count === "number" ? count : 3,
-    ),
-  );
-  ipcMain.handle("schedule:prepareScript", (_event, script: unknown, workspaceId?: unknown) =>
-    scheduledTaskApplicationService.prepareScript(
-      requiredString(script, "script"),
-      optionalString(workspaceId),
-    ),
-  );
-  ipcMain.handle("schedule:scripts", (_event, workspaceId?: unknown) =>
-    scheduledTaskApplicationService.scripts(optionalString(workspaceId)),
-  );
-  ipcMain.handle("schedule:testCodemode", async (_event, rawInput: unknown) =>
-    scheduledTaskApplicationService.testCodemode({
-      ...parseTestCodemodeInput(rawInput),
-      signal: AbortSignal.timeout(35_000),
-    }),
-  );
-  ipcMain.handle("schedule:mcpEvents", async (_event, serverId: unknown) =>
-    scheduledTaskApplicationService.listMcpEvents(
-      requiredString(serverId, "serverId"),
-      AbortSignal.timeout(15_000),
-    ),
-  );
-  ipcMain.handle("schedule:keepAwakeStatus", () => keepAwakeStatus());
-  ipcMain.handle("schedule:settings", async (_event, patch?: unknown) => {
-    const current = await scheduledTaskApplicationService.settings();
-    if (patch === undefined) return current.value;
-    const raw = (
-      patch && typeof patch === "object" && !Array.isArray(patch) ? patch : {}
-    ) as Record<string, unknown>;
-    const input: Record<string, unknown> = { ...raw };
-    if (input.quietHours !== undefined) {
-      input.quietHours = parseScheduledQuietHours(input.quietHours);
-    }
-    if (input.dailyNotificationLimit !== undefined) {
-      input.dailyNotificationLimit = parseScheduledDailyNotificationLimit(
-        input.dailyNotificationLimit,
-      );
-    }
-    return (await scheduledTaskApplicationService.updateSettings(current.revision, input)).value;
+    },
+    "schedule:trigger-link:state": {
+      decode: decodeId,
+      handle: async (_event, id) =>
+        (await import("../services/scheduled-task-triggers-main.js")).taskTriggerLinkState(id),
+    },
+    "schedule:use-own-chat": {
+      decode: decodeIdAndRevision,
+      handle: async (_event, id, updatedAt) => {
+        const revision = await revisionFor(id, updatedAt);
+        return scheduledTaskApplicationService.useOwnChat(id, revision);
+      },
+    },
+    "schedule:runNow": {
+      decode: decodeIdAndRevision,
+      handle: async (_event, id, updatedAt) => {
+        const revision = await revisionFor(id, updatedAt);
+        return scheduledTaskApplicationService.runNow(id, undefined, revision);
+      },
+    },
+    "schedule:preview": {
+      decode: tripleArgs(
+        (raw) => requiredString(raw, "cron"),
+        optionalString,
+        (raw) => (typeof raw === "number" ? raw : 3),
+      ),
+      handle: (_event, cron, timezone, count) =>
+        scheduledTaskApplicationService.preview(cron, timezone ?? systemTimezone(), count),
+    },
+    "schedule:prepareScript": {
+      decode: tupleArgs((raw) => requiredString(raw, "script"), optionalString),
+      handle: (_event, script, workspaceId) =>
+        scheduledTaskApplicationService.prepareScript(script, workspaceId),
+    },
+    "schedule:scripts": {
+      decode: singleArg(optionalString),
+      handle: (_event, workspaceId) => scheduledTaskApplicationService.scripts(workspaceId),
+    },
+    "schedule:testCodemode": {
+      decode: singleArg(parseTestCodemodeInput),
+      handle: async (_event, parsed) =>
+        scheduledTaskApplicationService.testCodemode({
+          ...parsed,
+          signal: AbortSignal.timeout(35_000),
+        }),
+    },
+    "schedule:mcpEvents": {
+      decode: singleArg((raw) => requiredString(raw, "serverId")),
+      handle: async (_event, serverId) =>
+        scheduledTaskApplicationService.listMcpEvents(serverId, AbortSignal.timeout(15_000)),
+    },
+    "schedule:keepAwakeStatus": {
+      handle: () => keepAwakeStatus(),
+    },
+    "schedule:settings": {
+      decode: singleArg(parseScheduledSettingsPatch),
+      handle: async (_event, input) => {
+        const current = await scheduledTaskApplicationService.settings();
+        if (input === undefined) return current.value;
+        return (await scheduledTaskApplicationService.updateSettings(current.revision, input))
+          .value;
+      },
+    },
   });
 }

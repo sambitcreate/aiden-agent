@@ -1,5 +1,6 @@
 // Installs happy-dom and the fake IPC bridge; must stay the first import.
 import { emitBotTestNotification, installBotTestIpc } from "../main/bots/test-dom";
+import { countRenders } from "../main/bots/test-render-probe";
 import type { GenerationThinkingLevel } from "../shared/generation-thinking";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
@@ -10,6 +11,7 @@ import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../lib/app-c
 import type { Chat, Provider, Workspace } from "../lib/types";
 import { applyChatMetadataUpdate } from "../shared/chat-metadata-update";
 import { FloatingChatApp } from "./floating-chat-app";
+import { FloatingComposer } from "./floating-composer";
 
 const PROVIDERS: Provider[] = [
   {
@@ -254,6 +256,81 @@ test("a burst of streamed tokens reaches the screen once per frame, in full and 
   }
 });
 
+test("FloatingChatApp and FloatingComposer do not re-render across repeated onDelta and onReasoningDelta frames", async () => {
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextId = 1;
+  const original = {
+    request: globalThis.requestAnimationFrame,
+    cancel: globalThis.cancelAnimationFrame,
+  };
+  globalThis.requestAnimationFrame = (callback) => {
+    const id = nextId++;
+    frames.set(id, callback);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    frames.delete(id);
+  };
+  const runFrames = () => {
+    const due = [...frames.values()];
+    frames.clear();
+    for (const callback of due) callback(0);
+  };
+  const rootRenders = countRenders(FloatingChatApp);
+  const composerRenders = countRenders(FloatingComposer);
+  const { calls, qc } = mountFloatingApp();
+  try {
+    const input = await screen.findByTestId("quick-chat-input");
+    await waitFor(() => {
+      fireEvent.change(input, { target: { value: "Explain isolation" } });
+      assert.equal(
+        (screen.getByTestId("quick-chat-send-btn") as HTMLButtonElement).disabled,
+        false,
+      );
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("quick-chat-send-btn"));
+    });
+    await waitFor(() => assert.ok(calls.some((c) => c.channel === "chat:start")));
+    const streamId = String(calls.find((c) => c.channel === "chat:start")!.args[0]);
+    await act(async () => runFrames());
+
+    const rootBefore = rootRenders();
+    const composerBefore = composerRenders();
+
+    for (const [reasoning, delta] of [
+      ["First thought. ", "Alpha "],
+      ["Second thought. ", "Beta "],
+      ["Third thought. ", "Gamma "],
+      ["Fourth thought.", "Delta"],
+    ] as const) {
+      await act(async () => {
+        emitBotTestNotification("chat:reasoning-delta", { streamId, delta: reasoning });
+        emitBotTestNotification("chat:delta", { streamId, delta });
+      });
+      await act(async () => runFrames());
+    }
+
+    await waitFor(() => {
+      assert.ok((document.body.textContent ?? "").includes("Alpha Beta Gamma Delta"));
+    });
+    assert.equal(
+      rootRenders(),
+      rootBefore,
+      "FloatingChatApp root must not re-render on streamed delta frames",
+    );
+    assert.equal(
+      composerRenders(),
+      composerBefore,
+      "FloatingComposer must not re-render on streamed delta frames",
+    );
+  } finally {
+    globalThis.requestAnimationFrame = original.request;
+    globalThis.cancelAnimationFrame = original.cancel;
+    qc.clear();
+  }
+});
+
 test("Expand mid-stream hands off cleanly and quickChat:handoff-complete resets to State 1 without cancelling", async () => {
   const { calls, qc } = mountFloatingApp();
   try {
@@ -458,7 +535,13 @@ test("failed expandToMain unlocks Expand button and Stop clears queued follow-up
       });
     });
 
-    assert.equal(calls.filter((c) => c.channel === "chat:cancel").length, 1);
+    const cancelCalls = calls.filter((c) => c.channel === "chat:cancel");
+    assert.equal(cancelCalls.length, 1);
+    assert.deepEqual(
+      cancelCalls[0]?.args,
+      [String(startCall.args[0]), "user_stop"],
+      "Quick Chat Stop omits takeBackOnEmpty so main preserves cancelled turns",
+    );
     assert.equal(calls.filter((c) => c.channel === "chats:appendMessage").length, 0);
     assert.equal(modalInput.value, "Queued follow-up");
   } finally {

@@ -1,6 +1,7 @@
 import js from "@eslint/js";
 import tsParser from "@typescript-eslint/parser";
 import tsPlugin from "@typescript-eslint/eslint-plugin";
+import reactHooksPlugin from "eslint-plugin-react-hooks";
 import globals from "globals";
 
 const reactLegacyRefSelectors = (name, { includeRuntime = false } = {}) => {
@@ -78,7 +79,12 @@ export default [
   },
   {
     files: ["renderer/**/*.{ts,tsx}"],
+    plugins: {
+      "react-hooks": reactHooksPlugin,
+    },
     rules: {
+      "react-hooks/rules-of-hooks": "error",
+      "react-hooks/exhaustive-deps": "warn",
       "no-restricted-syntax": [
         "error",
         {

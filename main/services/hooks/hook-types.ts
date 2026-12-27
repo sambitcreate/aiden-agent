@@ -217,6 +217,8 @@ export interface HookDispatchContext {
    * the model. Without it they reach only the hook's run log.
    */
   reportAsync?: (lines: string[]) => void;
+  /** Kill a hook's process group if this process exits while the hook still runs. */
+  killOnExit?: boolean;
 }
 
 export interface HookDispatcher {

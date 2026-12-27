@@ -206,7 +206,9 @@ export function useSettingsSave(hookOptions: UseSettingsSaveOptions = {}): Setti
   const [canRetry, setCanRetry] = React.useState(false);
 
   const optionsRef = React.useRef(hookOptions);
-  optionsRef.current = hookOptions;
+  React.useInsertionEffect(() => {
+    optionsRef.current = hookOptions;
+  });
 
   const mountedRef = React.useRef(true);
   React.useEffect(() => {

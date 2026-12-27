@@ -1313,3 +1313,186 @@ test("a summary action's late answer does not replace a newer summary the pane a
     await mounted.dispose();
   }
 });
+
+test("RemoteChatSession notifies committed listeners only on phase, approval, question, timeline-compacting, or transcript changes, not repeated text deltas", async () => {
+  const { RemoteChatSession } = await import("../lib/hosts/remote-chat-session");
+  type Observer = Parameters<HostChatAdapter["observe"]>[1];
+  let observer: Observer | null = null;
+  const chatChangedHandlers = new Set<(chatId: string) => void>();
+  let revision = "rev-1";
+  const messages = [
+    {
+      id: "m1",
+      role: "user" as const,
+      content: "Hello",
+      createdAt: 1,
+    },
+  ];
+  const adapter = {
+    hostId: "host-b",
+    status: () => ({ availability: "online" as const, generation: 1 }),
+    capabilities: () => new Set<HostChatCapability>(["messagesWindow", "observe"]),
+    ready: async () => undefined,
+    onStatus: () => () => undefined,
+    onChatChanged: (handler: (chatId: string) => void) => {
+      chatChangedHandlers.add(handler);
+      return () => {
+        chatChangedHandlers.delete(handler);
+      };
+    },
+    getMessagesWindow: async () => ({
+      ok: true as const,
+      value: {
+        chatId: "chat-1",
+        revision,
+        messages: [...messages],
+        hasOlder: false,
+      },
+    }),
+    observe: (_chatId: string, next: Observer) => {
+      observer = next;
+      return () => {
+        observer = null;
+      };
+    },
+  } as unknown as HostChatAdapter;
+
+  const session = new RemoteChatSession({ adapter, chatId: "chat-1" });
+  session.start();
+  await session.idle();
+  assert.ok(observer, "session subscribes to live run observer");
+
+  let committedNotifications = 0;
+  let runNotifications = 0;
+  const offCommitted = session.subscribeCommitted(() => {
+    committedNotifications += 1;
+  });
+  const offRun = session.subscribeRun(() => {
+    runNotifications += 1;
+  });
+
+  const emitEvent = (sequence: number, type: string, payload: Record<string, unknown> = {}) => {
+    observer!.onEvent({
+      streamId: "run-1",
+      sequence,
+      type,
+      payload,
+    } as Parameters<Observer["onEvent"]>[0]);
+  };
+
+  // Phase change: idle -> running (run.started also triggers a transcript refetch)
+  emitEvent(1, "run.started", { chatId: "chat-1" });
+  await session.idle();
+  assert.ok(committedNotifications >= 1, "phase change notifies committed listeners");
+  const committedAfterStart = committedNotifications;
+
+  // First text delta flips empty -> non-empty once.
+  emitEvent(2, "text_delta", { text: "Hello" });
+  assert.equal(
+    committedNotifications,
+    committedAfterStart + 1,
+    "first text delta notifies committed once",
+  );
+
+  // Repeated non-empty text deltas must NOT notify committed listeners.
+  const runBeforeDeltas = runNotifications;
+  emitEvent(3, "text_delta", { text: " world" });
+  emitEvent(4, "text_delta", { text: " from" });
+  emitEvent(5, "text_delta", { text: " remote" });
+  assert.equal(
+    committedNotifications,
+    committedAfterStart + 1,
+    "repeated text deltas do not notify committed listeners",
+  );
+  assert.equal(runNotifications, runBeforeDeltas + 3, "run listeners receive every text delta");
+  assert.equal(session.getRunSnapshot().text, "Hello world from remote");
+
+  // First reasoning delta flips empty -> non-empty once; subsequent deltas are quiet.
+  emitEvent(6, "reasoning_delta", { text: "Thinking" });
+  assert.equal(committedNotifications, committedAfterStart + 2);
+  emitEvent(7, "reasoning_delta", { text: " more" });
+  assert.equal(
+    committedNotifications,
+    committedAfterStart + 2,
+    "repeated reasoning deltas stay quiet on committed",
+  );
+
+  // Timeline compacting change notifies committed listeners.
+  emitEvent(8, "timeline", {
+    timeline: {
+      version: 2,
+      generationId: "gen-1",
+      status: "running",
+      startedAt: 1,
+      steps: [
+        {
+          id: "tool-1",
+          kind: "tool",
+          order: 0,
+          toolCallId: "call-1",
+          toolName: "compact_context",
+          label: "Compacting context",
+          status: "running",
+          startedAt: 1,
+          updatedAt: 1,
+          contentOffset: 0,
+        },
+      ],
+    },
+  });
+  assert.equal(
+    committedNotifications,
+    committedAfterStart + 3,
+    "timeline compacting notifies committed listeners",
+  );
+
+  // Approval requested notifies committed listeners.
+  emitEvent(9, "approval_required", {
+    approvalId: "ap-1",
+    toolCallId: "tc-2",
+    toolName: "bash",
+    summary: "Run ls",
+  });
+  assert.equal(
+    committedNotifications,
+    committedAfterStart + 4,
+    "approval notifies committed listeners",
+  );
+
+  // Question requested notifies committed listeners.
+  emitEvent(10, "question_required", {
+    promptId: "q-1",
+    toolCallId: "tc-3",
+    questions: [
+      {
+        id: "item-1",
+        header: "Target",
+        question: "Proceed?",
+        options: [
+          { label: "Yes", description: "Continue" },
+          { label: "No", description: "Stop" },
+        ],
+        multiSelect: false,
+      },
+    ],
+  });
+  assert.equal(
+    committedNotifications,
+    committedAfterStart + 5,
+    "question notifies committed listeners",
+  );
+
+  // Transcript change notifies committed listeners.
+  revision = "rev-2";
+  messages.push({ id: "m2", role: "user" as const, content: "Follow-up", createdAt: 2 });
+  for (const handler of chatChangedHandlers) handler("chat-1");
+  await session.idle();
+  assert.ok(
+    committedNotifications > committedAfterStart + 5,
+    "transcript update notifies committed listeners",
+  );
+
+  offCommitted();
+  offRun();
+  session.dispose();
+});

@@ -16,6 +16,16 @@ import {
   type ActivityLine,
 } from "../lib/agent-steps";
 import { isToolStep, type AgentStep, type GenerationTimeline } from "../shared/generation-timeline";
+import {
+  applyCommandOutputFrame,
+  applyCommandOutputSnapshot,
+  initialCommandOutputViewState,
+  isValidCommandToolCallId,
+  parseCommandOutputFrame,
+  type CommandOutputViewState,
+} from "../shared/command-output";
+import { onNotification } from "../lib/ipc-bridge";
+import { subscribeCommandOutput, unsubscribeCommandOutput } from "../lib/ipc";
 import type { WorkDetailsMode } from "../shared/appearance";
 import { workDetailsOpen } from "../lib/work-details";
 import { DisclosureCollapseBoundary } from "./disclosure-collapse-boundary";
@@ -107,22 +117,133 @@ const TickerRow = React.memo(function TickerRow({
   );
 });
 
+let nextCommandOutputSubscriptionSeq = 0;
+
+function createCommandOutputSubscriptionId(): string {
+  nextCommandOutputSubscriptionSeq += 1;
+  return `cmd-sub-${nextCommandOutputSubscriptionSeq}`;
+}
+
+function emptyCommandOutputLabel(output: CommandOutputViewState): string {
+  if (!output.loaded) return "Loading output…";
+  if (output.status === "evicted") return "Command output is no longer buffered.";
+  if (output.status === "unavailable") return "Output is no longer available.";
+  if (output.status === "finished") return "Command finished with no output.";
+  return "No output yet.";
+}
+
+const CommandOutputPanel = React.memo(function CommandOutputPanel({
+  streamId,
+  toolCallId,
+}: {
+  streamId: string;
+  toolCallId: string;
+}) {
+  const [output, setOutput] = React.useState<CommandOutputViewState>(initialCommandOutputViewState);
+
+  React.useEffect(() => {
+    let active = true;
+    const subscriptionId = createCommandOutputSubscriptionId();
+    setOutput(initialCommandOutputViewState());
+    const unsub = onNotification<unknown>("chat:command-output", (payload) => {
+      if (!active) return;
+      const frame = parseCommandOutputFrame(payload);
+      if (!frame || frame.streamId !== streamId || frame.toolCallId !== toolCallId) return;
+      if (frame.subscriptionId !== undefined && frame.subscriptionId !== subscriptionId) return;
+      setOutput((prev) => applyCommandOutputFrame(prev, frame));
+    });
+
+    void subscribeCommandOutput(streamId, toolCallId, subscriptionId)
+      .then((snapshot) => {
+        if (!active) return;
+        if (snapshot) {
+          setOutput((prev) => applyCommandOutputSnapshot(prev, snapshot));
+        } else {
+          setOutput((prev) =>
+            prev.loaded ? prev : { ...prev, status: "unavailable", finished: true, loaded: true },
+          );
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setOutput((prev) =>
+            prev.loaded ? prev : { ...prev, status: "unavailable", finished: true, loaded: true },
+          );
+        }
+      });
+
+    return () => {
+      active = false;
+      unsub();
+      void unsubscribeCommandOutput(streamId, toolCallId, subscriptionId).catch(() => undefined);
+    };
+  }, [streamId, toolCallId]);
+
+  return (
+    <div className="mt-1 mb-1.5 min-w-0 rounded-control bg-list-hover px-2.5 py-1.5">
+      {output.truncated ? (
+        <div className="mb-1 text-mini text-tertiary">Showing latest output (truncated)</div>
+      ) : null}
+      {output.status === "evicted" ? (
+        <div className="mb-1 text-mini text-tertiary">Live output buffer was evicted.</div>
+      ) : null}
+      <pre
+        data-testid="command-output-text"
+        data-command-output-status={output.status}
+        data-command-output-finished={output.finished ? "true" : "false"}
+        className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-mini text-secondary"
+      >
+        {output.text || emptyCommandOutputLabel(output)}
+      </pre>
+    </div>
+  );
+});
+
 const TrailRow = React.memo(function TrailRow({
   step,
   stopped,
+  streamId,
 }: {
   step: AgentStep;
   stopped: boolean;
+  streamId?: string;
 }) {
+  const [expanded, setExpanded] = React.useState(false);
+  const canInspectOutput = Boolean(
+    streamId &&
+    isToolStep(step) &&
+    step.toolName === "run_command" &&
+    isValidCommandToolCallId(step.toolCallId),
+  );
+
   return (
     <div
-      className="flex min-h-5 min-w-0 items-start py-px"
+      className="flex min-h-5 min-w-0 flex-col py-px"
       role="listitem"
       data-activity-stage={activityLine(step).stage}
     >
-      <span className="activity-feed-detail-label min-w-0 break-words text-mini text-secondary">
-        <StepLine step={step} stopped={stopped} />
-      </span>
+      <div className="flex min-w-0 items-start gap-1">
+        {canInspectOutput ? (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label={expanded ? "Hide command output" : "Show command output"}
+            onClick={() => setExpanded((prev) => !prev)}
+            className="mt-0.5 inline-flex shrink-0 items-center justify-center rounded-control p-0.5 text-tertiary transition-colors hover:bg-list-hover hover:text-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1"
+          >
+            <ChevronRight
+              className={`size-3 transition-transform ${expanded ? "rotate-90" : ""}`}
+              aria-hidden="true"
+            />
+          </button>
+        ) : null}
+        <span className="activity-feed-detail-label min-w-0 break-words text-mini text-secondary">
+          <StepLine step={step} stopped={stopped} />
+        </span>
+      </div>
+      {canInspectOutput && expanded && streamId && isToolStep(step) ? (
+        <CommandOutputPanel streamId={streamId} toolCallId={step.toolCallId} />
+      ) : null}
     </div>
   );
 });
@@ -316,7 +437,12 @@ export const ActivityFeed = React.memo(
             {stepInHeader ? null : (
               <div className="flex flex-col" role="list">
                 {visible.steps.map((step) => (
-                  <TrailRow key={step.id} step={step} stopped={isStoppedByUser(visible, step)} />
+                  <TrailRow
+                    key={step.id}
+                    step={step}
+                    stopped={isStoppedByUser(visible, step)}
+                    streamId={visible.generationId}
+                  />
                 ))}
               </div>
             )}

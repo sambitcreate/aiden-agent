@@ -4,8 +4,8 @@
 // Intel Macs), so importing this module never starts anything.
 
 import path from "node:path";
-import type { BotComputerHandlerDependencies } from "../../handlers/bot-computers.js";
-import { app, handleIpc, ipcMain, logger, nativeImage } from "../../platform.js";
+import type { BotComputerHandlerPorts } from "../../handlers/bot-computers.js";
+import { app, ipcMain, logger, nativeImage } from "../../platform.js";
 import type { NotificationChannel } from "../../../renderer/preload-channels.js";
 import { invalidateBotRuntimeInventoryAuthority } from "../bot-runtime-inventory-lease.js";
 import { hostPlatformCapabilities } from "../host-platform-capabilities.js";
@@ -138,11 +138,10 @@ export function botComputers(): BotComputers {
   return singleton;
 }
 
-/** IPC wiring for `registerBotComputerHandlers`. */
-export function botComputerHandlerDependencies(): BotComputerHandlerDependencies {
+/** IPC wiring for `createBotComputerHandlers`. */
+export function botComputerHandlerPorts(): BotComputerHandlerPorts {
   const { host, viewer, control, sessions } = botComputers();
   return {
-    handle: handleIpc,
     host,
     viewer,
     control,

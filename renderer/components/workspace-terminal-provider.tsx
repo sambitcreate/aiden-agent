@@ -81,6 +81,7 @@ export function WorkspaceTerminalProvider({ children }: { children: React.ReactN
   // daemon-backed PTYs (keeping dev servers and shells alive without consuming
   // the renderer's active session cap) and closes in-process node-pty fallback
   // sessions that have no list/reattach path.
+  // check-aiden-rules: allow no-unreasoned-state-sync detaches/closes PTY sessions and resets drawer when switching workspace
   React.useLayoutEffect(() => {
     if (workspaceRef.current !== active?.id) {
       workspaceRef.current = active?.id;
@@ -358,6 +359,7 @@ export function useWorkspaceTerminal(): TerminalContextValue {
 
 export function TerminalSideTarget({ presented }: { presented: boolean }) {
   const { setSideTarget, setSidePresented } = useWorkspaceTerminal();
+  // check-aiden-rules: allow no-unreasoned-state-sync syncs mounted DOM side-target portal presence with WorkspaceTerminalProvider
   React.useLayoutEffect(() => {
     setSidePresented(presented);
     return () => setSidePresented(false);

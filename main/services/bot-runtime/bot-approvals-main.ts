@@ -3,6 +3,7 @@
 // arrive by `waitId` over `bots:approve`, `chat:approve`, or the Remote
 // approval routes (through `llmClient.approve` / `approveAsHost`).
 
+import { registerLoadedSubsystem } from "../../loaded-subsystems.js";
 import { ipcMain } from "../../platform.js";
 import {
   createBotApprovals,
@@ -26,4 +27,9 @@ export const botApprovals = createBotApprovals({
       waitId: prompt.waitId,
       outcome,
     }),
+});
+
+registerLoadedSubsystem("botApprovals", {
+  approvalBotId: (waitId) =>
+    botApprovals.pending().find((prompt) => prompt.waitId === waitId)?.botId ?? null,
 });

@@ -19,6 +19,7 @@ export interface SelectedSkillComposerState {
 
 export type SelectedSkillComposerAction =
   | { type: "select"; selected: SelectedSkillInvocation }
+  | { type: "restore"; selected: SelectedSkillInvocation }
   | { type: "remove" }
   | { type: "send-started"; submittedRevision: number }
   | {
@@ -34,6 +35,10 @@ export function selectedSkillComposerReducer(
   action: SelectedSkillComposerAction,
 ): SelectedSkillComposerState {
   if (action.type === "select") {
+    return { selected: action.selected, revision: state.revision + 1 };
+  }
+  if (action.type === "restore") {
+    if (state.selected) return state;
     return { selected: action.selected, revision: state.revision + 1 };
   }
   if (action.type === "remove") {

@@ -9,6 +9,7 @@ import {
   LM_STUDIO_PROVIDER_ID,
 } from "./fixtures";
 
+const PRIMARY_MODIFIER = process.platform === "darwin" ? "Meta" : "Control";
 const PROMPT = "Stream a long structured answer for the follow-the-bottom check.";
 
 type Chunk = { text: string; marker: string };
@@ -204,22 +205,16 @@ test("older transcript content remains findable, copyable and keyboard reachable
   await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
   await page.mouse.wheel(0, -500);
   await expect(viewport).toHaveAttribute("data-follow", "false");
-  // Find must reach the oldest row from wherever the caret is: startup can
-  // leave one in the composer, below the transcript, so wrap like Find does.
-  const found = await page.evaluate(() =>
-    (
-      window as unknown as {
-        find(
-          text: string,
-          caseSensitive: boolean,
-          backwards: boolean,
-          wrapAround: boolean,
-        ): boolean;
-      }
-    ).find("History marker 0.", false, false, true),
+  // In-chat Find searches the full local transcript in main and jumps the
+  // sliding window to the oldest turn without mounting all 100 turns at once.
+  await page.keyboard.press(`${PRIMARY_MODIFIER}+f`);
+  const find = page.getByRole("searchbox", { name: "Find in chat" });
+  await find.fill("History marker 0.");
+  await expect(page.getByRole("search", { name: "Find in chat" }).getByRole("status")).toHaveText(
+    "1 of 1",
   );
-  expect(found).toBe(true);
-  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("History marker 0.");
+  await expect(page.getByText("History marker 0.", { exact: false })).toBeVisible();
+  await page.keyboard.press("Escape");
   const copy = page.getByRole("button", { name: "Copy message", exact: true }).first();
   await copy.focus();
   await expect(copy).toBeFocused();
@@ -233,9 +228,9 @@ test("older transcript content remains findable, copyable and keyboard reachable
     .poll(() => aiden.app.evaluate(({ clipboard }) => clipboard.readText()))
     .toContain("History marker 0.");
   await page.getByRole("button", { name: "Scroll to bottom" }).click();
-  await expect.poll(() => distanceFromBottom(viewport)).toBeLessThanOrEqual(1);
   await expect(page.getByText("History marker 99.", { exact: false })).toBeInViewport();
-  // The same old history stays mounted as a new turn streams and settles.
+  await expect.poll(() => distanceFromBottom(viewport)).toBeLessThanOrEqual(1);
+  // Returning to the newest edge keeps follow pinned as a new turn streams and settles.
   const prompt = "Continue this old transcript with a measured reply.";
   const reply = aiden.lmStudio.enqueueStreamedReply!(prompt);
   await page.locator("textarea").fill(prompt);

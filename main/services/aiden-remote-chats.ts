@@ -8,6 +8,7 @@ import {
   parseAppControlPanels,
   REMOTE_APP_CONTROL_TOPICS,
 } from "../../renderer/shared/app-controls.js";
+import { parseAppProposalRefs } from "../../renderer/shared/app-proposals.js";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { ASSISTANT_WORKSPACE_ID } from "../../renderer/shared/assistant.js";
 import { CHILD_CHATS_TOOL_NAME } from "../../renderer/shared/child-chats.js";
@@ -180,6 +181,7 @@ export interface AidenRemoteMessageProjection {
   createdAt: string;
   attachments?: AidenRemoteMessageAttachmentProjection[];
   appPanels?: import("../../renderer/shared/app-controls.js").AppControlPanel[];
+  appProposals?: import("../../renderer/shared/app-proposals.js").AppProposalRef[];
   htmlArtifacts?: AidenRemoteHtmlArtifactProjection[];
   /** Additive (contract revision 28): inline visuals, in reply order. */
   visuals?: AidenRemoteVisualProjection[];
@@ -853,6 +855,11 @@ function projectVisibleMessagePair(
   const appPanels = phonePanels?.length ? phonePanels : undefined;
   const textOnlyPanels =
     allPanels?.filter((panel) => !REMOTE_APP_CONTROL_TOPICS.has(panel.topic)) ?? [];
+  const proposalRefs =
+    !chat.botId && message.role === "assistant"
+      ? parseAppProposalRefs(message.appProposals)
+      : undefined;
+  const appProposals = proposalRefs?.length ? proposalRefs : undefined;
   const text = boundedUnicodeScalarPrefix(
     [baseText, ...textOnlyPanels.map((panel) => panel.fallback)].filter(Boolean).join("\n\n"),
     200_000,
@@ -882,6 +889,7 @@ function projectVisibleMessagePair(
     createdAt: new Date(message.createdAt).toISOString(),
     ...(attachments.length > 0 ? { attachments } : {}),
     ...(appPanels ? { appPanels } : {}),
+    ...(appProposals ? { appProposals } : {}),
     ...(htmlArtifacts ? { htmlArtifacts } : {}),
     ...(visuals.length > 0 ? { visuals } : {}),
     ...(outcome ? { outcome } : {}),
@@ -949,11 +957,18 @@ function chatRevision(
 }
 
 function chatPanelsHash(chat: Chat): string {
-  return chat.messages.some((m) => m.appPanels !== undefined)
-    ? createHash("sha256")
-        .update(JSON.stringify(chat.messages.map((m) => m.appPanels ?? null)))
-        .digest("base64url")
-    : "0";
+  let hasAny = false;
+  let hash: ReturnType<typeof createHash> | null = null;
+  for (let i = 0; i < chat.messages.length; i += 1) {
+    const m = chat.messages[i]!;
+    if (m.appPanels === undefined && m.appProposals === undefined) continue;
+    if (!hash) {
+      hash = createHash("sha256");
+      hasAny = true;
+    }
+    hash.update(JSON.stringify([i, m.id, m.appPanels ?? null, m.appProposals ?? null]));
+  }
+  return hasAny && hash ? hash.digest("base64url") : "0";
 }
 
 function chatCacheFingerprint(chat: Chat): string {
@@ -992,6 +1007,7 @@ function chatCacheFingerprint(chat: Chat): string {
         m.timeline ?? null,
         m.inputSource ?? null,
         m.appPanels ?? null,
+        m.appProposals ?? null,
       ]),
     );
   }
@@ -1051,6 +1067,7 @@ function chatReadEtag(
     before?: string;
     limit?: number;
     appControls: boolean;
+    appProposals?: boolean;
     precomputedPanelsHash?: string;
   },
 ): string {
@@ -1064,6 +1081,7 @@ function chatReadEtag(
     options.before ?? "",
     options.limit ?? "all",
     options.appControls ? "1" : "0",
+    options.appProposals ? "1" : "0",
     panels,
   ].join(":");
   return `W/"${createHash("sha256").update(composite).digest("base64url")}"`;
@@ -2792,7 +2810,7 @@ export class AidenRemoteChatService {
 
   async getConditional(
     chatId: string,
-    options: { ifNoneMatch?: string | string[]; appControls: boolean },
+    options: { ifNoneMatch?: string | string[]; appControls: boolean; appProposals?: boolean },
   ): Promise<AidenRemoteConditionalRead<AidenRemoteChatProjection>> {
     const chat = await this.chat(chatId);
     const titlePending = this.options.isTitlePending?.(chat.id) === true;
@@ -2800,6 +2818,7 @@ export class AidenRemoteChatService {
     const etag = chatReadEtag(chat, cached.revision, {
       titlePending,
       appControls: options.appControls,
+      appProposals: options.appProposals,
       precomputedPanelsHash: cached.panelsHash,
     });
     if (ifNoneMatchSatisfied(options.ifNoneMatch, etag)) {
@@ -2847,7 +2866,7 @@ export class AidenRemoteChatService {
   async messagesWindowConditional(
     chatId: string,
     input: { before?: string; limit: number },
-    options: { ifNoneMatch?: string | string[]; appControls: boolean },
+    options: { ifNoneMatch?: string | string[]; appControls: boolean; appProposals?: boolean },
   ): Promise<AidenRemoteConditionalRead<AidenRemoteChatMessagesWindow>> {
     const chat = await this.chat(chatId);
     const cached = this.cachedProjection(chat);
@@ -2858,6 +2877,7 @@ export class AidenRemoteChatService {
       before: input.before,
       limit: input.limit,
       appControls: options.appControls,
+      appProposals: options.appProposals,
       precomputedPanelsHash: cached.panelsHash,
     });
     if (ifNoneMatchSatisfied(options.ifNoneMatch, etag)) {

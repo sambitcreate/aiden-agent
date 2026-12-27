@@ -18,6 +18,7 @@ import {
   upsertCreatedWorkspaceInCache,
 } from "../lib/queries.js";
 import { isDetachedLifecycleChatDraining } from "../lib/chat-terminal-sync.js";
+import { createChatDraft, discardChatDraft } from "../lib/chat-draft";
 import { notifyPendingChatHandoff } from "../lib/chat-handoff-bridge";
 import type { Chat, Workspace } from "../lib/types.js";
 import { WorkspaceProvider } from "../lib/workspace-context";
@@ -26,6 +27,8 @@ import { EnvironmentPanelProvider } from "../components/environment-panel";
 import { CommandSystemProvider, useCommandActions } from "../lib/command-system";
 import { TooltipProvider } from "../components/ui";
 import { RoutedBotPanelProvider } from "./bots/bot-panel-context";
+import { cacheAppearance } from "../lib/appearance-runtime";
+import { createDefaultAppearanceConfig } from "../shared/appearance";
 
 function source(relativePath: string): string {
   return readFileSync(new URL(relativePath, import.meta.url), "utf8");
@@ -774,7 +777,7 @@ test("a committed append is not presented as unsent when generation start later 
     "const handleStop = React.useCallback",
   );
   const append = handleSend.indexOf("await chatsApi.appendMessage(");
-  const start = handleSend.indexOf("runGeneration(messageTurnId)");
+  const start = handleSend.indexOf("runGeneration(messageTurnId");
   assert.ok(append >= 0 && start > append);
   assert.match(
     handleSend,
@@ -815,10 +818,10 @@ test("terminal chat snapshots reach cache before visual stream handoff awaits", 
     "const handleSend = React.useCallback(",
   );
   const done = between(generation, "onDone: async", "onError:");
-  const doneCacheIndex = done.indexOf("qc.setQueryData(queryKeys.chat(chatId), settledChat)");
+  const doneCacheIndex = done.indexOf("qc.setQueryData<Chat | null>(queryKeys.chat(chatId),");
   assert.ok(doneCacheIndex >= 0 && doneCacheIndex < done.indexOf("await waitForStreamHandoff"));
   const error = generation.slice(generation.indexOf("onError:"));
-  const errorCacheIndex = error.indexOf("qc.setQueryData(queryKeys.chat(chatId), settledChat)");
+  const errorCacheIndex = error.indexOf("qc.setQueryData<Chat | null>(queryKeys.chat(chatId),");
   assert.ok(errorCacheIndex >= 0 && errorCacheIndex < error.indexOf("await waitForStreamHandoff"));
 });
 
@@ -907,7 +910,7 @@ test("sidebar prefetches a chat before the click so the pane does not blank", ()
   assert.match(sidebar, /const prefetchChat = React\.useCallback\(/u);
   assert.match(
     sidebar,
-    /qc\.prefetchQuery\(\{\s*queryKey: queryKeys\.chat\(id\),\s*queryFn: \(\) => chatsApi\.get\(id\),/u,
+    /qc\.prefetchQuery\(\{\s*queryKey: queryKeys\.chat\(id\),\s*queryFn: \(\) => chatsApi\.getWindow\(id, \{ edge: "newest" \}\),/u,
   );
   assert.match(sidebar, /dispatchRef\.current\.prefetchChat\(chat\.id\)/u);
   assert.match(sidebar, /onPointerEnter=\{onPointerEnterOrFocus\}/u);
@@ -985,7 +988,7 @@ test("a pre-append assistant read cannot hide controls for the newer user turn",
     "const handleStop = React.useCallback",
   );
   const install = send.indexOf("await installAppendedChatSnapshot(qc, chatId, updated)");
-  const start = send.indexOf("runGeneration(messageTurnId)");
+  const start = send.indexOf("runGeneration(messageTurnId");
   assert.ok(install >= 0 && start > install);
 
   const queryClient = new QueryClient();
@@ -1071,7 +1074,7 @@ test("first-message promotion seeds the real cache before releasing draft state 
   const ownerGuard = send.indexOf(
     "(firstDraft && (!mountedRef.current || chatIdRef.current !== chatId))",
   );
-  const start = send.indexOf("runGeneration(messageTurnId)");
+  const start = send.indexOf("runGeneration(messageTurnId");
   assert.ok(seed >= 0 && promote > seed && ownerGuard > promote && start > ownerGuard);
   assert.match(send, /await chatsApi\.abandonTurn\(chatId, messageTurnId\)/u);
   assert.doesNotMatch(send, /navigate\(/u);
@@ -1719,6 +1722,401 @@ test("ChatPane leaves Header, Composer, and settled rows untouched across multi-
   }
 });
 
+function createTakeBackChatFixture(chatId: string) {
+  const provider = {
+    id: "acme",
+    label: "Acme",
+    models: ["model-a"],
+    needsKey: false,
+    hasKey: true,
+  };
+  let storedChat: Chat = {
+    id: chatId,
+    workspaceId: "default",
+    title: "New agent",
+    providerId: "acme",
+    model: "model-a",
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  let nextMessageSeq = 0;
+  const cancels: unknown[][] = [];
+  const takeBacks: unknown[][] = [];
+  const startedStreamIds: string[] = [];
+  let holdTakeBack: ((chat: Chat | null) => void) | null = null;
+  let holdNextTakeBack = false;
+
+  const handlers: Record<string, (...args: unknown[]) => unknown> = {
+    "providers:list": () => [provider],
+    "settings:get": () => ({ sendWhileBusy: "steer" }),
+    "settings:set": () => true,
+    "settings:seedAgentSlider": () => ({}),
+    "browser:link-preference": () => "ask",
+    "spending:status": () => null,
+    "models:info": () => ({}),
+    "chats:get": () => ({
+      chat: structuredClone(storedChat),
+      imageArtifactRecoveryPending: false,
+      imageArtifactRecoveryUnavailable: false,
+      reconciliation: null,
+    }),
+    "chats:appendMessage": (_id, message) => {
+      const msg = message as {
+        role: "user" | "assistant";
+        content: string;
+        attachments?: Chat["messages"][number]["attachments"];
+        grabbedElements?: Chat["messages"][number]["grabbedElements"];
+      };
+      nextMessageSeq += 1;
+      storedChat = {
+        ...storedChat,
+        title:
+          storedChat.messages.length === 0 && storedChat.title === "New agent"
+            ? msg.content.slice(0, 50)
+            : storedChat.title,
+        messages: [
+          ...storedChat.messages,
+          {
+            id: `msg-${nextMessageSeq}`,
+            role: msg.role,
+            content: msg.content,
+            ...(msg.attachments ? { attachments: msg.attachments } : {}),
+            ...(msg.grabbedElements ? { grabbedElements: msg.grabbedElements } : {}),
+            createdAt: 100 + nextMessageSeq,
+          },
+        ],
+        updatedAt: 100 + nextMessageSeq,
+      };
+      return structuredClone(storedChat);
+    },
+    "chat:start": (streamId) => {
+      startedStreamIds.push(String(streamId));
+      return { streamId: String(streamId), accepted: true, started: true };
+    },
+    "chat:cancel": (...args) => {
+      cancels.push(args);
+      return true;
+    },
+    "chat:admitRunInput": (_streamId, input) => {
+      const parsed = input as { text: string };
+      nextMessageSeq += 1;
+      const steerId = `msg-steer-${nextMessageSeq}`;
+      storedChat = {
+        ...storedChat,
+        messages: [
+          ...storedChat.messages,
+          {
+            id: steerId,
+            role: "user",
+            content: parsed.text,
+            createdAt: 200 + nextMessageSeq,
+          },
+        ],
+        updatedAt: 200 + nextMessageSeq,
+      };
+      return { admitted: true, committed: true, messageId: steerId, queue: "steer" };
+    },
+    "chats:takeBackUserMessage": (id, messageId) => {
+      takeBacks.push([id, messageId]);
+      const last = storedChat.messages[storedChat.messages.length - 1];
+      if (!last || last.role !== "user" || last.id !== messageId) return null;
+      storedChat = {
+        ...storedChat,
+        title: storedChat.messages.length === 1 ? "New agent" : storedChat.title,
+        messages: storedChat.messages.slice(0, -1),
+        updatedAt: Date.now(),
+      };
+      const snapshot = structuredClone(storedChat);
+      if (holdNextTakeBack) {
+        holdNextTakeBack = false;
+        return new Promise<Chat | null>((resolve) => {
+          holdTakeBack = resolve;
+        });
+      }
+      return snapshot;
+    },
+  };
+
+  return {
+    handlers,
+    cancels,
+    takeBacks,
+    startedStreamIds,
+    getChat: () => storedChat,
+    holdNextTakeBack: () => {
+      holdNextTakeBack = true;
+    },
+    releaseHeldTakeBack: () => {
+      const release = holdTakeBack;
+      holdTakeBack = null;
+      release?.(structuredClone(storedChat));
+    },
+  };
+}
+
+test("ChatPane early Stop opts in to take-back, pops the submitted prompt, restores it, and flushes localStorage", async () => {
+  localStorage.clear();
+  const chatId = "chat-takeback-ok";
+  const f = createTakeBackChatFixture(chatId);
+  const { queryClient } = await mountRoutedChatPane(chatId, f.handlers);
+  try {
+    const textbox = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "Explain quantum tunneling" } });
+    });
+    await waitFor(() => {
+      const sendBtn = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+      assert.equal(sendBtn.disabled, false);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    });
+    await waitFor(() => {
+      assert.equal(f.startedStreamIds.length, 1);
+      assert.ok(screen.getByRole("button", { name: "Stop generating" }));
+    });
+    const streamId = f.startedStreamIds[0]!;
+    assert.equal(textbox.value, "");
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
+    });
+    assert.deepEqual(f.cancels, [[streamId, "user_stop", { takeBackOnEmpty: true }]]);
+
+    await act(async () => {
+      emitBotTestNotification("chat:done", {
+        streamId,
+        content: "",
+        cancelled: true,
+        cancellationOrigin: "user_stop",
+        emptyOutput: true,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+
+    await waitFor(() => {
+      assert.equal(textbox.value, "Explain quantum tunneling");
+    });
+    assert.deepEqual(f.takeBacks, [[chatId, "msg-1"]]);
+    assert.equal(f.getChat().messages.length, 0);
+    assert.equal(f.getChat().title, "New agent");
+    const persisted = localStorage.getItem(`aiden:composer-draft:${chatId}`);
+    assert.ok(persisted, "taken-back draft is flushed immediately to localStorage");
+    assert.equal(JSON.parse(persisted).text, "Explain quantum tunneling");
+  } finally {
+    cleanup();
+    queryClient.clear();
+    localStorage.clear();
+  }
+});
+
+test("ChatPane Stop after a committed steer does not arm take-back or pop the steer", async () => {
+  localStorage.clear();
+  cacheAppearance({ ...createDefaultAppearanceConfig(), busySendBehavior: "steer" });
+  const chatId = "chat-takeback-steer";
+  const f = createTakeBackChatFixture(chatId);
+  const { queryClient } = await mountRoutedChatPane(chatId, f.handlers);
+  try {
+    const textbox = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "Original prompt" } });
+    });
+    await waitFor(() => {
+      const sendBtn = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+      assert.equal(sendBtn.disabled, false);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    });
+    await waitFor(() => {
+      assert.equal(f.startedStreamIds.length, 1);
+      assert.ok(screen.getByRole("button", { name: "Stop generating" }));
+    });
+    const streamId = f.startedStreamIds[0]!;
+
+    // Submit a mid-flight steer while the run is active.
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "Focus on performance" } });
+    });
+    await act(async () => {
+      fireEvent.keyDown(textbox, { key: "Enter" });
+    });
+    await waitFor(() => {
+      assert.equal(f.getChat().messages.length, 2);
+      assert.equal(textbox.value, "");
+    });
+
+    // Now press Stop with an empty composer: must NOT opt in or pop the steer!
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
+    });
+    assert.deepEqual(f.cancels, [[streamId, "user_stop"]]);
+
+    await act(async () => {
+      emitBotTestNotification("chat:done", {
+        streamId,
+        content: "",
+        cancelled: true,
+        cancellationOrigin: "user_stop",
+        emptyOutput: true,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+
+    assert.deepEqual(f.takeBacks, []);
+    assert.equal(f.getChat().messages.length, 2);
+    assert.equal(textbox.value, "");
+  } finally {
+    cleanup();
+    queryClient.clear();
+    cacheAppearance(createDefaultAppearanceConfig());
+    localStorage.clear();
+  }
+});
+
+test("ChatPane typing before Stop omits takeBackOnEmpty and typing before chat:done skips take-back", async () => {
+  localStorage.clear();
+  // Case A: non-empty draft before Stop omits takeBackOnEmpty.
+  const chatA = "chat-takeback-nonempty";
+  const fA = createTakeBackChatFixture(chatA);
+  const mountedA = await mountRoutedChatPane(chatA, fA.handlers);
+  try {
+    const textbox = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "First question" } });
+    });
+    await waitFor(() => {
+      const sendBtn = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+      assert.equal(sendBtn.disabled, false);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    });
+    await waitFor(() => assert.equal(fA.startedStreamIds.length, 1));
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "Already typing next draft" } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
+    });
+    assert.deepEqual(fA.cancels, [[fA.startedStreamIds[0]!, "user_stop"]]);
+  } finally {
+    cleanup();
+    mountedA.queryClient.clear();
+    localStorage.clear();
+  }
+
+  // Case B: user types AFTER Stop but BEFORE chat:done arrives -> take-back is aborted without deleting prompt.
+  const chatB = "chat-takeback-late-type";
+  const fB = createTakeBackChatFixture(chatB);
+  const mountedB = await mountRoutedChatPane(chatB, fB.handlers);
+  try {
+    const textbox = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "First question" } });
+    });
+    await waitFor(() => {
+      const sendBtn = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+      assert.equal(sendBtn.disabled, false);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    });
+    await waitFor(() => assert.equal(fB.startedStreamIds.length, 1));
+    const streamId = fB.startedStreamIds[0]!;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
+    });
+    assert.deepEqual(fB.cancels, [[streamId, "user_stop", { takeBackOnEmpty: true }]]);
+
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "New prompt typed while stopping" } });
+    });
+    await act(async () => {
+      emitBotTestNotification("chat:done", {
+        streamId,
+        content: "",
+        cancelled: true,
+        cancellationOrigin: "user_stop",
+        emptyOutput: true,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    assert.deepEqual(fB.takeBacks, []);
+    assert.equal(fB.getChat().messages.length, 1);
+    assert.equal(textbox.value, "New prompt typed while stopping");
+  } finally {
+    cleanup();
+    mountedB.queryClient.clear();
+    localStorage.clear();
+  }
+});
+
+test("ChatPane concurrent typing during takeBackUserMessage IPC preserves both the taken-back prompt and new text", async () => {
+  localStorage.clear();
+  const chatId = "chat-takeback-ipc-race";
+  const f = createTakeBackChatFixture(chatId);
+  f.holdNextTakeBack();
+  const { queryClient } = await mountRoutedChatPane(chatId, f.handlers);
+  try {
+    const textbox = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "Original unanswered prompt" } });
+    });
+    await waitFor(() => {
+      const sendBtn = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+      assert.equal(sendBtn.disabled, false);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    });
+    await waitFor(() => assert.equal(f.startedStreamIds.length, 1));
+    const streamId = f.startedStreamIds[0]!;
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
+    });
+    await act(async () => {
+      emitBotTestNotification("chat:done", {
+        streamId,
+        content: "",
+        cancelled: true,
+        cancellationOrigin: "user_stop",
+        emptyOutput: true,
+      });
+    });
+    await waitFor(() => {
+      assert.deepEqual(f.takeBacks, [[chatId, "msg-1"]]);
+    });
+
+    // User types while chats:takeBackUserMessage IPC is in flight after the prompt was deleted on disk.
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "Extra thought typed mid-IPC" } });
+    });
+    assert.equal(textbox.value, "Extra thought typed mid-IPC");
+
+    // Now the IPC resolves: neither the taken-back prompt nor the concurrent text may be lost.
+    await act(async () => {
+      f.releaseHeldTakeBack();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    await waitFor(() => {
+      assert.equal(textbox.value, "Original unanswered prompt\n\nExtra thought typed mid-IPC");
+    });
+    const persisted = localStorage.getItem(`aiden:composer-draft:${chatId}`);
+    assert.ok(persisted);
+    assert.equal(
+      JSON.parse(persisted).text,
+      "Original unanswered prompt\n\nExtra thought typed mid-IPC",
+    );
+  } finally {
+    cleanup();
+    queryClient.clear();
+    localStorage.clear();
+  }
+});
+
 test("Copy chat link is available for a saved ordinary chat but not a Temporary chat", async () => {
   const workspace = {
     id: "ws-copy-link",
@@ -1907,5 +2305,566 @@ test("ChatPane keeps completed reply visible without spurious recovery banner wh
   } finally {
     cleanup();
     queryClient.clear();
+  }
+});
+
+test("first send in a No workspace draft does not detach its own live generation when the new workspace arrives", async () => {
+  const existingNoWorkspace: Workspace = {
+    id: "ws-no-existing",
+    name: "No workspace",
+    folderPath: "/tmp/no-workspace-old",
+    permission: "ask",
+    noWorkspace: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const mintedNoWorkspace: Workspace = {
+    id: "ws-no-minted",
+    name: "No workspace",
+    folderPath: "/tmp/no-workspace-new",
+    permission: "ask",
+    noWorkspace: true,
+    createdAt: 2,
+    updatedAt: 2,
+  };
+  const previousWorkspaceId = localStorage.getItem("aiden-agent.workspaceId");
+  localStorage.setItem("aiden-agent.workspaceId", existingNoWorkspace.id);
+  const draft = createChatDraft(existingNoWorkspace.id);
+  const chatId = draft.chat.id;
+  let workspaceList: Workspace[] = [existingNoWorkspace];
+  let savedChat: Chat | null = null;
+  const cancels: unknown[][] = [];
+  const startedStreamIds: string[] = [];
+
+  const { queryClient } = await mountRoutedChatPane(chatId, {
+    "workspaces:list": () => workspaceList,
+    "providers:list": () => [
+      {
+        id: "google",
+        label: "Google",
+        kind: "builtin",
+        models: ["gemini-helium"],
+        hasKey: true,
+        needsKey: true,
+      },
+    ],
+    "settings:get": () => ({
+      lastProviderId: "google",
+      lastModel: "gemini-helium",
+      computerUseEnabled: true,
+    }),
+    "settings:set": () => true,
+    "settings:seedAgentSlider": () => ({}),
+    "browser:link-preference": () => "ask",
+    "spending:status": () => null,
+    "models:info": () => ({}),
+    "chats:get": () => ({
+      chat: savedChat ? structuredClone(savedChat) : null,
+      imageArtifactRecoveryPending: false,
+      imageArtifactRecoveryUnavailable: false,
+      reconciliation: null,
+    }),
+    "chats:createWithFirstMessage": (input) => {
+      const payload = input as { message: { content: string } };
+      savedChat = {
+        id: chatId,
+        workspaceId: mintedNoWorkspace.id,
+        title: "Open Spark app",
+        providerId: "google",
+        model: "gemini-helium",
+        messages: [
+          {
+            id: "msg-user-1",
+            role: "user",
+            content: payload.message.content,
+            createdAt: 100,
+          },
+        ],
+        createdAt: 100,
+        updatedAt: 100,
+      };
+      return structuredClone(savedChat);
+    },
+    "chat:start": (streamId) => {
+      startedStreamIds.push(String(streamId));
+      return { streamId: String(streamId), accepted: true, started: true };
+    },
+    "chat:cancel": (...args) => {
+      cancels.push(args);
+      return true;
+    },
+  });
+
+  try {
+    const textbox = await screen.findByRole("textbox");
+    fireEvent.input(textbox, { target: { value: "open Spark app" } });
+    fireEvent.change(textbox, { target: { value: "open Spark app" } });
+    fireEvent.keyDown(textbox, { key: "Enter", code: "Enter" });
+
+    await waitFor(() => {
+      assert.equal(startedStreamIds.length, 1, "first send should start generation");
+    });
+    const streamId = startedStreamIds[0];
+
+    // Main finishes broadcasting the newly minted No workspace after generation started.
+    workspaceList = [existingNoWorkspace, mintedNoWorkspace];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.workspaces });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+
+    await waitFor(() => {
+      assert.equal(
+        localStorage.getItem("aiden-agent.workspaceId"),
+        mintedNoWorkspace.id,
+        "active workspace should catch up to the minted No workspace",
+      );
+    });
+    assert.deepEqual(
+      cancels,
+      [],
+      "syncing active workspace to this chat's own newly created workspace must not detach its generation",
+    );
+
+    await act(async () => {
+      emitBotTestNotification("chat:approval", {
+        streamId,
+        approvalId: "approval-cu-1",
+        toolCallId: "call-cu-1",
+        toolName: "computer_use",
+        summary: "Use your computer in this chat.",
+      });
+    });
+
+    await waitFor(() => {
+      assert.ok(
+        (document.body.textContent ?? "").includes("Use your computer in this chat."),
+        "approval card must render on the still-attached generation",
+      );
+    });
+  } finally {
+    discardChatDraft(chatId);
+    cleanup();
+    queryClient.clear();
+    if (previousWorkspaceId === null) localStorage.removeItem("aiden-agent.workspaceId");
+    else localStorage.setItem("aiden-agent.workspaceId", previousWorkspaceId);
+  }
+});
+
+test("workspace arriving while isStartingGeneration is true does not detach or abandon the send", async () => {
+  const existingWorkspace: Workspace = {
+    id: "ws-starting-existing",
+    name: "Existing",
+    folderPath: "/tmp/starting-existing",
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const chatWorkspace: Workspace = {
+    id: "ws-starting-target",
+    name: "Target",
+    folderPath: "/tmp/starting-target",
+    permission: "ask",
+    createdAt: 2,
+    updatedAt: 2,
+  };
+  const previousWorkspaceId = localStorage.getItem("aiden-agent.workspaceId");
+  localStorage.setItem("aiden-agent.workspaceId", existingWorkspace.id);
+  const chatId = "chat-starting-ws";
+  let workspaceList: Workspace[] = [existingWorkspace];
+  let storedChat: Chat = {
+    id: chatId,
+    workspaceId: chatWorkspace.id,
+    title: "Starting chat",
+    providerId: "acme",
+    model: "model-a",
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  let releaseAppend: ((chat: Chat) => void) | null = null;
+  const abandonedTurns: unknown[][] = [];
+  const cancels: unknown[][] = [];
+  const startedStreamIds: string[] = [];
+
+  const { queryClient } = await mountRoutedChatPane(chatId, {
+    "workspaces:list": () => workspaceList,
+    "workspaces:folderPresence": () => ({ presence: "present" }),
+    "providers:list": () => [
+      {
+        id: "acme",
+        label: "Acme",
+        models: ["model-a"],
+        needsKey: false,
+        hasKey: true,
+      },
+    ],
+    "settings:get": () => ({ lastProviderId: "acme", lastModel: "model-a" }),
+    "settings:set": () => true,
+    "settings:seedAgentSlider": () => ({}),
+    "browser:link-preference": () => "ask",
+    "spending:status": () => null,
+    "models:info": () => ({}),
+    "chats:get": () => ({
+      chat: structuredClone(storedChat),
+      imageArtifactRecoveryPending: false,
+      imageArtifactRecoveryUnavailable: false,
+      reconciliation: null,
+    }),
+    "chats:appendMessage": (_id, message) => {
+      const msg = message as { role: "user"; content: string };
+      storedChat = {
+        ...storedChat,
+        messages: [
+          ...storedChat.messages,
+          { id: "msg-starting-1", role: msg.role, content: msg.content, createdAt: 100 },
+        ],
+        updatedAt: 100,
+      };
+      const snapshot = structuredClone(storedChat);
+      return new Promise<Chat>((resolve) => {
+        releaseAppend = resolve;
+      }).then(() => snapshot);
+    },
+    "chats:abandonTurn": (...args) => {
+      abandonedTurns.push(args);
+      return true;
+    },
+    "chat:start": (streamId) => {
+      startedStreamIds.push(String(streamId));
+      return { streamId: String(streamId), accepted: true, started: true };
+    },
+    "chat:cancel": (...args) => {
+      cancels.push(args);
+      return true;
+    },
+  });
+
+  try {
+    const textbox = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "Start while workspace arrives" } });
+    });
+    await waitFor(() => {
+      const sendBtn = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+      assert.equal(sendBtn.disabled, false);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    });
+    await waitFor(() => {
+      assert.ok(
+        releaseAppend,
+        "chats:appendMessage should be in flight (isStartingGeneration=true)",
+      );
+    });
+    assert.equal(startedStreamIds.length, 0);
+
+    // The chat's workspace lands in workspaces:list while generationChatIdRef is still null.
+    workspaceList = [existingWorkspace, chatWorkspace];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.workspaces });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    await waitFor(() => {
+      assert.equal(
+        localStorage.getItem("aiden-agent.workspaceId"),
+        chatWorkspace.id,
+        "active workspace should sync to the chat's workspace",
+      );
+    });
+
+    await act(async () => {
+      releaseAppend?.(storedChat);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    await waitFor(() => {
+      assert.equal(
+        startedStreamIds.length,
+        1,
+        "send should still start generation rather than being detached or abandoned",
+      );
+    });
+    assert.deepEqual(abandonedTurns, []);
+    assert.deepEqual(cancels, []);
+  } finally {
+    cleanup();
+    queryClient.clear();
+    if (previousWorkspaceId === null) localStorage.removeItem("aiden-agent.workspaceId");
+    else localStorage.setItem("aiden-agent.workspaceId", previousWorkspaceId);
+  }
+});
+
+test("Quick Chat handoff with a mismatched active workspace syncs workspace without detaching the handed-off stream", async () => {
+  const activeWorkspace: Workspace = {
+    id: "ws-handoff-active",
+    name: "Active",
+    folderPath: "/tmp/handoff-active",
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const handoffWorkspace: Workspace = {
+    id: "ws-handoff-chat",
+    name: "Handoff",
+    folderPath: "/tmp/handoff-chat",
+    permission: "ask",
+    createdAt: 2,
+    updatedAt: 2,
+  };
+  const previousWorkspaceId = localStorage.getItem("aiden-agent.workspaceId");
+  localStorage.setItem("aiden-agent.workspaceId", activeWorkspace.id);
+  const chatId = "chat-handoff-ws-sync";
+  let workspaceList: Workspace[] = [activeWorkspace];
+  const cancels: unknown[][] = [];
+
+  notifyPendingChatHandoff(chatId);
+  const { queryClient } = await mountRoutedChatPane(chatId, {
+    "workspaces:list": () => workspaceList,
+    "chats:get": () => ({
+      chat: {
+        id: chatId,
+        workspaceId: handoffWorkspace.id,
+        title: "Handoff chat",
+        providerId: "openai",
+        model: "gpt-4.1",
+        messages: [
+          { id: "u-handoff-1", role: "user", content: "Hello from Quick Chat", createdAt: 1 },
+        ],
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      imageArtifactRecoveryPending: false,
+      imageArtifactRecoveryUnavailable: false,
+      reconciliation: null,
+    }),
+    "chat:claimHandoff": () => ({
+      kind: "chat",
+      chatId,
+      liveStream: {
+        streamId: "stream-handoff-ws-sync",
+        chatId,
+        workspaceId: handoffWorkspace.id,
+        content: "Streaming from Quick Chat",
+        reasoning: "",
+        timeline: null,
+        artifacts: [],
+        uiVisuals: [],
+        subagents: [],
+        todoSnapshot: null,
+        contextPressure: null,
+        pendingApprovals: [],
+        pendingQuestions: [],
+      },
+    }),
+    "chat:cancel": (...args) => {
+      cancels.push(args);
+      return true;
+    },
+  });
+
+  try {
+    await waitFor(() => {
+      assert.ok((document.body.textContent ?? "").includes("Streaming from Quick Chat"));
+    });
+
+    // Handoff workspace becomes available while activeId still points at activeWorkspace.
+    workspaceList = [activeWorkspace, handoffWorkspace];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.workspaces });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    await waitFor(() => {
+      assert.equal(
+        localStorage.getItem("aiden-agent.workspaceId"),
+        handoffWorkspace.id,
+        "active workspace should catch up to the handed-off chat's workspace",
+      );
+    });
+    assert.deepEqual(
+      cancels,
+      [],
+      "syncing workspace during Quick Chat handoff must not detach the handed-off stream",
+    );
+
+    await act(async () => {
+      emitBotTestNotification("chat:delta", {
+        streamId: "stream-handoff-ws-sync",
+        delta: " and still attached",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    await waitFor(() => {
+      assert.ok(
+        (document.body.textContent ?? "").includes("Streaming from Quick Chat and still attached"),
+        "handed-off stream must keep receiving live deltas after workspace sync",
+      );
+    });
+  } finally {
+    cleanup();
+    queryClient.clear();
+    if (previousWorkspaceId === null) localStorage.removeItem("aiden-agent.workspaceId");
+    else localStorage.setItem("aiden-agent.workspaceId", previousWorkspaceId);
+  }
+});
+
+test("switching chats while chatsApi.setGoal is pending abandons the turn instead of starting a stale generation", async () => {
+  const workspace: Workspace = {
+    id: "ws-goal-race",
+    name: "Goal Workspace",
+    folderPath: "/tmp/goal-race",
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const previousWorkspaceId = localStorage.getItem("aiden-agent.workspaceId");
+  localStorage.setItem("aiden-agent.workspaceId", workspace.id);
+  const chatsById: Record<string, Chat> = {
+    "chat-goal-a": {
+      id: "chat-goal-a",
+      workspaceId: workspace.id,
+      title: "Chat chat-goal-a",
+      providerId: "acme",
+      model: "model-a",
+      messages: [
+        { id: "m-goal-a-0", role: "user", content: "Hello from chat chat-goal-a", createdAt: 1 },
+      ],
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    "chat-goal-b": {
+      id: "chat-goal-b",
+      workspaceId: workspace.id,
+      title: "Chat chat-goal-b",
+      providerId: "acme",
+      model: "model-a",
+      messages: [
+        { id: "m-goal-b-0", role: "user", content: "Hello from chat chat-goal-b", createdAt: 1 },
+      ],
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  };
+  const setGoalCalls: unknown[] = [];
+  let releaseSetGoal: ((goal: unknown) => void) | null = null;
+  const abandonedTurns: unknown[][] = [];
+  const startedStreamIds: string[] = [];
+
+  const { router, queryClient } = await mountRoutedChatPane("chat-goal-a", {
+    "workspaces:list": () => [workspace],
+    "workspaces:folderPresence": () => ({ presence: "present" }),
+    "providers:list": () => [
+      {
+        id: "acme",
+        label: "Acme",
+        models: ["model-a"],
+        needsKey: false,
+        hasKey: true,
+      },
+    ],
+    "settings:get": () => ({ lastProviderId: "acme", lastModel: "model-a" }),
+    "settings:set": () => true,
+    "settings:seedAgentSlider": () => ({}),
+    "browser:link-preference": () => "ask",
+    "spending:status": () => null,
+    "models:info": () => ({}),
+    "chats:get": (id) => ({
+      chat: structuredClone(chatsById[String(id)] ?? chatReadResponse(String(id)).chat),
+      imageArtifactRecoveryPending: false,
+      imageArtifactRecoveryUnavailable: false,
+      reconciliation: null,
+    }),
+    "chats:appendMessage": (id, message) => {
+      const chatKey = String(id);
+      const msg = message as { role: "user"; content: string };
+      const next: Chat = {
+        ...chatsById[chatKey]!,
+        messages: [
+          ...chatsById[chatKey]!.messages,
+          { id: "m-goal-a-1", role: msg.role, content: msg.content, createdAt: 100 },
+        ],
+        updatedAt: 100,
+      };
+      chatsById[chatKey] = next;
+      return structuredClone(next);
+    },
+    "chats:goal:set": (payload) => {
+      setGoalCalls.push(payload);
+      return new Promise((resolve) => {
+        releaseSetGoal = resolve;
+      });
+    },
+    "chats:abandonTurn": (...args) => {
+      abandonedTurns.push(args);
+      return true;
+    },
+    "chat:start": (streamId) => {
+      startedStreamIds.push(String(streamId));
+      return { streamId: String(streamId), accepted: true, started: true };
+    },
+  });
+
+  try {
+    const textbox = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "/goal Ship the release" } });
+    });
+    await waitFor(() => {
+      const sendBtn = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+      assert.equal(sendBtn.disabled, false);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    });
+    await waitFor(() => {
+      assert.equal(setGoalCalls.length, 1, "chats:goal:set should be pending");
+    });
+    assert.deepEqual(startedStreamIds, []);
+
+    // Switch away to chat-goal-b while chatsApi.setGoal is still in flight.
+    await act(async () => {
+      await router.navigate({ to: "/chat/$chatId", params: { chatId: "chat-goal-b" } });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await screen.findByText("Hello from chat chat-goal-b");
+
+    // Now setGoal resolves for the departed chat.
+    await act(async () => {
+      releaseSetGoal?.({
+        id: "goal-1",
+        chatId: "chat-goal-a",
+        objective: "Ship the release",
+        status: "active",
+        rounds: 0,
+        maxRounds: 5,
+        stalls: 0,
+        source: "slash",
+        setAt: 100,
+        updatedAt: 100,
+        revision: 1,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+
+    await waitFor(() => {
+      assert.equal(
+        abandonedTurns.length,
+        1,
+        "leaving during setGoal must abandon the turn on the departed chat",
+      );
+    });
+    assert.equal(abandonedTurns[0]?.[0], "chat-goal-a");
+    assert.equal(typeof abandonedTurns[0]?.[1], "string");
+    assert.deepEqual(
+      startedStreamIds,
+      [],
+      "departed chat must not start a stale generation after setGoal resolves",
+    );
+    assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Chat chat-goal-b");
+  } finally {
+    cleanup();
+    queryClient.clear();
+    if (previousWorkspaceId === null) localStorage.removeItem("aiden-agent.workspaceId");
+    else localStorage.setItem("aiden-agent.workspaceId", previousWorkspaceId);
   }
 });

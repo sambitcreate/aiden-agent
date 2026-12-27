@@ -334,3 +334,29 @@ test("health persistence rejects symlinked roots and predictable temporary symli
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test("0-byte or corrupt regular health file recovers without locking out future writes or deletion", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-diagnostic-health-recover-"));
+  const target = path.join(root, "diagnostic-health.json");
+  try {
+    await fs.writeFile(target, "", { mode: 0o600 });
+    initDiagnosticHealth(target);
+    assert.equal(diagnosticHealthPersistenceFailed(), false);
+    assert.deepEqual(diagnosticHealthSnapshot(), { version: 1, days: [] });
+
+    const failure = createDiagnosticEvent(
+      { level: "error", area: "app", event: "app-failed", outcome: "failed" },
+      "session",
+      () => new Date("2026-09-20T12:00:00.000Z"),
+    );
+    recordDiagnosticHealth(failure);
+    await flushDiagnosticHealth();
+    assert.equal(JSON.parse(await fs.readFile(target, "utf8")).days[0].counts[0].failed, 1);
+
+    await deleteDiagnosticHealth();
+    await assert.rejects(fs.stat(target), { code: "ENOENT" });
+  } finally {
+    initDiagnosticHealth(target, false);
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

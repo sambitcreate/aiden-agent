@@ -4,6 +4,11 @@ Reconciliation (2026-10-19, main `99df8a92a`): the proposals below are the histo
 
 Update (2026-10-29): a run longer than 200 timeline steps used to lose its saved timeline, because the projector had no cap while every reader rejects more than 200 steps. The projector now publishes a bounded timeline (`boundGenerationTimelineSteps` in `renderer/shared/generation-timeline.ts`); see the `timeline` event in [aiden-remote-api-v1.md](../aiden-remote-api-v1.md).
 
+Update (2026-12-17): unified windowed IPC paging with sliding renderer eviction has landed for local desktop chats (`chats:getWindow`, `chats:search`, `LocalHostAdapter.getMessagesWindow`). Memory budgets:
+
+- **Desktop renderer:** 50-message pages (`LOCAL_CHAT_WINDOW_PAGE_SIZE`), 150-message active sliding window cap (`LOCAL_CHAT_MAX_WINDOW_MESSAGES`, opposite-end eviction with element-based scroll anchoring), 60 s inactive TanStack Query `gcTime` (`LOCAL_CHAT_INACTIVE_GC_TIME_MS`), and inactive chat tail trimming to ≤ 50 messages on chat switch.
+- **Main-process read cache:** 32-entry and 32 MiB byte-bounded LRU (`CHAT_READ_CACHE_MAX_BYTES`) with recursive `estimateChatBytes` (accounting for `pi`, `timeline`, and visual/artifact payloads), single-entry 30 s idle-TTL retention for hot oversized chats (up to 4× budget), and zero-clone `readWithImageReferencesReadOnly` slicing and search.
+
 Status: planned; first cut shipped (no-op streaming timeline republish)  
 Date: 2026-08-30  
 Inspiration: T3 Code PRs `#4006`, `#4622`, `#4705`, `#4788`, `#4791`, `#6675` (context only; Aiden’s architecture does not map 1:1)

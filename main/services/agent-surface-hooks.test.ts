@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import { test } from "node:test";
 import {
   botHooksWithoutFolder,
   botSurfaceHooks,
+  createSurfaceHooks,
   hookBlockText,
   hookPostToolAdditions,
   hookStopContinuation,
   runWorktreeSetupHooks,
 } from "./agent-surface-hooks.js";
+import { createHookService } from "./hooks/hook-service.js";
 import type { HookDispatcher, HookOutcome } from "./hooks/hook-types.js";
 
 const answering = (outcome: HookOutcome): HookDispatcher => ({
@@ -190,4 +195,42 @@ test("a WorktreeSetup hook that throws reports nothing instead of failing the wo
     ),
     ["Hook setup timed out."],
   );
+});
+
+test("surface hooks forward killOnExit through the hook service to the shell runner only when enabled", async (t) => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "aiden-surface-hooks-")));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const seen: Array<boolean | undefined> = [];
+  const service = createHookService({
+    root: () => path.join(dir, "hooks"),
+    env: { PATH: process.env.PATH },
+    homeDir: () => dir,
+    shell: async (options) => {
+      seen.push(options.killOnExit);
+      return {
+        stdout: "",
+        stderr: "",
+        exitCode: 0,
+        timedOut: false,
+        outputLimitExceeded: false,
+        aborted: false,
+        backgroundStopped: false,
+      };
+    },
+  });
+  await service.load();
+  const saved = await service.saveHook({
+    scope: { kind: "global" },
+    event: "Stop",
+    handler: { type: "command", command: "true" },
+  });
+  assert.ok(saved.ok);
+
+  const target = { scopes: [{ kind: "global" as const }], cwd: dir, sessionId: "chat-1" };
+  await createSurfaceHooks(target, () => service.dispatcher).dispatch("Stop", {});
+  await createSurfaceHooks(target, () => service.dispatcher, { killOnExit: true }).dispatch(
+    "Stop",
+    {},
+  );
+  assert.deepEqual(seen, [undefined, true]);
 });

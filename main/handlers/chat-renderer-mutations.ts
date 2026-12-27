@@ -74,7 +74,12 @@ export interface RendererChatMutationDeps {
     ReturnType<typeof createChatStore>,
     "get" | "appendMessage" | "setComputerUsePendingContinue"
   > &
-    Partial<Pick<ReturnType<typeof createChatStore>, "getWithImageReferences">>;
+    Partial<
+      Pick<
+        ReturnType<typeof createChatStore>,
+        "getWithImageReferences" | "removeTrailingUserMessage"
+      >
+    >;
   chatApplicationService: Pick<
     ReturnType<typeof createChatApplicationService>,
     "rename" | "setModelSelection" | "setDesignMode" | "remove"
@@ -400,6 +405,24 @@ export function createRendererChatMutationHandlers(deps: RendererChatMutationDep
           turn.settleAsyncWork();
         }
       })();
+    },
+
+    takeBackUserMessage: async (event: IpcMainInvokeEvent, id: unknown, messageId: unknown) => {
+      const chatId = asString(id, "id");
+      const targetMessageId = asString(messageId, "messageId");
+      deps.assertChatAccess?.(event, chatId);
+      const owner = rendererDocumentOwner(
+        event,
+        () => new Error("Chat messages require the active application document."),
+      );
+      if (!chatStore.removeTrailingUserMessage) {
+        throw new Error("Taking back messages is not supported by this chat store.");
+      }
+      const chat = await chatStore.removeTrailingUserMessage(chatId, targetMessageId, {
+        rejectFeatureOwned: true,
+        isCurrent: () => !owner.isDestroyed(),
+      });
+      return chat ? chatForRenderer(chat) : null;
     },
   };
 }

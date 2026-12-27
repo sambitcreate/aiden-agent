@@ -4,6 +4,7 @@
 import type { AgentNoticeV1 } from "./agent-notices.js";
 import type { ChatUiVisualV1 } from "./aiden-ui/types.js";
 import type { AppControlPanel } from "./app-controls.js";
+import type { AppProposalRef } from "./app-proposals.js";
 import type { InlineVisualsMode } from "./appearance.js";
 import type { AssistantTurnStatsV1 } from "./assistant-turn-stats.js";
 import type { GrabbedElementContextV1 } from "./browser-element-grab.js";
@@ -77,6 +78,8 @@ export interface ChatMessage {
   attachments?: Attachment[];
   /** Interactive HTML artifacts; bytes remain in the generative-ui store. */
   appPanels?: AppControlPanel[];
+  /** Host-owned 1-click proposal cards (MCP, Providers, Workspaces, Bots, etc.). */
+  appProposals?: AppProposalRef[];
   htmlArtifacts?: ChatHtmlArtifactV1[];
   /** Producing tool call per HTML artifact, so it renders at that point in the reply. */
   htmlArtifactPlacements?: HtmlArtifactPlacementV1[];
@@ -218,6 +221,46 @@ export interface Chat extends ChatCore<ChatMessage> {
   imageArtifactRecoveryPending?: boolean;
   /** Main-owned image staging could not be opened or quarantined automatically. */
   imageArtifactRecoveryUnavailable?: boolean;
+  /** True when older messages exist before `messages[0]` in the local store. */
+  windowHasOlder?: boolean;
+  /** True when newer messages exist after the last message in `messages` (user is viewing history). */
+  windowHasNewer?: boolean;
+  /** Total persisted message count for this chat when hydrated via a windowed read. */
+  totalMessageCount?: number;
+  /** Zero-based index of `messages[0]` in the full persisted transcript when windowed. */
+  windowStartIndex?: number;
+  /** Main-process revision token for the chat window read. */
+  windowRevision?: string;
+  /** False when a cursor-based `chats:getWindow` request referenced an unknown message ID. */
+  windowCursorFound?: boolean;
+}
+
+/** Cursor request for `chats:getWindow`. */
+export interface ChatWindowRequest {
+  /** Return up to `limit` messages strictly older than this message ID. */
+  before?: string;
+  /** Return up to `limit` messages strictly newer than this message ID. */
+  after?: string;
+  /** Return a window centered around this message ID (e.g., for search jumps). */
+  around?: string;
+  /** Jump directly to the oldest or newest edge when no cursor ID is provided. */
+  edge?: "oldest" | "newest";
+  /** Maximum number of messages to return (defaults to 50). */
+  limit?: number;
+}
+
+/** One in-chat search hit returned by `chats:search`. */
+export interface ChatSearchMatch {
+  messageId: string;
+  messageIndex: number;
+  matchIndexInMessage: number;
+}
+
+/** Main-process full-transcript search result returned by `chats:search`. */
+export interface ChatSearchResponse {
+  totalMatches: number;
+  truncated: boolean;
+  matches: ChatSearchMatch[];
 }
 
 /**
@@ -352,6 +395,7 @@ export interface ScheduledTaskSettings {
    * `/server/keep-awake` (Aiden Remote contract revision 71).
    */
   keepAwakeWhileWorking: boolean;
+  keepAwakeForBotRoutines?: boolean;
   /** Optional quiet hours for scheduled task OS notifications (defers to a morning digest). */
   quietHours?: ScheduledTaskQuietHours;
   /** Optional daily cap on unprompted scheduled task OS notifications (0 disables cap; default 20). */

@@ -10,9 +10,11 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -27,6 +29,7 @@ import test from "node:test";
 import { getCacheWarmingDelayMs, normalizeContext } from "@earendil-works/pi-ai";
 import { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import * as api from "../dist/parity-test-api.js";
+import { callTool, callTools, chunk, hangAfter, reject, reply } from "./fixtures/fake-provider.mjs";
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -37,57 +40,6 @@ async function until(condition, label, timeoutMs = 10_000) {
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
-
-const chunk = (delta, finish = null) =>
-  `data: ${JSON.stringify({ id: "test", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
-const usage = `data: ${JSON.stringify({ id: "test", object: "chat.completion.chunk", choices: [], usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 } })}\n\n`;
-
-/** One scripted step per provider request; an unscripted request answers "Done". */
-const reply = (text) => (response) => {
-  response.write(chunk({ role: "assistant", content: text }));
-  response.write(chunk({}, "stop"));
-  response.write(usage);
-  response.end("data: [DONE]\n\n");
-};
-const callTool = (name, args) => (response) => {
-  response.write(
-    chunk({
-      role: "assistant",
-      tool_calls: [
-        {
-          index: 0,
-          id: "call_1",
-          type: "function",
-          function: { name, arguments: JSON.stringify(args) },
-        },
-      ],
-    }),
-  );
-  response.write(chunk({}, "tool_calls"));
-  response.write(usage);
-  response.end("data: [DONE]\n\n");
-};
-/** One assistant message that calls each `[name, args]` in order, as a tool batch. */
-const callTools = (calls) => (response) => {
-  response.write(
-    chunk({
-      role: "assistant",
-      tool_calls: calls.map(([name, args], index) => ({
-        index,
-        id: `call_${index + 1}`,
-        type: "function",
-        function: { name, arguments: JSON.stringify(args) },
-      })),
-    }),
-  );
-  response.write(chunk({}, "tool_calls"));
-  response.write(usage);
-  response.end("data: [DONE]\n\n");
-};
-/** Streams a first delta and then stays open, as a slow provider does. */
-const hangAfter = (text) => (response) => {
-  response.write(chunk({ role: "assistant", content: text }));
-};
 
 /** An Anthropic Messages reply, for a fixture whose provider is `anthropic`. */
 const anthropicEvent = (type, data) =>
@@ -122,12 +74,6 @@ const anthropicReply = (text) => (response) => {
   response.end(anthropicEvent("message_stop", {}));
 };
 
-/** A refusal the session does not retry. */
-const reject = (response) => {
-  response.writeHead(400, { "content-type": "application/json" });
-  response.end(JSON.stringify({ error: { message: "Rejected" } }));
-};
-
 /** Writes a workspace hook file and approves each hook, as the person would at a terminal. */
 async function startHooks(dir, hooks) {
   mkdirSync(join(dir, ".aiden"), { recursive: true });
@@ -137,7 +83,10 @@ async function startHooks(dir, hooks) {
   return api.startCliHooks(dir);
 }
 
-async function fixture(t, { access = "full", hooks, anthropic = false, model = {} } = {}) {
+async function fixture(
+  t,
+  { access = "full", hooks, anthropic = false, model = {}, chats = {} } = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), "aiden-daemon-turns-"));
   const steps = [],
     requests = [],
@@ -197,7 +146,7 @@ async function fixture(t, { access = "full", hooks, anthropic = false, model = {
   const workspace = await api.workspaceCommand(dir, ["add", dir]);
   await api.workspaceCommand(dir, ["access", workspace.id, access]);
   const hookService = hooks ? await startHooks(dir, hooks) : undefined;
-  const daemon = api.createDaemonChats(dir);
+  const daemon = api.createDaemonChats(dir, chats);
   t.after(async () => {
     await daemon.stop();
     if (hooks) await api.stopCliHooks(hookService);
@@ -280,6 +229,7 @@ async function beginTurn(
     create = true,
     turnId,
     approvalsUnavailable = false,
+    turnOptions = {},
   } = {},
 ) {
   if (create)
@@ -302,6 +252,7 @@ async function beginTurn(
       usageSource,
       ...(turnId ? { turnId } : {}),
       ...(approvalsUnavailable ? { approvalsUnavailable: true } : {}),
+      ...turnOptions,
     },
   );
   return { lease, owner, streamId, started };
@@ -1445,7 +1396,105 @@ test("generated event orders keep one holder per chat, capacity, and honest idle
   }
 });
 
+test("a turn with a state folder of its own writes nothing to the profile", async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "aiden-turn-state-"));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const f = await fixture(t, { access: "ask", chats: { stateDir } });
+  // The profile keeps the folder at Ask; only the state folder grants it Full access.
+  api.atomicJson(join(stateDir, "workspaces.json"), [{ ...f.workspace, access: "full" }]);
+  const profileFiles = () =>
+    readdirSync(f.dir, { recursive: true })
+      .filter((name) => !/^(?:auth|models-store)\.json/u.test(name))
+      .map((name) => [name, statSync(join(f.dir, name)).mtimeMs]);
+  const before = profileFiles();
+  f.steps.push(reply("Answer"));
+  const { owner } = await beginTurn(f, "apart", { turnOptions: { unattended: true } });
+  await f.daemon.llmClient.waitForChatIdle("apart");
+  assert.equal(owner.of("chat:done")[0]?.content, "Answer");
+  assert.deepEqual(profileFiles(), before);
+  for (const name of ["usage.json", "prompt-section-key", "daemon-chats"])
+    assert.ok(existsSync(join(stateDir, name)), name);
+});
+
 const posix = { skip: process.platform === "win32" };
+
+test("a turn's command limit stops the command and is told to the model", posix, async (t) => {
+  const f = await fixture(t);
+  f.steps.push(callTool("run_command", { command: "sleep 30", description: "Waits" }));
+  await beginTurn(f, "limited", { turnOptions: { commandTimeoutMs: 1_000 } });
+  await f.daemon.llmClient.waitForChatIdle("limited");
+  assert.match(toolResultSeen(f.requests[1]), /Command timed out/u);
+  const described = (request) =>
+    request.tools.find((tool) => tool.function.name === "run_command").function.description;
+  assert.match(described(f.requests[0]), /stopped after 1 second\b/u);
+
+  await beginTurn(f, "unlimited");
+  await f.daemon.llmClient.waitForChatIdle("unlimited");
+  assert.doesNotMatch(described(f.requests.at(-1)), /stopped after/u);
+});
+
+/** Inactivity timers that only run out when the test says so. */
+function heldTimers() {
+  const armed = new Set();
+  return {
+    timerOptions: {
+      setTimeout(callback, ms) {
+        const timer = { callback, ms };
+        armed.add(timer);
+        return { cancel: () => armed.delete(timer) };
+      },
+    },
+    /** Runs out every armed timer of `ms`, and says how many there were. */
+    runOut(ms) {
+      const due = [...armed].filter((timer) => timer.ms === ms);
+      for (const timer of due) {
+        armed.delete(timer);
+        timer.callback();
+      }
+      return due.length;
+    },
+  };
+}
+
+test("a quiet command may outlast the inactivity limit only under its own", posix, async (t) => {
+  const inactivityMs = 1_000;
+  const timers = heldTimers();
+  const f = await fixture(t, {
+    chats: { watchdog: { inactivityMs, timerOptions: timers.timerOptions } },
+  });
+  const build = (name) =>
+    callTool("run_command", {
+      command: `touch ${name}-started; until [ -e ${name}-go ]; do sleep 0.05; done; echo built`,
+      description: "Builds",
+    });
+  const started = (name) => until(() => existsSync(join(f.dir, `${name}-started`)), "the command");
+
+  f.steps.push(build("own"), reply("Built."));
+  const own = await beginTurn(f, "own-limit", { turnOptions: { commandTimeoutMs: 60_000 } });
+  await started("own");
+  assert.equal(timers.runOut(inactivityMs), 0, "nothing is waiting for output");
+  writeFileSync(join(f.dir, "own-go"), "");
+  await f.daemon.llmClient.waitForChatIdle("own-limit");
+  assert.equal(own.owner.of("chat:done")[0]?.content, "Built.");
+
+  f.steps.push(build("plain"), reply("Built."));
+  const plain = await beginTurn(f, "plain");
+  await started("plain");
+  assert.equal(timers.runOut(inactivityMs), 1);
+  await f.daemon.llmClient.waitForChatIdle("plain");
+  assert.equal(plain.owner.of("chat:error")[0]?.cancelled, true);
+});
+
+test("a turn's events reach its observer, session header first", async (t) => {
+  const f = await fixture(t);
+  const seen = [];
+  await beginTurn(f, "observed", { turnOptions: { onSessionEvent: (event) => seen.push(event) } });
+  await f.daemon.llmClient.waitForChatIdle("observed");
+  assert.equal(seen[0].type, "session");
+  const last = seen.filter((event) => event.type === "message_end").at(-1);
+  assert.equal(last.message.stopReason, "stop");
+});
+
 const commandHook = (command, matcher) => [
   { ...(matcher ? { matcher } : {}), hooks: [{ type: "command", command }] },
 ];
@@ -1530,13 +1579,21 @@ test(
 test("a hook's ask on a turn nobody attends is refused without a prompt", posix, async (t) => {
   const f = await fixture(t, { hooks: askBeforeListing });
   writeFileSync(join(f.dir, "visible.txt"), "x");
-  f.steps.push(callTool("list_dir", { path: "." }), reply("Finished"));
-  const { owner } = await beginTurn(f, "hook-unattended", { usageSource: "scheduled" });
-  await f.daemon.llmClient.waitForChatIdle("hook-unattended");
-  assert.equal(owner.of("chat:approval").length, 0);
-  const seen = toolResultSeen(f.requests[1]);
-  assert.doesNotMatch(seen, /visible\.txt/u);
-  assert.match(seen, /No one is here to approve it/u);
+  for (const [chatId, turn] of [
+    ["hook-scheduled", { usageSource: "scheduled" }],
+    ["hook-unattended", { turnOptions: { unattended: true } }],
+  ]) {
+    f.steps.push(callTool("list_dir", { path: "." }), reply("Finished"));
+    const { owner } = await beginTurn(f, chatId, turn);
+    await until(
+      () => owner.of("chat:done").length + owner.of("chat:approval").length > 0,
+      `${chatId} to end or ask`,
+    );
+    assert.equal(owner.of("chat:approval").length, 0, chatId);
+    const seen = toolResultSeen(f.requests.at(-1));
+    assert.doesNotMatch(seen, /visible\.txt/u);
+    assert.match(seen, /No one is here to approve it/u);
+  }
 });
 
 test("a Stop hook keeps the turn going once, and the chat saves one answer", posix, async (t) => {
@@ -2325,6 +2382,83 @@ test("a serve compaction whose summary still states a fact across lines is not s
     "You own a red canoe.",
     "the turn's answer stands",
   );
+});
+
+test("a serve compaction in the middle of a turn keeps a tool result the model has not read", async (t) => {
+  const f = await fixture(t);
+  api.atomicJson(join(f.dir, "settings.json"), { compaction: { keepRecentTokens: 1 } });
+  const notes = `NOTES_START ${"n".repeat(12_000)} NOTES_END`;
+  writeFileSync(join(f.dir, "notes.txt"), notes);
+  f.steps.push(reply("Hello."));
+  await beginTurn(f, "unread", { text: "Hello." });
+  await f.daemon.llmClient.waitForChatIdle("unread");
+  const readAtContext = (response) => {
+    response.write(
+      chunk({
+        role: "assistant",
+        tool_calls: [
+          {
+            index: 0,
+            id: "call-notes",
+            type: "function",
+            function: { name: "read_file", arguments: JSON.stringify({ path: "notes.txt" }) },
+          },
+        ],
+      }),
+    );
+    response.write(chunk({}, "tool_calls"));
+    response.write(
+      `data: ${JSON.stringify({ id: "test", object: "chat.completion.chunk", choices: [], usage: { prompt_tokens: 20_000, completion_tokens: 4, total_tokens: 20_004 } })}\n\n`,
+    );
+    response.end("data: [DONE]\n\n");
+  };
+  f.steps.push(readAtContext, reply("## Goal\nRead the notes."), reply("Read them."));
+  await beginTurn(f, "unread", { text: "Read notes.txt.", create: false, streamId: "stream-2" });
+  await f.daemon.llmClient.waitForChatIdle("unread");
+  assert.ok(compactionSummaries(f.daemon, "unread").length > 0, "the turn compacted");
+  const afterCompaction = JSON.stringify(f.requests.at(-1).messages);
+  assert.match(afterCompaction, /## Goal/u, "the next request carries the summary");
+  assert.match(afterCompaction, /NOTES_START n+ NOTES_END/u, "and the unread result in full");
+});
+
+test("a serve compaction that keeps no message continues from its summary alone", async (t) => {
+  const f = await fixture(t);
+  api.atomicJson(join(f.dir, "settings.json"), { compaction: { keepRecentTokens: 1 } });
+  f.steps.push(reply("Hello."));
+  await beginTurn(f, "emptied", { text: "Hello." });
+  await f.daemon.llmClient.waitForChatIdle("emptied");
+  f.steps.push(
+    replyAtContext(`LONG_REPLY ${"r".repeat(12_000)}`, 20_000),
+    reply("## Goal\nWrite the long reply."),
+  );
+  await beginTurn(f, "emptied", { text: "Write a lot.", create: false, streamId: "stream-2" });
+  await f.daemon.llmClient.waitForChatIdle("emptied");
+  assert.equal(compactionSummaries(f.daemon, "emptied").length, 1, "the turn compacted");
+  f.steps.push(reply("Continuing."));
+  await beginTurn(f, "emptied", { text: "Carry on.", create: false, streamId: "stream-3" });
+  await f.daemon.llmClient.waitForChatIdle("emptied");
+  const next = JSON.stringify(f.requests.at(-1).messages);
+  assert.match(next, /Write the long reply/u, "the summary is sent");
+  assert.match(next, /Carry on/u);
+  assert.doesNotMatch(next, /LONG_REPLY/u, "the summarized reply is not");
+});
+
+test("a serve compaction on a small window keeps the recent turn that fits", async (t) => {
+  // Pi's default budgets exceed this window; its raw reserve alone leaves no room for a tail.
+  const f = await fixture(t, { model: { contextWindow: 16_000 } });
+  f.steps.push(reply(`FIRST_REPLY ${"f".repeat(60_000)}`));
+  await beginTurn(f, "small", { text: "Hello." });
+  await f.daemon.llmClient.waitForChatIdle("small");
+  f.steps.push(reply(`SECOND_REPLY ${"s".repeat(24_000)}`), reply("## Goal\nWrite two replies."));
+  await beginTurn(f, "small", { text: "And again.", create: false, streamId: "stream-2" });
+  await f.daemon.llmClient.waitForChatIdle("small");
+  assert.equal(compactionSummaries(f.daemon, "small").length, 1, "the turn compacted");
+  f.steps.push(reply("Continuing."));
+  await beginTurn(f, "small", { text: "Carry on.", create: false, streamId: "stream-3" });
+  await f.daemon.llmClient.waitForChatIdle("small");
+  const next = f.requests.map((request) => JSON.stringify(request.messages)).at(-1);
+  assert.doesNotMatch(next, /FIRST_REPLY/u);
+  assert.match(next, /SECOND_REPLY/u, "the turn that fits is kept word for word");
 });
 
 /** An Anthropic Messages reply whose usage reports `inputTokens`, so the turn ends past the compaction threshold. */

@@ -51,6 +51,7 @@ export function useSubagentAutoScroll({
     setAwayFromLatest(userNavigatedRef.current && away);
   }, []);
 
+  // check-aiden-rules: allow no-unreasoned-state-sync syncs DOM scroll position and resets awayFromLatest state when run/revision changes
   React.useLayoutEffect(() => {
     const element = scrollRef.current;
     if (!element || typeof window === "undefined") return;
