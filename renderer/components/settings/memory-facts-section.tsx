@@ -13,7 +13,7 @@ import {
   Text,
   toast,
 } from "../ui";
-import { workspacesApi } from "../../lib/ipc";
+import { onNotification, workspacesApi } from "../../lib/ipc";
 import { noWorkspaceHome, workspaceChoices } from "../../lib/no-workspace";
 import { queryKeys } from "../../lib/queries";
 import type { Workspace } from "../../lib/types";
@@ -61,6 +61,16 @@ export function MemoryFactsSection({ workspaces: registry }: { workspaces: Works
     staleTime: 0,
     refetchOnWindowFocus: true,
   });
+  React.useEffect(() => {
+    if (!workspaceId) return;
+    return onNotification<{ workspaceId?: string }>("memory:changed", (event) => {
+      if (!event?.workspaceId || event.workspaceId === workspaceId) {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.workspaceMemoryFacts(workspaceId),
+        });
+      }
+    });
+  }, [queryClient, workspaceId]);
   const [pendingDelete, setPendingDelete] = React.useState<WorkspaceMemoryFactView>();
   const [deleting, setDeleting] = React.useState(false);
   const workspaceName = workspaces.find((workspace) => workspace.id === workspaceId)?.name ?? "";

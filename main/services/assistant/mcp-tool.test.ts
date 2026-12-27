@@ -113,3 +113,24 @@ test("Assistant MCP inventory never lists a connector the chat's workspace switc
   assert.deepEqual(listed.servers, [{ id: "gmail", name: "Gmail" }]);
   assert.equal(listed.totalEnabledServers, 1);
 });
+
+test("Assistant MCP inventory omits workspace-only connectors from global automation selection", async () => {
+  const servers: McpServer[] = [
+    { id: "gmail", name: "Gmail", transport: "http", url: "https://example.test", enabled: true },
+    {
+      id: "project-only",
+      name: "Project Only",
+      transport: "http",
+      url: "https://example.test/project",
+      enabled: true,
+      allowedWorkspaceIds: ["ws-1"],
+    },
+  ];
+  const tool = createAssistantMcpServerTool(async () => servers, undefined, "ws-1");
+  const listed = resultJson(await tool.execute("list", {})) as {
+    servers: unknown;
+    totalEnabledServers: number;
+  };
+  assert.deepEqual(listed.servers, [{ id: "gmail", name: "Gmail" }]);
+  assert.equal(listed.totalEnabledServers, 1);
+});

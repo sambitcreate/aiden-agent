@@ -6,8 +6,10 @@ import * as React from "react";
 import { Button } from "./ui-core";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui-overlays";
 import {
+  COMPACTED_NEW_CHAT_HINT,
   CONTEXT_WINDOW_TOO_SMALL_NOTE,
   ContextStatus,
+  NEW_CHAT_HINT,
   contextWindowTooSmall,
 } from "./context-breakdown";
 import { ContextPips, ContextTiles, contextPercentLabel } from "./context-tiles";
@@ -37,6 +39,7 @@ export function contextMeterPhase(
   // "Approaching" is a presentation threshold only — the runtime rule
   // (shouldCompact) stays the single source of truth for compaction.
   if (pressure.percentOfUsableInput >= 80) return "approaching";
+  if (pressure.compacted) return "compacted";
   return "normal";
 }
 
@@ -48,11 +51,14 @@ export function ContextMeter({
   pressure,
   compacting = false,
   recentlyCompacted = false,
+  quietWhenHealthy = false,
   onViewDetails,
 }: {
   pressure: ContextMeterPressure | null | undefined;
   compacting?: boolean;
   recentlyCompacted?: boolean;
+  /** Progressive disclosure: stay hidden while pressure is healthy (<80%) and closed. */
+  quietWhenHealthy?: boolean;
   onViewDetails?: () => void;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -60,6 +66,7 @@ export function ContextMeter({
   if (!pressure) return null;
   const percent = contextPressurePercent(pressure);
   const phase = contextMeterPhase(pressure, compacting, recentlyCompacted);
+  if (quietWhenHealthy && phase === "normal" && !open) return null;
   const emphasized = phase === "compaction-pending" || phase === "compacting";
   const stateText =
     phase !== "compacting" && contextWindowTooSmall(pressure)
@@ -69,11 +76,13 @@ export function ContextMeter({
         : phase === "compacting"
           ? "Compacting context…"
           : phase === "compacted"
-            ? "Context compacted."
+            ? COMPACTED_NEW_CHAT_HINT
             : pressure.shouldCompact
               ? "Aiden will compact context before the next request."
               : phase === "approaching"
-                ? "Approaching the limit. Aiden compacts before a request would cross it."
+                ? pressure.compacted
+                  ? `Approaching the limit. Aiden compacts before a request would cross it. ${NEW_CHAT_HINT}`
+                  : "Approaching the limit. Aiden compacts before a request would cross it."
                 : "Context healthy. No compaction needed before the next request.";
   const warning = emphasized || phase === "approaching";
 

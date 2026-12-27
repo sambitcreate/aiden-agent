@@ -135,11 +135,17 @@ struct AidenBotCustomAccessDraft: Codable, Equatable {
     }
 }
 
+func aidenBotIsSchedulesCapabilityOption(_ option: AidenBotCapabilityOption) -> Bool {
+    option.label == "Schedules" && option.id.hasPrefix("bc_other_")
+}
+
 func aidenBotVisibleCapabilityOptions(
     _ options: [AidenBotCapabilityOption],
     selectedIDs: Set<String>
 ) -> [AidenBotCapabilityOption] {
-    options.filter { $0.available || selectedIDs.contains($0.id) }
+    options.filter {
+        $0.available || selectedIDs.contains($0.id) || aidenBotIsSchedulesCapabilityOption($0)
+    }
 }
 
 func aidenBotCapabilityOptionTitle(
@@ -147,6 +153,9 @@ func aidenBotCapabilityOptionTitle(
     isSelected: Bool
 ) -> String {
     guard !option.available else { return option.label }
+    if aidenBotIsSchedulesCapabilityOption(option) {
+        return "\(option.label) — Turn on Scheduled tasks"
+    }
     if isSelected, option.label == "Invalid skill" {
         return "Previously selected skill — unavailable"
     }

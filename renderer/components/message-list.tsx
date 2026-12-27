@@ -315,7 +315,7 @@ const EMPTY_WIDE_VISUALS: ReadonlySet<string> = new Set();
  * rather than a prop, so a turn starting or ending updates the visuals alone
  * instead of re-rendering every memoized transcript row.
  */
-const VisualFollowUpBusyContext = React.createContext(false);
+export const VisualFollowUpBusyContext = React.createContext(false);
 
 /** The `subagent` tool call that started a reply's subagents; their card stands for it. */
 function isSubagentLaunchStep(step: AgentStep): boolean {
@@ -346,7 +346,7 @@ const LazyHtmlArtifactDraftFrame = React.lazy(() =>
   loadHtmlArtifactFrameModule().then((module) => ({ default: module.HtmlArtifactDraftFrame })),
 );
 
-function FollowUpAwareHtmlArtifactFrame(
+export function FollowUpAwareHtmlArtifactFrame(
   props: Omit<React.ComponentProps<typeof HtmlArtifactFrame>, "followUpBusy" | "actions">,
 ) {
   const actions = useSendToCanvasActions(props.chatId, props.artifact.mediaId);
@@ -362,14 +362,31 @@ function FollowUpAwareHtmlArtifactFrame(
   );
 }
 
+export function FollowUpAwareHtmlArtifactDraftFrame(
+  props: React.ComponentProps<typeof LazyHtmlArtifactDraftFrame>,
+) {
+  if (htmlArtifactFrameModule) {
+    const LoadedDraftFrame = htmlArtifactFrameModule.HtmlArtifactDraftFrame;
+    return <LoadedDraftFrame {...props} />;
+  }
+  return (
+    <React.Suspense fallback={null}>
+      <LazyHtmlArtifactDraftFrame {...props} />
+    </React.Suspense>
+  );
+}
+
 const LazyAppControlsPanel = React.lazy(() =>
   import("./app-controls-panel").then((module) => ({ default: module.AppControlsPanel })),
+);
+const LazyAppProposalCard = React.lazy(() =>
+  import("./app-proposal-card").then((module) => ({ default: module.AppProposalCard })),
 );
 const LazyAidenUiBlock = React.lazy(() =>
   import("./aiden-ui/aiden-ui-block").then((module) => ({ default: module.AidenUiBlock })),
 );
 
-function FollowUpAwareAidenUiBlock({
+export function FollowUpAwareAidenUiBlock({
   messageId,
   ...props
 }: Omit<React.ComponentProps<typeof AidenUiBlock>, "followUpBusy" | "actions"> & {
@@ -1094,7 +1111,8 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
     !uiVisuals?.length &&
     !message?.attachments?.length &&
     !message?.grabbedElements?.length &&
-    !message?.appPanels?.length;
+    !message?.appPanels?.length &&
+    !message?.appProposals?.length;
   return (
     // Hovering anywhere on a reply reveals the action row at its end.
     <div
@@ -1199,6 +1217,16 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
         <React.Suspense fallback={null}>
           {message.appPanels.map((panel) => (
             <LazyAppControlsPanel key={panel.id} panel={panel} chatId={chatId} />
+          ))}
+        </React.Suspense>
+      ) : null}
+      {!isLive &&
+      message?.role === "assistant" &&
+      message.appProposals &&
+      message.appProposals.length > 0 ? (
+        <React.Suspense fallback={null}>
+          {message.appProposals.map((proposalRef) => (
+            <LazyAppProposalCard key={proposalRef.id} proposalRef={proposalRef} chatId={chatId} />
           ))}
         </React.Suspense>
       ) : null}
@@ -1338,7 +1366,7 @@ function stateKeysAreWireSafe(value: unknown, depth = 0): boolean {
 const pendingUiStateSaves = new Map<string, ReturnType<typeof setTimeout>>();
 
 /** Remember a visual's local state shortly after the user stops changing it. */
-function scheduleUiVisualStateSave(
+export function scheduleUiVisualStateSave(
   chatId: string,
   messageId: string,
   visualId: string,
