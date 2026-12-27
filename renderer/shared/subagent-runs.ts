@@ -481,21 +481,25 @@ export function subagentMessageReference(
     if (runs.length === MAX_SUBAGENT_RUNS_PER_GENERATION) break;
   }
   if (!runs.length) return undefined;
+  const counts = { completed: 0, failed: 0, timed_out: 0, interrupted: 0 };
+  const items: SubagentMessageReferenceItemV1[] = [];
+  const runIds: string[] = [];
+  for (const { runId, label, role, state } of runs) {
+    const terminalState = state as SubagentMessageReferenceItemV1["state"];
+    counts[terminalState] += 1;
+    runIds.push(runId);
+    items.push({ runId, label, role, state: terminalState });
+  }
   return {
     version: SUBAGENT_RUN_SNAPSHOT_VERSION,
     generationId,
-    runIds: runs.map(({ runId }) => runId),
-    items: runs.map(({ runId, label, role, state }) => ({
-      runId,
-      label,
-      role,
-      state: state as SubagentMessageReferenceItemV1["state"],
-    })),
+    runIds,
+    items,
     total: runs.length,
-    completed: runs.filter(({ state }) => state === "completed").length,
-    failed: runs.filter(({ state }) => state === "failed").length,
-    timedOut: runs.filter(({ state }) => state === "timed_out").length,
-    interrupted: runs.filter(({ state }) => state === "interrupted").length,
+    completed: counts.completed,
+    failed: counts.failed,
+    timedOut: counts.timed_out,
+    interrupted: counts.interrupted,
   };
 }
 

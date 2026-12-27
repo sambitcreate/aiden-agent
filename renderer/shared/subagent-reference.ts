@@ -2,12 +2,12 @@
 // Backed only by subagent-safe-text-core.ts and main/shared/guards.ts so main-process
 // startup message parsing and chat identity checks never pull in `entities` or `remark`.
 
-import { isRecord } from "../../main/shared/guards.js";
+import { hasExactKeys, isRecord } from "../../main/shared/guards.js";
 import {
-  containsHtmlEntityEscape,
   controlVariants,
   GFM_WWW_AUTOLINK_TRIGGER,
   hasPairedUnderscores,
+  HTML_ENTITY_ESCAPE,
   mayRequireRendererMarkdownCheck,
   nonMarkdownPolicyIsUnsafe,
   REDACTED_MARKER_TRIGGER,
@@ -69,10 +69,12 @@ export const SUBAGENT_SNAPSHOT_ROLES: ReadonlySet<SubagentSnapshotRole> = new Se
   "implementer",
 ]);
 const SAFE_ID = /^[A-Za-z0-9._:-]+$/u;
-const IDENTIFIER_ENCODING_SEPARATOR = /[._:-]/u;
 const IDENTIFIER_ENCODING_SEPARATORS = /[._:-]/gu;
 const MAX_IDENTIFIER_ENCODING_SLICES = 512;
 const NON_INTRAWORD_UNDERSCORES = /(?:^|(?<=[._:-]))_+|_+(?=$|[._:-])/gu;
+const DISALLOWED_REFERENCE_LABEL_MARKDOWN = /!\[|\$\$|\$[^$]+\$|\][([]/u;
+const INLINE_MARKDOWN_FORMATTING = /<[^>]*>|[*_`~\\]/gu;
+const GFM_WWW_AUTOLINK_PREFIX = /\b(?=www\.)/giu;
 
 export function nonNegativeSubagentInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -98,19 +100,22 @@ function identifierCandidateIsUnsafe(candidate: string): boolean {
   return false;
 }
 
-function isSafeNonMarkdownIdentifierText(value: string): boolean {
-  if (settledSanitizeVariant(value, true) !== value) return false;
-  if (identifierCandidateIsUnsafe(value)) return false;
-  if (hasPairedUnderscores(value)) {
-    for (const stripped of [
-      value.replace(NON_INTRAWORD_UNDERSCORES, ""),
-      value.replace(/_/gu, ""),
-    ]) {
-      if (stripped !== value && identifierCandidateIsUnsafe(stripped)) return false;
-    }
+function isSafeCoreSubagentText(value: string): boolean {
+  const { hadControls, spaced } = controlVariants(value);
+  if (hadControls || spaced !== value) return false;
+  if (settledSanitizeVariant(spaced, true) !== value || identifierCandidateIsUnsafe(value)) {
+    return false;
   }
+  if (!mayRequireRendererMarkdownCheck(value)) return true;
+  if (hasPairedUnderscores(value)) {
+    const stripped = value.replace(NON_INTRAWORD_UNDERSCORES, "");
+    if (stripped !== value && identifierCandidateIsUnsafe(stripped)) return false;
+  }
+  const plain = value.replace(INLINE_MARKDOWN_FORMATTING, "");
+  if (plain !== value && identifierCandidateIsUnsafe(plain)) return false;
   return !(
-    GFM_WWW_AUTOLINK_TRIGGER.test(value) && nonMarkdownPolicyIsUnsafe(`http://${value}`, true)
+    GFM_WWW_AUTOLINK_TRIGGER.test(value) &&
+    nonMarkdownPolicyIsUnsafe(value.replace(GFM_WWW_AUTOLINK_PREFIX, "http://"), true)
   );
 }
 
@@ -118,35 +123,30 @@ function identifierEncodingSlicesAreSafe(value: string): boolean {
   const starts = [0];
   const ends = [value.length];
   for (let index = 0; index < value.length; index += 1) {
-    if (!IDENTIFIER_ENCODING_SEPARATOR.test(value[index]!)) continue;
+    if (!"._:-".includes(value[index]!)) continue;
     if (index > 0) ends.push(index);
     if (index + 1 < value.length) starts.push(index + 1);
   }
 
   const seen = new Set<string>([value]);
+  const check = (candidate: string) => {
+    if (seen.has(candidate)) return true;
+    seen.add(candidate);
+    return isSafeCoreSubagentText(candidate);
+  };
   let checked = 0;
   for (const start of starts) {
     for (const end of ends) {
       if (end <= start || (start === 0 && end === value.length) || end - start < 8) continue;
-      checked += 1;
-      if (checked > MAX_IDENTIFIER_ENCODING_SLICES) return false;
+      if ((checked += 1) > MAX_IDENTIFIER_ENCODING_SLICES) return false;
       const slice = value.slice(start, end);
-      if (!seen.has(slice)) {
-        if (!isSafeNonMarkdownIdentifierText(slice)) return false;
-        seen.add(slice);
-      }
+      if (!check(slice)) return false;
       const compact = slice.replace(IDENTIFIER_ENCODING_SEPARATORS, "");
-      if (compact.length >= 8 && !seen.has(compact)) {
-        if (!isSafeNonMarkdownIdentifierText(compact)) return false;
-        seen.add(compact);
-      }
+      if (compact.length >= 8 && !check(compact)) return false;
     }
   }
   const compact = value.replace(IDENTIFIER_ENCODING_SEPARATORS, "");
-  if (compact.length >= 8 && !seen.has(compact)) {
-    if (!isSafeNonMarkdownIdentifierText(compact)) return false;
-  }
-  return true;
+  return compact.length < 8 || check(compact);
 }
 
 /**
@@ -160,84 +160,73 @@ export function isSafeSubagentIdentifier(value: unknown): value is string {
     value.length <= 160 &&
     value.normalize("NFKC") === value &&
     SAFE_ID.test(value) &&
-    isSafeNonMarkdownIdentifierText(value) &&
+    isSafeCoreSubagentText(value) &&
     identifierEncodingSlicesAreSafe(value)
   );
 }
 
 function safeReferenceLabel(value: unknown, maximum: number): value is string {
-  if (
-    typeof value !== "string" ||
-    value.trim().length === 0 ||
-    value.length > maximum ||
-    hasSubagentControlChar(value, false)
-  ) {
-    return false;
-  }
-  // Fail closed on HTML entity escapes or Markdown-sensitive syntax so
-  // synchronous stored-message reads remain safe without loading `entities` or `remark`.
-  if (containsHtmlEntityEscape(value) || mayRequireRendererMarkdownCheck(value)) {
-    return false;
-  }
-  const { hadControls, spaced } = controlVariants(value);
-  if (hadControls || spaced !== value) return false;
-  return settledSanitizeVariant(spaced, true) === value && !nonMarkdownPolicyIsUnsafe(value, true);
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.length <= maximum &&
+    !hasSubagentControlChar(value, false) &&
+    !HTML_ENTITY_ESCAPE.test(value) &&
+    !DISALLOWED_REFERENCE_LABEL_MARKDOWN.test(value) &&
+    isSafeCoreSubagentText(value)
+  );
 }
+
+const REQUIRED_REFERENCE_KEYS = [
+  "version",
+  "generationId",
+  "runIds",
+  "total",
+  "completed",
+  "failed",
+  "timedOut",
+  "interrupted",
+] as const;
+const OPTIONAL_REFERENCE_KEYS = ["items"] as const;
 
 export function parseSubagentMessageReferenceV1(
   value: unknown,
 ): SubagentMessageReferenceV1 | undefined {
-  if (!isRecord(value)) return undefined;
-  const keys = Object.keys(value);
-  const legacyKeys = [
-    "version",
-    "generationId",
-    "runIds",
-    "total",
-    "completed",
-    "failed",
-    "timedOut",
-    "interrupted",
-  ];
-  const enriched = keys.length === legacyKeys.length + 1 && "items" in value;
+  if (!isRecord(value) || !hasExactKeys(value, REQUIRED_REFERENCE_KEYS, OPTIONAL_REFERENCE_KEYS)) {
+    return undefined;
+  }
+  const { version, generationId, runIds, total, completed, failed, timedOut, interrupted } = value;
   if (
-    (keys.length !== legacyKeys.length && !enriched) ||
-    !legacyKeys.every((key) => key in value) ||
-    keys.some((key) => !legacyKeys.includes(key) && key !== "items") ||
-    value.version !== SUBAGENT_RUN_SNAPSHOT_VERSION ||
-    !isSafeSubagentIdentifier(value.generationId) ||
-    !Array.isArray(value.runIds) ||
-    value.runIds.length < 1 ||
-    value.runIds.length > MAX_SUBAGENT_RUNS_PER_GENERATION ||
-    value.runIds.some((runId) => !isSafeSubagentIdentifier(runId)) ||
-    new Set(value.runIds).size !== value.runIds.length ||
-    !nonNegativeSubagentInteger(value.total) ||
-    !nonNegativeSubagentInteger(value.completed) ||
-    !nonNegativeSubagentInteger(value.failed) ||
-    !nonNegativeSubagentInteger(value.timedOut) ||
-    !nonNegativeSubagentInteger(value.interrupted)
+    version !== SUBAGENT_RUN_SNAPSHOT_VERSION ||
+    !isSafeSubagentIdentifier(generationId) ||
+    !Array.isArray(runIds) ||
+    runIds.length < 1 ||
+    runIds.length > MAX_SUBAGENT_RUNS_PER_GENERATION ||
+    runIds.some((runId) => !isSafeSubagentIdentifier(runId)) ||
+    new Set(runIds).size !== runIds.length ||
+    !nonNegativeSubagentInteger(total) ||
+    !nonNegativeSubagentInteger(completed) ||
+    !nonNegativeSubagentInteger(failed) ||
+    !nonNegativeSubagentInteger(timedOut) ||
+    !nonNegativeSubagentInteger(interrupted) ||
+    total !== runIds.length ||
+    completed + failed + timedOut + interrupted !== total
   ) {
     return undefined;
   }
-  const total =
-    (value.completed as number) +
-    (value.failed as number) +
-    (value.timedOut as number) +
-    (value.interrupted as number);
-  if (value.total !== value.runIds.length || total !== value.total) return undefined;
 
   let items: SubagentMessageReferenceItemV1[] | undefined;
-  if (enriched) {
-    if (!Array.isArray(value.items) || value.items.length !== value.runIds.length) return undefined;
+  if ("items" in value) {
+    if (!Array.isArray(value.items) || value.items.length !== runIds.length) return undefined;
     const parsedItems: SubagentMessageReferenceItemV1[] = [];
+    const counts = { completed: 0, failed: 0, timed_out: 0, interrupted: 0 };
     for (let index = 0; index < value.items.length; index += 1) {
       const item = value.items[index];
       if (
         !isRecord(item) ||
-        Object.keys(item).length !== 4 ||
-        !["runId", "label", "role", "state"].every((key) => key in item) ||
+        !hasExactKeys(item, ["runId", "label", "role", "state"]) ||
         !isSafeSubagentIdentifier(item.runId) ||
-        item.runId !== value.runIds[index] ||
+        item.runId !== runIds[index] ||
         !safeReferenceLabel(item.label, MAX_SUBAGENT_LABEL_CHARS) ||
         typeof item.role !== "string" ||
         !SUBAGENT_SNAPSHOT_ROLES.has(item.role as SubagentSnapshotRole) ||
@@ -246,24 +235,20 @@ export function parseSubagentMessageReferenceV1(
       ) {
         return undefined;
       }
+      const state = item.state as SubagentMessageReferenceItemV1["state"];
+      counts[state] += 1;
       parsedItems.push({
         runId: item.runId,
         label: item.label,
         role: item.role as SubagentSnapshotRole,
-        state: item.state as SubagentMessageReferenceItemV1["state"],
+        state,
       });
     }
-    const itemCounts = {
-      completed: parsedItems.filter(({ state }) => state === "completed").length,
-      failed: parsedItems.filter(({ state }) => state === "failed").length,
-      timedOut: parsedItems.filter(({ state }) => state === "timed_out").length,
-      interrupted: parsedItems.filter(({ state }) => state === "interrupted").length,
-    };
     if (
-      itemCounts.completed !== value.completed ||
-      itemCounts.failed !== value.failed ||
-      itemCounts.timedOut !== value.timedOut ||
-      itemCounts.interrupted !== value.interrupted
+      counts.completed !== completed ||
+      counts.failed !== failed ||
+      counts.timed_out !== timedOut ||
+      counts.interrupted !== interrupted
     ) {
       return undefined;
     }
@@ -272,13 +257,13 @@ export function parseSubagentMessageReferenceV1(
 
   return {
     version: SUBAGENT_RUN_SNAPSHOT_VERSION,
-    generationId: value.generationId,
-    runIds: [...(value.runIds as string[])],
+    generationId,
+    runIds: [...(runIds as string[])],
     ...(items ? { items } : {}),
-    total: value.total,
-    completed: value.completed,
-    failed: value.failed,
-    timedOut: value.timedOut,
-    interrupted: value.interrupted,
+    total,
+    completed,
+    failed,
+    timedOut,
+    interrupted,
   };
 }

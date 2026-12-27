@@ -22,6 +22,7 @@ import {
   redactMultilineCredentialBlocks,
   redactSecretNamedSameLineValues,
   redactSensitiveNextLineBlocks,
+  registerSubagentHtmlEntityDecoder,
   sanitizeCredentialText,
   sanitizeVariant,
   settledSanitizeVariant,
@@ -30,7 +31,11 @@ import {
   UNSETTLED_TEXT_REDACTION,
 } from "./subagent-safe-text-core.js";
 
+registerSubagentHtmlEntityDecoder(decodeHTMLStrict);
+
 export {
+  containsHighConfidenceSecretCore as containsHighConfidenceSecret,
+  containsHighConfidenceSecretIncludingEncodingsCore as containsHighConfidenceSecretIncludingEncodings,
   isWrappedSecretTail,
   lineIsPathOrVersion,
   redactMultilineCredentialBlocks,
@@ -47,15 +52,10 @@ const DISALLOWED_SNAPSHOT_MARKDOWN_NODES = new Set([
   "math",
 ]);
 
-let snapshotMarkdownParser: ReturnType<typeof createSnapshotMarkdownParser> | undefined;
-
-function createSnapshotMarkdownParser() {
-  return unified().use(remarkParse).use(remarkGfm).use(remarkMath);
-}
+let snapshotMarkdownParser: { parse(value: string): unknown } | undefined;
 
 function getSnapshotMarkdownParser() {
-  snapshotMarkdownParser ??= createSnapshotMarkdownParser();
-  return snapshotMarkdownParser;
+  return (snapshotMarkdownParser ??= unified().use(remarkParse).use(remarkGfm).use(remarkMath));
 }
 
 function markdownContainsNodeType(value: unknown, types: ReadonlySet<string>): boolean {
@@ -79,7 +79,7 @@ function markdownContainsUnsafeMetadata(value: unknown): boolean {
     const decoded = decodePercentLayers(candidate);
     if (decoded.exhausted) return true;
     const comparable = stripGeneratedRedactions(decoded.value);
-    if (nonMarkdownPolicyIsUnsafe(comparable, true, decodeHTMLStrict)) return true;
+    if (nonMarkdownPolicyIsUnsafe(comparable, true)) return true;
   }
   return Array.isArray(node.children)
     ? node.children.some((child) => markdownContainsUnsafeMetadata(child))
@@ -105,56 +105,41 @@ function rendererMarkdownIsUnsafe(value: string): boolean {
     const renderedText = stripGeneratedRedactions(
       markdownToString(tree, { includeImageAlt: true }),
     );
-    return nonMarkdownPolicyIsUnsafe(renderedText, true, decodeHTMLStrict);
+    return nonMarkdownPolicyIsUnsafe(renderedText, true);
   } catch {
     return true;
   }
-}
-
-export function containsHighConfidenceSecret(value: string): boolean {
-  return containsHighConfidenceSecretCore(value, decodeHTMLStrict);
-}
-
-/**
- * Reject raw or reversibly encoded credentials at model-facing file boundaries
- * without treating ordinary absolute paths as credential material.
- */
-export function containsHighConfidenceSecretIncludingEncodings(value: string): boolean {
-  return containsHighConfidenceSecretIncludingEncodingsCore(value, decodeHTMLStrict);
 }
 
 function sanitizeWithPolicyFacts(
   value: string,
   includeEnvironment: boolean,
 ): SubagentTextSanitization {
-  const { compact, hadControls, spaced } = controlVariants(value, decodeHTMLStrict);
-  const safe = settledSanitizeVariant(spaced, includeEnvironment, decodeHTMLStrict);
+  const { compact, hadControls, spaced } = controlVariants(value);
+  const safe = settledSanitizeVariant(spaced, includeEnvironment);
   const directReplacement = safe !== spaced;
-  if (nonMarkdownPolicyIsUnsafe(safe, includeEnvironment, decodeHTMLStrict)) {
+  if (nonMarkdownPolicyIsUnsafe(safe, includeEnvironment)) {
     // The encoded-text marker is for credentials hidden by an encoding or a
     // look-alike key. Plain text whose filter output never settles gets the
     // generic marker instead, but only when nothing in it is still encoded:
     // if renormalizing or percent-decoding changes it, an encoding is why.
-    const settled = controlVariants(safe, decodeHTMLStrict);
+    const settled = controlVariants(safe);
     const stillEncoded =
       settled.spaced !== safe ||
       ENCODING_ESCAPE.test(safe) ||
       decodePercentLayers(safe).value !== safe;
     const unsettledPlainText =
       !stillEncoded &&
-      !containsObfuscatedAssignmentKey(settled.spaced, decodeHTMLStrict) &&
-      sanitizeVariant(settled.spaced, includeEnvironment, decodeHTMLStrict) !== settled.spaced;
+      !containsObfuscatedAssignmentKey(settled.spaced) &&
+      sanitizeVariant(settled.spaced, includeEnvironment) !== settled.spaced;
     return {
       text: unsettledPlainText ? UNSETTLED_TEXT_REDACTION : ENCODED_TEXT_REDACTION,
       privacyReplacement: true,
     };
   }
   if (hadControls) {
-    const compactSafe = sanitizeVariant(compact, includeEnvironment, decodeHTMLStrict);
-    if (
-      compactSafe !== compact ||
-      nonMarkdownPolicyIsUnsafe(compactSafe, includeEnvironment, decodeHTMLStrict)
-    ) {
+    const compactSafe = sanitizeVariant(compact, includeEnvironment);
+    if (compactSafe !== compact || nonMarkdownPolicyIsUnsafe(compactSafe, includeEnvironment)) {
       return { text: CONTROL_SPLIT_REDACTION, privacyReplacement: true };
     }
     if (includeEnvironment && rendererMarkdownIsUnsafe(compactSafe)) {
@@ -167,13 +152,9 @@ function sanitizeWithPolicyFacts(
   return { text: safe, privacyReplacement: directReplacement };
 }
 
-function sanitizeWithPolicy(value: string, includeEnvironment: boolean): string {
-  return sanitizeWithPolicyFacts(value, includeEnvironment).text;
-}
-
 /** Strip high-confidence credentials and absolute filesystem paths at trust boundaries. */
 export function sanitizeSubagentText(value: string): string {
-  return sanitizeWithPolicy(value, false);
+  return sanitizeWithPolicyFacts(value, false).text;
 }
 
 /**
@@ -182,7 +163,7 @@ export function sanitizeSubagentText(value: string): string {
  * persisted or IPC-visible child state.
  */
 export function sanitizeSubagentSnapshotText(value: string): string {
-  return sanitizeWithPolicy(value, true);
+  return sanitizeWithPolicyFacts(value, true).text;
 }
 
 /**

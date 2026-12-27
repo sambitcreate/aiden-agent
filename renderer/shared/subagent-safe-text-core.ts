@@ -2,11 +2,13 @@ import { redactBareCredentialTokens } from "./credential-tokens.js";
 
 export type HtmlEntityDecoder = (value: string) => string;
 
-const HTML_ENTITY_ESCAPE = /&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);/iu;
+let registeredHtmlEntityDecoder: HtmlEntityDecoder | undefined;
 
-export function containsHtmlEntityEscape(value: string): boolean {
-  return value.includes("&") && value.includes(";") && HTML_ENTITY_ESCAPE.test(value);
+export function registerSubagentHtmlEntityDecoder(decoder: HtmlEntityDecoder): void {
+  registeredHtmlEntityDecoder = decoder;
 }
+
+export const HTML_ENTITY_ESCAPE = /&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);/iu;
 
 // Keep the credential grammar bounded. These expressions are applied to the
 // complete read-file payload in Electron's main process, so an unbounded
@@ -295,19 +297,18 @@ function hasNonLineControl(value: string): boolean {
   return false;
 }
 
-function normalizeSensitiveSyntax(
-  value: string,
-  decodeHtml?: HtmlEntityDecoder,
-): {
+function normalizeSensitiveSyntax(value: string): {
   hadEncodedControl: boolean;
   value: string;
 } {
   let decoded = value;
   let hadEncodedControl = false;
+  const decodeHtml = registeredHtmlEntityDecoder;
   if (decodeHtml && decoded.includes("&") && decoded.includes(";")) {
+    const entityPattern = new RegExp(HTML_ENTITY_ESCAPE.source, "giu");
     for (let pass = 0; pass < 64; pass += 1) {
       if (!decoded.includes("&") || !decoded.includes(";")) break;
-      for (const [entity] of decoded.matchAll(/&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]+);/giu)) {
+      for (const [entity] of decoded.matchAll(entityPattern)) {
         if (Array.from(decodeHtml(entity)).some(isControl)) hadEncodedControl = true;
       }
       const next = decodeHtml(decoded);
@@ -341,15 +342,12 @@ function normalizeSensitiveSyntax(
   };
 }
 
-export function controlVariants(
-  value: string,
-  decodeHtml?: HtmlEntityDecoder,
-): {
+export function controlVariants(value: string): {
   compact: string;
   hadControls: boolean;
   spaced: string;
 } {
-  const normalized = normalizeSensitiveSyntax(value, decodeHtml);
+  const normalized = normalizeSensitiveSyntax(value);
   const normalizedLines = /[\r\u2028\u2029]/u.test(normalized.value)
     ? normalized.value.replace(/\r\n?/gu, "\n").replace(/[\u2028\u2029]/gu, "\n")
     : normalized.value;
@@ -560,22 +558,18 @@ export function sanitizeCredentialText(value: string): string {
   );
 }
 
-function directCredentialPolicyIsUnsafe(value: string, decodeHtml?: HtmlEntityDecoder): boolean {
-  const { compact, hadControls, spaced } = controlVariants(value, decodeHtml);
+function directCredentialPolicyIsUnsafe(value: string): boolean {
+  const { compact, hadControls, spaced } = controlVariants(value);
   return (
-    containsObfuscatedAssignmentKey(spaced, decodeHtml) ||
+    containsObfuscatedAssignmentKey(spaced) ||
     sanitizeCredentialText(spaced) !== spaced ||
     (hadControls &&
-      (containsObfuscatedAssignmentKey(compact, decodeHtml) ||
-        sanitizeCredentialText(compact) !== compact))
+      (containsObfuscatedAssignmentKey(compact) || sanitizeCredentialText(compact) !== compact))
   );
 }
 
-export function containsHighConfidenceSecretCore(
-  value: string,
-  decodeHtml?: HtmlEntityDecoder,
-): boolean {
-  return directCredentialPolicyIsUnsafe(value, decodeHtml);
+export function containsHighConfidenceSecretCore(value: string): boolean {
+  return directCredentialPolicyIsUnsafe(value);
 }
 
 function credentialAssignmentIsReference(prefix: string, rawValue: string): boolean {
@@ -657,10 +651,7 @@ export function decodePercentLayers(value: string): { exhausted: boolean; value:
   };
 }
 
-export function containsObfuscatedAssignmentKey(
-  value: string,
-  decodeHtml?: HtmlEntityDecoder,
-): boolean {
+export function containsObfuscatedAssignmentKey(value: string): boolean {
   if (!value.includes("=") && !value.includes(":")) return false;
   const characters = Array.from(value);
   for (let delimiter = 0; delimiter < characters.length; delimiter += 1) {
@@ -706,7 +697,7 @@ export function containsObfuscatedAssignmentKey(
     if (!skeleton.includes("?")) {
       if (!hasNonAscii) continue;
       const comparison = `${skeleton}=placeholder-value`;
-      if (sanitizeVariant(comparison, true, decodeHtml) !== comparison) return true;
+      if (sanitizeVariant(comparison, true) !== comparison) return true;
       continue;
     }
     if (
@@ -1270,13 +1261,13 @@ const OPAQUE_BLOCK_TOKEN = /^(?=[^\s]*\d)(?=[^\s]*[A-Za-z])[A-Za-z0-9+/_=.-]{12,
  * A label's block still hides when its value looks like a credential: the
  * existing credential detectors flag it, or it is a single opaque token.
  */
-function labelBlockLooksLikeCredential(block: string, decodeHtml?: HtmlEntityDecoder): boolean {
+function labelBlockLooksLikeCredential(block: string): boolean {
   const lines = block
     .split(/\r\n|[\r\n]/u)
     .map((line) => line.trim())
     .filter(Boolean);
   return (
-    containsHighConfidenceSecretIncludingEncodingsCore(block, decodeHtml) ||
+    containsHighConfidenceSecretIncludingEncodingsCore(block) ||
     (lines.length === 1 && OPAQUE_BLOCK_TOKEN.test(lines[0]!)) ||
     // A base64 body wrapped over several lines, like a key or certificate.
     (lines.length > 1 && lines.every((line) => MULTILINE_BASE64_LINE.test(line))) ||
@@ -1747,7 +1738,7 @@ function environmentValueEnd(value: string, start: number): number {
   return end;
 }
 
-function redactEnvironmentAssignments(value: string, decodeHtml?: HtmlEntityDecoder): string {
+function redactEnvironmentAssignments(value: string): string {
   let cursor = 0;
   let redacted = "";
   let changed = false;
@@ -1781,7 +1772,7 @@ function redactEnvironmentAssignments(value: string, decodeHtml?: HtmlEntityDeco
       !isTightEqualsAssignment &&
       blockValueStartsOnNextLine(value, valueStart) &&
       colonBlockNameIsLabel(name) &&
-      !labelBlockLooksLikeCredential(value.slice(valueStart, valueEnd), decodeHtml)
+      !labelBlockLooksLikeCredential(value.slice(valueStart, valueEnd))
     ) {
       continue;
     }
@@ -1851,11 +1842,7 @@ function redactWrappedSecretTails(value: string): string {
   return changed ? lines.join("\n") : value;
 }
 
-export function sanitizeVariant(
-  value: string,
-  includeEnvironment: boolean,
-  decodeHtml?: HtmlEntityDecoder,
-): string {
+export function sanitizeVariant(value: string, includeEnvironment: boolean): string {
   // Subagent text only: the shared credential filter, which main-chat
   // compaction also uses, leaves prose blocks alone.
   const blockSafe = redactSensitiveNextLineBlocks(value);
@@ -1863,7 +1850,7 @@ export function sanitizeVariant(
   // such as `Passcode: 482913`, as the saved helper conversation does.
   const environmentSafe = includeEnvironment
     ? redactSecretNamedSameLineValues(
-        redactEnvironmentAssignments(blockSafe, decodeHtml).replace(
+        redactEnvironmentAssignments(blockSafe).replace(
           /(\[REDACTED ENVIRONMENT VALUE\])\]+/gu,
           "$1",
         ),
@@ -1935,22 +1922,18 @@ export function mayRequireRendererMarkdownCheck(value: string): boolean {
   );
 }
 
-function directPolicyIsUnsafe(
-  value: string,
-  includeEnvironment: boolean,
-  decodeHtml?: HtmlEntityDecoder,
-): boolean {
-  const { compact, hadControls, spaced } = controlVariants(value, decodeHtml);
+function directPolicyIsUnsafe(value: string, includeEnvironment: boolean): boolean {
+  const { compact, hadControls, spaced } = controlVariants(value);
   if (
-    containsObfuscatedAssignmentKey(spaced, decodeHtml) ||
-    sanitizeVariant(spaced, includeEnvironment, decodeHtml) !== spaced
+    containsObfuscatedAssignmentKey(spaced) ||
+    sanitizeVariant(spaced, includeEnvironment) !== spaced
   ) {
     return true;
   }
   return (
     hadControls &&
-    (containsObfuscatedAssignmentKey(compact, decodeHtml) ||
-      sanitizeVariant(compact, includeEnvironment, decodeHtml) !== compact)
+    (containsObfuscatedAssignmentKey(compact) ||
+      sanitizeVariant(compact, includeEnvironment) !== compact)
   );
 }
 
@@ -2092,13 +2075,8 @@ function encodedPayloadIsUnsafe(
   return false;
 }
 
-export function nonMarkdownPolicyIsUnsafe(
-  value: string,
-  includeEnvironment: boolean,
-  decodeHtml?: HtmlEntityDecoder,
-): boolean {
-  const policyIsUnsafe = (candidate: string) =>
-    directPolicyIsUnsafe(candidate, includeEnvironment, decodeHtml);
+export function nonMarkdownPolicyIsUnsafe(value: string, includeEnvironment: boolean): boolean {
+  const policyIsUnsafe = (candidate: string) => directPolicyIsUnsafe(candidate, includeEnvironment);
   if (policyIsUnsafe(value)) return true;
   const percentDecoded = decodePercentLayers(value);
   if (percentDecoded.exhausted) return true;
@@ -2115,13 +2093,9 @@ export function nonMarkdownPolicyIsUnsafe(
  * Reject raw or reversibly encoded credentials at model-facing file boundaries
  * without treating ordinary absolute paths as credential material.
  */
-export function containsHighConfidenceSecretIncludingEncodingsCore(
-  value: string,
-  decodeHtml?: HtmlEntityDecoder,
-): boolean {
-  if (directCredentialPolicyIsUnsafe(value, decodeHtml)) return true;
-  const decodedPolicyIsUnsafe = (candidate: string) =>
-    directPolicyIsUnsafe(candidate, false, decodeHtml);
+export function containsHighConfidenceSecretIncludingEncodingsCore(value: string): boolean {
+  if (directCredentialPolicyIsUnsafe(value)) return true;
+  const decodedPolicyIsUnsafe = (candidate: string) => directPolicyIsUnsafe(candidate, false);
   const percentDecoded = decodePercentLayers(value);
   if (percentDecoded.exhausted) return true;
   if (percentDecoded.value !== value && decodedPolicyIsUnsafe(percentDecoded.value)) {
@@ -2148,14 +2122,10 @@ const MAX_SANITIZE_PASSES = 3;
  * that exposes another (for example a credential assignment that now owns an
  * environment placeholder) settles instead of hiding the whole text.
  */
-export function settledSanitizeVariant(
-  value: string,
-  includeEnvironment: boolean,
-  decodeHtml?: HtmlEntityDecoder,
-): string {
-  let safe = sanitizeVariant(value, includeEnvironment, decodeHtml);
+export function settledSanitizeVariant(value: string, includeEnvironment: boolean): string {
+  let safe = sanitizeVariant(value, includeEnvironment);
   for (let pass = 1; pass < MAX_SANITIZE_PASSES; pass += 1) {
-    const next = sanitizeVariant(safe, includeEnvironment, decodeHtml);
+    const next = sanitizeVariant(safe, includeEnvironment);
     if (next === safe) break;
     safe = next;
   }
