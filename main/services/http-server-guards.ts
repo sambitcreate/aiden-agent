@@ -98,11 +98,29 @@ export function exemptLongUploadsFromRequestTimeout(
   if (options?.stallTimeoutMs !== undefined) {
     serverStallTimeoutMs.set(server, options.stallTimeoutMs);
   }
+  const respondedIncompleteSockets = new WeakSet<Duplex>();
+  server.prependListener("request", (request: IncomingMessage, response: ServerResponse) => {
+    const socket = request.socket;
+    if (!socket) return;
+    respondedIncompleteSockets.delete(socket);
+    response.once("finish", () => {
+      if (!request.complete) {
+        respondedIncompleteSockets.add(socket);
+      }
+    });
+    request.once("end", () => {
+      respondedIncompleteSockets.delete(socket);
+    });
+  });
   server.on("clientError", (error: NodeJS.ErrnoException, socket: Duplex) => {
     if (error.code === "ERR_HTTP_REQUEST_TIMEOUT" && exemptUploadSockets.has(socket)) {
       return;
     }
     if (error.code === "ECONNRESET" || socket.destroyed || !socket.writable) {
+      return;
+    }
+    if (respondedIncompleteSockets.has(socket)) {
+      socket.destroy();
       return;
     }
     if (error.code === "ERR_HTTP_REQUEST_TIMEOUT") {

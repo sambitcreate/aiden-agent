@@ -370,3 +370,52 @@ test("unauthenticated requests to all six upload routes are rejected before rece
     await drainAndCloseHttpServer(server, { graceMs: 100 });
   }
 });
+
+test("exemptLongUploadsFromRequestTimeout destroys instead of appending a second 408 after an early rejection", async () => {
+  const net = await import("node:net");
+  const server = createServer(
+    {
+      connectionsCheckingInterval: 25,
+      requestTimeout: 80,
+      headersTimeout: 80,
+    },
+    (_request, response) => {
+      response.writeHead(401, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: "unauthorized" }));
+    },
+  );
+  guardHttpResponseWriteErrors(server);
+  keepIdleConnections(server);
+  exemptLongUploadsFromRequestTimeout(server);
+
+  const port = await listenLoopback(server);
+  try {
+    const rawResponse = await new Promise<string>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      const socket = net.connect({ host: "127.0.0.1", port }, () => {
+        // Declare a body but leave it incomplete so requestTimeout fires after the 401 finishes.
+        socket.write(
+          "POST /upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1024\r\n\r\npartial",
+        );
+      });
+      socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+      socket.once("close", () => resolve(Buffer.concat(chunks).toString("utf8")));
+      socket.once("error", (error: NodeJS.ErrnoException) => {
+        if (error.code === "ECONNRESET") {
+          resolve(Buffer.concat(chunks).toString("utf8"));
+          return;
+        }
+        reject(error);
+      });
+    });
+
+    assert.match(rawResponse, /^HTTP\/1\.1 401 Unauthorized/u);
+    assert.equal(
+      rawResponse.includes("408 Request Timeout"),
+      false,
+      `did not expect a second 408 response appended after 401, got: ${rawResponse}`,
+    );
+  } finally {
+    await drainAndCloseHttpServer(server, { graceMs: 100 });
+  }
+});
