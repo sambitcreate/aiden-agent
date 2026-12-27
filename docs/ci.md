@@ -345,12 +345,21 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
 
 On pull requests only, unit lanes run the registry files whose import graph
 reaches a changed path. A quoted path to a source file (`new URL("./x.tsx",
-import.meta.url)`, `"main/services/x.ts"`) counts as an import, so a test that
-reads a file's source as text is still selected when that file changes.
-`path.join("renderer", "preload.ts")` segments and `readdir` of a `main/` or
-`renderer/` tree count as well, so a registered inventory test such as
-`main/handlers/ipc-contract.test.ts` still runs when a handler it walks
-changes. Electron E2E selection (`selectRelatedE2ESpecs`) also expands changed
+import.meta.url)`, `"main/services/x.ts"`, worklet `?no-inline` URLs, or
+compiled `.js` worker references resolved back to `.ts`/`.js`) counts as an
+import, so a test or worker host that reads or spawns a file is still selected
+when that source changes. `path.join("renderer", "preload.ts")` segments and
+targeted subdirectory `readdir` walks count as well, while top-level `main/`,
+`renderer/`, `scripts/`, and `packages/cli/` root walks are ignored so
+whole-tree contract scanners cannot mask missing unit coverage. Built-in unit
+ownership rules cover out-of-band Browser Grab sources, workers whose built
+filename differs from source, dynamically loaded search/VM/device-model
+fixtures, secondary preloads, and secondary window entrypoints. Handler and IPC
+edits directly own `main/handlers/ipc-contract.test.ts`; on other desktop
+edits, cross-cutting contract (`main/handlers/ipc-contract.test.ts`), policy,
+and packaging suites (`scripts/*.test.*`) run as non-masking supplemental
+checks so any `main/` or `renderer/` file with zero behavioral unit matches
+falls back to `mode: "all"` (`reason: "unmapped-path"`). Electron E2E selection (`selectRelatedE2ESpecs`) also expands changed
 production files through `buildReverseImportGraph` before matching prefixes in
 `scripts/ci-e2e-spec-map.json`, stopping reverse-import walks at `requiresFullE2E`
 paths (`map.full`, configs, shared harness), wiring hubs (`main/handlers/index.ts`,
@@ -888,3 +897,11 @@ not block, so it was left alone, and no check, timeout or retry was changed.
 ## Cua Space disk reclaim
 
 `cua cache prune` drops old image digests inside the VM, but its `datadisk` is mounted without `discard`, so the space returns to macOS only after `fstrim`. The runner invokes cua's internal `limactl` best-effort after teardown; the manual form is `LIMA_HOME=~/.cua/runtimes/linux/vm/_lima <limactl> shell --workdir / colima-cua sudo fstrim -v /mnt/lima-colima-cua`. Tests of the runner set `CUA_HOME` so they never touch the real VM.
+
+## Dependency vulnerability auditing
+
+- **Pull request delta gate (`dependency-review` in `.github/workflows/ci.yml`)**: Runs on `ubuntu-24.04` on `pull_request` events using `scripts/audit-deps.mjs --prepare-pr-diff` and SHA-pinned `google/osv-scanner-action/osv-scanner-action` with `--config=osv-scanner.toml` across all six production lockfiles and manifests (including `devDependencies` and `android/gradle/libs.versions.toml`). PRs that do not touch any production manifest or `osv-scanner.toml` exit quickly without scanning; manifest changes diff base vs head findings (`--base-json`) so newly introduced high or critical advisories fail **CI required** without blocking unrelated pull requests on pre-existing advisories or depending on GitHub's Dependency Graph API. `osv-scanner.toml` edits validate all six manifests against the updated config. `scripts/ci-required.mjs` allows `dependency-review` to skip only outside `pull_request` events (`push`, `workflow_dispatch`, `merge_group`) and fails closed otherwise.
+- **Scheduled and `main` OSV-Scanner workflow (`.github/workflows/dependency-audit.yml`)**: Runs daily, on `workflow_dispatch`, and on `main` lockfile pushes on `ubuntu-24.04` with top-level `contents: read` and job-scoped `security-events: write`. It runs SHA-pinned OSV-Scanner with `--config=osv-scanner.toml` across all six production lockfiles and manifests (`package-lock.json`, `packages/cli/package-lock.json` including `devDependencies` bundled by `packages/cli/scripts/build.mjs`, `native/computer-use-broker/Cargo.lock`, `native/linux-managed-payload/Cargo.lock`, `android/gradle/libs.versions.toml` exported via `scripts/audit-deps.mjs --export-android-lockfile`, and `ios/AidenOnTheGo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`), uploads SARIF results to GitHub Security, and fails on any unwaived high or critical advisory.
+- **Release preflight gates**: `.github/workflows/release.yml` runs a blocking `ubuntu-24.04` `dependency-audit` job scanning root npm and both Rust `Cargo.lock` files before `macos-build` and `linux-release`. `.github/workflows/server-bundle.yml` scans the full `packages/cli/package-lock.json` graph before `npm run cli:dist`, packaging, and attestation.
+- **Waivers and template exclusions (`osv-scanner.toml`)**: Temporary waivers for pre-existing advisories live in root `osv-scanner.toml` with explicit `effectiveUntil` dates and reasons. Template fixtures (`resources/design-app-template/package-lock.json` and `resources/design-board-runner/package-lock.json`) are excluded from release blocking and automated lockfile mutation.
+- **Local reproduction (`npm run audit:deps`)**: Contributors can run `npm run audit:deps` locally (using `osv-scanner` on `PATH` or `OSV_SCANNER_BIN`) to run the same six-manifest OSV-Scanner check against `osv-scanner.toml`. It stays separate from offline `npm run verify:static`.
