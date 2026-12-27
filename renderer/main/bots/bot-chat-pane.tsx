@@ -43,7 +43,7 @@ import { useApprovalStatusLine } from "../../lib/use-approval-status-line";
 import { SafeMessageBubble } from "../../components/message-bubble";
 import { MessageAttachmentPreviewProvider } from "../../components/message-attachments";
 import { insertTextIntoTextarea } from "../../lib/composer-type-focus";
-import { composerHistoryFromBotEntries } from "../../lib/composer-history";
+import { composerHistoryFromBotEntries } from "../../lib/bot-composer-history";
 import { returnFocus } from "../../lib/focus-return";
 import {
   AlertDialog,

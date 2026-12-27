@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { composerHistoryFromBotEntries } from "./bot-composer-history";
 import {
   CLOSED_COMPOSER_HISTORY,
-  composerHistoryFromBotEntries,
   composerHistoryFromMessages,
   detachComposerHistory,
   dismissComposerHistory,
