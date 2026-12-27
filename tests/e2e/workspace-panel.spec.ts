@@ -758,6 +758,7 @@ test("context is available with the composer meter hidden and preference survive
     .getByRole("navigation", { name: "Settings" })
     .getByRole("button", { name: "Preferences", exact: true })
     .click();
+  await page.locator("summary", { hasText: "Chat details" }).click();
   const preference = page.getByRole("switch", {
     name: "Show context usage in composer",
   });
@@ -790,6 +791,7 @@ test("context is available with the composer meter hidden and preference survive
     .getByRole("navigation", { name: "Settings" })
     .getByRole("button", { name: "Preferences", exact: true })
     .click();
+  await page.locator("summary", { hasText: "Chat details" }).click();
   await expect(
     page.getByRole("switch", { name: "Show context usage in composer" }),
   ).not.toBeChecked();
