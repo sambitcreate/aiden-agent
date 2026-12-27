@@ -14,11 +14,16 @@
 //   `killHard()` and `hasExited()` verification (reused by Slice D3 pre-resume checks).
 
 import { randomUUID } from "node:crypto";
-import { execFile, fork as forkChildProcess, type ChildProcess } from "node:child_process";
+import { fork as forkChildProcess, type ChildProcess } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  attachBoundedSubagentStdio,
+  createOwnedProcessLifecycle,
+  readOwnedProcessIdentity,
+} from "./subagent-owned-process.js";
 import type {
   WorkflowScriptHostInboundFrame,
   WorkflowScriptHostOutboundFrame,
@@ -52,53 +57,6 @@ export interface LaunchWorkflowScriptProcessOptions {
 export type LaunchWorkflowScriptProcess = (
   options?: LaunchWorkflowScriptProcessOptions,
 ) => Promise<WorkflowScriptProcessHandle>;
-
-type OwnedProcessIdentityResult =
-  | { readonly kind: "found"; readonly identity: string }
-  | { readonly kind: "missing" }
-  | { readonly kind: "indeterminate" };
-
-const MAX_STDERR_CHARS = 2_048;
-
-function readProcessTable(pid: number): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(
-      "ps",
-      ["-p", String(pid), "-o", "lstart=", "-o", "command="],
-      { encoding: "utf8", timeout: 1_000, maxBuffer: 16 * 1024 },
-      (error, stdout) => (error ? reject(error) : resolve(stdout)),
-    );
-  });
-}
-
-async function readOwnedProcessIdentity(
-  pid: number | undefined,
-): Promise<OwnedProcessIdentityResult> {
-  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1) {
-    return { kind: "indeterminate" };
-  }
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    if (
-      typeof error === "object" &&
-      error !== null &&
-      "code" in error &&
-      (error as { code?: unknown }).code === "ESRCH"
-    ) {
-      return { kind: "missing" };
-    }
-  }
-  if (process.platform !== "darwin" && process.platform !== "linux") {
-    return { kind: "indeterminate" };
-  }
-  try {
-    const identity = (await readProcessTable(pid)).trim();
-    return identity ? { kind: "found", identity } : { kind: "indeterminate" };
-  } catch {
-    return { kind: "indeterminate" };
-  }
-}
 
 /**
  * Locate the bundled `workflow-script-host.cjs` across Desktop dev/asar (`build/main/`),
@@ -138,18 +96,6 @@ export function resolveWorkflowScriptHostBundlePath(explicitPath?: string): stri
   );
 }
 
-export function captureWorkflowStderr(
-  stream: NodeJS.ReadableStream | null | undefined,
-): () => string | undefined {
-  let buf = "";
-  stream?.on("data", (chunk: Buffer | string) => {
-    if (buf.length >= MAX_STDERR_CHARS) return;
-    const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
-    buf += text.slice(0, MAX_STDERR_CHARS - buf.length);
-  });
-  return () => (buf.trim().length > 0 ? buf.trim() : undefined);
-}
-
 export function resolveRealWorkflowSpawnCwd(entryPath: string): string {
   let current = path.dirname(entryPath);
   for (let i = 0; i < 12; i += 1) {
@@ -177,26 +123,34 @@ export function createWorkflowScriptProcessHandle(input: {
   readonly onRawExit: (cb: (code: number | null) => void) => () => void;
   readonly onRawError: (cb: (err: Error) => void) => () => void;
   readonly getStderr: () => string | undefined;
+  readonly onReady?: () => void;
 }): WorkflowScriptProcessHandle & { readonly captureLaunchIdentity: () => Promise<void> } {
-  let exited = false;
   let launchVerified = false;
-  let launchIdentity = input.initialLaunchIdentity;
   const messageListeners = new Set<(frame: WorkflowScriptHostOutboundFrame) => void>();
   const exitListeners = new Set<(code: number | null) => void>();
   const errorListeners = new Set<(error: Error) => void>();
 
+  const lifecycle = createOwnedProcessLifecycle({
+    getPid: input.getPid,
+    initialLaunchIdentity: input.initialLaunchIdentity,
+    onMissingIdentityKillHard: {
+      mode: "soft-kill",
+      softKill: input.softKill,
+    },
+    onMissingIdentityHasExited: {
+      mode: "return-false",
+    },
+    indeterminateKillHardErrorMessage:
+      "Could not verify workflow script process identity before SIGKILL.",
+    indeterminateHasExitedErrorMessage: "Could not verify workflow script process termination.",
+  });
+
   const captureLaunchIdentity = async (): Promise<void> => {
-    if (launchIdentity || exited) return;
-    const pid = input.getPid();
-    if (typeof pid !== "number") return;
-    const res = await readOwnedProcessIdentity(pid);
-    if (res.kind === "found" && !launchIdentity) {
-      launchIdentity = res.identity;
-    }
+    await lifecycle.captureLaunchIdentity();
   };
 
   input.onRawExit((code) => {
-    exited = true;
+    lifecycle.markExited();
     for (const listener of exitListeners) listener(code);
   });
 
@@ -209,6 +163,7 @@ export function createWorkflowScriptProcessHandle(input: {
     const frame = raw as WorkflowScriptHostOutboundFrame;
     if (frame.type === "ready" && frame.launchToken === input.launchToken) {
       launchVerified = true;
+      input.onReady?.();
       void captureLaunchIdentity();
     }
     for (const listener of messageListeners) listener(frame);
@@ -222,54 +177,18 @@ export function createWorkflowScriptProcessHandle(input: {
     captureLaunchIdentity,
     isLaunchVerified: () => launchVerified,
     postMessage(frame) {
-      if (exited) return;
+      if (lifecycle.isExited()) return;
       input.post(frame);
     },
     terminate() {
-      if (exited) return true;
+      if (lifecycle.isExited()) return true;
       return input.softKill();
     },
-    async killHard() {
-      if (exited) return;
-      const pid = input.getPid();
-      if (!launchIdentity || typeof pid !== "number") {
-        input.softKill();
-        return;
-      }
-      const current = await readOwnedProcessIdentity(pid);
-      if (exited || current.kind === "missing") return;
-      if (current.kind === "found" && current.identity !== launchIdentity) {
-        return; // PID recycled by OS; never SIGKILL a foreign process.
-      }
-      if (current.kind === "indeterminate") {
-        throw new Error("Could not verify workflow script process identity before SIGKILL.");
-      }
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch (error) {
-        if (
-          !(
-            typeof error === "object" &&
-            error !== null &&
-            "code" in error &&
-            (error as { code?: unknown }).code === "ESRCH"
-          )
-        ) {
-          throw error;
-        }
-      }
+    killHard() {
+      return lifecycle.killHard();
     },
-    async hasExited() {
-      if (exited) return true;
-      const current = await readOwnedProcessIdentity(input.getPid());
-      if (exited || current.kind === "missing") return true;
-      if (current.kind === "indeterminate") {
-        throw new Error("Could not verify workflow script process termination.");
-      }
-      if (!launchIdentity) {
-        return false;
-      }
-      return current.identity !== launchIdentity;
+    hasExited() {
+      return lifecycle.hasExited();
     },
     onMessage(listener) {
       messageListeners.add(listener);
@@ -368,7 +287,7 @@ export async function launchNodeWorkflowScriptProcess(
       execArgv: ["--permission", "--allow-worker", `--allow-fs-read=${realBundleDir}`],
     },
   );
-  const getStderr = captureWorkflowStderr(child.stderr);
+  const stdio = attachBoundedSubagentStdio(child);
   const identityRes = await readOwnedProcessIdentity(child.pid);
   const launchIdentity = identityRes.kind === "found" ? identityRes.identity : undefined;
   const handle = createWorkflowScriptProcessHandle({
@@ -391,13 +310,15 @@ export async function launchNodeWorkflowScriptProcess(
       child.on("error", cb);
       return () => child.off("error", cb);
     },
-    getStderr,
+    getStderr: () => stdio.text(),
+    onReady: () => stdio.stop(),
   });
   const ready = await waitForWorkflowScriptHostReady(
     handle,
     options.readyTimeoutMs ?? 10_000,
     options.signal,
   );
+  stdio.stop();
   await handle.captureLaunchIdentity();
   return ready;
 }

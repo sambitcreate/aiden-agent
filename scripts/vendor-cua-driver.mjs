@@ -262,7 +262,7 @@ export async function validateVendoredBinary(binaryPath, runner = run, hashBinar
   }
 }
 
-// The 0.38.0 macOS universal release tarball carries five signed members
+// The 0.84.1 macOS universal release tarball carries five signed members
 // (cua-driver, cua-cursor-theme, libcua_driver_sdk.dylib,
 // cua_driver_node_runtime.node, cua_driver_abi.h); the Linux arm64 tarball
 // carries the same five members (with .so) plus wayland-helper/. Aiden vendors
