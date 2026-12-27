@@ -169,10 +169,15 @@ export class HighlightEngine {
   }
 
   private loadCore(): Promise<HLJSApi> {
-    this.corePromise ??= import("highlight.js/lib/core").then((module) => {
-      this.core = module.default;
-      return this.core;
-    });
+    this.corePromise ??= import("highlight.js/lib/core")
+      .then((module) => {
+        this.core = module.default;
+        return this.core;
+      })
+      .catch((error: unknown) => {
+        this.corePromise = undefined;
+        throw error;
+      });
     return this.corePromise;
   }
 

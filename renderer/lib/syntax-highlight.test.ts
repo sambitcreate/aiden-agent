@@ -352,3 +352,40 @@ test("grammar load failures and worker creation failures fall back cleanly to pl
     assert.match(retry.html, /hljs-keyword/u);
   }
 });
+
+test("cancelling during async worker creation skips dispatch and schedules idle teardown when unowned", async () => {
+  const scheduled: { callback: () => void; ms: number; cleared: boolean }[] = [];
+  let resolveWorker!: (worker: HighlightWorkerLike) => void;
+  const workerPromise = new Promise<HighlightWorkerLike>((resolve) => {
+    resolveWorker = resolve;
+  });
+  const created = createInProcessWorker();
+
+  const pool = new HighlightWorkerPool({
+    hardwareConcurrency: 4,
+    idleTtlMs: HIGHLIGHT_WORKER_IDLE_TTL_MS,
+    workerFactory: () => workerPromise,
+    setTimeoutFn: (callback, ms) => {
+      const entry = { callback, ms, cleared: false };
+      scheduled.push(entry);
+      return entry as unknown as ReturnType<typeof setTimeout>;
+    },
+    clearTimeoutFn: (handle) => {
+      (handle as unknown as { cleared: boolean }).cleared = true;
+    },
+  });
+
+  const requestId = pool.allocateRequestId();
+  const pending = pool.highlightBlock("const cancelled = 1;", "ts", requestId);
+
+  // Cancel while the worker factory promise is still unresolved.
+  pool.cancelRequest(requestId);
+  resolveWorker(created.worker);
+
+  assert.equal(await pending, null);
+  assert.equal(created.requests.length, 0, "cancelled request is never posted to worker");
+  assert.equal(scheduled.length, 1, "idle teardown is scheduled once cancelled dispatch settles");
+  scheduled[0]!.callback();
+  assert.equal(pool.getWorkerCount(), 0);
+  assert.equal(created.terminated(), true);
+});

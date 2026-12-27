@@ -26,10 +26,15 @@ export function setHighlightWorkerPoolOverride(pool: HighlightWorkerPool | null)
 export function loadHighlightWorkerPool(): Promise<HighlightWorkerPool> {
   if (poolOverride) return Promise.resolve(poolOverride);
   if (loadedPool) return Promise.resolve(loadedPool);
-  loadPromise ??= import("./highlight-worker-pool").then((module) => {
-    const pool = module.getHighlightWorkerPool();
-    loadedPool = pool;
-    return pool;
-  });
+  loadPromise ??= import("./highlight-worker-pool")
+    .then((module) => {
+      const pool = module.getHighlightWorkerPool();
+      loadedPool = pool;
+      return pool;
+    })
+    .catch((error: unknown) => {
+      loadPromise = null;
+      throw error;
+    });
   return loadPromise;
 }

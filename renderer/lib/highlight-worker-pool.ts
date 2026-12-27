@@ -88,6 +88,7 @@ export class HighlightWorkerPool {
 
   private readonly slots: WorkerSlot[] = [];
   private readonly pending = new Map<number, PendingRequest>();
+  private readonly awaitingWorker = new Set<number>();
   private readonly cancelled = new Set<number>();
   private readonly cache = new Map<string, string | readonly string[]>();
 
@@ -148,9 +149,14 @@ export class HighlightWorkerPool {
     if (entry) {
       this.pending.delete(requestId);
       entry.resolve(null);
+      if (this.consumerCount === 0 && this.pending.size === 0) {
+        this.scheduleIdleTeardown();
+      }
       return;
     }
-    this.cancelled.add(requestId);
+    if (this.awaitingWorker.has(requestId)) {
+      this.cancelled.add(requestId);
+    }
   }
 
   /** Immediately terminate all live workers and reject/nullify pending work. */
@@ -172,6 +178,7 @@ export class HighlightWorkerPool {
     this.nextWorkerIndex = 0;
     const pendingEntries = [...this.pending.values()];
     this.pending.clear();
+    this.awaitingWorker.clear();
     this.cancelled.clear();
     for (const entry of pendingEntries) {
       entry.resolve(null);
@@ -273,9 +280,9 @@ export class HighlightWorkerPool {
   }
 
   private scheduleIdleTeardown(): void {
-    if (this.consumerCount > 0 || this.slots.length === 0) return;
+    if (this.consumerCount > 0 || this.getWorkerCount() === 0) return;
     this.cancelIdleTimer();
-    this.idleTimer = this.setTimeoutFn(() => {
+    const timer = this.setTimeoutFn(() => {
       this.idleTimer = null;
       if (this.consumerCount === 0 && this.pending.size === 0) {
         this.terminateAll();
@@ -283,6 +290,8 @@ export class HighlightWorkerPool {
         this.scheduleIdleTeardown();
       }
     }, this.idleTtlMs);
+    (timer as { unref?: () => void }).unref?.();
+    this.idleTimer = timer;
   }
 
   private async ensureWorkerAt(slotIndex: number): Promise<HighlightWorkerLike | null> {
@@ -370,8 +379,15 @@ export class HighlightWorkerPool {
     const slotIndex = this.nextWorkerIndex % this.poolSize;
     this.nextWorkerIndex = (this.nextWorkerIndex + 1) % this.poolSize;
 
+    this.awaitingWorker.add(request.id);
     const worker = await this.ensureWorkerAt(slotIndex);
-    if (!worker || this.cancelled.delete(request.id)) return null;
+    this.awaitingWorker.delete(request.id);
+    if (!worker || this.cancelled.delete(request.id)) {
+      if (this.consumerCount === 0 && this.pending.size === 0) {
+        this.scheduleIdleTeardown();
+      }
+      return null;
+    }
 
     return new Promise<HighlightWorkerResponse | null>((resolve) => {
       this.pending.set(request.id, { workerIndex: slotIndex, resolve });
@@ -379,6 +395,9 @@ export class HighlightWorkerPool {
         worker.postMessage(request);
       } catch {
         this.pending.delete(request.id);
+        if (this.consumerCount === 0 && this.pending.size === 0) {
+          this.scheduleIdleTeardown();
+        }
         resolve(null);
       }
     });

@@ -43,6 +43,7 @@ export function useHighlightCode(
       release = pool.acquire();
       requestId = pool.allocateRequestId();
       void pool.highlightBlock(code, language, requestId).then((html) => {
+        requestId = null;
         if (!active || generation !== generationRef.current) return;
         if (html !== null) {
           setResult({ code, language, html });
@@ -54,7 +55,11 @@ export function useHighlightCode(
     if (existing) {
       run(existing);
     } else {
-      void loadHighlightWorkerPool().then(run);
+      void loadHighlightWorkerPool()
+        .then(run)
+        .catch(() => {
+          // Stay on plain-text fallback when the lazy pool chunk fails to load.
+        });
     }
 
     return () => {
@@ -105,6 +110,7 @@ export function useHighlightLines(
       release = pool.acquire();
       requestId = pool.allocateRequestId();
       void pool.highlightLines(lines, language, requestId).then((htmlLines) => {
+        requestId = null;
         if (!active || generation !== generationRef.current) return;
         if (htmlLines !== null) {
           setResult({ linesKey, language, htmlLines });
@@ -116,7 +122,11 @@ export function useHighlightLines(
     if (existing) {
       run(existing);
     } else {
-      void loadHighlightWorkerPool().then(run);
+      void loadHighlightWorkerPool()
+        .then(run)
+        .catch(() => {
+          // Stay on plain-text fallback when the lazy pool chunk fails to load.
+        });
     }
 
     return () => {
@@ -215,7 +225,11 @@ export function useIncrementalHighlight(
       poolRef.current = existing;
       release = existing.acquire();
     } else {
-      void loadHighlightWorkerPool().then(attach);
+      void loadHighlightWorkerPool()
+        .then(attach)
+        .catch(() => {
+          // Stay on plain-text fallback when the lazy pool chunk fails to load.
+        });
     }
 
     return () => {
