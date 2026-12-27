@@ -3785,11 +3785,13 @@ async function prepareGeneration(
         expectedIdentity: { device, inode },
       })),
     );
+    const botOwnerKey = `bot:${authority.botId}`;
     if (fileLocations.length > 0) {
       tools.push(
         ...buildBotFileTools({
           defaultLocation: fileLocations[0]!,
           additionalLocations: fileLocations.slice(1),
+          ownerKey: botOwnerKey,
         }),
       );
     }
@@ -3799,6 +3801,7 @@ async function prepareGeneration(
           workspaceRoot: authority.workingDirectory,
           expectedWorkspaceIdentity: authority.managedHome.incarnation,
           scopeToWorkspace: true,
+          ownerKey: botOwnerKey,
           share: shareImage,
         }),
       );

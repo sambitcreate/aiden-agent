@@ -18,6 +18,7 @@ import {
   upsertCreatedWorkspaceInCache,
 } from "../lib/queries.js";
 import { isDetachedLifecycleChatDraining } from "../lib/chat-terminal-sync.js";
+import { createChatDraft, discardChatDraft } from "../lib/chat-draft";
 import { notifyPendingChatHandoff } from "../lib/chat-handoff-bridge";
 import type { Chat, Workspace } from "../lib/types.js";
 import { WorkspaceProvider } from "../lib/workspace-context";
@@ -2304,5 +2305,566 @@ test("ChatPane keeps completed reply visible without spurious recovery banner wh
   } finally {
     cleanup();
     queryClient.clear();
+  }
+});
+
+test("first send in a No workspace draft does not detach its own live generation when the new workspace arrives", async () => {
+  const existingNoWorkspace: Workspace = {
+    id: "ws-no-existing",
+    name: "No workspace",
+    folderPath: "/tmp/no-workspace-old",
+    permission: "ask",
+    noWorkspace: true,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const mintedNoWorkspace: Workspace = {
+    id: "ws-no-minted",
+    name: "No workspace",
+    folderPath: "/tmp/no-workspace-new",
+    permission: "ask",
+    noWorkspace: true,
+    createdAt: 2,
+    updatedAt: 2,
+  };
+  const previousWorkspaceId = localStorage.getItem("aiden-agent.workspaceId");
+  localStorage.setItem("aiden-agent.workspaceId", existingNoWorkspace.id);
+  const draft = createChatDraft(existingNoWorkspace.id);
+  const chatId = draft.chat.id;
+  let workspaceList: Workspace[] = [existingNoWorkspace];
+  let savedChat: Chat | null = null;
+  const cancels: unknown[][] = [];
+  const startedStreamIds: string[] = [];
+
+  const { queryClient } = await mountRoutedChatPane(chatId, {
+    "workspaces:list": () => workspaceList,
+    "providers:list": () => [
+      {
+        id: "google",
+        label: "Google",
+        kind: "builtin",
+        models: ["gemini-helium"],
+        hasKey: true,
+        needsKey: true,
+      },
+    ],
+    "settings:get": () => ({
+      lastProviderId: "google",
+      lastModel: "gemini-helium",
+      computerUseEnabled: true,
+    }),
+    "settings:set": () => true,
+    "settings:seedAgentSlider": () => ({}),
+    "browser:link-preference": () => "ask",
+    "spending:status": () => null,
+    "models:info": () => ({}),
+    "chats:get": () => ({
+      chat: savedChat ? structuredClone(savedChat) : null,
+      imageArtifactRecoveryPending: false,
+      imageArtifactRecoveryUnavailable: false,
+      reconciliation: null,
+    }),
+    "chats:createWithFirstMessage": (input) => {
+      const payload = input as { message: { content: string } };
+      savedChat = {
+        id: chatId,
+        workspaceId: mintedNoWorkspace.id,
+        title: "Open Spark app",
+        providerId: "google",
+        model: "gemini-helium",
+        messages: [
+          {
+            id: "msg-user-1",
+            role: "user",
+            content: payload.message.content,
+            createdAt: 100,
+          },
+        ],
+        createdAt: 100,
+        updatedAt: 100,
+      };
+      return structuredClone(savedChat);
+    },
+    "chat:start": (streamId) => {
+      startedStreamIds.push(String(streamId));
+      return { streamId: String(streamId), accepted: true, started: true };
+    },
+    "chat:cancel": (...args) => {
+      cancels.push(args);
+      return true;
+    },
+  });
+
+  try {
+    const textbox = await screen.findByRole("textbox");
+    fireEvent.input(textbox, { target: { value: "open Spark app" } });
+    fireEvent.change(textbox, { target: { value: "open Spark app" } });
+    fireEvent.keyDown(textbox, { key: "Enter", code: "Enter" });
+
+    await waitFor(() => {
+      assert.equal(startedStreamIds.length, 1, "first send should start generation");
+    });
+    const streamId = startedStreamIds[0];
+
+    // Main finishes broadcasting the newly minted No workspace after generation started.
+    workspaceList = [existingNoWorkspace, mintedNoWorkspace];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.workspaces });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+
+    await waitFor(() => {
+      assert.equal(
+        localStorage.getItem("aiden-agent.workspaceId"),
+        mintedNoWorkspace.id,
+        "active workspace should catch up to the minted No workspace",
+      );
+    });
+    assert.deepEqual(
+      cancels,
+      [],
+      "syncing active workspace to this chat's own newly created workspace must not detach its generation",
+    );
+
+    await act(async () => {
+      emitBotTestNotification("chat:approval", {
+        streamId,
+        approvalId: "approval-cu-1",
+        toolCallId: "call-cu-1",
+        toolName: "computer_use",
+        summary: "Use your computer in this chat.",
+      });
+    });
+
+    await waitFor(() => {
+      assert.ok(
+        (document.body.textContent ?? "").includes("Use your computer in this chat."),
+        "approval card must render on the still-attached generation",
+      );
+    });
+  } finally {
+    discardChatDraft(chatId);
+    cleanup();
+    queryClient.clear();
+    if (previousWorkspaceId === null) localStorage.removeItem("aiden-agent.workspaceId");
+    else localStorage.setItem("aiden-agent.workspaceId", previousWorkspaceId);
+  }
+});
+
+test("workspace arriving while isStartingGeneration is true does not detach or abandon the send", async () => {
+  const existingWorkspace: Workspace = {
+    id: "ws-starting-existing",
+    name: "Existing",
+    folderPath: "/tmp/starting-existing",
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const chatWorkspace: Workspace = {
+    id: "ws-starting-target",
+    name: "Target",
+    folderPath: "/tmp/starting-target",
+    permission: "ask",
+    createdAt: 2,
+    updatedAt: 2,
+  };
+  const previousWorkspaceId = localStorage.getItem("aiden-agent.workspaceId");
+  localStorage.setItem("aiden-agent.workspaceId", existingWorkspace.id);
+  const chatId = "chat-starting-ws";
+  let workspaceList: Workspace[] = [existingWorkspace];
+  let storedChat: Chat = {
+    id: chatId,
+    workspaceId: chatWorkspace.id,
+    title: "Starting chat",
+    providerId: "acme",
+    model: "model-a",
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  let releaseAppend: ((chat: Chat) => void) | null = null;
+  const abandonedTurns: unknown[][] = [];
+  const cancels: unknown[][] = [];
+  const startedStreamIds: string[] = [];
+
+  const { queryClient } = await mountRoutedChatPane(chatId, {
+    "workspaces:list": () => workspaceList,
+    "workspaces:folderPresence": () => ({ presence: "present" }),
+    "providers:list": () => [
+      {
+        id: "acme",
+        label: "Acme",
+        models: ["model-a"],
+        needsKey: false,
+        hasKey: true,
+      },
+    ],
+    "settings:get": () => ({ lastProviderId: "acme", lastModel: "model-a" }),
+    "settings:set": () => true,
+    "settings:seedAgentSlider": () => ({}),
+    "browser:link-preference": () => "ask",
+    "spending:status": () => null,
+    "models:info": () => ({}),
+    "chats:get": () => ({
+      chat: structuredClone(storedChat),
+      imageArtifactRecoveryPending: false,
+      imageArtifactRecoveryUnavailable: false,
+      reconciliation: null,
+    }),
+    "chats:appendMessage": (_id, message) => {
+      const msg = message as { role: "user"; content: string };
+      storedChat = {
+        ...storedChat,
+        messages: [
+          ...storedChat.messages,
+          { id: "msg-starting-1", role: msg.role, content: msg.content, createdAt: 100 },
+        ],
+        updatedAt: 100,
+      };
+      const snapshot = structuredClone(storedChat);
+      return new Promise<Chat>((resolve) => {
+        releaseAppend = resolve;
+      }).then(() => snapshot);
+    },
+    "chats:abandonTurn": (...args) => {
+      abandonedTurns.push(args);
+      return true;
+    },
+    "chat:start": (streamId) => {
+      startedStreamIds.push(String(streamId));
+      return { streamId: String(streamId), accepted: true, started: true };
+    },
+    "chat:cancel": (...args) => {
+      cancels.push(args);
+      return true;
+    },
+  });
+
+  try {
+    const textbox = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "Start while workspace arrives" } });
+    });
+    await waitFor(() => {
+      const sendBtn = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+      assert.equal(sendBtn.disabled, false);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    });
+    await waitFor(() => {
+      assert.ok(
+        releaseAppend,
+        "chats:appendMessage should be in flight (isStartingGeneration=true)",
+      );
+    });
+    assert.equal(startedStreamIds.length, 0);
+
+    // The chat's workspace lands in workspaces:list while generationChatIdRef is still null.
+    workspaceList = [existingWorkspace, chatWorkspace];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.workspaces });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    await waitFor(() => {
+      assert.equal(
+        localStorage.getItem("aiden-agent.workspaceId"),
+        chatWorkspace.id,
+        "active workspace should sync to the chat's workspace",
+      );
+    });
+
+    await act(async () => {
+      releaseAppend?.(storedChat);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    await waitFor(() => {
+      assert.equal(
+        startedStreamIds.length,
+        1,
+        "send should still start generation rather than being detached or abandoned",
+      );
+    });
+    assert.deepEqual(abandonedTurns, []);
+    assert.deepEqual(cancels, []);
+  } finally {
+    cleanup();
+    queryClient.clear();
+    if (previousWorkspaceId === null) localStorage.removeItem("aiden-agent.workspaceId");
+    else localStorage.setItem("aiden-agent.workspaceId", previousWorkspaceId);
+  }
+});
+
+test("Quick Chat handoff with a mismatched active workspace syncs workspace without detaching the handed-off stream", async () => {
+  const activeWorkspace: Workspace = {
+    id: "ws-handoff-active",
+    name: "Active",
+    folderPath: "/tmp/handoff-active",
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const handoffWorkspace: Workspace = {
+    id: "ws-handoff-chat",
+    name: "Handoff",
+    folderPath: "/tmp/handoff-chat",
+    permission: "ask",
+    createdAt: 2,
+    updatedAt: 2,
+  };
+  const previousWorkspaceId = localStorage.getItem("aiden-agent.workspaceId");
+  localStorage.setItem("aiden-agent.workspaceId", activeWorkspace.id);
+  const chatId = "chat-handoff-ws-sync";
+  let workspaceList: Workspace[] = [activeWorkspace];
+  const cancels: unknown[][] = [];
+
+  notifyPendingChatHandoff(chatId);
+  const { queryClient } = await mountRoutedChatPane(chatId, {
+    "workspaces:list": () => workspaceList,
+    "chats:get": () => ({
+      chat: {
+        id: chatId,
+        workspaceId: handoffWorkspace.id,
+        title: "Handoff chat",
+        providerId: "openai",
+        model: "gpt-4.1",
+        messages: [
+          { id: "u-handoff-1", role: "user", content: "Hello from Quick Chat", createdAt: 1 },
+        ],
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      imageArtifactRecoveryPending: false,
+      imageArtifactRecoveryUnavailable: false,
+      reconciliation: null,
+    }),
+    "chat:claimHandoff": () => ({
+      kind: "chat",
+      chatId,
+      liveStream: {
+        streamId: "stream-handoff-ws-sync",
+        chatId,
+        workspaceId: handoffWorkspace.id,
+        content: "Streaming from Quick Chat",
+        reasoning: "",
+        timeline: null,
+        artifacts: [],
+        uiVisuals: [],
+        subagents: [],
+        todoSnapshot: null,
+        contextPressure: null,
+        pendingApprovals: [],
+        pendingQuestions: [],
+      },
+    }),
+    "chat:cancel": (...args) => {
+      cancels.push(args);
+      return true;
+    },
+  });
+
+  try {
+    await waitFor(() => {
+      assert.ok((document.body.textContent ?? "").includes("Streaming from Quick Chat"));
+    });
+
+    // Handoff workspace becomes available while activeId still points at activeWorkspace.
+    workspaceList = [activeWorkspace, handoffWorkspace];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.workspaces });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    await waitFor(() => {
+      assert.equal(
+        localStorage.getItem("aiden-agent.workspaceId"),
+        handoffWorkspace.id,
+        "active workspace should catch up to the handed-off chat's workspace",
+      );
+    });
+    assert.deepEqual(
+      cancels,
+      [],
+      "syncing workspace during Quick Chat handoff must not detach the handed-off stream",
+    );
+
+    await act(async () => {
+      emitBotTestNotification("chat:delta", {
+        streamId: "stream-handoff-ws-sync",
+        delta: " and still attached",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    await waitFor(() => {
+      assert.ok(
+        (document.body.textContent ?? "").includes("Streaming from Quick Chat and still attached"),
+        "handed-off stream must keep receiving live deltas after workspace sync",
+      );
+    });
+  } finally {
+    cleanup();
+    queryClient.clear();
+    if (previousWorkspaceId === null) localStorage.removeItem("aiden-agent.workspaceId");
+    else localStorage.setItem("aiden-agent.workspaceId", previousWorkspaceId);
+  }
+});
+
+test("switching chats while chatsApi.setGoal is pending abandons the turn instead of starting a stale generation", async () => {
+  const workspace: Workspace = {
+    id: "ws-goal-race",
+    name: "Goal Workspace",
+    folderPath: "/tmp/goal-race",
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const previousWorkspaceId = localStorage.getItem("aiden-agent.workspaceId");
+  localStorage.setItem("aiden-agent.workspaceId", workspace.id);
+  const chatsById: Record<string, Chat> = {
+    "chat-goal-a": {
+      id: "chat-goal-a",
+      workspaceId: workspace.id,
+      title: "Chat chat-goal-a",
+      providerId: "acme",
+      model: "model-a",
+      messages: [
+        { id: "m-goal-a-0", role: "user", content: "Hello from chat chat-goal-a", createdAt: 1 },
+      ],
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    "chat-goal-b": {
+      id: "chat-goal-b",
+      workspaceId: workspace.id,
+      title: "Chat chat-goal-b",
+      providerId: "acme",
+      model: "model-a",
+      messages: [
+        { id: "m-goal-b-0", role: "user", content: "Hello from chat chat-goal-b", createdAt: 1 },
+      ],
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  };
+  const setGoalCalls: unknown[] = [];
+  let releaseSetGoal: ((goal: unknown) => void) | null = null;
+  const abandonedTurns: unknown[][] = [];
+  const startedStreamIds: string[] = [];
+
+  const { router, queryClient } = await mountRoutedChatPane("chat-goal-a", {
+    "workspaces:list": () => [workspace],
+    "workspaces:folderPresence": () => ({ presence: "present" }),
+    "providers:list": () => [
+      {
+        id: "acme",
+        label: "Acme",
+        models: ["model-a"],
+        needsKey: false,
+        hasKey: true,
+      },
+    ],
+    "settings:get": () => ({ lastProviderId: "acme", lastModel: "model-a" }),
+    "settings:set": () => true,
+    "settings:seedAgentSlider": () => ({}),
+    "browser:link-preference": () => "ask",
+    "spending:status": () => null,
+    "models:info": () => ({}),
+    "chats:get": (id) => ({
+      chat: structuredClone(chatsById[String(id)] ?? chatReadResponse(String(id)).chat),
+      imageArtifactRecoveryPending: false,
+      imageArtifactRecoveryUnavailable: false,
+      reconciliation: null,
+    }),
+    "chats:appendMessage": (id, message) => {
+      const chatKey = String(id);
+      const msg = message as { role: "user"; content: string };
+      const next: Chat = {
+        ...chatsById[chatKey]!,
+        messages: [
+          ...chatsById[chatKey]!.messages,
+          { id: "m-goal-a-1", role: msg.role, content: msg.content, createdAt: 100 },
+        ],
+        updatedAt: 100,
+      };
+      chatsById[chatKey] = next;
+      return structuredClone(next);
+    },
+    "chats:goal:set": (payload) => {
+      setGoalCalls.push(payload);
+      return new Promise((resolve) => {
+        releaseSetGoal = resolve;
+      });
+    },
+    "chats:abandonTurn": (...args) => {
+      abandonedTurns.push(args);
+      return true;
+    },
+    "chat:start": (streamId) => {
+      startedStreamIds.push(String(streamId));
+      return { streamId: String(streamId), accepted: true, started: true };
+    },
+  });
+
+  try {
+    const textbox = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    await act(async () => {
+      fireEvent.change(textbox, { target: { value: "/goal Ship the release" } });
+    });
+    await waitFor(() => {
+      const sendBtn = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
+      assert.equal(sendBtn.disabled, false);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    });
+    await waitFor(() => {
+      assert.equal(setGoalCalls.length, 1, "chats:goal:set should be pending");
+    });
+    assert.deepEqual(startedStreamIds, []);
+
+    // Switch away to chat-goal-b while chatsApi.setGoal is still in flight.
+    await act(async () => {
+      await router.navigate({ to: "/chat/$chatId", params: { chatId: "chat-goal-b" } });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await screen.findByText("Hello from chat chat-goal-b");
+
+    // Now setGoal resolves for the departed chat.
+    await act(async () => {
+      releaseSetGoal?.({
+        id: "goal-1",
+        chatId: "chat-goal-a",
+        objective: "Ship the release",
+        status: "active",
+        rounds: 0,
+        maxRounds: 5,
+        stalls: 0,
+        source: "slash",
+        setAt: 100,
+        updatedAt: 100,
+        revision: 1,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+
+    await waitFor(() => {
+      assert.equal(
+        abandonedTurns.length,
+        1,
+        "leaving during setGoal must abandon the turn on the departed chat",
+      );
+    });
+    assert.equal(abandonedTurns[0]?.[0], "chat-goal-a");
+    assert.equal(typeof abandonedTurns[0]?.[1], "string");
+    assert.deepEqual(
+      startedStreamIds,
+      [],
+      "departed chat must not start a stale generation after setGoal resolves",
+    );
+    assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Chat chat-goal-b");
+  } finally {
+    cleanup();
+    queryClient.clear();
+    if (previousWorkspaceId === null) localStorage.removeItem("aiden-agent.workspaceId");
+    else localStorage.setItem("aiden-agent.workspaceId", previousWorkspaceId);
   }
 });
