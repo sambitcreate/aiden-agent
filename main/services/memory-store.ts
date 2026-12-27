@@ -131,6 +131,15 @@ function validateProvenance(provenance: MemoryProvenance): MemoryProvenance {
   };
 }
 
+function isSqliteBusyError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const errcode = (error as { errcode?: unknown }).errcode;
+  if (errcode === 5 || errcode === 6) return true;
+  return /database is locked|database table is locked|SQLITE_BUSY|SQLITE_LOCKED/iu.test(
+    error.message,
+  );
+}
+
 function ftsQuery(value: string): string | undefined {
   const terms = value
     .normalize("NFKC")
@@ -899,7 +908,7 @@ export class MemoryStore {
           return factFromRow(existing);
         }
         const nextAlwaysOn = input.alwaysOn ? 1 : existing.always_on;
-        if (nextAlwaysOn === 1 && existing.always_on === 0) {
+        if (nextAlwaysOn === 1) {
           if (this.countActiveAlwaysOnFacts(database, scope, now) >= MAX_ALWAYS_ON) {
             throw new Error("This memory scope already has the maximum always-on facts.");
           }
@@ -915,14 +924,36 @@ export class MemoryStore {
           }
         }
         const nextExpiresAt = input.expiresAt !== undefined ? input.expiresAt : existing.expires_at;
-        this.statement(
-          database,
-          `
-          UPDATE memory_facts
-          SET archived_at = NULL, last_used_at = ?, updated_at = ?, always_on = ?, expires_at = ?
-          WHERE id = ? AND scope_kind = ? AND scope_id = ? AND state = 'active'
-        `,
-        ).run(now, now, nextAlwaysOn, nextExpiresAt, existing.id, scope.kind, scope.id);
+        if (provenance.kind === "user_edit" && existing.provenance_kind !== "user_edit") {
+          this.statement(
+            database,
+            `
+            UPDATE memory_facts
+            SET archived_at = NULL, last_used_at = ?, updated_at = ?, always_on = ?, expires_at = ?,
+              provenance_kind = 'user_edit', source_id = ?, source_chat_id = NULL,
+              source_message_id = NULL, source_turn_id = NULL
+            WHERE id = ? AND scope_kind = ? AND scope_id = ? AND state = 'active'
+          `,
+          ).run(
+            now,
+            now,
+            nextAlwaysOn,
+            nextExpiresAt,
+            provenance.sourceId,
+            existing.id,
+            scope.kind,
+            scope.id,
+          );
+        } else {
+          this.statement(
+            database,
+            `
+            UPDATE memory_facts
+            SET archived_at = NULL, last_used_at = ?, updated_at = ?, always_on = ?, expires_at = ?
+            WHERE id = ? AND scope_kind = ? AND scope_id = ? AND state = 'active'
+          `,
+          ).run(now, now, nextAlwaysOn, nextExpiresAt, existing.id, scope.kind, scope.id);
+        }
         savedId = existing.id;
         database.exec("COMMIT");
       } else {
@@ -1029,22 +1060,36 @@ export class MemoryStore {
     `,
     ).all(valid.kind, valid.id, now, capped) as unknown as FactRow[];
     if (rows.length > 0) {
-      database.exec("BEGIN IMMEDIATE");
+      let began = false;
       try {
+        database.exec("BEGIN IMMEDIATE");
+        began = true;
         const usedAt = this.now();
         const touch = this.statement(
           database,
-          "UPDATE memory_facts SET last_used_at = ? WHERE id = ? AND scope_kind = ? AND scope_id = ?",
+          `
+          UPDATE memory_facts SET last_used_at = ?
+          WHERE id = ? AND scope_kind = ? AND scope_id = ? AND state = 'active'
+        `,
         );
         for (const row of rows) {
           touch.run(usedAt, row.id, valid.kind, valid.id);
         }
         database.exec("COMMIT");
+        began = false;
+        this.repairPrivateModes();
       } catch (error) {
-        database.exec("ROLLBACK");
-        throw error;
+        if (began) {
+          try {
+            database.exec("ROLLBACK");
+          } catch {
+            // Ignore rollback error if transaction already ended.
+          }
+        }
+        // Always-on reads must stay available in WAL mode even when another
+        // process holds the shared store's write lock past busyTimeoutMs.
+        if (!isSqliteBusyError(error)) throw error;
       }
-      this.repairPrivateModes();
     }
     return rows.map(factFromRow);
   }
@@ -1072,66 +1117,101 @@ export class MemoryStore {
       FactRow & { rank: number }
     >;
     if (rows.length === 0) return [];
-    const restoredIds = new Set<string>();
-    database.exec("BEGIN IMMEDIATE");
+    const currentArchivedAt = new Map<string, number | null>();
+    let began = false;
     try {
+      database.exec("BEGIN IMMEDIATE");
+      began = true;
       const now = this.now();
-      const matchedIds = rows.map((row) => row.id);
-      const archivedCandidates = rows.filter((row) => row.archived_at !== null);
-      const toRestoreIds: string[] = [];
-      if (archivedCandidates.length > 0) {
-        const isArchived = this.statement(
-          database,
-          `
-          SELECT 1 FROM memory_facts
-          WHERE id = ? AND scope_kind = ? AND scope_id = ? AND state = 'active'
-            AND archived_at IS NOT NULL
-            AND (expires_at IS NULL OR expires_at > ?)
-        `,
-        );
-        for (const row of archivedCandidates) {
-          if (isArchived.get(row.id, valid.kind, valid.id, now)) {
-            toRestoreIds.push(row.id);
-          }
+      const currentState = this.statement(
+        database,
+        `
+        SELECT archived_at, always_on FROM memory_facts
+        WHERE id = ? AND scope_kind = ? AND scope_id = ? AND state = 'active'
+          AND (expires_at IS NULL OR expires_at > ?)
+      `,
+      );
+      const liveMatchedIds: string[] = [];
+      const toRestore: Array<{ id: string; alwaysOn: boolean }> = [];
+      for (const row of rows) {
+        const live = currentState.get(row.id, valid.kind, valid.id, now) as
+          | { archived_at: number | null; always_on: number }
+          | undefined;
+        if (!live) continue;
+        liveMatchedIds.push(row.id);
+        currentArchivedAt.set(row.id, live.archived_at);
+        if (live.archived_at !== null) {
+          toRestore.push({ id: row.id, alwaysOn: live.always_on === 1 });
         }
       }
-      if (toRestoreIds.length > 0) {
-        const activeCount = this.countActiveUnarchivedFacts(database, valid, now);
-        const excess = Math.max(0, activeCount + toRestoreIds.length - MAX_SCOPE_FACTS);
-        const archivedCount =
-          excess > 0
-            ? this.archiveLeastRecentlyUsedFacts(database, valid, now, excess, matchedIds)
-            : 0;
-        const availableSlots = Math.max(0, MAX_SCOPE_FACTS - (activeCount - archivedCount));
-        const restoreOne = this.statement(
-          database,
-          `
-          UPDATE memory_facts SET archived_at = NULL, last_used_at = ?
-          WHERE id = ? AND scope_kind = ? AND scope_id = ? AND state = 'active'
-        `,
-        );
-        for (const id of toRestoreIds.slice(0, availableSlots)) {
-          restoreOne.run(now, id, valid.kind, valid.id);
-          restoredIds.add(id);
+      const restoredIds = new Set<string>();
+      if (toRestore.length > 0) {
+        let activeAlwaysOn = toRestore.some((item) => item.alwaysOn)
+          ? this.countActiveAlwaysOnFacts(database, valid, now)
+          : 0;
+        const eligibleRestoreIds: string[] = [];
+        for (const item of toRestore) {
+          if (item.alwaysOn) {
+            if (activeAlwaysOn >= MAX_ALWAYS_ON) continue;
+            activeAlwaysOn += 1;
+          }
+          eligibleRestoreIds.push(item.id);
+        }
+        if (eligibleRestoreIds.length > 0) {
+          const activeCount = this.countActiveUnarchivedFacts(database, valid, now);
+          const excess = Math.max(0, activeCount + eligibleRestoreIds.length - MAX_SCOPE_FACTS);
+          const archivedCount =
+            excess > 0
+              ? this.archiveLeastRecentlyUsedFacts(database, valid, now, excess, liveMatchedIds)
+              : 0;
+          const availableSlots = Math.max(0, MAX_SCOPE_FACTS - (activeCount - archivedCount));
+          const restoreOne = this.statement(
+            database,
+            `
+            UPDATE memory_facts SET archived_at = NULL, last_used_at = ?
+            WHERE id = ? AND scope_kind = ? AND scope_id = ? AND state = 'active'
+          `,
+          );
+          for (const id of eligibleRestoreIds.slice(0, availableSlots)) {
+            restoreOne.run(now, id, valid.kind, valid.id);
+            restoredIds.add(id);
+            currentArchivedAt.set(id, null);
+          }
         }
       }
       const touch = this.statement(
         database,
-        "UPDATE memory_facts SET last_used_at = ? WHERE id = ? AND scope_kind = ? AND scope_id = ?",
+        `
+        UPDATE memory_facts SET last_used_at = ?
+        WHERE id = ? AND scope_kind = ? AND scope_id = ? AND state = 'active'
+      `,
       );
-      for (const id of matchedIds) {
+      for (const id of liveMatchedIds) {
         if (!restoredIds.has(id)) {
           touch.run(now, id, valid.kind, valid.id);
         }
       }
       database.exec("COMMIT");
+      began = false;
+      this.repairPrivateModes();
     } catch (error) {
-      database.exec("ROLLBACK");
-      throw error;
+      if (began) {
+        try {
+          database.exec("ROLLBACK");
+        } catch {
+          // Ignore rollback error if transaction already ended.
+        }
+      }
+      // Recall reads must stay available in WAL mode even when another
+      // process holds the shared store's write lock past busyTimeoutMs.
+      if (!isSqliteBusyError(error)) throw error;
     }
-    this.repairPrivateModes();
     return rows.map((row) => ({
-      ...factFromRow(restoredIds.has(row.id) ? { ...row, archived_at: null } : row),
+      ...factFromRow(
+        currentArchivedAt.has(row.id)
+          ? { ...row, archived_at: currentArchivedAt.get(row.id)! }
+          : row,
+      ),
       citation: `memory:${row.id}`,
       rank: row.rank,
     }));

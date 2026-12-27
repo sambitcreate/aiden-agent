@@ -1922,3 +1922,92 @@ test("put with exact normalized text of an archived fact restores the existing r
   assert.equal(facts.filter(({ text }) => text === "Prefer strict TypeScript checks.").length, 1);
   assert.equal(facts.find(({ id }) => id === "next-lru")?.archivedAt, 35_000);
 });
+
+test("alwaysOn and search degrade gracefully when another connection holds a write lock", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-busy-read-"));
+  const store = new MemoryStore({ root: () => root, now: () => 5_000, busyTimeoutMs: 0 });
+  t.after(async () => {
+    await store.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  await store.put({
+    id: "always-fact",
+    scope: workspace,
+    text: "Always-on rule for lock resilience.",
+    provenance: { kind: "chat_message", chatId: "chat-1", messageId: "m-1" },
+    alwaysOn: true,
+  });
+  await store.put({
+    id: "archived-fact",
+    scope: workspace,
+    text: "Archived note about ambercompass.",
+    provenance: { kind: "chat_message", chatId: "chat-1", messageId: "m-2" },
+  });
+  const locker = new DatabaseSync(path.join(root, "memory-v1.sqlite"));
+  t.after(() => {
+    try {
+      locker.exec("ROLLBACK");
+    } catch {
+      // Ignore if already rolled back.
+    }
+    locker.close();
+  });
+  locker.prepare("UPDATE memory_facts SET archived_at = 1000 WHERE id = 'archived-fact'").run();
+  locker.exec("BEGIN IMMEDIATE");
+
+  // WAL reads still succeed even though touching last_used_at / restoring cannot acquire the lock.
+  const alwaysOnFacts = await store.alwaysOn(workspace);
+  assert.deepEqual(
+    alwaysOnFacts.map(({ id }) => id),
+    ["always-fact"],
+  );
+  const searched = await store.search(workspace, "ambercompass");
+  assert.equal(searched.length, 1);
+  assert.equal(searched[0]?.id, "archived-fact");
+  assert.equal(searched[0]?.archivedAt, 1000);
+
+  locker.exec("ROLLBACK");
+});
+
+test("user_edit put restoring an archived automatic fact upgrades provenance so it stays protected", async (t) => {
+  let now = 1_000;
+  const { root, store } = await fixture(t, () => now);
+  await store.put({
+    id: "auto-promoted",
+    scope: workspace,
+    text: "Use strict linting everywhere.",
+    provenance: { kind: "chat_message", chatId: "chat-1", messageId: "m-0" },
+  });
+  now = 2_000;
+  await store.put({
+    id: "auto-evictable",
+    scope: workspace,
+    text: "Regular automatic note.",
+    provenance: { kind: "chat_message", chatId: "chat-1", messageId: "m-1" },
+  });
+  seedAutoFacts(root, workspace, 1_998, { prefix: "promo", baseTimestamp: 10_000 });
+
+  // Archive auto-promoted.
+  now = 20_000;
+  await store.put({
+    id: "push-out",
+    scope: workspace,
+    text: "Push auto-promoted into archive.",
+    provenance: { kind: "chat_message", chatId: "chat-2", messageId: "m-2" },
+  });
+  assert.equal(
+    (await store.list(workspace)).find(({ id }) => id === "auto-promoted")?.archivedAt,
+    20_000,
+  );
+
+  // User saves the same text via settings -> restores in place and upgrades to user_edit.
+  now = 30_000;
+  const restored = await store.put({
+    scope: workspace,
+    text: "Use strict linting everywhere.",
+    provenance: { kind: "user_edit", sourceId: "settings" },
+  });
+  assert.equal(restored.id, "auto-promoted");
+  assert.equal(restored.archivedAt, undefined);
+  assert.deepEqual(restored.provenance, { kind: "user_edit", sourceId: "settings" });
+});
