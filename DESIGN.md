@@ -149,7 +149,7 @@ radii:
   button: { value: "16px", cornerShape: "squircle" }
   dialog: "16px"
   sheet: "24px"
-  composer: { value: "40px", cornerShape: "squircle" }
+  composer: { value: "32px", cornerShape: "squircle" }
   pill: "9999px"
 motion:
   fast-duration: "120ms"
@@ -412,7 +412,7 @@ Aiden uses a restrained **9-step elevation ladder** (`renderer/styles.css:438-44
 | `--radius-button`       | `rounded-button`   | `16px`   | **`squircle`** | Every `Button`, `[data-slot="button"]`, `.squircle-control`                                                                                               |
 | `--radius-dialog`       | `rounded-dialog`   | `16px`   | round          | `Dialog`, `AlertDialog`, `.settings-card` (`--settings-card-radius: 16px`)                                                                                |
 | `--radius-sheet`        | `rounded-sheet`    | `24px`   | round          | Large sheets, floating device mini-player                                                                                                                 |
-| `--radius-composer`     | `rounded-composer` | `40px`   | **`squircle`** | `.composer-shell` (chat composer & approval card); nested `.approval-well` = `calc(40px - 16px) = 24px` squircle; `.approval-icon-tile` = `14px` squircle |
+| `--radius-composer`     | `rounded-composer` | `32px`   | **`squircle`** | `.composer-shell` (chat composer & approval card); nested `.approval-well` = `calc(32px - 16px) = 16px` squircle; `.approval-icon-tile` = `14px` squircle |
 | `--radius-pill`         | `rounded-pill`     | `9999px` | round          | `Badge`, `Status`, `Switch` track/thumb, `Slider`/`Progress` tracks, Live ribbon pill                                                                     |
 
 ### 6.2 Shared Squircle Action Rule & Opt-Outs
@@ -492,7 +492,8 @@ _(Note: `variant="glassAccent"` is a deprecated alias deduplicated with `accent`
 
 ### 7.6 Domain Signatures: Approval Card, Composer, Banner Stack & Inbox Rows
 
-- **Composer & Approval Card (`.composer-shell`):** Both share `--radius-composer: 40px` squircle + `bg-popover` + `shadow-composer` aligned to `.chat-content-column`. Focus deepens `.composer-shell` by 2% (`color-mix(in srgb, var(--surface-popover) 98%, var(--text-primary))`) with no outline. Approval wells use `.approval-well` (`calc(40px - 16px)` squircle, `bg-well`), `.approval-icon-tile` (`14px` squircle), `filled` Deny (initial focus) + `accent` Allow once (or `.squircle-action-group` split menu).
+- **Composer & Approval Card (`.composer-shell`):** Both share `--radius-composer: 32px` squircle + `bg-popover` + `shadow-composer` aligned to `.chat-content-column`. Workspace/branch/PR chips float in a borderless eyebrow strip (`[data-composer-eyebrow]`) directly above `.composer-shell` with no backdrop blur. Focus deepens `.composer-shell` by 2% (`color-mix(in srgb, var(--surface-popover) 98%, var(--text-primary))`) with no outline. Approvals open on explicit click or keyboard action (never pointer hover), and `ContextMeter` stays hidden while context pressure is healthy (`<80%`) in card-deck view. Approval wells use `.approval-well` (`calc(32px - 16px)` squircle, `bg-well`), `.approval-icon-tile` (`14px` squircle), `filled` Deny (initial focus) + `accent` Allow once (or `.squircle-action-group` split menu).
+- **Magnetic Turn-Card Chat View (`chatViewStyle: "cards" | "classic"`, default `"classic"`, opt-in via Settings → Experiments → Chat bubbles):** Renders one prompt+reply turn card at a time (`TurnDeck`) with a bounded left-edge hover-scrub dot rail (capped at 11 visible dots), calm asymmetric bubbles (user right-aligned `bg-control`; assistant left-aligned `bg-popover shadow-popover` showing a single working bubble during execution and pure synthesized final prose once answering), and an opt-in Work Trace popover (`TurnWorkTracePopover`) for raw thinking and tool activity. Docked beneath the assistant bubble, `OutcomeShelf` defaults to bare-minimum micro-pills (`N files`, `Checks`, subagent count, compact image thumbs) with a `Details`/`Less` toggle to expand rich horizontal cards; clicking file outcomes opens the sidebar `ReviewPanel` focused on that turn's files with a dismissible `"From this reply (N)"` filter.
 - **Composer Banner Stack (`ComposerBannerStack` / `ComposerBanner` in `renderer/components/composer-banner-stack.tsx` & `composer-banner.tsx`):**
   - **Fixed top-to-bottom priority order:** `environment` (workspace, host availability, spending, onboarding — farthest from the composer) → `status` (session progress, floating task/subagent row, side questions, expiry/recovery, consent prompts — middle) → `attention` (pending approvals, interactive handoffs, composer-adjacent cards — bottom, directly above the composer).
   - **Exclusive prompts (`exclusivePrompt`):** When true (for example while an active questionnaire replaces the composer), `environment` and `status` slots are automatically suppressed unless opted in with `keepDuringExclusivePrompt`, while `attention` slots stay visible unless opted out with `suppressDuringExclusivePrompt`.

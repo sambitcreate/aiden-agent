@@ -595,33 +595,28 @@ test("arrow keys move between approval choices without changing them; Enter choo
   assert.deepEqual(patches, [{ approvalMode: null }]);
 });
 
-test("approvals menu ignores stationary post-mount pointer events and opens only on real hover movement", async () => {
+test("approvals menu opens only on explicit click or key press, never on pointer hover", async () => {
   mountApprovals({ approvalMode: "ask" });
   await settled();
   const trigger = await screen.findByRole("button", { name: "Approvals: Ask. Show options." });
   assert.equal(trigger.getAttribute("aria-expanded"), "false");
 
-  // Stationary synthetic pointerenter / zero-movement pointermove after reload must not pop open the menu.
+  // Hovering or grazing the approvals control must never pop open the menu.
   fireEvent.pointerEnter(trigger.parentElement!);
-  fireEvent.pointerMove(trigger, { clientX: 520, clientY: 750, movementX: 0, movementY: 0 });
+  fireEvent.pointerMove(trigger, { clientX: 520, clientY: 750, movementX: 4, movementY: 0 });
   assert.equal(trigger.getAttribute("aria-expanded"), "false");
 
-  // Moving the pointer to a new coordinate opens the menu, and leaving closes it.
-  fireEvent.pointerMove(trigger, { clientX: 524, clientY: 750, movementX: 4, movementY: 0 });
+  // Clicking toggles the menu open and closed cleanly.
+  fireEvent.click(trigger);
   assert.equal(trigger.getAttribute("aria-expanded"), "true");
-
-  fireEvent.pointerLeave(trigger.parentElement!);
+  fireEvent.click(trigger);
   assert.equal(trigger.getAttribute("aria-expanded"), "false");
 
-  // Keyboard Focus -> Escape while the pointer is outside must not block a subsequent hover.
-  fireEvent.focus(trigger);
+  // Re-opening and pressing Escape closes the menu.
+  fireEvent.click(trigger);
   assert.equal(trigger.getAttribute("aria-expanded"), "true");
   fireEvent.keyDown(trigger, { key: "Escape" });
   assert.equal(trigger.getAttribute("aria-expanded"), "false");
-
-  fireEvent.pointerEnter(trigger.parentElement!);
-  fireEvent.pointerMove(trigger, { clientX: 526, clientY: 750, movementX: 2, movementY: 0 });
-  assert.equal(trigger.getAttribute("aria-expanded"), "true");
 });
 
 test("closed composer dialogs stay unmounted and typing skips duplicate selection renders and flushes on blur", async () => {

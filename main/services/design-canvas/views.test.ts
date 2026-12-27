@@ -1173,3 +1173,28 @@ test("designTurnPages with preferKeptView places scaffolded content on the chat'
   assert.equal(resolved.pageId, "p2");
   assert.equal(resolved.viewport.x, 40);
 });
+
+test("reports that only change visibility or pane size do not rewrite the views file", async (t) => {
+  const root = await tempRoot(t);
+  let writes = 0;
+  const views = new DesignCanvasViews({
+    root: () => root,
+    writeDelayMs: 0,
+    writeJson: async () => {
+      writes += 1;
+    },
+  });
+  await views.report("chat-a", "ws-1", { ...view("p1", 10), size: { w: 800, h: 600 } }, 0, true);
+  await views.flush();
+  assert.equal(writes, 1);
+
+  // Only visibility and container size change; persisted fields stay identical.
+  await views.report("chat-a", "ws-1", { ...view("p1", 10), size: { w: 1024, h: 768 } }, 0, false);
+  await views.flush();
+  assert.equal(writes, 1, "memory-only view changes must not schedule a disk write");
+
+  // Moving the viewport dirties persisted state and writes once.
+  await views.report("chat-a", "ws-1", { ...view("p1", 40), size: { w: 1024, h: 768 } }, 0, true);
+  await views.flush();
+  assert.equal(writes, 2);
+});
