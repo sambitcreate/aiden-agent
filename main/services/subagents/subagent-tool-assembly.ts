@@ -70,6 +70,7 @@ export async function buildProductionSubagentChildTools(
       role: input.role,
       inheritedCeiling: input.inheritedCeiling,
     },
+    ownerKey: input.authority ? `subagent:${input.authority.runId}` : undefined,
   }).tools;
   const outboundApprovalBindings: SubagentOutboundToolBindingV2[] = [];
   const workspaceWriteApprovalBindings: SubagentWorkspaceWriteToolBindingV2[] = [];
