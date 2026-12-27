@@ -5,6 +5,7 @@
 // the output for the next diff, and when it was checked and is next due.
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import {
@@ -592,6 +593,85 @@ export function createBotEventRoutineStore(options: {
 }) {
   const now = options.now ?? Date.now;
   const serial = createKeyedSerial();
+  const BOT_WATCH_HEARTBEAT_PERSIST_INTERVAL_MS = 30 * 60_000;
+  const watchPersistedAt = new Map<string, number>();
+  const ephemeralWatchChecks = new Map<
+    string,
+    {
+      updatedAt: number;
+      baseLastCheckAt?: number;
+      baseNextCheckAt?: number;
+      lastCheckAt?: number;
+      nextCheckAt?: number;
+    }
+  >();
+  const ephemeralKey = (botId: string, id: string) => `${botId}\0${id}`;
+
+  function clearBotWatchCache(botId: string, keepIds?: ReadonlySet<string>): void {
+    const prefix = `${botId}\0`;
+    for (const key of [...ephemeralWatchChecks.keys()]) {
+      if (key.startsWith(prefix) && (!keepIds || !keepIds.has(key.slice(prefix.length)))) {
+        ephemeralWatchChecks.delete(key);
+      }
+    }
+    for (const key of [...watchPersistedAt.keys()]) {
+      if (key.startsWith(prefix) && (!keepIds || !keepIds.has(key.slice(prefix.length)))) {
+        watchPersistedAt.delete(key);
+      }
+    }
+  }
+
+  function isBotWatchHeartbeatOnlyChange(before: BotEventRoutine, after: BotEventRoutine): boolean {
+    if (!before.watch || !after.watch) return false;
+    if (before.watch.lastResult !== "no_change" || after.watch.lastResult !== "no_change") {
+      return false;
+    }
+    if (
+      (before.watch.lastCheckAt !== undefined && after.watch.lastCheckAt === undefined) ||
+      (before.watch.nextCheckAt !== undefined && after.watch.nextCheckAt === undefined)
+    ) {
+      return false;
+    }
+    const stripTimestamps = (routine: BotEventRoutine) => {
+      if (!routine.watch) return routine;
+      const { lastCheckAt: _last, nextCheckAt: _next, ...restWatch } = routine.watch;
+      return { ...routine, watch: restWatch };
+    };
+    return isDeepStrictEqual(stripTimestamps(before), stripTimestamps(after));
+  }
+
+  function applyEphemeralWatchChecks(
+    botId: string,
+    routines: BotEventRoutine[],
+  ): BotEventRoutine[] {
+    return routines.map((routine) => {
+      const key = ephemeralKey(botId, routine.id);
+      const cached = ephemeralWatchChecks.get(key);
+      if (!cached) return routine;
+      if (
+        !routine.watch ||
+        cached.updatedAt !== routine.updatedAt ||
+        routine.watch.lastResult !== "no_change" ||
+        routine.watch.lastCheckAt !== cached.baseLastCheckAt ||
+        routine.watch.nextCheckAt !== cached.baseNextCheckAt ||
+        (routine.watch.lastCheckAt !== undefined &&
+          cached.lastCheckAt !== undefined &&
+          routine.watch.lastCheckAt > cached.lastCheckAt)
+      ) {
+        ephemeralWatchChecks.delete(key);
+        return routine;
+      }
+      return {
+        ...routine,
+        watch: {
+          ...routine.watch,
+          ...(cached.lastCheckAt !== undefined ? { lastCheckAt: cached.lastCheckAt } : {}),
+          ...(cached.nextCheckAt !== undefined ? { nextCheckAt: cached.nextCheckAt } : {}),
+        },
+      };
+    });
+  }
+
   const fileOf = (botId: string) =>
     path.join(botSessionDirectory(options.profileDir(), botId), BOT_EVENT_ROUTINES_FILE);
 
@@ -604,28 +684,36 @@ export function createBotEventRoutineStore(options: {
         .map((item) => parseRoutine(item, botId))
         .filter((item): item is BotEventRoutine => item !== undefined);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        clearBotWatchCache(botId);
+        return [];
+      }
       throw error instanceof ConnectorWatchStorageError ? error : new ConnectorWatchStorageError();
     }
+    clearBotWatchCache(botId, new Set(routines.map((routine) => routine.id)));
     if (
       !options.urlWatchAuthority ||
       !routines.some(
         (routine) => routine.trigger.kind === "watch" && routine.trigger.source.type === "url",
       )
     ) {
-      return routines;
+      return applyEphemeralWatchChecks(botId, routines);
     }
     const ownerSources = await options.urlWatchAuthority.ownerSourcesForBot(botId);
-    return routines.map((routine) => {
-      if (routine.trigger.kind !== "watch" || routine.trigger.source.type !== "url") return routine;
-      if (ownerSources.get(routine.id) === routine.trigger.source.url) {
-        if (routine.trigger.agentProposed === undefined) return routine;
-        const { agentProposed: _omitted, ...rest } = routine.trigger;
-        return { ...routine, trigger: rest };
-      }
-      if (routine.trigger.agentProposed === true) return routine;
-      return { ...routine, trigger: { ...routine.trigger, agentProposed: true } };
-    });
+    return applyEphemeralWatchChecks(
+      botId,
+      routines.map((routine) => {
+        if (routine.trigger.kind !== "watch" || routine.trigger.source.type !== "url")
+          return routine;
+        if (ownerSources.get(routine.id) === routine.trigger.source.url) {
+          if (routine.trigger.agentProposed === undefined) return routine;
+          const { agentProposed: _omitted, ...rest } = routine.trigger;
+          return { ...routine, trigger: rest };
+        }
+        if (routine.trigger.agentProposed === true) return routine;
+        return { ...routine, trigger: { ...routine.trigger, agentProposed: true } };
+      }),
+    );
   }
 
   async function save(
@@ -640,6 +728,18 @@ export function createBotEventRoutineStore(options: {
       ...guard,
       io: options.io,
     });
+    const at = now();
+    const keepIds = new Set(routines.map((routine) => routine.id));
+    clearBotWatchCache(botId, keepIds);
+    for (const routine of routines) {
+      const key = ephemeralKey(botId, routine.id);
+      ephemeralWatchChecks.delete(key);
+      if (routine.watch) {
+        watchPersistedAt.set(key, at);
+      } else {
+        watchPersistedAt.delete(key);
+      }
+    }
   }
 
   async function botIds(): Promise<string[]> {
@@ -1015,11 +1115,60 @@ export function createBotEventRoutineStore(options: {
           structuredClone(routines),
         );
         if (next) {
+          const previous = routines[index]!;
+          const key = ephemeralKey(botId, id);
+          const existingOverlay = ephemeralWatchChecks.get(key);
+          const at = now();
+          const lastPersistedAt = watchPersistedAt.get(key) ?? previous.watch?.lastCheckAt ?? 0;
+          if (
+            isBotWatchHeartbeatOnlyChange(previous, next) &&
+            at >= lastPersistedAt &&
+            at - lastPersistedAt < BOT_WATCH_HEARTBEAT_PERSIST_INTERVAL_MS
+          ) {
+            guard?.assertCurrent();
+            await guard?.beforePublish?.();
+            guard?.assertCurrent();
+            ephemeralWatchChecks.set(key, {
+              updatedAt: next.updatedAt,
+              baseLastCheckAt: existingOverlay
+                ? existingOverlay.baseLastCheckAt
+                : previous.watch?.lastCheckAt,
+              baseNextCheckAt: existingOverlay
+                ? existingOverlay.baseNextCheckAt
+                : previous.watch?.nextCheckAt,
+              lastCheckAt: next.watch?.lastCheckAt,
+              nextCheckAt: next.watch?.nextCheckAt,
+            });
+            return result;
+          }
           routines[index] = next;
           await save(botId, routines, guard);
         }
         return result;
       });
+    },
+
+    /** Persist any unpersisted in-memory heartbeat watch timestamps on shutdown. */
+    async flush(): Promise<void> {
+      const dirtyBots = new Set<string>();
+      for (const key of ephemeralWatchChecks.keys()) {
+        const sep = key.indexOf("\0");
+        if (sep > 0) dirtyBots.add(key.slice(0, sep));
+      }
+      for (const botId of dirtyBots) {
+        await serial(botId, async () => {
+          const prefix = `${botId}\0`;
+          if (![...ephemeralWatchChecks.keys()].some((key) => key.startsWith(prefix))) return;
+          const routines = await load(botId);
+          if (
+            routines.length === 0 ||
+            ![...ephemeralWatchChecks.keys()].some((key) => key.startsWith(prefix))
+          ) {
+            return;
+          }
+          await save(botId, routines);
+        });
+      }
     },
   };
 }

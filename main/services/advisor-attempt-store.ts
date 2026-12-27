@@ -154,6 +154,7 @@ export class AdvisorAttemptStore {
         {
           maxBytes: 512 * 1024,
           fileMode: 0o600,
+          compact: true,
           normalize: (value) => parseAdvisorAttemptDatabase(value) ?? emptyDatabase(),
           isSafe: (value) => parseAdvisorAttemptDatabase(value) !== null,
           rejectCorruptWrite: true,

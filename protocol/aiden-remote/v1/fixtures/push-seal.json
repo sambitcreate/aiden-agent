@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "keyBase64": "ABEiM0RVZneImaq7zN3u/wEjRWeJq83vASNFZ4mrze8=",
+  "nonceBase64": "obLD1OX2BxgpOktc",
+  "kind": "approval",
+  "pairingTag": "9ffbc98cd73bec86",
+  "preview": {
+    "title": "Chief of Staff",
+    "body": "Allow Gmail: Send email?",
+    "deepLink": "aiden-otg://chat/chat-1?instance=inst-1",
+    "category": "aiden.run.approval",
+    "userInfo": {
+      "chatID": "chat-1",
+      "approvalID": "ap-1",
+      "canAllow": "true"
+    }
+  },
+  "expectedSealed": "obLD1OX2BxgpOktcsbQ9LapWIRKTl9yMLYx1ktDQQ0cOCfG/SQUwmb5oXoXCTBov5q+JRlxpOr0u8u9AAkyomDOrPi1PoxLhZHeFZnN7/Q673fmb0isp3IJN9cvefxfOhe9dVeiIHAx59kuXBKkuF/3cOkpLJ5iX4RTNYxzG2s7zj0Mo9P5I3Nt23qqCa4aVsQt4rc/0OJFFaABbY249k3FkHWUhcryg7HdqyYO/p7tbyDx1UE2L1sjBHebekOROr5bdef/2Mp6BlnvS8fetdiPU7cuBNl8C0F9vQxApYRSxrPAZlJDUw1iFSDJ2hMHOGiI="
+}

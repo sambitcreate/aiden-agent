@@ -865,7 +865,7 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
 
 test("CLI test files and server-bundle packaging workflows fail closed when CLI tests are omitted or keyed", () => {
   const discoveredCli = discoverCliTestFiles();
-  assert.equal(discoveredCli.length, 15);
+  assert.equal(discoveredCli.length, 16);
   assert.ok(discoveredCli.includes("packages/cli/tests/bundle.test.mjs"));
   assert.ok(discoveredCli.every((file) => !file.includes("/fixtures/")));
 
