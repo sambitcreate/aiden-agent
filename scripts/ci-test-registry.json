@@ -1083,6 +1083,7 @@
         "renderer/shared/workspace-intake.test.ts",
         "renderer/shared/worktree-on-send.test.ts",
         "scripts/subagent-run-store.test.mjs",
+        "main/services/bot-routine-events/connector-discovery.test.ts",
         "main/services/bot-routine-events/connector-service.test.ts",
         "main/services/aiden-remote-bot-watches.test.ts",
         "main/handlers/bot-connector-watches.test.ts",
