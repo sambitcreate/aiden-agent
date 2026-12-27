@@ -3,12 +3,12 @@
 
 import {
   Field,
-  FieldSet,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Switch,
 } from "../ui";
 import { useSettings } from "../../lib/queries";
@@ -47,6 +47,10 @@ export function QuickChatSettings() {
     void save(patch, failure);
   };
 
+  const summary = `${DEFAULT_PERSISTENCE_LABELS[defaultPersistence]} · ${
+    keepOpenOnBlur ? "Stays open" : "Hides on click outside"
+  }`;
+
   return (
     <>
       <SettingsSaveBanner
@@ -55,7 +59,7 @@ export function QuickChatSettings() {
         onDismiss={dismiss}
         retrying={saving}
       />
-      <FieldSet title="Quick Chat">
+      <SettingsDisclosure title="Quick Chat" summary={summary}>
         <Field
           label="Default chat mode"
           description={
@@ -100,7 +104,7 @@ export function QuickChatSettings() {
             aria-label="Keep mini-modal open when clicking outside"
           />
         </Field>
-      </FieldSet>
+      </SettingsDisclosure>
     </>
   );
 }
