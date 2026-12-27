@@ -862,23 +862,31 @@ test("composer usage visibility defaults on for legacy settings and strictly val
 
 test("chat presentation preferences migrate, round-trip, and reject unsupported explicit values", () => {
   const legacy = { ...createDefaultAppearanceConfig() } as Record<string, unknown>;
+  delete legacy.chatViewStyle;
   delete legacy.workDetails;
   delete legacy.workDetailsCollapseTiming;
   delete legacy.busySendBehavior;
   const migrated = parseAppearanceConfig(legacy);
+  assert.equal(migrated.chatViewStyle, "classic");
   assert.equal(migrated.workDetails, "standard");
   assert.equal(migrated.workDetailsCollapseTiming, "completion");
   assert.equal(migrated.busySendBehavior, "queue");
   const chosen = {
     ...migrated,
+    chatViewStyle: "cards",
     workDetails: "verbose",
     workDetailsCollapseTiming: "next-input",
     busySendBehavior: "steer",
   };
   const restored = parseAppearanceConfig(JSON.parse(JSON.stringify(chosen)));
+  assert.equal(restored.chatViewStyle, "cards");
   assert.equal(restored.workDetails, "verbose");
   assert.equal(restored.workDetailsCollapseTiming, "next-input");
   assert.equal(restored.busySendBehavior, "steer");
+  assert.throws(
+    () => parseAppearanceConfig({ ...migrated, chatViewStyle: "grid" }),
+    /chat layout style/i,
+  );
   assert.throws(
     () => parseAppearanceConfig({ ...migrated, workDetails: "hidden" }),
     /work details mode/i,

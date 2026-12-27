@@ -63,7 +63,7 @@ import {
   presetSecretId,
   presetServerId,
 } from "../services/mcp-presets.js";
-import { skillRegistry } from "../services/skill-registry-main.js";
+import { publishSkillsChanged, skillRegistry } from "../services/skill-registry-main.js";
 import { workspaceSkillChoices } from "../services/skill-registry.js";
 import { transcribeCloud } from "../services/transcription.js";
 import { asString } from "../shared/guards.js";
@@ -414,6 +414,7 @@ export function registerPhase2Handlers(): void {
       return await mutatePortableConfigAndSync(() => configStore.saveSkill(parseSkill(skill)));
     } finally {
       skillRegistry.invalidate();
+      publishSkillsChanged();
     }
   });
   ipcMain.handle("skills:remove", async (_event, id: unknown) => {
@@ -421,6 +422,7 @@ export function registerPhase2Handlers(): void {
       await mutatePortableConfigAndSync(() => configStore.removeSkill(asString(id, "id")));
     } finally {
       skillRegistry.invalidate();
+      publishSkillsChanged();
     }
   });
   // Every skill a workspace could switch off, including ones already off there.
@@ -514,7 +516,7 @@ export function registerPhase2Handlers(): void {
     const approveLaunch = flags.approveLaunch === true;
     // Editor saves (sign-in and provider consent included) may carry kept
     // values to an address the person changed there; other saves cannot.
-    const fromEditor = flags.fromEditor === true;
+    const fromEditor = approveLaunch || flags.fromEditor === true;
     const saved = await saveConfiguredMcpServer(parsed, isCurrent, { approveLaunch, fromEditor });
     if (approveLaunch) (await loadMcpManager()).clearFailure(saved.id);
     // Saving (or enabling) connects in the background so the next turn is warm.

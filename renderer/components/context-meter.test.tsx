@@ -39,6 +39,17 @@ test("the runtime compaction rule outranks the presentation threshold", () => {
     "compaction-pending",
   );
   assert.equal(contextMeterPhase(pressure(), false, true), "compacted");
+  assert.equal(contextMeterPhase(pressure({ compacted: true }), false, false), "compacted");
+  // Higher-priority warning states outrank the persistent compacted hint.
+  assert.equal(
+    contextMeterPhase(pressure({ compacted: true, percentOfUsableInput: 85 }), false, false),
+    "approaching",
+  );
+  assert.equal(
+    contextMeterPhase(pressure({ compacted: true, shouldCompact: true }), false, false),
+    "compaction-pending",
+  );
+  assert.equal(contextMeterPhase(pressure({ compacted: true }), true, false), "compacting");
   assert.equal(contextMeterPhase(pressure({ shouldCompact: true }), true, false), "compacting");
 });
 
@@ -63,6 +74,18 @@ test("the breakdown announces each label as the term and its token count as the 
     ["conversation", "system + tools", "recent work", "reserved", "model context"],
   );
   for (const [, value] of pairs) assert.match(value, /\d/u);
+});
+
+test("quietWhenHealthy hides the meter below 80% and surfaces it when pressure approaches or compacts", () => {
+  assert.equal(renderToStaticMarkup(<ContextMeter pressure={pressure()} quietWhenHealthy />), "");
+  const approaching = renderToStaticMarkup(
+    <ContextMeter pressure={pressure({ percentOfUsableInput: 82 })} quietWhenHealthy />,
+  );
+  assert.match(approaching, />82%</u);
+  const compacting = renderToStaticMarkup(
+    <ContextMeter pressure={pressure()} compacting quietWhenHealthy />,
+  );
+  assert.match(compacting, />42%</u);
 });
 
 test("the trigger reports usable-input pressure without clamping", () => {

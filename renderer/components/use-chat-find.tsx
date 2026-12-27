@@ -2,12 +2,18 @@ import * as React from "react";
 import { useCommandHandler } from "../lib/command-system";
 import { isDismissKey } from "../lib/dismiss-key";
 import type { ChatSearchResponse } from "../lib/types";
+import type { TurnCard } from "../lib/turn-deck";
 
 export const CHAT_TRANSCRIPT_FLUSH_EVENT = "aiden:transcript-flush";
 
 export interface ChatFindLocalSearch {
   search: (query: string) => Promise<ChatSearchResponse>;
   onJumpToMessage: (messageId: string) => Promise<void> | void;
+}
+
+export interface TurnDeckFindAdapter {
+  getCards: () => readonly TurnCard[];
+  onSelectTurnIndex: (index: number) => void;
 }
 
 const LazyChatFindBar = React.lazy(() =>
@@ -35,6 +41,7 @@ export function useChatFind(
   scopeKey: string,
   enabled = true,
   localSearch?: ChatFindLocalSearch,
+  turnDeck?: TurnDeckFindAdapter,
 ): React.ReactNode {
   const [state, setState] = React.useState<{ scope: string; request: number } | null>(null);
   const handleClose = React.useCallback(() => setState(null), []);
@@ -48,7 +55,12 @@ export function useChatFind(
   if (!enabled || state?.scope !== scopeKey) return null;
   return (
     <React.Suspense fallback={<PendingChatFindEscape onClose={handleClose} />}>
-      <LazyChatFindBar request={state.request} onClose={handleClose} localSearch={localSearch} />
+      <LazyChatFindBar
+        request={state.request}
+        onClose={handleClose}
+        localSearch={localSearch}
+        turnDeck={turnDeck}
+      />
     </React.Suspense>
   );
 }

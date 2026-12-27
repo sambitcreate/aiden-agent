@@ -940,12 +940,23 @@ export class AidenRemoteStreamService {
       });
   }
 
+  private liveCoalesceDelayMs(): number {
+    if (this.options.persistCoalesceMs !== undefined) return this.options.persistCoalesceMs;
+    let liveBytes = 0;
+    for (const stream of this.streams.values()) {
+      if (!terminal(stream.state)) liveBytes += stream.eventBytes;
+    }
+    if (liveBytes >= 1_024 * 1_024) return DEFAULT_PERSIST_COALESCE_MS * 4;
+    if (liveBytes >= 256 * 1_024) return DEFAULT_PERSIST_COALESCE_MS * 2;
+    return DEFAULT_PERSIST_COALESCE_MS;
+  }
+
   private schedulePersist(): void {
     if (!this.options.persist || this.persistTimer) return;
     this.persistTimer = setTimeout(() => {
       this.persistTimer = undefined;
       this.persist();
-    }, this.options.persistCoalesceMs ?? DEFAULT_PERSIST_COALESCE_MS);
+    }, this.liveCoalesceDelayMs());
     this.persistTimer.unref?.();
   }
 

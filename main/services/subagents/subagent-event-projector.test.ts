@@ -2047,3 +2047,39 @@ test("assistant message reference is bounded, terminal-only, and strictly parsed
   assert.deepEqual(parseSubagentMessageReferenceV1(reference), reference);
   assert.equal(parseSubagentMessageReferenceV1({ ...reference, failed: 1 }), undefined);
 });
+
+test("alternating toolStarted and textDelta transitions obey the durable live milestone cap", async () => {
+  let now = 1_000;
+  let durableSnapshots = 0;
+  const projector = new SubagentEventProjector({
+    generationId: "generation-cap",
+    chatId: "chat-cap",
+    workspaceId: "workspace-cap",
+    modelId: "model-cap",
+    now: () => now,
+    onSnapshot: async () => {
+      durableSnapshots += 1;
+    },
+  });
+  projector.begin(
+    { runId: "run-cap", groupId: "generation-cap:group-1", childId: "child-cap" },
+    { role: "reviewer", label: "Cap review", task: "Check milestone cap." },
+  );
+  now += 1;
+  projector.running("run-cap");
+  await projector.flush();
+  const baseline = durableSnapshots;
+
+  // Alternate tool calls and text deltas 30 times: durable writes must stay bounded.
+  for (let i = 0; i < 30; i += 1) {
+    now += 1;
+    projector.toolStarted("run-cap", i % 2 === 0 ? "read_file" : "grep");
+    now += 1;
+    projector.textDelta("run-cap", `chunk-${i}`);
+  }
+  await projector.flush();
+  assert.ok(
+    durableSnapshots - baseline <= 12,
+    `expected durable live snapshots to stay bounded, got ${durableSnapshots - baseline}`,
+  );
+});
