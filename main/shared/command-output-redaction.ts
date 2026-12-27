@@ -11,11 +11,14 @@
 import { redactCredentialTokens, redactUrlCredentials } from "./redaction.js";
 
 const REDACTED = "[REDACTED]";
+const URL_REDACTED = "***";
 const REDACTED_PRIVATE_KEY = "[REDACTED PRIVATE KEY]";
 
 const MAX_OPEN_LINE_CHARS = 4096;
 const OPEN_LINE_CARRY_CHARS = 1024;
 const MIN_OPEN_LINE_CARRY_CHARS = 512;
+const ACTIVE_SECRET_CARRY_EDGE_CHARS = 256;
+const MAX_ACTIVE_SECRET_BACKTRACK_CANDIDATES = 16;
 const MAX_PEM_END_CARRY_CHARS = 128;
 
 /**
@@ -217,34 +220,42 @@ export class CommandOutputRedactor {
     const targetStart = Math.max(0, rawLine.length - OPEN_LINE_CARRY_CHARS);
     const searchEnd = Math.max(targetStart, rawLine.length - MIN_OPEN_LINE_CARRY_CHARS);
     const candidateStarts: number[] = [];
+    const pushCandidate = (index: number) => {
+      if (index >= 0 && index < rawLine.length && !candidateStarts.includes(index)) {
+        candidateStarts.push(index);
+      }
+    };
+    const isWhitespace = (code: number) => code === 32 /* ' ' */ || code === 9 /* '\t' */;
+    const isSecondaryDelimiter = (code: number) =>
+      code === 44 /* ',' */ ||
+      code === 59 /* ';' */ ||
+      code === 123 /* '{' */ ||
+      code === 125 /* '}' */ ||
+      code === 91 /* '[' */ ||
+      code === 93 /* ']' */;
 
-    // Prefer a whitespace boundary within the leading half of the carry window so we
+    // Prefer whitespace boundaries within the leading half of the carry window so we
     // keep at least MIN_OPEN_LINE_CARRY_CHARS without slicing inside a token or header.
+    // Try both the earliest and latest boundary in the window so a secret straddling
+    // `targetStart` does not force an empty reset when a later boundary is clean.
+    let firstWs = -1;
+    let lastWs = -1;
+    let firstDelim = -1;
+    let lastDelim = -1;
     for (let i = targetStart; i < searchEnd; i += 1) {
       const code = rawLine.charCodeAt(i);
-      if (code === 32 /* ' ' */ || code === 9 /* '\t' */) {
-        candidateStarts.push(i + 1);
-        break;
+      if (isWhitespace(code)) {
+        if (firstWs === -1) firstWs = i + 1;
+        lastWs = i + 1;
+      } else if (isSecondaryDelimiter(code)) {
+        if (firstDelim === -1) firstDelim = i + 1;
+        lastDelim = i + 1;
       }
     }
-
-    // Secondary delimiter boundary for compact structured output without spaces.
-    if (candidateStarts.length === 0) {
-      for (let i = targetStart; i < searchEnd; i += 1) {
-        const code = rawLine.charCodeAt(i);
-        if (
-          code === 44 /* ',' */ ||
-          code === 59 /* ';' */ ||
-          code === 123 /* '{' */ ||
-          code === 125 /* '}' */ ||
-          code === 91 /* '[' */ ||
-          code === 93 /* ']' */
-        ) {
-          candidateStarts.push(i + 1);
-          break;
-        }
-      }
-    }
+    if (firstWs !== -1) pushCandidate(firstWs);
+    if (lastWs !== -1) pushCandidate(lastWs);
+    if (firstDelim !== -1) pushCandidate(firstDelim);
+    if (lastDelim !== -1) pushCandidate(lastDelim);
 
     // Fallback: exact carry window start (avoid splitting a UTF-16 surrogate pair).
     let fallbackStart = targetStart;
@@ -256,15 +267,70 @@ export class CommandOutputRedactor {
     ) {
       fallbackStart += 1;
     }
-    if (fallbackStart < rawLine.length && !candidateStarts.includes(fallbackStart)) {
-      candidateStarts.push(fallbackStart);
-    }
+    pushCandidate(fallbackStart);
 
     for (const start of candidateStarts) {
       const carryRaw = rawLine.slice(start);
       const carryRedacted = redactCommandOutputLine(carryRaw);
       if (redactedPartial.endsWith(carryRedacted)) {
         return { raw: carryRaw, emitted: carryRedacted };
+      }
+    }
+
+    // If the line currently ends inside an active redacted secret that started before
+    // `targetStart` (e.g. a long JWT, cookie, or env value), retain a bounded compressed
+    // prefix+suffix of that active secret so continuations in subsequent chunks stay redacted.
+    if (redactedPartial.endsWith(REDACTED) || redactedPartial.endsWith(URL_REDACTED)) {
+      const backtrackStarts: number[] = [];
+      const pushBacktrack = (index: number) => {
+        if (index >= 0 && index < targetStart && !backtrackStarts.includes(index)) {
+          backtrackStarts.push(index);
+        }
+      };
+      for (
+        let i = targetStart - 1;
+        i >= 0 && backtrackStarts.length < MAX_ACTIVE_SECRET_BACKTRACK_CANDIDATES;
+        i -= 1
+      ) {
+        const code = rawLine.charCodeAt(i);
+        if (isWhitespace(code) || isSecondaryDelimiter(code)) {
+          pushBacktrack(i + 1);
+        } else if (code === 63 /* '?' */ || code === 38 /* '&' */) {
+          // URL_SECRET_QUERY requires the leading `?` or `&`.
+          pushBacktrack(i);
+        }
+      }
+      pushBacktrack(0);
+
+      for (const start of backtrackStarts) {
+        let carryRaw: string;
+        if (rawLine.length - start <= OPEN_LINE_CARRY_CHARS) {
+          carryRaw = rawLine.slice(start);
+        } else {
+          let headEnd = Math.min(rawLine.length, start + ACTIVE_SECRET_CARRY_EDGE_CHARS);
+          if (
+            headEnd > start &&
+            headEnd < rawLine.length &&
+            rawLine.charCodeAt(headEnd) >= 0xdc00 &&
+            rawLine.charCodeAt(headEnd) <= 0xdfff
+          ) {
+            headEnd -= 1;
+          }
+          let tailStart = Math.max(headEnd, rawLine.length - ACTIVE_SECRET_CARRY_EDGE_CHARS);
+          if (
+            tailStart > headEnd &&
+            tailStart < rawLine.length &&
+            rawLine.charCodeAt(tailStart) >= 0xdc00 &&
+            rawLine.charCodeAt(tailStart) <= 0xdfff
+          ) {
+            tailStart += 1;
+          }
+          carryRaw = rawLine.slice(start, headEnd) + rawLine.slice(tailStart);
+        }
+        const carryRedacted = redactCommandOutputLine(carryRaw);
+        if (carryRedacted.length > 0 && redactedPartial.endsWith(carryRedacted)) {
+          return { raw: carryRaw, emitted: carryRedacted };
+        }
       }
     }
 

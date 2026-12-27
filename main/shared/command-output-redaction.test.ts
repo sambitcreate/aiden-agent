@@ -160,6 +160,57 @@ test("CommandOutputRedactor redacts split secrets across chunk boundaries past t
   assert.equal(splitPem.includes("secretBodyAfterLongLine"), false);
 });
 
+test("CommandOutputRedactor preserves active secret redaction across open-line compaction boundaries", () => {
+  // Long env value spanning past MAX_OPEN_LINE_CHARS (4096) and continuing in subsequent chunks.
+  const longEnvPrefix = "log: ";
+  const longEnv = runStream([
+    `${longEnvPrefix}OPENAI_API_KEY=${"a".repeat(2500)}`,
+    "b".repeat(2000),
+    "SECRET_TAIL_9999 done\n",
+  ]);
+  assert.equal(longEnv, `${longEnvPrefix}OPENAI_API_KEY=[REDACTED] done\n`);
+  assert.equal(longEnv.includes("SECRET_TAIL_9999"), false);
+
+  // Authorization: Bearer header starting before the carry window, with continuation in next chunk.
+  const authPrefix = `${"x".repeat(3080)} `;
+  const longAuth = runStream([
+    `${authPrefix}Authorization: Bearer ${"e".repeat(1200)}`,
+    "JWT_SIGNATURE_TAIL next\n",
+  ]);
+  assert.equal(longAuth, `${authPrefix}Authorization: [REDACTED] next\n`);
+  assert.equal(longAuth.includes("JWT_SIGNATURE_TAIL"), false);
+
+  // URL secret query param spanning past compaction with no spaces.
+  const longUrl = runStream([
+    `https://example.com/callback?token=${"t".repeat(4200)}`,
+    "MORE_QUERY_SECRET&ok=1\n",
+  ]);
+  assert.equal(longUrl, "https://example.com/callback?token=***&ok=1\n");
+  assert.equal(longUrl.includes("MORE_QUERY_SECRET"), false);
+
+  // Compact JSON secret value without spaces spanning past compaction.
+  const longJson = runStream([
+    `{"a":1,"password":"${"p".repeat(4200)}`,
+    'JSON_PASS_TAIL","ok":true}\n',
+  ]);
+  assert.equal(longJson, '{"a":1,"password":[REDACTED],"ok":true}\n');
+  assert.equal(longJson.includes("JSON_PASS_TAIL"), false);
+
+  // A secret straddling targetStart must not discard the carry window for a later split token.
+  const straddlePrefix = `${"z".repeat(3095)} `;
+  const afterStraddle = `${"y".repeat(600)} `;
+  const straddle = runStream([
+    `${straddlePrefix}Authorization: Bearer shorttok1234 ${afterStraddle}ghp_12345678`,
+    "90abcdef123456 end\n",
+  ]);
+  assert.equal(
+    straddle,
+    `${straddlePrefix}Authorization: [REDACTED] ${afterStraddle}[REDACTED] end\n`,
+  );
+  assert.equal(straddle.includes("ghp_12345678"), false);
+  assert.equal(straddle.includes("shorttok1234"), false);
+});
+
 test("CommandOutputRedactor scales linearly on 60 KB carriage-return and single-line streams", () => {
   const crChunks: string[] = [];
   for (let i = 0; i < 240; i += 1) {
