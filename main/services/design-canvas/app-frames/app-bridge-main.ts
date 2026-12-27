@@ -77,14 +77,12 @@ export function installAppBridge(contents: Contents, deps: AppBridgeDeps): () =>
     failed.add(frameTreeNodeId);
   };
 
-  const generations = new Map<number, number>();
-  const bumpGeneration = (frameTreeNodeId: number): void => {
-    const next = (generations.get(frameTreeNodeId) ?? 0) + 1;
-    generations.delete(frameTreeNodeId);
-    if (generations.size >= MAX_NONCES) {
-      generations.delete(generations.keys().next().value as number);
-    }
-    generations.set(frameTreeNodeId, next);
+  const pendingByFrame = new Map<number, { cancelled: boolean }>();
+  const cancelPending = (frameTreeNodeId: number): void => {
+    const pending = pendingByFrame.get(frameTreeNodeId);
+    if (!pending) return;
+    pending.cancelled = true;
+    pendingByFrame.delete(frameTreeNodeId);
   };
 
   let disposed = false;
@@ -118,19 +116,31 @@ export function installAppBridge(contents: Contents, deps: AppBridgeDeps): () =>
         return;
       }
       const frameTreeNodeId = frame.frameTreeNodeId;
-      const generation = generations.get(frameTreeNodeId) ?? 0;
+      let loadToken = pendingByFrame.get(frameTreeNodeId);
+      if (!loadToken) {
+        loadToken = { cancelled: false };
+        pendingByFrame.set(frameTreeNodeId, loadToken);
+      }
+      const token = loadToken;
       void sourceModule
         .load()
         .then(({ appBridgeInjection }) => {
+          if (pendingByFrame.get(frameTreeNodeId) === token) {
+            pendingByFrame.delete(frameTreeNodeId);
+          }
           try {
-            if ((generations.get(frameTreeNodeId) ?? 0) !== generation) return;
+            if (token.cancelled) return;
             if (!canInject(frame)) return;
             runInjection(frame, appBridgeInjection);
           } catch {
             // The frame went away between the event and the call.
           }
         })
-        .catch(() => undefined);
+        .catch(() => {
+          if (pendingByFrame.get(frameTreeNodeId) === token) {
+            pendingByFrame.delete(frameTreeNodeId);
+          }
+        });
     } catch {
       // The frame went away between the event and the call.
     }
@@ -163,7 +173,7 @@ export function installAppBridge(contents: Contents, deps: AppBridgeDeps): () =>
     if (isMainFrame) return;
     const frame = deps.fromId(processId, routingId);
     if (!frame) return;
-    bumpGeneration(frame.frameTreeNodeId);
+    cancelPending(frame.frameTreeNodeId);
     nonces.delete(frame.frameTreeNodeId);
     noteDocument(frame.frameTreeNodeId, code);
   };
@@ -178,6 +188,7 @@ export function installAppBridge(contents: Contents, deps: AppBridgeDeps): () =>
     disposed = true;
     nonces.clear();
     failed.clear();
-    generations.clear();
+    for (const pending of pendingByFrame.values()) pending.cancelled = true;
+    pendingByFrame.clear();
   };
 }

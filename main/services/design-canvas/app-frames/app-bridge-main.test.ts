@@ -384,6 +384,31 @@ test("in-flight bridge source load aborts on navigation and next document inject
   assert.deepEqual(frame.nonces(), ["nonce-1"]);
 });
 
+test("in-flight bridge source load remains cancelled even after >512 other frames navigate", async () => {
+  const deferred = createDeferredSource();
+  const s = setup({ sourceModule: deferred.sourceModule });
+  const frame = s.add(new FakeFrame(7, ORIGIN));
+  s.created(frame);
+  frame.emit("dom-ready");
+  await Promise.resolve();
+  assert.equal(deferred.loadCalls(), 1);
+
+  // Navigate frame 7, then navigate 520 other frames while the load is still in flight.
+  s.navigated(frame, false, 200);
+  for (let i = 100; i < 620; i += 1) {
+    const other = s.add(new FakeFrame(i, ORIGIN, 2, i));
+    s.navigated(other, false, 200);
+  }
+
+  deferred.resolve();
+  await flushMicrotasks();
+  assert.equal(
+    frame.calls.length,
+    0,
+    "stale load must stay cancelled after many other navigations",
+  );
+});
+
 test("a rejected lazy bridge source load is swallowed and does not throw", async () => {
   const deferred = createDeferredSource();
   const s = setup({ sourceModule: deferred.sourceModule });
