@@ -796,6 +796,8 @@ test("the Bot messaging switch persists through the real settings handler", asyn
   const openBotsSettings = async () => {
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     const navigation = page.getByRole("navigation", { name: "Settings" });
+    // Wait for Settings navigation to mount before choosing its macOS or Linux page label.
+    await expect(navigation).toBeVisible();
     const devicesBots = navigation.getByRole("button", { name: "Devices & Bots", exact: true });
     if (await devicesBots.isVisible()) {
       await devicesBots.click();

@@ -197,6 +197,34 @@ describe("a summary written on the cached prefix", () => {
     assert.equal(chat.harness.networkCalls, 0);
   });
 
+  test("asks the summary to cover the latest messages only when their tail was cut short", async () => {
+    // The last turn is about ten tokens: over the first tail limit, within the second.
+    for (const [reserveTokens, shortened] of [
+      [127_990, true],
+      [127_950, false],
+    ] as const) {
+      const chat = compactingChat();
+      await twoTurns(chat);
+      const summary = summarizer(() => SUMMARY);
+      chat.compaction.current = {
+        models: summary.models,
+        settings: { enabled: true, reserveTokens, keepRecentTokens: 5 },
+        cachedPrefix: chat.cachedPrefix,
+        approvedMemoryFacts: chat.approvedMemoryFacts,
+      };
+      await chat.harness.turn({
+        prompt: "Thanks.",
+        systemPrompt: "You are Aiden.",
+        tools: [listFiles],
+        responses: [fauxAssistantMessage("Sure.")],
+      });
+      const request = textOf(summary.calls[0]!.context);
+      assert.ok(request.includes("write a checkpoint summary"), "the cached request was sent");
+      assert.equal(request.includes("stay in the conversation word for word"), !shortened);
+      assert.equal(request.includes("Most of the latest messages are removed too"), shortened);
+    }
+  });
+
   test("writes the short cache even when the parent paid for a longer one", async () => {
     const chat = compactingChat();
     await twoTurns(chat);

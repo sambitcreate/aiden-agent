@@ -952,3 +952,117 @@ test("set_window_frame needs approval and bounds its integer frame", () => {
     } as never),
   );
 });
+
+test("list_windows accepts pid/app filters, list_apps accepts running_only, and key accepts repeat", () => {
+  assert.deepEqual(
+    normalizeComputerUseArgs({ action: "list_windows", pid: 42, app: "  Spark  " }),
+    { action: "list_windows", pid: 42, app: "Spark" },
+  );
+  assertSafetyError("invalid_target", () =>
+    normalizeComputerUseArgs({ action: "list_windows", pid: 0 } as never),
+  );
+  assertSafetyError("invalid_app", () =>
+    normalizeComputerUseArgs({ action: "list_windows", app: "   " } as never),
+  );
+
+  assert.deepEqual(normalizeComputerUseArgs({ action: "list_apps", running_only: true }), {
+    action: "list_apps",
+    running_only: true,
+  });
+  assert.deepEqual(normalizeComputerUseArgs({ action: "list_apps", running_only: false }), {
+    action: "list_apps",
+  });
+  assertSafetyError("invalid_running_only", () =>
+    normalizeComputerUseArgs({ action: "list_apps", running_only: "yes" } as never),
+  );
+
+  assert.deepEqual(normalizeComputerUseArgs({ action: "key", keys: "down", repeat: 1 }), {
+    action: "key",
+    keys: "down",
+    delivery_mode: "background",
+  });
+  const repeated = normalizeComputerUseArgs({ action: "key", keys: "down", repeat: 8 });
+  assert.deepEqual(repeated, {
+    action: "key",
+    keys: "down",
+    repeat: 8,
+    delivery_mode: "background",
+  });
+  assert.match(summarizeComputerUseApproval(repeated), /press "down" ×8/u);
+  for (const bad of [0, -1, 21, 1.5, "3"]) {
+    assertSafetyError("invalid_repeat", () =>
+      normalizeComputerUseArgs({ action: "key", keys: "down", repeat: bad } as never),
+    );
+  }
+
+  assert.throws(
+    () =>
+      normalizeComputerUseArgs({
+        action: "click",
+        element: 0,
+        pid: 42,
+        window_id: 7,
+      } as never),
+    (error: unknown) =>
+      error instanceof ComputerUseSafetyError &&
+      error.code === "irrelevant_argument" &&
+      /targets the last captured window automatically/u.test(error.message),
+  );
+});
+
+test("capture validates query, max_depth, and 32-bit pid cap; list_windows validates on_screen_only and pid cap", () => {
+  assert.deepEqual(
+    normalizeComputerUseArgs({
+      action: "capture",
+      mode: "ax",
+      pid: 2_147_483_647,
+      window_id: 7,
+      query: "  Save|Cancel  ",
+      max_depth: 12,
+    }),
+    {
+      action: "capture",
+      mode: "ax",
+      pid: 2_147_483_647,
+      window_id: 7,
+      max_elements: 100,
+      query: "Save|Cancel",
+      max_depth: 12,
+    },
+  );
+  // pid > i32 max rejected on both capture and list_windows.
+  assertSafetyError("invalid_target", () =>
+    normalizeComputerUseArgs({ action: "capture", pid: 2_147_483_648, window_id: 7 } as never),
+  );
+  assertSafetyError("invalid_target", () =>
+    normalizeComputerUseArgs({ action: "list_windows", pid: 2_147_483_648 } as never),
+  );
+  assert.deepEqual(
+    normalizeComputerUseArgs({ action: "list_windows", pid: 2_147_483_647, on_screen_only: true }),
+    { action: "list_windows", pid: 2_147_483_647, on_screen_only: true },
+  );
+  assert.deepEqual(normalizeComputerUseArgs({ action: "list_windows", on_screen_only: false }), {
+    action: "list_windows",
+  });
+  assertSafetyError("invalid_on_screen_only", () =>
+    normalizeComputerUseArgs({ action: "list_windows", on_screen_only: "yes" } as never),
+  );
+
+  // query and max_depth bounds and vision rejection.
+  for (const badQuery of ["", "   ", "a".repeat(257), 42]) {
+    assertSafetyError("invalid_query", () =>
+      normalizeComputerUseArgs({ action: "capture", mode: "ax", query: badQuery } as never),
+    );
+  }
+  assertSafetyError("invalid_query", () =>
+    normalizeComputerUseArgs({ action: "capture", mode: "vision", query: "Save" } as never),
+  );
+  for (const badDepth of [0, -1, 65, 1.5, "4"]) {
+    assertSafetyError("invalid_max_depth", () =>
+      normalizeComputerUseArgs({ action: "capture", mode: "som", max_depth: badDepth } as never),
+    );
+  }
+  assertSafetyError("invalid_max_depth", () =>
+    normalizeComputerUseArgs({ action: "capture", mode: "vision", max_depth: 4 } as never),
+  );
+});
