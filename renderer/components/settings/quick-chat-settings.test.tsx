@@ -10,7 +10,7 @@ afterEach(() => cleanup());
 
 test("QuickChatSettings defaults to Temporary and pinned mini-modal, and persists Switch toggles", async () => {
   const qc = new QueryClient({
-    defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
+    defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false, gcTime: Infinity } },
   });
   const calls = installBotTestIpc({
     "settings:get": () => ({}),
@@ -28,6 +28,10 @@ test("QuickChatSettings defaults to Temporary and pinned mini-modal, and persist
 
     const modeTrigger = await screen.findByRole("combobox", { name: "Default Quick Chat mode" });
     assert.ok(modeTrigger.textContent?.includes("Temporary"));
+    const summary = screen.getByText("Quick Chat").closest("summary");
+    assert.ok(summary);
+    assert.equal((summary.closest("details") as HTMLDetailsElement | null)?.open, false);
+    assert.match(summary.textContent ?? "", /Temporary · Stays open/u);
 
     const blurSwitch = screen.getByRole("switch", {
       name: "Keep mini-modal open when clicking outside",
@@ -47,6 +51,7 @@ test("QuickChatSettings defaults to Temporary and pinned mini-modal, and persist
       assert.deepEqual(setCall.args[0], { quickChatKeepOpenOnBlur: false });
     });
     assert.equal(blurSwitch.getAttribute("aria-checked"), "false");
+    assert.match(summary.textContent ?? "", /Temporary · Hides on click outside/u);
   } finally {
     qc.clear();
   }
@@ -54,7 +59,7 @@ test("QuickChatSettings defaults to Temporary and pinned mini-modal, and persist
 
 test("QuickChatSettings reflects stored quickChatDefaultPersistence and quickChatKeepOpenOnBlur values", async () => {
   const qc = new QueryClient({
-    defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
+    defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false, gcTime: Infinity } },
   });
   installBotTestIpc({
     "settings:get": () => ({
