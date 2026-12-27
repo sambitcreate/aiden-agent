@@ -6,7 +6,7 @@ import { localComputerNoun } from "../../renderer/shared/computer-noun.js";
 
 export const BOT_WAKE_SOURCES: readonly string[] = [
   "A message from the person.",
-  "A scheduled routine: you propose it with routines, and it runs only after the person accepts the card.",
+  "A scheduled routine: create or enable it directly with routines when the person asks, or propose it for unsolicited suggestions.",
   `An event routine, proposed the same way: a file change in your folder, or a call to the routine's own link on this ${localComputerNoun(process.platform)}'s network (outside services like GitHub can't reach it directly).`,
   "A dated follow-up the memory review noted from a promise in the conversation.",
   "A wait resolving: an approval card answered, a hand-off finished, or a connection set up.",

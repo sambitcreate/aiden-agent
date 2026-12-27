@@ -20,6 +20,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlert, Hourglass, Pause, Square } from "lucide-react";
 import { AskUserQuestionComposer } from "../../components/ask-user-question-composer";
 import { Composer } from "../../components/composer";
+import { ComposerBannerSlot, ComposerBannerStack } from "../../components/composer-banner-stack";
 import { HeldSettingsCard } from "../../components/bots/settings-change-cards";
 import type { BotSettingsChangeStatus } from "../../shared/bot-settings-changes";
 import { BotInstructionsDialog } from "./bot-instructions-editor";
@@ -116,7 +117,7 @@ import { BOT_UNAVAILABLE_LABEL, type BotSessionState } from "./bot-session-state
 import { botRoutinesKey } from "./bot-routines";
 import { pickBotStatus } from "./bot-status-slot";
 import { useConnectionSetup } from "./use-connection-setup";
-import { useChatFind } from "../../components/chat-find-bar";
+import { useChatFind } from "../../components/use-chat-find";
 import {
   retryUsageLimitNow,
   useUsageLimitNow,
@@ -1818,14 +1819,18 @@ export function BotChatPane({ botId }: { botId: string }) {
   );
 
   const footer = (
-    <NeedsYouFocusScope currentKey={slot.current?.key} className="flex flex-col">
+    <NeedsYouFocusScope currentKey={slot.current?.key} className="flex min-h-0 flex-col">
       <NeedsYouAnnouncer slot={slot} />
-      <NeedsYouSlotBody
-        slot={slot}
-        fallback={
-          approvalStatus.status ? <ApprovalStatusLine status={approvalStatus.status} /> : null
-        }
-      />
+      <ComposerBannerStack>
+        <ComposerBannerSlot key="needs-you" group="attention">
+          <NeedsYouSlotBody
+            slot={slot}
+            fallback={
+              approvalStatus.status ? <ApprovalStatusLine status={approvalStatus.status} /> : null
+            }
+          />
+        </ComposerBannerSlot>
+      </ComposerBannerStack>
       {/* The question takes the composer's place, as in workspace chats, while the slot shows it. */}
       {question && askingQuestion ? (
         <>

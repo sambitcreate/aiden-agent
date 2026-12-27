@@ -1,4 +1,3 @@
-/* global Buffer, console, fetch, process */
 // Manual Phase 2 acceptance for the experimental Simulator tab on a real Mac
 // with Xcode. It runs the production device service outside Electron:
 // consent → npm install of the pinned hub → hub start → simctl listing →

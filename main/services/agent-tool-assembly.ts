@@ -192,7 +192,7 @@ export async function assembleAgentTools(
   if (ctx.allowScheduling !== false) {
     tools.push(
       createAssistantProjectTool(),
-      createAssistantMcpServerTool(undefined, ctx.disabledMcpServerIds),
+      createAssistantMcpServerTool(undefined, ctx.disabledMcpServerIds, ctx.workspaceId),
     );
     if (
       sources.listConnectedMcpServers &&

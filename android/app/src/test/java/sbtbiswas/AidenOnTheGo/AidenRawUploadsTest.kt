@@ -23,8 +23,6 @@ import org.junit.Before
 import org.junit.Test
 import sbtbiswas.AidenOnTheGo.features.chat.AidenUploadProgress
 import sbtbiswas.AidenOnTheGo.features.remote.aidenProgressCapabilitiesToRequest
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestRawUploads
-import sbtbiswas.AidenOnTheGo.features.remote.aidenShouldRequestRawUploads
 import sbtbiswas.AidenOnTheGo.models.AidenAttachmentUpload
 import sbtbiswas.AidenOnTheGo.models.AidenInstallation
 import sbtbiswas.AidenOnTheGo.models.AidenServer
@@ -176,21 +174,21 @@ class AidenRawUploadsTest {
     fun theRawGrantIsAskedForAloneOnlyFromAMacThatOffersIt() = runBlocking {
         val offering = mac(base, offers = listOf(AidenRemoteCapability.ATTACHMENTS_RAW))
         assertFalse("offered is not held", offering.supportsRawUploads)
-        assertTrue(aidenShouldRequestRawUploads(offering, installationHolding(base)))
+        assertTrue(aidenTestWouldRequest(offering, installationHolding(base), AidenRemoteCapability.ATTACHMENTS_RAW))
         assertFalse(
             "it never rides along with the progress grants",
             aidenProgressCapabilitiesToRequest(offering, installationHolding(base)).contains(AidenRemoteCapability.ATTACHMENTS_RAW)
         )
-        assertFalse("not offered", aidenShouldRequestRawUploads(mac(base, emptyList()), installationHolding(base)))
+        assertFalse("not offered", aidenTestWouldRequest(mac(base, emptyList()), installationHolding(base), AidenRemoteCapability.ATTACHMENTS_RAW))
         assertFalse(
             "already held",
-            aidenShouldRequestRawUploads(offering, installationHolding(base + AidenRemoteCapability.ATTACHMENTS_RAW))
+            aidenTestWouldRequest(offering, installationHolding(base + AidenRemoteCapability.ATTACHMENTS_RAW), AidenRemoteCapability.ATTACHMENTS_RAW)
         )
 
         val names = base.map { it.rawValue }
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"capabilities":${JsonArray((names + "attachments:raw").map(::JsonPrimitive))}}"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody(serverBody(names + "attachments:raw")))
-        val granted = requireNotNull(aidenRequestRawUploads(client, offering, installationHolding(base)))
+        val granted = requireNotNull(aidenNegotiateForTest(client, offering, installationHolding(base)))
         val ask = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("/api/aiden/v1/device/capabilities", ask.path)
         assertEquals(
@@ -206,7 +204,7 @@ class AidenRawUploadsTest {
             server.enqueue(MockResponse().setResponseCode(status).setBody(
                 """{"error":{"code":"${if (status == 404) "not_found" else "invalid_request"}","message":"Nope.","requestId":"req_1","retryable":false}}"""
             ))
-            assertNull("$status leaves the pairing as it was", aidenRequestRawUploads(client, offering, installationHolding(base)))
+            assertNull("$status leaves the pairing as it was", aidenNegotiateForTest(client, offering, installationHolding(base)))
             server.takeRequest(5, TimeUnit.SECONDS)
         }
     }

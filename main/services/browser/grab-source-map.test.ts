@@ -346,3 +346,113 @@ test("LocalGrabSourceMapResolver refuses an in-workspace symlink that points out
     await rm(base, { recursive: true, force: true });
   }
 });
+
+test("LocalGrabSourceMapResolver cancels non-OK, oversized, and stalled bodies without waiting on pending cleanup", async () => {
+  const page = { pageUrl: "http://localhost:3000/app" };
+
+  let finishNonOkCancel!: () => void;
+  let nonOkCancelCalls = 0;
+  const nonOkStream = new ReadableStream<Uint8Array>({
+    pull: () => new Promise(() => undefined),
+    cancel() {
+      nonOkCancelCalls += 1;
+      return new Promise<void>((resolve) => {
+        finishNonOkCancel = resolve;
+      });
+    },
+  });
+
+  let finishOversizeCancel!: () => void;
+  let oversizeCancelCalls = 0;
+  const oversizeStream = new ReadableStream<Uint8Array>({
+    pull: () => new Promise(() => undefined),
+    cancel() {
+      oversizeCancelCalls += 1;
+      return new Promise<void>((resolve) => {
+        finishOversizeCancel = resolve;
+      });
+    },
+  });
+
+  let finishStalledCancel!: () => void;
+  let stalledCancelCalls = 0;
+  const stalledStream = new ReadableStream<Uint8Array>({
+    pull: () => new Promise(() => undefined),
+    cancel() {
+      stalledCancelCalls += 1;
+      return new Promise<void>((resolve) => {
+        finishStalledCancel = resolve;
+      });
+    },
+  });
+
+  const resolver = new LocalGrabSourceMapResolver({
+    fetchImpl: (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/missing.js")) return new Response(nonOkStream, { status: 404 });
+      if (url.endsWith("/huge.js")) {
+        return new Response(oversizeStream, {
+          status: 200,
+          headers: { "content-length": String(20 * 1024 * 1024) },
+        });
+      }
+      if (url.endsWith("/stalled.js")) return new Response(stalledStream, { status: 200 });
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch,
+  });
+
+  const nonOk = await resolver.resolveSourceHint(
+    { debugStack: "Error\n    at Missing (http://localhost:3000/missing.js:4:2)" },
+    "/Users/dev/app",
+    page,
+  );
+  assert.deepEqual(nonOk, {
+    filePath: "http://localhost:3000/missing.js",
+    line: 4,
+    column: 2,
+    symbolicated: false,
+  });
+  assert.equal(nonOkCancelCalls, 1);
+  assert.equal(nonOkStream.locked, false);
+  finishNonOkCancel();
+
+  const huge = await resolver.resolveSourceHint(
+    { debugStack: "Error\n    at Huge (http://localhost:3000/huge.js:7:3)" },
+    "/Users/dev/app",
+    page,
+  );
+  assert.deepEqual(huge, {
+    filePath: "http://localhost:3000/huge.js",
+    line: 7,
+    column: 3,
+    symbolicated: false,
+  });
+  assert.equal(oversizeCancelCalls, 1);
+  assert.equal(oversizeStream.locked, false);
+  finishOversizeCancel();
+
+  const startedAt = Date.now();
+  // AbortSignal.timeout() uses an unref'd timer in Node, so keep the loop alive
+  // the way a real HTTP socket would while the stalled stream waits for timeout.
+  const keepAlive = setTimeout(() => undefined, 4_000);
+  let stalled: Awaited<ReturnType<LocalGrabSourceMapResolver["resolveSourceHint"]>>;
+  try {
+    stalled = await resolver.resolveSourceHint(
+      { debugStack: "Error\n    at Stalled (http://localhost:3000/stalled.js:9:5)" },
+      "/Users/dev/app",
+      page,
+    );
+  } finally {
+    clearTimeout(keepAlive);
+  }
+  assert.ok(Date.now() - startedAt < 4_000, "stalled bundle settled via the 1500 ms timeout");
+  assert.deepEqual(stalled, {
+    filePath: "http://localhost:3000/stalled.js",
+    line: 9,
+    column: 5,
+    symbolicated: false,
+  });
+  assert.equal(stalledCancelCalls, 1);
+  assert.equal(stalledStream.locked, false);
+  finishStalledCancel();
+});

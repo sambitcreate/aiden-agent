@@ -4,12 +4,12 @@
 // the fact. Both rows share the Vocabulary group in voice-settings.tsx.
 
 import * as React from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { Plus, X } from "lucide-react";
-import { Button, Field, Input, Text, toast } from "../ui";
+import { Button, Field, Input, Text } from "../ui";
 import { InfoHint } from "../ui-info-hint";
-import { settingsApi } from "../../lib/ipc";
-import { queryKeys, useSettings } from "../../lib/queries";
+import { useSettings } from "../../lib/queries";
+import { useSettingsSave } from "../../lib/use-settings-save";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import {
   addDictationVocabularyTerm,
   DICTATION_VOCABULARY_MAX_TERM_LENGTH,
@@ -51,7 +51,7 @@ export function DictationVocabularyView({
       orientation="vertical"
     >
       <form
-        className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto]"
+        className="grid grid-cols-1 gap-2 @[540px]:grid-cols-[minmax(0,1fr)_auto]"
         onSubmit={(event) => {
           event.preventDefault();
           onAdd();
@@ -111,29 +111,17 @@ export function DictationVocabularyView({
 }
 
 export function DictationVocabularySettings() {
-  const qc = useQueryClient();
   const settings = useSettings();
+  const settingsSave = useSettingsSave();
   const terms = React.useMemo(
     () => parseDictationVocabulary(settings.data?.dictationVocabulary),
     [settings.data?.dictationVocabulary],
   );
   const [draft, setDraft] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
-  const [saving, setSaving] = React.useState(false);
 
-  const save = async (next: string[]): Promise<boolean> => {
-    setSaving(true);
-    try {
-      await settingsApi.set({ dictationVocabulary: next });
-      await qc.invalidateQueries({ queryKey: queryKeys.settings });
-      return true;
-    } catch {
-      toast.error("Aiden couldn’t save the custom words.");
-      return false;
-    } finally {
-      setSaving(false);
-    }
-  };
+  const save = (next: string[]): Promise<boolean> =>
+    settingsSave.save({ dictationVocabulary: next }, "Aiden couldn’t save the custom words.");
 
   const add = async () => {
     const edit = addDictationVocabularyTerm(terms, draft);
@@ -146,17 +134,30 @@ export function DictationVocabularySettings() {
   };
 
   return (
-    <DictationVocabularyView
-      terms={terms}
-      draft={draft}
-      error={error}
-      saving={saving}
-      onDraftChange={(value) => {
-        setDraft(value);
-        setError(null);
-      }}
-      onAdd={() => void add()}
-      onRemove={(index) => void save(terms.filter((_, position) => position !== index))}
-    />
+    <>
+      {settingsSave.error ? (
+        <div className="px-4 pt-3">
+          <SettingsSaveBanner
+            error={settingsSave.error}
+            onRetry={settingsSave.canRetry ? settingsSave.retry : undefined}
+            onDismiss={settingsSave.dismiss}
+            retrying={settingsSave.saving}
+            className="mb-0"
+          />
+        </div>
+      ) : null}
+      <DictationVocabularyView
+        terms={terms}
+        draft={draft}
+        error={error}
+        saving={settingsSave.saving}
+        onDraftChange={(value) => {
+          setDraft(value);
+          setError(null);
+        }}
+        onAdd={() => void add()}
+        onRemove={(index) => void save(terms.filter((_, position) => position !== index))}
+      />
+    </>
   );
 }

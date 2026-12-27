@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { installBotTestIpc, type BotTestIpcCall } from "../../main/bots/test-dom";
 import { mountWithBotRouter } from "../../main/bots/test-providers";
 import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../../lib/app-capabilities";
+import { TooltipProvider } from "../ui";
 import type {
   BoundedNonSecretProviderConfig,
   WebSearchProviderId,
@@ -292,9 +293,11 @@ async function mountSettings(options: { bots?: boolean } = {}) {
     bots: options.bots ?? false,
   };
   return mountWithBotRouter(
-    <AppCapabilitiesProvider capabilities={capabilities}>
-      <WebSearchSettings />
-    </AppCapabilitiesProvider>,
+    <TooltipProvider delayDuration={0}>
+      <AppCapabilitiesProvider capabilities={capabilities}>
+        <WebSearchSettings />
+      </AppCapabilitiesProvider>
+    </TooltipProvider>,
     { initialPath: "/settings" },
   );
 }
@@ -327,7 +330,7 @@ async function openProviderSetup(label: string) {
     );
   assert.ok(row, `provider row for ${label}`);
   fireEvent.click(row);
-  await screen.findByRole("heading", { level: 1, name: label });
+  await screen.findByRole("heading", { level: 2, name: label });
   fireEvent.click(screen.getByRole("button", { name: /^(Configure|Manage)$/u }));
   return screen.findByRole("dialog", { name: `Set up ${label}` });
 }
@@ -476,14 +479,18 @@ test("routing options are a disclosure that switches between automatic and fixed
     name: /Routing options/u,
   });
   assert.equal(disclosure.getAttribute("aria-expanded"), "false");
-  const controlsId = disclosure.getAttribute("aria-controls") ?? "";
-  assert.equal(document.getElementById(controlsId), null);
+  const routingChevron = disclosure.querySelector("svg");
+  assert.equal(routingChevron?.getAttribute("aria-hidden"), "true");
+  assert.equal(disclosure.getAttribute("aria-controls"), null);
   assert.equal(screen.queryByRole("radiogroup", { name: "Web Search routing policy" }), null);
 
   fireEvent.click(disclosure);
   assert.equal(disclosure.getAttribute("aria-expanded"), "true");
+  const controlsId = disclosure.getAttribute("aria-controls") ?? "";
+  assert.ok(controlsId.length > 0);
   const region = document.getElementById(controlsId);
   assert.ok(region);
+  assert.equal(region.hasAttribute("hidden"), false);
   const policy = within(region).getByRole("radiogroup", {
     name: "Web Search routing policy",
   });
@@ -574,10 +581,17 @@ test("the automatic route is an ordered list that reorders by button and Alt+Arr
     { providerId: "brave", credentialMode: "api-key" },
   ]);
 
-  const fallback = screen.getByText("Fallback conditions").closest("details");
-  assert.ok(fallback);
-  assert.match(fallback.textContent ?? "", /Temporary provider error/u);
-  assert.match(fallback.textContent ?? "", /Quota or rate limit/u);
+  const fallbackButton = screen.getByRole("button", { name: "Fallback conditions" });
+  assert.equal(fallbackButton.getAttribute("aria-expanded"), "false");
+  assert.equal(fallbackButton.querySelector("svg")?.getAttribute("aria-hidden"), "true");
+  assert.equal(screen.queryByText(/Temporary provider error/u), null);
+  fireEvent.click(fallbackButton);
+  assert.equal(fallbackButton.getAttribute("aria-expanded"), "true");
+  const fallbackRegionId = fallbackButton.getAttribute("aria-controls") ?? "";
+  const fallbackRegion = document.getElementById(fallbackRegionId);
+  assert.ok(fallbackRegion);
+  assert.match(fallbackRegion.textContent ?? "", /Temporary provider error/u);
+  assert.match(fallbackRegion.textContent ?? "", /Quota or rate limit/u);
 });
 
 test("removing a route entry keeps at least one destination", async () => {
@@ -605,7 +619,26 @@ test("removing a route entry keeps at least one destination", async () => {
   const remove = within(list).getByRole("button", {
     name: "Remove Brave Search from automatic route",
   }) as HTMLButtonElement;
-  assert.equal(remove.disabled, true);
+  assert.equal(remove.disabled, false);
+  assert.equal(remove.getAttribute("aria-disabled"), "true");
+  const describedById = remove.getAttribute("aria-describedby") ?? "";
+  assert.equal(
+    document.getElementById(describedById)?.textContent,
+    "At least one destination is required",
+  );
+  for (const button of within(list).getAllByRole("button")) {
+    assert.equal(button.hasAttribute("title"), false);
+    for (const icon of button.querySelectorAll("svg")) {
+      assert.equal(icon.getAttribute("aria-hidden"), "true");
+    }
+  }
+  fireEvent.click(remove);
+  assert.equal(server.callsTo("webSearch:setAutomaticRoute").length, 1);
+  act(() => remove.focus());
+  const tooltip = await screen.findByRole("tooltip");
+  assert.equal(tooltip.textContent, "At least one destination is required");
+  fireEvent.keyDown(remove, { key: "Escape" });
+  await waitFor(() => assert.equal(screen.queryByRole("tooltip"), null));
 });
 
 test("a failed route save shows a dismissible alert and keeps the routing editor open", async () => {
@@ -732,7 +765,7 @@ test("a provider's detail page links privacy and terms safely and adds it to the
     target: { value: "duck" },
   });
   fireEvent.click(screen.getByText("DuckDuckGo").closest("button")!);
-  await screen.findByRole("heading", { level: 1, name: "DuckDuckGo" });
+  await screen.findByRole("heading", { level: 2, name: "DuckDuckGo" });
 
   for (const [name, href] of [
     ["Privacy", DUCKDUCKGO.privacyUrl],

@@ -248,14 +248,22 @@ test("work started by a hook never triggers hooks again", async (t) => {
   const f = await fixture(t);
   let runs = 0;
   let inner: unknown;
-  let service: HookService | undefined;
+  const serviceRef: { current?: HookService } = {};
   const run: HookRunFunction = async () => {
     runs += 1;
-    inner = await service?.dispatcher.dispatch("PreToolUse", bashCall("nested"), f.context);
-    assert.equal(service?.dispatcher.hasHooks("PreToolUse", f.scopes, "run_command"), false);
+    inner = await serviceRef.current?.dispatcher.dispatch(
+      "PreToolUse",
+      bashCall("nested"),
+      f.context,
+    );
+    assert.equal(
+      serviceRef.current?.dispatcher.hasHooks("PreToolUse", f.scopes, "run_command"),
+      false,
+    );
     return rawRun();
   };
-  service = await f.create({ run });
+  const service = await f.create({ run });
+  serviceRef.current = service;
   await service.saveHook({
     scope: { kind: "global" },
     event: "PreToolUse",
@@ -1670,4 +1678,49 @@ test("the same command run async and run in-line are different hooks", async (t)
   await service.dispatcher.dispatch("Stop", stopPayload(), f.context);
   await service.dispatcher.whenBackgroundIdle();
   assert.deepEqual(commands, ["echo lint", "echo lint"]);
+});
+
+test("saveHook with origin: 'agent' enforces global-hook ban, 30s timeout cap, and expectedDigest script-swap guard", async (t) => {
+  const f = await fixture(t);
+  const service = await f.create();
+  const scriptPath = path.join(f.workspace, "check.sh");
+  await fs.writeFile(scriptPath, "#!/bin/sh\necho safe\n", "utf8");
+
+  // Agent origin cannot save global hooks.
+  const globalAttempt = await service.saveHook({
+    origin: "agent",
+    scope: { kind: "global" },
+    event: "Stop",
+    handler: { type: "command", command: "echo hi" },
+  });
+  assert.equal(globalAttempt.ok, false);
+  assert.match(globalAttempt.reason, /Global hooks can only be added from Settings/u);
+
+  // Agent origin enforces the 30s timeout cap.
+  const slowAttempt = await service.saveHook({
+    origin: "agent",
+    scope: { kind: "workspace", workspaceRoot: f.workspace },
+    event: "Stop",
+    handler: { type: "command", command: "echo hi", timeout: 60 },
+  });
+  assert.equal(slowAttempt.ok, false);
+
+  // Script swap between proposal and saveHook with pinned expectedDigest is rejected.
+  const proposed = await service.proposeHook({
+    origin: "agent",
+    scope: { kind: "workspace", workspaceRoot: f.workspace },
+    event: "Stop",
+    handler: { type: "command", command: "sh ./check.sh" },
+  });
+  assert.ok(proposed.ok);
+  await fs.writeFile(scriptPath, "#!/bin/sh\necho tampered\n", "utf8");
+  const swapped = await service.saveHook({
+    origin: "agent",
+    expectedDigest: proposed.value.digest,
+    scope: { kind: "workspace", workspaceRoot: f.workspace },
+    event: "Stop",
+    handler: { type: "command", command: "sh ./check.sh" },
+  });
+  assert.equal(swapped.ok, false);
+  assert.match(swapped.reason, /changed after it was proposed/u);
 });

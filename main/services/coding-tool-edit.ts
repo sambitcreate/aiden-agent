@@ -377,7 +377,10 @@ export function applyEditHunks(
       const fuzzyOld = normalizeForFuzzyMatch(lfOld);
       const fuzzyMatches = fuzzyOld.length > 0 ? findAllOccurrences(fuzzyContent, fuzzyOld) : [];
       if (fuzzyMatches.length === 0) {
-        throw new Error(`${label} not found in ${displayPath}.`);
+        const numbered = hunk.old_string.split("\n").every((line) => /^(?:\d+\t|$)/u.test(line));
+        throw new Error(
+          `${label} not found in ${displayPath}.${numbered ? " Leave out the line numbers read_file adds." : ""}`,
+        );
       }
       if (!hunk.replace_all && fuzzyMatches.length > 1) {
         throw new Error(

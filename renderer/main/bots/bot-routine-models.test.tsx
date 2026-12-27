@@ -157,7 +157,11 @@ test("routine model controls require an explicit model and optional fallback, an
   const f = fixture();
   mount(f.api);
   await primary();
-  fireEvent.click(screen.getByRole("combobox", { name: "Primary model thinking" }));
+  const thinking = screen.getByRole("combobox", { name: "Primary model thinking" });
+  assert.equal(document.querySelectorAll("label label").length, 0);
+  assert.ok(screen.getByRole("group", { name: "Primary model thinking" }));
+  assert.equal(thinking.closest("label"), null);
+  fireEvent.click(thinking);
   assert.ok(!screen.queryByRole("option", { name: "Maximum" }));
   fireEvent.click(await screen.findByRole("option", { name: "High" }));
   fireEvent.click(screen.getByRole("switch", { name: "Allow a fallback I choose" }));

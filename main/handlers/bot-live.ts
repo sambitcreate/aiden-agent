@@ -14,6 +14,9 @@ import type {
   BotLiveSummary,
 } from "../../renderer/shared/bot-live.js";
 import type { BotLiveProjection } from "../services/bot-runtime/live-projection.js";
+import { singleArg } from "../trusted-ipc-core.js";
+import type { BotLiveEndpoints } from "./bot-lazy-groups.js";
+import type { GroupHandlers } from "./define-ipc-group.js";
 
 export const BOT_LIVE_EVENT_CHANNEL = "bots:live:event";
 
@@ -72,8 +75,7 @@ export interface BotLiveHandlers {
   shownInFront(botId: string): boolean;
 }
 
-export interface BotLiveHandlerDependencies<Event> {
-  handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): void;
+export interface BotLiveHandlerPorts<Event> {
   /** Throws for a sender that is not the current main frame. */
   owner(event: Event): BotLiveOwner;
   projection(): BotLiveProjection;
@@ -83,10 +85,9 @@ export interface BotLiveHandlerDependencies<Event> {
 const INACTIVE = "The application document changed.";
 const REVOKED = "This window no longer shows that Bot.";
 
-export function registerBotLiveHandlers<Event>(
-  dependencies: BotLiveHandlerDependencies<Event>,
-): BotLiveHandlers {
-  const { handle } = dependencies;
+export function createBotLiveHandlers<Event>(
+  ports: BotLiveHandlerPorts<Event>,
+): BotLiveHandlers & { handlers: GroupHandlers<BotLiveEndpoints, Event> } {
   /** owner key → botId → unsubscribe. */
   const subscriptions = new Map<string, Map<string, () => void>>();
   /** owner key → the newest owner seen for it, while it holds a subscription. */
@@ -120,77 +121,91 @@ export function registerBotLiveHandlers<Event>(
     }
   };
 
-  handle("bots:live:subscribe", async (event, rawBotId): Promise<BotLiveSnapshot> => {
-    const owner = dependencies.owner(event);
-    if (owner.isDestroyed()) throw new Error(INACTIVE);
-    const botId = dependencies.parseBotId(rawBotId);
-    if (!watched.has(owner.key)) {
-      watched.set(
-        owner.key,
-        owner.onInvalidated(() => {
-          watched.delete(owner.key);
-          release(owner.key);
-        }),
-      );
-    }
-    release(owner.key, botId);
-    const request = (nextRequest += 1);
-    let requests = wanted.get(owner.key);
-    if (!requests) wanted.set(owner.key, (requests = new Map()));
-    requests.set(botId, request);
-    if (owner.mayFollow && !owner.mayFollow(botId)) throw new Error(REVOKED);
-    let revoked = false;
-    let unsubscribeThis: (() => void) | undefined;
-    const subscription = await dependencies.projection().subscribe(botId, {
-      send: (live) => {
+  const decodeBotId = singleArg(ports.parseBotId);
+
+  const handlers: GroupHandlers<BotLiveEndpoints, Event> = {
+    "bots:live:subscribe": {
+      decode: decodeBotId,
+      handle: async (event, botId): Promise<BotLiveSnapshot> => {
+        const owner = ports.owner(event);
         if (owner.isDestroyed()) throw new Error(INACTIVE);
-        if (revoked) return;
-        if (owner.mayFollow && !owner.mayFollow(botId)) {
-          // Lost this Bot: send nothing more, and end the feed once the projection is done sending.
-          revoked = true;
-          queueMicrotask(() => {
-            if (unsubscribeThis && subscriptions.get(owner.key)?.get(botId) === unsubscribeThis)
-              release(owner.key, botId);
-          });
-          return;
+        if (!watched.has(owner.key)) {
+          watched.set(
+            owner.key,
+            owner.onInvalidated(() => {
+              watched.delete(owner.key);
+              release(owner.key);
+            }),
+          );
         }
-        owner.send(BOT_LIVE_EVENT_CHANNEL, live);
+        release(owner.key, botId);
+        const request = (nextRequest += 1);
+        let requests = wanted.get(owner.key);
+        if (!requests) wanted.set(owner.key, (requests = new Map()));
+        requests.set(botId, request);
+        if (owner.mayFollow && !owner.mayFollow(botId)) throw new Error(REVOKED);
+        let revoked = false;
+        const unsubscribeRef: { current?: () => void } = {};
+        const subscription = await ports.projection().subscribe(botId, {
+          send: (live) => {
+            if (owner.isDestroyed()) throw new Error(INACTIVE);
+            if (revoked) return;
+            if (owner.mayFollow && !owner.mayFollow(botId)) {
+              // Lost this Bot: send nothing more, and end the feed once the projection is done sending.
+              revoked = true;
+              queueMicrotask(() => {
+                if (
+                  unsubscribeRef.current &&
+                  subscriptions.get(owner.key)?.get(botId) === unsubscribeRef.current
+                )
+                  release(owner.key, botId);
+              });
+              return;
+            }
+            owner.send(BOT_LIVE_EVENT_CHANNEL, live);
+          },
+        });
+        unsubscribeRef.current = subscription.unsubscribe;
+        if (owner.isDestroyed()) {
+          subscription.unsubscribe();
+          throw new Error(INACTIVE);
+        }
+        if (revoked || (owner.mayFollow && !owner.mayFollow(botId))) {
+          subscription.unsubscribe();
+          throw new Error(REVOKED);
+        }
+        if (wanted.get(owner.key)?.get(botId) !== request) {
+          // Unsubscribed, or superseded by a newer subscribe, while this one opened.
+          subscription.unsubscribe();
+          return subscription.snapshot;
+        }
+        let byBot = subscriptions.get(owner.key);
+        if (!byBot) subscriptions.set(owner.key, (byBot = new Map()));
+        byBot.get(botId)?.();
+        byBot.set(botId, subscription.unsubscribe);
+        owners.set(owner.key, owner);
+        return subscription.snapshot;
       },
-    });
-    unsubscribeThis = subscription.unsubscribe;
-    if (owner.isDestroyed()) {
-      subscription.unsubscribe();
-      throw new Error(INACTIVE);
-    }
-    if (revoked || (owner.mayFollow && !owner.mayFollow(botId))) {
-      subscription.unsubscribe();
-      throw new Error(REVOKED);
-    }
-    if (wanted.get(owner.key)?.get(botId) !== request) {
-      // Unsubscribed, or superseded by a newer subscribe, while this one opened.
-      subscription.unsubscribe();
-      return subscription.snapshot;
-    }
-    let byBot = subscriptions.get(owner.key);
-    if (!byBot) subscriptions.set(owner.key, (byBot = new Map()));
-    byBot.get(botId)?.();
-    byBot.set(botId, subscription.unsubscribe);
-    owners.set(owner.key, owner);
-    return subscription.snapshot;
-  });
-
-  handle("bots:live:unsubscribe", (event, rawBotId) => {
-    const owner = dependencies.owner(event);
-    release(owner.key, dependencies.parseBotId(rawBotId));
-  });
-
-  handle("bots:live:summary", async (event, rawBotId): Promise<BotLiveSummary> => {
-    const owner = dependencies.owner(event);
-    if (owner.isDestroyed()) throw new Error(INACTIVE);
-    return dependencies.projection().summary(dependencies.parseBotId(rawBotId));
-  });
+    },
+    "bots:live:unsubscribe": {
+      decode: decodeBotId,
+      handle: (event, botId) => {
+        const owner = ports.owner(event);
+        release(owner.key, botId);
+      },
+    },
+    "bots:live:summary": {
+      decode: decodeBotId,
+      handle: async (event, botId): Promise<BotLiveSummary> => {
+        const owner = ports.owner(event);
+        if (owner.isDestroyed()) throw new Error(INACTIVE);
+        return ports.projection().summary(botId);
+      },
+    },
+  };
 
   return {
+    handlers,
     shownInFront(botId) {
       for (const [key, byBot] of subscriptions) {
         if (!byBot.has(botId)) continue;

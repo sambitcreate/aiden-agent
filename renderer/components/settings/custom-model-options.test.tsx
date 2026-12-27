@@ -36,7 +36,9 @@ test("private model summary and switches distinguish text-only from explicitly e
   const controls = Array.from(initial.getElementsByTagName("button"));
   const vision = controls.find((button) => button.getAttribute("aria-label") === "private: Vision");
   assert.equal(vision?.getAttribute("aria-checked"), "false");
-  assert.ok(initial.getElementsByTagName("summary")[0]?.textContent?.includes("Text only"));
+  const summary = initial.getElementsByTagName("summary")[0];
+  assert.ok(summary?.textContent?.includes("Text only"));
+  assert.equal(summary?.getElementsByTagName("svg")[0]?.getAttribute("aria-hidden"), "true");
   assert.equal(initial.getElementsByTagName("details")[0]?.hasAttribute("open"), false);
   const enabled = render({ vision: true, reasoning: true });
   assert.ok(enabled.getElementsByTagName("summary")[0]?.textContent?.includes("Images enabled"));

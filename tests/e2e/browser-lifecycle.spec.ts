@@ -293,8 +293,16 @@ async function installCrashRecoveryHarness(
         return callbacks.length;
       },
       unrelatedNavigation() {
-        guest.emit("did-start-navigation", {}, guest.getURL(), true, true);
-        guest.emit("did-start-navigation", {}, guest.getURL(), false, false);
+        guest.emit("did-start-navigation", {
+          url: guest.getURL(),
+          isSameDocument: true,
+          isMainFrame: true,
+        });
+        guest.emit("did-start-navigation", {
+          url: guest.getURL(),
+          isSameDocument: false,
+          isMainFrame: false,
+        });
       },
       fire(index) {
         callbacks[index]();
@@ -1070,7 +1078,11 @@ for (const abort of ["timeout", "expired-preview"] as const) {
         // Drive the real local preview-admission failure before any request exists.
         await aiden.app.evaluate(
           ({ webContents }, { id, target }) => {
-            webContents.fromId(id)!.emit("did-start-navigation", {}, target, false, true);
+            webContents.fromId(id)!.emit("did-start-navigation", {
+              url: target,
+              isSameDocument: false,
+              isMainFrame: true,
+            });
           },
           { id, target },
         );
@@ -1094,7 +1106,11 @@ for (const abort of ["timeout", "expired-preview"] as const) {
           const loadURL = guest.loadURL;
           guest.loadURL = (pendingUrl) => {
             guest.loadURL = loadURL;
-            guest.emit("did-start-navigation", {}, pendingUrl, false, true);
+            guest.emit("did-start-navigation", {
+              url: pendingUrl,
+              isSameDocument: false,
+              isMainFrame: true,
+            });
             return new Promise<void>(() => {});
           };
         }, id);
@@ -1429,13 +1445,8 @@ for (const navigation of ["direct", "redirect", "beforeunload"] as const) {
             guest.removeListener("did-start-navigation", observe);
           },
         };
-        const observe = (
-          _event: unknown,
-          _url: string,
-          sameDocument: boolean,
-          mainFrame: boolean,
-        ) => {
-          if (mainFrame && !sameDocument) {
+        const observe = (details: { isSameDocument: boolean; isMainFrame: boolean }) => {
+          if (details.isMainFrame && !details.isSameDocument) {
             if (inLoadURL) probe.startsInsideCall += 1;
             else probe.startsAfterCall += 1;
           }
@@ -1471,15 +1482,12 @@ for (const navigation of ["direct", "redirect", "beforeunload"] as const) {
         expect(
           await aiden.app.evaluate(({ webContents }, id) => {
             let prevented = false;
-            webContents.fromId(id)!.emit(
-              "will-navigate",
-              {
-                preventDefault() {
-                  prevented = true;
-                },
+            webContents.fromId(id)!.emit("will-navigate", {
+              url: "file:///blocked-navigation",
+              preventDefault() {
+                prevented = true;
               },
-              "file:///blocked-navigation",
-            );
+            });
             return prevented;
           }, id),
         ).toBe(true);

@@ -266,10 +266,7 @@ export function NeedsYouSlotBody<Item extends NeedsYouItem & { render?: () => Re
 }) {
   if (slot.count === 0 && !fallback) return null;
   return (
-    <div
-      className="aiden-dock-inset chat-content-column flex flex-col gap-2 pb-2"
-      data-needs-you-slot
-    >
+    <div className="flex flex-col gap-2" data-needs-you-slot>
       <NeedsYouHeader slot={slot} />
       {slot.current?.render ? (
         <div key={slot.current.key} className="contents" data-needs-you-card>

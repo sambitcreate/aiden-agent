@@ -137,6 +137,19 @@ test("native clients receive overridden image support and existing visibility po
   assert.equal(result.providers[0].models[0].hidden, true);
 });
 
+test("image count enforcement uses the default per-message budget when no override is configured", () => {
+  const message = (images: number) => ({
+    role: "user",
+    attachments: Array.from({ length: images }, () => ({ kind: "image" })),
+  });
+  assert.doesNotThrow(() => assertCustomModelImageLimit(undefined, [message(8)], 8));
+  assert.throws(
+    () => assertCustomModelImageLimit(undefined, [message(9)], 8),
+    /at most 8 images per message/,
+  );
+  assert.doesNotThrow(() => assertCustomModelImageLimit({ maxImages: 0 }, [message(0)], 8));
+});
+
 test("image count enforcement accepts the limit and rejects excess for native and desktop requests", () => {
   const messages = [{ role: "user", attachments: [{ kind: "image" }, { kind: "text" }] }];
   assert.doesNotThrow(() => assertCustomModelImageLimit({ maxImages: 1 }, messages));

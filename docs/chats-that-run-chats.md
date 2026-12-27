@@ -58,11 +58,17 @@ the branch is named from the chat's title unless `branch_name` gives one. If
 a later step of a start fails, the chat (and its worktree) are removed again,
 and a worktree made for a chat that then can't move into it (it was deleted,
 moved or written in meanwhile) is removed at once, never by force. A lead that is
-itself in a managed worktree stacks: the new worktree is made from the
-workspace it came from, starting at the lead's branch. Every refusal is a
-fixed sentence (an unknown or invalid branch, no free disk space, the source
-workspace gone), reported for that chat while the others still start. The
-ceiling still comes from the lead.
+itself in a managed worktree stacks: the new worktree is made from its root
+source workspace (also for legacy worktrees whose source id is missing, resolved
+by canonical repository path and workspace subfolder), starting at the lead's
+branch. A managed worktree records its root source workspace and inherits that
+workspace's restrictive approval rules — **Block** and **Ask** rules (including
+explicit tool Ask rules) — while **Allow** rules stay scoped to the workspace
+where they were made and never auto-approve in a worktree; deleting a worktree
+removes the approval rules and remembered tool approval rules it owned, leaving
+its source's rules intact. Every refusal is a fixed sentence (an unknown or
+invalid branch, no free disk space, the source workspace gone), reported for
+that chat while the others still start. The ceiling still comes from the lead.
 
 ## Structured results
 

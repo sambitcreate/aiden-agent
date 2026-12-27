@@ -1135,6 +1135,7 @@ exit 1
     new RegExp(`^Exec=${launcher.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")} %U$`, "mu"),
   );
   assert.match(desktopContent, /^StartupWMClass=com\.sambitcreate\.aiden-agent$/mu);
+  assert.match(desktopContent, /^MimeType=x-scheme-handler\/aiden;$/mu);
   assert.match(desktopContent, /^Icon=aiden-agent$/mu);
   assert.equal(await readFile(iconFile, "utf8"), fakePng);
 

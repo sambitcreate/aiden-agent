@@ -6,7 +6,7 @@
 
 import { useMemo } from "react";
 import { useBot } from "../lib/queries-bots";
-import { useBotLive } from "../lib/use-bot-live";
+import { useBotLiveCommitted } from "../lib/use-bot-live";
 import {
   botRecentReplyTimes,
   botTranscriptPreview,
@@ -82,7 +82,7 @@ export function useBotHeadStatus(
 ): BotHeadStatus {
   const bot = useBot(botId);
   const summary = useBotLiveSummary(botId);
-  const feed = useBotLive(live ? botId : undefined);
+  const feed = useBotLiveCommitted(live ? botId : undefined);
   const { preferences } = useBotSidebarPreferences();
   const snapshot = feed.snapshot;
   const entries = snapshot?.entries;

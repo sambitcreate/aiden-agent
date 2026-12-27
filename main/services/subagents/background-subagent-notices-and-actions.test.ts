@@ -1310,7 +1310,7 @@ test("readOnlyGeneration fails closed before worktree allocation, D3 run grants 
   let fgWorktreeDetached = false;
   let fgChildSignalAborted = false;
   const fgParentController = new AbortController();
-  let liveSupervisor: SubagentSupervisor | undefined;
+  const liveSupervisorRef: { current?: SubagentSupervisor } = {};
   const liveDetachBridge = createSubagentBackgroundBridge({
     generationId: "gen-live-det",
     chatId: "chat-a2b-1",
@@ -1321,12 +1321,12 @@ test("readOnlyGeneration fails closed before worktree allocation, D3 run grants 
     permission: "full",
     inheritedCeiling: SUBAGENT_READ_TOOL_NAMES,
     backgroundRuntime: runtime,
-    detachForegroundRun: (runId) => liveSupervisor?.getDetachableForegroundRun(runId),
+    detachForegroundRun: (runId) => liveSupervisorRef.current?.getDetachableForegroundRun(runId),
     now: () => ++clock,
     randomUUID: nextUuid,
   });
   let preparedFgRunId = "";
-  liveSupervisor = new SubagentSupervisor({
+  const liveSupervisor = new SubagentSupervisor({
     generationId: "gen-live-det",
     chatId: "chat-a2b-1",
     workspaceId: BASE_WORKSPACE.id,
@@ -1378,6 +1378,7 @@ test("readOnlyGeneration fails closed before worktree allocation, D3 run grants 
       };
     },
   });
+  liveSupervisorRef.current = liveSupervisor;
   let fgExecuteSettled = false;
   let fgExecuteError: unknown;
   const fgExecutePromise = liveSupervisor

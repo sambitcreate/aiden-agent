@@ -1,4 +1,5 @@
 import { emitBotTestNotification, installBotTestIpc } from "./bots/test-dom";
+import { countRenders } from "./bots/test-render-probe";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
@@ -1210,4 +1211,79 @@ test("a paired Mac's Bot's dot clears only once its chat shows the new reply", a
       assert.ok(screen.getByRole("button", { name: "Planner, on Studio, unread" }));
     }
   }
+});
+
+test("RemoteBotChatView does not re-render when only partial text changes", async () => {
+  document.documentElement.dataset.reduceMotion = "true";
+  const viewRenders = countRenders(RemoteBotChatView);
+  installBotTestIpc({
+    "remote:peerBotSessionSubscribe": () => ({ subscriptionId: "bot_sub_1", state: "streaming" }),
+    "remote:peerBotSessionUnsubscribe": () => true,
+    "remote:peerCall": (_hostId, operation) =>
+      (operation as PeerOperation).operation === "botSession"
+        ? { ok: true, value: { ...SESSION, state: "running" } }
+        : { ok: false, error: { code: "failed", message: "Not in this test." } },
+  });
+  const queryClient = createBotTestQueryClient();
+  queryClient.setQueryData(hostQueryKeys.list(), [HOST]);
+  queryClient.setQueryData(hostQueryKeys.feed("host_a"), {
+    bots: [{ id: "bot_1", name: "Planner" }],
+    chats: [],
+    runs: [],
+  });
+  await mountWithBotRouter(<RemoteBotChatView hostId="host_a" botId="bot_1" />, {
+    initialPath: "/bots",
+    queryClient,
+  });
+  await screen.findByText("Two meetings and a dentist.");
+
+  // First partial transitions null -> non-empty (SESSION.seq is 3).
+  act(() =>
+    emitBotTestNotification("remote:peer-bot-session", event(4, "partial", { text: "Drafting" })),
+  );
+  await screen.findByText("Drafting");
+
+  const before = viewRenders();
+  for (const [seq, text] of [
+    [5, "Drafting the"],
+    [6, "Drafting the full"],
+    [7, "Drafting the full itinerary"],
+  ] as const) {
+    act(() => emitBotTestNotification("remote:peer-bot-session", event(seq, "partial", { text })));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  await screen.findByText("Drafting the full itinerary");
+  assert.equal(
+    viewRenders(),
+    before,
+    "RemoteBotChatView must not re-render on repeated partial text updates",
+  );
+  delete document.documentElement.dataset.reduceMotion;
+});
+
+test("a newly opened Bot chat whose waiting stream fails leaves the loading skeleton and offers Try again", async () => {
+  const { peerCalls } = await mount(HOST, {
+    "remote:peerBotSessionSubscribe": () => ({ subscriptionId: "bot_sub_wait", state: "waiting" }),
+  });
+  await screen.findByRole("status", { name: "Loading chat" });
+  assert.equal(
+    peerCalls().filter((call) => call.operation === "botSession").length,
+    0,
+    "waiting stream skips eager read on mount",
+  );
+
+  await act(async () => {
+    emitBotTestNotification("remote:peer-bot-session", {
+      kind: "failed",
+      hostId: "host_a",
+      botId: "bot_1",
+      message: "Pair this device again to reconnect.",
+    });
+  });
+
+  await screen.findByText("This chat didn’t open");
+  assert.ok(screen.getByText("Pair this device again to reconnect."));
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("Two meetings and a dentist.");
+  assert.equal(peerCalls().filter((call) => call.operation === "botSession").length, 1);
 });

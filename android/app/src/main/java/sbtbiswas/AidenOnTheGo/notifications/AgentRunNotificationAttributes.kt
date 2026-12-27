@@ -7,7 +7,7 @@ import androidx.annotation.StringRes
  * [title] is the English status the in-app progress line uses; notifications show the
  * localized [titleRes] instead.
  */
-enum class AgentRunActivityStatus(val title: String, val compactTitle: String, @StringRes val titleRes: Int) {
+enum class AgentRunActivityStatus(val title: String, val compactTitle: String, @param:StringRes val titleRes: Int) {
     STARTING("Starting", "Start", R.string.notification_agent_status_starting),
     THINKING("Thinking", "Think", R.string.notification_agent_status_thinking),
     USING_TOOL("Using tool", "Tool", R.string.notification_agent_status_using_tool),

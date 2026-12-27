@@ -14,12 +14,24 @@ import {
   Contrast,
   Copy,
   FlaskConical,
+  Info,
   LoaderCircle,
   Palette,
   Plus,
   Sparkles,
   Trash2,
+  TriangleAlert,
 } from "lucide-react";
+import {
+  ComposerBanner,
+  ComposerBannerActions,
+  ComposerBannerContent,
+  ComposerBannerDismiss,
+  ComposerBannerIcon,
+  ComposerBannerNoticeText,
+  ComposerBannerTitle,
+} from "../components/composer-banner";
+import { ComposerBannerSlot, ComposerBannerStack } from "../components/composer-banner-stack";
 import {
   AidenIcon,
   AlertDialog,
@@ -93,6 +105,9 @@ import {
 } from "../components/ui";
 import {
   Checkbox,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
   DataTable,
   Disclosure,
   Kbd,
@@ -658,6 +673,70 @@ function StatusCases({ worst }: { worst: boolean }) {
           ))}
         </div>
       </SinkCase>
+      <SinkCase
+        covers="ComposerBannerStack ComposerBannerSlot ComposerBanner ComposerBannerIcon ComposerBannerContent ComposerBannerTitle ComposerBannerNoticeText ComposerBannerActions ComposerBannerDismiss"
+        title="ComposerBannerStack: attached seam-joined & detached priority groups"
+      >
+        <div className={cn("flex w-full min-w-0 flex-col gap-3", worst && "max-w-[360px]")}>
+          <ComposerBannerStack layout="attached" className="w-full max-w-none px-0">
+            <ComposerBannerSlot key="env" group="environment">
+              <ComposerBanner tone="warning">
+                <ComposerBannerIcon tone="warning">
+                  <TriangleAlert />
+                </ComposerBannerIcon>
+                <ComposerBannerContent>
+                  <ComposerBannerTitle>Workspace folder missing</ComposerBannerTitle>
+                  <ComposerBannerNoticeText
+                    details={
+                      worst
+                        ? WORST.longPath
+                        : "Select a replacement folder or restore the worktree to continue."
+                    }
+                  >
+                    {worst
+                      ? WORST.longPath
+                      : "The original workspace directory could not be found."}
+                  </ComposerBannerNoticeText>
+                </ComposerBannerContent>
+                <ComposerBannerActions>
+                  <Button size="small" variant="filled">
+                    Choose folder
+                  </Button>
+                  <ComposerBannerDismiss onClick={() => undefined} />
+                </ComposerBannerActions>
+              </ComposerBanner>
+            </ComposerBannerSlot>
+            <ComposerBannerSlot key="status" group="status">
+              <ComposerBanner tone="info">
+                <ComposerBannerIcon tone="info">
+                  <Info />
+                </ComposerBannerIcon>
+                <ComposerBannerContent>
+                  <ComposerBannerNoticeText>
+                    {worst ? WORST.multilingual : "1 follow-up queued while this run finishes."}
+                  </ComposerBannerNoticeText>
+                </ComposerBannerContent>
+              </ComposerBanner>
+            </ComposerBannerSlot>
+          </ComposerBannerStack>
+          <ComposerBannerStack layout="detached">
+            <ComposerBannerSlot key="detached-neutral" group="status">
+              <ComposerBanner tone="neutral">
+                <ComposerBannerContent>
+                  <ComposerBannerNoticeText>
+                    {worst ? WORST.longName : "Detached banner for floating windows."}
+                  </ComposerBannerNoticeText>
+                </ComposerBannerContent>
+                <ComposerBannerActions>
+                  <Button size="small" variant="transparent">
+                    Clear
+                  </Button>
+                </ComposerBannerActions>
+              </ComposerBanner>
+            </ComposerBannerSlot>
+          </ComposerBannerStack>
+        </div>
+      </SinkCase>
       <SinkCase covers="EmptyState Stat" title="EmptyState, Stat">
         <EmptyState
           placement="inline"
@@ -998,7 +1077,10 @@ function ListCases({ worst }: { worst: boolean }) {
           </SidebarListGroup>
         </SidebarList>
       </SinkCase>
-      <SinkCase covers="DataTable Disclosure" title="DataTable, Disclosure">
+      <SinkCase
+        covers="DataTable Disclosure Collapsible CollapsibleTrigger CollapsibleContent"
+        title="DataTable, Disclosure, Collapsible"
+      >
         <DataTable
           className="w-full"
           caption="Models"
@@ -1016,6 +1098,19 @@ function ListCases({ worst }: { worst: boolean }) {
             Folded content stays out of the way until opened.
           </Text>
         </Disclosure>
+        <Collapsible>
+          <CollapsibleTrigger asChild>
+            <Button variant="transparent" size="small" className="self-start">
+              <ChevronRight aria-hidden="true" className="size-3.5" />
+              Composed disclosure
+            </Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <Text variant="small" color="secondary">
+              Trigger and content can sit in different sections.
+            </Text>
+          </CollapsibleContent>
+        </Collapsible>
       </SinkCase>
       <SinkCase
         covers="Command CommandInput CommandList CommandEmpty CommandGroup CommandItem CommandSeparator"

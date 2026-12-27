@@ -1,5 +1,3 @@
-/* global console, process, URL */
-
 import { appendFileSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import { createInterface } from "node:readline";

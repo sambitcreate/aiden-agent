@@ -1,7 +1,8 @@
 import { realpathSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { JsonStore, readJson } from "./state.ts";
+import { JsonStore, readJson, readJsonAsync } from "./state.ts";
 import { createCliWorkspaceApplication } from "./workspace-application.ts";
 import { remoteDaemonCommand } from "./daemon-control.ts";
 import { acquireLease } from "./state.ts";
@@ -41,6 +42,14 @@ function canonicalFolderMatches(folderPath: string): boolean {
     return false;
   }
 }
+async function canonicalFolderMatchesAsync(folderPath: string): Promise<boolean> {
+  if (!folderPath) return false;
+  try {
+    return (await realpath(folderPath)) === folderPath;
+  } catch {
+    return false;
+  }
+}
 export function accessFor(agentDir: string, cwd: string): AccessTier {
   if (!cwd) return "none";
   let canonical: string;
@@ -56,6 +65,21 @@ export function accessFor(agentDir: string, cwd: string): AccessTier {
   if (tier === "none" || !canonicalFolderMatches(entry.folderPath)) return "none";
   return tier;
 }
+export async function accessForAsync(agentDir: string, cwd: string): Promise<AccessTier> {
+  if (!cwd) return "none";
+  let canonical: string;
+  try {
+    canonical = await realpath(cwd);
+  } catch {
+    return "none";
+  }
+  const entries = await readJsonAsync<CliWorkspace[]>(join(agentDir, "workspaces.json"), []);
+  const entry = entries.find((item) => item.folderPath === canonical);
+  if (!entry) return "none";
+  const tier = assertValidAccessTier(entry.access);
+  if (tier === "none" || !(await canonicalFolderMatchesAsync(entry.folderPath))) return "none";
+  return tier;
+}
 export function accessForWorkspace(agentDir: string, workspaceId: string): AccessTier {
   if (!workspaceId) return "none";
   const entries = readJson<CliWorkspace[]>(join(agentDir, "workspaces.json"), []);
@@ -63,6 +87,18 @@ export function accessForWorkspace(agentDir: string, workspaceId: string): Acces
   if (!entry) return "none";
   const tier = assertValidAccessTier(entry.access);
   if (tier === "none" || !canonicalFolderMatches(entry.folderPath)) return "none";
+  return tier;
+}
+export async function accessForWorkspaceAsync(
+  agentDir: string,
+  workspaceId: string,
+): Promise<AccessTier> {
+  if (!workspaceId) return "none";
+  const entries = await readJsonAsync<CliWorkspace[]>(join(agentDir, "workspaces.json"), []);
+  const entry = entries.find((item) => item.id === workspaceId);
+  if (!entry) return "none";
+  const tier = assertValidAccessTier(entry.access);
+  if (tier === "none" || !(await canonicalFolderMatchesAsync(entry.folderPath))) return "none";
   return tier;
 }
 /**

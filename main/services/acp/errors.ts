@@ -4,6 +4,8 @@
  * redacted before it leaves this layer.
  */
 
+import { redactText } from "../../shared/redaction.js";
+
 export type AcpHarnessErrorCode =
   | "aborted"
   | "auth"
@@ -27,24 +29,15 @@ export class AcpHarnessError extends Error {
   }
 }
 
-const SECRET_PATTERNS: ReadonlyArray<[RegExp, string]> = [
-  [/\b(Bearer)\s+[A-Za-z0-9._~+/=-]{8,}/giu, "$1 [redacted]"],
-  [/\bya29\.[A-Za-z0-9._-]+/gu, "[redacted-token]"],
-  [/\b1\/\/[A-Za-z0-9._-]{20,}/gu, "[redacted-token]"],
-  [/\bAIza[0-9A-Za-z_-]{20,}/gu, "[redacted-key]"],
-  [
-    /("?(?:access_token|refresh_token|id_token|api[-_]?key|client_secret)"?\s*[:=]\s*"?)[^"\s,&]+/giu,
-    "$1[redacted]",
-  ],
-  [/([?&](?:code|state|code_challenge|code_verifier|client_id)=)[^&\s"]+/giu, "$1[redacted]"],
-];
-
-/** Remove credential-shaped substrings from text that may be shown or logged. */
+/** Remove credential-shaped substrings and registered secrets from text that may be shown or logged. */
 export function redactSecrets(text: string): string {
-  let output = text;
-  for (const [pattern, replacement] of SECRET_PATTERNS)
-    output = output.replace(pattern, replacement);
-  return output;
+  return redactText(text, {
+    placeholder: "[redacted]",
+    preserveAuthScheme: true,
+    urlPlaceholder: "[redacted]",
+    redactUrls: true,
+    includeRegisteredSecrets: true,
+  });
 }
 
 export function abortError(message = "The request was cancelled."): AcpHarnessError {

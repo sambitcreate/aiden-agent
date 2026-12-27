@@ -1,5 +1,3 @@
-/* global process, URL */
-
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";

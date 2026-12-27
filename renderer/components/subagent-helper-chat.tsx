@@ -1,6 +1,5 @@
 import * as React from "react";
 import {
-  ArrowDownToLine,
   ArrowLeft,
   ArrowUpRight,
   GitBranch,
@@ -8,7 +7,6 @@ import {
   MoreHorizontal,
   RotateCcw,
   Send,
-  Square,
   Trash2,
   X,
 } from "lucide-react";
@@ -22,11 +20,7 @@ import {
 import { prefersReducedMotion } from "../lib/appearance-runtime";
 import { pauseWhenUnseen } from "../lib/offscreen-pause";
 import type { MainChatWaitingKind } from "../lib/subagent-helper-chat-store";
-import {
-  subagentDetailGrowthAction,
-  subagentDetailIsAwayFromLatest,
-  subagentModelDisplay,
-} from "../lib/subagent-panel-state";
+import { subagentModelDisplay } from "../lib/subagent-panel-state";
 import {
   SUBAGENT_HELPER_TONE_DOT,
   subagentHelperBlocks,
@@ -76,6 +70,13 @@ import { CopyButton } from "./copy-button";
 import { SafeMessageBubble } from "./message-bubble";
 import { formatSubagentElapsed } from "./subagent-detail";
 import { subagentActivityMark, subagentStateLabel } from "./subagent-chips";
+import {
+  SubagentControlErrorCallout,
+  SubagentHelperRefreshErrorCallout,
+  SubagentJumpToLatestButton,
+  SubagentStopButton,
+  useSubagentAutoScroll,
+} from "./subagent-pane-controls";
 import { WebExtractRecap } from "./web-extract-recap";
 import { Button, Callout, Text } from "./ui";
 import { Tooltip } from "./ui-primitives";
@@ -479,12 +480,7 @@ export function SubagentHelperChat({
 }: SubagentHelperChatProps) {
   const headingId = React.useId();
   const detailsId = React.useId();
-  const scrollRef = React.useRef<HTMLDivElement | null>(null);
   const detailsRef = React.useRef<HTMLElement | null>(null);
-  const userNavigatedRef = React.useRef(false);
-  const followGrowthRef = React.useRef(false);
-  const previousRef = React.useRef<{ runId: string; revision: number } | null>(null);
-  const [awayFromLatest, setAwayFromLatest] = React.useState(false);
   const [detailsOpen, setDetailsOpen] = React.useState(false);
   const [steerText, setSteerText] = React.useState("");
   const [steerBusy, setSteerBusy] = React.useState(false);
@@ -524,6 +520,12 @@ export function SubagentHelperChat({
   const working =
     !approval && (run.state === "running" || run.state === "queued" || run.state === "starting");
   const growthRevision = transcript.revision * 1_000_000 + run.revision;
+  const { scrollRef, awayFromLatest, updateScrollPosition, markUserNavigation, jumpToLatest } =
+    useSubagentAutoScroll({
+      runId: run.runId,
+      revision: growthRevision,
+      resetPosition: "bottom",
+    });
 
   React.useEffect(() => {
     setSteerText("");
@@ -536,15 +538,6 @@ export function SubagentHelperChat({
     setDiffData(null);
     setDiffError(null);
   }, [run.runId]);
-
-  const invokeStop = async () => {
-    if (stopPending || !onStop) return;
-    try {
-      await onStop(run);
-    } catch {
-      // The owner keeps and shows stop failures through stopError.
-    }
-  };
 
   const invokeSteer = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -630,78 +623,6 @@ export function SubagentHelperChat({
     } finally {
       setDiffLoading(false);
     }
-  };
-
-  const updateScrollPosition = React.useCallback(() => {
-    const element = scrollRef.current;
-    if (!element) return;
-    const away = subagentDetailIsAwayFromLatest(
-      element.scrollHeight,
-      element.clientHeight,
-      element.scrollTop,
-    );
-    if (!away && userNavigatedRef.current) {
-      userNavigatedRef.current = false;
-      followGrowthRef.current = true;
-    }
-    setAwayFromLatest(userNavigatedRef.current && away);
-  }, []);
-
-  React.useLayoutEffect(() => {
-    const element = scrollRef.current;
-    if (!element || typeof window === "undefined") return;
-    const next = { runId: run.runId, revision: growthRevision };
-    const action = subagentDetailGrowthAction(previousRef.current, next, userNavigatedRef.current);
-    const first = previousRef.current === null;
-    previousRef.current = next;
-    if (action === "reset" || first) {
-      // A helper opens at its latest message, like the main chat.
-      userNavigatedRef.current = false;
-      followGrowthRef.current = true;
-      element.scrollTop = element.scrollHeight;
-      setAwayFromLatest(false);
-    } else if (action === "follow") {
-      followGrowthRef.current = true;
-      element.scrollTop = element.scrollHeight;
-      setAwayFromLatest(false);
-    } else {
-      updateScrollPosition();
-    }
-    const frame = window.requestAnimationFrame(updateScrollPosition);
-    return () => window.cancelAnimationFrame(frame);
-  }, [growthRevision, run.runId, updateScrollPosition]);
-
-  React.useEffect(() => {
-    const element = scrollRef.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (followGrowthRef.current && !userNavigatedRef.current) {
-        element.scrollTop = element.scrollHeight;
-        setAwayFromLatest(false);
-        return;
-      }
-      updateScrollPosition();
-    });
-    observer.observe(element);
-    if (element.firstElementChild) observer.observe(element.firstElementChild);
-    return () => observer.disconnect();
-  }, [updateScrollPosition]);
-
-  const markUserNavigation = () => {
-    userNavigatedRef.current = true;
-    followGrowthRef.current = false;
-  };
-
-  const jumpToLatest = () => {
-    const element = scrollRef.current;
-    if (!element) return;
-    element.scrollTo({
-      top: element.scrollHeight,
-      behavior: prefersReducedMotion() ? "auto" : "smooth",
-    });
-    userNavigatedRef.current = false;
-    followGrowthRef.current = true;
-    setAwayFromLatest(false);
   };
 
   // Opened details sit at the top of the conversation: bring them into view
@@ -882,21 +803,10 @@ export function SubagentHelperChat({
             ) : null}
 
             {refreshError ? (
-              <Callout role="note" data-subagent-helper-refresh-error="true">
-                <Text as="p" variant="small" color="secondary">
-                  Couldn't load the latest steps. What's shown may be out of date.
-                </Text>
-                {onRetryRefresh ? (
-                  <Button
-                    variant="muted"
-                    size="small"
-                    onClick={onRetryRefresh}
-                    className="mt-2 w-fit self-start motion-reduce:transition-none"
-                  >
-                    Try again
-                  </Button>
-                ) : null}
-              </Callout>
+              <SubagentHelperRefreshErrorCallout
+                message="Couldn't load the latest steps. What's shown may be out of date."
+                onRetryRefresh={onRetryRefresh}
+              />
             ) : null}
 
             {transcript.trimmed ? (
@@ -1156,11 +1066,9 @@ export function SubagentHelperChat({
             )}
 
             {stopError ? (
-              <Callout color="red" role="note" data-subagent-control-error="true">
-                <Text as="p" variant="small" color="secondary">
-                  Couldn't stop this helper. {stopError} Try again if it's still running.
-                </Text>
-              </Callout>
+              <SubagentControlErrorCallout
+                message={`Couldn't stop this helper. ${stopError} Try again if it's still running.`}
+              />
             ) : null}
 
             {actionError ? (
@@ -1173,18 +1081,7 @@ export function SubagentHelperChat({
           </div>
         </div>
 
-        {awayFromLatest ? (
-          <Button
-            variant="glass"
-            size="small"
-            className="absolute bottom-3 right-3 motion-reduce:transition-none"
-            onClick={jumpToLatest}
-            data-subagent-jump-latest="true"
-          >
-            <ArrowDownToLine aria-hidden="true" className="size-3.5" />
-            Jump to latest
-          </Button>
-        ) : null}
+        <SubagentJumpToLatestButton visible={awayFromLatest} onClick={jumpToLatest} />
       </div>
 
       {canSteer ? (
@@ -1269,19 +1166,14 @@ export function SubagentHelperChat({
               {actionBusy === "retry" ? "Starting…" : "Run again"}
             </Button>
           ) : null}
-          {canStop ? (
-            <Button
-              variant="muted"
-              size="small"
-              disabled={stopPending}
-              aria-label={stopPending ? `Stopping ${run.label}` : `${stopText} ${run.label}`}
-              aria-busy={stopPending ? true : undefined}
-              onClick={() => void invokeStop()}
-              className="shrink-0 motion-reduce:transition-none"
-            >
-              <Square aria-hidden="true" className="size-3" />
-              {stopPending ? "Stopping…" : stopText}
-            </Button>
+          {canStop && onStop ? (
+            <SubagentStopButton
+              run={run}
+              label={stopText}
+              onStop={onStop}
+              stopPending={stopPending}
+              className="shrink-0"
+            />
           ) : null}
           {!expanded && onExpand ? (
             <Button

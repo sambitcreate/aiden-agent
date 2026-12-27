@@ -195,3 +195,52 @@ test("the tool list keeps each server's read-only hint so Settings can group too
   });
   assert.notEqual(events[events.length - 1]!.toolsRevision, first);
 });
+
+test("hydrate populates last-known tool summaries without claiming connected state or overwriting live inventory", () => {
+  const registry = new McpLiveStatusRegistry();
+  const events: McpLiveStatus[] = [];
+  registry.subscribe((status) => events.push(status));
+
+  // Startup hydration before connect reports closed, never connected.
+  registry.hydrate("docs", {
+    toolCount: 2,
+    resources: true,
+    tools: [{ name: "search", title: "Search" }, { name: "read" }],
+  });
+  assert.equal(registry.get("docs")?.state, "closed");
+  assert.equal(registry.get("docs")?.toolCount, 2);
+  assert.equal(registry.get("docs")?.resources, true);
+  assert.deepEqual(registry.tools("docs"), [{ name: "search", title: "Search" }, { name: "read" }]);
+
+  // Connecting preserves the hydrated tool summary.
+  registry.connecting("docs");
+  assert.equal(registry.get("docs")?.state, "connecting");
+  assert.equal(registry.get("docs")?.toolCount, 2);
+
+  // Hydrating a server that is already connecting keeps connecting state.
+  registry.connecting("github");
+  registry.hydrate("github", {
+    toolCount: 1,
+    resources: false,
+    tools: [{ name: "list_prs" }],
+  });
+  assert.equal(registry.get("github")?.state, "connecting");
+  assert.equal(registry.get("github")?.toolCount, 1);
+  assert.deepEqual(registry.tools("github"), [{ name: "list_prs" }]);
+
+  // Hydrating an already-connected server is a no-op and never downgrades state or tools.
+  registry.inventory("docs", {
+    toolCount: 1,
+    resources: false,
+    tools: [{ name: "live_tool" }],
+  });
+  const countBefore = events.length;
+  registry.hydrate("docs", {
+    toolCount: 5,
+    resources: true,
+    tools: [{ name: "stale_tool" }],
+  });
+  assert.equal(events.length, countBefore);
+  assert.equal(registry.get("docs")?.state, "connected");
+  assert.deepEqual(registry.tools("docs"), [{ name: "live_tool" }]);
+});

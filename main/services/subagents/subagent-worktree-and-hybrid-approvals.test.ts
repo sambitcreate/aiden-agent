@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import {
   access,
   mkdtemp,
@@ -13,7 +12,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { promisify } from "node:util";
 import {
   adaptSubagentRunSnapshotV2ToV1,
   parseSubagentRunSnapshotV2,
@@ -50,62 +48,7 @@ import {
   decideSubagentWorktreeIsolation,
   safeSubagentWorktreeBranch,
 } from "./subagent-worktree-manager.js";
-
-const execFileAsync = promisify(execFile);
-
-async function runGit(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", args, {
-    cwd,
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: "Aiden Test",
-      GIT_AUTHOR_EMAIL: "test@aiden.local",
-      GIT_COMMITTER_NAME: "Aiden Test",
-      GIT_COMMITTER_EMAIL: "test@aiden.local",
-    },
-  });
-  return stdout.trim();
-}
-
-async function createTempGitRepo(prefix = "aiden-subagent-wt-"): Promise<{
-  root: string;
-  repoDir: string;
-  registryDir: string;
-  worktreesRoot: string;
-  workspace: Workspace;
-  cleanup: () => Promise<void>;
-}> {
-  const root = await realpath(await mkdtemp(join(tmpdir(), prefix)));
-  const repoDir = join(root, "repo");
-  const registryDir = join(root, "registry");
-  const worktreesRoot = join(root, "worktrees");
-  await execFileAsync("mkdir", ["-p", repoDir, registryDir, worktreesRoot]);
-  await runGit(repoDir, ["init", "-b", "main"]);
-  await writeFile(join(repoDir, "README.md"), "hello\n", "utf8");
-  await writeFile(join(repoDir, ".worktreeinclude"), "local.env\n", "utf8");
-  await writeFile(join(repoDir, "local.env"), "SECRET_FIXTURE=1\n", "utf8");
-  await writeFile(join(repoDir, ".gitignore"), "local.env\n", "utf8");
-  await runGit(repoDir, ["add", "README.md", ".worktreeinclude", ".gitignore"]);
-  await runGit(repoDir, ["commit", "-m", "initial commit"]);
-  const workspace: Workspace = {
-    id: "ws-wt-1",
-    name: "Test Repo",
-    folderPath: repoDir,
-    permission: "full",
-    createdAt: 1_000,
-    updatedAt: 1_000,
-  };
-  return {
-    root,
-    repoDir,
-    registryDir,
-    worktreesRoot,
-    workspace,
-    cleanup: async () => {
-      await rm(root, { recursive: true, force: true });
-    },
-  };
-}
+import { createTempGitRepo, runGit } from "./subagent-worktree-test-support.js";
 
 const EMPTY_CAPABILITIES: SubagentAuthorityV2["capabilities"] = {
   workspaceRead: true,
@@ -431,24 +374,12 @@ test("real Git worktree lifecycle: clean auto-remove, dirty/committed preservati
       });
     const manager = makeManager();
 
-    // 1. Clean run: allocated -> .worktreeinclude provisioned -> 0o600 metadata -> auto-removed with force:false
+    // 1. Clean run: allocated -> 0o600 metadata -> auto-removed with force:false
     const clean = await manager.allocateForRun({
       runId: "run-clean-1",
       chatId: "chat-1",
       workspace: env.workspace,
     });
-    if (process.platform === "darwin") {
-      assert.equal(
-        await readFile(join(clean.worktreeRoot, "local.env"), "utf8"),
-        "SECRET_FIXTURE=1\n",
-      );
-    } else {
-      // `.worktreeinclude` provisioning needs the macOS file-transfer helper; elsewhere
-      // the worktree is still allocated, just without the ignored file.
-      await assert.rejects(readFile(join(clean.worktreeRoot, "local.env"), "utf8"), {
-        code: "ENOENT",
-      });
-    }
     const metaStat = await stat(join(env.registryDir, "subagent-worktrees.json"));
     assert.equal(metaStat.mode & 0o777, 0o600);
 

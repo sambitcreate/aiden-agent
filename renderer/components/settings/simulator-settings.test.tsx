@@ -102,7 +102,9 @@ test("Simulator is a settings destination hidden without the devices capability"
       botComputers: true,
       hooks: true,
       mcpServer: true,
-    }).includes("Simulator"),
+    })
+      .join()
+      .includes("Simulator"),
     false,
   );
   assert.equal(
@@ -112,7 +114,9 @@ test("Simulator is a settings destination hidden without the devices capability"
       botComputers: true,
       hooks: true,
       mcpServer: true,
-    }).includes("Simulator"),
+    })
+      .join()
+      .includes("Simulator"),
     true,
   );
 });

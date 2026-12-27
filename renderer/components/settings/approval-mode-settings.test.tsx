@@ -1,22 +1,20 @@
 // Settings → Approvals and Workspace settings → Approvals, rendered (plan §3.1):
 // one mode, Auto only with a usable model, a one-time note for upgraded
-// installs, the legacy routines switch only for someone who had it on, Bot
-// messaging for every Bot under Advanced, and a workspace that follows the
-// global mode until the person customizes it.
+// installs, the legacy routines switch only for someone who had it on, and a
+// workspace that follows the global mode until the person customizes it.
 
 import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { installBotTestIpc } from "../../main/bots/test-dom";
 import { createBotTestQueryClient } from "../../main/bots/test-providers";
 import type { AppSettings, Provider, Workspace } from "../../lib/types";
 import { TooltipProvider } from "../ui";
 import * as React from "react";
-import { ApprovalModeSettings, ApprovalsContentSettledContext } from "./approval-mode-settings";
-import { SettingsAnchorContext } from "./settings-page";
+import { ApprovalModeSettings } from "./approval-mode-settings";
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -50,14 +48,14 @@ function mount(
   providers: Provider[] = [MODEL],
   options: {
     failSave?: boolean;
-    anchor?: "bots";
     children?: React.ReactNode;
     platform?: AppCapabilities["platform"];
+    readSettings?: () => unknown;
   } = {},
 ) {
   let current: Partial<AppSettings> = { ...settings };
   const calls = installBotTestIpc({
-    "settings:get": () => current,
+    "settings:get": options.readSettings ?? (() => current),
     "settings:set": (patch: unknown) => {
       if (options.failSave) throw new Error("disk full");
       current = { ...current, ...(patch as Partial<AppSettings>) };
@@ -71,11 +69,7 @@ function mount(
     >
       <TooltipProvider>
         <QueryClientProvider client={createBotTestQueryClient()}>
-          <SettingsAnchorContext.Provider
-            value={options.anchor ? { section: options.anchor, request: 1 } : null}
-          >
-            <ApprovalModeSettings>{options.children}</ApprovalModeSettings>
-          </SettingsAnchorContext.Provider>
+          <ApprovalModeSettings>{options.children}</ApprovalModeSettings>
         </QueryClientProvider>
       </TooltipProvider>
     </AppCapabilitiesProvider>,
@@ -108,12 +102,13 @@ test("a fresh install with a usable model is on Auto, and choosing Ask saves it"
   await waitFor(() => assert.equal(checked(group), "Ask"));
 });
 
-test("the Approval model setting says the actions it reviews are sent to that model", async () => {
+test("the Approval model data-sharing note stays visible outside the closed Advanced fold", async () => {
   mount({ approvalModeOrigin: "fresh" });
   await modeGroup();
-  screen.getByText(
-    /Each action it reviews is sent to this model, with typed text, passwords and card details left out\./u,
+  const note = screen.getByText(
+    /In Auto, each action it reviews is sent to the approval model, with typed text, passwords and card details left out\./u,
   );
+  assert.equal(note.closest("details"), null);
 });
 
 test("with no usable model Auto is hidden and the mode reads Ask", async () => {
@@ -183,18 +178,10 @@ test("the routines switch appears only for someone who had it on, and only turns
   );
 });
 
-test("Bot messaging is one switch under Advanced: on unless turned off, and it saves botMessaging", async () => {
-  const { saves } = mount({ approvalMode: "ask" });
-  const toggle = await screen.findByRole("switch", { name: "Bot messaging" });
-  await waitFor(() => assert.equal(toggle.hasAttribute("disabled"), false));
-  assert.equal(toggle.getAttribute("aria-checked"), "true");
-  fireEvent.click(toggle);
-  await waitFor(() => assert.deepEqual(saves(), [{ botMessaging: false }]));
-  await waitFor(() => assert.equal(toggle.getAttribute("aria-checked"), "false"));
-  cleanup();
-  mount({ approvalMode: "ask", botMessaging: false });
-  const off = await screen.findByRole("switch", { name: "Bot messaging" });
-  await waitFor(() => assert.equal(off.getAttribute("aria-checked"), "false"));
+test("global Bot messaging is not repeated on the Approvals page", async () => {
+  mount({ approvalMode: "ask" });
+  await modeGroup();
+  assert.equal(screen.queryByRole("switch", { name: "Bot messaging" }), null);
 });
 
 test("Chats can start other chats is on by default under Advanced, saves childChats, and is absent where the desktop can't run it", async () => {
@@ -211,77 +198,8 @@ test("Chats can start other chats is on by default under Advanced, saves childCh
   await waitFor(() => assert.equal(off.getAttribute("aria-checked"), "false"));
   cleanup();
   mount({ approvalMode: "ask" }, [MODEL], { platform: "other" });
-  await screen.findByRole("switch", { name: "Bot messaging" });
+  await modeGroup();
   assert.equal(screen.queryByRole("switch", { name: "Chats can start other chats" }), null);
-});
-
-test("a failed Bot messaging save puts the switch back", async () => {
-  const { saves } = mount({ approvalMode: "ask" }, [MODEL], { failSave: true });
-  const toggle = await screen.findByRole("switch", { name: "Bot messaging" });
-  await waitFor(() => assert.equal(toggle.hasAttribute("disabled"), false));
-  fireEvent.click(toggle);
-  await waitFor(() => assert.deepEqual(saves(), [{ botMessaging: false }]));
-  await waitFor(() => assert.equal(toggle.hasAttribute("disabled"), false));
-  assert.equal(toggle.getAttribute("aria-checked"), "true");
-});
-
-test("opening Settings at Bot messaging scrolls its switch into view", async () => {
-  const scrolled: Element[] = [];
-  const original = HTMLElement.prototype.scrollIntoView;
-  HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
-    scrolled.push(this);
-  };
-  try {
-    mount({ approvalMode: "ask" }, [MODEL], { anchor: "bots" });
-    const toggle = await screen.findByRole("switch", { name: "Bot messaging" });
-    await waitFor(() => assert.equal(scrolled.length, 1));
-    assert.ok(scrolled[0]!.contains(toggle));
-    cleanup();
-    scrolled.length = 0;
-    mount({ approvalMode: "ask" });
-    await screen.findByRole("switch", { name: "Bot messaging" });
-    assert.equal(scrolled.length, 0);
-  } finally {
-    HTMLElement.prototype.scrollIntoView = original;
-  }
-});
-
-test("a jump to Bot messaging waits for the rules list above it to load before scrolling", async () => {
-  const scrolled: Element[] = [];
-  const original = HTMLElement.prototype.scrollIntoView;
-  HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
-    scrolled.push(this);
-  };
-  let finishLoading: () => void = () => undefined;
-  function SlowRules() {
-    const settled = React.useContext(ApprovalsContentSettledContext);
-    const [rows, setRows] = React.useState<string[] | null>(null);
-    finishLoading = () => setRows(["Always allow · web_fetch", "Blocked · send_email"]);
-    React.useEffect(() => {
-      if (rows) settled?.();
-    }, [rows, settled]);
-    return rows ? (
-      <ul>
-        {rows.map((row) => (
-          <li key={row}>{row}</li>
-        ))}
-      </ul>
-    ) : (
-      <p>Loading rules</p>
-    );
-  }
-  try {
-    mount({ approvalMode: "ask" }, [MODEL], { anchor: "bots", children: <SlowRules /> });
-    const toggle = await screen.findByRole("switch", { name: "Bot messaging" });
-    await waitFor(() => assert.equal(toggle.hasAttribute("disabled"), false));
-    assert.equal(scrolled.length, 0, "the row would move once the rules load");
-    React.act(() => finishLoading());
-    await screen.findByText("Blocked · send_email");
-    await waitFor(() => assert.equal(scrolled.length, 1));
-    assert.ok(scrolled[0]!.contains(toggle));
-  } finally {
-    HTMLElement.prototype.scrollIntoView = original;
-  }
 });
 
 function mountWorkspace(
@@ -316,15 +234,84 @@ const workspace = (fields: Partial<Workspace> = {}): Workspace => ({
   ...fields,
 });
 
-test("a workspace follows the global mode until customized", async () => {
-  mountWorkspace(workspace(), { approvalMode: "never" });
-  await screen.findByText(
+test("Advanced starts collapsed with a dynamic summary that follows changed settings", async () => {
+  mount({ approvalModeOrigin: "fresh" });
+  await modeGroup();
+  const summary = await screen.findByText("The chat's model · Chats can start other chats on");
+  const details = summary.closest("details") as HTMLDetailsElement;
+  assert.equal(details.open, false);
+
+  // Expanding Advanced reveals concise controls and InfoHint triggers.
+  fireEvent.click(summary);
+  assert.equal(details.open, true);
+  fireEvent.click(screen.getByRole("button", { name: "About approval model" }));
+  const hint = await screen.findByRole("tooltip");
+  assert.match(hint.textContent ?? "", /By default it uses the chat's or Bot's own model/u);
+  fireEvent.click(screen.getByRole("switch", { name: "Chats can start other chats" }));
+  await screen.findByText("The chat's model · Chats can start other chats off");
+});
+
+test("the collapsed Advanced summary shows loading or unavailable instead of asserting defaults", async () => {
+  mount({}, [MODEL], { readSettings: () => new Promise(() => {}) });
+  await modeGroup();
+  await screen.findByText("Loading…");
+  assert.equal(screen.queryByText(/Chats can start other chats on/u), null);
+  cleanup();
+  mount({}, [MODEL], {
+    readSettings: () => {
+      throw new Error("settings unreadable");
+    },
+  });
+  await screen.findByText("Settings unavailable");
+  assert.equal(screen.queryByText(/Chats can start other chats on/u), null);
+});
+
+test("Advanced opens automatically for the legacy routines switch", async () => {
+  mount({ approvalMode: "ask", botRoutinesGoAhead: true });
+  await modeGroup();
+  const legacySummary = await screen.findByText(
+    "The chat's model · Chats can start other chats on · Routines go ahead on",
+  );
+  const legacyDetails = legacySummary.closest("details") as HTMLDetailsElement;
+  await waitFor(() => assert.equal(legacyDetails.open, true));
+});
+
+test("a workspace follows the global mode until customized, with all mode descriptions shown inline", async () => {
+  const patches = mountWorkspace(workspace(), { approvalMode: "never" });
+  const group = await screen.findByRole("radiogroup", { name: "Approvals in this workspace" });
+  await waitFor(() => assert.equal(checked(group), "Use Settings (Never ask)"));
+  assert.deepEqual(
+    within(group)
+      .getAllByRole("radio")
+      .map((radio) => radio.getAttribute("aria-label")),
+    ["Use Settings (Never ask)", "Auto", "Ask", "Never ask"],
+  );
+  within(group).getByText(
     /^Follows Settings → Approvals\. Runs commands on your Mac, changes files/u,
   );
-  assert.match(
-    screen.getByRole("combobox", { name: "Approvals in this workspace" }).textContent ?? "",
-    /Use Settings \(Never ask\)/u,
-  );
+  within(group).getByText("A model approves routine actions and asks you about the rest.");
+  within(group).getByText("Asks before sending, spending or changing anything.");
+
+  fireEvent.click(within(group).getByRole("radio", { name: "Ask" }));
+  assert.deepEqual(patches, [{ approvalMode: "ask" }]);
+});
+
+test("a workspace's Use Settings radio writes approvalMode: null", async () => {
+  const patches = mountWorkspace(workspace({ approvalMode: "ask" }), { approvalMode: "never" });
+  const group = await screen.findByRole("radiogroup", { name: "Approvals in this workspace" });
+  await waitFor(() => assert.equal(checked(group), "Ask"));
+  fireEvent.click(within(group).getByRole("radio", { name: "Use Settings (Never ask)" }));
+  assert.deepEqual(patches, [{ approvalMode: null }]);
+});
+
+test("arrow keys on a workspace approval radio change the mode once", async () => {
+  const patches = mountWorkspace(workspace(), { approvalMode: "ask" });
+  const group = await screen.findByRole("radiogroup", { name: "Approvals in this workspace" });
+  await waitFor(() => assert.equal(checked(group), "Use Settings (Ask)"));
+  const global = within(group).getByRole("radio", { name: "Use Settings (Ask)" });
+  act(() => global.focus());
+  fireEvent.keyDown(global, { key: "ArrowDown" });
+  await waitFor(() => assert.deepEqual(patches, [{ approvalMode: "auto" }]));
 });
 
 test("on Linux a workspace on Never ask names the computer it runs commands on", async () => {
@@ -336,12 +323,8 @@ test("on Linux a workspace on Never ask names the computer it runs commands on",
 
 test("a Full workspace reads as Never ask with commands and file changes allowed, each removable", async () => {
   const patches = mountWorkspace(workspace({ permission: "full" }), { approvalMode: "ask" });
-  await waitFor(() =>
-    assert.match(
-      screen.getByRole("combobox", { name: "Approvals in this workspace" }).textContent ?? "",
-      /^Never ask$/u,
-    ),
-  );
+  const group = await screen.findByRole("radiogroup", { name: "Approvals in this workspace" });
+  await waitFor(() => assert.equal(checked(group), "Never ask"));
   screen.getByText("Run commands");
   screen.getByText("Change files");
   fireEvent.click(screen.getByRole("button", { name: "Remove: Change files" }));

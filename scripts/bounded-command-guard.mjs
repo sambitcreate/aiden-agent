@@ -1,5 +1,3 @@
-/* global process, setTimeout */
-
 import { spawn } from "node:child_process";
 
 const specification = JSON.parse(process.argv[2] ?? "null");

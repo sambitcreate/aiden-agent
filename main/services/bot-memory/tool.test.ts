@@ -17,6 +17,7 @@ import {
 } from "../bot-runtime/test-support/harness.js";
 import { createFauxModels, type FauxModels } from "../bot-runtime/test-support/faux.js";
 import { createBotMemoryService } from "./service.js";
+import { renderBotMemorySection } from "./prompt.js";
 import { createBotMemoryStore } from "./store.js";
 import { botRecallToolEntry } from "./recall.js";
 import {
@@ -406,4 +407,25 @@ test("a Bot without routines may keep a note that it can't schedule", async () =
   );
   assert.equal(result.isError, undefined);
   assert.match(readFileSync(memoryFile, "utf8"), /cannot self-schedule/u);
+});
+
+test("renderBotMemorySection filters stale cannot-schedule entries once scheduling is enabled", async () => {
+  const { memory, memoryFile } = memoryFor();
+  writeFileSync(
+    memoryFile,
+    ["I cannot self-schedule.", "User prefers concise morning roundups."].join("\n§\n"),
+  );
+  const snapshot = await memory.snapshot(BOT);
+  const withScheduling = renderBotMemorySection(snapshot, {
+    memoryOffered: true,
+    canSchedule: true,
+  });
+  assert.doesNotMatch(withScheduling, /cannot self-schedule/u);
+  assert.match(withScheduling, /concise morning roundups/u);
+
+  const withoutScheduling = renderBotMemorySection(snapshot, {
+    memoryOffered: true,
+    canSchedule: false,
+  });
+  assert.match(withoutScheduling, /cannot self-schedule/u);
 });

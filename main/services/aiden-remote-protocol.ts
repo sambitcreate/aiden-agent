@@ -2,6 +2,11 @@ import { parseChatInputSource } from "../../renderer/shared/chat-input-source.js
 import { sanitizeSubagentSnapshotText } from "../../renderer/shared/subagent-safe-text.js";
 import { normalizeSubagentModelText } from "./subagents/model-text.js";
 import { hasExactKeys, isRecord } from "../shared/guards.js";
+import {
+  AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS,
+  normalizePrivateWireKey,
+  REMOTE_PRIVATE_BOT_WIRE_KEYS,
+} from "../shared/private-wire-keys.js";
 import { BOT_STARTER_INSTRUCTIONS } from "../../renderer/shared/bot-presets.js";
 import {
   parseAidenRemoteLiveVoiceEvent,
@@ -29,6 +34,7 @@ import {
   type BotAccessChoice,
 } from "../../renderer/shared/bot-access-requests.js";
 import { parseAppControlPanels } from "../../renderer/shared/app-controls.js";
+import { parseAppProposalRefs } from "../../renderer/shared/app-proposals.js";
 import { parseBotPeerId } from "../../renderer/shared/bot-peers.js";
 import {
   parseAidenRemoteApprovalSchedule,
@@ -166,7 +172,6 @@ export const AIDEN_REMOTE_PROTOCOL_VERSION = 1 as const;
  * with the page line it came from; older clients ignore it.
  */
 export const AIDEN_REMOTE_BOT_HANDOFFS_CONTRACT_REVISION = 37 as const;
-export const AIDEN_REMOTE_WEB_EXTRACT_CONTRACT_REVISION = 38 as const;
 /**
  * Contract revision 39: rich scheduled-task approval cards (`schedule:cards`).
  * A device holding `schedule:cards` and `schedule:read` receives an optional,
@@ -176,25 +181,18 @@ export const AIDEN_REMOTE_WEB_EXTRACT_CONTRACT_REVISION = 38 as const;
  * without it keep the summary-only card.
  */
 export const AIDEN_REMOTE_SCHEDULE_CARDS_CONTRACT_REVISION = 39 as const;
-/**
- * Contract revision 40 (provisional; re-claim the next revision after `main`'s
- * at merge by changing only `AIDEN_REMOTE_BOT_HANDOFF_NOTE_CONTRACT_REVISION`):
- * a device that also negotiates `bot:handoff-notes` is told when a hand-off
- * card takes no note (one a password-or-code rule opened): the card carries
- * `takesNote: false`, so the device hides its note box instead of learning
- * from a `400` that the note was refused. Revision 37 shipped in v0.61.0,
- * whose closed hand-off decoder rejects the key, so only holders get it.
- */
-export const AIDEN_REMOTE_BOT_HANDOFF_NOTE_CONTRACT_REVISION = 40 as const;
-/**
- * Contract revision 41 (provisional; re-claim the next revision after `main`'s
- * at merge by changing only `AIDEN_REMOTE_CHAT_CONTEXT_PRESSURE_CONTRACT_REVISION`):
- * `GET /chats/{chatId}/context` (`chat-context-pressure-v1`, announced to
- * paired desktops only) returns the next-request context projection the
- * host's own composer meter shows, reduced to an allowlist of counts. It
+/*
+ * Contract revision 40: a device that also negotiates `bot:handoff-notes` is
+ * told when a hand-off card takes no note (one a password-or-code rule opened):
+ * the card carries `takesNote: false`, so the device hides its note box instead
+ * of learning from a `400` that the note was refused. Revision 37 shipped in
+ * v0.61.0, whose closed hand-off decoder rejects the key, so only holders get it.
+ *
+ * Contract revision 41: `GET /chats/{chatId}/context` (`chat-context-pressure-v1`,
+ * announced to paired desktops only) returns the next-request context projection
+ * the host's own composer meter shows, reduced to an allowlist of counts. It
  * carries no breakdown, prompt cache, tool or server names, paths or text.
  */
-export const AIDEN_REMOTE_CHAT_CONTEXT_PRESSURE_CONTRACT_REVISION = 41 as const;
 /**
  * Contract revision 42 (provisional; re-claim the next revision after `main`'s
  * at merge by changing only `AIDEN_REMOTE_BOT_ISSUES_CONTRACT_REVISION`): Bot
@@ -206,27 +204,19 @@ export const AIDEN_REMOTE_CHAT_CONTEXT_PRESSURE_CONTRACT_REVISION = 41 as const;
  * `kind: "issue"` items, only for holders.
  */
 export const AIDEN_REMOTE_BOT_ISSUES_CONTRACT_REVISION = 42 as const;
-/**
- * Contract revision 43 (provisional; re-claim the next revision after
- * `main`'s at merge by changing only
- * `AIDEN_REMOTE_BOT_HANDOFF_ON_MAC_CONTRACT_REVISION`): a step a Bot hands
- * back that is on its own browser or computer never carries `open` for any
- * device (the page is the Bot's, not the person's), and a device that also
- * negotiates `bot:handoff-on-mac` is told so with `onMac: true`, so it offers
- * "Finish on your Mac" (the open-on-Mac route) instead. Earlier hand-off
- * decoders are closed, so only holders get the key.
+/*
+ * Contract revision 43: a step a Bot hands back that is on its own browser or
+ * computer never carries `open` for any device (the page is the Bot's, not the
+ * person's), and a device that also negotiates `bot:handoff-on-mac` is told so
+ * with `onMac: true`, so it offers "Finish on your Mac" (the open-on-Mac route)
+ * instead. Earlier hand-off decoders are closed, so only holders get the key.
+ *
+ * Contract revision 44: an assistant message's image attachment may carry
+ * `toolCallId`, the timeline tool step that produced it (`display_image`,
+ * `share_image` or `generate_image`), so a phone draws the image at that step
+ * as the desktop does instead of after the reply. Older clients ignore the key;
+ * an image without it trails the reply.
  */
-export const AIDEN_REMOTE_BOT_HANDOFF_ON_MAC_CONTRACT_REVISION = 43 as const;
-/**
- * Contract revision 44 (provisional; re-claim the next revision after
- * `main`'s at merge by changing only
- * `AIDEN_REMOTE_IMAGE_PLACEMENT_CONTRACT_REVISION`): an assistant message's
- * image attachment may carry `toolCallId`, the timeline tool step that
- * produced it (`display_image`, `share_image` or `generate_image`), so a phone
- * draws the image at that step as the desktop does instead of after the
- * reply. Older clients ignore the key; an image without it trails the reply.
- */
-export const AIDEN_REMOTE_IMAGE_PLACEMENT_CONTRACT_REVISION = 44 as const;
 /**
  * Contract revision 45 (provisional; re-claim the next revision after `main`'s
  * at merge by changing only `AIDEN_REMOTE_BOT_IMAGES_CONTRACT_REVISION`):
@@ -257,14 +247,11 @@ export const AIDEN_REMOTE_BROWSER_RECORDINGS_CONTRACT_REVISION = 46 as const;
  * older phones show that line and need nothing new.
  */
 export const AIDEN_REMOTE_SPENDING_LIMITS_CONTRACT_REVISION = 47 as const;
-/**
- * Contract revision 48 (provisional; re-claim the next revision after `main`'s
- * at merge by changing only `AIDEN_REMOTE_WORKSPACE_CLONE_CONTRACT_REVISION`):
- * paired desktops can clone a repository into a selected approved folder with
- * optional bounded environment files. `workspace-clone-v1` is never
- * advertised to phones.
+/*
+ * Contract revision 48: paired desktops can clone a repository into a selected
+ * approved folder with optional bounded environment files. `workspace-clone-v1`
+ * is never advertised to phones.
  */
-export const AIDEN_REMOTE_WORKSPACE_CLONE_CONTRACT_REVISION = 48 as const;
 /**
  * Contract revision 49 (provisional; re-claim the next revision after `main`'s
  * at merge by changing only `AIDEN_REMOTE_BACKGROUND_JOBS_CONTRACT_REVISION`):
@@ -312,32 +299,25 @@ export function encodeAidenRemoteAttachmentName(name: string): string {
     (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
   );
 }
-/**
- * Contract revision 51 (provisional; re-claim the next revision after `main`'s
- * at merge by changing only `AIDEN_REMOTE_NO_WORKSPACE_CONTRACT_REVISION`):
- * chats without a workspace on phones. A workspace may carry `noWorkspace:
- * true`: a hidden folder Aiden made for one such chat. Phones list those chats
- * under one Chats group and start new ones in its home (the `default` record,
- * else the oldest). `POST /chats` with `noWorkspace: true` aimed at a hidden
- * workspace that already holds another chat saves the chat in a fresh one;
- * without the flag, and for moves, the named workspace is kept. Older phones
- * see each hidden workspace as a workspace named "No workspace", as before.
- */
-export const AIDEN_REMOTE_NO_WORKSPACE_CONTRACT_REVISION = 51 as const;
-
-/**
- * Contract revision 53 (provisional; re-claim the next revision after `main`'s
- * at merge by changing only `AIDEN_REMOTE_INBOX_SIGNALS_CONTRACT_REVISION`):
- * Inbox signals (`inbox-signals-v1`). Chat Summary rows may carry
- * `attentionSince` and `runStartedAt` (a live run's prompt and start times),
- * `lastAssistantAt`, and the chat's triage (`triageRevision`, `pinnedAt`,
+/*
+ * Contract revision 51: chats without a workspace on phones. A workspace may
+ * carry `noWorkspace: true`: a hidden folder Aiden made for one such chat.
+ * Phones list those chats under one Chats group and start new ones in its home
+ * (the `default` record, else the oldest). `POST /chats` with `noWorkspace: true`
+ * aimed at a hidden workspace that already holds another chat saves the chat in
+ * a fresh one; without the flag, and for moves, the named workspace is kept.
+ * Older phones see each hidden workspace as a workspace named "No workspace", as
+ * before.
+ *
+ * Contract revision 52: Inbox signals (`inbox-signals-v1`). Chat Summary rows
+ * may carry `attentionSince` and `runStartedAt` (a live run's prompt and start
+ * times), `lastAssistantAt`, and the chat's triage (`triageRevision`, `pinnedAt`,
  * `doneAt`, `snoozedUntil`), all RFC 3339 and present only when known. A host
  * feed `run.state` may carry `attentionSummary` (at most 200 characters) for
  * devices holding `runs:observe` while the run waits, and host feed Bot rows
  * may carry `needsYou: true`, `failed: true` and `lastReplyAt`. Every field is
  * optional; older clients ignore them.
  */
-export const AIDEN_REMOTE_INBOX_SIGNALS_CONTRACT_REVISION = 52 as const;
 /**
  * Contract revision 53 (provisional; re-claim the next revision after `main`'s
  * at merge by changing only `AIDEN_REMOTE_NEW_WORKTREE_CONTRACT_REVISION`):
@@ -451,7 +431,7 @@ export const AIDEN_REMOTE_BOT_SESSION_PAGES_CONTRACT_REVISION = 67 as const;
  * Android's Bot decoder refuses unknown keys.
  */
 export const AIDEN_REMOTE_BOT_NEEDS_YOU_CONTRACT_REVISION = 68 as const;
-/**
+/*
  * Contract revision 69 (claimed at merge on 2026-11-25, after `bot:needs-you`
  * took 68):
  * plain-words command approvals (`approval:plain-words`, an opt-in that
@@ -463,7 +443,6 @@ export const AIDEN_REMOTE_BOT_NEEDS_YOU_CONTRACT_REVISION = 68 as const;
  * buttons and `canAllow` are unchanged, and closed revision-69 decoders never
  * see the two keys.
  */
-export const AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CONTRACT_REVISION = 69 as const;
 /**
  * Contract revision 70 (claimed when written as 66, then 68 and 69; re-claimed
  * as 70 at merge because `main`'s `approval:plain-words` took 69; recheck
@@ -623,7 +602,32 @@ export const AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CONTRACT_REVISION = 73 as const;
  * an optional `Last-Event-ID: <epoch>:<seq>` header for ring-journal resume.
  */
 export const AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION = 74 as const;
-export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION;
+/**
+ * Contract revision 75: host-owned 1-click App Proposals on paired mobile clients
+ * (`GET`/`POST /chats/{chatId}/proposals/{proposalId}` and optional `appProposals` refs
+ * on assistant messages). Negotiated via phone-only opt-in `app-proposals:read` so rev 32–74
+ * clients holding `app-controls:read` still receive each proposal's plain-text `fallback`
+ * instead of silently dropping structured proposal cards.
+ */
+export const AIDEN_REMOTE_APP_PROPOSALS_CONTRACT_REVISION = 75 as const;
+/**
+ * Contract revision 76: mobile push notifications and Live Activity push
+ * updates (`push:alerts`, phone-only opt-in capability). Adds device push
+ * registration (`PUT`/`DELETE /device/push`), test send (`POST /device/push/test`),
+ * and Live Activity push token routes (`PUT`/`DELETE /device/push/live-activities/{runId}`).
+ */
+export const AIDEN_REMOTE_PUSH_CONTRACT_REVISION = 76 as const;
+/**
+ * The current wire contract revision and single source of truth for this
+ * build. Per-revision constants are exported only while production code,
+ * fixtures, or clients read them; revisions whose named constants were removed
+ * as unread remain final wire revisions documented in the comment blocks above
+ * and in `docs/aiden-remote-api-v1.md`: 38 (web page extract recap), 40
+ * (hand-off notes), 41 (composer context pressure), 43 (hand-off on Mac), 44
+ * (image placement), 48 (workspace clone), 51 (no-workspace chats), 52 (inbox
+ * signals), and 69 (plain-words command approvals).
+ */
+export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_PUSH_CONTRACT_REVISION;
 export const AIDEN_REMOTE_BASE_PATH = "/api/aiden/v1" as const;
 export const AIDEN_REMOTE_MAX_SSE_FRAME_BYTES = 1_048_576;
 export const AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES = 1_048_576;
@@ -1105,6 +1109,19 @@ export const AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES = ["inbox:events"] as const;
 export const AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES = ["runs:prompt-snapshot"] as const;
 
 /**
+ * Revision 75: phone-only opt-in for host-owned 1-click App Proposals (`app-proposals:read`).
+ * Separate from `app-controls:read` so rev 32–74 clients holding `app-controls:read` continue
+ * receiving plain-text `fallback` lines instead of silently dropping `appProposals`.
+ */
+export const AIDEN_REMOTE_APP_PROPOSALS_CAPABILITIES = ["app-proposals:read"] as const;
+/**
+ * Revision 76: phone-only opt-in for encrypted mobile push alerts and iOS Live
+ * Activity push updates (`PUT`/`DELETE /device/push`, `POST /device/push/test`,
+ * `PUT`/`DELETE /device/push/live-activities/{runId}`). Never granted to desktops.
+ */
+export const AIDEN_REMOTE_PUSH_ALERTS_CAPABILITIES = ["push:alerts"] as const;
+
+/**
  * Every opt-in a paired device may persist. Each changes what a device is
  * shown; `chat:jobs` also opens its two routes, which still need the chat
  * grant (`chat:read`, `chat:write`); `attachments:raw` opens a second body
@@ -1139,6 +1156,8 @@ export const AIDEN_REMOTE_OPT_IN_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES,
   ...AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES,
   ...AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES,
+  ...AIDEN_REMOTE_APP_PROPOSALS_CAPABILITIES,
+  ...AIDEN_REMOTE_PUSH_ALERTS_CAPABILITIES,
 ] as const;
 
 /** Vocabulary a paired device may add after pairing through `POST /device/capabilities`. */
@@ -1189,9 +1208,26 @@ export const AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES,
   ...AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES,
   ...AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES,
+  ...AIDEN_REMOTE_APP_PROPOSALS_CAPABILITIES,
+  ...AIDEN_REMOTE_PUSH_ALERTS_CAPABILITIES,
 ] as const;
 
 export type AidenRemoteNegotiableCapability = (typeof AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES)[number];
+
+/**
+ * Canonical phone/tablet negotiable vocabulary: the desktop negotiable list
+ * without desktop-only grants and `agents:workflow-resume-v1`, which shipped
+ * phones do not request yet. Mirrored in `contract.json` as
+ * `phoneNegotiableCapabilities`; iOS and Android membership tests pin against
+ * the shared fixture.
+ */
+export const AIDEN_REMOTE_PHONE_NEGOTIABLE_CAPABILITIES =
+  AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES.filter(
+    (capability) =>
+      capability !== "simulators:control" &&
+      capability !== "host:events" &&
+      capability !== "agents:workflow-resume-v1",
+  );
 
 /**
  * Every capability a paired device may hold (`bot:read`/`bot:write` are base
@@ -1484,6 +1520,7 @@ export const AIDEN_REMOTE_ERROR_CODES = [
   "bot_paused",
   "handoff_expired",
   "access_request_expired",
+  "push_not_enabled",
   "plan_expired",
 ] as const;
 
@@ -3081,6 +3118,8 @@ export interface AidenRemoteContractFixture {
   agentWorkflowResume?: AidenRemoteAgentWorkflowResumeFixture;
   /** Revision 74 (`inbox:events`, `runs:prompt-snapshot`): phone invalidation hints and direct prompt snapshots. */
   seamlessSync?: AidenRemoteSeamlessSyncFixture;
+  /** Revision 75: host-owned 1-click App Proposal card refs, views, and digest-pinned decisions. */
+  appProposals?: Record<string, unknown>;
   taskProgress: AidenRemoteChatTaskProgress;
   agentRoster: AidenRemoteChatAgentRoster;
   agentInterrupt: AidenRemoteChatAgentInterruptFixture;
@@ -3241,98 +3280,7 @@ export interface AidenRemoteHostFeedFixtureEvent {
   payload: Record<string, unknown>;
 }
 
-export const AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS = new Set([
-  "authorization",
-  "credentialDigest",
-  "providerFingerprint",
-  "mcpServerBindings",
-  "folderPath",
-  "repositoryPath",
-  "worktreePath",
-  "worktreeGitDir",
-  "ownershipToken",
-  "worktreeDevice",
-  "worktreeInode",
-  "createdFromHead",
-  "canonicalPath",
-  "absolutePath",
-  "scriptPath",
-  "managedHomePath",
-  "managedWorkspacePath",
-  "workspacePath",
-  "botHomePath",
-  "systemPrompt",
-  "skillContent",
-  "skillContents",
-  "skillPath",
-  "skillPaths",
-  "providerCredential",
-  "mcpCredential",
-  "connectionCredential",
-  "authorizationHeader",
-  "providerHeaders",
-  "mcpHeaders",
-  "connectionHeaders",
-  "providerApiKey",
-  "mcpApiKey",
-  "connectionApiKey",
-  "credentialMaterial",
-  "assetFilename",
-  "avatarAssetFilename",
-  "temporaryAssetURL",
-  "temporaryURL",
-  "environment",
-  "stdout",
-  "stderr",
-  "modelResponseAliases",
-  "modelScope",
-  "watchdogGuidance",
-  "watchdogFindings",
-  "watchdogDigest",
-  "watchdogPrompt",
-  "watchdogReason",
-  "skipReason",
-  "stageHandoff",
-  "handoffText",
-  "workflowHandoff",
-  "replaySummary",
-  "replayStructuredOutputJson",
-  "definitionDigest",
-  "worktreeHeadSha",
-  "activeClaim",
-  "sanitizedPayloadJson",
-  "reusableAuthority",
-]);
-
-const AIDEN_REMOTE_PRIVATE_BOT_WIRE_KEYS = new Set([
-  "credential",
-  "credentials",
-  "secret",
-  "secrets",
-  "apikey",
-  "token",
-  "accesstoken",
-  "refreshtoken",
-  "header",
-  "headers",
-  "endpoint",
-  "path",
-  "prompt",
-  "instructions",
-  "openinggreeting",
-  "argument",
-  "arguments",
-  "args",
-  "toolargument",
-  "toolarguments",
-  "toolargs",
-  "result",
-  "results",
-  "toolresult",
-  "toolresults",
-  "reasoning",
-  "reasoningcontent",
-]);
+export { AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS };
 
 const AIDEN_REMOTE_PRIVATE_CHILD_PROJECTION_BASES = [
   "children",
@@ -3471,22 +3419,12 @@ const AIDEN_REMOTE_PRIVATE_BOT_FIXTURE_ROOTS = new Set([
   "botIssues",
 ]);
 
-function normalizedPrivateWireKey(key: string): string {
-  return key.replace(/[-_.\s]/gu, "").toLocaleLowerCase("en-US");
-}
-
 function isPrivateBotWireKey(key: string): boolean {
-  const normalized = normalizedPrivateWireKey(key);
-  return (
-    AIDEN_REMOTE_PRIVATE_BOT_WIRE_KEYS.has(normalized) ||
-    [...AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS].some(
-      (forbidden) => normalizedPrivateWireKey(forbidden) === normalized,
-    )
-  );
+  return REMOTE_PRIVATE_BOT_WIRE_KEYS.has(normalizePrivateWireKey(key));
 }
 
 function isPrivateChildProjectionKey(key: string): boolean {
-  const normalized = normalizedPrivateWireKey(key);
+  const normalized = normalizePrivateWireKey(key);
   // A subagent run is never a public mobile resource. Reject all of its
   // obvious flattened variants without turning generic "agent" substrings
   // into a privacy signal.
@@ -3598,7 +3536,7 @@ const AIDEN_REMOTE_PRIVATE_CHAT_SUMMARY_KEYS = new Set([
 function assertNoPrivateSummaryProjectionFields(value: unknown, label: string): void {
   walkJsonEntries(value, (key, childPath) => {
     if (
-      AIDEN_REMOTE_PRIVATE_CHAT_SUMMARY_KEYS.has(normalizedPrivateWireKey(key)) ||
+      AIDEN_REMOTE_PRIVATE_CHAT_SUMMARY_KEYS.has(normalizePrivateWireKey(key)) ||
       isPrivateBotWireKey(key) ||
       isPrivateChildProjectionKey(key)
     ) {
@@ -4754,6 +4692,9 @@ export function parseAidenRemoteChatProjection(
           }
         : {}),
       ...(hasOwn(entry, "appPanels") ? { appPanels: parseAppControlPanels(entry.appPanels) } : {}),
+      ...(hasOwn(entry, "appProposals")
+        ? { appProposals: parseAppProposalRefs(entry.appProposals) }
+        : {}),
       ...(hasOwn(entry, "htmlArtifacts")
         ? {
             htmlArtifacts: parseChatHtmlArtifactsProjection(
@@ -9043,7 +8984,7 @@ function parseScheduleCardsFixture(value: unknown): AidenRemoteScheduleCardsFixt
   parseAidenRemotePhoneStreamApproval(approval);
   const schedule = parseAidenRemoteApprovalSchedule(approval.schedule);
   parseRunEventSequence(value.phoneRunEvents, "Schedule cards phone run events", "phone");
-  const runApprovals = (value.phoneRunEvents as Array<Record<string, any>>).filter(
+  const runApprovals = (value.phoneRunEvents as Array<Record<string, unknown>>).filter(
     (event) => event.type === "approval_required",
   );
   if (
@@ -10560,6 +10501,16 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
       );
     }
     seamlessSync = parseAidenRemoteSeamlessSyncFixture(value.seamlessSync);
+  }
+  if (value.appProposals !== undefined) {
+    if (contractRevision < AIDEN_REMOTE_APP_PROPOSALS_CONTRACT_REVISION) {
+      throw new Error(
+        `App proposals fixtures require contract revision ${AIDEN_REMOTE_APP_PROPOSALS_CONTRACT_REVISION}.`,
+      );
+    }
+    if (!isRecord(value.appProposals)) {
+      throw new Error("App proposals fixture must be an object.");
+    }
   }
   let voiceInput: AidenRemoteVoiceInputFixture | undefined;
   if (value.voiceInput !== undefined) {
@@ -13195,11 +13146,6 @@ function parseRevision19Fixture(
   };
 }
 
-export interface AidenSseFrame {
-  id: string;
-  data: unknown;
-}
-
 /**
  * JSON.parse keeps only the last occurrence of a duplicate object key. Scan
  * the raw JSON first so that no duplicate can hide an SSE envelope field.
@@ -13224,59 +13170,6 @@ export function parseAidenRemoteJson(serialized: string, label = "JSON data"): u
   }
   assertNoForbiddenWireKeys(parsed, label);
   return parsed;
-}
-
-export function parseAidenSseFrames(input: string): AidenSseFrame[] {
-  return input
-    .split(/\r?\n\r?\n/)
-    .filter(Boolean)
-    .map((frame) => {
-      if (Buffer.byteLength(frame, "utf8") > AIDEN_REMOTE_MAX_SSE_FRAME_BYTES) {
-        throw new Error("Aiden SSE frame exceeds the byte limit.");
-      }
-      let id: string | undefined;
-      const data: string[] = [];
-      for (const line of frame.split(/\r?\n/)) {
-        if (line.startsWith("id:")) id = line.slice(3).trim();
-        if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
-      }
-      if (!id || data.length === 0) throw new Error("Malformed Aiden SSE frame.");
-      return { id, data: parseAidenRemoteJson(data.join("\n"), "SSE JSON data") };
-    });
-}
-
-export function reconcileAidenSseFrames(
-  frames: readonly AidenSseFrame[],
-  lastEventId: number,
-  expectedStreamId: string,
-): { events: AidenRemoteStreamEvent[]; reconcileRequired: boolean } {
-  if (expectedStreamId.length === 0 || expectedStreamId.length > 128) {
-    throw new Error("Aiden SSE expected streamId must be a bounded non-empty string.");
-  }
-  const events: AidenRemoteStreamEvent[] = [];
-  let expected = lastEventId + 1;
-  let terminalSeen = false;
-  for (const frame of frames) {
-    const event = parseAidenRemoteStreamEvent(frame.data);
-    const streamId =
-      event?.streamId ??
-      (isRecord(frame.data) && typeof frame.data.streamId === "string"
-        ? frame.data.streamId
-        : undefined);
-    if (streamId !== expectedStreamId) return { events, reconcileRequired: true };
-    const sequence = event?.sequence ?? (isRecord(frame.data) ? frame.data.sequence : undefined);
-    if (!Number.isSafeInteger(sequence) || frame.id !== String(sequence))
-      return { events, reconcileRequired: true };
-    if ((sequence as number) <= lastEventId) continue;
-    if (sequence !== expected) return { events, reconcileRequired: true };
-    if (terminalSeen) return { events, reconcileRequired: true };
-    if (event) {
-      events.push(event);
-      terminalSeen = event.terminal;
-    }
-    expected += 1;
-  }
-  return { events, reconcileRequired: false };
 }
 
 export type {
@@ -13809,4 +13702,107 @@ export function parseAidenRemoteSeamlessSyncFixture(
     inboxEvents,
     currentRunPrompt: { waiting, idle },
   };
+}
+
+export interface AidenRemotePushPreferences {
+  needsAnswer: boolean;
+  responseReady: boolean;
+  runFailed: boolean;
+  botNeedsMe: boolean;
+  scheduledTasks: boolean;
+  showMessageText: boolean;
+}
+
+export interface AidenRemotePushRegistration {
+  platform: "ios" | "android";
+  token: string;
+  apnsEnvironment?: "production" | "development";
+  previewKey: string;
+  preferences: AidenRemotePushPreferences;
+}
+
+export interface AidenRemoteLiveActivityToken {
+  token: string;
+}
+
+const PUSH_IOS_HEX_TOKEN = /^[0-9a-fA-F]{32,512}$/u;
+const PUSH_PREVIEW_KEY_BASE64 = /^[A-Za-z0-9+/]{43}=$/u;
+const PUSH_PREFERENCE_KEYS = [
+  "needsAnswer",
+  "responseReady",
+  "runFailed",
+  "botNeedsMe",
+  "scheduledTasks",
+  "showMessageText",
+] as const;
+
+export function parseAidenRemotePushRegistration(value: unknown): AidenRemotePushRegistration {
+  const record = isRecord(value) ? value : null;
+  if (!record) throw new Error("Push registration must be a JSON object.");
+  const platform = record.platform;
+  if (platform !== "ios" && platform !== "android") {
+    throw new Error("Push registration platform must be ios or android.");
+  }
+  const required =
+    platform === "ios"
+      ? (["platform", "token", "apnsEnvironment", "previewKey", "preferences"] as const)
+      : (["platform", "token", "previewKey", "preferences"] as const);
+  if (!hasExactKeys(record, required)) {
+    throw new Error("Push registration has missing or unexpected fields.");
+  }
+  const token = record.token;
+  if (typeof token !== "string" || token.length < 16 || token.length > 4096) {
+    throw new Error("Push token must be a string between 16 and 4096 characters.");
+  }
+  if (platform === "ios" && !PUSH_IOS_HEX_TOKEN.test(token)) {
+    throw new Error("iOS push token must be a hexadecimal string.");
+  }
+  let apnsEnvironment: "production" | "development" | undefined;
+  if (platform === "ios") {
+    if (record.apnsEnvironment !== "production" && record.apnsEnvironment !== "development") {
+      throw new Error("iOS push registration requires apnsEnvironment production or development.");
+    }
+    apnsEnvironment = record.apnsEnvironment;
+  }
+  const previewKey = record.previewKey;
+  if (typeof previewKey !== "string" || !PUSH_PREVIEW_KEY_BASE64.test(previewKey)) {
+    throw new Error("Push previewKey must be base64 encoding of 32 bytes.");
+  }
+  if (Buffer.from(previewKey, "base64").byteLength !== 32) {
+    throw new Error("Push previewKey must decode to exactly 32 bytes.");
+  }
+  const prefsRecord = isRecord(record.preferences) ? record.preferences : null;
+  if (!prefsRecord || !hasExactKeys(prefsRecord, PUSH_PREFERENCE_KEYS)) {
+    throw new Error("Push preferences must contain the exact boolean flags.");
+  }
+  for (const key of PUSH_PREFERENCE_KEYS) {
+    if (typeof prefsRecord[key] !== "boolean") {
+      throw new Error(`Push preference ${key} must be a boolean.`);
+    }
+  }
+  return {
+    platform,
+    token,
+    ...(apnsEnvironment !== undefined ? { apnsEnvironment } : {}),
+    previewKey,
+    preferences: {
+      needsAnswer: prefsRecord.needsAnswer as boolean,
+      responseReady: prefsRecord.responseReady as boolean,
+      runFailed: prefsRecord.runFailed as boolean,
+      botNeedsMe: prefsRecord.botNeedsMe as boolean,
+      scheduledTasks: prefsRecord.scheduledTasks as boolean,
+      showMessageText: prefsRecord.showMessageText as boolean,
+    },
+  };
+}
+
+export function parseAidenRemoteLiveActivityToken(value: unknown): AidenRemoteLiveActivityToken {
+  const record = isRecord(value) ? value : null;
+  if (!record || !hasExactKeys(record, ["token"])) {
+    throw new Error("Live Activity token payload must contain only token.");
+  }
+  if (typeof record.token !== "string" || !PUSH_IOS_HEX_TOKEN.test(record.token)) {
+    throw new Error("Live Activity token must be a hexadecimal string.");
+  }
+  return { token: record.token };
 }

@@ -43,13 +43,15 @@ export function parseVisualSnapshots(value: unknown): VisualSnapshotRefV1[] | un
  * only when this message draws the visual it pictures; a paired Mac's chat
  * carries nothing this desktop can draw, so there the snapshot is the visual.
  */
+const EMPTY_ATTACHMENTS: readonly never[] = [];
+
 export function attachmentsShownWithVisuals<T extends { id: string }>(message: {
   attachments?: readonly T[];
   visualSnapshots?: unknown;
   uiVisuals?: readonly { id: string }[];
   htmlArtifacts?: readonly { mediaId: string }[];
 }): readonly T[] {
-  const attachments = message.attachments ?? [];
+  const attachments = message.attachments ?? (EMPTY_ATTACHMENTS as readonly T[]);
   const refs = parseVisualSnapshots(message.visualSnapshots);
   if (!refs || attachments.length === 0) return attachments;
   const drawn = new Set([

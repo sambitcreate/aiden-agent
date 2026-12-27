@@ -9,23 +9,28 @@
 //   accept (an option it does not have, a question index out of range).
 
 import type { BotQuestions } from "../services/bot-runtime/bot-questions.js";
+import { singleArg } from "../trusted-ipc-core.js";
+import type { BotQuestionEndpoints } from "./bot-lazy-groups.js";
+import type { GroupHandlers } from "./define-ipc-group.js";
 import { parseBotQuestionAnswer } from "./bot-params.js";
 
 export const BOT_ANSWER_QUESTION_CHANNEL = "bots:answerQuestion";
 
-export interface BotQuestionHandlerDependencies {
-  handle(channel: string, handler: (event: unknown, ...args: unknown[]) => unknown): void;
+export interface BotQuestionHandlerPorts {
   questions: Pick<BotQuestions, "answer">;
 }
 
-export function registerBotQuestionHandlers(dependencies: BotQuestionHandlerDependencies): void {
-  dependencies.handle(
-    BOT_ANSWER_QUESTION_CHANNEL,
-    async (_event, input): Promise<{ answered: boolean }> => {
-      const { botId, waitId, answer } = parseBotQuestionAnswer(input);
-      const outcome = dependencies.questions.answer(botId, waitId, answer);
-      if (outcome === "invalid") throw new Error("That answer doesn’t match the question.");
-      return { answered: outcome === "answered" };
+export function createBotQuestionHandlers<Event = unknown>(
+  dependencies: BotQuestionHandlerPorts,
+): GroupHandlers<BotQuestionEndpoints, Event> {
+  return {
+    [BOT_ANSWER_QUESTION_CHANNEL]: {
+      decode: singleArg(parseBotQuestionAnswer),
+      handle: async (_event, { botId, waitId, answer }): Promise<{ answered: boolean }> => {
+        const outcome = dependencies.questions.answer(botId, waitId, answer);
+        if (outcome === "invalid") throw new Error("That answer doesn’t match the question.");
+        return { answered: outcome === "answered" };
+      },
     },
-  );
+  };
 }

@@ -496,6 +496,7 @@ Terminal=false
 Type=Application
 Icon=aiden-agent
 StartupWMClass=com.sambitcreate.aiden-agent
+MimeType=x-scheme-handler/aiden;
 Categories=Development;
 EOF
         chmod 644 "$staged_desktop"

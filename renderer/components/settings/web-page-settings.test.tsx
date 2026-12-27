@@ -83,10 +83,14 @@ const setupForm = () => screen.queryByRole("textbox", { name: "Cloudflare accoun
 test("the setup form stays folded until asked for, and Cancel folds it again", async () => {
   webFetchServer();
   await mount();
+  const trigger = screen.getByRole("button", { name: "Set up Cloudflare…" });
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
   assert.equal(setupForm() === null, true);
 
   startSetup();
   const field = setupForm();
+  assert.ok(field, "opening setup shows the account ID form");
+  assert.equal(screen.queryByRole("button", { name: "Set up Cloudflare…" }), null);
   assert.equal(document.activeElement === field, true);
   assert.ok(screen.getByText(/Add your Cloudflare account ID and an API key/u));
   // The Cloudflare key goes into the same write-only pool editor Web Search uses.

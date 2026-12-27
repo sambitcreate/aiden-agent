@@ -1,5 +1,3 @@
-/* global console, process */
-
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";

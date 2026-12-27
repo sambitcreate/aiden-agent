@@ -177,3 +177,20 @@ test("History controls hide the recording and list rows while History is off", (
   assert.equal(screen.queryByRole("button", { name: "Open" }), null);
   screen.getByText(/New dictations aren’t saved/u);
 });
+
+test("Keep recordings states what each option keeps in its visible line", () => {
+  render(
+    <DictationHistoryControls
+      retention="7d"
+      audio="failed"
+      saving={false}
+      onRetentionChange={noop}
+      onAudioChange={noop}
+      onOpenHistory={noop}
+    />,
+  );
+  const row = screen.getByRole("group", { name: "Keep recordings" });
+  within(row).getByText(
+    "Failed only keeps the audio of failed dictations so you can retry them. All keeps every recording, up to 1 GB.",
+  );
+});

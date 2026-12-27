@@ -267,7 +267,7 @@ class AidenBotContractTest {
 
     @Test
     fun testBotContractErrorsGiveSafeActionableRecoveryCopy() {
-        val providerError = AidenBotContractException.InvalidCombination("no available provider and model").localizedMessage
+        val providerError = requireNotNull(AidenBotContractException.InvalidCombination("no available provider and model").localizedMessage)
         assertTrue(providerError.contains("Settings → Providers") || providerError.contains("chat model") || providerError.contains("Try Again") || providerError.contains("provider"))
 
         val customAccessError = AidenBotContractException.InvalidCombination("unavailable custom access").localizedMessage

@@ -1,4 +1,3 @@
-/* global process */
 import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import os from "node:os";

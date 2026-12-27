@@ -1,5 +1,6 @@
 import type { McpServer } from "./types.js";
 import { mcpServerExposure, type McpExposure } from "../../renderer/shared/mcp-exposure.js";
+import { mcpFieldSecretReferencesChanged } from "./mcp-field-secrets-core.js";
 import { createHash } from "node:crypto";
 
 export interface McpCredentialConnectionSnapshot {
@@ -312,4 +313,103 @@ export function externalMcpCredentialCleanupKind(
   const target = after ? mcpCredentialCleanupSnapshot(after) : null;
   if (sameMcpCredentialConnection(previous, target)) return null;
   return !after ? "remove" : before.oauth && !after.oauth ? "disable-oauth" : "replace";
+}
+
+/**
+ * Whether an external portable-config transition added, removed, or changed
+ * any MCP server's runtime-visible configuration (including enablement and
+ * tool exposure, which alter Bot connect-card readiness even without a live
+ * client or stored credential change).
+ */
+export function externalMcpRuntimeConfigChanged(
+  previous: readonly McpServer[],
+  current: readonly McpServer[],
+): boolean {
+  const previousById = new Map(previous.map((server) => [server.id, server]));
+  const currentById = new Map(current.map((server) => [server.id, server]));
+  if (previousById.size !== currentById.size) return true;
+  for (const [id, before] of previousById) {
+    const after = currentById.get(id);
+    if (!after) return true;
+    if (
+      !sameMcpRuntimeConnection(
+        mcpRuntimeConnectionSnapshot(before),
+        mcpRuntimeConnectionSnapshot(after),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface ReconcileExternalMcpTransitionDeps {
+  reconcilePending(notifyConnectCards?: boolean): Promise<void>;
+  invalidateLease(serverId: string): void;
+  suspendOAuth(serverId: string): () => void;
+  disconnect(serverId: string): Promise<void>;
+  writePending(pending: PendingMcpCredentialCleanupV1): Promise<void>;
+  pruneFieldSecrets(serverId: string, after: McpServer | undefined): Promise<void>;
+  refreshConnectCards(): void;
+}
+
+export async function reconcileExternalMcpTransition(
+  previous: readonly McpServer[],
+  current: readonly McpServer[],
+  deps: ReconcileExternalMcpTransitionDeps,
+): Promise<void> {
+  // External reconciliation is bound to the snapshot selected by the
+  // watcher's authoritative reload. Do not consume a newer disk edit while
+  // applying or committing this transition.
+  await deps.reconcilePending(true);
+  let mutated = false;
+  let notified = false;
+  try {
+    for (const before of previous) {
+      const after = current.find((server) => server.id === before.id);
+      const previousRuntime = mcpRuntimeConnectionSnapshot(before);
+      const targetRuntime = after ? mcpRuntimeConnectionSnapshot(after) : null;
+      if (sameMcpRuntimeConnection(previousRuntime, targetRuntime)) continue;
+      const previousSnapshot = mcpCredentialCleanupSnapshot(before);
+      const targetSnapshot = after ? mcpCredentialCleanupSnapshot(after) : null;
+      // Aiden's own move of unchanged values into the keychain is no credential change.
+      const cleanupKind = externalMcpCredentialCleanupKind(before, after);
+      // The DataStore cache-publication hook invalidates before the new
+      // snapshot becomes visible. Repeat at reconciliation admission so a
+      // lease acquired during the publication/reconciliation gap is fenced.
+      deps.invalidateLease(before.id);
+      const release = deps.suspendOAuth(before.id);
+      try {
+        await deps.disconnect(before.id);
+        if (cleanupKind) {
+          await deps.writePending({
+            version: 1,
+            kind: cleanupKind,
+            serverId: before.id,
+            previous: previousSnapshot,
+            target: targetSnapshot,
+          });
+          await deps.reconcilePending(false);
+          mutated = true;
+        }
+        // Independently of sign-in cleanup: an edit that drops or renames a
+        // stored env/header field (or removes the server) prunes its values
+        // against this authoritative config, so restoring the old marker later
+        // finds nothing. A failed prune rejects reconciliation, which keeps this
+        // transition pending so the next reload retries it.
+        if (mcpFieldSecretReferencesChanged(before, after)) {
+          await deps.pruneFieldSecrets(before.id, after);
+          mutated = true;
+        }
+      } finally {
+        release();
+      }
+    }
+    if (externalMcpRuntimeConfigChanged(previous, current)) {
+      notified = true;
+      deps.refreshConnectCards();
+    }
+  } finally {
+    if (mutated && !notified) deps.refreshConnectCards();
+  }
 }

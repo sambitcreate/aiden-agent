@@ -1,4 +1,5 @@
-/* global Buffer, console, performance, document, requestAnimationFrame, setTimeout */
+/* global document, requestAnimationFrame */
+
 import { spawn, execFileSync } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";

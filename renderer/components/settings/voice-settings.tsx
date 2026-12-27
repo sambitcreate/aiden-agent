@@ -16,6 +16,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Switch,
   Text,
   toast,
@@ -24,7 +25,14 @@ import { useAppCapabilities } from "../../lib/app-capabilities";
 import { settingsApi } from "../../lib/ipc";
 import { queryKeys, useProviders, useSettings } from "../../lib/queries";
 import { useLocalModels, useVoiceResolution } from "../../lib/queries-settings";
-import type { GeminiUsageScope, LocalVoiceModel, VoiceProvider } from "../../lib/types";
+import type {
+  AppSettings,
+  GeminiUsageScope,
+  LocalVoiceModel,
+  VoiceProvider,
+} from "../../lib/types";
+import { useSettingsSave } from "../../lib/use-settings-save";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { GOOGLE_PROVIDER_ID } from "../../shared/google-provider";
 import { defaultGeminiUsageScope } from "../../shared/gemini-usage-scope";
 import {
@@ -37,6 +45,8 @@ import { DictationShortcutSettings } from "./dictation-shortcut-settings";
 import { DictationDictionarySettings } from "./dictation-dictionary-settings";
 import { DictationVocabularySettings } from "./dictation-vocabulary-settings";
 import { DictationHistorySettings } from "./dictation-history-settings";
+import { parseDictationDictionary } from "../../shared/dictation-dictionary";
+import { parseDictationVocabulary } from "../../shared/dictation-vocabulary";
 import { BuiltinProviderEditor } from "./builtin-provider-editor";
 import { GeminiVoiceSetupDialog } from "./gemini-voice-setup-dialog";
 import { LocalVoiceSettings } from "./local-voice-settings";
@@ -96,15 +106,32 @@ function languageFallbackCaption(model: LocalVoiceModel, intent: string): string
   return `${model.name} doesn't support ${languageName(intent)}. Using ${using}.`;
 }
 
+function VocabularyDisclosure() {
+  const settings = useSettings();
+  const wordCount = React.useMemo(
+    () => parseDictationVocabulary(settings.data?.dictationVocabulary).length,
+    [settings.data?.dictationVocabulary],
+  );
+  const replacementCount = React.useMemo(
+    () => parseDictationDictionary(settings.data?.dictationDictionary).length,
+    [settings.data?.dictationDictionary],
+  );
+  const summary = `${wordCount} ${wordCount === 1 ? "custom word" : "custom words"} · ${replacementCount} ${replacementCount === 1 ? "replacement" : "replacements"}`;
+
+  return (
+    <SettingsDisclosure title="Vocabulary" summary={summary}>
+      <DictationVocabularySettings />
+      <DictationDictionarySettings />
+    </SettingsDisclosure>
+  );
+}
+
 export function VoiceSettings() {
   return (
     <>
       <VoiceInputSettings />
       <DictationShortcutSettings />
-      <FieldSet title="Vocabulary">
-        <DictationVocabularySettings />
-        <DictationDictionarySettings />
-      </FieldSet>
+      <VocabularyDisclosure />
       <DictationHistorySettings />
     </>
   );
@@ -180,25 +207,23 @@ export function VoiceInputSettings() {
   const [geminiBusy, setGeminiBusy] = React.useState(false);
   const [geminiError, setGeminiError] = React.useState<string | null>(null);
 
-  const patch = async (next: {
-    voiceProvider?: VoiceProvider | null;
-    voiceModel?: string;
-    voiceLanguage?: string;
-    voiceTranslateToEnglish?: boolean;
-  }) => {
-    await settingsApi.set(next);
-    await qc.invalidateQueries({ queryKey: queryKeys.settings });
-    await qc.invalidateQueries({ queryKey: queryKeys.voiceResolution });
-  };
+  // Voice processing location is a privacy choice: wait for main to confirm
+  // before showing the new provider.
+  const saveState = useSettingsSave({
+    optimistic: false,
+    afterSave: () => qc.invalidateQueries({ queryKey: queryKeys.voiceResolution }),
+  });
 
-  /** Saves one voice preference, telling the user when it didn't stick. */
-  const savePreference = async (next: Parameters<typeof patch>[0], failure: string) => {
-    try {
-      await patch(next);
-    } catch {
-      toast.error(failure);
-    }
-  };
+  /** Saves one voice preference, showing an inline retry banner when it didn't stick. */
+  const savePreference = (
+    next: {
+      voiceProvider?: VoiceProvider | null;
+      voiceModel?: string;
+      voiceLanguage?: string;
+      voiceTranslateToEnglish?: boolean;
+    },
+    failure: string,
+  ) => saveState.save(next as Partial<AppSettings>, failure);
 
   const openGeminiSetup = () => {
     setGeminiScope(
@@ -273,6 +298,7 @@ export function VoiceInputSettings() {
 
   return (
     <>
+      <SettingsSaveBanner save={saveState} className="mb-4" />
       <FieldSet title="Use your voice">
         <Field
           label="Where should your voice be processed?"

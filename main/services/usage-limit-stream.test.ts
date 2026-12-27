@@ -154,17 +154,17 @@ const RATE_LIMITED =
   '429 {"type":"error","error":{"type":"rate_limit_error","message":"Number of request tokens has exceeded your per-minute rate limit"}}';
 
 test("a chat reaching its cap during a rate-limit wait gives up the probe without sending", async () => {
-  let refusal: string | undefined;
+  const refusalRef: { current?: string } = {};
   const { clock, calls, streamFn, gate } = fixture(
     [{ kind: "reject", message: RATE_LIMITED, status: 429, headers: { "retry-after": "10" } }],
-    { beforeSendRefusal: async () => refusal },
+    { beforeSendRefusal: async () => refusalRef.current },
   );
   const pending = Promise.resolve(streamFn(model(), context, {}));
   await settle();
   assert.equal(calls.length, 1);
-  refusal = "This chat reached its spending limit.";
+  refusalRef.current = "This chat reached its spending limit.";
   await clock.advance(15_000);
-  assert.equal((await (await pending).result()).errorMessage, refusal);
+  assert.equal((await (await pending).result()).errorMessage, refusalRef.current);
   assert.equal(calls.length, 1);
   assert.ok(
     gate.entry(usageLimitKeys("anthropic", "opus").model),

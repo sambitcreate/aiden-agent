@@ -163,14 +163,14 @@ export class PeerBootstrapTransport implements PeerBootstrapClient {
     );
     return new Promise((resolve, reject) => {
       let settled = false;
-      let deadline: ReturnType<typeof setTimeout> | undefined;
+      const deadlineRef: { current?: ReturnType<typeof setTimeout> } = {};
       // The connection while its handshake is pending. Until it is handed to
       // the HTTP layer, destroying the request would not close it.
       let pending: tls.TLSSocket | undefined;
       const finish = (error?: Error, value?: unknown) => {
         if (settled) return;
         settled = true;
-        clearTimeout(deadline);
+        clearTimeout(deadlineRef.current);
         input.signal?.removeEventListener("abort", abort);
         pending?.destroy();
         pending = undefined;
@@ -252,7 +252,9 @@ export class PeerBootstrapTransport implements PeerBootstrapClient {
             }
           });
           response.on("error", () => finish(new PeerTransportError("unavailable")));
-          response.on("aborted", () => finish(new PeerTransportError("unavailable")));
+          response.once("close", () => {
+            if (!response.complete) finish(new PeerTransportError("unavailable"));
+          });
         },
       );
       const abort = () => {
@@ -272,7 +274,7 @@ export class PeerBootstrapTransport implements PeerBootstrapClient {
           ),
         );
       });
-      deadline = setTimeout(abort, timeoutMs);
+      deadlineRef.current = setTimeout(abort, timeoutMs);
       request.end(body);
     });
   }

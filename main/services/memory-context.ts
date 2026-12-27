@@ -61,9 +61,16 @@ export function memoryProvenanceForGeneration(
   chat: Chat,
   turnId: string | undefined,
   rendererAttended: boolean,
+  anchorMessageId?: string,
 ): MemoryProvenance | undefined {
-  const anchor = [...chat.messages].reverse().find((message) => message.role === "user");
-  if (!rendererAttended || !turnId || !anchor) return undefined;
+  if (!rendererAttended || !turnId) return undefined;
+  // Callers that know the turn's own stored user message pass its id so a
+  // generation without one cannot borrow an earlier turn's message as anchor.
+  const anchor =
+    anchorMessageId === undefined
+      ? [...chat.messages].reverse().find((message) => message.role === "user")
+      : chat.messages.find((message) => message.role === "user" && message.id === anchorMessageId);
+  if (!anchor) return undefined;
   return {
     kind: "model_proposal",
     chatId: chat.id,
@@ -470,6 +477,7 @@ export async function createMemoryExtension(options: {
   provenance?: MemoryProvenance;
   enabled?: () => Promise<boolean>;
   beforeRecall?: () => Promise<void>;
+  onChanged?: () => void;
 }): Promise<PiAgentRuntimeExtension> {
   const prompt = formatAlwaysOnMemory(options.scope, await options.store.alwaysOn(options.scope));
   const recall: AgentTool = declareOnDemandSummary(
@@ -519,7 +527,7 @@ export async function createMemoryExtension(options: {
       },
       "safe",
     ),
-    "Search saved memory for this workspace; use it when the owner mentions earlier work or decisions, or asks to continue something",
+    "Search saved memory",
   );
   const remember: AgentTool | undefined = options.provenance
     ? declareOnDemandSummary(
@@ -554,6 +562,7 @@ export async function createMemoryExtension(options: {
                 supersedesId: proposal.supersedesId,
                 confidence: 1,
               });
+              options.onChanged?.();
               return {
                 content: [{ type: "text", text: `Saved approved fact [memory:${fact.id}].` }],
                 details: null,
@@ -562,7 +571,7 @@ export async function createMemoryExtension(options: {
           },
           "never",
         ),
-        "Save a fact, house rule, preference or decision the owner states, including decisions a later chat that continues this work must follow",
+        "Save a memory fact",
       )
     : undefined;
   const forget: AgentTool | undefined = options.provenance
@@ -586,6 +595,7 @@ export async function createMemoryExtension(options: {
               const factId = (parameters as { factId?: unknown }).factId;
               if (typeof factId !== "string") throw new Error("The memory fact ID is invalid.");
               const removed = await options.store.remove(options.scope, factId);
+              if (removed) options.onChanged?.();
               return {
                 content: [
                   {

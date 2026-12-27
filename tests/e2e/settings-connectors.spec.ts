@@ -16,10 +16,11 @@ test.describe("Settings → Connectors", () => {
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page
       .getByRole("navigation", { name: "Settings" })
-      .getByRole("button", { name: "Connectors", exact: true })
+      .getByRole("button", { name: "Skills & Connectors", exact: true })
       .click();
+    await page.getByRole("tab", { name: "Connectors", exact: true }).click();
     await expect(
-      page.getByRole("heading", { level: 1, name: "Connectors", exact: true }),
+      page.getByRole("heading", { level: 2, name: "Connectors", exact: true }),
     ).toBeVisible();
     // Hosted Figma can't be set up; it points at Figma Desktop instead.
     await expect(
@@ -90,8 +91,9 @@ test.describe("Settings → Connectors", () => {
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page
       .getByRole("navigation", { name: "Settings" })
-      .getByRole("button", { name: "Connectors", exact: true })
+      .getByRole("button", { name: "Skills & Connectors", exact: true })
       .click();
+    await page.getByRole("tab", { name: "Connectors", exact: true }).click();
     const docs = page.getByRole("switch", { name: "Enable Docs" });
     await page.getByRole("button", { name: tileName("Docs") }).click();
     await expect(docs).toHaveAttribute("data-state", "unchecked");
@@ -211,8 +213,9 @@ test("Composio metadata and Calendar read checks are separate explicit Settings 
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page
     .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: "Connectors", exact: true })
+    .getByRole("button", { name: "Skills & Connectors", exact: true })
     .click();
+  await page.getByRole("tab", { name: "Connectors", exact: true }).click();
   await page.getByRole("button", { name: tileName("Composio") }).click();
   const tools = page.getByRole("list", { name: "Composio tools" });
   await expect(tools.getByRole("switch")).toHaveCount(1);

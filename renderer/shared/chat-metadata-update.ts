@@ -75,7 +75,7 @@ export function applyChatMetaListUpdate<
       const next: T = {
         ...row,
         title: update.title,
-        workspaceId: update.workspaceId,
+        ...(update.workspaceId !== undefined ? { workspaceId: update.workspaceId } : {}),
         updatedAt: update.updatedAt,
       };
       applyThinkingLevel(next, update);

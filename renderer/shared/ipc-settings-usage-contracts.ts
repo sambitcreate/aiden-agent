@@ -72,6 +72,8 @@ export interface McpServer {
   exposure?: McpExposure;
   /** Raw remote tool names withheld from every model surface. */
   hiddenTools?: string[];
+  /** When set, restricts this MCP server to only these workspace IDs (never leaked to other workspaces, future worktrees, or Bots). */
+  allowedWorkspaceIds?: string[];
 }
 
 /** An Agent Skill — instructions exposed to the model as a callable tool. */
@@ -372,9 +374,9 @@ export interface AppSettings extends AidenLiveSettingsFields {
   quickChatDefaultPersistence?: QuickChatDefaultPersistence;
   /** Keep the floating Quick Chat mini-modal open when clicking outside. Omitted means true (stays pinned). */
   quickChatKeepOpenOnBlur?: boolean;
-  /** Settings → Bots → Bubbles → Allow bubbles. Omitted means on; off hides every head and the bubble button. */
+  /** Settings → Bots → General → Allow bubbles. Omitted means on; off hides every head and the bubble button. */
   botBubblesEnabled?: boolean;
-  /** Settings → Bots → Bubbles → Float over other apps (macOS only). Omitted means on. */
+  /** Settings → Bots → General → Float over other apps (macOS only). Omitted means on. */
   botBubblesFloatOverApps?: boolean;
   /** On-device Form Fill Specialist; gated on Computer Use plus a verified local model package. Default off. */
   formFillSpecialistEnabled?: boolean;
@@ -393,6 +395,8 @@ export interface AppSettings extends AidenLiveSettingsFields {
   chatCheckBacks?: boolean;
   /** Settings → Scheduled tasks → While you're away. Omitted means on; only `false` is stored. */
   keepAwakeWhileWorking?: boolean;
+  /** Hold awake on AC power within 60 minutes of an upcoming recurring Bot routine. */
+  keepAwakeForBotRoutines?: boolean;
   /** Aiden assistant window, hotkey, and proactivity settings. */
   assistant?: AssistantConfig;
   /** Device-local display name used by the private usage profile. */

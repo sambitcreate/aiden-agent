@@ -17,11 +17,11 @@ function endsAt(animation: Animation): number {
  */
 export function whenAnimationsSettle(element: Element | null, done: () => void): () => void {
   let settled = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timerRef: { current?: ReturnType<typeof setTimeout> } = {};
   const finish = () => {
     if (settled) return;
     settled = true;
-    clearTimeout(timer);
+    clearTimeout(timerRef.current);
     done();
   };
   const animations =
@@ -39,11 +39,11 @@ export function whenAnimationsSettle(element: Element | null, done: () => void):
         endsAt(animation) - (Number(animation.effect?.getComputedTiming().localTime) || 0),
     ),
   );
-  timer = setTimeout(finish, remaining + SETTLE_MARGIN_MS);
+  timerRef.current = setTimeout(finish, remaining + SETTLE_MARGIN_MS);
   void Promise.allSettled(animations.map((animation) => animation.finished)).then(finish);
   return () => {
     settled = true;
-    clearTimeout(timer);
+    clearTimeout(timerRef.current);
   };
 }
 

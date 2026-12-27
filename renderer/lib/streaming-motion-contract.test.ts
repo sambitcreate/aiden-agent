@@ -53,11 +53,19 @@ test("a persistence error retains the only rendered partial response", () => {
     "const partial = resolvedPartialContent.trim();",
     "setApprovals(",
   );
-  assert.match(errorCleanup, /const clearStreaming = !partial \|\| Boolean\(updatedChat\);/u);
+  assert.match(errorCleanup, /const settledInCache = Boolean\(settledChat\);/u);
+  assert.match(
+    errorCleanup,
+    /const hasPersistedChat = Boolean\(settledInCache \|\| settlement\?\.message\);/u,
+  );
+  assert.match(
+    errorCleanup,
+    /const clearStreaming = \(!partial && !resyncPending\) \|\| settledInCache;/u,
+  );
   assert.match(errorCleanup, /streamingText:\s*null/u);
   assert.match(errorCleanup, /generationTimeline:\s*null/u);
   assert.match(
     errorCleanup,
-    /hasUnpersistedResponse:\s*Boolean\(\s*\(partial \|\| hasUnpersistedArtifact\) && !updatedChat,?\s*\)/u,
+    /hasUnpersistedResponse:\s*Boolean\(\s*\(partial \|\| hasUnpersistedArtifact\) && !hasPersistedChat,?\s*\)/u,
   );
 });

@@ -1,4 +1,5 @@
 import type { FrameScheduler } from "./frame-scheduler";
+import { isGenerationTimelineCompacting } from "../live-turn-store";
 import type { HostChatAdapter, HostChatError, HostChatStatus } from "./host-chat-adapter";
 import {
   emptyRemoteTranscript,
@@ -64,12 +65,56 @@ function isRevisionConflict(error: HostChatError): boolean {
   return error.remoteCode === "revision_conflict" || error.status === 409;
 }
 
+function isCommittedRemoteRunEquivalent(a: RemoteRunView, b: RemoteRunView): boolean {
+  if (a === b) return true;
+  return (
+    a.runId === b.runId &&
+    a.chatId === b.chatId &&
+    a.status === b.status &&
+    a.ended === b.ended &&
+    a.handedOff === b.handedOff &&
+    a.doneMessageId === b.doneMessageId &&
+    a.incomplete === b.incomplete &&
+    a.reasoningIncomplete === b.reasoningIncomplete &&
+    a.text.length > 0 === b.text.length > 0 &&
+    a.reasoning.length > 0 === b.reasoning.length > 0 &&
+    a.errorMessage === b.errorMessage &&
+    a.approvals === b.approvals &&
+    a.questions === b.questions &&
+    (a.timeline !== null) === (b.timeline !== null) &&
+    isGenerationTimelineCompacting(a.timeline) === isGenerationTimelineCompacting(b.timeline)
+  );
+}
+
+function isCommittedRemoteSnapshotEquivalent(
+  a: RemoteChatSnapshot,
+  b: RemoteChatSnapshot,
+): boolean {
+  if (a === b) return true;
+  return (
+    a.hostId === b.hostId &&
+    a.chatId === b.chatId &&
+    a.status === b.status &&
+    a.transcript === b.transcript &&
+    a.loaded === b.loaded &&
+    a.loading === b.loading &&
+    a.loadingOlder === b.loadingOlder &&
+    a.stale === b.stale &&
+    a.error === b.error &&
+    isCommittedRemoteRunEquivalent(a.run, b.run)
+  );
+}
+
 export class RemoteChatSession {
   private readonly adapter: HostChatAdapter;
   private readonly chatId: string;
   private readonly cache: RemoteTranscriptCache | undefined;
   private snapshot: RemoteChatSnapshot;
+  private committedSnapshot: RemoteChatSnapshot;
+  private lastNotifiedRun: RemoteRunView;
   private readonly listeners = new Set<() => void>();
+  private readonly committedListeners = new Set<() => void>();
+  private readonly runListeners = new Set<() => void>();
   private queue: Promise<void> = Promise.resolve();
   private disposed = false;
   private started = false;
@@ -99,6 +144,8 @@ export class RemoteChatSession {
       error: null,
       run: initialRemoteRunView(null, chatId),
     };
+    this.committedSnapshot = this.snapshot;
+    this.lastNotifiedRun = this.snapshot.run;
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -107,6 +154,26 @@ export class RemoteChatSession {
   };
 
   readonly getSnapshot = (): RemoteChatSnapshot => this.snapshot;
+
+  /**
+   * Subscribes to committed chat changes (transcript, host status, run phase,
+   * approvals, questions, errors, and timeline compaction), ignoring repeated
+   * non-empty `run.text` and `run.reasoning` deltas.
+   */
+  readonly subscribeCommitted = (listener: () => void): (() => void) => {
+    this.committedListeners.add(listener);
+    return () => this.committedListeners.delete(listener);
+  };
+
+  readonly getCommittedSnapshot = (): RemoteChatSnapshot => this.committedSnapshot;
+
+  /** Subscribes to live `RemoteRunView` updates for leaf streaming rows. */
+  readonly subscribeRun = (listener: () => void): (() => void) => {
+    this.runListeners.add(listener);
+    return () => this.runListeners.delete(listener);
+  };
+
+  readonly getRunSnapshot = (): RemoteRunView => this.snapshot.run;
 
   /** Starts the saved window read and live observation independently. Idempotent. */
   start(): void {
@@ -163,6 +230,8 @@ export class RemoteChatSession {
     this.unscheduleFrame();
     for (const cleanup of this.cleanups.splice(0)) cleanup();
     this.listeners.clear();
+    this.committedListeners.clear();
+    this.runListeners.clear();
   }
 
   /** Resolves once everything queued so far has run (tests and callers awaiting a load). */
@@ -291,6 +360,18 @@ export class RemoteChatSession {
 
   private notify(): void {
     if (this.disposed) return;
+    const committedChanged = !isCommittedRemoteSnapshotEquivalent(
+      this.committedSnapshot,
+      this.snapshot,
+    );
+    if (committedChanged) {
+      this.committedSnapshot = this.snapshot;
+      for (const listener of [...this.committedListeners]) listener();
+    }
+    if (this.lastNotifiedRun !== this.snapshot.run) {
+      this.lastNotifiedRun = this.snapshot.run;
+      for (const listener of [...this.runListeners]) listener();
+    }
     for (const listener of [...this.listeners]) listener();
   }
 }

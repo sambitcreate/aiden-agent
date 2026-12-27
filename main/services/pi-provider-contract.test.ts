@@ -92,6 +92,22 @@ test("GPT-6.2 Astra and Sol never offer thinking off on OpenAI, Azure or Codex",
   }
 });
 
+test("piModelMetadataFor projects Anthropic effort choices through the Anthropic arm", () => {
+  const model = builtinModels().getModel("anthropic", "claude-opus-4-8");
+  assert.ok(model);
+  const metadata = piModelMetadataFor("anthropic", model);
+  assert.deepEqual(metadata, {
+    source: "provider",
+    name: model.name,
+    type: "llm",
+    vision: model.input.includes("image"),
+    reasoning: model.reasoning,
+    thinkingLevels: ["off", "low", "medium", "high", "xhigh", "max"],
+    thinkingCanDisable: true,
+    contextLength: model.contextWindow,
+  });
+});
+
 test("pinned provider streams serialize transcript prompts for thinking and GPT Responses", async () => {
   const models = builtinModels();
   const providers = builtinProviders();

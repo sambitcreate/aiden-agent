@@ -23,6 +23,7 @@ import {
   type NeedsYouItem,
 } from "../components/bots/needs-you-slot";
 import { Composer } from "../components/composer";
+import { ComposerBannerSlot, ComposerBannerStack } from "../components/composer-banner-stack";
 import { MessageAttachmentPreviewProvider } from "../components/message-attachments";
 import {
   Button,
@@ -103,7 +104,7 @@ import { BOT_CHAT_COMPOSER_SURFACES } from "./bots/bot-chat-mode";
 import { botReplyQuote } from "./bots/bot-message-actions";
 import { BotPausedNotice, botPausedText } from "./bots/bot-paused-card";
 import { BotStatusLine } from "./bots/bot-status-line";
-import { useChatFind } from "../components/chat-find-bar";
+import { useChatFind } from "../components/use-chat-find";
 import { useRemoteBotImages, useRemoteBotPhoto } from "../lib/hosts/remote-images";
 
 function botName(feed: PeerHostFeedSnapshot | null | undefined, botId: string): string | null {
@@ -1005,14 +1006,18 @@ export function RemoteBotChatView({ hostId, botId }: { hostId: string; botId: st
   const questionElsewhere = question !== null && !askingQuestion;
 
   const footer = (
-    <NeedsYouFocusScope currentKey={slot.current?.key} className="flex flex-col">
+    <NeedsYouFocusScope currentKey={slot.current?.key} className="flex min-h-0 flex-col">
       <NeedsYouAnnouncer slot={slot} />
-      <NeedsYouSlotBody
-        slot={slot}
-        fallback={
-          approvalStatus.status ? <ApprovalStatusLine status={approvalStatus.status} /> : null
-        }
-      />
+      <ComposerBannerStack>
+        <ComposerBannerSlot key="needs-you" group="attention">
+          <NeedsYouSlotBody
+            slot={slot}
+            fallback={
+              approvalStatus.status ? <ApprovalStatusLine status={approvalStatus.status} /> : null
+            }
+          />
+        </ComposerBannerSlot>
+      </ComposerBannerStack>
       {question && askingQuestion ? (
         <>
           <div className="contents" data-needs-you-card>
@@ -1129,7 +1134,8 @@ export function RemoteBotChatView({ hostId, botId }: { hostId: string; botId: st
         <TranscriptEntries
           name={name}
           entries={entries ?? snapshot.entries}
-          partial={snapshot.partial}
+          partial={null}
+          livePartialSource={live.partialSource}
           running={running}
           level={chatActivity.level}
           queued={snapshot.queued}

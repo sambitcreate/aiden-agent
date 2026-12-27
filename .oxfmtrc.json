@@ -2,6 +2,7 @@
   "$schema": "./node_modules/oxfmt/configuration_schema.json",
   "experimentalSortPackageJson": false,
   "ignorePatterns": [
+    "bench/**",
     "build/**",
     "release/**",
     "prebuilt/**",
@@ -13,10 +14,8 @@
     ".agents/**",
     ".superpowers/**",
     "resources/generative-ui/**",
-    "packages/cli/dist/**",
     "THIRD_PARTY_NOTICES.md",
     "resources/**/LICENSE*.md",
-    "docs/plans/completed/**",
     "**/CHANGELOG.md",
     "ios/TESTFLIGHT.md",
     "docs/superpowers/**",

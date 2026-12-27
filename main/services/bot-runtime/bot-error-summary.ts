@@ -1,5 +1,6 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { BOT_ISSUE_LIMITS } from "../../../renderer/shared/bot-issues.js";
+import { redactText } from "../../shared/redaction.js";
 import { providerFailureFromTerminalOutcome } from "../provider-failure.js";
 
 export type BotProviderErrorCategory =
@@ -51,15 +52,6 @@ const ISSUE_TITLE_BY_CATEGORY: Record<BotProviderErrorCategory, string> = {
   unknown: "Reply failed",
 };
 
-const SECRET_PATTERNS: readonly RegExp[] = [
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gu,
-  /\bsk-(?:proj-|ant-|or-v1-)?[A-Za-z0-9_-]{12,}/gu,
-  /\bAIza[0-9A-Za-z_-]{20,}/gu,
-  /\bgh[pousr]_[A-Za-z0-9]{16,}/gu,
-  /\bxox[baprs]-[A-Za-z0-9-]{12,}/gu,
-  /\bAKIA[0-9A-Z]{16}\b/gu,
-];
-
 function boundCodePoints(text: string, limit: number): string {
   const trimmed = text.trim();
   if (limit <= 0) return "";
@@ -73,13 +65,13 @@ function boundCodePoints(text: string, limit: number): string {
 }
 
 function scrubSecrets(text: string): string {
-  let scrubbed = text;
-  for (const pattern of SECRET_PATTERNS) {
-    scrubbed = scrubbed.replace(pattern, (match) =>
-      match.startsWith("Bearer ") ? "Bearer [redacted]" : "[redacted]",
-    );
-  }
-  return scrubbed;
+  return redactText(text, {
+    placeholder: "[redacted]",
+    preserveAuthScheme: true,
+    urlPlaceholder: "[redacted]",
+    redactUrls: true,
+    includeRegisteredSecrets: true,
+  });
 }
 
 function extractJsonMessage(rawJson: string): string | undefined {

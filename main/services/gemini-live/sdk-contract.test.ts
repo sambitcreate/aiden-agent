@@ -13,6 +13,7 @@ import {
   classifyGeminiLiveUpgradeFailure,
   GEMINI_LIVE_MAX_RAW_WEBSOCKET_PAYLOAD_BYTES,
   createOwnedGoogleGenAIConnector,
+  createOwnedGoogleLiveConnector,
   GeminiLiveConnectionError,
 } from "./owned-sdk-connector.js";
 import { GeminiLiveProtocol } from "./protocol.js";
@@ -452,6 +453,79 @@ test("the owned SDK connector aborts and settles while setupComplete is withheld
       "Withholding server shutdown",
     );
   }
+});
+
+test("owned SDK connector tolerates a signal aborted before the SDK creates its socket", async () => {
+  const preAborted = new AbortController();
+  preAborted.abort();
+  let createdClients = 0;
+  const preAbortedConnector = createOwnedGoogleLiveConnector(() => {
+    createdClients += 1;
+    throw new Error("client must not be created for an already-aborted signal");
+  });
+  await assert.rejects(
+    deadline(
+      preAbortedConnector({
+        model: "phase-zero-live-model",
+        config: { abortSignal: preAborted.signal },
+        callbacks: { onmessage: () => undefined },
+      }),
+      "Pre-aborted connector",
+    ),
+    { name: "AbortError" },
+  );
+  assert.equal(createdClients, 0);
+
+  const controller = new AbortController();
+  type OwnedSocket = { connect(): void; send(message: string): void; close(): void };
+  let socket: OwnedSocket | undefined;
+  const fakeLive: {
+    webSocketFactory?: {
+      create(
+        url: string,
+        headers: Record<string, string>,
+        callbacks: {
+          onopen(): void;
+          onerror(event: unknown): void;
+          onmessage(event: unknown): void;
+          onclose(event: unknown): void;
+        },
+      ): OwnedSocket;
+    };
+    connect(): Promise<never>;
+  } = {
+    async connect() {
+      if (!fakeLive.webSocketFactory) throw new Error("factory was not assigned.");
+      socket = fakeLive.webSocketFactory.create(
+        "wss://example.invalid/live",
+        {},
+        {
+          onopen: () => undefined,
+          onerror: () => undefined,
+          onmessage: () => undefined,
+          onclose: () => undefined,
+        },
+      );
+      socket.connect();
+      throw new Error("fake SDK connect rejected after aborted socket");
+    },
+  };
+  const connector = createOwnedGoogleLiveConnector(() => {
+    controller.abort();
+    return { live: fakeLive } as unknown as GoogleGenAI;
+  });
+  await assert.rejects(
+    deadline(
+      connector({
+        model: "phase-zero-live-model",
+        config: { abortSignal: controller.signal },
+        callbacks: { onmessage: () => undefined },
+      }),
+      "Connector aborted before socket creation",
+    ),
+    /fake SDK connect rejected after aborted socket/u,
+  );
+  assert.ok(socket, "the fake SDK must have created the owned socket");
 });
 
 test("protocol timeout terminates the owned SDK socket before setupComplete", async () => {

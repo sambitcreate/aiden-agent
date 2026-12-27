@@ -3893,6 +3893,75 @@ test("6c (UI n1): receiveFocus preserves local own and select when a companion d
   );
 });
 
+test("6c (UI n1): Focus cards keeps every placed and already card selected when main's companion focus broadcast names only the placed ones", async () => {
+  measureCanvasAt1000x800();
+  const card = (id: string, exportName: string, x: number): DesignFrame => ({
+    id,
+    kind: "component",
+    title: exportName,
+    x,
+    y: 40,
+    w: 260,
+    h: 176,
+    appRoot: ".",
+    componentFile: "src/Button.canvas.tsx",
+    exportName,
+    viewport: { width: 260, height: 140 },
+    scale: 1,
+    pageId: "page-1",
+    createdBy: "person",
+  });
+  setup(
+    canvasWith(stylesOnCanvas(), card("comp-a", "Primary", 420), card("comp-b", "Secondary", 700)),
+    {
+      ...stylesIpc({
+        "designCanvas:designSystem": (payload: unknown) => ({
+          ...stylesReply((payload as { appRoot?: string }).appRoot ?? "."),
+          componentRefs: [{ file: "src/Button.canvas.tsx", componentName: "Button", status: "ok" }],
+        }),
+      }),
+      "designCanvas:placeComponents": () => {
+        // Main broadcasts a companion focus naming only the newly placed frame, while the
+        // reply also carries the already-placed card the local Focus cards request selects.
+        setTimeout(() => {
+          act(() => {
+            emitBotTestNotification("designCanvas:focus", {
+              chatId: "chat-1",
+              pageId: "page-1",
+              frameIds: ["comp-b"],
+              focusId: 6,
+              own: true,
+            });
+          });
+        }, 20);
+        return { ok: true, pageId: "page-1", placed: ["comp-b"], already: ["comp-a"] };
+      },
+      "designApp:boardStart": () => ({ ok: true }),
+    },
+  );
+  const region = await mount({ designLive: true });
+  await waitFor(() => assert.ok(within(nodeOf("styles-1")!).getByText("colors.primary")));
+  fireEvent.click(nodeOf("styles-1")!);
+  act(() => region.focus());
+  fireEvent.keyDown(region, { key: "Enter", code: "Enter" });
+  const focusBtn = await screen.findByRole("button", { name: /Focus cards/u });
+  fireEvent.pointerDown(focusBtn, { button: 0 });
+  fireEvent.click(focusBtn);
+
+  await waitFor(
+    () => {
+      assert.deepEqual([...(designCanvasViewFor("chat-1")?.selection ?? [])].sort(), [
+        "comp-a",
+        "comp-b",
+      ]);
+      assert.equal(nodeOf("styles-1")!.classList.contains("selected"), false);
+      assert.equal(nodeOf("comp-a")!.classList.contains("selected"), true);
+      assert.equal(nodeOf("comp-b")!.classList.contains("selected"), true);
+    },
+    { timeout: 5000 },
+  );
+});
+
 test("hiding the stacked design canvas suspends live iframes without capturing occluded screenshots and restores them when shown", async () => {
   measureCanvasAt1000x800();
   const hero: DesignFrame = {

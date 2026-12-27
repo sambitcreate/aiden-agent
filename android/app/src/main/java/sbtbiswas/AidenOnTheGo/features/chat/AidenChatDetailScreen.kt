@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import androidx.core.net.toUri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,7 +26,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material.icons.Icons
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -59,7 +59,9 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -1031,7 +1033,7 @@ fun AidenChatDetailScreen(
         val onOpenMessageUrl = remember(uriHandler, isBotChat) {
             { url: String ->
                 if (!isBotChat && AidenWorkspaceFileLink.path(url) != null) workspaceFileReference = url
-                else if (android.net.Uri.parse(url).scheme?.lowercase() in listOf("https", "http", "mailto")) {
+                else if (url.toUri().scheme?.lowercase() in listOf("https", "http", "mailto")) {
                     try { uriHandler.openUri(url) } catch (_: Exception) {}
                 }
             }
@@ -1189,9 +1191,13 @@ fun AidenChatDetailScreen(
                                 onReadAloud = if (readAloudEligible) onReadAloudMessage else null,
                                 readAloudActive = readAloud.activeMessageId == message.id,
                                 appControlsAvailable = viewModel.canReadAppControls,
+                                appControlsCanRespond = viewModel.canRespondAppControls,
                                 appControlsCache = viewModel.appControlsCache,
                                 loadAppControls = viewModel::loadAppControls,
                                 applyAppControl = viewModel::applyAppControl,
+                                appProposalsCache = viewModel.appProposalsCache,
+                                loadAppProposal = viewModel::loadAppProposal,
+                                respondAppProposal = viewModel::respondAppProposal,
                                 onOpenUrl = onOpenMessageUrl,
                                 forkActions = forkActions,
                                 isPinnedToStreamingEdge = isPinnedToStreamingEdge,
@@ -1209,7 +1215,7 @@ fun AidenChatDetailScreen(
                             )
                         }
                         // The summary stands where the copied conversation ends.
-                        if (forkSummaryAnchored && forkSummary?.afterMessageId == message.id) {
+                        if (forkSummaryAnchored && forkSummary.afterMessageId == message.id) {
                             forkSummaryCard()
                         }
                         }
@@ -1542,9 +1548,13 @@ private fun AssistantMessageRow(
     onReadAloud: (() -> Unit)? = null,
     readAloudActive: Boolean = false,
     appControlsAvailable: Boolean = false,
+    appControlsCanRespond: Boolean = false,
     appControlsCache: sbtbiswas.AidenOnTheGo.models.AidenAppControlCache? = null,
     loadAppControls: suspend (AidenAppControlPanel) -> AidenAppControlSnapshot,
     applyAppControl: suspend (AidenAppControlPanel, AidenAppControlOperation) -> AidenAppControlReceipt,
+    appProposalsCache: sbtbiswas.AidenOnTheGo.models.AidenAppProposalCache? = null,
+    loadAppProposal: (suspend (AidenAppProposalRef) -> AidenAppProposalView)? = null,
+    respondAppProposal: (suspend (AidenAppProposalRef, AidenAppProposalDecision) -> AidenAppProposalView)? = null,
     onOpenUrl: (String) -> Unit,
     forkActions: AidenMessageForkActions? = null,
     isPinnedToStreamingEdge: () -> Boolean = { false },
@@ -1762,6 +1772,23 @@ private fun AssistantMessageRow(
         }
         message.appPanels.orEmpty().filter { it.isWireSafe }.forEach { panel ->
             key(panel.id) { appControlsCache?.let { NativeAppControlPanel(panel, appControlsAvailable, palette, it, loadAppControls, applyAppControl) } }
+        }
+        if (message.role == AidenChatRole.ASSISTANT) {
+            message.appProposals.orEmpty().forEach { proposal ->
+                key(proposal.id) {
+                    if (appProposalsCache != null && loadAppProposal != null && respondAppProposal != null) {
+                        NativeAppProposalCard(
+                            proposal,
+                            appControlsAvailable,
+                            appControlsCanRespond,
+                            palette,
+                            appProposalsCache,
+                            loadAppProposal,
+                            respondAppProposal
+                        )
+                    }
+                }
+            }
         }
         // An html artifact whose visual has a row (a snapshot, or the viewer to open it) is
         // already shown; the rest stay "view on Mac".
@@ -2691,14 +2718,30 @@ private fun RichProseText(
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    ClickableText(
-        text = formatted,
-        style = aidenMessageBodyStyle(palette),
-        modifier = modifier,
-        onClick = { offset ->
-            formatted.getStringAnnotations(tag = AidenAnnotationTag.LINK.name, start = offset, end = offset)
-                .firstOrNull()?.let { onOpenUrl(it.item) }
+    val linked = remember(formatted, onOpenUrl) {
+        val linkAnnotations = formatted.getStringAnnotations(tag = AidenAnnotationTag.LINK.name, start = 0, end = formatted.length)
+        if (linkAnnotations.isEmpty()) {
+            formatted
+        } else {
+            buildAnnotatedString {
+                append(formatted)
+                for (annotation in linkAnnotations) {
+                    addLink(
+                        clickable = LinkAnnotation.Clickable(
+                            tag = annotation.tag,
+                            linkInteractionListener = { onOpenUrl(annotation.item) }
+                        ),
+                        start = annotation.start,
+                        end = annotation.end
+                    )
+                }
+            }
         }
+    }
+    Text(
+        text = linked,
+        style = aidenMessageBodyStyle(palette),
+        modifier = modifier
     )
 }
 

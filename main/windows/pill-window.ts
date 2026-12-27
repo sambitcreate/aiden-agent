@@ -91,8 +91,8 @@ async function createPillWindow(): Promise<BrowserWindow> {
   const url = getWindowUrl("pill.html");
   pillUrl = url;
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  window.webContents.on("will-navigate", (event, destination) => {
-    if (destination !== pillUrl) event.preventDefault();
+  window.webContents.on("will-navigate", (event) => {
+    if (event.url !== pillUrl) event.preventDefault();
   });
   logger.info("pill", "Loading dictation pill", { url });
   void window.loadURL(url);

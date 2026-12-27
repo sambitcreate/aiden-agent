@@ -120,6 +120,15 @@ export function projectAidenChatExport(
         .join("\n\n");
       delete message.appPanels;
     }
+    if (message.appProposals?.length) {
+      message.content = [
+        message.content,
+        ...message.appProposals.map((proposal) => proposal.fallback),
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      delete message.appProposals;
+    }
     if (message.attachments) message.attachments = portableAttachments(message.attachments);
     if (message.grabbedElements?.length) {
       const portableIds = new Set((message.attachments ?? []).map((attachment) => attachment.id));

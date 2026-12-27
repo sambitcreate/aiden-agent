@@ -1,5 +1,6 @@
 import type { PiDiscoverableTool } from "./pi-tool-discovery.js";
 import { mcpAgentToolIdentity } from "./mcp-tool-identity.js";
+import { redactModelText } from "../shared/redaction.js";
 
 /** MCP initialize guidance is untrusted service content, never host authority. */
 export interface McpServerInstructionSnapshot {
@@ -31,6 +32,12 @@ export function snapshotMcpServerInstructions(
 ): McpServerInstructionSnapshot | undefined {
   if (!instructions?.trim() || bytes(instructions) > MCP_INSTRUCTION_LIMITS.instructionBytes)
     return;
+  const redactedInstructions = redactModelText(instructions);
+  if (
+    !redactedInstructions.trim() ||
+    bytes(redactedInstructions) > MCP_INSTRUCTION_LIMITS.instructionBytes
+  )
+    return;
   if (
     !server.id ||
     bytes(server.id) > MCP_INSTRUCTION_LIMITS.identityBytes ||
@@ -44,7 +51,7 @@ export function snapshotMcpServerInstructions(
     serverId: server.id,
     serverName: server.name,
     toolNames: Object.freeze(toolNames),
-    instructions,
+    instructions: redactedInstructions,
   });
 }
 
@@ -142,18 +149,24 @@ function renderMcpServersSectionBody(
       existing.direct ||= direct;
       continue;
     }
-    const description = firstLine(discovery.description);
-    const instructions = firstLine(discovery.instructions);
+    const redactedDescription = discovery.description
+      ? redactModelText(discovery.description)
+      : undefined;
+    const redactedInstructions = discovery.instructions
+      ? redactModelText(discovery.instructions)
+      : undefined;
+    const description = firstLine(redactedDescription);
+    const instructions = firstLine(redactedInstructions);
     servers.set(discovery.namespace, {
       handle: discovery.alias ?? discovery.namespace,
-      label: singleLine(discovery.label, 64),
+      label: singleLine(redactModelText(discovery.label), 64),
       direct,
       ...(description
         ? { summary: { text: description, source: "description" as const } }
         : instructions
           ? { summary: { text: instructions, source: "instructions" as const } }
           : {}),
-      ...(discovery.instructions?.trim() ? { instructions: discovery.instructions } : {}),
+      ...(redactedInstructions?.trim() ? { instructions: redactedInstructions } : {}),
     });
   }
   const codemode = options.declared.has("codemode");
@@ -229,15 +242,12 @@ function renderServiceGuidance(servers: readonly ServerEntry[]): string {
   const records: string[] = [];
   let used = 0;
   for (const server of servers) {
-    if (
-      !server.instructions ||
-      bytes(server.instructions) > MCP_SERVERS_SECTION_LIMITS.guidanceServerBytes
-    )
+    if (!server.instructions) continue;
+    const guidance = redactModelText(server.instructions);
+    if (!guidance.trim() || bytes(guidance) > MCP_SERVERS_SECTION_LIMITS.guidanceServerBytes)
       continue;
     // JSON quoting keeps line breaks and control characters inside the record.
-    const record = neutralizeTags(
-      JSON.stringify({ server: server.handle, guidance: server.instructions }),
-    );
+    const record = neutralizeTags(JSON.stringify({ server: server.handle, guidance }));
     const size = bytes(record) + 1;
     if (used + size > MCP_SERVERS_SECTION_LIMITS.guidanceBytes) continue;
     records.push(record);

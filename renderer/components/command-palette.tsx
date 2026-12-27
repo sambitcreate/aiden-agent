@@ -48,7 +48,6 @@ import {
 } from "../lib/command-system";
 import {
   useAllRegularChats,
-  useChats,
   useProviders,
   useProvidersModelInfo,
   useSettings,
@@ -57,10 +56,19 @@ import {
 import { useActiveWorkspace } from "../lib/workspace-context";
 import { useNewChatActions } from "../lib/new-chat-actions";
 import { newChatWorkspaceChoices } from "../lib/new-chat-workspaces";
-import { NO_WORKSPACE_LABEL, isNoWorkspace, noWorkspaceHome } from "../lib/no-workspace";
+import {
+  NO_WORKSPACE_GROUP_LABEL,
+  NO_WORKSPACE_LABEL,
+  isNoWorkspace,
+  noWorkspaceHome,
+} from "../lib/no-workspace";
 import { useOpenWorkspacePathRow, useWorkspacePathIntake } from "../lib/use-workspace-path-intake";
 import type { WorkspacePathRow } from "../lib/workspace-menu";
-import { formatWorkspacePath, workspaceDisplayName } from "../lib/workspace-path-display";
+import {
+  formatWorkspacePath,
+  workspaceDisplayName,
+  workspaceDisplayNameMap,
+} from "../lib/workspace-path-display";
 import { useWorkspacePathPreferences } from "../lib/use-workspace-path-preferences";
 import { botsApi } from "../lib/ipc-bots";
 import { providersApi, settingsApi } from "../lib/ipc";
@@ -111,6 +119,10 @@ import {
   reconcilePaletteResult,
   type PaletteResult,
 } from "../lib/command-palette-results";
+import { rankChatPaletteResults } from "../lib/command-palette-chat-search";
+import { isUserVisibleChat } from "../shared/chat-visibility";
+import { persistedChatWorkspaceId } from "../shared/chat-workspace";
+import { parseChatDeepLink } from "../shared/deep-link";
 import { resultCountMessage, useDebouncedAnnouncement } from "../lib/use-debounced-announcement";
 import { limitRows, showMoreLabel, useListLimit } from "../lib/list-limit";
 import { MatchText } from "./match-text";
@@ -221,11 +233,12 @@ export function AppCommandPaletteContent({
   const palette = useCommandPalette();
   const { canExecute } = useCommandAvailability(palette.open);
   useLayer(palette.open, "modal", { name: COMMAND_PALETTE_LAYER });
-  const chats = useChats(activeId, palette.open && palette.mode === "chats");
   const newChat = useNewChatActions();
   const pathPreferences = useWorkspacePathPreferences();
   const choosingWorkspace = palette.open && palette.mode === "newChatIn";
-  const allChats = useAllRegularChats(choosingWorkspace && workspaces.length > 0);
+  const allChats = useAllRegularChats(
+    palette.open && (palette.mode === "chats" || (choosingWorkspace && workspaces.length > 0)),
+  );
   const providers = useProviders();
   const settings = useSettings();
   const selection = useModelSelection(
@@ -300,16 +313,46 @@ export function AppCommandPaletteContent({
         : [],
     [bots.data, palette.mode],
   );
-  // Chats match on their titles only: a date in the keywords would let "11"
-  // match every chat from November.
+  // Hidden No workspace records all read as the Chats group, never their
+  // disambiguated internal identifiers; visible workspaces keep stable labels.
+  const workspaceNamesById = React.useMemo(() => {
+    const names = new Map(workspaceDisplayNameMap(workspaces.filter((w) => !isNoWorkspace(w))));
+    for (const workspace of workspaces) {
+      if (isNoWorkspace(workspace)) names.set(workspace.id, NO_WORKSPACE_GROUP_LABEL);
+    }
+    return names;
+  }, [workspaces]);
+  // The unscoped chat list includes Assistant threads and chats whose
+  // workspace record was removed; only ordinary chats in existing workspaces
+  // are openable in the main window's chat search.
+  const openableChats = React.useMemo(() => {
+    const workspaceIds = new Set(workspaces.map((workspace) => workspace.id));
+    return (allChats.data ?? []).filter(
+      (chat) =>
+        isUserVisibleChat(chat) && workspaceIds.has(persistedChatWorkspaceId(chat.workspaceId)),
+    );
+  }, [allChats.data, workspaces]);
+  // Chats match on title, workspace name, exact/prefix ID, and pasted aiden://chat/<id> links.
+  // Dates stay out of keywords so a day number doesn't match every chat from that date.
   const chatResults = React.useMemo(
     () =>
       palette.mode === "chats"
-        ? [...(chats.data ?? [])]
-            .sort((left, right) => right.updatedAt - left.updatedAt)
-            .map((chat) => ({ chat, result: paletteResult(`chat:${chat.id}`, chat.title) }))
+        ? openableChats.map((chat) => {
+            const workspaceName = chat.workspaceId
+              ? (workspaceNamesById.get(chat.workspaceId) ?? "")
+              : "";
+            return {
+              chat,
+              workspaceName,
+              result: paletteResult(
+                `chat:${chat.id}`,
+                chat.title,
+                workspaceName ? [workspaceName] : [],
+              ),
+            };
+          })
         : [],
-    [chats.data, palette.mode],
+    [openableChats, palette.mode, workspaceNamesById],
   );
   const modelRows = React.useMemo(
     () =>
@@ -465,7 +508,7 @@ export function AppCommandPaletteContent({
                 pageTitle,
                 result: paletteResult(
                   `settings:${destination.id}`,
-                  settingsTabLabel(destination.id),
+                  destination.paletteTitle ?? settingsTabLabel(destination.id),
                   [destination.title, ...destination.keywords, pageTitle],
                 ),
               };
@@ -482,9 +525,15 @@ export function AppCommandPaletteContent({
     [botResults, palette.mode, query],
   );
   const matchedChats = React.useMemo(
-    () => (palette.mode === "chats" ? rankPaletteResults(chatResults, query) : []),
-    [chatResults, palette.mode, query],
+    () => (palette.mode === "chats" ? rankChatPaletteResults(chatResults, query, activeId) : []),
+    [activeId, chatResults, palette.mode, query],
   );
+  const missingDeepLinkChat =
+    palette.mode === "chats" &&
+    !allChats.isLoading &&
+    !allChats.isError &&
+    matchedChats.length === 0 &&
+    parseChatDeepLink(query.trim()) !== null;
   const chatLimit = useListLimit(CHAT_RESULTS_PAGE, `${palette.open}:${palette.mode}:${query}`);
   const chatPage = limitRows([matchedChats], chatLimit.limit);
   const shownChats = chatPage.sections[0];
@@ -534,7 +583,7 @@ export function AppCommandPaletteContent({
     bots: results(shownBots),
     chats: [
       ...results([shownNewChat]),
-      ...(chats.isError ? [chatRetryResult] : []),
+      ...(allChats.isError ? [chatRetryResult] : []),
       ...results(shownChats),
       ...(showMoreChatsResult ? [showMoreChatsResult] : []),
     ],
@@ -881,7 +930,11 @@ export function AppCommandPaletteContent({
               <span className="text-small-strong text-secondary">{MODE_LABELS[palette.mode]}</span>
               <span className="mx-2 text-tertiary">/</span>
               <span className="truncate text-small text-tertiary">
-                {activeId ? "Active workspace" : "Aiden"}
+                {palette.mode === "chats"
+                  ? "All workspaces"
+                  : activeId
+                    ? "Active workspace"
+                    : "Aiden"}
               </span>
               <Kbd className="ml-auto text-tertiary">Esc</Kbd>
             </div>
@@ -919,7 +972,8 @@ export function AppCommandPaletteContent({
               }}
             />
             <CommandList className="h-[320px] max-h-[min(320px,calc(100vh-12rem))] p-2">
-              {palette.mode === "newChatIn" && pathIntake.pathQuery ? null : (
+              {palette.mode === "newChatIn" &&
+              pathIntake.pathQuery ? null : missingDeepLinkChat ? null : (
                 <CommandEmpty>
                   <Search className="mx-auto mb-2 size-5 text-tertiary" />
                   No{" "}
@@ -1027,19 +1081,39 @@ export function AppCommandPaletteContent({
                       )}
                     </PaletteResultItem>
                   ) : null}
-                  {chats.isLoading ? <LoadingRow label="Loading chats" /> : null}
-                  {chats.isError ? (
-                    <RetryRow result={chatRetryResult} onSelect={() => void chats.refetch()} />
+                  {allChats.isLoading ? <LoadingRow label="Loading chats" /> : null}
+                  {allChats.isError ? (
+                    <RetryRow result={chatRetryResult} onSelect={() => void allChats.refetch()} />
                   ) : null}
-                  {shownChats.map(({ chat, result, ranges }) => (
+                  {missingDeepLinkChat ? (
+                    <p
+                      role="status"
+                      data-chat-deep-link-missing
+                      className="flex items-start gap-2 px-3 py-3 text-small text-secondary"
+                    >
+                      <CircleAlert className="mt-px size-4 shrink-0 text-tertiary" />
+                      <span className="min-w-0 flex-1">
+                        No saved chat matches that link. Check that the link points to a chat on
+                        this computer.
+                      </span>
+                    </p>
+                  ) : null}
+                  {shownChats.map(({ chat, workspaceName, result, ranges }) => (
                     <PaletteResultItem
                       key={chat.id}
                       result={result}
                       onSelect={() => void openChat(chat.id)}
                     >
                       <Clock3 className="size-4 shrink-0 text-secondary" />
-                      <span className="min-w-0 flex-1 truncate">
-                        <MatchText text={chat.title} ranges={ranges} />
+                      <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                        <span className="min-w-0 shrink truncate">
+                          <MatchText text={chat.title} ranges={ranges} />
+                        </span>
+                        {workspaceName ? (
+                          <span className="min-w-0 truncate text-small text-tertiary">
+                            {workspaceName}
+                          </span>
+                        ) : null}
                       </span>
                       <ItemDetail>{new Date(chat.updatedAt).toLocaleDateString()}</ItemDetail>
                     </PaletteResultItem>

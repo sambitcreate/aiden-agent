@@ -29,10 +29,11 @@ test("owned help and inert settings cards work with no workspace file access; cl
     { name: "aiden_show_controls", arguments: { topic: "memory" } },
     { name: "aiden_show_controls", arguments: { topic: "appearance" } },
   ];
+  const finalText = "Your Aiden settings are below. Turning memory off keeps saved facts.";
   const scenario = lmStudio.enqueueToolScenario!({
     prompt,
     calls,
-    finalText: "Your Aiden settings are below. Turning memory off keeps saved facts.",
+    finalText,
   });
   await page.locator("textarea").first().fill(prompt);
   await page.getByRole("button", { name: "Send message" }).click();
@@ -42,6 +43,8 @@ test("owned help and inert settings cards work with no workspace file access; cl
   await expect(memorySwitch).toBeChecked();
   expect(scenario.error).toBeUndefined();
   expect(scenario.issuedToolNames).toEqual(calls.map(({ name }) => name));
+  // Measure requests from the card interaction after the tool-calling reply finishes.
+  await expect(page.getByText(finalText, { exact: true })).toBeVisible();
   const modelRequests = lmStudio.requests.length;
   await memorySwitch.click();
   await expect(memorySwitch).not.toBeChecked();
@@ -116,7 +119,13 @@ test("owned help and inert settings cards work with no workspace file access; cl
   });
   await aiden.page.locator("textarea").first().fill(navigationPrompt);
   await aiden.page.getByRole("button", { name: "Send message" }).click();
-  await expect(aiden.page.getByRole("heading", { name: "Providers", exact: true })).toBeVisible();
+  await expect(
+    aiden.page.getByRole("heading", { name: "Models & Providers", exact: true }),
+  ).toBeVisible();
+  await expect(aiden.page.getByRole("tab", { name: "Providers", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   await expect.poll(() => navigation.completed).toBe(true);
   expect(navigation.error).toBeUndefined();
   expect(JSON.stringify(navigation.results)).toContain("opened");

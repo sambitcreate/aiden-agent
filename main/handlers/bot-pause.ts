@@ -12,13 +12,15 @@ import type {
   BotSessionService,
   BotSessionState,
 } from "../services/bot-runtime/bot-session-service.js";
+import { singleArg } from "../trusted-ipc-core.js";
+import type { BotPauseEndpoints } from "./bot-lazy-groups.js";
+import type { GroupHandlers } from "./define-ipc-group.js";
 import { parseBotId } from "./bot-params.js";
 
 export const BOT_PAUSE_CHANNEL = "bots:pause";
 export const BOT_UNPAUSE_CHANNEL = "bots:unpause";
 
-export interface BotPauseHandlerDependencies {
-  handle(channel: string, handler: (event: unknown, ...args: unknown[]) => unknown): void;
+export interface BotPauseHandlerPorts {
   runtime: () => Promise<Pick<BotSessionService, "pause" | "unpause">>;
   /**
    * The Bot's stored record, or `null`/`undefined` when there is none (the Bot
@@ -27,14 +29,22 @@ export interface BotPauseHandlerDependencies {
   getBot(botId: string): Promise<object | null | undefined>;
 }
 
-export function registerBotPauseHandlers(dependencies: BotPauseHandlerDependencies): void {
-  dependencies.handle(BOT_PAUSE_CHANNEL, async (_event, id): Promise<BotSessionState> => {
-    const botId = parseBotId(id);
-    if ((await dependencies.getBot(botId)) == null) throw new Error("This Bot no longer exists.");
-    return (await dependencies.runtime()).pause(botId, "mac");
-  });
-  dependencies.handle(BOT_UNPAUSE_CHANNEL, async (_event, id): Promise<BotSessionState> => {
-    const botId = parseBotId(id);
-    return (await dependencies.runtime()).unpause(botId);
-  });
+export function createBotPauseHandlers<Event = unknown>(
+  dependencies: BotPauseHandlerPorts,
+): GroupHandlers<BotPauseEndpoints, Event> {
+  return {
+    [BOT_PAUSE_CHANNEL]: {
+      decode: singleArg(parseBotId),
+      handle: async (_event, botId): Promise<BotSessionState> => {
+        if ((await dependencies.getBot(botId)) == null)
+          throw new Error("This Bot no longer exists.");
+        return (await dependencies.runtime()).pause(botId, "mac");
+      },
+    },
+    [BOT_UNPAUSE_CHANNEL]: {
+      decode: singleArg(parseBotId),
+      handle: async (_event, botId): Promise<BotSessionState> =>
+        (await dependencies.runtime()).unpause(botId),
+    },
+  };
 }

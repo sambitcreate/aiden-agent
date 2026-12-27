@@ -274,7 +274,7 @@ class AidenWorkspaceEnvironmentTest {
         val badGitPath = validReview.copy(
             review = validReview.review!!.copy(
                 files = listOf(
-                    validReview.review!!.files[0].copy(displayPath = "../Secret.kt")
+                    validReview.review.files[0].copy(displayPath = "../Secret.kt")
                 )
             )
         )

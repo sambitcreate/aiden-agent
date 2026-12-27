@@ -1,7 +1,9 @@
 package sbtbiswas.AidenOnTheGo.auth
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import com.google.crypto.tink.Aead
 import com.google.crypto.tink.DeterministicAead
 import com.google.crypto.tink.KeyTemplates
@@ -72,26 +74,30 @@ internal class SharedPreferencesBackend(
     override fun getString(key: String): String? = prefs.getString(key, null)
 
     override fun putStringAsync(key: String, value: String) {
-        prefs.edit().putString(key, value).apply()
+        prefs.edit { putString(key, value) }
     }
 
+    // SharedPreferences.edit(commit = true) returns Unit; callers require commit()'s boolean result.
+    @SuppressLint("UseKtx")
     override fun putStringCommit(key: String, value: String): Boolean =
         prefs.edit().putString(key, value).commit()
 
     override fun removeAsync(key: String) {
-        prefs.edit().remove(key).apply()
+        prefs.edit { remove(key) }
     }
 
+    // SharedPreferences.edit(commit = true) returns Unit; callers require commit()'s boolean result.
+    @SuppressLint("UseKtx")
     override fun removeCommit(key: String): Boolean =
         prefs.edit().remove(key).commit()
 
     override fun removeManyAsync(keys: Collection<String>) {
         if (keys.isEmpty()) return
-        val editor = prefs.edit()
-        for (key in keys) {
-            editor.remove(key)
+        prefs.edit {
+            for (key in keys) {
+                remove(key)
+            }
         }
-        editor.apply()
     }
 }
 
@@ -307,7 +313,7 @@ class AndroidAidenSecureStore internal constructor(
             appContext.getSharedPreferences(
                 AIDEN_FALLBACK_PREFS_FILE_NAME,
                 Context.MODE_PRIVATE
-            ).edit().clear().apply()
+            ).edit { clear() }
         },
         openCipherStore = {
             try {

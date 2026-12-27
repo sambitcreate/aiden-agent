@@ -10,6 +10,7 @@ import { assertUniqueMcpAgentToolNames, mcpScopedAgentToolName } from "../mcp-to
 import type { McpServer } from "../types.js";
 import { textCarriesStructured } from "../mcp-structured-text.js";
 import { redactStructuredContent } from "./subagent-mcp-client-core.js";
+import { runSubagentMcpConcurrentWave } from "./subagent-mcp-concurrent.js";
 import {
   MAX_SUBAGENT_MCP_SCOPES,
   MAX_SUBAGENT_MCP_TOOLS_PER_SCOPE,
@@ -952,21 +953,155 @@ async function boundedOperation<T>(input: {
   }
 }
 
-export async function createReadOnlySubagentMcpTools(input: {
+function abortReason(signal: AbortSignal | undefined): Error {
+  return signal?.reason instanceof Error ? signal.reason : new Error("MCP read cancelled.");
+}
+
+export interface UnifiedSubagentMcpServerInspection {
+  serverId: string;
+  connectionFingerprint: string;
+  readTools: ReadonlyMap<string, NormalizedSubagentMcpRemoteTool>;
+  mutationTools: ReadonlyMap<
+    string,
+    Extract<NormalizedSubagentMcpRemoteTool, { effect: "mutating" }>
+  >;
+}
+
+function validateReadScopesSynchronously(
+  scopes: readonly SubagentMcpScopeV2[],
+  peerServerIds: readonly string[],
+): void {
+  if (scopes.length > MAX_SUBAGENT_MCP_SCOPES) {
+    throw new SubagentMcpReadError("invalid_binding", "MCP read scope exceeded its limit.");
+  }
+  const serverIds = new Set<string>();
+  const exactBindings = new Set<string>();
+  const childToolNames = new Set<string>();
+  for (const scope of scopes) {
+    if (
+      serverIds.has(scope.serverId) ||
+      scope.tools.length === 0 ||
+      scope.tools.length > MAX_SUBAGENT_MCP_TOOLS_PER_SCOPE
+    ) {
+      throw new SubagentMcpReadError("invalid_binding", "MCP read scope was invalid.");
+    }
+    serverIds.add(scope.serverId);
+    for (const binding of scope.tools) {
+      assertReadBinding(scope, binding);
+      const exactBinding = `${scope.serverId}\0${binding.toolName}`;
+      if (exactBindings.has(exactBinding)) {
+        throw new SubagentMcpReadError("invalid_binding", "MCP read binding was duplicated.");
+      }
+      exactBindings.add(exactBinding);
+      const childName = subagentMcpAgentToolNameForBinding(scope, binding, peerServerIds);
+      if (childToolNames.has(childName)) {
+        throw new SubagentMcpReadError("invalid_binding", "MCP child tool name was duplicated.");
+      }
+      childToolNames.add(childName);
+    }
+  }
+}
+
+async function inspectUnifiedRemoteScope(input: {
+  host: SubagentMcpReadHost;
+  scope: SubagentMcpScopeV2;
+  signal: AbortSignal;
+}): Promise<UnifiedSubagentMcpServerInspection> {
+  const readBindings = input.scope.tools.filter((tool) => tool.effect === "read");
+  const mutationBindings = input.scope.tools.filter((tool) => tool.effect === "mutating");
+  for (const binding of readBindings) assertReadBinding(input.scope, binding);
+  const server = await input.host.resolveServer(input.scope.serverId, input.signal);
+  if (!server?.enabled || server.transport === "stdio") {
+    if (readBindings.length > 0) return drift();
+    throw new SubagentMcpReadError(
+      "invalid_binding",
+      "Subagent MCP mutation requires a configured remote server.",
+    );
+  }
+  for (const binding of mutationBindings) {
+    if (isMcpToolHidden(server, binding.toolName)) {
+      throw new SubagentMcpReadError("authority_drift", "MCP mutation binding changed.");
+    }
+  }
+  let connectionRevision: string | undefined;
+  let connectionFingerprint = "";
+  const result = await input.host.withClient(server, input.signal, async (client) => {
+    connectionRevision = client.credentialRevision;
+    connectionFingerprint = subagentMcpConnectionFingerprint(server, client.credentialRevision);
+    if (!(await client.credentialRevisionIsCurrent(input.signal))) {
+      if (readBindings.length > 0) return drift();
+      throw new SubagentMcpReadError("authority_drift", "MCP credential revision changed.");
+    }
+    if (connectionFingerprint !== input.scope.connectionFingerprint) {
+      if (readBindings.length > 0) return drift();
+      throw new SubagentMcpReadError(
+        "authority_drift",
+        "Subagent MCP mutation binding changed during tool assembly.",
+      );
+    }
+    const remoteInventory = await client.listTools(input.signal);
+    if (!(await client.credentialRevisionIsCurrent(input.signal))) {
+      if (readBindings.length > 0) return drift();
+      throw new SubagentMcpReadError("authority_drift", "MCP credential revision changed.");
+    }
+    const inventory = normalizeSubagentMcpInventoryV2(remoteInventory, client.redactCredentialText);
+    const readTools = new Map<string, NormalizedSubagentMcpRemoteTool>();
+    for (const binding of readBindings) {
+      const tool = inventory.find(({ toolName }) => toolName === binding.toolName);
+      if (
+        !tool ||
+        tool.schemaHash !== binding.schemaHash ||
+        tool.effect !== "read" ||
+        tool.effect !== binding.effect
+      ) {
+        return drift();
+      }
+      readTools.set(binding.toolName, tool);
+    }
+    const mutationTools = new Map<
+      string,
+      Extract<NormalizedSubagentMcpRemoteTool, { effect: "mutating" }>
+    >();
+    for (const binding of mutationBindings) {
+      const tool = inventory.find(({ toolName }) => toolName === binding.toolName);
+      if (!tool || tool.effect !== "mutating") {
+        throw new SubagentMcpReadError("authority_drift", "MCP mutation binding changed.");
+      }
+      mutationTools.set(binding.toolName, tool);
+    }
+    return { readTools, mutationTools };
+  });
+  if (readBindings.length > 0) {
+    const current = await input.host.resolveServer(input.scope.serverId, input.signal);
+    if (
+      !current?.enabled ||
+      current.transport === "stdio" ||
+      connectionRevision === undefined ||
+      subagentMcpConnectionFingerprint(current, connectionRevision) !==
+        input.scope.connectionFingerprint
+    ) {
+      return drift();
+    }
+  }
+  return {
+    serverId: server.id,
+    connectionFingerprint,
+    readTools: result.readTools,
+    mutationTools: result.mutationTools,
+  };
+}
+
+/**
+ * Inspects all scoped MCP servers concurrently with at most one isolated
+ * `tools/list` session per server, aborting and draining siblings on first error.
+ */
+export async function inspectSubagentMcpScopesConcurrently(input: {
   scopes: readonly SubagentMcpScopeV2[];
   host: SubagentMcpReadHost;
-  /** Atomic per-authority budget charge. Charges persist when the remote call fails. */
-  consumeNetworkOperation: () => void;
-  /** Recheck a live grant without spending the logical operation twice. */
-  assertRetryAuthority?: () => void;
   signal?: AbortSignal;
   policy?: SubagentMcpReadPolicy;
-  /** Every server the child is scoped to (reads and mutations); defaults to `scopes`. */
-  peerServerIds?: readonly string[];
-}): Promise<AgentTool[]> {
+}): Promise<Map<string, UnifiedSubagentMcpServerInspection>> {
   const policy = boundedPolicy(input.policy);
-  const peerServerIds = input.peerServerIds ?? input.scopes.map(({ serverId }) => serverId);
-  const tools: AgentTool[] = [];
   if (input.scopes.length > MAX_SUBAGENT_MCP_SCOPES) {
     throw new SubagentMcpReadError("invalid_binding", "MCP read scope exceeded its limit.");
   }
@@ -982,20 +1117,124 @@ export async function createReadOnlySubagentMcpTools(input: {
     }
     serverIds.add(scope.serverId);
     for (const binding of scope.tools) {
+      if (binding.effect === "read") {
+        assertReadBinding(scope, binding);
+      } else if (
+        !isSafeSubagentIdentifier(scope.serverId) ||
+        !EXACT_HASH.test(scope.connectionFingerprint) ||
+        !isSafeSubagentIdentifier(binding.toolName) ||
+        !EXACT_HASH.test(binding.schemaHash)
+      ) {
+        throw new SubagentMcpReadError("invalid_binding", "MCP mutation binding was invalid.");
+      }
       const exactBinding = `${scope.serverId}\0${binding.toolName}`;
       if (exactBindings.has(exactBinding)) {
-        throw new SubagentMcpReadError("invalid_binding", "MCP read binding was duplicated.");
+        throw new SubagentMcpReadError("invalid_binding", "MCP binding was duplicated.");
       }
       exactBindings.add(exactBinding);
     }
-    const remoteTools = await boundedOperation({
-      parentSignal: input.signal,
-      timeoutMs: policy.timeoutMs,
-      operation: (signal) => inspectExactRemoteScope({ host: input.host, scope, signal }),
+  }
+  if (input.scopes.length === 0) return new Map();
+  if (input.signal?.aborted) throw abortReason(input.signal);
+
+  const inspections = await runSubagentMcpConcurrentWave({
+    items: input.scopes,
+    signal: input.signal,
+    cancelledMessage: "MCP read cancelled.",
+    run: (scope, signal) => {
+      const hasReadTools = scope.tools.some((tool) => tool.effect === "read");
+      if (hasReadTools) {
+        return boundedOperation({
+          parentSignal: signal,
+          timeoutMs: policy.timeoutMs,
+          operation: (operationSignal) =>
+            inspectUnifiedRemoteScope({ host: input.host, scope, signal: operationSignal }),
+        });
+      }
+      return inspectUnifiedRemoteScope({ host: input.host, scope, signal });
+    },
+  });
+  const byServerId = new Map<string, UnifiedSubagentMcpServerInspection>();
+  for (let index = 0; index < input.scopes.length; index += 1) {
+    byServerId.set(input.scopes[index]!.serverId, inspections[index]!);
+  }
+  return byServerId;
+}
+
+export async function createReadOnlySubagentMcpTools(input: {
+  scopes: readonly SubagentMcpScopeV2[];
+  host: SubagentMcpReadHost;
+  /** Atomic per-authority budget charge. Charges persist when the remote call fails. */
+  consumeNetworkOperation: () => void;
+  /** Recheck a live grant without spending the logical operation twice. */
+  assertRetryAuthority?: () => void;
+  signal?: AbortSignal;
+  policy?: SubagentMcpReadPolicy;
+  /** Every server the child is scoped to (reads and mutations); defaults to `scopes`. */
+  peerServerIds?: readonly string[];
+  /** Optional pre-inspected read inventories keyed by serverId from unified assembly. */
+  preinspectedServers?: ReadonlyMap<string, ReadonlyMap<string, NormalizedSubagentMcpRemoteTool>>;
+}): Promise<AgentTool[]> {
+  const policy = boundedPolicy(input.policy);
+  const peerServerIds = input.peerServerIds ?? input.scopes.map(({ serverId }) => serverId);
+  validateReadScopesSynchronously(input.scopes, peerServerIds);
+  if (input.scopes.length === 0) return [];
+  if (input.signal?.aborted) throw abortReason(input.signal);
+
+  const remoteByServerId = new Map<string, ReadonlyMap<string, NormalizedSubagentMcpRemoteTool>>();
+  const scopesToInspect: SubagentMcpScopeV2[] = [];
+  for (const scope of input.scopes) {
+    const preinspected = input.preinspectedServers?.get(scope.serverId);
+    if (preinspected) {
+      for (const binding of scope.tools) {
+        const remote = preinspected.get(binding.toolName);
+        if (
+          !remote ||
+          remote.schemaHash !== binding.schemaHash ||
+          remote.effect !== "read" ||
+          remote.effect !== binding.effect
+        ) {
+          return drift();
+        }
+      }
+      remoteByServerId.set(scope.serverId, preinspected);
+    } else {
+      scopesToInspect.push(scope);
+    }
+  }
+
+  if (scopesToInspect.length > 0) {
+    const inspections = await runSubagentMcpConcurrentWave({
+      items: scopesToInspect,
+      signal: input.signal,
+      cancelledMessage: "MCP read cancelled.",
+      run: (scope, signal) =>
+        boundedOperation({
+          parentSignal: signal,
+          timeoutMs: policy.timeoutMs,
+          operation: (operationSignal) =>
+            inspectExactRemoteScope({ host: input.host, scope, signal: operationSignal }),
+        }),
     });
+    for (let index = 0; index < scopesToInspect.length; index += 1) {
+      remoteByServerId.set(scopesToInspect[index]!.serverId, inspections[index]!);
+    }
+  }
+
+  const tools: AgentTool[] = [];
+  for (const scope of input.scopes) {
+    const remoteTools = remoteByServerId.get(scope.serverId);
+    if (!remoteTools) return drift();
     for (const binding of scope.tools) {
       const remote = remoteTools.get(binding.toolName);
-      if (!remote) return drift();
+      if (
+        !remote ||
+        remote.schemaHash !== binding.schemaHash ||
+        remote.effect !== "read" ||
+        remote.effect !== binding.effect
+      ) {
+        return drift();
+      }
       tools.push({
         name: subagentMcpAgentToolNameForBinding(scope, binding, peerServerIds),
         label: binding.toolName,

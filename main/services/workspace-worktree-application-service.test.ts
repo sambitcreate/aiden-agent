@@ -904,3 +904,178 @@ test("restoring a deleted worktree on a nearly full disk brings the checkout bac
   assert.equal(provisioned, 0, "nothing is copied without room for it");
   assert.equal(logged.length, 1, "the skipped copies are logged");
 });
+
+test("worktree creation records root sourceWorkspaceId and restoration preserves it", async () => {
+  const source: Workspace = {
+    id: "ws-root",
+    name: "Root",
+    folderPath: "/canonical/root",
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  let saved: Workspace | undefined;
+  const signal = new AbortController().signal;
+  const service = createWorkspaceWorktreeApplicationService({
+    environment: {
+      resolve: async (id) =>
+        id === source.id
+          ? { folderPath: source.folderPath!, workspace: source }
+          : saved && id === saved.id
+            ? { folderPath: saved.folderPath!, workspace: saved }
+            : undefined,
+      run: async (_owner, id, operation) => {
+        const target = id === source.id ? source : saved!;
+        return operation({ folderPath: target.folderPath!, workspace: target }, signal);
+      },
+      runRecord: async (_owner, _id, operation) => operation(saved!, signal),
+    },
+    ensureWorktreeRoot: async () => "/aiden/worktrees",
+    ensureSnapshotRoot: async () => "/aiden/worktree-snapshots",
+    createWorktree: async (_folder, _root, branch) => ({
+      path: `/aiden/worktrees/${branch}`,
+      workspacePath: `/aiden/worktrees/${branch}`,
+      repositoryPath: "/canonical/root",
+      worktreeGitDir: `/canonical/root/.git/worktrees/${branch}`,
+      ownershipToken: "a".repeat(64),
+      worktreeDevice: 1,
+      worktreeInode: 2,
+      createdFromHead: "b".repeat(40),
+      head: "b".repeat(40),
+      branch,
+      bare: false,
+      detached: false,
+      current: false,
+    }),
+    restoreDeletedCheckout: async (_managed, _root, _subpath, commit) => {
+      const restored = {
+        path: saved!.managedWorktree!.worktreePath,
+        workspacePath: saved!.managedWorktree!.worktreePath,
+        repositoryPath: "/canonical/root",
+        worktreeGitDir: saved!.managedWorktree!.worktreeGitDir!,
+        ownershipToken: "d".repeat(64),
+        worktreeDevice: 3,
+        worktreeInode: 4,
+        createdFromHead: "b".repeat(40),
+        head: "b".repeat(40),
+        branch: saved!.managedWorktree!.branch,
+        bare: false,
+        detached: false,
+        current: false,
+      };
+      await commit(restored);
+      return restored;
+    },
+    rollbackWorktree: async () => undefined,
+    deleteManagedWorktree: async () => ({ branchDeleted: true }),
+    managedWorktreeDeletionPending: async () => false,
+    managedWorktreeRegistered: async () => false,
+    managedWorktreeUsable: async () => false,
+    finalizeManagedWorktreeDeletion: async () => undefined,
+    workspacePathExists: async () => false,
+    checkoutBytes: async () => 1_024,
+    checkCreateCapacity: async () => undefined,
+    checkWorktreeAllocation: async () => undefined,
+    checkSnapshotCapacity: async () => undefined,
+    provisionIncludedFiles: async () => [],
+    repositoryPaths: async (folderPath) => ({
+      topLevel: folderPath,
+      commonDir: `${folderPath}/.git`,
+    }),
+    dirtyState: async () => ({
+      head: "b".repeat(40),
+      uncommitted: 0,
+      ignored: 0,
+      ignoredPaths: [],
+    }),
+    expandIgnoredPaths: async (_repo, _wt, paths) => paths.slice(),
+    snapshotContentBytes: async () => 0,
+    captureWorktreeSnapshot: async () => {
+      throw new Error("unused");
+    },
+    deleteSnapshotRef: async () => true,
+    saveWorkspace: async (record) => {
+      saved = record;
+      return record;
+    },
+    removeWorkspace: async () => undefined,
+    beginWorkspaceMutation: () => () => undefined,
+    workspaceIsChanging: () => false,
+    cancelWorkspaceOperations: async () => undefined,
+    closeWorkspaceTerminals: async () => undefined,
+    cancelWorkspaceGeneration: async () => undefined,
+    cancelWorkspaceSchedules: async () => undefined,
+    resumeWorkspaceSchedules: async () => undefined,
+    createWorkspaceId: () => (saved ? "ws-wt-2" : "ws-wt-1"),
+    now: () => 10,
+    notifyChanged: () => undefined,
+    logError: () => undefined,
+  });
+
+  const first = await service.create(owner, source.id, "feat-one");
+  assert.equal(first.managedWorktree?.sourceWorkspaceId, "ws-root");
+
+  // Creating from an existing managed worktree preserves the root sourceWorkspaceId.
+  const nested = await service.create(owner, first.id, "feat-two");
+  assert.equal(nested.managedWorktree?.sourceWorkspaceId, "ws-root");
+
+  // Restoring a deleted worktree preserves sourceWorkspaceId.
+  const restored = await service.restoreDeleted(owner, nested.id);
+  assert.equal(restored.managedWorktree?.sourceWorkspaceId, "ws-root");
+  assert.equal(restored.managedWorktree?.ownershipToken, "d".repeat(64));
+});
+
+test("creating a worktree from a legacy nested worktree records the resolved root, never the parent worktree id", async () => {
+  const legacyParent: Workspace = {
+    id: "ws-legacy-parent",
+    name: "Legacy Parent",
+    folderPath: "/aiden/worktrees/legacy",
+    permission: "ask",
+    createdAt: 2,
+    updatedAt: 2,
+    managedWorktree: {
+      repositoryPath: "/canonical/source",
+      worktreePath: "/aiden/worktrees/legacy",
+      branch: "feat/legacy",
+      createdFromHead: "b".repeat(40),
+    },
+  };
+  const legacyEnvironment = {
+    resolve: async (id: string) =>
+      id === legacyParent.id
+        ? { folderPath: legacyParent.folderPath!, workspace: legacyParent }
+        : undefined,
+    run: async <T>(
+      _owner: unknown,
+      _id: string,
+      operation: (
+        resolved: { folderPath: string; workspace: Workspace },
+        signal: AbortSignal,
+      ) => Promise<T>,
+    ): Promise<T> =>
+      operation(
+        { folderPath: legacyParent.folderPath!, workspace: legacyParent },
+        new AbortController().signal,
+      ),
+    runRecord: async (): Promise<never> => {
+      throw new Error("unexpected runRecord");
+    },
+  };
+
+  const resolvedRoot = await createWorkspaceWorktreeApplicationService(
+    creationOnlyDeps(legacyParent, [], {
+      environment: legacyEnvironment,
+      resolveRootSourceWorkspaceId: async (id) => (id === legacyParent.id ? "ws-root" : undefined),
+    }),
+  ).create(owner, legacyParent.id, "feat/child");
+  assert.equal(resolvedRoot.managedWorktree?.sourceWorkspaceId, "ws-root");
+
+  const unresolvedRoot = await createWorkspaceWorktreeApplicationService(
+    creationOnlyDeps(legacyParent, [], { environment: legacyEnvironment }),
+  ).create(owner, legacyParent.id, "feat/child-unresolved");
+  assert.equal(
+    "sourceWorkspaceId" in (unresolvedRoot.managedWorktree ?? {}),
+    false,
+    "an unresolved legacy parent is not recorded as the source",
+  );
+});

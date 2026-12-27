@@ -2,10 +2,11 @@ import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { emitBotTestNotification, installBotTestIpc } from "../../main/bots/test-dom";
 import { createBotTestQueryClient } from "../../main/bots/test-providers";
+import { TooltipProvider } from "../ui";
 import type { HookListing, HookProposal, HooksOverview } from "../../shared/hooks-settings";
 
 registerHooks({
@@ -110,9 +111,11 @@ function mount(
     ...handlers,
   });
   render(
-    <QueryClientProvider client={createBotTestQueryClient()}>
-      <HooksSettings />
-    </QueryClientProvider>,
+    <TooltipProvider delayDuration={0}>
+      <QueryClientProvider client={createBotTestQueryClient()}>
+        <HooksSettings />
+      </QueryClientProvider>
+    </TooltipProvider>,
   );
   const callsTo = (channel: string) =>
     calls.filter((call) => call.channel === channel).map((call) => call.args);
@@ -364,7 +367,7 @@ test("with no hooks the page explains them in one line and offers Add hook; AIDE
     1,
     "one Add hook, in the page heading",
   );
-  assert.ok(screen.getByRole("heading", { level: 1, name: "Hooks" }));
+  assert.ok(screen.getByRole("heading", { level: 2, name: "Hooks" }));
 });
 
 test("the first read shows a skeleton under the heading, and Add hook waits for the hook service", async () => {
@@ -374,7 +377,7 @@ test("the first read shows a skeleton under the heading, and Add hook waits for 
   });
   mount(overview(), { "hooks:list": () => pending });
   await screen.findByRole("status", { name: "Reading your hooks" });
-  screen.getByRole("heading", { level: 1, name: "Hooks" });
+  screen.getByRole("heading", { level: 2, name: "Hooks" });
   assert.equal(screen.getByRole("button", { name: "Add hook" }).hasAttribute("disabled"), true);
   answer(overview());
   await screen.findByText("No hooks yet");
@@ -538,7 +541,21 @@ test("the detail sheet tests only on the Test press, and asks first for a hook t
   });
   fireEvent.click(await screen.findByRole("button", { name: "Lint on edit" }));
   const sheet = await screen.findByRole("dialog");
-  within(sheet).getByText(digest("b").slice(0, 12));
+  const digestText = within(sheet).getByText(digest("b").slice(0, 12));
+  assert.equal(digestText.textContent, digest("b").slice(0, 12));
+  assert.equal(digestText.getAttribute("aria-label"), null);
+  assert.equal(digestText.hasAttribute("title"), false);
+  assert.equal((digestText as HTMLElement).tabIndex, 0);
+  assert.equal(
+    within(sheet).queryByRole("button", { name: /digest/u }),
+    null,
+    "the digest stays plain text, not a copy action",
+  );
+  act(() => digestText.focus());
+  const tooltip = await screen.findByRole("tooltip");
+  assert.equal(tooltip.textContent, digest("b"));
+  fireEvent.keyDown(digestText, { key: "Escape" });
+  await waitFor(() => assert.equal(screen.queryByRole("tooltip"), null));
   within(sheet).getByText("From the repo’s .aiden/hooks.json");
   assert.deepEqual(callsTo("hooks:test"), [], "opening the sheet runs nothing");
   fireEvent.click(within(sheet).getByRole("button", { name: "Test" }));

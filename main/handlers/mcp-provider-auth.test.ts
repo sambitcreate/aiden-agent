@@ -62,7 +62,7 @@ test("provider consent IPC requires a live trusted document and returns only app
 
 test("connector key sharing is set only from the live document, and main's refusal reaches the caller", async () => {
   const handlers = new Map<string, (event: string, ...args: unknown[]) => unknown>();
-  let destroyed = false;
+  const destroyed = false;
   const allowed = new Set<string>();
   registerProviderKeySharingHandler<string>({
     handle: (name, handler) => {

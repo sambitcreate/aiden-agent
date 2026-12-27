@@ -61,8 +61,7 @@ function claimRecorder(event: Electron.IpcMainInvokeEvent): ShortcutRecorderOwne
       throw new Error("Another renderer document is already recording a shortcut.");
     return recorderOwner;
   }
-  let owner!: ShortcutRecorderOwner;
-  owner = {
+  const owner: ShortcutRecorderOwner = {
     document,
     release: () => {
       void releaseAbandonedRecorder(owner);

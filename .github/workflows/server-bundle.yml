@@ -46,6 +46,9 @@ jobs:
           npm ci --ignore-scripts
           npm ci --prefix packages/cli
 
+      - name: Verify CLI lint
+        run: npm --prefix packages/cli run lint
+
       - name: Verify CLI TypeScript
         run: npm --prefix packages/cli run type-check
 
@@ -56,6 +59,9 @@ jobs:
         run: |
           npm run cli:build
           npm --prefix packages/cli test
+
+      - name: Verify workflow script worker sandbox
+        run: node scripts/workflow-script-worker-smoke.mjs packages/cli/dist/app/workflow-script-host.cjs
 
       - name: Build the keyed bundle
         env:

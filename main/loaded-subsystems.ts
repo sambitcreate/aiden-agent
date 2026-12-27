@@ -82,7 +82,10 @@ import type {
   releaseBotBubbleOverlays,
 } from "./windows/bot-bubbles-window.js";
 import type { scheduleService } from "./services/schedule-service.js";
-import type { stopScheduledTaskTriggers } from "./services/scheduled-task-triggers-main.js";
+import type {
+  flushScheduledTaskTriggers,
+  stopScheduledTaskTriggers,
+} from "./services/scheduled-task-triggers-main.js";
 import type { shutdownFollowThrough } from "./services/follow-through/follow-through-main.js";
 import type {
   goalLoop,
@@ -94,7 +97,10 @@ import type {
 } from "./services/goal/goal-main.js";
 import type { stopKeepAwake } from "./services/keep-awake/keep-awake-main.js";
 import type { botSkillContentWatcher } from "./services/bot-capability-services-main.js";
-import type { shutdownBotSessionRuntime } from "./services/bot-runtime/bot-session-main.js";
+import type {
+  refreshBotConnectCards,
+  shutdownBotSessionRuntime,
+} from "./services/bot-runtime/bot-session-main.js";
 import type { shutdownBotComputers } from "./services/bot-computers/bot-computers-main.js";
 
 export interface LoadedSubsystemMap {
@@ -179,9 +185,13 @@ export interface LoadedSubsystemMap {
     destroyBotBubbleOverlays: typeof destroyBotBubbleOverlays;
     releaseBotBubbleOverlays: typeof releaseBotBubbleOverlays;
   };
+  botApprovals: {
+    approvalBotId: (waitId: string) => string | null;
+  };
   scheduleService: typeof scheduleService;
   scheduledTaskTriggers: {
     stopScheduledTaskTriggers: typeof stopScheduledTaskTriggers;
+    flushScheduledTaskTriggers: typeof flushScheduledTaskTriggers;
   };
   followThrough: { shutdownFollowThrough: typeof shutdownFollowThrough };
   goalLoop: {
@@ -199,6 +209,7 @@ export interface LoadedSubsystemMap {
   botSkillContentWatcher: typeof botSkillContentWatcher;
   botSessionRuntime: {
     shutdownBotSessionRuntime: typeof shutdownBotSessionRuntime;
+    refreshConnectCards?: typeof refreshBotConnectCards;
   };
   botComputers: { shutdownBotComputers: typeof shutdownBotComputers };
 }

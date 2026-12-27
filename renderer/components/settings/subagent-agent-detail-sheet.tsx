@@ -643,20 +643,22 @@ export function SubagentAgentDetailSheet({
                 <Text variant="small" color="secondary">
                   {proposal.rationale}
                 </Text>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="flex flex-col gap-1 rounded-lg bg-fill-2 p-3">
-                    <Text variant="small-strong" color="secondary">
-                      Before (active overlay)
-                    </Text>
-                    <pre className="m-0 whitespace-pre-wrap break-words font-mono text-xs text-secondary">
-                      {proposal.currentText ?? "(none)"}
-                    </pre>
-                  </div>
-                  <div className="flex flex-col gap-1 rounded-lg bg-fill-2 p-3">
-                    <Text variant="small-strong">After (proposed overlay)</Text>
-                    <pre className="m-0 whitespace-pre-wrap break-words font-mono text-xs">
-                      {proposal.proposedText}
-                    </pre>
+                <div className="@container">
+                  <div className="grid grid-cols-1 gap-3 @[540px]:grid-cols-2">
+                    <div className="flex flex-col gap-1 rounded-lg bg-fill-2 p-3">
+                      <Text variant="small-strong" color="secondary">
+                        Before (active overlay)
+                      </Text>
+                      <pre className="m-0 whitespace-pre-wrap break-words font-mono text-xs text-secondary">
+                        {proposal.currentText ?? "(none)"}
+                      </pre>
+                    </div>
+                    <div className="flex flex-col gap-1 rounded-lg bg-fill-2 p-3">
+                      <Text variant="small-strong">After (proposed overlay)</Text>
+                      <pre className="m-0 whitespace-pre-wrap break-words font-mono text-xs">
+                        {proposal.proposedText}
+                      </pre>
+                    </div>
                   </div>
                 </div>
                 <div className="flex items-center justify-end gap-2">

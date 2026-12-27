@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -278,8 +279,7 @@ fun AidenInboxNoticeEffect(
     onUndo: suspend (chatId: String, undo: AidenChatTriageChange, revision: Int) -> Unit,
     onDismissed: (UUID) -> Unit
 ) {
-    val context = LocalContext.current
-    val resources = context.resources
+    val resources = LocalResources.current
     val talkBack = rememberTouchExplorationEnabled()
     val undoLabel = stringResource(R.string.inbox_action_undo)
     val currentOnUndo by rememberUpdatedState(onUndo)
@@ -398,7 +398,7 @@ fun AidenInboxRowView(
     swipe: AidenInboxSwipeState = remember { AidenInboxSwipeState() }
 ) {
     val palette = AidenTheme.palette
-    val res = LocalContext.current.resources
+    val res = LocalResources.current
     val chat = row.summary
     val title = chat.title.ifBlank { stringResource(R.string.workspace_new_chat) }
     val status = AidenInboxRowStatus.make(row, now)

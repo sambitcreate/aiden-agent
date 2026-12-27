@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "incremental": true,
+    "tsBuildInfoFile": "./build/tsbuildinfo/tsconfig.main.tsbuildinfo"
+  },
+  "include": ["main", "services", "renderer/global.d.ts", "renderer/vite-env.d.ts"]
+}

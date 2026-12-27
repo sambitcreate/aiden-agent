@@ -1,5 +1,5 @@
 {
-  "contractRevision": 74,
+  "contractRevision": 76,
   "peerRouteAdvertisement": {
     "feature": "peer-routes-v1",
     "routes": [
@@ -57,6 +57,62 @@
     "skills:invoke",
     "app-controls:read",
     "app-controls:respond"
+  ],
+  "phoneNegotiableCapabilities": [
+    "agents:acceptance-v1",
+    "agents:background-v1",
+    "agents:control-v1",
+    "agents:custom-v1",
+    "agents:questions-v1",
+    "agents:read",
+    "agents:usage-v1",
+    "agents:watchdog-v1",
+    "agents:workflows-v1",
+    "agents:worktrees",
+    "app-controls:read",
+    "app-controls:respond",
+    "app-proposals:read",
+    "approval:cards",
+    "approval:plain-words",
+    "approvals:settings",
+    "attachments:raw",
+    "bot:access-requests",
+    "bot:activity",
+    "bot:allowed",
+    "bot:cards",
+    "bot:handoff-notes",
+    "bot:handoff-on-mac",
+    "bot:handoffs",
+    "bot:images",
+    "bot:issues",
+    "bot:last-active",
+    "bot:memory-text",
+    "bot:messaging",
+    "bot:needs-you",
+    "bot:open-work",
+    "bot:peers",
+    "bot:plans",
+    "bot:routine-models",
+    "bot:settings-changes",
+    "bot:suggestions",
+    "bot:templates",
+    "bot:watches",
+    "chat:agent-slider",
+    "chat:continue-in-new-chat",
+    "chat:jobs",
+    "chat:new-worktree",
+    "inbox:events",
+    "live:voice",
+    "push:alerts",
+    "questions:respond",
+    "runs:control",
+    "runs:observe",
+    "runs:prompt-snapshot",
+    "schedule:cards",
+    "simulators:mobile",
+    "skills:invoke",
+    "stream:snapshot-reasons",
+    "tasks:read"
   ],
   "health": {
     "ok": true,
@@ -2297,13 +2353,82 @@
       "effective": "next_turn"
     }
   },
+  "appProposals": {
+    "ref": {
+      "version": 1,
+      "id": "proposal_fixture_01",
+      "kind": "system.spending",
+      "title": "Update Spending Limits",
+      "summary": "Apply these API spending caps across chats, Bots, and routines.",
+      "fallback": "Update Spending Limits: open Aiden on your computer to review."
+    },
+    "view": {
+      "version": 1,
+      "id": "proposal_fixture_01",
+      "chatId": "chat_fixture_01",
+      "workspaceId": "workspace_fixture_01",
+      "kind": "system.spending",
+      "status": "pending",
+      "title": "Update Spending Limits",
+      "summary": "Apply these API spending caps across chats, Bots, and routines.",
+      "details": [
+        { "label": "Per chat limit", "value": "$10.00" },
+        { "label": "Per Bot monthly limit", "value": "$50.00" }
+      ],
+      "digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "approveLabel": "Save Limits",
+      "createdAt": 1755543720000,
+      "remoteSupported": true
+    },
+    "decision": {
+      "decision": "approve",
+      "digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "settledView": {
+      "version": 1,
+      "id": "proposal_fixture_01",
+      "chatId": "chat_fixture_01",
+      "workspaceId": "workspace_fixture_01",
+      "kind": "system.spending",
+      "status": "approved",
+      "title": "Update Spending Limits",
+      "summary": "Apply these API spending caps across chats, Bots, and routines.",
+      "details": [
+        { "label": "Per chat limit", "value": "$10.00" },
+        { "label": "Per Bot monthly limit", "value": "$50.00" }
+      ],
+      "digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "approveLabel": "Save Limits",
+      "createdAt": 1755543720000,
+      "settledAt": 1755543730000,
+      "outcomeMessage": "Updated spending limits.",
+      "remoteSupported": true
+    },
+    "hostOnlyView": {
+      "version": 1,
+      "id": "proposal_fixture_host_01",
+      "chatId": "chat_fixture_01",
+      "kind": "hook.propose",
+      "status": "pending",
+      "title": "Add Global Hook (PreToolUse)",
+      "summary": "Review exact command before saving and trusting this hook.",
+      "details": [
+        { "label": "Event", "value": "PreToolUse", "monospace": true },
+        { "label": "Command", "value": "echo ok", "monospace": true, "multiline": true }
+      ],
+      "digest": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      "approveLabel": "Save & Trust Hook",
+      "createdAt": 1755543720000,
+      "remoteSupported": false
+    }
+  },
   "hostHealth": {
     "ok": true,
     "protocolVersion": 1,
     "instanceId": "instance_fixture_01",
     "displayName": "Fixture Aiden",
     "platform": "mac",
-    "contractRevision": 74,
+    "contractRevision": 76,
     "pairingRequests": true
   },
   "hostFeedEvents": [

@@ -15,13 +15,15 @@ const SEARCH_DURATION_MS = 5_000;
 export function cliWorkspaceCodingTools(
   cwd: string,
   readOnly = false,
-  options?: {
+  options: {
+    commandTimeoutMs?: number;
+    killCommandsOnExit?: boolean;
     includeRunCommandDescription?: boolean;
     includeSearchTools?: boolean;
     spillCommandOutput?: boolean;
     onCommandOutputSpilled?: (filePath: string) => void;
     maxSpillBytes?: number;
-  },
+  } = {},
 ) {
   const cliEntry = process.env.AIDEN_CLI_ENTRY;
   const fileMutatorBinary = cliEntry
@@ -48,21 +50,23 @@ export function cliWorkspaceCodingTools(
       );
     }
   };
-  const includeSearchTools = readOnly ? true : options?.includeSearchTools;
+  const includeSearchTools = readOnly ? true : options.includeSearchTools;
   const tools = buildCodingTools(cwd, undefined, {
     fileMutatorBinary,
     assertReadPath,
-    ...(options?.includeRunCommandDescription !== undefined
+    commandTimeoutMs: options.commandTimeoutMs,
+    killCommandsOnExit: options.killCommandsOnExit,
+    ...(options.includeRunCommandDescription !== undefined
       ? { includeRunCommandDescription: options.includeRunCommandDescription }
       : {}),
     ...(includeSearchTools !== undefined ? { includeSearchTools } : {}),
-    ...(options?.spillCommandOutput !== undefined
+    ...(options.spillCommandOutput !== undefined
       ? { spillCommandOutput: options.spillCommandOutput }
       : {}),
-    ...(options?.onCommandOutputSpilled !== undefined
+    ...(options.onCommandOutputSpilled !== undefined
       ? { onCommandOutputSpilled: options.onCommandOutputSpilled }
       : {}),
-    ...(options?.maxSpillBytes !== undefined ? { maxSpillBytes: options.maxSpillBytes } : {}),
+    ...(options.maxSpillBytes !== undefined ? { maxSpillBytes: options.maxSpillBytes } : {}),
   });
   for (const tool of tools) {
     if (!["read_file", "list_dir", "grep"].includes(tool.name)) continue;

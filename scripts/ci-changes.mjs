@@ -55,6 +55,7 @@ const MOBILE_MIRRORED_SHARED_PATHS = new Set([
   // sources do not name their TypeScript paths in comments.
   "renderer/shared/aiden-remote.ts",
   "renderer/shared/app-controls.ts",
+  "renderer/shared/app-proposals.ts",
   "renderer/shared/attachment-contract.ts",
   "renderer/shared/assistant.ts",
   "renderer/shared/bot-access-requests.ts",

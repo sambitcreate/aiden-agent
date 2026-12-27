@@ -454,7 +454,7 @@ export class CodexProviderService {
     ) {
       const controller = new AbortController();
       const operationGeneration = attempt.credentialGeneration;
-      let operationTimeout: ReturnType<typeof setTimeout> | undefined;
+      const operationTimeoutRef: { current?: ReturnType<typeof setTimeout> } = {};
       // Reconciliation intentionally outlives the bounded public operation.
       // Pi's refresh callback may omit the signal, so a token server can still rotate
       // a one-time token after our deadline. Preserve that valid result only if
@@ -498,7 +498,7 @@ export class CodexProviderService {
       // remains guarded and observed after timeout so a late one-time rotation
       // is not discarded, while this shared slot is released for recovery.
       const promise = waitForAbort(completion, [controller.signal]).finally(() => {
-        if (operationTimeout) clearTimeout(operationTimeout);
+        if (operationTimeoutRef.current) clearTimeout(operationTimeoutRef.current);
         if (this.refreshOperation?.controller === controller) this.refreshOperation = null;
       });
       // Pi may not forward the signal into Codex's refresh fetch. The
@@ -506,7 +506,7 @@ export class CodexProviderService {
       // cannot pin every later retry to the same promise forever. This longer
       // operation deadline is deliberately separate from each caller's short
       // wait below; callers may leave while a healthy shared rotation finishes.
-      operationTimeout = setTimeout(
+      operationTimeoutRef.current = setTimeout(
         () =>
           controller.abort(
             new CodexAuthTimedOutError("ChatGPT credential refresh operation timed out."),

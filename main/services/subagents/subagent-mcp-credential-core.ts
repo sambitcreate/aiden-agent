@@ -24,6 +24,15 @@ export interface CreateSubagentMcpCredentialBoundaryInput {
   oauthGeneration?: number;
 }
 
+export interface McpSecretServerConfig {
+  id?: string;
+  env?: Readonly<Record<string, string>>;
+  headers?: Readonly<Record<string, string>>;
+  url?: string;
+  args?: readonly string[];
+  oauthClientSecret?: string;
+}
+
 export function subagentMcpEndpointCredentials(url: string | undefined): string[] {
   if (!url) return [];
   const parsed = new URL(url);
@@ -37,9 +46,9 @@ export function subagentMcpEndpointCredentials(url: string | undefined): string[
     }
   }
   for (const [name, value] of parsed.searchParams) {
-    // Query parameters are opaque and potentially credential-bearing. Only a
-    // fixed set of public representation/version selectors is excluded.
-    if (!/^(?:api-version|format|lang|locale|version)$/iu.test(name) && value) {
+    // Only explicitly secret-named query parameters are credential material;
+    // generic selectors (`tenant`, `format`, `version`, …) stay ordinary data.
+    if (hasSecretNameIntent(name) && value) {
       values.push(value);
     }
   }
@@ -73,34 +82,270 @@ function oauthRevisionFields(session: McpOAuthSession | undefined): Array<[strin
   return fields;
 }
 
-const PUBLIC_PROTOCOL_HEADER_NAME = /^(?:accept|accept-language|content-type|user-agent)$/iu;
+const PUBLIC_PROTOCOL_HEADER_NAMES = new Set([
+  "accept",
+  "accept-charset",
+  "accept-encoding",
+  "accept-language",
+  "anthropic-version",
+  "cache-control",
+  "connection",
+  "content-encoding",
+  "content-length",
+  "content-type",
+  "host",
+  "if-match",
+  "if-modified-since",
+  "if-none-match",
+  "if-range",
+  "if-unmodified-since",
+  "keep-alive",
+  "mcp-protocol-version",
+  "pragma",
+  "te",
+  "trailer",
+  "traceparent",
+  "tracestate",
+  "transfer-encoding",
+  "upgrade",
+  "user-agent",
+  "via",
+  "x-api-version",
+]);
+const INHERITED_OS_ENV_VARS = new Set([
+  "APPDATA",
+  "HOME",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "LANG",
+  "LC_ALL",
+  "LOCALAPPDATA",
+  "LOGNAME",
+  "NODE_ENV",
+  "OLDPWD",
+  "PATH",
+  "PROCESSOR_ARCHITECTURE",
+  "PROGRAMFILES",
+  "PWD",
+  "SHELL",
+  "SYSTEMDRIVE",
+  "SYSTEMROOT",
+  "TEMP",
+  "TERM",
+  "TMP",
+  "TMPDIR",
+  "USER",
+  "USERNAME",
+  "USERPROFILE",
+]);
+const SECRET_NAME_SEGMENTS = new Set([
+  "authorization",
+  "auth",
+  "apikey",
+  "bearer",
+  "cookie",
+  "cookies",
+  "credential",
+  "credentials",
+  "jwt",
+  "key",
+  "keys",
+  "passphrase",
+  "passwd",
+  "password",
+  "pat",
+  "private",
+  "secret",
+  "secrets",
+  "session",
+  "sig",
+  "signature",
+  "token",
+  "tokens",
+]);
+// Configuration selectors that sit next to a secret-ish word (`AUTH_MODE`,
+// `SECRET_PATH`, `TOKEN_TTL`) describe non-secret settings, not credentials.
+const NON_SECRET_NAME_SUFFIXES = new Set([
+  "mode",
+  "path",
+  "paths",
+  "version",
+  "timeout",
+  "ttl",
+  "expiry",
+  "expires",
+  "lifetime",
+  "enabled",
+  "disabled",
+  "type",
+  "name",
+  "url",
+  "uri",
+  "host",
+  "port",
+  "header",
+  "headers",
+  "scope",
+  "scopes",
+  "issuer",
+  "audience",
+  "redirect",
+  "callback",
+  "method",
+  "scheme",
+  "format",
+  "algorithm",
+  "alg",
+  "file",
+  "dir",
+  "directory",
+  "pattern",
+  "patterns",
+  "glob",
+  "prefix",
+  "suffix",
+  "length",
+  "count",
+  "limit",
+  "interval",
+  "delay",
+  "seconds",
+  "ms",
+]);
+
+function nameSegments(name: string): string[] {
+  return name
+    .replace(/([a-z0-9])([A-Z])/gu, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/gu, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/u)
+    .filter(Boolean);
+}
+
+/** True when a config/query/flag name is explicitly secret-intent as whole segments. */
+function hasSecretNameIntent(name: string): boolean {
+  const segments = nameSegments(name);
+  if (segments.length === 0) return false;
+  const last = segments[segments.length - 1];
+  if (last !== undefined && NON_SECRET_NAME_SUFFIXES.has(last)) return false;
+  return segments.some((segment) => SECRET_NAME_SEGMENTS.has(segment));
+}
+
 const MIN_REDACTABLE_CREDENTIAL_CHARS = 4;
 export const MAX_SUBAGENT_MCP_OBSERVED_OAUTH_TOKEN_SETS = 128;
 
-function rawSecretValues(input: CreateSubagentMcpCredentialBoundaryInput): string[] {
-  const configuredHeaderValues = Object.entries(input.configuredHeaders ?? {})
-    // MCP custom headers are opaque and therefore credential-bearing unless
-    // they are one of the fixed public HTTP negotiation headers.
-    .filter(([name]) => !PUBLIC_PROTOCOL_HEADER_NAME.test(name))
+/** Extract secret values from explicitly secret-named configured MCP headers. */
+export function extractConfiguredHeaderSecrets(
+  configuredHeaders: Readonly<Record<string, string>> | undefined,
+): string[] {
+  const configuredHeaderValues = Object.entries(configuredHeaders ?? {})
+    .filter(
+      ([name]) =>
+        !PUBLIC_PROTOCOL_HEADER_NAMES.has(name.toLowerCase()) && hasSecretNameIntent(name),
+    )
     .map(([, value]) => value);
+  const values: string[] = [...configuredHeaderValues];
+  for (const value of configuredHeaderValues) {
+    const credential = /^(?:basic|bearer|token)\s+(.+)$/iu.exec(value)?.[1];
+    if (credential) values.push(credential);
+  }
+  return values;
+}
+
+/** Extract secret-named MCP environment variable values while excluding inherited OS profile vars. */
+export function extractMcpEnvSecrets(env: Readonly<Record<string, string>> | undefined): string[] {
+  const values: string[] = [];
+  for (const [name, value] of Object.entries(env ?? {})) {
+    if (!value) continue;
+    if (INHERITED_OS_ENV_VARS.has(name.toUpperCase())) continue;
+    if (!hasSecretNameIntent(name)) continue;
+    values.push(value);
+  }
+  return values;
+}
+
+function unquoteArgValue(value: string): string {
+  if (
+    value.length >= 2 &&
+    ((value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'")))
+  ) {
+    return value.slice(1, -1);
+  }
+  return value;
+}
+
+function collectArgAssignmentValues(text: string, values: string[], depth = 0): void {
+  const pattern =
+    /(?:^|[\s"'`;,(])(?:--?)?([A-Za-z][A-Za-z0-9_.-]*)=("(?:\\.|[^"])*"|'(?:\\.|[^'])*'|[^\s"'`;,)]+)/gu;
+  for (const match of text.matchAll(pattern)) {
+    const key = match[1]!;
+    const value = unquoteArgValue(match[2]!);
+    if (hasSecretNameIntent(key) && value) values.push(value);
+    // `--env=API_KEY=value` carries a nested assignment after the first `=`.
+    if (depth === 0 && value.includes("=")) collectArgAssignmentValues(value, values, 1);
+  }
+}
+
+/** Extract credential values passed on a stdio command line (`--token=x`, `--api-key x`, `KEY=x`). */
+export function extractMcpArgsSecrets(args: readonly string[] | undefined): string[] {
+  if (!args?.length) return [];
+  const values: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (!arg) continue;
+    collectArgAssignmentValues(arg, values);
+    const flag = /^--?([A-Za-z][A-Za-z0-9_.-]*)$/u.exec(arg)?.[1];
+    if (flag && hasSecretNameIntent(flag)) {
+      const next = args[index + 1];
+      if (next && !next.startsWith("-")) {
+        values.push(next);
+        index += 1;
+      }
+    }
+  }
+  return values;
+}
+
+/** Extract token/secret string values from an observed OAuth token payload. */
+export function extractOAuthTokenSecrets(
+  tokens: Readonly<Record<string, unknown>> | undefined,
+): string[] {
+  if (!tokens) return [];
+  return oauthTokenEntries(tokens).map(([, value]) => value);
+}
+
+/** Extract all registerable opaque secrets from a resolved MCP server configuration. */
+export function extractMcpServerSecrets(server: McpSecretServerConfig): string[] {
+  let endpoint: string[] = [];
+  if (server.url) {
+    try {
+      endpoint = subagentMcpEndpointCredentials(server.url);
+    } catch {
+      endpoint = [];
+    }
+  }
+  return [
+    ...extractMcpEnvSecrets(server.env),
+    ...extractConfiguredHeaderSecrets(server.headers),
+    ...extractMcpArgsSecrets(server.args),
+    ...(typeof server.oauthClientSecret === "string" && server.oauthClientSecret
+      ? [server.oauthClientSecret]
+      : []),
+    ...endpoint,
+  ];
+}
+
+function rawSecretValues(input: CreateSubagentMcpCredentialBoundaryInput): string[] {
   const values = [
-    ...configuredHeaderValues,
+    ...extractConfiguredHeaderSecrets(input.configuredHeaders),
     ...(input.endpointCredentials ?? []),
     input.presetApiKey ?? undefined,
     input.oauthClientSecret,
     input.oauthSession?.codeVerifier,
     input.oauthSession?.clientInformation?.client_secret,
+    ...extractOAuthTokenSecrets(input.oauthSession?.tokens as Record<string, unknown> | undefined),
   ];
-  for (const value of configuredHeaderValues) {
-    const credential = /^(?:basic|bearer|token)\s+(.+)$/iu.exec(value)?.[1];
-    if (credential) values.push(credential);
-  }
-  const tokens = input.oauthSession?.tokens as Record<string, unknown> | undefined;
-  if (tokens) {
-    for (const [key, value] of Object.entries(tokens)) {
-      if (typeof value === "string" && /(?:token|secret)$/iu.test(key)) values.push(value);
-    }
-  }
   return uniqueRawSecrets(values);
 }
 

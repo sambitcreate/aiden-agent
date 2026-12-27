@@ -25,7 +25,9 @@ import {
 import type { ComposioWatchProbeResult } from "./connector-watch-composio-probe.js";
 import type { BotConnectorWatchBinding } from "./connector-types.js";
 import { listMcpToolInventory } from "../mcp-tool-inventory.js";
-import { registerBotConnectorWatchHandlers } from "../../handlers/bot-connector-watches.js";
+import { createBotConnectorWatchHandlers } from "../../handlers/bot-connector-watches.js";
+import { BOT_IPC_GROUP } from "../../handlers/bot-lazy-groups.js";
+import { bindTrustedIpcHandlersForTest } from "../../handlers/test-support/trusted-ipc.js";
 import { BOT_CONNECTOR_WATCH_CHANNELS } from "../../../renderer/shared/bot-connector-watches.js";
 import { createComposioInspectionAccess } from "./composio-inspection-access.js";
 import { createBotCapabilityStore } from "../bot-capability-store.js";
@@ -469,22 +471,25 @@ test("registered IPC document invalidation stops the real discovery coordinator 
       await publish.promise;
     });
     const handlers = new Map<string, (event: unknown, value: unknown) => Promise<unknown>>();
-    registerBotConnectorWatchHandlers({
-      handle: (name, handler) => {
-        handlers.set(name, handler);
+    bindTrustedIpcHandlersForTest(
+      BOT_IPC_GROUP,
+      (name, handler) => {
+        handlers.set(name, handler as never);
       },
-      owner: () => ({
-        isDestroyed: () => destroyed,
-        onInvalidated: (listener) => {
-          invalidate = listener;
-          return () => {};
+      createBotConnectorWatchHandlers({
+        owner: () => ({
+          isDestroyed: () => destroyed,
+          onInvalidated: (listener) => {
+            invalidate = listener;
+            return () => {};
+          },
+        }),
+        service: async () => {
+          await loading;
+          return f.service;
         },
       }),
-      service: async () => {
-        await loading;
-        return f.service;
-      },
-    });
+    );
     const pending = handlers.get(BOT_CONNECTOR_WATCH_CHANNELS.discoverSources)!({}, { botId: BOT });
     if (beforeLoad) {
       destroyed = true;

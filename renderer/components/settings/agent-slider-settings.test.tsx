@@ -6,7 +6,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { installBotTestIpc } from "../../main/bots/test-dom";
 import { createBotTestQueryClient } from "../../main/bots/test-providers";
 import { AgentSliderSettings } from "./agent-slider-settings";
-import { Toaster } from "../ui";
+import { Toaster, TooltipProvider } from "../ui";
 import type { AgentSliderSettings as Slider } from "../../shared/agent-slider";
 import { queryKeys } from "../../lib/queries";
 import type { AppSettings, Provider } from "../../lib/types";
@@ -101,10 +101,12 @@ function mount(settings: Partial<AppSettings>, settleSave?: SettleSave) {
   });
   const queryClient = createBotTestQueryClient();
   render(
-    <QueryClientProvider client={queryClient}>
-      <AgentSliderSettings />
-      <Toaster />
-    </QueryClientProvider>,
+    <TooltipProvider delayDuration={0}>
+      <QueryClientProvider client={queryClient}>
+        <AgentSliderSettings />
+        <Toaster />
+      </QueryClientProvider>
+    </TooltipProvider>,
   );
   return {
     calls,
@@ -141,8 +143,14 @@ test("at 3 stops Remove does nothing and says why", async () => {
   const { saves } = mount({ agentSlider: threeStops() });
   const remove = await screen.findByRole("button", { name: "Remove Fast" });
   assert.equal(remove.getAttribute("aria-disabled"), "true");
+  assert.equal(remove.hasAttribute("title"), false);
   const reason = document.getElementById(remove.getAttribute("aria-describedby") ?? "");
   assert.equal(reason?.textContent, "The slider needs at least 3 stops. Add one first.");
+  act(() => remove.focus());
+  const tooltip = await screen.findByRole("tooltip");
+  assert.equal(tooltip.textContent, "The slider needs at least 3 stops. Add one first.");
+  fireEvent.keyDown(remove, { key: "Escape" });
+  await waitFor(() => assert.equal(screen.queryByRole("tooltip"), null));
   fireEvent.click(remove);
   await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
   assert.equal(saves.length, 0);

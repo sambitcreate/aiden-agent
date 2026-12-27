@@ -1,5 +1,3 @@
-/* global Buffer, process, setTimeout */
-
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFile, spawn } from "node:child_process";

@@ -1,18 +1,23 @@
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import childProcess, { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import {
   captureProcessGroupSurvivors,
+  captureProcessGroupSurvivorsAsync,
   createProcessGroupTerminator,
   decodeCappedUtf8,
+  listObservedProcessesAsync,
   observePreExitProcessGroupMembers,
+  observePreExitProcessGroupMembersAsync,
   parseDarwinLsofSharedPipePids,
   parseLinuxLsofUnixPeerInodes,
   parseSsUnixPeerInodes,
   readProcessStartId,
+  readProcessStartIdAsync,
   selectVerifiedProcessGroupSurvivors,
   waitForChildExit,
 } from "./process-group.js";
@@ -802,5 +807,187 @@ process.stdin.on("end", () => process.exit(0));`,
     const captured = captureProcessGroupSurvivors(pgid, { leaderStartId, preExitMembers });
     assert.equal(captured.length, 1);
     assert.equal(captured[0]!.pid, grandchild);
+  },
+);
+
+test(
+  "listObservedProcessesAsync batches concurrent calls into one ps -A scan and queues late arrivals into a follow-up batch",
+  { skip: !posix },
+  async (t) => {
+    const initial = await listObservedProcessesAsync();
+    const selfPgid = initial?.find((proc) => proc.pid === process.pid)?.pgid;
+    assert.ok(selfPgid && selfPgid > 0, "expected current process PGID in initial snapshot");
+
+    const origExecFile = childProcess.execFile;
+    const origSpawnSync = childProcess.spawnSync;
+    let spawnSyncCalls = 0;
+    let psCalls = 0;
+    let firstScanStarted!: () => void;
+    const firstScanStartedPromise = new Promise<void>((resolve) => {
+      firstScanStarted = resolve;
+    });
+    let releaseFirstScan!: () => void;
+    const releaseFirstScanPromise = new Promise<void>((resolve) => {
+      releaseFirstScan = resolve;
+    });
+
+    childProcess.spawnSync = ((...args: Parameters<typeof origSpawnSync>) => {
+      spawnSyncCalls += 1;
+      return origSpawnSync(...args);
+    }) as typeof origSpawnSync;
+
+    childProcess.execFile = ((
+      file: string,
+      args: readonly string[],
+      options: unknown,
+      callback: (error: Error | null, stdout: string, stderr: string) => void,
+    ) => {
+      if (file === "ps" && Array.isArray(args) && args[0] === "-A") {
+        psCalls += 1;
+        const callNumber = psCalls;
+        if (callNumber === 1) {
+          firstScanStarted();
+          void releaseFirstScanPromise.then(() => {
+            origExecFile(
+              file,
+              args as string[],
+              options as Parameters<typeof origExecFile>[2],
+              callback as Parameters<typeof origExecFile>[3],
+            );
+          });
+          return {} as ChildProcess;
+        }
+      }
+      return origExecFile(
+        file,
+        args as string[],
+        options as Parameters<typeof origExecFile>[2],
+        callback as Parameters<typeof origExecFile>[3],
+      );
+    }) as unknown as typeof origExecFile;
+    syncBuiltinESMExports();
+    t.after(() => {
+      childProcess.execFile = origExecFile;
+      childProcess.spawnSync = origSpawnSync;
+      syncBuiltinESMExports();
+    });
+
+    // 5 concurrent callers in the same microtask turn share 1 ps -A subprocess.
+    const batch1 = Promise.all([
+      listObservedProcessesAsync({ exactStartIdForPgids: new Set([999_990]) }),
+      listObservedProcessesAsync({ exactStartIdForPgids: new Set([selfPgid]) }),
+      listObservedProcessesAsync({ exactStartIdForPgids: new Set([selfPgid, 999_991]) }),
+      listObservedProcessesAsync({ exactStartIdForPgids: new Set([999_992]) }),
+      listObservedProcessesAsync(),
+    ]);
+
+    await firstScanStartedPromise;
+    assert.equal(psCalls, 1, "5 concurrent callers must share 1 ps -A subprocess");
+
+    // Callers arriving after ps -A spawned must queue into 1 follow-up batch for causal snapshots.
+    const batch2 = Promise.all([
+      listObservedProcessesAsync({ exactStartIdForPgids: new Set([selfPgid]) }),
+      listObservedProcessesAsync({ exactStartIdForPgids: new Set([999_993]) }),
+    ]);
+    assert.equal(
+      psCalls,
+      1,
+      "follow-up callers must wait for the in-flight ps -A before spawning the next batch",
+    );
+
+    releaseFirstScan();
+    const [results1, results2] = await Promise.all([batch1, batch2]);
+
+    assert.equal(psCalls, 2, "initial batch + follow-up batch must run exactly 2 ps -A scans");
+    assert.equal(spawnSyncCalls, 0, "async probes must never call spawnSync");
+    assert.ok(results1[0] && results1[0].length > 0);
+    assert.ok(results2[0] && results2[0].length > 0);
+    assert.strictEqual(results1[0], results1[4], "same-turn callers share one snapshot");
+    assert.notStrictEqual(
+      results1[0],
+      results2[0],
+      "follow-up callers get a fresh causal snapshot",
+    );
+
+    const selfStartId = await readProcessStartIdAsync(process.pid);
+    assert.ok(selfStartId && selfStartId.length > 0);
+    assert.equal(spawnSyncCalls, 0, "readProcessStartIdAsync must never call spawnSync");
+    const selfRow = results1[0]!.find((proc) => proc.pid === process.pid);
+    assert.ok(selfRow, "current process must be present in observed snapshot");
+    if (process.platform === "linux") {
+      assert.equal(
+        selfRow.startId,
+        selfStartId,
+        "merged exactStartIdForPgids must resolve proc: startId on Linux",
+      );
+    }
+  },
+);
+
+test(
+  "observePreExitProcessGroupMembersAsync and captureProcessGroupSurvivorsAsync prove a stdio-ignored descendant without spawnSync",
+  { skip: !posix },
+  async (t) => {
+    const origSpawnSync = childProcess.spawnSync;
+    let spawnSyncCalls = 0;
+    childProcess.spawnSync = ((...args: Parameters<typeof origSpawnSync>) => {
+      spawnSyncCalls += 1;
+      return origSpawnSync(...args);
+    }) as typeof origSpawnSync;
+    syncBuiltinESMExports();
+    t.after(() => {
+      childProcess.spawnSync = origSpawnSync;
+      syncBuiltinESMExports();
+    });
+
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const { spawn } = require("node:child_process");
+const g = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e9)"], { stdio: "ignore" });
+process.stdout.write(String(g.pid) + "\\n");
+process.stdin.resume();
+process.stdin.on("end", () => process.exit(0));`,
+      ],
+      { detached: true, stdio: ["pipe", "pipe", "pipe"] },
+    );
+    const pgid = child.pid!;
+    const leaderStartId = await readProcessStartIdAsync(pgid);
+    const grandchild = Number(await firstLine(child));
+    t.after(() => {
+      for (const pid of [pgid, grandchild]) {
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch {
+          /* gone */
+        }
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          /* gone */
+        }
+      }
+    });
+    const preExitMembers = await observePreExitProcessGroupMembersAsync(pgid, leaderStartId);
+    assert.ok(
+      preExitMembers.some((member) => member.pid === grandchild && member.startId.length > 0),
+      `expected async pre-exit observation of grandchild ${grandchild}, got ${JSON.stringify(preExitMembers)}`,
+    );
+
+    const exited = once(child, "exit");
+    child.stdin!.end();
+    await exited;
+    assert.equal(await eventually(() => !processRunning(pgid)), true);
+    assert.equal(processRunning(grandchild), true);
+
+    assert.deepEqual(await captureProcessGroupSurvivorsAsync(pgid, { leaderStartId }), []);
+    const captured = await captureProcessGroupSurvivorsAsync(pgid, {
+      leaderStartId,
+      preExitMembers,
+    });
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0]!.pid, grandchild);
+    assert.equal(spawnSyncCalls, 0, "async pre-exit and survivor probes must not call spawnSync");
   },
 );

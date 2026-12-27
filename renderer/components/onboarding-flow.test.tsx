@@ -1623,7 +1623,7 @@ test("the capability bento gallery renders grouped shipped capabilities with alw
   assert.match(featurePresentation, /Your first Bot asks what you need and sets itself up\./u);
   assert.match(
     featurePresentation,
-    /Set it up in Settings → Computers & VMs → Bot computers; nothing downloads until you choose Set up\./u,
+    /Set it up in Settings → Bots → Computers; nothing downloads until you choose Set up\./u,
   );
   assert.match(
     featurePresentation,

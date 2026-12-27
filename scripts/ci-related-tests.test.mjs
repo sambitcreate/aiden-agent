@@ -1,5 +1,3 @@
-/* global structuredClone, URL */
-
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -681,7 +679,7 @@ test("every Computer Use service file selects active hosted specs and ignores ho
   const computerUseFiles = listSourceFiles().filter(
     (file) => file.startsWith("main/services/computer-use/") && !file.endsWith(".test.ts"),
   );
-  assert.equal(computerUseFiles.length, 20);
+  assert.equal(computerUseFiles.length, 21);
   for (const file of computerUseFiles) {
     const selected = selectRelatedE2ESpecs({ changedPaths: [file], specs, map });
     assert.ok(selected.specs.includes("guided-setup.spec.ts"), file);

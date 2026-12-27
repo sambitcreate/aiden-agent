@@ -35,7 +35,7 @@ test("composer squircle follows resizing and draft growth without clipping acces
   expect(await page.evaluate(() => CSS.supports("corner-shape", "squircle"))).toBe(true);
   const assertShape = async () => {
     await expect(shell).toHaveCSS("corner-shape", "squircle");
-    await expect(shell).toHaveCSS("border-top-left-radius", "40px");
+    await expect(shell).toHaveCSS("border-top-left-radius", "32px");
     await expect(shell).toHaveCSS("overflow", "visible");
     await expect(shell).toHaveCSS("clip-path", "none");
     expect(await shell.evaluate((element) => getComputedStyle(element).boxShadow)).not.toBe("none");
@@ -96,7 +96,7 @@ test("workspace bar auto-hides after sending and its appearance setting survives
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page
       .getByRole("navigation", { name: "Settings" })
-      .getByRole("button", { name: "Appearance", exact: true })
+      .getByRole("button", { name: "Preferences", exact: true })
       .click();
   };
   const openSentChat = async () => {

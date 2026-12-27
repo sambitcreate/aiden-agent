@@ -178,6 +178,10 @@ async function fixture(
     liveVoice?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["liveVoice"];
     /** Contract revision 73: phone-only invalidation hint stream. */
     inboxHints?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["inboxHints"];
+    /** Contract revision 75: phone-only host-owned App Proposal cards. */
+    appProposals?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["appProposals"];
+    /** Custom messages for chat-1 in tests. */
+    chatMessages?: import("./aiden-remote-chats.js").AidenRemoteMessageProjection[];
   } = {},
 ) {
   const logs: unknown[] = [];
@@ -215,7 +219,9 @@ async function fixture(
             text: `Step ${index}: review the workspace changes and summarize them.`,
             createdAt: new Date(1_100 + index).toISOString(),
           }))
-        : [],
+        : options.chatMessages
+          ? options.chatMessages
+          : [],
     createdAt: new Date(1_000).toISOString(),
     updatedAt: new Date(2_000).toISOString(),
     revision: `rev_${"c".repeat(43)}`,
@@ -292,6 +298,7 @@ async function fixture(
   const dependencies: Parameters<typeof createAidenRemoteRequestHandler>[0] = {
     readAloud: options.readAloud,
     appControls: options.appControls,
+    appProposals: options.appProposals,
     peerRoutes: options.peerRoutes,
     instanceId: "instance-1",
     displayName: () => "Studio Mac",
@@ -8256,8 +8263,16 @@ test("the hand-off and pause routes need bot:write and bot:handoffs, an Idempote
 test("a paused Bot reads paused only to a device holding bot:handoffs, on every route that returns a Bot and on its session", async () => {
   const headers = { authorization: `Bearer ${"a".repeat(43)}`, "aiden-protocol-version": "1" };
   const write = { ...headers, "content-type": "application/json", "if-match": "bot_revision_1" };
-  const bots = (base: string): Array<[string, () => Promise<Response>, (body: any) => any]> => [
-    ["list", () => fetch(`${base}/bots`, { headers }), (body) => body.bots[0]],
+  const bots = (
+    base: string,
+  ): Array<
+    [string, () => Promise<Response>, (body: Record<string, unknown>) => Record<string, unknown>]
+  > => [
+    [
+      "list",
+      () => fetch(`${base}/bots`, { headers }),
+      (body) => (body.bots as Array<Record<string, unknown>>)[0]!,
+    ],
     ["get", () => fetch(`${base}/bots/bot-1`, { headers }), (body) => body],
     [
       "create",
@@ -8297,7 +8312,7 @@ test("a paused Bot reads paused only to a device holding bot:handoffs, on every 
           },
           body: JSON.stringify({ presetId: "planner" }),
         }),
-      (body) => body.bot,
+      (body) => body.bot as Record<string, unknown>,
     ],
   ];
   const routes = ["list", "get", "create", "patch", "avatar delete", "from preset"];
@@ -12082,7 +12097,7 @@ test("revision 75: agents:acceptance-v1 advertises on /server and negotiates via
     const hostHealth = await (
       await fetch(`${withAcceptance.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 76);
   } finally {
     await withAcceptance.close();
   }
@@ -12104,7 +12119,7 @@ test("revision 76: agents:custom-v1 advertises on /server and negotiates via /de
     const hostHealth = await (
       await fetch(`${withCustom.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 76);
   } finally {
     await withCustom.close();
   }
@@ -12126,7 +12141,7 @@ test("revision 77: agents:usage-v1 advertises on /server and negotiates via /dev
     const hostHealth = await (
       await fetch(`${withUsage.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 76);
   } finally {
     await withUsage.close();
   }
@@ -12148,7 +12163,7 @@ test("revision 78: agents:watchdog-v1 advertises on /server and negotiates via /
     const hostHealth = await (
       await fetch(`${withWatchdog.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 76);
   } finally {
     await withWatchdog.close();
   }
@@ -12170,7 +12185,7 @@ test("revision 79: agents:workflows-v1 advertises on /server and negotiates via 
     const hostHealth = await (
       await fetch(`${withWorkflows.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 76);
   } finally {
     await withWorkflows.close();
   }
@@ -12217,7 +12232,7 @@ test("revision 80: agents:workflow-resume-v1 advertises on /server and gates POS
     const hostHealth = await (
       await fetch(`${withResume.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 76);
 
     const ok = await fetch(`${withResume.base}/chats/chat-1/workflows/wf-pub-1/resume`, {
       method: "POST",
@@ -12231,5 +12246,746 @@ test("revision 80: agents:workflow-resume-v1 advertises on /server and gates POS
     );
   } finally {
     await withResume.close();
+  }
+});
+
+test("revision 76 push registration routes require push:alerts, Idempotency-Key, and enforce 409 before registration", async () => {
+  const { AidenRemoteStateRegistry, createDefaultAidenRemoteState } =
+    await import("./aiden-remote-state.js");
+  const { createAidenRemoteRequestHandler } = await import("./aiden-remote-router.js");
+  const http = await import("node:http");
+
+  let persisted = createDefaultAidenRemoteState();
+  let randomCounter = 1;
+  const state = new AidenRemoteStateRegistry(
+    {
+      load: async () => structuredClone(persisted),
+      save: async (doc) => {
+        persisted = structuredClone(doc);
+      },
+    },
+    {
+      now: () => 1_795_327_700_000,
+      randomBytes: (size) => Buffer.alloc(size, ++randomCounter),
+      deriveCredentialDigest: async (credential) =>
+        Buffer.alloc(32, credential.charCodeAt(0) & 0xff),
+    },
+  );
+  await state.initialize();
+  const issued = await state.issueDevice({
+    name: "iPhone",
+    type: "iphone",
+    clientVersion: "1.0",
+  });
+  const liveTokens: string[] = [];
+  let run99Active = true;
+  let testSendCount = 0;
+  let testSentTo: string | undefined;
+  const router = createAidenRemoteRequestHandler({
+    instanceId: "inst-push-1",
+    displayName: () => "Mac Studio",
+    appVersion: "0.73.0",
+    devices: state,
+    pairing: {
+      exchange: async () => {
+        throw new Error("unused");
+      },
+    },
+    chats: {
+      classify: async (chatId: string) => {
+        if (chatId === "chat-allowed") return { kind: "ordinary" as const };
+        throw new AidenRemoteServiceError("not_found", "Chat not found.", 404);
+      },
+      authorizeRetainedBotChat: async () => false,
+    } as never,
+    hostRuns: {
+      chatIdForRun: (runId: string) => {
+        if (runId === "run-99" || runId === "run-terminal") return "chat-allowed";
+        if (runId === "run-hidden") return "chat-hidden";
+        throw new AidenRemoteServiceError("not_found", "Run not found.", 404);
+      },
+      isRunActive: (runId: string) => runId === "run-99" && run99Active,
+      currentRunId: () => undefined,
+      openRunEvents: () => undefined,
+      cancel: async () => ({ runId: "", state: "cancelled" }),
+      respondApproval: async () => ({ runId: "", approvalId: "", status: "resolved" }),
+      respondQuestion: async () => ({ runId: "", promptId: "", status: "resolved" }),
+      submitInput: async () => ({ runId: "", status: "queued" }),
+    } as never,
+    push: {
+      isConfigured: () => true,
+      sendTest: async (deviceId) => {
+        testSendCount += 1;
+        testSentTo = deviceId;
+        return true;
+      },
+      registerLiveActivity: (deviceId, runId, token) => {
+        liveTokens.push(`put:${deviceId}:${runId}:${token.slice(0, 8)}`);
+      },
+      removeLiveActivity: (deviceId, runId) => {
+        liveTokens.push(`del:${deviceId}:${runId}`);
+      },
+      revokeDevice: (deviceId) => {
+        liveTokens.push(`revoke:${deviceId}`);
+      },
+    },
+    connectionMode: () => "lan",
+    now: () => 1_795_327_700_000,
+    log: () => undefined,
+  });
+  const server = http.createServer((req, res) => void router(req, res));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as { port: number };
+  const base = `http://127.0.0.1:${address.port}/api/aiden/v1`;
+  const authHeaders = {
+    authorization: `Bearer ${issued.credential}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+  const pushBody = {
+    platform: "ios",
+    apnsEnvironment: "production",
+    token: "d".repeat(64),
+    previewKey: Buffer.alloc(32, 9).toString("base64"),
+    preferences: {
+      needsAnswer: true,
+      responseReady: true,
+      runFailed: true,
+      botNeedsMe: true,
+      scheduledTasks: true,
+      showMessageText: true,
+    },
+  };
+  try {
+    // 403 before negotiating push:alerts
+    const denied = await fetch(`${base}/device/push`, {
+      method: "PUT",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000001" },
+      body: JSON.stringify(pushBody),
+    });
+    assert.equal(denied.status, 403);
+
+    // Negotiate push:alerts and runs:observe
+    const capRes = await fetch(`${base}/device/capabilities`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ accepts: ["push:alerts", "runs:observe"] }),
+    });
+    assert.equal(capRes.status, 200);
+
+    // Forbidden wire key "environment" is still rejected
+    const forbiddenEnv = await fetch(`${base}/device/push`, {
+      method: "PUT",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000001b" },
+      body: JSON.stringify({ ...pushBody, environment: "production" }),
+    });
+    assert.equal(forbiddenEnv.status, 400);
+
+    // 409 on test before registering
+    const noRegTest = await fetch(`${base}/device/push/test`, {
+      method: "POST",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000002" },
+    });
+    assert.equal(noRegTest.status, 409);
+
+    // 409 on Live Activity register before push registration
+    const noRegLa = await fetch(`${base}/device/push/live-activities/run-99`, {
+      method: "PUT",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000002la" },
+      body: JSON.stringify({ token: "e".repeat(64) }),
+    });
+    assert.equal(noRegLa.status, 409);
+    assert.equal((await noRegLa.json()).error?.code, "push_not_enabled");
+
+    // 400 on Live Activity register for an Android push registration
+    const androidIssued = await state.issueDevice({
+      name: "Pixel",
+      type: "android",
+      clientVersion: "1.0",
+    });
+    const androidHeaders = {
+      authorization: `Bearer ${androidIssued.credential}`,
+      "aiden-protocol-version": "1",
+      "content-type": "application/json",
+    };
+    assert.equal(
+      (
+        await fetch(`${base}/device/capabilities`, {
+          method: "POST",
+          headers: androidHeaders,
+          body: JSON.stringify({ accepts: ["push:alerts", "runs:observe"] }),
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/device/push`, {
+          method: "PUT",
+          headers: { ...androidHeaders, "idempotency-key": "push-key-android-0001" },
+          body: JSON.stringify({
+            platform: "android",
+            token: "fcm-token-android-1234567890",
+            previewKey: Buffer.alloc(32, 8).toString("base64"),
+            preferences: pushBody.preferences,
+          }),
+        })
+      ).status,
+      200,
+    );
+    const androidLa = await fetch(`${base}/device/push/live-activities/run-99`, {
+      method: "PUT",
+      headers: { ...androidHeaders, "idempotency-key": "push-key-android-0002" },
+      body: JSON.stringify({ token: "e".repeat(64) }),
+    });
+    assert.equal(androidLa.status, 400);
+    assert.equal((await androidLa.json()).error?.code, "invalid_request");
+    assert.equal(
+      (
+        await fetch(`${base}/device/push`, {
+          method: "DELETE",
+          headers: { ...androidHeaders, "idempotency-key": "push-key-android-0003" },
+        })
+      ).status,
+      200,
+    );
+    liveTokens.length = 0;
+
+    // 400 without Idempotency-Key
+    const noKey = await fetch(`${base}/device/push`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify(pushBody),
+    });
+    assert.equal(noKey.status, 400);
+
+    // 200 register + idempotent replay + conflict on different payload
+    const ok = await fetch(`${base}/device/push`, {
+      method: "PUT",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000003" },
+      body: JSON.stringify(pushBody),
+    });
+    const okText = await ok.text();
+    assert.equal(ok.status, 200, okText);
+    const okJson = JSON.parse(okText) as { enabled: boolean; pairing: string; updatedAt: string };
+    assert.equal(okJson.enabled, true);
+    assert.match(okJson.pairing, /^[0-9a-f]{16}$/u);
+
+    const replayOk = await fetch(`${base}/device/push`, {
+      method: "PUT",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000003" },
+      body: JSON.stringify(pushBody),
+    });
+    assert.equal(replayOk.status, 200);
+    assert.deepEqual(await replayOk.json(), okJson);
+
+    const conflictPut = await fetch(`${base}/device/push`, {
+      method: "PUT",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000003" },
+      body: JSON.stringify({ ...pushBody, token: "f".repeat(64) }),
+    });
+    assert.equal(conflictPut.status, 409);
+
+    // 202 test push + concurrent identical Idempotency-Key retries execute only once
+    const [testRes, testConcurrent] = await Promise.all([
+      fetch(`${base}/device/push/test`, {
+        method: "POST",
+        headers: { ...authHeaders, "idempotency-key": "push-key-00000004" },
+      }),
+      fetch(`${base}/device/push/test`, {
+        method: "POST",
+        headers: { ...authHeaders, "idempotency-key": "push-key-00000004" },
+      }),
+    ]);
+    assert.equal(testRes.status, 202);
+    assert.equal(testConcurrent.status, 202);
+    assert.equal(testSentTo, issued.device.id);
+    const testReplay = await fetch(`${base}/device/push/test`, {
+      method: "POST",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000004" },
+    });
+    assert.equal(testReplay.status, 202);
+    assert.equal(
+      testSendCount,
+      1,
+      "concurrent and sequential idempotent replays must not send twice",
+    );
+
+    // Live activity register rejects unauthorized/hidden chat run, rejects terminal runs, and attaches response headers on 204
+    const laHidden = await fetch(`${base}/device/push/live-activities/run-hidden`, {
+      method: "PUT",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000005h" },
+      body: JSON.stringify({ token: "e".repeat(64) }),
+    });
+    assert.equal(laHidden.status, 404);
+
+    const laTerminal = await fetch(`${base}/device/push/live-activities/run-terminal`, {
+      method: "PUT",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000005t" },
+      body: JSON.stringify({ token: "e".repeat(64) }),
+    });
+    assert.equal(laTerminal.status, 404);
+    assert.equal((await laTerminal.json()).error?.code, "run_gone");
+
+    const laPut = await fetch(`${base}/device/push/live-activities/run-99`, {
+      method: "PUT",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000005" },
+      body: JSON.stringify({ token: "e".repeat(64) }),
+    });
+    assert.equal(laPut.status, 204);
+    assert.equal(laPut.headers.get("aiden-protocol-version"), "1");
+    assert.equal(laPut.headers.get("cache-control"), "no-store");
+    // Retrying the same Idempotency-Key after the run completes still replays 204 from cache.
+    run99Active = false;
+    const laReplayAfterEnd = await fetch(`${base}/device/push/live-activities/run-99`, {
+      method: "PUT",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000005" },
+      body: JSON.stringify({ token: "e".repeat(64) }),
+    });
+    assert.equal(laReplayAfterEnd.status, 204);
+    run99Active = true;
+    const laDel = await fetch(`${base}/device/push/live-activities/run-99`, {
+      method: "DELETE",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000006" },
+    });
+    assert.equal(laDel.status, 204);
+    assert.equal(laDel.headers.get("aiden-protocol-version"), "1");
+    assert.deepEqual(liveTokens, [
+      `put:${issued.device.id}:run-99:eeeeeeee`,
+      `del:${issued.device.id}:run-99`,
+    ]);
+
+    // DELETE /device/push clears registration and revokes live activity tokens
+    const del = await fetch(`${base}/device/push`, {
+      method: "DELETE",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000007" },
+    });
+    assert.equal(del.status, 200);
+    assert.deepEqual(await del.json(), { enabled: false });
+    assert.deepEqual(await state.listPushDevices(), []);
+    assert.equal(liveTokens[liveTokens.length - 1], `revoke:${issued.device.id}`);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("push:alerts is withheld when push relay is unconfigured and refused for agent devices", async () => {
+  const { AidenRemoteStateRegistry, createDefaultAidenRemoteState } =
+    await import("./aiden-remote-state.js");
+  const { advertisedServerCapabilities, createAidenRemoteRequestHandler } =
+    await import("./aiden-remote-router.js");
+  const { createHash } = await import("node:crypto");
+  const http = await import("node:http");
+
+  let persisted = createDefaultAidenRemoteState();
+  let randomCounter = 10;
+  const state = new AidenRemoteStateRegistry(
+    {
+      load: async () => structuredClone(persisted),
+      save: async (doc) => {
+        persisted = structuredClone(doc);
+      },
+    },
+    {
+      now: () => 1_795_327_700_000,
+      randomBytes: (size) => Buffer.alloc(size, ++randomCounter),
+      deriveCredentialDigest: async (credential) =>
+        createHash("sha256").update(credential).digest(),
+    },
+  );
+  await state.initialize();
+  const phone = await state.issueDevice({
+    name: "iPhone",
+    type: "iphone",
+    clientVersion: "1.0",
+    acceptsProgressCapabilities: true,
+  });
+  const agent = await state.issueAgentApp({ name: "MCP App", access: "supervised" });
+  let pushConfigured = false;
+  const router = createAidenRemoteRequestHandler({
+    instanceId: "inst-push-2",
+    displayName: () => "Mac",
+    appVersion: "0.73.0",
+    devices: state,
+    pairing: {
+      exchange: async () => {
+        throw new Error("unused");
+      },
+    },
+    push: {
+      isConfigured: () => pushConfigured,
+      sendTest: async () => false,
+      registerLiveActivity: () => undefined,
+      removeLiveActivity: () => undefined,
+      revokeDevice: () => undefined,
+    },
+    connectionMode: () => "lan",
+    now: () => 1_795_327_700_000,
+    log: () => undefined,
+  });
+  const server = http.createServer((req, res) => void router(req, res));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as { port: number };
+  const base = `http://127.0.0.1:${address.port}/api/aiden/v1`;
+  try {
+    // Unconfigured push relay must not advertise push:alerts or allow negotiation
+    const serverRes = await fetch(`${base}/server`, {
+      headers: { authorization: `Bearer ${phone.credential}`, "aiden-protocol-version": "1" },
+    });
+    assert.equal(serverRes.status, 200);
+    const serverJson = (await serverRes.json()) as { serverCapabilities?: string[] };
+    assert.equal(serverJson.serverCapabilities?.includes("push:alerts"), false);
+
+    const phoneNegotiate = await fetch(`${base}/device/capabilities`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${phone.credential}`,
+        "aiden-protocol-version": "1",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ accepts: ["push:alerts"] }),
+    });
+    assert.equal(phoneNegotiate.status, 404);
+
+    // Even when push relay is configured, agent (MCP) devices are rejected over HTTP and
+    // never advertised push:alerts by advertisedServerCapabilities.
+    pushConfigured = true;
+    const configuredServerRes = await fetch(`${base}/server`, {
+      headers: { authorization: `Bearer ${phone.credential}`, "aiden-protocol-version": "1" },
+    });
+    assert.equal(configuredServerRes.status, 200);
+    const configuredServerJson = (await configuredServerRes.json()) as {
+      serverCapabilities?: string[];
+    };
+    assert.equal(configuredServerJson.serverCapabilities?.includes("push:alerts"), true);
+
+    assert.equal(
+      advertisedServerCapabilities(
+        {
+          type: "agent",
+          acceptsBotCapabilities: false,
+          acceptsProgressCapabilities: false,
+        },
+        {
+          instanceId: "inst-push-2",
+          displayName: () => "Mac",
+          appVersion: "0.73.0",
+          devices: state,
+          pairing: {
+            exchange: async () => {
+              throw new Error("unused");
+            },
+          },
+          push: {
+            isConfigured: () => true,
+            sendTest: async () => false,
+            registerLiveActivity: () => undefined,
+            removeLiveActivity: () => undefined,
+            revokeDevice: () => undefined,
+          },
+          connectionMode: () => "lan",
+          now: () => 1_795_327_700_000,
+          log: () => undefined,
+        },
+      ).includes("push:alerts"),
+      false,
+    );
+
+    const agentNegotiate = await fetch(`${base}/device/capabilities`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${agent.credential}`,
+        "aiden-protocol-version": "1",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ accepts: ["push:alerts"] }),
+    });
+    assert.equal(agentNegotiate.status, 401);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("revision 75: /chats/{chatId}/proposals/{proposalId} gates app-proposals:read and preserves rev 32–74 plain-text fallback", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+  const proposalRef = {
+    version: 1 as const,
+    id: "prop_router_01",
+    kind: "system.spending" as const,
+    title: "Update Spending Limits",
+    summary: "Save limits.",
+    fallback: "Update Spending Limits — review on computer.",
+  };
+  const proposalView = {
+    version: 1 as const,
+    id: "prop_router_01",
+    chatId: "chat-1",
+    workspaceId: "workspace-1",
+    kind: "system.spending" as const,
+    status: "pending" as const,
+    title: "Update Spending Limits",
+    summary: "Save limits.",
+    details: [{ label: "Cap", value: "$10" }],
+    digest: "0".repeat(64),
+    createdAt: 1755543720000,
+    remoteSupported: true,
+  };
+  const chatWithProposal = {
+    id: "chat-1",
+    title: "Proposal chat",
+    workspaceId: "workspace-1",
+    createdAt: 1000,
+    updatedAt: 2000,
+    messages: [
+      {
+        id: "m1",
+        role: "assistant" as const,
+        text: "Review below.",
+        createdAt: new Date(1500).toISOString(),
+        appProposals: [proposalRef],
+      },
+    ],
+  };
+
+  // Rev 32–74 client (has app-controls:read ONLY, no app-proposals:read):
+  // - GET /chats/chat-1 receives plain-text fallback appended and appProposals stripped!
+  // - GET /chats/chat-1/proposals/prop_router_01 is refused with 403!
+  const legacyClient = await fixture({
+    capabilities: ["server:read", "chat:read", "app-controls:read", "app-controls:respond"],
+    acceptsProgressCapabilities: true,
+    chatMessages: structuredClone(chatWithProposal.messages),
+    appProposals: {
+      get: async () => proposalView,
+      respond: async () => ({ ...proposalView, status: "approved" as const }),
+    },
+  });
+  try {
+    const chatRes = await (await fetch(`${legacyClient.base}/chats/chat-1`, { headers })).json();
+    assert.equal(chatRes.messages[0].appProposals, undefined);
+    assert.match(chatRes.messages[0].text, /Update Spending Limits — review on computer\./u);
+
+    const deniedProposal = await fetch(
+      `${legacyClient.base}/chats/chat-1/proposals/prop_router_01`,
+      { headers },
+    );
+    assert.equal(deniedProposal.status, 403);
+  } finally {
+    await legacyClient.close();
+  }
+
+  // Rev 75+ phone with app-proposals:read receives structured appProposals and can GET/POST the route.
+  const modernPhone = await fixture({
+    capabilities: [
+      "server:read",
+      "chat:read",
+      "chat:write",
+      "workspace:manage",
+      "app-controls:read",
+      "app-proposals:read",
+      "app-controls:respond",
+    ],
+    acceptsProgressCapabilities: true,
+    chatMessages: structuredClone(chatWithProposal.messages),
+    appProposals: {
+      get: async () => proposalView,
+      respond: async () => ({ ...proposalView, status: "approved" as const }),
+    },
+  });
+  try {
+    const chatRes = await (await fetch(`${modernPhone.base}/chats/chat-1`, { headers })).json();
+    assert.equal(chatRes.messages[0].appProposals?.length, 1);
+    assert.equal(chatRes.messages[0].text, "Review below.");
+
+    const got = await fetch(`${modernPhone.base}/chats/chat-1/proposals/prop_router_01`, {
+      headers,
+    });
+    assert.equal(got.status, 200);
+
+    const settled = await fetch(`${modernPhone.base}/chats/chat-1/proposals/prop_router_01`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ decision: "approve", digest: "0".repeat(64) }),
+    });
+    assert.equal(settled.status, 200);
+    assert.equal((await settled.json()).status, "approved");
+  } finally {
+    await modernPhone.close();
+  }
+
+  // Paired desktop cannot negotiate phone-only app-proposals:read.
+  const desktopHost = await fixture({
+    deviceType: "mac",
+    capabilities: ["server:read", "chat:read", "app-controls:read"],
+    acceptsProgressCapabilities: true,
+    appProposals: {
+      get: async () => proposalView,
+      respond: async () => proposalView,
+    },
+  });
+  try {
+    const refused = await fetch(`${desktopHost.base}/device/capabilities`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ accepts: ["app-proposals:read"] }),
+    });
+    assert.equal(refused.status, 403);
+  } finally {
+    await desktopHost.close();
+  }
+});
+
+test("multi-check speech and Bot routes verify credentials once per request while rechecking live revocation and grants", async () => {
+  const credential = "a".repeat(43);
+  const headers = {
+    authorization: `Bearer ${credential}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+  let authenticateCalls = 0;
+  let recheckCalls = 0;
+  let revoked = false;
+  let removed = false;
+  let capabilities: AidenRemoteCapability[] = [
+    "server:read",
+    "chat:read",
+    "chat:write",
+    "bot:read",
+    "bot:write",
+    "bot:routine-models",
+  ];
+  let onListRoutines: (() => void) | undefined;
+
+  const handler = createAidenRemoteRequestHandler({
+    instanceId: "instance-1",
+    displayName: () => "Studio Mac",
+    appVersion: "0.73.0",
+    connectionMode: () => "lan",
+    devices: {
+      acquireDeviceAuthorization: () => () => undefined,
+      authenticate: async (token) => {
+        authenticateCalls += 1;
+        if (token !== credential) return null;
+        return {
+          id: "device-1",
+          name: "iPhone",
+          type: "iphone",
+          revoked,
+          acceptsBotCapabilities: true,
+          acceptsProgressCapabilities: true,
+          capabilities: new Set(capabilities),
+        };
+      },
+      getAuthenticatedDevice: async (deviceId) => {
+        recheckCalls += 1;
+        if (removed || deviceId !== "device-1") return null;
+        return {
+          id: "device-1",
+          name: "iPhone",
+          type: "iphone",
+          revoked,
+          acceptsBotCapabilities: true,
+          acceptsProgressCapabilities: true,
+          capabilities: new Set(capabilities),
+        };
+      },
+    },
+    pairing: {
+      exchange: async () => {
+        throw new Error("unused");
+      },
+    },
+    speech: {
+      status: async () => ({ available: true, models: [] }) as never,
+      select: async () => ({}) as never,
+      startDownload: async () => ({}) as never,
+      cancelDownload: async () => ({}) as never,
+      deleteModel: async () => ({}) as never,
+      transcribe: async () => ({ text: "ok" }) as never,
+    },
+    botRoutineModels: {
+      listRoutines: async (botId) => {
+        onListRoutines?.();
+        return {
+          botId,
+          routines: [],
+        } as never;
+      },
+      resumeStatus: async () => ({}) as never,
+      read: async () => ({}) as never,
+      catalog: async () => ({}) as never,
+      readRuns: async () => ({}) as never,
+      save: async () => ({}) as never,
+    },
+    now: Date.now,
+    log: () => {},
+  });
+
+  const server = createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}/api/aiden/v1`;
+
+  try {
+    // 1. POST /speech/transcriptions verifies credentials once and rechecks live state once.
+    const speechOk = await fetch(`${base}/speech/transcriptions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ audioBase64: "" }),
+    });
+    assert.equal(speechOk.status, 200);
+    assert.equal(authenticateCalls, 1);
+    assert.equal(recheckCalls, 1);
+
+    // 2. Multi-check Bot route verifies once and rejects mid-request revocation with 403.
+    authenticateCalls = 0;
+    recheckCalls = 0;
+    onListRoutines = () => {
+      revoked = true;
+    };
+    const revokedMidRequest = await fetch(`${base}/bots/bot-1/routine-models`, { headers });
+    assert.equal(revokedMidRequest.status, 403);
+    assert.equal((await revokedMidRequest.json()).error?.code, "credential_revoked");
+    assert.equal(authenticateCalls, 1);
+    assert.equal(recheckCalls, 1);
+
+    // 3. Multi-check Bot route verifies once and rejects mid-request capability drop with 403.
+    revoked = false;
+    authenticateCalls = 0;
+    recheckCalls = 0;
+    onListRoutines = () => {
+      capabilities = ["server:read", "chat:read", "bot:read"];
+    };
+    const capabilityDropped = await fetch(`${base}/bots/bot-1/routine-models`, { headers });
+    assert.equal(capabilityDropped.status, 403);
+    assert.equal((await capabilityDropped.json()).error?.code, "capability_denied");
+    assert.equal(authenticateCalls, 1);
+    assert.equal(recheckCalls, 1);
+
+    // 4. A record that disappears mid-request makes the id-only recheck fail closed.
+    capabilities = [
+      "server:read",
+      "chat:read",
+      "chat:write",
+      "bot:read",
+      "bot:write",
+      "bot:routine-models",
+    ];
+    authenticateCalls = 0;
+    recheckCalls = 0;
+    onListRoutines = () => {
+      removed = true;
+    };
+    const deviceRemoved = await fetch(`${base}/bots/bot-1/routine-models`, { headers });
+    assert.equal(deviceRemoved.status, 401);
+    assert.equal((await deviceRemoved.json()).error?.code, "authentication_required");
+    assert.equal(authenticateCalls, 1);
+    assert.equal(recheckCalls, 1);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

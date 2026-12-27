@@ -1,5 +1,3 @@
-/* global AbortController, clearTimeout, console, fetch, process, setTimeout */
-
 // Vendors the pinned, upstream-signed Lume 0.8.0 bundle into
 // build/bot-computers/lume.app for packaging (npm run bot-computers:vendor).
 // Lume keeps its own Developer ID signature: it carries the virtualization

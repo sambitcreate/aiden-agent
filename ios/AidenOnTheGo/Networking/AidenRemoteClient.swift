@@ -203,7 +203,7 @@ struct AidenServer: Codable, Equatable, Sendable {
     static let chatAgentInterruptFeature = "chat-agent-interrupt-v1"
     static let chatReadStateFeature = "chat-read-state-v1"
     /// `POST /chats/{chatId}/triage` (Pin, Done, Snooze). Announced to phones
-    /// since the host's `AIDEN_REMOTE_INBOX_SIGNALS_CONTRACT_REVISION`.
+    /// since contract revision 52.
     static let chatTriageFeature = "chat-triage-v1"
     static let chatMessagesWindowFeature = "chat-messages-window-v1"
     static let chatMessagesWindowMetadataFeature = "chat-messages-window-metadata-v1"
@@ -1504,6 +1504,7 @@ final class AidenRemoteClient: @unchecked Sendable {
         let clientVersion: String
         let acceptsDisplayName: Bool?
         let acceptsBotCapabilities: Bool?
+        let acceptsProgressCapabilities: Bool?
     }
 
     private struct DeviceCapabilitiesUpdateRequest: Encodable {
@@ -1719,6 +1720,7 @@ final class AidenRemoteClient: @unchecked Sendable {
         deviceType: AidenDeviceType,
         clientVersion: String,
         acceptsBotCapabilities: Bool = AppConfig.botFirstMobileEnabled,
+        acceptsProgressCapabilities: Bool = true,
         session injectedSession: URLSession? = nil,
         now: Date = Date()
     ) async throws -> AidenRemotePairing.PairingExchange {
@@ -1744,7 +1746,8 @@ final class AidenRemoteClient: @unchecked Sendable {
             deviceType: deviceType,
             clientVersion: clientVersion,
             acceptsDisplayName: true,
-            acceptsBotCapabilities: acceptsBotCapabilities
+            acceptsBotCapabilities: acceptsBotCapabilities,
+            acceptsProgressCapabilities: acceptsProgressCapabilities
         )
         let exchange: AidenRemotePairing.PairingExchange
         do {
@@ -1768,7 +1771,8 @@ final class AidenRemoteClient: @unchecked Sendable {
                     deviceType: deviceType,
                     clientVersion: clientVersion,
                     acceptsDisplayName: nil,
-                    acceptsBotCapabilities: nil
+                    acceptsBotCapabilities: nil,
+                    acceptsProgressCapabilities: nil
                 ),
                 authenticated: false,
                 acceptedStatus: [200]
@@ -1784,6 +1788,7 @@ final class AidenRemoteClient: @unchecked Sendable {
         deviceType: AidenDeviceType,
         clientVersion: String,
         acceptsBotCapabilities: Bool = AppConfig.botFirstMobileEnabled,
+        acceptsProgressCapabilities: Bool = true,
         bootstrapSession injectedBootstrapSession: URLSession? = nil,
         pairingSession injectedPairingSession: URLSession? = nil,
         now: Date = Date()
@@ -1800,6 +1805,7 @@ final class AidenRemoteClient: @unchecked Sendable {
             deviceType: deviceType,
             clientVersion: clientVersion,
             acceptsBotCapabilities: acceptsBotCapabilities,
+            acceptsProgressCapabilities: acceptsProgressCapabilities,
             session: injectedPairingSession,
             now: now
         )
@@ -1926,19 +1932,7 @@ final class AidenRemoteClient: @unchecked Sendable {
     func updateDeviceCapabilities(
         accepts: [AidenRemoteCapability]
     ) async throws -> [AidenRemoteCapability] {
-        let allowed = Set([
-            AidenRemoteCapability.tasksRead, .agentsRead, .questionsRespond, .skillsInvoke,
-            .runsObserve, .runsControl, .simulatorsMobile, .botCards, .botActivity, .botHandoffs,
-            .botHandoffNotes, .botHandoffOnMac, .botImages, .botIssues,
-            .botWatches, .botOpenWork, .botRoutineModels, .botPeers,
-            .botMessaging, .botAccessRequests, .botPlans, .botAllowed,
-            .appControlsRead, .appControlsRespond, .scheduleCards, .chatJobs, .attachmentsRaw, .chatNewWorktree,
-            .chatContinueInNewChat, .streamSnapshotReasons, .botNeedsYou, .approvalPlainWords, .chatAgentSlider,
-            .botLastActive, .botMemoryText,
-            .liveVoice,
-            .agentsWorktrees, .agentsBackgroundV1, .agentsControlV1, .agentsQuestionsV1, .agentsAcceptanceV1, .agentsCustomV1, .agentsUsageV1, .agentsWatchdogV1, .agentsWorkflowsV1,
-            .inboxEvents, .runsPromptSnapshot,
-        ]).union(AidenRemoteCapability.botUX)
+        let allowed = AidenRemoteCapability.negotiable
         guard !accepts.isEmpty,
               Set(accepts).count == accepts.count,
               Set(accepts).isSubset(of: allowed) else {
@@ -1961,6 +1955,27 @@ final class AidenRemoteClient: @unchecked Sendable {
         guard operation.isWireSafe else { throw AidenRemoteClientError.invalidResponse }
         let value: AidenAppControlReceipt = try await send(method: "POST", path: ["chats", chatId, "controls", panelId], body: operation)
         guard value.isWireSafe, value.operationId == operation.operationId, value.control == operation.control, value.value == operation.value else { throw AidenRemoteClientError.invalidResponse }
+        return value
+    }
+
+    func appProposal(chatId: String, proposalId: String) async throws -> AidenAppProposalView {
+        guard chatId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil,
+              proposalId.wholeMatch(of: /^[A-Za-z0-9_-]{1,128}$/) != nil else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        let value: AidenAppProposalView = try await send(method: "GET", path: ["chats", chatId, "proposals", proposalId])
+        guard value.isWireSafe, value.id == proposalId, value.chatId == chatId else { throw AidenRemoteClientError.invalidResponse }
+        return value
+    }
+
+    func respondAppProposal(chatId: String, proposalId: String, decision: AidenAppProposalDecision) async throws -> AidenAppProposalView {
+        guard chatId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil,
+              proposalId.wholeMatch(of: /^[A-Za-z0-9_-]{1,128}$/) != nil,
+              decision.isWireSafe else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        let value: AidenAppProposalView = try await send(method: "POST", path: ["chats", chatId, "proposals", proposalId], body: decision)
+        guard value.isWireSafe, value.id == proposalId, value.chatId == chatId else { throw AidenRemoteClientError.invalidResponse }
         return value
     }
 
@@ -4475,6 +4490,70 @@ final class AidenRemoteClient: @unchecked Sendable {
             throw AidenRemoteClientError.invalidResponse
         }
         return result
+    }
+
+    // MARK: Revision 75 (push:alerts)
+
+    func registerPush(
+        _ registration: AidenRemotePushRegistration,
+        idempotencyKey: UUID = UUID()
+    ) async throws -> AidenRemotePushRegistrationResponse {
+        try await send(
+            method: "PUT",
+            path: ["device", "push"],
+            body: registration,
+            headers: idempotencyHeaders(idempotencyKey)
+        )
+    }
+
+    func unregisterPush(
+        idempotencyKey: UUID = UUID()
+    ) async throws -> AidenRemotePushDisableResponse {
+        try await send(
+            method: "DELETE",
+            path: ["device", "push"],
+            headers: idempotencyHeaders(idempotencyKey)
+        )
+    }
+
+    func sendTestPush(
+        idempotencyKey: UUID = UUID()
+    ) async throws -> AidenRemotePushTestResponse {
+        try await send(
+            method: "POST",
+            path: ["device", "push", "test"],
+            headers: idempotencyHeaders(idempotencyKey),
+            acceptedStatus: [202]
+        )
+    }
+
+    func registerLiveActivityPushToken(
+        runId: String,
+        token: String,
+        idempotencyKey: UUID = UUID()
+    ) async throws {
+        try validateSafeIdentifier(runId, maximumScalars: AidenRemoteProtocol.maxIdentifierLength)
+        let encoded = try JSONEncoder().encode(AidenRemoteLiveActivityTokenRequest(token: token))
+        try await sendWithoutResponse(
+            method: "PUT",
+            path: ["device", "push", "live-activities", runId],
+            body: encoded,
+            headers: idempotencyHeaders(idempotencyKey),
+            acceptedStatus: [204]
+        )
+    }
+
+    func removeLiveActivityPushToken(
+        runId: String,
+        idempotencyKey: UUID = UUID()
+    ) async throws {
+        try validateSafeIdentifier(runId, maximumScalars: AidenRemoteProtocol.maxIdentifierLength)
+        try await sendWithoutResponse(
+            method: "DELETE",
+            path: ["device", "push", "live-activities", runId],
+            headers: idempotencyHeaders(idempotencyKey),
+            acceptedStatus: [204]
+        )
     }
 
     private func eventStream(

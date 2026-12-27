@@ -114,6 +114,7 @@ export interface ChatApplicationDependencies {
     | "beginChatWorkspaceChange"
     | "beginChatDeletion"
     | "cancelChat"
+    | "drainPostTurnSettlement"
   >;
   displayImageArtifactStore: Pick<
     typeof displayImageArtifactStore,
@@ -464,6 +465,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
         }
         let finishFollowThroughMove: (() => void) | undefined;
         try {
+          await deps.llmClient.drainPostTurnSettlement(chatId);
           finishFollowThroughMove = await deps.followThrough?.beginMove?.(chatId);
           const current = await getChatWithReferences(chatId);
           if (!current) throw new Error(`Chat ${chatId} not found`);
@@ -602,6 +604,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
         let createdNoWorkspace: { workspace: Workspace; release(): void } | undefined;
         let committed = false;
         try {
+          await deps.llmClient.drainPostTurnSettlement(chatId);
           finishFollowThroughMove = await deps.followThrough?.beginMove?.(chatId);
           const current = await getChatWithReferences(chatId);
           if (!current) throw new Error(`Chat ${chatId} not found`);
@@ -959,6 +962,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
           assertRenameAllowedFromChat(current, options);
           await options.assertCurrent?.(current);
           await deps.llmClient.cancelChat(chatId);
+          await deps.llmClient.drainPostTurnSettlement(chatId);
           deps.visualSnapshots?.cancelChat(chatId);
           await deps.followThrough?.deleteChat(chatId).catch((error: unknown) => {
             deps.logError("follow-through", "Could not stop the chat's background jobs.", error);

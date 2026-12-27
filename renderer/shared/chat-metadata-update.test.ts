@@ -69,4 +69,13 @@ test("the chat list applies the update to its row only and stays newest first", 
       ["c1", "high"],
     ],
   );
+
+  const withoutWorkspace = applyChatMetaListUpdate(rows, {
+    chatId: "c1",
+    title: "Auto-titled",
+    updatedAt: 40,
+  });
+  assert.equal(withoutWorkspace[0]?.id, "c1");
+  assert.equal(withoutWorkspace[0]?.workspaceId, "w1");
+  assert.equal(withoutWorkspace[0]?.title, "Auto-titled");
 });

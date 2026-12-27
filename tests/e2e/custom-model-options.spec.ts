@@ -27,7 +27,7 @@ test("custom model options survive save and rediscovery, and can be reset", asyn
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page
     .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: "Providers", exact: true })
+    .getByRole("button", { name: "Models & Providers", exact: true })
     .click();
   const configure = page
     .getByText("LM Studio (local)", { exact: true })
@@ -177,7 +177,7 @@ test("local classifier capability is off by default and survives provider save",
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page
     .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: "Providers", exact: true })
+    .getByRole("button", { name: "Models & Providers", exact: true })
     .click();
   const configure = page
     .getByText("LM Studio (local)", { exact: true })
@@ -242,7 +242,7 @@ test("custom GLM effort selector persists and sends every supported thinking mod
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page
     .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: "Providers", exact: true })
+    .getByRole("button", { name: "Models & Providers", exact: true })
     .click();
   const configure = page
     .getByText("LM Studio (local)", { exact: true })
@@ -400,7 +400,7 @@ test("custom GLM effort selector persists and sends every supported thinking mod
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page
     .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: "Providers", exact: true })
+    .getByRole("button", { name: "Models & Providers", exact: true })
     .click();
   await page
     .getByText("LM Studio (local)", { exact: true })

@@ -813,7 +813,7 @@ test("multi-PR polling through GitHubApi cuts 304 sweeps to 1 wave and 3-PR acti
     resolve: (response: Response) => void;
   }
 
-  let now = T0;
+  const now = T0;
   let queued: QueuedFetch[] = [];
   let waves = 0;
   let respond!: (request: QueuedFetch) => Response;

@@ -35,8 +35,6 @@ import sbtbiswas.AidenOnTheGo.features.bots.aidenBotSessionFeedGrants
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.features.remote.aidenProgressCapabilitiesToRequest
 import sbtbiswas.AidenOnTheGo.features.remote.aidenBotHandoffGrantsToRequest
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestBotHandoffs
-import sbtbiswas.AidenOnTheGo.features.remote.aidenShouldRequestBotHandoffs
 import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
@@ -303,17 +301,17 @@ class AidenBotHandoffsContractTest {
         val offering = mac(base, offers = listOf(AidenRemoteCapability.BOT_HANDOFFS, AidenRemoteCapability.BOT_ACTIVITY))
         assertTrue(offering.offersBotHandoffs)
         assertFalse("offered is not held", offering.supportsBotHandoffs)
-        assertTrue(aidenShouldRequestBotHandoffs(offering, installationHolding(base)))
+        assertTrue(aidenTestWouldRequest(offering, installationHolding(base), AidenRemoteCapability.BOT_HANDOFFS))
         // The progress batch asks for bot:activity but never bot:handoffs: an older Mac refuses a batch naming it.
         val progress = aidenProgressCapabilitiesToRequest(offering, installationHolding(base))
         assertTrue(progress.contains(AidenRemoteCapability.BOT_ACTIVITY))
         assertFalse(progress.contains(AidenRemoteCapability.BOT_HANDOFFS))
 
-        assertFalse("not offered", aidenShouldRequestBotHandoffs(mac(base, emptyList()), installationHolding(base)))
+        assertFalse("not offered", aidenTestWouldRequest(mac(base, emptyList()), installationHolding(base), AidenRemoteCapability.BOT_HANDOFFS))
         val held = base + AidenRemoteCapability.BOT_HANDOFFS
         val holding = mac(held, emptyList())
         assertTrue(holding.supportsBotHandoffs)
-        assertFalse("already held", aidenShouldRequestBotHandoffs(holding, installationHolding(held)))
+        assertFalse("already held", aidenTestWouldRequest(holding, installationHolding(held), AidenRemoteCapability.BOT_HANDOFFS))
     }
 
     @Test
@@ -327,7 +325,7 @@ class AidenBotHandoffsContractTest {
         val both = listOf(handoffs, notes)
         assertEquals(both, aidenBotHandoffGrantsToRequest(mac(base, both), installationHolding(base)))
         assertEquals(listOf(notes), aidenBotHandoffGrantsToRequest(mac(base + handoffs, listOf(notes)), installationHolding(base + handoffs)))
-        assertFalse(aidenShouldRequestBotHandoffs(mac(base + both, emptyList()), installationHolding(base + both)))
+        assertFalse(aidenTestWouldRequest(mac(base + both, emptyList()), installationHolding(base + both), AidenRemoteCapability.BOT_HANDOFFS))
         // Notes without hand-offs are not an offer.
         assertTrue(aidenBotHandoffGrantsToRequest(mac(base, listOf(notes)), installationHolding(base)).isEmpty())
         // Revision 43: on-Mac steps ride the same way.
@@ -341,7 +339,7 @@ class AidenBotHandoffsContractTest {
         val granted = names + "bot:handoffs" + "bot:handoff-notes"
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"capabilities":${JsonArray(granted.map(::JsonPrimitive))}}"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody(serverBody(granted, granted)))
-        val outcome = requireNotNull(aidenRequestBotHandoffs(client, mac(base, both), installationHolding(base)))
+        val outcome = requireNotNull(aidenNegotiateForTest(client, mac(base, both), installationHolding(base)))
         assertEquals(
             listOf("bot:handoffs", "bot:handoff-notes"),
             Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject.getValue("accepts").jsonArray.map { it.jsonPrimitive.content }
@@ -366,7 +364,7 @@ class AidenBotHandoffsContractTest {
 
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"capabilities":${JsonArray((names + "bot:handoffs").map(::JsonPrimitive))}}"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody(serverBody(names + "bot:handoffs", names + "bot:handoffs")))
-        val granted = requireNotNull(aidenRequestBotHandoffs(client, offering, installationHolding(base)))
+        val granted = requireNotNull(aidenNegotiateForTest(client, offering, installationHolding(base)))
         val ask = server.takeRequest()
         assertEquals("/api/aiden/v1/device/capabilities", ask.path)
         assertEquals(
@@ -382,7 +380,7 @@ class AidenBotHandoffsContractTest {
             server.enqueue(MockResponse().setResponseCode(status).setBody(
                 """{"error":{"code":"${if (status == 400) "invalid_request" else "not_found"}","message":"Nope.","requestId":"req_1","retryable":false}}"""
             ))
-            assertNull(aidenRequestBotHandoffs(client, offering, installationHolding(base)))
+            assertNull(aidenNegotiateForTest(client, offering, installationHolding(base)))
             assertEquals("/api/aiden/v1/device/capabilities", server.takeRequest().path)
         }
         assertEquals("a refusal reads nothing more", 4, server.requestCount)
@@ -392,12 +390,12 @@ class AidenBotHandoffsContractTest {
             """{"error":{"code":"credential_revoked","message":"Nope.","requestId":"req_1","retryable":false}}"""
         ))
         assertThrows(AidenRemoteClientException.Server::class.java) {
-            runBlocking { aidenRequestBotHandoffs(client, offering, installationHolding(base)) }
+            runBlocking { aidenNegotiateForTest(client, offering, installationHolding(base)) }
         }
 
         // A Mac that never offers it is never asked.
         val before = server.requestCount
-        assertNull(aidenRequestBotHandoffs(client, mac(base, emptyList()), installationHolding(base)))
+        assertNull(aidenNegotiateForTest(client, mac(base, emptyList()), installationHolding(base)))
         assertEquals(before, server.requestCount)
     }
 

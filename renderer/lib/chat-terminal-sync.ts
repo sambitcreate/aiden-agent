@@ -1,6 +1,6 @@
 import { isLocalChatOwnerId } from "../shared/chat-identity";
 import { replaceEqualDeep } from "@tanstack/react-query";
-import type { Chat, ChatMessage, ChatReadResponse } from "./types";
+import type { Chat, ChatMessage, ChatReadResponse, ChatTurnSettlement } from "./types";
 import { persistedChatWorkspaceId } from "../shared/chat-workspace";
 import {
   isSafeSubagentIdentifier,
@@ -116,6 +116,7 @@ export type DetachedLifecycleProjectionSeed = Omit<
 interface TerminalChatNotification {
   streamId: string;
   chat?: Chat;
+  settlement?: ChatTurnSettlement;
 }
 
 export interface ChatSettlementNotification {
@@ -302,16 +303,93 @@ function isChatSnapshot(candidate: unknown, requestedId?: string): candidate is 
   );
 }
 
+function isChatTurnSettlement(
+  candidate: unknown,
+  requestedId?: string,
+): candidate is ChatTurnSettlement {
+  if (typeof candidate !== "object" || candidate === null || Array.isArray(candidate)) {
+    return false;
+  }
+  const settlement = candidate as Record<string, unknown>;
+  if (
+    !isReadChatId(settlement.chatId, requestedId) ||
+    typeof settlement.messageCount !== "number" ||
+    !Number.isSafeInteger(settlement.messageCount) ||
+    settlement.messageCount < 0
+  ) {
+    return false;
+  }
+  if (
+    typeof settlement.meta !== "object" ||
+    settlement.meta === null ||
+    Array.isArray(settlement.meta)
+  ) {
+    return false;
+  }
+  const meta = settlement.meta as Record<string, unknown>;
+  if (
+    meta.id !== settlement.chatId ||
+    typeof meta.title !== "string" ||
+    typeof meta.createdAt !== "number" ||
+    !Number.isFinite(meta.createdAt) ||
+    typeof meta.updatedAt !== "number" ||
+    !Number.isFinite(meta.updatedAt)
+  ) {
+    return false;
+  }
+  if (settlement.summaryRevision !== undefined && typeof settlement.summaryRevision !== "string") {
+    return false;
+  }
+  if (
+    settlement.previousSummaryRevision !== undefined &&
+    typeof settlement.previousSummaryRevision !== "string"
+  ) {
+    return false;
+  }
+  if (settlement.message !== undefined) {
+    if (
+      typeof settlement.message !== "object" ||
+      settlement.message === null ||
+      Array.isArray(settlement.message)
+    ) {
+      return false;
+    }
+    const message = settlement.message as Record<string, unknown>;
+    if (
+      typeof message.id !== "string" ||
+      (message.role !== "user" && message.role !== "assistant") ||
+      typeof message.content !== "string" ||
+      typeof message.createdAt !== "number" ||
+      !Number.isFinite(message.createdAt)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function parseTerminalChatNotification(payload: unknown): TerminalChatNotification | null {
   const streamId = parseTerminalStreamId(payload);
   if (!streamId || typeof payload !== "object" || payload === null || Array.isArray(payload)) {
     return null;
   }
   const candidate = payload as Record<string, unknown>;
-  if (candidate.chat === undefined) return { streamId };
   const owner = detachedLifecycleStreams.get(streamId);
-  if (!isChatSnapshot(candidate.chat, owner?.chatId)) return null;
-  return { streamId, chat: candidate.chat as Chat };
+  let chat: Chat | undefined;
+  if (candidate.chat !== undefined) {
+    if (!isChatSnapshot(candidate.chat, owner?.chatId)) return null;
+    chat = candidate.chat as Chat;
+  }
+  let settlement: ChatTurnSettlement | undefined;
+  if (candidate.settlement !== undefined) {
+    if (!isChatTurnSettlement(candidate.settlement, owner?.chatId)) return null;
+    settlement = candidate.settlement as ChatTurnSettlement;
+  }
+  return {
+    streamId,
+    ...(chat !== undefined ? { chat } : {}),
+    ...(settlement !== undefined ? { settlement } : {}),
+  };
 }
 
 /** Validate the bounded, content-free reconciliation metadata from main. */
@@ -360,6 +438,40 @@ export function parseChatReadResponse(
       chatId: reconciliation.chatId,
       workspaceId: persistedChatWorkspaceId(reconciliation.workspaceId),
     },
+  };
+}
+
+/** Validate a windowed local chat read response and its reconciliation metadata. */
+export function parseChatWindowReadResponse(
+  payload: unknown,
+  requestedId: string,
+): import("./types").ChatWindowReadResponse | null {
+  const base = parseChatReadResponse(payload, requestedId);
+  if (!base) return null;
+  const candidate = payload as Record<string, unknown>;
+  if (
+    typeof candidate.hasOlder !== "boolean" ||
+    typeof candidate.hasNewer !== "boolean" ||
+    typeof candidate.totalMessageCount !== "number" ||
+    !Number.isSafeInteger(candidate.totalMessageCount) ||
+    candidate.totalMessageCount < 0 ||
+    typeof candidate.windowStartIndex !== "number" ||
+    !Number.isSafeInteger(candidate.windowStartIndex) ||
+    candidate.windowStartIndex < 0 ||
+    typeof candidate.revision !== "string" ||
+    candidate.revision.length === 0 ||
+    (candidate.cursorFound !== undefined && typeof candidate.cursorFound !== "boolean")
+  ) {
+    return null;
+  }
+  return {
+    ...base,
+    hasOlder: candidate.hasOlder,
+    hasNewer: candidate.hasNewer,
+    totalMessageCount: candidate.totalMessageCount,
+    windowStartIndex: candidate.windowStartIndex,
+    revision: candidate.revision,
+    cursorFound: candidate.cursorFound ?? true,
   };
 }
 
@@ -857,7 +969,8 @@ export function preferLatestTerminalChat(current: Chat | null | undefined, incom
   if (current.updatedAt > incoming.updatedAt) return current;
   if (
     current.updatedAt === incoming.updatedAt &&
-    current.messages.length > incoming.messages.length
+    (current.totalMessageCount ?? current.messages.length) >
+      (incoming.totalMessageCount ?? incoming.messages.length)
   ) {
     return current;
   }
@@ -957,6 +1070,7 @@ export function subscribeDetachedTerminalChats(
   subscribe: Subscribe,
   onChat: (chat: Chat) => unknown,
   onFallback?: (owner: DetachedLifecycleStreamOwner) => void | Promise<void>,
+  onSettlement?: (settlement: ChatTurnSettlement) => boolean | Promise<boolean>,
 ): () => void {
   const streamPayload = (payload: unknown) => {
     const streamId = parseTerminalStreamId(payload);
@@ -1085,17 +1199,14 @@ export function subscribeDetachedTerminalChats(
     if (!owner || terminalSettlementInFlight.has(terminal.streamId)) return;
     // Accepted Steer text that never reached the chat returns to its draft.
     restoreUndeliveredGuidance(owner.chatId, undeliveredGuidanceFromTerminal(payload));
-    if (
-      !terminal.chat ||
-      terminal.chat.id !== owner.chatId ||
-      persistedChatWorkspaceId(terminal.chat.workspaceId) !== owner.workspaceId
-    ) {
-      detachedLifecycleStreams.delete(terminal.streamId);
-      emitRegistryChange();
-      requestFallback(owner);
-      return;
-    }
-    terminalSettlementInFlight.add(terminal.streamId);
+    const triggerFallback = () => {
+      terminalSettlementInFlight.delete(terminal.streamId);
+      if (detachedLifecycleStreams.get(terminal.streamId) === owner) {
+        detachedLifecycleStreams.delete(terminal.streamId);
+        emitRegistryChange();
+        requestFallback(owner);
+      }
+    };
     const complete = () => {
       terminalSettlementInFlight.delete(terminal.streamId);
       if (detachedLifecycleStreams.get(terminal.streamId) === owner) {
@@ -1104,31 +1215,49 @@ export function subscribeDetachedTerminalChats(
         emitRegistryChange();
       }
     };
+    const hasMatchingChat =
+      terminal.chat !== undefined &&
+      terminal.chat.id === owner.chatId &&
+      persistedChatWorkspaceId(terminal.chat.workspaceId) === owner.workspaceId;
+    const hasMatchingSettlement =
+      !hasMatchingChat &&
+      terminal.settlement !== undefined &&
+      onSettlement !== undefined &&
+      terminal.settlement.chatId === owner.chatId &&
+      persistedChatWorkspaceId(terminal.settlement.meta.workspaceId) === owner.workspaceId;
+    if (!hasMatchingChat && !hasMatchingSettlement) {
+      detachedLifecycleStreams.delete(terminal.streamId);
+      emitRegistryChange();
+      requestFallback(owner);
+      return;
+    }
+    terminalSettlementInFlight.add(terminal.streamId);
     try {
-      const settlement = onChat(terminal.chat);
-      if (
-        !settlement ||
-        typeof settlement !== "object" ||
-        typeof (settlement as PromiseLike<unknown>).then !== "function"
-      ) {
-        complete();
+      if (hasMatchingChat) {
+        const settlement = onChat(terminal.chat!);
+        if (
+          !settlement ||
+          typeof settlement !== "object" ||
+          typeof (settlement as PromiseLike<unknown>).then !== "function"
+        ) {
+          complete();
+          return;
+        }
+        void Promise.resolve(settlement).then(complete, triggerFallback);
         return;
       }
-      void Promise.resolve(settlement).then(complete, () => {
-        terminalSettlementInFlight.delete(terminal.streamId);
-        if (detachedLifecycleStreams.get(terminal.streamId) === owner) {
-          detachedLifecycleStreams.delete(terminal.streamId);
-          emitRegistryChange();
-          requestFallback(owner);
-        }
-      });
-    } catch {
-      terminalSettlementInFlight.delete(terminal.streamId);
-      if (detachedLifecycleStreams.get(terminal.streamId) === owner) {
-        detachedLifecycleStreams.delete(terminal.streamId);
-        emitRegistryChange();
-        requestFallback(owner);
+      const deltaResult = onSettlement!(terminal.settlement!);
+      if (typeof deltaResult === "boolean") {
+        if (deltaResult) complete();
+        else triggerFallback();
+        return;
       }
+      void Promise.resolve(deltaResult).then((applied) => {
+        if (applied) complete();
+        else triggerFallback();
+      }, triggerFallback);
+    } catch {
+      triggerFallback();
     }
   };
   if (onFallback) {

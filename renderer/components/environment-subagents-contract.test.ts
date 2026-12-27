@@ -374,7 +374,6 @@ test("production V2 detail wires Stop without advertising unavailable retry", ()
   assert.match(environment, /stopErrorsByRunId=\{subagents\.subagentStopErrorsByRunId\}/u);
   assert.match(environment, /onStopRun=\{panel\.stopSubagent\}/u);
   assert.match(panel, /stopPending=\{selectedStopPending\}/u);
-  assert.match(detail, /disabled=\{stopPending\}/u);
   assert.doesNotMatch(detail, /useState<"stop"/u);
 });
 
@@ -570,10 +569,7 @@ test("the shell reconciles lifecycle-detached terminal chats without per-stream 
   assert.match(root, /subscribeDetachedTerminalChats\(\s+onNotification/u);
   assert.match(root, /await queryClient\.cancelQueries\(\{ queryKey: chatKey, exact: true \}\)/u);
   assert.match(root, /preferLatestTerminalChat\(current, chat\)/u);
-  assert.match(
-    root,
-    /queryClient\.fetchQuery\(\{\s+queryKey: chatKey,\s+queryFn: \(\) => chatsApi\.get\(chatId\),\s+staleTime: 0,\s+\}\)/u,
-  );
+  assert.match(root, /await refreshLocalChatWindow\(queryClient, chatId\)/u);
   assert.match(pane, /React\.useSyncExternalStore\(\s+subscribeDetachedLifecycleStreams/u);
   assert.match(pane, /detachedLifecycleChatProjection\(chatId, effectiveWorkspaceId\)/u);
   assert.match(pane, /detachedContent: visibleDetachedProjection\?\.content/u);

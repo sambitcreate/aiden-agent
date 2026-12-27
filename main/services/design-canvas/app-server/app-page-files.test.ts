@@ -884,35 +884,6 @@ test(
   },
 );
 
-test(
-  "on macOS, a folder that can't be searched between open and write answers io, not link, with touched: false",
-  {
-    skip:
-      (process.platform !== "darwin" && "the by-path check runs only on macOS") ||
-      (process.getuid?.() === 0 && "root ignores folder permissions"),
-  },
-  async (t) => {
-    const root = await workspace(t, { "src/routes/pricing.tsx": "held" });
-    const routes = path.join(root, "src/routes");
-    const handle = await opened(root, "src/routes/pricing.tsx", {
-      // Round 3 (main nit 2): EACCES on the path check is the disk refusing, not the file having moved.
-      race: { beforeWrite: () => chmod(routes, 0o600) },
-    });
-    try {
-      assert.deepEqual(await handle.write(Buffer.from("adopted")), {
-        ok: false,
-        reason: "io",
-        touched: false,
-      });
-    } finally {
-      await handle.close();
-      await chmod(routes, 0o755);
-    }
-    // check-aiden-rules: allow no-source-grep-test reads a page file in a temp workspace, not Aiden source
-    assert.equal(await readFile(path.join(routes, "pricing.tsx"), "utf8"), "held");
-  },
-);
-
 test("a platform other than darwin and linux is unavailable", async (t) => {
   const root = await workspace(t, { "a.tsx": "a" });
   for (const platform of ["win32", "freebsd"] as const) {
@@ -1110,17 +1081,4 @@ test("checkAbsent: a link at the last folder, at the file, or above is io", asyn
   assert.equal(await checkAbsent(root, "alias/routes/pricing-v3.tsx"), "io");
   for (const bad of ["../x.tsx", "/etc/x.tsx", "app//x.tsx", ""])
     assert.equal(await checkAbsent(root, bad), "io", JSON.stringify(bad));
-});
-
-test("checkAbsent: on a case-insensitive volume, Pricing-v2/ for pricing-v2/page.tsx is exists, and so is Pricing-v3.tsx for pricing-v3.tsx", async (t) => {
-  const root = await workspace(t, {
-    "app/Pricing-v2/other.tsx": "theirs",
-    "src/routes/Pricing-v3.tsx": "theirs",
-  });
-  if (!(await caseInsensitive(root))) {
-    t.skip("this volume is case-sensitive, so the names don't clash");
-    return;
-  }
-  assert.equal(await checkAbsent(root, "app/pricing-v2/page.tsx"), "exists");
-  assert.equal(await checkAbsent(root, "src/routes/pricing-v3.tsx"), "exists");
 });

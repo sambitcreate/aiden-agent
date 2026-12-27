@@ -178,3 +178,30 @@ test("4c: without designLive none of them is listed", async () => {
   assert.equal(screen.queryByText("Tidy up"), null);
   assert.equal(screen.queryByText("Copy as image"), null);
 });
+
+test("a failed shortcut update renders one dismissible inline alert without firing a duplicate toast", async () => {
+  const { toast } = await import("../ui");
+  const originalToastError = toast.error;
+  let toastErrorCalls = 0;
+  toast.error = ((...args: Parameters<typeof toast.error>) => {
+    toastErrorCalls += 1;
+    return originalToastError(...args);
+  }) as typeof toast.error;
+  try {
+    const held = await mount();
+    const toggle = screen.getByRole("switch", { name: "Disable Focus composer" });
+    fireEvent.click(toggle);
+    await waitFor(() => assert.equal(held.length, 1));
+    await act(async () => held[0]!.fail());
+
+    const alerts = await screen.findAllByRole("alert");
+    assert.equal(alerts.length, 1);
+    assert.match(alerts[0]!.textContent ?? "", /The shortcut could not be registered\./u);
+    assert.equal(toastErrorCalls, 0, "inline alert must not also fire toast.error");
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss error" }));
+    assert.equal(screen.queryByRole("alert"), null);
+  } finally {
+    toast.error = originalToastError;
+  }
+});

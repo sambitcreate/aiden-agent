@@ -293,7 +293,7 @@ test("README hero: desktop window", async ({ aiden }) => {
   // The hero is always light, whatever the host's appearance.
   await page
     .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: "Appearance", exact: true })
+    .getByRole("button", { name: "Preferences", exact: true })
     .click();
   await page
     .getByRole("radiogroup", { name: "Theme mode" })
@@ -301,7 +301,7 @@ test("README hero: desktop window", async ({ aiden }) => {
     .click();
   await page
     .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: "Providers", exact: true })
+    .getByRole("button", { name: "Models & Providers", exact: true })
     .click();
   await page.getByRole("button", { name: "Connect another AI" }).click();
   await page.getByRole("button", { name: /I have an API key/u }).click();
@@ -478,7 +478,7 @@ async function pairPhone(page: Page): Promise<void> {
     .getByRole("navigation", { name: "Settings" })
     .getByRole("button", { name: "Connections", exact: true })
     .click();
-  await page.getByText("On the same Wi-Fi", { exact: true }).click();
+  await page.getByRole("radio", { name: /Local Network/u }).click();
   await page.getByRole("button", { name: "Connect a device" }).click();
   await page.getByRole("button", { name: "Enable and show code" }).click();
   await page.waitForTimeout(3_000);

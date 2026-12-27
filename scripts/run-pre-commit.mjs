@@ -10,15 +10,39 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 
 const ESLINT_FILE = /\.(?:[cm]?[jt]s|tsx|jsx)$/u;
 const ESLINT_CONFIG_FILES = ["eslint.config.js", "eslint.config.mjs", "eslint.config.cjs"];
+const ESLINT_CONFIG_FILE_PATTERN = /^eslint\.config\.(?:js|mjs|cjs)$/u;
+const OXFMT_CONFIG_FILES = [".oxfmtrc.json", ".oxfmtrc.jsonc"];
 const AIDEN_RULES_SCRIPT = "scripts/check-aiden-rules.mjs";
 const TEST_OR_SPEC_FILE = /(?:\.test\.[cm]?[jt]sx?|\.spec\.[cm]?[jt]sx?)$/u;
+const E2E_SPEC_FILE = /^tests\/e2e\/.+\.spec\.ts$/u;
+const TRACKED_TYPESCRIPT_PATH = /\.(?:tsx?|[cm]ts)$/u;
+const CLI_POLICY_FILES = new Set([
+  "packages/cli/package.json",
+  "packages/cli/package-lock.json",
+  "packages/cli/Dockerfile",
+  "packages/cli/Dockerfile.dockerignore",
+]);
+const NATIVE_POLICY_FILE = /^native\/[^/]+\/(?:Cargo\.toml|Cargo\.lock|Package\.swift)$/u;
+const IOS_UI_TEST_FILE = /^ios\/AidenOnTheGoUITests\/[^/]+\.swift$/u;
+const STANDALONE_FIXTURE_AND_TEMPLATE_TS_PREFIXES = [
+  "resources/design-app-template/",
+  "tests/fixtures/",
+];
+const ROOT_COVERED_TS_FILES = new Set([
+  "vite.config.ts",
+  "vite.visual-viewer.config.ts",
+  "playwright.config.ts",
+  "playwright.generative-ui.config.ts",
+  "playwright.readme-hero.config.ts",
+]);
+const RUSTFMT_TRIGGER_FILE = /(?:^|\/)(?:Cargo\.toml|\.?rustfmt\.toml)$|\.rs$/u;
 const POLICY_DOCUMENTS = new Set([
   "AGENTS.md",
   "CONTRIBUTING.md",
@@ -44,14 +68,54 @@ const GIT_REPO_ENV_VARS = new Set([
   "AIDEN_COMMON_ROOT",
 ]);
 
+function isUncoveredTypeScriptPath(file) {
+  if (!TRACKED_TYPESCRIPT_PATH.test(file)) {
+    return false;
+  }
+  if (STANDALONE_FIXTURE_AND_TEMPLATE_TS_PREFIXES.some((prefix) => file.startsWith(prefix))) {
+    return false;
+  }
+  if (ROOT_COVERED_TS_FILES.has(file)) {
+    return false;
+  }
+  if (file.startsWith("renderer/") || file.startsWith("main/")) {
+    return false;
+  }
+  if (
+    (file.startsWith("scripts/") || file.startsWith("docs/")) &&
+    /\.(?:ts|mts|cts)$/u.test(file)
+  ) {
+    return false;
+  }
+  if (
+    (file.startsWith("tests/e2e/") || file.startsWith("tests/generative-ui/")) &&
+    file.endsWith(".ts")
+  ) {
+    return false;
+  }
+  if (file.startsWith("packages/cli/src/") && file.endsWith(".ts")) {
+    return false;
+  }
+  return true;
+}
+
 export function shouldRunCiPolicy({ present, deleted }) {
   for (const file of [...present.keys(), ...deleted]) {
     if (
       file === "package.json" ||
       file === "package-lock.json" ||
       file === "tsconfig.json" ||
+      file === "tsconfig.main.json" ||
+      file === "tsconfig.renderer.json" ||
       file.endsWith("/tsconfig.json") ||
       file === "main/services/aiden-remote-protocol.ts" ||
+      file === ".git-blame-ignore-revs" ||
+      ESLINT_CONFIG_FILE_PATTERN.test(file) ||
+      file.startsWith(".oxfmtrc") ||
+      CLI_POLICY_FILES.has(file) ||
+      NATIVE_POLICY_FILE.test(file) ||
+      IOS_UI_TEST_FILE.test(file) ||
+      E2E_SPEC_FILE.test(file) ||
       file.startsWith(".github/") ||
       file.startsWith("scripts/") ||
       file.startsWith(".githooks/") ||
@@ -71,6 +135,9 @@ export function shouldRunCiPolicy({ present, deleted }) {
 
   for (const [file, { status }] of present.entries()) {
     if (status !== "M" && TEST_OR_SPEC_FILE.test(file)) {
+      return true;
+    }
+    if (isUncoveredTypeScriptPath(file)) {
       return true;
     }
   }
@@ -166,7 +233,221 @@ function readIndexBlob(root, file, env) {
   });
 }
 
-function resolveDependencyRoot(topLevel, commonRoot) {
+function readIndexBlobBuffer(root, file, env) {
+  return execFileSync("git", ["show", `:${file}`], {
+    cwd: root,
+    env,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+}
+
+function resolveCargoBinary(env) {
+  const explicit = String(env.CARGO ?? "").trim();
+  if (explicit) {
+    return explicit;
+  }
+  const cargoName = process.platform === "win32" ? "cargo.exe" : "cargo";
+  const pathDirs = String(env.PATH ?? "")
+    .split(path.delimiter)
+    .filter(Boolean);
+  for (const dir of pathDirs) {
+    if (existsSync(path.join(dir, cargoName))) {
+      return cargoName;
+    }
+  }
+  const homeCargo = path.join(homedir(), ".cargo", "bin", cargoName);
+  if (existsSync(homeCargo)) {
+    return homeCargo;
+  }
+  return cargoName;
+}
+
+function runStagedOxfmt(topLevel, commonRoot, present, env, stderr) {
+  const stagedFiles = [];
+  for (const [file, { mode }] of present.entries()) {
+    if (mode !== "100644" && mode !== "100755") continue;
+    stagedFiles.push(file);
+  }
+  if (stagedFiles.length === 0) {
+    return true;
+  }
+
+  const baseRoot = resolveDependencyRoot(topLevel, commonRoot);
+  const oxfmtBinName = process.platform === "win32" ? "oxfmt.cmd" : "oxfmt";
+  const localOxfmtBin = path.join(baseRoot, "node_modules", ".bin", oxfmtBinName);
+  const oxfmtCommand = existsSync(localOxfmtBin) ? localOxfmtBin : oxfmtBinName;
+  const oxfmtDir = realpathSync(mkdtempSync(path.join(tmpdir(), "aiden-pre-commit-oxfmt-")));
+
+  try {
+    linkNodeModules(baseRoot, oxfmtDir);
+    for (const configFile of OXFMT_CONFIG_FILES) {
+      if (indexHasRegularFile(topLevel, configFile, env)) {
+        writeFileSync(
+          path.join(oxfmtDir, configFile),
+          readIndexBlobBuffer(topLevel, configFile, env),
+        );
+      }
+    }
+    for (const file of stagedFiles) {
+      const destPath = path.join(oxfmtDir, file);
+      mkdirSync(path.dirname(destPath), { recursive: true });
+      writeFileSync(destPath, readIndexBlobBuffer(topLevel, file, env));
+    }
+
+    const chunkSize = 200;
+    let passed = true;
+    for (let offset = 0; offset < stagedFiles.length; offset += chunkSize) {
+      const chunk = stagedFiles.slice(offset, offset + chunkSize);
+      const result = spawnSync(
+        oxfmtCommand,
+        ["--check", "--no-error-on-unmatched-pattern", ...chunk],
+        {
+          cwd: oxfmtDir,
+          env: sanitizeSnapshotEnv(env),
+          encoding: "utf8",
+          maxBuffer: 64 * 1024 * 1024,
+        },
+      );
+      if (result.error) {
+        stderr(`Failed to run oxfmt on staged files: ${result.error.message}`);
+        return false;
+      }
+      if (result.status !== 0) {
+        passed = false;
+        const out = String(result.stdout ?? "").trimEnd();
+        const err = String(result.stderr ?? "").trimEnd();
+        if (out) stderr(out);
+        if (err) stderr(err);
+      }
+    }
+    if (!passed) {
+      stderr(
+        "\nStaged formatting check failed. Run `npm run format` and re-stage formatted files.",
+      );
+    }
+    return passed;
+  } finally {
+    rmSync(oxfmtDir, { recursive: true, force: true });
+  }
+}
+
+function runStagedRustfmt(topLevel, present, env, stderr) {
+  const rustFiles = [];
+  for (const [file, { mode }] of present.entries()) {
+    if (mode !== "100644" && mode !== "100755") continue;
+    if (RUSTFMT_TRIGGER_FILE.test(file)) {
+      rustFiles.push(file);
+    }
+  }
+  if (rustFiles.length === 0) {
+    return true;
+  }
+
+  const indexFiles = execFileSync("git", ["ls-files", "-z"], {
+    cwd: topLevel,
+    env,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  })
+    .split("\0")
+    .filter(Boolean);
+
+  const crateDirs = indexFiles
+    .filter((file) => file === "Cargo.toml" || file.endsWith("/Cargo.toml"))
+    .map((file) => {
+      const dir = path.posix.dirname(file);
+      return dir === "." ? "" : dir;
+    })
+    .sort((a, b) => b.length - a.length);
+
+  const affectedCrates = new Set();
+  const rootRustfmtChanged = rustFiles.some(
+    (file) => file === "rustfmt.toml" || file === ".rustfmt.toml",
+  );
+  if (rootRustfmtChanged) {
+    for (const crateDir of crateDirs) {
+      affectedCrates.add(crateDir);
+    }
+  } else {
+    for (const file of rustFiles) {
+      const owner = crateDirs.find((crateDir) =>
+        crateDir === "" ? true : file === crateDir || file.startsWith(`${crateDir}/`),
+      );
+      if (owner !== undefined) {
+        affectedCrates.add(owner);
+      }
+    }
+  }
+
+  if (affectedCrates.size === 0) {
+    return true;
+  }
+
+  const cargoCommand = resolveCargoBinary(env);
+  const rustfmtDir = realpathSync(mkdtempSync(path.join(tmpdir(), "aiden-pre-commit-rustfmt-")));
+  try {
+    for (const rootConfig of ["rustfmt.toml", ".rustfmt.toml"]) {
+      if (indexHasRegularFile(topLevel, rootConfig, env)) {
+        writeFileSync(
+          path.join(rustfmtDir, rootConfig),
+          readIndexBlobBuffer(topLevel, rootConfig, env),
+        );
+      }
+    }
+
+    let passed = true;
+    for (const crateDir of [...affectedCrates].sort()) {
+      const crateFiles = indexFiles.filter((file) =>
+        crateDir === "" ? true : file.startsWith(`${crateDir}/`),
+      );
+      for (const file of crateFiles) {
+        if (!indexHasRegularFile(topLevel, file, env)) continue;
+        const destPath = path.join(rustfmtDir, file);
+        mkdirSync(path.dirname(destPath), { recursive: true });
+        writeFileSync(destPath, readIndexBlobBuffer(topLevel, file, env));
+      }
+
+      const manifestPath = crateDir
+        ? path.join(rustfmtDir, crateDir, "Cargo.toml")
+        : path.join(rustfmtDir, "Cargo.toml");
+      const result = spawnSync(
+        cargoCommand,
+        ["fmt", "--manifest-path", manifestPath, "--", "--check"],
+        {
+          cwd: path.dirname(manifestPath),
+          env: sanitizeSnapshotEnv(env),
+          encoding: "utf8",
+          maxBuffer: 64 * 1024 * 1024,
+        },
+      );
+      if (result.error) {
+        stderr(`Failed to run cargo fmt on staged Rust crate: ${result.error.message}`);
+        return false;
+      }
+      if (result.status !== 0) {
+        passed = false;
+        const out = String(result.stdout ?? "").trimEnd();
+        const err = String(result.stderr ?? "").trimEnd();
+        if (out) stderr(out);
+        if (err) stderr(err);
+      }
+    }
+    return passed;
+  } finally {
+    rmSync(rustfmtDir, { recursive: true, force: true });
+  }
+}
+
+function resolveDependencyRoot(topLevel, commonRoot, env = process.env) {
+  if (
+    commonRoot &&
+    path.resolve(topLevel) !== path.resolve(commonRoot) &&
+    env.AIDEN_WORKTREE_ROOT &&
+    path.resolve(env.AIDEN_WORKTREE_ROOT) === path.resolve(topLevel) &&
+    existsSync(path.join(commonRoot, "node_modules"))
+  ) {
+    return commonRoot;
+  }
   return existsSync(path.join(topLevel, "node_modules")) ? topLevel : commonRoot;
 }
 
@@ -454,6 +735,16 @@ export async function runPreCommit({
   }
 
   let failed = false;
+
+  const oxfmtPassed = runStagedOxfmt(topLevel, commonRoot, changes.present, env, stderr);
+  if (!oxfmtPassed) {
+    failed = true;
+  }
+
+  const rustfmtPassed = runStagedRustfmt(topLevel, changes.present, env, stderr);
+  if (!rustfmtPassed) {
+    failed = true;
+  }
 
   const eslintPassed = await runStagedEslint(topLevel, commonRoot, changes.present, env, stderr);
   if (!eslintPassed) {

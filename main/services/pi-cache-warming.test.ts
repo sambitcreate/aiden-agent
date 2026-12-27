@@ -577,6 +577,7 @@ async function cancellationHost() {
     },
     "./chat-owed-turns.js": await import("./chat-owed-turns.js"),
     "./chat-owed-turn-prompts.js": await import("./chat-owed-turn-prompts.js"),
+    "./post-turn-settlement-queue.js": await import("./post-turn-settlement-queue.js"),
     "./chat-prompt-cache-state.js": {
       chatPromptCacheTelemetry: createPromptCacheTelemetry(),
       chatPromptGenerationStopped() {},
@@ -680,6 +681,62 @@ test("host Stop immediately aborts owned warming while an active Agent is still 
   assert.equal(summary.totals.completedRequests, 1);
   assert.equal(summary.totals.hostedCostUsd, 0.10003);
   assert.equal(owned.clock.timers.size, 0);
+});
+
+test("host cancel honors takeBackOnEmpty only for live non-remote renderer user_stop", async () => {
+  const host = await cancellationHost();
+  const makeEntry = (owner: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+    owner: { id: 10, documentId: "doc-1", isDestroyed: () => false, ...owner },
+    cancelRequested: false,
+    rendererDetached: false,
+    stopCacheWarming: () => {},
+    agent: { abort() {}, abortForShutdown() {} },
+    ...extra,
+  });
+
+  const liveDesktop = makeEntry({});
+  const quickChatNoOptIn = makeEntry({});
+  const remoteOwner = makeEntry({ kind: "remote" });
+  const headlessOwner = makeEntry({ id: 0 });
+  const detachedRenderer = makeEntry({}, { rendererDetached: true });
+  const shutdownStop = makeEntry({});
+
+  host.active.set("live-desktop", liveDesktop);
+  host.active.set("quick-chat", quickChatNoOptIn);
+  host.active.set("remote", remoteOwner);
+  host.active.set("headless", headlessOwner);
+  host.active.set("detached", detachedRenderer);
+  host.active.set("shutdown", shutdownStop);
+
+  assert.equal(
+    host.client.cancel("live-desktop", "user_stop", "doc-1", { takeBackOnEmpty: true }),
+    true,
+  );
+  assert.equal((liveDesktop as { takeBackOnEmpty?: boolean }).takeBackOnEmpty, true);
+
+  assert.equal(host.client.cancel("quick-chat", "user_stop", "doc-1"), true);
+  assert.equal((quickChatNoOptIn as { takeBackOnEmpty?: boolean }).takeBackOnEmpty, undefined);
+
+  assert.equal(host.client.cancel("remote", "user_stop", "doc-1", { takeBackOnEmpty: true }), true);
+  assert.equal((remoteOwner as { takeBackOnEmpty?: boolean }).takeBackOnEmpty, undefined);
+
+  assert.equal(
+    host.client.cancel("headless", "user_stop", "doc-1", { takeBackOnEmpty: true }),
+    true,
+  );
+  assert.equal((headlessOwner as { takeBackOnEmpty?: boolean }).takeBackOnEmpty, undefined);
+
+  assert.equal(
+    host.client.cancel("detached", "user_stop", "doc-1", { takeBackOnEmpty: true }),
+    true,
+  );
+  assert.equal((detachedRenderer as { takeBackOnEmpty?: boolean }).takeBackOnEmpty, undefined);
+
+  assert.equal(
+    host.client.cancel("shutdown", "application_shutdown", "doc-1", { takeBackOnEmpty: true }),
+    true,
+  );
+  assert.equal((shutdownStop as { takeBackOnEmpty?: boolean }).takeBackOnEmpty, undefined);
 });
 
 test("one-token warming completion, provider errors and aborts retain distinct billed outcomes", async (t) => {

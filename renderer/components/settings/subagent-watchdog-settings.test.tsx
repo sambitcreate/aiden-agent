@@ -1,7 +1,7 @@
 import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { installBotTestIpc } from "../../main/bots/test-dom";
 import { createBotTestQueryClient } from "../../main/bots/test-providers";
@@ -53,12 +53,18 @@ const INITIAL_GUIDANCE: SubagentWatchdogGuidanceListResponse = {
 function renderWatchdogSettings(
   initialSettings: AppSettings = {},
   initialGuidance: SubagentWatchdogGuidanceListResponse = INITIAL_GUIDANCE,
+  handlers: {
+    settingsGet?: () => AppSettings;
+    watchdogList?: () =>
+      | SubagentWatchdogGuidanceListResponse
+      | Promise<SubagentWatchdogGuidanceListResponse>;
+  } = {},
 ) {
   let currentSettings: AppSettings = { ...initialSettings };
   let currentGuidance: SubagentWatchdogGuidanceListResponse = structuredClone(initialGuidance);
 
   const calls = installBotTestIpc({
-    "settings:get": () => currentSettings,
+    "settings:get": handlers.settingsGet ?? (() => currentSettings),
     "providers:list": () => PROVIDERS,
     "settings:setSubagentWatchdog": (payload: unknown) => {
       const next = { ...currentSettings };
@@ -67,7 +73,7 @@ function renderWatchdogSettings(
       currentSettings = next;
       return currentSettings;
     },
-    "subagents:watchdog:list": () => currentGuidance,
+    "subagents:watchdog:list": handlers.watchdogList ?? (() => currentGuidance),
     "subagents:watchdog:approve": (req: unknown) => {
       const r = req as { workspaceId: string; relativePath: string; expectedDigest: string };
       currentGuidance = {
@@ -111,8 +117,13 @@ function renderWatchdogSettings(
   };
 }
 
-test("renders LSP pre-pass on and watchdog off by default, toggles settings via settings:setSubagentWatchdog, and switches to mid_run cadence", async () => {
-  const { ipc } = renderWatchdogSettings();
+const EMPTY_GUIDANCE: SubagentWatchdogGuidanceListResponse = {
+  enabled: true,
+  items: [],
+};
+
+test("gates disabled watchdog controls by default, reveals them when enabled, preserves saved values across toggles, and switches to mid_run cadence", async () => {
+  const { ipc } = renderWatchdogSettings({}, EMPTY_GUIDANCE);
 
   const lspSwitch = (await screen.findByRole("switch", {
     name: "Workspace LSP pre-pass",
@@ -120,15 +131,26 @@ test("renders LSP pre-pass on and watchdog off by default, toggles settings via 
   const watchdogSwitch = screen.getByRole("switch", {
     name: "Enable second-model watchdog",
   }) as HTMLButtonElement;
-  const failClosedSwitch = screen.getByRole("switch", {
-    name: "Fail closed if watchdog is unavailable",
-  }) as HTMLButtonElement;
 
   assert.equal(lspSwitch.getAttribute("aria-checked"), "true");
   assert.equal(watchdogSwitch.getAttribute("aria-checked"), "false");
-  assert.equal(failClosedSwitch.getAttribute("aria-checked"), "false");
 
-  // Enable watchdog -> calls dedicated settings:setSubagentWatchdog channel.
+  // Dependent watchdog controls are gated while watchdog is disabled.
+  assert.equal(screen.queryByRole("combobox", { name: "Watchdog model" }), null);
+  assert.equal(screen.queryByRole("combobox", { name: "Watchdog reasoning effort" }), null);
+  assert.equal(screen.queryByRole("radio", { name: /Completion boundary only/i }), null);
+  assert.equal(
+    screen.queryByRole("switch", { name: "Fail closed if watchdog is unavailable" }),
+    null,
+  );
+
+  // Guidance disclosure stays collapsed when watchdog is off and no file needs attention.
+  const guidanceDetails = screen.getByText("Workspace WATCHDOG.md guidance").closest("details");
+  assert.ok(guidanceDetails);
+  assert.equal(guidanceDetails.open, false);
+  await screen.findByText("No workspace files found");
+
+  // Enable watchdog -> calls dedicated settings:setSubagentWatchdog channel and reveals dependent controls.
   fireEvent.click(watchdogSwitch);
   await waitFor(() => {
     assert.equal(ipc.callsTo("settings:setSubagentWatchdog").length, 1);
@@ -136,7 +158,14 @@ test("renders LSP pre-pass on and watchdog off by default, toggles settings via 
   assert.deepEqual(ipc.callsTo("settings:setSubagentWatchdog")[0], [{ enabled: true }]);
   assert.equal(ipc.callsTo("settings:set").length, 0);
 
-  // Switch cadence to mid_run -> reveals numeric interval input and persists cadence.
+  const failClosedSwitch = (await screen.findByRole("switch", {
+    name: "Fail closed if watchdog is unavailable",
+  })) as HTMLButtonElement;
+  assert.equal(failClosedSwitch.getAttribute("aria-checked"), "false");
+  screen.getByRole("combobox", { name: "Watchdog model" });
+  screen.getByRole("combobox", { name: "Watchdog reasoning effort" });
+
+  // Switch cadence to mid_run via RadioChoiceCard -> reveals numeric interval input and persists cadence.
   const midRunRadio = screen.getByRole("radio", { name: /Mid-run and completion/i });
   fireEvent.click(midRunRadio);
   await waitFor(() => {
@@ -155,12 +184,40 @@ test("renders LSP pre-pass on and watchdog off by default, toggles settings via 
   assert.deepEqual(ipc.callsTo("settings:setSubagentWatchdog")[2], [
     { enabled: true, cadence: "mid_run", midRunEveryToolCalls: 5 },
   ]);
+
+  // Toggle watchdog off and back on -> dependent controls hide then restore saved cadence & interval.
+  fireEvent.click(watchdogSwitch);
+  await waitFor(() => {
+    assert.equal(ipc.callsTo("settings:setSubagentWatchdog").length, 4);
+  });
+  assert.deepEqual(ipc.callsTo("settings:setSubagentWatchdog")[3], [
+    { cadence: "mid_run", midRunEveryToolCalls: 5 },
+  ]);
+  assert.equal(screen.queryByLabelText("Mid-run interval"), null);
+
+  fireEvent.click(watchdogSwitch);
+  await waitFor(() => {
+    assert.equal(ipc.callsTo("settings:setSubagentWatchdog").length, 5);
+  });
+  assert.deepEqual(ipc.callsTo("settings:setSubagentWatchdog")[4], [
+    { enabled: true, cadence: "mid_run", midRunEveryToolCalls: 5 },
+  ]);
+  const restoredInterval = (await screen.findByLabelText("Mid-run interval")) as HTMLInputElement;
+  assert.equal(restoredInterval.value, "5");
 });
 
-test("inspects WATCHDOG.md SHA-256 digest in ApprovalCodeWell dialog, submits exact digest to approve, and revokes", async () => {
+test("auto-opens WATCHDOG.md guidance disclosure with warning badge when a file awaits approval, inspects SHA-256 digest, approves, and revokes", async () => {
   const { ipc } = renderWatchdogSettings();
 
   const inspectBtn = await screen.findByRole("button", { name: "Inspect & approve" });
+  const guidanceDetails = screen.getByText("Workspace WATCHDOG.md guidance").closest("details");
+  assert.ok(guidanceDetails);
+  assert.equal(guidanceDetails.open, true);
+  screen.getByText("1 needs approval");
+  const guidanceSummary = guidanceDetails.querySelector("summary");
+  assert.ok(guidanceSummary);
+  within(guidanceSummary).getByText("Needs approval");
+
   fireEvent.click(inspectBtn);
 
   // ApprovalCodeWell displays the exact SHA-256 digest and contents.
@@ -182,6 +239,10 @@ test("inspects WATCHDOG.md SHA-256 digest in ApprovalCodeWell dialog, submits ex
   ]);
 
   const revokeBtn = await screen.findByRole("button", { name: "Revoke" });
+  // Revoking is destructive, so it stays visible outside the fold.
+  assert.equal(revokeBtn.closest("details"), null);
+  screen.getByText("1 approved");
+  screen.getByText("All workspace WATCHDOG.md files are approved.");
   fireEvent.click(revokeBtn);
   await waitFor(() => {
     assert.equal(ipc.callsTo("subagents:watchdog:revoke").length, 1);
@@ -193,4 +254,151 @@ test("inspects WATCHDOG.md SHA-256 digest in ApprovalCodeWell dialog, submits ex
       digest: DIGEST_A,
     },
   ]);
+});
+
+test("auto-opens guidance disclosure with badges for changed and invalid WATCHDOG.md files", async () => {
+  const item = INITIAL_GUIDANCE.items[0];
+  assert.ok(item);
+  renderWatchdogSettings(
+    {},
+    {
+      enabled: true,
+      items: [{ ...item, id: "ws-1:changed.md", status: "changed" }],
+    },
+  );
+  const changedDetails = (await screen.findByText("Workspace WATCHDOG.md guidance")).closest(
+    "details",
+  );
+  assert.ok(changedDetails);
+  await waitFor(() => assert.equal(changedDetails.open, true));
+  const changedSummary = changedDetails.querySelector("summary");
+  assert.ok(changedSummary);
+  within(changedSummary).getByText("1 changed on disk");
+  within(changedSummary).getByText("Changed on disk");
+  screen.getByRole("button", { name: "Review update" });
+
+  cleanup();
+  renderWatchdogSettings(
+    {},
+    {
+      enabled: true,
+      items: [
+        {
+          ...item,
+          id: "ws-2:broken.md",
+          workspaceId: "ws-2",
+          workspaceName: "Docs",
+          relativePath: "WATCHDOG.md",
+          status: "invalid",
+          error: "Malformed frontmatter.",
+        },
+      ],
+    },
+  );
+  const brokenDetails = (await screen.findByText("Workspace WATCHDOG.md guidance")).closest(
+    "details",
+  );
+  assert.ok(brokenDetails);
+  await waitFor(() => assert.equal(brokenDetails.open, true));
+  const brokenSummary = brokenDetails.querySelector("summary");
+  assert.ok(brokenSummary);
+  within(brokenSummary).getByText("1 invalid");
+  within(brokenSummary).getByText("Invalid");
+  screen.getByText("Malformed frontmatter.");
+  assert.equal(screen.queryByRole("button", { name: "Inspect & approve" }) === null, true);
+});
+
+test("keeps watchdog authority copy and digest approval visible on the page", async () => {
+  renderWatchdogSettings({ subagentWatchdog: { enabled: true } }, EMPTY_GUIDANCE);
+
+  await screen.findByRole("switch", { name: "Fail closed if watchdog is unavailable" });
+  screen.getByText(/never approves or bypasses human tool approvals/u);
+  assert.equal(screen.getAllByText(/Off by default/u).length, 2);
+  screen.getByText(/Files stay ignored until you inspect and approve their exact SHA-256 digest/u);
+  screen.getByText(/Every file requires digest-pinned approval before injection/u);
+});
+
+test("shows an error with retry instead of an off watchdog when settings fail to load", async () => {
+  let fail = true;
+  renderWatchdogSettings({}, EMPTY_GUIDANCE, {
+    settingsGet: () => {
+      if (fail) throw new Error("Settings read failed");
+      return { subagentWatchdog: { enabled: true } };
+    },
+  });
+
+  const errorCallout = await screen.findByRole("alert");
+  assert.match(errorCallout.textContent ?? "", /Settings read failed/u);
+  const watchdogSwitch = screen.getByRole("switch", {
+    name: "Enable second-model watchdog",
+  }) as HTMLButtonElement;
+  assert.equal(watchdogSwitch.disabled, true);
+  assert.equal(
+    screen.queryByRole("switch", { name: "Fail closed if watchdog is unavailable" }),
+    null,
+  );
+
+  fail = false;
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => assert.equal(screen.queryByRole("alert") === null, true));
+  const enabledSwitch = (await screen.findByRole("switch", {
+    name: "Enable second-model watchdog",
+  })) as HTMLButtonElement;
+  assert.equal(enabledSwitch.getAttribute("aria-checked"), "true");
+  await screen.findByRole("switch", { name: "Fail closed if watchdog is unavailable" });
+});
+
+test("shows loading and error copy instead of 'No workspace files found' for the guidance list", async () => {
+  let rejectFirst: ((error: Error) => void) | undefined;
+  let attempt = 0;
+  renderWatchdogSettings({}, EMPTY_GUIDANCE, {
+    watchdogList: () => {
+      attempt += 1;
+      if (attempt === 1) {
+        return new Promise<SubagentWatchdogGuidanceListResponse>((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return EMPTY_GUIDANCE;
+    },
+  });
+
+  await screen.findByText("Checking workspace files…");
+  assert.equal(screen.queryByText("No workspace files found"), null);
+  await act(async () => {
+    rejectFirst?.(new Error("Guidance list failed"));
+  });
+  const alert = await screen.findByRole("alert");
+  assert.match(alert.textContent ?? "", /Guidance list failed/u);
+  screen.getByText("Could not load workspace files");
+  assert.equal(screen.queryByText("No workspace files found"), null);
+
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => assert.equal(screen.queryByRole("alert") === null, true));
+  screen.getByText("No workspace files found");
+});
+
+test("opens InfoHint tooltips for deterministic verification, second-model watchdog, fail-closed behavior, and digest approval", async () => {
+  renderWatchdogSettings({ subagentWatchdog: { enabled: true } });
+
+  const verificationHint = await screen.findByRole("button", {
+    name: "About deterministic verification",
+  });
+  fireEvent.click(verificationHint);
+  assert.match((await screen.findByRole("tooltip")).textContent ?? "", /zero model calls/i);
+  fireEvent.keyDown(verificationHint, { key: "Escape" });
+
+  const watchdogHint = screen.getByRole("button", { name: "About second-model watchdog" });
+  fireEvent.keyDown(watchdogHint, { key: "Enter" });
+  assert.match((await screen.findByRole("tooltip")).textContent ?? "", /human tool approvals/i);
+  fireEvent.keyDown(watchdogHint, { key: "Escape" });
+
+  const failClosedHint = screen.getByRole("button", { name: "About fail-closed behavior" });
+  fireEvent.click(failClosedHint);
+  assert.match((await screen.findByRole("tooltip")).textContent ?? "", /deterministic LSP/i);
+  fireEvent.keyDown(failClosedHint, { key: "Escape" });
+
+  const digestHint = screen.getByRole("button", { name: "About WATCHDOG.md digest approval" });
+  fireEvent.click(digestHint);
+  assert.match((await screen.findByRole("tooltip")).textContent ?? "", /SHA-256 digest/i);
 });

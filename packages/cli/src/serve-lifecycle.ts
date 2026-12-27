@@ -15,13 +15,33 @@ import {
   hardenPrivateFile,
 } from "../../../main/services/private-storage.ts";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fchmodSync,
+  fstatSync,
+  ftruncateSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeSync,
+} from "node:fs";
+import { open, readFile, rename, rm } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { join, relative, resolve } from "node:path";
 import { assertDaemonSocketPathFits, daemonSocket } from "./daemon-control.ts";
-import { acquireLease, atomicJson, cliLeaseHelperPath, leaseGuardPath, readJson } from "./state.ts";
+import { acquireLease, cliLeaseHelperPath, leaseGuardPath, readJson } from "./state.ts";
 import { tryAcquireProcessLifetimeLock } from "../../../main/services/process-lifetime-lock.ts";
-import { watchMcpProcessGroupRecords } from "../../../main/services/mcp-stdio-transport.js";
+import {
+  watchMcpProcessGroupRecords,
+  type McpProcessGroupRecord,
+} from "../../../main/services/mcp-stdio-transport.js";
 import { listObservedProcesses } from "../../../main/shared/process-group.js";
 import {
   decideServeStopDeadline,
@@ -32,8 +52,155 @@ import {
 
 const SERVE_LOCK = "serve.lock";
 const SERVE_LOG = "serve.log";
+const SERVE_LOG_BACKUP = "serve.log.1";
 const START_LOCK = "serve-start";
 const MCP_GROUPS = "mcp-groups.json";
+
+/** Rotate serve.log once it exceeds 10 MiB, retaining one bounded backup (`serve.log.1`). */
+export const SERVE_LOG_MAX_BYTES = 10 * 1024 * 1024;
+const SERVE_LOG_COPY_CHUNK_BYTES = 64 * 1024;
+
+function writeLogTailBackup(
+  sourceFd: number,
+  backupPath: string,
+  size: number,
+  maxBytes: number,
+): void {
+  const bytesToCopy = Math.min(size, maxBytes);
+  const startOffset = size - bytesToCopy;
+  const temp = `${backupPath}.${randomUUID()}.tmp`;
+  try {
+    const destFd = openSync(temp, "wx", 0o600);
+    try {
+      if (process.platform !== "win32") fchmodSync(destFd, 0o600);
+      const buffer = Buffer.allocUnsafe(Math.min(SERVE_LOG_COPY_CHUNK_BYTES, bytesToCopy));
+      let offset = startOffset;
+      let remaining = bytesToCopy;
+      while (remaining > 0) {
+        const readLength = Math.min(buffer.length, remaining);
+        const bytesRead = readSync(sourceFd, buffer, 0, readLength, offset);
+        if (bytesRead <= 0) break;
+        let written = 0;
+        while (written < bytesRead) {
+          written += writeSync(destFd, buffer, written, bytesRead - written);
+        }
+        offset += bytesRead;
+        remaining -= bytesRead;
+      }
+    } finally {
+      closeSync(destFd);
+    }
+    renameSync(temp, backupPath);
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
+
+function fdAppendFlag(fd: number): boolean | undefined {
+  if (process.platform !== "linux") return undefined;
+  try {
+    const info = readFileSync(`/proc/self/fdinfo/${fd}`, "utf8");
+    const match = /^flags:\s*([0-7]+)/mu.exec(info);
+    if (!match) return undefined;
+    return (Number.parseInt(match[1]!, 8) & constants.O_APPEND) !== 0;
+  } catch {
+    return undefined;
+  }
+}
+
+function stdioTargetsLog(logStat: { dev: number; ino: number }, trustedAppend: boolean): boolean {
+  let matched = false;
+  for (const fd of [1, 2]) {
+    try {
+      const stat = fstatSync(fd);
+      if (stat.dev === logStat.dev && stat.ino === logStat.ino) {
+        matched = true;
+        const appendFlag = fdAppendFlag(fd);
+        if (appendFlag === false) return false;
+        if (appendFlag === undefined && !trustedAppend) return false;
+      }
+    } catch {
+      /* fd closed or unavailable */
+    }
+  }
+  return matched;
+}
+
+/**
+ * Bound `<agentDir>/serve.log` to `maxBytes` plus one `serve.log.1` backup.
+ * At daemon startup (`copyTruncate: false`), rotates via rename (up to 2x
+ * `maxBytes`) or tail-copy when larger. While running (`copyTruncate: true`),
+ * verifies via fd that stdio points at `serve.log` in append mode (verified
+ * via `/proc/self/fdinfo` on Linux, or `trustedAppend: true` for daemon/launchd
+ * `O_APPEND` descriptors; `forceCopyTruncate` is for tests), copies at most the
+ * trailing `maxBytes` into `serve.log.1`, and truncates the verified fd in
+ * place so inherited `O_APPEND` descriptors keep writing from offset 0 without
+ * creating NUL-byte sparse loops on non-append shell redirections (`>`).
+ * Best-effort: never throws.
+ */
+export function rotateServeLogIfNeeded(
+  agentDir: string,
+  options: {
+    maxBytes?: number;
+    copyTruncate?: boolean;
+    forceCopyTruncate?: boolean;
+    trustedAppend?: boolean;
+  } = {},
+): boolean {
+  const maxBytes = options.maxBytes ?? SERVE_LOG_MAX_BYTES;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) return false;
+  const log = join(agentDir, SERVE_LOG);
+  const backup = join(agentDir, SERVE_LOG_BACKUP);
+  try {
+    const preStat = lstatSync(log);
+    if (preStat.isSymbolicLink() || !preStat.isFile() || preStat.size <= maxBytes) return false;
+    const openFlags =
+      (options.copyTruncate ? constants.O_RDWR : constants.O_RDONLY) |
+      (constants.O_NOFOLLOW ?? 0) |
+      (constants.O_NONBLOCK ?? 0);
+    let fd: number | undefined = openSync(log, openFlags);
+    try {
+      const stat = fstatSync(fd);
+      if (
+        !stat.isFile() ||
+        stat.nlink !== 1 ||
+        (typeof process.getuid === "function" && stat.uid !== process.getuid()) ||
+        stat.size <= maxBytes
+      ) {
+        return false;
+      }
+      if (options.copyTruncate) {
+        if (!options.forceCopyTruncate && !stdioTargetsLog(stat, options.trustedAppend === true)) {
+          return false;
+        }
+        if (process.platform !== "win32" && (stat.mode & 0o7777) !== 0o600) {
+          fchmodSync(fd, 0o600);
+        }
+        writeLogTailBackup(fd, backup, stat.size, maxBytes);
+        ftruncateSync(fd, 0);
+        return true;
+      }
+      if (stat.size <= maxBytes * 2) {
+        if (process.platform !== "win32" && (stat.mode & 0o7777) !== 0o600) {
+          fchmodSync(fd, 0o600);
+        }
+        closeSync(fd);
+        fd = undefined;
+        renameSync(log, backup);
+        return true;
+      }
+      writeLogTailBackup(fd, backup, stat.size, maxBytes);
+      closeSync(fd);
+      fd = undefined;
+      rmSync(log, { force: true });
+      return true;
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
 
 interface ServeOwner {
   protocol?: string;
@@ -83,33 +250,160 @@ export interface RecordedMcpGroup {
   survivors?: readonly RecordedMcpGroupSurvivor[];
 }
 
+async function readServeOwnerAsync(lock: string): Promise<ServeOwner | undefined> {
+  try {
+    return JSON.parse(await readFile(join(lock, "owner.json"), "utf8")) as ServeOwner;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Publishes the serving process's live stdio MCP process groups beside its lease
  * owner, including kernel start-ID incarnation proof for any survivors captured
  * when a wrapper leader exited. Each server leads its own group, outside the
  * daemon's, and a SIGKILL skips the daemon's own cleanup, so a forced `serve stop`
- * ends them from here. Stop recording before releasing the lease.
+ * ends them from here.
+ *
+ * Changes coalesce into one async fsync+rename of `mcp-groups.json` while a
+ * snapshot is pending, and the listener returns a promise resolving after that
+ * snapshot is durably renamed so transport lifecycle points can await it. The
+ * returned async stop function flushes any pending snapshot, awaits an in-flight
+ * rename, and surfaces write errors; await it before releasing the lease.
  */
-export function recordServeMcpGroups(agentDir: string): () => void {
+export function recordServeMcpGroups(agentDir: string): () => Promise<void> {
   const lock = join(agentDir, SERVE_LOCK);
-  return watchMcpProcessGroupRecords((records) => {
-    // Never recreate a lease directory that was already released.
-    if (!existsSync(lock)) return;
-    const owner = serveOwner(agentDir);
+  const target = join(lock, MCP_GROUPS);
+  let accepting = true;
+  let scheduled = false;
+  let activeFlush: Promise<void> | undefined;
+  let pendingRecords: readonly McpProcessGroupRecord[] | undefined;
+  let pendingPromise: Promise<void> | undefined;
+  let pendingWaiters: Array<{ resolve: () => void; reject: (error: unknown) => void }> = [];
+  let lastError: unknown;
+  let stopped: Promise<void> | undefined;
+
+  const writeSnapshot = async (records: readonly McpProcessGroupRecord[]): Promise<void> => {
+    const owner = await readServeOwnerAsync(lock);
     const token =
       owner?.pid === process.pid && typeof owner.token === "string" ? owner.token : undefined;
     const groups = records.map((record) => record.pgid);
-    try {
-      atomicJson(join(lock, MCP_GROUPS), {
+    const payload = `${JSON.stringify(
+      {
         pid: process.pid,
         ...(token ? { token } : {}),
         groups,
         groupRecords: records,
-      });
-    } catch {
-      /* best effort */
+      },
+      null,
+      2,
+    )}\n`;
+    const temporary = `${target}.${randomUUID()}.tmp`;
+    let createdTemporary = false;
+    try {
+      // Never mkdir `lock`: opening directly fails closed if the lease directory was released.
+      const handle = await open(temporary, "wx", 0o600);
+      createdTemporary = true;
+      try {
+        await handle.writeFile(payload, "utf8");
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await rename(temporary, target);
+      createdTemporary = false;
+      try {
+        const parent = await open(lock, "r");
+        try {
+          await parent.sync();
+        } finally {
+          await parent.close();
+        }
+      } catch {
+        /* best effort directory sync */
+      }
+    } catch (error) {
+      // A released serve.lock directory is not recreated and needs no snapshot.
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return;
+      throw error;
+    } finally {
+      if (createdTemporary) {
+        await rm(temporary, { force: true }).catch(() => undefined);
+      }
     }
+  };
+
+  const drain = (): Promise<void> | undefined => {
+    if (activeFlush) return activeFlush;
+    if (!pendingPromise) return undefined;
+    const run = (async () => {
+      try {
+        while (pendingPromise) {
+          const records = pendingRecords!;
+          const waiters = pendingWaiters;
+          pendingRecords = undefined;
+          pendingWaiters = [];
+          pendingPromise = undefined;
+          try {
+            await writeSnapshot(records);
+            lastError = undefined;
+            for (const waiter of waiters) waiter.resolve();
+          } catch (error) {
+            lastError = error;
+            for (const waiter of waiters) waiter.reject(error);
+          }
+        }
+      } finally {
+        activeFlush = undefined;
+      }
+    })();
+    activeFlush = run;
+    return run;
+  };
+
+  const unsubscribe = watchMcpProcessGroupRecords((records) => {
+    if (!accepting) return Promise.resolve();
+    pendingRecords = records;
+    if (!pendingPromise) {
+      pendingPromise = new Promise<void>((resolve, reject) => {
+        pendingWaiters.push({ resolve, reject });
+      });
+    }
+    if (!activeFlush && !scheduled) {
+      scheduled = true;
+      queueMicrotask(() => {
+        scheduled = false;
+        void drain();
+      });
+    }
+    return pendingPromise;
   });
+
+  return () => {
+    if (stopped) return stopped;
+    accepting = false;
+    unsubscribe();
+    stopped = (async () => {
+      for (;;) {
+        if (activeFlush) {
+          await activeFlush;
+          continue;
+        }
+        const run = drain();
+        if (run) {
+          await run;
+          continue;
+        }
+        break;
+      }
+      if (lastError !== undefined) {
+        const error = lastError;
+        lastError = undefined;
+        throw error;
+      }
+    })();
+    return stopped;
+  };
 }
 
 function isDescendantOfAny(
@@ -583,6 +877,7 @@ export async function startDaemon(
       throw new Error("Cannot determine the Aiden CLI entry point for a background daemon.");
     const log = join(agentDir, SERVE_LOG);
     hardenPrivateFile(log);
+    rotateServeLogIfNeeded(agentDir);
     const logFd = openSync(log, "a", 0o600);
     let child: ChildProcess;
     try {

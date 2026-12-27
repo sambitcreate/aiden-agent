@@ -435,8 +435,12 @@ test("a card's Always becomes a row in Settings → Approvals, and Remove takes 
     .getByRole("button", { name: "Remove: Folder · ~/Documents/Taxes", exact: true })
     .click();
   await expect(page.getByText("Folder · ~/Documents/Taxes", { exact: true })).toBeHidden();
-  await expect(page.getByText(/^Nothing yet\. Choose Always on a card/u)).toBeVisible();
+  await expect(
+    page.getByText("No standing rules yet · Add allow, ask, or block rules", { exact: true }),
+  ).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("approval-rules-empty-dark.png") });
+  await page.locator("summary", { hasText: "Rules" }).click();
+  await expect(page.getByText(/^Nothing yet\. Choose Always on a card/u)).toBeVisible();
   expect(
     aiden.lmStudio.requests.filter((request) => request.url === "/v1/chat/completions"),
   ).toHaveLength(0);

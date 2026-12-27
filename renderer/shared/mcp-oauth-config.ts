@@ -1,9 +1,34 @@
 import { validateMcpExposureFields } from "./mcp-exposure.js";
 
+/** Supported loopback hostnames for MCP OAuth redirects (RFC 8252). */
+export type McpOAuthLoopbackHost = "127.0.0.1" | "localhost";
+
 /** Fixed loopback port every MCP OAuth sign-in redirects to (RFC 8252). */
 export const MCP_OAUTH_LOOPBACK_PORT = 41390;
-/** The redirect URI Aiden registers, and the one to register for a pre-registered client. */
-export const MCP_OAUTH_REDIRECT_URI = `http://127.0.0.1:${MCP_OAUTH_LOOPBACK_PORT}/callback`;
+
+/** Build the MCP OAuth loopback redirect URI for a loopback host and port. */
+export function mcpOAuthLoopbackRedirectUri(
+  host: McpOAuthLoopbackHost = "127.0.0.1",
+  port: number = MCP_OAUTH_LOOPBACK_PORT,
+): string {
+  return `http://${host}:${port}/callback`;
+}
+
+/** The redirect URI Aiden registers by default, and the one to register for a pre-registered client. */
+export const MCP_OAUTH_REDIRECT_URI = mcpOAuthLoopbackRedirectUri("127.0.0.1");
+
+/** Alternate `localhost` loopback redirect URI for dynamic-registration servers that reject `127.0.0.1`. */
+export const MCP_OAUTH_LOCALHOST_REDIRECT_URI = mcpOAuthLoopbackRedirectUri("localhost");
+
+/** Rewrite the hostname of a loopback redirect URI while preserving its bound port and path. */
+export function mcpOAuthRedirectUriWithHost(
+  redirectUri: string,
+  host: McpOAuthLoopbackHost,
+): string {
+  const url = new URL(redirectUri);
+  url.hostname = host;
+  return url.href;
+}
 
 const LOOPBACK_SERVICE_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 

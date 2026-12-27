@@ -26,6 +26,32 @@ import type {
 } from "../form-fill/batch-core.js";
 import { FORM_FILL_UNAVAILABLE_MESSAGE } from "../../../renderer/shared/form-fill-availability.js";
 import { COMPUTER_USE_SETUP_REASON } from "./access-gate.js";
+import {
+  INITIAL_TARGET_STATE,
+  applyCapture,
+  applyChangesOnly,
+  bindWindow,
+  clearTarget,
+  invalidateSnapshot,
+  readyKeyRepeat,
+  recordKeyPressFailure,
+  recordKeyPressSuccess,
+  shouldSkipPostActionWait,
+  startKeyRepeat,
+  targetPreferences,
+  targetWindow,
+  type Bounds,
+  type ComputerUseActionCommit,
+  type ComputerUseDriverEffect,
+  type DriverActionOutcome,
+  type ElementRecord,
+  type KeyRepeatState,
+  type TargetPlatform,
+  type TargetSnapshotState,
+  type WindowRecord,
+} from "./state-machine.js";
+
+export type { ComputerUseActionCommit, ComputerUseDriverEffect, TargetPlatform };
 
 const ACTION_TIMEOUT_MS = 30_000;
 export const COMPUTER_USE_DISCOVERY_TIMEOUT_MS = 120_000;
@@ -51,6 +77,7 @@ function axWalkBudget(maximumElements: number): number {
 export interface CuaDriverSessionLike {
   readonly ready: boolean;
   readonly toolCatalog: ReadonlyMap<string, CuaDriverToolInfo>;
+  readonly platform?: TargetPlatform;
   supports(tool: string, capability: string): boolean;
   callTool(
     name: string,
@@ -95,6 +122,8 @@ export interface ComputerUseResultDetails {
   evidence?: string[];
   /** Driver advice for the next rung; the harness decides whether to follow it. */
   escalation?: { target: string; reason: string };
+  /** End-of-edit commit verdict reported by 0.84.1 text actions, when valid. */
+  committed?: ComputerUseActionCommit;
   capturedAfter?: boolean;
   /** capture only: a `changes_only` read that returned the driver's diff. */
   changesOnly?: boolean;
@@ -103,8 +132,6 @@ export interface ComputerUseResultDetails {
 }
 
 export type ComputerUseVerifyStatus = "satisfied" | "unsatisfied" | "unknown";
-
-export type ComputerUseDriverEffect = "confirmed" | "partial" | "unverifiable" | "suspected_noop";
 
 /** An element as an approval describes it: its role and label only, never its value. */
 export interface ComputerUseApprovalElement {
@@ -126,23 +153,6 @@ export interface ComputerUseApprovalDescriptor {
   menuPath?: readonly string[];
 }
 
-interface Bounds {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-interface WindowRecord {
-  pid: number;
-  windowId: number;
-  appName: string;
-  title: string;
-  bounds?: Bounds;
-  zIndex: number;
-  isOnScreen: boolean;
-}
-
 interface AppRecord {
   pid?: number;
   name?: string;
@@ -151,32 +161,7 @@ interface AppRecord {
   active?: boolean;
 }
 
-interface ElementRecord {
-  index: number;
-  token?: string;
-  role?: string;
-  label?: string;
-  value?: string;
-  /** Known toggle state for checkbox-like controls (absent = unknown). */
-  checked?: boolean;
-  /** AXSelected (or a checkbox/radio value) when the driver reports it. */
-  selected?: boolean;
-  enabled?: boolean;
-  /** Actions the control advertises (e.g. AXPress). */
-  actions?: string[];
-  /** Screen-point rectangle. */
-  frame?: Bounds;
-  /** The same rectangle in pixels of this capture's screenshot. */
-  screenshotFrame?: Bounds;
-  parentIndex?: number;
-  depth?: number;
-}
-
-interface ActiveTarget extends WindowRecord {
-  screenshotWidth?: number;
-  screenshotHeight?: number;
-  elements: Map<number, ElementRecord>;
-}
+type ActiveTargetState = Extract<TargetSnapshotState, { kind: "bound" | "captured" }>;
 
 /**
  * What the rules classifier may know about one window between captures:
@@ -204,15 +189,6 @@ interface ParsedDriverResult {
   structured: Record<string, unknown> | null;
 }
 
-/** The closed 0.34 `ActionResult` (`cua-driver-contract/src/outputs.rs`). */
-interface DriverActionOutcome {
-  effect: ComputerUseDriverEffect;
-  route: string;
-  delivery?: { mode: string; delivered_count?: number };
-  evidence?: Array<{ kind: string; detail?: string }>;
-  escalation?: { target: string; reason: string };
-}
-
 interface DriverCall {
   tool: string;
   args: Record<string, unknown>;
@@ -225,6 +201,10 @@ const ACTION_EFFECTS = new Set([
   "suspected_noop",
   "refused",
 ]);
+const ACTION_COMMITS = new Set(["committed", "not_committed", "unproven"]);
+const ACTION_HINT_MAX_CHARS = 400;
+const MAX_OBSERVATIONS = 200;
+const JPEG_DEFAULT_QUALITY = 80;
 const ACTION_ROUTES = new Set([
   "accessibility",
   "synthetic_events",
@@ -247,6 +227,7 @@ const ESCALATION_REASONS = new Set([
 const WINDOW_TARGET_REFUSALS = new Set([
   "ambiguous_window_target",
   "window_target_not_found",
+  "window_target_mismatch",
   "window_id_not_found",
   "window_owner_pid_mismatch",
   "desktop_coordinate_scope_required",
@@ -254,23 +235,25 @@ const WINDOW_TARGET_REFUSALS = new Set([
 ]);
 /**
  * Refusals proving the target lacked keyboard focus or document menu context;
- * nothing was sent. Since 0.37/0.38 macOS sends both `window_not_key` (including
+ * nothing was sent. macOS 0.84.1 sends both `window_not_key` (including
  * sibling-window `invoke_menu`) and `target_focus_unconfirmed` (`press_key`).
  */
 const FOCUS_REFUSALS = new Set(["window_not_key", "target_focus_unconfirmed"]);
 /**
- * Refusals only macOS setup can clear. The macOS 0.38.0 driver reports
- * windowserver_connection_invalid as a `reason` under background_unavailable
- * (handled in refusalError); the direct codes stay mapped forward-compatibly.
+ * Refusals only macOS setup can clear. The macOS 0.84.1 driver reports
+ * `windowserver_connection_invalid` as a `reason` under `background_unavailable`
+ * (handled in refusalError) and `automation_consent_required` on Apple Events
+ * save/rename paths; the other direct codes stay mapped forward-compatibly.
  */
 const READINESS_REFUSALS = new Set([
   "windowserver_connection_invalid",
   "permission_required",
   "direct_capture_consent_required",
+  "automation_consent_required",
 ]);
 /**
- * Refusals a visible foreground retry can satisfy. The macOS 0.38.0 driver
- * sends background_unavailable; electron_main_process_unavailable is a
+ * Refusals a visible foreground retry can satisfy. The macOS 0.84.1 driver
+ * sends `background_unavailable`; `electron_main_process_unavailable` is a
  * forward-compatible mapping.
  */
 const FOREGROUND_REFUSALS = new Set([
@@ -547,6 +530,10 @@ function parseActionResult(structured: Record<string, unknown> | null): DriverAc
   const escalationRecord = asRecord(structured.escalation);
   const escalationTarget = enumString(escalationRecord?.target, ESCALATION_TARGETS);
   const escalationReason = enumString(escalationRecord?.reason, ESCALATION_REASONS);
+  const committed = enumString(structured.committed, ACTION_COMMITS) as
+    | ComputerUseActionCommit
+    | undefined;
+  const hint = safeString(structured.hint, ACTION_HINT_MAX_CHARS)?.trim() || undefined;
   return {
     effect: effect as ComputerUseDriverEffect,
     route,
@@ -562,6 +549,8 @@ function parseActionResult(structured: Record<string, unknown> | null): DriverAc
     ...(escalationTarget && escalationReason
       ? { escalation: { target: escalationTarget, reason: escalationReason } }
       : {}),
+    ...(committed ? { committed } : {}),
+    ...(hint ? { hint } : {}),
   };
 }
 
@@ -575,6 +564,7 @@ function outcomeDetails(outcome: DriverActionOutcome): Partial<ComputerUseResult
       : {}),
     ...(outcome.evidence ? { evidence: outcome.evidence.map((item) => item.kind) } : {}),
     ...(outcome.escalation ? { escalation: outcome.escalation } : {}),
+    ...(outcome.committed ? { committed: outcome.committed } : {}),
   };
 }
 
@@ -585,6 +575,9 @@ function normalizeWindows(result: ParsedDriverResult): WindowRecord[] {
   for (const value of raw.slice(0, 2_000)) {
     const window = asRecord(value);
     if (!window) continue;
+    // 0.84.1 list_windows tags macOS's window-sharing indicator overlay so
+    // callers never mistake it for one of the application's own windows.
+    if (window.kind === "window_sharing_indicator") continue;
     const pid = safeInteger(window.pid, 1);
     const windowId = safeInteger(window.window_id ?? window.windowId, 1);
     if (pid === undefined || windowId === undefined) continue;
@@ -637,7 +630,11 @@ function isSecureTextRole(role: string | undefined): boolean {
 }
 
 /** The innermost captured element whose screenshot frame contains the pixel. */
-function elementAt(target: ActiveTarget, coordinate: readonly number[]): ElementRecord | undefined {
+function elementAt(
+  target: ActiveTargetState,
+  coordinate: readonly number[],
+): ElementRecord | undefined {
+  if (target.kind !== "captured") return undefined;
   const [x, y] = coordinate;
   if (x === undefined || y === undefined) return undefined;
   let best: ElementRecord | undefined;
@@ -659,6 +656,49 @@ function elementAt(target: ActiveTarget, coordinate: readonly number[]): Element
     }
   }
   return best;
+}
+
+function normalizeObservations(result: ParsedDriverResult): {
+  observations?: Array<string | Record<string, unknown>>;
+  truncated: boolean;
+} {
+  const raw = result.structured?.observations;
+  if (!Array.isArray(raw)) {
+    return { truncated: result.structured?.observations_truncated === true };
+  }
+  const observations: Array<string | Record<string, unknown>> = [];
+  for (const item of raw.slice(0, MAX_OBSERVATIONS)) {
+    if (typeof item === "string") {
+      const text = safeString(item, 500)?.trim();
+      if (text) observations.push(text);
+      continue;
+    }
+    const record = asRecord(item);
+    if (!record) continue;
+    const role = safeString(record.role, 128);
+    const label = safeString(record.label, 500);
+    const value = safeString(record.value, 500);
+    if (!role && !label && !value) continue;
+    const depth = safeInteger(record.depth, 0);
+    const parentIndex = safeInteger(record.parent_index, 0);
+    const frame = parseBounds(record.frame);
+    const automationId = safeString(record.automation_id, 256);
+    const inWebContent =
+      typeof record.in_web_content === "boolean" ? record.in_web_content : undefined;
+    observations.push({
+      ...(role ? { role } : {}),
+      ...(label ? { label } : {}),
+      ...(value ? { value } : {}),
+      ...(depth !== undefined ? { depth } : {}),
+      ...(parentIndex !== undefined ? { parent_index: parentIndex } : {}),
+      ...(frame ? { frame } : {}),
+      ...(automationId ? { automation_id: automationId } : {}),
+      ...(inWebContent !== undefined ? { in_web_content: inWebContent } : {}),
+    });
+  }
+  const truncated =
+    result.structured?.observations_truncated === true || raw.length > MAX_OBSERVATIONS;
+  return { ...(observations.length ? { observations } : {}), truncated };
 }
 
 function normalizeElements(result: ParsedDriverResult, maximum: number): ElementRecord[] {
@@ -860,6 +900,11 @@ function parseVerification(structured: Record<string, unknown> | null): {
   };
 }
 
+function schemaAcceptsProperty(tool: CuaDriverToolInfo | undefined, key: string): boolean {
+  const properties = asRecord(asRecord(tool?.inputSchema)?.properties);
+  return Boolean(properties && Object.prototype.hasOwnProperty.call(properties, key));
+}
+
 /**
  * The pinned schemas are closed: the driver refuses any undeclared argument
  * as invalid_arguments. Refuse locally first, before approval or dispatch.
@@ -890,7 +935,7 @@ export class ComputerUseController {
   private closeFailed = false;
   private readonly driverCalls = new Set<Promise<unknown>>();
   private readonly lifecycle = new AbortController();
-  private target: ActiveTarget | null = null;
+  private targetState: TargetSnapshotState = INITIAL_TARGET_STATE;
   /**
    * The driver snapshot of this generation's latest tree read: the `since`
    * baseline for a `changes_only` capture of the same window. It outlives
@@ -905,6 +950,7 @@ export class ComputerUseController {
     readonly generationId: string,
     private readonly supportsImages: boolean,
     private readonly hostFactory: CuaDriverHostFactory,
+    private readonly options: { platform?: TargetPlatform } = {},
   ) {
     this.grants = new ComputerUseGrantLedger(generationId, () => this.revision);
   }
@@ -943,8 +989,8 @@ export class ComputerUseController {
     this.validateApprovalTarget(normalized, target);
     return {
       toolName: "computer_use",
-      summary: `${summarizeComputerUseApproval(normalized)} — ${this.approvalTargetSummary(target)}`,
-      target: this.targetDetails(target)!,
+      summary: `${summarizeComputerUseApproval(normalized)} — ${this.approvalTargetSummary(target.window)}`,
+      target: this.targetDetails(target.window)!,
       grant: this.grants.prepare(normalized),
       ...this.approvalFacts(normalized, target),
     };
@@ -953,12 +999,12 @@ export class ComputerUseController {
   /** The role and label of what the action touches, for the Bot rules classifier. */
   private approvalFacts(
     args: ComputerUseArgs,
-    target: ActiveTarget,
+    target: ActiveTargetState,
   ): Pick<
     ComputerUseApprovalDescriptor,
     "element" | "focusedElement" | "secureFieldInCapture" | "menuPath"
   > {
-    const facts = this.factsFor(target);
+    const facts = this.factsFor(target.window);
     const element = this.actedElement(args, target);
     const typing = args.action === "type" || args.action === "key";
     return {
@@ -979,8 +1025,9 @@ export class ComputerUseController {
   /** The captured element an action addresses: by number, or the innermost one under its pixel. */
   private actedElement(
     args: ComputerUseArgs,
-    target: ActiveTarget,
+    target: ActiveTargetState,
   ): ComputerUseApprovalElement | undefined {
+    if (target.kind !== "captured") return undefined;
     let record: ElementRecord | undefined;
     if (args.action === "drag") {
       record =
@@ -1004,12 +1051,12 @@ export class ComputerUseController {
   /** After a successful action: where focus went, as far as Aiden can tell. */
   private recordFocus(
     args: ComputerUseArgs,
-    target: ActiveTarget,
+    window: WindowRecord,
     acted: ComputerUseApprovalElement | undefined,
   ): void {
-    const facts: WindowFacts = this.factsFor(target) ?? {
-      pid: target.pid,
-      windowId: target.windowId,
+    const facts: WindowFacts = this.factsFor(window) ?? {
+      pid: window.pid,
+      windowId: window.windowId,
       secureField: false,
     };
     switch (args.action) {
@@ -1064,9 +1111,9 @@ export class ComputerUseController {
             { action: "wait" },
           );
         case "list_apps":
-          return await this.listAppsResult(signal);
+          return await this.listAppsResult(args, signal);
         case "list_windows":
-          return await this.listWindowsResult(signal);
+          return await this.listWindowsResult(args, signal);
         case "focus_app":
           return await this.focusApp(args, signal, focusBinding);
         case "verify":
@@ -1168,24 +1215,43 @@ export class ComputerUseController {
   private refusalError(error: ComputerUseDriverActionError): Error {
     const detail = error.message.slice(0, REFUSAL_DETAIL_MAX_CHARS);
     const { effect, reason } = error.envelope;
-    // foreground_partial_unknown: the foreground route may have delivered part of the input.
-    if (error.executionUnknown || error.code === "foreground_partial_unknown") {
+    // foreground_partial_unknown / save_indeterminate: the action may already have taken effect.
+    if (
+      error.executionUnknown ||
+      error.code === "foreground_partial_unknown" ||
+      error.code === "save_indeterminate"
+    ) {
       // The UI may already have changed; nothing captured before can be trusted.
-      if (this.target) this.invalidateTargetSnapshot(this.target);
+      if (this.targetState.kind !== "none") this.invalidateTargetSnapshot();
       return new ComputerUseSafetyError(
         "execution_unknown",
         `cua-driver could not report whether this action ran${error.code ? ` (${error.code})` : ""}; it may already have taken effect. Capture the window again and check before any retry, and never repeat it blindly. (${detail})`,
       );
     }
-    if (error.code === "stale_element_token") {
-      if (this.target) this.invalidateTargetSnapshot(this.target);
+    if (error.code === "input_interrupted") {
+      // Focus left the target window mid-input; partial input may already have run.
+      if (this.targetState.kind !== "none") this.invalidateTargetSnapshot();
+      return new ComputerUseSafetyError(
+        "input_interrupted",
+        `Focus left the target window while input was being delivered, so partial input may already have taken effect. Capture the window again and check before any retry, and never repeat it blindly. (${detail})`,
+      );
+    }
+    if (error.code === "stale_element_token" || error.code === "invalid_element_token") {
+      if (this.targetState.kind !== "none") this.invalidateTargetSnapshot();
       return new ComputerUseSafetyError(
         "stale_element",
         `The element token from the latest capture is no longer valid. Capture the window again before acting. (${detail})`,
       );
     }
+    if (error.code === "stale_revision") {
+      if (this.targetState.kind !== "none") this.invalidateTargetSnapshot();
+      return new ComputerUseSafetyError(
+        "stale_revision",
+        `The window's UI tree changed since the previous capture, so cua-driver sent nothing. Capture the window again before acting. (${detail})`,
+      );
+    }
     if (error.code === "screenshot_context_missing") {
-      if (this.target) this.invalidateTargetSnapshot(this.target);
+      if (this.targetState.kind !== "none") this.invalidateTargetSnapshot();
       return new ComputerUseSafetyError(
         "snapshot_required",
         `cua-driver holds no screenshot of this window from this session. Capture it again with a screenshot before using pixel coordinates. (${detail})`,
@@ -1199,24 +1265,84 @@ export class ComputerUseController {
       );
     }
     if (error.code === "write_not_applied") {
-      if (this.target) this.invalidateTargetSnapshot(this.target);
+      if (this.targetState.kind !== "none") this.invalidateTargetSnapshot();
       return new ComputerUseSafetyError(
         "write_not_applied",
         `cua-driver read the control back and the value did not change. Capture the window again and choose another route (an element click or the key action) instead of repeating set_value. (${detail})`,
       );
     }
     if (error.code === "screen_locked") {
-      // background_input.rs (0.37/0.38): display sleep, screen saver, or lock
-      // hides every app's AX windows and foreground input would reach the lock
-      // screen, so never suggest a foreground retry.
-      if (this.target) this.invalidateTargetSnapshot(this.target);
+      // background_input.rs: display sleep, screen saver, or lock hides every
+      // app's AX windows and foreground input would reach the lock screen, so
+      // never suggest a foreground retry.
+      if (this.targetState.kind !== "none") this.invalidateTargetSnapshot();
       return new ComputerUseSafetyError(
         "screen_locked",
         `The screen is locked or showing the screen saver, so cua-driver refused to send input. Wake and unlock the Mac, then capture the window again before acting; do not retry in the foreground while locked. (${detail})`,
       );
     }
+    if (error.code === "app_unresponsive") {
+      // background_input.rs (0.84.1): the app's main thread did not answer AX
+      // in time; nothing was sent, and fronting would not unblock it.
+      if (this.targetState.kind !== "none") this.invalidateTargetSnapshot();
+      return new ComputerUseSafetyError(
+        "app_unresponsive",
+        `The target app did not respond in time, so cua-driver sent nothing. Wait briefly until it responds, then capture the window again before retrying. (${detail})`,
+      );
+    }
+    if (error.code === "security_prompt_protected") {
+      // security_prompt.rs (0.84.1): system security or consent prompt; the
+      // user must answer it directly.
+      return new ComputerUseSafetyError(
+        "security_prompt_protected",
+        `That target is a system security or consent prompt, so cua-driver sent nothing. Do not click, type into, or work around it; tell the user what it asks and wait. (${detail})`,
+      );
+    }
+    if (error.code === "user_busy") {
+      // user_activity.rs / menu_raise.rs (0.84.1): the user is actively typing
+      // or dragging and the action would briefly raise a window; nothing sent.
+      return new ComputerUseSafetyError(
+        "user_busy",
+        `The user is currently typing or dragging, so cua-driver sent nothing to avoid flashing a window over theirs. Wait a few seconds and retry the same action. (${detail})`,
+      );
+    }
+    if (error.code === "primary_target_busy") {
+      return new ComputerUseSafetyError(
+        "primary_target_busy",
+        `The target is currently busy with another input operation, so cua-driver sent nothing. Wait briefly and retry the action. (${detail})`,
+      );
+    }
+    if (error.code === "element_disabled") {
+      // platform-macos/src/tools/mod.rs (0.84.1): control is disabled; nothing sent.
+      return new ComputerUseSafetyError(
+        "element_disabled",
+        `The app currently disables this control, so cua-driver sent nothing. Capture the window again (it may enable after selecting a row or filling a required field), or use a menu item or shortcut instead. (${detail})`,
+      );
+    }
+    if (error.code === "target_occluded") {
+      // platform-macos/src/tools/mod.rs (0.84.1): another window or sheet of
+      // the same app covers the target point; nothing sent.
+      if (this.targetState.kind !== "none") this.invalidateTargetSnapshot();
+      return new ComputerUseSafetyError(
+        "target_occluded",
+        `Another window or sheet of the same app covers that target, so cua-driver sent nothing. Capture the window again and handle the covering dialog or sheet first. (${detail})`,
+      );
+    }
+    if (error.code === "foreground_unavailable") {
+      if (this.targetState.kind !== "none") this.invalidateTargetSnapshot();
+      return new ComputerUseSafetyError(
+        "foreground_unavailable",
+        `cua-driver could not confirm foreground delivery for this window, so nothing was sent. Capture the window again (or call list_windows) and check its state before retrying. (${detail})`,
+      );
+    }
+    if (error.code === "client_not_bound") {
+      return new ComputerUseSafetyError(
+        "client_not_bound",
+        `The target window's client is not bound for input by cua-driver, so nothing was sent. Capture a different window or choose another route. (${detail})`,
+      );
+    }
     if (error.code === "select_menu_would_raise_window") {
-      // click.rs (0.37/0.38): clicking a background web <select> would raise
+      // click.rs / set_value.rs: clicking a background web <select> would raise
       // the browser window; nothing was sent, and set_value chooses an option
       // in the background.
       return new ComputerUseSafetyError(
@@ -1230,7 +1356,7 @@ export class ComputerUseController {
         `The target did not have keyboard focus, so nothing was sent. Click the element first or capture again. (${detail})`,
       );
     }
-    // tools/mod.rs: the 0.38.0 driver reports an invalid WindowServer
+    // tools/mod.rs: the 0.84.1 driver reports an invalid WindowServer
     // connection as a reason under background_unavailable. Foreground input
     // would not fix the daemon, so it is setup, not a foreground retry.
     const readiness =
@@ -1252,7 +1378,7 @@ export class ComputerUseController {
       // drag.rs: the press and moves were posted before macOS started a
       // drag-and-drop session; the driver released at once (effect no_drop).
       // The window may have changed, so the old capture cannot be trusted.
-      if (this.target) this.invalidateTargetSnapshot(this.target);
+      if (this.targetState.kind !== "none") this.invalidateTargetSnapshot();
       const dragAndDrop = reason === "drag_and_drop_session";
       return new ComputerUseSafetyError(
         dragAndDrop ? "drag_released" : "execution_unknown",
@@ -1270,6 +1396,16 @@ export class ComputerUseController {
     return error;
   }
 
+  private driverPlatform(session?: CuaDriverSessionLike): TargetPlatform {
+    if (this.options.platform) return this.options.platform;
+    if (session?.platform) return session.platform;
+    const captureTool = session?.toolCatalog.get("get_window_state");
+    if (captureTool && !schemaAcceptsProperty(captureTool, "screenshot_format")) {
+      return "linux";
+    }
+    return process.platform === "darwin" ? "darwin" : "linux";
+  }
+
   private poison(): void {
     if (this.state === "closed" || this.state === "poisoned") return;
     this.state = "poisoned";
@@ -1281,23 +1417,21 @@ export class ComputerUseController {
   }
 
   private clearTarget(): void {
-    this.target = null;
+    this.targetState = clearTarget();
     this.revision += 1;
   }
 
-  private setTarget(window: WindowRecord, elements: ElementRecord[] = []): ActiveTarget {
+  private transitionTarget(next: TargetSnapshotState): void {
     this.revision += 1;
-    if (!this.factsFor(window)) this.windowFacts = null;
-    const target: ActiveTarget = {
-      ...window,
-      elements: new Map(elements.map((element) => [element.index, element])),
-    };
-    this.target = target;
-    return target;
+    const nextWindow = targetWindow(next);
+    if (!nextWindow || !this.factsFor(nextWindow)) this.windowFacts = null;
+    this.targetState = next;
   }
 
   private targetDetails(
-    target: Pick<WindowRecord, "pid" | "windowId" | "appName" | "title"> | null = this.target,
+    target: Pick<WindowRecord, "pid" | "windowId" | "appName" | "title"> | null = targetWindow(
+      this.targetState,
+    ),
   ): ComputerUseTargetDetails | undefined {
     return target
       ? {
@@ -1317,22 +1451,22 @@ export class ComputerUseController {
     return `${JSON.stringify(app)}${title}, pid ${target.pid}, window ${target.windowId}`;
   }
 
-  private invalidateTargetSnapshot(target: ActiveTarget): void {
-    target.elements.clear();
-    target.screenshotWidth = undefined;
-    target.screenshotHeight = undefined;
+  private invalidateTargetSnapshot(): void {
+    this.targetState = invalidateSnapshot(this.targetState);
     this.revision += 1;
   }
 
-  /** `app` filters host-side (0.36): a name substring or the exact bundle id. */
-  private async loadWindows(signal: AbortSignal, app?: string): Promise<WindowRecord[]> {
+  /** `app`, `pid`, and `on_screen_only` filter host-side (0.36+/0.84.1). */
+  private async loadWindows(
+    signal: AbortSignal,
+    filter?: { app?: string; pid?: number; onScreenOnly?: boolean },
+  ): Promise<WindowRecord[]> {
+    const driverArgs: Record<string, unknown> = {};
+    if (filter?.app !== undefined) driverArgs.app = filter.app;
+    if (filter?.pid !== undefined) driverArgs.pid = filter.pid;
+    if (filter?.onScreenOnly === true) driverArgs.on_screen_only = true;
     return normalizeWindows(
-      await this.callDriver(
-        "list_windows",
-        app === undefined ? {} : { app },
-        signal,
-        COMPUTER_USE_DISCOVERY_TIMEOUT_MS,
-      ),
+      await this.callDriver("list_windows", driverArgs, signal, COMPUTER_USE_DISCOVERY_TIMEOUT_MS),
     );
   }
 
@@ -1352,7 +1486,10 @@ export class ComputerUseController {
         "Capture requires app or exact pid and window_id. Call list_windows, then capture the intended target.",
       );
     }
-    const windows = await this.loadWindows(signal, exactWindow ? undefined : input.app?.trim());
+    const windows = await this.loadWindows(
+      signal,
+      exactWindow ? undefined : { app: input.app?.trim() },
+    );
     if (exactWindow) {
       const exact = windows.find(
         (window) => window.pid === input.pid && window.windowId === input.window_id,
@@ -1426,6 +1563,7 @@ export class ComputerUseController {
     signal: AbortSignal,
   ): Promise<AgentToolResult<ComputerUseResultDetails>> {
     const requestedMode = args.mode ?? "som";
+    const previousState = this.targetState;
     this.clearTarget();
     try {
       const target =
@@ -1444,8 +1582,13 @@ export class ComputerUseController {
         requestedMode,
         args.max_elements ?? 100,
         signal,
-        args.max_image_dimension,
-        changes,
+        {
+          maxImageDimension: args.max_image_dimension,
+          query: args.query,
+          maxDepth: args.max_depth,
+          changes,
+          previousState,
+        },
       );
       if (args.changes_only === true && !changes) {
         return withCaptureNote(
@@ -1465,15 +1608,23 @@ export class ComputerUseController {
     requestedMode: ComputerUseMode,
     maximumElements: number,
     signal: AbortSignal,
-    maxImageDimension?: number,
-    changes?: { since: string },
+    options: {
+      maxImageDimension?: number;
+      query?: string;
+      maxDepth?: number;
+      changes?: { since: string };
+      previousState?: TargetSnapshotState;
+    } = {},
   ): Promise<AgentToolResult<ComputerUseResultDetails>> {
+    const previousState = options.previousState ?? this.targetState;
     // A new snapshot invalidates every prior index/token even if the driver
-    // subsequently reports an error.
-    this.setTarget(window, []);
+    // subsequently reports an error, while keeping the window bound for capture_after.
+    this.transitionTarget(bindWindow(previousState, window));
+    const session = await this.getSession(signal);
+    const captureTool = session.toolCatalog.get("get_window_state");
     const degraded = requestedMode === "vision" && !this.supportsImages;
     // A changes_only read is a tree diff: no screenshot, so an ax read.
-    const effectiveMode: ComputerUseMode = degraded || changes ? "ax" : requestedMode;
+    const effectiveMode: ComputerUseMode = degraded || options.changes ? "ax" : requestedMode;
     const includeScreenshot = this.supportsImages && effectiveMode !== "ax";
     // 0.34 ignores the deprecated capture_mode; the two include_* switches
     // select the work. Vision skips the AX walk entirely (its snapshot still
@@ -1495,13 +1646,24 @@ export class ComputerUseController {
             include_screenshot: includeScreenshot,
             max_elements: axWalkBudget(maximumElements),
             tree_format: "elements",
+            ...(options.query !== undefined ? { query: options.query } : {}),
+            ...(options.maxDepth !== undefined ? { max_depth: options.maxDepth } : {}),
             // 0.36 window_state_view.rs: rows changed since that snapshot, or
             // "no change"; a full read (since_status = reason) when it cannot diff.
-            ...(changes ? { since: changes.since } : {}),
+            ...(options.changes ? { since: options.changes.since } : {}),
           };
-    if (maxImageDimension !== undefined && driverArgs.include_screenshot === true) {
-      driverArgs.max_image_dimension = maxImageDimension;
+    if (includeScreenshot) {
+      if (schemaAcceptsProperty(captureTool, "screenshot_format")) {
+        driverArgs.screenshot_format = "jpeg";
+        if (schemaAcceptsProperty(captureTool, "screenshot_quality")) {
+          driverArgs.screenshot_quality = JPEG_DEFAULT_QUALITY;
+        }
+      }
+      if (options.maxImageDimension !== undefined) {
+        driverArgs.max_image_dimension = options.maxImageDimension;
+      }
     }
+    assertSchemaAccepts(captureTool, "get_window_state", driverArgs);
     const result = await this.callDriver(
       "get_window_state",
       driverArgs,
@@ -1521,34 +1683,51 @@ export class ComputerUseController {
         ? { pid: window.pid, windowId: window.windowId, snapshotId }
         : null;
     }
-    const sinceStatus = changes ? safeString(result.structured?.since_status, 64) : undefined;
-    if (changes && (sinceStatus === "no_change" || sinceStatus === "diff")) {
-      return this.captureChangesResult(window, requestedMode, result, sinceStatus === "no_change");
+    const sinceStatus = options.changes
+      ? safeString(result.structured?.since_status, 64)
+      : undefined;
+    if (options.changes && (sinceStatus === "no_change" || sinceStatus === "diff")) {
+      return this.captureChangesResult(
+        window,
+        requestedMode,
+        result,
+        sinceStatus === "no_change",
+        previousState,
+      );
     }
     const elements = effectiveMode === "vision" ? [] : normalizeElements(result, maximumElements);
-    const target = this.setTarget(window, elements);
+    const captured = applyCapture(previousState, {
+      window,
+      effectiveMode,
+      elements,
+      ...(result.image
+        ? { screenshot: { width: result.image.width, height: result.image.height } }
+        : {}),
+      ...(options.maxImageDimension !== undefined
+        ? { maxImageDimension: options.maxImageDimension }
+        : {}),
+      platform: this.driverPlatform(session),
+    });
+    this.transitionTarget(captured);
     // A vision capture reads no elements, so it can't rule a secure field out.
     if (effectiveMode !== "vision") {
-      const facts = this.factsFor(target);
+      const facts = this.factsFor(window);
       this.windowFacts = {
-        pid: target.pid,
-        windowId: target.windowId,
+        pid: window.pid,
+        windowId: window.windowId,
         ...(facts?.focused ? { focused: facts.focused } : {}),
         secureField: elements.some((element) => isSecureTextRole(element.role)),
       };
     }
     const width = result.image?.width ?? safeInteger(result.structured?.screenshot_width, 1);
     const height = result.image?.height ?? safeInteger(result.structured?.screenshot_height, 1);
-    // Only exact dimensions parsed from this capture's image can translate AX
-    // point frames into the driver's screenshot-pixel coordinate space.
-    target.screenshotWidth = result.image?.width;
-    target.screenshotHeight = result.image?.height;
+    const { observations, truncated: observationsTruncated } = normalizeObservations(result);
     const payload = {
       ok: true,
       action: "capture",
       mode: effectiveMode,
       requested_mode: requestedMode,
-      target: this.targetDetails(target),
+      target: this.targetDetails(window),
       ...(width !== undefined ? { width } : {}),
       ...(height !== undefined ? { height } : {}),
       elements: elements.map(publicElement),
@@ -1556,6 +1735,8 @@ export class ComputerUseController {
         safeInteger(result.structured?.total_element_count, 0) ??
         safeInteger(result.structured?.element_count, 0) ??
         elements.length,
+      ...(observations ? { observations } : {}),
+      ...(observationsTruncated ? { observations_truncated: true } : {}),
       ...(degraded
         ? { note: "Vision capture degraded to accessibility text for this model." }
         : {}),
@@ -1563,7 +1744,7 @@ export class ComputerUseController {
       ...(result.structured?.degraded === true && safeString(result.structured.degraded_reason)
         ? { capture_note: safeString(result.structured.degraded_reason, 1_000) }
         : {}),
-      ...(changes
+      ...(options.changes
         ? {
             note: `changes_only: cua-driver could not diff against the previous capture (${sinceStatus ?? "no since_status"}), so this is a full accessibility capture without a screenshot.`,
           }
@@ -1575,7 +1756,7 @@ export class ComputerUseController {
         action: "capture",
         mode: effectiveMode,
         requestedMode,
-        target: this.targetDetails(target),
+        target: this.targetDetails(window),
         width,
         height,
         elementCount: elements.length,
@@ -1599,8 +1780,9 @@ export class ComputerUseController {
     requestedMode: ComputerUseMode,
     result: ParsedDriverResult,
     noChange: boolean,
+    previousState: TargetSnapshotState,
   ): AgentToolResult<ComputerUseResultDetails> {
-    const target = this.setTarget(window, []);
+    this.transitionTarget(applyChangesOnly(previousState, window));
     const counts = asRecord(result.structured?.diff_counts);
     // window_state_view.rs: an unchanged read names the focused row, if any
     // (untrusted application text, like every row label).
@@ -1611,7 +1793,7 @@ export class ComputerUseController {
       mode: "ax",
       requested_mode: requestedMode,
       changes_only: true,
-      target: this.targetDetails(target),
+      target: this.targetDetails(window),
       ...(noChange
         ? { no_change: true, ...(focused ? { focused_element: focused } : {}) }
         : {
@@ -1630,30 +1812,49 @@ export class ComputerUseController {
       action: "capture",
       mode: "ax",
       requestedMode,
-      target: this.targetDetails(target),
+      target: this.targetDetails(window),
       elementCount: 0,
       changesOnly: true,
     });
   }
 
   private async listAppsResult(
+    args: ComputerUseArgs,
     signal: AbortSignal,
   ): Promise<AgentToolResult<ComputerUseResultDetails>> {
-    const apps = await this.loadApps(signal);
+    const allApps = await this.loadApps(signal);
+    const apps =
+      args.running_only === true ? allApps.filter((app) => app.running !== false) : allApps;
     return textResult(
-      { ok: true, action: "list_apps", count: apps.length, apps: apps.map(publicApp) },
+      {
+        ok: true,
+        action: "list_apps",
+        ...(args.running_only === true ? { running_only: true } : {}),
+        count: apps.length,
+        apps: apps.map(publicApp),
+      },
       { action: "list_apps" },
     );
   }
 
   private async listWindowsResult(
+    args: ComputerUseArgs,
     signal: AbortSignal,
   ): Promise<AgentToolResult<ComputerUseResultDetails>> {
-    const windows = await this.loadWindows(signal);
+    const filter =
+      args.app !== undefined || args.pid !== undefined || args.on_screen_only === true
+        ? {
+            ...(args.app !== undefined ? { app: args.app } : {}),
+            ...(args.pid !== undefined ? { pid: args.pid } : {}),
+            ...(args.on_screen_only === true ? { onScreenOnly: true } : {}),
+          }
+        : undefined;
+    const windows = await this.loadWindows(signal, filter);
     return textResult(
       {
         ok: true,
         action: "list_windows",
+        ...(args.on_screen_only === true ? { on_screen_only: true } : {}),
         count: windows.length,
         windows: windows.map(publicWindow),
       },
@@ -1678,7 +1879,7 @@ export class ComputerUseController {
         "The focus target changed after the approval prompt. Approve the exact window again.",
       );
     }
-    const target = this.setTarget(resolved);
+    this.transitionTarget(bindWindow(this.targetState, resolved));
     let effect = "targeted_background_window";
     // bring_to_front keeps its own typed result (not an ActionResult): its
     // success already means the exact window was verified frontmost.
@@ -1687,7 +1888,7 @@ export class ComputerUseController {
       if (args.raise_window === true) {
         const result = await this.callDriver(
           "bring_to_front",
-          { pid: target.pid, window_id: target.windowId },
+          { pid: resolved.pid, window_id: resolved.windowId },
           signal,
         );
         if (typeof result.structured?.activated === "boolean") {
@@ -1699,17 +1900,21 @@ export class ComputerUseController {
       this.clearTarget();
       throw error;
     }
-    this.invalidateTargetSnapshot(target);
+    this.invalidateTargetSnapshot();
     const actionPayload: Record<string, unknown> = {
       ok: true,
       action: "focus_app",
       effect,
-      target: this.targetDetails(target),
+      target: this.targetDetails(resolved),
       ...(activated !== undefined ? { activated } : {}),
     };
     if (args.capture_after === true) {
       try {
-        const capture = await this.captureWindow(target, "som", 100, signal);
+        const prefs = targetPreferences(this.targetState);
+        const capture = await this.captureWindow(resolved, prefs.preferredAfterMode, 100, signal, {
+          maxImageDimension: prefs.maxImageDimension,
+          previousState: this.targetState,
+        });
         capture.details.action = "focus_app";
         capture.details.capturedAfter = true;
         capture.content[0] = {
@@ -1728,11 +1933,11 @@ export class ComputerUseController {
             capture_warning:
               "The focus action completed, but the follow-up capture failed. Do not repeat the action blindly.",
           },
-          { action: "focus_app", target: this.targetDetails(target) },
+          { action: "focus_app", target: this.targetDetails(resolved) },
         );
       }
     }
-    return textResult(actionPayload, { action: "focus_app", target: this.targetDetails(target) });
+    return textResult(actionPayload, { action: "focus_app", target: this.targetDetails(resolved) });
   }
 
   /** Read-only verify_state on the active exact window; it never replaces the capture. */
@@ -1744,8 +1949,8 @@ export class ComputerUseController {
     const session = await this.getSession(signal);
     const includeScreenshot = args.include_screenshot === true && this.supportsImages;
     const driverArgs: Record<string, unknown> = {
-      pid: target.pid,
-      window_id: target.windowId,
+      pid: target.window.pid,
+      window_id: target.window.windowId,
       expect: (args.expect ?? []).map(driverPredicate),
       ...(args.stable_samples !== undefined ? { stable_samples: args.stable_samples } : {}),
       ...(args.timeout_ms !== undefined ? { timeout_ms: args.timeout_ms } : {}),
@@ -1764,29 +1969,33 @@ export class ComputerUseController {
       {
         ok: true,
         action: "verify",
-        target: this.targetDetails(target),
+        target: this.targetDetails(target.window),
         ...verification,
         ...(args.include_screenshot === true && !this.supportsImages
           ? { note: "This model cannot read images, so no screenshot was requested." }
           : {}),
       },
-      { action: "verify", target: this.targetDetails(target), verifyStatus: verification.status },
+      {
+        action: "verify",
+        target: this.targetDetails(target.window),
+        verifyStatus: verification.status,
+      },
       includeScreenshot ? result.image : undefined,
     );
   }
 
-  private requireTarget(): ActiveTarget {
-    if (!this.target) {
+  private requireTarget(): ActiveTargetState {
+    if (this.targetState.kind === "none") {
       throw new ComputerUseSafetyError(
         "target_required",
         "No active window. Capture or focus an app before this action.",
       );
     }
-    return this.target;
+    return this.targetState;
   }
 
-  private requireCapturedElement(target: ActiveTarget, index: number): ElementRecord {
-    const element = target.elements.get(index);
+  private requireCapturedElement(target: ActiveTargetState, index: number): ElementRecord {
+    const element = target.kind === "captured" ? target.elements.get(index) : undefined;
     if (!element) {
       throw new ComputerUseSafetyError(
         "stale_element",
@@ -1797,27 +2006,27 @@ export class ComputerUseController {
   }
 
   /** Approval rehearses the exact driver call so a doomed action is never prompted. */
-  private validateApprovalTarget(args: ComputerUseArgs, target: ActiveTarget): void {
+  private validateApprovalTarget(args: ComputerUseArgs, target: ActiveTargetState): void {
     this.buildDriverCall(args, target, this.session?.toolCatalog);
   }
 
   /**
-   * Resolve one approved action into the single 0.34 driver call it makes.
+   * Resolve one approved action into the single 0.84.1 driver call it makes.
    * Pure apart from validation: element indices resolve to the latest
    * capture's tokens, pixels are checked against its screenshot, and every
    * argument must be one the pinned closed schema declares.
    */
   private buildDriverCall(
     args: ComputerUseArgs,
-    target: ActiveTarget,
+    target: ActiveTargetState,
     catalog: ReadonlyMap<string, CuaDriverToolInfo> | undefined,
   ): DriverCall {
     let tool: string;
     let driverArgs: Record<string, unknown>;
     const windowArgs = (name: string): Record<string, unknown> =>
       CUA_DRIVER_TYPED_TARGET_TOOLS.has(name)
-        ? { target: { kind: "window", pid: target.pid, window_id: target.windowId } }
-        : { pid: target.pid, window_id: target.windowId };
+        ? { target: { kind: "window", pid: target.window.pid, window_id: target.window.windowId } }
+        : { pid: target.window.pid, window_id: target.window.windowId };
 
     switch (args.action) {
       case "click":
@@ -1879,7 +2088,11 @@ export class ComputerUseController {
         break;
       case "type":
         tool = "type_text";
-        driverArgs = { ...windowArgs(tool), text: args.text };
+        driverArgs = {
+          ...windowArgs(tool),
+          text: args.text,
+          ...(schemaAcceptsProperty(catalog?.get(tool), "literal") ? { literal: true } : {}),
+        };
         break;
       case "key": {
         const chord = parseComputerUseKeyChord(args.keys);
@@ -1898,7 +2111,9 @@ export class ComputerUseController {
         };
         break;
       case "menu":
-        // invoke_menu fronts the app itself; it takes no delivery_mode.
+        // In cua-driver 0.84.1 invoke_menu declares delivery_mode and avoids
+        // activating a background app by default; Aiden keeps menu foreground-
+        // approved and omits delivery_mode on the wire to use the driver's default.
         tool = "invoke_menu";
         driverArgs = { ...windowArgs(tool), path: [...(args.menu_path ?? [])] };
         break;
@@ -1925,7 +2140,7 @@ export class ComputerUseController {
   private elementArgs(
     catalog: ReadonlyMap<string, CuaDriverToolInfo> | undefined,
     tool: string,
-    target: ActiveTarget,
+    target: ActiveTargetState,
     index: number,
   ): Record<string, unknown> {
     const element = this.requireCapturedElement(target, index);
@@ -1946,15 +2161,19 @@ export class ComputerUseController {
     return { element_token: element.token };
   }
 
-  private pointArgs(target: ActiveTarget, coordinate: readonly number[]): { x: number; y: number } {
+  private pointArgs(
+    target: ActiveTargetState,
+    coordinate: readonly number[],
+  ): { x: number; y: number } {
     const [x, y] = coordinate;
-    if (target.screenshotWidth === undefined || target.screenshotHeight === undefined) {
+    const screenshot = target.kind === "captured" ? target.screenshot : undefined;
+    if (!screenshot) {
       throw new ComputerUseSafetyError(
         "snapshot_required",
         "Pixel coordinates require a fresh screenshot of this exact window.",
       );
     }
-    if (x >= target.screenshotWidth || y >= target.screenshotHeight) {
+    if (x >= screenshot.width || y >= screenshot.height) {
       throw new ComputerUseSafetyError(
         "coordinate_out_of_bounds",
         "The coordinate falls outside the latest captured window.",
@@ -1964,12 +2183,11 @@ export class ComputerUseController {
   }
 
   /** Centre of an element in the latest capture's screenshot pixels. */
-  private elementScreenshotCenter(target: ActiveTarget, index: number): [number, number] {
+  private elementScreenshotCenter(target: ActiveTargetState, index: number): [number, number] {
     const element = this.requireCapturedElement(target, index);
     const frame = element.screenshotFrame;
-    const width = target.screenshotWidth;
-    const height = target.screenshotHeight;
-    if (!frame || width === undefined || height === undefined) {
+    const screenshot = target.kind === "captured" ? target.screenshot : undefined;
+    if (!frame || !screenshot) {
       throw new ComputerUseSafetyError(
         "drag_frame_unavailable",
         `Element ${index} has no screenshot frame in the latest capture. Capture with a screenshot, or drag by pixel coordinates.`,
@@ -1979,7 +2197,12 @@ export class ComputerUseController {
     // out of view or overflowing the window has no pixel in this screenshot,
     // and pinning it to an edge would drag something unrelated.
     const center: [number, number] = [frame.x + frame.width / 2, frame.y + frame.height / 2];
-    if (center[0] < 0 || center[1] < 0 || center[0] >= width || center[1] >= height) {
+    if (
+      center[0] < 0 ||
+      center[1] < 0 ||
+      center[0] >= screenshot.width ||
+      center[1] >= screenshot.height
+    ) {
       throw new ComputerUseSafetyError(
         "drag_frame_unavailable",
         `Element ${index} lies outside the captured window. Scroll it into view and capture again, or drag by pixel coordinates.`,
@@ -1999,50 +2222,117 @@ export class ComputerUseController {
     if (args.delivery_mode === "foreground" && args.bring_to_front === true) {
       await this.callDriver(
         "bring_to_front",
-        { pid: target.pid, window_id: target.windowId },
+        { pid: target.window.pid, window_id: target.window.windowId },
         signal,
       );
     }
-    // invoke_menu focuses the app and presses earlier segments before it can
-    // refuse a later one, and may leave a menu open, so a menu failure still
-    // changes the UI the current snapshot describes.
+    // invoke_menu presses earlier segments before it can refuse a later one,
+    // and may leave a menu open, so a menu failure still changes the UI the
+    // current snapshot describes.
     const invalidateAfterMenuFailure = () => {
-      if (call.tool === "invoke_menu") this.invalidateTargetSnapshot(target);
+      if (call.tool === "invoke_menu" && this.targetState.kind !== "none") {
+        this.invalidateTargetSnapshot();
+      }
     };
-    let result: Awaited<ReturnType<typeof this.callDriver>>;
-    try {
-      result = await this.callDriver(call.tool, call.args, signal);
-    } catch (error) {
-      invalidateAfterMenuFailure();
-      throw error;
+    const repeat = args.action === "key" ? (args.repeat ?? 1) : 1;
+    const canSkipPostActionWait = schemaAcceptsProperty(
+      session.toolCatalog.get(call.tool),
+      "post_action_wait",
+    );
+    let repeatState: KeyRepeatState = startKeyRepeat(readyKeyRepeat(repeat));
+    while (repeatState.kind === "running") {
+      const running = repeatState;
+      const step = running.completed;
+      const stepArgs =
+        canSkipPostActionWait &&
+        shouldSkipPostActionWait({
+          step,
+          total: repeat,
+          captureAfter: args.capture_after === true,
+        })
+          ? { ...call.args, post_action_wait: "none" }
+          : call.args;
+      let stepResult: ParsedDriverResult;
+      try {
+        stepResult = await this.callDriver(call.tool, stepArgs, signal);
+      } catch (error) {
+        repeatState = recordKeyPressFailure(running, error);
+        break;
+      }
+      try {
+        const stepOutcome = parseActionResult(stepResult.structured);
+        repeatState = recordKeyPressSuccess(running, stepOutcome, stepResult.text);
+      } catch (error) {
+        let translated: unknown = error;
+        if (error instanceof ComputerUseDriverActionError) {
+          if (error.poisonsSession) this.poison();
+          translated = this.refusalError(error);
+        }
+        repeatState = recordKeyPressFailure(running, translated);
+        break;
+      }
     }
-    let outcome: DriverActionOutcome;
-    try {
-      outcome = parseActionResult(result.structured);
-    } catch (error) {
+    if (repeatState.kind === "failed_before_input") {
       invalidateAfterMenuFailure();
-      if (!(error instanceof ComputerUseDriverActionError)) throw error;
-      if (error.poisonsSession) this.poison();
-      throw this.refusalError(error);
+      throw repeatState.error;
     }
+    if (repeatState.kind === "partial_failure") {
+      if (this.targetState.kind !== "none") this.invalidateTargetSnapshot();
+      if (this.state === "ready") this.recordFocus(args, target.window, acted);
+      if (signal.aborted) throw repeatState.cause;
+      const causeDetail =
+        repeatState.cause instanceof Error
+          ? repeatState.cause.message.slice(0, REFUSAL_DETAIL_MAX_CHARS)
+          : String(repeatState.cause).slice(0, REFUSAL_DETAIL_MAX_CHARS);
+      throw new ComputerUseSafetyError(
+        "execution_unknown",
+        `${repeatState.completed} of ${repeatState.total} key presses already ran before cua-driver stopped, so the window may already have changed. Capture the window again and check before retrying, and never repeat blindly. (${causeDetail})`,
+      );
+    }
+
+    const { outcome, lastText, completed, stoppedEarly } = repeatState;
     // Driver tokens and screenshot coordinates describe the UI before this
     // mutation. Keep the immutable window identity, but make every later
     // element/pixel action acquire a fresh snapshot and a fresh approval.
-    this.invalidateTargetSnapshot(target);
-    this.recordFocus(args, target, acted);
+    this.invalidateTargetSnapshot();
+    this.recordFocus(args, target.window, acted);
     const details = outcomeDetails(outcome);
     const actionPayload: Record<string, unknown> = {
       ok: true,
       action: args.action,
-      target: this.targetDetails(target),
-      ...(result.text ? { message: result.text.slice(0, 8_000) } : {}),
+      target: this.targetDetails(target.window),
+      ...(lastText ? { message: lastText.slice(0, 8_000) } : {}),
       ...outcome,
+      ...(repeat > 1
+        ? {
+            repeat,
+            completed,
+            ...(stoppedEarly
+              ? {
+                  stopped_early: {
+                    reason: stoppedEarly.reason,
+                    after_step: stoppedEarly.afterStep,
+                  },
+                }
+              : {}),
+          }
+        : {}),
       ...(args.delivery_mode ? { delivery_mode: args.delivery_mode } : {}),
     };
 
     if (args.capture_after === true) {
       try {
-        const capture = await this.captureWindow(target, "som", 100, signal);
+        const prefs = targetPreferences(this.targetState);
+        const capture = await this.captureWindow(
+          target.window,
+          prefs.preferredAfterMode,
+          100,
+          signal,
+          {
+            maxImageDimension: prefs.maxImageDimension,
+            previousState: this.targetState,
+          },
+        );
         const captureText = capture.content[0] as TextContent;
         return {
           content: [
@@ -2067,13 +2357,13 @@ export class ComputerUseController {
             capture_warning:
               "The action completed, but the follow-up capture failed. Do not repeat the action blindly.",
           },
-          { action: args.action, target: this.targetDetails(target), ...details },
+          { action: args.action, target: this.targetDetails(target.window), ...details },
         );
       }
     }
     return textResult(actionPayload, {
       action: args.action,
-      target: this.targetDetails(target),
+      target: this.targetDetails(target.window),
       ...details,
     });
   }

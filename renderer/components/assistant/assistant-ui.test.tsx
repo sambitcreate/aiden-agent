@@ -2,14 +2,17 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { LiveAudioDeviceFields } from "../settings/live-audio-settings.js";
+import { TooltipProvider } from "../ui.js";
 
 test("Live settings expose labeled input and output selectors with system defaults", () => {
   const html = renderToStaticMarkup(
-    <LiveAudioDeviceFields
-      value={{ input: "default", output: "default" }}
-      devices={[]}
-      onChange={() => undefined}
-    />,
+    <TooltipProvider>
+      <LiveAudioDeviceFields
+        value={{ input: "default", output: "default" }}
+        devices={[]}
+        onChange={() => undefined}
+      />
+    </TooltipProvider>,
   );
   assert.match(html, /Live input device/);
   assert.match(html, /Live output device/);

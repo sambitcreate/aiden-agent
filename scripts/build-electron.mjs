@@ -1,4 +1,3 @@
-/* global console, URL */
 import { build } from "esbuild";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
@@ -62,6 +61,13 @@ export function electronBuildOptions({ production = false, analytics } = {}) {
       ...common,
       entryPoints: ["main/services/design-canvas/design-md/lint-worker.ts"],
       outfile: "build/main/design-md-lint-worker.js",
+      format: "esm",
+      packages: "external",
+    },
+    {
+      ...common,
+      entryPoints: ["main/services/bot-runtime/sqlite-preflight-worker.ts"],
+      outfile: "build/main/sqlite-preflight-worker.js",
       format: "esm",
       packages: "external",
     },

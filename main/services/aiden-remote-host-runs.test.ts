@@ -1051,10 +1051,20 @@ test("revision 61: a phone holding approval:cards gets the typed card and may al
       "approval:cards",
     ]),
   };
+  type ApprovalPromptPayload = {
+    card: {
+      kind?: string;
+      body?: unknown;
+      buttons: Array<{ label: string; decision: string }>;
+      explanation?: string;
+      tags?: unknown;
+    };
+    canAllow?: boolean;
+  };
   const prompts = open(service, carded, "run-1")
     .frames()
     .filter((frame) => frame.event === "approval_required")
-    .map((frame) => frame.data.payload as Record<string, any>);
+    .map((frame) => frame.data.payload as ApprovalPromptPayload);
   assert.equal(prompts[0]!.card.kind, "mac");
   assert.deepEqual(prompts[0]!.card.body, { format: "command", text: "npm test" });
   assert.deepEqual(
@@ -1129,7 +1139,9 @@ test("revision 69: only a phone holding approval:plain-words gets the command's 
   const prompt = (device: Parameters<typeof open>[1]) =>
     open(service, device, "run-1")
       .frames()
-      .find((frame) => frame.event === "approval_required")!.data.payload as Record<string, any>;
+      .find((frame) => frame.event === "approval_required")!.data.payload as {
+      card: { explanation?: string; tags?: unknown; body?: unknown };
+    };
 
   const words = prompt({
     ...phone("device-words"),

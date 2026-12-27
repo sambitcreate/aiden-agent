@@ -1,8 +1,43 @@
+/**
+ * Every first word `dispatchCommand` handles. A word missing here is refused
+ * before dispatch, so add a new command to this list, its `case` in
+ * `commands.ts` and `aiden help` together (tests/runtime.test.mjs checks the
+ * list against help).
+ */
+export const CLI_COMMANDS: readonly string[] = [
+  "serve",
+  "run",
+  "service",
+  "remote",
+  "apps",
+  "auth",
+  "provider",
+  "workspace",
+  "mcp",
+  "hooks",
+  "schedule",
+  "bots",
+  "speech",
+  "app",
+  "catalog",
+  "web-search",
+  "search",
+  "import",
+  "export",
+  "files",
+  "git",
+  "worktree",
+  "telemetry",
+  "help",
+];
+
 // Kept free of imports: the entry prints this for `aiden help` (and bare
 // `aiden`) before any of the runtime is loaded.
 export const CLI_COMMAND_HELP = `Aiden commands:
   serve [--no-remote] [--pair lan|tailscale|--no-pair] [--daemon] | stop | status
                                             Server for phones and other clients (Remote on by default)
+  run --provider <id> --model <id> [--thinking <level>] [--json] < task.md
+                                            Do one task in the current folder with Full access, then exit
   service install [--network local|tailscale|both] [--no-pair] | uninstall | status
                                             Run the server at login and boot (systemd or launchd)
   remote status|devices|pair lan|tailscale|pair-status|pair-cancel <id>|revoke <id>|roots|approve-root <path>

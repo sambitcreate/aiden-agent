@@ -15,6 +15,7 @@
 ## CI
 
 - Before moving a test off the `macos` lane, audit both explicit skips and early `return`s (which silently report pass off darwin); worktree lifecycle tests stay on macOS.
+- Moving a mixed-platform file into `macos` drops its Linux-only assertions (PRs run only `macos` on macOS and main runs every lane on macOS): split Darwin-only cases into a `*-darwin.test.ts` file in `macos` and keep the Linux file in its Ubuntu lane, or run it through a linux-platform `workflowScripts` entry. `validateRegistry()` fails closed on a `macos`-lane Linux branch with no Linux run; `darwinDivergentUnitAllowlist` is a validated file+reason allowlist with stale-entry rejection.
 
 ## CI telemetry
 

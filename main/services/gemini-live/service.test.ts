@@ -558,10 +558,9 @@ test("gate revocation aborts issued approval and queued calls before controller 
 });
 
 test("session replacement closes the old transport before the replacement owns the document", async () => {
-  let service!: GeminiLiveService;
   let connections = 0;
   let ownershipDuringFirstClose: readonly string[] | undefined;
-  service = new GeminiLiveService({
+  const service = new GeminiLiveService({
     credentials: {
       read: async () => ({ type: "api_key", key: "KEY_SENTINEL" }),
     },

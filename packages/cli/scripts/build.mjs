@@ -544,6 +544,16 @@ const workflowScriptHostResult = await build({
 });
 validateExternalImports([workflowScriptHostResult.metafile]);
 
+// Standalone Node worker_threads entry for off-thread Bot SQLite preflight checks.
+const sqlitePreflightWorkerResult = await build({
+  ...commonBuildOptions(),
+  banner: {},
+  entryPoints: [resolve(pkgDir, "../../main/services/bot-runtime/sqlite-preflight-worker.ts")],
+  outfile: join(appDir, "sqlite-preflight-worker.js"),
+  splitting: false,
+});
+validateExternalImports([sqlitePreflightWorkerResult.metafile]);
+
 // Every output that carries one of the resolving modules must sit in the
 // lazy entries' directory, or a variable import resolves to a missing file.
 for (const resolver of [
@@ -645,7 +655,8 @@ for (const specifier of referencedExternals) {
   }
 }
 
-// Nearest package.json to the bundle drives pi's rebranding config resolution.
+// Nearest package.json to the bundle drives pi's rebranding config resolution
+// and is read by src/agent-dir.ts from the entry's appDir.
 const outerPackageJson = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf-8"));
 writeFileSync(
   join(appDir, "package.json"),

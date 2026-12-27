@@ -267,10 +267,10 @@ fun AidenChatProgressControls(
 internal fun AidenProgressChip(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
-    supportingLabel: String? = null,
     description: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    supportingLabel: String? = null,
     /** Read instead of "description: label" when the label alone says it. */
     accessibilityLabel: String? = null
 ) {

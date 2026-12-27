@@ -11,51 +11,8 @@ import {
   canonicalGoogleProvider,
   GOOGLE_BASE_URL,
   GOOGLE_PROVIDER_ID,
-  GoogleProviderService,
-  migrateGoogleProviderConfig,
-  migrateGoogleProviderKeyMap,
   parseGoogleThinkingSelection,
 } from "./google-provider.js";
-
-test("configuration migration replaces the legacy preset and preserves selection", () => {
-  const config = {
-    providers: [
-      {
-        id: "openai",
-        kind: "openai" as const,
-        label: "OpenAI",
-        baseUrl: "https://api.openai.com/v1",
-        models: ["gpt"],
-        needsKey: true,
-      },
-      {
-        id: "gemini",
-        kind: "openai" as const,
-        label: "Old Gemini",
-        baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-        models: ["gemini-2.0-flash", "gemini-1.5-pro"],
-        defaultModel: "gemini-2.0-flash",
-        needsKey: true,
-        isPreset: true,
-      },
-    ],
-    settings: { lastProviderId: "gemini", lastModel: "gemini-2.0-flash" },
-  };
-
-  assert.equal(migrateGoogleProviderConfig(config), true);
-  assert.deepEqual(
-    config.providers.map((provider) => provider.id),
-    ["openai", GOOGLE_PROVIDER_ID],
-  );
-  const google = config.providers[1];
-  assert.equal(google?.baseUrl, GOOGLE_BASE_URL);
-  assert.equal(google?.defaultModel, "gemini-2.5-flash");
-  assert.ok(google?.models.includes("gemini-2.5-pro"));
-  assert.ok(!google?.models.includes("gemini-1.5-pro"));
-  assert.equal(config.settings.lastProviderId, GOOGLE_PROVIDER_ID);
-  assert.equal(config.settings.lastModel, "gemini-2.0-flash");
-  assert.equal(migrateGoogleProviderConfig(config), false);
-});
 
 test("canonicalization preserves a discovered native subset", () => {
   const provider = canonicalGoogleProvider({
@@ -172,17 +129,6 @@ test("canonicalization preserves an explicit empty native discovery result", () 
   assert.equal(provider.defaultModel, undefined);
 });
 
-test("credential migration moves ciphertext without overwriting a native key", () => {
-  const legacyOnly = { gemini: "legacy-ciphertext" };
-  assert.equal(migrateGoogleProviderKeyMap(legacyOnly), true);
-  assert.deepEqual(legacyOnly, { google: "legacy-ciphertext" });
-
-  const both = { gemini: "legacy-ciphertext", google: "native-ciphertext" };
-  assert.equal(migrateGoogleProviderKeyMap(both), true);
-  assert.deepEqual(both, { google: "native-ciphertext" });
-  assert.equal(migrateGoogleProviderKeyMap(both), false);
-});
-
 test("native Google streaming sends Gemini thinking through the google-generative-ai protocol", async (t) => {
   let requestPath = "";
   let requestBody = "";
@@ -225,14 +171,15 @@ test("native Google streaming sends Gemini thinking through the google-generativ
   const address = server.address();
   assert.ok(address && typeof address === "object");
 
-  const service = new GoogleProviderService(builtinModels());
-  const baseModel = service.getModel("gemini-2.5-flash");
+  const baseProvider = builtinProviders().find((entry) => entry.id === GOOGLE_PROVIDER_ID);
+  assert.ok(baseProvider);
+  const baseModel = builtinModels().getModel(GOOGLE_PROVIDER_ID, "gemini-2.5-flash");
   assert.ok(baseModel);
   const model = {
     ...baseModel,
     baseUrl: `http://127.0.0.1:${address.port}/v1beta`,
   };
-  const result = await service
+  const result = await withAidenPiCompatibility(baseProvider)
     .streamSimple(
       model,
       normalizeContext({

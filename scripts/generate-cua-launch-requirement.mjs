@@ -1,5 +1,3 @@
-/* global Buffer, console, process */
-
 // Regenerates the cua-driver kernel launch constraint embedded in
 // native/computer-use-broker/src/darwin_security.m (`kCuaDriverLaunchRequirement`).
 //

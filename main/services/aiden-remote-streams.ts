@@ -940,12 +940,23 @@ export class AidenRemoteStreamService {
       });
   }
 
+  private liveCoalesceDelayMs(): number {
+    if (this.options.persistCoalesceMs !== undefined) return this.options.persistCoalesceMs;
+    let liveBytes = 0;
+    for (const stream of this.streams.values()) {
+      if (!terminal(stream.state)) liveBytes += stream.eventBytes;
+    }
+    if (liveBytes >= 1_024 * 1_024) return DEFAULT_PERSIST_COALESCE_MS * 4;
+    if (liveBytes >= 256 * 1_024) return DEFAULT_PERSIST_COALESCE_MS * 2;
+    return DEFAULT_PERSIST_COALESCE_MS;
+  }
+
   private schedulePersist(): void {
     if (!this.options.persist || this.persistTimer) return;
     this.persistTimer = setTimeout(() => {
       this.persistTimer = undefined;
       this.persist();
-    }, this.options.persistCoalesceMs ?? DEFAULT_PERSIST_COALESCE_MS);
+    }, this.liveCoalesceDelayMs());
     this.persistTimer.unref?.();
   }
 
@@ -1651,10 +1662,6 @@ export class AidenRemoteStreamService {
     return null;
   }
 
-  questionChatId(deviceId: string, promptId: string): string {
-    return this.requireQuestion(deviceId, promptId).chatId;
-  }
-
   supportsQuestionPrompts(): boolean {
     return this.options.respondQuestion !== undefined;
   }
@@ -2089,13 +2096,13 @@ export class AidenRemoteStreamService {
     // pulls one event at a time and stops while Node's writable buffer is
     // blocked, so a slow client holds at most one frame past the high-water
     // mark and never duplicates the journal into memory.
-    let handle: CursorSseHandle | undefined;
+    const handleRef: { current?: CursorSseHandle } = {};
     const subscriber: StreamSubscriber = {
-      flush: () => handle?.wake(),
-      close: () => handle?.close(),
+      flush: () => handleRef.current?.wake(),
+      close: () => handleRef.current?.close(),
     };
     stream.subscribers.add(subscriber);
-    handle = openCursorSse(response, {
+    handleRef.current = openCursorSse(response, {
       pull: () => {
         const firstSequence = stream.events[0]?.sequence ?? 1;
         if (needsGapSnapshot) {

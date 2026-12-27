@@ -10,8 +10,8 @@ import {
 import { captureLiveSubagentContext } from "../../../main/services/subagents/forked-context.js";
 import { fork } from "node:child_process";
 import { dirname, join } from "node:path";
-import type { AgentTool, BeforeToolCallContext } from "@earendil-works/pi-agent-core";
-import { validateToolArguments, type AssistantMessage } from "@earendil-works/pi-ai";
+import type { AgentMessage, AgentTool, BeforeToolCallContext } from "@earendil-works/pi-agent-core";
+import { validateToolArguments, type AssistantMessage, type ToolCall } from "@earendil-works/pi-ai";
 import {
   projectSubagentPartialFindings,
   type RunSubagentChildInput,
@@ -240,11 +240,26 @@ export async function runCliSubagent(
         if (error && !done) stop(error);
       });
   };
-  child.on("message", (event: any) => {
-    if (!event || typeof event !== "object") {
+  type ChildProtocolEvent =
+    | {
+        type: "tool";
+        id: string;
+        name: string;
+        args?: ToolCall["arguments"];
+        messages?: AgentMessage[];
+      }
+    | { type: "turn" }
+    | { type: "delta"; text?: unknown }
+    | { type: "protocol"; chars?: unknown }
+    | { type: "assistant"; message?: unknown }
+    | { type: "done" }
+    | { type: "failure"; message?: unknown };
+  child.on("message", (rawEvent: unknown) => {
+    if (!rawEvent || typeof rawEvent !== "object") {
       stop(new Error("Invalid child protocol message."));
       return;
     }
+    const event = rawEvent as ChildProtocolEvent;
     if (failure) return;
     if (
       ++events > limits.events ||
@@ -290,8 +305,10 @@ export async function runCliSubagent(
             throw new Error("Invalid child tool call identity.");
           const tool = effectiveTools.find((tool) => tool.name === event.name);
           if (!tool) throw new Error("Tool outside delegated capability profile.");
-          const toolCall = {
-            type: "toolCall" as const,
+          if (!event.args || typeof event.args !== "object" || Array.isArray(event.args))
+            throw new Error("Invalid child tool call arguments.");
+          const toolCall: ToolCall = {
+            type: "toolCall",
             id: event.id,
             name: tool.name,
             arguments: event.args,
@@ -397,13 +414,19 @@ export async function runCliSubagent(
         record((transcript) => transcript.messageStarted());
       }
     } else if (event.type === "delta" && typeof event.text === "string") {
-      text += event.text;
+      const deltaText = event.text;
+      text += deltaText;
       if (text.length > limits.output) stop(new Error("Subagent output budget exhausted."));
       else {
-        input.telemetry?.textDelta(event.text);
-        record((transcript) => transcript.textDelta(event.text));
+        input.telemetry?.textDelta(deltaText);
+        record((transcript) => transcript.textDelta(deltaText));
       }
-    } else if (event.type === "protocol" && Number.isSafeInteger(event.chars) && event.chars >= 0) {
+    } else if (
+      event.type === "protocol" &&
+      typeof event.chars === "number" &&
+      Number.isSafeInteger(event.chars) &&
+      event.chars >= 0
+    ) {
       bytes += event.chars;
       input.telemetry?.protocolDelta?.(event.chars);
       if (bytes > limits.protocol) stop(new Error("Subagent protocol budget exhausted."));
@@ -445,8 +468,8 @@ export async function runCliSubagent(
           accumulatedUsage = accumulateSubagentRunUsage(accumulatedUsage, usageDelta);
         }
         messages.push(assistantMessage);
+        input.telemetry?.usage(assistantMessage);
       }
-      input.telemetry?.usage(event.message);
       record((transcript) =>
         transcript.messageEnded(
           terminalAssistantText(event.message ?? {}),

@@ -1210,14 +1210,25 @@
     <string name="bot_watch_test_saved">Test saved watch</string>
     <string name="bot_watch_test">Test check</string>
     <string name="bot_watches_empty">No watches yet. Choose a connected source to create one.</string>
-    <string name="bot_watch_interval_state">Every %1$d minutes · %2$s</string>
+    <plurals name="bot_watch_interval_state">
+        <item quantity="one">Every %1$d minute · %2$s</item>
+        <item quantity="other">Every %1$d minutes · %2$s</item>
+    </plurals>
     <string name="bot_watch_last_check">Last check: %1$s</string>
     <string name="bot_watch_never_checked">Not checked yet</string>
     <string name="bot_watch_pause">Pause</string>
     <string name="bot_watch_resume">Resume</string>
     <string name="bot_watch_run">Run now</string>
     <string name="bot_watch_open_issue">Open Bot chat and issues</string>
-    <string name="bot_watch_test_result">%1$s · %2$d items · %3$d changes</string>
+    <plurals name="bot_watch_test_items">
+        <item quantity="one">%1$d item</item>
+        <item quantity="other">%1$d items</item>
+    </plurals>
+    <plurals name="bot_watch_test_changes">
+        <item quantity="one">%1$d change</item>
+        <item quantity="other">%1$d changes</item>
+    </plurals>
+    <string name="bot_watch_test_result">%1$s · %2$s · %3$s</string>
     <string name="bot_watch_test_no_run">Preview only. This does not change the saved baseline or run the Bot.</string>
     <string name="bot_watch_run_accepted">The host accepted this run.</string>
     <string name="bot_watch_run_suppressed">The host suppressed or combined this run under its current policy or limits.</string>
@@ -1230,10 +1241,19 @@
     <string name="bot_watch_subject">Subject filter (optional)</string>
     <string name="bot_watch_unread">Unread messages only</string>
     <string name="bot_watch_timezone">Time zone</string>
-    <string name="bot_watch_window">Upcoming window: %1$d minutes</string>
+    <plurals name="bot_watch_window">
+        <item quantity="one">Upcoming window: %1$d minute</item>
+        <item quantity="other">Upcoming window: %1$d minutes</item>
+    </plurals>
     <string name="bot_watch_frequency">Check frequency</string>
-    <string name="bot_watch_minutes">%1$d minutes</string>
-    <string name="bot_watch_minutes_selected">%1$d minutes · Selected</string>
+    <plurals name="bot_watch_minutes">
+        <item quantity="one">%1$d minute</item>
+        <item quantity="other">%1$d minutes</item>
+    </plurals>
+    <plurals name="bot_watch_minutes_selected">
+        <item quantity="one">%1$d minute · Selected</item>
+        <item quantity="other">%1$d minutes · Selected</item>
+    </plurals>
     <string name="bot_watch_prompt">What should the Bot do when this changes?</string>
     <string name="bot_watch_state_waiting">Waiting</string>
     <string name="bot_watch_state_empty">Empty</string>
@@ -1242,7 +1262,10 @@
     <string name="bot_watch_state_error">Needs attention</string>
     <string name="bot_watch_state_paused">Paused</string>
     <string name="bot_watch_state_baseline">Baseline</string>
-    <string name="bot_watch_current_config">Current host watch: %1$s\n%2$s · %3$s\nEvery %4$d minutes\n%5$s</string>
+    <plurals name="bot_watch_current_config">
+        <item quantity="one">Current host watch: %1$s\n%2$s · %3$s\nEvery %4$d minute\n%5$s</item>
+        <item quantity="other">Current host watch: %1$s\n%2$s · %3$s\nEvery %4$d minutes\n%5$s</item>
+    </plurals>
     <string name="bot_watches_offline">Connect to your host to manage watches. Your draft and any unconfirmed request are kept on this phone.</string>
     <string name="bot_watch_storage_failed">Secure watch state could not be saved or read. No new request will be sent until its original identity can be kept safely. Your current draft stays visible.</string>
 
@@ -1330,7 +1353,10 @@
     <string name="bot_routine_models_admitted">Admitted: %1$s</string>
     <string name="bot_routine_models_started">Started: %1$s</string>
     <string name="bot_routine_models_scheduled">Scheduled for: %1$s (%2$s)</string>
-    <string name="bot_routine_models_late">Started %1$d minutes after the scheduled occurrence.</string>
+    <plurals name="bot_routine_models_late">
+        <item quantity="one">Started %1$d minute after the scheduled occurrence.</item>
+        <item quantity="other">Started %1$d minutes after the scheduled occurrence.</item>
+    </plurals>
     <string name="bot_resume_cost_title">Resume with unconfirmed cost?</string>
     <string name="bot_resume_confirm">Resume and acknowledge</string>
     <string name="bot_resume_preflight_failed">The host could not confirm whether another charge may be needed. Try Resume again when connected.</string>
@@ -1396,8 +1422,19 @@
         <item quantity="one">%1$d file changed</item>
         <item quantity="other">%1$d files changed</item>
     </plurals>
-    <string name="run_changes_more">and %1$d more</string>
-    <string name="run_changes_lines">%1$d lines added, %2$d removed</string>
+    <plurals name="run_changes_more">
+        <item quantity="one">and %1$d more</item>
+        <item quantity="other">and %1$d more</item>
+    </plurals>
+    <plurals name="run_changes_lines_added">
+        <item quantity="one">%1$d line added</item>
+        <item quantity="other">%1$d lines added</item>
+    </plurals>
+    <plurals name="run_changes_lines_removed">
+        <item quantity="one">%1$d removed</item>
+        <item quantity="other">%1$d removed</item>
+    </plurals>
+    <string name="run_changes_lines">%1$s, %2$s</string>
     <string name="run_changes_review">Review</string>
     <string name="run_changes_commit">Commit</string>
     <!-- The running chat's status line above the composer: task, then done of total -->

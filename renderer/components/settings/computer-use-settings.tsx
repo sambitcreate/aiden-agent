@@ -4,12 +4,13 @@ import { CheckCircle2, Loader2, RefreshCw, ShieldAlert, TriangleAlert } from "lu
 import { Badge, Button, Callout, Dialog, Field, FieldSet, Switch, Text, toast } from "../ui";
 import { InfoHint } from "../ui-info-hint";
 import { computerUseApi, formFillApi } from "../../lib/ipc-settings";
-import { settingsApi } from "../../lib/ipc";
 import { reduceComputerUseRefreshState } from "../../lib/computer-use-readiness";
 import { useRequestComputerUsePermissions } from "../computer-use-access-approval";
 import { queryKeys, useSettings } from "../../lib/queries";
 import { useComputerUseStatus, useFormFillStatus } from "../../lib/queries-settings";
+import { useSettingsSave } from "../../lib/use-settings-save";
 import type { AppSettings, ComputerUseStatus, FormFillSettingsView } from "../../lib/types";
+import { SettingsSaveBanner } from "./settings-save-banner";
 
 function statusPresentation(status: ComputerUseStatus | undefined, failed: boolean) {
   if (failed) {
@@ -46,36 +47,40 @@ function statusPresentation(status: ComputerUseStatus | undefined, failed: boole
 }
 
 function AlwaysAllowField() {
-  const queryClient = useQueryClient();
   const settingsQuery = useSettings();
-  const [pending, setPending] = React.useState<boolean | null>(null);
-  const checked = pending ?? settingsQuery.data?.computerUseAlwaysAllow === true;
-  const change = async (next: boolean) => {
-    setPending(next);
-    try {
-      await settingsApi.set({ computerUseAlwaysAllow: next });
-      queryClient.setQueryData<AppSettings | undefined>(queryKeys.settings, (current) =>
-        current ? { ...current, computerUseAlwaysAllow: next } : current,
-      );
-      await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Couldn’t change Always allow.");
-    } finally {
-      setPending(null);
-    }
+  const { saving, error, canRetry, save, retry, dismiss } = useSettingsSave({
+    optimistic: false,
+  });
+  const checked = settingsQuery.data?.computerUseAlwaysAllow === true;
+  const change = (next: boolean) => {
+    void save({ computerUseAlwaysAllow: next }, "Couldn’t change Always allow Computer Use.");
   };
   return (
-    <Field
-      label="Always allow in every chat"
-      description="Skip the once-per-chat permission prompt. Aiden can then use your computer in any chat without asking."
-    >
-      <Switch
-        aria-label="Always allow Computer Use in every chat"
-        checked={checked}
-        disabled={pending !== null || settingsQuery.isLoading}
-        onCheckedChange={(next) => void change(next)}
-      />
-    </Field>
+    <>
+      {error ? (
+        <div className="px-4 pt-3">
+          <SettingsSaveBanner
+            error={error}
+            onRetry={canRetry ? retry : undefined}
+            onDismiss={dismiss}
+            retrying={saving}
+            className="mb-0"
+          />
+        </div>
+      ) : null}
+      <Field
+        label="Always allow in every chat"
+        description="Skip the once-per-chat permission prompt. Aiden can then use your computer in any chat without asking."
+      >
+        <Switch
+          aria-label="Always allow Computer Use in every chat"
+          checked={checked}
+          disabled={settingsQuery.isLoading}
+          aria-busy={saving}
+          onCheckedChange={change}
+        />
+      </Field>
+    </>
   );
 }
 

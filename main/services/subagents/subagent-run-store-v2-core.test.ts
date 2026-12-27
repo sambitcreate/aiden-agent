@@ -1031,7 +1031,7 @@ test("authority digest caches frozen authorities without colliding distinct gran
 test("compact serialization and incremental index patching stay consistent with fresh reload across mutations", async () => {
   const state = stateWith(database([], []));
   let reads = 0;
-  let clockNow = 100;
+  const clockNow = 100;
   const base = storage(state);
   const store = createSubagentRunStoreV2(async () => "/private/v2-incremental", {
     storageFactory: () => ({

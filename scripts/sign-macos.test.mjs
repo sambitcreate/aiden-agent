@@ -1,14 +1,15 @@
-/* global Buffer, URL */
-
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 import {
   COMPUTER_USE_ENTITLEMENTS,
   createAidenMacSignOptions,
+  packagedOpencodePtyPaths,
   verifyPinnedLinuxGuestDriver,
   verifyPinnedLume,
+  verifyPinnedOpencodePtyBeforeSigning,
 } from "./sign-macos.mjs";
+import { opencodePtyTargetSpec } from "./opencode-pty-pins.mjs";
 import {
   CUA_DRIVER_LINUX_ARM64_ARTIFACT_PROVENANCE,
   CUA_DRIVER_LINUX_ARM64_SHA256,
@@ -73,6 +74,10 @@ test("mac signing hook assigns minimal entitlements to privileged and standalone
   assert.equal(
     options.optionsForFile(path.join(app, "Contents", "Helpers", "aiden-worktree-remover"))
       .entitlements,
+    COMPUTER_USE_ENTITLEMENTS,
+  );
+  assert.equal(
+    options.optionsForFile(path.join(app, "Contents", "Helpers", "opencode-pty")).entitlements,
     COMPUTER_USE_ENTITLEMENTS,
   );
   assert.equal(
@@ -258,5 +263,74 @@ test("mac signing hook ignores the Linux arm64 guest driver ELF and verifies its
   await assert.rejects(
     verifyPinnedLinuxGuestDriver(app, { hash: async () => CUA_DRIVER_LINUX_ARM64_SHA256 }),
     /not a valid ELF64 aarch64 binary/,
+  );
+});
+
+test("mac signing hook verifies opencode-pty size, SHA-256, and provenance manifest before signing", async (t) => {
+  const { copyFile, mkdtemp, mkdir, realpath, rm, symlink, truncate, writeFile } =
+    await import("node:fs/promises");
+  const os = await import("node:os");
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "aiden-sign-opencode-pty-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const app = path.join(root, "Aiden Agent.app");
+  const paths = packagedOpencodePtyPaths(app);
+  const spec = opencodePtyTargetSpec("darwin", "arm64");
+  assert.ok(spec);
+
+  await mkdir(path.dirname(paths.binary), { recursive: true });
+  await mkdir(path.dirname(paths.provenance), { recursive: true });
+  await copyFile(
+    new URL("../resources/terminal/opencode-pty-artifact.json", import.meta.url),
+    paths.provenance,
+  );
+
+  // Wrong size is rejected.
+  await writeFile(paths.binary, "short");
+  await assert.rejects(
+    verifyPinnedOpencodePtyBeforeSigning(app, {
+      arch: "arm64",
+      hash: async () => spec.binarySha256,
+    }),
+    /opencode-pty size/u,
+  );
+
+  // Exact size + matching pinned SHA-256 + valid provenance passes.
+  await truncate(paths.binary, spec.binaryBytes);
+  await verifyPinnedOpencodePtyBeforeSigning(app, {
+    arch: "arm64",
+    hash: async () => spec.binarySha256,
+  });
+
+  // Tampered binary hash is rejected.
+  await assert.rejects(
+    verifyPinnedOpencodePtyBeforeSigning(app, {
+      arch: "arm64",
+      hash: async () => "0".repeat(64),
+    }),
+    /Packaging changed the pinned opencode-pty binary/u,
+  );
+
+  // Tampered provenance manifest is rejected.
+  await writeFile(paths.provenance, JSON.stringify({ schema: 1, name: "wrong" }), "utf8");
+  await assert.rejects(
+    verifyPinnedOpencodePtyBeforeSigning(app, {
+      arch: "arm64",
+      hash: async () => spec.binarySha256,
+    }),
+    /does not match the pinned release/u,
+  );
+
+  // Symlinked helper is rejected.
+  await rm(paths.binary);
+  const target = path.join(root, "real-helper");
+  await writeFile(target, "stand-in");
+  await truncate(target, spec.binaryBytes);
+  await symlink(target, paths.binary);
+  await assert.rejects(
+    verifyPinnedOpencodePtyBeforeSigning(app, {
+      arch: "arm64",
+      hash: async () => spec.binarySha256,
+    }),
+    /not a regular, non-symlinked file/u,
   );
 });

@@ -1,4 +1,3 @@
-/* global process */
 import { execFile } from "node:child_process";
 import { mkdir, rename } from "node:fs/promises";
 import path from "node:path";

@@ -291,6 +291,76 @@ export function Tooltip({
   );
 }
 
+type CollapsibleProps = {
+  className?: string;
+  children: React.ReactNode;
+} & (
+  | {
+      open?: undefined;
+      defaultOpen?: boolean;
+      onOpenChange?: (open: boolean) => void;
+    }
+  | {
+      open: boolean;
+      onOpenChange: (open: boolean) => void;
+      defaultOpen?: undefined;
+    }
+);
+
+/**
+ * A controlled or uncontrolled disclosure root. Compose it with
+ * `CollapsibleTrigger` and `CollapsibleContent` when the trigger lives inside
+ * another section; `Disclosure` wraps the common chevron-and-title case.
+ * Passing `open` requires `onOpenChange` so the trigger can never silently freeze.
+ */
+export function Collapsible({
+  open: controlledOpen,
+  defaultOpen = false,
+  onOpenChange,
+  className,
+  children,
+}: CollapsibleProps) {
+  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen);
+  const open = controlledOpen ?? uncontrolledOpen;
+  const handleOpenChange = (next: boolean) => {
+    if (controlledOpen === undefined) setUncontrolledOpen(next);
+    onOpenChange?.(next);
+  };
+  return (
+    <CollapsiblePrimitive.Root open={open} onOpenChange={handleOpenChange} className={className}>
+      {children}
+    </CollapsiblePrimitive.Root>
+  );
+}
+
+export function CollapsibleTrigger({
+  children,
+  asChild,
+  className,
+}: {
+  children: React.ReactNode;
+  asChild?: boolean;
+  className?: string;
+}) {
+  return (
+    <CollapsiblePrimitive.Trigger asChild={asChild} className={className}>
+      {children}
+    </CollapsiblePrimitive.Trigger>
+  );
+}
+
+export function CollapsibleContent({
+  className,
+  children,
+}: {
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <CollapsiblePrimitive.Content className={className}>{children}</CollapsiblePrimitive.Content>
+  );
+}
+
 export function Disclosure({
   title,
   defaultOpen = false,
@@ -306,27 +376,27 @@ export function Disclosure({
 }) {
   const [open, setOpen] = React.useState(defaultOpen);
   return (
-    <CollapsiblePrimitive.Root
+    <Collapsible
       open={open}
       onOpenChange={setOpen}
       className={cn("flex min-w-0 flex-col gap-1", className)}
     >
-      <CollapsiblePrimitive.Trigger asChild>
+      <CollapsibleTrigger asChild>
         <Button variant="transparent" size="small" className="self-start">
           <ChevronRight
             aria-hidden="true"
             className={cn(
-              "size-3.5 transition-transform duration-(--motion-duration) ease-standard",
+              "size-3.5 transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none",
               open && "rotate-90",
             )}
           />
           {title}
         </Button>
-      </CollapsiblePrimitive.Trigger>
-      <CollapsiblePrimitive.Content className={cn("min-w-0 pl-1", contentClassName)}>
+      </CollapsibleTrigger>
+      <CollapsibleContent className={cn("min-w-0 pl-1", contentClassName)}>
         {children}
-      </CollapsiblePrimitive.Content>
-    </CollapsiblePrimitive.Root>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 

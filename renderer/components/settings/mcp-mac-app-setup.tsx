@@ -6,7 +6,19 @@
 
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Badge, Button, Callout, Dialog, Field, FieldSet, Input, Switch, Text, toast } from "../ui";
+import {
+  Badge,
+  Button,
+  Callout,
+  Dialog,
+  Field,
+  FieldSet,
+  Input,
+  SettingsDisclosure,
+  Switch,
+  Text,
+  toast,
+} from "../ui";
 import { mcpApi } from "../../lib/ipc-settings";
 import { errorMessage } from "../../lib/ipc-error";
 import { queryKeys } from "../../lib/queries";
@@ -287,8 +299,7 @@ export function MacAppSetupDialog({
           description={`${app.chooseAccess} What those services return, such as messages or events, goes to the AI model you chat with.`}
         />
 
-        <details className="relative after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden">
-          <summary className="px-4 py-3 text-small-strong text-primary">Connection details</summary>
+        <SettingsDisclosure variant="inset" title="Connection details">
           <Field label="Name">
             <Input
               value={name}
@@ -304,7 +315,7 @@ export function MacAppSetupDialog({
               {command || `Found once ${preset.name} is installed`}
             </code>
           </Field>
-        </details>
+        </SettingsDisclosure>
 
         <Field
           label="Test"

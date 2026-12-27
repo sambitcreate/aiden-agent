@@ -1,4 +1,3 @@
-/* global process */
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, readFile, realpath, writeFile } from "node:fs/promises";

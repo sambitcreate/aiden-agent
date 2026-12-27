@@ -6,10 +6,14 @@ import {
 } from "./subagent-mcp-credential-resolve.js";
 import { mcpFieldSecretDestination, resolveMcpFieldSecrets } from "../mcp-field-secrets-core.js";
 import type { McpServer } from "../types.js";
+import { redactModelText, replaceSecretGroup } from "../../shared/redaction.js";
 import {
   createSubagentMcpCredentialBoundary,
   createSubagentMcpOAuthTokenObserver,
   createSubagentMcpOAuthTokenRedactor,
+  extractMcpEnvSecrets,
+  extractMcpServerSecrets,
+  extractOAuthTokenSecrets,
   MAX_SUBAGENT_MCP_OBSERVED_OAUTH_TOKEN_SETS,
   subagentMcpEndpointCredentials,
 } from "./subagent-mcp-credential-core.js";
@@ -370,4 +374,107 @@ test("a pre-registered OAuth client secret echoed by a server never reaches a ch
     sources("rotated-client-secret"),
   );
   assert.notEqual(rotated.revision, boundary.revision);
+});
+
+test("extractMcpServerSecrets extracts secret env vars, headers, URL credentials, and OAuth tokens while excluding OS profile vars", () => {
+  const envSecrets = extractMcpEnvSecrets({
+    HOME: "/Users/alice",
+    PATH: "/usr/bin:/bin",
+    USER: "alice",
+    SHELL: "/bin/zsh",
+    LOG_LEVEL: "debug",
+    LINEAR_API_KEY: "opaque-linear-key-1234",
+    CUSTOM_AUTH_TOKEN: "opaque-auth-token-5678",
+  });
+  assert.deepEqual(envSecrets, ["opaque-linear-key-1234", "opaque-auth-token-5678"]);
+
+  const serverSecrets = extractMcpServerSecrets({
+    env: {
+      HOME: "/Users/alice",
+      SERVICE_SECRET: "opaque-env-secret-9999",
+    },
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      Authorization: "Bearer opaque-bearer-secret-1111",
+      "X-Custom-Key": "opaque-header-secret-2222",
+    },
+    url: "https://svc:urlpass@mcp.example.com/v1?api_key=urlkey3333&version=2",
+  });
+  assert.ok(serverSecrets.includes("opaque-env-secret-9999"));
+  assert.ok(serverSecrets.includes("Bearer opaque-bearer-secret-1111"));
+  assert.ok(serverSecrets.includes("opaque-bearer-secret-1111"));
+  assert.ok(serverSecrets.includes("opaque-header-secret-2222"));
+  assert.ok(serverSecrets.includes("urlpass"));
+  assert.ok(serverSecrets.includes("urlkey3333"));
+  assert.equal(serverSecrets.includes("/Users/alice"), false);
+  assert.equal(serverSecrets.includes("application/json"), false);
+  assert.equal(serverSecrets.includes("2"), false);
+
+  assert.deepEqual(
+    extractOAuthTokenSecrets({
+      access_token: "oauth-access-4444",
+      refresh_token: "oauth-refresh-5555",
+      token_type: "Bearer",
+      scope: "read",
+    }),
+    ["oauth-access-4444", "oauth-refresh-5555"],
+  );
+});
+
+test("only secret-intent MCP config values register so ordinary prose stays intact", (t) => {
+  const group = "test:mcp-secret-intent-registry";
+  t.after(() => replaceSecretGroup(group, []));
+  const server = {
+    env: {
+      AUTH_MODE: "production",
+      SESSION_TIMEOUT: "36000000",
+      ALLOWED_PATHS: "/Users/alice/private-path",
+      GLOB_PATTERN: "**/*.ts",
+      LINEAR_API_KEY: "linear-opaque-key-1234",
+    },
+    headers: {
+      "X-Api-Version": "2024-01",
+      "anthropic-version": "2023-06-01",
+      "X-Client-Mode": "automatically",
+      Authorization: "Bearer opaque-bearer-secret-5678",
+      "X-Api-Key": "opaque-header-key-9012",
+    },
+    url: "https://mcp.example.test/mcp?tenant=prod&api_key=opaque-url-key-3456&format=json",
+    args: [
+      "--token=opaque-arg-token-7890",
+      "--api-key",
+      "opaque-arg-key-2345",
+      "--mode",
+      "production",
+      "SERVICE_SECRET=opaque-env-arg-secret-4321",
+      "--env=INNER_TOKEN=opaque-nested-arg-secret-1122",
+    ],
+    oauthClientSecret: "opaque-oauth-client-secret-6789",
+  };
+  replaceSecretGroup(group, extractMcpServerSecrets(server));
+
+  const prose =
+    "production works automatically in oauth mode with 2024-01 2023-06-01 36000000 /Users/alice/private-path /usr/bin prod";
+  assert.equal(redactModelText(prose), prose);
+
+  for (const secret of [
+    "linear-opaque-key-1234",
+    "opaque-bearer-secret-5678",
+    "opaque-header-key-9012",
+    "opaque-url-key-3456",
+    "opaque-arg-token-7890",
+    "opaque-arg-key-2345",
+    "opaque-env-arg-secret-4321",
+    "opaque-nested-arg-secret-1122",
+    "opaque-oauth-client-secret-6789",
+  ]) {
+    const redacted = redactModelText(`echo ${secret}`);
+    assert.equal(redacted.includes(secret), false, secret);
+    assert.ok(redacted.includes("[REDACTED]"));
+  }
+  for (const secret of ["linear-opaque-key-1234", "opaque-arg-token-7890"]) {
+    const base64 = Buffer.from(secret, "utf8").toString("base64");
+    assert.equal(redactModelText(`b64 ${base64}`).includes(base64), false);
+  }
 });

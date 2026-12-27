@@ -413,12 +413,15 @@ export async function loadOrCreateAidenRemoteTlsIdentity(
   );
   if (!hasServer) await createServerKey(paths, opensslPath);
 
-  let [caKey, caCertificate, serverKey, existingServerCertificate] = await Promise.all([
-    fs.readFile(paths.caKey, "utf8"),
-    fs.readFile(paths.caCertificate, "utf8"),
-    fs.readFile(paths.serverKey, "utf8"),
-    hasServer ? fs.readFile(paths.serverCertificate, "utf8") : Promise.resolve(null),
-  ]);
+  const [initialCaKey, initialCaCertificate, serverKey, existingServerCertificate] =
+    await Promise.all([
+      fs.readFile(paths.caKey, "utf8"),
+      fs.readFile(paths.caCertificate, "utf8"),
+      fs.readFile(paths.serverKey, "utf8"),
+      hasServer ? fs.readFile(paths.serverCertificate, "utf8") : Promise.resolve(null),
+    ]);
+  let caKey = initialCaKey;
+  let caCertificate = initialCaCertificate;
   const ca = new X509Certificate(caCertificate);
   if (!ca.ca || keySpkiDigest(caKey) !== spkiDigest(caCertificate)) {
     throw new Error("Aiden Remote certificate authority identity is invalid.");

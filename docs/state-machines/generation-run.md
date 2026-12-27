@@ -4,25 +4,26 @@ Inventory: `backend:M005`, `backend:M177`, and the terminal boundary of rank 8. 
 
 ## Axes
 
-| Axis            | Values                                     | Where it lives                                                                                                                           |
-| --------------- | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Phase           | initializing, running, settled             | Which map holds the entry. `active.set` happens before `initializing.delete`, with no await between. Settled means neither map holds it. |
-| Stop            | not requested, requested with first origin | `cancelRequested` and `cancellationOrigin` on the entry. A later origin never replaces the first.                                        |
-| Renderer        | attached, detached                         | `rendererDetached`. Detaching does not cancel work.                                                                                      |
-| Terminal report | failed, empty, finished                    | `decideGenerationTerminal`, from the runtime outcome and whether anything visible exists.                                                |
-| Save outcome    | saved, not saved                           | `persisted.error`. A finished reply that did not save reports `chat:error`, never `chat:done`.                                           |
+| Axis            | Values                                     | Where it lives                                                                                                                                          |
+| --------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Phase           | initializing, running, settled             | Which map holds the entry. `active.set` happens before `initializing.delete`, with no await between. Settled means neither map holds it.                |
+| Stop            | not requested, requested with first origin | `cancelRequested` and `cancellationOrigin` on the entry. A later origin never replaces the first.                                                       |
+| Renderer        | attached, detached                         | `rendererDetached`. Detaching does not cancel work.                                                                                                     |
+| Terminal report | failed, empty, finished                    | `decideGenerationTerminal`, from the runtime outcome and whether anything visible exists.                                                               |
+| Save outcome    | saved, not saved                           | `persisted.error`. A finished reply that did not save reports `chat:error` (with `cancelled` and `cancellationOrigin` when stopped), never `chat:done`. |
 
 ## Ending a run
 
-| Path                                            | Who ends it                                       | Terminal event                                         |
-| ----------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------ |
-| Registration throws inside `handoff`            | `start`, after the lease is released              | `start` rejects                                        |
-| Preparation throws, Stop requested              | Catch around `prepareGeneration`                  | `chat:done` with `cancelled`, `start` resolves `false` |
-| Preparation throws, no Stop                     | The same catch                                    | `start` rejects                                        |
-| Agent setup throws                              | Catch around setup, with or without Stop as above | As above                                               |
-| Stop arrives just after promotion               | `abandonPromotedRun`                              | `chat:done` with `cancelled`, `start` resolves `false` |
-| Anything else thrown before the completion task | `runAdmittedGeneration` through `escape.settle`   | `start` rejects                                        |
-| Runtime returns or throws                       | The completion task's `finally`                   | `chat:done` or `chat:error`                            |
+| Path                                            | Who ends it                                       | Terminal event                                                                           |
+| ----------------------------------------------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Registration throws inside `handoff`            | `start`, after the lease is released              | `start` rejects                                                                          |
+| Preparation throws, Stop requested              | Catch around `prepareGeneration`                  | `chat:done` with `cancelled` (and `emptyOutput` when opted in), `start` resolves `false` |
+| Preparation throws, no Stop                     | The same catch                                    | `start` rejects                                                                          |
+| Agent setup throws                              | Catch around setup, with or without Stop as above | As above                                                                                 |
+| Stop arrives just after promotion               | `finishCancelledPromotedRun`                      | `chat:done` with `cancelled` (and `emptyOutput` when opted in), `start` resolves `false` |
+| Post-promotion setup throws, Stop requested     | Catch around post-promotion setup                 | Same as promoted Stop (`finishCancelledPromotedRun`)                                     |
+| Anything else thrown before the completion task | `runAdmittedGeneration` through `escape.settle`   | `start` rejects                                                                          |
+| Runtime returns or throws                       | The completion task's `finally`                   | `chat:done` or `chat:error`                                                              |
 
 `settleGeneration` is the only exit. It runs once per entry, so paths may overlap safely. It runs every step even if one throws, and rethrows the first failure afterwards. It removes only its own entry from the map, so a replacement under the same stream ID stays. The order is: skill reservation, Bot authority, approved artifacts, map entry, owner listener, approvals, questionnaires, settled broadcast. The broadcast is last so `chats:settled` never reaches a client while the chat still looks busy.
 
@@ -37,11 +38,23 @@ The owed turn's owner is headless (`id: 0`), like a phone's. Its `send` keeps th
 ## Commit points
 
 - **Ownership:** registration inside `chatTurnAdmission.handoff`.
-- **Durable reply:** `persistAssistant` returning without `error`, then `finalizePiTurnPersistence`.
-- **Visible terminal:** `chat:done` or `chat:error`, always after the save attempt.
+- **Durable reply:** `persistAssistant` (`subagentSupervisor.flush({ skipTranscripts: true })` and `chatStore.appendMessage`) returning without `error`, then `finalizePiTurnPersistence` (which writes any updated `aiden.on-demand-declared.v1` inside the turn envelope and calls `turnLease.commit`).
+- **Visible terminal:** `chat:done` or `chat:error` carrying a constant-size `ChatTurnSettlement` delta (`message`, `meta`, `summaryRevision`, `previousSummaryRevision`, `messageCount`), always emitted after the durable commit attempt.
+- **Post-terminal durability ack:** turn-scoped `piRuntimeEffectStore.acknowledgeChatEffectsDurable(chatId, streamId)` starts right after terminal IPC emission and is awaited before `settleRun` releases ownership, so a following or owed turn neither installs a false recovery boundary nor has its own effects pre-acknowledged.
+- **Deferred post-turn side effects:** staged image cleanup (`displayImageArtifactStore.remove`), staged HTML commit (`generativeUiArtifactStore.commit`), design-canvas artifact placement (`placeCanvasArtifacts`), and the bounded 250 ms helper-transcript save wait (`subagentSupervisor.flushTranscriptsOnly`) run after terminal emission in the per-chat FIFO `PostTurnSettlementQueue` (`main/services/post-turn-settlement-queue.ts`, up to 5 retries with exponential backoff and a 5 s default `drainChat` bound). Chat deletion (`cancelChat`/`remove`), workspace transfers (`moveEmptyToWorkspace`/`attachToWorkspace`), and staged-artifact recovery reads (`readChatForRenderer`) drain the chat's queue via `drainPostTurnSettlement`; app shutdown flushes it best-effort in a separate `TEARDOWN_ORDER.BACKGROUND_WORK` step (`SHUTDOWN_BUDGET_MS.postTurnSettlement`) without folding its outcome into `llmClient.shutdown()`'s `parentSettled` check.
 - **Physical release:** `settleGeneration`. Stop alone releases nothing.
 
 A terminal event is not proof of a durable save. `chat:error` says so when the save failed.
+
+## Early-stop prompt take-back
+
+`chat:cancel` with origin `"user_stop"` accepts an optional `{ takeBackOnEmpty: true }` flag (validated by `parseChatCancelOptions` in `main/services/chat-cancel.ts`). Main omits persisting the empty cancelled assistant turn and includes `cancelled: true`, `cancellationOrigin: "user_stop"`, and `emptyOutput: true` on `chat:done` only when `shouldSkipEmptyCancelledReply` (`main/services/generation-settlement.ts`) holds across initialization, promoted setup, and runtime completion:
+
+- No visible output began (`hasVisibleAssistantOutput`: trimmed assistant text, non-thinking timeline steps, subagents, provider failure, attachments, HTML artifacts, native visuals, and app panels are all absent; thinking-only timeline steps and streamed reasoning do not count as visible output).
+- The caller opted in with `takeBackOnEmpty: true` on `"user_stop"`, the owner is an active non-remote, non-headless renderer document (`owner.kind !== "remote"`, `owner.id !== 0`, `!owner.isDestroyed()`), and the renderer has not detached (`!rendererDetached`).
+- No mid-flight run input was committed during the run (`!midFlightInputCommitted`), and neither `undeliveredGuidance` nor owed committed inputs are pending.
+
+Every other cancellation (Quick Chat, detached Stop, run controls, Bot pause, goal rounds, scheduled tasks, remote Stop, non-empty composer, committed mid-flight steer, or a renderer that detached before settlement) leaves `takeBackOnEmpty` unset or ineligible and still persists the cancelled assistant turn.
 
 ## Stale events
 

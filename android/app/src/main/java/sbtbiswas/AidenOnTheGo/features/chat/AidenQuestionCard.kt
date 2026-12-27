@@ -38,12 +38,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.SolidColor
@@ -75,7 +77,7 @@ fun AidenQuestionCard(
     onSubmit: (AidenQuestionRespondRequest) -> Unit
 ) {
     val palette = AidenTheme.palette
-    var activeIndex by remember(prompt.id) { mutableStateOf(0) }
+    var activeIndex by remember(prompt.id) { mutableIntStateOf(0) }
     val customAnswerDescription = stringResource(R.string.chat_question_custom_answer_cd)
     val typeSomethingDescription = stringResource(R.string.chat_question_type_something_cd)
     // Options the agent recommends start selected.
@@ -99,8 +101,9 @@ fun AidenQuestionCard(
         colors = CardDefaults.cardColors(containerColor = palette.raised),
         shape = MaterialTheme.shapes.extraLarge
     ) {
+        val maxCardHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } * 0.55f
         Column(modifier = Modifier
-            .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.55f).dp)
+            .heightIn(max = maxCardHeight)
             .verticalScroll(rememberScrollState())
             .padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

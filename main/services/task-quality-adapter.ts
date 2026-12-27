@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { AgentMessage, AgentOptions, AgentTool } from "@earendil-works/pi-agent-core";
-import { createModels, type Model } from "@earendil-works/pi-ai";
+import { createModels, type Api, type Model } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { PiAgentRuntimeHarness } from "./pi-agent-runtime-harness.js";
@@ -217,7 +217,7 @@ export interface TaskQualityExperimentIdentity {
 }
 export async function taskQualityExperimentIdentity(
   prepared: PreparedTaskQualityCase,
-  model: Model<any>,
+  model: Model<Api>,
 ): Promise<TaskQualityExperimentIdentity> {
   const sources: Record<string, string> = {};
   const todoContribution = createTodoExtensionRuntime(
@@ -291,7 +291,7 @@ function planIdentityValid(state: TodoState, seed: TodoState): boolean {
 export async function runTaskQualityCase(
   prepared: PreparedTaskQualityCase,
   options: {
-    model: Model<any>;
+    model: Model<Api>;
     streamFn: AgentOptions["streamFn"];
   },
 ): Promise<{

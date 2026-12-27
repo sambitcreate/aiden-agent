@@ -1,5 +1,6 @@
 import { isProtectedCredentialPath } from "../model-file-policy.js";
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { DataStore } from "../data-store.js";
@@ -502,6 +503,24 @@ function notFound(): never {
   throw new Error("That artifact no longer exists in this workspace.");
 }
 
+function sameSourcePayloads(
+  left: Record<string, WorkspaceArtifactSourceResultV1>,
+  right: Record<string, WorkspaceArtifactSourceResultV1>,
+): boolean {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    const a = left[key];
+    const b = right[key];
+    if (!a || !b) return false;
+    const { at: _aAt, ...aRest } = a;
+    const { at: _bAt, ...bRest } = b;
+    if (!isDeepStrictEqual(aRest, bRest)) return false;
+  }
+  return true;
+}
+
 export class WorkspaceArtifactStore {
   private readonly artifactStores = new Map<string, DataStore<WorkspaceArtifactsDocument>>();
   private readonly snapshotStores = new Map<
@@ -509,6 +528,10 @@ export class WorkspaceArtifactStore {
     DataStore<WorkspaceArtifactSnapshotsDocument>
   >();
   private readonly historyStores = new Map<string, DataStore<WorkspaceArtifactHistoryDocument>>();
+  private readonly ephemeralSnapshotTimestamps = new Map<
+    string,
+    { revision: number; refreshedAt: number; sourceAt: Record<string, number> }
+  >();
   private readonly root: () => string;
   private readonly now: () => number;
   private readonly newId: () => string;
@@ -549,7 +572,8 @@ export class WorkspaceArtifactStore {
     const id = requireWorkspaceId(workspaceId);
     let store = this.snapshotStores.get(id);
     if (!store) {
-      // Snapshots are a regenerable cache: a bad file is replaced, not rescued.
+      // Snapshots are a regenerable cache: a bad file is replaced, not rescued,
+      // and periodic refreshes do not need fsync barriers.
       store = new DataStore<WorkspaceArtifactSnapshotsDocument>(
         `${id}.snapshots.json`,
         emptySnapshots(),
@@ -559,6 +583,7 @@ export class WorkspaceArtifactStore {
           fileMode: 0o600,
           compact: true,
           preserveCorruptFile: false,
+          fsync: false,
           normalize: normalizeWorkspaceArtifactSnapshotsDocument,
         },
       );
@@ -798,8 +823,30 @@ export class WorkspaceArtifactStore {
           return structuredClone(draft.snapshots);
         })
       : loaded.snapshots;
+    for (const id of denied.keys()) {
+      this.ephemeralSnapshotTimestamps.delete(`${workspaceId}\0${id}`);
+    }
     return artifacts.map((artifact) => {
-      const snapshot = snapshots[artifact.id];
+      const baseSnapshot = snapshots[artifact.id];
+      const cached = this.ephemeralSnapshotTimestamps.get(`${workspaceId}\0${artifact.id}`);
+      let snapshot = baseSnapshot;
+      if (
+        baseSnapshot &&
+        cached &&
+        baseSnapshot.filePolicyVersion === 1 &&
+        baseSnapshot.revision === cached.revision
+      ) {
+        const sources: Record<string, WorkspaceArtifactSourceResultV1> = {};
+        for (const [name, entry] of Object.entries(baseSnapshot.sources)) {
+          const at = !entry.policyDenied ? cached.sourceAt[name] : undefined;
+          sources[name] = at !== undefined ? { ...entry, at } : entry;
+        }
+        snapshot = {
+          ...baseSnapshot,
+          refreshedAt: cached.refreshedAt,
+          sources,
+        };
+      }
       const digest = workspaceArtifactDigest(artifact.sources, artifact.actions);
       return snapshot ? { artifact, snapshot, digest } : { artifact, digest };
     });
@@ -1075,6 +1122,7 @@ export class WorkspaceArtifactStore {
     await this.snapshots(workspaceId).update((draft) => {
       delete draft.snapshots[id];
     });
+    this.ephemeralSnapshotTimestamps.delete(`${workspaceId}\0${id}`);
     // History is a convenience: failing to forget it never fails the delete,
     // and a later history write prunes ids that are no longer pages.
     try {
@@ -1097,7 +1145,8 @@ export class WorkspaceArtifactStore {
     results: Record<string, WorkspaceArtifactSourceResultV1>,
   ): Promise<WorkspaceArtifactSnapshotV1> {
     const id = requireArtifactId(artifact.id);
-    return this.snapshots(workspaceId).update((draft) => {
+    let skippedDiskWrite = false;
+    const saved = await this.snapshots(workspaceId).update((draft) => {
       const previous = draft.snapshots[id];
       const sources: Record<string, WorkspaceArtifactSourceResultV1> = {};
       for (const source of artifact.sources) {
@@ -1126,9 +1175,36 @@ export class WorkspaceArtifactStore {
         refreshedAt: this.now(),
         sources,
       };
+      // Skip rewriting the whole snapshots cache when an auto-refresh returns
+      // identical source payloads for the same artifact revision.
+      if (
+        previous &&
+        previous.filePolicyVersion === 1 &&
+        previous.revision === artifact.revision &&
+        sameSourcePayloads(previous.sources, sources)
+      ) {
+        skippedDiskWrite = true;
+        return snapshot;
+      }
+      skippedDiskWrite = false;
       draft.snapshots[id] = snapshot;
       return snapshot;
     });
+    const cacheKey = `${workspaceId}\0${id}`;
+    if (skippedDiskWrite) {
+      const sourceAt: Record<string, number> = {};
+      for (const [name, entry] of Object.entries(saved.sources)) {
+        if (!entry.policyDenied) sourceAt[name] = entry.at;
+      }
+      this.ephemeralSnapshotTimestamps.set(cacheKey, {
+        revision: saved.revision,
+        refreshedAt: saved.refreshedAt,
+        sourceAt,
+      });
+    } else {
+      this.ephemeralSnapshotTimestamps.delete(cacheKey);
+    }
+    return saved;
   }
 
   /** Forgets every artifact of a workspace that no longer exists. */
@@ -1137,6 +1213,9 @@ export class WorkspaceArtifactStore {
     const root = this.root();
     this.artifactStores.delete(id);
     this.snapshotStores.delete(id);
+    for (const key of this.ephemeralSnapshotTimestamps.keys()) {
+      if (key.startsWith(`${id}\0`)) this.ephemeralSnapshotTimestamps.delete(key);
+    }
     const history = this.historyStores.get(id);
     this.historyStores.delete(id);
     // Waits out a history write already queued; queued ones see the store

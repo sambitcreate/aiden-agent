@@ -8,11 +8,18 @@ import {
 } from "@earendil-works/pi-mcp/oauth";
 import { mcpOAuthDisplayText } from "./mcp-oauth-session.js";
 import {
+  MCP_OAUTH_LOCALHOST_REDIRECT_URI,
   MCP_OAUTH_LOOPBACK_PORT,
   MCP_OAUTH_REDIRECT_URI,
+  mcpOAuthLoopbackRedirectUri,
 } from "../../renderer/shared/mcp-oauth-config.js";
 
-export { MCP_OAUTH_LOOPBACK_PORT, MCP_OAUTH_REDIRECT_URI };
+export {
+  MCP_OAUTH_LOCALHOST_REDIRECT_URI,
+  MCP_OAUTH_LOOPBACK_PORT,
+  MCP_OAUTH_REDIRECT_URI,
+  mcpOAuthLoopbackRedirectUri,
+};
 
 export const DEFAULT_MCP_OAUTH_CLIENT_NAME = "Aiden Agent";
 

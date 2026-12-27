@@ -1,5 +1,3 @@
-/* global Buffer, process, Response, URL */
-
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import {

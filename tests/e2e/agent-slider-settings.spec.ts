@@ -23,10 +23,11 @@ test("a stop added in Settings → Agent Slider shows in the composer's slider a
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page
     .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: "Agent Slider", exact: true })
+    .getByRole("button", { name: "Models & Providers", exact: true })
     .click();
+  await page.getByRole("tab", { name: "Agent Slider", exact: true }).click();
   await expect(
-    page.getByRole("heading", { level: 1, name: "Agent Slider", exact: true }),
+    page.getByRole("heading", { level: 1, name: "Models & Providers", exact: true }),
   ).toBeVisible();
   // Onboarding seeded Fast / Balanced / Smart around the connected model.
   await expect(page.getByRole("textbox", { name: /^Name of stop/u })).toHaveCount(3);

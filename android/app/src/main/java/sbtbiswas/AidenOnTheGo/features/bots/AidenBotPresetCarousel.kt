@@ -32,10 +32,10 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 fun AidenMeetYourFirstBot(
     presets: List<AidenBotPreset>,
     startingPresetId: String?,
-    notice: String? = null,
     onStartChat: (AidenBotPreset) -> Unit,
     onCreateMyOwn: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    notice: String? = null
 ) {
     val palette = AidenTheme.palette
     val pager = rememberPagerState { presets.size }

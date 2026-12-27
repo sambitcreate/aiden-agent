@@ -2,16 +2,21 @@ import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import * as React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   Badge,
   Button,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
   Command,
   CommandInput,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  Field,
   FieldRowButton,
   FieldSet,
   Input,
@@ -26,9 +31,11 @@ import {
   Switch,
   Text,
   Textarea,
+  Tooltip,
   TooltipProvider,
 } from "./ui";
 import { ListSearchField } from "./list-search-field";
+import { InfoHint } from "./ui-info-hint";
 import {
   Checkbox,
   DataTable,
@@ -39,7 +46,6 @@ import {
   Slider,
   Stat,
   Tabs,
-  Tooltip,
 } from "./ui-primitives";
 
 afterEach(() => cleanup());
@@ -183,6 +189,39 @@ test("Disclosure toggles its content and reports its state", () => {
   fireEvent.click(trigger);
   assert.equal(trigger.getAttribute("aria-expanded"), "true");
   assert.ok(screen.getByText("secret body"));
+});
+
+test("Collapsible reports toggles to its controller and follows controlled open", () => {
+  const changes: boolean[] = [];
+  const onOpenChange = (next: boolean) => changes.push(next);
+  const tree = (open: boolean) => (
+    <Collapsible open={open} onOpenChange={onOpenChange}>
+      <CollapsibleTrigger asChild>
+        <button type="button">Show more</button>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <p>More details</p>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+  const view = render(tree(false));
+  const trigger = screen.getByRole("button", { name: "Show more" });
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+  assert.equal(screen.queryByText("More details"), null);
+  fireEvent.click(trigger);
+  assert.deepEqual(changes, [true]);
+  assert.equal(
+    screen.queryByText("More details"),
+    null,
+    "stays closed until the controller updates open",
+  );
+
+  view.rerender(tree(true));
+  const openTrigger = screen.getByRole("button", { name: "Show more" });
+  assert.equal(openTrigger.getAttribute("aria-expanded"), "true");
+  assert.ok(screen.getByText("More details"));
+  fireEvent.click(openTrigger);
+  assert.deepEqual(changes, [true, false]);
 });
 
 test("DataTable renders column headers and rows as a real table", () => {
@@ -427,4 +466,162 @@ test("Badge compact size, Status error, Text scale variants, and Tooltip content
     tooltip.closest("[data-slot='tooltip-content']")?.getAttribute("data-slot"),
     "tooltip-content",
   );
+});
+
+test("Field wires label, id, and merged description via context for single controls and falls back to div for groups", () => {
+  render(
+    <div>
+      <Field label="Name" description="Shown in your connector list.">
+        <Input defaultValue="Umami Analytics" aria-describedby="extra-hint" />
+      </Field>
+      <span id="extra-hint">Extra hint</span>
+
+      <Field label="Notes" description="Optional details.">
+        <Textarea defaultValue="Hello" />
+      </Field>
+
+      <Field label="Region" description="Closest cluster.">
+        <Select defaultValue="us">
+          <SelectTrigger>
+            <SelectValue />
+          </SelectTrigger>
+        </Select>
+      </Field>
+
+      <Field label="Auto-sync" description="Sync on startup.">
+        <Switch />
+      </Field>
+
+      <Field label="Custom" description="Preserves explicit attributes.">
+        <Input id="explicit-id" aria-label="Override name" />
+      </Field>
+
+      <Field label="Range" description="Two inputs stay a group.">
+        <Input aria-label="Min" />
+        <Input aria-label="Max" />
+      </Field>
+    </div>,
+  );
+
+  const nameInput = screen.getByRole("textbox", { name: "Name" });
+  assert.equal(nameInput.tagName, "INPUT");
+  const nameLabel = document.querySelector(`label[for="${nameInput.id}"]`);
+  assert.equal(nameLabel?.textContent, "Name");
+  const nameDescribedBy = (nameInput.getAttribute("aria-describedby") ?? "").split(/\s+/u);
+  assert.equal(nameDescribedBy.includes("extra-hint"), true);
+  assert.ok(
+    nameDescribedBy.some(
+      (id) => document.getElementById(id)?.textContent === "Shown in your connector list.",
+    ),
+  );
+  assert.equal(
+    screen.getByRole("group", { name: "Name" }).getAttribute("aria-describedby"),
+    null,
+    "a single-control row describes the control, not the group too",
+  );
+
+  const notesTextarea = screen.getByRole("textbox", { name: "Notes" });
+  assert.equal(notesTextarea.tagName, "TEXTAREA");
+  assert.equal(document.querySelector(`label[for="${notesTextarea.id}"]`)?.textContent, "Notes");
+
+  const regionTrigger = screen.getByRole("combobox", { name: "Region" });
+  assert.equal(document.querySelector(`label[for="${regionTrigger.id}"]`)?.textContent, "Region");
+
+  const syncSwitch = screen.getByRole("switch", { name: "Auto-sync" });
+  assert.equal(document.querySelector(`label[for="${syncSwitch.id}"]`)?.textContent, "Auto-sync");
+
+  const customInput = screen.getByRole("textbox", { name: "Override name" });
+  assert.equal(customInput.id, "explicit-id");
+  assert.equal(customInput.hasAttribute("aria-labelledby"), false);
+  assert.equal(
+    document.querySelector('label[for="explicit-id"]'),
+    null,
+    "an explicit aria-label keeps the Field label as a group label instead of a native label",
+  );
+  assert.ok(screen.getByRole("group", { name: "Custom" }));
+
+  const rangeGroup = screen.getByRole("group", { name: "Range" });
+  assert.equal(rangeGroup.querySelector("label"), null);
+  const rangeDescribedBy = rangeGroup.getAttribute("aria-describedby") ?? "";
+  assert.equal(document.getElementById(rangeDescribedBy)?.textContent, "Two inputs stay a group.");
+  const minInput = screen.getByRole("textbox", { name: "Min" });
+  const maxInput = screen.getByRole("textbox", { name: "Max" });
+  assert.equal(minInput.id, "");
+  assert.equal(maxInput.id, "");
+  assert.equal(minInput.getAttribute("aria-describedby"), null);
+  assert.equal(maxInput.getAttribute("aria-describedby"), null);
+});
+
+test("Field keeps interactive and composite labels as groups without nested labels", () => {
+  function WrappedHint() {
+    return <InfoHint topic="custom wrapper">Wrapped help</InfoHint>;
+  }
+  render(
+    <div>
+      <Field label={<Label htmlFor="state-input">State</Label>}>
+        <Input id="state-input" defaultValue="open" />
+      </Field>
+      <Field
+        label={
+          <span className="inline-flex items-center gap-1.5">
+            Provider API key
+            <InfoHint topic="sharing a provider API key">Shared help</InfoHint>
+          </span>
+        }
+      >
+        <Input aria-label="Provider API key" />
+      </Field>
+      <Field
+        label={
+          <span className="inline-flex items-center gap-1.5">
+            Wrapped label
+            <WrappedHint />
+          </span>
+        }
+      >
+        <Input aria-label="Wrapped input" />
+      </Field>
+    </div>,
+  );
+
+  assert.equal(document.querySelectorAll("label label").length, 0);
+  assert.equal(document.querySelectorAll("label > label").length, 0);
+  const stateInput = screen.getByRole("textbox", { name: "State" });
+  assert.equal(stateInput.id, "state-input");
+  assert.equal(stateInput.closest("label"), null);
+  assert.equal(document.querySelectorAll("label").length, 1);
+  assert.ok(screen.getByRole("button", { name: "About sharing a provider API key" }));
+  assert.ok(screen.getByRole("button", { name: "About custom wrapper" }));
+  assert.ok(screen.getByRole("textbox", { name: "Provider API key" }));
+  assert.ok(screen.getByRole("textbox", { name: "Wrapped input" }));
+  for (const field of document.querySelectorAll(".settings-field")) {
+    assert.equal(field.querySelector("label label"), null);
+  }
+});
+
+test("Field static markup labels the group once without treating zero registered controls as single", () => {
+  const html = renderToStaticMarkup(
+    <Field label="Name" description="Shown in your connector list.">
+      <Input />
+    </Field>,
+  );
+  const container = document.createElement("div");
+  container.innerHTML = html;
+  const group = container.querySelector('[role="group"]')!;
+  const labelId = group.getAttribute("aria-labelledby") ?? "";
+  const descriptionId = group.getAttribute("aria-describedby") ?? "";
+  const labelElement = Array.from(container.querySelectorAll("[id]")).find(
+    (element) => element.id === labelId,
+  );
+  assert.equal(labelElement?.textContent, "Name");
+  assert.equal(labelElement?.tagName, "DIV");
+  assert.equal(
+    Array.from(container.querySelectorAll("[id]")).find((element) => element.id === descriptionId)
+      ?.textContent,
+    "Shown in your connector list.",
+  );
+  const input = container.querySelector("input")!;
+  assert.equal(input.id, "");
+  assert.equal(input.getAttribute("aria-labelledby"), labelId);
+  assert.equal(input.getAttribute("aria-describedby"), null);
 });

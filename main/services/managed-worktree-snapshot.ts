@@ -237,7 +237,9 @@ export async function persistManagedWorktreeSnapshot(
   const dir = snapshotDir(root, snapshot.id);
   const record = { ...snapshot, state: snapshot.state ?? "ready" };
   validatedManifest(record, snapshot.id);
-  await fs.mkdir(path.join(dir, "files"), { recursive: true, mode: 0o700 });
+  const filesDir = path.join(dir, "files");
+  await fs.mkdir(filesDir, { recursive: true, mode: 0o700 });
+  await syncDirectory(filesDir);
   await persistJsonFile(manifestPath(dir), record);
 }
 
@@ -251,6 +253,7 @@ export async function captureProvisionedFile(
   worktreePath: string,
   relativePath: string,
   worktreeIdentity?: ManagedWorktreeRootIdentity,
+  options?: { syncDir?: boolean },
 ): Promise<ProvisionedFileSnapshot> {
   const normalized = normalizedRelativePath(relativePath);
   if (normalized === undefined) {
@@ -295,7 +298,9 @@ export async function captureProvisionedFile(
       }
     } else {
       await fs.rename(temp, blobTarget);
-      await syncDirectory(path.dirname(blobTarget));
+      if (options?.syncDir !== false) {
+        await syncDirectory(path.dirname(blobTarget));
+      }
     }
   } finally {
     await fs.unlink(temp).catch(() => undefined);

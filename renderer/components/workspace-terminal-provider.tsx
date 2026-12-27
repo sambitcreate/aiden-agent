@@ -56,7 +56,10 @@ export function WorkspaceTerminalProvider({ children }: { children: React.ReactN
     Readonly<Record<string, string>>
   >({});
   const [activeId, setActiveId] = React.useState<string>();
-  const [layout, setLayout] = React.useState<TerminalLayout>({ direction: "single", ids: [] });
+  const [layout, setLayout] = React.useState<TerminalLayout>({
+    direction: "single",
+    ids: [],
+  });
   const sessionsRef = React.useRef<TerminalSession[]>([]);
   const workspaceRef = React.useRef(active?.id);
   const creatingRef = React.useRef<Promise<TerminalSession | undefined> | null>(null);
@@ -65,14 +68,20 @@ export function WorkspaceTerminalProvider({ children }: { children: React.ReactN
   const clearSessions = React.useCallback(() => {
     const previous = sessionsRef.current;
     sessionsRef.current = [];
+    for (const session of previous) {
+      void terminalApi.detach(session.id).catch(() => undefined);
+    }
     setSessions([]);
     setActiveId(undefined);
     setLayout({ direction: "single", ids: [] });
-    for (const session of previous) void terminalApi.close(session.id).catch(() => undefined);
+    setForegroundCommands({});
   }, []);
 
-  // A terminal belongs to its workspace. Switching folders never leaves an
-  // invisible shell running in the previous folder.
+  // A terminal belongs to its workspace. Switching folders detaches persistent
+  // daemon-backed PTYs (keeping dev servers and shells alive without consuming
+  // the renderer's active session cap) and closes in-process node-pty fallback
+  // sessions that have no list/reattach path.
+  // check-aiden-rules: allow no-unreasoned-state-sync detaches/closes PTY sessions and resets drawer when switching workspace
   React.useLayoutEffect(() => {
     if (workspaceRef.current !== active?.id) {
       workspaceRef.current = active?.id;
@@ -82,6 +91,71 @@ export function WorkspaceTerminalProvider({ children }: { children: React.ReactN
   }, [active?.id, clearSessions]);
 
   React.useEffect(() => () => clearSessions(), [clearSessions]);
+
+  const canOpen = Boolean(active?.folderPath && active.permission !== "none");
+
+  React.useEffect(() => {
+    const workspaceId = active?.id;
+    if (!workspaceId || !canOpen) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const surviving = await terminalApi.list(workspaceId);
+        if (cancelled || workspaceRef.current !== workspaceId || surviving.length === 0) return;
+        const attached: TerminalSession[] = [];
+        const attachErrors: string[] = [];
+        const detachAttached = (items: readonly TerminalSession[]) => {
+          for (const session of items) {
+            void terminalApi.detach(session.id).catch(() => undefined);
+          }
+        };
+        for (const item of surviving) {
+          if (cancelled || workspaceRef.current !== workspaceId) {
+            detachAttached(attached);
+            return;
+          }
+          try {
+            const result = await terminalApi.attach(workspaceId, item.id);
+            if (cancelled || workspaceRef.current !== workspaceId) {
+              detachAttached([...attached, result.session]);
+              return;
+            }
+            attached.push(result.session);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            // Skip sessions that exited before reattachment completed; surface
+            // all other failures (session-cap limit, daemon errors, etc.).
+            if (!/unavailable/iu.test(message)) {
+              attachErrors.push(message);
+            }
+          }
+        }
+        if (cancelled || workspaceRef.current !== workspaceId) {
+          detachAttached(attached);
+          return;
+        }
+        if (attachErrors.length > 0) {
+          toast.error(attachErrors[0]!);
+        }
+        if (attached.length === 0) return;
+        setSessions((previous) => {
+          const existingIds = new Set(previous.map((s) => s.id));
+          const merged = [...attached.filter((s) => !existingIds.has(s.id)), ...previous];
+          return merged;
+        });
+        setActiveId((previous) => previous ?? attached[0]?.id);
+        setLayout((previous) =>
+          previous.ids.length > 0 ? previous : { direction: "single", ids: [attached[0]!.id] },
+        );
+        setOpen(true);
+      } catch {
+        // Ignore listing failures during startup or workspace transitions.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [active?.id, canOpen]);
 
   React.useEffect(() => {
     const removeExited = ({ sessionId }: { sessionId: string }) => {
@@ -188,7 +262,9 @@ export function WorkspaceTerminalProvider({ children }: { children: React.ReactN
       localStorage.setItem(PLACEMENT_KEY, next);
       setOpen(true);
       window.dispatchEvent(
-        new CustomEvent(TERMINAL_PANEL_EVENT, { detail: next === "side" ? "show" : "bottom" }),
+        new CustomEvent(TERMINAL_PANEL_EVENT, {
+          detail: next === "side" ? "show" : "bottom",
+        }),
       );
       if (!sessionsRef.current.length) void newTerminal();
     },
@@ -283,6 +359,7 @@ export function useWorkspaceTerminal(): TerminalContextValue {
 
 export function TerminalSideTarget({ presented }: { presented: boolean }) {
   const { setSideTarget, setSidePresented } = useWorkspaceTerminal();
+  // check-aiden-rules: allow no-unreasoned-state-sync syncs mounted DOM side-target portal presence with WorkspaceTerminalProvider
   React.useLayoutEffect(() => {
     setSidePresented(presented);
     return () => setSidePresented(false);

@@ -22,9 +22,9 @@ const normalizeOne = (
   }
 
   if (msg.role === "bashExecution") {
-    const cmd = (msg as any).command ?? "";
-    const out = (msg as any).output ?? "";
-    const exit = (msg as any).exitCode;
+    const cmd = msg.command ?? "";
+    const out = msg.output ?? "";
+    const exit = msg.exitCode;
     return [{ kind: "bash", command: cmd, output: out, exitCode: exit, sourceIndex: msgIndex }];
   }
 

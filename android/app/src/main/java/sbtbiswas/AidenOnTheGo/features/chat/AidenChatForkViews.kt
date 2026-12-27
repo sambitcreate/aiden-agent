@@ -83,7 +83,7 @@ fun AidenForkLineageRow(
                                 role = Role.Button,
                                 onClickLabel = openLabel
                             ) {
-                                onOpenSource?.invoke(source.chatId)
+                                onOpenSource(source.chatId)
                             }
                         } else Modifier
                     )

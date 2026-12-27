@@ -1,4 +1,3 @@
-/* global process, console */
 /**
  * node --import tsx scripts/measure-acp-tool-stream.mjs [stream-diff:unchanged]
  * Measures V8 call counts through real ACP stdio without production counters.

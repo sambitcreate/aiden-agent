@@ -43,7 +43,7 @@ import {
   createUsageStore,
   createEmptyUsageDatabase,
 } from "../../../main/services/usage-store-core.js";
-import { JsonStore, readJson, atomicJson } from "./state.ts";
+import { JsonStore, readJsonAsync, atomicJsonAsync } from "./state.ts";
 import { createCliWorkspaceApplication } from "./workspace-application.ts";
 import type { createDaemonChats } from "./daemon-chats.ts";
 import type { createCliScheduler } from "./schedules.ts";
@@ -73,6 +73,13 @@ import {
   AidenRemoteInboxHintService,
   createAidenRemoteInboxHintTracker,
 } from "../../../main/services/aiden-remote-inbox-hints.js";
+import { AIDEN_PUSH_RELAY_ORIGIN } from "../../../main/services/push/push-relay-origin.js";
+import { createPushSender } from "../../../main/services/push/push-client.js";
+import {
+  eventForBotIssue,
+  eventForBotRoutineDelivery,
+} from "../../../main/services/push/push-events.js";
+import { createPushService, type PushService } from "../../../main/services/push/push-service.js";
 import { AidenRemoteChatProgressService } from "../../../main/services/aiden-remote-chat-progress.js";
 import { createChatProgressAuthorizer } from "../../../main/services/aiden-remote-chat-progress-authorize.js";
 import { ChatProgressEvents } from "../../../main/services/chat-progress-events.js";
@@ -365,6 +372,7 @@ export async function createCliRemote(
   const operations = new JsonStore<AidenIdempotencySnapshot>(
     join(agentDir, "remote-operations.json"),
     new AidenIdempotencyLedger().snapshot(),
+    { compact: true },
   );
   const idempotency = new AidenIdempotencyLedger(await operations.load());
   const persistIdempotency = (snapshot: AidenIdempotencySnapshot) => operations.save(snapshot);
@@ -373,6 +381,8 @@ export async function createCliRemote(
   // Host-wide runs and the `/host/events` feed for paired desktops, plus `/inbox/events` hints for phones.
   let hostFeed: AidenRemoteHostFeedService | undefined;
   let inboxHints: AidenRemoteInboxHintService | undefined;
+  let pushService: PushService | undefined;
+  let pushAbort: AbortController | undefined;
   let hostRuns: AidenRemoteHostRunService | undefined;
   let chatProgress: AidenRemoteChatProgressService | undefined;
   let detachHostFeed: (() => void) | undefined;
@@ -383,6 +393,11 @@ export async function createCliRemote(
     hostFeed = undefined;
     inboxHints?.close();
     inboxHints = undefined;
+    pushAbort?.abort();
+    pushAbort = undefined;
+    pushService?.dispose();
+    pushService = undefined;
+    bots.setPushDeliverySink(undefined);
     chatProgress = undefined;
   };
   const scheduleApplication = createScheduledTaskApplicationService({
@@ -396,8 +411,8 @@ export async function createCliRemote(
       }),
     getWorkspace: workspaces.configStore.getWorkspace,
     listMcpServers: scheduledMcp.listServers,
-    validateMcpSelection: (configured, selected) => {
-      selectedMcpServers(configured, selected);
+    validateMcpSelection: (configured, selected, workspaceId) => {
+      selectedMcpServers(configured, selected, { workspaceId });
     },
     listScripts: listScheduledScripts,
     nextRuns: nextScheduledRuns,
@@ -522,16 +537,67 @@ export async function createCliRemote(
         }),
       });
       hostFeed = feed;
-      let seedInboxHintBaseline: (() => void) | undefined;
+      const seedInboxHintBaselineRef: { current?: () => void } = {};
       const hints = new AidenRemoteInboxHintService({
-        onSubscribe: () => seedInboxHintBaseline?.(),
+        onSubscribe: () => seedInboxHintBaselineRef.current?.(),
       });
       inboxHints = hints;
+      pushAbort?.abort();
+      pushService?.dispose();
+      bots.setPushDeliverySink(undefined);
+      const nextPushAbort = new AbortController();
+      pushAbort = nextPushAbort;
+      const push = createPushService({
+        registry: state,
+        sender: createPushSender({
+          origin: AIDEN_PUSH_RELAY_ORIGIN,
+          fetch: globalThis.fetch,
+          env: process.env,
+          signal: nextPushAbort.signal,
+        }),
+      });
+      pushService = push;
+      bots.setPushDeliverySink((row) => {
+        if (row.quiet) return;
+        void bots.botStore
+          .get(row.botId)
+          .then((bot) => {
+            if (!bot) return;
+            if (row.class === "issue") {
+              const reminder = row.title.startsWith("Reminder:");
+              const event = eventForBotIssue({
+                id: row.id,
+                botId: row.botId,
+                botName: bot.name,
+                body: row.body,
+                asking: !row.quiet,
+                reminder,
+                ...(row.requiredCapability ? { requiredCapability: row.requiredCapability } : {}),
+                instanceId,
+              });
+              if (event) return push.notify(event);
+            } else if (row.class === "routine_result" || row.class === "digest") {
+              const event = eventForBotRoutineDelivery({
+                id: row.id,
+                botId: row.botId,
+                botName: bot.name,
+                routineName: row.title,
+                body: row.body,
+                ...(row.status ? { status: row.status } : {}),
+                quiet: row.quiet,
+                instanceId,
+              });
+              if (event) return push.notify(event);
+            }
+            return undefined;
+          })
+          .catch(() => undefined);
+      });
       const hintTracker = createAidenRemoteInboxHintTracker(hints, api.chats);
-      seedInboxHintBaseline = () => {
+      seedInboxHintBaselineRef.current = () => {
         void hintTracker.seedBaseline();
       };
-      let activeProgress: AidenRemoteChatProgressService | undefined;
+      const activeProgressRef: { current?: AidenRemoteChatProgressService } = {};
       const progressEvents = new ChatProgressEvents();
       const chatProgressService = new AidenRemoteChatProgressService({
         instanceId,
@@ -539,8 +605,7 @@ export async function createCliRemote(
         authorize: createChatProgressAuthorizer({
           acquireDeviceAuthorization: (deviceId) =>
             state.acquireDeviceAuthorization(deviceId, false),
-          device: async (deviceId) =>
-            (await state.snapshot()).devices.find((entry) => entry.id === deviceId),
+          device: async (deviceId) => (await state.getDevice(deviceId)) ?? undefined,
           chatMetadata: () => chats.chatStore.listSummaryMetadata(),
           readChat: async (chatId) =>
             (await chats.chatStore.getWithImageReferences(chatId)) ?? undefined,
@@ -599,7 +664,7 @@ export async function createCliRemote(
         // declare no subagent tool, so no turn here could run it. Without the
         // port this host never offers `agents:workflow-resume-v1`.
       });
-      activeProgress = chatProgressService;
+      activeProgressRef.current = chatProgressService;
       chatProgress = chatProgressService;
       const detachers = [
         chats.onActivityChange(() => {
@@ -621,10 +686,33 @@ export async function createCliRemote(
         chats.runs.onChange((summary, removed) => {
           feed.noteRun(summary, removed);
           void hintTracker.noteRunChanged(summary.chatId, removed);
+          let cachedFeed:
+            | Promise<{
+                summaries: { id: string; title: string }[];
+                botChatIds: ReadonlySet<string>;
+              }>
+            | undefined;
+          const loadFeed = () => (cachedFeed ??= api.chats.hostFeedChats());
+          void push
+            .noteRunChange(summary, removed, {
+              instanceId,
+              chatAllowed: async (chatId) => {
+                const feedData = await loadFeed();
+                if (feedData.botChatIds.has(chatId)) return false;
+                return feedData.summaries.some((entry) => entry.id === chatId);
+              },
+              chatTitle: async (chatId) => {
+                const feedData = await loadFeed();
+                return feedData.summaries.find((entry) => entry.id === chatId)?.title ?? "Aiden";
+              },
+              prompt: (id) => chats.runs.pendingPrompt(id),
+            })
+            .catch(() => undefined);
         }),
+        () => bots.setPushDeliverySink(undefined),
         chats.backgroundSubagents.onSnapshot((snapshot) => progressEvents.changed(snapshot.chatId)),
         chats.backgroundSubagents.onEscalationChanged((chatId) => progressEvents.changed(chatId)),
-        () => activeProgress?.close(),
+        () => activeProgressRef.current?.close(),
         // A turn started or ended (a new reply), a pause, or an approval opened or settled.
         ...(signals
           ? [
@@ -646,6 +734,7 @@ export async function createCliRemote(
         models: remoteChats.models,
         hostFeed: feed,
         inboxHints: hints,
+        push,
         hostRuns,
         chatProgress: chatProgressService,
         schedules: new AidenRemoteScheduleService({
@@ -697,12 +786,17 @@ export async function createCliRemote(
             }),
         }),
         usage: createUsageStore({
-          load: async () => readJson(join(agentDir, "usage.json"), createEmptyUsageDatabase()),
-          save: async (value) => atomicJson(join(agentDir, "usage.json"), value),
+          load: () => readJsonAsync(join(agentDir, "usage.json"), createEmptyUsageDatabase()),
+          save: (value) => atomicJsonAsync(join(agentDir, "usage.json"), value, { compact: true }),
         }),
         speech: speech.service,
         settle: () => {
           hints.disconnectAll();
+          pushAbort?.abort();
+          pushAbort = undefined;
+          pushService?.dispose();
+          pushService = undefined;
+          bots.setPushDeliverySink(undefined);
           return remoteChats.streams.settlePersistence();
         },
       };
@@ -713,6 +807,7 @@ export async function createCliRemote(
     const drain = () => {
       hostFeed?.revokeDevice(id);
       inboxHints?.revokeDevice(id);
+      pushService?.revokeDevice(id);
       hostRuns?.revokeDevice(id);
       chatProgress?.revokeDevice(id);
       botSessions?.revokeDevice(id);
@@ -746,7 +841,7 @@ export async function createCliRemote(
     defaultPort: options.mcpPort,
     services: async () => {
       const api = await loadChatApi();
-      const { instanceId } = await state.snapshot();
+      const { instanceId } = await state.hostIdentity();
       if (mcpWorkspaces?.instanceId !== instanceId) {
         const browser = new AidenRemoteWorkspaceBrowserService({
           instanceId,
@@ -788,6 +883,9 @@ export async function createCliRemote(
     async stop() {
       await mcp.stop();
       closeHostFeed();
+      bots.setPushDeliverySink(undefined);
+      pushAbort?.abort();
+      pushService?.dispose();
       chatApi?.stopInbox();
       await botSessions?.close();
       await botSignals?.close();

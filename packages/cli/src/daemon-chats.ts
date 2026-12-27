@@ -36,6 +36,8 @@ import {
   DefaultResourceLoader,
   SessionManager,
   type AgentSession,
+  type AgentSessionEvent,
+  type SessionHeader,
 } from "@earendil-works/pi-coding-agent";
 import {
   createPromptCacheTelemetry,
@@ -82,16 +84,17 @@ import {
   withReadableImages,
 } from "../../../main/services/attachment-contract.js";
 import { createCliModelRuntime } from "./providers.ts";
-import { acquireLease, JsonStore, readJson } from "./state.ts";
+import { acquireLeaseAsync, JsonStore, readJson } from "./state.ts";
 import { deleteCliBotSubagentHistory } from "./bot-subagents.ts";
 import { createCliBackgroundSubagents } from "./background-subagents.ts";
 import { DaemonGenerationRun, DaemonTurnOwner } from "./daemon-turn-lifecycle.ts";
 import { createDaemonApprovals } from "./daemon-approvals.ts";
 import {
   workspaceStore,
-  accessFor,
-  accessForWorkspace,
+  accessForAsync,
+  accessForWorkspaceAsync,
   assertCliWorkspaceFolderPresent,
+  type AccessTier,
   type CliWorkspace,
 } from "./workspaces.ts";
 import {
@@ -136,7 +139,12 @@ import {
   codingToolOptionsForAccess,
 } from "../../../main/services/coding-harness-assembly.js";
 import { cliWorkspaceCodingTools } from "./workspace-coding-tools.ts";
-import { createGenerationWatchdog } from "./generation-watchdog.ts";
+import { createGenerationWatchdog, type GenerationWatchdogOptions } from "./generation-watchdog.ts";
+import {
+  FORGET_MEMORY_TOOL_NAME,
+  REMEMBER_MEMORY_TOOL_NAME,
+  memoryProvenanceForGeneration,
+} from "../../../main/services/memory-context.js";
 
 const MAX_SPILLED_SHELL_FILES_PER_TURN = 8;
 
@@ -342,10 +350,41 @@ function createCliOnDemandToolsExtension(
   };
 }
 
+export interface DaemonChatsOptions {
+  /**
+   * Where turns keep what they write: chats, journals, workspace access, usage, artifacts and
+   * advisor attempts. `aiden serve` keeps it in the profile; `aiden run` gives each run its own.
+   * Providers, credentials and settings always come from the profile.
+   */
+  stateDir?: string;
+  /** A shorter inactivity limit for tests. */
+  watchdog?: GenerationWatchdogOptions;
+}
+
+interface DaemonTurnOptions {
+  usageSource: UsageRequestSource;
+  turnId?: string;
+  botAudienceId?: string;
+  approvalsUnavailable?: boolean;
+  /** No one can answer an approval, so the folder must grant Full access and a hook's ask is refused. */
+  unattended?: boolean;
+  /** `run_command`'s limit for this turn. The model is told it, and the inactivity limit waits for the command. */
+  commandTimeoutMs?: number;
+  /**
+   * The chat and this process end with the turn. Nobody sees a drawn visual, a summary after the
+   * final answer is never read, and a command may not outlive the process.
+   */
+  oneShot?: boolean;
+  onTurnAccepted?(): void;
+  /** The Pi session's header, then every event of it. */
+  onSessionEvent?(event: SessionHeader | AgentSessionEvent): void;
+}
+
 /** One daemon owns this store. CLI imports always copy its journals into new sessions. */
-export function createDaemonChats(agentDir: string) {
+export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOptions = {}) {
+  const stateDir = chatsOptions.stateDir ?? agentDir;
   let bots: CliBotGenerationRuntime | undefined;
-  const root = join(agentDir, "daemon-chats");
+  const root = join(stateDir, "daemon-chats");
   mkdirSync(root, { recursive: true, mode: 0o700 });
   // Picture files of deleted chats are cleaned up a couple of minutes later, and once after start.
   const chatStore = createChatStore(async () => root, undefined, {
@@ -389,7 +428,7 @@ export function createDaemonChats(agentDir: string) {
   const deletion = new ChatDeletionGate();
   // A journal deletion is a durable roll-forward checkpoint, including after a crash:
   // its chat stays closed from here until recoverChatDeletions finishes the job.
-  const tombstones = new JsonStore<string[]>(join(agentDir, "daemon-chat-deletions.json"), []);
+  const tombstones = new JsonStore<string[]>(join(stateDir, "daemon-chat-deletions.json"), []);
   const interrupted = new Map<string, () => void>();
   // Without this record any chat may be one whose deletion committed, so all of them stay closed.
   let deletionRecordFailure: Error | undefined;
@@ -408,7 +447,8 @@ export function createDaemonChats(agentDir: string) {
     admission,
     isDeleting: (id) => deletionRecordFailure !== undefined || deletion.isDeleting(id),
   });
-  const backgroundSubagents = createCliBackgroundSubagents(agentDir, {
+  // Kept with the chats. Only paired clients start these, and their server's state is its profile.
+  const backgroundSubagents = createCliBackgroundSubagents(stateDir, {
     onEscalationRaised: (view) => {
       activity.requestBackgroundAttention(
         `subagent-escalation:${view.escalationId}`,
@@ -482,12 +522,7 @@ export function createDaemonChats(agentDir: string) {
       streamId: string,
       params: ChatStartParams,
       owner: ChatGenerationOwner,
-      options: {
-        usageSource: UsageRequestSource;
-        turnId?: string;
-        botAudienceId?: string;
-        onTurnAccepted?(): void;
-      },
+      options: DaemonTurnOptions,
     ) {
       if (
         !turns.accepting ||
@@ -498,12 +533,17 @@ export function createDaemonChats(agentDir: string) {
       if (options.usageSource === "chat" && !options.botAudienceId) {
         backgroundSubagents.resumeChat(params.chatId);
       }
-      let releaseFile: () => void;
+      let releaseFile: () => Promise<void>;
       try {
-        releaseFile = acquireLease(sessionPath(params.chatId));
+        releaseFile = await acquireLeaseAsync(sessionPath(params.chatId));
       } catch (error) {
         admission.releaseMatching(params.chatId, options.turnId ?? streamId, owner.documentId);
         throw error;
+      }
+      if (!turns.accepting || owner.isDestroyed()) {
+        admission.releaseMatching(params.chatId, options.turnId ?? streamId, owner.documentId);
+        await releaseFile();
+        return false;
       }
       const entry = new DaemonGenerationRun<AgentSession>({
         streamId,
@@ -511,7 +551,11 @@ export function createDaemonChats(agentDir: string) {
         workspaceId: params.workspaceId,
       });
       // Each step runs whatever an earlier one threw: idle waiters and shutdown read `settled` as all of them.
-      const cleanUp = () => {
+      // Release the file lease before freeing turn custody so a follow-up turn never observes the old lock.
+      let cleanedUp = false;
+      const cleanUp = async () => {
+        if (cleanedUp) return;
+        cleanedUp = true;
         const failures: unknown[] = [];
         for (const step of [
           () => activity.settle(streamId),
@@ -519,17 +563,16 @@ export function createDaemonChats(agentDir: string) {
           releaseFile,
         ]) {
           try {
-            step();
+            await step();
           } catch (error) {
             failures.push(error);
           }
         }
+        turns.release(params.chatId, entry);
         entry.markReleased();
         if (failures.length) throw failures[0];
       };
-      const release = () => {
-        if (turns.release(params.chatId, entry)) cleanUp();
-      };
+      const release = () => cleanUp();
       let handedOff: boolean;
       try {
         handedOff = turns.handoff(
@@ -544,17 +587,16 @@ export function createDaemonChats(agentDir: string) {
         );
       } catch (error) {
         // Registration failed partway, so nothing will ever run or release this entry.
-        turns.release(params.chatId, entry);
         admission.releaseMatching(params.chatId, options.turnId ?? streamId, owner.documentId);
         try {
-          cleanUp();
+          await cleanUp();
         } catch {
           /* The registration failure is the one to report. */
         }
         throw error;
       }
       if (!handedOff) {
-        releaseFile();
+        await releaseFile();
         return false;
       }
       void perform(streamId, params, owner, options, entry)
@@ -569,19 +611,26 @@ export function createDaemonChats(agentDir: string) {
     streamId: string,
     params: ChatStartParams,
     owner: ChatGenerationOwner,
-    options: {
-      usageSource: UsageRequestSource;
-      turnId?: string;
-      botAudienceId?: string;
-      onTurnAccepted?(): void;
-    },
+    options: DaemonTurnOptions,
     entry: DaemonGenerationRun<AgentSession>,
   ) {
     let unsubscribe = () => {};
     let botAdmission: BotRuntimeAuthorityAdmission | undefined;
     let removeBotAbort = () => {};
     const disposeOwner = owner.onInvalidated(() => entry.requestStopQuietly());
-    const watchdog = createGenerationWatchdog(() => entry.requestStopQuietly());
+    const watchdog = createGenerationWatchdog(
+      () => entry.requestStopQuietly(),
+      chatsOptions.watchdog,
+    );
+    /** For work with a deadline of its own: an approval card, or a command under this turn's limit. */
+    const withInactivityHeld = async <T>(run: () => Promise<T>): Promise<T> => {
+      const release = watchdog.hold();
+      try {
+        return await run();
+      } finally {
+        release();
+      }
+    };
     // Every event also feeds the run journal, so a paired desktop sees the run even after its owner leaves.
     const send: typeof owner.send = (channel, payload) => {
       recorders.recordRunNotification(runs, streamId, channel, payload);
@@ -589,7 +638,9 @@ export function createDaemonChats(agentDir: string) {
     };
     const produced: AssistantMessage[] = [];
     let content = "",
-      separator = false;
+      separator = false,
+      /** The last reply ended the run, and nothing has asked for more since. */
+      answered = false;
     const timeline = new GenerationTimelineProjector(streamId, (value) =>
       send("chat:timeline", { streamId, timeline: value }),
     );
@@ -638,13 +689,14 @@ export function createDaemonChats(agentDir: string) {
             id: botAdmission.authority.managedHome.workspaceId,
             folderPath: botAdmission.authority.workingDirectory,
           }
-        : (await workspaceStore(agentDir).load()).find(
+        : (await workspaceStore(stateDir).load()).find(
             (workspace) => workspace.id === params.workspaceId,
           );
       if (!workspace) throw new Error("The workspace is unavailable.");
       // A Bot's home is Aiden's own folder; any other chat's folder may have been moved or deleted.
       if (!botAdmission) await assertCliWorkspaceFolderPresent(workspace as CliWorkspace, "turn");
-      const unattended = !botAdmission && options.usageSource === "scheduled";
+      const unattended =
+        !botAdmission && (options.unattended === true || options.usageSource === "scheduled");
       const declaredAccess = botAdmission ? "full" : (workspace as CliWorkspace).access;
       const pinnedWorkspaceRoot =
         !botAdmission && declaredAccess !== "none" && workspace.folderPath
@@ -652,12 +704,15 @@ export function createDaemonChats(agentDir: string) {
               requireCanonicalPath: true,
             })
           : undefined;
-      const initialAccess = botAdmission ? "full" : accessForWorkspace(agentDir, workspace.id);
+      const initialAccess: AccessTier = botAdmission
+        ? "full"
+        : await accessForWorkspaceAsync(stateDir, workspace.id);
+      let latestWorkspaceAccess: AccessTier = initialAccess;
       if (
         unattended &&
         (!workspace.folderPath ||
           initialAccess !== "full" ||
-          accessFor(agentDir, workspace.folderPath) !== "full")
+          (await accessForAsync(stateDir, workspace.folderPath)) !== "full")
       )
         throw new Error("Unattended generation requires explicitly granted full workspace access.");
       const hasWorkspaceAccess = Boolean(
@@ -678,18 +733,22 @@ export function createDaemonChats(agentDir: string) {
         if (messages.length)
           send("chat:status", { streamId, phase: "hook_messages", messages: [...messages] });
       };
-      const hookReport = { report: reportHookLines };
+      const hookOptions = {
+        report: reportHookLines,
+        ...(options.oneShot ? { killOnExit: true } : {}),
+      };
       const hooks = botAdmission
-        ? botSurfaceHooks(chat.botId!, cwd, undefined, hookReport)
+        ? botSurfaceHooks(chat.botId!, cwd, undefined, hookOptions)
         : createSurfaceHooks(
             { scopes: workspaceChatHookScopes(hookTarget), cwd, sessionId: chat.id },
             undefined,
-            hookReport,
+            hookOptions,
           );
       let turnHookContext: string | undefined;
       let promptCacheRequest: PromptCacheRequestObservation | undefined;
       // PreToolUse context waits for its tool's result; a hook's `continue: false` ends the turn after the tool.
       const preToolContext = new Map<string, string>();
+      const memoryHookAskNotes = new Map<string, string>();
       let hookStop: string | undefined;
       const requestHookStop = (outcome: HookOutcome | undefined) => {
         if (!outcome?.stopTurn || hookStop !== undefined) return;
@@ -701,7 +760,7 @@ export function createDaemonChats(agentDir: string) {
         reportHookLines(hookNoticeLines(outcome));
         return outcome;
       };
-      const workspacesPath = join(agentDir, "workspaces.json");
+      const workspacesPath = join(stateDir, "workspaces.json");
       let cachedWorkspacesKey: string | undefined;
       let cachedWorkspaces: CliWorkspace[] | undefined;
       const loadWorkspacesCached = (): CliWorkspace[] => {
@@ -774,6 +833,7 @@ export function createDaemonChats(agentDir: string) {
           workspace.id,
           cwd,
         );
+        latestWorkspaceAccess = currentTier;
         if (unattended && (currentTier !== "full" || cwdTier !== "full"))
           throw new Error("The unattended workspace authority was revoked.");
         if (currentTier === "none" || cwdTier === "none")
@@ -821,7 +881,7 @@ export function createDaemonChats(agentDir: string) {
                     JSON.stringify({
                       id: workspace.id,
                       folderPath: workspace.folderPath ?? null,
-                      permission: accessForWorkspace(agentDir, workspace.id),
+                      permission: latestWorkspaceAccess,
                     }),
                   )
                   .digest("hex")
@@ -911,7 +971,7 @@ export function createDaemonChats(agentDir: string) {
           },
           async recordUsage(message) {
             promptCache.observeWarm(chat.id, message);
-            await recordUsage(agentDir, "cache-warm", message);
+            await recordUsage(stateDir, "cache-warm", message);
           },
           // Forgetting a fact or turning memory off writes nothing to the chat,
           // so each refresh confirms the facts its request states.
@@ -937,10 +997,13 @@ export function createDaemonChats(agentDir: string) {
           ]);
         });
       }
+      const { commandTimeoutMs } = options;
       const codingTools =
         !botAdmission && hasWorkspaceAccess
           ? cliWorkspaceCodingTools(cwd, false, {
               ...codingToolOptionsForAccess(initialAccess),
+              commandTimeoutMs,
+              killCommandsOnExit: options.oneShot,
               spillCommandOutput,
               ...(spillCommandOutput
                 ? {
@@ -957,7 +1020,15 @@ export function createDaemonChats(agentDir: string) {
                     },
                   }
                 : {}),
-            })
+            }).map((tool) =>
+              commandTimeoutMs !== undefined && tool.name === "run_command"
+                ? {
+                    ...tool,
+                    execute: (...args: Parameters<typeof tool.execute>) =>
+                      withInactivityHeld(() => tool.execute(...args)),
+                  }
+                : tool,
+            )
           : [];
       const additionalNames: string[] = [];
       const registeredTools: AgentTool[] = [];
@@ -968,22 +1039,85 @@ export function createDaemonChats(agentDir: string) {
       // A corrupt settings file or wedged shared DB must degrade to
       // no-memory, never brick the generation (desktop parity: llm-client
       // warns and continues without memory).
+      const input = params.messages.at(-1) ?? chat.messages.at(-1);
+      if (!input) throw new Error("A user message is required.");
+      const stored =
+        "id" in input && typeof input.id === "string"
+          ? chat.messages.find((message) => message.id === input.id && message.role === "user")
+          : chat.messages.findLast(
+              (message) => message.role === "user" && message.content === input.content,
+            );
       const toldFacts = memoryFactsTold.get(chat.id) ?? new Set<string>();
       if (!botAdmission && hasWorkspaceAccess) memoryFactsTold.set(chat.id, toldFacts);
+      // An approval needs a surface that can answer it: a paired device's own
+      // stream, or a desktop renderer owner. Outside MCP app turns and other
+      // unattended surfaces get recall-only memory instead of a card nobody
+      // can answer.
+      const canApproveMemory =
+        attended &&
+        options.approvalsUnavailable !== true &&
+        (owner.kind === "remote" || owner.id !== 0);
+      const memoryProvenance =
+        canApproveMemory && stored
+          ? memoryProvenanceForGeneration(chat, options.turnId ?? streamId, true, stored.id)
+          : undefined;
+      const requestMemoryApproval: NonNullable<
+        Parameters<typeof createMemoryInlineExtension>[0]["requestApproval"]
+      > = async ({ toolCallId, toolName, summary, signal }) => {
+        const hookAskNote = memoryHookAskNotes.get(toolCallId);
+        memoryHookAskNotes.delete(toolCallId);
+        timeline.toolAwaitingApproval(toolCallId);
+        const approvalSignal = signal
+          ? AbortSignal.any([entry.abort.signal, signal])
+          : entry.abort.signal;
+        return withInactivityHeld(() =>
+          approvals.request(
+            {
+              streamId,
+              toolCallId,
+              toolName,
+              summary: hookAskNote ? `${summary}\n\n${hookAskNote}` : summary,
+            },
+            approvalSignal,
+            owner.documentId,
+            ({ approvalId, toolCallId: id, toolName: name, summary: shown }) =>
+              send("chat:approval", {
+                streamId,
+                approvalId,
+                toolCallId: id,
+                toolName: name,
+                summary: shown,
+              }),
+          ),
+        );
+      };
       const memory =
         botAdmission || !hasWorkspaceAccess
           ? undefined
           : await createMemoryInlineExtension({
-              agentDir,
+              agentDir: stateDir,
               workspaceRoot: cwd,
-              readOnly: unattended,
+              readOnly: !canApproveMemory,
+              provenance: memoryProvenance,
               toldFacts,
+              requestApproval: requestMemoryApproval,
+              revalidateAfterApproval: async ({ args, original }) => {
+                await assertAuthority();
+                if (
+                  JSON.stringify(args) !== original ||
+                  (await accessForWorkspaceAsync(stateDir, workspace.id)) === "none" ||
+                  (await accessForAsync(stateDir, cwd)) === "none"
+                )
+                  throw new Error("The tool request was denied, changed or expired.");
+              },
             }).catch((error: unknown) => {
               process.stderr.write(
                 `[daemon-chats] memory unavailable: ${error instanceof Error ? error.message : error}\n`,
               );
               return { name: "aiden-memory", factory: () => undefined };
             });
+      const memoryWriteToolNames =
+        memory && "writeToolNames" in memory ? memory.writeToolNames : new Set<string>();
       if (memory && "close" in memory && memory.close) closers.push(memory.close);
       const agentsInstructions = botAdmission
         ? undefined
@@ -991,7 +1125,7 @@ export function createDaemonChats(agentDir: string) {
             {
               globalRoot: agentDir,
               workspaceRoot: hasWorkspaceAccess ? cwd : undefined,
-              userDataDir: agentDir,
+              userDataDir: stateDir,
               chatId: chat.id,
               revalidate: assertAuthority,
               onNotices: (notices) =>
@@ -1006,13 +1140,16 @@ export function createDaemonChats(agentDir: string) {
         ? []
         : [
             createTodoInlineExtension({ deferPrompt: true }),
-            createMcpExtension(agentDir),
+            createMcpExtension(agentDir, {
+              signal: entry.abort.signal,
+              keepRetired: options.oneShot,
+            }),
             createAdvisorInlineExtension({
-              agentDir,
+              agentDir: stateDir,
               assertAuthority: assertRequestAuthority,
               deferPrompt: true,
             }),
-            createArtifactsExtension(agentDir, { visuals }),
+            ...(options.oneShot ? [] : [createArtifactsExtension(stateDir, { visuals })]),
           ];
       if (!botAdmission && hasWorkspaceAccess) {
         const web = await createWebSearchInlineExtension({ agentDir });
@@ -1146,6 +1283,26 @@ export function createDaemonChats(agentDir: string) {
                       block: true,
                       reason: `${hookBlockText(hooked)} No one is here to approve it on this turn.`,
                     };
+                  if (
+                    event.toolName === REMEMBER_MEMORY_TOOL_NAME ||
+                    event.toolName === FORGET_MEMORY_TOOL_NAME
+                  ) {
+                    // The memory extension enforces approval inside its own
+                    // write tools; the host only routes an unregistered write
+                    // tool to an immediate refusal and carries a hook's ask
+                    // reason to the card the tool raises.
+                    if (!memoryWriteToolNames.has(event.toolName))
+                      return {
+                        block: true,
+                        reason: "Memory writes require a current attended source turn.",
+                      };
+                    if (hookAsks)
+                      memoryHookAskNotes.set(
+                        event.toolCallId,
+                        hookAskText(hooked).slice(0, HOOK_ASK_SUMMARY_CHARS),
+                      );
+                    return;
+                  }
                   if ((tier === "full" || event.toolName === LOAD_TOOLS_TOOL_NAME) && !hookAsks)
                     return;
                   const original = JSON.stringify(event.input);
@@ -1159,34 +1316,36 @@ export function createDaemonChats(agentDir: string) {
                     workspaceRoot: cwd,
                     home: homedir(),
                   });
-                  const outcome = await approvals.request(
-                    {
-                      streamId,
-                      toolCallId: event.toolCallId,
-                      toolName: event.toolName,
-                      summary: hookAsks
-                        ? `${daemonApprovalSummary(event.toolName, event.input)}\n\n${hookAskText(hooked).slice(0, HOOK_ASK_SUMMARY_CHARS)}`
-                        : daemonApprovalSummary(event.toolName, event.input),
-                      ...(reading ? { reading } : {}),
-                    },
-                    entry.abort.signal,
-                    owner.documentId,
-                    ({ approvalId, toolCallId, toolName, summary, reading: shown }) =>
-                      send("chat:approval", {
+                  const outcome = await withInactivityHeld(() =>
+                    approvals.request(
+                      {
                         streamId,
-                        approvalId,
-                        toolCallId,
-                        toolName,
-                        summary,
-                        ...(shown ? { reading: shown } : {}),
-                      }),
+                        toolCallId: event.toolCallId,
+                        toolName: event.toolName,
+                        summary: hookAsks
+                          ? `${daemonApprovalSummary(event.toolName, event.input)}\n\n${hookAskText(hooked).slice(0, HOOK_ASK_SUMMARY_CHARS)}`
+                          : daemonApprovalSummary(event.toolName, event.input),
+                        ...(reading ? { reading } : {}),
+                      },
+                      entry.abort.signal,
+                      owner.documentId,
+                      ({ approvalId, toolCallId, toolName, summary, reading: shown }) =>
+                        send("chat:approval", {
+                          streamId,
+                          approvalId,
+                          toolCallId,
+                          toolName,
+                          summary,
+                          ...(shown ? { reading: shown } : {}),
+                        }),
+                    ),
                   );
                   await assertAuthority();
                   if (
                     outcome !== "allowed" ||
                     JSON.stringify(event.input) !== original ||
-                    accessForWorkspace(agentDir, workspace.id) === "none" ||
-                    accessFor(agentDir, cwd) === "none"
+                    (await accessForWorkspaceAsync(stateDir, workspace.id)) === "none" ||
+                    (await accessForAsync(stateDir, cwd)) === "none"
                   )
                     return {
                       block: true,
@@ -1203,6 +1362,7 @@ export function createDaemonChats(agentDir: string) {
                 const hookToolName = daemonHookToolName(event.toolName);
                 const preContext = preToolContext.get(event.toolCallId);
                 preToolContext.delete(event.toolCallId);
+                memoryHookAskNotes.delete(event.toolCallId);
                 const outcome = hooks.has("PostToolUse", hookToolName)
                   ? await dispatchHook(
                       "PostToolUse",
@@ -1229,6 +1389,13 @@ export function createDaemonChats(agentDir: string) {
                   : undefined;
               });
               pi.on("session_before_compact", async (event, ctx) => {
+                if (
+                  options.oneShot &&
+                  answered &&
+                  !event.willRetry &&
+                  !entry.session?.agent.hasQueuedMessages()
+                )
+                  return { cancel: true };
                 // Observe-only; a throw here must not skip the memory filter, or Pi would store its own summary.
                 try {
                   hooks.observe(
@@ -1327,8 +1494,11 @@ export function createDaemonChats(agentDir: string) {
       if (agentsInstructions) agentsInstructions.bindSession(session);
       else bindCliSessionAuthority(session, assertAuthority);
       await assertAuthority();
+      const header = manager.getHeader();
+      if (header) options.onSessionEvent?.(header);
       unsubscribe = session.subscribe((event) => {
         watchdog.activity(event);
+        options.onSessionEvent?.(event);
         if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
           timeline.thinkingEnded();
           const delta = (separator && content ? "\n" : "") + event.assistantMessageEvent.delta;
@@ -1345,6 +1515,7 @@ export function createDaemonChats(agentDir: string) {
           send("chat:reasoning-delta", { streamId, delta: event.assistantMessageEvent.delta });
         }
         if (event.type === "message_end" && event.message.role === "assistant") {
+          answered = event.message.stopReason === "stop";
           produced.push(event.message);
           separator = true;
           const miss = promptCacheRequest?.complete(event.message);
@@ -1370,14 +1541,6 @@ export function createDaemonChats(agentDir: string) {
           });
         }
       });
-      const input = params.messages.at(-1) ?? chat.messages.at(-1);
-      if (!input) throw new Error("A user message is required.");
-      const stored =
-        "id" in input && typeof input.id === "string"
-          ? chat.messages.find((message) => message.id === input.id && message.role === "user")
-          : chat.messages.findLast(
-              (message) => message.role === "user" && message.content === input.content,
-            );
       const attachments = parseAttachments(withReadableImages(input.attachments)) ?? [];
       const supportsImages = model.input.includes("image");
       const grabbedElements =
@@ -1491,6 +1654,7 @@ export function createDaemonChats(agentDir: string) {
         const next = hookStopContinuation(stop);
         if (!next) break;
         await assertAuthority();
+        answered = false;
         await session.prompt(next, { expandPromptTemplates: false });
       }
       if (entry.stopRequested) throw new Error("Generation cancelled.");
@@ -1576,7 +1740,7 @@ export function createDaemonChats(agentDir: string) {
             .catch(() => {});
       }
       await Promise.allSettled(closers.map((close) => close()));
-      await recordUsages(agentDir, options.usageSource, produced).catch(() => {});
+      await recordUsages(stateDir, options.usageSource, produced).catch(() => {});
     }
   }
   return {
@@ -1619,7 +1783,7 @@ export function createDaemonChats(agentDir: string) {
     async recoverChatDeletions() {
       if (deletionRecordFailure) throw deletionRecordFailure;
       for (const [id, reopen] of [...interrupted]) {
-        await deleteCliBotSubagentHistory(agentDir, id);
+        await deleteCliBotSubagentHistory(stateDir, id);
         await backgroundSubagents.deleteChat(id);
         await rm(sessionPath(id), { force: true });
         if (await chatStore.get(id)) await chatStore.remove(id);

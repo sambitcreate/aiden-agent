@@ -6,7 +6,7 @@ import { Field, FieldSet, RadioChoiceCard, RadioGroup, Switch, Text } from "../u
 import { InfoHint } from "../ui-info-hint";
 import { providersApi, settingsApi } from "../../lib/ipc";
 import { queryKeys, useProviders, useSettings } from "../../lib/queries";
-import { useSettingsSave } from "../../lib/use-settings-save";
+import type { SettingsSaveController } from "../../lib/use-settings-save";
 import type { AppSettings } from "../../lib/types";
 import { providerSupportsLongPromptCache } from "../../shared/prompt-cache-retention";
 import {
@@ -29,13 +29,13 @@ const ENGINES = [
   ],
 ] as const;
 
-export function AutomaticCompactionGroup() {
+export function AutomaticCompactionGroup({ saveState }: { saveState: SettingsSaveController }) {
   const settings = useSettings();
-  const { saving, save } = useSettingsSave({ guard: "ref" });
+  const { saving, save } = saveState;
   const engine = compactionEngineFrom(settings.data?.compactionEngine);
 
   const setEngine = (next: CompactionEngine) =>
-    save({ compactionEngine: next }, "Couldn't update automatic compaction.", { errorText: false });
+    save({ compactionEngine: next }, "Couldn’t change the automatic compaction engine.");
 
   return (
     <FieldSet
@@ -80,11 +80,15 @@ export function AutomaticCompactionGroup() {
   );
 }
 
-export function PromptCacheGroup() {
+export function PromptCacheGroup({
+  saveState: warming,
+  secondSaveState: hour,
+}: {
+  saveState: SettingsSaveController;
+  secondSaveState: SettingsSaveController;
+}) {
   const settings = useSettings();
   const providers = useProviders();
-  const warming = useSettingsSave({ guard: "ref" });
-  const hour = useSettingsSave({ guard: "ref" });
   const keepsHour = settings.data?.longPromptCacheRetention === true;
   const hourAvailable = (providers.data ?? []).some((provider) =>
     providerSupportsLongPromptCache(provider.id),
@@ -100,12 +104,12 @@ export function PromptCacheGroup() {
           <Switch
             aria-label="Warm prompt caches during active chats"
             checked={settings.data?.cacheWarmingEnabled === true}
-            disabled={settings.isLoading || warming.saving}
+            disabled={settings.isLoading}
+            aria-busy={warming.saving}
             onCheckedChange={(enabled) =>
               void warming.save(
                 { cacheWarmingEnabled: enabled },
-                "Couldn’t update cache warming.",
-                { errorText: false },
+                "Couldn’t change prompt cache warming.",
               )
             }
           />
@@ -133,17 +137,12 @@ export function PromptCacheGroup() {
             aria-label="Keep chat caches for an hour"
             checked={keepsHour}
             // Off with no provider to use it, it can't be turned on; once on, it can always be turned off.
-            disabled={
-              settings.isLoading ||
-              providers.isLoading ||
-              hour.saving ||
-              (!hourAvailable && !keepsHour)
-            }
+            disabled={settings.isLoading || providers.isLoading || (!hourAvailable && !keepsHour)}
+            aria-busy={hour.saving}
             onCheckedChange={(enabled) =>
               void hour.save(
                 { longPromptCacheRetention: enabled },
-                "Couldn’t update how long caches are kept.",
-                { errorText: false },
+                "Couldn’t change cache retention.",
               )
             }
           />

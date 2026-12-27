@@ -3,7 +3,6 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import {
-  AidenDurableOperationRegistry,
   AidenIdempotencyLedger,
   AidenOperationContractError,
   AidenOperationUnknownOutcomeError,
@@ -1054,142 +1053,133 @@ test("restart refuses to evict active idempotency entries when a snapshot exceed
   );
 });
 
-test("revision checks and durable operation ownership fail closed", () => {
+test("revision checks fail closed", () => {
   assert.doesNotThrow(() => assertRevision("revision-2", "revision-2"));
   assert.throws(
     () => assertRevision("revision-1", "revision-2"),
     (error) => error instanceof AidenOperationContractError && error.code === "revision_conflict",
   );
-  const operations = new AidenDurableOperationRegistry();
-  operations.start("operation-1", "device-1");
-  operations.start("operation-1", "device-1");
-  assert.throws(
-    () => operations.start("operation-1", "device-2"),
-    (error) => error instanceof AidenOperationContractError && error.code === "capability_denied",
-  );
-  operations.assertOwner("operation-1", "device-1");
-  assert.throws(
-    () => operations.assertOwner("operation-1", "device-2"),
-    (error) => error instanceof AidenOperationContractError && error.code === "capability_denied",
-  );
-  operations.assertOwner("operation-1", "device-1");
-  const restarted = new AidenDurableOperationRegistry(operations.snapshot());
-  restarted.assertOwner("operation-1", "device-1");
-  assert.throws(
-    () => restarted.assertOwner("operation-1", "device-2"),
-    (error) => error instanceof AidenOperationContractError && error.code === "capability_denied",
-  );
 });
 
-test("durable operation starts enforce the live 10,000-entry bound and owner completion frees capacity", () => {
-  const operations = new AidenDurableOperationRegistry();
-  for (let index = 0; index < MAX_DURABLE_OPERATION_ENTRIES; index += 1) {
-    operations.start(`operation-${index}`, `device-${index}`);
-  }
-  operations.start("operation-0", "device-0");
+test("a full idempotency snapshot round-trips at the 10,000-entry bound and stays capacity bounded", () => {
+  const entries = Array.from({ length: MAX_DURABLE_OPERATION_ENTRIES }, (_, index) => ({
+    scopeDigest: `scope-${index}`,
+    requestDigest: `request-${index}`,
+    operationId: `operation-${index}`,
+    state: "in_flight" as const,
+    createdAt: 1,
+    expiresAt: null,
+  }));
+  const snapshot = { version: 1 as const, lastObservedAt: 1, entries };
+  const persisted = JSON.parse(JSON.stringify(snapshot)) as typeof snapshot;
+  const ledger = new AidenIdempotencyLedger(persisted, { now: () => 1 });
+  const restored = ledger.snapshot();
+  assert.equal(restored.entries.length, MAX_DURABLE_OPERATION_ENTRIES);
+  assert.equal(restored.entries[0]?.operationId, "operation-0");
+  assert.equal(
+    restored.entries[restored.entries.length - 1]?.operationId,
+    `operation-${MAX_DURABLE_OPERATION_ENTRIES - 1}`,
+  );
+  let actionCalls = 0;
   assert.throws(
-    () => operations.start("operation-over-capacity", "device-over-capacity"),
+    () =>
+      ledger.execute(
+        {
+          deviceId: "device-extra",
+          route: "/git/push",
+          resourceId: "workspace-extra",
+          key: "key-extra-0001",
+        },
+        {},
+        async () => {
+          actionCalls += 1;
+          return "fresh";
+        },
+      ),
     (error) =>
       error instanceof AidenOperationContractError && error.code === "idempotency_capacity",
   );
-
-  assert.throws(
-    () => operations.complete("operation-0", "wrong-device"),
-    (error) => error instanceof AidenOperationContractError && error.code === "capability_denied",
-  );
-  operations.assertOwner("operation-0", "device-0");
-  operations.complete("operation-0", "device-0");
-  assert.throws(
-    () => operations.assertOwner("operation-0", "device-0"),
-    (error) => error instanceof AidenOperationContractError && error.code === "capability_denied",
-  );
-  operations.start("operation-after-completion", "device-after-completion");
-  assert.equal(operations.snapshot().length, MAX_DURABLE_OPERATION_ENTRIES);
+  assert.equal(actionCalls, 0);
 });
 
-test("a full durable operation snapshot remains JSON-round-trip restorable", () => {
-  const entries = Array.from({ length: MAX_DURABLE_OPERATION_ENTRIES }, (_, index) => ({
-    operationId: `operation-${index}`,
-    deviceId: `device-${index}`,
-  }));
-  const operations = new AidenDurableOperationRegistry(entries);
-  const persisted = JSON.parse(JSON.stringify(operations.snapshot())) as typeof entries;
-  const restarted = new AidenDurableOperationRegistry(persisted);
-  restarted.assertOwner("operation-0", "device-0");
-  restarted.assertOwner(
-    `operation-${MAX_DURABLE_OPERATION_ENTRIES - 1}`,
-    `device-${MAX_DURABLE_OPERATION_ENTRIES - 1}`,
-  );
-  assert.equal(restarted.snapshot().length, MAX_DURABLE_OPERATION_ENTRIES);
-});
-
-test("durable operation registry restores only exact bounded identities and rejects duplicate IDs", () => {
-  const accessorEntry: Record<string, unknown> = { deviceId: "device-1" };
+test("idempotency restore rejects malformed entries and duplicate identities", () => {
+  const entry = (overrides: Record<string, unknown> = {}) => ({
+    scopeDigest: "scope-1",
+    requestDigest: "request-1",
+    operationId: "operation-1",
+    state: "in_flight" as const,
+    createdAt: 1,
+    expiresAt: null,
+    ...overrides,
+  });
+  const snapshotFor = (entries: unknown) => ({
+    version: 1,
+    lastObservedAt: 1,
+    entries,
+  });
+  let accessorReads = 0;
+  const accessorEntry = entry();
   Object.defineProperty(accessorEntry, "operationId", {
     enumerable: true,
-    get: () => "operation-1",
+    get: () => {
+      accessorReads += 1;
+      return "operation-1";
+    },
   });
   const sparseEntries: unknown[] = [];
   sparseEntries.length = 1;
-  const outOfRangeNumericEntries = [
-    { operationId: "operation-1", deviceId: "device-1" },
-  ] as unknown[];
+  const outOfRangeNumericEntries: unknown[] = [entry()];
   Object.defineProperty(outOfRangeNumericEntries, "4294967295", { enumerable: true, value: true });
-  const extraEntry = { operationId: "operation-1", deviceId: "device-1", extra: true };
-  const symbolEntries = [{ operationId: "operation-1", deviceId: "device-1" }];
+  const symbolEntries = [entry()];
   Object.defineProperty(symbolEntries, Symbol("extra"), { enumerable: true, value: true });
   const malformedEntries: unknown[] = [
-    null,
-    {},
+    [null],
+    [{}],
     sparseEntries,
     outOfRangeNumericEntries,
-    [{ operationId: "", deviceId: "device-1" }],
-    [{ operationId: "operation-1", deviceId: "" }],
-    [{ operationId: "o".repeat(129), deviceId: "device-1" }],
-    [{ operationId: "operation-1", deviceId: "d".repeat(129) }],
-    [extraEntry],
-    [accessorEntry],
-    [Object.create(null)],
     symbolEntries,
+    [Object.assign(Object.create(null), entry())],
+    [accessorEntry],
+    [entry({ extra: true })],
+    [entry({ operationId: "" })],
+    [entry({ operationId: "o".repeat(129) })],
+    [entry({ scopeDigest: "" })],
+    [entry({ requestDigest: "" })],
   ];
   for (const entries of malformedEntries) {
     assert.throws(
-      () => new AidenDurableOperationRegistry(entries as never),
+      () => new AidenIdempotencyLedger(snapshotFor(entries) as never, { now: () => 1 }),
       (error) => error instanceof AidenOperationContractError && error.code === "internal_error",
     );
   }
+  assert.equal(accessorReads, 0);
 
   const duplicateEntries = [
     [
-      { operationId: "operation-1", deviceId: "device-1" },
-      { operationId: "operation-1", deviceId: "device-1" },
+      entry({ scopeDigest: "scope-1", operationId: "operation-1" }),
+      entry({ scopeDigest: "scope-2", operationId: "operation-1" }),
     ],
     [
-      { operationId: "operation-1", deviceId: "device-1" },
-      { operationId: "operation-1", deviceId: "device-2" },
+      entry({ scopeDigest: "scope-1", operationId: "operation-1" }),
+      entry({ scopeDigest: "scope-1", operationId: "operation-2" }),
     ],
   ];
   for (const entries of duplicateEntries) {
     assert.throws(
-      () => new AidenDurableOperationRegistry(entries),
-      (error) => error instanceof AidenOperationContractError && error.code === "internal_error",
+      () => new AidenIdempotencyLedger(snapshotFor(entries) as never, { now: () => 1 }),
+      (error) =>
+        error instanceof AidenOperationContractError && error.code === "idempotency_conflict",
     );
   }
 
-  const valid = new AidenDurableOperationRegistry([
-    { operationId: "operation-1", deviceId: "device-1" },
-    { operationId: "operation-2", deviceId: "device-1" },
-  ]);
-  valid.assertOwner("operation-1", "device-1");
-  valid.assertOwner("operation-2", "device-1");
-  assert.throws(
-    () => valid.start("", "device-1"),
-    (error) => error instanceof AidenOperationContractError && error.code === "internal_error",
+  const valid = new AidenIdempotencyLedger(
+    snapshotFor([
+      entry({ scopeDigest: "scope-1", operationId: "operation-1" }),
+      entry({ scopeDigest: "scope-2", operationId: "operation-2" }),
+    ]) as never,
+    { now: () => 1 },
   );
-  assert.throws(
-    () => valid.start("operation-3", ""),
-    (error) => error instanceof AidenOperationContractError && error.code === "internal_error",
-  );
+  assert.equal(valid.snapshot().entries.length, 2);
 });
 
 test("canonical revision-14 fixtures parse into explicit bounded contract views", async () => {

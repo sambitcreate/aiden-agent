@@ -3,6 +3,7 @@
 // or GitHub error prose themselves.
 
 import { normalizeGitHubHost } from "../../../renderer/shared/chat-pull-requests.js";
+import { readBoundedText } from "../../shared/bounded-body.js";
 import { isRecord } from "../../shared/guards.js";
 import type { GitHubCredential, GitHubCredentialResult } from "./github-credentials.js";
 
@@ -181,29 +182,6 @@ function abortError(): Error {
 }
 
 class ResponseTooLargeError extends Error {}
-
-async function readBounded(response: Response, maxBytes: number): Promise<string> {
-  const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new ResponseTooLargeError();
-  }
-  if (!response.body) return "";
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => undefined);
-      throw new ResponseTooLargeError();
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString("utf8");
-}
 
 function parseJson(text: string): unknown {
   if (!text.trim()) return undefined;
@@ -511,7 +489,13 @@ export class GitHubApi {
         ...(body !== undefined ? { body } : {}),
         signal,
       });
-      const text = await readBounded(response, this.maxResponseBytes);
+      const text = await readBoundedText(response, {
+        maxBytes: this.maxResponseBytes,
+        signal,
+        errors: {
+          tooLarge: () => new ResponseTooLargeError(),
+        },
+      });
       const outcome = { status: response.status, headers: response.headers, text };
       const result = classify(outcome);
       if (result.kind === "unauthorized")
@@ -549,6 +533,9 @@ export class GitHubApi {
     const etag = headers.get("etag") ?? undefined;
     if (status === 304 && request.ifNoneMatch)
       return { kind: "not-modified", ...(etag ? { etag } : {}) };
+    if (status >= 200 && status < 300 && (request.text || request.accept?.includes("diff"))) {
+      return { kind: "ok", data: text as T, status, ...(etag ? { etag } : {}) };
+    }
     const parsed = parseJson(text);
     const message = isRecord(parsed) ? boundedMessage(parsed.message) : undefined;
     const rate = this.rateLimited<T>(status, headers, message ?? text);
@@ -558,8 +545,7 @@ export class GitHubApi {
     if (status === 404)
       return { kind: "not-found", message: message ?? "GitHub could not find that resource." };
     if (status >= 200 && status < 300) {
-      const data = (request.text || request.accept?.includes("diff") ? text : parsed) as T;
-      return { kind: "ok", data, status, ...(etag ? { etag } : {}) };
+      return { kind: "ok", data: parsed as T, status, ...(etag ? { etag } : {}) };
     }
     return { kind: "failed", status, message: message ?? `GitHub answered with HTTP ${status}.` };
   }

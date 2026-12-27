@@ -18,6 +18,7 @@ import type {
   ChatMeta as SharedChatMeta,
   ChatRole,
   ChatStartParamsBase,
+  ChatTurnSettlement,
   ModelCost,
   ModelInfo,
   ModelMetadataSource,
@@ -148,6 +149,7 @@ export type GitHubPullRequestCreateResult =
 
 export type {
   ChatRole,
+  ChatTurnSettlement,
   AttachmentKind,
   Attachment,
   ModelCost,
@@ -257,6 +259,10 @@ export interface ScheduledTask extends SharedScheduledTask {
   sourceProposalId?: string;
   /** Main-owned: a one-time routine the Bot set for itself with `wake_up`, not one the person made. Set once. */
   wakeUp?: BotWakeUpMarker;
+  /** Optional bounded list of strictly read-only connector action slugs pre-approved for unattended runs of this Bot routine. */
+  approvedReadActions?: string[];
+  /** Main-owned: true when the routine's prompt was written or rewritten directly by the Bot without person review. */
+  modelAuthoredPrompt?: boolean;
   /**
    * Main-owned: when repeated failed runs last paused this chat task. Only
    * failures after it count toward the next pause. Never on a Bot routine.
@@ -304,6 +310,10 @@ export interface ScheduledTaskInput extends SharedScheduledTaskInput {
   sourceProposalId?: string;
   /** Main-owned: the Bot set this one-time routine for itself (`wake_up`). Set once, at creation. */
   wakeUp?: BotWakeUpMarker;
+  /** Optional bounded list of strictly read-only connector action slugs pre-approved for unattended runs of this Bot routine. */
+  approvedReadActions?: string[];
+  /** Main-owned: true when the routine's prompt was written or rewritten directly by the Bot without person review. */
+  modelAuthoredPrompt?: boolean;
 }
 
 export type {
@@ -379,6 +389,10 @@ export interface ChatError {
   chat?: Chat;
   undeliveredGuidance?: string[];
 }
-export const MAX_CONFIG_ID_LENGTH = 256;
-export const MAX_PROVIDER_BASE_URL_LENGTH = 4_096;
-export const MAX_PROVIDER_KEY_LENGTH = 1_048_576;
+// Keep a runtime value in the shared chunk when esbuild splits the lazy provider handlers.
+export const { MAX_CONFIG_ID_LENGTH, MAX_PROVIDER_BASE_URL_LENGTH, MAX_PROVIDER_KEY_LENGTH } =
+  Object.freeze({
+    MAX_CONFIG_ID_LENGTH: 256,
+    MAX_PROVIDER_BASE_URL_LENGTH: 4_096,
+    MAX_PROVIDER_KEY_LENGTH: 1_048_576,
+  });

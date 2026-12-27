@@ -14,5 +14,9 @@ The Google Antigravity ACP server is pinned in `main/services/antigravity/releas
 4. Update `main/services/antigravity/release.ts`, update the pinned version note in `.memory/antigravity-runtime-pin.md` (and `docs/antigravity.md` if behavior changed), and update only the recorded real-server `initialize` fixture in `main/services/antigravity/definition.test.ts` to the new version (other `"1.3.0"` strings in tests are fake-agent fixtures, not the pin).
 5. Run `npm run test:acp`.
 
+## ACP Client Handler Surface
+- `AcpConnection` advertises `terminal: false` and intentionally registers no `terminal/*` handlers: a terminal request must stay JSON-RPC `-32601` (Method not found), never the old legacy `null`/`{}` stubs, and the turn continues.
+- `fs/*` handlers are registered only when `fileSystem` is advertised and the handler exists; an unadvertised capability answers `-32601` uniformly rather than `-32603`.
+
 ## Manual Verification Gap
 - Signed-in chat flows (models list, file routing, session resume) are not covered by the recipe and require a real account on a Mac.

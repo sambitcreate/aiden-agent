@@ -13,6 +13,7 @@ import type { McpLiveStatus, McpServer } from "../../lib/types";
 import { mcpServerOffersTools } from "../../shared/mcp-exposure";
 import { McpPresetIcon } from "./mcp-preset-icons";
 import { McpModelAccess, McpToolsSection, type McpAccessPatch } from "./mcp-exposure-controls";
+import { SettingsPageHeading } from "./settings-page";
 
 export function McpConnectorDetail({
   server,
@@ -80,53 +81,54 @@ export function McpConnectorDetail({
         Connectors
       </Button>
 
-      <div className="settings-page-heading flex items-center gap-4">
-        <div
-          aria-hidden
-          className="flex size-16 shrink-0 items-center justify-center rounded-dialog bg-control text-heading1 font-semibold text-primary"
-        >
-          <McpPresetIcon presetId={server.presetId ?? ""} name={name} className="size-8" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <Text as="h1" variant="heading1" truncate className="block">
-            {name}
-          </Text>
-          <Text variant="small" color="secondary" truncate className="mt-0.5 block">
-            {description}
-          </Text>
+      <SettingsPageHeading
+        title={name}
+        titleClassName="truncate"
+        description={description}
+        descriptionClassName="truncate"
+        leading={
           <div
-            className="mt-1.5 flex flex-wrap items-center gap-2"
-            aria-label={`${name} status`}
-            aria-live="polite"
+            aria-hidden
+            className="flex size-16 shrink-0 items-center justify-center rounded-dialog bg-control text-heading1 font-semibold text-primary"
           >
-            {status ? <Badge color={status.color}>{status.label}</Badge> : null}
-            {needsFix ? (
-              <Button
-                variant="filled"
-                size="small"
-                disabled={busy || (Boolean(server.presetId) && !catalogReady)}
-                aria-label={`Fix ${name}`}
-                onClick={onManage}
-              >
-                Fix
-              </Button>
-            ) : null}
-            {live?.toolCount !== undefined ? (
-              <Text variant="small" color="tertiary">
-                {live.toolCount === 1 ? "1 tool" : `${live.toolCount} tools`}
-                {live.resources ? " · Resources" : ""}
-              </Text>
-            ) : null}
+            <McpPresetIcon presetId={server.presetId ?? ""} name={name} className="size-8" />
           </div>
+        }
+        actions={
+          <Switch
+            aria-label={`Enable ${server.name || "connector"}`}
+            checked={server.enabled}
+            disabled={busy}
+            aria-busy={busy || undefined}
+            onCheckedChange={onToggle}
+          />
+        }
+      >
+        <div
+          className="mt-1.5 flex flex-wrap items-center gap-2"
+          aria-label={`${name} status`}
+          aria-live="polite"
+        >
+          {status ? <Badge color={status.color}>{status.label}</Badge> : null}
+          {needsFix ? (
+            <Button
+              variant="filled"
+              size="small"
+              disabled={busy || (Boolean(server.presetId) && !catalogReady)}
+              aria-label={`Fix ${name}`}
+              onClick={onManage}
+            >
+              Fix
+            </Button>
+          ) : null}
+          {live?.toolCount !== undefined ? (
+            <Text variant="small" color="tertiary">
+              {live.toolCount === 1 ? "1 tool" : `${live.toolCount} tools`}
+              {live.resources ? " · Resources" : ""}
+            </Text>
+          ) : null}
         </div>
-        <Switch
-          aria-label={`Enable ${server.name || "connector"}`}
-          checked={server.enabled}
-          disabled={busy}
-          aria-busy={busy || undefined}
-          onCheckedChange={onToggle}
-        />
-      </div>
+      </SettingsPageHeading>
 
       {failure ? (
         <Callout color="red" role="alert">

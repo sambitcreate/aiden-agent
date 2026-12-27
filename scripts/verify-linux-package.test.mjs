@@ -109,7 +109,10 @@ test("Linux distribution refreshes models.dev only through the explicit release 
 
 test("Linux releases preserve the exact declared desktop version", () => {
   assert.doesNotMatch(releaseWorkflow, /GITHUB_RUN_NUMBER|npm version/u);
-  assert.match(releaseWorkflow, /node scripts\/prepare-ci-release\.mjs "\$base_tag_exists"/u);
+  assert.match(
+    releaseWorkflow,
+    /node scripts\/prepare-ci-release\.mjs "\$base_tag_exists" --check-github-release/u,
+  );
   assert.match(releaseWorkflow, /steps\.version\.outputs\.publish == 'true'/u);
 });
 

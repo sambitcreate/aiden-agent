@@ -1,4 +1,5 @@
-import { installBotTestIpc } from "../main/bots/test-dom";
+import { emitBotTestNotification, installBotTestIpc } from "../main/bots/test-dom";
+import { countRenders } from "../main/bots/test-render-probe";
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import * as React from "react";
@@ -12,6 +13,8 @@ import { BOT_SIDEBAR_PREFERENCES_KEY } from "../lib/bot-sidebar-preferences";
 import { EMPTY_BOT_BUBBLE_STATE, type BotBubble, type BotBubbleState } from "../shared/bot-bubbles";
 import type { BotLiveSnapshot, BotLiveSummary } from "../shared/bot-live";
 import { BotBubbleHeads } from "./bot-bubble-heads";
+import { BotBubbleMiniChat } from "./bot-bubble-mini-chat";
+import { useBotHeadStatus } from "./bot-head-status";
 
 afterEach(cleanup);
 beforeEach(() => localStorage.clear());
@@ -746,4 +749,85 @@ test("working bubble ring attaches offscreen observer and tracks document visibi
       Object.defineProperty(document, "visibilityState", visibilityDescriptor);
     else delete (document as { visibilityState?: unknown }).visibilityState;
   }
+});
+
+test("BotBubbleMiniChat and useBotHeadStatus do not re-render on repeated partial text updates", async () => {
+  document.documentElement.dataset.reduceMotion = "true";
+  function HeadStatusProbe({ botId }: { botId: string }) {
+    const status = useBotHeadStatus(botId, { live: true, viewing: false });
+    return <span data-testid="head-status-probe">{status.name}</span>;
+  }
+  const miniChatRenders = countRenders(BotBubbleMiniChat);
+  const headStatusRenders = countRenders(HeadStatusProbe);
+
+  installBotTestIpc({
+    "bots:get": () => botFixture({ id: "bot-1", name: "Penny" }),
+    "bots:live:summary": () => summary({ state: { kind: "running" } as BotLiveSummary["state"] }),
+    "bots:live:subscribe": () =>
+      snapshot({
+        epoch: "e1",
+        seq: 0,
+        state: { kind: "running" } as BotLiveSnapshot["state"],
+        entries: [{ id: "u1", type: "user", text: "Hi Penny", imageCount: 0, at: 1 }],
+      }),
+    "bots:live:unsubscribe": () => undefined,
+    "bots:approvals:list": () => [],
+  });
+  const queryClient = createBotTestQueryClient();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <HeadStatusProbe botId="bot-1" />
+      <BotBubbleMiniChat
+        botId="bot-1"
+        placement={{ x: 100, y: 100, width: 320, height: 420, caretSide: "right", caretY: 48 }}
+      />
+    </QueryClientProvider>,
+  );
+
+  await screen.findByText("Hi Penny");
+  // First partial transitions null -> non-empty.
+  act(() =>
+    emitBotTestNotification("bots:live:event", {
+      botId: "bot-1",
+      epoch: "e1",
+      seq: 1,
+      type: "partial",
+      text: "Hello",
+    }),
+  );
+  await screen.findByText("Hello");
+
+  const miniChatBefore = miniChatRenders();
+  const headStatusBefore = headStatusRenders();
+
+  for (const [seq, text] of [
+    [2, "Hello world"],
+    [3, "Hello world again"],
+    [4, "Hello world again!"],
+  ] as const) {
+    act(() =>
+      emitBotTestNotification("bots:live:event", {
+        botId: "bot-1",
+        epoch: "e1",
+        seq,
+        type: "partial",
+        text,
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+
+  await screen.findByText("Hello world again!");
+  assert.equal(
+    miniChatRenders(),
+    miniChatBefore,
+    "BotBubbleMiniChat must not re-render on repeated partial text updates",
+  );
+  assert.equal(
+    headStatusRenders(),
+    headStatusBefore,
+    "useBotHeadStatus consumer must not re-render on repeated partial text updates",
+  );
+  queryClient.clear();
+  delete document.documentElement.dataset.reduceMotion;
 });

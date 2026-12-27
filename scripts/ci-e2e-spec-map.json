@@ -761,7 +761,9 @@
     "worktree-folder-deleted.spec.ts": [
       "renderer/components/workspace",
       "main/services/workspace-worktree",
-      "main/services/managed-worktree"
+      "main/services/managed-worktree",
+      "main/services/approval-rules",
+      "renderer/shared/approval-rules"
     ],
     "design-live-consistency.spec.ts": [
       "renderer/shared/design-canvas/design-tokens",

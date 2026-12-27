@@ -26,8 +26,9 @@ async function openDiagnosticsSettings(page: Page) {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page
     .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: "About", exact: true })
+    .getByRole("button", { name: "Storage & About", exact: true })
     .click();
+  await page.getByRole("tab", { name: "About", exact: true }).click();
   const group = page
     .locator("section.settings-group")
     .filter({ has: page.getByRole("heading", { name: "Usage data" }) });

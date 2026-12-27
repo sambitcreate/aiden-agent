@@ -28,6 +28,7 @@ import { cliBotProtectedRoots } from "../../../main/services/bot-protected-setti
 import { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { createBotSessionService } from "../../../main/services/bot-runtime/bot-session-service.js";
+import { DEFAULT_BOT_IDLE_COMPACTION } from "../../../main/services/bot-runtime/session-compaction.js";
 import { createBotRuntimeModels } from "../../../main/services/bot-runtime/bot-models.js";
 import { createBotApprovals } from "../../../main/services/bot-runtime/bot-approvals.js";
 import { createBotMemoryService } from "../../../main/services/bot-memory/service.js";
@@ -45,12 +46,14 @@ import {
   botIngressAllowsTool,
   botIngressRefusal,
   botTurnAttended,
+  botTurnOf,
 } from "../../../main/services/bot-runtime/bot-tool-policy.js";
 import {
   composioServiceCallRequiresForeground,
   isComposioServiceToolDescriptor,
 } from "../../../main/services/composio-service-tool.js";
 import { mcpAgentToolDescriptor } from "../../../main/services/mcp-agent-tool-descriptor.js";
+import { mcpAgentToolIdentity } from "../../../main/services/mcp-tool-identity.js";
 import type { BotRuntimeAuthorityAdmission } from "../../../main/services/bot-runtime-authority.js";
 import type { createBotApplicationService } from "../../../main/services/bot-application-service.js";
 import type { createBotRuntimeAuthorityResolver } from "../../../main/services/bot-runtime-authority.js";
@@ -60,6 +63,39 @@ import { createCliModelRuntime } from "./providers.ts";
 import { resolveRuntimeFromContext } from "./pi-bridge/model-runtime.ts";
 import { cliLeaseHelperPath } from "./state.ts";
 import type { BotPauseStore } from "../../../main/services/bot-pause-store.js";
+import { BOT_ROUTINES_TOOL_NAME } from "../../../renderer/shared/bot-routine-proposals.js";
+import { botRoutineGuidance } from "../../../main/services/bot-system-prompt.js";
+import {
+  BOT_ROUTINE_NO_UPDATE_TOOL_NAME,
+  createRoutineNoUpdateTracker,
+  routineNoUpdateCandidate,
+} from "../../../main/services/bot-routine-no-update.js";
+import {
+  ROUTINE_NOTES_TOOL_NAME,
+  createBotRoutineNotesStore,
+} from "../../../main/services/bot-routine-notes.js";
+import { createBotWaitStore } from "../../../main/services/bot-waits/store.js";
+import {
+  BOT_AWAIT_EVENT_TOOL_NAME,
+  botAwaitEventCandidate,
+} from "../../../main/services/bot-waits/tool.js";
+import {
+  routineNotesCandidate,
+  routinesCandidate,
+  routineTaskIdOfCall,
+} from "../../../main/services/bot-runtime/bot-tool-candidates.js";
+import {
+  updateBotOwnerStarted,
+  updateBotReadOutside,
+} from "../../../main/services/bot-settings-changes/tool.js";
+import { wakeUpCandidate } from "../../../main/services/bot-wake-ups/wake-up-candidate.js";
+import type { BotWakeUps } from "../../../main/services/bot-wake-ups/wake-ups.js";
+import type { createBotRoutineProposalService } from "../../../main/services/bot-routine-proposals.js";
+import {
+  botRoutineTaskIdOf,
+  type BotRoutineService,
+} from "../../../main/services/scheduled-bot-routines.js";
+import { routineApprovedReadCallAllowed } from "../../../renderer/shared/bot-routine-read-scope.js";
 
 export interface CliDurableBotPorts {
   application: ReturnType<typeof createBotApplicationService>;
@@ -76,6 +112,19 @@ export interface CliDurableBotPorts {
   pauses: BotPauseStore;
   /** Absent means on, like the desktop setting. */
   messagingEnabled?(): Promise<boolean>;
+  /** Late-bound routine service wired once `setScheduler` attaches the CLI scheduler. */
+  routines?(): BotRoutineService | undefined;
+  /** Late-bound routine proposals wired alongside `routines`. */
+  proposals?(): ReturnType<typeof createBotRoutineProposalService> | undefined;
+  /** Late-bound per-Bot self wake-ups wired alongside `routines`. */
+  wakeUps?(): BotWakeUps | undefined;
+  /** Read-only action slugs the person pre-approved for one routine task. */
+  routineApprovedReadActions?(
+    botId: string,
+    taskId: string,
+  ): Promise<readonly string[] | undefined>;
+  /** Fence and remove a deleted Bot's delivery log so flushes never recreate it. */
+  forgetDeliveryLog?(botId: string): Promise<void>;
 }
 
 export interface CliDurableBotToolContext {
@@ -133,6 +182,9 @@ export async function createCliDurableBots(profileDir: string, ports: CliDurable
   const imageInputs = new Map<string, boolean>();
   const approvals = createBotApprovals({ publish: () => {} });
   const memory = createBotMemoryService({ store: createBotMemoryStore({ profileDir }) });
+  const noUpdateTracker = createRoutineNoUpdateTracker();
+  const waitStore = createBotWaitStore({ profileDir: () => profileDir });
+  const notesStore = createBotRoutineNotesStore({ profileDir: () => profileDir });
   const stateListeners = new Set<(botId: string, state: BotSessionState) => void>();
   /** Pause changes commit no entry; open phone streams hear them here. */
   const stateChanges = (listener: (botId: string, state: BotSessionState) => void) => {
@@ -244,6 +296,7 @@ export async function createCliDurableBots(profileDir: string, ports: CliDurable
   }
   const runtime = await createBotSessionService({
     profileDir,
+    idleCompaction: DEFAULT_BOT_IDLE_COMPACTION,
     leaseHelperPath: cliLeaseHelperPath(),
     models: models.modelsFor,
     pauses: ports.pauses,
@@ -320,13 +373,33 @@ export async function createCliDurableBots(profileDir: string, ports: CliDurable
         return bot;
       },
       systemSections: (bot) =>
-        admitted(bot.id, async (lease) => [
-          await ports.instructions(lease),
-          `Working directory: ${lease.authority.workingDirectory}. Use only the offered tools within their granted locations.`,
-        ]),
+        admitted(bot.id, async (lease) => {
+          const offered = new Set<string>();
+          if (
+            lease.authority.otherCapabilities.some((grant) => grant.kind === "schedules") &&
+            ports.routines?.() &&
+            ports.proposals?.()
+          ) {
+            offered.add(BOT_ROUTINES_TOOL_NAME);
+          }
+          return [
+            await ports.instructions(lease),
+            `Working directory: ${lease.authority.workingDirectory}. Use only the offered tools within their granted locations.`,
+            botRoutineGuidance(offered),
+          ];
+        }),
       imageInput: async (botId) => imageInputs.get(botId) ?? false,
-      memorySection: async (botId, offer) =>
-        renderBotMemorySection(await memory.snapshot(botId), offer),
+      memorySection: async (botId, offer) => {
+        const canSchedule =
+          Boolean(ports.routines?.() && ports.proposals?.()) &&
+          (await admitted(botId, async (lease) =>
+            lease.authority.otherCapabilities.some((grant) => grant.kind === "schedules"),
+          ).catch(() => false));
+        return renderBotMemorySection(await memory.snapshot(botId), {
+          ...offer,
+          canSchedule,
+        });
+      },
       // The person's memory edits follow their next input, leaving system cached.
       promptTail: async (botId) => withBotMemoryEdits("", memory.takeEdits(botId)),
       currentTools: async (bot) => {
@@ -336,6 +409,29 @@ export async function createCliDurableBots(profileDir: string, ports: CliDurable
           bot: async () => bot,
           roster,
           post: (input) => messages.post(input),
+        });
+        const hasSchedulesGrant = await admitted(bot.id, async (lease) =>
+          lease.authority.otherCapabilities.some((grant) => grant.kind === "schedules"),
+        ).catch(() => false);
+        const liveRoutines = ports.routines?.();
+        const liveProposals = ports.proposals?.();
+        const liveWakeUps = ports.wakeUps?.();
+        const canSchedule = Boolean(hasSchedulesGrant && liveRoutines && liveProposals);
+        const selfWakeUpsEnabled =
+          canSchedule &&
+          liveWakeUps !== undefined &&
+          (await ports.botStore.wakeUpGeneration(bot.id)) !== null;
+        const ownerStarted = async (call: BotToolCall) => {
+          const requestIds = call.runRequestIds ? await call.runRequestIds() : undefined;
+          return updateBotOwnerStarted(requestIds, requestIds);
+        };
+        const asEntry = (candidate: {
+          tool: AgentTool;
+          bind?: (call: BotToolCall) => AgentTool;
+          replay?: "safe" | "unsafe";
+        }) => ({
+          ...candidate,
+          replay: candidate.replay ?? ("unsafe" as const),
         });
         // One clock per turn: the next refresh builds new tools and drops it.
         const replyClock = new SubagentReplyClock();
@@ -351,11 +447,75 @@ export async function createCliDurableBots(profileDir: string, ports: CliDurable
             replay: "unsafe" as const,
             ...(mcpAgentToolDescriptor(tool) ? { mcp: true } : {}),
           })),
+          asEntry(
+            routineNotesCandidate(bot.id, {
+              notes: notesStore,
+              taskIdOf: routineTaskIdOfCall,
+            }),
+          ),
+          asEntry(routineNoUpdateCandidate(bot.id, noUpdateTracker)),
+          asEntry(
+            botAwaitEventCandidate(bot.id, {
+              store: waitStore,
+              ownerStarted,
+              readOutside: (call) => updateBotReadOutside(call),
+            }),
+          ),
+          ...(canSchedule
+            ? [
+                asEntry(
+                  routinesCandidate(bot.id, {
+                    list: (id) => liveRoutines!.list(id),
+                    create: (id, input) =>
+                      liveRoutines!.create({
+                        botId: id,
+                        name: input.name,
+                        prompt: input.prompt,
+                        schedule: input.schedule,
+                        enabled: true,
+                        modelAuthoredPrompt: true,
+                      }),
+                    enable: (id, routineId, patch) => liveRoutines!.enable(id, routineId, patch),
+                    update: (id, routineId, patch) =>
+                      liveRoutines!.updateDirect(id, routineId, patch),
+                    pause: (id, routineId) => liveRoutines!.pause(id, routineId),
+                    ownerStarted,
+                    readOutside: (call) => updateBotReadOutside(call),
+                    propose: async (id, input, append, entries) => {
+                      const outcome = await liveProposals!.propose(id, input, append, entries);
+                      return outcome.ok
+                        ? { ok: true, proposalId: outcome.proposal.proposalId }
+                        : outcome;
+                    },
+                    revise: async (id, proposalId, input, append, entries) => {
+                      const outcome = await liveProposals!.revise(
+                        id,
+                        proposalId,
+                        input,
+                        append,
+                        entries,
+                      );
+                      return outcome.ok
+                        ? {
+                            ok: true,
+                            proposalId: outcome.proposal.proposalId,
+                            replaced: outcome.replaced,
+                          }
+                        : outcome;
+                    },
+                    pending: (id) => liveProposals!.pending(id),
+                    recentDecisions: (id) => liveProposals!.recentDecisions(id),
+                  }),
+                ),
+              ]
+            : []),
+          ...(selfWakeUpsEnabled ? [asEntry(wakeUpCandidate(bot.id, liveWakeUps!))] : []),
           botMemoryToolEntry(bot.id, memory, {
-            canSchedule: () =>
-              admitted(bot.id, async (lease) =>
+            canSchedule: async () =>
+              Boolean(ports.routines?.() && ports.proposals?.()) &&
+              (await admitted(bot.id, async (lease) =>
                 lease.authority.otherCapabilities.some((grant) => grant.kind === "schedules"),
-              ),
+              ).catch(() => false)),
           }),
           botRecallToolEntry(),
           ...(messageBot ? [{ ...messageBot, replay: "safe" as const }] : []),
@@ -365,6 +525,34 @@ export async function createCliDurableBots(profileDir: string, ports: CliDurable
         admitted(botId, async (lease) => {
           if (name === "bot_memory" || name === "bot_recall" || name === "message_bot")
             return { allowed: true };
+          if (
+            name === ROUTINE_NOTES_TOOL_NAME ||
+            name === BOT_ROUTINE_NO_UPDATE_TOOL_NAME ||
+            name === BOT_AWAIT_EVENT_TOOL_NAME
+          ) {
+            return botIngressAllowsTool(name, call?.requestIds ?? [])
+              ? { allowed: true }
+              : { allowed: false, reason: botIngressRefusal(name, call?.requestIds ?? []) };
+          }
+          if (name === BOT_ROUTINES_TOOL_NAME) {
+            const allowed =
+              lease.authority.otherCapabilities.some((grant) => grant.kind === "schedules") &&
+              Boolean(ports.routines?.() && ports.proposals?.()) &&
+              botIngressAllowsTool(BOT_ROUTINES_TOOL_NAME, call?.requestIds ?? []);
+            return allowed
+              ? { allowed: true }
+              : { allowed: false, reason: "Schedules are off for this Bot." };
+          }
+          if (name === "wake_up") {
+            const allowed =
+              lease.authority.otherCapabilities.some((grant) => grant.kind === "schedules") &&
+              Boolean(ports.wakeUps?.()) &&
+              (await ports.botStore.wakeUpGeneration(botId)) !== null &&
+              botIngressAllowsTool("wake_up", call?.requestIds ?? []);
+            return allowed
+              ? { allowed: true }
+              : { allowed: false, reason: "Wake-ups are off for this Bot turn." };
+          }
           const tool = (
             await ports.tools(lease, { attachments: [], loadChat: async () => null })
           ).find((candidate) => candidate.name === name);
@@ -380,17 +568,77 @@ export async function createCliDurableBots(profileDir: string, ports: CliDurable
             };
           // An MCP descriptor is treated conservatively: all connection calls
           // ask the person, including providers without effect annotations.
-          return {
-            allowed: true,
-            ...(mcpAgentToolDescriptor(tool)
-              ? { approval: { summary: `Allow ${tool.label ?? name}?` } }
-              : {}),
-          };
+          // On unattended routine turns, honor person-configured read-only
+          // `approvedReadActions` (matching desktop `bot-tool-assembly.ts`), and
+          // refuse anything else rather than waiting forever for an approval.
+          const descriptor = mcpAgentToolDescriptor(tool);
+          if (descriptor) {
+            if (!botTurnAttended(call?.requestIds ?? [])) {
+              const requestIds = call?.requestIds ?? [];
+              const taskIds = requestIds.map((requestId) => botRoutineTaskIdOf(requestId));
+              const uniqueTaskIds = new Set(taskIds);
+              const singleTaskId =
+                requestIds.length > 0 && uniqueTaskIds.size === 1 && taskIds[0] !== undefined
+                  ? taskIds[0]
+                  : undefined;
+              if (
+                singleTaskId &&
+                ports.routineApprovedReadActions &&
+                (await call?.hasRoutineInputs?.()) === true &&
+                requestIds.every((id) => botTurnOf(id).routine && !botTurnOf(id).peer)
+              ) {
+                const identity = mcpAgentToolIdentity(tool);
+                const approved = await ports
+                  .routineApprovedReadActions(botId, singleTaskId)
+                  .catch(() => undefined);
+                const connection = identity
+                  ? lease.authority.connections.find(
+                      (candidate) =>
+                        candidate.sourceId === identity.serverId &&
+                        candidate.tools.some((entry) => entry.name === identity.toolName),
+                    )
+                  : undefined;
+                if (
+                  identity &&
+                  connection &&
+                  routineApprovedReadCallAllowed(approved, call?.args, {
+                    isComposioService: isComposioServiceToolDescriptor(descriptor),
+                    serverId: identity.serverId,
+                    remoteName: identity.toolName,
+                    destructive:
+                      (descriptor.annotations as { destructiveHint?: unknown } | undefined)
+                        ?.destructiveHint === true,
+                  })
+                ) {
+                  return { allowed: true };
+                }
+              }
+              return {
+                allowed: false,
+                reason:
+                  "This connection step needs the person to approve it, and nobody is watching a routine run.",
+              };
+            }
+            return {
+              allowed: true,
+              approval: { summary: `Allow ${tool.label ?? name}?` },
+            };
+          }
+          return { allowed: true };
         }),
       requestApproval: async (request) => {
+        const requestIds = request.owner?.inputs.map((input) => input.requestId) ?? [];
+        if (!botTurnAttended(requestIds)) {
+          return {
+            id: request.waitId,
+            authorizationFingerprint: request.authorizationFingerprint,
+            answer: "deny",
+            source: "expiry",
+          };
+        }
         const window = await messages.announceWaiting(
           request.botId,
-          request.owner?.inputs.map((input) => input.requestId) ?? [],
+          requestIds,
           request.summary,
           request.waitId,
         );
@@ -458,6 +706,9 @@ export async function createCliDurableBots(profileDir: string, ports: CliDurable
         memory.forgetBot(botId);
         models.forget(botId);
         imageInputs.delete(botId);
+        noUpdateTracker.clear(botId);
+        await waitStore.forgetBot(botId);
+        await ports.forgetDeliveryLog?.(botId);
       },
       async (botId) => {
         await ports.pauses.forgetBot(botId);
@@ -499,6 +750,9 @@ export async function createCliDurableBots(profileDir: string, ports: CliDurable
     messages,
     approvals,
     memory,
+    noUpdateTracker,
+    waitStore,
+    notesStore,
     stateChanges,
     presets: {
       list: () => BOT_PRESETS,

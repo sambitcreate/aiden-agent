@@ -106,8 +106,14 @@ test("local Aiden Live, Scheduled, Profile, and About surfaces stay safe to expl
 
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(page.getByText("All settings", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "About", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "About", exact: true })).toBeVisible();
+  await page
+    .getByRole("navigation", { name: "Settings" })
+    .getByRole("button", { name: "Storage & About", exact: true })
+    .click();
+  await page.getByRole("tab", { name: "About", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Storage & About", exact: true }),
+  ).toBeVisible();
   await expect(page.getByText(/^Version .+ Beta/u)).toBeVisible();
   await expect(page.getByText("Diagnostics", { exact: true })).toBeVisible();
   await expect(page.getByText(/Nothing is uploaded automatically/u)).toBeVisible();
@@ -191,15 +197,20 @@ test.describe("conversational scheduling", () => {
     await expect(recap.getByRole("listitem")).toContainText("When should the workspace brief run?");
     await expect(recap.getByRole("listitem")).toContainText("Weekdays");
     expect(scenario.error).toBeUndefined();
-    const tasks = JSON.parse(
+    const persisted = JSON.parse(
       await readFile(join(aiden.userDataDir, "schedules.json"), "utf8"),
-    ) as Array<{
-      name: string;
-      providerId?: string;
-      model?: string;
-      cron: string;
-      permission: string;
-    }>;
+    ) as {
+      version: number;
+      tasks: Array<{
+        name: string;
+        providerId?: string;
+        model?: string;
+        cron: string;
+        permission: string;
+      }>;
+    };
+    expect(persisted.version).toBe(1);
+    const tasks = persisted.tasks;
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({
       name: "Audit workspace brief",

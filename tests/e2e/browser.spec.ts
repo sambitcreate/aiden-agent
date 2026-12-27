@@ -358,7 +358,7 @@ test("browser user and automation share a sandboxed page, annotations and isolat
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page
       .getByRole("navigation", { name: "Settings" })
-      .getByRole("button", { name: "Appearance", exact: true })
+      .getByRole("button", { name: "Preferences", exact: true })
       .click();
     await page.getByRole("radio", { name: "Dark", exact: true }).click();
     await expect(page.locator("html")).toHaveClass(/dark/);

@@ -21,6 +21,7 @@ import {
   authorizeMcp,
   McpOAuthAuthorizationRequiredError,
   OAuthError,
+  OAuthRegistrationError,
   type AuthorizationServerMetadata,
   type OAuthClientInformationMixed,
   type OAuthClientMetadata,
@@ -29,7 +30,11 @@ import {
   type OAuthTokens,
 } from "@earendil-works/pi-mcp/oauth";
 import { isMcpFieldSecretMarker } from "../../renderer/shared/mcp-field-secrets.js";
-import { mcpOAuthMetadataUrlForServer } from "../../renderer/shared/mcp-oauth-config.js";
+import {
+  mcpOAuthMetadataUrlForServer,
+  mcpOAuthRedirectUriWithHost,
+  type McpOAuthLoopbackHost,
+} from "../../renderer/shared/mcp-oauth-config.js";
 import { closeAgainAfterSettled } from "./generation-bound-connection-cache.js";
 import { connectMcpClient, createMcpClient } from "./mcp-client.js";
 import { explainMcpOAuthFailure, mcpOAuthClientMetadata } from "./mcp-oauth-client-metadata.js";
@@ -38,12 +43,17 @@ import {
   mcpOAuthClientIdentity,
   type McpOAuthClientIdentity,
 } from "./mcp-oauth-identity.js";
-import { startMcpOAuthLoopback, type McpOAuthLoopback } from "./mcp-oauth-loopback.js";
+import {
+  startMcpOAuthLoopback,
+  type McpOAuthCallbackPage,
+  type McpOAuthLoopback,
+} from "./mcp-oauth-loopback.js";
 import { loadMcpOAuthMetadataOverride } from "./mcp-oauth-metadata.js";
-import type {
-  McpOAuthGeneration,
-  McpOAuthOperation,
-  McpOAuthOperationGate,
+import {
+  McpOAuthCancelledError,
+  type McpOAuthGeneration,
+  type McpOAuthOperation,
+  type McpOAuthOperationGate,
 } from "./mcp-oauth-operation.js";
 import { McpOAuthCredentialStorageError } from "./mcp-oauth-session-cache.js";
 import {
@@ -53,6 +63,7 @@ import {
   mcpOAuthDisplayText,
   mcpOAuthSignInState,
   McpOAuthAuthorizationFlow,
+  McpOAuthCallbackError,
   McpOAuthSessionTransaction,
   sessionAfterTokenInvalidation,
   sessionForMcpAuthorizationAttempt,
@@ -811,6 +822,51 @@ async function oauthErrorOf(response: Response): Promise<OAuthError> {
 /** How long the check after sign-in may take before it is reported as a connection error. */
 const VERIFY_TIMEOUT_MS = 30_000;
 
+const loopbackHostsByGate = new WeakMap<McpOAuthOperationGate, Map<string, McpOAuthLoopbackHost>>();
+
+/**
+ * The loopback host each server should try next for dynamic-client sign-ins.
+ * Starting an attempt records the alternate host so a concurrent retry (or
+ * one after an unanswered redirect) switches; receiving a callback records
+ * the host that actually reached Aiden so later sign-ins stay on it.
+ */
+function loopbackHostsFor(runtime: McpOAuthRuntime): Map<string, McpOAuthLoopbackHost> {
+  let map = loopbackHostsByGate.get(runtime.gate);
+  if (!map) {
+    map = new Map();
+    loopbackHostsByGate.set(runtime.gate, map);
+  }
+  return map;
+}
+
+function loopbackHostOf(redirectUri: string): McpOAuthLoopbackHost | undefined {
+  try {
+    const hostname = new URL(redirectUri).hostname.toLowerCase();
+    return hostname === "127.0.0.1" || hostname === "localhost" ? hostname : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function alternateLoopbackHost(host: McpOAuthLoopbackHost): McpOAuthLoopbackHost {
+  return host === "127.0.0.1" ? "localhost" : "127.0.0.1";
+}
+
+function isRedirectUriRegistrationRejection(error: unknown): boolean {
+  if (!(error instanceof OAuthRegistrationError)) return false;
+  if (error.status === 403) return false;
+  if (error.status === 400) return true;
+  try {
+    const parsed = JSON.parse(error.body) as { error?: unknown };
+    if (parsed && typeof parsed === "object" && parsed.error === "invalid_redirect_uri") {
+      return true;
+    }
+  } catch {
+    // Non-JSON body; check raw text below.
+  }
+  return error.body.includes("invalid_redirect_uri");
+}
+
 export interface McpOAuthAuthorizationResult {
   authorized: true;
   /**
@@ -881,8 +937,17 @@ export async function authorizeMcpServerWithRuntime(
       authorization,
       signal,
     });
-    const redirectUri = loopback.redirectUri;
-    const providerFor = (mode: "interactive" | "verify") =>
+    const baseRedirectUri = loopback.redirectUri;
+    const loopbackHosts = loopbackHostsFor(runtime);
+    const defaultHost = loopbackHostOf(baseRedirectUri);
+    let activeRedirectUri = baseRedirectUri;
+    if (identity.kind === "dynamic" && defaultHost) {
+      const preferredHost = loopbackHosts.get(server.id);
+      if (preferredHost) {
+        activeRedirectUri = mcpOAuthRedirectUriWithHost(baseRedirectUri, preferredHost);
+      }
+    }
+    const providerFor = (mode: "interactive" | "verify", redirectUri: string) =>
       new AidenMcpOAuthProvider({
         runtime,
         serverId: server.id,
@@ -897,53 +962,109 @@ export async function authorizeMcpServerWithRuntime(
         metadataSignal: signal,
         redirectUri,
       });
-    const provider = providerFor("interactive");
-    const oauthFetch = () =>
-      createMcpRemoteFetch({
-        serviceUrl,
-        serviceHeaders: server.headers,
-        signal,
-        authProvider: provider,
-      });
 
-    // 1. Connect without tokens: the 401 starts discovery, registration (or
-    // a metadata document) and the browser redirect.
-    const probe = createMcpClient("aiden-agent", runtime.clientVersion);
-    let redirected = false;
-    try {
-      await connectWithMcpOAuthCancellation(
-        probe,
-        probe.connect(makeMcpOAuthTransport(server, provider, signal)),
-        signals,
-      );
-    } catch (error) {
-      if (!(error instanceof McpOAuthAuthorizationRequiredError)) throw error;
-      redirected = true;
-    } finally {
-      await probe.close().catch(() => {});
-    }
-    if (!redirected) {
-      // The server let an anonymous connection in. Sign in anyway, so that
-      // "Authorized" always means stored tokens.
-      let started: string;
+    const startInteractiveAuthorization = async (redirectUri: string) => {
+      const candidateProvider = providerFor("interactive", redirectUri);
+      const candidateFetch = () =>
+        createMcpRemoteFetch({
+          serviceUrl,
+          serviceHeaders: server.headers,
+          signal,
+          authProvider: candidateProvider,
+        });
+
+      // 1. Connect without tokens: the 401 starts discovery, registration (or
+      // a metadata document) and the browser redirect.
+      const probe = createMcpClient("aiden-agent", runtime.clientVersion);
+      let redirected = false;
       try {
-        started = await raceMcpOAuthCancellation(
-          authorizeMcp(provider, { serverUrl: serviceUrl, fetch: oauthFetch(), signal }),
+        await connectWithMcpOAuthCancellation(
+          probe,
+          probe.connect(makeMcpOAuthTransport(server, candidateProvider, signal)),
           signals,
         );
       } catch (error) {
-        if (signals.some((entry) => entry?.aborted)) throw error;
-        const reason = explainMcpOAuthFailure(error).message;
-        throw new Error(
-          `${server.name || "This MCP server"} connected without signing in, and its OAuth sign-in could not start: ${reason}`,
-        );
+        if (!(error instanceof McpOAuthAuthorizationRequiredError)) throw error;
+        redirected = true;
+      } finally {
+        await probe.close().catch(() => {});
       }
-      if (started !== "REDIRECT") throw new Error("MCP authorization did not start.");
+      if (!redirected) {
+        // The server let an anonymous connection in. Sign in anyway, so that
+        // "Authorized" always means stored tokens.
+        let started: string;
+        try {
+          started = await raceMcpOAuthCancellation(
+            authorizeMcp(candidateProvider, {
+              serverUrl: serviceUrl,
+              fetch: candidateFetch(),
+              signal,
+            }),
+            signals,
+          );
+        } catch (error) {
+          if (
+            signals.some((entry) => entry?.aborted) ||
+            isRedirectUriRegistrationRejection(error)
+          ) {
+            throw error;
+          }
+          const reason = explainMcpOAuthFailure(error).message;
+          throw new Error(
+            `${server.name || "This MCP server"} connected without signing in, and its OAuth sign-in could not start: ${reason}`,
+          );
+        }
+        if (started !== "REDIRECT") throw new Error("MCP authorization did not start.");
+      }
+      return { provider: candidateProvider, oauthFetch: candidateFetch, redirectUri };
+    };
+
+    let startedFlow: Awaited<ReturnType<typeof startInteractiveAuthorization>>;
+    try {
+      startedFlow = await startInteractiveAuthorization(activeRedirectUri);
+    } catch (error) {
+      const currentHost = loopbackHostOf(activeRedirectUri);
+      if (
+        identity.kind !== "dynamic" ||
+        !currentHost ||
+        signals.some((entry) => entry?.aborted) ||
+        !isRedirectUriRegistrationRejection(error)
+      ) {
+        throw error;
+      }
+      const retryRedirectUri = mcpOAuthRedirectUriWithHost(
+        activeRedirectUri,
+        alternateLoopbackHost(currentHost),
+      );
+      runtime.log.info(
+        `Retrying OAuth client registration for "${server.name}" with ${retryRedirectUri}.`,
+      );
+      startedFlow = await startInteractiveAuthorization(retryRedirectUri);
+    }
+    const { provider, oauthFetch, redirectUri } = startedFlow;
+    const usedHost = loopbackHostOf(redirectUri);
+    if (identity.kind === "dynamic" && usedHost) {
+      // Until a callback arrives, a concurrent attempt (or the next one after
+      // an unanswered redirect) should try the other loopback host.
+      loopbackHosts.set(server.id, alternateLoopbackHost(usedHost));
     }
 
     // 2. The browser consent, then the code exchange (a new network phase,
     // still fenced by the owner signal; it reuses this sign-in's discovery).
-    const code = await raceMcpOAuthCancellation(loopback.waitForCode(), signals);
+    let code: string;
+    try {
+      code = await raceMcpOAuthCancellation(loopback.waitForCode(), signals);
+    } catch (error) {
+      if (identity.kind === "dynamic" && usedHost && error instanceof McpOAuthCallbackError) {
+        // The browser reached this host, even though the provider refused.
+        loopbackHosts.set(server.id, usedHost);
+      }
+      throw error;
+    }
+    if (identity.kind === "dynamic" && usedHost) {
+      // The redirect works on this host; keep using it for later sign-ins.
+      loopbackHosts.set(server.id, usedHost);
+    }
     // Pi retries a code exchange the token endpoint answered with
     // `invalid_client` and then fails for a missing client; keep the token
     // endpoint's own error to report instead.
@@ -987,9 +1108,13 @@ export async function authorizeMcpServerWithRuntime(
     try {
       await connectWithMcpOAuthCancellation(
         verifier,
-        connectMcpClient(verifier, makeMcpOAuthTransport(server, providerFor("verify"), signal), {
-          timeoutMs: VERIFY_TIMEOUT_MS,
-        }),
+        connectMcpClient(
+          verifier,
+          makeMcpOAuthTransport(server, providerFor("verify", redirectUri), signal),
+          {
+            timeoutMs: VERIFY_TIMEOUT_MS,
+          },
+        ),
         signals,
       );
     } catch (error) {
@@ -1011,7 +1136,13 @@ export async function authorizeMcpServerWithRuntime(
     }
     if (!transaction.read().tokens) throw new McpOAuthVerificationRejectedError();
 
-    // 4. Commit.
+    // 4. Commit. Claim the commit slot atomically and settle sibling attempts
+    // for this server so a racing sibling cannot overwrite this session.
+    if (!isCurrent() || !gate.claimCommit(operation)) {
+      throw operation.signal.aborted
+        ? cancellationError(operation.signal)
+        : new Error("MCP authorization was superseded by a config change.");
+    }
     commitAttempted = true;
     await runtime.publish(server.id, () =>
       store.set(server.id, transaction.read(), operationIsCurrent),
@@ -1046,7 +1177,11 @@ export async function authorizeMcpServerWithRuntime(
       }
     }
     const explained = explainMcpOAuthFailure(error);
-    loopback?.finish({ ok: false, message: explained.message });
+    const page: McpOAuthCallbackPage =
+      error instanceof McpOAuthCancelledError && error.completedElsewhere
+        ? { ok: "completed-elsewhere" }
+        : { ok: false, message: explained.message };
+    loopback?.finish(page);
     runtime.log.warn(
       `Authorization failed for "${server.name}": ${error instanceof Error ? error.message : String(error)}`,
     );
