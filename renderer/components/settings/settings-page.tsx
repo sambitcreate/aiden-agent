@@ -74,7 +74,6 @@ function useSubpageStackController(options?: {
 
   const [stack, setStack] = React.useState<readonly SettingsSubpageEntry[]>([]);
   const stackRef = React.useRef<readonly SettingsSubpageEntry[]>(stack);
-  stackRef.current = stack;
 
   const [mountedSubpageCount, setMountedSubpageCount] = React.useState(0);
   const activeSubpageHeadingRef = React.useRef<React.RefObject<HTMLHeadingElement | null> | null>(
@@ -90,11 +89,24 @@ function useSubpageStackController(options?: {
     setSeenOpenRequest(openRequest);
     setSeenSection(section);
     if (stack.length > 0) {
-      pendingFocusRef.current = null;
-      stackRef.current = [];
       setStack([]);
     }
   }
+
+  React.useLayoutEffect(() => {
+    stackRef.current = stack;
+  }, [stack]);
+
+  const prevResetRef = React.useRef({ openRequest, section });
+  React.useLayoutEffect(() => {
+    if (
+      prevResetRef.current.openRequest !== openRequest ||
+      prevResetRef.current.section !== section
+    ) {
+      prevResetRef.current = { openRequest, section };
+      pendingFocusRef.current = null;
+    }
+  }, [openRequest, section]);
 
   React.useEffect(() => {
     const pending = pendingFocusRef.current;
