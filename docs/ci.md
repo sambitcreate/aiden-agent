@@ -145,7 +145,7 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   artifact (`ios-sim-build-<run_id>-<run_attempt>`). Once `ios` succeeds,
   `jobs.ios-ui` fans out across 4 parallel `macos-26` shards (bounded to fit
   within the plan's 5 concurrent macOS slots) using
-  `scripts/ci-ios-ui-shards.mjs` to execute all 131 compiled UI test methods
+  `scripts/ci-ios-ui-shards.mjs` to execute all 133 compiled UI test methods
   across all 16 `XCTestCase` classes via `xcodebuild test-without-building
 -xctestrun` with `-parallel-testing-enabled NO` (`manualIosUiTests` is empty).
   Failed shards print `xcrun xcresulttool` failure summaries and upload
@@ -354,12 +354,21 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
 
 On pull requests only, unit lanes run the registry files whose import graph
 reaches a changed path. A quoted path to a source file (`new URL("./x.tsx",
-import.meta.url)`, `"main/services/x.ts"`) counts as an import, so a test that
-reads a file's source as text is still selected when that file changes.
-`path.join("renderer", "preload.ts")` segments and `readdir` of a `main/` or
-`renderer/` tree count as well, so a registered inventory test such as
-`main/handlers/ipc-contract.test.ts` still runs when a handler it walks
-changes. Electron E2E selection (`selectRelatedE2ESpecs`) also expands changed
+import.meta.url)`, `"main/services/x.ts"`, worklet `?no-inline` URLs, or
+compiled `.js` worker references resolved back to `.ts`/`.js`) counts as an
+import, so a test or worker host that reads or spawns a file is still selected
+when that source changes. `path.join("renderer", "preload.ts")` segments and
+targeted subdirectory `readdir` walks count as well, while top-level `main/`,
+`renderer/`, `scripts/`, and `packages/cli/` root walks are ignored so
+whole-tree contract scanners cannot mask missing unit coverage. Built-in unit
+ownership rules cover out-of-band Browser Grab sources, workers whose built
+filename differs from source, dynamically loaded search/VM/device-model
+fixtures, secondary preloads, and secondary window entrypoints. Handler and IPC
+edits directly own `main/handlers/ipc-contract.test.ts`; on other desktop
+edits, cross-cutting contract (`main/handlers/ipc-contract.test.ts`), policy,
+and packaging suites (`scripts/*.test.*`) run as non-masking supplemental
+checks so any `main/` or `renderer/` file with zero behavioral unit matches
+falls back to `mode: "all"` (`reason: "unmapped-path"`). Electron E2E selection (`selectRelatedE2ESpecs`) also expands changed
 production files through `buildReverseImportGraph` before matching prefixes in
 `scripts/ci-e2e-spec-map.json`, stopping reverse-import walks at `requiresFullE2E`
 paths (`map.full`, configs, shared harness), wiring hubs (`main/handlers/index.ts`,

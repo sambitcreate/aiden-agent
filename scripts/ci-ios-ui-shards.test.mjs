@@ -29,7 +29,7 @@ test("parseShardSpec validates <index>/<total> boundaries", () => {
 test("planIosUiShards covers all discovered iOS UI tests evenly without duplicates or omissions", () => {
   const discovered = discoverIosUiTests(PROJECT_ROOT);
   assert.equal(discovered.classes.length, 16);
-  assert.equal(discovered.tests.length, 131);
+  assert.equal(discovered.tests.length, 133);
 
   const shards = planIosUiShards(discovered.tests, IOS_UI_SHARD_COUNT);
   assert.equal(shards.length, IOS_UI_SHARD_COUNT);
@@ -38,7 +38,7 @@ test("planIosUiShards covers all discovered iOS UI tests evenly without duplicat
   assert.equal(combined.length, discovered.tests.length);
   assert.deepEqual([...new Set(combined)].sort(), [...discovered.tests].sort());
 
-  // Counts differ by at most 1 across shards (33, 33, 33, 32 for 131 tests).
+  // Counts differ by at most 1 across shards (34, 33, 33, 33 for 133 tests).
   const counts = shards.map((shard) => shard.length);
   assert.ok(Math.max(...counts) - Math.min(...counts) <= 1, `Unbalanced counts: ${counts}`);
 

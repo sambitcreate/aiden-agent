@@ -618,7 +618,7 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
   ]);
   const validation = validateRegistry();
   assert.deepEqual(validation.workflowIosUiTests, discoveredIos.tests);
-  assert.equal(validation.workflowIosUiTests.length, 131);
+  assert.equal(validation.workflowIosUiTests.length, 133);
   assert.deepEqual(validation.manualIosUiTests, []);
   assert.ok(discoveredIos.tests.some((testId) => testId.startsWith("AidenBotUXUITests/")));
   assert.ok(
