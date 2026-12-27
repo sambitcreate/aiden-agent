@@ -20,6 +20,7 @@ import {
 
 export const DIAGNOSTIC_HEALTH_VERSION = 1 as const;
 export const MAX_DIAGNOSTIC_HEALTH_DAYS = 90;
+const DIAGNOSTIC_HEALTH_FLUSH_MS = 30_000;
 
 export interface DiagnosticHealthCount {
   area: DiagnosticArea;
@@ -45,6 +46,7 @@ export interface DiagnosticHealthDatabase {
   days: DiagnosticHealthDay[];
 }
 
+let configuredPath: string | null = null;
 let targetPath: string | null = null;
 let database: DiagnosticHealthDatabase = { version: DIAGNOSTIC_HEALTH_VERSION, days: [] };
 let dirty = false;
@@ -153,6 +155,7 @@ export function normalizeDiagnosticHealth(value: unknown): DiagnosticHealthDatab
 }
 
 export function initDiagnosticHealth(file: string, enabled = true): void {
+  configuredPath = null;
   targetPath = enabled ? file : null;
   persistenceFailed = false;
   if (!enabled) {
@@ -161,12 +164,29 @@ export function initDiagnosticHealth(file: string, enabled = true): void {
   }
   try {
     ensurePrivateHealthDirectory(path.dirname(file));
-    database = normalizeDiagnosticHealth(JSON.parse(readHealthFile(file)));
+  } catch {
+    persistenceFailed = true;
+    targetPath = null;
+    database = { version: DIAGNOSTIC_HEALTH_VERSION, days: [] };
+    return;
+  }
+  configuredPath = file;
+  let raw: string;
+  try {
+    raw = readHealthFile(file);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
       persistenceFailed = true;
       targetPath = null;
     }
+    database = { version: DIAGNOSTIC_HEALTH_VERSION, days: [] };
+    return;
+  }
+  try {
+    database = normalizeDiagnosticHealth(JSON.parse(raw));
+  } catch {
+    // A corrupt or 0-byte regular file (e.g. after power loss) starts fresh
+    // instead of permanently locking out future health writes or deletion.
     database = { version: DIAGNOSTIC_HEALTH_VERSION, days: [] };
   }
 }
@@ -181,7 +201,7 @@ function persistSoon(): void {
   timer = setTimeout(() => {
     timer = null;
     void flushDiagnosticHealth();
-  }, 1_000);
+  }, DIAGNOSTIC_HEALTH_FLUSH_MS);
   timer.unref?.();
 }
 
@@ -324,9 +344,16 @@ export async function deleteDiagnosticHealth(): Promise<void> {
   // Establish the history boundary before yielding: later events and flushes
   // must never capture counts the user has asked to delete.
   database = { version: DIAGNOSTIC_HEALTH_VERSION, days: [] };
-  const target = targetPath;
+  const target = targetPath ?? configuredPath;
   const deletion = queue.then(async () => {
-    if (target) await fs.rm(target, { force: true });
+    if (target) {
+      ensurePrivateHealthDirectory(path.dirname(target));
+      await fs.rm(target, { force: true });
+      if (configuredPath === target) {
+        targetPath = target;
+        persistenceFailed = false;
+      }
+    }
   });
   // Reserve deletion's place in the same queue as snapshot publication. Keep
   // the queue usable on failure, but report the rejection to the delete caller.

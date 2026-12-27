@@ -4,5 +4,5 @@
     "incremental": true,
     "tsBuildInfoFile": "./build/tsbuildinfo/tsconfig.main.tsbuildinfo"
   },
-  "include": ["main", "renderer/global.d.ts", "renderer/vite-env.d.ts"]
+  "include": ["main", "services", "renderer/global.d.ts", "renderer/vite-env.d.ts"]
 }

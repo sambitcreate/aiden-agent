@@ -101,10 +101,10 @@ export function ThinkingControl<TLevel extends GenerationThinkingLevel>({
                 radios?.[nextIndex]?.focus();
               }}
               className={cn(
-                "flex min-h-7 w-full items-center justify-center gap-1.5 overflow-hidden whitespace-nowrap rounded-pill px-3 text-regular outline-none transition-[max-height,background-color,box-shadow,color,opacity] duration-(--motion-duration) ease-standard focus-visible:outline-none aria-disabled:cursor-default [--keyboard-focus-offset:-2px]",
+                "flex w-full items-center justify-center gap-1.5 overflow-hidden whitespace-nowrap rounded-pill px-3 text-regular outline-none transition-[min-height,max-height,background-color,box-shadow,color,opacity] duration-(--motion-duration) ease-standard focus-visible:outline-none aria-disabled:cursor-default [--keyboard-focus-offset:-2px]",
                 selected
-                  ? "max-h-7 bg-transparent text-primary group-hover/thinking:bg-popover group-hover/thinking:shadow-control group-focus-within/thinking:bg-popover group-focus-within/thinking:shadow-control"
-                  : "pointer-events-none max-h-0 text-tertiary opacity-0 group-hover/thinking:pointer-events-auto group-hover/thinking:max-h-7 group-hover/thinking:opacity-100 group-focus-within/thinking:pointer-events-auto group-focus-within/thinking:max-h-7 group-focus-within/thinking:opacity-100 hover:bg-list-hover hover:text-secondary active:bg-list-selection focus-visible:bg-list-selection",
+                  ? "min-h-7 max-h-7 bg-transparent text-primary group-hover/thinking:bg-popover group-hover/thinking:shadow-control group-focus-within/thinking:bg-popover group-focus-within/thinking:shadow-control"
+                  : "pointer-events-none max-h-0 min-h-0 text-tertiary opacity-0 group-hover/thinking:pointer-events-auto group-hover/thinking:min-h-7 group-hover/thinking:max-h-7 group-hover/thinking:opacity-100 group-focus-within/thinking:pointer-events-auto group-focus-within/thinking:min-h-7 group-focus-within/thinking:max-h-7 group-focus-within/thinking:opacity-100 hover:bg-list-hover hover:text-secondary active:bg-list-selection focus-visible:bg-list-selection",
               )}
             >
               <span>{label}</span>

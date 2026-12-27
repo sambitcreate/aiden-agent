@@ -1504,12 +1504,16 @@ test("a hold-again write reported failed still runs the call once, without a res
     // The write that holds the call is reported failed: after it was published, or before.
     let holdRejected = false;
     let readRejected = !scenario.readFails;
-    const update = link.persistence.update.bind(link.persistence);
-    link.persistence.update = async (mutation) => {
+    const load = link.persistence.load.bind(link.persistence);
+    link.persistence.load = async () => {
       if (holdRejected && !readRejected) {
         readRejected = true;
         throw new Error("EIO: the task store could not be read");
       }
+      return load();
+    };
+    const update = link.persistence.update.bind(link.persistence);
+    link.persistence.update = async (mutation) => {
       const before = book()?.held !== undefined;
       if (!holdRejected && !scenario.lands) {
         // Reject only the hold-again write: run it on a copy to see whether it would hold the call.
@@ -1561,12 +1565,16 @@ test("a hold-again write that never landed still runs the call when another call
   // The hold-again write is refused before it is saved, and the first look back fails too.
   let holdRefused = false;
   let readFailed = false;
-  const update = link.persistence.update.bind(link.persistence);
-  link.persistence.update = async (mutation) => {
+  const load = link.persistence.load.bind(link.persistence);
+  link.persistence.load = async () => {
     if (holdRefused && !readFailed) {
       readFailed = true;
       throw new Error("EIO: the task store could not be read");
     }
+    return load();
+  };
+  const update = link.persistence.update.bind(link.persistence);
+  link.persistence.update = async (mutation) => {
     const before = link.persistence.snapshot();
     const result = await update(mutation);
     if (
@@ -2035,4 +2043,577 @@ test("link webhook 415, 413, 400, and 401 refusals release only their own slot, 
     );
     link.triggers.stop();
   }
+});
+
+test("reconcileMcpEventSubscriptionsOnce subscribes 6 routines with bounded concurrency 4 and isolates failures", async () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  const taskIds = ["mcp-0", "mcp-1", "mcp-2", "mcp-3", "mcp-4", "mcp-5"];
+  const tasks = taskIds.map((id) =>
+    watchTask({
+      id,
+      trigger: {
+        kind: "mcp_event",
+        serverId: `srv-${id}`,
+        event: "item.updated",
+      },
+    }),
+  );
+
+  const gates = new Map(taskIds.map((id) => [id, deferred<void>()]));
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const started: string[] = [];
+  const errors: unknown[] = [];
+  const activeSubs = new Set<string>();
+
+  const persistence = new MemoryPersistence<unknown>({ version: 1, tasks: {} });
+  const store = createScheduledTaskTriggerStore({
+    persistence,
+    tasks: async () => structuredClone(tasks),
+    pauseTask: async () => {},
+    now: () => 1_800_000_000_000,
+  });
+
+  const triggers = createScheduledTaskTriggers({
+    store,
+    isActive: () => true,
+    runEvent: async (_taskId, _event, runId) => ({
+      id: runId,
+      taskId: _taskId,
+      startedAt: 0,
+      finishedAt: 0,
+      result: "success",
+      output: "",
+    }),
+    findRun: async () => undefined,
+    fetchUrl: async () => ({ ok: false, error: "unused" }),
+    resolveScript: async () => {
+      throw new Error("unused");
+    },
+    execScript: async () => {
+      throw new Error("unused");
+    },
+    checkStateDir: async () => os.tmpdir(),
+    linkSecret: async () => null,
+    paused: async () => {},
+    now: () => 1_800_000_000_000,
+    timeZone: () => "UTC",
+    setTimer: () => ({ cancel: () => {} }),
+    onError: (err) => {
+      errors.push(err);
+    },
+    subscribeMcpEvent: async ({ task }) => {
+      started.push(task.id);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await gates.get(task.id)!.promise;
+        if (task.id === "mcp-2") {
+          throw new Error("mcp-2 subscribe failed");
+        }
+        activeSubs.add(task.id);
+        return {
+          unsubscribe: async () => {
+            activeSubs.delete(task.id);
+          },
+        };
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  });
+
+  const startPromise = triggers.start();
+  // Wait for store + reconcile to launch initial concurrent batch (fails if serial).
+  for (let i = 0; i < 10 && started.length < 4; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(inFlight, 4);
+  assert.equal(maxInFlight, 4);
+  assert.deepEqual(started, ["mcp-0", "mcp-1", "mcp-2", "mcp-3"]);
+
+  // Slow task mcp-0 stays pending while healthy tasks finish and launch mcp-4 and mcp-5.
+  gates.get("mcp-1")!.resolve();
+  gates.get("mcp-2")!.resolve();
+  gates.get("mcp-3")!.resolve();
+  for (let i = 0; i < 10 && started.length < 6; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.deepEqual(started, ["mcp-0", "mcp-1", "mcp-2", "mcp-3", "mcp-4", "mcp-5"]);
+  assert.equal(maxInFlight, 4);
+
+  gates.get("mcp-4")!.resolve();
+  gates.get("mcp-5")!.resolve();
+  for (let i = 0; i < 10 && activeSubs.size < 4; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  // All 4 healthy routines are active even while slow mcp-0 is still pending.
+  assert.deepEqual([...activeSubs].sort(), ["mcp-1", "mcp-3", "mcp-4", "mcp-5"]);
+
+  gates.get("mcp-0")!.resolve();
+  await startPromise;
+
+  assert.deepEqual([...activeSubs].sort(), ["mcp-0", "mcp-1", "mcp-3", "mcp-4", "mcp-5"]);
+  assert.equal(errors.length, 1);
+  assert.match(String(errors[0]), /mcp-2 subscribe failed/u);
+  triggers.stop();
+});
+
+test("reconcileMcpEventSubscriptionsOnce completes stale unsubscribes before replacement subscribes and cleans up on mid-reconciliation stop()", async () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  const taskIds = ["r0", "r1", "r2", "r3", "r4"];
+  let version = 1;
+  const tasks = taskIds.map((id) =>
+    watchTask({
+      id,
+      updatedAt: version,
+      trigger: {
+        kind: "mcp_event",
+        serverId: `srv-${id}`,
+        event: `evt.v${version}`,
+      },
+    }),
+  );
+
+  const timeline: string[] = [];
+  const unsubscribeGates = new Map<string, ReturnType<typeof deferred<void>>>();
+  let unsubInFlight = 0;
+  let maxUnsubInFlight = 0;
+  let subscribeHandler: (params: {
+    task: ScheduledTask;
+    signal: AbortSignal;
+  }) => Promise<{ unsubscribe: () => Promise<void> }> = async ({ task }) => {
+    timeline.push(`sub:${task.id}:v${version}`);
+    return {
+      unsubscribe: async () => {
+        timeline.push(`unsub-start:${task.id}`);
+        unsubInFlight += 1;
+        maxUnsubInFlight = Math.max(maxUnsubInFlight, unsubInFlight);
+        try {
+          const gate = unsubscribeGates.get(task.id);
+          if (gate) await gate.promise;
+          timeline.push(`unsub-done:${task.id}`);
+        } finally {
+          unsubInFlight -= 1;
+        }
+      },
+    };
+  };
+
+  const persistence = new MemoryPersistence<unknown>({ version: 1, tasks: {} });
+  const store = createScheduledTaskTriggerStore({
+    persistence,
+    tasks: async () => structuredClone(tasks),
+    pauseTask: async () => {},
+    now: () => 1_800_000_000_000,
+  });
+
+  const triggers = createScheduledTaskTriggers({
+    store,
+    isActive: () => true,
+    runEvent: async (_taskId, _event, runId) => ({
+      id: runId,
+      taskId: _taskId,
+      startedAt: 0,
+      finishedAt: 0,
+      result: "success",
+      output: "",
+    }),
+    findRun: async () => undefined,
+    fetchUrl: async () => ({ ok: false, error: "unused" }),
+    resolveScript: async () => {
+      throw new Error("unused");
+    },
+    execScript: async () => {
+      throw new Error("unused");
+    },
+    checkStateDir: async () => os.tmpdir(),
+    linkSecret: async () => null,
+    paused: async () => {},
+    now: () => 1_800_000_000_000,
+    timeZone: () => "UTC",
+    setTimer: () => ({ cancel: () => {} }),
+    subscribeMcpEvent: (params) => subscribeHandler(params),
+  });
+
+  await triggers.start();
+  timeline.length = 0;
+
+  // 1. Update all 5 tasks so every existing subscription becomes stale.
+  version = 2;
+  for (let i = 0; i < tasks.length; i += 1) {
+    const id = taskIds[i]!;
+    tasks[i] = watchTask({
+      id,
+      updatedAt: version,
+      trigger: {
+        kind: "mcp_event",
+        serverId: `srv-${id}`,
+        event: `evt.v${version}`,
+      },
+    });
+    unsubscribeGates.set(id, deferred<void>());
+  }
+
+  const rearmPromise = triggers.rearm();
+  for (let i = 0; i < 10 && unsubInFlight < 4; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  // Stale unsubscribes overlap up to concurrency 4 and NO replacement subscribe has started yet.
+  assert.equal(unsubInFlight, 4);
+  assert.equal(maxUnsubInFlight, 4);
+  assert.equal(
+    timeline.some((entry) => entry.startsWith("sub:")),
+    false,
+  );
+
+  for (const id of taskIds) {
+    unsubscribeGates.get(id)!.resolve();
+  }
+  await rearmPromise;
+
+  const lastUnsubDoneIdx = Math.max(...taskIds.map((id) => timeline.indexOf(`unsub-done:${id}`)));
+  const firstReplacementSubIdx = Math.min(...taskIds.map((id) => timeline.indexOf(`sub:${id}:v2`)));
+  assert.ok(
+    lastUnsubDoneIdx >= 0 && firstReplacementSubIdx > lastUnsubDoneIdx,
+    `expected all stale unsubscribes to complete before replacement subscribes (${JSON.stringify(timeline)})`,
+  );
+
+  // 2. Calling stop() mid-reconciliation aborts in-flight subscribes, skips queued ones, and unsubscribes late finishers without leaks.
+  version = 3;
+  for (let i = 0; i < tasks.length; i += 1) {
+    const id = taskIds[i]!;
+    tasks[i] = watchTask({
+      id,
+      updatedAt: version,
+      trigger: {
+        kind: "mcp_event",
+        serverId: `srv-${id}`,
+        event: `evt.v${version}`,
+      },
+    });
+  }
+  unsubscribeGates.clear();
+
+  const v3Gates = new Map(taskIds.map((id) => [id, deferred<void>()]));
+  const v3Started: string[] = [];
+  const v3Signals = new Map<string, AbortSignal>();
+  const orphanUnsubscribed: string[] = [];
+  subscribeHandler = async ({ task, signal }) => {
+    v3Started.push(task.id);
+    v3Signals.set(task.id, signal);
+    await v3Gates.get(task.id)!.promise;
+    return {
+      unsubscribe: async () => {
+        orphanUnsubscribed.push(task.id);
+      },
+    };
+  };
+
+  const rearmV3 = triggers.rearm();
+  for (let i = 0; i < 10 && v3Started.length < 4; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.deepEqual(v3Started, ["r0", "r1", "r2", "r3"]);
+
+  // Stop mid-reconciliation while r0..r3 are in flight and r4 is queued.
+  triggers.stop();
+  for (const id of ["r0", "r1", "r2", "r3"]) {
+    assert.equal(v3Signals.get(id)?.aborted, true);
+    v3Gates.get(id)!.resolve();
+  }
+  await rearmV3;
+  await triggers.idle();
+
+  // r4 must never have started, and all 4 in-flight late-resolving subscriptions must be unsubscribed.
+  assert.deepEqual(v3Started, ["r0", "r1", "r2", "r3"]);
+  assert.deepEqual(orphanUnsubscribed.sort(), ["r0", "r1", "r2", "r3"]);
+});
+
+test("trigger store reads do not write and rapid no_change watch heartbeats coalesce disk writes", async () => {
+  const link = linkHarness({
+    kind: "watch",
+    source: { type: "url", url: "https://example.com/status" },
+    everyMinutes: 5,
+  });
+  await link.store.all();
+  let updates = 0;
+  const origUpdate = link.persistence.update.bind(link.persistence);
+  link.persistence.update = async (mutation) => {
+    updates += 1;
+    return origUpdate(mutation);
+  };
+  await link.store.all();
+  await link.store.list("task-1");
+  await link.store.all();
+  assert.equal(updates, 0, "reconciled reads must not call persistence.update()");
+
+  // Simulate rapid no_change watch heartbeat mutations: only timestamps advance within 5 minutes.
+  let t = 1_700_000_000_000;
+  await link.store.mutate("task-1", "task-1", (routine) => ({
+    next: {
+      ...routine,
+      watch: {
+        failures: 0,
+        hash: "abc",
+        lastResult: "no_change",
+        lastCheckAt: t,
+        nextCheckAt: t + 15_000,
+      },
+    },
+    result: undefined,
+  }));
+  const writesAfterBaseline = updates;
+  assert.equal(writesAfterBaseline, 1);
+  for (let i = 1; i <= 10; i += 1) {
+    link.advance(15_000);
+    t += 15_000;
+    await link.store.mutate("task-1", "task-1", (routine) => ({
+      next: {
+        ...routine,
+        watch: {
+          ...routine.watch!,
+          lastCheckAt: t,
+          nextCheckAt: t + 15_000,
+        },
+      },
+      result: undefined,
+    }));
+  }
+  assert.equal(
+    updates,
+    writesAfterBaseline,
+    "repeated no_change heartbeats within 5 minutes must not rewrite the file",
+  );
+  const [latest] = await link.store.list("task-1");
+  assert.equal(
+    latest?.watch?.nextCheckAt,
+    t + 15_000,
+    "in-memory nextCheckAt stays exact for armDue()",
+  );
+
+  // Once 5 minutes have elapsed, the heartbeat persists to disk again.
+  link.advance(5 * MINUTE);
+  t += 5 * MINUTE;
+  await link.store.mutate("task-1", "task-1", (routine) => ({
+    next: {
+      ...routine,
+      watch: {
+        ...routine.watch!,
+        lastCheckAt: t,
+        nextCheckAt: t + 15_000,
+      },
+    },
+    result: undefined,
+  }));
+  assert.equal(
+    updates,
+    writesAfterBaseline + 1,
+    "a no_change heartbeat persists once 5 minutes pass",
+  );
+
+  // A failed write must not pollute ephemeralWatchChecks with uncommitted timestamps.
+  let failOnce = true;
+  const wrappedUpdate = link.persistence.update;
+  link.persistence.update = async (mutation) => {
+    if (failOnce) {
+      failOnce = false;
+      throw new Error("EIO: simulated failure");
+    }
+    return wrappedUpdate(mutation);
+  };
+  await assert.rejects(
+    link.store.mutate("task-1", "task-1", (routine) => ({
+      next: {
+        ...routine,
+        watch: {
+          ...routine.watch!,
+          hash: "uncommitted",
+          lastCheckAt: t + 10_000,
+          nextCheckAt: t + 99_000,
+        },
+      },
+      result: undefined,
+    })),
+    /simulated failure/u,
+  );
+  const [afterFail] = await link.store.list("task-1");
+  assert.equal(afterFail?.watch?.nextCheckAt, t + 15_000);
+  link.triggers.stop();
+});
+
+test("setConnectorSource clears coalesced no_change watch timestamps so the new source checks right away", async () => {
+  const link = linkHarness({
+    kind: "connector",
+    provider: "gmail",
+    connectorId: "gmail-1",
+    everyMinutes: 5,
+  });
+  await link.store.all();
+  let t = 1_700_000_000_000;
+  await link.store.mutate("task-1", "task-1", (routine) => ({
+    next: {
+      ...routine,
+      watch: {
+        failures: 0,
+        hash: "h1",
+        lastResult: "no_change",
+        lastCheckAt: t,
+        nextCheckAt: t + 300_000,
+      },
+    },
+    result: undefined,
+  }));
+  link.advance(30_000);
+  t += 30_000;
+  await link.store.mutate("task-1", "task-1", (routine) => ({
+    next: {
+      ...routine,
+      watch: {
+        ...routine.watch!,
+        lastCheckAt: t,
+        nextCheckAt: t + 900_000,
+      },
+    },
+    result: undefined,
+  }));
+  assert.equal(
+    await link.store.setConnectorSource("task-1", {
+      binding: {
+        adapter: "imcp-mail-v1",
+        serverId: "imcp-1",
+        account: "acct-1",
+        mailbox: "INBOX",
+        connection: {
+          sourceId: "imcp-1",
+          connectionFingerprint: "conn",
+          toolsetFingerprint: "tools",
+          exactFingerprint: "exact",
+          tools: [],
+        },
+        tools: [],
+        labels: { providerLabel: "Mail", accountLabel: "acct-1", resourceLabel: "INBOX" },
+      },
+      serverFingerprint: "fp-1",
+    }),
+    true,
+  );
+  const [reset] = await link.store.list("task-1");
+  assert.equal(reset?.watch?.lastCheckAt, undefined);
+  assert.notEqual(reset?.watch?.nextCheckAt, t + 900_000);
+  link.triggers.stop();
+});
+
+test("trigger store ephemeral watch checks respect guard order, never mask external updates, and persist on flush()", async () => {
+  const link = linkHarness({
+    kind: "watch",
+    source: { type: "url", url: "https://example.com/status" },
+    everyMinutes: 5,
+  });
+  await link.store.all();
+  let t = 1_700_000_000_000;
+  await link.store.mutate("task-1", "task-1", (routine) => ({
+    next: {
+      ...routine,
+      watch: {
+        failures: 0,
+        hash: "h1",
+        lastResult: "no_change",
+        lastCheckAt: t,
+        nextCheckAt: t + 15_000,
+      },
+    },
+    result: undefined,
+  }));
+
+  // 1. assertCurrent() runs BEFORE beforePublish() after an async change() callback.
+  link.advance(15_000);
+  t += 15_000;
+  let beforePublishCalled = false;
+  let current = true;
+  await assert.rejects(
+    link.store.mutate(
+      "task-1",
+      "task-1",
+      async (routine) => {
+        current = false;
+        return {
+          next: {
+            ...routine,
+            watch: { ...routine.watch!, lastCheckAt: t, nextCheckAt: t + 15_000 },
+          },
+          result: undefined,
+        };
+      },
+      {
+        assertCurrent: () => {
+          if (!current) throw new Error("stale-trigger-guard");
+        },
+        beforePublish: async () => {
+          beforePublishCalled = true;
+        },
+      },
+    ),
+    /stale-trigger-guard/u,
+  );
+  assert.equal(beforePublishCalled, false);
+
+  // 2. Coalesced heartbeat is written to persistence when flush() is called on shutdown.
+  await link.store.mutate("task-1", "task-1", (routine) => ({
+    next: {
+      ...routine,
+      watch: { ...routine.watch!, lastCheckAt: t, nextCheckAt: t + 15_000 },
+    },
+    result: undefined,
+  }));
+  const persistedBeforeFlush = (
+    link.persistence.snapshot() as { tasks: Record<string, { watch?: { lastCheckAt?: number } }> }
+  ).tasks["task-1"]?.watch?.lastCheckAt;
+  assert.equal(persistedBeforeFlush, t - 15_000);
+  await link.store.flush();
+  const persistedAfterFlush = (
+    link.persistence.snapshot() as { tasks: Record<string, { watch?: { lastCheckAt?: number } }> }
+  ).tasks["task-1"]?.watch?.lastCheckAt;
+  assert.equal(persistedAfterFlush, t);
+
+  // 3. Newer persisted/external timestamps are never masked by a stale overlay.
+  link.advance(15_000);
+  t += 15_000;
+  await link.store.mutate("task-1", "task-1", (routine) => ({
+    next: {
+      ...routine,
+      watch: { ...routine.watch!, lastCheckAt: t, nextCheckAt: t + 15_000 },
+    },
+    result: undefined,
+  }));
+  const externalTime = t + 60_000;
+  await link.persistence.update((draft) => {
+    const tasks = (draft as { tasks: Record<string, { watch?: Record<string, unknown> }> }).tasks;
+    tasks["task-1"]!.watch = {
+      ...tasks["task-1"]!.watch!,
+      lastCheckAt: externalTime,
+      nextCheckAt: externalTime + 15_000,
+    };
+  });
+  const [observed] = await link.store.list("task-1");
+  assert.equal(observed?.watch?.lastCheckAt, externalTime);
+  link.triggers.stop();
 });

@@ -853,6 +853,7 @@ final class AidenHostConnection {
         [.agentsWorkflowsV1],
         [.inboxEvents],
         [.runsPromptSnapshot],
+        [.appProposalsRead],
     ]
 
     /// Intersects `capabilitiesAskedForAlone` against `server.serverCapabilities`

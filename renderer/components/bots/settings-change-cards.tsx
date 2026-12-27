@@ -283,7 +283,10 @@ function heldReasonText(
       return `${botName} asked to change its settings after this chat read content from outside it, like a web page or an app's data.`;
     case "widens": {
       const hasComputer = fields.includes("computer");
-      const hasReachOut = fields.includes("dailyCheckIns") || fields.includes("notifications");
+      const hasReachOut =
+        fields.includes("dailyCheckIns") ||
+        fields.includes("notifications") ||
+        fields.includes("schedules");
       if (hasComputer && !hasReachOut) {
         return `${botName} asked to change its Linux computer.`;
       }
