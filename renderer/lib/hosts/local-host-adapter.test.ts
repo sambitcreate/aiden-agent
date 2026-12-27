@@ -401,3 +401,98 @@ test("Stop uses host authority only for a run this window is watching but does n
     ],
   );
 });
+
+test("LocalHostAdapter.getMessagesWindow returns RemoteMessagesWindow for newest and before-cursor reads", async () => {
+  const windowCalls: unknown[][] = [];
+  const { apis } = recordingApis({
+    getWindow: async (chatId, request) => {
+      windowCalls.push([chatId, request]);
+      if (chatId === "missing") return null;
+      if (chatId === "boom") throw new Error("disk read failed");
+      if (request?.before === "m-51") {
+        return {
+          id: chatId,
+          title: "Long local chat",
+          providerId: "anthropic",
+          model: "claude-sonnet-4",
+          createdAt: 1,
+          updatedAt: 200,
+          messages: [
+            { id: "m-1", role: "user", content: "Oldest turn", createdAt: 10 },
+            { id: "m-50", role: "assistant", content: "Turn 50", createdAt: 50 },
+          ],
+          windowHasOlder: false,
+          windowHasNewer: true,
+          totalMessageCount: 100,
+          windowRevision: "200:100",
+          imageArtifactRecoveryPending: false,
+          imageArtifactRecoveryUnavailable: false,
+        };
+      }
+      return {
+        id: chatId,
+        title: "Long local chat",
+        providerId: "anthropic",
+        model: "claude-sonnet-4",
+        createdAt: 1,
+        updatedAt: 200,
+        messages: [
+          { id: "m-51", role: "user", content: "Turn 51", createdAt: 51 },
+          { id: "m-100", role: "assistant", content: "Newest turn", createdAt: 100 },
+        ],
+        windowHasOlder: true,
+        windowHasNewer: false,
+        totalMessageCount: 100,
+        windowRevision: "200:100",
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+      };
+    },
+  });
+  const adapter = new LocalHostAdapter(apis);
+  assert.ok(adapter.capabilities().has("messagesWindow"));
+
+  const newest = await adapter.getMessagesWindow("c-long", { limit: 50 });
+  assert.equal(newest.ok, true);
+  if (newest.ok) {
+    assert.equal(newest.value.chatId, "c-long");
+    assert.equal(newest.value.revision, "200:100");
+    assert.equal(newest.value.hasOlder, true);
+    assert.deepEqual(newest.value.model, {
+      providerId: "anthropic",
+      modelId: "claude-sonnet-4",
+    });
+    assert.deepEqual(
+      newest.value.messages.map((m) => m.id),
+      ["m-51", "m-100"],
+    );
+  }
+
+  const older = await adapter.getMessagesWindow("c-long", { before: "m-51", limit: 50 });
+  assert.equal(older.ok, true);
+  if (older.ok) {
+    assert.equal(older.value.hasOlder, false);
+    assert.deepEqual(
+      older.value.messages.map((m) => m.id),
+      ["m-1", "m-50"],
+    );
+  }
+
+  const missing = await adapter.getMessagesWindow("missing");
+  assert.equal(missing.ok, false);
+  if (!missing.ok) assert.equal(missing.error.code, "not_found");
+
+  const failed = await adapter.getMessagesWindow("boom");
+  assert.equal(failed.ok, false);
+  if (!failed.ok) {
+    assert.equal(failed.error.code, "failed");
+    assert.match(failed.error.message, /disk read failed/u);
+  }
+
+  assert.deepEqual(windowCalls, [
+    ["c-long", { edge: "newest", limit: 50 }],
+    ["c-long", { before: "m-51", limit: 50 }],
+    ["missing", { edge: "newest" }],
+    ["boom", { edge: "newest" }],
+  ]);
+});

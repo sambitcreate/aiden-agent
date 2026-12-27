@@ -5,8 +5,10 @@ import type { BotHandoffOpened } from "../services/bot-runtime/bot-handoff-open.
 import {
   BOT_ANSWER_HANDOFF_CHANNEL,
   BOT_OPEN_HANDOFF_CHANNEL,
-  registerBotHandoffHandlers,
+  createBotHandoffHandlers,
 } from "./bot-handoffs.js";
+import { BOT_IPC_GROUP } from "./bot-lazy-groups.js";
+import { bindTrustedIpcHandlersForTest } from "./test-support/trusted-ipc.js";
 
 const WAIT_ID = "5f0c1a2e-7b3d-4e9a-8c61-0d2e3f4a5b6c";
 
@@ -18,14 +20,17 @@ function setup(opened: BotHandoffOpened = "external") {
   const handoffs = createBotHandoffs();
   const handlers = new Map<string, (event: FakeEvent, ...args: unknown[]) => unknown>();
   const opens: Array<{ botId: string; waitId: string; window: string }> = [];
-  registerBotHandoffHandlers<FakeEvent>({
-    handle: (channel, handler) => handlers.set(channel, handler),
-    handoffs,
-    open: async (botId, waitId, event) => {
-      opens.push({ botId, waitId, window: event.window });
-      return opened;
-    },
-  });
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => handlers.set(channel, handler),
+    createBotHandoffHandlers<FakeEvent>({
+      handoffs,
+      open: async (botId, waitId, event) => {
+        opens.push({ botId, waitId, window: event.window });
+        return opened;
+      },
+    }),
+  );
   const invoke = (channel: string, input: unknown, event: FakeEvent = { window: "main" }) =>
     Promise.resolve(handlers.get(channel)!(event, input));
   const controller = new AbortController();

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { registerBotPeerHandlers, type BotPeerOwnerPort } from "./bot-peers.js";
+import { BOT_IPC_GROUP } from "./bot-lazy-groups.js";
+import { createBotPeerHandlers, type BotPeerOwnerPort } from "./bot-peers.js";
+import { bindTrustedIpcHandlersForTest } from "./test-support/trusted-ipc.js";
 import {
   parseBotPeerSettings,
   parseBotPeerCatalog,
@@ -57,21 +59,24 @@ function fixture() {
       };
     },
   };
-  registerBotPeerHandlers({
-    handle: (channel, handler) => handlers.set(channel, handler),
-    owner: () => ({
-      isDestroyed: () => destroyed,
-      onInvalidated: (listener) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => handlers.set(channel, handler as never),
+    createBotPeerHandlers({
+      owner: () => ({
+        isDestroyed: () => destroyed,
+        onInvalidated: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      }),
+      service: async () => {
+        loads++;
+        await beforeLoad();
+        return service;
       },
     }),
-    service: async () => {
-      loads++;
-      await beforeLoad();
-      return service;
-    },
-  });
+  );
   return {
     service,
     get effects() {

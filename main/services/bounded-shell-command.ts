@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import {
   createProcessGroupTerminator,
   decodeCappedUtf8,
@@ -7,6 +8,11 @@ import {
   waitForChildExit,
   type ProcessGroupProbe,
 } from "../shared/process-group.js";
+
+export interface BoundedShellCommandChunk {
+  stream: "stdout" | "stderr";
+  text: string;
+}
 
 export interface BoundedShellCommandOptions {
   command: string;
@@ -19,6 +25,11 @@ export interface BoundedShellCommandOptions {
   /** Written to the command's stdin, which is then closed. Without it stdin is ignored. */
   input?: string;
   /**
+   * Optional streaming callback invoked with UTF-8 decoded stdout/stderr chunks
+   * as data arrives, before process exit.
+   */
+  onChunk?: (chunk: BoundedShellCommandChunk) => void;
+  /**
    * When the shell has exited but processes it started still hold its output
    * open (`npm run dev &`), return this long after the exit with
    * `leftoverProcessGroup` and the open streams, and leave them running for the
@@ -30,6 +41,8 @@ export interface BoundedShellCommandOptions {
    * terminate leftovers and release the record after group cleanup. */
   recordGroup?: (pid: number) => Promise<() => Promise<void>>;
   groupProbe?: ProcessGroupProbe;
+  /** Kill the command's group if this process exits while the command still runs. */
+  killOnExit?: boolean;
 }
 
 export interface BoundedShellCommandResult {
@@ -63,6 +76,27 @@ const KILL_GRACE_MS = 1_000;
 // A background job that inherited stdout keeps the pipe open after the shell
 // exits. Give remaining output this long to arrive, then stop the group.
 const PIPE_DRAIN_MS = 1_000;
+
+const groupsKilledOnExit = new Set<number>();
+function killGroupsOnExit(): void {
+  for (const group of groupsKilledOnExit) {
+    try {
+      process.kill(-group, "SIGKILL");
+    } catch {
+      // The group is already gone.
+    }
+  }
+}
+
+/** Ties a group to this process's exit. Returns how to let go of it. */
+function killOnExit(group: number): () => void {
+  if (groupsKilledOnExit.size === 0) process.on("exit", killGroupsOnExit);
+  groupsKilledOnExit.add(group);
+  return () => {
+    groupsKilledOnExit.delete(group);
+    if (groupsKilledOnExit.size === 0) process.removeListener("exit", killGroupsOnExit);
+  };
+}
 
 /**
  * Runs one shell command in its own process group with a deadline and an
@@ -126,25 +160,64 @@ export async function runBoundedShellCommand(
     killGraceMs: KILL_GRACE_MS,
     probe: options.groupProbe,
   });
+  const releaseFromExit =
+    options.killOnExit && child.pid && process.platform !== "win32"
+      ? killOnExit(child.pid)
+      : undefined;
   const stdout: Buffer[] = [];
   const stderr: Buffer[] = [];
+  const onChunk = options.onChunk;
+  const stdoutDecoder = onChunk ? new StringDecoder("utf8") : null;
+  const stderrDecoder = onChunk ? new StringDecoder("utf8") : null;
+  let decodersFlushed = false;
   let bytes = 0;
   let timedOut = false;
   let outputLimitExceeded = false;
   let aborted = false;
 
-  const capture = (target: Buffer[]) => (chunk: Buffer | string) => {
-    const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    const remaining = Math.max(0, options.maxOutputBytes - bytes);
-    if (remaining > 0) target.push(value.subarray(0, remaining));
-    bytes += value.length;
-    if (bytes > options.maxOutputBytes && !outputLimitExceeded) {
-      outputLimitExceeded = true;
-      terminator.terminate();
+  const emitChunk = (stream: "stdout" | "stderr", text: string) => {
+    if (!onChunk || !text) return;
+    try {
+      onChunk({ stream, text });
+    } catch {
+      // Streaming observer failures must never break command execution or cleanup.
     }
   };
-  const captureStdout = capture(stdout);
-  const captureStderr = capture(stderr);
+
+  const flushDecoders = () => {
+    if (decodersFlushed) return;
+    decodersFlushed = true;
+    if (stdoutDecoder) {
+      const trailing = stdoutDecoder.end();
+      if (trailing) emitChunk("stdout", trailing);
+    }
+    if (stderrDecoder) {
+      const trailing = stderrDecoder.end();
+      if (trailing) emitChunk("stderr", trailing);
+    }
+  };
+
+  const capture =
+    (target: Buffer[], stream: "stdout" | "stderr", decoder: StringDecoder | null) =>
+    (chunk: Buffer | string) => {
+      const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      const remaining = Math.max(0, options.maxOutputBytes - bytes);
+      if (remaining > 0) {
+        const kept = value.subarray(0, remaining);
+        target.push(kept);
+        if (decoder) {
+          const decoded = decoder.write(kept);
+          if (decoded) emitChunk(stream, decoded);
+        }
+      }
+      bytes += value.length;
+      if (bytes > options.maxOutputBytes && !outputLimitExceeded) {
+        outputLimitExceeded = true;
+        terminator.terminate();
+      }
+    };
+  const captureStdout = capture(stdout, "stdout", stdoutDecoder);
+  const captureStderr = capture(stderr, "stderr", stderrDecoder);
   child.stdout.on("data", captureStdout);
   child.stderr.on("data", captureStderr);
   const abort = () => {
@@ -165,16 +238,21 @@ export async function runBoundedShellCommand(
   const result = (
     exitCode: number | null,
     extra: Partial<BoundedShellCommandResult>,
-  ): BoundedShellCommandResult => ({
-    stdout: decodeCappedUtf8(Buffer.concat(stdout), outputLimitExceeded),
-    stderr: decodeCappedUtf8(Buffer.concat(stderr), outputLimitExceeded),
-    exitCode,
-    timedOut,
-    outputLimitExceeded,
-    aborted,
-    backgroundStopped: false,
-    ...extra,
-  });
+  ): BoundedShellCommandResult => {
+    if (!extra.leftoverOutput) {
+      flushDecoders();
+    }
+    return {
+      stdout: decodeCappedUtf8(Buffer.concat(stdout), outputLimitExceeded),
+      stderr: decodeCappedUtf8(Buffer.concat(stderr), outputLimitExceeded),
+      exitCode,
+      timedOut,
+      outputLimitExceeded,
+      aborted,
+      backgroundStopped: false,
+      ...extra,
+    };
+  };
 
   let releaseRecord: (() => Promise<void>) | undefined;
   let admissionError: unknown;
@@ -249,6 +327,7 @@ export async function runBoundedShellCommand(
     stopWatching();
     // The shell can close before its descendants leave the process group.
     await terminator.finished();
+    releaseFromExit?.();
     await admission;
     await releaseRecord?.();
   }

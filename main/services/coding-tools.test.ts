@@ -36,6 +36,7 @@ import {
   withCodingToolGlob,
   withCodingToolMatcher,
 } from "./coding-tool-matcher.js";
+import { literalPrefilter, requiredLiterals } from "./coding-tool-literals.js";
 import { createShareImageTool } from "./share-image-tool.js";
 import { agentCommandEnvironment } from "./agent-command-environment.js";
 import { runToolCall } from "@earendil-works/pi-agent-core";
@@ -2971,7 +2972,7 @@ test("traversal caps preserve prefix matches and report incomplete empty searche
         ),
       );
     }
-    const tools = buildSubagentCodingTools(root, ["glob", "grep"]);
+    const tools = buildSubagentCodingTools(root, ["glob", "grep"], { maxSearchEntries: 10_000 });
     const byName = (name: string) => tools.find((tool) => tool.name === name)!;
     const globMatch = await byName("glob").execute("traversal", { pattern: "target.ts" });
     const globEmpty = await byName("glob").execute("traversal", { pattern: "absent.ts" });
@@ -2985,11 +2986,17 @@ test("traversal caps preserve prefix matches and report incomplete empty searche
     };
 
     assert.match(text(globMatch), /^target\.ts\n… \[truncated after 10000 entries\]$/);
-    assert.equal(text(globEmpty), "[no matches]\n… [truncated after 10000 entries]");
-    assert.equal(text(globOverflowDirectory), "[no matches]\n… [truncated after 10000 entries]");
+    assert.equal(
+      text(globEmpty),
+      "[no matches in the part searched]\n… [truncated after 10000 entries]",
+    );
+    assert.equal(
+      text(globOverflowDirectory),
+      "[no matches in the part searched]\n… [truncated after 10000 entries]",
+    );
     assert.match(
       text(grepEmpty),
-      /^\[no matches\]\n… \[truncated after (?:10000 entries|5000 ms)\]$/,
+      /^\[no matches in the part searched\]\n… \[truncated after (?:10000 entries|4500 ms)\]\n… \[not fully searched: /,
       "grep may correctly reach either its entry or wall-clock budget first",
     );
 
@@ -3327,17 +3334,19 @@ test("grep reports protected, oversized, and total-byte incompleteness", async (
   try {
     await fs.mkdir(path.join(root, ".private"));
     await fs.writeFile(path.join(root, ".private", "secret.txt"), "only-protected-match\n", "utf8");
-    for (let index = 0; index < 21; index += 1) {
+    for (let index = 0; index < 6; index += 1) {
       const handle = await fs.open(path.join(root, `large-${index}.txt`), "w");
-      await handle.truncate(600_000);
+      await handle.truncate(2_500_000);
       await handle.close();
     }
-    const grep = buildSubagentCodingTools(root, ["grep"])[0]!;
+    const grep = buildSubagentCodingTools(root, ["grep"], {
+      maxGrepBytes: 10 * 1024 * 1024,
+    })[0]!;
     const result = await grep.execute("incomplete", { pattern: "only-protected-match" });
     const block = result.content[0];
     const text = block?.type === "text" ? block.text : "";
 
-    assert.match(text, /^\[no matches\]/);
+    assert.match(text, /^\[no matches in the part searched\]/);
     assert.match(text, /truncated after 10485760 bytes/);
     assert.match(
       text,
@@ -3380,7 +3389,7 @@ test(
 async function foregroundText(
   root: string,
   name: string,
-  params: Record<string, string>,
+  params: Record<string, string | number>,
   signal?: AbortSignal,
   observer?: Parameters<typeof buildCodingTools>[1],
 ): Promise<string> {
@@ -3492,7 +3501,7 @@ test("foreground grep retains JS patterns and stays cancellable during catastrop
     assert.equal(await foregroundText(root, "grep", { pattern: "not-present" }), "[no matches]");
     assert.match(
       await foregroundText(root, "grep", { pattern: "^(a+)+$" }),
-      /search stopped after 5000 ms/,
+      /^\[no matches in the part searched\]\n… \[search stopped after 4500 ms\]/,
     );
   } finally {
     await fs.rm(root, { recursive: true, force: true });
@@ -3603,6 +3612,7 @@ test("foreground scans cap work on wide no-match directories and bound output", 
     ] as const) {
       let entries = 0;
       const text = await foregroundText(root, name, params, undefined, {
+        maxSearchEntries: 10_000,
         onDirectoryEntry: () => {
           entries++;
         },
@@ -3627,6 +3637,7 @@ test("foreground grep caps bytes even when files grow, and skips ignored directo
       await fs.writeFile(path.join(root, `${index}.txt`), "x".repeat(500_000));
     let bytes = 0;
     const result = await foregroundText(root, "grep", { pattern: "needle" }, undefined, {
+      maxGrepBytes: 10 * 1024 * 1024,
       onFileRead: (count) => {
         bytes += count;
       },
@@ -3637,6 +3648,7 @@ test("foreground grep caps bytes even when files grow, and skips ignored directo
     const growing = await fs.realpath(path.join(root, "0.txt"));
     let growthBytes = 0;
     const text = await foregroundText(root, "grep", { pattern: "x" }, undefined, {
+      maxGrepBytes: 10 * 1024 * 1024,
       afterFileStat: async (full) => {
         if (full === growing) {
           const h = await fs.open(full, "r+");
@@ -3792,7 +3804,7 @@ test("foreground matcher capacity rejects excess work and recovers after concurr
     await withCodingToolMatcher("grep", "safe", Date.now() + 5_000, undefined, async (match) =>
       match(["other", "safe"], 1),
     ),
-    [1],
+    [{ text: 1, line: 1, preview: "safe" }],
   );
 });
 
@@ -4067,7 +4079,7 @@ test(
       await withCodingToolMatcher("grep", "safe", Date.now() + 5_000, undefined, async (match) =>
         match(["safe"], 1),
       ),
-      [0],
+      [{ text: 0, line: 1, preview: "safe" }],
     );
   },
 );
@@ -4635,7 +4647,7 @@ test("coding-tool matcher pool reuses warm workers, isolates timeout/abort termi
       undefined,
       (match) => match(["haystack", "needle-1"], 10),
     );
-    assert.deepEqual(first, [1]);
+    assert.deepEqual(first, [{ text: 1, line: 1, preview: "needle-1" }]);
 
     const second = await withCodingToolGlob(
       "src/*.ts",
@@ -4660,7 +4672,7 @@ test("coding-tool matcher pool reuses warm workers, isolates timeout/abort termi
       undefined,
       (match) => match(["beta", "alpha-2"], 10),
     );
-    assert.deepEqual(third, [1]);
+    assert.deepEqual(third, [{ text: 1, line: 1, preview: "alpha-2" }]);
 
     // All three sequential searches reused the single warm pooled worker without terminating it.
     assert.equal(postedWorkers.size, 1);
@@ -4701,7 +4713,7 @@ test("coding-tool matcher pool reuses warm workers, isolates timeout/abort termi
       undefined,
       (match) => match(["ok"], 10),
     );
-    assert.deepEqual(recovered, [0]);
+    assert.deepEqual(recovered, [{ text: 0, line: 1, preview: "ok" }]);
     assert.equal(postedWorkers.size, 3);
 
     // Disposing the pool terminates the remaining warm worker.
@@ -4784,5 +4796,721 @@ test("stat-sized read allocation reads both small and multi-chunk files accurate
     }
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("run_command streams stdout/stderr chunks via onUpdate before exit", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-run-cmd-stream-"));
+  try {
+    const tools = buildCodingTools(dir);
+    const runCommand = tools.find((tool) => tool.name === "run_command")!;
+    const updates: Array<{ stream: string; text: string }> = [];
+    const result = await runCommand.execute(
+      "call-stream-1",
+      {
+        command: `${JSON.stringify(process.execPath)} -e "process.stdout.write('hello-out\\n'); process.stderr.write('hello-err\\n');"`,
+      },
+      undefined,
+      (partial) => {
+        const details = partial.details as
+          | { kind?: unknown; stream?: unknown; text?: unknown }
+          | undefined;
+        if (
+          details?.kind === "command_output_chunk" &&
+          typeof details.stream === "string" &&
+          typeof details.text === "string"
+        ) {
+          updates.push({ stream: details.stream, text: details.text });
+        }
+      },
+    );
+    const combinedStdout = updates
+      .filter((u) => u.stream === "stdout")
+      .map((u) => u.text)
+      .join("");
+    const combinedStderr = updates
+      .filter((u) => u.stream === "stderr")
+      .map((u) => u.text)
+      .join("");
+    assert.match(combinedStdout, /hello-out/u);
+    assert.match(combinedStderr, /hello-err/u);
+    const finalText = result.content
+      .filter((item): item is { type: "text"; text: string } => item.type === "text")
+      .map((item) => item.text)
+      .join("");
+    assert.match(finalText, /hello-out/u);
+    assert.match(finalText, /hello-err/u);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("run_command redacts secrets and multiline PEM blocks from streaming onUpdate deltas", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-run-cmd-redact-"));
+  try {
+    const tools = buildCodingTools(dir);
+    const runCommand = tools.find((tool) => tool.name === "run_command")!;
+    const streamed: string[] = [];
+    await runCommand.execute(
+      "call-stream-redact",
+      {
+        command: `${JSON.stringify(process.execPath)} -e "process.stdout.write('OPENAI_API_KEY=sk-proj-SECRET1234567890\\n-----BEGIN OPENSSH PRIVATE KEY-----\\nsecretKeyBodyLine\\n-----END OPENSSH PRIVATE KEY-----\\nvisible-line\\n');"`,
+      },
+      undefined,
+      (partial) => {
+        const details = partial.details as { kind?: unknown; text?: unknown } | undefined;
+        if (details?.kind === "command_output_chunk" && typeof details.text === "string") {
+          streamed.push(details.text);
+        }
+      },
+    );
+    const combined = streamed.join("");
+    assert.match(combined, /OPENAI_API_KEY=\[REDACTED\]/u);
+    assert.match(combined, /\[REDACTED PRIVATE KEY\]/u);
+    assert.match(combined, /visible-line/u);
+    assert.equal(combined.includes("sk-proj-SECRET1234567890"), false);
+    assert.equal(combined.includes("secretKeyBodyLine"), false);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("ForegroundReadOperations fences stalled owners, isolates other owners, and retains fence on cleanup error", async () => {
+  const scope = new ForegroundReadOperations(2);
+  const stuckA = deferred();
+  const startedA = deferred();
+
+  // 1. Timeout with throwing handler fences owner A while owner B proceeds.
+  await assert.rejects(
+    scope.run(
+      undefined,
+      25,
+      async () => {
+        startedA.resolve();
+        await stuckA.promise;
+        return "late";
+      },
+      () => {
+        throw new Error("Timed out reading file after 0 seconds; the file did not open in time.");
+      },
+      { ownerKey: "bot:a" },
+    ),
+    /Timed out reading file/u,
+  );
+  await startedA.promise;
+
+  // Owner A retries fail fast with stalled-read error.
+  await assert.rejects(
+    scope.run(
+      undefined,
+      1_000,
+      async () => "unused",
+      () => "timeout",
+      { ownerKey: "bot:a" },
+    ),
+    /still stalled/u,
+  );
+
+  // Owner B can still read normally on the remaining global slot.
+  assert.equal(
+    await scope.run(
+      undefined,
+      1_000,
+      async () => "ok-b",
+      () => "timeout",
+      { ownerKey: "bot:b" },
+    ),
+    "ok-b",
+  );
+
+  // Once owner A's detached operation settles, both slot and owner fence are released.
+  stuckA.resolve();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(
+    await scope.run(
+      undefined,
+      1_000,
+      async () => "recovered-a",
+      () => "timeout",
+      { ownerKey: "bot:a" },
+    ),
+    "recovered-a",
+  );
+
+  // 2. ForegroundReadCleanupError retains both the global slot and the owner's fence.
+  const stuckCleanup = deferred();
+  const cleanupStarted = deferred();
+  const controller = new AbortController();
+  const abortedCall = scope.run(
+    controller.signal,
+    undefined,
+    async () => {
+      cleanupStarted.resolve();
+      await stuckCleanup.promise;
+      await closeForegroundResource({
+        close: async () => {
+          throw new Error("EBADF");
+        },
+      });
+    },
+    () => undefined,
+    { ownerKey: "bot:leak" },
+  );
+  await cleanupStarted.promise;
+  controller.abort(new Error("user clicked Stop"));
+  await assert.rejects(abortedCall, /user clicked Stop/u);
+
+  stuckCleanup.resolve();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  // Owner bot:leak stays fenced.
+  await assert.rejects(
+    scope.run(
+      undefined,
+      1_000,
+      async () => "unused",
+      () => "timeout",
+      { ownerKey: "bot:leak" },
+    ),
+    /still stalled/u,
+  );
+  // Only 1 of 2 global slots remains usable by other owners.
+  const holdOther = deferred();
+  const otherStarted = deferred();
+  const otherInFlight = scope.run(
+    undefined,
+    undefined,
+    async () => {
+      otherStarted.resolve();
+      await holdOther.promise;
+      return "held";
+    },
+    () => "timeout",
+    { ownerKey: "bot:other-1" },
+  );
+  await otherStarted.promise;
+  await assert.rejects(
+    scope.run(
+      undefined,
+      1_000,
+      async () => "unused",
+      () => "timeout",
+      { ownerKey: "bot:other-2" },
+    ),
+    /operations are busy/u,
+  );
+  holdOther.resolve();
+  assert.equal(await otherInFlight, "held");
+});
+
+test(
+  "parent and subagent read_file enforce read timeout, Stop abort, FD cleanup, and cross-owner isolation",
+  { timeout: 10_000 },
+  async (t) => {
+    const dirA = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-read-fence-a-"));
+    const dirB = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-read-fence-b-"));
+    const realA = await fs.realpath(dirA);
+    const fileA = path.join(realA, "stalled.txt");
+    const fileB = path.join(dirB, "healthy.txt");
+    await fs.writeFile(fileA, "from-a");
+    await fs.writeFile(fileB, "from-b");
+
+    const originalOpen = fsPromises.open;
+    const scope = new ForegroundReadOperations(4);
+
+    try {
+      for (const mode of ["parent", "subagent"] as const) {
+        const entered = deferred();
+        const release = deferred();
+        const closed = deferred();
+        let closes = 0;
+
+        t.mock.method(fsPromises, "open", async (...args: Parameters<typeof originalOpen>) => {
+          const openedPath = String(args[0]);
+          const handle = await originalOpen(...args);
+          const resolvedOpenedPath =
+            openedPath === fileA
+              ? openedPath
+              : await fs.realpath(openedPath).catch(() => path.resolve(openedPath));
+          if (resolvedOpenedPath === fileA) {
+            const origClose = handle.close.bind(handle);
+            handle.close = async () => {
+              closes++;
+              await origClose();
+              closed.resolve();
+            };
+            entered.resolve();
+            await release.promise;
+          }
+          return handle;
+        });
+        syncBuiltinESMExports();
+
+        const readA =
+          mode === "parent"
+            ? buildCodingTools(dirA, undefined, {
+                ownerKey: `owner:${mode}:a`,
+                foregroundReads: scope,
+                readTimeoutMs: 40,
+              }).find((tool) => tool.name === "read_file")!
+            : buildSubagentCodingTools(dirA, ["read_file"], undefined, {
+                ownerKey: `owner:${mode}:a`,
+                foregroundReads: scope,
+                readTimeoutMs: 40,
+              })[0]!;
+        const readB =
+          mode === "parent"
+            ? buildCodingTools(dirB, undefined, {
+                ownerKey: `owner:${mode}:b`,
+                foregroundReads: scope,
+                readTimeoutMs: 5_000,
+              }).find((tool) => tool.name === "read_file")!
+            : buildSubagentCodingTools(dirB, ["read_file"], undefined, {
+                ownerKey: `owner:${mode}:b`,
+                foregroundReads: scope,
+                readTimeoutMs: 5_000,
+              })[0]!;
+
+        try {
+          const callA = readA.execute(`${mode}-timeout`, { path: "stalled.txt" });
+          await entered.promise;
+          await assert.rejects(callA, /Timed out reading file/u);
+          assert.equal(closes, 0);
+
+          // Same owner is fenced while stalled read is pending.
+          await assert.rejects(
+            readA.execute(`${mode}-retry`, { path: "stalled.txt" }),
+            /still stalled/u,
+          );
+
+          // Different owner reads healthy folder without blocking.
+          const healthy = await readB.execute(`${mode}-healthy`, { path: "healthy.txt" });
+          const healthyText = healthy.content
+            .filter((item): item is { type: "text"; text: string } => item.type === "text")
+            .map((item) => item.text)
+            .join("");
+          assert.equal(healthyText, "from-b");
+
+          // Releasing the stalled open closes the FD in the background and lifts the fence.
+          release.resolve();
+          await closed.promise;
+          assert.equal(closes, 1);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+
+          t.mock.restoreAll();
+          syncBuiltinESMExports();
+          const recovered = await readA.execute(`${mode}-recovered`, { path: "stalled.txt" });
+          const recoveredText = recovered.content
+            .filter((item): item is { type: "text"; text: string } => item.type === "text")
+            .map((item) => item.text)
+            .join("");
+          assert.equal(recoveredText, "from-a");
+        } finally {
+          release.resolve();
+          t.mock.restoreAll();
+          syncBuiltinESMExports();
+        }
+      }
+
+      // Subagent Stop abort settles immediately during blocked handle.read and closes FD on settle.
+      const readEntered = deferred();
+      const readRelease = deferred();
+      const readClosed = deferred();
+      let readCloses = 0;
+      t.mock.method(fsPromises, "open", async (...args: Parameters<typeof originalOpen>) => {
+        const handle = await originalOpen(...args);
+        const origRead = handle.read.bind(handle);
+        const origClose = handle.close.bind(handle);
+        handle.read = (async (...readArgs: Parameters<typeof origRead>) => {
+          readEntered.resolve();
+          await readRelease.promise;
+          return Reflect.apply(origRead, handle, readArgs);
+        }) as typeof handle.read;
+        handle.close = async () => {
+          readCloses++;
+          await origClose();
+          readClosed.resolve();
+        };
+        return handle;
+      });
+      syncBuiltinESMExports();
+
+      const subRead = buildSubagentCodingTools(dirA, ["read_file"], undefined, {
+        ownerKey: "subagent:abort-test",
+        foregroundReads: scope,
+        readTimeoutMs: 5_000,
+      })[0]!;
+      const stop = new AbortController();
+      try {
+        const call = subRead.execute("sub-stop", { path: "stalled.txt" }, stop.signal);
+        await readEntered.promise;
+        stop.abort(new Error("Stop clicked"));
+        await assert.rejects(call, /Stop clicked/u);
+        assert.equal(readCloses, 0);
+        await assert.rejects(
+          subRead.execute("sub-retry", { path: "stalled.txt" }),
+          /still stalled/u,
+        );
+        readRelease.resolve();
+        await readClosed.promise;
+        assert.equal(readCloses, 1);
+      } finally {
+        readRelease.resolve();
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+      }
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      await fs.rm(dirA, { recursive: true, force: true });
+      await fs.rm(dirB, { recursive: true, force: true });
+    }
+  },
+);
+
+test("required literals are only claimed when every match must contain one", () => {
+  const cases: Array<[string, string[] | null]> = [
+    ["truncateMiddle", ["truncateMiddle"]],
+    ["\\bfoo\\b.*barbaz", ["barbaz"]],
+    ["export (async )?function (run|stop)Prepass", ["function "]],
+    ["(alpha|beta)+Z", ["alpha", "beta"]],
+    ["readChat|write(?:Chat|Note)", ["readChat", "write"]],
+    ["colou?r", ["colo"]],
+    ["x*", null],
+    ["ab*", ["a"]],
+    ["abc{2,3}", ["ab"]],
+    ["import \\{ a \\}", ["import { a }"]],
+    ["(?<=foo)bar", ["bar"]],
+    ["(?!foo)", null],
+    ["(needle)?", null],
+    ["(needle){0}", null],
+    ["foo|", null],
+    ["\\w+", null],
+    // Unclear or dialect-specific syntax never filters.
+    ["(?i)foo", null],
+    ["\\x41bc", null],
+    ["\\u0041bc", null],
+    ["\\Qa.b\\E", null],
+    ["(a)\\1bcd", null],
+    ["[]a]bcd", null],
+    ["[^]a]bcd", null],
+    ["[[:alpha:]]bcd", null],
+    ["foo)", null],
+    ["foo\\", null],
+  ];
+  for (const [pattern, expected] of cases) {
+    assert.deepEqual(requiredLiterals(pattern), expected, pattern);
+  }
+});
+
+test("the literal prefilter never drops a line either search dialect matches", () => {
+  // Deterministic pseudo-random patterns over a tiny alphabet, so matches are common.
+  let state = 20_261_222;
+  const next = (limit: number) => {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fffffff;
+    return (state >>> 8) % limit;
+  };
+  const pick = <T>(items: readonly T[]) => items[next(items.length)]!;
+  const atoms = ["a", "b", "c", "é", ".", "[ab]", "[^c]", "\\w", "\\b", "\\.", "^", "$", "{", " "];
+  const quantifiers = ["", "", "", "*", "+", "?", "{0,2}", "{2}", "+?", "*?"];
+  const build = (depth: number): string =>
+    Array.from({ length: 1 + next(4) }, () => {
+      if (depth > 0 && next(4) === 0) {
+        return `${pick(["(", "(?:", "(?=", "(?!", "(?<=", "(?<n>"])}${build(depth - 1)})${pick(quantifiers)}`;
+      }
+      const atom = pick(atoms);
+      return "^$".includes(atom) || atom === "\\b" || atom === "{"
+        ? atom
+        : atom + pick(quantifiers);
+    }).join("") + (next(5) === 0 ? `|${build(0)}` : "");
+  const { RE2 } = createRequire(import.meta.url)("re2-wasm") as typeof import("re2-wasm");
+  let matched = 0;
+  let filtered = 0;
+  for (let round = 0; round < 4_000; round++) {
+    const pattern = build(2);
+    const engines: Array<{ test(line: string): boolean }> = [];
+    try {
+      engines.push(new RegExp(pattern));
+    } catch {
+      // Not valid JavaScript.
+    }
+    try {
+      engines.push(new RE2(pattern, "u"));
+    } catch {
+      // Not valid RE2.
+    }
+    const mayMatch = literalPrefilter(pattern);
+    for (let sample = 0; sample < 6; sample++) {
+      const line = Array.from({ length: next(8) }, () => pick(["a", "b", "c", "é", ".", "{", " "]));
+      const text = line.join("");
+      const kept = mayMatch(Buffer.from(text, "utf8"));
+      if (!kept) filtered++;
+      for (const engine of engines) {
+        if (!engine.test(text)) continue;
+        matched++;
+        assert.ok(kept, `${pattern} matches ${JSON.stringify(text)} but was filtered out`);
+      }
+    }
+  }
+  assert.ok(matched > 1_000 && filtered > 1_000, `${matched} matched, ${filtered} filtered`);
+});
+
+test("grep reaches matches behind many megabytes and inside files over 512 KB", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-reach-"));
+  try {
+    const filler = `${"x".repeat(99)}\n`.repeat(10_000);
+    for (let index = 0; index < 14; index++) {
+      await fs.writeFile(path.join(root, `a-${String(index).padStart(2, "0")}.txt`), filler);
+    }
+    await fs.mkdir(path.join(root, "src"));
+    await fs.writeFile(path.join(root, "src", "z.ts"), `${filler}const needle = 1;\n`);
+    for (const tools of [buildCodingTools(root), buildSubagentCodingTools(root, ["grep"])]) {
+      const grep = tools.find((tool) => tool.name === "grep")!;
+      for (const pattern of ["needle", "[n]eedl[e]"]) {
+        const result = await grep.execute("reach", { pattern });
+        const block = result.content[0];
+        assert.equal(
+          block?.type === "text" ? block.text : "",
+          `${path.join("src", "z.ts")}:10001: const needle = 1;`,
+          pattern,
+        );
+      }
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a grep that stops early keeps its matches and names what it did not finish", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-partial-"));
+  try {
+    for (const folder of ["early", "middle", "zeta"]) await fs.mkdir(path.join(root, folder));
+    await fs.writeFile(path.join(root, "early", "a.txt"), "aa\n");
+    await fs.writeFile(path.join(root, "middle", "slow.txt"), `${"a".repeat(100_000)}!\n`);
+    await fs.writeFile(path.join(root, "zeta", "b.txt"), "aa\n");
+    assert.equal(
+      await foregroundText(root, "grep", { pattern: "^(a+)+$" }),
+      [
+        `${path.join("early", "a.txt")}:1: aa`,
+        "… [search stopped after 4500 ms]",
+        `… [not fully searched: middle${path.sep}, zeta${path.sep}; set path to search one]`,
+      ].join("\n"),
+    );
+    const capped = await foregroundText(root, "grep", { pattern: "absent" }, undefined, {
+      maxSearchEntries: 5,
+    });
+    assert.match(
+      capped,
+      /^\[no matches in the part searched\]\n… \[scan stopped after 5 entries\]/,
+    );
+    assert.match(capped, /not fully searched: middle.*zeta/);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("read_file returns numbered line ranges and says how to continue", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-read-range-"));
+  try {
+    await fs.writeFile(path.join(root, "small.txt"), "one\ntwo\nthree\nfour\n");
+    await fs.writeFile(path.join(root, "bare.txt"), "one\r\ntwo");
+    await fs.writeFile(path.join(root, "empty.txt"), "");
+    const lines = Array.from({ length: 30_000 }, (_, index) => `line ${index + 1} é`);
+    await fs.writeFile(path.join(root, "large.txt"), `${lines.join("\n")}\n`);
+    await fs.writeFile(path.join(root, "wide.txt"), `${"é".repeat(150_000)}\nafter\n`);
+    for (const tools of [buildCodingTools(root), buildSubagentCodingTools(root, ["read_file"])]) {
+      const tool = tools.find((candidate) => candidate.name === "read_file")!;
+      const read = async (params: Record<string, unknown>) => {
+        const block = (await tool.execute("range", params)).content[0];
+        return block?.type === "text" ? block.text : "";
+      };
+      assert.equal(
+        await read({ path: "small.txt", offset: 2, limit: 2 }),
+        "2\ttwo\n3\tthree\n… [lines 2-3 of 4; continue with offset=4]",
+      );
+      assert.equal(await read({ path: "small.txt", offset: 4 }), "4\tfour");
+      assert.equal(
+        await read({ path: "small.txt", limit: 99 }),
+        "1\tone\n2\ttwo\n3\tthree\n4\tfour",
+      );
+      assert.equal(await read({ path: "bare.txt", offset: 1 }), "1\tone\r\n2\ttwo");
+      assert.equal(await read({ path: "empty.txt", offset: 1 }), "[empty file]");
+      await assert.rejects(read({ path: "small.txt", offset: 5 }), /past the end .* 4 lines/);
+
+      // Following the notes from a whole-file read reproduces the entire file.
+      const collected: string[] = [];
+      let text = await read({ path: "large.txt" });
+      const whole = text.split("\n");
+      let note = whole.pop()!;
+      collected.push(...whole);
+      while (/continue with offset=/.test(note)) {
+        const offset = Number(/offset=(\d+)/.exec(note)![1]);
+        assert.equal(offset, collected.length + 1);
+        text = await read({ path: "large.txt", offset });
+        assert.ok(Buffer.byteLength(text) <= 200_200);
+        const part = text.split("\n");
+        note = part[part.length - 1]!;
+        if (note.startsWith("…")) part.pop();
+        collected.push(...part.map((line) => line.slice(line.indexOf("\t") + 1)));
+      }
+      assert.deepEqual(collected, lines);
+
+      const wide = await read({ path: "wide.txt", offset: 1 });
+      assert.match(
+        wide,
+        /^1\té+\n… \[line 1 is cut short; lines 1-1 of 2; continue with offset=2\]$/,
+      );
+      assert.equal(await read({ path: "wide.txt", offset: 2 }), "2\tafter");
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a line range cannot step around the private key check for subagents", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-read-range-key-"));
+  try {
+    await fs.writeFile(
+      path.join(root, "notes.txt"),
+      "-----BEGIN OPENSSH PRIVATE KEY-----\nKEY_BODY\n-----END OPENSSH PRIVATE KEY-----\nafter\n",
+    );
+    const read = buildSubagentCodingTools(root, ["read_file"])[0]!;
+    for (const offset of [2, 4]) {
+      await assert.rejects(
+        read.execute("key", { path: "notes.txt", offset, limit: 1 }),
+        /credential files is disabled/,
+      );
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("edit_file explains a failed match that includes read_file line numbers", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-edit-numbered-"));
+  try {
+    await fs.writeFile(path.join(root, "a.txt"), "one\ntwo\n");
+    const edit = buildCodingTools(root).find((tool) => tool.name === "edit_file")!;
+    const attempt = (old_string: string) =>
+      edit.execute("edit", { path: "a.txt", old_string, new_string: "x" });
+    await assert.rejects(attempt("1\tone\n2\ttwo"), /Leave out the line numbers/);
+    await assert.rejects(attempt("missing"), /not found in a\.txt\.$/);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a grep cut off inside a folder keeps the hits it already had there", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-partial-step-"));
+  try {
+    await fs.writeFile(path.join(root, "a.txt"), "aa\n");
+    await fs.writeFile(path.join(root, "slow.txt"), `${"a".repeat(100_000)}!\n`);
+    await fs.mkdir(path.join(root, "zeta"));
+    await fs.writeFile(path.join(root, "zeta", "b.txt"), "aa\n");
+    assert.equal(
+      await foregroundText(root, "grep", { pattern: "^(a+)+$" }),
+      [
+        "a.txt:1: aa",
+        "… [search stopped after 4500 ms]",
+        `… [not fully searched: slow.txt, zeta${path.sep}; set path to search one]`,
+      ].join("\n"),
+    );
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("grep takes one file as its path and does not report a line after the final newline", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-file-"));
+  try {
+    await fs.writeFile(path.join(root, "a.txt"), "one\n\nneedle\n");
+    await fs.writeFile(path.join(root, "b.txt"), "needle\n");
+    await fs.writeFile(path.join(root, "credentials.json"), "needle\n");
+    const subagent = buildSubagentCodingTools(root, ["grep"])[0]!;
+    const parent = buildCodingTools(root).find((tool) => tool.name === "grep")!;
+    for (const grep of [parent, subagent]) {
+      const search = async (pattern: string) => {
+        const block = (await grep.execute("file", { pattern, path: "a.txt" })).content[0];
+        return block?.type === "text" ? block.text : "";
+      };
+      assert.equal(await search("needle"), "a.txt:3: needle");
+      assert.equal(await search("^$"), "a.txt:2: ");
+    }
+    await assert.rejects(
+      subagent.execute("file", { pattern: "needle", path: "credentials.json" }),
+      /credential files is disabled/,
+    );
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("subagent grep can be cancelled while it is matching", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-yield-"));
+  try {
+    await fs.writeFile(path.join(root, "dense.txt"), "ab\n".repeat(690_000));
+    const grep = buildSubagentCodingTools(root, ["grep"])[0]!;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error("stopped by the user")), 50);
+    try {
+      // An absolute anchor makes RE2 test every line, which takes seconds here.
+      await assert.rejects(
+        grep.execute("yield", { pattern: "\\A\\d" }, controller.signal),
+        /stopped by the user/,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("subagent searches release their patterns from the fixed RE2 heap", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-release-"));
+  try {
+    await fs.writeFile(path.join(root, "a.txt"), "needle\n");
+    const grep = buildSubagentCodingTools(root, ["grep"])[0]!;
+    for (let round = 0; round < 600; round++) {
+      const block = (await grep.execute("release", { pattern: "needle|[a-z]{300}x" })).content[0];
+      assert.equal(block?.type === "text" ? block.text : "", "a.txt:1: needle");
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("grep results match a line-by-line RE2 search when blocks of lines are tested first", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-grep-blocks-"));
+  try {
+    const lines = Array.from({ length: 5_000 }, (_, index) =>
+      index % 997 === 0 ? `Mark ${index}` : `filler ${index}`,
+    );
+    await fs.writeFile(path.join(root, "a.txt"), lines.join("\n"));
+    const grep = buildSubagentCodingTools(root, ["grep"])[0]!;
+    const { RE2 } = createRequire(import.meta.url)("re2-wasm") as typeof import("re2-wasm");
+    for (const pattern of [
+      "[M]\\w+ \\d+$",
+      "^[M]",
+      "\\A[M]",
+      "[7]9\\z",
+      "(?-m)^[M]",
+      "(?i)MARK",
+      "[r]\\s[M]",
+      "[^filer\\d ]{3}",
+    ]) {
+      const regex = new RE2(pattern, "u");
+      const expected = lines.flatMap((line, index) =>
+        regex.test(line) ? [`a.txt:${index + 1}: ${line}`] : [],
+      );
+      const block = (await grep.execute("blocks", { pattern })).content[0];
+      assert.equal(
+        block?.type === "text" ? block.text : "",
+        expected.join("\n") || "[no matches]",
+        pattern,
+      );
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
   }
 });

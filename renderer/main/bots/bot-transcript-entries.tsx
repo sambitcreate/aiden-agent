@@ -740,6 +740,11 @@ const BotTranscriptRowItem = React.memo(function BotTranscriptRowItem({
   return content;
 }, areBotTranscriptRowPropsEqual);
 
+export interface BotLivePartialSource {
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): string | null;
+}
+
 /** Isolated leaf subscriber so live partial delta frames skip settled transcript rows. */
 const BotLivePartialRow = React.memo(function BotLivePartialRow({
   botId,
@@ -767,11 +772,43 @@ const BotLivePartialRow = React.memo(function BotLivePartialRow({
   );
 });
 
+/** Isolated leaf subscriber for remote Bot partial text streams. */
+const RemoteBotLivePartialRow = React.memo(function RemoteBotLivePartialRow({
+  source,
+  name,
+  running,
+  onReply,
+}: {
+  source: BotLivePartialSource;
+  name: string;
+  running: boolean;
+  onReply: (text: string) => void;
+}) {
+  const partial = React.useSyncExternalStore(
+    source.subscribe,
+    source.getSnapshot,
+    source.getSnapshot,
+  );
+  if (partial === null || !partial.trim()) return null;
+  return (
+    <BotMessageActions text={partial} from={name} align="start" onReply={onReply}>
+      <SafeMessageBubble
+        imageScope="partial"
+        role="assistant"
+        content={partial}
+        showCopy={false}
+        streaming={running}
+      />
+    </BotMessageActions>
+  );
+});
+
 export const TranscriptEntries = React.memo(function TranscriptEntries({
   name,
   entries,
   partial,
   liveBotId,
+  livePartialSource,
   running,
   level,
   queued,
@@ -804,6 +841,8 @@ export const TranscriptEntries = React.memo(function TranscriptEntries({
   partial: string | null;
   /** Live Bot id whose partial bubble streams via `useBotLivePartial` when `partial` is omitted (`null`). */
   liveBotId?: string;
+  /** External partial-text source (e.g. remote Bot session) streamed in an isolated leaf row when `partial` is `null`. */
+  livePartialSource?: BotLivePartialSource | null;
   running: boolean;
   level: BotChatActivityLevel;
   queued: readonly BotQueuedMessage[];
@@ -900,7 +939,8 @@ export const TranscriptEntries = React.memo(function TranscriptEntries({
     return new Set(entries.slice(latestUserIndex).map((entry) => `${entry.id}:recap`));
   }, [entries]);
 
-  const showLivePartial = liveBotId !== undefined && partial === null;
+  const showLivePartial =
+    (liveBotId !== undefined || Boolean(livePartialSource)) && partial === null;
   const splitIndex = React.useMemo(() => {
     if (!showLivePartial) return rows.length;
     const queuedIndex = rows.findIndex((row) => row.id.startsWith("queued:"));
@@ -955,10 +995,18 @@ export const TranscriptEntries = React.memo(function TranscriptEntries({
   return (
     <>
       {rows.slice(0, splitIndex).map((row, index) => renderRow(row, index))}
-      {showLivePartial ? (
+      {showLivePartial && liveBotId !== undefined ? (
         <BotLivePartialRow
           key="bot-live-partial"
           botId={liveBotId}
+          name={name}
+          running={running}
+          onReply={onReply}
+        />
+      ) : showLivePartial && livePartialSource ? (
+        <RemoteBotLivePartialRow
+          key="remote-bot-live-partial"
+          source={livePartialSource}
           name={name}
           running={running}
           onReply={onReply}

@@ -40,6 +40,8 @@ import {
   type PiVisibleTurnLease,
 } from "./pi-compaction-session-store.js";
 import { PiCompactionCoordinator } from "./pi-compaction-core.js";
+import { MediaLimitStore, mediaRouteForModel } from "./media-limit.js";
+import { measureInlineMedia } from "./screenshot-trimming.js";
 import { CUT_OFF_CONTINUATION_TEXT, MAX_CUT_OFF_CONTINUATIONS } from "./cut-off-reply.js";
 import { buildAgentRuntimeOptions } from "./generation-runtime.js";
 import {
@@ -5715,4 +5717,225 @@ test("already-frozen host snapshots reuse WeakSet identity and afterToolCall def
   await harness.dispose();
   assert.equal(sawFrozenLazyContext, true);
   assert.equal(mutationRejected, true);
+});
+
+test("managed runtime recovers from provider image-count rejection via staged media trimming without full compaction", async () => {
+  const core = createFauxCore({
+    provider: `aiden-media-recovery-${Math.random().toString(36).slice(2)}`,
+    models: [
+      {
+        id: "vision-harness",
+        input: ["text", "image"],
+        contextWindow: 16_000,
+        maxTokens: 2_000,
+      },
+    ],
+  });
+  const model = core.getModel();
+  const seenImageCounts: number[] = [];
+  core.setResponses([
+    (context) => {
+      seenImageCounts.push(measureInlineMedia(context.messages).imageCount);
+      return fauxAssistantMessage("", {
+        stopReason: "error",
+        errorMessage: "Request may contain at most 2 images.",
+      });
+    },
+    (context) => {
+      seenImageCounts.push(measureInlineMedia(context.messages).imageCount);
+      return fauxAssistantMessage("Recovered with trimmed images.");
+    },
+  ]);
+
+  const session = createPiSessionPort(
+    await new InMemorySessionRepo().create({ id: "media-harness-1" }),
+  );
+  const mediaLimits = new MediaLimitStore();
+  const route = mediaRouteForModel(model);
+  const initialMessages: AgentMessage[] = [
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "First mockup" },
+        { type: "image", data: "img-1", mimeType: "image/png" },
+        { type: "image", data: "img-2", mimeType: "image/png" },
+      ],
+      timestamp: 10,
+    },
+    fauxAssistantMessage("Looks good."),
+  ];
+  for (const msg of initialMessages) await session.appendMessage(msg);
+
+  const compactionEvents: string[] = [];
+  const harness = new PiAgentRuntimeHarness({
+    identity: { runId: "run-media-1", sessionId: "chat-media-harness", lane: "foreground" },
+    convertToLlm,
+    streamFn: core.streamSimple,
+    transformContext: createGenerationContextTransform({
+      contextWindow: model.contextWindow,
+      systemPrompt: "Vision prompt",
+      tools: [],
+      supportsImages: true,
+      providerId: model.provider,
+      modelId: model.id,
+      mediaLimits: () => mediaLimits.limitsFor("chat-media-harness", route),
+    }),
+    initialState: {
+      systemPrompt: "Vision prompt",
+      thinkingLevel: "off",
+      tools: [],
+      messages: initialMessages,
+      model,
+    },
+    durability: {
+      session,
+      appendMessages: appendPiMessages,
+      compaction: {
+        models: createModels(),
+        model,
+        thinkingLevel: "off",
+        mediaLimits,
+        mediaSessionId: "chat-media-harness",
+        onEvent: (event) => compactionEvents.push(event.type),
+      },
+    },
+  });
+
+  const outcome = await harness.runManaged({
+    kind: "append-and-run",
+    message: {
+      role: "user",
+      content: [
+        { type: "text", text: "Compare with two more mockups" },
+        { type: "image", data: "img-3", mimeType: "image/png" },
+        { type: "image", data: "img-4", mimeType: "image/png" },
+      ],
+      timestamp: 20,
+    },
+  });
+
+  assert.equal(outcome.kind, "completed");
+  assert.equal(messageText(outcome.finalMessage), "Recovered with trimmed images.");
+  assert.deepEqual(seenImageCounts, [4, 2], "retry sends trimmed images under learned cap");
+  assert.deepEqual(compactionEvents, [], "full text compaction was not triggered");
+  // Stored session journal still keeps all original images untouched.
+  const stored = (await session.buildContext()).messages;
+  assert.equal(measureInlineMedia(stored).imageCount, 4);
+  await harness.dispose();
+});
+
+test("managed runtime falls back cleanly to provider_failed when image-count rejection repeats beyond media retry cap", async () => {
+  const core = createFauxCore({
+    provider: `aiden-media-cap-${Math.random().toString(36).slice(2)}`,
+    models: [
+      {
+        id: "vision-cap",
+        input: ["text", "image"],
+        contextWindow: 16_000,
+        maxTokens: 2_000,
+      },
+    ],
+  });
+  const model = core.getModel();
+  core.setResponses([
+    fauxAssistantMessage("", { stopReason: "error", errorMessage: "Too many images" }),
+    fauxAssistantMessage("", { stopReason: "error", errorMessage: "Too many images" }),
+    fauxAssistantMessage("", { stopReason: "error", errorMessage: "Too many images" }),
+    fauxAssistantMessage("", { stopReason: "error", errorMessage: "Too many images" }),
+    fauxAssistantMessage("must not be reached"),
+  ]);
+
+  const session = createPiSessionPort(
+    await new InMemorySessionRepo().create({ id: "media-harness-cap" }),
+  );
+  const mediaLimits = new MediaLimitStore();
+  const route = mediaRouteForModel(model);
+  const harness = new PiAgentRuntimeHarness({
+    identity: { runId: "run-media-cap", sessionId: "chat-media-cap", lane: "foreground" },
+    convertToLlm,
+    streamFn: core.streamSimple,
+    transformContext: createGenerationContextTransform({
+      contextWindow: model.contextWindow,
+      systemPrompt: "Vision prompt",
+      tools: [],
+      supportsImages: true,
+      providerId: model.provider,
+      modelId: model.id,
+      mediaLimits: () => mediaLimits.limitsFor("chat-media-cap", route),
+    }),
+    initialState: {
+      systemPrompt: "Vision prompt",
+      thinkingLevel: "off",
+      tools: [],
+      messages: [],
+      model,
+    },
+    durability: {
+      session,
+      appendMessages: appendPiMessages,
+      compaction: {
+        models: createModels(),
+        model,
+        thinkingLevel: "off",
+        mediaLimits,
+        mediaSessionId: "chat-media-cap",
+      },
+    },
+  });
+
+  const outcome = await harness.runManaged({
+    kind: "append-and-run",
+    message: {
+      role: "user",
+      content: [
+        { type: "text", text: "Eight images" },
+        ...Array.from({ length: 8 }, (_, index) => ({
+          type: "image" as const,
+          data: `img-${index}`,
+          mimeType: "image/png",
+        })),
+      ],
+      timestamp: 30,
+    },
+  });
+
+  assert.equal(outcome.kind, "provider_failed");
+  assert.equal(outcome.reason, "request-failed");
+  assert.equal(
+    core.state.callCount,
+    4,
+    "1 initial try + 3 trims until the image fits the learned cap",
+  );
+  await harness.dispose();
+});
+
+test("successful stop continuations do not consume the provider retry budget", async () => {
+  const drafts = Array.from({ length: 8 }, (_, index) =>
+    fauxAssistantMessage(`Draft ${index + 1}.`),
+  );
+  const { core, harness } = await managedTestHarness(
+    [
+      ...drafts,
+      fauxAssistantMessage("", { stopReason: "error", errorMessage: "502 Bad Gateway" }),
+      fauxAssistantMessage("Final answer"),
+    ],
+    { retryDelayMs: 1, maxRetries: 5, finishTurn: () => ({ action: "end" }) },
+  );
+  const retries: Array<[number, number]> = [];
+  const outcome = await harness.runManaged(
+    {
+      kind: "append-and-run",
+      message: { role: "user", content: [{ type: "text", text: "Keep going" }], timestamp: 1 },
+    },
+    {
+      maxStopContinuations: 8,
+      onStop: ({ continuations }) =>
+        continuations < 8 ? { continueWith: "Continue." } : undefined,
+      onRetry: ({ attempt, maxAttempts }) => void retries.push([attempt, maxAttempts]),
+    },
+  );
+  assert.equal(outcome.kind, "completed");
+  assert.equal(messageText(outcome.finalMessage), "Final answer");
+  assert.equal(core.state.callCount, 10);
+  assert.deepEqual(retries, [[2, 6]], "the late transient failure is still retried");
 });

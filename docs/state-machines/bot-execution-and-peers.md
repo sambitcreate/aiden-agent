@@ -2,6 +2,13 @@
 
 Phase contracts for `main/services/bot-runtime/bot-execution.ts` (390 lines) and `main/services/bot-peers/service.ts` (332 lines).
 
+## Bot startup scan and SQLite preflight (`harness-host.ts`, `sqlite-preflight-client.ts`)
+
+- **Bounded off-thread scan:** `interruptedBots()` runs read-only `PRAGMA quick_check(20)` checks for unopened Bot databases through a module-global 4-slot worker pool (`BOT_SQLITE_PREFLIGHT_CONCURRENCY = 4`) with a 5 s per-Bot deadline (`BOT_SQLITE_PREFLIGHT_TIMEOUT_MS = 5000`). Each per-Bot fan-out check is guarded so one rejection, timeout, or worker crash is reported through `onReport` and never aborts the scan for other Bots.
+- **Quarantine only on a definite verdict:** Only `kind: "corrupt"` moves `session.sqlite` aside (`moveCorruptAside`), and only after re-validating the captured file identity (dev/ino/size/mtimeNs): if the database changed after the verdict was produced (for example a concurrent open recovered it), the stale verdict is discarded and the current file is re-checked. Timeout, worker crash, missing worker bundle, and other non-verdict errors log a warning and fall back to the in-process open, preserving recovery-on-open behavior; a Bot is never permanently unopenable because preflight could not produce a verdict.
+- **Deadline preemption and shutdown:** A finished check waits at most `BOT_SQLITE_PREFLIGHT_TERMINATE_GRACE_MS = 250` ms for `worker.terminate()`, then removes listeners, detaches and unrefs the worker, and resolves regardless, releasing its semaphore slot even when the worker is stuck in an uninterruptible synchronous SQLite call. `shutdown()` aborts the shared preflight `AbortController`, so admitted scans and queued checks stop promptly instead of holding the pool or delaying teardown.
+- **Storage cap:** Opened Bot databases set `PRAGMA trusted_schema = OFF` and `PRAGMA max_page_count = 262144` (~1 GiB); an existing database already at or above the cap resolves to its current page count plus headroom (at least 256 pages or 1/16 of the cap) so growth writes do not fail with a misleading "database or disk is full".
+
 ## Bot execution (`main/services/bot-runtime/bot-execution.ts`)
 
 Owner: `main/services/bot-runtime/bot-execution.ts` (`createBotExecutionRegistry`, `withBotExecutionAdmission`, `createBotBackgroundExecutionModels`, `reconcileBotExecutionResponses`). Behavioral oracle: `main/services/bot-runtime/bot-execution.test.ts`.

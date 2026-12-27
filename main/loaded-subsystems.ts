@@ -82,7 +82,10 @@ import type {
   releaseBotBubbleOverlays,
 } from "./windows/bot-bubbles-window.js";
 import type { scheduleService } from "./services/schedule-service.js";
-import type { stopScheduledTaskTriggers } from "./services/scheduled-task-triggers-main.js";
+import type {
+  flushScheduledTaskTriggers,
+  stopScheduledTaskTriggers,
+} from "./services/scheduled-task-triggers-main.js";
 import type { shutdownFollowThrough } from "./services/follow-through/follow-through-main.js";
 import type {
   goalLoop,
@@ -182,9 +185,13 @@ export interface LoadedSubsystemMap {
     destroyBotBubbleOverlays: typeof destroyBotBubbleOverlays;
     releaseBotBubbleOverlays: typeof releaseBotBubbleOverlays;
   };
+  botApprovals: {
+    approvalBotId: (waitId: string) => string | null;
+  };
   scheduleService: typeof scheduleService;
   scheduledTaskTriggers: {
     stopScheduledTaskTriggers: typeof stopScheduledTaskTriggers;
+    flushScheduledTaskTriggers: typeof flushScheduledTaskTriggers;
   };
   followThrough: { shutdownFollowThrough: typeof shutdownFollowThrough };
   goalLoop: {

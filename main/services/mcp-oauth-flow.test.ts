@@ -10,7 +10,9 @@ import test from "node:test";
 import { authorizeMcp } from "@earendil-works/pi-mcp/oauth";
 import { isBotConnectionReady } from "./bot-runtime-tools/suggest-connection.js";
 import { createMcpClient, connectMcpClient } from "./mcp-client.js";
-import { McpOAuthOperationGate } from "./mcp-oauth-operation.js";
+import { aidenLoopbackPorts } from "./loopback-ports.js";
+import { mcpOAuthLoopbackHolder } from "./mcp-oauth-loopback.js";
+import { McpOAuthCancelledError, McpOAuthOperationGate } from "./mcp-oauth-operation.js";
 import {
   authorizeMcpServerWithRuntime,
   createBackgroundMcpOAuthProvider,
@@ -1327,4 +1329,444 @@ test("remote HTTPS MCP OAuth blocks WWW-Authenticate resource_metadata SSRF, loo
     assert.deepEqual(canaryHits, []);
     assert.deepEqual(openedBrowserUrls, []);
   }
+});
+
+test("two concurrent sign-ins for different servers share one loopback port and route callbacks by state", async (t) => {
+  const sharedPort = await unusedNonEphemeralPort();
+  const fakeA = await startFakeOAuthServer();
+  const fakeB = await startFakeOAuthServer();
+  t.after(() => fakeA.close());
+  t.after(() => fakeB.close());
+
+  const store = memoryStore();
+  const status = new McpLiveStatusRegistry();
+  const pendingTabs: Array<{ url: URL; complete: () => Promise<string> }> = [];
+  const runtime: McpOAuthRuntime = {
+    store,
+    gate: new McpOAuthOperationGate(),
+    status,
+    openBrowser: async (url) => {
+      const target = new URL(url);
+      pendingTabs.push({
+        url: target,
+        complete: async () => {
+          const consent = await fetch(target.href, { redirect: "manual" });
+          const location = consent.headers.get("location");
+          assert.ok(location, "expected redirect from consent endpoint");
+          return (await fetch(location)).text();
+        },
+      });
+    },
+    log: { info: () => {}, warn: () => {}, error: () => {} },
+    clientVersion: "0.0.0-test",
+    loopback: {
+      port: sharedPort,
+      redirectUri: `http://127.0.0.1:${sharedPort}/callback`,
+      timeoutMs: 10_000,
+    },
+    publish: (_serverId, operation) => operation(),
+  };
+
+  const serverA: McpServer = {
+    id: "server-a",
+    name: "Server A",
+    transport: "http",
+    url: fakeA.serviceUrl,
+    oauth: true,
+    enabled: true,
+  };
+  const serverB: McpServer = {
+    id: "server-b",
+    name: "Server B",
+    transport: "http",
+    url: fakeB.serviceUrl,
+    oauth: true,
+    enabled: true,
+  };
+
+  const authA = authorizeMcpServerWithRuntime(runtime, serverA);
+  const authB = authorizeMcpServerWithRuntime(runtime, serverB);
+  await until(() => pendingTabs.length === 2);
+  assert.equal(aidenLoopbackPorts.has(sharedPort), true);
+
+  // Complete second tab first, then first tab.
+  const tabB = pendingTabs.find((tab) => tab.url.origin === fakeB.base)!;
+  const tabA = pendingTabs.find((tab) => tab.url.origin === fakeA.base)!;
+  const [pageB, resultB] = await Promise.all([tabB.complete(), authB]);
+  assert.deepEqual(resultB, { authorized: true });
+  assert.match(pageB, /Connected/u);
+  assert.equal(
+    aidenLoopbackPorts.has(sharedPort),
+    true,
+    "shared listener stays open while Server A is still waiting",
+  );
+
+  const [pageA, resultA] = await Promise.all([tabA.complete(), authA]);
+  assert.deepEqual(resultA, { authorized: true });
+  assert.match(pageA, /Connected/u);
+
+  assert.ok((await store.get(serverA.id)).tokens);
+  assert.ok((await store.get(serverB.id)).tokens);
+  assert.equal(aidenLoopbackPorts.has(sharedPort), false);
+  assert.equal(mcpOAuthLoopbackHolder(sharedPort), undefined);
+});
+
+test("repeated sign-in for the same server alternates to localhost after an unanswered redirect, commits winner, and aborts sibling", async (t) => {
+  const sharedPort = await unusedNonEphemeralPort();
+  const fake = await startFakeOAuthServer();
+  t.after(() => fake.close());
+
+  const store = memoryStore();
+  const status = new McpLiveStatusRegistry();
+  const opened: URL[] = [];
+  const completeTab = async (url: URL): Promise<string> => {
+    const consent = await fetch(url.href, { redirect: "manual" });
+    const location = consent.headers.get("location");
+    assert.ok(location, "expected redirect from consent endpoint");
+    return (await fetch(location)).text();
+  };
+
+  const runtime: McpOAuthRuntime = {
+    store,
+    gate: new McpOAuthOperationGate(),
+    status,
+    openBrowser: async (url) => {
+      opened.push(new URL(url));
+    },
+    log: { info: () => {}, warn: () => {}, error: () => {} },
+    clientVersion: "0.0.0-test",
+    loopback: {
+      port: sharedPort,
+      redirectUri: `http://127.0.0.1:${sharedPort}/callback`,
+      timeoutMs: 10_000,
+    },
+    publish: (_serverId, operation) => operation(),
+  };
+
+  const server: McpServer = {
+    id: "same-server",
+    name: "Same Server",
+    transport: "http",
+    url: fake.serviceUrl,
+    oauth: true,
+    enabled: true,
+  };
+
+  // Attempt 1 opens browser with 127.0.0.1 and receives no callback (blocked redirect).
+  const first = authorizeMcpServerWithRuntime(runtime, server);
+  first.catch(() => undefined);
+  await until(() => opened.length === 1);
+  assert.equal(
+    opened[0].searchParams.get("redirect_uri"),
+    `http://127.0.0.1:${sharedPort}/callback`,
+  );
+
+  // Attempt 2 starts concurrently for the same server and switches to localhost.
+  const second = authorizeMcpServerWithRuntime(runtime, server);
+  await until(() => opened.length === 2);
+  assert.equal(
+    opened[1].searchParams.get("redirect_uri"),
+    `http://localhost:${sharedPort}/callback`,
+  );
+
+  // Completing Attempt 2 commits its tokens and aborts Attempt 1 cleanly.
+  const [page2, result2] = await Promise.all([completeTab(opened[1]), second]);
+  assert.deepEqual(result2, { authorized: true });
+  assert.match(page2, /Connected/u);
+  await assert.rejects(first, McpOAuthCancelledError);
+
+  const stored = await store.get(server.id);
+  assert.ok(stored.tokens);
+  assert.equal(aidenLoopbackPorts.has(sharedPort), false);
+  assert.equal(mcpOAuthLoopbackHolder(sharedPort), undefined);
+
+  // Attempt 2 succeeded on localhost, so that working host is remembered and
+  // the next sign-in starts on localhost instead of the blocked 127.0.0.1.
+  const third = authorizeMcpServerWithRuntime(runtime, server);
+  await until(() => opened.length === 3);
+  assert.equal(
+    opened[2].searchParams.get("redirect_uri"),
+    `http://localhost:${sharedPort}/callback`,
+  );
+  const [, result3] = await Promise.all([completeTab(opened[2]), third]);
+  assert.deepEqual(result3, { authorized: true });
+});
+
+test("dynamic client registration retries once with localhost on HTTP 400 or invalid_redirect_uri, never on HTTP 403", async (t) => {
+  // 1. HTTP 400 rejection for 127.0.0.1 -> retries with localhost and succeeds.
+  const h400 = await setup(t, {
+    rejectRegistration: (metadata) => {
+      const uris = (metadata.redirect_uris as string[]) ?? [];
+      if (uris.some((uri) => uri.includes("127.0.0.1"))) {
+        return {
+          status: 400,
+          body: { error: "invalid_redirect_uri", error_description: "Use localhost" },
+        };
+      }
+      return undefined;
+    },
+  });
+  assert.deepEqual(await h400.authorize(), { authorized: true });
+  assert.equal(h400.fake.seen.registrations.length, 2);
+  assert.match(
+    String((h400.fake.seen.registrations[0].redirect_uris as string[])[0]),
+    /127\.0\.0\.1/u,
+  );
+  assert.match(
+    String((h400.fake.seen.registrations[1].redirect_uris as string[])[0]),
+    /localhost/u,
+  );
+  assert.match(
+    h400.fake.seen.authorizations[0].searchParams.get("redirect_uri") ?? "",
+    /localhost/u,
+  );
+  assert.ok((await h400.session()).tokens);
+
+  // 2. Non-400 with invalid_redirect_uri -> retries with localhost and succeeds.
+  const h422 = await setup(t, {
+    rejectRegistration: (metadata) => {
+      const uris = (metadata.redirect_uris as string[]) ?? [];
+      if (uris.some((uri) => uri.includes("127.0.0.1"))) {
+        return { status: 422, body: { error: "invalid_redirect_uri" } };
+      }
+      return undefined;
+    },
+  });
+  assert.deepEqual(await h422.authorize(), { authorized: true });
+  assert.equal(h422.fake.seen.registrations.length, 2);
+  assert.match(
+    String((h422.fake.seen.registrations[1].redirect_uris as string[])[0]),
+    /localhost/u,
+  );
+
+  // 3. HTTP 403 -> never retries localhost and explains the approval refusal.
+  const h403 = await setup(t, {
+    rejectRegistration: () => ({ status: 403, body: "Forbidden" }),
+  });
+  await assert.rejects(
+    h403.authorize(),
+    /only lets approved apps sign in, and it hasn’t approved Aiden/u,
+  );
+  assert.equal(h403.fake.seen.registrations.length, 1);
+
+  // 4. Both 127.0.0.1 and localhost rejected with HTTP 400 -> surfaces explainMcpOAuthFailure.
+  const hBoth = await setup(t, {
+    rejectRegistration: () => ({
+      status: 400,
+      body: { error: "invalid_redirect_uri", error_description: "HTTPS only" },
+    }),
+  });
+  await assert.rejects(
+    hBoth.authorize(),
+    /This MCP server rejected OAuth client registration \(HTTP 400\): HTTPS only/u,
+  );
+  assert.equal(hBoth.fake.seen.registrations.length, 2);
+});
+
+test("pre-registered OAuth clients never switch away from MCP_OAUTH_REDIRECT_URI even after an unanswered redirect", async (t) => {
+  const sharedPort = await unusedNonEphemeralPort();
+  const fake = await startFakeOAuthServer({
+    registration: false,
+    preRegistered: { clientId: "pre-client", clientSecret: "pre-secret" },
+    requireSecret: true,
+  });
+  t.after(() => fake.close());
+
+  const opened: URL[] = [];
+  const runtime: McpOAuthRuntime = {
+    store: memoryStore(),
+    gate: new McpOAuthOperationGate(),
+    status: new McpLiveStatusRegistry(),
+    openBrowser: async (url) => {
+      opened.push(new URL(url));
+    },
+    log: { info: () => {}, warn: () => {}, error: () => {} },
+    clientVersion: "0.0.0-test",
+    loopback: {
+      port: sharedPort,
+      redirectUri: `http://127.0.0.1:${sharedPort}/callback`,
+      timeoutMs: 10_000,
+    },
+    publish: (_serverId, operation) => operation(),
+  };
+  const server: McpServer = {
+    id: "pre-reg-server",
+    name: "PreReg",
+    transport: "http",
+    url: fake.serviceUrl,
+    oauth: true,
+    oauthClientId: "pre-client",
+    oauthClientSecret: "pre-secret",
+    enabled: true,
+  };
+
+  const first = authorizeMcpServerWithRuntime(runtime, server);
+  first.catch(() => undefined);
+  await until(() => opened.length === 1);
+  assert.equal(
+    opened[0].searchParams.get("redirect_uri"),
+    `http://127.0.0.1:${sharedPort}/callback`,
+  );
+
+  // Cancel the unanswered attempt and try again: pre-registered client must keep 127.0.0.1.
+  runtime.gate.cancel(server.id);
+  await assert.rejects(first, McpOAuthCancelledError);
+
+  const second = authorizeMcpServerWithRuntime(runtime, server);
+  second.catch(() => undefined);
+  await until(() => opened.length === 2);
+  assert.equal(
+    opened[1].searchParams.get("redirect_uri"),
+    `http://127.0.0.1:${sharedPort}/callback`,
+  );
+  runtime.gate.cancel(server.id);
+  await assert.rejects(second, McpOAuthCancelledError);
+  assert.equal(aidenLoopbackPorts.has(sharedPort), false);
+});
+
+test("cancelling or invalidating a server aborts every active attempt and frees the shared port", async (t) => {
+  const sharedPort = await unusedNonEphemeralPort();
+  const fake = await startFakeOAuthServer();
+  t.after(() => fake.close());
+
+  const opened: URL[] = [];
+  const runtime: McpOAuthRuntime = {
+    store: memoryStore(),
+    gate: new McpOAuthOperationGate(),
+    status: new McpLiveStatusRegistry(),
+    openBrowser: async (url) => {
+      opened.push(new URL(url));
+    },
+    log: { info: () => {}, warn: () => {}, error: () => {} },
+    clientVersion: "0.0.0-test",
+    loopback: {
+      port: sharedPort,
+      redirectUri: `http://127.0.0.1:${sharedPort}/callback`,
+      timeoutMs: 10_000,
+    },
+    publish: (_serverId, operation) => operation(),
+  };
+  const server: McpServer = {
+    id: "cancel-multi",
+    name: "Cancel Multi",
+    transport: "http",
+    url: fake.serviceUrl,
+    oauth: true,
+    enabled: true,
+  };
+
+  // Cancel aborts both concurrent attempts and closes the shared listener.
+  const a1 = authorizeMcpServerWithRuntime(runtime, server);
+  a1.catch(() => undefined);
+  await until(() => opened.length === 1);
+  const a2 = authorizeMcpServerWithRuntime(runtime, server);
+  a2.catch(() => undefined);
+  await until(() => opened.length === 2);
+  assert.equal(aidenLoopbackPorts.has(sharedPort), true);
+
+  assert.equal(runtime.gate.cancel(server.id), true);
+  await assert.rejects(a1, McpOAuthCancelledError);
+  await assert.rejects(a2, McpOAuthCancelledError);
+  assert.equal(aidenLoopbackPorts.has(sharedPort), false);
+
+  // Invalidate also aborts every active attempt and closes the shared listener.
+  const b1 = authorizeMcpServerWithRuntime(runtime, server);
+  b1.catch(() => undefined);
+  await until(() => opened.length === 3);
+  const b2 = authorizeMcpServerWithRuntime(runtime, server);
+  b2.catch(() => undefined);
+  await until(() => opened.length === 4);
+  assert.equal(aidenLoopbackPorts.has(sharedPort), true);
+
+  runtime.gate.invalidate(server.id);
+  await assert.rejects(b1, /superseded/u);
+  await assert.rejects(b2, /superseded/u);
+  assert.equal(aidenLoopbackPorts.has(sharedPort), false);
+});
+
+test("a late sibling attempt racing at commit cannot overwrite a newer committed session", async (t) => {
+  const sharedPort = await unusedNonEphemeralPort();
+  const fake = await startFakeOAuthServer();
+  t.after(() => fake.close());
+
+  const store = memoryStore();
+  const opened: URL[] = [];
+  let holdFirstPublish!: () => void;
+  let firstPublishEntered!: () => void;
+  const firstPublishStarted = new Promise<void>((resolve) => {
+    firstPublishEntered = resolve;
+  });
+  const firstPublishGate = new Promise<void>((resolve) => {
+    holdFirstPublish = resolve;
+  });
+  let publishCount = 0;
+
+  const completeTab = async (url: URL): Promise<string> => {
+    const consent = await fetch(url.href, { redirect: "manual" });
+    const location = consent.headers.get("location");
+    assert.ok(location, "expected redirect from consent endpoint");
+    return (await fetch(location)).text();
+  };
+
+  const runtime: McpOAuthRuntime = {
+    store,
+    gate: new McpOAuthOperationGate(),
+    status: new McpLiveStatusRegistry(),
+    openBrowser: async (url) => {
+      opened.push(new URL(url));
+    },
+    log: { info: () => {}, warn: () => {}, error: () => {} },
+    clientVersion: "0.0.0-test",
+    loopback: {
+      port: sharedPort,
+      redirectUri: `http://127.0.0.1:${sharedPort}/callback`,
+      timeoutMs: 10_000,
+    },
+    publish: async (_serverId, operation) => {
+      publishCount += 1;
+      if (publishCount === 1) {
+        firstPublishEntered();
+        await firstPublishGate;
+      }
+      return operation();
+    },
+  };
+  const server: McpServer = {
+    id: "race-commit",
+    name: "Race Commit",
+    transport: "http",
+    url: fake.serviceUrl,
+    oauth: true,
+    enabled: true,
+  };
+
+  const first = authorizeMcpServerWithRuntime(runtime, server);
+  await until(() => opened.length === 1);
+  const second = authorizeMcpServerWithRuntime(runtime, server);
+  second.catch(() => undefined);
+  await until(() => opened.length === 2);
+
+  // Start completing attempt 1 so it claims commit and pauses inside publish().
+  const tab1 = completeTab(opened[0]);
+  await firstPublishStarted;
+
+  // Attempt 2 was aborted synchronously when attempt 1 claimed commit, so it cannot commit.
+  await assert.rejects(second, McpOAuthCancelledError);
+  assert.equal(publishCount, 1, "aborted sibling must never enter publish/store.set");
+
+  // Attempt 2's browser tab completing late, while attempt 1 still keeps the
+  // shared listener open, gets the accurate outcome page.
+  const tab2 = completeTab(opened[1]).catch((error: unknown) =>
+    error instanceof Error ? error.message : String(error),
+  );
+  const page2 = await tab2;
+  assert.match(page2, /Sign-in completed in another window/u);
+
+  // Release attempt 1's publish; its session is the one persisted.
+  holdFirstPublish();
+  const [page1, result1] = await Promise.all([tab1, first]);
+  assert.deepEqual(result1, { authorized: true });
+  assert.match(page1, /Connected/u);
+  assert.ok((await store.get(server.id)).tokens);
+  assert.equal(aidenLoopbackPorts.has(sharedPort), false);
 });

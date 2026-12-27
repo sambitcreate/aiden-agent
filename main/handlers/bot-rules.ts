@@ -13,29 +13,36 @@ import {
   type BotRulesView,
 } from "../../renderer/shared/bot-rules.js";
 import type { BotRuleStore } from "../services/bot-rules/store.js";
+import { singleArg } from "../trusted-ipc-core.js";
+import type { BotRuleEndpoints } from "./bot-lazy-groups.js";
 import { requireBot } from "./bot-memory.js";
-import { parseBotRulesUpdate } from "./bot-params.js";
+import { parseBotId, parseBotRulesUpdate } from "./bot-params.js";
+import type { GroupHandlers } from "./define-ipc-group.js";
 
-export interface BotRuleHandlerDependencies {
-  handle(channel: string, handler: (event: unknown, ...args: unknown[]) => unknown): void;
+export interface BotRuleHandlerPorts {
   rules: Pick<BotRuleStore, "get" | "update">;
   /** Whether the Bot exists; rules of an unknown Bot are refused. */
   botExists(botId: string): Promise<boolean>;
 }
 
-export function registerBotRuleHandlers(dependencies: BotRuleHandlerDependencies): void {
-  const knownBot = requireBot(dependencies.botExists);
+export function createBotRuleHandlers<Event = unknown>(
+  ports: BotRuleHandlerPorts,
+): GroupHandlers<BotRuleEndpoints, Event> {
+  const knownBot = requireBot(ports.botExists);
 
-  dependencies.handle(BOT_RULE_CHANNELS.get, async (_event, rawBotId): Promise<BotRulesView> => {
-    return dependencies.rules.get(await knownBot(rawBotId));
-  });
-
-  dependencies.handle(
-    BOT_RULE_CHANNELS.update,
-    async (_event, input): Promise<BotRulesUpdateResult> => {
-      const parsed = parseBotRulesUpdate(input);
-      await knownBot(parsed.botId);
-      return dependencies.rules.update(parsed.botId, parsed.revision, parsed.change);
+  return {
+    [BOT_RULE_CHANNELS.get]: {
+      decode: singleArg(parseBotId),
+      handle: async (_event, botId): Promise<BotRulesView> => {
+        return ports.rules.get(await knownBot(botId));
+      },
     },
-  );
+    [BOT_RULE_CHANNELS.update]: {
+      decode: singleArg(parseBotRulesUpdate),
+      handle: async (_event, parsed): Promise<BotRulesUpdateResult> => {
+        await knownBot(parsed.botId);
+        return ports.rules.update(parsed.botId, parsed.revision, parsed.change);
+      },
+    },
+  };
 }

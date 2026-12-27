@@ -23,6 +23,7 @@ import {
   verifyPackagedMainBundle,
   verifyPackagedModelCatalogResources,
   verifyPackagedLocalSpeechWorker,
+  verifyPackagedSqlitePreflightWorker,
   verifyPackagedSpeechResources,
   verifyPackagedSlimness,
   verifyPackagedSubagentInferenceWorker,
@@ -421,6 +422,7 @@ export async function verifyLinuxPackage(appDirectory) {
   await verifyPackagedSlimness(asar);
   await verifyPackagedSubagentInferenceWorker(asar);
   await verifyPackagedLocalSpeechWorker(asar);
+  await verifyPackagedSqlitePreflightWorker(asar);
   await verifyPackagedDesignMdLinter(asar);
   await verifyPackagedDesignBoardRunner(asar);
   await verifyPackagedSpeechResources(resources);

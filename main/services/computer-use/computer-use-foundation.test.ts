@@ -118,7 +118,7 @@ function fragmentedImageBridge(
           result: {
             protocolVersion: message.params?.protocolVersion ?? "2024-11-05",
             capabilities: { tools: {} },
-            serverInfo: { name: "fragmented-image-bridge", version: "0.38.0" },
+            serverInfo: { name: "fragmented-image-bridge", version: "0.84.1" },
           },
         });
       } else if (message.method === "tools/list") {
@@ -279,9 +279,9 @@ test("buildCuaDriverEnvironment strips secrets and disables telemetry and update
 });
 
 test("tool catalog parsing retains pinned versions, exact schemas, and capabilities", () => {
-  // The unfiltered 0.38.0 tools/list wire shape, including fields Aiden
+  // The unfiltered 0.84.1 tools/list wire shape, including fields Aiden
   // ignores (`enforcement_adapters`, per-tool `risk` and `outputSchema`) and
-  // the batch, script, guide, and browser tools the broker would drop.
+  // the batch, script, guide, browser, display, and cursor tools the broker would drop.
   const listing = toolListResult(Object.keys(TOOL_DEFINITIONS)) as {
     tools: Array<Record<string, unknown>>;
   };
@@ -290,6 +290,9 @@ test("tool catalog parsing retains pinned versions, exact schemas, and capabilit
   assert.ok(tools.some((tool) => tool.name === "run_script"));
   assert.ok(tools.some((tool) => tool.name === "get_guide"));
   assert.ok(tools.some((tool) => tool.name === "browser_select"));
+  assert.ok(tools.some((tool) => tool.name === "agent_display"));
+  assert.ok(tools.some((tool) => tool.name === "set_agent_cursor_badge"));
+  assert.ok(tools.some((tool) => tool.name === "browser_motion_policy"));
   const forbiddenTools = ["launch_app", "kill_app", "move_cursor", "get_desktop_state"].map(
     (name) => ({
       name,
@@ -457,7 +460,7 @@ test("driver installation resolution rejects unsupported platforms and symlinked
       (error: unknown) =>
         error instanceof CuaDriverError &&
         error.code === "driver_integrity_failed" &&
-        /pinned 0\.38\.0 release/u.test(error.message),
+        /pinned 0\.84\.1 release/u.test(error.message),
     );
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -496,7 +499,7 @@ test("the driver a Bot computer's guest gets is only the vendored, pinned execut
       (error: unknown) =>
         error instanceof CuaDriverError &&
         error.code === "driver_integrity_failed" &&
-        /pinned 0\.38\.0 release/u.test(error.message),
+        /pinned 0\.84\.1 release/u.test(error.message),
     );
 
     // A helper bundle that is a symlink to another folder is never the vendored one.
@@ -994,7 +997,7 @@ test("runtime macOS and Linux arm64 upstream pins stay aligned with the checked-
   assert.equal(CUA_DRIVER_LINUX_ARM64_UPSTREAM_PIN.binarySha256, linuxProvenance.binarySha256);
 });
 
-test("schema-driven session injection binds every 0.38.0 tool call to Aiden's session", async () => {
+test("schema-driven session injection binds every 0.84.1 tool call to Aiden's session", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "acu-session-schema-"));
   const logPath = path.join(root, "events.jsonl");
   const host = fakeHost(root, logPath);
@@ -1003,7 +1006,7 @@ test("schema-driven session injection binds every 0.38.0 tool call to Aiden's se
   try {
     const session = await host.createSession();
     sessionId = session.id;
-    // 0.38.0 admits `session` on every closed schema, so each call carries it.
+    // 0.84.1 admits `session` on every closed schema, so each call carries it.
     const calls: Array<[string, Record<string, unknown>]> = [
       ["health_report", { include: ["binary_version"] }],
       ["check_permissions", { prompt: false }],
@@ -1042,27 +1045,29 @@ test("schema-driven session injection binds every 0.38.0 tool call to Aiden's se
   assert.equal(
     events.some((event) => event.event === "driver-refused-arguments"),
     false,
-    "all calls must satisfy the strict 0.38.0 schemas",
+    "all calls must satisfy the strict 0.84.1 schemas",
   );
   await rm(root, { recursive: true, force: true });
 });
 
-test("the 0.38.0 fake refuses the removed element_index and unknown arguments as invalid_arguments", async () => {
+test("the 0.84.1 fake refuses removed options and unknown arguments as invalid_arguments", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "acu-closed-schema-"));
   const logPath = path.join(root, "events.jsonl");
   const host = fakeHost(root, logPath);
   try {
     const session = await host.createSession();
-    for (const args of [
-      { pid: 42, window_id: 7, element_index: 0 },
-      { pid: 42, window_id: 7, snapshot_id: "s00000001", element_token: "s00000001:0" },
-    ]) {
-      const result = (await session.callTool("click", args)) as {
+    for (const [tool, args] of [
+      ["click", { pid: 42, window_id: 7, element_index: 0 }],
+      ["click", { pid: 42, window_id: 7, snapshot_id: "s00000001", element_token: "s00000001:0" }],
+      ["get_window_state", { pid: 42, window_id: 7, capture_mode: "ax" }],
+      ["get_window_state", { pid: 42, window_id: 7, max_dimension: 1024 }],
+    ] as const) {
+      const result = (await session.callTool(tool, { ...args })) as {
         isError?: boolean;
         structuredContent?: { refusal?: { code?: string } };
       };
-      assert.equal(result.isError, true);
-      assert.equal(result.structuredContent?.refusal?.code, "invalid_arguments");
+      assert.equal(result.isError, true, tool);
+      assert.equal(result.structuredContent?.refusal?.code, "invalid_arguments", tool);
     }
   } finally {
     await host.shutdown();

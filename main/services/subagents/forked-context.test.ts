@@ -4,6 +4,7 @@ import { createModels, type Api, type Model } from "@earendil-works/pi-ai";
 import { createFauxCore, fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import type { ResolvedModelRuntime } from "../model-runtime-core.js";
 import { SubagentRuntimeRegistry } from "./child-agent-runtime.js";
+import { measureInlineMedia } from "../screenshot-trimming.js";
 import {
   MAX_FORK_CONTEXT_MESSAGES,
   captureLiveSubagentContext,
@@ -541,4 +542,79 @@ test("a Bot helper child's compaction keeps the isolated summary request", async
     "the summary has its own system prompt",
   );
   assert.match(JSON.stringify(summary.messages[0]), /context summarization assistant/u);
+});
+
+test("a subagent child stages media recovery after an image-count rejection", async () => {
+  const provider = `aiden-child-media-${Math.random().toString(36).slice(2)}`;
+  const core = createFauxCore({
+    provider,
+    models: [
+      { id: "child-vision", input: ["text", "image"], contextWindow: 16_000, maxTokens: 2_000 },
+    ],
+  });
+  const seenImageCounts: number[] = [];
+  core.setResponses([
+    (context) => {
+      seenImageCounts.push(measureInlineMedia(context.messages).imageCount);
+      return fauxAssistantMessage("", {
+        stopReason: "error",
+        errorMessage: "Request may contain at most 2 images.",
+      });
+    },
+    (context) => {
+      seenImageCounts.push(measureInlineMedia(context.messages).imageCount);
+      return fauxAssistantMessage("Recovered child answer.");
+    },
+  ]);
+  const model = core.getModel();
+  const modelRuntime: ResolvedModelRuntime = {
+    models: createModels(),
+    provider: {
+      id: model.provider,
+      kind: "openai",
+      label: "Child media provider",
+      baseUrl: model.baseUrl,
+      models: [model.id],
+      needsKey: false,
+      deployment: "hosted",
+    },
+    model,
+    apiKey: undefined,
+    headers: undefined,
+    streams: { streamSimple: core.streamSimple },
+  };
+  const registry = new SubagentRuntimeRegistry();
+  const child = registry.create({
+    authority: {
+      generationId: "child-media-generation",
+      chatId: "child-media-chat",
+      workspaceId: "child-media-workspace",
+    },
+    groupId: `child-media-${Math.random().toString(36).slice(2)}`,
+    runtime: modelRuntime,
+    thinkingLevel: "off",
+    systemPrompt: "Complete one bounded child task.",
+    tools: [],
+    initialMessages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Four mockups" },
+          ...Array.from({ length: 4 }, (_, index) => ({
+            type: "image" as const,
+            data: `child-img-${index}`,
+            mimeType: "image/png",
+          })),
+        ],
+        timestamp: 1,
+      },
+    ],
+  });
+  const outcome = await child.prompt("Continue with the review.");
+  assert.equal(outcome.kind, "completed", JSON.stringify(outcome));
+  assert.deepEqual(
+    seenImageCounts,
+    [4, 2],
+    "the child retry sends the trimmed request instead of repeating the same images",
+  );
 });

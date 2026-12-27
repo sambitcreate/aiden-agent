@@ -172,7 +172,7 @@ export class DurableJobStore {
   }
 
   nextWakeState(): { now: number; wakeAt: number | null } {
-    return this.transaction((now) => {
+    return this.readTransaction((now) => {
       const rows = this.db
         .prepare("SELECT * FROM jobs WHERE state NOT IN ('succeeded','cancelled')")
         .all() as unknown as Row[];
@@ -211,7 +211,8 @@ export class DurableJobStore {
       (process.getuid && stat.uid !== process.getuid())
     )
       throw new JobError("unsafe");
-    chmodSync(file, directory ? 0o700 : 0o600);
+    const expectedMode = directory ? 0o700 : 0o600;
+    if ((stat.mode & 0o7777) !== expectedMode) chmodSync(file, expectedMode);
     return { dev: stat.dev, ino: stat.ino };
   }
   private checkFiles() {
@@ -227,7 +228,51 @@ export class DurableJobStore {
     for (const suffix of ["-wal", "-shm"])
       if (existsSync(this.file + suffix)) this.privatePath(this.file + suffix);
   }
-  private transaction<T>(operation: (now: number) => T): T {
+  private readTransaction<T>(operation: (now: number) => T): T {
+    if (this.closed) throw new JobError("closed");
+    this.checkFiles();
+    const sampled = this.options.now?.() ?? Date.now();
+    integer(sampled);
+    let upgradeToWrite = false;
+    this.db.exec("BEGIN DEFERRED");
+    try {
+      const previous = (
+        this.db.prepare("SELECT clock FROM metadata WHERE id=1").get() as {
+          clock: number;
+        }
+      ).clock;
+      integer(previous);
+      if (sampled > previous) {
+        const crossedExpiry = this.db
+          .prepare(
+            "SELECT 1 FROM jobs WHERE lease_until IS NOT NULL AND lease_until > ? AND lease_until <= ? LIMIT 1",
+          )
+          .get(previous, sampled);
+        if (crossedExpiry) {
+          upgradeToWrite = true;
+          this.db.exec("ROLLBACK");
+        }
+      }
+      if (!upgradeToWrite) {
+        const now = Math.max(sampled, previous);
+        const result = operation(now);
+        this.checkFiles();
+        this.db.exec("COMMIT");
+        return result;
+      }
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        /* Already rolled back. */
+      }
+      throw error;
+    }
+    // A lease crossed its expiry boundary since the last persisted clock; advance
+    // the high-water mark durably so a subsequent clock rollback cannot revive it.
+    return this.transaction(operation, sampled);
+  }
+  private transaction<T>(operation: (now: number) => T, minClock?: number): T {
     if (this.closed) throw new JobError("closed");
     this.checkFiles();
     this.db.exec("BEGIN IMMEDIATE");
@@ -241,8 +286,10 @@ export class DurableJobStore {
       ).clock;
       integer(previous);
       // Persisted high-water prevents clock rollback from reviving an expired lease.
-      const now = Math.max(sampled, previous);
-      this.db.prepare("UPDATE metadata SET clock=? WHERE id=1").run(now);
+      const now = Math.max(sampled, previous, minClock ?? 0);
+      if (now > previous) {
+        this.db.prepare("UPDATE metadata SET clock=? WHERE id=1").run(now);
+      }
       this.db.exec("SAVEPOINT mutation");
       let result: T;
       try {
@@ -330,12 +377,12 @@ export class DurableJobStore {
     return this.snapshot(row);
   }
   get(id: string): DurableJobSnapshot {
-    return this.transaction(() => this.snapshot(this.row(id)));
+    return this.readTransaction(() => this.snapshot(this.row(id)));
   }
   events(id: string, after = 0) {
     identifier(id);
     integer(after);
-    return this.transaction(() =>
+    return this.readTransaction(() =>
       this.db
         .prepare(
           "SELECT sequence,revision,state,at FROM events WHERE job_id=? AND sequence>? ORDER BY sequence LIMIT ?",
@@ -345,7 +392,7 @@ export class DurableJobStore {
   }
   attempts(id: string) {
     identifier(id);
-    return this.transaction(() =>
+    return this.readTransaction(() =>
       this.db.prepare("SELECT * FROM attempts WHERE job_id=? ORDER BY started_at,id").all(id),
     );
   }
@@ -455,7 +502,7 @@ export class DurableJobStore {
     });
   }
   assertLease(lease: JobLease, dispatch = false): void {
-    this.transaction((now) => {
+    this.readTransaction((now) => {
       const job = this.owned(lease, now);
       if (dispatch && (job.intent !== "none" || job.state !== "running"))
         throw new JobError("lost_lease");

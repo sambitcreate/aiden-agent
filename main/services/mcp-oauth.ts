@@ -45,8 +45,9 @@ const runtime: McpOAuthRuntime = {
   get clientVersion() {
     return app.getVersion();
   },
-  // Fixed loopback redirect so the registered redirect_uri stays stable across
-  // sessions (dynamic client registration records it once).
+  // Fixed loopback callback port; concurrent sign-ins share one state-routed
+  // listener here, and dynamic registration may fall back to `localhost` for
+  // servers that reject `127.0.0.1`.
   loopback: {
     port: MCP_OAUTH_LOOPBACK_PORT,
     redirectUri: MCP_OAUTH_REDIRECT_URI,
@@ -91,8 +92,9 @@ export async function clearOAuth(
 }
 
 /**
- * Stop a sign-in that is waiting in the browser. The running flow rejects with
- * `McpOAuthCancelledError` and frees the loopback port; false when none ran.
+ * Stop every sign-in waiting in the browser for a server. Each running flow
+ * rejects with `McpOAuthCancelledError`, and the shared loopback listener
+ * closes once its last active attempt ends; false when none ran.
  */
 export function cancelMcpAuthorization(serverId: string): boolean {
   return oauthOperations.cancel(serverId);

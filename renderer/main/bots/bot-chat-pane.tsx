@@ -117,7 +117,7 @@ import { BOT_UNAVAILABLE_LABEL, type BotSessionState } from "./bot-session-state
 import { botRoutinesKey } from "./bot-routines";
 import { pickBotStatus } from "./bot-status-slot";
 import { useConnectionSetup } from "./use-connection-setup";
-import { useChatFind } from "../../components/chat-find-bar";
+import { useChatFind } from "../../components/use-chat-find";
 import {
   retryUsageLimitNow,
   useUsageLimitNow,

@@ -10,8 +10,10 @@ import {
   type BotRulesView,
 } from "../../renderer/shared/bot-rules.js";
 import { createBotRuleStore } from "../services/bot-rules/store.js";
+import { BOT_IPC_GROUP } from "./bot-lazy-groups.js";
 import { botExistsIn } from "./bot-memory.js";
-import { registerBotRuleHandlers } from "./bot-rules.js";
+import { createBotRuleHandlers } from "./bot-rules.js";
+import { bindTrustedIpcHandlersForTest } from "./test-support/trusted-ipc.js";
 
 const BOT = "bot:chief";
 const roots: string[] = [];
@@ -27,11 +29,14 @@ function setup() {
   const botExists = botExistsIn({ get: async (botId) => bots.get(botId) ?? null });
   const rules = createBotRuleStore({ profileDir: root, knownBot: botExists });
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
-  registerBotRuleHandlers({
-    handle: (channel, handler) => handlers.set(channel, handler),
-    rules,
-    botExists,
-  });
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => handlers.set(channel, handler),
+    createBotRuleHandlers({
+      rules,
+      botExists,
+    }),
+  );
   const get = (botId: unknown) =>
     Promise.resolve(handlers.get(BOT_RULE_CHANNELS.get)!({}, botId)) as Promise<BotRulesView>;
   const update = (input: unknown) =>

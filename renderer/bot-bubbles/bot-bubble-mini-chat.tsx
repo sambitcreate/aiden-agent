@@ -17,7 +17,7 @@ import { userFacingErrorMessage } from "../lib/ipc-error";
 import { useLayer } from "../lib/layer-stack";
 import { useBot } from "../lib/queries-bots";
 import { useAppearancePreference } from "../lib/use-appearance-preference";
-import { useBotLive } from "../lib/use-bot-live";
+import { useBotLiveCommitted, useBotLivePartial } from "../lib/use-bot-live";
 import { botLastReplyAt, type BotPendingQuestion } from "../shared/bot-live";
 import type { AskUserQuestionResponseV1 } from "../shared/ask-user-question";
 import { botChatActivityOnDevice, showsBotToolActivity } from "../shared/bots";
@@ -58,6 +58,23 @@ function report(change: Promise<unknown>, fallback: string) {
   void change.catch((error: unknown) => toast.error(userFacingErrorMessage(error, fallback)));
 }
 
+const BotMiniChatPartialScrollPin = React.memo(function BotMiniChatPartialScrollPin({
+  botId,
+  scrollRef,
+  pinnedToEnd,
+}: {
+  botId: string;
+  scrollRef: React.RefObject<HTMLDivElement | null>;
+  pinnedToEnd: React.RefObject<boolean>;
+}) {
+  const partial = useBotLivePartial(botId);
+  React.useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (scroller && pinnedToEnd.current) scroller.scrollTop = scroller.scrollHeight;
+  }, [partial, pinnedToEnd, scrollRef]);
+  return null;
+});
+
 export function BotBubbleMiniChat({
   botId,
   placement,
@@ -81,7 +98,7 @@ export function BotBubbleMiniChat({
   offerAuto?: boolean;
 }) {
   const bot = useBot(botId);
-  const live = useBotLive(botId);
+  const live = useBotLiveCommitted(botId);
   const summary = useBotLiveSummary(botId);
   const toolActivitySetting = useAppearancePreference("showToolActivity");
   const chatRef = React.useRef<HTMLElement | null>(null);
@@ -168,7 +185,7 @@ export function BotBubbleMiniChat({
     if (scroller && pinnedToEnd.current) scroller.scrollTop = scroller.scrollHeight;
   }, [
     entryCount,
-    snapshot?.partial,
+    Boolean(snapshot?.partial),
     approvals.prompts.length,
     question?.waitId,
     snapshot?.activity?.phase,
@@ -451,7 +468,8 @@ export function BotBubbleMiniChat({
               <TranscriptEntries
                 name={name}
                 entries={snapshot.entries}
-                partial={snapshot.partial}
+                partial={null}
+                liveBotId={botId}
                 running={running}
                 level={chatActivity.level}
                 queued={snapshot.queued ?? []}
@@ -465,6 +483,13 @@ export function BotBubbleMiniChat({
               />
             </MessageAttachmentPreviewProvider>
           )}
+          {snapshot !== null ? (
+            <BotMiniChatPartialScrollPin
+              botId={botId}
+              scrollRef={scrollRef}
+              pinnedToEnd={pinnedToEnd}
+            />
+          ) : null}
           {snapshot?.activity ? (
             <BotStatusLine activity={snapshot.activity} wording={chatActivity.wording} />
           ) : null}

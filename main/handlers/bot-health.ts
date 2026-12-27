@@ -7,6 +7,9 @@
 //   same as the pre-fire check; it never starts a Bot computer.
 
 import { BOT_HEALTH_CHANNELS, type BotHealthReport } from "../../renderer/shared/bot-health.js";
+import { singleArg } from "../trusted-ipc-core.js";
+import type { BotHealthEndpoints } from "./bot-lazy-groups.js";
+import type { GroupHandlers } from "./define-ipc-group.js";
 import { parseBotId } from "./bot-params.js";
 
 function parseBotHealthInput(input: unknown): { botId: string } {
@@ -18,27 +21,23 @@ function parseBotHealthInput(input: unknown): { botId: string } {
   return { botId: parseBotId(fields.botId) };
 }
 
-export interface BotHealthHandlerDependencies<Event = unknown> {
-  handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): void;
+export interface BotHealthHandlerPorts {
   report(botId: string): BotHealthReport | undefined;
   check(botId: string): Promise<BotHealthReport>;
 }
 
-export function registerBotHealthHandlers<Event = unknown>(
-  dependencies: BotHealthHandlerDependencies<Event>,
-): void {
-  dependencies.handle(
-    BOT_HEALTH_CHANNELS.report,
-    async (_event, input): Promise<BotHealthReport | null> => {
-      const { botId } = parseBotHealthInput(input);
-      return dependencies.report(botId) ?? null;
+export function createBotHealthHandlers<Event = unknown>(
+  dependencies: BotHealthHandlerPorts,
+): GroupHandlers<BotHealthEndpoints, Event> {
+  return {
+    [BOT_HEALTH_CHANNELS.report]: {
+      decode: singleArg(parseBotHealthInput),
+      handle: async (_event, { botId }): Promise<BotHealthReport | null> =>
+        dependencies.report(botId) ?? null,
     },
-  );
-  dependencies.handle(
-    BOT_HEALTH_CHANNELS.check,
-    async (_event, input): Promise<BotHealthReport> => {
-      const { botId } = parseBotHealthInput(input);
-      return dependencies.check(botId);
+    [BOT_HEALTH_CHANNELS.check]: {
+      decode: singleArg(parseBotHealthInput),
+      handle: async (_event, { botId }): Promise<BotHealthReport> => dependencies.check(botId),
     },
-  );
+  };
 }

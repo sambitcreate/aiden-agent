@@ -8,6 +8,9 @@
 
 import { parseBotId } from "./bot-params.js";
 import type { BotLearningOverview } from "../../renderer/shared/bot-learning-overview.js";
+import { singleArg } from "../trusted-ipc-core.js";
+import type { BotLearningEndpoints } from "./bot-lazy-groups.js";
+import type { GroupHandlers } from "./define-ipc-group.js";
 
 const ID = /^[A-Za-z0-9-]{8,64}$/u;
 
@@ -25,8 +28,7 @@ function id(value: unknown): string {
   return value;
 }
 
-export interface BotLearningHandlerDependencies<Event = unknown> {
-  handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): void;
+export interface BotLearningHandlerPorts {
   overview(botId: string): Promise<BotLearningOverview>;
   undo(botId: string, changeId: string): Promise<{ ok: true } | { ok: false; code: string }>;
   undoLesson(botId: string, lessonId: string): Promise<void>;
@@ -38,42 +40,66 @@ export interface BotLearningHandlerDependencies<Event = unknown> {
   removeLesson(botId: string, lessonId: string): Promise<void>;
 }
 
-export function registerBotLearningHandlers<Event = unknown>(
-  deps: BotLearningHandlerDependencies<Event>,
-): void {
-  deps.handle("bots:learning:get", async (_event, input) =>
-    deps.overview(parseBotId(fields(input, ["botId"]).botId)),
-  );
-  deps.handle("bots:learning:undo", async (_event, input) => {
-    const record = fields(input, ["botId", "changeId"]);
-    return deps.undo(parseBotId(record.botId), id(record.changeId));
-  });
-  deps.handle("bots:learning:undoInChat", async (_event, input) => {
-    const record = fields(input, ["botId", "target"]);
-    const botId = parseBotId(record.botId);
-    const target = fields(record.target, ["kind", "lessonId", "changeId"]);
-    if (target.kind === "lesson") {
-      await deps.undoLesson(botId, id(target.lessonId));
-      return { ok: true };
-    }
-    // The line's own change: never whichever tidy happens to be newest.
-    if (target.kind === "change") return deps.undo(botId, id(target.changeId));
-    throw new Error("Invalid learning request.");
-  });
-  deps.handle("bots:lessons:respond", async (_event, input) => {
-    const record = fields(input, ["botId", "lessonId", "decision"]);
-    if (record.decision !== "keep" && record.decision !== "dismiss")
-      throw new Error("Invalid learning request.");
-    return {
-      status: await deps.respondLesson(
-        parseBotId(record.botId),
-        id(record.lessonId),
-        record.decision,
-      ),
-    };
-  });
-  deps.handle("bots:lessons:remove", async (_event, input) => {
-    const record = fields(input, ["botId", "lessonId"]);
-    await deps.removeLesson(parseBotId(record.botId), id(record.lessonId));
-  });
+export function createBotLearningHandlers<Event = unknown>(
+  deps: BotLearningHandlerPorts,
+): GroupHandlers<BotLearningEndpoints, Event> {
+  return {
+    "bots:learning:get": {
+      decode: singleArg((input) => ({ botId: parseBotId(fields(input, ["botId"]).botId) })),
+      handle: async (_event, { botId }) => deps.overview(botId),
+    },
+    "bots:learning:undo": {
+      decode: singleArg((input) => {
+        const record = fields(input, ["botId", "changeId"]);
+        return { botId: parseBotId(record.botId), changeId: id(record.changeId) };
+      }),
+      handle: async (_event, { botId, changeId }) => deps.undo(botId, changeId),
+    },
+    "bots:learning:undoInChat": {
+      decode: singleArg((input) => {
+        const record = fields(input, ["botId", "target"]);
+        const botId = parseBotId(record.botId);
+        const target = fields(record.target, ["kind", "lessonId", "changeId"]);
+        if (target.kind === "lesson") {
+          return { botId, kind: "lesson" as const, lessonId: id(target.lessonId) };
+        }
+        // The line's own change: never whichever tidy happens to be newest.
+        if (target.kind === "change") {
+          return { botId, kind: "change" as const, changeId: id(target.changeId) };
+        }
+        throw new Error("Invalid learning request.");
+      }),
+      handle: async (_event, parsed) => {
+        if (parsed.kind === "lesson") {
+          await deps.undoLesson(parsed.botId, parsed.lessonId);
+          return { ok: true as const };
+        }
+        return deps.undo(parsed.botId, parsed.changeId);
+      },
+    },
+    "bots:lessons:respond": {
+      decode: singleArg((input) => {
+        const record = fields(input, ["botId", "lessonId", "decision"]);
+        if (record.decision !== "keep" && record.decision !== "dismiss")
+          throw new Error("Invalid learning request.");
+        return {
+          botId: parseBotId(record.botId),
+          lessonId: id(record.lessonId),
+          decision: record.decision as "keep" | "dismiss",
+        };
+      }),
+      handle: async (_event, { botId, lessonId, decision }) => ({
+        status: await deps.respondLesson(botId, lessonId, decision),
+      }),
+    },
+    "bots:lessons:remove": {
+      decode: singleArg((input) => {
+        const record = fields(input, ["botId", "lessonId"]);
+        return { botId: parseBotId(record.botId), lessonId: id(record.lessonId) };
+      }),
+      handle: async (_event, { botId, lessonId }) => {
+        await deps.removeLesson(botId, lessonId);
+      },
+    },
+  };
 }

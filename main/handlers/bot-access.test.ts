@@ -12,8 +12,10 @@ import { BotCapabilityLeaseRegistry } from "../services/bot-capability-lease.js"
 import { createBotCapabilityStore } from "../services/bot-capability-store.js";
 import { BotCapabilityRevisionConflictError } from "../services/bot-capability-store-core.js";
 import { BotRuntimeInventoryLeaseInvalidError } from "../services/bot-runtime-inventory-lease.js";
-import { registerBotAccessHandlers, type BotAccessHandlerDependencies } from "./bot-access.js";
+import { createBotAccessHandlers, type BotAccessHandlerPorts } from "./bot-access.js";
+import { BOT_IPC_GROUP } from "./bot-lazy-groups.js";
 import { BOT_CREATE_RETRY_MESSAGE } from "./bot-renderer-errors.js";
+import { bindTrustedIpcHandlersForTest } from "./test-support/trusted-ipc.js";
 
 interface FakeEvent {
   document: { destroyed: boolean } | null;
@@ -91,19 +93,22 @@ function setup(
     introduce: record("introduce", () => true),
   };
   const handlers = new Map<string, (event: FakeEvent, ...args: unknown[]) => unknown>();
-  registerBotAccessHandlers<FakeEvent>({
-    handle: (channel, handler) => handlers.set(channel, handler),
-    service: service as unknown as BotAccessHandlerDependencies<FakeEvent>["service"],
-    desktopAudienceId: DESKTOP,
-    documentOwner: (event) => {
-      const document = event.document;
-      if (!document) throw new Error("Bot access notice requires the active application document.");
-      return { isDestroyed: () => document.destroyed };
-    },
-    starter: () =>
-      starter as unknown as ReturnType<BotAccessHandlerDependencies<FakeEvent>["starter"]>,
-    warn: (message) => warnings.push(message),
-  });
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => handlers.set(channel, handler),
+    createBotAccessHandlers<FakeEvent>({
+      service: service as unknown as BotAccessHandlerPorts<FakeEvent>["service"],
+      desktopAudienceId: DESKTOP,
+      documentOwner: (event) => {
+        const document = event.document;
+        if (!document)
+          throw new Error("Bot access notice requires the active application document.");
+        return { isDestroyed: () => document.destroyed };
+      },
+      starter: () => starter as unknown as ReturnType<BotAccessHandlerPorts<FakeEvent>["starter"]>,
+      warn: (message) => warnings.push(message),
+    }),
+  );
   const liveEvent = (): FakeEvent => ({ document: { destroyed: false } });
   const invoke = (channel: string, ...args: unknown[]) => invokeFrom(liveEvent(), channel, ...args);
   const invokeFrom = (event: FakeEvent, channel: string, ...args: unknown[]) => {
@@ -494,20 +499,23 @@ async function realNoticeHandlers(t: test.TestContext) {
   });
   await store.initialize();
   const handlers = new Map<string, (event: FakeEvent, ...args: unknown[]) => unknown>();
-  registerBotAccessHandlers<FakeEvent>({
-    handle: (channel, handler) => handlers.set(channel, handler),
-    service: {
-      noticeStatus: (audienceId: string) => store.noticeStatus(audienceId),
-      acknowledgeNotice: (...args: Parameters<typeof store.acknowledgeNotice>) =>
-        store.acknowledgeNotice(...args),
-    } as unknown as BotAccessHandlerDependencies<FakeEvent>["service"],
-    desktopAudienceId: DESKTOP,
-    documentOwner: () => ({ isDestroyed: () => false }),
-    starter: () => {
-      throw new Error("no Bot is started here");
-    },
-    warn: () => undefined,
-  });
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => handlers.set(channel, handler),
+    createBotAccessHandlers<FakeEvent>({
+      service: {
+        noticeStatus: (audienceId: string) => store.noticeStatus(audienceId),
+        acknowledgeNotice: (...args: Parameters<typeof store.acknowledgeNotice>) =>
+          store.acknowledgeNotice(...args),
+      } as unknown as BotAccessHandlerPorts<FakeEvent>["service"],
+      desktopAudienceId: DESKTOP,
+      documentOwner: () => ({ isDestroyed: () => false }),
+      starter: () => {
+        throw new Error("no Bot is started here");
+      },
+      warn: () => undefined,
+    }),
+  );
   const invoke = async (channel: string, ...args: unknown[]) =>
     handlers.get(channel)!({ document: { destroyed: false } }, ...args) as Promise<BotNoticeStatus>;
   return { store, invoke };

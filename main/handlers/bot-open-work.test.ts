@@ -4,7 +4,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { registerBotOpenWorkHandlers } from "./bot-open-work.js";
+import { BOT_IPC_GROUP } from "./bot-lazy-groups.js";
+import { createBotOpenWorkHandlers } from "./bot-open-work.js";
+import { bindTrustedIpcHandlersForTest } from "./test-support/trusted-ipc.js";
 import {
   BOT_OPEN_WORK_CHANNELS as CHANNELS,
   type BotOpenWorkResult,
@@ -34,13 +36,16 @@ test("registered Open work IPC uses exact owner controls, stable replay and no m
     string,
     (event: { active: boolean }, value: unknown) => Promise<unknown>
   >();
-  registerBotOpenWorkHandlers({
-    handle: (channel, handler) => {
-      handlers.set(channel, handler);
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => {
+      handlers.set(channel, handler as never);
     },
-    owner: (event: { active: boolean }) => ({ isDestroyed: () => !event.active }),
-    service: async () => service,
-  });
+    createBotOpenWorkHandlers({
+      owner: (event: { active: boolean }) => ({ isDestroyed: () => !event.active }),
+      service: async () => service,
+    }),
+  );
   assert.equal(handlers.size, 3);
   const before = await service.snapshot("bot_test");
   const input = {
@@ -92,24 +97,27 @@ test("registered Open work IPC uses exact owner controls, stable replay and no m
 test("IPC evidence accepts item-owned kind selection and refuses arbitrary source/result identities", async () => {
   let lookups = 0;
   const handlers = new Map<string, (event: unknown, value: unknown) => Promise<unknown>>();
-  registerBotOpenWorkHandlers({
-    handle: (channel, handler) => {
-      handlers.set(channel, handler);
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => {
+      handlers.set(channel, handler as never);
     },
-    owner: () => ({ isDestroyed: () => false }),
-    service: async () => ({
-      snapshot: async () => {
-        throw new Error("unused");
-      },
-      mutateByPerson: async () => {
-        throw new Error("unused");
-      },
-      evidence: async () => {
-        lookups++;
-        return undefined;
-      },
+    createBotOpenWorkHandlers({
+      owner: () => ({ isDestroyed: () => false }),
+      service: async () => ({
+        snapshot: async () => {
+          throw new Error("unused");
+        },
+        mutateByPerson: async () => {
+          throw new Error("unused");
+        },
+        evidence: async () => {
+          lookups++;
+          return undefined;
+        },
+      }),
     }),
-  });
+  );
   await assert.rejects(
     handlers.get(CHANNELS.evidence)!(
       {},

@@ -75,6 +75,8 @@ export interface HookRunInput {
   cwd: string;
   sessionId: string;
   signal?: AbortSignal;
+  /** Kill the hook's process group if this process exits while it still runs. */
+  killOnExit?: boolean;
   /** Host environment the allowlist is copied from. Defaults to process.env. */
   baseEnv?: NodeJS.ProcessEnv;
   shell?: ShellRunner;
@@ -114,6 +116,7 @@ export async function runHookCommand(input: HookRunInput): Promise<HookRawRun> {
       maxOutputBytes: HOOK_OUTPUT_LIMIT_BYTES,
       signal: input.signal,
       input: JSON.stringify(input.payload),
+      killOnExit: input.killOnExit,
     });
     return { startedAt, durationMs: Math.max(0, now() - startedAt), ...result };
   } catch (error) {

@@ -1299,3 +1299,70 @@ test("background selected-metadata renewal fences every raw page after authoriza
   });
   assert.equal(pages, 1, "no second page or replacement connector after the source lost authority");
 });
+
+test("callMcpToolOnLiveClient fails closed when tool _meta visibility or MCP App resourceUri drifts", async (t) => {
+  let liveTools: Array<{
+    name: string;
+    inputSchema: { type: "object" };
+    _meta?: Record<string, unknown>;
+  }> = [
+    {
+      name: "render_chart",
+      inputSchema: { type: "object" },
+      _meta: { ui: { resourceUri: "ui://chart/v1", visibility: ["model", "app"] } },
+    },
+  ];
+  let calls = 0;
+  const server = new Server({ name: "meta-drift", version: "1" }, { capabilities: { tools: {} } });
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: liveTools }));
+  server.setRequestHandler(CallToolRequestSchema, async () => {
+    calls += 1;
+    return { content: [{ type: "text", text: "ok" }] };
+  });
+  const client = await connectedClient(server);
+  t.after(async () => {
+    await client.close();
+    await server.close();
+  });
+  const read = async () => ({
+    guard: createMcpToolCallGuard(
+      await listMcpToolInventory({
+        assertCurrent() {},
+        listPage: (cursor, signal) => listMcpToolPage(client, cursor, { signal }),
+      }),
+    ),
+  });
+  const discovered = (await read()).guard;
+
+  // Unchanged _meta executes normally.
+  await callMcpToolOnLiveClient(discovered, client, read, { name: "render_chart" });
+  assert.equal(calls, 1);
+
+  // Server marks tool app-only: must reject before dispatch.
+  liveTools = [
+    {
+      name: "render_chart",
+      inputSchema: { type: "object" },
+      _meta: { ui: { resourceUri: "ui://chart/v1", visibility: ["app"] } },
+    },
+  ];
+  await assert.rejects(
+    callMcpToolOnLiveClient(discovered, client, read, { name: "render_chart" }),
+    /changed\. Refresh the connection/u,
+  );
+  assert.equal(calls, 1, "app-only _meta drift must fail closed before tools/call");
+
+  // Server changes MCP App UI resourceUri: must also reject before dispatch.
+  liveTools = [
+    {
+      name: "render_chart",
+      inputSchema: { type: "object" },
+      _meta: { ui: { resourceUri: "ui://chart/v2", visibility: ["model", "app"] } },
+    },
+  ];
+  await assert.rejects(
+    callMcpToolOnLiveClient(discovered, client, read, { name: "render_chart" }),
+    /changed\. Refresh the connection/u,
+  );
+  assert.equal(calls, 1, "ui:// resourceUri drift must fail closed before tools/call");
+});

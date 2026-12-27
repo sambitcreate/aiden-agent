@@ -65,6 +65,18 @@ export function parseMcpServer(value: unknown): McpServer {
   const args = Array.isArray(s.args)
     ? s.args.filter((argument): argument is string => typeof argument === "string")
     : undefined;
+  const allowedWorkspaceIds = Array.isArray(s.allowedWorkspaceIds)
+    ? [
+        ...new Set(
+          s.allowedWorkspaceIds
+            .filter(
+              (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
+            )
+            .map((entry) => entry.trim())
+            .slice(0, 500),
+        ),
+      ].sort()
+    : undefined;
   return {
     id: boundedId(s.id),
     name: asString(s.name, "name"),
@@ -86,5 +98,6 @@ export function parseMcpServer(value: unknown): McpServer {
     exposure: undefined,
     hiddenTools: undefined,
     ...normalizeMcpExposureFields(s),
+    ...(allowedWorkspaceIds?.length ? { allowedWorkspaceIds } : {}),
   };
 }

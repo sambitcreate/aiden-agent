@@ -24,10 +24,18 @@ import {
   type HarnessSettings,
   type RegistryReader,
 } from "@earendil-works/pi-durable";
-import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
+import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { DatabaseSync } from "node:sqlite";
 import { initializeSqliteReclamation, reclaimSqlitePages } from "../sqlite-reclamation.js";
 import { runSessionCompaction, type SessionCompactionRunOptions } from "./session-compaction.js";
+import {
+  BOT_SQLITE_PREFLIGHT_CONCURRENCY,
+  runSqlitePreflightCheck,
+  runWithBoundedConcurrency,
+  type SqlitePreflightOptions,
+  type SqlitePreflightResult,
+} from "./sqlite-preflight-client.js";
 import {
   acquireBotProfileLock,
   BOT_PROFILE_LOCK_FILE,
@@ -49,6 +57,10 @@ export const BOT_HARNESS_SETTINGS: HarnessSettings = Object.freeze({
   retry: { ...MODEL_CALL_RETRY_POLICY },
 });
 export const DEFAULT_BOT_IDLE_CLOSE_MS = 600_000;
+/** Bound Bot SQLite growth (~1 GiB at the default 4 KiB page size). */
+export const BOT_SQLITE_MAX_PAGE_COUNT = 262_144;
+const SQLITE_OVER_LIMIT_HEADROOM_DIVISOR = 16;
+const SQLITE_OVER_LIMIT_MIN_HEADROOM_PAGES = 256;
 const DESTROY_ABORT_TIMEOUT_MS = 10_000;
 /** How long `suspend` waits for a harness to close: the same budget as quit. */
 export const DEFAULT_BOT_SUSPEND_TIMEOUT_MS = 5_000;
@@ -78,6 +90,10 @@ export interface BotHarnessHostOptions {
   now?: () => number;
   /** Receives extension failures that do not fail an operation. */
   onReport?(botId: string, error: unknown): void;
+  /** Maximum page count enforced via `PRAGMA max_page_count` on opened Bot databases. */
+  sqliteMaxPageCount?: number;
+  /** Off-thread SQLite startup preflight worker configuration. */
+  sqlitePreflight?: SqlitePreflightOptions;
 }
 
 export interface BotHarnessOpenResult {
@@ -201,10 +217,7 @@ export function botIdFromDirectoryName(name: string): string | null {
 function isCorruptDatabaseError(error: unknown): boolean {
   const candidate = error as { code?: unknown; errcode?: unknown; message?: unknown } | null;
   if (candidate === null || typeof candidate !== "object") return false;
-  if (
-    candidate.code === "ERR_SQLITE_ERROR" &&
-    (candidate.errcode === 26 || candidate.errcode === 11)
-  ) {
+  if (candidate.errcode === 26 || candidate.errcode === 11) {
     return true;
   }
   return (
@@ -220,6 +233,49 @@ interface OpenEntry {
   pendingNotice?: string;
 }
 
+interface SessionFileIdentity {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+}
+
+interface SessionPreflight {
+  result: SqlitePreflightResult;
+  identity?: SessionFileIdentity;
+}
+
+function sameSessionFileIdentity(left: SessionFileIdentity, right: SessionFileIdentity): boolean {
+  return (
+    left.dev === right.dev &&
+    left.ino === right.ino &&
+    left.size === right.size &&
+    left.mtimeNs === right.mtimeNs
+  );
+}
+
+/**
+ * Keep an existing database that is already at or above the configured cap
+ * writable. Applying a lower `max_page_count` leaves its size unchanged but
+ * makes the next growth write fail with SQLITE_FULL ("database or disk is
+ * full"), so give it its current size plus bounded headroom until it can be
+ * reclaimed or deleted.
+ */
+function resolveSqliteMaxPageCount(database: DatabaseSync, configured: number): number {
+  const target = Math.max(1, Math.trunc(configured));
+  const row = database.prepare("PRAGMA page_count").get() as { page_count?: unknown } | undefined;
+  const pageCount =
+    typeof row?.page_count === "number" && Number.isFinite(row.page_count)
+      ? Math.trunc(row.page_count)
+      : 0;
+  if (pageCount <= 0 || pageCount < target) return target;
+  const headroom = Math.max(
+    SQLITE_OVER_LIMIT_MIN_HEADROOM_PAGES,
+    Math.ceil(target / SQLITE_OVER_LIMIT_HEADROOM_DIVISOR),
+  );
+  return pageCount + headroom;
+}
+
 export async function createBotHarnessHost(
   opts: BotHarnessHostOptions,
 ): Promise<BotHarnessHost | BotHarnessHostUnavailable> {
@@ -229,6 +285,12 @@ export async function createBotHarnessHost(
 
   const ctx: Context = BACKGROUND_CONTEXT;
   const idleCloseMs = opts.idleCloseMs ?? DEFAULT_BOT_IDLE_CLOSE_MS;
+  const sqliteMaxPageCount =
+    opts.sqliteMaxPageCount !== undefined &&
+    Number.isInteger(opts.sqliteMaxPageCount) &&
+    opts.sqliteMaxPageCount > 0
+      ? opts.sqliteMaxPageCount
+      : BOT_SQLITE_MAX_PAGE_COUNT;
   const now = opts.now ?? Date.now;
   const open = new Map<string, OpenEntry>();
   /** Keep failed teardowns out of the reusable-entry path. */
@@ -241,6 +303,7 @@ export async function createBotHarnessHost(
     { controller: AbortController; promise: Promise<void> }
   >();
   const admittedOperations = new Set<Promise<unknown>>();
+  const shutdownController = new AbortController();
   let shutDown = false;
   let shutdownPromise: Promise<void> | null = null;
 
@@ -296,20 +359,56 @@ export async function createBotHarnessHost(
     return next;
   }
 
+  const preflightSignal = (signal?: AbortSignal): AbortSignal =>
+    signal ? AbortSignal.any([shutdownController.signal, signal]) : shutdownController.signal;
+
+  async function identifySessionFile(botId: string): Promise<SessionFileIdentity | undefined> {
+    try {
+      const stat = await fs.stat(sessionFile(botId), { bigint: true });
+      return { dev: stat.dev, ino: stat.ino, size: stat.size, mtimeNs: stat.mtimeNs };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+  }
+
+  async function preflightSessionFile(botId: string): Promise<SessionPreflight | undefined> {
+    const identity = await identifySessionFile(botId);
+    if (identity === undefined) return undefined;
+    const result = await runSqlitePreflightCheck(sessionFile(botId), {
+      ...opts.sqlitePreflight,
+      signal: preflightSignal(opts.sqlitePreflight?.signal),
+    });
+    return { result, identity };
+  }
+
   async function openHarness(
     botId: string,
   ): Promise<{ harness: Harness; conversation: Conversation }> {
     // Configure an empty file before Pi enables WAL, which materializes the
     // SQLite header. Existing files preserve their format and schema.
     const database = new DatabaseSync(sessionFile(botId));
+    let effectiveMaxPageCount = sqliteMaxPageCount;
     try {
       database.exec("PRAGMA busy_timeout=5000");
+      database.exec("PRAGMA trusted_schema = OFF");
+      effectiveMaxPageCount = resolveSqliteMaxPageCount(database, sqliteMaxPageCount);
+      database.exec(`PRAGMA max_page_count = ${effectiveMaxPageCount}`);
       initializeSqliteReclamation(database);
       reclaimSqlitePages(database);
     } finally {
       database.close();
     }
-    const storage = await openNodeSqliteStorage(sessionFile(botId));
+    const sqliteDb = await openNodeSqliteDatabase(sessionFile(botId));
+    let storage: SqliteStorage;
+    try {
+      await sqliteDb.exec("PRAGMA trusted_schema = OFF");
+      await sqliteDb.exec(`PRAGMA max_page_count = ${effectiveMaxPageCount}`);
+      storage = await SqliteStorage.open(sqliteDb);
+    } catch (error) {
+      await sqliteDb.close().catch(() => undefined);
+      throw error;
+    }
     let harness: Harness | undefined;
     try {
       const registry = opts.buildRegistry(botId);
@@ -348,6 +447,27 @@ export async function createBotHarnessHost(
     return moved;
   }
 
+  async function quarantineCorruptSession(botId: string): Promise<string> {
+    const moved = await moveCorruptAside(botId);
+    opts.onReport?.(
+      botId,
+      new Error(`The Bot's session database was corrupt and was moved aside to ${moved}.`),
+    );
+    return moved;
+  }
+
+  async function quarantineConfirmedCorrupt(
+    botId: string,
+    preflight: SessionPreflight,
+  ): Promise<string | undefined> {
+    if (preflight.identity === undefined) return undefined;
+    const current = await identifySessionFile(botId);
+    if (current === undefined || !sameSessionFileIdentity(current, preflight.identity)) {
+      return undefined;
+    }
+    return quarantineCorruptSession(botId);
+  }
+
   function scheduleIdle(botId: string, entry: OpenEntry): void {
     if (entry.idleTimer !== null) clearTimeout(entry.idleTimer);
     entry.idleTimer = setTimeout(() => {
@@ -383,7 +503,10 @@ export async function createBotHarnessHost(
     }
   }
 
-  async function ensureOpen(botId: string): Promise<OpenEntry> {
+  async function ensureOpen(
+    botId: string,
+    precomputedPreflight?: SessionPreflight,
+  ): Promise<OpenEntry> {
     assertBotId(botId);
     if (shutDown) throw new BotHarnessHostClosedError();
     if (deleted.has(botId)) throw new BotDeletedError(botId);
@@ -402,11 +525,38 @@ export async function createBotHarnessHost(
       await fs.mkdir(botDir(botId), { recursive: true, mode: 0o700 });
       let opened: { harness: Harness; conversation: Conversation };
       let notice: string | undefined;
+      let preflight =
+        precomputedPreflight !== undefined
+          ? precomputedPreflight
+          : await preflightSessionFile(botId);
+      if (preflight !== undefined && !preflight.result.ok) {
+        if (preflight.result.kind === "corrupt") {
+          notice = await quarantineConfirmedCorrupt(botId, preflight);
+          if (notice === undefined) {
+            // The file changed after the scan-time verdict (for example a
+            // concurrent open already recovered it): re-check the current file.
+            preflight = await preflightSessionFile(botId);
+            if (preflight !== undefined && !preflight.result.ok) {
+              if (preflight.result.kind === "corrupt") {
+                notice = await quarantineConfirmedCorrupt(botId, preflight);
+              } else {
+                opts.onReport?.(botId, preflight.result.error);
+              }
+            }
+          }
+        } else {
+          // Only a definite corruption verdict may quarantine. A timeout,
+          // worker crash, or missing worker bundle falls back to opening in
+          // process (which still recovers a corrupt file if opening fails).
+          opts.onReport?.(botId, preflight.result.error);
+        }
+      }
+      if (shutDown) throw new BotHarnessHostClosedError();
       try {
         opened = await openHarness(botId);
       } catch (error) {
-        if (!isCorruptDatabaseError(error)) throw error;
-        notice = await moveCorruptAside(botId);
+        if (!isCorruptDatabaseError(error) || notice !== undefined) throw error;
+        notice = await quarantineCorruptSession(botId);
         opened = await openHarness(botId);
       }
       const entry: OpenEntry = {
@@ -497,24 +647,66 @@ export async function createBotHarnessHost(
     interruptedBots() {
       return admit(async () => {
         const result: BotInterruption[] = [];
+        const candidates: string[] = [];
         for (const name of await listBotDirectories()) {
           const botId = botIdFromDirectoryName(name);
           if (botId === null || deleted.has(botId)) continue;
-          const hasSession = await fs
-            .stat(sessionFile(botId))
-            .then(() => true)
-            .catch(() => false);
-          if (!hasSession) continue;
-          const entry = await ensureOpen(botId);
-          const inspection = await entry.harness.inspect(ctx);
-          const unfinished = inspection.submissions.find(
-            (submission) => submission.type === "input",
+          try {
+            await fs.stat(sessionFile(botId));
+            candidates.push(botId);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+            opts.onReport?.(botId, error);
+          }
+        }
+        const preflightConcurrency =
+          opts.sqlitePreflight?.maxConcurrency ?? BOT_SQLITE_PREFLIGHT_CONCURRENCY;
+        const preflightByBot = new Map<string, SessionPreflight | undefined>();
+        const needsPreflight = candidates.filter((botId) => !open.has(botId));
+        if (needsPreflight.length > 0) {
+          const checks = await runWithBoundedConcurrency(
+            needsPreflight,
+            preflightConcurrency,
+            async (botId): Promise<readonly [string, SessionPreflight | undefined]> => {
+              try {
+                return [botId, await preflightSessionFile(botId)] as const;
+              } catch (error) {
+                return [
+                  botId,
+                  {
+                    result: {
+                      ok: false,
+                      kind: "error",
+                      error: error instanceof Error ? error : new Error(String(error)),
+                    },
+                  },
+                ] as const;
+              }
+            },
           );
-          if (unfinished !== undefined) {
-            result.push({ botId, submissionId: String(unfinished.id) });
-          } else if (inspection.tasks.length === 0 && inspection.submissions.length === 0) {
-            // Nothing to recover: do not keep this Bot's database open.
-            await serialize(botId, () => closeEntry(botId));
+          for (const [botId, check] of checks) {
+            preflightByBot.set(botId, check);
+          }
+        }
+        for (const botId of candidates) {
+          if (shutDown) break;
+          if (deleted.has(botId)) continue;
+          try {
+            const entry = await ensureOpen(botId, preflightByBot.get(botId));
+            const inspection = await entry.harness.inspect(ctx);
+            const unfinished = inspection.submissions.find(
+              (submission) => submission.type === "input",
+            );
+            if (unfinished !== undefined) {
+              result.push({ botId, submissionId: String(unfinished.id) });
+            } else if (inspection.tasks.length === 0 && inspection.submissions.length === 0) {
+              // Nothing to recover: do not keep this Bot's database open.
+              await serialize(botId, () => closeEntry(botId));
+            }
+          } catch (error) {
+            if (error instanceof BotHarnessHostClosedError) throw error;
+            if (error instanceof BotDeletedError) continue;
+            opts.onReport?.(botId, error);
           }
         }
         return result;
@@ -608,6 +800,7 @@ export async function createBotHarnessHost(
     async shutdown() {
       if (shutdownPromise === null) {
         shutDown = true;
+        shutdownController.abort();
         shutdownPromise = (async () => {
           await Promise.allSettled([...admittedOperations]);
           const closes = await Promise.allSettled(

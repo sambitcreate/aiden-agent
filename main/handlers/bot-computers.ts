@@ -37,10 +37,12 @@ import type {
   BotComputerSessions,
 } from "../services/bot-computers/types.js";
 import type { BotComputerViewer } from "../services/bot-computers/viewer-main.js";
+import { singleArg, tupleArgs } from "../trusted-ipc-core.js";
+import type { BotComputerEndpoints } from "./bot-lazy-groups.js";
 import { parseBotId } from "./bot-params.js";
+import type { GroupHandlers } from "./define-ipc-group.js";
 
-export interface BotComputerHandlerDependencies {
-  handle(channel: string, handler: (event: unknown, ...args: unknown[]) => unknown): void;
+export interface BotComputerHandlerPorts {
   host: Pick<
     BotComputerHost,
     | "status"
@@ -75,7 +77,9 @@ export interface BotComputerHandlerDependencies {
   coalesceMs?: number;
 }
 
-export function registerBotComputerHandlers(deps: BotComputerHandlerDependencies): void {
+export function createBotComputerHandlers(
+  deps: BotComputerHandlerPorts,
+): GroupHandlers<BotComputerEndpoints, unknown> {
   const log = deps.log ?? (() => undefined);
   const coalesceMs = deps.coalesceMs ?? 150;
   let pending = false;
@@ -91,8 +95,7 @@ export function registerBotComputerHandlers(deps: BotComputerHandlerDependencies
     }, coalesceMs);
   });
 
-  async function knownBot(raw: unknown): Promise<string> {
-    const botId = parseBotId(raw);
+  async function knownBot(botId: string): Promise<string> {
     if (!(await deps.botExists(botId))) throw new Error("This Bot no longer exists.");
     return botId;
   }
@@ -101,149 +104,139 @@ export function registerBotComputerHandlers(deps: BotComputerHandlerDependencies
     void operation().catch((error: unknown) => log(`Bot computer ${what} did not finish.`, error));
   };
 
-  deps.handle(BOT_COMPUTER_CHANNELS.status, (): Promise<BotComputersStatus> => deps.host.status());
-
-  deps.handle(BOT_COMPUTER_CHANNELS.setUp, async (): Promise<BotComputersStatus> => {
-    start(() => deps.host.setUp(), "setup");
-    return deps.host.status();
-  });
-
-  deps.handle(BOT_COMPUTER_CHANNELS.updateBase, async (): Promise<BotComputersStatus> => {
-    start(() => deps.host.updateBase(), "base update");
-    return deps.host.status();
-  });
-
-  deps.handle(BOT_COMPUTER_CHANNELS.cancelSetUp, () => {
-    deps.host.cancelSetUp();
-  });
-
-  deps.handle(
-    BOT_COMPUTER_CHANNELS.dismissMigrationNotice,
-    async (): Promise<BotComputersStatus> => {
-      await deps.host.dismissMigrationNotice();
-      return deps.host.status();
-    },
-  );
-
-  deps.handle(BOT_COMPUTER_CHANNELS.removeEverything, async (): Promise<BotComputersStatus> => {
-    await deps.host.removeEverything();
-    return deps.host.status();
-  });
-
-  deps.handle(
-    BOT_COMPUTER_CHANNELS.updateSettings,
-    async (_event, patch): Promise<BotComputersSettings> => {
-      const limit = (await deps.host.status()).requirements.maxRunningLimit;
-      return deps.host.updateSettings(parseBotComputersSettingsPatch(patch, limit));
-    },
-  );
-
-  deps.handle(
-    BOT_COMPUTER_CHANNELS.give,
-    async (_event, rawBotId): Promise<BotComputerStatus> =>
-      deps.host.give(await knownBot(rawBotId)),
-  );
-
-  deps.handle(
-    BOT_COMPUTER_CHANNELS.reset,
-    async (_event, rawBotId, rawOptions): Promise<BotComputerStatus> =>
-      deps.host.reset(await knownBot(rawBotId), parseBotComputerResetOptions(rawOptions)),
-  );
-
-  // Removing a computer is allowed for a Bot that is already gone: it is the cleanup.
-  deps.handle(BOT_COMPUTER_CHANNELS.remove, async (_event, rawBotId): Promise<void> => {
-    await deps.host.deleteForBot(parseBotId(rawBotId));
-  });
-
-  deps.handle(BOT_COMPUTER_CHANNELS.stop, async (_event, rawBotId): Promise<void> => {
-    await deps.host.stop(parseBotId(rawBotId), { reason: "person" });
-  });
-
-  deps.handle(
-    BOT_COMPUTER_CHANNELS.assignComputer,
-    async (_event, rawBotId, rawTarget): Promise<BotComputerStatus> =>
-      deps.host.assignComputer(await knownBot(rawBotId), parseBotComputerAssignTarget(rawTarget)),
-  );
-
-  deps.handle(
-    BOT_COMPUTER_CHANNELS.createComputer,
-    async (_event, rawName): Promise<BotComputerVmStatus> =>
-      deps.host.createComputer(rawName === undefined ? undefined : parseBotComputerName(rawName)),
-  );
-
-  deps.handle(
-    BOT_COMPUTER_CHANNELS.renameComputer,
-    async (_event, rawComputerId, rawName): Promise<BotComputerVmStatus> =>
-      deps.host.renameComputer(parseBotComputerId(rawComputerId), parseBotComputerName(rawName)),
-  );
-
-  deps.handle(
-    BOT_COMPUTER_CHANNELS.deleteComputer,
-    async (_event, rawComputerId, rawOptions): Promise<void> => {
-      await deps.host.deleteComputer(
-        parseBotComputerId(rawComputerId),
-        parseBotComputerDeleteOptions(rawOptions),
-      );
-    },
-  );
-
-  deps.handle(
-    BOT_COMPUTER_CHANNELS.resetComputer,
-    async (_event, rawComputerId, rawOptions): Promise<BotComputerVmStatus> =>
-      deps.host.resetComputer(
-        parseBotComputerId(rawComputerId),
-        parseBotComputerResetOptions(rawOptions),
-      ),
-  );
-
   async function computerOf(botId: string): Promise<BotComputerStatus> {
     const computer = await deps.host.computer(botId);
     if (!computer) throw new Error("This Bot doesn't have a computer.");
     return computer;
   }
 
-  deps.handle(
-    BOT_COMPUTER_CHANNELS.viewerGrant,
-    async (event, rawBotId, rawOptions): Promise<BotComputerViewerGrant> => {
-      const botId = await knownBot(rawBotId);
-      const { start } = parseBotComputerViewerRequest(rawOptions);
-      // A start the asking window no longer waits for is cancelled, unless another caller still wants it.
-      const controller = new AbortController();
-      const unsubscribe = deps.onSenderGone?.(event, () => controller.abort());
-      try {
-        return await deps.viewer.grant(botId, { start, signal: controller.signal });
-      } finally {
-        unsubscribe?.();
-      }
+  return {
+    [BOT_COMPUTER_CHANNELS.status]: {
+      handle: (): Promise<BotComputersStatus> => deps.host.status(),
     },
-  );
-
-  deps.handle(
-    BOT_COMPUTER_CHANNELS.takeOver,
-    async (_event, rawBotId): Promise<BotComputerStatus> => {
-      const botId = await knownBot(rawBotId);
-      // Only a running computer can be used. Control taken over a stopped one would keep the Bot
-      // waiting for a Give back the tab doesn't offer until the computer runs again.
-      if ((await computerOf(botId)).state !== "running")
-        throw new Error("This Bot's computer isn't running.");
-      deps.control.takeOver(botId, "viewer");
-      return computerOf(botId);
+    [BOT_COMPUTER_CHANNELS.setUp]: {
+      handle: async (): Promise<BotComputersStatus> => {
+        start(() => deps.host.setUp(), "setup");
+        return deps.host.status();
+      },
     },
-  );
-
-  deps.handle(
-    BOT_COMPUTER_CHANNELS.giveBack,
-    async (_event, rawBotId): Promise<BotComputerStatus> => {
-      const botId = await knownBot(rawBotId);
-      await computerOf(botId);
-      deps.control.giveBack(botId);
-      return computerOf(botId);
+    [BOT_COMPUTER_CHANNELS.updateBase]: {
+      handle: async (): Promise<BotComputersStatus> => {
+        start(() => deps.host.updateBase(), "base update");
+        return deps.host.status();
+      },
     },
-  );
-
-  deps.handle(
-    BOT_COMPUTER_CHANNELS.pointer,
-    async (_event, rawBotId): Promise<BotComputerPointer | null> =>
-      deps.sessions.lastPointer(parseBotId(rawBotId)) ?? null,
-  );
+    [BOT_COMPUTER_CHANNELS.cancelSetUp]: {
+      handle: () => {
+        deps.host.cancelSetUp();
+      },
+    },
+    [BOT_COMPUTER_CHANNELS.dismissMigrationNotice]: {
+      handle: async (): Promise<BotComputersStatus> => {
+        await deps.host.dismissMigrationNotice();
+        return deps.host.status();
+      },
+    },
+    [BOT_COMPUTER_CHANNELS.removeEverything]: {
+      handle: async (): Promise<BotComputersStatus> => {
+        await deps.host.removeEverything();
+        return deps.host.status();
+      },
+    },
+    [BOT_COMPUTER_CHANNELS.updateSettings]: {
+      decode: singleArg((raw) => raw),
+      handle: async (_event, patch): Promise<BotComputersSettings> => {
+        const limit = (await deps.host.status()).requirements.maxRunningLimit;
+        return deps.host.updateSettings(parseBotComputersSettingsPatch(patch, limit));
+      },
+    },
+    [BOT_COMPUTER_CHANNELS.give]: {
+      decode: singleArg(parseBotId),
+      handle: async (_event, botId): Promise<BotComputerStatus> =>
+        deps.host.give(await knownBot(botId)),
+    },
+    [BOT_COMPUTER_CHANNELS.reset]: {
+      decode: tupleArgs(parseBotId, parseBotComputerResetOptions),
+      handle: async (_event, botId, options): Promise<BotComputerStatus> =>
+        deps.host.reset(await knownBot(botId), options),
+    },
+    // Removing a computer is allowed for a Bot that is already gone: it is the cleanup.
+    [BOT_COMPUTER_CHANNELS.remove]: {
+      decode: singleArg(parseBotId),
+      handle: async (_event, botId): Promise<void> => {
+        await deps.host.deleteForBot(botId);
+      },
+    },
+    [BOT_COMPUTER_CHANNELS.stop]: {
+      decode: singleArg(parseBotId),
+      handle: async (_event, botId): Promise<void> => {
+        await deps.host.stop(botId, { reason: "person" });
+      },
+    },
+    [BOT_COMPUTER_CHANNELS.assignComputer]: {
+      decode: tupleArgs(parseBotId, parseBotComputerAssignTarget),
+      handle: async (_event, botId, target): Promise<BotComputerStatus> =>
+        deps.host.assignComputer(await knownBot(botId), target),
+    },
+    [BOT_COMPUTER_CHANNELS.createComputer]: {
+      decode: singleArg((raw) => (raw === undefined ? undefined : parseBotComputerName(raw))),
+      handle: async (_event, name): Promise<BotComputerVmStatus> => deps.host.createComputer(name),
+    },
+    [BOT_COMPUTER_CHANNELS.renameComputer]: {
+      decode: tupleArgs(parseBotComputerId, parseBotComputerName),
+      handle: async (_event, computerId, name): Promise<BotComputerVmStatus> =>
+        deps.host.renameComputer(computerId, name),
+    },
+    [BOT_COMPUTER_CHANNELS.deleteComputer]: {
+      decode: tupleArgs(parseBotComputerId, parseBotComputerDeleteOptions),
+      handle: async (_event, computerId, options): Promise<void> => {
+        await deps.host.deleteComputer(computerId, options);
+      },
+    },
+    [BOT_COMPUTER_CHANNELS.resetComputer]: {
+      decode: tupleArgs(parseBotComputerId, parseBotComputerResetOptions),
+      handle: async (_event, computerId, options): Promise<BotComputerVmStatus> =>
+        deps.host.resetComputer(computerId, options),
+    },
+    [BOT_COMPUTER_CHANNELS.viewerGrant]: {
+      decode: tupleArgs(parseBotId, parseBotComputerViewerRequest),
+      handle: async (event, rawBotId, { start }): Promise<BotComputerViewerGrant> => {
+        const botId = await knownBot(rawBotId);
+        // A start the asking window no longer waits for is cancelled, unless another caller still wants it.
+        const controller = new AbortController();
+        const unsubscribe = deps.onSenderGone?.(event, () => controller.abort());
+        try {
+          return await deps.viewer.grant(botId, { start, signal: controller.signal });
+        } finally {
+          unsubscribe?.();
+        }
+      },
+    },
+    [BOT_COMPUTER_CHANNELS.takeOver]: {
+      decode: singleArg(parseBotId),
+      handle: async (_event, rawBotId): Promise<BotComputerStatus> => {
+        const botId = await knownBot(rawBotId);
+        // Only a running computer can be used. Control taken over a stopped one would keep the Bot
+        // waiting for a Give back the tab doesn't offer until the computer runs again.
+        if ((await computerOf(botId)).state !== "running")
+          throw new Error("This Bot's computer isn't running.");
+        deps.control.takeOver(botId, "viewer");
+        return computerOf(botId);
+      },
+    },
+    [BOT_COMPUTER_CHANNELS.giveBack]: {
+      decode: singleArg(parseBotId),
+      handle: async (_event, rawBotId): Promise<BotComputerStatus> => {
+        const botId = await knownBot(rawBotId);
+        await computerOf(botId);
+        deps.control.giveBack(botId);
+        return computerOf(botId);
+      },
+    },
+    [BOT_COMPUTER_CHANNELS.pointer]: {
+      decode: singleArg(parseBotId),
+      handle: async (_event, botId): Promise<BotComputerPointer | null> =>
+        deps.sessions.lastPointer(botId) ?? null,
+    },
+  };
 }

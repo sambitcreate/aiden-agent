@@ -64,6 +64,13 @@ export function electronBuildOptions({ production = false, analytics } = {}) {
       format: "esm",
       packages: "external",
     },
+    {
+      ...common,
+      entryPoints: ["main/services/bot-runtime/sqlite-preflight-worker.ts"],
+      outfile: "build/main/sqlite-preflight-worker.js",
+      format: "esm",
+      packages: "external",
+    },
     // Design mode v2 Phase 6a (S395, m-E): self-contained ESM runner executed by
     // the person's standalone `node` outside app.asar (unpacked via asarUnpack),
     // so it must NOT set `packages: "external"` and receives no analytics plugin.

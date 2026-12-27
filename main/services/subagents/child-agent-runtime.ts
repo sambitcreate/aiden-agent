@@ -43,6 +43,7 @@ import {
 import { sanitizeSubagentText } from "../../../renderer/shared/subagent-safe-text.js";
 import type { SubagentHealthMetricsSink } from "./subagent-health-metrics-core.js";
 import { createPiCompactionModels } from "../pi-compaction-core.js";
+import { defaultMediaLimitStore, mediaRouteForModel } from "../media-limit.js";
 import {
   createSideCallPrefixLedger,
   withSideCallPrefixLedger,
@@ -403,6 +404,7 @@ export class SubagentRuntimeRegistry {
           fallbackCachedSystemPrompt ||
           spec.systemPrompt
         : spec.systemPrompt;
+    const mediaRoute = mediaRouteForModel(childRuntime.model);
     const contextOptions = {
       compactionReserveTokens: inputReserveTokens,
       contextWindow: childRuntime.model.contextWindow,
@@ -411,6 +413,7 @@ export class SubagentRuntimeRegistry {
       supportsImages: childRuntime.model.input.includes("image"),
       providerId: childRuntime.model.provider,
       modelId: childRuntime.model.id,
+      mediaLimits: () => defaultMediaLimitStore.limitsFor(sessionId, mediaRoute),
     };
     const sessionPromise = createInMemoryPiSession(sessionId);
     const cancellation = new AbortController();
@@ -430,6 +433,8 @@ export class SubagentRuntimeRegistry {
       thinkingLevel: spec.thinkingLevel,
       signal: cancellation.signal,
       consumeHostFailure: childRuntime.consumeIsolatedHostFailure,
+      mediaLimits: defaultMediaLimitStore,
+      mediaSessionId: sessionId,
       ...(keepsPrefix ? { cachedPrefix: () => prefixes.latest(sessionId) } : {}),
     };
     // Preserve exact parent tool declarations for cache-preserving `"full"` forks

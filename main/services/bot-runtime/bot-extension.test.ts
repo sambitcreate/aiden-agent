@@ -29,6 +29,7 @@ import { botMemoryToolEntry, withBotMemoryIngress } from "../bot-memory/tool.js"
 import { botTranscriptRows } from "../../../renderer/main/bots/bot-transcript-rows.js";
 import { BOT_HANDOFF_RESULT_ENTRY_KIND } from "../../../renderer/shared/bot-handoffs.js";
 import { MAX_STOP_HOOK_CONTINUATIONS } from "../agent-surface-hooks.js";
+import { OLDER_TOOL_IMAGE_NOTE, OLDER_USER_IMAGE_NOTE } from "../screenshot-trimming.js";
 import type {
   HookDispatcher,
   HookEvent,
@@ -3632,6 +3633,288 @@ test("runInputIds incremental cache skips rescanning prior entries via minEntryI
     assert.equal(recordedCalls, 2);
     assert.equal(minEntryIds[0], undefined);
     assert.ok(typeof minEntryIds[1] === "number" && minEntryIds[1] > 0);
+  } finally {
+    await harness.close(ctx);
+  }
+});
+
+test("bot beforeRequest applies unified media trimming across user attachments and non-screenshot tool images", async () => {
+  const seenRequests: Array<readonly Message[]> = [];
+  let imageCounter = 0;
+  const designTool = {
+    name: "canvas_read",
+    label: "canvas_read",
+    description: "Read a design canvas image",
+    parameters: { type: "object" as const, properties: {} },
+    execute: async () => {
+      imageCounter += 1;
+      return {
+        content: [
+          { type: "text" as const, text: `frame-${imageCounter}` },
+          { type: "image" as const, data: `canvas-${imageCounter}`, mimeType: "image/png" },
+        ],
+        details: null,
+      };
+    },
+  };
+  const responses: Parameters<typeof createFauxModels>[0] = [];
+  for (let index = 0; index < 8; index += 1) {
+    responses.push((context) => {
+      seenRequests.push(context.messages);
+      return fauxAssistantMessage([fauxToolCall("canvas_read", {})], { stopReason: "toolUse" });
+    });
+  }
+  responses.push((context) => {
+    seenRequests.push(context.messages);
+    return fauxAssistantMessage("All frames checked.");
+  });
+  const fauxModels = createFauxModels(responses);
+  const deps = recordingDeps({ tools: [{ tool: designTool, replay: "safe" }] });
+  const { harness, root } = await memoryHarness(deps, fauxModels);
+  try {
+    await (
+      await root.submit(
+        {
+          type: "input",
+          content: [
+            { type: "text", text: "Compare my mockup with the canvas" },
+            { type: "image", data: "user-mockup", mimeType: "image/png" },
+          ],
+        },
+        ctx,
+      )
+    ).wait(ctx);
+    const lastRequest = seenRequests[seenRequests.length - 1]!;
+    assert.ok(lastRequest);
+    const keptImages = lastRequest.flatMap((message) =>
+      (message.role === "user" || message.role === "toolResult") && Array.isArray(message.content)
+        ? message.content.flatMap((part) => (part.type === "image" ? [part.data] : []))
+        : [],
+    );
+    // 1 user image + 8 canvas_read images = 9 -> cut to newest 3.
+    assert.deepEqual(keptImages, ["canvas-6", "canvas-7", "canvas-8"]);
+    assert.match(JSON.stringify(lastRequest), new RegExp(OLDER_USER_IMAGE_NOTE));
+    assert.match(JSON.stringify(lastRequest), new RegExp(OLDER_TOOL_IMAGE_NOTE));
+  } finally {
+    await harness.close(ctx);
+  }
+});
+
+test("bot beforeRequest still trims inline tool images for a Bot switched to a text-only model", async () => {
+  const seenRequests: Array<readonly Message[]> = [];
+  let imageCounter = 0;
+  const designTool = {
+    name: "canvas_read",
+    label: "canvas_read",
+    description: "Read a design canvas image",
+    parameters: { type: "object" as const, properties: {} },
+    execute: async () => {
+      imageCounter += 1;
+      return {
+        content: [
+          { type: "text" as const, text: `frame-${imageCounter}` },
+          { type: "image" as const, data: `canvas-${imageCounter}`, mimeType: "image/png" },
+        ],
+        details: null,
+      };
+    },
+  };
+  const responses: Parameters<typeof createFauxModels>[0] = [];
+  for (let index = 0; index < 9; index += 1) {
+    responses.push((context) => {
+      seenRequests.push(context.messages);
+      return fauxAssistantMessage([fauxToolCall("canvas_read", {})], { stopReason: "toolUse" });
+    });
+  }
+  responses.push((context) => {
+    seenRequests.push(context.messages);
+    return fauxAssistantMessage("All frames checked.");
+  });
+  const fauxModels = createFauxModels(responses);
+  const deps = {
+    ...recordingDeps({ tools: [{ tool: designTool, replay: "safe" }] }),
+    imageInput: async () => false,
+  };
+  const { harness, root } = await memoryHarness(deps, fauxModels);
+  try {
+    await (
+      await root.submit(
+        {
+          type: "input",
+          content: [
+            { type: "text", text: "Compare my mockup with the canvas" },
+            { type: "image", data: "user-mockup", mimeType: "image/png" },
+          ],
+        },
+        ctx,
+      )
+    ).wait(ctx);
+    const lastRequest = seenRequests[seenRequests.length - 1]!;
+    assert.ok(lastRequest);
+    const keptImages = lastRequest.flatMap((message) =>
+      (message.role === "user" || message.role === "toolResult") && Array.isArray(message.content)
+        ? message.content.flatMap((part) => (part.type === "image" ? [part.data] : []))
+        : [],
+    );
+    assert.deepEqual(
+      keptImages,
+      ["canvas-7", "canvas-8", "canvas-9"],
+      "nine tool images still cut to the newest three without image input",
+    );
+    assert.match(JSON.stringify(lastRequest), /Attached image reference: image_img-/u);
+    assert.doesNotMatch(JSON.stringify(lastRequest), /user-mockup/u);
+  } finally {
+    await harness.close(ctx);
+  }
+});
+
+test("compacting a non-English Bot chat with zero user hooks injects a one-turn reply-language reminder and clears it afterward", async () => {
+  const seenRequests: Message[][] = [];
+  const longJapanese = `今日の会議メモを整理して、来週の予定を日本語でまとめてください。${"詳細な確認事項が続きます。".repeat(25)}`;
+  const fauxModels = createFauxModels([
+    (context) => {
+      seenRequests.push(context.messages);
+      return fauxAssistantMessage(`承知しました。${"会議メモを整理しました。".repeat(30)}`);
+    },
+    (context) => {
+      seenRequests.push(context.messages);
+      return fauxAssistantMessage("はい、続けます。");
+    },
+    (context) => {
+      seenRequests.push(context.messages);
+      return fauxAssistantMessage("次の項目も確認しました。");
+    },
+  ]);
+  const deps: BotExtensionDeps = {
+    ...recordingDeps(),
+    // Explicitly zero user hooks configured.
+    hooks: undefined,
+    beforeCompact: async () => ({ kind: "summary", summary: "## Goal\nOrganize meeting notes." }),
+  };
+  const { harness, root } = await openBotHarness({
+    botId: "bot-1",
+    deps,
+    fauxModels,
+    ctx,
+    settings: { compaction: { keepRecentTokens: 100, backgroundTokens: 0 } },
+  });
+  try {
+    await (await root.submit({ type: "input", content: longJapanese }, ctx)).wait(ctx);
+    await root.compact(undefined, ctx);
+    // First post-compaction turn (slash command should not replace the Japanese human sample).
+    await (await root.submit({ type: "input", content: "/status" }, ctx)).wait(ctx);
+    // Second post-compaction turn: reminder must be cleared.
+    await (
+      await root.submit({ type: "input", content: "次のタスクをお願いします" }, ctx)
+    ).wait(ctx);
+
+    assert.equal(seenRequests.length, 3);
+    const firstPostCompact = seenRequests[1]!;
+    const userMessagesFirst = firstPostCompact.filter((m) => m.role === "user");
+    const lastUserFirst = userMessagesFirst[userMessagesFirst.length - 1]!;
+    const lastUserText =
+      typeof lastUserFirst.content === "string"
+        ? lastUserFirst.content
+        : lastUserFirst.content
+            .flatMap((part) => (part.type === "text" ? [part.text] : []))
+            .join("\n");
+    assert.match(lastUserText, /<aiden_reply_language>/u);
+    const sampleMatch = lastUserText.match(/Latest user message sample: ([^\n]+)/u);
+    assert.ok(sampleMatch, "reminder includes the latest user message sample");
+    assert.ok(sampleMatch[1]!.startsWith("今日の会議メモを整理して"));
+    assert.ok(
+      sampleMatch[1]!.length <= 160,
+      `sample length ${sampleMatch[1]!.length} exceeds 160 characters`,
+    );
+    // Earlier messages in the first post-compaction request are untouched.
+    for (const earlier of userMessagesFirst.slice(0, -1)) {
+      assert.doesNotMatch(JSON.stringify(earlier.content), /<aiden_reply_language>/u);
+    }
+
+    // Second post-compaction turn does not repeat the reminder.
+    const secondPostCompact = seenRequests[2]!;
+    assert.doesNotMatch(JSON.stringify(secondPostCompact), /<aiden_reply_language>/u);
+  } finally {
+    await harness.close(ctx);
+  }
+});
+
+test("unattended routine and peer messages before compaction never overwrite the human reply-language sample", async () => {
+  const seenRequests: Message[][] = [];
+  const fauxModels = createFauxModels([
+    (context) => {
+      seenRequests.push(context.messages);
+      return fauxAssistantMessage(`Entendido. ${"Resumen preparado. ".repeat(30)}`);
+    },
+    (context) => {
+      seenRequests.push(context.messages);
+      return fauxAssistantMessage("Routine check complete.");
+    },
+    (context) => {
+      seenRequests.push(context.messages);
+      return fauxAssistantMessage("Peer update noted.");
+    },
+    (context) => {
+      seenRequests.push(context.messages);
+      return fauxAssistantMessage("Perfecto, seguimos en español.");
+    },
+  ]);
+  const deps: BotExtensionDeps = {
+    ...recordingDeps(),
+    hooks: undefined,
+    beforeCompact: async () => ({ kind: "summary", summary: "## Goal\nPrepare weekly summary." }),
+  };
+  const { harness, root } = await openBotHarness({
+    botId: "bot-1",
+    deps,
+    fauxModels,
+    ctx,
+    settings: { compaction: { keepRecentTokens: 100, backgroundTokens: 0 } },
+  });
+  try {
+    await (
+      await root.submit(
+        {
+          type: "input",
+          requestId: "person:es-1",
+          content: `Por favor responde en español sobre el informe semanal. ${"Detalles importantes. ".repeat(20)}`,
+        },
+        ctx,
+      )
+    ).wait(ctx);
+    await (
+      await root.submit(
+        {
+          type: "input",
+          requestId: "routine:check-1",
+          content: "Scheduled English routine: verify inbox status.",
+          entry: { kind: "aiden.routine-input", data: {} },
+        },
+        ctx,
+      )
+    ).wait(ctx);
+    await (
+      await root.submit(
+        {
+          type: "input",
+          requestId: "peer:bot-2",
+          content: "Peer English message: sync completed.",
+          entry: { kind: "aiden.peer-input", data: { peerRequestId: "peer:bot-2" } },
+        },
+        ctx,
+      )
+    ).wait(ctx);
+    await root.compact(undefined, ctx);
+    await (await root.submit({ type: "input", content: "/help" }, ctx)).wait(ctx);
+
+    const postCompactRequest = seenRequests[3]!;
+    const serialized = JSON.stringify(postCompactRequest);
+    assert.match(serialized, /<aiden_reply_language>/u);
+    assert.match(serialized, /Por favor responde en español/u);
+    assert.doesNotMatch(
+      serialized.slice(serialized.indexOf("<aiden_reply_language>")),
+      /Scheduled English routine|Peer English message/u,
+    );
   } finally {
     await harness.close(ctx);
   }
