@@ -193,6 +193,8 @@ const grabbedElementDrafts = new Map<
   { elements: GrabbedElementContextV1[]; thumbnails: Attachment[] }
 >();
 
+const cloneDraftItems = <T>(items: readonly T[]): T[] => items.map((item) => structuredClone(item));
+
 // Per-chat in-memory inline review comment drafts from Review and Files panels.
 // Never persisted to localStorage so raw code excerpts stay in memory only.
 const reviewCommentDrafts = new Map<string, ReviewCommentContext[]>();
@@ -206,15 +208,12 @@ export function saveComposerDraftReviewComments(
     reviewCommentDrafts.delete(chatId);
     return;
   }
-  reviewCommentDrafts.set(
-    chatId,
-    comments.map((comment) => structuredClone(comment)),
-  );
+  reviewCommentDrafts.set(chatId, cloneDraftItems(comments));
 }
 
 export function loadComposerDraftReviewComments(chatId: string): ReviewCommentContext[] {
   const entry = reviewCommentDrafts.get(chatId);
-  return entry ? entry.map((comment) => structuredClone(comment)) : [];
+  return entry ? cloneDraftItems(entry) : [];
 }
 
 // In-memory grabbed elements attached to an in-flight worktree first-send so
@@ -490,10 +489,8 @@ export function restoreUnsentMessage(
 ): void {
   bumpComposerDraftRevision(chatId);
   const copy = attachments.map((attachment) => ({ ...attachment }));
-  const elementsCopy = grabbedElements.map((element) => structuredClone(element));
-  const reviewCommentsCopy = (options?.reviewComments ?? []).map((comment) =>
-    structuredClone(comment),
-  );
+  const elementsCopy = cloneDraftItems(grabbedElements);
+  const reviewCommentsCopy = cloneDraftItems(options?.reviewComments ?? []);
   const skillCopy = options?.selectedSkill ? structuredClone(options.selectedSkill) : undefined;
   const inputSource = options?.inputSource;
   const listeners = restoredMessageListeners.get(chatId);

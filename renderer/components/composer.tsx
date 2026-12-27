@@ -76,18 +76,19 @@ const LazyStartedChatsChip = React.lazy(() =>
   import("./started-chats-chip").then((m) => ({ default: m.StartedChatsChip })),
 );
 const loadSessionDialogBodies = () => import("./composer-session-dialog-bodies");
-const LazyForkTurnDialogBody = React.lazy(() =>
-  loadSessionDialogBodies().then((m) => ({ default: m.ForkTurnDialogBody })),
-);
-const LazySessionDetailsDialogBody = React.lazy(() =>
-  loadSessionDialogBodies().then((m) => ({ default: m.SessionDetailsDialogBody })),
-);
-const LazyRecordedRetryConsentDialog = React.lazy(() =>
-  loadSessionDialogBodies().then((m) => ({ default: m.RecordedRetryConsentDialog })),
-);
-const LazyRenameChatDialogBody = React.lazy(() =>
-  loadSessionDialogBodies().then((m) => ({ default: m.RenameChatDialogBody })),
-);
+const lazySessionDialog = <
+  K extends
+    | "ForkTurnDialogBody"
+    | "SessionDetailsDialogBody"
+    | "RecordedRetryConsentDialog"
+    | "RenameChatDialogBody",
+>(
+  key: K,
+) => React.lazy(() => loadSessionDialogBodies().then((m) => ({ default: m[key] })));
+const LazyForkTurnDialogBody = lazySessionDialog("ForkTurnDialogBody");
+const LazySessionDetailsDialogBody = lazySessionDialog("SessionDetailsDialogBody");
+const LazyRecordedRetryConsentDialog = lazySessionDialog("RecordedRetryConsentDialog");
+const LazyRenameChatDialogBody = lazySessionDialog("RenameChatDialogBody");
 import { useComposerContextChips } from "./use-composer-context-chips";
 import { ChatTaskChip } from "./chat-task-chips";
 import { GitBranchPicker, type GitBranchPickerDraft } from "./git-branch-picker";
@@ -1057,40 +1058,29 @@ export const Composer = React.memo(function Composer({
       );
       return true;
     };
-    const unregister = browserAnnotationDelivery.register({
-      workspaceId: workspace.id,
-      chatId,
-      available,
-      receive,
-    });
-    const unregisterGrabbedElement = browserElementGrabDelivery.register({
-      workspaceId: workspace.id,
-      chatId,
-      available,
-      receive: receiveGrabbedElement,
-    });
-    const unregisterTerminalContext = terminalContextDelivery.register({
-      workspaceId: workspace.id,
-      chatId,
-      available,
-      receive: receiveTerminalContext,
-    });
-    const unregisterReviewComment = reviewCommentDelivery.register({
-      workspaceId: workspace.id,
-      chatId,
-      available,
-      receive: receiveReviewComment,
-    });
-    const unsubscribe = browserApi.onEvent((event) => {
-      if (event.type === "annotation" && event.workspaceId === workspace.id)
-        receive(event.annotation);
-    });
+    const registerDelivery = <T,>(
+      registry: {
+        register: (target: {
+          workspaceId: string;
+          chatId: string;
+          available: () => boolean;
+          receive: (item: T) => boolean;
+        }) => () => void;
+      },
+      onReceive: (item: T) => boolean,
+    ) => registry.register({ workspaceId: workspace.id, chatId, available, receive: onReceive });
+    const unregisters = [
+      registerDelivery(browserAnnotationDelivery, receive),
+      registerDelivery(browserElementGrabDelivery, receiveGrabbedElement),
+      registerDelivery(terminalContextDelivery, receiveTerminalContext),
+      registerDelivery(reviewCommentDelivery, receiveReviewComment),
+      browserApi.onEvent((event) => {
+        if (event.type === "annotation" && event.workspaceId === workspace.id)
+          receive(event.annotation);
+      }),
+    ];
     return () => {
-      unregister();
-      unregisterGrabbedElement();
-      unregisterTerminalContext();
-      unregisterReviewComment();
-      unsubscribe();
+      for (const cleanup of unregisters) cleanup();
     };
   }, [
     workspace?.id,
