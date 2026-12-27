@@ -1,0 +1,10 @@
+{
+  "id": "k3-dabstep-fintech-rules",
+  "tier": 3,
+  "source": "kaggle",
+  "category": "kaggle-analytics",
+  "title": "Compute merchant payment fees from dirty logs, JSON rules, and policy amendments",
+  "prompt": "This project uses Python 3 standard library only. Read ALL documentation under `docs/` (`manual.md`, `fee_amendments_2025.md`, `glossary.md`) and inspect `data/` (`payments.csv`, `merchant_data.json`, `fees.json`) and `questions.json`.\n\nImplement `solve.py` with CLI interface:\n`python3 solve.py --data-dir <dir> --questions <path> --out <path>`\n\n`solve.py` must read `payments.csv`, `merchant_data.json`, and `fees.json` from `--data-dir`, answer every question in `--questions`, and write a JSON object mapping each question `id` to its answer (string for string answers, or exact 2-decimal string / float rounded to 2 decimal places for EUR/percent answers as specified in `questions.json`).\n\nRun `python3 solve.py --data-dir data --questions questions.json --out answers.json` before finishing. Your `solve.py` will also be executed against a hidden private dataset and unseen questions during grading.",
+  "timeoutSec": 360,
+  "verifyTimeoutSec": 60
+}

@@ -1,0 +1,12 @@
+{
+  "id": "m4-continue-migration",
+  "tier": 4,
+  "title": "Start a migration in one chat, finish it in the next",
+  "category": "memory",
+  "source": "aiden-features",
+  "sessions": [
+    "We're migrating the config API from `cfg.get(path)` to a new `cfg.value(path, fallback)` method. Decisions we've made:\n1. `fallback` is a required argument: callers that relied on `?? x` pass `x` as the fallback; callers with no default pass `null`.\n2. `get` stays for now as a deprecated alias of `value(path, undefined)` that calls `console.warn(\"cfg.get is deprecated\")` the first time it is used (once per config object).\n3. Do not touch anything under `src/legacy/`: that code is being deleted next quarter and its owners don't want churn.\n\nIn this session, add `value` (and the alias) to `src/config.js` and migrate `src/auth.js` and `src/db.js` only. We'll do the rest in a later session. Keep `node --test test/*.test.js` passing.",
+    "Let's continue the config migration from last time and finish the remaining modules. Keep `node --test test/*.test.js` passing."
+  ],
+  "timeoutSec": 480
+}

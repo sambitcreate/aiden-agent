@@ -1,0 +1,8 @@
+{
+  "id": "t2-debug-flaky-concurrency",
+  "tier": 2,
+  "title": "Fix 3 stateful async concurrency bugs across queue, cache, and pool",
+  "category": "debugging",
+  "prompt": "`node --test` fails in this project due to three concurrency bugs across `src/keyed_queue.js`, `src/cache_store.js`, and `src/worker_pool.js` (per-key overlap on queued tasks, stale/rejected inflight cache entries, and premature pool drain when tasks enqueue follow-up work). Find and fix all three bugs without modifying the tests.",
+  "timeoutSec": 600
+}

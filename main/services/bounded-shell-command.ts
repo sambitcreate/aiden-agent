@@ -1,5 +1,11 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import type { Readable, Writable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import {
   createProcessGroupTerminator,
   decodeCappedUtf8,
@@ -7,6 +13,158 @@ import {
   waitForChildExit,
   type ProcessGroupProbe,
 } from "../shared/process-group.js";
+
+export const DEFAULT_SHELL_HEAD_LINES = 40;
+export const DEFAULT_SHELL_TAIL_LINES = 160;
+export const DEFAULT_MAX_SPILL_BYTES = 2 * 1024 * 1024;
+const SPILL_OPEN_MAX_ATTEMPTS = 3;
+
+export interface SmartShellOutputOptions {
+  /** Maximum characters in the returned string (including the truncation banner). */
+  readonly maxChars: number;
+  /** Leading lines to keep before omitting the middle (default 40). */
+  readonly headLines?: number;
+  /** Trailing lines to keep after omitting the middle (default 160). */
+  readonly tailLines?: number;
+  /** Builds the middle omission banner given the exact number of omitted UTF-16 chars. */
+  readonly marker: (omittedChars: number) => string;
+}
+
+const isHighSurrogate = (text: string, index: number): boolean =>
+  index >= 0 && index < text.length && (text.charCodeAt(index) & 0xfc00) === 0xd800;
+
+const isLowSurrogate = (text: string, index: number): boolean =>
+  index >= 0 && index < text.length && (text.charCodeAt(index) & 0xfc00) === 0xdc00;
+
+/**
+ * Line-aware head+tail truncation for shell command output: keeps up to
+ * `headLines` (~25% char budget) from the start and `tailLines` (remaining ~75%
+ * char budget) from the end so compiler errors, tracebacks, and test summaries
+ * survive cleanly on line boundaries. Falls back safely on single-line output
+ * without splitting UTF-16 surrogate pairs, and preserves exact omitted-char math.
+ */
+export function formatHeadTailShellOutput(text: string, options: SmartShellOutputOptions): string {
+  const { maxChars, marker } = options;
+  if (maxChars <= 0) return "";
+  if (text.length <= maxChars) return text;
+  const maxHeadLines = Math.max(1, options.headLines ?? DEFAULT_SHELL_HEAD_LINES);
+  const maxTailLines = Math.max(1, options.tailLines ?? DEFAULT_SHELL_TAIL_LINES);
+  const worstMarker = marker(text.length);
+  const budget = Math.max(0, maxChars - worstMarker.length);
+  if (budget === 0) {
+    let end = Math.min(maxChars, worstMarker.length);
+    if (end > 0 && isHighSurrogate(worstMarker, end - 1)) end -= 1;
+    return worstMarker.slice(0, end);
+  }
+
+  const headCharBudget = Math.floor(budget * 0.25);
+
+  // Advance head up to maxHeadLines within headCharBudget, snapping on line breaks.
+  let headEnd = 0;
+  let headLineCount = 0;
+  while (headLineCount < maxHeadLines && headEnd < headCharBudget) {
+    const nl = text.indexOf("\n", headEnd);
+    if (nl === -1 || nl + 1 > headCharBudget) break;
+    headEnd = nl + 1;
+    headLineCount += 1;
+  }
+  if ((headEnd === 0 || text.slice(0, headEnd).trim().length === 0) && headCharBudget > 0) {
+    headEnd = Math.min(headCharBudget, text.length);
+  }
+  if (headEnd > 0 && isHighSurrogate(text, headEnd - 1)) headEnd -= 1;
+
+  // Walk backward from the end up to maxTailLines within the remaining budget.
+  const tailCharBudget = Math.max(0, budget - headEnd);
+  const tailFloor = Math.max(headEnd, text.length - tailCharBudget);
+  let tailStart = text.length;
+  let tailLineCount = 0;
+  let cursor = text.length;
+  if (cursor > tailFloor && text[cursor - 1] === "\n") {
+    cursor -= 1;
+  }
+  while (tailLineCount < maxTailLines && cursor > tailFloor) {
+    const prevNl = text.lastIndexOf("\n", cursor - 1);
+    const lineStart = prevNl === -1 ? 0 : prevNl + 1;
+    if (lineStart < tailFloor) break;
+    tailStart = lineStart;
+    tailLineCount += 1;
+    if (prevNl === -1) break;
+    cursor = prevNl;
+  }
+  if (
+    (tailStart === text.length || text.slice(tailStart).trim().length === 0) &&
+    tailCharBudget > 0
+  ) {
+    tailStart = tailFloor;
+  }
+  if (tailStart < text.length && isLowSurrogate(text, tailStart)) tailStart += 1;
+  if (tailStart < headEnd) tailStart = headEnd;
+
+  const omitted = text.length - headEnd - (text.length - tailStart);
+  if (omitted <= 0) return text;
+  const head = text.slice(0, headEnd);
+  const tail = tailStart < text.length ? text.slice(tailStart) : "";
+  return `${head}${marker(omitted)}${tail}`;
+}
+
+export interface SpillShellOutputOptions {
+  /** Maximum UTF-8 bytes written to the spilled temp file (default 2 MiB). */
+  readonly maxSpillBytes?: number;
+}
+
+/**
+ * Atomically writes command output (capped at `maxSpillBytes`, default 2 MiB) to
+ * a `0o600` temp file under `os.tmpdir()` using `O_WRONLY | O_CREAT | O_EXCL`
+ * with up to 3 retries on `EEXIST` so symlink attacks cannot redirect it.
+ */
+export async function spillShellOutputToTempFile(
+  text: string,
+  options: SpillShellOutputOptions = {},
+): Promise<string> {
+  const maxBytes = Math.max(0, Math.floor(options.maxSpillBytes ?? DEFAULT_MAX_SPILL_BYTES));
+  const rawBuffer = Buffer.from(text, "utf8");
+  let payload: string | Buffer = rawBuffer;
+  if (rawBuffer.length > maxBytes) {
+    const decoder = new StringDecoder("utf8");
+    const clipped = decoder.write(rawBuffer.subarray(0, maxBytes));
+    payload = `${clipped}\n[Spilled output truncated at ${maxBytes} bytes]`;
+  }
+
+  for (let attempt = 0; attempt < SPILL_OPEN_MAX_ATTEMPTS; attempt += 1) {
+    const filePath = path.join(os.tmpdir(), `aiden-cmd-output-${randomUUID()}.log`);
+    let handle: fs.FileHandle;
+    try {
+      handle = await fs.open(
+        filePath,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+        0o600,
+      );
+    } catch (error) {
+      if (
+        (error as NodeJS.ErrnoException).code === "EEXIST" &&
+        attempt + 1 < SPILL_OPEN_MAX_ATTEMPTS
+      ) {
+        continue;
+      }
+      throw error;
+    }
+    try {
+      await handle.writeFile(payload);
+    } catch (error) {
+      await handle.close().catch(() => undefined);
+      await fs.unlink(filePath).catch(() => undefined);
+      throw error;
+    }
+    await handle.close();
+    return filePath;
+  }
+  throw new Error("Failed to allocate a unique command output spill file.");
+}
+
+/** Best-effort removal for a temp file created by `spillShellOutputToTempFile`. */
+export async function cleanupSpilledShellOutput(filePath: string): Promise<void> {
+  await fs.unlink(filePath).catch(() => undefined);
+}
 
 export interface BoundedShellCommandOptions {
   command: string;

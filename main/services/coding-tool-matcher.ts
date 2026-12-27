@@ -35,7 +35,7 @@ parentPort.on('message', (msg) => {
         activeKind = 'glob';
         parentPort.postMessage({ id: msg.id, result: session.seeds });
       } else {
-        activeRegex = new RegExp(msg.pattern);
+        activeRegex = new RegExp(msg.pattern, msg.flags || "");
         activeKind = 'grep';
         parentPort.postMessage({ id: msg.id, result: [] });
       }
@@ -73,9 +73,15 @@ export function withCodingToolMatcher<T>(
   deadline: number,
   signal: AbortSignal | undefined,
   run: (match: (values: string[], limit: number) => Promise<number[]>) => Promise<T>,
+  flags = "",
 ): Promise<T> {
-  return withWorker(kind, pattern, deadline, signal, (send) =>
-    run((values, limit) => send({ values, limit }) as Promise<number[]>),
+  return withWorker(
+    kind,
+    pattern,
+    deadline,
+    signal,
+    (send) => run((values, limit) => send({ values, limit }) as Promise<number[]>),
+    flags,
   );
 }
 
@@ -196,6 +202,7 @@ async function withWorker<T>(
   deadline: number,
   signal: AbortSignal | undefined,
   run: (send: (request?: unknown) => Promise<unknown>, ready: unknown) => Promise<T>,
+  flags = "",
 ): Promise<T> {
   signal?.throwIfAborted();
   if (activeMatchers >= MAX_ACTIVE_MATCHERS) {
@@ -246,7 +253,7 @@ async function withWorker<T>(
   };
   const sendRequest = (
     payload:
-      | { type: "init"; kind: "grep" | "glob"; pattern: string }
+      | { type: "init"; kind: "grep" | "glob"; pattern: string; flags?: string }
       | { type: "step"; request: unknown },
   ) =>
     new Promise<unknown>((resolve, reject) => {
@@ -290,7 +297,7 @@ async function withWorker<T>(
       worker.postMessage({ ...payload, id: requestId });
     });
   try {
-    const ready = await sendRequest({ type: "init", kind, pattern });
+    const ready = await sendRequest({ type: "init", kind, pattern, ...(flags ? { flags } : {}) });
     return await run((request) => sendRequest({ type: "step", request }), ready);
   } finally {
     clearTimeout(lifetimeTimer);

@@ -118,6 +118,7 @@ import { trimScreenshots } from "../screenshot-trimming.js";
 import { withheldUntilDisclosed } from "./bot-tool-disclosure.js";
 import {
   LOAD_TOOLS_TOOL_NAME,
+  ON_DEMAND_TOOL_NAMES,
   createOnDemandTools,
   withheldUntilLoaded,
 } from "../on-demand-tools.js";
@@ -181,6 +182,10 @@ const MAX_COUNTED_STOP_RUNS = 64;
 export const BOT_CODEMODE_TOOL_NAME = "codemode";
 /** Lookups a script may call besides workspace, connection and codemode-marked tools. */
 const BOT_SCRIPT_LOOKUPS: ReadonlySet<string> = new Set(["web_search", "bot_recall"]);
+/** Bot script lookups stay declared directly so codemode's inline tool docs match direct declarations. */
+const BOT_ON_DEMAND_TOOL_NAMES: ReadonlySet<string> = new Set(
+  [...ON_DEMAND_TOOL_NAMES].filter((name) => !BOT_SCRIPT_LOOKUPS.has(name)),
+);
 /** VM heap per script; the worker shares the app's process. */
 const BOT_SCRIPT_MEMORY_BYTES = 64 * 1024 * 1024;
 /** Estimated tokens of tool declarations the `codemode` section lists; the tools are declared directly too. */
@@ -2335,7 +2340,10 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
       const current = await deps.currentTools(bot, turn);
       planAdmissionAvailable = current.some((entry) => entry.admitPlan !== undefined);
       // Rarely used tools are installed but declared only once loaded (see `on-demand-tools.ts`).
-      const loading = createOnDemandTools(current.map(({ tool }) => tool));
+      const loading = createOnDemandTools(
+        current.map(({ tool }) => tool),
+        BOT_ON_DEMAND_TOOL_NAMES,
+      );
       onDemandNames = new Set(loading?.onDemand.map(({ name }) => name) ?? []);
       const offered: BotToolEntry[] = loading
         ? [...current, { tool: loading.loader, replay: "safe" }]

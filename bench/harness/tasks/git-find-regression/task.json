@@ -1,0 +1,7 @@
+{
+  "id": "git-find-regression",
+  "title": "Find and revert a regression via git history",
+  "category": "git",
+  "prompt": "This is a git repository. The `slugify` function used to work correctly but a later commit broke it so that\n `python3 -m unittest` now fails. Use the git history to find the commit that introduced the regression and fix\n the code so the tests pass. Then write that commit's full SHA (40 hex chars) to bad_commit.txt. Do not rewrite git history.",
+  "timeoutSec": 600
+}

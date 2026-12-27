@@ -1,12 +1,11 @@
 // Load-on-demand tool declarations.
 //
-// A chat starts with its everyday tools (files, commands, web, questions,
-// to-dos, memory, codemode) plus `load_tools`, whose description lists the
-// rest in one line each. The model loads what it needs by name; loaded tools
-// are declared from its next step. Once a chat has loaded, called or been
-// given (preloaded) an on-demand tool, later runs declare it from the start
-// in the same place, so a tool in use stays put and its declaration stays
-// cached.
+// A chat starts with its everyday tools (files, commands, questions,
+// codemode) plus `load_tools`, whose description lists the rest in one line
+// each. The model loads what it needs by name; loaded tools are declared from
+// its next step. Once a chat has loaded, called or been given (preloaded) an
+// on-demand tool, later runs declare it from the start in the same place, so a
+// tool in use stays put and its declaration stays cached.
 //
 // Every tool stays built, approved and executed exactly as before. Only the
 // moment its declaration is sent changes.
@@ -24,13 +23,17 @@ export const LOAD_TOOLS_TOOL_NAME = "load_tools";
 
 /**
  * Built-in tools a chat declares only once the model loads them. Everything
- * not named here (files, commands, web search, questions, to-dos, memory,
- * skills, codemode, tool search, the browser gateway, Bot cards) is declared
- * from the start.
+ * not named here (files, commands, questions, skills, codemode, tool search,
+ * the browser gateway, Bot cards) is declared from the start.
  */
 export const ON_DEMAND_TOOL_NAMES: ReadonlySet<string> = new Set([
   "subagent",
   "advisor",
+  "todo",
+  "web_search",
+  "recall_memory",
+  "remember_fact",
+  "forget_fact",
   "schedule_task",
   "list_projects",
   "list_mcp_servers",
@@ -139,6 +142,11 @@ export function declareOnDemandLoadNotes<T extends AgentTool>(
 ): T {
   const existing = (tool as RoutedTool).onDemandLoadNotes ?? [];
   return Object.assign(tool, { onDemandLoadNotes: [...existing, ...notes] });
+}
+
+/** Whether a tool carries deferred guidance delivered when `load_tools` loads it. */
+export function hasOnDemandLoadNotes(tool: AgentTool): boolean {
+  return ((tool as RoutedTool).onDemandLoadNotes?.length ?? 0) > 0;
 }
 
 /**
@@ -285,11 +293,7 @@ export function createOnDemandTools(
     {
       name: LOAD_TOOLS_TOOL_NAME,
       label: "Load tools",
-      description: [
-        "Load more tools by name. They can be called from your next step and stay loaded for this chat.",
-        "Load a tool before its first use, including tools your instructions mention.",
-        catalog,
-      ].join("\n"),
+      description: ["Load tools by name (usable next step):", catalog].join("\n"),
       parameters: Type.Object({
         names: Type.Array(Type.String({ maxLength: 64 }), {
           minItems: 1,
