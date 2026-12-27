@@ -1378,12 +1378,6 @@
   },
   {
     "rule": "no-unreasoned-state-sync",
-    "file": "renderer/components/model-picker.tsx",
-    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
-    "max": 1
-  },
-  {
-    "rule": "no-unreasoned-state-sync",
     "file": "renderer/components/onboarding-get-started.tsx",
     "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
     "max": 1
