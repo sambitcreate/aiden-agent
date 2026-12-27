@@ -3782,11 +3782,13 @@ async function prepareGeneration(
         expectedIdentity: { device, inode },
       })),
     );
+    const botOwnerKey = `bot:${authority.botId}`;
     if (fileLocations.length > 0) {
       tools.push(
         ...buildBotFileTools({
           defaultLocation: fileLocations[0]!,
           additionalLocations: fileLocations.slice(1),
+          ownerKey: botOwnerKey,
         }),
       );
     }
@@ -3796,6 +3798,7 @@ async function prepareGeneration(
           workspaceRoot: authority.workingDirectory,
           expectedWorkspaceIdentity: authority.managedHome.incarnation,
           scopeToWorkspace: true,
+          ownerKey: botOwnerKey,
           share: shareImage,
         }),
       );
@@ -8848,6 +8851,7 @@ export const llmClient = {
                     inputBudgetTokens: result.inputBudgetTokens,
                     truncatedToolResults: result.truncatedToolResults,
                     compactedToolResults: result.compactedToolResults,
+                    reducedAssistantPayloads: result.reducedAssistantPayloads,
                     removedHistoryMessages: result.removedHistoryMessages,
                     removedCurrentTurnMessages: result.removedCurrentTurnMessages,
                     usedContextFallback: result.usedContextFallback,
