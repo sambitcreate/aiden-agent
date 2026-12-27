@@ -809,6 +809,13 @@ data class AidenRemoteCapability(val rawValue: String) {
         /** Revision 75: phone-only opt-in for host-owned 1-click App Proposals. */
         val APP_PROPOSALS_READ = AidenRemoteCapability("app-proposals:read")
 
+        /**
+         * Revision 76: phone-only encrypted mobile push alerts (`PUT`/`DELETE /device/push`,
+         * `POST /device/push/test`). Advertised in `serverCapabilities` only for phones while push
+         * registration is wired, and negotiable via `POST /device/capabilities`.
+         */
+        val PUSH_ALERTS = AidenRemoteCapability("push:alerts")
+
         val V1_KNOWN = listOf(
             SERVER_READ, CHAT_READ, CHAT_WRITE, APPROVAL_RESPOND,
             WORKSPACE_READ, WORKSPACE_BROWSE, WORKSPACE_MANAGE,
@@ -908,6 +915,9 @@ data class AidenRemoteCapability(val rawValue: String) {
         /** Revision 75: phone-only opt-in for host-owned 1-click App Proposals (`app-proposals:read`). */
         val PHONE_APP_PROPOSALS = listOf(APP_PROPOSALS_READ)
 
+        /** Revision 76: phone-only encrypted mobile push alerts (`push:alerts`). */
+        val PHONE_PUSH_ALERTS = listOf(PUSH_ALERTS)
+
         /**
          * Every grant `POST /device/capabilities` may add: the canonical phone
          * negotiable vocabulary shared with iOS and `contract.json`'s
@@ -919,16 +929,17 @@ data class AidenRemoteCapability(val rawValue: String) {
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
             BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71 + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1 + PHONE_AGENTS_WORKFLOWS_V1 +
-            PHONE_SEAMLESS_SYNC + listOf(CHAT_AGENT_SLIDER, LIVE_VOICE) + PHONE_APP_PROPOSALS
+            PHONE_SEAMLESS_SYNC + listOf(CHAT_AGENT_SLIDER, LIVE_VOICE) + PHONE_APP_PROPOSALS + PHONE_PUSH_ALERTS
 
         /**
          * Canonical phone capabilities Android deliberately does not request:
-         * `chat:agent-slider` and `live:voice` have no Android consumer yet, and
+         * `chat:agent-slider` and `live:voice` have no Android consumer yet,
          * `inbox:events` / `runs:prompt-snapshot` have decoders but no production
-         * consumer. They stay in [NEGOTIABLE] so store validation and the shared
+         * consumer, and `push:alerts` awaits Firebase/FCM registration wiring.
+         * They stay in [NEGOTIABLE] so store validation and the shared
          * vocabulary match iOS, but the batched request builder skips them.
          */
-        val ANDROID_REQUEST_EXCLUSIONS = setOf(CHAT_AGENT_SLIDER, LIVE_VOICE, INBOX_EVENTS, RUNS_PROMPT_SNAPSHOT)
+        val ANDROID_REQUEST_EXCLUSIONS = setOf(CHAT_AGENT_SLIDER, LIVE_VOICE, INBOX_EVENTS, RUNS_PROMPT_SNAPSHOT, PUSH_ALERTS)
 
         /** Grants Android may ask for in `POST /device/capabilities`: [NEGOTIABLE] minus [ANDROID_REQUEST_EXCLUSIONS]. */
         val REQUESTABLE = NEGOTIABLE.filterNot { it in ANDROID_REQUEST_EXCLUSIONS }
@@ -939,7 +950,7 @@ data class AidenRemoteCapability(val rawValue: String) {
             PHONE_ATTACHMENTS_RAW + PHONE_CHAT_NEW_WORKTREE + PHONE_CHAT_CONTINUE_IN_NEW_CHAT +
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
-            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71 + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1 + PHONE_AGENTS_WORKFLOWS_V1 + PHONE_AGENTS_WORKFLOW_RESUME_V1 + PHONE_SEAMLESS_SYNC + listOf(CHAT_AGENT_SLIDER, LIVE_VOICE) + PHONE_APP_PROPOSALS
+            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71 + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1 + PHONE_AGENTS_WORKFLOWS_V1 + PHONE_AGENTS_WORKFLOW_RESUME_V1 + PHONE_SEAMLESS_SYNC + listOf(CHAT_AGENT_SLIDER, LIVE_VOICE) + PHONE_APP_PROPOSALS + PHONE_PUSH_ALERTS
 
         /**
          * Maximum serialized UTF-8 byte length for a single `POST /device/capabilities`
@@ -1048,6 +1059,8 @@ data class AidenRemoteErrorCode(val rawValue: String) {
         val PLAN_EXPIRED = AidenRemoteErrorCode("plan_expired")
         val ACCESS_REQUEST_EXPIRED = AidenRemoteErrorCode("access_request_expired")
         val HANDOFF_EXPIRED = AidenRemoteErrorCode("handoff_expired")
+        /** Contract revision 75: mobile push alerts. */
+        val PUSH_NOT_ENABLED = AidenRemoteErrorCode("push_not_enabled")
 
         val V1_KNOWN = setOf(
             INVALID_REQUEST, PAYLOAD_TOO_LARGE, RATE_LIMITED, AUTHENTICATION_REQUIRED,
@@ -1062,7 +1075,8 @@ data class AidenRemoteErrorCode(val rawValue: String) {
             SERVER_INTERRUPTED, INTERNAL_ERROR, QUESTION_ALREADY_RESOLVED, QUESTION_EXPIRED,
             SKILL_UNAVAILABLE, RUN_GONE, APPROVAL_RESOLVED,
             MEMORY_ENTRY_NOT_FOUND, MEMORY_OVER_BUDGET, MEMORY_BLOCKED, ROUTINE_PROPOSAL_NOT_FOUND,
-            BOT_PAUSED, HANDOFF_EXPIRED, ACCESS_REQUEST_EXPIRED, PLAN_EXPIRED
+            BOT_PAUSED, HANDOFF_EXPIRED, ACCESS_REQUEST_EXPIRED, PLAN_EXPIRED,
+            PUSH_NOT_ENABLED
         )
     }
 }

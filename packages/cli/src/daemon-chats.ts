@@ -36,6 +36,8 @@ import {
   DefaultResourceLoader,
   SessionManager,
   type AgentSession,
+  type AgentSessionEvent,
+  type SessionHeader,
 } from "@earendil-works/pi-coding-agent";
 import {
   createPromptCacheTelemetry,
@@ -119,7 +121,7 @@ import {
   PROTECTED_AGENT_CONFIG_WRITE_MESSAGE,
 } from "../../../main/services/protected-agent-config-paths.js";
 import { cliWorkspaceCodingTools } from "./workspace-coding-tools.ts";
-import { createGenerationWatchdog } from "./generation-watchdog.ts";
+import { createGenerationWatchdog, type GenerationWatchdogOptions } from "./generation-watchdog.ts";
 import {
   FORGET_MEMORY_TOOL_NAME,
   REMEMBER_MEMORY_TOOL_NAME,
@@ -221,10 +223,41 @@ function resultText(content: readonly { type: string; text?: string }[]): string
     .join("\n");
 }
 
+export interface DaemonChatsOptions {
+  /**
+   * Where turns keep what they write: chats, journals, workspace access, usage, artifacts and
+   * advisor attempts. `aiden serve` keeps it in the profile; `aiden run` gives each run its own.
+   * Providers, credentials and settings always come from the profile.
+   */
+  stateDir?: string;
+  /** A shorter inactivity limit for tests. */
+  watchdog?: GenerationWatchdogOptions;
+}
+
+interface DaemonTurnOptions {
+  usageSource: UsageRequestSource;
+  turnId?: string;
+  botAudienceId?: string;
+  approvalsUnavailable?: boolean;
+  /** No one can answer an approval, so the folder must grant Full access and a hook's ask is refused. */
+  unattended?: boolean;
+  /** `run_command`'s limit for this turn. The model is told it, and the inactivity limit waits for the command. */
+  commandTimeoutMs?: number;
+  /**
+   * The chat and this process end with the turn. Nobody sees a drawn visual, a summary after the
+   * final answer is never read, and a command may not outlive the process.
+   */
+  oneShot?: boolean;
+  onTurnAccepted?(): void;
+  /** The Pi session's header, then every event of it. */
+  onSessionEvent?(event: SessionHeader | AgentSessionEvent): void;
+}
+
 /** One daemon owns this store. CLI imports always copy its journals into new sessions. */
-export function createDaemonChats(agentDir: string) {
+export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOptions = {}) {
+  const stateDir = chatsOptions.stateDir ?? agentDir;
   let bots: CliBotGenerationRuntime | undefined;
-  const root = join(agentDir, "daemon-chats");
+  const root = join(stateDir, "daemon-chats");
   mkdirSync(root, { recursive: true, mode: 0o700 });
   // Picture files of deleted chats are cleaned up a couple of minutes later, and once after start.
   const chatStore = createChatStore(async () => root, undefined, {
@@ -268,7 +301,7 @@ export function createDaemonChats(agentDir: string) {
   const deletion = new ChatDeletionGate();
   // A journal deletion is a durable roll-forward checkpoint, including after a crash:
   // its chat stays closed from here until recoverChatDeletions finishes the job.
-  const tombstones = new JsonStore<string[]>(join(agentDir, "daemon-chat-deletions.json"), []);
+  const tombstones = new JsonStore<string[]>(join(stateDir, "daemon-chat-deletions.json"), []);
   const interrupted = new Map<string, () => void>();
   // Without this record any chat may be one whose deletion committed, so all of them stay closed.
   let deletionRecordFailure: Error | undefined;
@@ -287,7 +320,8 @@ export function createDaemonChats(agentDir: string) {
     admission,
     isDeleting: (id) => deletionRecordFailure !== undefined || deletion.isDeleting(id),
   });
-  const backgroundSubagents = createCliBackgroundSubagents(agentDir, {
+  // Kept with the chats. Only paired clients start these, and their server's state is its profile.
+  const backgroundSubagents = createCliBackgroundSubagents(stateDir, {
     onEscalationRaised: (view) => {
       activity.requestBackgroundAttention(
         `subagent-escalation:${view.escalationId}`,
@@ -361,13 +395,7 @@ export function createDaemonChats(agentDir: string) {
       streamId: string,
       params: ChatStartParams,
       owner: ChatGenerationOwner,
-      options: {
-        usageSource: UsageRequestSource;
-        turnId?: string;
-        botAudienceId?: string;
-        approvalsUnavailable?: boolean;
-        onTurnAccepted?(): void;
-      },
+      options: DaemonTurnOptions,
     ) {
       if (
         !turns.accepting ||
@@ -456,21 +484,19 @@ export function createDaemonChats(agentDir: string) {
     streamId: string,
     params: ChatStartParams,
     owner: ChatGenerationOwner,
-    options: {
-      usageSource: UsageRequestSource;
-      turnId?: string;
-      botAudienceId?: string;
-      approvalsUnavailable?: boolean;
-      onTurnAccepted?(): void;
-    },
+    options: DaemonTurnOptions,
     entry: DaemonGenerationRun<AgentSession>,
   ) {
     let unsubscribe = () => {};
     let botAdmission: BotRuntimeAuthorityAdmission | undefined;
     let removeBotAbort = () => {};
     const disposeOwner = owner.onInvalidated(() => entry.requestStopQuietly());
-    const watchdog = createGenerationWatchdog(() => entry.requestStopQuietly());
-    const withApprovalWatchdog = async <T>(run: () => Promise<T>): Promise<T> => {
+    const watchdog = createGenerationWatchdog(
+      () => entry.requestStopQuietly(),
+      chatsOptions.watchdog,
+    );
+    /** For work with a deadline of its own: an approval card, or a command under this turn's limit. */
+    const withInactivityHeld = async <T>(run: () => Promise<T>): Promise<T> => {
       const release = watchdog.hold();
       try {
         return await run();
@@ -485,7 +511,9 @@ export function createDaemonChats(agentDir: string) {
     };
     const produced: AssistantMessage[] = [];
     let content = "",
-      separator = false;
+      separator = false,
+      /** The last reply ended the run, and nothing has asked for more since. */
+      answered = false;
     const timeline = new GenerationTimelineProjector(streamId, (value) =>
       send("chat:timeline", { streamId, timeline: value }),
     );
@@ -534,13 +562,14 @@ export function createDaemonChats(agentDir: string) {
             id: botAdmission.authority.managedHome.workspaceId,
             folderPath: botAdmission.authority.workingDirectory,
           }
-        : (await workspaceStore(agentDir).load()).find(
+        : (await workspaceStore(stateDir).load()).find(
             (workspace) => workspace.id === params.workspaceId,
           );
       if (!workspace) throw new Error("The workspace is unavailable.");
       // A Bot's home is Aiden's own folder; any other chat's folder may have been moved or deleted.
       if (!botAdmission) await assertCliWorkspaceFolderPresent(workspace as CliWorkspace, "turn");
-      const unattended = !botAdmission && options.usageSource === "scheduled";
+      const unattended =
+        !botAdmission && (options.unattended === true || options.usageSource === "scheduled");
       const declaredAccess = botAdmission ? "full" : (workspace as CliWorkspace).access;
       const pinnedWorkspaceRoot =
         !botAdmission && declaredAccess !== "none" && workspace.folderPath
@@ -550,13 +579,13 @@ export function createDaemonChats(agentDir: string) {
           : undefined;
       const initialAccess: AccessTier = botAdmission
         ? "full"
-        : await accessForWorkspaceAsync(agentDir, workspace.id);
+        : await accessForWorkspaceAsync(stateDir, workspace.id);
       let latestWorkspaceAccess: AccessTier = initialAccess;
       if (
         unattended &&
         (!workspace.folderPath ||
           initialAccess !== "full" ||
-          (await accessForAsync(agentDir, workspace.folderPath)) !== "full")
+          (await accessForAsync(stateDir, workspace.folderPath)) !== "full")
       )
         throw new Error("Unattended generation requires explicitly granted full workspace access.");
       const hasWorkspaceAccess = Boolean(
@@ -577,13 +606,16 @@ export function createDaemonChats(agentDir: string) {
         if (messages.length)
           send("chat:status", { streamId, phase: "hook_messages", messages: [...messages] });
       };
-      const hookReport = { report: reportHookLines };
+      const hookOptions = {
+        report: reportHookLines,
+        ...(options.oneShot ? { killOnExit: true } : {}),
+      };
       const hooks = botAdmission
-        ? botSurfaceHooks(chat.botId!, cwd, undefined, hookReport)
+        ? botSurfaceHooks(chat.botId!, cwd, undefined, hookOptions)
         : createSurfaceHooks(
             { scopes: workspaceChatHookScopes(hookTarget), cwd, sessionId: chat.id },
             undefined,
-            hookReport,
+            hookOptions,
           );
       let turnHookContext: string | undefined;
       let promptCacheRequest: PromptCacheRequestObservation | undefined;
@@ -608,7 +640,7 @@ export function createDaemonChats(agentDir: string) {
           signal?.throwIfAborted();
           return;
         }
-        const current = (await workspaceStore(agentDir).load()).find(
+        const current = (await workspaceStore(stateDir).load()).find(
           (item) => item.id === workspace.id,
         );
         signal?.throwIfAborted();
@@ -620,8 +652,8 @@ export function createDaemonChats(agentDir: string) {
           return;
         }
         if (pinnedWorkspaceRoot) await assertCanonicalDirectoryIdentity(pinnedWorkspaceRoot);
-        const currentTier = await accessForWorkspaceAsync(agentDir, workspace.id);
-        const currentPathTier = await accessForAsync(agentDir, cwd);
+        const currentTier = await accessForWorkspaceAsync(stateDir, workspace.id);
+        const currentPathTier = await accessForAsync(stateDir, cwd);
         latestWorkspaceAccess = currentTier;
         if (unattended && (currentTier !== "full" || currentPathTier !== "full"))
           throw new Error("The unattended workspace authority was revoked.");
@@ -760,7 +792,7 @@ export function createDaemonChats(agentDir: string) {
           },
           async recordUsage(message) {
             promptCache.observeWarm(chat.id, message);
-            await recordUsage(agentDir, "cache-warm", message);
+            await recordUsage(stateDir, "cache-warm", message);
           },
           // Forgetting a fact or turning memory off writes nothing to the chat,
           // so each refresh confirms the facts its request states.
@@ -774,7 +806,22 @@ export function createDaemonChats(agentDir: string) {
       // A new turn on the chat ends the warmer its last reply left, even one that does not warm.
       adoptIdleWarmer(chat.id, idleWarmer);
       const botTools = botAdmission ? await bots!.tools(botAdmission) : [];
-      const codingTools = !botAdmission && hasWorkspaceAccess ? cliWorkspaceCodingTools(cwd) : [];
+      const { commandTimeoutMs } = options;
+      const codingTools =
+        !botAdmission && hasWorkspaceAccess
+          ? cliWorkspaceCodingTools(cwd, false, {
+              commandTimeoutMs,
+              killCommandsOnExit: options.oneShot,
+            }).map((tool) =>
+              commandTimeoutMs !== undefined && tool.name === "run_command"
+                ? {
+                    ...tool,
+                    execute: (...args: Parameters<typeof tool.execute>) =>
+                      withInactivityHeld(() => tool.execute(...args)),
+                  }
+                : tool,
+            )
+          : [];
       const additionalNames: string[] = [];
       const registeredTools: { readonly name: string; readonly label?: string }[] = [];
       // Activity shows MCP tools by their server label, not the generated name.
@@ -815,7 +862,7 @@ export function createDaemonChats(agentDir: string) {
         const approvalSignal = signal
           ? AbortSignal.any([entry.abort.signal, signal])
           : entry.abort.signal;
-        return withApprovalWatchdog(() =>
+        return withInactivityHeld(() =>
           approvals.request(
             {
               streamId,
@@ -840,7 +887,7 @@ export function createDaemonChats(agentDir: string) {
         botAdmission || !hasWorkspaceAccess
           ? undefined
           : await createMemoryInlineExtension({
-              agentDir,
+              agentDir: stateDir,
               workspaceRoot: cwd,
               readOnly: !canApproveMemory,
               provenance: memoryProvenance,
@@ -850,8 +897,8 @@ export function createDaemonChats(agentDir: string) {
                 await assertAuthority();
                 if (
                   JSON.stringify(args) !== original ||
-                  (await accessForWorkspaceAsync(agentDir, workspace.id)) === "none" ||
-                  (await accessForAsync(agentDir, cwd)) === "none"
+                  (await accessForWorkspaceAsync(stateDir, workspace.id)) === "none" ||
+                  (await accessForAsync(stateDir, cwd)) === "none"
                 )
                   throw new Error("The tool request was denied, changed or expired.");
               },
@@ -870,7 +917,7 @@ export function createDaemonChats(agentDir: string) {
             {
               globalRoot: agentDir,
               workspaceRoot: hasWorkspaceAccess ? cwd : undefined,
-              userDataDir: agentDir,
+              userDataDir: stateDir,
               chatId: chat.id,
               revalidate: assertAuthority,
               onNotices: (notices) =>
@@ -886,9 +933,15 @@ export function createDaemonChats(agentDir: string) {
         : [
             memory,
             createTodoInlineExtension(),
-            createMcpExtension(agentDir),
-            createAdvisorInlineExtension({ agentDir, assertAuthority: assertRequestAuthority }),
-            createArtifactsExtension(agentDir, { visuals }),
+            createMcpExtension(agentDir, {
+              signal: entry.abort.signal,
+              keepRetired: options.oneShot,
+            }),
+            createAdvisorInlineExtension({
+              agentDir: stateDir,
+              assertAuthority: assertRequestAuthority,
+            }),
+            ...(options.oneShot ? [] : [createArtifactsExtension(stateDir, { visuals })]),
           ];
       if (!botAdmission && hasWorkspaceAccess) {
         const web = await createWebSearchInlineExtension({ agentDir });
@@ -968,11 +1021,11 @@ export function createDaemonChats(agentDir: string) {
                   const tier = botAdmission
                     ? "full"
                     : hasWorkspaceAccess
-                      ? await accessForWorkspaceAsync(agentDir, workspace.id)
+                      ? await accessForWorkspaceAsync(stateDir, workspace.id)
                       : "none";
                   if (
                     tier === "none" ||
-                    (!botAdmission && (await accessForAsync(agentDir, cwd)) === "none")
+                    (!botAdmission && (await accessForAsync(stateDir, cwd)) === "none")
                   )
                     return { block: true, reason: "Workspace tools are disabled." };
                   if (
@@ -1042,7 +1095,7 @@ export function createDaemonChats(agentDir: string) {
                     workspaceRoot: cwd,
                     home: homedir(),
                   });
-                  const outcome = await withApprovalWatchdog(() =>
+                  const outcome = await withInactivityHeld(() =>
                     approvals.request(
                       {
                         streamId,
@@ -1070,8 +1123,8 @@ export function createDaemonChats(agentDir: string) {
                   if (
                     outcome !== "allowed" ||
                     JSON.stringify(event.input) !== original ||
-                    (await accessForWorkspaceAsync(agentDir, workspace.id)) === "none" ||
-                    (await accessForAsync(agentDir, cwd)) === "none"
+                    (await accessForWorkspaceAsync(stateDir, workspace.id)) === "none" ||
+                    (await accessForAsync(stateDir, cwd)) === "none"
                   )
                     return {
                       block: true,
@@ -1115,6 +1168,13 @@ export function createDaemonChats(agentDir: string) {
                   : undefined;
               });
               pi.on("session_before_compact", async (event, ctx) => {
+                if (
+                  options.oneShot &&
+                  answered &&
+                  !event.willRetry &&
+                  !entry.session?.agent.hasQueuedMessages()
+                )
+                  return { cancel: true };
                 // Observe-only; a throw here must not skip the memory filter, or Pi would store its own summary.
                 try {
                   hooks.observe(
@@ -1213,8 +1273,11 @@ export function createDaemonChats(agentDir: string) {
       if (agentsInstructions) agentsInstructions.bindSession(session);
       else bindCliSessionAuthority(session, assertAuthority);
       await assertAuthority();
+      const header = manager.getHeader();
+      if (header) options.onSessionEvent?.(header);
       unsubscribe = session.subscribe((event) => {
         watchdog.activity(event);
+        options.onSessionEvent?.(event);
         if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
           timeline.thinkingEnded();
           const delta = (separator && content ? "\n" : "") + event.assistantMessageEvent.delta;
@@ -1231,6 +1294,7 @@ export function createDaemonChats(agentDir: string) {
           send("chat:reasoning-delta", { streamId, delta: event.assistantMessageEvent.delta });
         }
         if (event.type === "message_end" && event.message.role === "assistant") {
+          answered = event.message.stopReason === "stop";
           produced.push(event.message);
           separator = true;
           const miss = promptCacheRequest?.complete(event.message);
@@ -1369,6 +1433,7 @@ export function createDaemonChats(agentDir: string) {
         const next = hookStopContinuation(stop);
         if (!next) break;
         await assertAuthority();
+        answered = false;
         await session.prompt(next, { expandPromptTemplates: false });
       }
       if (entry.stopRequested) throw new Error("Generation cancelled.");
@@ -1454,7 +1519,7 @@ export function createDaemonChats(agentDir: string) {
             .catch(() => {});
       }
       await Promise.allSettled(closers.map((close) => close()));
-      await recordUsages(agentDir, options.usageSource, produced).catch(() => {});
+      await recordUsages(stateDir, options.usageSource, produced).catch(() => {});
     }
   }
   return {
@@ -1497,7 +1562,7 @@ export function createDaemonChats(agentDir: string) {
     async recoverChatDeletions() {
       if (deletionRecordFailure) throw deletionRecordFailure;
       for (const [id, reopen] of [...interrupted]) {
-        await deleteCliBotSubagentHistory(agentDir, id);
+        await deleteCliBotSubagentHistory(stateDir, id);
         await backgroundSubagents.deleteChat(id);
         await rm(sessionPath(id), { force: true });
         if (await chatStore.get(id)) await chatStore.remove(id);

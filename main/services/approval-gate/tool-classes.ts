@@ -36,6 +36,8 @@ export { DISCLOSURE_TOOL_NAMES } from "../../../renderer/shared/approval-rules.j
 export const BOT_EXEMPT_TOOL_NAMES: ReadonlySet<string> = new Set([
   "bot_memory",
   "routine_notes",
+  "routine_no_update",
+  "await_event",
   "wake_up",
   "subagent",
   "computer",

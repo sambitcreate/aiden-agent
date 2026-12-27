@@ -259,6 +259,10 @@ export interface ScheduledTask extends SharedScheduledTask {
   sourceProposalId?: string;
   /** Main-owned: a one-time routine the Bot set for itself with `wake_up`, not one the person made. Set once. */
   wakeUp?: BotWakeUpMarker;
+  /** Optional bounded list of strictly read-only connector action slugs pre-approved for unattended runs of this Bot routine. */
+  approvedReadActions?: string[];
+  /** Main-owned: true when the routine's prompt was written or rewritten directly by the Bot without person review. */
+  modelAuthoredPrompt?: boolean;
   /**
    * Main-owned: when repeated failed runs last paused this chat task. Only
    * failures after it count toward the next pause. Never on a Bot routine.
@@ -306,6 +310,10 @@ export interface ScheduledTaskInput extends SharedScheduledTaskInput {
   sourceProposalId?: string;
   /** Main-owned: the Bot set this one-time routine for itself (`wake_up`). Set once, at creation. */
   wakeUp?: BotWakeUpMarker;
+  /** Optional bounded list of strictly read-only connector action slugs pre-approved for unattended runs of this Bot routine. */
+  approvedReadActions?: string[];
+  /** Main-owned: true when the routine's prompt was written or rewritten directly by the Bot without person review. */
+  modelAuthoredPrompt?: boolean;
 }
 
 export type {

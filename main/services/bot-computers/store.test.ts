@@ -108,7 +108,7 @@ test("shared and dedicated VMs with multiple assignments round-trip and drop dan
 });
 
 test("the guest driver flag is kept for a base and its computers only when it is well formed", () => {
-  const driver = { version: "0.38.0", home: "/Users/lume", uid: 501 };
+  const driver = { version: "0.84.1", home: "/Users/lume", uid: 501 };
   const parsed = parseBotComputersState({
     setup: { baseBuild: "25G83", guestDriver: driver },
     computers: {
@@ -147,7 +147,7 @@ test("the guest driver flag is kept for a base and its computers only when it is
   );
 
   // Linux bases allow /home/<user> guest homes and maxRunning up to 4.
-  const linuxDriver = { version: "0.38.0", home: "/home/lume", uid: 1000 };
+  const linuxDriver = { version: "0.84.1", home: "/home/lume", uid: 1000 };
   const linuxParsed = parseBotComputersState({
     settings: { maxRunning: 4, idleStopMinutes: 10 },
     setup: { guestOs: "linux", baseBuild: "20261123-2671", guestDriver: linuxDriver },
