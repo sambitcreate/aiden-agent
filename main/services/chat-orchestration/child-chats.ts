@@ -614,14 +614,17 @@ export class ChildChats {
     const audience = chatAudience(leadChatId);
     const workLedger = this.dependencies.workLedger;
     const activeHostRun = workLedger?.activeRunForChat(chatId);
-    const currentRunId = link.runId ?? clearedHold?.runId;
+    const currentRunId = clearedHold?.runId ?? link.runId;
     const runsToMarkTold = new Set<string>();
-    if (currentRunId) runsToMarkTold.add(currentRunId);
+    if (link.runId) runsToMarkTold.add(link.runId);
     if (clearedHold?.runId) runsToMarkTold.add(clearedHold.runId);
     if (activeHostRun?.runId) runsToMarkTold.add(activeHostRun.runId);
 
     let stoppedTurn = false;
     const remoteRunsToCancel = new Set<string>();
+    if (link.runId && this.live(services, audience, link.runId)) {
+      remoteRunsToCancel.add(link.runId);
+    }
     if (currentRunId && this.live(services, audience, currentRunId)) {
       remoteRunsToCancel.add(currentRunId);
     }
@@ -1096,6 +1099,7 @@ export class ChildChats {
         if (settled) return;
         settled = true;
         detachStream?.();
+        detachLedger?.();
         detachSettlement();
         signal.removeEventListener("abort", onAbort);
         resolve(snapshot);
@@ -1134,6 +1138,9 @@ export class ChildChats {
       };
 
       const detachSettlement = this.addSettlementWaiter(chatId, look);
+      const detachLedger = this.dependencies.workLedger?.subscribe((event) => {
+        if (event.chatId === chatId) look();
+      });
       ensureStreamWatch();
       // The run may have changed before the watch attached.
       look();

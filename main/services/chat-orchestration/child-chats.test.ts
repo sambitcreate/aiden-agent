@@ -1782,6 +1782,115 @@ test("exhausted wake budget releases settlement hold cleanly without deadlocking
   assert.deepEqual(env.ended, [{ leadChatId: LEAD, chatId, runId, end: "done" }]);
 });
 
+test("transient dropped subagent notice delivery releases settlement hold without deadlocking", async () => {
+  const remote = fakeRemote();
+  const links = memoryLinks();
+  const ended: ChildChatRunEnded[] = [];
+  const hostRuns = new HostRunRegistry({ now: () => 1_000 });
+  const subagentRuns = new Map<string, BackgroundSubagentRunV2>();
+  const subagentSnapshotListeners = new Set<(snapshot: SubagentRunSnapshotV2) => void>();
+  const coalesceTimers: Array<{ run: () => void; ms: number; cleared: boolean }> = [];
+
+  const noticeDelivery = new NoticeDelivery({
+    queueIntoRun: async () => ({ kind: "no-run" }),
+    startTurn: async () => ({ kind: "unavailable", reason: "transient" }),
+    append: async () => ({ kind: "failed", reason: "transient" }),
+    waitForIdle: async () => undefined,
+    waitForRunToSettle: async () => undefined,
+    waitForRunToEnd: async () => true,
+    now: () => 1_000,
+  });
+
+  const subagentNotices = new BackgroundSubagentNotices({
+    listRuns: async () => [...subagentRuns.values()],
+    listRunsForChat: async (chatId) =>
+      [...subagentRuns.values()].filter((run) => run.snapshot.chatId === chatId),
+    getRun: async (runId) => subagentRuns.get(runId) ?? null,
+    markNoticeDelivered: async (run) => {
+      const existing = subagentRuns.get(run.snapshot.runId);
+      if (!existing || existing.noticeDelivered) return false;
+      subagentRuns.set(run.snapshot.runId, { ...existing, noticeDelivered: true });
+      return true;
+    },
+    post: (post) => noticeDelivery.post(post),
+    setTimer: (run, ms) => {
+      const handle = { run, ms, cleared: false };
+      coalesceTimers.push(handle);
+      return handle;
+    },
+    clearTimer: (handle) => {
+      (handle as { cleared: boolean }).cleared = true;
+    },
+  });
+
+  const workLedger = createChildChatWorkLedger({
+    listSubagentRunsForChat: async (chatId) =>
+      [...subagentRuns.values()].filter((run) => run.snapshot.chatId === chatId),
+    hasPendingSubagentNotice: (chatId) => subagentNotices.hasPending(chatId),
+    hasPendingNoticeDelivery: (chatId) => noticeDelivery.hasPending(chatId),
+    listBackgroundJobs: () => [],
+    currentHostRunForChat: (chatId) => hostRuns.currentRunForChat(chatId),
+    hostRunSummary: (runId) => hostRuns.summary(runId),
+    onHostRunChange: (listener) => hostRuns.onChange(listener),
+    onSubagentSnapshot: (listener) => {
+      subagentSnapshotListeners.add(listener);
+      return () => subagentSnapshotListeners.delete(listener);
+    },
+    onSubagentNoticeChange: (listener) => subagentNotices.onChange(listener),
+    onNoticeDeliveryChange: (listener) => noticeDelivery.onChange(listener),
+    onBackgroundJobsChange: () => () => undefined,
+    cancelHostRun: () => false,
+    stopSubagentRun: async () => false,
+    markSubagentStoppedByCaller: async () => undefined,
+    abortChatSubagents: () => undefined,
+    stopBackgroundJobsForChat: async () => undefined,
+  });
+
+  const childChats = new ChildChats({
+    onRunEnded: (event) => ended.push(event),
+    services: async () => remote.services,
+    links,
+    workLedger,
+    lead: async () => ({ workspaceId: "w1", title: "Release prep", ceiling: LEAD_CEILING }),
+    answerIn: async () => "Aiden on Studio",
+    now: () => 1_000,
+  });
+
+  const [started] = (await childChats.start(LEAD, "call-drop", [
+    { title: "Transient drop", task: "do work" },
+  ])) as Array<{ chatId: string; runId: string }>;
+  const { chatId, runId } = started!;
+
+  const subRun = makeSubagentRun(chatId, "sub-drop", "running");
+  subagentRuns.set("sub-drop", subRun);
+  remote.finish(runId, "Waiting for helper.");
+  await flushMicrotasks();
+  assert.equal(ended.length, 0);
+
+  let waitResolved = false;
+  const waitPromise = childChats
+    .wait(LEAD, { chatIds: [chatId], timeoutMs: 5_000, until: "all" }, never())
+    .then((views) => {
+      waitResolved = true;
+      return views;
+    });
+
+  const completed = { ...subRun, snapshot: { ...subRun.snapshot, state: "completed" as const } };
+  subagentRuns.set("sub-drop", completed);
+  for (const listener of subagentSnapshotListeners) listener(completed.snapshot);
+  await subagentNotices.onTerminal(completed);
+
+  // Flush coalesce timer -> NoticeDelivery returns dropped (transient), leaving noticeDelivered=false.
+  coalesceTimers[0]!.run();
+  const [view] = await waitPromise;
+  await flushMicrotasks();
+
+  assert.equal(subagentRuns.get("sub-drop")?.noticeDelivered, false);
+  assert.equal(waitResolved, true, "wait released even when notice delivery transiently dropped");
+  assert.equal(view?.state, "done");
+  assert.deepEqual(ended, [{ leadChatId: LEAD, chatId, runId, end: "done" }]);
+});
+
 test("non-done endings on initial or wake-up turns release hold immediately without blocking", async () => {
   const env = setupWithWorkLedger();
   const [first, second] = (await env.childChats.start(LEAD, "call-errors", [

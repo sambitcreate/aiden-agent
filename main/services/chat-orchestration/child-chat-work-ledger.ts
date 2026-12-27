@@ -125,13 +125,7 @@ export function createChildChatWorkLedger(deps: ChildChatWorkLedgerDeps): ChildC
       if (deps.hasPendingSubagentNotice(chatId)) return true;
       if (deps.listBackgroundJobs(chatId).some(isBlockingBackgroundJob)) return true;
       const runs = await deps.listSubagentRunsForChat(chatId);
-      if (
-        runs.some(
-          (run) =>
-            !isSubagentRunStateTerminal(run.snapshot.state) ||
-            (run.snapshot.state !== "stopped" && run.noticeDelivered !== true),
-        )
-      ) {
+      if (runs.some((run) => !isSubagentRunStateTerminal(run.snapshot.state))) {
         return true;
       }
       return false;
