@@ -9,7 +9,7 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 export interface BotComputerElement {
   role?: string;
   label?: string;
-  /** Whether the element takes typed text, derived from what cua-driver 0.38.0 reports (see `deriveElementEditable`). */
+  /** Whether the element takes typed text, derived from what cua-driver 0.84.1 reports (see `deriveElementEditable`). */
   editable?: boolean;
 }
 
@@ -58,14 +58,14 @@ export interface BotComputerElementCapture {
 }
 
 /**
- * Editability from the fields pinned `cua-driver` 0.38.0 actually emits for a
+ * Editability from the fields pinned `cua-driver` 0.84.1 actually emits for a
  * Linux AT-SPI element (`role`, `value`, `enabled`, `selected`; it serializes
  * no `editable` or state set):
  * - A disabled or selectable control (a list row) is never a text field.
  * - An explicit `editable` boolean, from a later driver, wins.
  * - `entry` (`ROLE_ENTRY`) is AT-SPI's text-entry role, so Backspace and Delete
  *   there edit text. A read-only entry ignores them, which is just as harmless.
- * - `text` (`ROLE_TEXT`) also names static text. 0.38.0 fills `value` from a
+ * - `text` (`ROLE_TEXT`) also names static text. 0.84.1 fills `value` from a
  *   Value interface first, editable or not, as Rust's `{:?}` of an `f64`
  *   (`3.0`, `1e-7`, `NaN`, `inf`), and otherwise only from EditableText content
  *   (`editable_text_value` in its AT-SPI walker). So only a non-empty `value`
@@ -91,7 +91,7 @@ function deriveElementEditable(
   return undefined;
 }
 
-/** What `format_value` (Rust `{:?}` of an `f64`) writes for a Value-interface `value` in cua-driver 0.38.0. */
+/** What `format_value` (Rust `{:?}` of an `f64`) writes for a Value-interface `value` in cua-driver 0.84.1. */
 const VALUE_INTERFACE_NUMBER = /^(?:-?(?:\d+(?:\.\d+)?(?:e-?\d+)?|inf)|NaN)$/u;
 
 /** Reads a `ComputerUseController` capture result: its target and numbered elements. */
