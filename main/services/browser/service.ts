@@ -336,6 +336,10 @@ interface LiveTab {
   lastActiveAt: number;
   /** Whether Chromium's page lifecycle is currently frozen via CDP. */
   frozen: boolean;
+  /** In-flight CDP freeze transition, awaited by `thawTab` so commands never race ahead of it. */
+  freezePromise?: Promise<void>;
+  /** In-flight CDP thaw transition, shared by concurrent callers until Chromium is active. */
+  thawPromise?: Promise<void>;
   /** WebContents IDs of open child popups spawned by this tab via `did-create-window`. */
   openPopups: Set<number>;
 }
@@ -1021,50 +1025,88 @@ export class BrowserService {
     }
   }
   private async freezeTab(tab: LiveTab): Promise<void> {
-    if (tab.frozen || !this.idleEligibility(tab).canFreeze) return;
+    if (tab.frozen || tab.freezePromise || tab.thawPromise || !this.idleEligibility(tab).canFreeze)
+      return;
     const wc = tab.view.webContents;
     if (tab.closing || wc.isDestroyed() || wc.isDevToolsOpened()) return;
-    try {
-      if (!wc.debugger.isAttached()) {
-        tab.networkEnabled = false;
-        wc.debugger.attach("1.3");
+    const freezing = (async () => {
+      try {
+        if (!wc.debugger.isAttached()) {
+          tab.networkEnabled = false;
+          wc.debugger.attach("1.3");
+        }
+        await browserDeadline(
+          wc.debugger.sendCommand("Page.setWebLifecycleState", { state: "frozen" }),
+          2_000,
+        );
+      } catch {
+        return;
       }
+      tab.frozen = true;
+      if (!this.idleEligibility(tab).canFreeze) {
+        if (tab.closing || wc.isDestroyed() || wc.isDevToolsOpened()) {
+          tab.frozen = false;
+          return;
+        }
+        if (wc.debugger.isAttached()) {
+          try {
+            await browserDeadline(
+              wc.debugger.sendCommand("Page.setWebLifecycleState", { state: "active" }),
+              2_000,
+            );
+            tab.frozen = false;
+          } catch {
+            /* Leave `tab.frozen = true` so subsequent `thawTab` calls retry. */
+          }
+        }
+      }
+    })().finally(() => {
+      if (tab.freezePromise === freezing) tab.freezePromise = undefined;
+    });
+    tab.freezePromise = freezing;
+    await freezing;
+  }
+  private async thawTab(tab: LiveTab, signal?: AbortSignal): Promise<void> {
+    if (tab.freezePromise) {
       await browserDeadline(
-        wc.debugger.sendCommand("Page.setWebLifecycleState", { state: "frozen" }),
-        2_000,
-      );
-    } catch {
+        tab.freezePromise.catch(() => {}),
+        2_500,
+        signal,
+      ).catch(() => {});
+    }
+    if (tab.thawPromise) {
+      await browserDeadline(
+        tab.thawPromise.catch(() => {}),
+        2_500,
+        signal,
+      ).catch(() => {});
       return;
     }
-    if (!this.idleEligibility(tab).canFreeze) {
-      if (!tab.closing && !wc.isDestroyed() && wc.debugger.isAttached()) {
+    if (!tab.frozen) return;
+    const wc = tab.view.webContents;
+    if (tab.closing || wc.isDestroyed() || wc.isDevToolsOpened()) {
+      tab.frozen = false;
+      return;
+    }
+    const thawing = (async () => {
+      try {
+        if (!wc.debugger.isAttached()) {
+          tab.networkEnabled = false;
+          wc.debugger.attach("1.3");
+        }
         await browserDeadline(
           wc.debugger.sendCommand("Page.setWebLifecycleState", { state: "active" }),
           2_000,
-        ).catch(() => {});
+        );
+        tab.frozen = false;
+      } catch {
+        if (tab.closing || wc.isDestroyed() || wc.isDevToolsOpened()) tab.frozen = false;
       }
-      return;
-    }
-    tab.frozen = true;
-  }
-  private async thawTab(tab: LiveTab, signal?: AbortSignal): Promise<void> {
-    if (!tab.frozen) return;
-    tab.frozen = false;
-    const wc = tab.view.webContents;
-    if (tab.closing || wc.isDestroyed() || wc.isDevToolsOpened()) return;
-    try {
-      if (!wc.debugger.isAttached()) {
-        tab.networkEnabled = false;
-        wc.debugger.attach("1.3");
-      }
-      await browserDeadline(
-        wc.debugger.sendCommand("Page.setWebLifecycleState", { state: "active" }),
-        2_000,
-        signal,
-      );
-    } catch {
-      /* Thawing is best-effort; if the renderer is gone or closed, subsequent calls handle it. */
-    }
+    })().finally(() => {
+      if (tab.thawPromise === thawing) tab.thawPromise = undefined;
+    });
+    tab.thawPromise = thawing;
+    await browserDeadline(thawing, 2_500, signal).catch(() => {});
   }
   private unloadTab(tab: LiveTab): void {
     if (!this.idleEligibility(tab).canUnload) return;
@@ -1093,8 +1135,8 @@ export class BrowserService {
       queue: tab.queue,
       bounds: tab.bounds,
       floatingViewport: tab.floatingViewport,
-      navigationSequence: tab.navigationSequence,
-      committedNavigation: tab.committedNavigation,
+      navigationSequence: tab.navigationSequence + 1,
+      committedNavigation: tab.committedNavigation + 1,
       referenceGeneration: tab.referenceGeneration,
       heldFieldObservationLost: tab.heldFieldObservationLost,
       lastActiveAt: tab.lastActiveAt,
@@ -1551,6 +1593,7 @@ export class BrowserService {
         }
       });
       this.cancelCrashRecovery(tab);
+      tab.frozen = false;
       if (tab.grab) void this.stopGrab(tab, "crash");
       tab.navigationCommand = undefined;
       tab.queue.interrupt();
@@ -4154,6 +4197,7 @@ export class BrowserService {
           (sleepingEntry || !(targetEntry as LiveTab).grab)
         )
           break;
+        if (command.action === "picture_in_picture" && !command.enabled && sleepingEntry) break;
         if (command.action === "close" && sleepingEntry) {
           this.closeSleepingTab(sleepingEntry);
           break;
@@ -4195,6 +4239,10 @@ export class BrowserService {
             const previous = workspace.state.activeTabId
               ? this.tabs.get(workspace.state.activeTabId)
               : undefined;
+            const previousSleeping =
+              !previous && workspace.state.activeTabId
+                ? this.sleepingTabs.get(workspace.state.activeTabId)
+                : undefined;
             const plan = planBrowserTabActivation({
               target: {
                 id: sleepingEntry.state.id,
@@ -4208,7 +4256,15 @@ export class BrowserService {
                     presentationChatId: previous.state.presentationChatId,
                     presentedByChatId: previous.presentedByChatId,
                   }
-                : undefined,
+                : previousSleeping
+                  ? {
+                      id: previousSleeping.state.id,
+                      visible: false,
+                      floating: previousSleeping.state.floating,
+                      presentationChatId: previousSleeping.state.presentationChatId,
+                      presentedByChatId: undefined,
+                    }
+                  : undefined,
               initiatingChatId: context.presentationChatId,
               explicitInitiator: false,
               foregroundIntent: workspace.presentationIntent,
@@ -4232,6 +4288,9 @@ export class BrowserService {
                   this.floating(previous, false, false);
                   sleepingEntry.state.floating = true;
                 } else if (plan.hidePrevious) this.hide(previous);
+              } else if (previousSleeping && plan.transferFloating) {
+                previousSleeping.state.floating = false;
+                sleepingEntry.state.floating = true;
               }
               workspace.state.activeTabId = sleepingEntry.state.id;
             }
