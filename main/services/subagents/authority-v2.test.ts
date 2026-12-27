@@ -618,4 +618,38 @@ test("parseSubagentAuthorityV2 rejects wrong version, extra keys, inherited keys
     withoutParentRunId,
   );
   assert.equal(parseSubagentAuthorityV2(inheritedParentRunId), undefined);
+
+  for (const field of [
+    "grantId",
+    "treeRootId",
+    "runId",
+    "generationId",
+    "chatId",
+    "workspaceId",
+  ] as const) {
+    assert.equal(
+      parseSubagentAuthorityV2({ ...depth1, [field]: undefined }),
+      undefined,
+      `accepted undefined required identity ${field}`,
+    );
+  }
+
+  const throwingVersion = { ...depth1 };
+  Object.defineProperty(throwingVersion, "version", {
+    enumerable: true,
+    get() {
+      throw new Error("getter boom");
+    },
+  });
+  assert.equal(parseSubagentAuthorityV2(throwingVersion), undefined);
+
+  const sparseMcp: unknown[] = [];
+  sparseMcp.length = 1;
+  assert.equal(
+    parseSubagentAuthorityV2({
+      ...depth1,
+      capabilities: { ...depth1.capabilities, mcp: sparseMcp },
+    }),
+    undefined,
+  );
 });

@@ -309,7 +309,7 @@ function parseMcpScopes(value: unknown): SubagentMcpScopeV2[] {
     throw new Error("Invalid subagent MCP scope.");
   }
   const servers = new Set<string>();
-  return value.map((entry) => {
+  return Array.from(value, (entry) => {
     if (!isRecord(entry) || !hasExactKeys(entry, ["serverId", "connectionFingerprint", "tools"])) {
       throw new Error("Invalid subagent MCP scope fields.");
     }
@@ -325,7 +325,7 @@ function parseMcpScopes(value: unknown): SubagentMcpScopeV2[] {
     ) {
       throw new Error("Invalid subagent MCP tool scope.");
     }
-    const tools = entry.tools.map((tool) => {
+    const tools = Array.from(entry.tools, (tool) => {
       if (
         !isRecord(tool) ||
         typeof tool.schemaHash !== "string" ||
@@ -569,16 +569,18 @@ function boundedPrivateIdentity(value: unknown): value is string {
 export function createSubagentAuthorityV2(
   input: CreateSubagentAuthorityV2Input,
 ): SubagentAuthorityV2 {
-  const identifiers = [
+  const requiredIdentifiers = [
     input.grantId,
     input.treeRootId,
     input.runId,
-    input.parentRunId,
     input.generationId,
     input.chatId,
     input.workspaceId,
-  ].filter((value): value is string => value !== undefined);
-  if (identifiers.some((value) => !isSafeSubagentIdentifier(value))) {
+  ];
+  if (
+    requiredIdentifiers.some((value) => !isSafeSubagentIdentifier(value)) ||
+    (input.parentRunId !== undefined && !isSafeSubagentIdentifier(input.parentRunId))
+  ) {
     throw new Error("Invalid subagent V2 authority identity.");
   }
   if (
@@ -645,13 +647,14 @@ export function createSubagentAuthorityV2(
 
 /** Rebuild an exact immutable V2 authority instead of trusting an untrusted or typed payload. */
 export function parseSubagentAuthorityV2(value: unknown): SubagentAuthorityV2 | undefined {
-  if (!isRecord(value) || value.version !== SUBAGENT_AUTHORITY_VERSION) return undefined;
-  const expectedKeys =
-    value.parentRunId === undefined
-      ? SUBAGENT_AUTHORITY_KEYS
-      : [...SUBAGENT_AUTHORITY_KEYS, "parentRunId"];
-  if (!hasExactKeys(value, expectedKeys)) return undefined;
+  if (!isRecord(value)) return undefined;
   try {
+    if (value.version !== SUBAGENT_AUTHORITY_VERSION) return undefined;
+    const expectedKeys =
+      value.parentRunId === undefined
+        ? SUBAGENT_AUTHORITY_KEYS
+        : [...SUBAGENT_AUTHORITY_KEYS, "parentRunId"];
+    if (!hasExactKeys(value, expectedKeys)) return undefined;
     return createSubagentAuthorityV2({
       grantId: value.grantId as string,
       treeRootId: value.treeRootId as string,
