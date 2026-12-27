@@ -2,15 +2,13 @@
 // toggle, live non-sensitive banner preview card, and navigation rows to
 // Scheduled tasks and Bots interruption controls.
 
-import * as React from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { ChevronRight, Sparkles } from "lucide-react";
-import { Field, FieldRowButton, FieldSet, Switch, toast } from "../ui";
-import { settingsApi } from "../../lib/ipc";
-import { queryKeys, useSettings } from "../../lib/queries";
+import { Field, FieldRowButton, FieldSet, Switch } from "../ui";
+import { useSettings } from "../../lib/queries";
 import { settingsLocation, type SettingsSection } from "../../lib/settings-section";
-import type { AppSettings } from "../../lib/types";
+import { useSettingsSave } from "../../lib/use-settings-save";
+import { SettingsSaveBanner } from "./settings-save-banner";
 
 const SAMPLE_SENDER = "Ada";
 const SAMPLE_BODY_WITH_PREVIEWS = "Drafted the Q3 summary — ready for your review.";
@@ -30,33 +28,23 @@ export function NotificationsSettings({
 }: {
   onOpenSection?: (section: SettingsSection) => void;
 } = {}) {
-  const queryClient = useQueryClient();
   const settings = useSettings();
-  const [saving, setSaving] = React.useState(false);
+  // Privacy control: wait for main to confirm before updating the toggle or preview.
+  const saveState = useSettingsSave({ optimistic: false });
 
   // Previews default to on unless explicitly set to `false`.
   const previewsEnabled = settings.data?.notificationPreviews !== false;
 
-  const savePreviews = async (next: boolean) => {
-    const previous = queryClient.getQueryData<AppSettings>(queryKeys.settings);
-    queryClient.setQueryData<AppSettings>(queryKeys.settings, (current) => ({
-      ...(current ?? {}),
-      notificationPreviews: next,
-    }));
-    setSaving(true);
-    try {
-      const updated = await settingsApi.set({ notificationPreviews: next });
-      queryClient.setQueryData<AppSettings>(queryKeys.settings, updated);
-    } catch {
-      queryClient.setQueryData(queryKeys.settings, previous);
-      toast.error("Couldn't save the notification previews setting.");
-    } finally {
-      setSaving(false);
-    }
+  const savePreviews = (next: boolean) => {
+    void saveState.save(
+      { notificationPreviews: next },
+      "Couldn't save the notification previews setting.",
+    );
   };
 
   return (
     <>
+      <SettingsSaveBanner save={saveState} className="mb-4" />
       <FieldSet title="Privacy">
         <Field
           label="Message previews"
@@ -64,8 +52,9 @@ export function NotificationsSettings({
         >
           <Switch
             checked={previewsEnabled}
-            disabled={settings.isLoading || saving}
-            onCheckedChange={(checked) => void savePreviews(checked)}
+            disabled={settings.isLoading}
+            aria-busy={saveState.saving}
+            onCheckedChange={savePreviews}
             aria-label="Message previews"
           />
         </Field>

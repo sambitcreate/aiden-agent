@@ -62,7 +62,7 @@ test("Message previews defaults to on, saves false on toggle, and updates live b
   assert.ok(screen.getByText("How banners appear right now with previews turned off."));
 });
 
-test("renders saved notificationPreviews: false and rolls back on save failure", async () => {
+test("renders saved notificationPreviews: false and shows inline SettingsSaveBanner on save failure", async () => {
   mount({ notificationPreviews: false });
   const toggle = await screen.findByRole("switch", { name: "Message previews" });
   await waitFor(() => assert.equal(toggle.getAttribute("aria-checked"), "false"));
@@ -78,6 +78,8 @@ test("renders saved notificationPreviews: false and rolls back on save failure",
   await act(async () => fireEvent.click(retryToggle));
   await waitFor(() => assert.deepEqual(saves(failedCalls), [{ notificationPreviews: false }]));
   await waitFor(() => assert.equal(retryToggle.getAttribute("aria-checked"), "true"));
+  const alert = await screen.findByRole("alert");
+  assert.ok(alert.textContent?.includes("Couldn't save the notification previews setting."));
   assert.equal(
     screen.getByTestId("notification-banner-preview-body").textContent,
     "Drafted the Q3 summary — ready for your review.",

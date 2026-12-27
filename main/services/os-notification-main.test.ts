@@ -171,3 +171,25 @@ test("gateway wires click navigation and isolates delivery/navigation errors", a
   assert.equal(result, false);
   assert.deepEqual(stages, ["delivery"]);
 });
+
+test("gateway fails closed when reading notificationPreviews throws", async () => {
+  const posted: Array<{ title: string; body: string }> = [];
+  const gateway = createOsNotificationGateway({
+    isSupported: () => true,
+    previewsEnabled: async () => {
+      throw new Error("settings unavailable");
+    },
+    create: (payload) => {
+      posted.push(payload);
+      return { on: () => undefined, show: () => undefined };
+    },
+  });
+
+  const shown = await gateway.post({
+    title: "Ada",
+    body: "Secret 2FA code 491820",
+    category: "needs_input",
+  });
+  assert.equal(shown, true);
+  assert.deepEqual(posted, [{ title: "Ada", body: "Needs your input" }]);
+});

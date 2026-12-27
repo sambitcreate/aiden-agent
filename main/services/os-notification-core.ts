@@ -65,7 +65,8 @@ export function createOsNotificationGateway(
     try {
       return (await deps.previewsEnabled()) !== false;
     } catch {
-      return true;
+      // Fail closed on settings read errors so private content is never leaked.
+      return false;
     }
   };
 

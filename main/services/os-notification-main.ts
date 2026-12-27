@@ -19,14 +19,14 @@ export {
   type OsNotificationRequest,
 } from "./os-notification-core.js";
 
-/** Read `AppSettings.notificationPreviews` from `configStore`, defaulting to `true`. */
+/** Read `AppSettings.notificationPreviews` from `configStore`, defaulting to `true` and failing closed on read errors. */
 export async function areNotificationPreviewsEnabled(): Promise<boolean> {
   if (typeof configStore?.getSettings !== "function") return true;
   try {
     const settings = await configStore.getSettings();
     return settings.notificationPreviews !== false;
   } catch {
-    return true;
+    return false;
   }
 }
 
