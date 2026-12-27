@@ -2,10 +2,7 @@ import { flushSync } from "react-dom";
 
 export type ResizeCallback = (entry: ResizeObserverEntry) => void;
 
-interface Subscription {
-  active: boolean;
-  callback: ResizeCallback;
-}
+type Subscription = { callback: ResizeCallback };
 
 const subscriptionsByElement = new Map<Element, Set<Subscription>>();
 const pendingEntries = new Map<Element, ResizeObserverEntry>();
@@ -17,17 +14,17 @@ let isFlushing = false;
 
 function drainPendingEntries(): void {
   while (pendingEntries.size > 0) {
-    const batch = Array.from(pendingEntries.entries());
+    const batch = [...pendingEntries];
     pendingEntries.clear();
     for (const [target, entry] of batch) {
       const subscriptions = subscriptionsByElement.get(target);
-      if (!subscriptions || subscriptions.size === 0) continue;
+      if (!subscriptions) continue;
       for (const subscription of [...subscriptions]) {
-        if (!subscription.active) continue;
+        if (!subscriptions.has(subscription)) continue;
         try {
           subscription.callback(entry);
         } catch (error) {
-          globalThis.queueMicrotask(() => {
+          queueMicrotask(() => {
             throw error;
           });
         }
@@ -41,20 +38,13 @@ function handleResizeEntries(entries: ResizeObserverEntry[]): void {
     pendingEntries.set(entry.target, entry);
   }
   if (isFlushing) return;
-  if (isObserving) {
-    isFlushing = true;
-    try {
-      drainPendingEntries();
-    } finally {
-      isFlushing = false;
-    }
-    return;
-  }
   isFlushing = true;
   try {
-    flushSync(() => {
+    if (isObserving) {
       drainPendingEntries();
-    });
+    } else {
+      flushSync(drainPendingEntries);
+    }
   } finally {
     isFlushing = false;
   }
@@ -82,16 +72,16 @@ export function observeResize(element: Element, callback: ResizeCallback): () =>
 
   const observer = ensureSharedObserver(ctor);
   let subscriptions = subscriptionsByElement.get(element);
-  const isFirstSubscriberForElement = !subscriptions || subscriptions.size === 0;
+  const isFirst = !subscriptions;
   if (!subscriptions) {
     subscriptions = new Set();
     subscriptionsByElement.set(element, subscriptions);
   }
 
-  const subscription: Subscription = { active: true, callback };
+  const subscription: Subscription = { callback };
   subscriptions.add(subscription);
 
-  if (isFirstSubscriberForElement) {
+  if (isFirst) {
     isObserving = true;
     try {
       observer.observe(element);
@@ -100,9 +90,10 @@ export function observeResize(element: Element, callback: ResizeCallback): () =>
     }
   }
 
+  let active = true;
   return () => {
-    if (!subscription.active) return;
-    subscription.active = false;
+    if (!active) return;
+    active = false;
     if (sharedObserver !== observer) return;
 
     const current = subscriptionsByElement.get(element);
