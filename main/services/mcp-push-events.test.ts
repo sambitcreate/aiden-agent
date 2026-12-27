@@ -404,6 +404,121 @@ test("createListMcpEventsTool returns list_mcp_events AgentTool inspecting only 
   assert.deepEqual(missingJson.events, []);
 });
 
+test("createListMcpEventsTool queries 6 connected servers with bounded concurrency 4, preserves target order, isolates errors, and stops on abort", async () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  const serverIds = ["s0", "s1", "s2", "s3", "s4", "s5"];
+  const gates = new Map(serverIds.map((id) => [id, deferred<void>()]));
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const started: string[] = [];
+
+  const clients = serverIds.map((id) => {
+    const client = new FakeMcpClient({ resources: { subscribe: true } });
+    client.onRequest("resources/list", async () => {
+      started.push(id);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await gates.get(id)!.promise;
+        return { resources: [{ uri: `res://${id}`, name: `Res ${id}` }] };
+      } finally {
+        inFlight -= 1;
+      }
+    });
+    return { serverId: id, name: `Server ${id}`, client };
+  });
+  const failingClient = new FakeMcpClient({});
+  Object.defineProperty(failingClient, "serverCapabilities", {
+    get() {
+      throw new Error("server-fail boom");
+    },
+  });
+  const allTargets = [
+    ...clients.slice(0, 4),
+    { serverId: "s-fail", name: "Server fail", client: failingClient },
+    ...clients.slice(4),
+  ];
+
+  const tool = createListMcpEventsTool({
+    listConnectedServers: async () => allTargets,
+  });
+
+  const pending = tool.execute("call-concurrency", {}, undefined);
+
+  // First 4 servers must overlap in flight (fails if execution reverts to serial).
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(inFlight, 4);
+  assert.equal(maxInFlight, 4);
+  assert.deepEqual(started, ["s0", "s1", "s2", "s3"]);
+
+  // Resolve out of order so later servers finish before earlier ones.
+  gates.get("s3")!.resolve();
+  gates.get("s1")!.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(started, ["s0", "s1", "s2", "s3", "s4", "s5"]);
+  assert.equal(maxInFlight, 4);
+
+  gates.get("s5")!.resolve();
+  gates.get("s4")!.resolve();
+  gates.get("s2")!.resolve();
+  gates.get("s0")!.resolve();
+
+  const res = await pending;
+  const json = JSON.parse((res.content[0] as { text: string }).text) as {
+    servers: Array<{ serverId: string }>;
+    events: Array<{ serverId: string; resourceUri?: string }>;
+    errors?: Array<{ serverId: string; error: string }>;
+  };
+
+  assert.deepEqual(
+    json.servers.map((s) => s.serverId),
+    ["s0", "s1", "s2", "s3", "s-fail", "s4", "s5"],
+  );
+  // Output events must strictly follow input server order despite out-of-order completion.
+  assert.deepEqual(
+    json.events.map((e) => e.serverId),
+    ["s0", "s1", "s2", "s3", "s4", "s5"],
+  );
+  assert.deepEqual(json.errors, [{ serverId: "s-fail", error: "server-fail boom" }]);
+
+  // Verify abort rethrows immediately without starting remaining servers.
+  const abortController = new AbortController();
+  const abortStarted: string[] = [];
+  const abortGates = new Map(serverIds.map((id) => [id, deferred<void>()]));
+  const abortTool = createListMcpEventsTool({
+    listConnectedServers: async () =>
+      serverIds.map((id) => {
+        const client = new FakeMcpClient({ resources: { subscribe: true } });
+        client.onRequest("resources/list", async () => {
+          abortStarted.push(id);
+          await abortGates.get(id)!.promise;
+          return { resources: [] };
+        });
+        return { serverId: id, client };
+      }),
+  });
+
+  const abortPending = abortTool.execute("call-abort", {}, abortController.signal);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(abortStarted, ["s0", "s1", "s2", "s3"]);
+
+  abortController.abort(new Error("aborted by caller"));
+  for (const id of ["s0", "s1", "s2", "s3"]) {
+    abortGates.get(id)!.resolve();
+  }
+  await assert.rejects(abortPending, /aborted by caller/u);
+  assert.deepEqual(abortStarted, ["s0", "s1", "s2", "s3"]);
+});
+
 // ---------------------------------------------------------------------------
 // Store + Trigger Runner behavioral tests for Codemode Watches & MCP Events
 // ---------------------------------------------------------------------------
