@@ -324,8 +324,8 @@ test("renderer turn tokens cross append and generation IPC without an admission 
   assert.match(ipc, /"chat:start",\s*streamId,\s*params,\s*messageTurnId/u);
   const turn = pane.indexOf("const messageTurnId = createChatTurnId()");
   const append = pane.indexOf("turnId: messageTurnId", turn);
-  const generation = pane.indexOf("runGeneration(messageTurnId)", append);
-  assert.ok(turn >= 0 && append > turn && generation > append);
+  const generation = pane.slice(append).search(/runGeneration\(\s*messageTurnId(?:\s*,|\s*\))/u);
+  assert.ok(turn >= 0 && append > turn && generation > 0);
 });
 
 test("main announces normalized settlement only after generation ownership exits", async () => {

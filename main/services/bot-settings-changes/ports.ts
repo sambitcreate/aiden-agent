@@ -2,10 +2,11 @@
 // Bot and access stores. No Electron here: `service-main.ts` injects the real
 // stores, and tests inject fakes.
 
-import type {
-  BotAccessUpdate,
-  BotAccessView,
-  BotCapabilityCatalog,
+import {
+  BOT_SCHEDULES_CAPABILITY_LABEL,
+  type BotAccessUpdate,
+  type BotAccessView,
+  type BotCapabilityCatalog,
 } from "../../../renderer/shared/bot-capabilities.js";
 import {
   BOT_COMPUTER_SHARED_ID,
@@ -37,7 +38,12 @@ export interface BotSettingsPortDeps {
   modelSelection(botId: string): Promise<{ providerId: string; modelId: string } | undefined>;
   /** The Bot's access view (where its model lives); may throw when unreadable. */
   getBotAccess(botId: string): Promise<BotAccessView>;
-  capabilityCatalog(botId: string): Promise<Pick<BotCapabilityCatalog, "revision" | "providers">>;
+  capabilityCatalog(
+    botId: string,
+  ): Promise<
+    Pick<BotCapabilityCatalog, "revision" | "providers"> &
+      Partial<Pick<BotCapabilityCatalog, "otherCapabilities">>
+  >;
   botWebSearchEnabled(botId: string): Promise<boolean>;
   /** Compare-and-swap on `expectedRevision`; throws `BotCapabilityRevisionConflictError` when it moved. */
   updateBotAccess(input: {
@@ -66,6 +72,11 @@ export interface BotSettingsPortDeps {
     computerId: string,
     options?: { force?: boolean; creationToken?: string },
   ): Promise<void>;
+  readSchedules?(botId: string): Promise<boolean>;
+  globalSchedulesEnabled?(): Promise<boolean>;
+  /** Enables global Scheduled tasks. Returns true when it changed the setting from off to on. */
+  enableGlobalSchedules?(): Promise<boolean | void>;
+  disableGlobalSchedules?(): Promise<void>;
   broadcastChanged(botId: string): void;
   appendEntry: BotSettingsPorts["appendEntry"];
 }
@@ -101,12 +112,31 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
     return bot;
   }
 
-  async function writeModel(
+  async function writeAccess(
     botId: string,
-    model: NonNullable<BotSettingsPatch["model"]>,
+    model: NonNullable<BotSettingsPatch["model"]> | undefined,
+    enableSchedules: boolean,
     view: BotAccessView,
-  ): Promise<void> {
+  ): Promise<boolean> {
+    if (!model && !(enableSchedules && view.accessMode === "custom")) return false;
     const catalog = await deps.capabilityCatalog(botId);
+    const schedulesCapabilityId =
+      enableSchedules && view.accessMode === "custom"
+        ? catalog.otherCapabilities?.find(
+            (option) => option.label === BOT_SCHEDULES_CAPABILITY_LABEL,
+          )?.id
+        : undefined;
+    if (enableSchedules && view.accessMode === "custom" && !schedulesCapabilityId) {
+      throw new Error("Schedules capability is not available for this Bot.");
+    }
+    if (
+      !model &&
+      view.accessMode === "custom" &&
+      schedulesCapabilityId &&
+      view.custom.otherCapabilityIds.includes(schedulesCapabilityId)
+    ) {
+      return false;
+    }
     const access: BotAccessUpdate =
       view.accessMode === "full"
         ? {
@@ -114,21 +144,30 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
             catalogRevision: catalog.revision,
             // The person asked for it in their own chat, or pressed Apply.
             confirmedForeground: true,
-            providerId: model.providerId,
-            modelId: model.modelId,
+            providerId: model!.providerId,
+            modelId: model!.modelId,
             webSearchEnabled: await deps.botWebSearchEnabled(botId),
           }
         : {
             accessMode: "custom",
             catalogRevision: catalog.revision,
-            custom: { ...view.custom, providerId: model.providerId, modelId: model.modelId },
+            custom: {
+              ...view.custom,
+              ...(model ? { providerId: model.providerId, modelId: model.modelId } : {}),
+              ...(schedulesCapabilityId &&
+              !view.custom.otherCapabilityIds.includes(schedulesCapabilityId)
+                ? {
+                    otherCapabilityIds: [...view.custom.otherCapabilityIds, schedulesCapabilityId],
+                  }
+                : {}),
+            },
           };
     await deps
       .updateBotAccess({
         botId,
         expectedRevision: view.revision,
         access,
-        // A model switch never re-grants folders or apps that drifted since.
+        // A model or schedules update never re-grants folders or apps that drifted since.
         refuseDriftedGrants: true,
       })
       .catch((error: unknown) => {
@@ -136,6 +175,7 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
           ? new BotSettingsConflictError()
           : error;
       });
+    return true;
   }
 
   return {
@@ -152,6 +192,9 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
       const computer = deps.readComputer
         ? await deps.readComputer(botId).catch(() => null)
         : undefined;
+      const schedules = deps.readSchedules
+        ? await deps.readSchedules(botId).catch(() => false)
+        : undefined;
       const values: BotSettingsValues = {
         name: bot.name,
         description: bot.description ?? "",
@@ -161,6 +204,7 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
         notifications: resolveBotInterruptions(bot.interruptions),
         model: selection ? { providerId: selection.providerId, modelId: selection.modelId } : null,
         ...(computer !== undefined ? { computer } : {}),
+        ...(schedules !== undefined ? { schedules } : {}),
       };
       return { values, revision: joinRevision(bot.revision, access) };
     },
@@ -186,10 +230,15 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
     ...(deps.validateComputer
       ? { validateComputer: (botId, target) => deps.validateComputer!(botId, target) }
       : {}),
+    ...(deps.globalSchedulesEnabled
+      ? { globalSchedulesEnabled: () => deps.globalSchedulesEnabled!() }
+      : {}),
 
     async write(botId, patch, expectedRevision) {
-      // A Bot's model is never taken away from chat, and Undo never claims it was.
+      // A Bot's model or Schedules grant is never taken away from chat, and Undo never claims it was.
       if (patch.model === null) throw new Error("update_bot can't take a Bot's model away.");
+      if (patch.schedules === false)
+        throw new Error("update_bot can't turn Schedules off from chat.");
       const identity =
         patch.name !== undefined ||
         patch.description !== undefined ||
@@ -202,7 +251,7 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
       // before anything is written: an edit to either since wins, whole.
       const bot = await botOf(botId);
       if (bot.revision !== expected.bot) throw new BotSettingsConflictError();
-      const view = patch.model ? await deps.getBotAccess(botId) : undefined;
+      const view = patch.model || patch.schedules ? await deps.getBotAccess(botId) : undefined;
       if (view && view.revision !== expected.access) throw new BotSettingsConflictError();
 
       // A change is all or nothing. The identity half goes first because it
@@ -319,10 +368,19 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
           // and that edit stands.
           writtenRevision = written.revision;
         }
-        if (patch.model && view) {
+        if ((patch.model || patch.schedules === true) && view) {
+          let enabledGlobalSchedules = false;
           try {
-            await writeModel(botId, patch.model, view);
+            if (patch.schedules === true && deps.enableGlobalSchedules) {
+              const changed = await deps.enableGlobalSchedules();
+              enabledGlobalSchedules = changed === true;
+            }
+            const wrote = await writeAccess(botId, patch.model, patch.schedules === true, view);
+            if (wrote) modelWrote = true;
           } catch (error) {
+            if (enabledGlobalSchedules && deps.disableGlobalSchedules) {
+              await deps.disableGlobalSchedules().catch(() => undefined);
+            }
             if (writtenRevision !== undefined) {
               // Put the identity half back; if someone edited the Bot in the
               // meantime their edit stands and this change still reports refused.
@@ -347,7 +405,6 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
             await rollbackComputer();
             throw error;
           }
-          modelWrote = true;
         }
         if (identity && patch.dailyCheckIns === false) await deps.cancelWakeUps(botId);
         done = true;

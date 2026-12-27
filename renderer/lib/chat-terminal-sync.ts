@@ -441,6 +441,40 @@ export function parseChatReadResponse(
   };
 }
 
+/** Validate a windowed local chat read response and its reconciliation metadata. */
+export function parseChatWindowReadResponse(
+  payload: unknown,
+  requestedId: string,
+): import("./types").ChatWindowReadResponse | null {
+  const base = parseChatReadResponse(payload, requestedId);
+  if (!base) return null;
+  const candidate = payload as Record<string, unknown>;
+  if (
+    typeof candidate.hasOlder !== "boolean" ||
+    typeof candidate.hasNewer !== "boolean" ||
+    typeof candidate.totalMessageCount !== "number" ||
+    !Number.isSafeInteger(candidate.totalMessageCount) ||
+    candidate.totalMessageCount < 0 ||
+    typeof candidate.windowStartIndex !== "number" ||
+    !Number.isSafeInteger(candidate.windowStartIndex) ||
+    candidate.windowStartIndex < 0 ||
+    typeof candidate.revision !== "string" ||
+    candidate.revision.length === 0 ||
+    (candidate.cursorFound !== undefined && typeof candidate.cursorFound !== "boolean")
+  ) {
+    return null;
+  }
+  return {
+    ...base,
+    hasOlder: candidate.hasOlder,
+    hasNewer: candidate.hasNewer,
+    totalMessageCount: candidate.totalMessageCount,
+    windowStartIndex: candidate.windowStartIndex,
+    revision: candidate.revision,
+    cursorFound: candidate.cursorFound ?? true,
+  };
+}
+
 export function parseChatSettlementNotification(
   payload: unknown,
 ): ChatSettlementNotification | null {
@@ -935,7 +969,8 @@ export function preferLatestTerminalChat(current: Chat | null | undefined, incom
   if (current.updatedAt > incoming.updatedAt) return current;
   if (
     current.updatedAt === incoming.updatedAt &&
-    current.messages.length > incoming.messages.length
+    (current.totalMessageCount ?? current.messages.length) >
+      (incoming.totalMessageCount ?? incoming.messages.length)
   ) {
     return current;
   }

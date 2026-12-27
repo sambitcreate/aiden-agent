@@ -382,7 +382,7 @@ export function hostRunEndedEvent(summary: HostRunSummary): AidenRemoteRunEvent 
  * card), or whose details were too large to journal, can be denied from a
  * phone but allowed only on the host.
  */
-function phoneMayAllow(payload: Record<string, unknown>): boolean {
+export function phoneMayAllow(payload: Record<string, unknown>): boolean {
   if (payload.detailsOmitted === true) return false;
   const details = isRecord(payload.details) ? payload.details : undefined;
   return (
@@ -501,6 +501,17 @@ export class AidenRemoteHostRunService {
     const summary = this.options.registry.summary(runId);
     if (!summary) throw runGone();
     return summary.chatId;
+  }
+
+  /** True when the run exists and has not reached a terminal state. */
+  isRunActive(runId: string): boolean {
+    const summary = this.options.registry.summary(runId);
+    return (
+      summary !== undefined &&
+      summary.state !== "done" &&
+      summary.state !== "failed" &&
+      summary.state !== "cancelled"
+    );
   }
 
   /** The newest retained run for a chat; `run_gone` when none is retained. */

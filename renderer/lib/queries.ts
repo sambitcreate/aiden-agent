@@ -7,8 +7,17 @@ import {
   replaceEqualDeep,
   useQueries,
   useQuery,
+  useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
+import {
+  LOCAL_CHAT_INACTIVE_GC_TIME_MS,
+  LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+  LOCAL_CHAT_WINDOW_PAGE_SIZE,
+  mergeRefreshedLocalWindow,
+  mergeSettledLocalChatSnapshot,
+  trimChatToTailWindow,
+} from "./chat-window";
 import {
   chatsApi,
   gitApi,
@@ -35,7 +44,7 @@ import type {
 
 export { pollWhileWindowActive, queryKeys };
 
-/** Keep a pre-append read from replacing the durable new user turn. */
+/** Keep a pre-append read from replacing the durable new user turn without jumping straight to the 150-message cap. */
 export async function installAppendedChatSnapshot(
   queryClient: QueryClient,
   chatId: string,
@@ -43,7 +52,39 @@ export async function installAppendedChatSnapshot(
 ): Promise<void> {
   const chatKey = queryKeys.chat(chatId);
   await queryClient.cancelQueries({ queryKey: chatKey, exact: true });
-  queryClient.setQueryData(chatKey, updated);
+  queryClient.setQueryData<Chat | null>(chatKey, (current) =>
+    mergeSettledLocalChatSnapshot(current, updated, {
+      preserveHistoryWindow: false,
+      maxMessages: LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+      pageSize: LOCAL_CHAT_WINDOW_PAGE_SIZE,
+    }),
+  );
+}
+
+/**
+ * Refresh a local chat's newest window from main (e.g. on `chats:settled` or
+ * detached/observed run catch-up) while preserving any active paged window.
+ */
+export async function refreshLocalChatWindow(
+  queryClient: QueryClient,
+  chatId: string,
+): Promise<Chat | null> {
+  const chatKey = queryKeys.chat(chatId);
+  return queryClient.fetchQuery({
+    queryKey: chatKey,
+    queryFn: async () => {
+      const incoming = await chatsApi.getWindow(chatId, {
+        edge: "newest",
+        limit: LOCAL_CHAT_WINDOW_PAGE_SIZE,
+      });
+      const current = queryClient.getQueryData<Chat | null>(chatKey);
+      return mergeRefreshedLocalWindow(current, incoming, {
+        preserveActiveWindow: isLocalChatActive(chatId),
+        maxMessages: LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+      });
+    },
+    staleTime: 0,
+  });
 }
 
 /**
@@ -541,6 +582,11 @@ const recentlyPromotedChats = new Map<string, number>();
 const promotedChatSubscribers = new Map<string, number>();
 const RECENTLY_PROMOTED_CHAT_TTL_MS = 5_000;
 
+/** True while at least one mounted `useChat(chatId)` observer is displaying this chat. */
+export function isLocalChatActive(chatId: string): boolean {
+  return (promotedChatSubscribers.get(chatId) ?? 0) > 0;
+}
+
 /**
  * Mark a draft chat whose first message just committed and seeded the query
  * cache, so the immediate draft -> live `useChat` activation reuses the seeded
@@ -567,6 +613,7 @@ function isChatRecentlyPromoted(chatId: string | undefined): boolean {
 }
 
 export function useChat(id: string | undefined) {
+  const queryClient = useQueryClient();
   useEffect(() => {
     if (!id) return undefined;
     promotedChatSubscribers.set(id, (promotedChatSubscribers.get(id) ?? 0) + 1);
@@ -576,23 +623,39 @@ export function useChat(id: string | undefined) {
       else promotedChatSubscribers.delete(id);
       // Defer one microtask so React StrictMode's simulated unmount -> remount
       // cycle (and secondary `useChat` callers like `useDesignMode`) does not
-      // wipe the marker before the real mount observes it.
+      // wipe the marker or trim the active chat before the real mount observes it.
       queueMicrotask(() => {
-        if (!promotedChatSubscribers.has(id)) recentlyPromotedChats.delete(id);
+        if (!promotedChatSubscribers.has(id)) {
+          recentlyPromotedChats.delete(id);
+          // Trim inactive chats to at most the newest tail page so switching
+          // across long chats does not retain multi-page transcripts in memory.
+          const key = queryKeys.chat(id);
+          const existing = queryClient.getQueryData<Chat | null>(key);
+          if (existing && existing.messages.length > LOCAL_CHAT_WINDOW_PAGE_SIZE) {
+            queryClient.setQueryData<Chat | null>(
+              key,
+              trimChatToTailWindow(existing, LOCAL_CHAT_WINDOW_PAGE_SIZE) ?? null,
+            );
+          }
+        }
       });
     };
-  }, [id]);
+  }, [id, queryClient]);
   const promotedFresh = isChatRecentlyPromoted(id);
   return useQuery({
     queryKey: id ? queryKeys.chat(id) : ["chat", "none"],
-    queryFn: () => (id ? chatsApi.get(id) : Promise.resolve(null)),
+    queryFn: () =>
+      id
+        ? chatsApi.getWindow(id, { edge: "newest", limit: LOCAL_CHAT_WINDOW_PAGE_SIZE })
+        : Promise.resolve(null),
     enabled: Boolean(id),
     // Revisiting a chat re-reads it (the streaming and settlement paths keep
     // the open chat current; focus no longer resends it). Only the immediate
     // draft -> live handoff treats the just-seeded snapshot as fresh so
     // switching `useChat(undefined)` -> `useChat(chatId)` avoids a redundant
-    // `chats:get` IPC. Leaving the chat clears the marker so revisiting re-reads.
+    // `chats:getWindow` IPC. Leaving the chat clears the marker so revisiting re-reads.
     staleTime: promotedFresh ? RECENTLY_PROMOTED_CHAT_TTL_MS : 0,
+    gcTime: LOCAL_CHAT_INACTIVE_GC_TIME_MS,
   });
 }
 

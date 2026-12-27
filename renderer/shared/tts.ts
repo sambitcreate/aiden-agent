@@ -279,7 +279,10 @@ export interface TtsJobSnapshot {
   error: TtsSafeError | null;
 }
 
-export type TtsServiceEvent = { kind: "job"; snapshot: TtsJobSnapshot } | { kind: "status" };
+export type TtsServiceEvent =
+  | { kind: "job"; snapshot: TtsJobSnapshot }
+  | { kind: "status" }
+  | { kind: "trigger"; action: "preview" | "read-latest"; chatId?: string; messageId?: string };
 
 /** Closed error union: raw provider strings never cross this boundary. */
 export type TtsErrorCode =

@@ -734,3 +734,99 @@ test("rollback restores prior assignment before non-forced deleteComputer and pr
   );
   assert.equal(bot.name, "Chief");
 });
+
+test("enabling schedules enables global schedules before writing the real opaque capability id and rolls back on failure", async () => {
+  const schedulesOpaqueId = "bc_other_opaqueSchedulesId123";
+  let globalEnabled = false;
+  let grantedOtherIds: string[] = [];
+  let failAccessWrite = false;
+  const order: string[] = [];
+
+  const bot: BotDefinition = {
+    id: BOT,
+    revision: "bot-1",
+    name: "Chief",
+    instructions: "Help me plan.",
+    avatar: { ...DEFAULT_BOT_AVATAR },
+    createdAt: 0,
+    updatedAt: 0,
+  };
+
+  const ports = createBotSettingsPorts({
+    profileDir: () => "/unused",
+    getBot: async () => structuredClone(bot),
+    modelSelection: async () => ({ ...FAST }),
+    getBotAccess: async () => ({
+      botId: BOT,
+      revision: "access-1",
+      policyEpoch: "1",
+      summary: "",
+      accessMode: "custom",
+      custom: {
+        ...FAST,
+        fileScopeIds: [],
+        shellEnabled: false,
+        connectionIds: [],
+        skillIds: [],
+        otherCapabilityIds: [...grantedOtherIds],
+      },
+    }),
+    capabilityCatalog: async () => ({
+      revision: globalEnabled ? "catalog-enabled" : "catalog-disabled",
+      providers: [
+        {
+          id: FAST.providerId,
+          label: "A",
+          available: true,
+          models: [{ id: FAST.modelId, label: "Fast", available: true }],
+        },
+      ],
+      otherCapabilities: [{ id: schedulesOpaqueId, label: "Schedules", available: globalEnabled }],
+    }),
+    botWebSearchEnabled: async () => false,
+    enableGlobalSchedules: async () => {
+      order.push("enableGlobalSchedules");
+      if (!globalEnabled) {
+        globalEnabled = true;
+        return true;
+      }
+      return false;
+    },
+    disableGlobalSchedules: async () => {
+      order.push("disableGlobalSchedules");
+      globalEnabled = false;
+    },
+    updateBotAccess: async ({ access }) => {
+      order.push(`updateBotAccess:global=${globalEnabled}`);
+      assert.equal(globalEnabled, true, "global schedules must be enabled before access write");
+      if (failAccessWrite) {
+        throw new BotCapabilityRevisionConflictError("access-2");
+      }
+      assert.equal(access.accessMode, "custom");
+      grantedOtherIds = [...access.custom.otherCapabilityIds];
+    },
+    updateBot: async () => ({ revision: "bot-2" }),
+    cancelWakeUps: async () => {},
+    broadcastChanged: () => {},
+    appendEntry: async () => {},
+  });
+
+  // First test rollback when access write fails after enabling global schedules.
+  failAccessWrite = true;
+  const { revision } = await ports.read(BOT);
+  await assert.rejects(ports.write(BOT, { schedules: true }, revision), BotSettingsConflictError);
+  assert.equal(globalEnabled, false, "failed access write rolls back global schedules");
+  assert.deepEqual(order, [
+    "enableGlobalSchedules",
+    "updateBotAccess:global=true",
+    "disableGlobalSchedules",
+  ]);
+
+  // Now verify happy path grants the real opaque capability ID, never "other:schedules".
+  order.length = 0;
+  failAccessWrite = false;
+  await ports.write(BOT, { schedules: true }, revision);
+  assert.equal(globalEnabled, true);
+  assert.deepEqual(grantedOtherIds, [schedulesOpaqueId]);
+  assert.deepEqual(order, ["enableGlobalSchedules", "updateBotAccess:global=true"]);
+});

@@ -14,6 +14,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Text,
   toast,
   type BadgeColor,
@@ -584,7 +585,10 @@ export function BotComputersSettings() {
       ) : null}
 
       {unsupported ? null : (
-        <FieldSet title="Running">
+        <SettingsDisclosure
+          title="Running"
+          summary={`${defaultModeLabel(status.settings.defaultComputerMode)} · ${displayedMaxRunning === 1 ? "1 computer" : `${displayedMaxRunning} computers`} · Stop after ${idleLabel(status.settings.idleStopMinutes)}`}
+        >
           <Field
             label="Default for new Bots"
             hint={
@@ -667,7 +671,7 @@ export function BotComputersSettings() {
               </SelectContent>
             </Select>
           </Field>
-        </FieldSet>
+        </SettingsDisclosure>
       )}
 
       {unsupported ? null : (

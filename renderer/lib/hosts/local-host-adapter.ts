@@ -19,11 +19,13 @@ import {
   type HostChatSendInput,
   type HostChatStatus,
   type HostChatTurnReceipt,
+  type HostChatWindowRequest,
 } from "./host-chat-adapter";
 import type { RemoteMessagesWindow } from "./remote-chat-mapper";
 
 /** The local chat APIs the adapter wraps; tests pass recording fakes. */
 export interface LocalChatApis {
+  getWindow?: typeof chatsApi.getWindow;
   rename: (chatId: string, title: string) => Promise<void>;
   remove: (chatId: string) => Promise<void>;
   markRead: (chatId: string, throughMessageId?: string) => Promise<unknown>;
@@ -42,6 +44,7 @@ export interface LocalChatApis {
 }
 
 const defaultApis: LocalChatApis = {
+  getWindow: (chatId, request) => chatsApi.getWindow(chatId, request),
   rename: (chatId, title) => chatsApi.rename(chatId, title),
   remove: (chatId) => chatsApi.remove(chatId),
   markRead: (chatId, throughMessageId) => chatsApi.markRead(chatId, throughMessageId),
@@ -60,6 +63,7 @@ const defaultApis: LocalChatApis = {
 };
 
 const LOCAL_CAPABILITIES: ReadonlySet<HostChatCapability> = new Set<HostChatCapability>([
+  "messagesWindow",
   "markRead",
   "send",
   "cancel",
@@ -76,16 +80,11 @@ const LOCAL_CAPABILITIES: ReadonlySet<HostChatCapability> = new Set<HostChatCapa
 
 const LOCAL_STATUS: HostChatStatus = { availability: "online", generation: 0 };
 
-const NOT_A_HOST_READ = {
-  code: "unsupported",
-  message: "Local chats are read from the local chat store.",
-} as const;
-
 /**
  * `HostChatAdapter` for this Mac. A pass-through over the existing local chat
- * APIs: it adds no behaviour, so local keys, routes, stores and IPC stay the
- * same. Local transcripts and streaming keep their own paths (`chatsApi.get`
- * and `startGeneration`), so the read side reports itself unsupported.
+ * APIs: windowed transcript reads flow through `chats:getWindow` with the same
+ * `RemoteMessagesWindow` contract paired hosts use, while local streaming keeps
+ * its own `startGeneration` path.
  */
 export class LocalHostAdapter implements HostChatAdapter {
   readonly hostId = LOCAL_HOST_ID;
@@ -119,8 +118,47 @@ export class LocalHostAdapter implements HostChatAdapter {
     return () => {};
   }
 
-  getMessagesWindow(): Promise<HostChatResult<RemoteMessagesWindow>> {
-    return Promise.resolve({ ok: false, error: NOT_A_HOST_READ });
+  async getMessagesWindow(
+    chatId: string,
+    request?: HostChatWindowRequest,
+  ): Promise<HostChatResult<RemoteMessagesWindow>> {
+    const getWindow = this.apis.getWindow ?? defaultApis.getWindow!;
+    try {
+      const chat = await getWindow(chatId, {
+        ...(request?.before ? { before: request.before } : { edge: "newest" as const }),
+        ...(request?.limit !== undefined ? { limit: request.limit } : {}),
+      });
+      if (!chat) {
+        return {
+          ok: false,
+          error: {
+            code: "not_found",
+            message: "Chat not found.",
+          },
+        };
+      }
+      return {
+        ok: true,
+        value: {
+          chatId: chat.id,
+          revision: chat.windowRevision ?? `${chat.updatedAt}:${chat.messages.length}`,
+          messages: chat.messages,
+          hasOlder: Boolean(chat.windowHasOlder),
+          ...(chat.providerId && chat.model
+            ? { model: { providerId: chat.providerId, modelId: chat.model } }
+            : {}),
+        },
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        error: {
+          code: "failed",
+          message:
+            error instanceof Error ? error.message : "Couldn't read this chat's message window.",
+        },
+      };
+    }
   }
 
   /**

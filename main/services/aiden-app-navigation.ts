@@ -1,14 +1,44 @@
 import { randomUUID } from "node:crypto";
 import type { ChatGenerationOwner } from "./chat-generation-owner.js";
+import type { SettingsSection } from "../../renderer/shared/settings-section.js";
 
-export const AIDEN_APP_DESTINATIONS = [
-  "appearance",
-  "memory",
-  "limits",
-  "skills",
-  "providers",
-  "web-search",
-] as const;
+const DESTINATION_SECTION_MAP = {
+  appearance: "appearance",
+  memory: "memory",
+  limits: "limits",
+  skills: "skills",
+  providers: "providers",
+  "web-search": "websearch",
+  mcp: "mcp",
+  bots: "bots",
+  "bot-computers": "botComputers",
+  "bot-bubbles": "botBubbles",
+  approvals: "approvals",
+  "app-controls": "appControls",
+  hooks: "hooks",
+  voice: "voice",
+  tts: "tts",
+  "aiden-live": "geminiLive",
+  "scheduled-tasks": "scheduledTasks",
+  "computer-use": "computerUse",
+  "remote-access": "remoteAccess",
+  "peer-hosts": "peerHosts",
+  "other-apps": "otherApps",
+  "agent-slider": "agentSlider",
+  "image-generation": "imageGeneration",
+  subagents: "subagents",
+  "subagent-models": "subagentModels",
+  "subagent-watchdog": "subagentWatchdog",
+  simulator: "simulator",
+  links: "links",
+  shortcut: "shortcut",
+  storage: "storage",
+  about: "about",
+} as const satisfies Record<string, SettingsSection>;
+
+export const AIDEN_APP_DESTINATIONS = Object.keys(
+  DESTINATION_SECTION_MAP,
+) as readonly (keyof typeof DESTINATION_SECTION_MAP)[];
 type Destination = (typeof AIDEN_APP_DESTINATIONS)[number];
 type Result = { status: "opened" | "blocked" | "unavailable"; destination: Destination };
 /** Navigation is verified by the same renderer document that received it. */
@@ -25,11 +55,8 @@ export class AidenAppNavigation {
     if (!AIDEN_APP_DESTINATIONS.includes(destination as Destination))
       throw new Error("Unknown Aiden destination.");
     const target = destination as Destination;
-    const status = await this.openPath(
-      `/settings?section=${target === "web-search" ? "websearch" : target}`,
-      owner,
-      signal,
-    );
+    const section = DESTINATION_SECTION_MAP[target];
+    const status = await this.openPath(`/settings?section=${section}`, owner, signal);
     return { status, destination: target };
   }
   async openPath(

@@ -16,6 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
   Separator,
+  SettingsDisclosure,
   Switch,
   Text,
 } from "../ui";
@@ -124,6 +125,14 @@ export function ScheduledTasksSettings() {
   // The host says whether it can keep itself awake (macOS and Linux).
   const showKeepAwake = keepAwake.data?.supported !== false;
   const keepAwakeLine = keepAwake.data ? keepAwakeStatusLine(keepAwake.data) : null;
+  const defaultModeLabel = (value?.defaultMode ?? "llm") === "script" ? "Run script" : "Ask Aiden";
+  const defaultPermissionLabel =
+    (value?.defaultPermission ?? "read-only") === "full" ? "Full" : "Read-only";
+  const defaultTimezoneLabel = timezone.trim() || value?.defaultTimezone || "";
+  const newTaskDefaultsSummary = [defaultModeLabel, defaultPermissionLabel, defaultTimezoneLabel]
+    .filter(Boolean)
+    .join(" · ");
+  const openDefaults = mcpServers.isError || value?.defaultPermission === "full";
   return (
     <>
       {authoritativeError ? (
@@ -164,6 +173,13 @@ export function ScheduledTasksSettings() {
             />
           </div>
         </Field>
+      </FieldSet>
+
+      <SettingsDisclosure
+        title="New task defaults"
+        summary={newTaskDefaultsSummary}
+        defaultOpen={openDefaults}
+      >
         <Field label="Default task mode" description="Used when Aiden creates a new task.">
           <Select
             value={value?.defaultMode ?? "llm"}
@@ -287,7 +303,7 @@ export function ScheduledTasksSettings() {
             ~/.aiden/scripts/
           </div>
         </Field>
-      </FieldSet>
+      </SettingsDisclosure>
 
       <FieldSet title="While you're away">
         {showKeepAwake ? (
@@ -316,6 +332,23 @@ export function ScheduledTasksSettings() {
                 onCheckedChange={(keepAwakeWhileWorking) => void save({ keepAwakeWhileWorking })}
                 disabled={settings.isLoading || saving || authoritativeError}
                 aria-label="Keep this computer awake while Aiden works"
+              />
+            </div>
+          </Field>
+        ) : null}
+        {showKeepAwake && (value?.keepAwakeWhileWorking ?? true) ? (
+          <Field
+            label="Keep awake for upcoming Bot routines"
+            description="When plugged in, hold idle sleep within an hour of a scheduled Bot routine so recurring briefings run on time."
+          >
+            <div className="flex justify-end">
+              <Switch
+                checked={value?.keepAwakeForBotRoutines === true}
+                onCheckedChange={(keepAwakeForBotRoutines) =>
+                  void save({ keepAwakeForBotRoutines })
+                }
+                disabled={settings.isLoading || saving || authoritativeError}
+                aria-label="Keep awake for upcoming Bot routines"
               />
             </div>
           </Field>

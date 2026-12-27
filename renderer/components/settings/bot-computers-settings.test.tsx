@@ -182,6 +182,20 @@ test("a failed setup shows why and offers Try again", async () => {
 
 test("the running limit shows the memory cost, offers up to maxRunningLimit, and explains what happens at the limit", async () => {
   mount(status(READY));
+  const runningSummary = (await screen.findByText("Running")).closest("summary");
+  assert.ok(runningSummary);
+  const runningDetails = runningSummary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(runningDetails);
+  assert.equal(runningDetails.open, false);
+  assert.match(
+    runningSummary.textContent ?? "",
+    /Shared computer · 2 computers · Stop after 10 minutes/u,
+  );
+  assert.equal(
+    runningDetails.contains(screen.getByRole("button", { name: "Remove everything" })),
+    false,
+    "Remove everything must stay outside the Running fold",
+  );
   const row = await screen.findByRole("group", { name: "Computers running at once" });
   assert.match(row.textContent ?? "", /about 4 GB of memory/u);
   fireEvent.click(within(row).getByRole("button", { name: "About running limit" }));

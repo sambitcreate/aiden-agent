@@ -188,7 +188,7 @@ test("settings sidebar uses one roving Tab stop with ArrowUp, ArrowDown, Home, a
 
   const nav = screen.getByRole("navigation", { name: "Settings" });
   const items = Array.from(nav.querySelectorAll<HTMLButtonElement>("[data-roving-item]"));
-  assert.equal(items.length, 11);
+  assert.equal(items.length, 12);
   // Only the active item is in the Tab order.
   const tabbable = items.filter((item) => item.getAttribute("tabindex") !== "-1");
   assert.deepEqual(
@@ -200,10 +200,10 @@ test("settings sidebar uses one roving Tab stop with ArrowUp, ArrowDown, Home, a
   fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
   assert.equal(document.activeElement, items[1]);
   fireEvent.keyDown(items[1]!, { key: "End" });
+  assert.equal(document.activeElement, items[11]);
+  fireEvent.keyDown(items[11]!, { key: "ArrowUp" });
   assert.equal(document.activeElement, items[10]);
-  fireEvent.keyDown(items[10]!, { key: "ArrowUp" });
-  assert.equal(document.activeElement, items[9]);
-  fireEvent.keyDown(items[9]!, { key: "Home" });
+  fireEvent.keyDown(items[10]!, { key: "Home" });
   assert.equal(document.activeElement, items[0]);
 });
 

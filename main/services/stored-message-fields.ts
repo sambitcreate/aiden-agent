@@ -1,4 +1,5 @@
 import { parseAppControlPanels, type AppControlPanel } from "../../renderer/shared/app-controls.js";
+import { parseAppProposalRefs, type AppProposalRef } from "../../renderer/shared/app-proposals.js";
 import { parseAgentNoticeV1, type AgentNoticeV1 } from "../../renderer/shared/agent-notices.js";
 import {
   parseAssistantTurnStatsV1,
@@ -47,6 +48,7 @@ export interface StoredMessageFieldsInput {
   attachments?: unknown;
   grabbedElements?: unknown;
   appPanels?: unknown;
+  appProposals?: unknown;
   htmlArtifacts?: unknown;
   htmlArtifactPlacements?: unknown;
   imagePlacements?: unknown;
@@ -62,6 +64,7 @@ export interface StoredMessageFields {
   attachments: Attachment[] | undefined;
   grabbedElements?: GrabbedElementContextV1[];
   appPanels?: AppControlPanel[] | undefined;
+  appProposals?: AppProposalRef[] | undefined;
   htmlArtifacts?: ChatHtmlArtifactV1[] | undefined;
   htmlArtifactPlacements?: HtmlArtifactPlacementV1[] | undefined;
   imagePlacements: ChatImagePlacementV1[] | undefined;
@@ -100,7 +103,10 @@ export function parseStoredMessageFields(
     attachments: safeStoredAttachments(message.attachments),
     ...(grabbedElements ? { grabbedElements } : {}),
     ...(includeAppPanels
-      ? { appPanels: assistant ? parseAppControlPanels(message.appPanels) : undefined }
+      ? {
+          appPanels: assistant ? parseAppControlPanels(message.appPanels) : undefined,
+          appProposals: assistant ? parseAppProposalRefs(message.appProposals) : undefined,
+        }
       : {}),
     ...(includeVisualArtifacts
       ? {

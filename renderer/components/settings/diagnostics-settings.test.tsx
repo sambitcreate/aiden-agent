@@ -44,6 +44,16 @@ test("crash capture keeps its sensitivity warning on the row and its retention i
     "analytics:status": () => ({ enabled: false, hasKey: false, envDisabled: false }),
   });
   render(<DiagnosticsSettings />);
+  const summary = (await screen.findByText("Diagnostics")).closest("summary");
+  assert.ok(summary);
+  const details = summary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(details);
+  assert.equal(details.open, false);
+  await screen.findByText(/2\.0 KB across 1 file · Crash capture off/u);
+  // Delete diagnostic data stays outside the fold.
+  const deleteButton = screen.getByRole("button", { name: "Delete…" });
+  assert.equal(details.contains(deleteButton), false);
+
   const row = await screen.findByRole("group", { name: "Crash capture" });
   await screen.findByText(/Off by default\./u);
   assert.match(row.textContent ?? "", /may contain sensitive app or workspace data/u);
@@ -51,6 +61,42 @@ test("crash capture keeps its sensitivity warning on the row and its retention i
   const hint = (await screen.findByRole("tooltip")).textContent ?? "";
   assert.match(hint, /never uploaded automatically/u);
   assert.match(hint, /at most three, for seven days/u);
+});
+
+test("Diagnostics opens automatically when crash capture is active or storage inspection fails", async () => {
+  installBotTestIpc({
+    "diagnostics:status": () => ({
+      retainedBytes: 4_096,
+      fileCount: 2,
+      oldestAt: null,
+      newestAt: null,
+      sinkFailed: false,
+      droppedWrites: 0,
+      diagnosticMode: {
+        enabled: true,
+        expiresAt: null,
+        disablesOnRestart: true,
+        crashDumpCount: 1,
+      },
+    }),
+    "analytics:status": () => ({ enabled: false, hasKey: false, envDisabled: false }),
+  });
+  render(<DiagnosticsSettings />);
+  await screen.findByText(/4\.0 KB across 2 files · Crash capture active/u);
+  const activeDetails = screen.getByText("Diagnostics").closest("details") as HTMLDetailsElement;
+  assert.equal(activeDetails.open, true);
+  cleanup();
+
+  installBotTestIpc({
+    "diagnostics:status": () => {
+      throw new Error("disk unreadable");
+    },
+    "analytics:status": () => ({ enabled: false, hasKey: false, envDisabled: false }),
+  });
+  render(<DiagnosticsSettings />);
+  await screen.findByText(/Storage unavailable · Crash capture off/u);
+  const failedDetails = screen.getByText("Diagnostics").closest("details") as HTMLDetailsElement;
+  assert.equal(failedDetails.open, true);
 });
 
 test("renderer fault forwarding is main-policy-owned, categorical, and rate-limited", () => {

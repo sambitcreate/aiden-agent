@@ -13,6 +13,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Switch,
   toast,
 } from "../ui";
@@ -668,6 +669,47 @@ export function AppearanceSettings() {
           labels={WORK_DETAILS_LABELS}
           onChange={(workDetails) => update((current) => ({ ...current, workDetails }))}
         />
+        <LinksSettings embedded />
+        <ChatPreferenceField
+          label="Send behavior while busy"
+          hint={
+            <InfoHint topic="send behavior while busy">
+              Cmd/Ctrl+Enter uses the other action. Steer accepts text only.
+            </InfoHint>
+          }
+          description="Enter and the Send button use this default while a response runs."
+          value={config.busySendBehavior}
+          labels={BUSY_SEND_LABELS}
+          onChange={(busySendBehavior) => update((current) => ({ ...current, busySendBehavior }))}
+        />
+        <Field
+          label="Inline visuals"
+          description="Let Aiden draw charts, diagrams, and interactive explainers in the chat."
+        >
+          <Select
+            value={config.inlineVisuals}
+            onValueChange={(inlineVisuals) => {
+              if (!isInlineVisualsMode(inlineVisuals)) return;
+              update((current) => ({ ...current, inlineVisuals }));
+            }}
+          >
+            <SelectTrigger size="small" className="w-44 max-w-full" aria-label="Inline visuals">
+              <SelectValue>{INLINE_VISUALS_LABELS[config.inlineVisuals]}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {(["automatic", "on_request", "off"] as const).map((mode) => (
+                <SelectItem key={mode} value={mode}>
+                  {INLINE_VISUALS_LABELS[mode]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+      </FieldSet>
+      <SettingsDisclosure
+        title="Chat details"
+        summary={`${COLLAPSE_TIMING_LABELS[config.workDetailsCollapseTiming]} · ${showToolActivity ? "Tool activity on" : "Tool activity off"} · ${config.showComposerContextUsage ? "Context usage shown" : "Context usage hidden"}`}
+      >
         <ChatPreferenceField
           label="When to collapse work details"
           hint={
@@ -694,19 +736,6 @@ export function AppearanceSettings() {
             aria-label="Show tool activity"
           />
         </Field>
-        <LinksSettings embedded />
-        <ChatPreferenceField
-          label="Send behavior while busy"
-          hint={
-            <InfoHint topic="send behavior while busy">
-              Cmd/Ctrl+Enter uses the other action. Steer accepts text only.
-            </InfoHint>
-          }
-          description="Enter and the Send button use this default while a response runs."
-          value={config.busySendBehavior}
-          labels={BUSY_SEND_LABELS}
-          onChange={(busySendBehavior) => update((current) => ({ ...current, busySendBehavior }))}
-        />
         <Field
           label="Show context usage in composer"
           description="Show the token meter beside your message. Context details remain available in the workspace panel."
@@ -719,33 +748,17 @@ export function AppearanceSettings() {
             aria-label="Show context usage in composer"
           />
         </Field>
-        <Field
-          label="Inline visuals"
-          description="Let Aiden draw charts, diagrams, and interactive explainers in the chat."
-        >
-          <Select
-            value={config.inlineVisuals}
-            onValueChange={(inlineVisuals) => {
-              if (!isInlineVisualsMode(inlineVisuals)) return;
-              update((current) => ({ ...current, inlineVisuals }));
-            }}
-          >
-            <SelectTrigger size="small" className="w-44 max-w-full" aria-label="Inline visuals">
-              <SelectValue>{INLINE_VISUALS_LABELS[config.inlineVisuals]}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              {(["automatic", "on_request", "off"] as const).map((mode) => (
-                <SelectItem key={mode} value={mode}>
-                  {INLINE_VISUALS_LABELS[mode]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
-      </FieldSet>
+      </SettingsDisclosure>
       <QuickChatSettings />
       {capabilities.platform === "linux" ? (
-        <FieldSet title="Window">
+        <SettingsDisclosure
+          title="Window"
+          summary={
+            usesSystemTitleBar(config.linuxTitleBar, windowChrome)
+              ? "System title bar"
+              : "Aiden title bar"
+          }
+        >
           <Field
             label="Use system title bar"
             description={systemTitleBarDescription(config.linuxTitleBar, windowChrome)}
@@ -758,7 +771,7 @@ export function AppearanceSettings() {
               aria-label="Use system title bar"
             />
           </Field>
-        </FieldSet>
+        </SettingsDisclosure>
       ) : null}
       <section
         className="appearance-theme-section appearance-layout-section"
