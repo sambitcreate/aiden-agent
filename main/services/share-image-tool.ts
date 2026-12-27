@@ -6,6 +6,12 @@ import { isPathInside } from "../shared/path-containment.js";
 import { Type } from "typebox";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { MAX_IMAGE_BYTES, imageBytesMatchMime } from "./attachments.js";
+import {
+  READ_FILE_TIMEOUT_MS,
+  closeForegroundResource,
+  sharedForegroundReads,
+  type ForegroundReadOperations,
+} from "./foreground-read-scope.js";
 import { declarePiRuntimeReplay } from "./pi-runtime-tool.js";
 import type { Attachment } from "./types.js";
 
@@ -18,6 +24,12 @@ export interface ShareImageToolDependencies {
   /** Bot callers use a workspace-only path contract; ordinary callers retain existing behavior. */
   scopeToWorkspace?: boolean;
   expectedWorkspaceIdentity?: { readonly device: string; readonly inode: string };
+  /** Stable owner key for per-owner stuck-read fencing in ForegroundReadOperations. */
+  ownerKey?: string;
+  /** Optional test seam to inject an isolated ForegroundReadOperations instance. */
+  foregroundReads?: ForegroundReadOperations;
+  /** Optional test seam to shorten the 60-second read timeout. */
+  readTimeoutMs?: number;
 }
 
 async function verifyScopedWorkspace(
@@ -26,7 +38,9 @@ async function verifyScopedWorkspace(
 ): Promise<string> {
   if (signal?.aborted) throw signal.reason ?? new Error("Image sharing was cancelled.");
   const canonical = await fs.realpath(dependencies.workspaceRoot);
+  if (signal?.aborted) throw signal.reason ?? new Error("Image sharing was cancelled.");
   const metadata = await fs.stat(canonical, { bigint: true });
+  if (signal?.aborted) throw signal.reason ?? new Error("Image sharing was cancelled.");
   if (!metadata.isDirectory()) {
     throw new Error("The authorized image folder changed during this response.");
   }
@@ -88,7 +102,9 @@ async function readVerifiedImage(
 }> {
   if (signal?.aborted) throw signal.reason ?? new Error("Image sharing was cancelled.");
   const resolvedPath = await fs.realpath(filePath);
+  if (signal?.aborted) throw signal.reason ?? new Error("Image sharing was cancelled.");
   const before = await fs.lstat(resolvedPath);
+  if (signal?.aborted) throw signal.reason ?? new Error("Image sharing was cancelled.");
   if (
     !before.isFile() ||
     before.isSymbolicLink() ||
@@ -99,13 +115,16 @@ async function readVerifiedImage(
   }
   const handle = await fs.open(resolvedPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
   try {
+    if (signal?.aborted) throw signal.reason ?? new Error("Image sharing was cancelled.");
     const opened = await handle.stat();
+    if (signal?.aborted) throw signal.reason ?? new Error("Image sharing was cancelled.");
     if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) {
       throw new Error("The image changed before Aiden could share it.");
     }
     const bytes = await handle.readFile();
     if (signal?.aborted) throw signal.reason ?? new Error("Image sharing was cancelled.");
     const after = await fs.lstat(resolvedPath);
+    if (signal?.aborted) throw signal.reason ?? new Error("Image sharing was cancelled.");
     if (
       after.dev !== opened.dev ||
       after.ino !== opened.ino ||
@@ -118,7 +137,7 @@ async function readVerifiedImage(
     if (!mimeType) throw new Error("Only complete PNG and JPEG images can be shared in chat.");
     return { bytes, mimeType, resolvedPath };
   } finally {
-    await handle.close();
+    await closeForegroundResource(handle);
   }
 }
 
@@ -139,17 +158,38 @@ export function createShareImageTool(dependencies: ShareImageToolDependencies): 
         if (typeof suppliedPath !== "string" || suppliedPath.trim().length === 0) {
           throw new Error("An image path is required.");
         }
-        const scopedRoot = dependencies.scopeToWorkspace
-          ? await verifyScopedWorkspace(dependencies, signal)
-          : undefined;
-        const requestedPath = path.isAbsolute(suppliedPath)
-          ? path.normalize(suppliedPath)
-          : path.resolve(scopedRoot ?? dependencies.workspaceRoot, suppliedPath);
-        const image = await readVerifiedImage(requestedPath, signal);
-        if (scopedRoot && !isPathInside(scopedRoot, image.resolvedPath)) {
-          throw new Error("Bot images must come from this Bot's folder.");
+        const scope = dependencies.foregroundReads ?? sharedForegroundReads;
+        const timeoutMs = dependencies.readTimeoutMs ?? READ_FILE_TIMEOUT_MS;
+        const image = await scope.run(
+          signal,
+          timeoutMs,
+          async (operationSignal) => {
+            const scopedRoot = dependencies.scopeToWorkspace
+              ? await verifyScopedWorkspace(dependencies, operationSignal)
+              : undefined;
+            const requestedPath = path.isAbsolute(suppliedPath)
+              ? path.normalize(suppliedPath)
+              : path.resolve(scopedRoot ?? dependencies.workspaceRoot, suppliedPath);
+            const verified = await readVerifiedImage(requestedPath, operationSignal);
+            if (scopedRoot && !isPathInside(scopedRoot, verified.resolvedPath)) {
+              throw new Error("Bot images must come from this Bot's folder.");
+            }
+            if (scopedRoot) await verifyScopedWorkspace(dependencies, operationSignal);
+            if (operationSignal.aborted) {
+              throw operationSignal.reason ?? new Error("Image sharing was cancelled.");
+            }
+            return verified;
+          },
+          () => {
+            throw new Error(
+              `Timed out reading image after ${Math.round(timeoutMs / 1000)} seconds; the file did not open in time.`,
+            );
+          },
+          { ownerKey: dependencies.ownerKey },
+        );
+        if (signal?.aborted) {
+          throw signal.reason ?? new Error("Image sharing was cancelled.");
         }
-        if (scopedRoot) await verifyScopedWorkspace(dependencies, signal);
         const attachment: Attachment = {
           id: `shared_${randomUUID()}`,
           name: safeDisplayName(image.resolvedPath, image.mimeType),
