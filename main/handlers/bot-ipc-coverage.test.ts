@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { BOT_BUBBLES_INVOKE_CHANNELS } from "../../renderer/bot-bubbles-preload-channels.js";
 import { PILL_INVOKE_CHANNELS } from "../../renderer/pill-preload-channels.js";
+import { NATIVE_INVOKE_CHANNELS } from "../../renderer/preload-channels.js";
 import { QUICK_CHAT_INVOKE_CHANNELS } from "../../renderer/quick-chat-preload-channels.js";
 import type { TrustedIpcSenderPolicy } from "../trusted-ipc-core.js";
 import {
@@ -309,18 +310,32 @@ test("typed IPC sender policies across all groups and inline handlers match all 
     "Overlay-reachable channels must match BOT_BUBBLE_OVERLAY_BOT_ARGUMENT + BOT_BUBBLE_OVERLAY_UNSCOPED_CHANNELS + bots:list",
   );
 
-  // 2. Quick Chat: every policy-reachable channel matches QUICK_CHAT_INVOKE_CHANNELS.
+  // 2. Quick Chat: every policy-reachable channel matches QUICK_CHAT_INVOKE_CHANNELS
+  //    plus the native preload bridge channels exposed in quick-chat-preload-core.ts.
+  const expectedQuickChatChannels = new Set<string>([
+    ...QUICK_CHAT_INVOKE_CHANNELS,
+    NATIVE_INVOKE_CHANNELS.attachmentDroppedRead,
+    NATIVE_INVOKE_CHANNELS.attachmentClipboardRead,
+    NATIVE_INVOKE_CHANNELS.mediaStatus,
+    NATIVE_INVOKE_CHANNELS.mediaRequest,
+  ]);
   assert.deepEqual(
     [...quickChatReachable].sort(),
-    [...QUICK_CHAT_INVOKE_CHANNELS].sort(),
-    "Quick Chat-reachable channels in typed IPC policies must match QUICK_CHAT_INVOKE_CHANNELS exactly",
+    [...expectedQuickChatChannels].sort(),
+    "Quick Chat-reachable channels in typed IPC policies must match QUICK_CHAT_INVOKE_CHANNELS + Quick Chat native preload channels exactly",
   );
 
-  // 3. Dictation pill: every policy-reachable channel matches PILL_INVOKE_CHANNELS.
+  // 3. Dictation pill: every policy-reachable channel matches PILL_INVOKE_CHANNELS
+  //    plus the native microphone channels exposed in preload-pill.ts.
+  const expectedPillChannels = new Set<string>([
+    ...PILL_INVOKE_CHANNELS,
+    NATIVE_INVOKE_CHANNELS.mediaStatus,
+    NATIVE_INVOKE_CHANNELS.mediaRequest,
+  ]);
   assert.deepEqual(
     [...pillReachable].sort(),
-    [...PILL_INVOKE_CHANNELS].sort(),
-    "Pill-reachable channels in typed IPC policies must match PILL_INVOKE_CHANNELS exactly",
+    [...expectedPillChannels].sort(),
+    "Pill-reachable channels in typed IPC policies must match PILL_INVOKE_CHANNELS + Pill native preload channels exactly",
   );
 
   assert.equal(botGroups.BOT_ROUTINE_IPC_GROUP.channels.length, 6);

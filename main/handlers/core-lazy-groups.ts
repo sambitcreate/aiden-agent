@@ -806,8 +806,8 @@ export const ATTACHMENT_IPC_GROUP = defineIpcGroup<AttachmentEndpoints, "attachm
   "attachments",
   {
     "attachments:pickAndRead": "main-or-quick-chat",
-    "aiden:attachments:dropped-read": "main-window",
-    "aiden:attachments:clipboard-read": "main-window",
+    "aiden:attachments:dropped-read": "main-or-quick-chat",
+    "aiden:attachments:clipboard-read": "main-or-quick-chat",
   },
 );
 

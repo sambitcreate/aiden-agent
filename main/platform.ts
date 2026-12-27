@@ -292,16 +292,34 @@ export function registerNativeHandlers(): void {
     },
   });
   trustedIpc.handle("aiden:media:status", {
-    policy: "main-window",
+    policy: "main-or-quick-chat-or-pill",
     decode: singleArg(parseMediaStatusType),
-    handle: (_event, mediaType: ReturnType<typeof parseMediaStatusType>) =>
-      process.platform === "darwin" ? systemPreferences.getMediaAccessStatus(mediaType) : "unknown",
+    handle: (event, mediaType: ReturnType<typeof parseMediaStatusType>) => {
+      const guards = resolveTrustedIpcGuards();
+      if (
+        (guards.isQuickChatEvent?.(event) || guards.isPillEvent?.(event)) &&
+        mediaType !== "microphone"
+      ) {
+        throw new Error("Only microphone media access is available outside the main window.");
+      }
+      return process.platform === "darwin"
+        ? systemPreferences.getMediaAccessStatus(mediaType)
+        : "unknown";
+    },
   });
   trustedIpc.handle("aiden:media:request", {
-    policy: "main-window",
+    policy: "main-or-quick-chat-or-pill",
     decode: singleArg(parseMediaRequestType),
-    handle: (_event, mediaType: ReturnType<typeof parseMediaRequestType>) =>
-      process.platform === "darwin" ? systemPreferences.askForMediaAccess(mediaType) : true,
+    handle: (event, mediaType: ReturnType<typeof parseMediaRequestType>) => {
+      const guards = resolveTrustedIpcGuards();
+      if (
+        (guards.isQuickChatEvent?.(event) || guards.isPillEvent?.(event)) &&
+        mediaType !== "microphone"
+      ) {
+        throw new Error("Only microphone media access is available outside the main window.");
+      }
+      return process.platform === "darwin" ? systemPreferences.askForMediaAccess(mediaType) : true;
+    },
   });
   trustedIpc.handle("aiden:accessibility:status", {
     policy: "main-window",
