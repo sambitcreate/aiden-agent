@@ -771,7 +771,14 @@ export function useAssistantLiveWithDependencies(
   const [computerUseError, setComputerUseError] = React.useState<string | null>(null);
   const audibleSession = React.useRef<string | null>(null);
   const receivedAudioSession = React.useRef<string | null>(null);
-  const { playConnectionCue } = dependencies;
+  const {
+    askForMicrophone,
+    geminiLive,
+    getDisplayMedia,
+    getMicrophoneStatus,
+    platform,
+    playConnectionCue,
+  } = dependencies;
   React.useEffect(() => {
     let cue: "connected" | "disconnected" | null = null;
     if (snapshot.state === "open" && microphoneActive && snapshot.sessionId) {
@@ -1072,7 +1079,6 @@ export function useAssistantLiveWithDependencies(
     dependencies.geminiLive,
   ]);
 
-  const { geminiLive, getMicrophoneStatus, platform } = dependencies;
   React.useEffect(() => {
     let cancelled = false;
     setMicrophonePermission("checking");
@@ -1127,7 +1133,6 @@ export function useAssistantLiveWithDependencies(
     [computerUseBusy, computerUseStatus?.ready],
   );
 
-  const { askForMicrophone } = dependencies;
   const requestMicrophonePermission = React.useCallback(async () => {
     setError(null);
     try {
@@ -1178,7 +1183,6 @@ export function useAssistantLiveWithDependencies(
     releaseDisplayAuthority();
   }, [releaseDisplayAuthority, stopScreenCapture]);
 
-  const { getDisplayMedia } = dependencies;
   const chooseScreenSource = React.useCallback(async () => {
     if (
       screenBusy ||

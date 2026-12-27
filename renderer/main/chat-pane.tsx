@@ -702,6 +702,19 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const terminal = useWorkspaceTerminal();
   const git = useGitInfo(effectiveWorkspace?.id);
   const environmentPanel = useEnvironmentActions();
+  const {
+    closeAll: closeAllEnvironmentPanels,
+    openReview: openEnvironmentReview,
+    openSubagent: openEnvironmentSubagent,
+    releaseSubagents: releaseEnvironmentSubagents,
+    setActiveChat: setEnvironmentActiveChat,
+    setAgentBusy: setEnvironmentAgentBusy,
+    setCancelAgentHandler: setEnvironmentCancelAgentHandler,
+    setContextDetails: setEnvironmentContextDetails,
+    setCreateWorktreeHandler: setEnvironmentCreateWorktreeHandler,
+    subagentsEnabled: environmentSubagentsEnabled,
+    syncSubagents: syncEnvironmentSubagents,
+  } = environmentPanel;
   const environmentGuards = useEnvironmentGuards();
   const {
     agentBusy: envAgentBusy,
@@ -709,16 +722,17 @@ export function ChatPane({ chatId }: { chatId: string }) {
     editorState: envEditorState,
     gitOperationBusy: envGitOperationBusy,
   } = environmentGuards;
+  const { dirty: envEditorDirty, saving: envEditorSaving } = envEditorState;
   const environmentSurface = useEnvironmentSurface();
   const environmentSubagents = useEnvironmentSubagents();
   const designChatBodyHidden = useDesignChatBodyHidden();
   const transcriptUnderFloatingPanel =
     environmentSurface.surfaceMode === "tools-floating" && environmentSurface.toolsPresented;
-  const settingsBlockedReason = environmentGuards.gitOperationBusy
+  const settingsBlockedReason = envGitOperationBusy
     ? "Wait for the current Git operation to finish"
-    : environmentGuards.editorState.saving
+    : envEditorSaving
       ? "Wait for the open file to finish saving"
-      : environmentGuards.editorState.dirty
+      : envEditorDirty
         ? "Save or discard the open file's edits first"
         : undefined;
   const appModel = useModelSelection(
@@ -1166,7 +1180,6 @@ export function ChatPane({ chatId }: { chatId: string }) {
     toast.error("This chat's workspace is no longer available.");
   }, [chatId, missingChatWorkspace]);
 
-  const { closeAll: closeAllEnvironmentPanels } = environmentPanel;
   const { open: terminalOpen, toggle: toggleTerminal } = terminal;
   React.useEffect(() => {
     if (!chat.data || effectiveWorkspace) return;
@@ -2119,15 +2132,6 @@ export function ChatPane({ chatId }: { chatId: string }) {
         })),
     [providers.data],
   );
-
-  const {
-    releaseSubagents: releaseEnvironmentSubagents,
-    setContextDetails: setEnvironmentContextDetails,
-    setActiveChat: setEnvironmentActiveChat,
-    subagentsEnabled: environmentSubagentsEnabled,
-    syncSubagents: syncEnvironmentSubagents,
-    setAgentBusy: setEnvironmentAgentBusy,
-  } = environmentPanel;
 
   React.useLayoutEffect(() => {
     if (!effectiveWorkspaceId) return;
@@ -3832,7 +3836,6 @@ export function ChatPane({ chatId }: { chatId: string }) {
     setDecidingApprovalId(null);
   }, [clearStreamBuffers, liveTurnStore, resetLiveTurnCore]);
 
-  const { setCancelAgentHandler: setEnvironmentCancelAgentHandler } = environmentPanel;
   React.useEffect(() => {
     setEnvironmentCancelAgentHandler(cancelAgentForContextChange);
     return () => setEnvironmentCancelAgentHandler(null);
@@ -4058,9 +4061,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
         throw new Error("Wait for the first message to finish saving.");
       if (envGitOperationBusy)
         throw new Error("Wait for the current Git operation to finish before changing approvals.");
-      if (envEditorState.saving)
+      if (envEditorSaving)
         throw new Error("Wait for the open file to finish saving before changing approvals.");
-      if (envEditorState.dirty)
+      if (envEditorDirty)
         throw new Error("Save or discard the open file's edits before changing approvals.");
       if (envAgentBusy) envCancelAgent?.();
       let targetId = effectiveWorkspace.id;
@@ -4090,8 +4093,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
       effectiveWorkspace,
       envAgentBusy,
       envCancelAgent,
-      envEditorState.dirty,
-      envEditorState.saving,
+      envEditorDirty,
+      envEditorSaving,
       envGitOperationBusy,
       qc,
       selectWorkspace,
@@ -4387,10 +4390,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
       return "Reload Aiden before moving this chat.";
     }
     if (workspaceChangeBusy) return workspaceChangeBusy;
-    if (environmentGuards.editorState.saving) {
+    if (envEditorSaving) {
       return "Wait for the open file to finish saving before moving this chat.";
     }
-    if (environmentGuards.editorState.dirty) {
+    if (envEditorDirty) {
       return "Save or discard the open file's edits before moving this chat.";
     }
     if (hasRefusedDesignCanvasForWorkspace) {
@@ -4399,8 +4402,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
     return null;
   }, [
     documentAppendReconciliationRequired,
-    environmentGuards.editorState.dirty,
-    environmentGuards.editorState.saving,
+    envEditorDirty,
+    envEditorSaving,
     hasRefusedDesignCanvasForWorkspace,
     workspaceChangeBusy,
   ]);
@@ -4456,15 +4459,15 @@ export function ChatPane({ chatId }: { chatId: string }) {
       }
       if (!isNewChat) throw new Error("Only a new chat can change workspaces.");
       if (workspaceChangeBusy) throw new Error(workspaceChangeBusy);
-      if (environmentGuards.gitOperationBusy) {
+      if (envGitOperationBusy) {
         throw new Error(
           "Wait for the current Git operation to finish before switching workspaces.",
         );
       }
-      if (environmentGuards.editorState.saving) {
+      if (envEditorSaving) {
         throw new Error("Wait for the open file to finish saving before switching workspaces.");
       }
-      if (environmentGuards.editorState.dirty) {
+      if (envEditorDirty) {
         throw new Error("Save or discard the open file's edits before switching workspaces.");
       }
       if (workspaceId === effectiveWorkspaceId) return;
@@ -4482,9 +4485,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
       effectiveWorkspaceId,
       chatId,
       documentAppendReconciliationRequired,
-      environmentGuards.editorState.dirty,
-      environmentGuards.editorState.saving,
-      environmentGuards.gitOperationBusy,
+      envEditorDirty,
+      envEditorSaving,
+      envGitOperationBusy,
       isNewChat,
       qc,
       selectWorkspace,
@@ -4498,13 +4501,13 @@ export function ChatPane({ chatId }: { chatId: string }) {
     }
     if (!isNewChat) throw new Error("Start a new chat before choosing a scratch folder.");
     if (workspaceChangeBusy) throw new Error(workspaceChangeBusy);
-    if (environmentGuards.editorState.dirty)
+    if (envEditorDirty)
       throw new Error("Save or discard the open file's edits before creating a scratch workspace.");
-    if (environmentGuards.editorState.saving)
+    if (envEditorSaving)
       throw new Error(
         "Wait for the open file to finish saving before creating a scratch workspace.",
       );
-    if (environmentGuards.gitOperationBusy)
+    if (envGitOperationBusy)
       throw new Error(
         "Wait for the current Git operation to finish before creating a scratch workspace.",
       );
@@ -4513,9 +4516,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
     await moveNewChatToWorkspace(workspace.id);
   }, [
     documentAppendReconciliationRequired,
-    environmentGuards.editorState.dirty,
-    environmentGuards.editorState.saving,
-    environmentGuards.gitOperationBusy,
+    envEditorDirty,
+    envEditorSaving,
+    envGitOperationBusy,
     isNewChat,
     moveNewChatToWorkspace,
     qc,
@@ -4590,13 +4593,13 @@ export function ChatPane({ chatId }: { chatId: string }) {
       if (!effectiveWorkspace) throw new Error("Choose a Git workspace first.");
       if (isGenerating || isStartingGeneration)
         throw new Error("Stop the current response before changing Git workspaces.");
-      if (environmentGuards.gitOperationBusy)
+      if (envGitOperationBusy)
         throw new Error(
           "Wait for the current Git operation to finish before changing Git workspaces.",
         );
-      if (environmentGuards.editorState.saving)
+      if (envEditorSaving)
         throw new Error("Wait for the open file to finish saving before changing Git workspaces.");
-      if (environmentGuards.editorState.dirty)
+      if (envEditorDirty)
         throw new Error("Save or discard the open file's edits before changing Git workspaces.");
       performance.mark?.("aiden:worktree-create:start");
       const workspace = await gitApi.createWorktree(effectiveWorkspace.id, branchName);
@@ -4647,9 +4650,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
       effectiveWorkspace,
       chatId,
       documentAppendReconciliationRequired,
-      environmentGuards.editorState.dirty,
-      environmentGuards.editorState.saving,
-      environmentGuards.gitOperationBusy,
+      envEditorDirty,
+      envEditorSaving,
+      envGitOperationBusy,
       isGenerating,
       isNewChat,
       isStartingGeneration,
@@ -4660,7 +4663,6 @@ export function ChatPane({ chatId }: { chatId: string }) {
     ],
   );
 
-  const { setCreateWorktreeHandler: setEnvironmentCreateWorktreeHandler } = environmentPanel;
   // A draft chooses New worktree in the branch menu; the worktree is created
   // on first send, never from the Environment overview.
   React.useEffect(() => {
@@ -5282,7 +5284,6 @@ export function ChatPane({ chatId }: { chatId: string }) {
       }),
     [navigate],
   );
-  const { openReview: openEnvironmentReview } = environmentPanel;
   const handleOpenReview = React.useCallback(
     () => openEnvironmentReview("changes"),
     [openEnvironmentReview],
@@ -6269,7 +6270,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                         : undefined
                     }
                     subagentsEnabled={environmentPanel.subagentsEnabled}
-                    onOpenSubagent={environmentPanel.openSubagent}
+                    onOpenSubagent={openEnvironmentSubagent}
                     onVisualPrompt={handleVisualPrompt}
                     visualFollowUpBusy={visualPromptBusy}
                     jumpToTurn={turnJump?.chatId === chatId ? turnJump : null}
@@ -6317,7 +6318,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                       : undefined
                   }
                   subagentsEnabled={environmentPanel.subagentsEnabled}
-                  onOpenSubagent={environmentPanel.openSubagent}
+                  onOpenSubagent={openEnvironmentSubagent}
                   onRetryUsageLimit={handleRetryUsageLimit}
                   readAloudMessageId={readAloudCandidateId}
                   failureActions={failureActions}

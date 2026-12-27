@@ -803,16 +803,7 @@ function RootContent() {
     };
   }, []);
 
-  const latestNavRef = React.useRef({
-    activeId,
-    navigate,
-    navigationBlockedReason,
-    openNewChatIn,
-    openSubagentForChat: environmentPanel.openSubagentForChat,
-    pathname: router.state.location.pathname,
-    queryClient,
-  });
-  latestNavRef.current = {
+  const latestNav = {
     activeId,
     navigate,
     navigationBlockedReason,
@@ -821,6 +812,8 @@ function RootContent() {
     pathname: router.state.location.pathname,
     queryClient,
   };
+  const latestNavRef = React.useRef(latestNav);
+  latestNavRef.current = latestNav;
 
   React.useEffect(() => {
     return onNotification<{ path: string; requestId?: string }>("app:navigate", (payload) => {

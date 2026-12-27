@@ -2513,9 +2513,10 @@ function useDesignWorkbenchSuspension(
   actions: EnvironmentActionsContextValue,
   panelWidth: WorkbenchWidthState,
 ): void {
-  const workbenchRef = React.useRef({ surface, actions, panelWidth, chatId });
+  const workbench = { surface, actions, panelWidth, chatId };
+  const workbenchRef = React.useRef(workbench);
   React.useInsertionEffect(() => {
-    workbenchRef.current = { surface, actions, panelWidth, chatId };
+    workbenchRef.current = workbench;
   });
   React.useLayoutEffect(() => {
     if (design === "pending") return;
