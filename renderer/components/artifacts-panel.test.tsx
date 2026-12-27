@@ -985,6 +985,9 @@ function PanelProbe({ chatId }: { chatId: string }) {
       <button type="button" onClick={() => panel.setTab("artifacts")}>
         Open Artifacts
       </button>
+      <button type="button" onClick={() => panel.closeTab("artifacts")}>
+        Close Artifacts
+      </button>
       {/* What the tab's Try again does. */}
       <button type="button" onClick={() => panel.artifacts.reload()}>
         Reload artifacts
@@ -1398,7 +1401,7 @@ test("in the real panel, an empty workspace's Artifacts tab drafts New page into
       wired = renderWiredPanel({ chatId: "chat-1", workspaceId: WORKSPACE.id });
     });
     fireEvent.click(screen.getByRole("button", { name: "Open tools" }));
-    // The launcher offers Artifacts once the empty list has loaded.
+    // The launcher offers Artifacts for the active workspace.
     fireEvent.click(await screen.findByRole("button", { name: /^Artifacts/u }));
     await screen.findByText("No artifacts yet");
     let dialog = await openNewPage();
@@ -1414,6 +1417,7 @@ test("in the real panel, an empty workspace's Artifacts tab drafts New page into
     await act(async () => wired.rerender({ chatId: "chat-9", workspaceId: "ws-other" }));
     assert.equal(screen.queryByRole("button", { name: /New page/u }), null);
     fireEvent.click(await screen.findByRole("button", { name: /^Artifacts/u }));
+    await screen.findByText("No artifacts yet");
     dialog = await openNewPage();
     fireEvent.click(within(dialog).getByRole("button", { name: "Use: CI status on main" }));
     const confirm = within(dialog).getByRole("button", {
@@ -1577,6 +1581,47 @@ test("switching from a workspace with an open Artifacts tab to an empty workspac
   fireEvent.click(screen.getByRole("button", { name: `Select ${WORKSPACE_TWO.id}` }));
   await waitFor(() => assert.equal(probe().tabs.includes("artifacts"), false));
   assert.notEqual(probe().tab, "artifacts");
+  assert.equal(calls.filter((call) => call.channel === "workspaces:artifacts:list").length, 2);
+});
+
+test("reopening Artifacts after the last page was removed while closed stays open on the empty state", async () => {
+  let listed = [view("art1", "Open PRs", { approved: true })];
+  const calls = installBotTestIpc({
+    "workspaces:list": () => [WORKSPACE],
+    "workspaces:artifacts:list": () => listed,
+  });
+  await mountProvider();
+  await waitFor(() => assert.equal(probe().activeWorkspaceId, WORKSPACE.id));
+
+  fireEvent.click(screen.getByRole("button", { name: "Open Artifacts" }));
+  await waitFor(() =>
+    assert.deepEqual(
+      { loaded: probe().loaded, views: probe().views },
+      { loaded: true, views: ["art1"] },
+    ),
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Close Artifacts" }));
+  await waitFor(() => assert.equal(probe().tabs.includes("artifacts"), false));
+  assert.deepEqual({ loaded: probe().loaded, views: probe().views }, { loaded: false, views: [] });
+
+  // Last page disappears while the tab is closed.
+  listed = [];
+  await act(async () =>
+    emitBotTestNotification("workspaces:artifacts-changed", {
+      workspaceId: WORKSPACE.id,
+      artifactId: "art1",
+      reason: "deleted",
+    }),
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Open Artifacts" }));
+  await waitFor(() =>
+    assert.deepEqual({ loaded: probe().loaded, views: probe().views }, { loaded: true, views: [] }),
+  );
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.deepEqual({ open: probe().open, tab: probe().tab }, { open: true, tab: "artifacts" });
+  assert.ok(probe().tabs.includes("artifacts"));
   assert.equal(calls.filter((call) => call.channel === "workspaces:artifacts:list").length, 2);
 });
 

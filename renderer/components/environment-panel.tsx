@@ -189,12 +189,12 @@ export interface EnvironmentPanelContextValue {
   subagentsEnabled: boolean;
   devicesEnabled: boolean;
   /**
-   * The active workspace's artifacts. The launcher offers the tab once the list
-   * has loaded; with no pages it shows how to start one, and it closes when the
+   * The active workspace's artifacts. The launcher offers the tab for any active
+   * workspace; with no pages it shows how to start one, and it closes when the
    * last page is deleted or the workspace changes.
    */
   artifacts: WorkspaceArtifactsState;
-  /** The Artifacts tab is offered (launcher, ⌘K): the active workspace's list has loaded. */
+  /** The Artifacts tab is offered (launcher, ⌘K): a workspace is active. */
   artifactsOffered: boolean;
   selectedArtifactId: string | null;
   selectArtifact: (artifactId: string | null) => void;

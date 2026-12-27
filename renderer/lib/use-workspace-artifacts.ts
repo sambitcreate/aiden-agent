@@ -76,15 +76,23 @@ export function useWorkspaceArtifacts(
   React.useEffect(() => {
     workspaceRef.current = workspaceId;
     enabledRef.current = enabled;
+    if (!enabled) {
+      requestRef.current += 1;
+      setState((current) =>
+        current.workspaceId === workspaceId &&
+        current.views.length === 0 &&
+        current.loaded === (workspaceId === null) &&
+        current.error === null
+          ? current
+          : { workspaceId, views: [], loaded: workspaceId === null, error: null },
+      );
+      return;
+    }
     setState((current) =>
       current.workspaceId === workspaceId
         ? current
-        : { workspaceId, views: [], loaded: workspaceId === null, error: null },
+        : { workspaceId, views: [], loaded: false, error: null },
     );
-    if (!enabled) {
-      requestRef.current += 1;
-      return;
-    }
     load(workspaceId);
   }, [enabled, load, workspaceId]);
 
