@@ -133,9 +133,15 @@ import {
   type BotNotice,
   type BotSessionState,
 } from "./bot-session-service.js";
+import {
+  BOT_LIVE_DEFAULT_COALESCE_WINDOW_MS,
+  BotLiveEventCoalescer,
+} from "./live-stream-coalescer.js";
 
 export const BOT_CONNECT_CARD_ENTRY_KIND = "aiden.connect-card";
 export const BOT_LIVE_MAX_PENDING_EVENTS = 100;
+export const BOT_LIVE_MAX_PENDING_BYTES = 8 * 1024 * 1024;
+export const BOT_LIVE_COALESCE_WINDOW_MS = BOT_LIVE_DEFAULT_COALESCE_WINDOW_MS;
 
 /* ------------------------------------------------------------------------- */
 /* Transcript mapping                                                        */
@@ -1909,6 +1915,10 @@ export interface BotLiveProjectionDeps {
   /** Schedules a subscriber flush. Defaults to the next macrotask. */
   schedule?(flush: () => void): void;
   maxPending?: number;
+  /** Per-subscriber serialized-byte ceiling before collapsing to a snapshot. Defaults to 8 MiB. */
+  maxPendingBytes?: number;
+  /** Producer-side coalescing window for `partial` and `activity` updates (ms). Defaults to 40 ms. */
+  coalesceWindowMs?: number;
   /** Pause before a failed queued-message classification is tried again. Defaults to one second. */
   classifyRetryMs?: number;
   newEpoch?(): string;
@@ -1978,6 +1988,7 @@ export interface BotLiveProjection {
 interface Subscriber {
   sink: BotLiveSink;
   pending: BotLiveEvent[];
+  pendingBytes: number;
   overflowed: boolean;
   scheduled: boolean;
   closed: boolean;
@@ -2034,6 +2045,8 @@ interface Feed {
   watch: ActiveConversationWatch;
   cancel: () => void;
   ended: boolean;
+  /** Producer-side coalescer for `partial` and `activity` before sequence allocation. */
+  coalescer: BotLiveEventCoalescer<string | null, BotLiveActivity | null>;
   /** Serializes frame handling with refreshes and state changes. */
   queue: Promise<void>;
 }
@@ -2050,6 +2063,8 @@ function awaitsCardStatus(entries: readonly BotTranscriptEntry[]): boolean {
 
 export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLiveProjection {
   const maxPending = deps.maxPending ?? BOT_LIVE_MAX_PENDING_EVENTS;
+  const maxPendingBytes = deps.maxPendingBytes ?? BOT_LIVE_MAX_PENDING_BYTES;
+  const coalesceWindowMs = deps.coalesceWindowMs ?? BOT_LIVE_COALESCE_WINDOW_MS;
   const schedule = deps.schedule ?? ((flush: () => void) => void setTimeout(flush, 0));
   const newEpoch = deps.newEpoch ?? (() => randomUUID());
   const now = deps.now ?? Date.now;
@@ -2170,10 +2185,15 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
 
   function flush(subscriber: Subscriber, botId: string): void {
     subscriber.scheduled = false;
-    if (subscriber.closed) return;
+    if (subscriber.closed) {
+      subscriber.pending = [];
+      subscriber.pendingBytes = 0;
+      return;
+    }
     if (subscriber.overflowed) {
       subscriber.overflowed = false;
       subscriber.pending = [];
+      subscriber.pendingBytes = 0;
       const feed = feeds.get(botId);
       if (feed) {
         const snapshot = snapshotOf(feed);
@@ -2189,6 +2209,7 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
     }
     const events = subscriber.pending;
     subscriber.pending = [];
+    subscriber.pendingBytes = 0;
     for (const event of events) safeSend(subscriber, event);
   }
 
@@ -2201,13 +2222,24 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
     }
   }
 
-  function enqueue(subscriber: Subscriber, botId: string, event: BotLiveEvent): void {
+  function serializedEventBytes(event: BotLiveEvent): number {
+    return Buffer.byteLength(JSON.stringify(event), "utf8");
+  }
+
+  function enqueue(
+    subscriber: Subscriber,
+    botId: string,
+    event: BotLiveEvent,
+    bytes: number,
+  ): void {
     if (subscriber.closed) return;
     if (subscriber.overflowed) return;
     subscriber.pending.push(event);
-    if (subscriber.pending.length > maxPending) {
+    subscriber.pendingBytes += bytes;
+    if (subscriber.pending.length > maxPending || subscriber.pendingBytes > maxPendingBytes) {
       subscriber.overflowed = true;
       subscriber.pending = [];
+      subscriber.pendingBytes = 0;
     }
     if (!subscriber.scheduled) {
       subscriber.scheduled = true;
@@ -2216,27 +2248,42 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
   }
 
   function emit(feed: Feed, body: BotLiveEventBody): void {
+    if (body.type !== "partial" && body.type !== "activity") {
+      feed.coalescer.flush();
+    }
     feed.seq += 1;
     lastSeq.set(feed.botId, feed.seq);
-    const event = { botId: feed.botId, epoch: feed.epoch, seq: feed.seq, ...body } as BotLiveEvent;
-    for (const subscriber of subscribers.get(feed.botId) ?? [])
-      enqueue(subscriber, feed.botId, event);
+    const set = subscribers.get(feed.botId);
+    if (set && set.size > 0) {
+      const event = {
+        botId: feed.botId,
+        epoch: feed.epoch,
+        seq: feed.seq,
+        ...body,
+      } as BotLiveEvent;
+      const bytes = serializedEventBytes(event);
+      for (const subscriber of set) enqueue(subscriber, feed.botId, event, bytes);
+    }
     notifyRunObservers(feed);
   }
 
   function emitSnapshot(feed: Feed): void {
+    feed.coalescer.flush();
     feed.seq += 1;
     lastSeq.set(feed.botId, feed.seq);
-    const snapshot = snapshotOf(feed);
-    const event: BotLiveEvent = {
-      botId: feed.botId,
-      epoch: feed.epoch,
-      seq: feed.seq,
-      type: "snapshot",
-      snapshot,
-    };
-    for (const subscriber of subscribers.get(feed.botId) ?? [])
-      enqueue(subscriber, feed.botId, event);
+    const set = subscribers.get(feed.botId);
+    if (set && set.size > 0) {
+      const snapshot = snapshotOf(feed);
+      const event: BotLiveEvent = {
+        botId: feed.botId,
+        epoch: feed.epoch,
+        seq: feed.seq,
+        type: "snapshot",
+        snapshot,
+      };
+      const bytes = serializedEventBytes(event);
+      for (const subscriber of set) enqueue(subscriber, feed.botId, event, bytes);
+    }
     notifyRunObservers(feed);
   }
 
@@ -2268,9 +2315,11 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
   function updateActivity(feed: Feed): void {
     const activity = computeActivity(feed);
     if (activity && activity.phase !== "resuming") feed.resuming = false;
-    if (JSON.stringify(activity) === JSON.stringify(feed.activity)) return;
-    feed.activity = activity;
-    emit(feed, { type: "activity", activity });
+    const current = feed.coalescer.hasPendingActivity
+      ? feed.coalescer.pendingActivity
+      : feed.activity;
+    if (JSON.stringify(activity) === JSON.stringify(current)) return;
+    feed.coalescer.stageActivity(activity, activity === null);
   }
 
   /** A new run began: its start time, Stop and Resume marks belong to it alone. */
@@ -2450,10 +2499,12 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       unwatchedEntryProgress = true;
     }
     const partial = livePartialText(docs);
-    if (partial !== feed.partial) {
-      feed.partial = partial;
+    const currentPartial = feed.coalescer.hasPendingPartial
+      ? feed.coalescer.pendingPartial
+      : feed.partial;
+    if (partial !== currentPartial) {
       unwatchedEntryProgress = false;
-      emit(feed, { type: "partial", text: partial });
+      feed.coalescer.stagePartial(partial, partial === null || partial === "");
     }
     const queued = await queuedFor(feed, docs);
     if (JSON.stringify(queued) !== JSON.stringify(feed.queued)) {
@@ -2537,6 +2588,22 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
           if (openedRef.current) requeue(openedRef.current);
         },
       });
+      const coalescer = new BotLiveEventCoalescer<string | null, BotLiveActivity | null>({
+        windowMs: coalesceWindowMs,
+        onPartial: (text) => {
+          const current = openedRef.current;
+          if (!current || current.ended || text === current.partial) return;
+          current.partial = text;
+          emit(current, { type: "partial", text });
+        },
+        onActivity: (activity) => {
+          const current = openedRef.current;
+          if (!current || current.ended) return;
+          if (JSON.stringify(activity) === JSON.stringify(current.activity)) return;
+          current.activity = activity;
+          emit(current, { type: "activity", activity });
+        },
+      });
       const feed: Feed = {
         botId,
         epoch,
@@ -2568,6 +2635,7 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
         watch,
         cancel: () => cancel(new Error("Bot live feed closed.")),
         ended: false,
+        coalescer,
         queue: Promise.resolve(),
       };
       openedRef.current = feed;
@@ -2583,6 +2651,7 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       }
       const end = () => {
         feed.ended = true;
+        feed.coalescer.clear();
         if (feeds.get(botId) === feed) feeds.delete(botId);
         if (!opening.has(botId) && !feeds.has(botId)) botConnectCardVersion.delete(botId);
       };
@@ -2603,14 +2672,19 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
     try {
       const feed = await promise;
       // Subscribers that outlived the previous feed move to this epoch.
-      for (const subscriber of subscribers.get(botId) ?? []) {
-        enqueue(subscriber, botId, {
+      const existingSubscribers = subscribers.get(botId);
+      if (existingSubscribers && existingSubscribers.size > 0) {
+        const snapshotEvent: BotLiveEvent = {
           botId,
           epoch: feed.epoch,
           seq: feed.seq,
           type: "snapshot",
           snapshot: snapshotOf(feed),
-        });
+        };
+        const bytes = serializedEventBytes(snapshotEvent);
+        for (const subscriber of existingSubscribers) {
+          enqueue(subscriber, botId, snapshotEvent, bytes);
+        }
       }
       return feed;
     } finally {
@@ -2681,6 +2755,7 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
 
   async function stopFeed(feed: Feed): Promise<void> {
     feed.ended = true;
+    feed.coalescer.clear();
     feed.classifier.close();
     if (feeds.get(feed.botId) === feed) feeds.delete(feed.botId);
     if (!opening.has(feed.botId) && !feeds.has(feed.botId)) {
@@ -2758,6 +2833,7 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       const subscriber: Subscriber = {
         sink,
         pending: [],
+        pendingBytes: 0,
         overflowed: false,
         scheduled: false,
         closed: false,
@@ -2773,6 +2849,7 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
         await syncHandoff(feed).catch((error) => report(botId, error));
         await syncAccessRequest(feed).catch((error) => report(botId, error));
         await syncPlan(feed).catch((error) => report(botId, error));
+        feed.coalescer.flush();
         let set = subscribers.get(botId);
         if (!set) subscribers.set(botId, (set = new Set()));
         set.add(subscriber);
@@ -2780,6 +2857,8 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
           snapshot: snapshotOf(feed),
           unsubscribe() {
             subscriber.closed = true;
+            subscriber.pending = [];
+            subscriber.pendingBytes = 0;
             const current = subscribers.get(botId);
             current?.delete(subscriber);
             if (current && current.size === 0) subscribers.delete(botId);
@@ -2887,6 +2966,7 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
         if (feed.state.kind !== "running") return;
         feed.stopping = true;
         updateActivity(feed);
+        feed.coalescer.flush();
       });
     },
 
@@ -2900,13 +2980,17 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       void enqueueWork(feed, async () => {
         feed.stopping = false;
         updateActivity(feed);
+        feed.coalescer.flush();
       });
     },
 
     async refreshActivity(botId) {
       const feed = feeds.get(botId);
       if (!feed || feed.ended) return;
-      await enqueueWork(feed, async () => updateActivity(feed));
+      await enqueueWork(feed, async () => {
+        updateActivity(feed);
+        feed.coalescer.flush();
+      });
     },
 
     async refresh(botId) {
@@ -3012,7 +3096,11 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       // Closed subscribers get nothing more, not even a flush already scheduled.
       for (const [id, set] of subscribers) {
         if (botId !== undefined && id !== botId) continue;
-        for (const subscriber of set) subscriber.closed = true;
+        for (const subscriber of set) {
+          subscriber.closed = true;
+          subscriber.pending = [];
+          subscriber.pendingBytes = 0;
+        }
         subscribers.delete(id);
         lastSeq.delete(id);
       }
