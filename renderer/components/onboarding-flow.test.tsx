@@ -644,7 +644,10 @@ test("Step 2 discloses 17-page Settings privacy notes, validates hosted API keys
   assert.equal(privacyBtn.getAttribute("aria-expanded"), "true");
   const ttsNote = document.querySelector("[data-onboarding-tts-privacy]");
   assert.ok(ttsNote);
-  assert.match(ttsNote.textContent ?? "", /Settings → Voice & Speech → Text to Speech/u);
+  assert.match(
+    ttsNote.textContent ?? "",
+    /Configure it later in Settings → Voice & Speech → Text to Speech\./u,
+  );
   assert.match(ttsNote.textContent ?? "", /Google charges may apply/u);
   assert.match(ttsNote.textContent ?? "", /this Mac’s setup/u);
   assert.ok(

@@ -2494,7 +2494,7 @@ export function OnboardingFlow({
                             className="block leading-5"
                             data-onboarding-tts-privacy
                           >
-                            Read aloud is separate and off by default. Configure it later in
+                            Read aloud is separate and off by default. Configure it later in{" "}
                             {settingsPathLabel("tts")}. Pressing the speaker sends the latest
                             response text to Google, even for local-model replies; Google charges
                             may apply. Paired phones and tablets use this {computerNoun}’s setup;
@@ -3127,8 +3127,7 @@ export function OnboardingFlow({
                       </Text>
                       <Text as="p" variant="small" color="secondary" className="mt-1 block">
                         Configure your starter chat. Future folders follow{" "}
-                        {settingsPathLabel("approvals")}
-                        unless customized.
+                        {settingsPathLabel("approvals")} unless customized.
                       </Text>
                     </div>
 
