@@ -230,6 +230,40 @@ test("enriched assistant-message references are exact, bounded, and cross-checke
     }),
     undefined,
   );
+  for (const safeLabel of [
+    "Review PR #1218",
+    "Build & test",
+    "Inspect `subagent-runs.ts`",
+    "Audit my_file_name.ts",
+    "Fix [UI] bug",
+    "Check www.example.com for details",
+  ]) {
+    const candidate = {
+      ...valid,
+      items: [{ ...valid.items[0], label: safeLabel }, valid.items[1]],
+    };
+    assert.deepEqual(parseSubagentMessageReferenceV1(candidate), candidate, safeLabel);
+  }
+  for (const unsafeLabel of [
+    "Review &amp; verify",
+    "&#x73;k-abcdefghijklmno",
+    "![diagram](https://example.com/diagram.png)",
+    "Inline math $x + 1$",
+    "Check www.example.com/Users/alice/private.txt for details",
+    "[sk-](https://example.com)abcdefghijklmno",
+    "sk-_abcdefghijklmno_",
+    "sREDACTEDk-abcdefghijklmno",
+    "s<b>k-abcdefghijklmno</b>",
+  ]) {
+    assert.equal(
+      parseSubagentMessageReferenceV1({
+        ...valid,
+        items: [{ ...valid.items[0], label: unsafeLabel }, valid.items[1]],
+      }),
+      undefined,
+      unsafeLabel,
+    );
+  }
 });
 
 test("new assistant-message references include one bounded terminal item per unique run", () => {
@@ -286,6 +320,9 @@ test("chat:start rejects renderer-controlled private generation identifiers befo
 
 test("Markdown-sensitive tokens still run full AST checks while benign single-underscore text stays intact", () => {
   assert.equal(isSafeSubagentIdentifier("s-mixed_case.1:child-2"), true);
+  assert.equal(isSafeSubagentIdentifier("run_alpha_1"), true);
+  assert.equal(isSafeSubagentIdentifier("foo__bar"), false);
+  assert.equal(isSafeSubagentIdentifier("_ghp_1234567890abcdef_"), false);
   assert.equal(
     sanitizeSubagentSnapshotText("single_underscore status"),
     "single_underscore status",
