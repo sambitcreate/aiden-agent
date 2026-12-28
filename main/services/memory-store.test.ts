@@ -1628,3 +1628,720 @@ test("appending 1 message via memoryMetadataForChat over a 4,000-document worksp
   }
   assert.equal((await store.recall(workspace, "obsidiananchor1000")).length, 1);
 });
+
+test("deferred FTS5 worker indexes queued document inserts, updates, and deletes with clean FTS5 integrity", async (t) => {
+  const { store, root } = await fixture(t, 10_000);
+  await store.replaceChatMetadata(workspace, "chat-worker", [
+    {
+      id: "doc-1",
+      kind: "transcript",
+      text: "Initial zirconium architecture notes.",
+      chatId: "chat-worker",
+      sourceId: "m-1",
+      createdAt: 1_000,
+    },
+    {
+      id: "doc-2",
+      kind: "artifact",
+      text: "Artifact cobalt blueprint summary.",
+      chatId: "chat-worker",
+      sourceId: "a-1",
+      createdAt: 2_000,
+    },
+  ]);
+
+  const dbFile = path.join(root, "memory-v1.sqlite");
+  const inspector = new DatabaseSync(dbFile);
+  t.after(() => inspector.close());
+
+  const triggerNames = (
+    inspector
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'memory_documents' ORDER BY name",
+      )
+      .all() as Array<{ name: string }>
+  ).map((row) => row.name);
+  assert.deepEqual(triggerNames, [
+    "memory_documents_fts_queue_ad",
+    "memory_documents_fts_queue_ai",
+    "memory_documents_fts_queue_au",
+  ]);
+
+  assert.equal(await store.waitForDocumentIndexDrain(5_000), true);
+  assert.equal((await store.recall(workspace, "zirconium")).length, 1);
+  assert.equal((await store.recall(workspace, "cobalt blueprint")).length, 1);
+
+  // Edit doc-1 and delete doc-2, then verify FTS5 updates and integrity-check.
+  await store.replaceChatMetadata(workspace, "chat-worker", [
+    {
+      id: "doc-1",
+      kind: "transcript",
+      text: "Revised titanium architecture notes.",
+      chatId: "chat-worker",
+      sourceId: "m-1",
+      createdAt: 1_000,
+    },
+  ]);
+  assert.equal(await store.waitForDocumentIndexDrain(5_000), true);
+  assert.deepEqual(await store.recall(workspace, "zirconium"), []);
+  assert.deepEqual(await store.recall(workspace, "cobalt blueprint"), []);
+  assert.equal((await store.recall(workspace, "titanium")).length, 1);
+
+  const pending = inspector
+    .prepare("SELECT count(*) AS n FROM memory_documents_fts_queue")
+    .get() as { n: number };
+  assert.equal(Number(pending.n), 0);
+  assert.doesNotThrow(() => {
+    inspector.exec(
+      "INSERT INTO memory_documents_fts(memory_documents_fts) VALUES ('integrity-check')",
+    );
+  });
+});
+
+test("reopening after an unclean shutdown resumes draining pending FTS5 queue rows", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-crash-recovery-"));
+  const store1 = new MemoryStore({ root: () => root, now: () => 5_000 });
+  t.after(async () => {
+    await store1.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  await store1.list(workspace);
+  await store1.close();
+
+  // Simulate an unclean exit where rows were committed to memory_documents (and
+  // queued by the trigger) before the worker could drain them.
+  const dbFile = path.join(root, "memory-v1.sqlite");
+  const raw = new DatabaseSync(dbFile);
+  try {
+    raw
+      .prepare(
+        `
+        INSERT INTO memory_documents (
+          id, scope_kind, scope_id, kind, normalized_text, source_chat_id, source_id, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      )
+      .run(
+        "crash-doc-1",
+        workspace.kind,
+        workspace.id,
+        "transcript",
+        "Recovered nebula checkpoint payload.",
+        "chat-crash",
+        "m-crash-1",
+        5_000,
+      );
+    const queuedBefore = raw
+      .prepare("SELECT count(*) AS n FROM memory_documents_fts_queue")
+      .get() as { n: number };
+    assert.equal(Number(queuedBefore.n), 1);
+  } finally {
+    raw.close();
+  }
+
+  const store2 = new MemoryStore({ root: () => root, now: () => 6_000 });
+  t.after(async () => {
+    await store2.close();
+  });
+
+  await store2.list(workspace);
+  assert.equal(await store2.waitForDocumentIndexDrain(5_000), true);
+  const hits = await store2.recall(workspace, "nebula checkpoint");
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0]?.citation, "transcript:chat-crash/m-crash-1");
+});
+
+test("opening a legacy database drops inline memory_documents triggers and preserves existing FTS5 hits", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-legacy-triggers-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const dbFile = path.join(root, "memory-v1.sqlite");
+  const legacy = new DatabaseSync(dbFile);
+  try {
+    legacy.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE memory_documents (
+        id TEXT PRIMARY KEY,
+        scope_kind TEXT NOT NULL CHECK (scope_kind IN ('bot', 'workspace')),
+        scope_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('transcript', 'artifact')),
+        normalized_text TEXT NOT NULL,
+        source_chat_id TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE VIRTUAL TABLE memory_documents_fts USING fts5(
+        normalized_text,
+        content='memory_documents',
+        content_rowid='rowid',
+        tokenize='unicode61 remove_diacritics 2'
+      );
+      CREATE TRIGGER memory_documents_ai AFTER INSERT ON memory_documents BEGIN
+        INSERT INTO memory_documents_fts(rowid, normalized_text) VALUES (new.rowid, new.normalized_text);
+      END;
+      CREATE TRIGGER memory_documents_ad AFTER DELETE ON memory_documents BEGIN
+        INSERT INTO memory_documents_fts(memory_documents_fts, rowid, normalized_text)
+          VALUES ('delete', old.rowid, old.normalized_text);
+      END;
+    `);
+    legacy
+      .prepare(
+        `
+        INSERT INTO memory_documents (
+          id, scope_kind, scope_id, kind, normalized_text, source_chat_id, source_id, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      )
+      .run(
+        "legacy-doc-1",
+        workspace.kind,
+        workspace.id,
+        "transcript",
+        "Legacy solstice transcript entry.",
+        "chat-legacy",
+        "m-1",
+        1_000,
+      );
+  } finally {
+    legacy.close();
+  }
+
+  const store = new MemoryStore({ root: () => root, now: () => 2_000 });
+  t.after(() => store.close());
+
+  const existingHits = await store.recall(workspace, "solstice");
+  assert.equal(existingHits.length, 1);
+
+  await store.replaceChatMetadata(workspace, "chat-new", [
+    {
+      id: "new-doc-1",
+      kind: "transcript",
+      text: "Fresh equinox transcript entry.",
+      chatId: "chat-new",
+      sourceId: "m-2",
+      createdAt: 2_000,
+    },
+  ]);
+  assert.equal(await store.waitForDocumentIndexDrain(5_000), true);
+  assert.equal((await store.recall(workspace, "equinox")).length, 1);
+
+  await store.close();
+  const verify = new DatabaseSync(dbFile);
+  t.after(() => verify.close());
+  const oldTriggers = verify
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name IN ('memory_documents_ai', 'memory_documents_ad')",
+    )
+    .all();
+  assert.equal(oldTriggers.length, 0);
+  assert.doesNotThrow(() => {
+    verify.exec(
+      "INSERT INTO memory_documents_fts(memory_documents_fts) VALUES ('integrity-check')",
+    );
+  });
+});
+
+test("concurrent desktop and CLI writes with background FTS5 indexing complete without SQLITE_BUSY and drain cleanly on close", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-concurrent-"));
+  const legacyRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-concurrent-legacy-"));
+  const desktopStore = createMainMemoryStore({
+    root: () => root,
+    userDataPath: async () => legacyRoot,
+    listWorkspaces: async () => [],
+  });
+  const cliStore = new MemoryStore({ root: () => root });
+  t.after(async () => {
+    await desktopStore.close();
+    await cliStore.close();
+    await rm(root, { recursive: true, force: true });
+    await rm(legacyRoot, { recursive: true, force: true });
+  });
+
+  // Warm both stores (in production desktop and CLI are separate OS processes).
+  await desktopStore.list(workspace);
+  await cliStore.list(workspace);
+
+  for (let round = 0; round < 3; round += 1) {
+    await Promise.all([
+      desktopStore.replaceChatMetadata(
+        workspace,
+        `desktop-chat-${round}`,
+        Array.from({ length: 100 }, (_, index) => ({
+          id: `desktop-doc-${round}-${index}`,
+          kind: "transcript" as const,
+          text: `Desktop concurrent token alpha${round}x${index} in shared memory store.`,
+          chatId: `desktop-chat-${round}`,
+          sourceId: `dm-${round}-${index}`,
+          createdAt: 1_000 + round * 1_000 + index,
+        })),
+      ),
+      cliStore.replaceChatMetadata(
+        workspace,
+        `cli-chat-${round}`,
+        Array.from({ length: 100 }, (_, index) => ({
+          id: `cli-doc-${round}-${index}`,
+          kind: "transcript" as const,
+          text: `CLI concurrent token omega${round}x${index} in shared memory store.`,
+          chatId: `cli-chat-${round}`,
+          sourceId: `cm-${round}-${index}`,
+          createdAt: 2_000 + round * 1_000 + index,
+        })),
+      ),
+    ]);
+  }
+
+  assert.equal(await desktopStore.waitForDocumentIndexDrain(5_000), true);
+  assert.equal((await desktopStore.recall(workspace, "alpha2x99")).length, 1);
+  assert.equal((await cliStore.recall(workspace, "omega2x99")).length, 1);
+
+  await desktopStore.close();
+  await cliStore.close();
+
+  const verify = new DatabaseSync(path.join(root, "memory-v1.sqlite"));
+  t.after(() => verify.close());
+  const pending = verify.prepare("SELECT count(*) AS n FROM memory_documents_fts_queue").get() as {
+    n: number;
+  };
+  assert.equal(Number(pending.n), 0);
+  assert.doesNotThrow(() => {
+    verify.exec(
+      "INSERT INTO memory_documents_fts(memory_documents_fts) VALUES ('integrity-check')",
+    );
+  });
+});
+
+function seedAutoFacts(
+  root: string,
+  scope: MemoryScope,
+  count: number,
+  options: {
+    prefix?: string;
+    provenanceKind?: "chat_message" | "user_edit";
+    alwaysOnCount?: number;
+    baseTimestamp?: number;
+  } = {},
+) {
+  const {
+    prefix = "bulk",
+    provenanceKind = "chat_message",
+    alwaysOnCount = 0,
+    baseTimestamp = 10_000,
+  } = options;
+  const db = new DatabaseSync(path.join(root, "memory-v1.sqlite"));
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    const insert = db.prepare(`
+      INSERT INTO memory_facts (
+        id, scope_kind, scope_id, normalized_text, provenance_kind,
+        source_id, source_chat_id, source_message_id, source_turn_id,
+        created_at, updated_at, confidence, expires_at, review_state,
+        state, supersedes_id, always_on, archived_at, last_used_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, 'approved', 'active', NULL, ?, NULL, NULL)
+    `);
+    for (let i = 0; i < count; i += 1) {
+      const isAlwaysOn = i < alwaysOnCount ? 1 : 0;
+      const ts = baseTimestamp + i;
+      insert.run(
+        `${prefix}-${i}`,
+        scope.kind,
+        scope.id,
+        `Seeded ${prefix} fact number ${i} with uniquetoken${prefix}${i}.`,
+        provenanceKind,
+        provenanceKind === "user_edit" ? `editor-${i}` : null,
+        provenanceKind === "chat_message" ? "chat-seed" : null,
+        provenanceKind === "chat_message" ? `msg-${i}` : null,
+        null,
+        ts,
+        ts,
+        isAlwaysOn,
+      );
+    }
+    db.exec("COMMIT");
+  } finally {
+    db.close();
+  }
+}
+
+test("opening a legacy memory-v1.sqlite adds archived_at and last_used_at safely under concurrent opens", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-legacy-cols-"));
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+  const dbPath = path.join(root, "memory-v1.sqlite");
+  const legacy = new DatabaseSync(dbPath);
+  legacy.exec(`
+    CREATE TABLE memory_facts (
+      id TEXT PRIMARY KEY,
+      scope_kind TEXT NOT NULL CHECK (scope_kind IN ('bot', 'workspace')),
+      scope_id TEXT NOT NULL,
+      normalized_text TEXT NOT NULL,
+      provenance_kind TEXT NOT NULL CHECK (provenance_kind IN ('user_edit', 'chat_message')),
+      source_id TEXT,
+      source_chat_id TEXT,
+      source_message_id TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      confidence REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
+      expires_at INTEGER,
+      review_state TEXT NOT NULL CHECK (review_state = 'approved'),
+      state TEXT NOT NULL CHECK (state IN ('active', 'superseded')),
+      supersedes_id TEXT REFERENCES memory_facts(id),
+      always_on INTEGER NOT NULL CHECK (always_on IN (0, 1))
+    );
+    INSERT INTO memory_facts VALUES (
+      'legacy-1', 'workspace', 'workspace-a', 'Legacy fact survives migration.',
+      'chat_message', NULL, 'chat-1', 'msg-1', 100, 100, 1, NULL, 'approved', 'active', NULL, 0
+    );
+  `);
+  legacy.close();
+
+  const storeA = new MemoryStore({ root: () => root, now: () => 2_000 });
+  const storeB = new MemoryStore({ root: () => root, now: () => 2_000 });
+  t.after(async () => {
+    await storeA.close();
+    await storeB.close();
+  });
+  const [listA, listB] = await Promise.all([storeA.list(workspace), storeB.list(workspace)]);
+  assert.equal(listA.length, 1);
+  assert.equal(listB.length, 1);
+  assert.equal(listA[0]?.id, "legacy-1");
+  assert.equal(listA[0]?.archivedAt, undefined);
+
+  const reader = new DatabaseSync(dbPath);
+  t.after(() => reader.close());
+  const columns = new Set(
+    (reader.prepare("PRAGMA table_info(memory_facts)").all() as Array<{ name: string }>).map(
+      ({ name }) => name,
+    ),
+  );
+  assert.equal(columns.has("source_turn_id"), true);
+  assert.equal(columns.has("archived_at"), true);
+  assert.equal(columns.has("last_used_at"), true);
+});
+
+test("saving the 2,001st fact archives the LRU eligible automatic fact and respects recall recency", async (t) => {
+  let now = 1_000;
+  const { root, store } = await fixture(t, () => now);
+
+  // Protected facts at oldest timestamps must never be archived.
+  await store.put({
+    id: "protected-user",
+    scope: workspace,
+    text: "User edited preference stays active.",
+    provenance: { kind: "user_edit", sourceId: "settings" },
+  });
+  await store.put({
+    id: "protected-always-on",
+    scope: workspace,
+    text: "Always-on automatic fact stays active.",
+    provenance: { kind: "chat_message", chatId: "chat-1", messageId: "m-always" },
+    alwaysOn: true,
+  });
+
+  // Two automatic candidates at t=2_000; tie-broken by id ASC unless recalled.
+  now = 2_000;
+  await store.put({
+    id: "auto-a",
+    scope: workspace,
+    text: "Automatic fact alpha with zephyralpha.",
+    provenance: { kind: "chat_message", chatId: "chat-1", messageId: "m-a" },
+  });
+  await store.put({
+    id: "auto-b",
+    scope: workspace,
+    text: "Automatic fact beta with zephyrbeta.",
+    provenance: {
+      kind: "model_proposal",
+      chatId: "chat-1",
+      turnId: "t-1",
+      anchorMessageId: "m-b",
+    },
+  });
+
+  // Fill remaining 1,996 slots with newer automatic facts (total active = 2,000).
+  seedAutoFacts(root, workspace, 1_996, { prefix: "fill", baseTimestamp: 5_000 });
+
+  // Recalling auto-a updates its last_used_at, making auto-b the least-recently-used candidate.
+  now = 50_000;
+  assert.deepEqual(
+    (await store.search(workspace, "zephyralpha")).map(({ id }) => id),
+    ["auto-a"],
+  );
+  assert.deepEqual(
+    (await store.alwaysOn(workspace)).map(({ id }) => id),
+    ["protected-always-on"],
+  );
+
+  const reader = new DatabaseSync(path.join(root, "memory-v1.sqlite"));
+  t.after(() => reader.close());
+  assert.equal(
+    reader.prepare("SELECT last_used_at FROM memory_facts WHERE id = 'auto-a'").get()?.last_used_at,
+    50_000,
+  );
+  assert.equal(
+    reader.prepare("SELECT last_used_at FROM memory_facts WHERE id = 'protected-always-on'").get()
+      ?.last_used_at,
+    50_000,
+  );
+
+  // Saving the 2,001st fact succeeds and archives auto-b.
+  now = 60_000;
+  const saved = await store.put({
+    id: "fact-2001",
+    scope: workspace,
+    text: "The 2,001st durable fact succeeds cleanly.",
+    provenance: { kind: "chat_message", chatId: "chat-2", messageId: "m-2001" },
+  });
+  assert.equal(saved.id, "fact-2001");
+  assert.equal(saved.archivedAt, undefined);
+
+  const facts = await store.list(workspace);
+  assert.equal(facts.find(({ id }) => id === "auto-b")?.archivedAt, 60_000);
+  assert.equal(facts.find(({ id }) => id === "auto-a")?.archivedAt, undefined);
+  assert.equal(facts.find(({ id }) => id === "protected-user")?.archivedAt, undefined);
+  assert.equal(facts.find(({ id }) => id === "protected-always-on")?.archivedAt, undefined);
+  assert.equal(
+    reader
+      .prepare(
+        "SELECT count(*) AS n FROM memory_facts WHERE scope_id = ? AND state = 'active' AND archived_at IS NULL",
+      )
+      .get(workspace.id)?.n,
+    2_000,
+  );
+});
+
+test("saving a fact when all 2,000 active facts are protected fails without modifying any row", async (t) => {
+  const { root, store } = await fixture(t, 1_000);
+  // Ensure schema is initialized first.
+  await store.list(workspace);
+  // 12 always-on automatic facts + 1,988 user_edit facts = 2,000 protected facts.
+  seedAutoFacts(root, workspace, 12, {
+    prefix: "always",
+    provenanceKind: "chat_message",
+    alwaysOnCount: 12,
+    baseTimestamp: 1_000,
+  });
+  seedAutoFacts(root, workspace, 1_988, {
+    prefix: "user",
+    provenanceKind: "user_edit",
+    baseTimestamp: 2_000,
+  });
+
+  await assert.rejects(
+    store.put({
+      id: "over-capacity",
+      scope: workspace,
+      text: "Cannot evict protected facts.",
+      provenance: { kind: "chat_message", chatId: "chat-1", messageId: "m-1" },
+    }),
+    /scope is full.*remove/iu,
+  );
+
+  const reader = new DatabaseSync(path.join(root, "memory-v1.sqlite"));
+  t.after(() => reader.close());
+  assert.equal(
+    reader.prepare("SELECT count(*) AS n FROM memory_facts WHERE archived_at IS NOT NULL").get()?.n,
+    0,
+  );
+  assert.equal(
+    reader.prepare("SELECT count(*) AS n FROM memory_facts WHERE state = 'active'").get()?.n,
+    2_000,
+  );
+});
+
+test("search restores matched archived facts, updates last_used_at, and archives LRU active fact at capacity", async (t) => {
+  let now = 1_000;
+  const { root, store } = await fixture(t, () => now);
+  await store.put({
+    id: "oldest-auto",
+    scope: workspace,
+    text: "Archived memory about cobaltquartztelescope.",
+    provenance: { kind: "chat_message", chatId: "chat-1", messageId: "m-0" },
+  });
+  now = 2_000;
+  await store.put({
+    id: "second-oldest-auto",
+    scope: workspace,
+    text: "Second oldest automatic fact.",
+    provenance: { kind: "chat_message", chatId: "chat-1", messageId: "m-1" },
+  });
+  seedAutoFacts(root, workspace, 1_998, { prefix: "cap", baseTimestamp: 10_000 });
+
+  // Trigger archival of oldest-auto.
+  now = 20_000;
+  await store.put({
+    id: "trigger-archive",
+    scope: workspace,
+    text: "Trigger archival of oldest automatic fact.",
+    provenance: { kind: "chat_message", chatId: "chat-2", messageId: "m-2" },
+  });
+  assert.equal(
+    (await store.list(workspace)).find(({ id }) => id === "oldest-auto")?.archivedAt,
+    20_000,
+  );
+
+  // Searching for the archived fact restores it and archives second-oldest-auto to stay at 2,000.
+  now = 30_000;
+  const results = await store.search(workspace, "cobaltquartztelescope");
+  assert.equal(results.length, 1);
+  assert.equal(results[0]?.id, "oldest-auto");
+  assert.equal(results[0]?.archivedAt, undefined);
+
+  const reader = new DatabaseSync(path.join(root, "memory-v1.sqlite"));
+  t.after(() => reader.close());
+  const restoredRow = reader
+    .prepare("SELECT archived_at, last_used_at FROM memory_facts WHERE id = 'oldest-auto'")
+    .get() as { archived_at: number | null; last_used_at: number | null };
+  assert.equal(restoredRow.archived_at, null);
+  assert.equal(restoredRow.last_used_at, 30_000);
+  const displacedRow = reader
+    .prepare("SELECT archived_at FROM memory_facts WHERE id = 'second-oldest-auto'")
+    .get() as { archived_at: number | null };
+  assert.equal(displacedRow.archived_at, 30_000);
+  assert.equal(
+    reader
+      .prepare(
+        "SELECT count(*) AS n FROM memory_facts WHERE scope_id = ? AND state = 'active' AND archived_at IS NULL",
+      )
+      .get(workspace.id)?.n,
+    2_000,
+  );
+});
+
+test("put with exact normalized text of an archived fact restores the existing row in place", async (t) => {
+  let now = 1_000;
+  const { root, store } = await fixture(t, () => now);
+  await store.put({
+    id: "archived-target",
+    scope: workspace,
+    text: "Prefer strict TypeScript checks.",
+    provenance: { kind: "chat_message", chatId: "chat-1", messageId: "m-0" },
+  });
+  now = 2_000;
+  await store.put({
+    id: "next-lru",
+    scope: workspace,
+    text: "Next LRU automatic fact.",
+    provenance: { kind: "chat_message", chatId: "chat-1", messageId: "m-1" },
+  });
+  seedAutoFacts(root, workspace, 1_998, { prefix: "dup", baseTimestamp: 10_000 });
+
+  // Push archived-target into archive.
+  now = 20_000;
+  await store.put({
+    id: "push-archive",
+    scope: workspace,
+    text: "Push target into archive.",
+    provenance: { kind: "chat_message", chatId: "chat-2", messageId: "m-2" },
+  });
+  assert.equal(
+    (await store.list(workspace)).find(({ id }) => id === "archived-target")?.archivedAt,
+    20_000,
+  );
+
+  // Re-saving with equivalent normalized text restores archived-target in place without duplicates.
+  now = 35_000;
+  const restored = await store.put({
+    id: "would-be-duplicate",
+    scope: workspace,
+    text: "  Prefer   strict TypeScript checks. ",
+    provenance: { kind: "chat_message", chatId: "chat-3", messageId: "m-3" },
+  });
+  assert.equal(restored.id, "archived-target");
+  assert.equal(restored.archivedAt, undefined);
+  assert.equal(restored.updatedAt, 35_000);
+
+  const facts = await store.list(workspace);
+  assert.equal(facts.filter(({ text }) => text === "Prefer strict TypeScript checks.").length, 1);
+  assert.equal(facts.find(({ id }) => id === "next-lru")?.archivedAt, 35_000);
+});
+
+test("alwaysOn and search degrade gracefully when another connection holds a write lock", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-busy-read-"));
+  const store = new MemoryStore({ root: () => root, now: () => 5_000, busyTimeoutMs: 0 });
+  t.after(async () => {
+    await store.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  await store.put({
+    id: "always-fact",
+    scope: workspace,
+    text: "Always-on rule for lock resilience.",
+    provenance: { kind: "chat_message", chatId: "chat-1", messageId: "m-1" },
+    alwaysOn: true,
+  });
+  await store.put({
+    id: "archived-fact",
+    scope: workspace,
+    text: "Archived note about ambercompass.",
+    provenance: { kind: "chat_message", chatId: "chat-1", messageId: "m-2" },
+  });
+  const locker = new DatabaseSync(path.join(root, "memory-v1.sqlite"));
+  t.after(() => {
+    try {
+      locker.exec("ROLLBACK");
+    } catch {
+      // Ignore if already rolled back.
+    }
+    locker.close();
+  });
+  locker.prepare("UPDATE memory_facts SET archived_at = 1000 WHERE id = 'archived-fact'").run();
+  locker.exec("BEGIN IMMEDIATE");
+
+  // WAL reads still succeed even though touching last_used_at / restoring cannot acquire the lock.
+  const alwaysOnFacts = await store.alwaysOn(workspace);
+  assert.deepEqual(
+    alwaysOnFacts.map(({ id }) => id),
+    ["always-fact"],
+  );
+  const searched = await store.search(workspace, "ambercompass");
+  assert.equal(searched.length, 1);
+  assert.equal(searched[0]?.id, "archived-fact");
+  assert.equal(searched[0]?.archivedAt, 1000);
+
+  locker.exec("ROLLBACK");
+});
+
+test("user_edit put restoring an archived automatic fact upgrades provenance so it stays protected", async (t) => {
+  let now = 1_000;
+  const { root, store } = await fixture(t, () => now);
+  await store.put({
+    id: "auto-promoted",
+    scope: workspace,
+    text: "Use strict linting everywhere.",
+    provenance: { kind: "chat_message", chatId: "chat-1", messageId: "m-0" },
+  });
+  now = 2_000;
+  await store.put({
+    id: "auto-evictable",
+    scope: workspace,
+    text: "Regular automatic note.",
+    provenance: { kind: "chat_message", chatId: "chat-1", messageId: "m-1" },
+  });
+  seedAutoFacts(root, workspace, 1_998, { prefix: "promo", baseTimestamp: 10_000 });
+
+  // Archive auto-promoted.
+  now = 20_000;
+  await store.put({
+    id: "push-out",
+    scope: workspace,
+    text: "Push auto-promoted into archive.",
+    provenance: { kind: "chat_message", chatId: "chat-2", messageId: "m-2" },
+  });
+  assert.equal(
+    (await store.list(workspace)).find(({ id }) => id === "auto-promoted")?.archivedAt,
+    20_000,
+  );
+
+  // User saves the same text via settings -> restores in place and upgrades to user_edit.
+  now = 30_000;
+  const restored = await store.put({
+    scope: workspace,
+    text: "Use strict linting everywhere.",
+    provenance: { kind: "user_edit", sourceId: "settings" },
+  });
+  assert.equal(restored.id, "auto-promoted");
+  assert.equal(restored.archivedAt, undefined);
+  assert.deepEqual(restored.provenance, { kind: "user_edit", sourceId: "settings" });
+});

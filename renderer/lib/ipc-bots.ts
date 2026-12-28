@@ -373,6 +373,9 @@ export const botsApi = {
         routineId,
         ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
       }),
+    /** Stop one running isolated routine without stopping the Bot's main chat. */
+    stop: (botId: string, routineId: string) =>
+      invoke<BotSessionState>("bots:routines:stop", { botId, routineId }),
   },
   /** What a Bot remembers (USER.md and MEMORY.md), and the person's edits to it. */
   memory: {

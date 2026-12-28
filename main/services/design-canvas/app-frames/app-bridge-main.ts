@@ -18,9 +18,17 @@
 
 import { randomUUID } from "node:crypto";
 
-import { appBridgeInjection } from "./app-bridge-source.js";
+import { createLazyModule, type LazyModule } from "../../../lazy-module.js";
 
 const MAX_NONCES = 512;
+
+export type AppBridgeSourceModule = {
+  appBridgeInjection(nonce: string): string;
+};
+
+const defaultAppBridgeSourceModule: LazyModule<AppBridgeSourceModule> = createLazyModule(
+  () => import("./app-bridge-source.js"),
+);
 
 export type AppBridgeFrame = {
   readonly frameTreeNodeId: number;
@@ -42,11 +50,14 @@ export type AppBridgeDeps = {
   /** `webFrameMain.fromId`. */
   fromId(processId: number, routingId: number): AppBridgeFrame | null | undefined;
   nonce?(): string;
+  /** Lazy bridge script loader, injectable for tests. */
+  sourceModule?: LazyModule<AppBridgeSourceModule>;
 };
 
 export function installAppBridge(contents: Contents, deps: AppBridgeDeps): () => void {
   if (!deps.enabled) return () => undefined;
   const makeNonce = deps.nonce ?? randomUUID;
+  const sourceModule = deps.sourceModule ?? defaultAppBridgeSourceModule;
   const nonces = new Map<number, string>();
   const nonceFor = (frameTreeNodeId: number): string => {
     let nonce = nonces.get(frameTreeNodeId);
@@ -66,19 +77,70 @@ export function installAppBridge(contents: Contents, deps: AppBridgeDeps): () =>
     failed.add(frameTreeNodeId);
   };
 
+  const pendingByFrame = new Map<number, { cancelled: boolean }>();
+  const cancelPending = (frameTreeNodeId: number): void => {
+    const pending = pendingByFrame.get(frameTreeNodeId);
+    if (!pending) return;
+    pending.cancelled = true;
+    pendingByFrame.delete(frameTreeNodeId);
+  };
+
   let disposed = false;
+  const canInject = (frame: AppBridgeFrame | null | undefined): frame is AppBridgeFrame => {
+    if (disposed || !frame || frame.isDestroyed?.()) return false;
+    const registry = deps.registry();
+    if (!registry?.isAppFrame(frame.frameTreeNodeId) || !deps.isAppOrigin(frame.origin)) {
+      return false;
+    }
+    return !failed.has(frame.frameTreeNodeId);
+  };
+
+  const runInjection = (
+    frame: AppBridgeFrame,
+    appBridgeInjection: (nonce: string) => string,
+  ): void => {
+    const pending = frame.executeJavaScript(
+      appBridgeInjection(nonceFor(frame.frameTreeNodeId)),
+      false,
+    );
+    // Only Electron's own promise is watched, and only for its rejection.
+    if (pending instanceof Promise) pending.catch(() => undefined);
+  };
+
   const inject = (frame: AppBridgeFrame | null | undefined): void => {
     try {
-      if (disposed || !frame || frame.isDestroyed?.()) return;
-      const registry = deps.registry();
-      if (!registry?.isAppFrame(frame.frameTreeNodeId) || !deps.isAppOrigin(frame.origin)) return;
-      if (failed.has(frame.frameTreeNodeId)) return;
-      const pending = frame.executeJavaScript(
-        appBridgeInjection(nonceFor(frame.frameTreeNodeId)),
-        false,
-      );
-      // Only Electron's own promise is watched, and only for its rejection.
-      if (pending instanceof Promise) pending.catch(() => undefined);
+      if (!canInject(frame)) return;
+      const loaded = sourceModule.peek();
+      if (loaded) {
+        runInjection(frame, loaded.appBridgeInjection);
+        return;
+      }
+      const frameTreeNodeId = frame.frameTreeNodeId;
+      let loadToken = pendingByFrame.get(frameTreeNodeId);
+      if (!loadToken) {
+        loadToken = { cancelled: false };
+        pendingByFrame.set(frameTreeNodeId, loadToken);
+      }
+      const token = loadToken;
+      void sourceModule
+        .load()
+        .then(({ appBridgeInjection }) => {
+          if (pendingByFrame.get(frameTreeNodeId) === token) {
+            pendingByFrame.delete(frameTreeNodeId);
+          }
+          try {
+            if (token.cancelled) return;
+            if (!canInject(frame)) return;
+            runInjection(frame, appBridgeInjection);
+          } catch {
+            // The frame went away between the event and the call.
+          }
+        })
+        .catch(() => {
+          if (pendingByFrame.get(frameTreeNodeId) === token) {
+            pendingByFrame.delete(frameTreeNodeId);
+          }
+        });
     } catch {
       // The frame went away between the event and the call.
     }
@@ -111,6 +173,7 @@ export function installAppBridge(contents: Contents, deps: AppBridgeDeps): () =>
     if (isMainFrame) return;
     const frame = deps.fromId(processId, routingId);
     if (!frame) return;
+    cancelPending(frame.frameTreeNodeId);
     nonces.delete(frame.frameTreeNodeId);
     noteDocument(frame.frameTreeNodeId, code);
   };
@@ -125,5 +188,7 @@ export function installAppBridge(contents: Contents, deps: AppBridgeDeps): () =>
     disposed = true;
     nonces.clear();
     failed.clear();
+    for (const pending of pendingByFrame.values()) pending.cancelled = true;
+    pendingByFrame.clear();
   };
 }

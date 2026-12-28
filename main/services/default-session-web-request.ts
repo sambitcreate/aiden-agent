@@ -55,12 +55,6 @@ const GUARDED_SETTERS = [
 ] as const;
 const LOG_EVERY_MS = 60_000;
 const claimed = new WeakSet<object>();
-let current: DefaultSessionWebRequest | null = null;
-
-/** The dispatcher `main/index.ts` claimed for the default session, once it has. */
-export function defaultSessionWebRequest(): DefaultSessionWebRequest | null {
-  return current;
-}
 
 export function claimDefaultSessionWebRequest(
   webRequest: WebRequestTarget,
@@ -169,6 +163,5 @@ export function claimDefaultSessionWebRequest(
     onHeadersReceived: (name, handler) =>
       subscribe(headers, name, handler, (on) => setHeaders(on ? headersListener : null)),
   };
-  current = dispatcher;
   return dispatcher;
 }
