@@ -32,9 +32,15 @@ import {
   type DeviceStreamGrant,
 } from "../../../renderer/shared/devices.js";
 import { registerListeningPort } from "../loopback-ports.js";
+import {
+  drainAndCloseHttpServer,
+  guardHttpResponseWriteErrors,
+  keepIdleConnections,
+} from "../http-server-guards.js";
 import { mjpegBoundary, repeatStillFrame } from "./mjpeg-still-frame.js";
 
 export const DEVICE_STREAM_GRANT_TTL_MS = 60_000;
+const DEVICE_HUB_PROXY_CLOSE_GRACE_MS = 1_500;
 
 /** Simulator UDIDs are UUIDs; anything else in the device segment is refused. */
 const DEVICE = "[A-Za-z0-9-]+";
@@ -397,6 +403,7 @@ export async function startDeviceHubProxy(options: DeviceHubProxyOptions): Promi
   const ttl = options.grantTtlMs ?? DEVICE_STREAM_GRANT_TTL_MS;
   const grants = new Map<string, number>();
   const openSockets = new Set<Duplex>();
+  const upgradeSockets = new Set<Duplex>();
   const byHost = new Map<string, Set<{ destroy(): void }>>();
   let port = 0;
 
@@ -578,6 +585,8 @@ export async function startDeviceHubProxy(options: DeviceHubProxyOptions): Promi
       return refuseUpgrade(client, 503, "Device hub is not running");
     }
     client.off("error", dropEarly);
+    upgradeSockets.add(client);
+    client.once("close", () => upgradeSockets.delete(client));
     trackHost(decision.hostId, client);
     if (isUpstream(target)) {
       const url = new URL(target.origin);
@@ -588,6 +597,8 @@ export async function startDeviceHubProxy(options: DeviceHubProxyOptions): Promi
         ...(isIP(hostname) ? {} : { servername: hostname }),
         ...target.tls,
       });
+      upgradeSockets.add(upstream);
+      upstream.once("close", () => upgradeSockets.delete(upstream));
       pipeUpgrade({
         client,
         upstream,
@@ -604,6 +615,8 @@ export async function startDeviceHubProxy(options: DeviceHubProxyOptions): Promi
     }
     const hub = new URL(target);
     const upstream: Socket = connect({ host: hub.hostname, port: Number(hub.port) });
+    upgradeSockets.add(upstream);
+    upstream.once("close", () => upgradeSockets.delete(upstream));
     pipeUpgrade({
       client,
       upstream,
@@ -620,6 +633,8 @@ export async function startDeviceHubProxy(options: DeviceHubProxyOptions): Promi
 
   const server = createServer((request, response) => void handleRequest(request, response));
   server.on("upgrade", (request, socket, head) => void handleUpgrade(request, socket, head));
+  guardHttpResponseWriteErrors(server);
+  keepIdleConnections(server);
   server.on("connection", (socket) => {
     openSockets.add(socket);
     socket.once("close", () => openSockets.delete(socket));
@@ -649,13 +664,22 @@ export async function startDeviceHubProxy(options: DeviceHubProxyOptions): Promi
       byHost.delete(hostId);
       for (const connection of connections ?? []) connection.destroy();
     },
-    close: () =>
-      new Promise<void>((resolveClose) => {
-        grants.clear();
-        for (const socket of openSockets) socket.destroy();
-        openSockets.clear();
-        unregisterPort();
-        server.close(() => resolveClose());
-      }),
+    close: async () => {
+      grants.clear();
+      unregisterPort();
+      for (const socket of upgradeSockets) socket.destroy();
+      upgradeSockets.clear();
+      await drainAndCloseHttpServer(server, {
+        graceMs: DEVICE_HUB_PROXY_CLOSE_GRACE_MS,
+        onForceClose: () => {
+          for (const connections of byHost.values()) {
+            for (const connection of connections) connection.destroy();
+          }
+          byHost.clear();
+          for (const socket of openSockets) socket.destroy();
+          openSockets.clear();
+        },
+      });
+    },
   };
 }
