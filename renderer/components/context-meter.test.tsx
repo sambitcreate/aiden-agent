@@ -39,6 +39,17 @@ test("the runtime compaction rule outranks the presentation threshold", () => {
     "compaction-pending",
   );
   assert.equal(contextMeterPhase(pressure(), false, true), "compacted");
+  assert.equal(contextMeterPhase(pressure({ compacted: true }), false, false), "compacted");
+  // Higher-priority warning states outrank the persistent compacted hint.
+  assert.equal(
+    contextMeterPhase(pressure({ compacted: true, percentOfUsableInput: 85 }), false, false),
+    "approaching",
+  );
+  assert.equal(
+    contextMeterPhase(pressure({ compacted: true, shouldCompact: true }), false, false),
+    "compaction-pending",
+  );
+  assert.equal(contextMeterPhase(pressure({ compacted: true }), true, false), "compacting");
   assert.equal(contextMeterPhase(pressure({ shouldCompact: true }), true, false), "compacting");
 });
 

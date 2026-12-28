@@ -139,7 +139,27 @@ struct AidenProviderIcon: View {
     }
 
     private var customImage: UIImage? {
-        guard let data = artwork?.boundedPNGData else { return nil }
-        return UIImage(data: data)
+        artwork.flatMap(AidenProviderArtworkImages.image(for:))
+    }
+}
+
+/// Decoded provider artwork. Icons sit in rows that are drawn again as they
+/// scroll, so each picture is decoded once.
+@MainActor
+private enum AidenProviderArtworkImages {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 64
+        return cache
+    }()
+
+    static func image(for artwork: AidenProviderArtwork) -> UIImage? {
+        guard artwork.mimeType == "image/png" else { return nil }
+        let key = artwork.dataBase64 as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        guard let data = artwork.boundedPNGData, let decoded = UIImage(data: data) else { return nil }
+        let image = decoded.preparingForDisplay() ?? decoded
+        cache.setObject(image, forKey: key)
+        return image
     }
 }
