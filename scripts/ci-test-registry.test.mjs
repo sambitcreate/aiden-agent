@@ -49,9 +49,10 @@ test("CI registry assigns the complete deduplicated serial test union", () => {
   }
 });
 
-test("Bot lease consumers stage the native guard before their CI lanes", () => {
+test("Native lease-flock consumers stage the helper before their CI lanes", () => {
   const lanes = new Map(readRegistry().lanes.map((lane) => [lane.name, lane]));
   for (const [name, consumer] of [
+    ["macos", "main/services/workspace-files.test.ts"],
     ["runtime-subagents", "main/services/bot-runtime/harness-host.test.ts"],
   ]) {
     const lane = lanes.get(name);
@@ -987,8 +988,8 @@ test("CLI test files and server-bundle packaging workflows fail closed when CLI 
     "continue-on-error: null",
   ]) {
     const nonBlockingCliJobWorkflow = readWorkflows().replace(
-      "  bundle:\n    name: Keyed server bundle",
-      `  bundle:\n    name: Keyed server bundle\n    ${nonBlockingJobGuard}`,
+      "  bundle:\n    name: Keyed server bundle (${{ matrix.platform }})",
+      `  bundle:\n    name: Keyed server bundle (\${{ matrix.platform }})\n    ${nonBlockingJobGuard}`,
     );
     assert.throws(
       () => validateRegistry({ workflows: nonBlockingCliJobWorkflow }),
@@ -1004,8 +1005,8 @@ test("CLI test files and server-bundle packaging workflows fail closed when CLI 
     "continue-on-error: ${{ false && vars.ALLOW_FAIL }}",
   ]) {
     const blockingCliJobWorkflow = readWorkflows().replace(
-      "  bundle:\n    name: Keyed server bundle",
-      `  bundle:\n    name: Keyed server bundle\n    ${blockingJobGuard}`,
+      "  bundle:\n    name: Keyed server bundle (${{ matrix.platform }})",
+      `  bundle:\n    name: Keyed server bundle (\${{ matrix.platform }})\n    ${blockingJobGuard}`,
     );
     assert.doesNotThrow(() => validateRegistry({ workflows: blockingCliJobWorkflow }));
   }

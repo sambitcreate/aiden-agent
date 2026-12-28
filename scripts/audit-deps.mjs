@@ -200,10 +200,19 @@ export function evaluateOsvResults(report, { minSeverity = "high" } = {}) {
 
 export function normalizeAuditSourcePath(sourcePath, repoRoot = "", baseDirName = ".osv-base") {
   let normalized = String(sourcePath ?? "unknown").replace(/\\/gu, "/");
+  const candidateRoots = [];
   if (repoRoot) {
-    const normalizedRoot = `${repoRoot.replace(/\\/gu, "/").replace(/\/+$/u, "")}/`;
+    candidateRoots.push(repoRoot);
+  }
+  // GitHub Docker container actions (such as google/osv-scanner-action) mount
+  // the checkout at /github/workspace even when the host runner evaluates the
+  // JSON report from /home/runner/work/<repo>/<repo>.
+  candidateRoots.push("/github/workspace");
+  for (const root of candidateRoots) {
+    const normalizedRoot = `${root.replace(/\\/gu, "/").replace(/\/+$/u, "")}/`;
     if (normalized.startsWith(normalizedRoot)) {
       normalized = normalized.slice(normalizedRoot.length);
+      break;
     }
   }
   normalized = normalized.replace(/^\.\//u, "");

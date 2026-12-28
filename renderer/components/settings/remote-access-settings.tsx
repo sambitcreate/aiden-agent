@@ -1388,7 +1388,7 @@ export function RemoteAccessSettings() {
         open={takeoverReview !== null}
         onOpenChange={(open) => !open && setTakeoverReview(null)}
         title="Take over Aiden’s mobile route?"
-        description="The previous Aiden target did not answer two bounded health checks. Aiden will replace only /api/aiden/v1, preserve every other Serve handler, and leave Funnel unchanged. Local Network access is unaffected."
+        description="Previous target failed health checks. Replaces only /api/aiden/v1; other Serve handlers, Funnel, and LAN stay intact."
         confirmLabel="Take Over"
         busy={busy === "tailscaleTakeover"}
         keepOpenOnConfirm
@@ -1419,7 +1419,7 @@ export function RemoteAccessSettings() {
         open={removeRootId !== null}
         onOpenChange={(open) => !open && setRemoveRootId(null)}
         title="Remove this approved folder?"
-        description="Paired devices will no longer be able to explore or add workspaces from this root. Existing Aiden workspaces are unchanged."
+        description="Paired devices can no longer explore or add workspaces from this root. Existing workspaces stay."
         confirmLabel="Remove"
         confirmVariant="destructive"
         busy={busy === "removeRoot"}

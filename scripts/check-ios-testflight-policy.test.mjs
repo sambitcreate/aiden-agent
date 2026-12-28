@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { URL } from "node:url";
+import { parse } from "yaml";
 
 const internalWorkflowUrl = new URL(
   "../.github/workflows/aiden-on-the-go-internal-testflight.yml",
@@ -50,6 +51,69 @@ function assertCommonUploadPolicy(workflow, environment) {
   assert.match(workflow, /CURRENT_PROJECT_VERSION="\$\{BUILD_NUMBER\}"/u);
   assert.doesNotMatch(workflow, /simulator/iu);
   assert.doesNotMatch(workflow, /Hermes/u);
+
+  const parsed = parse(workflow);
+  const uploadJob = parsed?.jobs?.upload;
+  assert.ok(uploadJob, `${environment} must define jobs.upload`);
+  assert.ok(
+    typeof uploadJob["timeout-minutes"] === "number" &&
+      Number.isInteger(uploadJob["timeout-minutes"]) &&
+      uploadJob["timeout-minutes"] > 0,
+    `${environment} jobs.upload must declare a positive integer timeout-minutes`,
+  );
+
+  const steps = uploadJob.steps ?? [];
+  const checkouts = steps.filter(
+    (step) => typeof step?.uses === "string" && step.uses.startsWith("actions/checkout@"),
+  );
+  assert.ok(checkouts.length > 0, `${environment} must include an actions/checkout step`);
+  for (const checkout of checkouts) {
+    assert.equal(
+      checkout.with?.["persist-credentials"],
+      false,
+      `${environment} checkout must set persist-credentials: false`,
+    );
+  }
+
+  assert.equal(
+    uploadJob.env?.APP_STORE_CONNECT_PRIVATE_KEY,
+    undefined,
+    `${environment} jobs.upload.env must not expose APP_STORE_CONNECT_PRIVATE_KEY`,
+  );
+  const privateKeyEnvSteps = steps.filter(
+    (step) =>
+      step?.env && Object.prototype.hasOwnProperty.call(step.env, "APP_STORE_CONNECT_PRIVATE_KEY"),
+  );
+  assert.deepEqual(
+    privateKeyEnvSteps.map((step) => step.name),
+    ["Write App Store Connect key"],
+    `${environment} must scope APP_STORE_CONNECT_PRIVATE_KEY only to Write App Store Connect key`,
+  );
+  assert.equal(
+    privateKeyEnvSteps[0].env.APP_STORE_CONNECT_PRIVATE_KEY,
+    "${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}",
+  );
+  for (const step of steps) {
+    if (step.name !== "Write App Store Connect key") {
+      assert.doesNotMatch(
+        JSON.stringify(step),
+        /APP_STORE_CONNECT_PRIVATE_KEY/u,
+        `${environment} step "${step.name}" must not reference APP_STORE_CONNECT_PRIVATE_KEY`,
+      );
+    }
+  }
+
+  const writeKeyIndex = steps.findIndex((step) => step.name === "Write App Store Connect key");
+  const uploadIndex = steps.findIndex((step) => step.name === "Upload to App Store Connect");
+  const cleanupIndex = steps.findIndex(
+    (step) =>
+      step.if === "${{ always() }}" &&
+      /rm -f ["']?\$\{?RUNNER_TEMP\}?["']?\/AuthKey_\*\.p8/u.test(String(step.run ?? "")),
+  );
+  assert.ok(
+    writeKeyIndex >= 0 && uploadIndex > writeKeyIndex && cleanupIndex > uploadIndex,
+    `${environment} must delete $RUNNER_TEMP/AuthKey_*.p8 under if: \${{ always() }} after upload`,
+  );
 }
 
 test("internal TestFlight workflow remains manually gated and internal-only", async () => {
@@ -79,6 +143,50 @@ test("external TestFlight workflow is explicit, train-safe, and upload-only", as
     /uploads only; App Store Connect external group assignment and Beta App Review submission remain manual/u,
   );
   assert.doesNotMatch(externalExport, /testFlightInternalTestingOnly/u);
+});
+
+test("TestFlight workflow policy rejects persisted credentials, unscoped keys, missing cleanup, and missing timeouts", async () => {
+  const { internalWorkflow } = await loadReleaseFiles();
+  const environment = "aiden-on-the-go-internal-testflight";
+
+  assert.throws(
+    () =>
+      assertCommonUploadPolicy(
+        internalWorkflow.replace("          persist-credentials: false\n", ""),
+        environment,
+      ),
+    /persist-credentials: false/u,
+  );
+  assert.throws(
+    () =>
+      assertCommonUploadPolicy(
+        internalWorkflow.replace(
+          "      APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}\n",
+          "      APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}\n      APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}\n",
+        ),
+        environment,
+      ),
+    /jobs\.upload\.env must not expose APP_STORE_CONNECT_PRIVATE_KEY/u,
+  );
+  assert.throws(
+    () =>
+      assertCommonUploadPolicy(
+        internalWorkflow.replace(
+          '      - name: Clean up App Store Connect key\n        if: ${{ always() }}\n        run: rm -f "${RUNNER_TEMP}"/AuthKey_*.p8\n',
+          "",
+        ),
+        environment,
+      ),
+    /AuthKey_\*\.p8/u,
+  );
+  assert.throws(
+    () =>
+      assertCommonUploadPolicy(
+        internalWorkflow.replace("    timeout-minutes: 60\n", ""),
+        environment,
+      ),
+    /positive integer timeout-minutes/u,
+  );
 });
 
 test("both export policies use automatic App Store Connect upload signing", async () => {

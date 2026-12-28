@@ -3,6 +3,7 @@
 // Copy), and its Tweaks (the Dark switch and the page's own controls). It
 // opens with the panel button at the top right or the I key.
 
+import { observeResize } from "../lib/observe-resize";
 import {
   AppWindow,
   ArrowRight,
@@ -324,12 +325,15 @@ function PanelSwitcher({
   }, [tab, options.length, measure]);
   React.useEffect(() => {
     const list = strip.current;
-    if (!list || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(list);
+    if (!list) return;
+    const unsubscribes = [observeResize(list, measure)];
     // The tabs grow inside a strip of fixed width when the UI font size changes.
-    if (list.firstElementChild) observer.observe(list.firstElementChild);
-    return () => observer.disconnect();
+    if (list.firstElementChild) {
+      unsubscribes.push(observeResize(list.firstElementChild, measure));
+    }
+    return () => {
+      for (const unsubscribe of unsubscribes) unsubscribe();
+    };
   }, [measure]);
   const mask =
     fade.start || fade.end

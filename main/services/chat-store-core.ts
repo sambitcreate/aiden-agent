@@ -14,6 +14,7 @@ import { newChatUuid } from "../../renderer/shared/chat-identity.js";
 import * as fs from "fs/promises";
 import * as path from "path";
 import { randomUUID } from "node:crypto";
+import { mapWithConcurrency } from "../shared/concurrency.js";
 import {
   DEFAULT_CHAT_TITLE,
   isDefaultChatTitle,
@@ -223,27 +224,6 @@ export function estimateChatBytes(chat: Chat): number {
     if (message.notice) bytes += estimateUnknownValueBytes(message.notice);
   }
   return bytes;
-}
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  mapper: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  if (items.length === 0) return [];
-  const results = new Array<R>(items.length);
-  const workerCount = Math.min(limit, items.length);
-  let nextIndex = 0;
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      for (;;) {
-        const index = nextIndex++;
-        if (index >= items.length) return;
-        results[index] = await mapper(items[index]!, index);
-      }
-    }),
-  );
-  return results;
 }
 
 function sliceCodePoints(value: string, maxCodePoints: number): string {
@@ -3292,6 +3272,32 @@ export function createChatStore(
         }
       }
       return updated;
+    },
+
+    /** Record when a turn's Git checkpoint was rolled back in place. */
+    async markTurnCheckpointRolledBack(
+      id: string,
+      turnId: string,
+      rolledBackAt: number,
+    ): Promise<Chat | null> {
+      return shared([id], true, async () => {
+        const chat = await readChat(id, "owner");
+        if (!chat) return null;
+        let matched = false;
+        for (const message of chat.messages) {
+          if (message.role === "assistant" && message.turnCheckpoint?.turnId === turnId) {
+            message.turnCheckpoint = {
+              ...message.turnCheckpoint,
+              rolledBackAt,
+            };
+            matched = true;
+          }
+        }
+        if (!matched) return chat;
+        chat.updatedAt = Date.now();
+        await writeChatAndMeta(chat);
+        return chat;
+      });
     },
   };
 }

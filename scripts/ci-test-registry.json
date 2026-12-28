@@ -196,6 +196,8 @@
         "main/services/generation-runtime.test.ts",
         "main/services/git-executable.test.ts",
         "main/services/git-repo-watcher.test.ts",
+        "main/services/checkpoint-restore-safety.test.ts",
+        "main/services/git-turn-checkpoints.test.ts",
         "main/services/github-pull-request.test.ts",
         "main/services/github/github-credentials.test.ts",
         "main/services/github/github-api.test.ts",
@@ -1540,6 +1542,7 @@
         "renderer/lib/media-recorder-stop.test.ts",
         "renderer/lib/model-display.test.ts",
         "renderer/lib/model-picker-data.test.ts",
+        "renderer/lib/observe-resize.test.tsx",
         "renderer/lib/onboarding-state.test.ts",
         "renderer/lib/peer-connections.test.ts",
         "renderer/lib/pi-provider-display.test.ts",
@@ -1861,6 +1864,7 @@
       "description": "Tests that fail, skip, or assert less off macOS. Pull requests run only this lane on macOS.",
       "prerequisites": [
         "worktree-remover-build",
+        "lease-flock-build",
         "worktree-file-io-build",
         "worktree-file-io-test-build",
         "subagent-file-mutator-build",
@@ -1928,9 +1932,9 @@
     },
     {
       "id": "lease-flock-build",
-      "for": ["runtime-subagents"],
+      "for": ["macos", "runtime-subagents"],
       "command": ["npm", "run", "build:lease-flock"],
-      "reason": "Bot profile lock tests need the native flock helper."
+      "reason": "Bot profile lock and workspace file recovery probe tests need the native flock helper."
     },
     {
       "id": "subagent-run-store-build",
