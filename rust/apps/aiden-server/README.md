@@ -71,6 +71,11 @@ These read and write `<agentDir>` in the formats of main's `packages/cli`:
 - `worktree create|remove` uses the registry the desktop app uses (`managed-worktrees.json`) and
   never removes changes that are not committed. `create` first checks that the disk has room, and
   makes its folders open to you only.
+- `auth login <id> oauth` signs in to a provider account: `anthropic`, `github-copilot`, `kimi-coding`,
+  `meta`, `openai` (ChatGPT), `openrouter`, `radius` or `xai`. It prints the address and the code, and
+  asks its questions, on stderr. The account is saved only when the sign-in is complete.
+  A turn refreshes it when it is about to expire. Stopping the turn does not lose the new token, and
+  an account that can't be read is an error, never a reason to use a key from the environment.
 - `mcp preset <id>` and `mcp add` save the server and print `{"saved":"<id>"}`. At startup an old
   `mcp.json` moves into `aiden-mcp.json` only when every server in it is valid and none differs;
   else both files stay, no MCP server is used, and `serve` asks you to reconcile the two files. It
@@ -90,7 +95,8 @@ These read and write `<agentDir>` in the formats of main's `packages/cli`:
   (`SHERPA_ONNX_LIBRARY` names another library). Without it, `status` answers `"ready": false` and
   `transcribe` fails; the reason is written to stderr, also by `serve`.
 - `search <words>` lists the sessions, imported ones too, whose title and first message have every
-  word. `export <session.jsonl> [file]` writes the current branch as `.aiden-chat.json`.
+  word. `export <session.jsonl> [file]` writes the current branch as `.aiden-chat.json`, from a Pi
+  journal or from a chat journal of this server or the desktop app.
   `import <file>` reads such a file, a Pi journal, or a chat journal of the desktop app, at most
   64 MiB, and writes a new Pi journal under `sessions/import-<id>/`. Neither changes its source.
 
@@ -125,6 +131,16 @@ the tool-effect journal and verification evidence it shares with Aiden Agent
 (`pi-runtime-effects-v1.sqlite`, `pi-verification-*`, `workflow-evidence.json`), `rust-runs/` (run
 journals, Pi compaction sessions), and the v0.2 shared files (`logs/`, `tool-output-spills*`,
 `background-jobs/running.json`, `prompt-section-key`, the memory database). Debug builds assert this on exit.
+
+### Chats of the npm server
+
+Both servers keep a chat's session in `daemon-chats/journals/<sha256 of the chat id>.jsonl`, the npm
+server in Pi's format (version 3). The first message here writes it again in the format of this server
+(`src/daemon_turns/npm_session.rs`) and keeps the old file beside it as `.npm-backup`. How to go back is
+in [`docs/electron-cutover.md`](../../../docs/electron-cutover.md#user-backup--rollback-procedure).
+
+While a workspace is being changed or removed, no chat is made in it, moved into or out of it, or forked
+there. A chat with a running reply can't move.
 
 ### Bots
 

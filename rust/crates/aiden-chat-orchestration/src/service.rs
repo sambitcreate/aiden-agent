@@ -1525,6 +1525,7 @@ impl GenerationService {
     ) -> Result<StartReceipt, AgentCommandError> {
         let deps = &self.0.deps;
         let usage_owner = UsageOwner::Chat(params.chat_id.clone());
+        deps.models.assert_available(&params.provider_id, &params.model).map_err(AgentCommandError::Failed)?;
         let Some((model, deployment)) = deps.models.resolve(&params.provider_id, &params.model) else {
             return Err(AgentCommandError::Failed(START_FAILED.to_owned()));
         };

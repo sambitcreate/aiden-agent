@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aiden_core::spawn_lock::SpawnLocked as _;
-use aiden_core::{Clock as _, EnvSnapshot, Platform, RandomIds, SystemClock};
+use aiden_core::{EnvSnapshot, Platform, RandomIds, SystemClock};
 use aiden_json::Value;
 use aiden_profile::{HostProbe, LeaseError, LockOwner, ProfileLease, RealHost, RuntimeProfileInput};
 use aiden_providers::discovery::{DiscoveryProvider, ModelDiscovery};
@@ -39,11 +39,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::daemon_turns::{
     CLI_APP_TOPICS, CLI_COMMAND_HELP, CLI_COMMANDS, CliModelRuntime, DELETED_WORKING_DIRECTORY_MESSAGE,
-    anthropic_oauth_login, openai_chatgpt_oauth_login, provider_offers_oauth_login, read_aiden_settings,
-    resolve_cli_agent_dir, unknown_command_message, write_stdout_quiet_on_epipe,
+    read_aiden_settings, resolve_cli_agent_dir, unknown_command_message, write_stdout_quiet_on_epipe,
 };
 use crate::guard::{ProfileSnapshot, SINGLETON_POLL, disallowed_writes, watch_singleton};
 use crate::host::{Host, HostOptions, log_line};
+use crate::provider_sign_in::{ServerSignIns, SignInTerminal, account_login, offers_account_login};
 use crate::reachability::{
     RemoteCheckDependencies, prepare_tailscale_pairing, remote_check_exit_code, stdout_terminal_columns,
 };
@@ -591,18 +591,16 @@ fn read_prompt_line_from_stdin(prompt: &str) -> Result<String, String> {
     Ok(line.trim().to_owned())
 }
 
-fn device_id_from_settings(agent_dir: &Path) -> Option<String> {
-    let path = agent_dir.join("settings.json");
-    let mut doc = read_json::<serde_json::Value>(&path).ok().flatten().unwrap_or_else(|| serde_json::json!({}));
-    if let Some(existing) = doc.get("deviceId").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()) {
-        return Some(existing.to_owned());
+/// The terminal `aiden auth login` runs in. Everything goes to stderr; stdout has the answer.
+struct StdioTerminal;
+
+impl SignInTerminal for StdioTerminal {
+    fn show(&self, line: &str) {
+        eprintln!("{line}");
     }
-    let created = uuid::Uuid::new_v4().to_string();
-    if let Some(obj) = doc.as_object_mut() {
-        obj.insert("deviceId".to_owned(), serde_json::Value::String(created.clone()));
-        let _ignored = atomic_json(&path, &doc);
+    fn ask(&self, question: &str, hidden: bool) -> Result<String, String> {
+        if hidden { read_secret_line_from_stdin(question) } else { read_prompt_line_from_stdin(question) }
     }
-    Some(created)
 }
 
 async fn run_auth_command(agent_dir: &Path, rest: &[String], env: &EnvSnapshot) -> Result<serde_json::Value, String> {
@@ -651,7 +649,7 @@ async fn run_auth_command(agent_dir: &Path, rest: &[String], env: &EnvSnapshot) 
             }
             match method {
                 "oauth" => {
-                    if !provider_offers_oauth_login(provider) {
+                    if !offers_account_login(provider) {
                         return Err(format!("This provider does not offer oauth login: {provider}"));
                     }
                     if !std::io::stdin().is_terminal() {
@@ -660,42 +658,13 @@ async fn run_auth_command(agent_dir: &Path, rest: &[String], env: &EnvSnapshot) 
                                 .to_owned(),
                         );
                     }
-                    let provider_owned = provider.clone();
-                    let device_id = device_id_from_settings(agent_dir);
-                    let cred = tokio::task::spawn_blocking(move || match provider_owned.as_str() {
-                        "openai-codex" | "openai" => openai_chatgpt_oauth_login(
-                            device_id.as_deref(),
-                            || read_prompt_line_from_stdin("Paste the redirect URL or authorization code"),
-                            |url| {
-                                eprintln!("{url}");
-                                Ok(())
-                            },
-                        ),
-                        "anthropic" => anthropic_oauth_login(
-                            || read_prompt_line_from_stdin("Paste the Anthropic authorization code#state"),
-                            |url| {
-                                eprintln!("{url}");
-                                Ok(())
-                            },
-                        ),
-                        other => {
-                            let access = read_secret_line_from_stdin(&format!("OAuth access token for {other}"))?;
-                            if access.is_empty() {
-                                return Err("OAuth access token must not be empty.".to_owned());
-                            }
-                            let refresh = read_secret_line_from_stdin(&format!(
-                                "OAuth refresh token for {other} (leave empty if none)"
-                            ))?;
-                            let expires = SystemClock::new().now_ms() + 3_600_000;
-                            Ok(aiden_providers::pi_remote_catalog::oauth_credential(&access, &refresh, expires))
-                        }
+                    let sign_ins = ServerSignIns::new(agent_dir, env);
+                    let (provider, runtime) = (provider.clone(), tokio::runtime::Handle::current());
+                    tokio::task::spawn_blocking(move || {
+                        account_login(&provider, sign_ins, store, runtime, Arc::new(StdioTerminal))
                     })
                     .await
-                    .map_err(|e| e.to_string())??;
-                    let cred_json: serde_json::Value =
-                        serde_json::from_str(&aiden_json::to_string(&cred)).map_err(|e| e.to_string())?;
-                    store.modify(provider, move |_| Ok(Some(cred_json))).await?;
-                    Ok(serde_json::json!({ "provider": provider, "signedIn": true }))
+                    .map_err(|e| e.to_string())?
                 }
                 "api_key" => {
                     let key = read_secret_line_from_stdin(&format!("API key for {provider}"))?;
@@ -1112,7 +1081,7 @@ async fn dispatch_v06(agent_dir: &Path, cwd: &Path, argv: &[String], env: &EnvSn
                 }
                 None => PathBuf::from(format!("{}.aiden-chat.json", full.display())),
             };
-            export_session_file(&full, &target)?;
+            export_session_file(agent_dir, &full, &target)?;
             write_pretty_serde(&serde_json::json!(target))?;
             Ok(0)
         }

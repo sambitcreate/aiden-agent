@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_generation_core::contracts::UsageOwner;
 use aiden_pi_ai::{AbortHandle, AssistantMessage, AssistantMessageEvent, Message, Model};
-use aiden_providers::runtime::resolve_model_runtime_with;
 
 use super::{PiRuntime, UsageLimitWaitBridge};
 use crate::app::UiEvent;
@@ -37,7 +36,7 @@ impl PiRuntime {
                 tools,
             );
         };
-        let resolved = resolve_model_runtime_with(&self.dependencies(None), provider_id, model_id, None, None)?;
+        let resolved = self.resolve(None, provider_id, model_id, None)?;
         let model = resolved.model.clone();
         let local = aiden_provider_prefs::helpers::is_local_provider_deployment(
             resolved.provider.deployment.as_deref(),
@@ -75,7 +74,7 @@ impl PiRuntime {
         if aiden_acp::shared::is_acp_harness_provider(provider_id) {
             return request.send(self);
         }
-        let model = resolve_model_runtime_with(&self.dependencies(None), provider_id, model_id, None, None)?.model;
+        let model = self.resolve(None, provider_id, model_id, None)?.model;
         self.stream_for_bot(bot_id, model, move |runtime| request.send(runtime))
     }
 
