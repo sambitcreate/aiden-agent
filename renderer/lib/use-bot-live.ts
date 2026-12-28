@@ -93,7 +93,6 @@ function isCommittedSnapshotEquivalent(
 class BotLiveStore {
   private state: LiveState = EMPTY_STATE;
   private committedState: LiveState = EMPTY_STATE;
-  private readonly listeners = new Set<() => void>();
   private readonly committedListeners = new Set<() => void>();
   private readonly partialListeners = new Set<() => void>();
   private readonly progressListeners = new Set<(at: number) => void>();
@@ -111,8 +110,6 @@ class BotLiveStore {
     this.committedState = this.state;
   }
 
-  getState = (): LiveState => this.state;
-
   getCommittedState = (): LiveState => this.committedState;
 
   getPartial = (): string | null => this.state.snapshot?.partial ?? null;
@@ -120,7 +117,7 @@ class BotLiveStore {
   getLastProgressAt = (): number => this.lastProgressAt;
 
   private subscriberCount(): number {
-    return this.listeners.size + this.committedListeners.size + this.partialListeners.size;
+    return this.committedListeners.size + this.partialListeners.size;
   }
 
   private addSubscription(set: Set<() => void>, listener: () => void): () => void {
@@ -146,9 +143,6 @@ class BotLiveStore {
       });
     };
   }
-
-  subscribe = (listener: () => void): (() => void) =>
-    this.addSubscription(this.listeners, listener);
 
   subscribeCommitted = (listener: () => void): (() => void) =>
     this.addSubscription(this.committedListeners, listener);
@@ -200,7 +194,6 @@ class BotLiveStore {
     if (prevPartial !== nextPartial) {
       for (const listener of [...this.partialListeners]) listener();
     }
-    for (const listener of [...this.listeners]) listener();
   }
 
   /**
@@ -400,35 +393,12 @@ function storeFor(botId: string): BotLiveStore {
 }
 
 const NO_BOT_STORE = {
-  getState: () => EMPTY_STATE,
   getCommittedState: () => EMPTY_STATE,
   getPartial: () => null,
-  subscribe: () => () => undefined,
   subscribeCommitted: () => () => undefined,
   subscribePartial: () => () => undefined,
   reload: () => undefined,
 };
-
-/**
- * A Bot's live conversation. Every caller for the same Bot shares one
- * subscription; see `BotLiveStore`.
- *
- * @deprecated Prefer `useBotLiveCommitted` for container/status reads and
- * `useBotLivePartial` inside leaf streaming rows so partial token deltas do not
- * re-render containers.
- */
-export function useBotLive(botId: string | undefined): BotLiveView {
-  const store = botId ? storeFor(botId) : NO_BOT_STORE;
-  // Each Bot has its own store, so a switch swaps in the new Bot's state in the
-  // same render: the old Bot's conversation is never shown under the new id.
-  const state = React.useSyncExternalStore(store.subscribe, store.getState);
-  const { snapshot, failed, stale } = state;
-  const reload = store.reload;
-  return React.useMemo(
-    () => ({ snapshot, failed, stale, reload }),
-    [snapshot, failed, stale, reload],
-  );
-}
 
 /**
  * Subscribes to committed Bot live snapshot changes, ignoring repeated
