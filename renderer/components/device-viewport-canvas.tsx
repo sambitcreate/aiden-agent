@@ -96,6 +96,7 @@ export function useDeviceViewportHost<TModule, TViewer extends DeviceViewportVie
       const { width, height } = host.getBoundingClientRect();
       viewerRef.current?.resize(width, height, window.devicePixelRatio);
     };
+    // eslint-disable-next-line no-restricted-syntax -- Imperative 3D canvas resize; avoids unnecessary flushSync.
     const observer = new ResizeObserver(resize);
     observer.observe(host);
 

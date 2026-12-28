@@ -3,6 +3,7 @@
 // controls take at the top-right corner.
 
 import * as React from "react";
+import { observeResize } from "./observe-resize";
 import {
   isWindowChrome,
   type WindowChrome,
@@ -132,12 +133,12 @@ export function useTrailingWindowControlsClearance(
       setTouches(rect.top < 1 && rect.right >= document.documentElement.clientWidth - 1);
     };
     measure();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    observer?.observe(element);
-    observer?.observe(document.documentElement);
+    const stopElement = observeResize(element, measure);
+    const stopDocument = observeResize(document.documentElement, measure);
     window.addEventListener("resize", measure);
     return () => {
-      observer?.disconnect();
+      stopElement();
+      stopDocument();
       window.removeEventListener("resize", measure);
     };
   }, [inset, ref]);

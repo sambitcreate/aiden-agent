@@ -18,6 +18,7 @@ import {
 import { AlertDialog, Button, Callout, EmptyState, Text, toast } from "./ui";
 import { ListSearchField } from "./list-search-field";
 import { browserApi, onNotification, workspacesApi } from "../lib/ipc";
+import { observeResize } from "../lib/observe-resize";
 import { errorMessage } from "../lib/ipc-error";
 import { queryKeys, useWorkspaceFileIndex } from "../lib/queries";
 import { cn } from "../lib/ui-utils";
@@ -237,12 +238,10 @@ const FilesTreePane = React.memo(function FilesTreePane({
 
   React.useEffect(() => {
     const container = treeScrollRef.current;
-    if (!container || typeof ResizeObserver !== "function") return;
+    if (!container) return;
     const updateHeight = () => setViewportHeight(container.clientHeight);
     updateHeight();
-    const observer = new ResizeObserver(updateHeight);
-    observer.observe(container);
-    return () => observer.disconnect();
+    return observeResize(container, updateHeight);
   }, [showTree, workspaceId]);
 
   const allEntries = indexData?.entries ?? [];
