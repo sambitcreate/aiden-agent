@@ -69,7 +69,7 @@ fn files_go_to_the_message_box_of_the_bot_on_screen() {
     assert!(h.state().composer.attachments.is_empty(), "not to a message box that is not shown");
 
     // A paused Bot takes no message, and so no files.
-    shown(&mut h, 2, BotSessionState::Paused { since: 1 }, &["First ask"]);
+    shown(&mut h, 2, BotSessionState::Paused { since: 1, by: "phone".to_owned(), interrupted: None }, &["First ask"]);
     assert!(!offered(&h, CommandId::ComposerAttach));
 }
 
@@ -91,10 +91,9 @@ fn stop_reply_stops_the_bot_that_works() {
     run(&mut h, CommandId::ChatStop);
     assert!(h.state().bots_ui.chat_pane.stopping_requested);
 
-    let (_dir, mut h) = remote_bot_composer::opened("idle");
+    let (_dir, h) = remote_bot_composer::opened("idle");
     assert!(!offered(&h, CommandId::ChatStop));
-    drop(h);
-    (_dir, h) = remote_bot_composer::opened("running");
+    let (_dir, mut h) = remote_bot_composer::opened("running");
     run(&mut h, CommandId::ChatStop);
     let effects = &h.state().bots_ui.remote_bot_transport.recorded_effects;
     assert!(effects.iter().any(|effect| matches!(effect, RemoteBotChatEffect::BotStop { .. })), "{effects:?}");
@@ -113,40 +112,40 @@ fn status(h: &Harness<App>) -> String {
     h.by_key(bar::CHAT_FIND_STATUS_KEY).and_then(|node| node.info.text).unwrap_or_default()
 }
 
-/// Whether the match `index` is inside the part of the conversation that shows.
-fn match_shows(h: &Harness<App>, index: usize) -> bool {
+/// Whether the first line of the message `index`, where its match is, is on screen.
+fn first_line_shows(h: &Harness<App>, index: usize) -> bool {
     let transcript = h.by_key("bcp-transcript").expect("the conversation").info.rect;
     let row = h.by_key(&format!("bcp-message-a-{index}")).expect("the message").info.rect;
-    row[1] >= transcript[1] - 1.0 && row[1] + row[3] <= transcript[1] + transcript[3] + 1.0
+    row[1] >= transcript[1] - 1.0 && row[1] + 20.0 <= transcript[1] + transcript[3]
 }
 
 #[test]
 fn find_steps_through_the_words_of_a_bots_chat() {
     let (_dir, mut h) = bot_composer::opened();
-    let long = format!("lemons\n{}", "More words to fill the page.\n".repeat(30));
+    let long = format!("lemons\n{}", "More words to fill the page.\n".repeat(60));
     let seen: Vec<&str> = std::iter::repeat_n(long.as_str(), 3).collect();
     shown(&mut h, 2, BotSessionState::Idle, &seen);
     h.focus(crate::bots::composer_sync::LOCAL_BOX);
     run(&mut h, CommandId::ChatFind);
     assert_eq!(h.focused().as_deref(), Some(bar::CHAT_FIND_INPUT_KEY));
+    // `settle` puts a conversation that follows its end back there, so the frames run by the clock.
     h.type_text("lemons");
-    h.settle();
+    h.advance(100.0);
     assert_eq!(status(&h), "1 of 3");
-    let first = h.by_key("bcp-message-a-0").expect("the first message").info.rect[1];
+    assert!(first_line_shows(&h, 0) && !first_line_shows(&h, 1));
     h.press("Enter");
-    h.settle();
+    h.advance(100.0);
     assert_eq!(status(&h), "2 of 3");
-    let after = h.by_key("bcp-message-a-0").expect("the first message").info.rect[1];
-    assert!(after < first - 100.0, "the next match is brought into view: {first} then {after}");
+    assert!(first_line_shows(&h, 1) && !first_line_shows(&h, 0));
     h.press("shift+Enter");
     h.press("shift+Enter");
-    h.settle();
+    h.advance(100.0);
     assert_eq!(status(&h), "3 of 3");
+    assert!(first_line_shows(&h, 2));
 
     // A shorter conversation leaves fewer matches.
     shown(&mut h, 3, BotSessionState::Idle, &["lemons", "limes"]);
     assert_eq!(status(&h), "1 of 1");
-    assert!(match_shows(&h, 0));
     h.press("Escape");
     h.settle();
     assert!(h.by_key(bar::CHAT_FIND_BAR_KEY).is_none());

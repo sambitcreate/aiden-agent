@@ -275,8 +275,9 @@ impl EditItem {
         }
     }
 
-    /// The press that does it.
-    fn press(self, mac: bool) -> rune::KeyEvent {
+    /// The press that does it, on the system the app runs on.
+    fn press(self) -> rune::KeyEvent {
+        let mac = cfg!(target_os = "macos");
         let command = |letter: char, shift: bool| rune::KeyEvent {
             key: rune::Key::Command(letter),
             mods: rune::Mods { cmd: true, ctrl: !mac, logo: mac, shift, ..rune::Mods::default() },
@@ -372,7 +373,7 @@ pub fn popup_pick(s: &mut App, picked: &str, tx: &mut Tx) -> bool {
         if let Some(field) = s.menu.edits.take() {
             tx.focus(field, true);
         }
-        tx.send_key(edit.press(s.env.platform == aiden_core::Platform::MacOs));
+        tx.send_key(edit.press());
         return true;
     }
     match picked {

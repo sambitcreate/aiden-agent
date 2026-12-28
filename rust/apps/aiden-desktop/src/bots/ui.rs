@@ -1228,7 +1228,7 @@ fn bots_home_index_view(s: &App, look: &aiden_feature_bots::Look) -> El {
     body
 }
 
-fn bot_chat_pane_route_view(s: &App, collapsed_header_inset: Option<f32>) -> El {
+pub(super) fn bot_chat_pane_route_view(s: &App, collapsed_header_inset: Option<f32>) -> El {
     let (p, t, _) = kit(s);
     let hooks = BotChatPaneViewHooks::<App> {
         over_transcript: Some(super::find::over_transcript(s, &p, &t)),

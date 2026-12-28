@@ -3519,6 +3519,7 @@ impl App {
         self.navigation.route_opens += 1;
         let path = self.route().path();
         self.bots_ui.sidebar_bot_list_requested = self.bot_list_requested();
+        crate::bots::find::route_changed(self);
         match crate::bots::ui::parse_bots_route(&path) {
             Some(crate::bots::ui::DesktopBotsRoute::Home) => {
                 self.bots_ui.bots_home_entered_at_ms = Some(self.now());
@@ -4312,7 +4313,6 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     changed |= crate::dictation::poll(s, tx);
     changed |= crate::bots::chat_sync::sync_voice(s);
     changed |= crate::bots::composer_sync::poll(s);
-    changed |= crate::bots::find::poll(s);
     changed |= aiden_feature_composer::settle_history(s);
     changed |= crate::bots::settings_links::poll_connected(s);
     changed |= crate::hosts::voice::poll_model_downloads(s);
