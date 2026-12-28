@@ -296,11 +296,6 @@ export function countSubagentMemoryLines(serialized: string): number {
   return serialized.split("\n").length;
 }
 
-export function serializedSubagentMemoryBytes(texts: readonly string[]): number {
-  const serialized = serializeEntries(texts);
-  return Buffer.byteLength(serialized, "utf8");
-}
-
 function entryProblem(text: string): "empty" | "too_long" | "invalid" | "blocked" | null {
   if (text.length === 0) return "empty";
   if (text.length > SUBAGENT_MEMORY_MAX_ENTRY_CHARS) return "too_long";

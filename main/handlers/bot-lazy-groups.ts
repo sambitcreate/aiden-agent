@@ -98,6 +98,10 @@ export type BotRoutineEndpoints = {
     readonly args: readonly [input: BotRoutineRunNowInput];
     readonly result: unknown;
   };
+  "bots:routines:stop": {
+    readonly args: readonly [input: BotRoutineRunNowInput];
+    readonly result: BotSessionState;
+  };
   "bots:routineProposals:respond": {
     readonly args: readonly [input: BotRoutineProposalRespondInput];
     readonly result: BotRoutineProposalRespondResult;
@@ -675,6 +679,7 @@ export const BOT_ROUTINE_IPC_GROUP = defineIpcGroup<BotRoutineEndpoints, "bot-ro
     "bots:routines:update": "main-window",
     "bots:routines:delete": "main-window",
     "bots:routines:runNow": "main-window",
+    "bots:routines:stop": "main-window",
     "bots:routineProposals:respond": "main-window",
   },
 );
@@ -831,7 +836,6 @@ export const BOT_COMPUTER_CHANNELS = BOT_COMPUTER_IPC_GROUP.channels;
 export const BOT_READ_CHANNELS = BOT_READ_IPC_GROUP.channels;
 export const BOT_CHANNELS = BOT_IPC_GROUP.channels;
 export const BOT_BUBBLE_CHANNELS = BOT_BUBBLE_IPC_GROUP.channels;
-export const BOT_WORKSPACE_CHAT_CHANNELS = BOT_WORKSPACE_CHAT_IPC_GROUP.channels;
 
 export interface BotSurfaceLazyGroupOptions<TEvent = unknown> {
   capabilities: Pick<HostPlatformCapabilities, "bots" | "botComputers">;

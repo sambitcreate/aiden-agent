@@ -53,6 +53,7 @@ function fakeProjection() {
     refreshHandoff: async () => undefined,
     refreshAccessRequest: async () => undefined,
     refreshPlan: async () => undefined,
+    setActiveRoutines: () => undefined,
     notifyStopping: () => undefined,
     notifyResuming: () => undefined,
     cancelStopping: () => undefined,

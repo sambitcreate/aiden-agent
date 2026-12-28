@@ -156,10 +156,6 @@ export function classifyLibraryFile(filename: string): BotLibraryFileKind {
   return "file";
 }
 
-export function isMediaLibraryFile(filename: string): boolean {
-  return classifyLibraryFile(filename) === "media";
-}
-
 /**
  * Determines how the Library tab opens a file without sending binary media or
  * archives through the text-only reader.
