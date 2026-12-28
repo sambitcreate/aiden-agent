@@ -10262,7 +10262,7 @@ export const llmClient = {
             break;
           case "tool_execution_update": {
             const details = event.partialResult?.details as
-              | { kind?: unknown; text?: unknown; replaceTailChars?: unknown }
+              | { kind?: unknown; text?: unknown; replaceTailChars?: unknown; redacted?: unknown }
               | undefined;
             if (event.toolName === "run_command" && details?.kind === "command_output_chunk") {
               timeline.toolRunning(event.toolCallId);
@@ -10275,12 +10275,20 @@ export const llmClient = {
                     details.replaceTailChars > 0
                       ? details.replaceTailChars
                       : undefined;
+                  const preRedacted = details.redacted === true;
+                  const appendOptions =
+                    replaceTailChars !== undefined || preRedacted
+                      ? {
+                          ...(replaceTailChars !== undefined ? { replaceTailChars } : {}),
+                          ...(preRedacted ? { preRedacted: true } : {}),
+                        }
+                      : undefined;
                   commandOutputHub.append(
                     streamId,
                     publicId,
                     details.text,
                     currentOwnerDocumentId(),
-                    replaceTailChars !== undefined ? { replaceTailChars } : undefined,
+                    appendOptions,
                   );
                 }
               }
