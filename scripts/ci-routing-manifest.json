@@ -186,6 +186,8 @@
     "main/shared/strict-json.ts"
   ],
   "remoteStopNodes": [
+    "main/handlers/core-lazy-groups.ts",
+    "main/handlers/define-ipc-group.ts",
     "main/loaded-subsystems.ts",
     "main/platform.ts",
     "main/process-quit-fence.ts",
@@ -293,6 +295,7 @@
     "main/services/devices/mjpeg-still-frame.ts",
     "main/services/diagnostic-health.ts",
     "main/services/diagnostic-journal.ts",
+    "main/services/event-loop-monitor.ts",
     "main/services/first-message-worktree-main.ts",
     "main/services/first-message-worktree.ts",
     "main/services/follow-through/follow-through-main.ts",
@@ -384,6 +387,7 @@
     "main/services/workspace-worktree-application-service.ts",
     "main/shutdown-budgets.ts",
     "main/teardown-registry.ts",
+    "main/trusted-ipc-core.ts",
     "main/windows/auxiliary-windows.ts",
     "packages/cli/src/apps.ts",
     "packages/cli/src/background-subagents.ts",

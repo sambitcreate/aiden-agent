@@ -25,6 +25,7 @@ import { errorMessage } from "../../lib/ipc-error";
 import { useNow } from "../../lib/use-now";
 import { hostQueryKeys } from "../../lib/hosts/host-query-keys";
 import {
+  collectPeerHostFreezeNotices,
   mergePeerHostStatus,
   peerHostPresentation,
   peerLocalNameError,
@@ -84,6 +85,13 @@ function usePeerConnections() {
     enabled: supervised && listening,
     staleTime: Infinity,
   });
+
+  React.useEffect(() => {
+    if (!supervised || !list.data?.length || !statuses.data?.length) return;
+    for (const notice of collectPeerHostFreezeNotices(list.data, statuses.data)) {
+      toast.warning(notice.title, { description: notice.description });
+    }
+  }, [list.data, statuses.data, supervised]);
 
   return { list, statuses: statuses.data ?? [] };
 }
