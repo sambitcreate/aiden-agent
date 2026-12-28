@@ -1,12 +1,7 @@
 /** Existing-live-client host boundary. No transport is installed by this module. */
 import { copyBoundedJson, utf8Size } from "../bounded-json.js";
 import { isDeepStrictEqual } from "node:util";
-import {
-  withBotConnectorCachedInventoryScope,
-  withBotConnectorForegroundLifetime,
-  withBotConnectorInventoryScope,
-  withBotConnectorMetadataRenewal,
-} from "../bot-connector-inventory-scope.js";
+import { withBotConnectorMetadataRenewal } from "../bot-connector-inventory-scope.js";
 import {
   composioServiceToolDescriptor,
   COMPOSIO_SERVICE_TOOL_NAME,
@@ -39,6 +34,7 @@ import {
   buildCalendarSearchRequest,
   verifyCalendarContract,
 } from "./composio-calendar-contract.js";
+import { authorizeConnectorHost, runConnectorHostOperation } from "./connector-host-lifecycle.js";
 import type { BotConnectorSourceAdmission } from "./connector-source-admission.js";
 const fail = (message: string): never => {
   throw new BotConnectorWatchError("unavailable", message);
@@ -81,58 +77,22 @@ export function createComposioCalendarHost(ports: {
     const transport = ports.transport();
     if (!transport)
       return fail("Calendar watches await the verified exact-account Composio read transport.");
-    const deadline = AbortSignal.timeout(15_000),
-      operationSignal = AbortSignal.any([signal, deadline]);
-    let admission: BotConnectorSourceAdmission | undefined,
-      released = false;
-    const release = () => {
-      if (admission && !released) {
-        released = true;
-        admission.release();
-      }
-    };
-    const active = async () => {
-      operationSignal.throwIfAborted();
-      if (await ports.isPaused(botId)) return fail("This Bot is paused.");
-      await foreground?.();
-      operationSignal.throwIfAborted();
-    };
-    const run = async () => {
-      await active();
-      const server = await ports.server(serverId);
-      await active();
-      await ports.preflight(botId, server, operationSignal);
-      await active();
-      const held: BotConnectorSourceAdmission = existing
-        ? "authority" in existing
-          ? {
-              selectedConnection: existing.authority.connections.find(
-                (row) => row.sourceId === serverId,
-              ),
-              signal: existing.signal,
-              revalidateBeforeEffect: () => existing.revalidateBeforeEffect(),
-              release: () => {},
-            }
-          : existing
-        : await ports.admit(botId, serverId);
-      if (existing && "authority" in existing && !held.selectedConnection)
-        return fail("This task has no current allowance for its accepted Calendar connection.");
-      if (!existing) admission = held;
-      const combined = AbortSignal.any([operationSignal, held.signal]);
-      try {
-        const current = async () => {
-          combined.throwIfAborted();
-          await active();
-          await ports.server(serverId);
-          await ports.preflight(botId, server, combined);
-          await held.revalidateBeforeEffect();
-          await active();
-          combined.throwIfAborted();
-        };
-        await current();
-        return await ports.withClient(server, combined, !!foreground, async (raw) => {
+    return runConnectorHostOperation({
+      botId,
+      serverId,
+      signal,
+      foreground,
+      existing,
+      missingAllowanceMessage:
+        "This task has no current allowance for its accepted Calendar connection.",
+      server: ports.server,
+      preflight: ports.preflight,
+      admit: ports.admit,
+      isPaused: ports.isPaused,
+      execute: ({ server, held, combined, current, foreground: isForeground }) =>
+        ports.withClient(server, combined, isForeground, async (raw) => {
           await current();
-          const grant = await ports.connection(held, serverId, raw, !!foreground),
+          const grant = await ports.connection(held, serverId, raw, isForeground),
             service = grant.tools.find((tool) => tool.name === COMPOSIO_SERVICE_TOOL_NAME);
           if (
             !service ||
@@ -172,7 +132,7 @@ export function createComposioCalendarHost(ports: {
             return safe;
           };
           const context: ComposioCalendarTransportContext = {
-            phase: foreground ? "foreground" : "background",
+            phase: isForeground ? "foreground" : "background",
             metadata,
             signal: combined,
             assertCurrent: current,
@@ -185,7 +145,7 @@ export function createComposioCalendarHost(ports: {
               return result;
             },
             currentAccounts: async () => {
-              if (!foreground) return fail("Calendar account discovery is foreground-only.");
+              if (!isForeground) return fail("Calendar account discovery is foreground-only.");
               accounts ??= call("COMPOSIO_SEARCH_TOOLS", buildCalendarSearchRequest(metadata));
               return accounts;
             },
@@ -249,33 +209,8 @@ export function createComposioCalendarHost(ports: {
             },
           };
           return action(port, context, grant, structuredClone(prepared.contract));
-        });
-      } finally {
-        release();
-      }
-    };
-    const scoped = () =>
-      foreground
-        ? withBotConnectorForegroundLifetime(
-            { signal: operationSignal, assertCurrent: active },
-            () => withBotConnectorInventoryScope(serverId, run),
-          )
-        : withBotConnectorCachedInventoryScope(serverId, run);
-    let onAbort!: () => void;
-    const cancelled = new Promise<never>((_resolve, reject) => {
-      onAbort = () => {
-        release();
-        reject(operationSignal.reason);
-      };
-      operationSignal.addEventListener("abort", onAbort, { once: true });
-      if (operationSignal.aborted) onAbort();
+        }),
     });
-    try {
-      return await Promise.race([scoped(), cancelled]);
-    } finally {
-      operationSignal.removeEventListener("abort", onAbort);
-      release();
-    }
   }
   return {
     available: () => ports.transport() !== undefined,
@@ -313,44 +248,21 @@ export function createComposioCalendarHost(ports: {
         },
         assertActive,
       ),
-    authorize: async (
-      botId: string,
-      binding: ComposioCalendarWatchBinding,
-      signal: AbortSignal,
-    ) => {
-      const held = await ports.admit(botId, binding.serverId);
-      let current: (() => void) | undefined;
-      const validate = async () => {
-        await operation(
-          botId,
-          binding.serverId,
-          binding,
-          signal,
-          async () => {},
-          undefined,
-          held,
-          (guard) => {
-            current = guard;
-          },
-        );
-        held.signal.throwIfAborted();
-      };
-      try {
-        await validate();
-        return {
-          ...held,
-          assertCurrent: () => {
-            held.signal.throwIfAborted();
-            held.assertCurrent?.();
-            current?.();
-          },
-          revalidateBeforeEffect: validate,
-        };
-      } catch (error) {
-        held.release();
-        throw error;
-      }
-    },
+    authorize: (botId: string, binding: ComposioCalendarWatchBinding, signal: AbortSignal) =>
+      authorizeConnectorHost({
+        admit: () => ports.admit(botId, binding.serverId),
+        validate: (held, capture) =>
+          operation(
+            botId,
+            binding.serverId,
+            binding,
+            signal,
+            async () => {},
+            undefined,
+            held,
+            capture,
+          ),
+      }),
     withPort: <T>(
       botId: string,
       binding: ComposioCalendarWatchBinding,

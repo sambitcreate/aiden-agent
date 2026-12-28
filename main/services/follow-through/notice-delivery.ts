@@ -130,8 +130,28 @@ export class NoticeDelivery {
   private readonly waitingOnRun = new Map<string, number>();
   /** Per chat, the run that outlasted a notice's day-long wait and still holds the chat. */
   private readonly outlasted = new Map<string, string>();
+  private readonly changeListeners = new Set<(chatId: string) => void>();
 
   constructor(private readonly deps: NoticeDeliveryDeps) {}
+
+  /** Subscribe to pending-state changes (chain settled or run-wait transitioned) for any chat. */
+  onChange(listener: (chatId: string) => void): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
+  private notifyChange(chatId: string): void {
+    if (this.changeListeners.size === 0) return;
+    for (const listener of [...this.changeListeners]) {
+      try {
+        listener(chatId);
+      } catch {
+        // An observer fault must never break notice delivery.
+      }
+    }
+  }
 
   /** Delivers after any earlier notice for the same chat. Never rejects. */
   post(post: AgentNoticePost): Promise<AgentNoticeOutcome> {
@@ -144,7 +164,10 @@ export class NoticeDelivery {
       });
     this.chains.set(post.chatId, next);
     void next.finally(() => {
-      if (this.chains.get(post.chatId) === next) this.chains.delete(post.chatId);
+      if (this.chains.get(post.chatId) === next) {
+        this.chains.delete(post.chatId);
+        this.notifyChange(post.chatId);
+      }
     });
     return next;
   }
@@ -160,7 +183,10 @@ export class NoticeDelivery {
     const settled = next.catch(() => undefined);
     this.chains.set(chatId, settled);
     void settled.finally(() => {
-      if (this.chains.get(chatId) === settled) this.chains.delete(chatId);
+      if (this.chains.get(chatId) === settled) {
+        this.chains.delete(chatId);
+        this.notifyChange(chatId);
+      }
     });
     return next;
   }
@@ -175,13 +201,18 @@ export class NoticeDelivery {
   }
 
   private async waitOnRun<T>(chatId: string, wait: (chatId: string) => Promise<T>): Promise<T> {
-    this.waitingOnRun.set(chatId, (this.waitingOnRun.get(chatId) ?? 0) + 1);
+    const previous = this.waitingOnRun.get(chatId) ?? 0;
+    this.waitingOnRun.set(chatId, previous + 1);
+    if (previous === 0) this.notifyChange(chatId);
     try {
       return await wait(chatId);
     } finally {
       const left = (this.waitingOnRun.get(chatId) ?? 1) - 1;
       if (left > 0) this.waitingOnRun.set(chatId, left);
-      else this.waitingOnRun.delete(chatId);
+      else {
+        this.waitingOnRun.delete(chatId);
+        this.notifyChange(chatId);
+      }
     }
   }
 
