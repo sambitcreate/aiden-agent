@@ -12,9 +12,8 @@ use aiden_server::daemon_turns::daemon_approval_summary;
 use aiden_server::serve_parity::credentials::{CliProviderCredentials, InsightCredentials, clean_up_retired_insights};
 use aiden_server::serve_parity::mcp_and_oauth::start_mcp_extension;
 use aiden_server::serve_parity::providers_and_config::{
-    CliAppControls, CliAuthCoordinator, CliSpeech, MODELS_DEV_URL, NativeSettingsManager,
-    PI_DEFAULT_MODEL_PER_PROVIDER, catalog_command, import_providers, migrate_cli_azure_config, read_aiden_help,
-    worktree_command,
+    CliAppControls, CliAuthCoordinator, MODELS_DEV_URL, NativeSettingsManager, PI_DEFAULT_MODEL_PER_PROVIDER,
+    catalog_command, import_providers, migrate_cli_azure_config, read_aiden_help, worktree_command,
 };
 use aiden_server::serve_parity::sessions_usage_cache::SessionManager;
 use aiden_server::serve_parity::state::{acquire_lease, atomic_json};
@@ -249,21 +248,6 @@ async fn aiden_telegram_refused_as_unknown_command() {
     assert!(stderr.contains("unknown command \"telegram\""), "{stderr}");
 }
 
-/// ts: CLI speech uses an isolated worker and rejects uninstalled models without downloading
-#[tokio::test]
-async fn cli_speech_uses_isolated_worker_and_rejects_uninstalled_models() {
-    let dir = temp_dir();
-    let speech = CliSpeech::new(dir.path());
-    let status = speech.status().await;
-    assert!(status["engine"]["ready"].is_boolean());
-    assert_eq!(status["input"]["maximumSeconds"], 60);
-    assert!(status["models"].as_array().unwrap().iter().all(|m| m["installed"] == Value::Bool(false)));
-    assert!(speech.select("parakeet-v3").await.unwrap_err().contains("Download"));
-    assert!(speech.transcribe("parakeet-v3", "AAA=").await.unwrap_err().contains("not installed"));
-    assert!(speech.local_model_download_states().is_empty());
-    speech.stop().await;
-}
-
 /// ts: built CLI creates and safely removes its own managed worktree
 #[test]
 fn built_cli_creates_and_safely_removes_its_own_managed_worktree() {
@@ -416,6 +400,121 @@ async fn app_controls_persist_verified_values_once_and_leave_desktop_only_unchan
     );
     assert_eq!(fs::read_to_string(dir.path().join("aiden.json")).unwrap(), before);
     assert!(!dir.path().join("settings.json").exists());
+}
+
+fn read_json(file: &std::path::Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap()
+}
+
+fn cli_row(snapshot: &Value, id: &str) -> Value {
+    snapshot["rows"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap().clone()
+}
+
+fn cli_change(row: &Value, value: bool, operation: &str) -> Value {
+    json!({ "control": row["id"], "value": value, "expectedRevision": row["revision"], "operationId": operation })
+}
+
+/// rust-only: `aiden app` reads what it wrote (`app-controls.ts:42-93` at main): a search setting
+/// written by main keeps its providers, an old revision and a reused operation id change nothing
+#[tokio::test]
+async fn app_controls_read_back_web_search_and_refuse_old_revisions_and_reused_operations() {
+    let dir = temp_dir();
+    let (file, ledger) = (dir.path().join("web-search.json"), dir.path().join("app-control-operations.json"));
+    let saved = json!({
+        "version": 2,
+        "enabled": true,
+        "selection": { "mode": "fixed", "providerId": "searxng", "credentialMode": "endpoint" },
+        "providerConfig": { "searxng": { "endpoint": "http://127.0.0.1:8888/" } },
+    });
+    fs::write(&file, saved.to_string()).unwrap();
+    let controls = CliAppControls::new(dir.path());
+    let shown = controls.snapshot("web-search").await.unwrap();
+    assert_eq!(
+        (&shown["title"], &shown["target"], &shown["policy"]),
+        (&json!("Web Search"), &json!("This server"), &json!("safe"))
+    );
+    let before = cli_row(&shown, "webSearch.enabled");
+    assert_eq!(before["value"], true);
+    assert!(before["label"].is_string() && before["scope"].is_string(), "{before}");
+
+    let off = cli_change(&before, false, "search-off");
+    let receipt = controls.apply(&off).await.unwrap();
+    assert_eq!((&receipt["status"], &receipt["effective"]), (&json!("applied"), &json!("next_session")));
+    let after = cli_row(&controls.snapshot("web-search").await.unwrap(), "webSearch.enabled");
+    assert_eq!(after["value"], false);
+    assert_ne!(after["revision"], before["revision"]);
+    assert_eq!(read_json(&file)["selection"]["providerId"], "searxng");
+    assert_eq!(read_json(&file)["enabled"], false);
+
+    let stale = controls.apply(&cli_change(&before, false, "search-again")).await.unwrap_err();
+    assert!(stale.contains("Settings changed."), "{stale}");
+    let reused = controls.apply(&cli_change(&after, true, "search-off")).await.unwrap_err();
+    assert!(reused.contains("already used"), "{reused}");
+    assert_eq!(read_json(&file)["enabled"], false);
+
+    // The form main's CLI keeps: `StoredAppOperation`.
+    let kept = read_json(&ledger);
+    assert_eq!(kept.as_array().unwrap().len(), 1);
+    assert_eq!(kept[0]["key"], "cli:host:search-off");
+    assert_eq!((&kept[0]["operation"], &kept[0]["receipt"]), (&off, &receipt));
+    assert!(kept[0]["createdAt"].is_u64(), "{kept}");
+}
+
+/// rust-only: the changes main's CLI wrote down are not run again, the receipts of this program's first
+/// version are dropped, and a file neither can read stays as it is
+#[tokio::test]
+async fn app_controls_go_on_with_the_changes_another_version_wrote_down() {
+    let dir = temp_dir();
+    let ledger = dir.path().join("app-control-operations.json");
+    let controls = CliAppControls::new(dir.path());
+    let row = cli_row(&controls.snapshot("memory").await.unwrap(), "memory.enabled");
+    let off = cli_change(&row, false, "from-main");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let receipt = json!({
+        "status": "applied", "operationId": "from-main", "control": "memory.enabled", "value": false,
+        "scope": "This server", "effective": "next_session",
+    });
+    let written = json!([{ "key": "cli:host:from-main", "operation": off, "receipt": receipt, "createdAt": now }]);
+    fs::write(&ledger, written.to_string()).unwrap();
+    assert_eq!(controls.apply(&off).await.unwrap(), receipt);
+    assert!(!dir.path().join("aiden.json").exists(), "it ran before");
+
+    let old = json!([{ "operationId": "first", "result": { "status": "applied", "control": "memory.enabled" } }]);
+    fs::write(&ledger, old.to_string()).unwrap();
+    assert_eq!(controls.apply(&cli_change(&row, false, "second")).await.unwrap()["status"], "applied");
+    assert_eq!(read_json(&dir.path().join("aiden.json"))["memoryEnabled"], false);
+    assert_eq!(read_json(&ledger).as_array().unwrap().len(), 1);
+
+    let row = cli_row(&controls.snapshot("memory").await.unwrap(), "memory.enabled");
+    fs::write(&ledger, "[{}]").unwrap();
+    controls.apply(&cli_change(&row, true, "third")).await.unwrap_err();
+    assert_eq!(fs::read_to_string(&ledger).unwrap(), "[{}]");
+    assert_eq!(read_json(&dir.path().join("aiden.json"))["memoryEnabled"], false);
+}
+
+/// rust-only: the policy in `aiden.json` holds for `aiden app` too, and a search file with `enabled`
+/// alone, which this program once wrote, is made whole
+#[tokio::test]
+async fn app_controls_follow_the_policy_and_mend_a_search_file_with_enabled_alone() {
+    let dir = temp_dir();
+    let (settings, search) = (dir.path().join("aiden.json"), dir.path().join("web-search.json"));
+    fs::write(&settings, json!({ "appControlPolicy": "disabled" }).to_string()).unwrap();
+    fs::write(&search, json!({ "enabled": false }).to_string()).unwrap();
+    let controls = CliAppControls::new(dir.path());
+    let row = cli_row(&controls.snapshot("web-search").await.unwrap(), "webSearch.enabled");
+    assert_eq!(row["value"], false);
+    assert!(row["disabledReason"].is_string());
+    let refused = controls.apply(&cli_change(&row, true, "on")).await.unwrap_err();
+    assert!(refused.contains("not authorized"), "{refused}");
+
+    fs::write(&settings, json!({ "appControlPolicy": "ask" }).to_string()).unwrap();
+    let row = cli_row(&controls.snapshot("web-search").await.unwrap(), "webSearch.enabled");
+    assert_eq!(controls.apply(&cli_change(&row, true, "on")).await.unwrap()["status"], "applied");
+    let mended = read_json(&search);
+    assert_eq!((&mended["version"], &mended["enabled"]), (&json!(2), &json!(true)));
+    assert_eq!(mended["selection"]["mode"], "automatic");
+    let skills = cli_row(&controls.snapshot("skills").await.unwrap(), "skills.enabled");
+    assert!(skills["disabledReason"].as_str().unwrap().contains("desktop app"), "{skills}");
 }
 
 /// ts: native settings keep install telemetry off and persist one installation identity on demand

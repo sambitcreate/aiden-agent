@@ -7,6 +7,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly")]
 
 mod accessibility;
+#[path = "account/sign_in.rs"]
+mod account_sign_in;
 mod acp_chat;
 mod agent_flows;
 mod agent_slider_settings;
@@ -45,6 +47,7 @@ mod chat_shell_interactions;
 mod chat_titles;
 mod chat_top_bar;
 mod chat_top_bar_presence;
+#[path = "account/codex_sign_in.rs"]
 mod codex_sign_in;
 #[path = "command/output_live.rs"]
 mod command_output_live;
@@ -95,6 +98,7 @@ mod interrupted_reply_resume;
 mod keep_going_goals;
 mod keep_going_goals_computer_use;
 mod keyboard_shortcuts_dialog;
+mod launch_env;
 mod linux_window_controls;
 mod lmstudio_chat_attachments;
 mod managed_worktree_delete_restore;

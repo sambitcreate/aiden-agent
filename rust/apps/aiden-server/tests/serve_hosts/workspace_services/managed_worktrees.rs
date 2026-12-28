@@ -234,3 +234,34 @@ async fn a_removal_that_moved_nothing_leaves_the_worktrees_task_on() {
     assert!(!folder.exists());
     serving.host.stop().await;
 }
+
+/// Files Git ignores (`node_modules`) that Aiden did not put there are kept. The refusal is plain, so
+/// the phone does not repeat an already answered request for ever, and works again without them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worktree_with_ignored_files_is_kept_until_they_are_gone() {
+    let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
+    let project = Project::new();
+    let serving = project.start().await;
+    let phone = serving.pair("Phone", None).await;
+    let (status, made) = create(&serving, &phone, "make-worktree-000001", "try-it").await;
+    assert_eq!(status, 202, "{}", aiden_json::to_string(&made));
+    let id = text(&made, &["result", "workspaceId"]).to_owned();
+    let folder = folder_of(&project, &id).unwrap();
+    std::fs::write(folder.join(".gitignore"), "node_modules/\n").unwrap();
+    git(&folder, &["add", ".gitignore"]);
+    git(&folder, &["commit", "-m", "Ignore packages"]);
+    std::fs::create_dir(folder.join("node_modules")).unwrap();
+    std::fs::write(folder.join("node_modules/kept.js"), "kept\n").unwrap();
+
+    let revision = text(&serving.listed(&phone, &id).await.unwrap(), &["revision"]).to_owned();
+    let answer = remove(&serving, &phone, &id, "drop-worktree-000001", &revision).await;
+    refused(answer, 409, "operation_stale");
+    assert_eq!(std::fs::read_to_string(folder.join("node_modules/kept.js")).unwrap(), "kept\n");
+    assert_eq!(folder_of(&project, &id), Some(folder.clone()));
+
+    std::fs::remove_dir_all(folder.join("node_modules")).unwrap();
+    let (status, removed) = remove(&serving, &phone, &id, "drop-worktree-000002", &revision).await;
+    assert_eq!(status, 202, "{}", aiden_json::to_string(&removed));
+    assert!(!folder.exists());
+    serving.host.stop().await;
+}

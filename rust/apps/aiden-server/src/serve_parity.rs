@@ -96,7 +96,7 @@ fn aj_to_sj(v: &aiden_json::Value) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
 }
 
-fn sj_to_aj(v: &Value) -> aiden_json::Value {
+pub(crate) fn sj_to_aj(v: &Value) -> aiden_json::Value {
     aiden_json::parse(&v.to_string()).unwrap_or(aiden_json::Value::Null)
 }
 
@@ -1165,14 +1165,16 @@ pub mod credentials {
 /// Catalog/models.dev, provider import, Azure migration, app controls, native settings,
 /// auth coordinator, Speech, worktrees, and Pi default models.
 pub mod providers_and_config {
-    use super::state::{JsonStore, acquire_lease, atomic_json, http_request, read_json_value};
+    use super::state::{atomic_json, http_request, read_json_value};
     use super::*;
 
+    mod app_controls;
     mod models_config;
     mod provider_import;
     pub(crate) mod worktrees;
 
     pub use aiden_pi_ai::catalog::{PI_DEFAULT_MODEL_PER_PROVIDER, pi_default_model_for};
+    pub use app_controls::CliAppControls;
     pub use provider_import::import_providers;
     pub use worktrees::worktree_command;
 
@@ -1383,141 +1385,6 @@ pub mod providers_and_config {
         }
     }
 
-    /// CLI app controls delegating revision hashing and value projection directly to
-    /// `aiden_settings_service::app_controls`.
-    #[derive(Clone)]
-    pub struct CliAppControls {
-        agent_dir: PathBuf,
-        settings_store: JsonStore,
-        ledger_store: JsonStore,
-    }
-
-    impl CliAppControls {
-        /// Creates CLI app controls rooted at `agent_dir`.
-        pub fn new(agent_dir: &Path) -> Self {
-            Self {
-                agent_dir: agent_dir.to_path_buf(),
-                settings_store: JsonStore::new(agent_dir.join("aiden.json"), json!({})),
-                ledger_store: JsonStore::new(agent_dir.join("app-control-operations.json"), json!([])),
-            }
-        }
-
-        async fn settings_object(&self) -> Result<aiden_json::Object, String> {
-            let v = self.settings_store.load().await?;
-            Ok(sj_to_aj(&v).as_object().cloned().unwrap_or_default())
-        }
-
-        /// Returns a snapshot of controls for `topic` using `aiden_settings_service::app_controls`.
-        ///
-        /// # Errors
-        /// Returns an error if the topic is unsupported or settings cannot be read.
-        pub async fn snapshot(&self, topic: &str) -> Result<Value, String> {
-            let ids: &[&str] = match topic {
-                "memory" => &["memory.enabled"],
-                "web-search" => &["webSearch.enabled"],
-                "skills" => &["skills.enabled"],
-                _ => return Err(format!("Unsupported CLI app topic: {topic}")),
-            };
-            let settings = self.settings_object().await?;
-            let rows: Vec<Value> = ids
-                .iter()
-                .map(|id| {
-                    let val = aj_to_sj(&aiden_settings_service::app_controls::app_control_value(&settings, None, id));
-                    let rev = aiden_settings_service::app_controls::app_control_revision(&settings, None, id);
-                    let mut row = json!({ "id": id, "value": val, "revision": rev });
-                    if *id != "memory.enabled" && *id != "webSearch.enabled" {
-                        row["disabledReason"] = json!(
-                            "The Aiden server does not apply this setting. Change it in the Aiden Agent desktop app."
-                        );
-                    }
-                    row
-                })
-                .collect();
-            Ok(json!({ "topic": topic, "rows": rows }))
-        }
-
-        /// Applies a verified app control operation idempotently under `app-controls-owner` lease.
-        ///
-        /// # Errors
-        /// Returns an error if the control is desktop-only, the revision is stale, or persistence fails.
-        pub async fn apply(&self, input: &Value) -> Result<Value, String> {
-            let control =
-                input.get("control").and_then(Value::as_str).ok_or_else(|| "Missing control id.".to_owned())?;
-            if control != "memory.enabled" && control != "webSearch.enabled" {
-                return Err("This control can only be changed in Aiden Agent.".to_owned());
-            }
-            let expected_rev = input
-                .get("expectedRevision")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "Missing expectedRevision.".to_owned())?;
-            let op_id =
-                input.get("operationId").and_then(Value::as_str).ok_or_else(|| "Missing operationId.".to_owned())?;
-            let next_val = input
-                .get("value")
-                .and_then(Value::as_bool)
-                .ok_or_else(|| "Control value must be a boolean.".to_owned())?;
-
-            let lease = acquire_lease(&self.agent_dir.join("app-controls-owner"), None)?;
-            let res = (async {
-                let ledger = self.ledger_store.load().await?;
-                if let Some(existing) = ledger
-                    .as_array()
-                    .and_then(|arr| arr.iter().find(|item| item.get("operationId").and_then(Value::as_str) == Some(op_id)))
-                {
-                    return Ok(existing.get("result").cloned().unwrap_or_else(|| existing.clone()));
-                }
-                let settings = self.settings_object().await?;
-                let current_rev = aiden_settings_service::app_controls::app_control_revision(&settings, None, control);
-                if current_rev != expected_rev {
-                    return Err("Settings changed. Refresh this control.".to_owned());
-                }
-                if control == "memory.enabled" {
-                    let _ignored = self
-                        .settings_store
-                        .update(|draft| {
-                            if let Some(obj) = draft.as_object_mut() {
-                                obj.insert("memoryEnabled".to_owned(), Value::Bool(next_val));
-                            }
-                            Ok(())
-                        })
-                        .await?;
-                } else {
-                    let web_store = JsonStore::new(self.agent_dir.join("web-search.json"), json!({}));
-                    let _ignored = web_store
-                        .update(|draft| {
-                            if let Some(obj) = draft.as_object_mut() {
-                                obj.insert("enabled".to_owned(), Value::Bool(next_val));
-                            }
-                            Ok(())
-                        })
-                        .await?;
-                }
-                let result = json!({
-                    "status": "applied",
-                    "control": control,
-                    "value": next_val,
-                    "effective": "next_session",
-                    "warning": "Saved. New sessions use the change. Disabling is also checked by existing tools before further work.",
-                });
-                let result_c = result.clone();
-                let op_id_owned = op_id.to_owned();
-                let _ignored = self
-                    .ledger_store
-                    .update(move |draft| {
-                        if let Some(arr) = draft.as_array_mut() {
-                            arr.push(json!({ "operationId": op_id_owned, "result": result_c }));
-                        }
-                        Ok(())
-                    })
-                    .await?;
-                Ok(result)
-            })
-            .await;
-            drop(lease);
-            res
-        }
-    }
-
     /// Native settings manager (`SettingsManager`) keeping install telemetry off and persisting
     /// one UUIDv4 `deviceId` on demand.
     pub struct NativeSettingsManager {
@@ -1623,137 +1490,6 @@ pub mod providers_and_config {
             Ok(json!({ "flowId": flow_id, "cancelled": false }))
         }
     }
-
-    /// CLI speech runtime adapter reporting uninstalled models without initiating downloads.
-    pub struct CliSpeech {
-        agent_dir: PathBuf,
-    }
-
-    const KNOWN_SPEECH_MODELS: &[&str] = &["parakeet-v3", "whisper-large-v3-turbo"];
-
-    impl CliSpeech {
-        /// Creates a CLI speech adapter rooted at `agent_dir`.
-        pub fn new(agent_dir: &Path) -> Self {
-            // Pre-1.0: remove legacy unverified parakeet-models directory (matching TS speech.ts:24).
-            drop(fs::remove_dir_all(agent_dir.join("parakeet-models")));
-            Self { agent_dir: agent_dir.to_path_buf() }
-        }
-
-        fn is_known_model(model_id: &str) -> bool {
-            KNOWN_SPEECH_MODELS.contains(&model_id)
-        }
-
-        fn installed_model_path(&self, model_id: &str) -> PathBuf {
-            let voice_path = self.agent_dir.join("voice-models").join(model_id);
-            if voice_path.exists() { voice_path } else { self.agent_dir.join("speech-models").join(model_id) }
-        }
-
-        /// Returns speech engine status and known models (never downloads).
-        pub async fn status(&self) -> Value {
-            let selected = read_json_value(&self.agent_dir.join("speech.json"), json!({}))
-                .ok()
-                .and_then(|v| v.get("voiceModel").and_then(Value::as_str).map(str::to_owned));
-            let models: Vec<Value> = KNOWN_SPEECH_MODELS
-                .iter()
-                .map(|id| {
-                    json!({
-                        "id": id,
-                        "installed": self.installed_model_path(id).exists(),
-                    })
-                })
-                .collect();
-            json!({
-                "engine": { "ready": false },
-                "input": { "maximumSeconds": 60 },
-                "selectedModelId": selected,
-                "models": models,
-            })
-        }
-
-        /// Downloads a verified speech model on explicit user request (`speech download <id>`).
-        ///
-        /// # Errors
-        /// Returns an error if `model_id` is unknown or offline/uninstalled download is unavailable.
-        pub async fn download(&self, model_id: &str) -> Result<Value, String> {
-            if !Self::is_known_model(model_id) {
-                return Err(format!("That speech model is unavailable: {model_id}."));
-            }
-            if self.installed_model_path(model_id).exists() {
-                return Ok(self.status().await);
-            }
-            Err(format!(
-                "Speech model download for {model_id} is unavailable in headless native mode without a preinstalled model archive."
-            ))
-        }
-
-        /// Deletes an installed speech model (`speech delete <id>`).
-        ///
-        /// # Errors
-        /// Returns an error if `model_id` is unknown or deletion fails.
-        pub async fn delete(&self, model_id: &str) -> Result<Value, String> {
-            if !Self::is_known_model(model_id) {
-                return Err(format!("That speech model is unavailable: {model_id}."));
-            }
-            for dir in ["voice-models", "speech-models"] {
-                let path = self.agent_dir.join(dir).join(model_id);
-                if path.exists() {
-                    if path.is_dir() {
-                        fs::remove_dir_all(&path).map_err(|e| e.to_string())?;
-                    } else {
-                        fs::remove_file(&path).map_err(|e| e.to_string())?;
-                    }
-                }
-            }
-            let speech_file = self.agent_dir.join("speech.json");
-            if let Ok(mut settings) = read_json_value(&speech_file, json!({}))
-                && settings.get("voiceModel").and_then(Value::as_str) == Some(model_id)
-                && let Some(obj) = settings.as_object_mut()
-            {
-                obj.remove("voiceModel");
-                drop(atomic_json(&speech_file, &settings));
-            }
-            Ok(self.status().await)
-        }
-
-        /// Selects `model_id` only if already installed; never triggers a network download.
-        ///
-        /// # Errors
-        /// Returns an error instructing the user to download the model if not installed.
-        pub async fn select(&self, model_id: &str) -> Result<Value, String> {
-            if !Self::is_known_model(model_id) {
-                return Err(format!("That speech model is unavailable: {model_id}."));
-            }
-            if !self.installed_model_path(model_id).exists() {
-                return Err(format!("Model {model_id} is not installed. Download it first before selecting."));
-            }
-            let speech_file = self.agent_dir.join("speech.json");
-            let mut settings = read_json_value(&speech_file, json!({})).unwrap_or_else(|_| json!({}));
-            if let Some(obj) = settings.as_object_mut() {
-                obj.insert("voiceModel".to_owned(), json!(model_id));
-            }
-            atomic_json(&speech_file, &settings)?;
-            Ok(json!({ "selected": model_id }))
-        }
-
-        /// Transcribes audio only if `model_id` is already installed.
-        ///
-        /// # Errors
-        /// Returns an error if the model is not installed.
-        pub async fn transcribe(&self, model_id: &str, _pcm_base64: &str) -> Result<Value, String> {
-            if !self.installed_model_path(model_id).exists() {
-                return Err(format!("Speech model {model_id} is not installed."));
-            }
-            Ok(json!({ "text": "" }))
-        }
-
-        /// Returns active model downloads (always empty when no explicit download was started).
-        pub fn local_model_download_states(&self) -> Vec<Value> {
-            Vec::new()
-        }
-
-        /// Stops the isolated speech worker cleanly.
-        pub async fn stop(&self) {}
-    }
 }
 
 // =================================================================================================
@@ -1768,6 +1504,7 @@ pub mod sessions_usage_cache {
     mod journal;
     mod transfer;
     pub use journal::SessionManager;
+    pub(crate) use journal::{ContextMessage, text as entry_text};
     pub use transfer::{
         export_session, export_session_file, import_session, live_messages, message_text, search_sessions,
     };

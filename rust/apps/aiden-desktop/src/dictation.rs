@@ -15,12 +15,15 @@
 
 pub(crate) mod hold_portal;
 mod pill_window;
+mod speech_worker;
 
 pub use pill_window::{PillWindow, pill_window_spec};
+pub(crate) use speech_worker::delete_local_speech_model;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use aiden_analytics::diagnostic_journal::Journal;
 use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_voice::local_speech::catalog::SpeechModelFamily;
 use aiden_voice::local_speech::downloads::{SpeechModelManager, SpeechModelManagerOptions};
@@ -50,7 +53,7 @@ use aiden_voice::cleanup::{
 };
 use aiden_voice::coordinator::{
     CoordinatorTimerKind, DictationCoordinator, DictationCoordinatorDeps, DictationProgress, DictationStage,
-    DictationStatePayload, HistoryWriteResult, TimerId,
+    DictationStatePayload, HistoryWriteResult, TimerId, VoiceUsedEvent,
 };
 use aiden_voice::dictionary::{apply_dictation_dictionary, parse_dictation_dictionary};
 use aiden_voice::history::{DictationHistoryAudioPolicy, DictationHistoryPolicy, resolve_dictation_history_policy};
@@ -151,11 +154,11 @@ struct Transcribed {
 enum Route {
     OpenAi {
         base_url: String,
-        key: Option<String>,
+        key: Option<crate::providers::account_auth::RequestKey>,
     },
     Gemini {
         endpoint: String,
-        key: Option<String>,
+        key: Option<crate::providers::account_auth::RequestKey>,
     },
     /// On-device: the speech worker decodes the audio with `request`'s model.
     Local {
@@ -428,8 +431,7 @@ impl LocalVoice {
         manager.is_some_and(|m| m.cancel_download(model_id))
     }
 
-    /// The latest progress of every running download, as the model manager shows it
-    /// (`emit`'s percentage: download 0–90, verify 90, extract 90–100).
+    /// The latest progress of every running download, as the model manager shows it.
     pub fn download_progress(
         &self,
     ) -> std::collections::BTreeMap<String, aiden_feature_voice::local_voice::ModelDownloadProgressView> {
@@ -441,13 +443,12 @@ impl LocalVoice {
             .iter()
             .map(|(id, d)| {
                 let view = d.progress.as_ref().map_or_else(ModelDownloadProgressView::default, |p| {
-                    let ratio = p.downloaded as f64 / p.total.max(1) as f64;
-                    let (phase, percentage) = match p.phase {
-                        DownloadPhase::Download => (ModelDownloadPhase::Download, (ratio * 90.0).round().min(90.0)),
-                        DownloadPhase::Verify => (ModelDownloadPhase::Verify, 90.0),
-                        DownloadPhase::Extract => (ModelDownloadPhase::Extract, 90.0 + (ratio * 10.0).round()),
+                    let phase = match p.phase {
+                        DownloadPhase::Download => ModelDownloadPhase::Download,
+                        DownloadPhase::Verify => ModelDownloadPhase::Verify,
+                        DownloadPhase::Extract => ModelDownloadPhase::Extract,
                     };
-                    ModelDownloadProgressView { percentage: percentage.clamp(0.0, 100.0) as u8, phase }
+                    ModelDownloadProgressView { percentage: p.percentage, phase }
                 });
                 (id.clone(), view)
             })
@@ -457,49 +458,6 @@ impl LocalVoice {
     /// Whether any download is running.
     pub fn downloading(&self) -> bool {
         !self.downloads.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
-    }
-
-    /// `releaseRecognizer(modelId)`: retire the worker when it holds `model_id` (a delete or a
-    /// switch away), off the UI thread.
-    /// `deleteLocalSpeechModel` off the UI thread: the worker holding the model is released (and
-    /// has exited) before its files go. The result waits for [`Self::take_finished_deletes`].
-    pub fn start_delete(&self, model_id: &str) -> bool {
-        let mut jobs = self.deletes.lock().unwrap_or_else(PoisonError::into_inner);
-        if !jobs.running.insert(model_id.to_owned()) {
-            return false;
-        }
-        drop(jobs);
-        let (host, manager, jobs, id) =
-            (Arc::clone(&self.host), self.models(), Arc::clone(&self.deletes), model_id.to_owned());
-        let idle = Arc::clone(&self.idle);
-        std::thread::spawn(move || {
-            if host.held_model_id().as_deref() == Some(id.as_str()) {
-                host.release();
-                idle.lock().unwrap_or_else(PoisonError::into_inner).unloader.forget();
-            }
-            let result = manager.delete_model(&id).map_err(|e| e.to_string());
-            let mut jobs = jobs.lock().unwrap_or_else(PoisonError::into_inner);
-            jobs.running.remove(&id);
-            jobs.finished.push((id, result));
-        });
-        true
-    }
-
-    /// Model ids deleting now.
-    pub fn deleting(&self) -> Vec<String> {
-        self.deletes.lock().unwrap_or_else(PoisonError::into_inner).running.iter().cloned().collect()
-    }
-
-    /// Deletes that finished since the last call, with their results.
-    pub fn take_finished_deletes(&self) -> Vec<(String, Result<(), String>)> {
-        std::mem::take(&mut self.deletes.lock().unwrap_or_else(PoisonError::into_inner).finished)
-    }
-
-    pub fn release_if_held(&self, model_id: &str) {
-        if self.host.held_model_id().as_deref() == Some(model_id) {
-            let host = Arc::clone(&self.host);
-            std::thread::spawn(move || host.release());
-        }
     }
 
     /// `reconfigureIdleUnload`: the idle setting changed; re-arm from now when nothing is in
@@ -525,9 +483,14 @@ impl LocalVoice {
             return Some(Duration::from_millis(at - now_ms));
         }
         state.deadline = None;
-        if state.unloader.fire_timer() && self.host.held_model_id().is_some() {
+        if state.unloader.fire_timer() {
+            // Asking the host anything can wait for the request in progress.
             let host = Arc::clone(&self.host);
-            std::thread::spawn(move || host.release());
+            std::thread::spawn(move || {
+                if host.held_model_id().is_some() {
+                    host.release();
+                }
+            });
         }
         None
     }
@@ -926,6 +889,9 @@ impl DictationCoordinatorDeps for DesktopDictationDeps {
     }
     fn clear_timer(&mut self, id: TimerId) {
         self.timers.retain(|(t, _)| *t != id);
+    }
+    fn on_analytics(&mut self, event: VoiceUsedEvent) {
+        aiden_analytics::feature_reports::report_voice_used(event.mode, event.engine);
     }
     fn log_error(&mut self, message: &str, error: &str) {
         self.logs.push(format!("{message} {error}"));
@@ -1901,6 +1867,7 @@ pub struct DictationRuntime {
     pub playback: Option<HistoryPlayback>,
     /// The on-device engines.
     pub local: LocalVoice,
+    journal: Arc<Journal>,
     /// Wakes the app when the desktop reports a press (idle in the background it polls nothing).
     ui: crate::app::UiSender,
     /// Monotonic revision fencing asynchronous Linux portal binds against newer Settings edits.
@@ -1956,7 +1923,10 @@ impl DictationRuntime {
         clock: Arc<dyn Clock>,
         platform: aiden_core::Platform,
         ui: crate::app::UiSender,
+        journal: Arc<Journal>,
     ) -> Self {
+        let local = LocalVoice::for_app(user_data);
+        local.log_to(&journal);
         let (jobs_tx, jobs_rx) = channel();
         let (hold_tx, hold_rx) = channel();
         let (history_retry_tx, history_retry_rx) = channel();
@@ -2009,7 +1979,8 @@ impl DictationRuntime {
             pill: Arc::new(PillBridge::default()),
             gemini_key_setup: None,
             playback: None,
-            local: LocalVoice::for_app(user_data),
+            local,
+            journal,
             ui,
             hold_bind_rev: 0,
             hold_bind_latest_hold: false,
@@ -2051,6 +2022,7 @@ impl DictationRuntime {
 
     /// Replaces the on-device engines (tests start the real app binary as the worker).
     pub fn set_local_voice(&mut self, local: LocalVoice) {
+        local.log_to(&self.journal);
         self.local = local;
     }
 
@@ -2122,13 +2094,10 @@ fn settings_object(s: &App) -> Object {
     s.services.settings.get_raw().unwrap_or_default()
 }
 
-fn has_key(s: &App, provider_id: &str) -> bool {
-    s.services
-        .provider_services
-        .providers
-        .get(provider_id)
-        .and_then(|p| s.services.provider_services.stored_key(&p))
-        .is_some_and(|k| !k.trim().is_empty())
+fn has_key(s: &App, provider_id: &str) -> Result<bool, String> {
+    let services = &s.services.provider_services;
+    let Some(provider) = services.providers.get(provider_id) else { return Ok(false) };
+    Ok(services.request_key(&provider)?.is_some())
 }
 
 /// `resolveVoiceProviderNow`: local-first resolution over the saved settings, the installed
@@ -2168,39 +2137,30 @@ pub fn resolve_voice_now(s: &App, settings: &Object) -> VoiceProviderResolution 
                 .is_some_and(|spec| self.app.dictation.local.engine_status(spec.family).ready))
         }
         fn has_openai_key(&self) -> Result<bool, String> {
-            Ok(has_key(self.app, "openai"))
+            has_key(self.app, "openai")
         }
         fn has_google_key(&self) -> Result<bool, String> {
-            Ok(has_key(self.app, aiden_shared::google_provider::GOOGLE_PROVIDER_ID))
+            has_key(self.app, aiden_shared::google_provider::GOOGLE_PROVIDER_ID)
         }
     }
     aiden_tts::resolve_voice_provider_with_deps(&DesktopVoiceResolverDeps { app: s, settings })
 }
 
 fn route_for(s: &App, voice: &VoiceProviderResolution) -> Route {
-    let provider_key = |id: &str| {
-        s.services
-            .provider_services
-            .providers
-            .get(id)
-            .and_then(|p| s.services.provider_services.stored_key(&p))
-            .map(|k| k.to_string())
-    };
+    let services = &s.services.provider_services;
     match voice {
         VoiceProviderResolution::ReadyCloud { provider: "gemini", .. } => Route::Gemini {
             endpoint: s.dictation.gemini_recording_endpoint.clone(),
-            key: provider_key(aiden_shared::google_provider::GOOGLE_PROVIDER_ID),
+            key: services.request_key_for(aiden_shared::google_provider::GOOGLE_PROVIDER_ID),
         },
         VoiceProviderResolution::ReadyCloud { .. } => {
-            let base_url = s
-                .services
-                .provider_services
+            let base_url = services
                 .providers
                 .get("openai")
                 .map(|p| p.base_url)
                 .filter(|u| !u.trim().is_empty())
                 .unwrap_or_else(|| OPENAI_DEFAULT_BASE_URL.to_owned());
-            Route::OpenAi { base_url, key: provider_key("openai") }
+            Route::OpenAi { base_url, key: services.request_key_for("openai") }
         }
         VoiceProviderResolution::ReadyLocal { model_id, .. } => Route::Local {
             host: Arc::clone(&s.dictation.local.host),
@@ -2651,7 +2611,9 @@ fn start_gemini_live(s: &mut App, target: &CaptureTarget, voice: &VoiceProviderR
         CaptureTarget::Global { operation_id } => (operation_id.clone(), LiveTranscriptionSurface::Pill),
         CaptureTarget::Composer { session_id } => (session_id.clone(), LiveTranscriptionSurface::Composer),
     };
-    if let Route::Gemini { key: Some(api_key), .. } = route_for(s, voice) {
+    if let Route::Gemini { key: Some(key), .. } = route_for(s, voice)
+        && let Ok(api_key) = key(&|| false)
+    {
         let language = settings.get("voiceLanguage").and_then(Value::as_str);
         let start = LiveTranscriptionStart {
             id: id.clone(),
@@ -3576,8 +3538,12 @@ impl DictationHistoryRetryDeps for HistoryRetryDeps {
             budget_ms: None,
         };
         match &self.route {
-            Route::OpenAi { base_url, key: Some(key) } => self.usage.transcribe_openai(base_url, key, &input),
-            Route::Gemini { endpoint, key: Some(key) } => self.usage.transcribe_gemini(endpoint, key, &input),
+            Route::OpenAi { base_url, key: Some(key) } => {
+                self.usage.transcribe_openai(base_url, &key(&|| false)?, &input)
+            }
+            Route::Gemini { endpoint, key: Some(key) } => {
+                self.usage.transcribe_gemini(endpoint, &key(&|| false)?, &input)
+            }
             Route::OpenAi { key: None, .. } => Err(OPENAI_KEY_MISSING.to_owned()),
             Route::Gemini { key: None, .. } => Err(GEMINI_KEY_MISSING.to_owned()),
             Route::Local { .. } => Err(LOCAL_MODEL_MISSING.to_owned()),

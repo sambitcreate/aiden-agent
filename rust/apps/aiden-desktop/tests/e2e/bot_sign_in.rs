@@ -434,6 +434,7 @@ fn a_bots_sign_in_opens_in_a_held_tab_of_its_own_browser_that_it_cant_read_until
                 Ok(m.entry(name.to_owned()).or_insert(candidate).clone())
             })),
             append_entry: None,
+            append_entry_once: None,
             entries: None,
             full_entries: None,
         });

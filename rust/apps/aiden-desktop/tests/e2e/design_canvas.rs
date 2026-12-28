@@ -18,6 +18,7 @@ use crate::design_mode::{
 
 #[cfg(target_os = "macos")]
 mod live_pages;
+mod turn_notes;
 #[cfg(target_os = "macos")]
 use live_pages::*;
 

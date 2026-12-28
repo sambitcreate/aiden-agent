@@ -543,7 +543,9 @@ impl TranscriptHost for App {
         Some(std::rc::Rc::clone(&self.markdown_math))
     }
     fn message_cards(&self, message: &aiden_protocol::ChatMessage) -> Vec<El> {
-        crate::app_proposals::message_cards(self, message)
+        let mut cards = crate::app_controls::message_cards(self, message);
+        cards.extend(crate::app_proposals::message_cards(self, message));
+        cards
     }
     fn fork_summary_slot(&self, after_message_id: &str) -> Option<El> {
         if let Some(slot) = crate::remote_chat::fork_summary_slot(self, after_message_id) {

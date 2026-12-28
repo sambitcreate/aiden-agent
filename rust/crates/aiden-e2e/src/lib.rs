@@ -13,6 +13,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod env_names;
+mod live_audio;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::Duration;
@@ -31,6 +34,7 @@ pub use aiden_fake_provider::{
     LM_STUDIO_PROVIDER_ID, ScriptedCall, ToolScenario, ToolScenarioHandle, ToolScenarioState,
 };
 pub use aiden_rune_test::Node;
+pub use live_audio::FakeLiveAudio;
 
 /// `E2E_PROFILE_NAME`.
 pub const E2E_PROFILE_NAME: &str = "E2E Local User";
@@ -98,6 +102,9 @@ pub struct Options {
     pub fake_openrouter: bool,
     /// The program the app runs as, whose helpers it uses. Without one it has none.
     pub executable: Option<PathBuf>,
+    /// The origin of a fake that answers for every hosted provider: a request to
+    /// `https://host/path` reaches it as `/host/path`.
+    pub hosted_providers: Option<String>,
 }
 
 impl Default for Options {
@@ -116,6 +123,7 @@ impl Default for Options {
             chat_titles: true,
             fake_openrouter: false,
             executable: None,
+            hosted_providers: None,
         }
     }
 }
@@ -462,6 +470,8 @@ pub struct AppHarness {
     pub clock: Arc<FakeClock>,
     /// Links and folders the app asked to open.
     pub opener: Arc<RecordingOpener>,
+    /// The microphones and speakers Aiden Live finds; none until a test plugs some in.
+    pub live_audio: Arc<FakeLiveAudio>,
     profile: Arc<Profile>,
     options: Options,
     signal: Arc<Signal>,
@@ -517,6 +527,13 @@ impl AppHarness {
             from: DEFAULT_LM_STUDIO_ORIGIN.to_owned(),
             to: provider.base_url().trim_end_matches("/v1").to_owned(),
         });
+        let redirect = match &options.hosted_providers {
+            Some(fake) => Some(OriginRedirect {
+                from: OriginRedirect::EVERY_PROVIDER.to_owned(),
+                to: fake.trim_end_matches('/').to_owned(),
+            }),
+            None => redirect,
+        };
         type AllowAddressPredicate = Arc<dyn Fn(&str) -> bool + Send + Sync>;
         let transcript_image_allow_address: Option<AllowAddressPredicate> = options
             .loopback_transcript_images
@@ -538,6 +555,9 @@ impl AppHarness {
             // Never auto-discover the dev CEF bundle: a test that needs the real engine injects
             // one (`SidecarBrowserEngine::with_binary`) and serves loopback pages itself.
             ("AIDEN_BROWSER_ENGINE_DISCOVERY".to_owned(), "off".to_owned()),
+            // Nobody sits at this window (`playwright.config.ts`): a test of what only an attended
+            // start does sets it to `0`.
+            ("AIDEN_E2E".to_owned(), "1".to_owned()),
             // Never launch this Mac's real Apple Foundation Models helper.
             (aiden_desktop::foundation_models::FOUNDATION_MODELS_HELPER_ENV.to_owned(), "off".to_owned()),
         ];
@@ -556,6 +576,7 @@ impl AppHarness {
                 env_pairs.push((k.clone(), v.clone()));
             }
         }
+        env_names::assert_known(env_pairs.iter().map(|(name, _)| name.as_str()));
         let env = LaunchEnv {
             platform: options.platform.unwrap_or_else(Platform::current),
             env_snapshot: aiden_core::EnvSnapshot::from_pairs(env_pairs),
@@ -583,6 +604,9 @@ impl AppHarness {
         app.create_images.open_router_redirect = open_router
             .as_ref()
             .map(|fake| OriginRedirect { from: "https://openrouter.ai".to_owned(), to: fake.origin() });
+        // Tests never list, open or follow this computer's microphones and speakers.
+        let live_audio = Arc::new(FakeLiveAudio::default());
+        app.live.set_audio_host(live_audio.clone());
         let qc_bridge = Arc::clone(&app.quick_chat_bridge);
         let mut h = if options.golden {
             let contract = aiden_rune_test::golden::contract::contract();
@@ -618,6 +642,7 @@ impl AppHarness {
             open_router,
             clock,
             opener,
+            live_audio,
             profile,
             options,
             signal,

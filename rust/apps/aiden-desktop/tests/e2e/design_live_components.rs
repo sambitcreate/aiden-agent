@@ -10,6 +10,8 @@
 //! nothing to observe outside; the tests check instead that the app blocked the request, and that
 //! a card's page loaded nothing from another origin.
 
+mod board_env;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};

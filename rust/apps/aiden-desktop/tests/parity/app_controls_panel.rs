@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use aiden_desktop::app_controls::{AppControlsHandlers, app_controls_view};
+use aiden_desktop::app_controls::{AppControlsHandlers, ColorDraft, app_controls_view};
 use aiden_json::Value;
 use aiden_rune_test::Harness;
 use aiden_settings_service::app_controls_service::{AppControlRow, AppControlSnapshot};
@@ -11,7 +11,9 @@ use rune::{Cx, El, col};
 
 #[derive(Default)]
 struct Card {
+    rows: Vec<AppControlRow>,
     changes: Vec<(String, Value)>,
+    draft: ColorDraft,
 }
 
 fn row(id: &'static str, label: &'static str, description: &'static str, scope: &str, value: bool) -> AppControlRow {
@@ -22,38 +24,42 @@ fn row(id: &'static str, label: &'static str, description: &'static str, scope: 
         scope: scope.to_owned(),
         value: value.into(),
         revision: "revision".to_owned(),
+        color: false,
         options: None,
         disabled_reason: None,
     }
 }
 
-fn snapshot() -> AppControlSnapshot {
+fn memory() -> Vec<AppControlRow> {
     let workspace = AppControlRow {
         disabled_reason: Some("Permission required"),
         ..row("memory.workspace", "Workspace memory", "The global gate also applies.", "Workspace — Demo", true)
     };
-    AppControlSnapshot {
-        title: "Memory",
-        target: "This Mac".to_owned(),
-        policy: "safe",
-        rows: vec![row("memory.enabled", "Memory", "Turning off does not delete facts.", "This Mac", false), workspace],
-    }
+    vec![row("memory.enabled", "Memory", "Turning off does not delete facts.", "This Mac", false), workspace]
 }
 
-fn view(_: &Card, _: &mut Cx<Card>) -> El {
+fn accent(value: &str) -> AppControlRow {
+    let accent = row("appearance.light.accent", "Light accent", "Accent color in light mode.", "This Mac", false);
+    AppControlRow { value: value.into(), color: true, ..accent }
+}
+
+fn view(card: &Card, _: &mut Cx<Card>) -> El {
     let handlers = AppControlsHandlers {
         change: Rc::new(|card: &mut Card, id: &str, value: Value| card.changes.push((id.to_owned(), value))),
         toggle_select: Rc::new(|_: &mut Card, _: &str| {}),
+        color_draft: |card: &mut Card| &mut card.draft,
     };
     let look = aiden_shell::look::Look::new(false, aiden_ui::platform::Host::MacOs, false, true);
     let (p, t): (&Pal, &Type) = (&look.p, &look.t);
-    col().w_full().child(app_controls_view("card", &snapshot(), None, &handlers, p, t))
+    let snapshot =
+        AppControlSnapshot { title: "Memory", target: "This Mac".to_owned(), policy: "safe", rows: card.rows.clone() };
+    col().w_full().child(app_controls_view("card", &snapshot, None, &card.draft, &handlers, p, t))
 }
 
 /// ts: host catalog renders accessible real switches and preserves scope and disabled state without effects
 #[test]
 fn the_catalog_renders_real_switches_with_scope_and_disabled_state() {
-    let mut h = Harness::mount(Card::default(), view, (640.0, 400.0), false);
+    let mut h = Harness::mount(Card { rows: memory(), ..Card::default() }, view, (640.0, 400.0), false);
     let switches = h.all_by_role("switch");
     let names: Vec<_> = switches.iter().filter_map(|node| node.name()).collect();
     assert_eq!(names, ["Memory — This Mac", "Workspace memory — Workspace — Demo"]);
@@ -67,4 +73,28 @@ fn the_catalog_renders_real_switches_with_scope_and_disabled_state() {
     assert_eq!(h.state().changes, []);
     h.click_node(&switches[0]);
     assert_eq!(h.state().changes, [("memory.enabled".to_owned(), Value::from(true))]);
+}
+
+/// main's color row saves when the person is done with it, not at every step
+/// (app-controls-panel.tsx:45-92).
+#[test]
+fn a_color_is_saved_once_it_is_whole() {
+    const FIELD: &str = "card-appearance.light.accent";
+    let rows = vec![accent("#2255aa")];
+    let mut h = Harness::mount(Card { rows, ..Card::default() }, view, (640.0, 400.0), false);
+    assert!(h.by_label("Light accent \u{2014} This Mac").is_some());
+    let mut enter = |typed: &str, key: &str| {
+        h.focus(FIELD);
+        h.press(if cfg!(target_os = "macos") { "cmd+a" } else { "ctrl+a" });
+        h.type_text(typed);
+        assert_eq!(h.state().changes, [], "nothing is saved while typing");
+        h.press(key);
+        let mut saved = Vec::new();
+        h.update(|card, _| saved = std::mem::take(&mut card.changes));
+        saved
+    };
+    assert_eq!(enter("#zz", "Enter"), [], "not a color");
+    assert_eq!(enter("#112233", "Escape"), [], "put back");
+    assert_eq!(enter("#2255AA", "Enter"), [], "the color it has");
+    assert_eq!(enter("ABCDEF", "Enter"), [("appearance.light.accent".to_owned(), Value::from("#abcdef"))]);
 }

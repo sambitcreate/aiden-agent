@@ -22,6 +22,7 @@ use aiden_voice::wav_audio::decode_wav_to_pcm16_16k;
 use aiden_voice_native::SpeechWorkerCommand;
 use base64::Engine as _;
 
+use crate::analytics_save_events::{reported, reporting};
 use crate::voice_dictation::{
     FocusedField, patch_settings, route_openai_to, seed_failed_dictation, transcription_server, voice_usage,
 };
@@ -308,13 +309,17 @@ fn a_slow_on_device_model_load_shows_loading_model_while_transcription_waits() {
 /// ts: a cloud transcription reports its recording length, so main can size its watchdog
 #[test]
 fn a_cloud_transcription_reports_its_recording_length_so_main_can_size_its_watchdog() {
-    let (mut app, pasted) = launch(Options::default().with_env("OPENAI_API_KEY", "sk-test-voice"));
+    let _seams = aiden_e2e::hold_process_seams();
+    let (mut app, pasted) = launch(reporting(Options::default().with_env("OPENAI_API_KEY", "sk-test-voice")));
     let (base_url, _) = transcription_server("hello");
     route_openai_to(&mut app, &base_url);
     patch_settings(&mut app, json!({ "voiceProvider": "openai" }));
     record_and_stop(&mut app);
     app.wait_until("the transcript pasted", |_| !pasted.lock().unwrap().is_empty());
     assert_eq!(pasted.lock().unwrap().as_slice(), ["hello"]);
+    app.wait_until("the dictation is counted", |a| reported(a, "voice_used").len() == 1);
+    let counted = reported(&app, "voice_used").remove(0);
+    assert!(counted.contains("dictation") && counted.contains("cloud") && !counted.contains("hello"), "{counted}");
 
     // Five minutes of speech get 165 s in the cloud. With that length known, a request still open
     // after the 135 s allowed for a recording of unknown length is not given up.

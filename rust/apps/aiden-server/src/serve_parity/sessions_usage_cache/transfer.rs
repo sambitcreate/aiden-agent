@@ -147,12 +147,40 @@ fn snapshot(source: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Exports the session journal at `source`, which is only read (`exportSessionFile`).
+/// Whether `first` is the header of a journal of the desktop app or `aiden serve`.
+fn is_aiden_header(first: &Value) -> bool {
+    let four = |key: &str| first.get(key).and_then(Value::as_f64) == Some(4.0);
+    text(first, "kind") == Some("header") && (four("v") || four("version"))
+}
+
+/// Exports the session journal at `source`, which is only read (`exportSessionFile`). main's server
+/// keeps its chats in Pi's journals; this one and the desktop app have their own, which export too.
 ///
 /// # Errors
 /// Returns an error when the file is no session or [`export_session`] fails.
-pub fn export_session_file(source: &Path, target: &Path) -> Result<(), String> {
-    export_session(&SessionManager::parse(&snapshot(source)?)?, target)
+pub fn export_session_file(agent_dir: &Path, source: &Path, target: &Path) -> Result<(), String> {
+    let journal = snapshot(source)?;
+    let first = journal.lines().next().and_then(|line| serde_json::from_str::<Value>(line).ok());
+    if !first.is_some_and(|first| is_aiden_header(&first)) {
+        return export_session(&SessionManager::parse(&journal)?, target);
+    }
+    let session = open_aiden_journal(agent_dir, &journal)?;
+    let time = |at: f64| aj_to_sj(&at.into()).as_i64().map(iso_utc);
+    let mut lines = vec![json!({
+        "type": "session", "version": 3, "id": session.id(), "timestamp": time(session.created_at()), "cwd": session.cwd(),
+    })];
+    for entry in session.branch_blocking().unwrap_or_default() {
+        let mut line = serde_json::to_value(&entry).map_err(|error| error.to_string())?;
+        line["timestamp"] = json!(time(entry.timestamp));
+        lines.push(line);
+    }
+    let name = session.value("pi.session.name", "").and_then(|name| name.as_str().map(str::to_owned));
+    let title = || session.metadata()?.get("title")?.as_str().map(str::to_owned);
+    let mut manager = SessionManager::parse(&lines.iter().map(|line| format!("{line}\n")).collect::<String>())?;
+    if let Some(name) = name.or_else(title) {
+        manager.append_session_info(&name);
+    }
+    export_session(&manager, target)
 }
 
 /// One message to import, with the attachments an assistant message keeps beside it.
@@ -218,20 +246,24 @@ impl Drop for Staging {
     }
 }
 
-/// The messages and title of a journal of the desktop app or `aiden serve`.
-async fn from_aiden_journal(agent_dir: &Path, journal: &str) -> Result<(Option<String>, Vec<Imported>), String> {
-    // Opening a journal repairs it, so this opens a copy.
+/// A journal of the desktop app or `aiden serve`, to read. Opening one repairs it, so this opens a copy.
+fn open_aiden_journal(agent_dir: &Path, journal: &str) -> Result<JournalSession, String> {
     let staging = Staging::new(agent_dir)?;
     let file = staging.0.join("snapshot.jsonl");
     let mut copy =
         OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file).map_err(|error| error.to_string())?;
     copy.write_all(journal.as_bytes()).map_err(|error| error.to_string())?;
     drop(copy);
-    let session = upgrade_old_pi_v4_file(&file)
+    upgrade_old_pi_v4_file(&file)
         .and_then(|_| {
             JournalSession::open(&file, Arc::new(aiden_core::SystemClock::new()), Arc::new(aiden_core::RandomIds))
         })
-        .map_err(|error| format!("No valid Aiden Agent v4 journal was found. {}", error.0))?;
+        .map_err(|error| format!("No valid Aiden Agent v4 journal was found. {}", error.0))
+}
+
+/// The messages and title of a journal of the desktop app or `aiden serve`.
+async fn from_aiden_journal(agent_dir: &Path, journal: &str) -> Result<(Option<String>, Vec<Imported>), String> {
+    let session = open_aiden_journal(agent_dir, journal)?;
     let title = session.metadata().and_then(|metadata| metadata.get("title")?.as_str().map(str::to_owned));
     let mut messages = Vec::new();
     for message in session.build_context().await.map_err(|error| error.0)?.messages {
@@ -315,8 +347,7 @@ pub async fn import_session(agent_dir: &Path, cwd: &Path, source: &Path) -> Resu
         let line = file.lines().find(|line| !line.trim().is_empty()).unwrap_or("null");
         serde_json::from_str(line).map_err(|error| format!("{} is not JSON: {error}", source.display()))
     })?;
-    let four = |key: &str| first.get(key).and_then(Value::as_f64) == Some(4.0);
-    let (title, messages) = if text(&first, "kind") == Some("header") && (four("v") || four("version")) {
+    let (title, messages) = if is_aiden_header(&first) {
         from_aiden_journal(agent_dir, &file).await?
     } else if text(&first, "type") == Some("session") {
         from_pi_journal(&file)?

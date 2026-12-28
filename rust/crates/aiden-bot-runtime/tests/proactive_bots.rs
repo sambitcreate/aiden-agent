@@ -1278,4 +1278,18 @@ fn b20_approved_read_matches_tool_id_not_ambiguous_name() {
     };
     assert!(allowed_with(Ok(None)));
     assert!(!allowed_with(Err(BotError::new("the connection closed"))));
+
+    // Two accounts of one app give the same grant: the tool's own server decides, and nothing is guessed.
+    let same = authority.connections[0].tools.clone();
+    authority.connections[1].tools = same.clone();
+    let grants: BTreeMap<_, _> =
+        ["srv-a__list_events", "srv-b__list_events"].map(|name| (name.to_owned(), same[0].clone())).into();
+    let facts = BotToolFacts::new(BotToolAuthority::default(), false, 0, false).with_mcp_tools(grants);
+    let approved = |facts: &BotToolFacts, name: &str| {
+        routine_call_approved_read(Some(&lookup), "bot:m1", name, &json!({}), &req_ids, true, facts, &authority)
+    };
+    assert!(!approved(&facts, "srv-a__list_events") && !approved(&facts, "srv-b__list_events"));
+    let facts = facts.with_mcp_tool_server(Arc::new(|name| Ok(name.split("__").next().map(str::to_owned))));
+    assert!(approved(&facts, "srv-a__list_events"));
+    assert!(!approved(&facts, "srv-b__list_events"), "the approval is for the other account");
 }

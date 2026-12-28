@@ -17,6 +17,10 @@ fn app_guidance_only_describes_the_app_tools_a_chat_really_has() {
         guidance(&["aiden_help", "aiden_get_state", "aiden_show_controls", "aiden_set_preference", "aiden_open"]);
     assert!(full.contains("only settings you can change are the rows aiden_get_state returns"));
     assert!(full.contains("aiden_open"));
+    // main `aiden-app-knowledge.ts`: it changes the full Appearance, and proposes the rest.
+    assert!(full.contains("full Appearance colors, fonts, font sizes, contrast, layout, and new-chat model"));
+    assert!(full.contains("For MCP servers, custom providers"));
+    assert!(!full.contains("You cannot change anything else from chat"));
     // A phone chat has help and panels only.
     let phone = guidance(&["aiden_help", "aiden_show_controls"]);
     for absent in ["aiden_get_state", "aiden_set_preference", "aiden_open"] {

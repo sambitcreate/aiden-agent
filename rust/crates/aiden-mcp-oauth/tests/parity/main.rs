@@ -11,6 +11,7 @@
 )]
 
 mod fake_oauth_server;
+mod grant_fence;
 mod mcp_credential_cleanup_core;
 mod mcp_field_secrets_core;
 mod mcp_oauth_client_metadata;

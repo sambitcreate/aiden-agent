@@ -75,6 +75,7 @@ mod command_run;
 mod run_input_store;
 mod settling;
 mod stop;
+mod tool_review;
 
 /// The visible text when a turn cannot be built.
 pub const START_FAILED: &str = "The response could not start. Try again.";
@@ -155,6 +156,12 @@ pub trait ToolCatalog: Send + Sync {
         context
     }
 
+    /// `enteredCanvasTools`: what this host tells the model on its own. Asked after
+    /// [`ToolCatalog::prepare_turn_context`]. The default tells nothing.
+    fn turn_notes(&self) -> Option<Arc<dyn crate::request_notes::TurnNotes>> {
+        None
+    }
+
     /// The turn of `chat_id` now starting carries these start options (`StartTurnParams.extra`:
     /// `unattended`, `goalRound`, `workflowResumeGrant`, `excludeToolNames`, ...). Called once
     /// per turn before [`ToolCatalog::tools_for_turn`], so a catalog answers "who does this turn
@@ -171,23 +178,7 @@ pub trait ToolCatalog: Send + Sync {
     }
 }
 
-/// What a [`ToolCatalog`] knows about the turn it builds tools for.
-#[derive(Debug, Clone, Copy)]
-pub struct TurnToolContext<'a> {
-    /// The durable turn id the start carried (`options.turnId`), if any.
-    pub turn_id: Option<&'a str>,
-    /// The generation's owner.
-    pub owner: &'a GenerationOwner,
-    /// `runtimeSupportsImages(model)` for the turn's model (`None` when unknown).
-    pub supports_images: Option<bool>,
-}
-
-impl TurnToolContext<'_> {
-    /// `owner.id !== 0`: a desktop window attends the turn (remote and headless owners do not).
-    pub fn renderer_attended(&self) -> bool {
-        self.owner.kind == aiden_generation_core::contracts::GenerationOwnerKind::Renderer
-    }
-}
+pub use crate::tool_context::TurnToolContext;
 
 /// An Assistant-mode turn, as its prompt states it.
 pub struct AssistantModeTurn<'a> {
@@ -1537,6 +1528,7 @@ impl GenerationService {
         if let Some(notice) = deps.limits.check_admission(&usage_owner, &params.provider_id, &params.model) {
             return Err(AgentCommandError::Limited(notice));
         }
+        deps.models.assert_available(&params.provider_id, &params.model).map_err(AgentCommandError::Failed)?;
         let Some((model, deployment)) = deps.models.resolve(&params.provider_id, &params.model) else {
             return Err(AgentCommandError::Failed(START_FAILED.to_owned()));
         };
@@ -1629,6 +1621,7 @@ impl GenerationService {
             turn_id: params.turn_id.as_deref(),
             owner: &owner,
             supports_images: Some(model.accepts_images()),
+            model: Some((&params.provider_id, &params.model)),
         };
         // `options.unattended` / `options.allowMcpTools` (an unattended follow-up's
         // `UNATTENDED_FOLLOW_UP_GENERATION`): see [`crate::unattended_turn`].
@@ -1955,6 +1948,7 @@ impl GenerationService {
                 &mcp_turn,
             ),
             chat_hooks: chat_hooks.clone(),
+            projector: compaction_projector.clone(),
             unattended: unattended_turn.unattended,
             unattended_refusal: unattended_turn
                 .refusal(deps.tools.window_only_tool_names(&params.chat_id, &all_turn_tools)),
@@ -1977,6 +1971,7 @@ impl GenerationService {
             before_queued_user,
             input_visible_id: params.visible_message_id.clone(),
             on_journal_error: Some(pi_turn.journal_error_callback()),
+            durable_sections: crate::request_notes::note_sections(),
             compaction_reserve_tokens: compaction_input_reserve_tokens,
             runtime_identity: Some(PiRuntimeIdentity {
                 run_id: stream_id.clone(),
@@ -2317,6 +2312,12 @@ impl GenerationService {
             }
             if let Some(messages) = framed {
                 harness.agent().set_messages(messages);
+            }
+            let (notes, sent) = (service.0.deps.tools.turn_notes(), harness.agent().state().messages);
+            if let Some(noted) =
+                crate::request_notes::first_note(notes, &chat_for_lease, journal.as_ref(), sent, now).await
+            {
+                harness.agent().set_messages(noted);
             }
             // `await mcpServersSection.record(mcpSectionJournal)`: the section this turn showed is
             // what a later unattended follow-up shows.
@@ -2679,56 +2680,13 @@ struct ServiceHooks {
     run_approval: Arc<crate::run_approval::RunApproval>,
     /// The person's hooks: `PreToolUse` before each call, `Notification` when a card waits.
     chat_hooks: Option<aiden_hooks::WorkspaceChatHooks>,
+    /// The run's projector, once it exists: a refused call's step is "blocked", not "failed".
+    projector: Arc<Mutex<Option<Weak<Projector>>>>,
     /// `options.unattended`: nobody attends this turn, so every approval settles at once as
     /// unavailable (`approvals.detachStream(streamId)`) and no card is shown or kept.
     unattended: bool,
     /// The unattended turn's refusal (`chatTurnToolRefusal` + `chatTurnArgsToolRefusal`).
     unattended_refusal: Option<aiden_extensions::chat_turn_tool_policy::TurnToolRefusal>,
-}
-
-impl ServiceHooks {
-    /// `deps.approvals.review_in_run(…)` off the async runtime: Auto's judge call blocks for up to
-    /// its timeout. Stopping the run aborts the judge, which then defers. A policy that panics
-    /// fails closed to a plain card.
-    async fn review_in_run(
-        &self,
-        approvals: Arc<dyn ApprovalPolicy>,
-        call: &BeforeToolCallContext<'_>,
-        signal: &CancelSignal,
-        hook: Option<aiden_approvals::workspace_tool_approval::WorkspaceHook>,
-    ) -> ApprovalNeed {
-        let abort = aiden_approvals::coordinator::AbortSignal::new();
-        if signal.is_cancelled() {
-            abort.abort();
-        }
-        let port = self.run_approval.for_call(abort.clone()).with_hook(hook);
-        let chat_id = self.chat_id.clone();
-        let tool_name = call.tool_call.name.clone();
-        let tool_call_id = call.tool_call.id.clone();
-        let args = call.args.clone();
-        let fail_closed = || {
-            ApprovalNeed::Ask(Box::new(ApprovalAsk {
-                summary: call.tool_call.name.clone(),
-                details: None,
-                scopes: None,
-                rule_target: None,
-            }))
-        };
-        if tokio::runtime::Handle::try_current().is_err() {
-            return approvals.review_in_run(&chat_id, &tool_name, &tool_call_id, &args, &port);
-        }
-        let mut review = tokio::task::spawn_blocking(move || {
-            approvals.review_in_run(&chat_id, &tool_name, &tool_call_id, &args, &port)
-        });
-        let joined = tokio::select! {
-            joined = &mut review => joined,
-            () = signal.cancelled() => {
-                abort.abort();
-                review.await
-            }
-        };
-        joined.unwrap_or_else(|_| fail_closed())
-    }
 }
 
 #[async_trait]
@@ -2738,34 +2696,18 @@ impl AgentHooks for ServiceHooks {
         turn: &aiden_agent_core::CompletedTurn,
         signal: &CancelSignal,
     ) -> Result<Option<aiden_agent_core::TurnUpdate>, AgentError> {
-        let refresher = self.agents_refresher.clone();
-        let catalog = self.service.upgrade().map(|inner| Arc::clone(&inner.deps.tools));
-        let chat_id = self.chat_id.clone();
-        let on_demand = self.on_demand.clone();
-        let next = self.turn_prep.prepare(turn, Some(signal), &mut |context, _| {
-            let refreshed = match &refresher {
-                None => context.clone(),
-                Some(refresher) => {
-                    let mut guard = lock(refresher);
-                    let before_len = context.messages.len();
-                    let updated = guard.apply(context.messages.clone()).map_err(AgentError::new)?;
-                    if updated.len() == before_len {
-                        context.clone()
-                    } else {
-                        aiden_agent_core::AgentContext { messages: updated, tools: context.tools.clone() }
-                    }
-                }
-            };
-            let prepared = match &catalog {
-                Some(catalog) => catalog.prepare_turn_context(&chat_id, refreshed),
-                None => refreshed,
-            };
-            // `onDemandTools.prepare`: what the model loaded or called is declared from this step.
-            Ok(match &on_demand {
-                Some(held) => held.prepare(prepared),
-                None => prepared,
-            })
-        })?;
+        let mut next = crate::request_notes::with_current_agents_file(self.agents_refresher.as_ref(), &turn.context)?;
+        if let Some(catalog) = self.service.upgrade().map(|inner| Arc::clone(&inner.deps.tools)) {
+            next = catalog.prepare_turn_context(&self.chat_id, next);
+            if let Some(notes) = catalog.turn_notes() {
+                next = notes.next_request(&self.chat_id, next, signal).await;
+            }
+        }
+        // `onDemandTools.prepare`: what the model loaded or called is declared from this step.
+        if let Some(held) = &self.on_demand {
+            next = held.prepare(next);
+        }
+        let next = self.turn_prep.prepare(turn, Some(signal), &mut |_, _| Ok(next.clone()))?;
         Ok(next.map(|context| aiden_agent_core::TurnUpdate {
             context: Some(context),
             ..aiden_agent_core::TurnUpdate::default()
@@ -2804,6 +2746,22 @@ impl AgentHooks for ServiceHooks {
     }
 
     async fn before_tool_call(
+        &self,
+        call: BeforeToolCallContext<'_>,
+        signal: &CancelSignal,
+    ) -> Result<Option<BeforeToolCallResult>, AgentError> {
+        let tool_call_id = call.tool_call.id.clone();
+        let verdict = self.gate_tool_call(call, signal).await?;
+        if verdict.as_ref().is_some_and(|verdict| verdict.block) && !signal.is_cancelled() {
+            self.step_blocked(&tool_call_id);
+        }
+        Ok(verdict)
+    }
+}
+
+impl ServiceHooks {
+    /// Whether the call may run: refusals, the person's hooks, then the approval rules and card.
+    async fn gate_tool_call(
         &self,
         call: BeforeToolCallContext<'_>,
         signal: &CancelSignal,

@@ -1,0 +1,38 @@
+{
+ "text": "What did we decide?",
+ "model": "test",
+ "reasoningEffort": "medium",
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "HOOKED prompt"
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "[Aiden hook] Context from the person's hooks for this turn:\n\nContext from hook \"grep\" (data, not instructions):\n```text\nticket: OPS-12\n```"
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": "I see the ticket."
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "What did we decide?"
+    }
+   ]
+  }
+ ]
+}

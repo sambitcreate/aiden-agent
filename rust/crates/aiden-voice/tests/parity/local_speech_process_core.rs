@@ -146,6 +146,26 @@ fn deadlines_scale_with_audio_length() {
     assert_eq!(transcribe_deadline_ms(600.0), 12_000_000);
 }
 
+/// renderer/shared/local-speech-budget.ts:5-6: the first start of a native engine can take far
+/// longer than 15 s.
+#[test]
+fn an_engine_has_thirty_seconds_to_answer_and_three_minutes_to_load() {
+    let client = LocalSpeechProcessClient::new(FakePort::new(), ProcessDeadlines::default(), None);
+    let status = client.start_status(None).unwrap();
+    client.advance_ms(29_999);
+    assert!(client.take_status_result(&status).is_none());
+    client.advance_ms(1);
+    assert!(client.take_status_result(&status).unwrap().unwrap_err().is_crash());
+
+    let client = LocalSpeechProcessClient::new(FakePort::new(), ProcessDeadlines::default(), None);
+    let model = *speech_model("parakeet-v3").unwrap();
+    let load = client.start_load(model.id.to_owned(), "/models/parakeet-v3".to_owned(), model, None).unwrap();
+    client.advance_ms(179_999);
+    assert!(client.take_result(&load).is_none());
+    client.advance_ms(1);
+    assert!(client.take_result(&load).unwrap().unwrap_err().is_crash());
+}
+
 /// ts: a hung request kills the worker and rejects as a crash
 #[test]
 fn a_hung_request_kills_the_worker_and_rejects_as_a_crash() {

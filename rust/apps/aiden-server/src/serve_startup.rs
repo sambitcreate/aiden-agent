@@ -200,7 +200,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
 use crate::daemon_turns::{
-    BackgroundSubagentsPort, CliModelRuntime, CliModelStreamFn, DaemonApprovalDecision, DaemonBotRuntime, DaemonChats,
+    BackgroundSubagentsPort, CliModelRuntime, CliModelStreamFn, DaemonApprovalDecision, DaemonChats,
     DaemonTurnOwnerClient, DaemonTurnStartParams, ResolvedCliRuntime, delete_cli_bot_subagent_history, record_usages,
     usage_summary_for_range,
 };
@@ -226,9 +226,11 @@ use crate::serve_lifetime::{
 };
 use crate::serve_parity::bots_and_subagents::{CliBotAvatars, CliBotSpending};
 use crate::serve_parity::mcp_and_oauth::{CliMcpPool, McpAgentToolHandle};
+use crate::speech::{CliSpeech, SpeechParts};
 use crate::stopping::{self, Surfaces};
 
 mod bot;
+mod chat_workspaces;
 mod deliveries;
 mod routine_host;
 mod workspace_services;
@@ -3057,6 +3059,7 @@ struct PreCancelChats {
     store: Arc<ChatStore>,
     gate: Arc<aiden_chats::deletion::ChatDeletionGate>,
     daemon_chats: Arc<DaemonChats>,
+    workspaces: Arc<CliWorkspaceRuntime>,
     background_subagents: Arc<CliBackgroundSubagents>,
     effects: Arc<aiden_agent_runtime::effects::EffectStore>,
     agent_dir: PathBuf,
@@ -3093,7 +3096,7 @@ impl aiden_remote_server::chats::ChatBackend for PreCancelChats {
         provider_id: Option<&str>,
         model: Option<&str>,
     ) -> HostResult<aiden_json::Object> {
-        aiden_remote_server::chats::ChatBackend::create(self.store.as_ref(), workspace_id, provider_id, model)
+        self.create_with(workspace_id, provider_id, model, &aiden_remote_server::chats::ChatCreateOptions::default())
     }
 
     fn create_with(
@@ -3103,13 +3106,7 @@ impl aiden_remote_server::chats::ChatBackend for PreCancelChats {
         model: Option<&str>,
         options: &aiden_remote_server::chats::ChatCreateOptions,
     ) -> HostResult<aiden_json::Object> {
-        aiden_remote_server::chats::ChatBackend::create_with(
-            self.store.as_ref(),
-            workspace_id,
-            provider_id,
-            model,
-            options,
-        )
+        chat_workspaces::create(&self.store, &self.workspaces, workspace_id, (provider_id, model), options)
     }
 
     fn append(
@@ -3253,6 +3250,15 @@ impl aiden_remote_server::chats::ChatBackend for PreCancelChats {
             model,
             thinking_level,
         )
+    }
+
+    fn move_empty(&self, chat_id: &str, workspace_id: &str, revision: &str) -> HostResult<aiden_json::Object> {
+        let chats = chat_workspaces::MovableChats {
+            store: &self.store,
+            deletion: &self.gate,
+            is_busy: &|chat_id| self.daemon_chats.is_chat_busy(chat_id),
+        };
+        chat_workspaces::move_empty(&chats, &self.workspaces, chat_id, workspace_id, revision)
     }
 }
 
@@ -4148,6 +4154,7 @@ pub struct CliRemote {
     daemon_chats: Arc<DaemonChats>,
     bots: Arc<CliBots>,
     mcp: Arc<AidenMcpHost>,
+    speech: CliSpeech,
     stderr: OutputSink,
     _triage_wake: Mutex<Option<ChatSubscription>>,
     _chat_index_sub: Mutex<Option<ChatSubscription>>,
@@ -4338,6 +4345,8 @@ struct CliRemoteDeps {
     state_deps: Option<Arc<dyn StateDependencies>>,
     /// `None`: the relay this build and `env` name, if any.
     push_sender: Option<Arc<dyn PushSender>>,
+    /// `None`: this build's own.
+    speech: Option<SpeechParts>,
     stderr: OutputSink,
 }
 
@@ -4357,8 +4366,10 @@ impl CliRemote {
             mcp_port,
             state_deps,
             push_sender,
+            speech,
             stderr,
         } = deps_in;
+        let speech = CliSpeech::new(agent_dir, speech.unwrap_or_else(SpeechParts::of_this_build), Arc::clone(&stderr));
         let clock: Arc<dyn aiden_core::Clock> = Arc::new(SystemClock::new());
         let random: Arc<dyn aiden_remote_crypto::RandomSource> = Arc::new(aiden_remote_crypto::OsRandom);
         let default_port = port_candidates
@@ -4530,6 +4541,7 @@ impl CliRemote {
             store: Arc::clone(&daemon_chats.chat_store),
             gate: Arc::clone(&daemon_chats.deletion),
             daemon_chats: Arc::clone(&daemon_chats),
+            workspaces: Arc::clone(&workspaces),
             background_subagents: Arc::clone(&background_subagents),
             effects: Arc::clone(&effects_for_delete),
             agent_dir: agent_dir.to_path_buf(),
@@ -5292,6 +5304,7 @@ impl CliRemote {
             host_runs: Some(Arc::clone(&host_runs) as Arc<dyn HostRunsPort>),
             progress_port: Some(Arc::new(CliChatProgressPort { service: Arc::clone(&progress) })),
             memory_settings: Some(memory_settings),
+            speech: Some(speech.service()),
             bots: RemoteBotsExtensions {
                 bots: Some(remote_bots),
                 files: Some(bot_files),
@@ -5453,6 +5466,7 @@ impl CliRemote {
             daemon_chats,
             bots,
             mcp,
+            speech,
             stderr,
             _triage_wake: Mutex::new(Some(triage_wake)),
             _chat_index_sub: Mutex::new(Some(chat_index_sub)),
@@ -5493,7 +5507,7 @@ impl CliRemote {
             None => Arc::new(CliBots::create(agent_dir, Arc::clone(&daemon_chats), env)?),
         };
         bots.ensure_init().await?;
-        daemon_chats.set_bots(bots.daemon_bot_runtime());
+        daemon_chats.set_bots(bots.old_chat_admission());
         bots.attach_scheduler(&scheduler);
         let notice_poster: Arc<dyn aiden_subagents::background_runtime::NoticePoster> = Arc::new(CliChatNoticePoster {
             chat_store: Arc::clone(&daemon_chats.chat_store),
@@ -5534,6 +5548,7 @@ impl CliRemote {
                 mcp_port: Some(0),
                 state_deps: None,
                 push_sender: None,
+                speech: None,
                 stderr,
             },
             env,
@@ -5640,6 +5655,7 @@ impl CliRemote {
         };
         stopping::end_replies(self.mcp.stop(), quiet, self.daemon_chats.stop()).await;
         self.service.stop_and_settle().await;
+        self.speech.stop().await;
         self.owners.revoke_all();
     }
 
@@ -6214,6 +6230,8 @@ pub struct ServeOptions {
     pub state_deps: Option<Arc<dyn StateDependencies>>,
     /// Optional sender of phone alerts (defaults to the built-in relay, which is off).
     pub push_sender: Option<Arc<dyn PushSender>>,
+    /// Optional speech worker and model catalog (defaults to this build's).
+    pub speech: Option<SpeechParts>,
     /// When `true`, starts server analytics inside `serve_owned` and flushes it on teardown.
     pub start_analytics: bool,
     #[doc(hidden)]
@@ -6244,6 +6262,7 @@ impl Default for ServeOptions {
             mcp_port: None,
             state_deps: None,
             push_sender: None,
+            speech: None,
             start_analytics: false,
             test_hooks: ServeTestHooks::default(),
         }
@@ -6611,7 +6630,7 @@ async fn serve_owned(
     };
 
     let bots = Arc::new(CliBots::create(agent_dir, Arc::clone(&chats), env)?);
-    chats.set_bots(bots.daemon_bot_runtime());
+    chats.set_bots(bots.old_chat_admission());
     bots.attach_scheduler(&scheduler);
 
     let mut remote: Option<Arc<CliRemote>> = None;
@@ -6648,6 +6667,7 @@ async fn serve_owned(
                     mcp_port: options.mcp_port,
                     state_deps: options.state_deps.clone(),
                     push_sender: options.push_sender.clone(),
+                    speech: options.speech.clone(),
                     stderr: Arc::clone(&options.stderr),
                 },
                 env,

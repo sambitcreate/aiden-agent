@@ -31,7 +31,11 @@ use aiden_design_canvas::app_frames::support::{
     claim_default_session_permissions, claim_default_session_web_request,
 };
 use aiden_design_canvas::canvas_store::protocol::{DesignProtocolHandlerFn, DesignRequest};
+use aiden_design_canvas::canvas_tools::inspect::{
+    DESIGN_INSPECT_PROBE_STRING_CHARS, DesignConsoleEntry, collect_design_console_entry,
+};
 use aiden_design_core::app_frame_events::{AppFrameDialogKind, AppFrameLoadFailure, DesignAppFrameEvent};
+use aiden_design_core::unicode_prefix::bounded_unicode_prefix;
 use url::Url;
 
 use self::notices::PageNotices;
@@ -66,7 +70,20 @@ struct PageRecord {
     dialogs: HashMap<&'static str, i64>,
     /// When the page last asked for something (`lastExportRequest`).
     last_request_ms: Option<i64>,
+    /// What went wrong on a page that is being checked.
+    faults: Option<PageFaults>,
 }
+
+/// What a page said and did not get while it was drawn (`inspectDesignFrame`).
+#[derive(Clone, Debug, Default)]
+pub struct PageFaults {
+    pub console: Vec<DesignConsoleEntry>,
+    /// The workspace files it asked for that are not there (`watchDesignOfflineMissingFiles`).
+    pub missing_files: Vec<String>,
+}
+
+/// Missing files kept for one check.
+const MAX_MISSING_FILES: usize = 50;
 
 /// One frame as it was when the engine asked.
 struct FrameSnapshot {
@@ -404,8 +421,30 @@ impl DesignPageBroker {
             nested: HashMap::new(),
             dialogs: HashMap::new(),
             last_request_ms: None,
+            faults: None,
         };
         lock(&self.window.pages).records.insert(tab_id.to_owned(), record);
+    }
+
+    /// Keeps what goes wrong on `tab_id`'s page from now on, for [`Self::faults`].
+    pub fn watch_faults(&self, tab_id: &str) {
+        if let Some(record) = lock(&self.window.pages).records.get_mut(tab_id) {
+            record.faults = Some(PageFaults::default());
+        }
+    }
+
+    /// What went wrong on `tab_id`'s page since [`Self::watch_faults`].
+    pub fn faults(&self, tab_id: &str) -> PageFaults {
+        lock(&self.window.pages).records.get(tab_id).and_then(|record| record.faults.clone()).unwrap_or_default()
+    }
+
+    fn missing_file(&self, tab_id: &str, url: &str) {
+        let mut pages = lock(&self.window.pages);
+        let Some(faults) = pages.records.get_mut(tab_id).and_then(|record| record.faults.as_mut()) else { return };
+        let url = bounded_unicode_prefix(url, DESIGN_INSPECT_PROBE_STRING_CHARS);
+        if faults.missing_files.len() < MAX_MISSING_FILES && !faults.missing_files.iter().any(|known| known == url) {
+            faults.missing_files.push(url.to_owned());
+        }
     }
 
     /// When `tab_id`'s page last started a request, on the system clock.
@@ -481,7 +520,17 @@ impl DesignPageBroker {
                 // Read here: the window's thread must not work through what a page posts without end.
                 self.window.notify(PageNotice::Message { tab_id, origin, data: data.into() });
             }
-            DesignPageEvent::Console { tab_id, message } => self.console(&tab_id, &message),
+            DesignPageEvent::Console { tab_id, message, error, line, source } => {
+                self.console(&tab_id, &message);
+                if error
+                    && let Some(record) = lock(&self.window.pages).records.get_mut(&tab_id)
+                    && let Some(faults) = &mut record.faults
+                {
+                    let entry =
+                        DesignConsoleEntry { message, level: "error".to_owned(), line_number: line, source_id: source };
+                    collect_design_console_entry(&mut faults.console, entry);
+                }
+            }
             DesignPageEvent::Blocked { tab_id, url, navigation, frames } => {
                 let frame = lock(&self.window.pages).frame(&tab_id, &frames, &self.next_id);
                 let Some(frame) = frame else { return };
@@ -607,7 +656,11 @@ impl DesignPageBroker {
         };
         let broker = Arc::clone(self);
         runtime.spawn(async move {
-            let response = (broker.files)(DesignRequest::with_method(url, method)).await;
+            let response = (broker.files)(DesignRequest::with_method(url.clone(), method)).await;
+            // `designOfflineMissingFile`: the page's own document never comes this way.
+            if response.status >= 400 {
+                broker.missing_file(&tab_id, &url);
+            }
             let headers = response.headers().iter().map(|(name, value)| (name.clone(), value.clone())).collect();
             broker.send(&DesignPageMessage::Body { tab_id, id, status: response.status, headers, body: response.body });
         });

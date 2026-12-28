@@ -99,3 +99,28 @@ fn namespaces_and_target_partitions_reconcile_independently() {
         store.reconcile_namespace(BotCapabilityIncarnationNamespace::Skill, &same_resources, Some("bot:b")).unwrap();
     assert_eq!(skill_b_again[0], skill_b[0]);
 }
+
+/// Electron signs Copilot's list of decision models, and an approval from before that list existed
+/// was signed without it. Both name one account, so neither ends the approval.
+#[test]
+fn an_approval_signed_the_earlier_way_stays_and_is_signed_the_present_way() {
+    let root = TempDir::new().unwrap();
+    let store = incarnation_store(&root, &Arc::new(AtomicU64::new(0)));
+    let reconcile = |signature: &str| {
+        let input = BotCapabilityIncarnationInput {
+            source_id: "github-copilot".to_owned(),
+            credential_signature: digest(signature),
+        };
+        store.reconcile_namespace(BotCapabilityIncarnationNamespace::Provider, &[input], None).unwrap().remove(0)
+    };
+    let adopt = |provider: &str, other: &str, signature: &str| {
+        store.adopt_provider_signature(provider, &digest(other), &digest(signature)).unwrap();
+    };
+    let approved = reconcile("without the list");
+    adopt("github-copilot", "without the list", "with the list");
+    assert_eq!(reconcile("with the list"), approved);
+    // Another provider's, or one that was never approved, changes nothing.
+    adopt("anthropic", "with the list", "other");
+    adopt("github-copilot", "without the list", "other");
+    assert_ne!(reconcile("other").credential_incarnation, approved.credential_incarnation);
+}
