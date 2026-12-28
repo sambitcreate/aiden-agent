@@ -1,10 +1,10 @@
 import { emitBotTestNotification, installBotTestIpc } from "./test-dom";
 import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useBotLiveCommitted } from "../../lib/use-bot-live";
 import type { BotLiveActivity } from "../../shared/bot-live";
-import { BotStatusAnnouncer, BotStatusLine } from "./bot-status-line";
+import { BotActiveRoutinesLine, BotStatusAnnouncer, BotStatusLine } from "./bot-status-line";
 import { botLiveSnapshotFixture } from "./test-fixtures";
 
 afterEach(() => {
@@ -346,4 +346,21 @@ test("liveProgressBotId tracks progress via ref+timer without parent re-renders 
     screen.getByRole("note").textContent,
     "Still going. I'll message you when it's done.",
   );
+});
+
+test("BotActiveRoutinesLine renders active routines and invokes per-run Stop", () => {
+  const stopped: string[] = [];
+  render(
+    <BotActiveRoutinesLine
+      activeRoutines={[
+        { routineId: "r-1", name: "Morning brief", submissionId: "sub-1", startedAt: 1_000 },
+        { routineId: "r-2", name: "Inbox triage", submissionId: "sub-2", startedAt: 2_000 },
+      ]}
+      onStopRoutine={(id) => stopped.push(id)}
+    />,
+  );
+  assert.ok(screen.getByText("Morning brief"));
+  assert.ok(screen.getByText("Inbox triage"));
+  fireEvent.click(screen.getByRole("button", { name: "Stop Morning brief" }));
+  assert.deepEqual(stopped, ["r-1"]);
 });
