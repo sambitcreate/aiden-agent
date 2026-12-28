@@ -14,6 +14,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parseOldPiV4Header, upgradeOldPiV4File } from "./pi-session-v4-upgrade.js";
 import { decodeUtf8, readRegularFile } from "./regular-file-read.js";
+import { mapWithConcurrency } from "../shared/concurrency.js";
 import { isRecord } from "../shared/guards.js";
 import {
   createPiSessionPort,
@@ -327,27 +328,6 @@ export async function inspectPiSessionFile(
         }
       : {}),
   };
-}
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  mapper: (item: T) => Promise<R>,
-): Promise<R[]> {
-  if (items.length === 0) return [];
-  const results = new Array<R>(items.length);
-  const workerCount = Math.min(limit, items.length);
-  let nextIndex = 0;
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      for (;;) {
-        const index = nextIndex++;
-        if (index >= items.length) return;
-        results[index] = await mapper(items[index]!);
-      }
-    }),
-  );
-  return results;
 }
 
 class CurrentPiSessionRepositoryPort implements PiSessionRepositoryPort {

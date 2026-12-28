@@ -5,6 +5,7 @@ import * as React from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import { Field, FieldRowButton, FieldSet, Switch } from "../ui";
+import { InfoHint } from "../ui-info-hint";
 import { SettingsAnchorContext } from "./settings-page";
 import { useProviders, useSettings } from "../../lib/queries";
 import { useSettingsSave } from "../../lib/use-settings-save";
@@ -137,7 +138,12 @@ export function BotBubblesSettings({
       <FieldSet title="Messaging">
         <Field
           label="Bot messaging"
-          description="Bots can ask each other for help and bring the answer back to their chat. Each Bot can still be turned off in its own Settings tab."
+          hint={
+            <InfoHint topic="Bot messaging">
+              You can still turn messaging off for any Bot in its own Settings tab.
+            </InfoHint>
+          }
+          description="Bots can ask each other for help and bring the answer back to their chat."
         >
           <Switch
             aria-label="Bot messaging"

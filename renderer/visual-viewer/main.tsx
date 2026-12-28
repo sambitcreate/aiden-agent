@@ -232,6 +232,7 @@ function Viewer({ payload }: { payload: VisualViewerPayload }) {
     if (!element) return;
     measuredContent = element;
     reportHeight();
+    // eslint-disable-next-line no-restricted-syntax -- Imperative iframe postMessage height report; avoids unnecessary flushSync.
     const observer = new ResizeObserver(reportHeight);
     observer.observe(element);
     return () => {

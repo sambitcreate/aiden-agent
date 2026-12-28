@@ -9,6 +9,7 @@ import {
 } from "./ui-overlays";
 import { BrowserMenuButton } from "./browser-menu-button";
 import { cn } from "../lib/ui-utils";
+import { observeResize } from "../lib/observe-resize";
 import { useResizeHandle } from "../lib/use-resize-handle";
 import { useShortcutBinding, useShortcutLabel } from "../lib/command-system";
 import { ariaKeyShortcut } from "../shared/keybindings";
@@ -146,10 +147,8 @@ export function WorkbenchTabStrip<T extends WorkbenchTab>({
   }, [activeTabRef, selectedId, tabs.length, measureFade]);
   React.useEffect(() => {
     const list = listRef.current;
-    if (!list || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measureFade);
-    observer.observe(list);
-    return () => observer.disconnect();
+    if (!list) return;
+    return observeResize(list, measureFade);
   }, [measureFade]);
   const fadeMask =
     fade.start || fade.end

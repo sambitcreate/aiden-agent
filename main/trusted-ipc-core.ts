@@ -6,6 +6,15 @@
 // - `"main-or-bubble-overlay"`: active main frame of the main window, OR a
 //   trusted Bot bubble overlay main frame scoped to its own display's heads.
 // - `"overlay-only"`: trusted Bot bubble overlay main frame only.
+// - `"quick-chat-only"`: active main frame of the Quick Chat window only.
+// - `"main-or-quick-chat"`: active main frame of the main window or Quick Chat.
+// - `"pill-only"`: active main frame of the dictation pill window only.
+// - `"main-or-quick-chat-or-pill"`: active main frame of the main window, Quick
+//   Chat, or dictation pill window.
+// - `"main-or-bubble-overlay-or-quick-chat"`: active main frame of the main
+//   window, trusted Bot bubble overlay, or Quick Chat window.
+// - `"any-trusted-window"`: active main frame of any of the four trusted Aiden
+//   windows (main window, Bot bubble overlay, Quick Chat, or dictation pill).
 //
 // Any handler accepting payload arguments MUST provide an explicit `decode`
 // function at compile time.
@@ -17,13 +26,26 @@ import {
   type BotBubbleOverlayAccess,
 } from "./windows/bot-bubbles-overlay-access.js";
 
-export type TrustedIpcSenderPolicy = "main-window" | "main-or-bubble-overlay" | "overlay-only";
+export type TrustedIpcSenderPolicy =
+  | "main-window"
+  | "main-or-bubble-overlay"
+  | "overlay-only"
+  | "quick-chat-only"
+  | "main-or-quick-chat"
+  | "pill-only"
+  | "main-or-quick-chat-or-pill"
+  | "main-or-bubble-overlay-or-quick-chat"
+  | "any-trusted-window";
 
 export interface TrustedIpcSenderGuards<TEvent = unknown> {
   /** Validates that `event` came from the active main frame of the main window. Throws on failure. */
   assertMainWindow(event: TEvent): void;
-  /** Bubble-overlay access policy for `main-or-bubble-overlay` and `overlay-only` channels. */
+  /** Bubble-overlay access policy for overlay-reachable channels. */
   bubbleOverlay?: BotBubbleOverlayAccess<TEvent>;
+  /** Returns true iff `event` came from the active main frame of the Quick Chat window. */
+  isQuickChatEvent?: (event: TEvent) => boolean;
+  /** Returns true iff `event` came from the active main frame of the dictation pill window. */
+  isPillEvent?: (event: TEvent) => boolean;
 }
 
 export interface IpcEndpointSpec<
@@ -109,12 +131,50 @@ export function tripleArgs<T1, T2, T3>(
   return (raw1, raw2, raw3) => [parse1(raw1), parse2(raw2), parse3(raw3)];
 }
 
+/** Decoder helper for four-argument tuple channels. */
+export function quadArgs<T1, T2, T3, T4>(
+  parse1: (raw: unknown) => T1,
+  parse2: (raw: unknown) => T2,
+  parse3: (raw: unknown) => T3,
+  parse4: (raw: unknown) => T4,
+): (raw1?: unknown, raw2?: unknown, raw3?: unknown, raw4?: unknown) => [T1, T2, T3, T4] {
+  return (raw1, raw2, raw3, raw4) => [parse1(raw1), parse2(raw2), parse3(raw3), parse4(raw4)];
+}
+
+/** Decoder helper for zero-argument channels. */
+export function noArgs(): [] {
+  return [];
+}
+
 /** Decoder helper for zero-argument channels that reject unexpected extra arguments. */
 export function rejectExtraArgs(message: string): (...raw: unknown[]) => [] {
   return (...raw) => {
     if (raw.length > 0) throw new Error(message);
     return [];
   };
+}
+
+function assertOverlayChannelAccess<TEvent>(
+  overlay: BotBubbleOverlayAccess<TEvent>,
+  channel: string,
+  event: TEvent,
+  rawArgs: readonly unknown[],
+  allowBotListFilter: boolean,
+): { filterBotListForOverlay: boolean } {
+  if (!overlay.isTrustedOverlayEvent(event)) {
+    throw new Error("Invalid Bot bubble sender.");
+  }
+  if (allowBotListFilter && channel === "bots:list") {
+    return { filterBotListForOverlay: true };
+  }
+  if (Object.prototype.hasOwnProperty.call(BOT_BUBBLE_OVERLAY_BOT_ARGUMENT, channel)) {
+    assertBotBubbleOverlayBotAccess(overlay, event, channel, rawArgs);
+    return { filterBotListForOverlay: false };
+  }
+  if (BOT_BUBBLE_OVERLAY_UNSCOPED_CHANNELS.has(channel)) {
+    return { filterBotListForOverlay: false };
+  }
+  throw new Error("A bubble can't do that.");
 }
 
 /**
@@ -130,47 +190,83 @@ export function assertTrustedIpcSender<TEvent>(
 ): { filterBotListForOverlay: boolean } {
   const overlay = guards.bubbleOverlay;
   const fromOverlay = overlay ? overlay.isOverlayEvent(event) : false;
+  const fromQuickChat = guards.isQuickChatEvent ? guards.isQuickChatEvent(event) : false;
+  const fromPill = guards.isPillEvent ? guards.isPillEvent(event) : false;
 
   if (policy === "overlay-only") {
     if (!overlay || !fromOverlay) {
       throw new Error("Untrusted Bot bubble sender.");
     }
-    if (!overlay.isTrustedOverlayEvent(event)) {
-      throw new Error("Invalid Bot bubble sender.");
+    return assertOverlayChannelAccess(overlay, channel, event, rawArgs, false);
+  }
+
+  if (policy === "quick-chat-only") {
+    if (!fromQuickChat) {
+      throw new Error("Untrusted Quick Chat sender.");
     }
-    if (Object.prototype.hasOwnProperty.call(BOT_BUBBLE_OVERLAY_BOT_ARGUMENT, channel)) {
-      assertBotBubbleOverlayBotAccess(overlay, event, channel, rawArgs);
-      return { filterBotListForOverlay: false };
+    return { filterBotListForOverlay: false };
+  }
+
+  if (policy === "pill-only") {
+    if (!fromPill) {
+      throw new Error("Untrusted dictation pill sender.");
     }
-    if (BOT_BUBBLE_OVERLAY_UNSCOPED_CHANNELS.has(channel)) {
-      return { filterBotListForOverlay: false };
-    }
-    throw new Error("A bubble can't do that.");
+    return { filterBotListForOverlay: false };
   }
 
   if (policy === "main-or-bubble-overlay") {
     if (fromOverlay && overlay) {
-      if (!overlay.isTrustedOverlayEvent(event)) {
-        throw new Error("Invalid Bot bubble sender.");
-      }
-      if (channel === "bots:list") {
-        return { filterBotListForOverlay: true };
-      }
-      if (Object.prototype.hasOwnProperty.call(BOT_BUBBLE_OVERLAY_BOT_ARGUMENT, channel)) {
-        assertBotBubbleOverlayBotAccess(overlay, event, channel, rawArgs);
-        return { filterBotListForOverlay: false };
-      }
-      if (BOT_BUBBLE_OVERLAY_UNSCOPED_CHANNELS.has(channel)) {
-        return { filterBotListForOverlay: false };
-      }
-      throw new Error("A bubble can't do that.");
+      return assertOverlayChannelAccess(overlay, channel, event, rawArgs, true);
     }
-    // Non-overlay senders MUST still pass active main-window validation.
     guards.assertMainWindow(event);
     return { filterBotListForOverlay: false };
   }
 
-  // Default `"main-window"` policy: never reachable from a bubble overlay or untrusted frame.
+  if (policy === "main-or-quick-chat") {
+    if (fromQuickChat) {
+      return { filterBotListForOverlay: false };
+    }
+    if (fromOverlay) {
+      throw new Error("A bubble can't do that.");
+    }
+    guards.assertMainWindow(event);
+    return { filterBotListForOverlay: false };
+  }
+
+  if (policy === "main-or-quick-chat-or-pill") {
+    if (fromQuickChat || fromPill) {
+      return { filterBotListForOverlay: false };
+    }
+    if (fromOverlay) {
+      throw new Error("A bubble can't do that.");
+    }
+    guards.assertMainWindow(event);
+    return { filterBotListForOverlay: false };
+  }
+
+  if (policy === "main-or-bubble-overlay-or-quick-chat") {
+    if (fromOverlay && overlay) {
+      return assertOverlayChannelAccess(overlay, channel, event, rawArgs, false);
+    }
+    if (fromQuickChat) {
+      return { filterBotListForOverlay: false };
+    }
+    guards.assertMainWindow(event);
+    return { filterBotListForOverlay: false };
+  }
+
+  if (policy === "any-trusted-window") {
+    if (fromOverlay && overlay) {
+      return assertOverlayChannelAccess(overlay, channel, event, rawArgs, false);
+    }
+    if (fromQuickChat || fromPill) {
+      return { filterBotListForOverlay: false };
+    }
+    guards.assertMainWindow(event);
+    return { filterBotListForOverlay: false };
+  }
+
+  // Default `"main-window"` policy: never reachable from secondary windows or untrusted frames.
   if (fromOverlay) {
     throw new Error("A bubble can't do that.");
   }

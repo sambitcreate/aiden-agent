@@ -13,7 +13,7 @@ import type {
   SubagentRefinementView,
 } from "../../renderer/shared/subagent-agents.js";
 import { hasExactKeys, isRecord } from "../shared/guards.js";
-import { isValidCustomAgentName } from "../services/subagents/agent-definition-core.js";
+import { isValidCustomAgentName } from "../services/subagents/custom-agent-name.js";
 import { SUBAGENT_MEMORY_MAX_ENTRIES } from "../services/subagents/agent-memory-store.js";
 import { isValidRefinementRevisionId } from "../services/subagents/agent-refinement-store.js";
 import type { SubagentMemoryRefinementsService } from "../services/subagents/agent-refinement-service.js";

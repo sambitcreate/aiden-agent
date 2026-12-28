@@ -10,7 +10,7 @@ import {
   withPinnedBotProviderAuth,
   type ResolvedModelRuntime,
 } from "./model-runtime-core.js";
-import { catalogProviderSlug } from "./models-catalog-core.js";
+import { catalogProviderSlug, type RuntimeCatalogProvider } from "./models-catalog-core.js";
 import { modelsCatalog } from "./models-catalog.js";
 import { withoutMessageThreads } from "./pi-message-threads.js";
 import { withNativePdfDocumentStreams } from "./pi-provider-compatibility.js";
@@ -47,6 +47,31 @@ function exactRuntimeLimits(provider: StoredProvider, id: string) {
   return modelsCatalog.runtimeLimits(provider, id, exact);
 }
 
+/** Apply catalog and provider working caps to a Pi built-in model while honoring stored overrides. */
+async function withResolvedWorkingLimits(
+  provider: RuntimeCatalogProvider,
+  model: Model<Api>,
+): Promise<Model<Api>> {
+  const stored = await configStore.getProvider(provider.id).catch(() => undefined);
+  const providerForLimits: RuntimeCatalogProvider = stored?.modelMetadata
+    ? { ...provider, modelMetadata: stored.modelMetadata }
+    : provider;
+  const limits = await modelsCatalog.runtimeLimits(providerForLimits, model.id, {
+    contextWindow: model.contextWindow,
+    maxTokens: model.maxTokens,
+    reasoning: model.reasoning,
+    input: model.input,
+  });
+  if (limits.contextWindow === model.contextWindow && limits.maxTokens === model.maxTokens) {
+    return model;
+  }
+  return {
+    ...model,
+    contextWindow: limits.contextWindow,
+    maxTokens: limits.maxTokens,
+  };
+}
+
 export async function resolveModelRuntime(
   providerId: string,
   modelId: string,
@@ -62,7 +87,7 @@ export async function resolveModelRuntime(
   if (providerRegistry.isBuiltinProvider(providerId)) {
     await providerRegistry.assertBuiltinModelAvailable(providerId, modelId);
   }
-  return resolveModelRuntimeWith(
+  const runtime = await resolveModelRuntimeWith(
     {
       getProvider: (id) => configStore.getProvider(id),
       getApiKey: (provider) =>
@@ -90,6 +115,11 @@ export async function resolveModelRuntime(
     signal,
     conversationId,
   );
+  if (providerRegistry.isBuiltinProvider(runtime.provider.id)) {
+    const model = await withResolvedWorkingLimits(runtime.provider, runtime.model);
+    return model === runtime.model ? runtime : { ...runtime, model };
+  }
+  return runtime;
 }
 
 /** Resolve a Bot runtime with request auth pinned before the final authority revalidation. */
@@ -159,14 +189,23 @@ export async function resolveRuntimeModelMetadata(
   if (resolvedProviderId === OPENAI_CODEX_PROVIDER_ID) {
     const model = providerRegistry.codex.getModel(modelId);
     if (!model) throw new Error("Saved model metadata is unavailable.");
-    return model;
+    return withResolvedWorkingLimits(
+      {
+        id: OPENAI_CODEX_PROVIDER_ID,
+        kind: "openai",
+        baseUrl: model.baseUrl,
+        deployment: "hosted",
+      },
+      model,
+    );
   }
-  if (providerRegistry.builtinProvider(resolvedProviderId)) {
+  const builtin = providerRegistry.builtinProvider(resolvedProviderId);
+  if (builtin) {
     // Offline hydration of Pi's catalogs (no network), as a run does first.
     await providerRegistry.ensureBuiltinCatalogs();
     const model = providerRegistry.getBuiltinModel(resolvedProviderId, modelId);
     if (!model) throw new Error("Saved model metadata is unavailable.");
-    return model;
+    return withResolvedWorkingLimits(builtin, model);
   }
   const provider = await configStore.getProvider(resolvedProviderId);
   if (!provider || !provider.models.includes(modelId))
@@ -181,7 +220,18 @@ export async function resolveCompactionModelMetadata(
   conversationId?: string,
 ) {
   const native = providerRegistry.getBuiltinModel(providerId, modelId);
-  if (native) return withoutMessageThreads(withOpenCodeSessionAttribution(native, conversationId));
+  if (native) {
+    const builtin =
+      providerRegistry.builtinProvider(providerId) ??
+      ({
+        id: providerId,
+        kind: native.api === "anthropic-messages" ? "anthropic" : "openai",
+        baseUrl: native.baseUrl,
+        deployment: "hosted",
+      } satisfies RuntimeCatalogProvider);
+    const capped = await withResolvedWorkingLimits(builtin, native);
+    return withoutMessageThreads(withOpenCodeSessionAttribution(capped, conversationId));
+  }
   const provider = await configStore.getProvider(providerId);
   if (!provider || !provider.models.includes(modelId))
     throw new Error("Saved model metadata is unavailable.");

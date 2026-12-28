@@ -478,6 +478,7 @@ export function BrowserPanel({
       if (!frame) frame = window.requestAnimationFrame(present);
     };
     presentationRef.current = schedule;
+    // eslint-disable-next-line no-restricted-syntax -- Imperative native BrowserView bounds scheduling; avoids unnecessary flushSync.
     const resize = new ResizeObserver(schedule);
     resize.observe(host);
     const overlays = new MutationObserver((records) => {

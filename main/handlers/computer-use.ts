@@ -1,4 +1,5 @@
-import { ipcMain } from "../platform.js";
+import { createTrustedIpc } from "../platform.js";
+import { noArgs, singleArg } from "../trusted-ipc-core.js";
 import { computerUseStatus } from "../services/computer-use/status.js";
 import { computerUseSettings } from "../services/computer-use/settings.js";
 import { resetComputerUseGrants } from "../services/computer-use/access-gate.js";
@@ -13,6 +14,8 @@ import {
   rendererDocumentOwner,
   type RendererDocumentOwner,
 } from "../services/renderer-document-owner.js";
+import { bindTrustedIpcGroup } from "./define-ipc-group.js";
+import { COMPUTER_USE_IPC_GROUP } from "./core-lazy-groups.js";
 
 function requestOwner(event: Electron.IpcMainInvokeEvent): RendererDocumentOwner {
   return rendererDocumentOwner(
@@ -40,47 +43,60 @@ async function ownedStatusRequest<T>(
 }
 
 export function registerComputerUseHandlers(): void {
-  ipcMain.handle("computerUse:status", async (event, force: unknown) => {
-    if (!computerUseSupported()) {
-      requestOwner(event);
-      return unsupportedComputerUseStatus();
-    }
-    return ownedStatusRequest(event, (_owner, signal) =>
-      computerUseStatus.status({ force: force === true, signal }),
-    );
-  });
-
-  ipcMain.handle("computerUse:setEnabled", async (event, enabled: unknown) => {
-    if (typeof enabled !== "boolean") throw new Error("Invalid Computer Use setting.");
-    if (!computerUseSupported()) {
-      requestOwner(event);
-      if (enabled) throw new Error("Computer Use is not available on this platform.");
-      return unsupportedComputerUseStatus();
-    }
-    return ownedStatusRequest(event, async (owner, signal) => {
-      await computerUseSettings.setEnabled(enabled, () => !owner.isDestroyed());
-      if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
-      return computerUseStatus.status({ force: enabled, signal });
-    });
-  });
-
-  // Revoke every chat's grant and Always allow; returns { cleared }.
-  ipcMain.handle("computerUse:resetChatGrants", async (event) => {
-    requestOwner(event);
-    return resetComputerUseGrants({
-      cancelActivatedStreams: () => llmClient.cancelComputerUseGenerations(),
-      clearAlwaysAllow: () => configStore.setSettings({ computerUseAlwaysAllow: false }),
-      clearChatGrants: () => chatStore.clearAllComputerUseAllowed(),
-    });
-  });
-
-  ipcMain.handle("computerUse:requestPermissions", async (event) => {
-    if (!computerUseSupported()) {
-      requestOwner(event);
-      return unsupportedComputerUseStatus();
-    }
-    return ownedStatusRequest(event, (_owner, signal) =>
-      computerUseStatus.requestPermissions({ signal }),
-    );
+  bindTrustedIpcGroup(COMPUTER_USE_IPC_GROUP, createTrustedIpc(), {
+    "computerUse:status": {
+      decode: singleArg((force) => force === true),
+      handle: async (event, force) => {
+        if (!computerUseSupported()) {
+          requestOwner(event);
+          return unsupportedComputerUseStatus();
+        }
+        return ownedStatusRequest(event, (_owner, signal) =>
+          computerUseStatus.status({ force, signal }),
+        );
+      },
+    },
+    "computerUse:setEnabled": {
+      decode: singleArg((enabled) => {
+        if (typeof enabled !== "boolean") throw new Error("Invalid Computer Use setting.");
+        return enabled;
+      }),
+      handle: async (event, enabled) => {
+        if (!computerUseSupported()) {
+          requestOwner(event);
+          if (enabled) throw new Error("Computer Use is not available on this platform.");
+          return unsupportedComputerUseStatus();
+        }
+        return ownedStatusRequest(event, async (owner, signal) => {
+          await computerUseSettings.setEnabled(enabled, () => !owner.isDestroyed());
+          if (owner.isDestroyed()) throw new Error("The renderer document is no longer active.");
+          return computerUseStatus.status({ force: enabled, signal });
+        });
+      },
+    },
+    // Revoke every chat's grant and Always allow; returns { cleared }.
+    "computerUse:resetChatGrants": {
+      decode: noArgs,
+      handle: async (event) => {
+        requestOwner(event);
+        return resetComputerUseGrants({
+          cancelActivatedStreams: () => llmClient.cancelComputerUseGenerations(),
+          clearAlwaysAllow: () => configStore.setSettings({ computerUseAlwaysAllow: false }),
+          clearChatGrants: () => chatStore.clearAllComputerUseAllowed(),
+        });
+      },
+    },
+    "computerUse:requestPermissions": {
+      decode: noArgs,
+      handle: async (event) => {
+        if (!computerUseSupported()) {
+          requestOwner(event);
+          return unsupportedComputerUseStatus();
+        }
+        return ownedStatusRequest(event, (_owner, signal) =>
+          computerUseStatus.requestPermissions({ signal }),
+        );
+      },
+    },
   });
 }

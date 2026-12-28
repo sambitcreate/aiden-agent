@@ -283,6 +283,7 @@
         "main/services/portable-config-core.test.ts",
         "main/services/portable-config-watch-core.test.ts",
         "main/services/portable-config-fs-watch.test.ts",
+        "main/services/event-loop-monitor.test.ts",
         "main/services/process-diagnostics.test.ts",
         "main/services/analytics/analytics-client.test.ts",
         "main/services/analytics/analytics-consent.test.ts",
@@ -1545,6 +1546,7 @@
         "renderer/lib/media-recorder-stop.test.ts",
         "renderer/lib/model-display.test.ts",
         "renderer/lib/model-picker-data.test.ts",
+        "renderer/lib/observe-resize.test.tsx",
         "renderer/lib/onboarding-state.test.ts",
         "renderer/lib/peer-connections.test.ts",
         "renderer/lib/pi-provider-display.test.ts",
@@ -1826,6 +1828,10 @@
         "renderer/shared/browser-element-grab.test.ts",
         "renderer/components/grabbed-element-chip.test.tsx",
         "renderer/components/composer-browser-grab.test.tsx",
+        "renderer/lib/text-quote.test.ts",
+        "renderer/lib/selection-quote.test.ts",
+        "renderer/components/quote-chip.test.tsx",
+        "renderer/components/composer-quotes.test.tsx",
         "renderer/bot-bubbles/head-layout.test.ts",
         "renderer/bot-bubbles/bot-bubble-heads.test.tsx",
         "renderer/bot-bubbles/overlay-transition.test.tsx",
@@ -1866,6 +1872,7 @@
       "description": "Tests that fail, skip, or assert less off macOS. Pull requests run only this lane on macOS.",
       "prerequisites": [
         "worktree-remover-build",
+        "lease-flock-build",
         "worktree-file-io-build",
         "worktree-file-io-test-build",
         "subagent-file-mutator-build",
@@ -1933,9 +1940,9 @@
     },
     {
       "id": "lease-flock-build",
-      "for": ["runtime-subagents"],
+      "for": ["macos", "runtime-subagents"],
       "command": ["npm", "run", "build:lease-flock"],
-      "reason": "Bot profile lock tests need the native flock helper."
+      "reason": "Bot profile lock and workspace file recovery probe tests need the native flock helper."
     },
     {
       "id": "subagent-run-store-build",
