@@ -71,7 +71,7 @@ import { McpPresetIcon } from "./mcp-preset-icons";
 import { PresetSetupDialog } from "./mcp-preset-setup";
 import { McpSignInControls } from "./mcp-sign-in-controls";
 import { McpConnectorDetail } from "./mcp-connector-detail";
-import { SettingsOpenContext } from "./settings-page";
+import { useSettingsSubpage } from "./settings-page";
 import type { McpAccessPatch } from "./mcp-exposure-controls";
 import { McpSecretFields, mcpSecretFieldDrafts, mcpSecretFieldRecord } from "./mcp-secret-fields";
 import { McpProviderAuthFields, mcpShareableProviders } from "./mcp-provider-auth-fields";
@@ -237,21 +237,15 @@ export function McpSettings() {
   const [category, setCategory] = React.useState<string | "all">("all");
   const [focusCard, setFocusCard] = React.useState<string | null>(null);
   const [showAllDirectory, setShowAllDirectory] = React.useState(false);
+  const subpage = useSettingsSubpage();
   /** The saved connector whose page is open, or null for the overview. */
-  const [detailId, setDetailId] = React.useState<string | null>(null);
-  // Choosing Connectors again in the sidebar returns from a connector's page to the overview.
-  const openRequest = React.useContext(SettingsOpenContext);
-  const [seenOpenRequest, setSeenOpenRequest] = React.useState(openRequest);
-  if (openRequest !== seenOpenRequest) {
-    setSeenOpenRequest(openRequest);
-    setDetailId(null);
-  }
-  /** A tile to focus as soon as it is on screen: after leaving its page, or once a new connector is set up. */
+  const detailId = subpage.current?.id ?? null;
+  const openDetail = (id: string) =>
+    subpage.push(id, { returnFocus: () => document.getElementById(connectorTileId(id)) });
+  /** A tile to focus as soon as it is on screen once a new connector is set up. */
   const [focusTile, setFocusTile] = React.useState<string | null>(null);
   /** Set once the open setup dialog saves its connector for good, not for a sign-in it may discard. */
   const setupConnected = React.useRef(false);
-  /** Focus the page heading once the overview is back, when the control that had focus is gone. */
-  const [focusHeading, setFocusHeading] = React.useState(false);
   const [toggling, setToggling] = React.useState<ReadonlySet<string>>(() => new Set());
   /** Connectors whose model-access or tool save is in flight, kept here so the lock survives leaving their page. */
   const [savingAccess, setSavingAccess] = React.useState<ReadonlySet<string>>(() => new Set());
@@ -353,8 +347,7 @@ export function McpSettings() {
       await mcpApi.remove(removing.id);
       setRemoving(null);
       if (detailId === removing.id) {
-        setDetailId(null);
-        setFocusHeading(true);
+        subpage.reset({ focusTarget: () => document.getElementById("connectors-heading") });
       }
       await invalidate().catch(() => undefined);
     } catch (error) {
@@ -399,7 +392,7 @@ export function McpSettings() {
   const showCard = (id: string) => {
     const saved = ownedServer(id);
     if (saved) {
-      setDetailId(saved.id);
+      openDetail(saved.id);
       return;
     }
     setSearch("");
@@ -408,8 +401,7 @@ export function McpSettings() {
     setFocusCard(id);
   };
   const closeDetail = () => {
-    setFocusTile(detailId);
-    setDetailId(null);
+    subpage.pop({ fallbackFocus: () => document.getElementById("connectors-heading") });
   };
   React.useEffect(() => {
     if (!focusTile || detailId) return;
@@ -418,11 +410,6 @@ export function McpSettings() {
     tile.focus();
     setFocusTile(null);
   }, [focusTile, detailId, servers.data]);
-  React.useEffect(() => {
-    if (!focusHeading || detailId) return;
-    document.getElementById("connectors-heading")?.focus();
-    setFocusHeading(false);
-  }, [focusHeading, detailId]);
   React.useEffect(() => {
     if (!focusCard) return;
     // The card itself takes focus: its Set Up button may still be disabled while the catalog loads.
@@ -467,9 +454,8 @@ export function McpSettings() {
   const detailGone = Boolean(detailId) && servers.isSuccess && !detail;
   React.useEffect(() => {
     if (!detailGone) return;
-    setDetailId(null);
-    setFocusHeading(true);
-  }, [detailGone]);
+    subpage.reset({ focusTarget: () => document.getElementById("connectors-heading") });
+  }, [detailGone, subpage]);
 
   return (
     <div className="flex flex-col gap-6">
@@ -595,7 +581,7 @@ export function McpSettings() {
                     <ConnectorTile
                       server={server}
                       status={tileStatus(server)}
-                      onOpen={() => setDetailId(server.id)}
+                      onOpen={() => openDetail(server.id)}
                     />
                   </li>
                 ))}
@@ -668,7 +654,7 @@ export function McpSettings() {
                     entry={entry}
                     matchedAlias={matchedAlias}
                     catalogReady={catalogReady}
-                    onOpen={saved ? () => setDetailId(saved.id) : undefined}
+                    onOpen={saved ? () => openDetail(saved.id) : undefined}
                     onSetup={() => {
                       if (!state) {
                         toast.error(
