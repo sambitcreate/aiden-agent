@@ -1678,9 +1678,9 @@ function makeEditFile(workspace: WorkspaceRootGuard, binary?: string): AgentTool
     }),
     execute: async (_id, params, signal): Promise<AgentToolResult<FileMutationDetailsV1>> => {
       const { path: p } = params as { path: string };
-      const hunks = normalizeEditHunks(params);
       const { root, full } = await resolveExistingInRoot(workspace, p, signal);
       assertAgentMayWriteConfigPath(p, full);
+      const hunks = normalizeEditHunks(params);
       return withCanonicalFileMutationQueue(full, signal, async () => {
         const handle = await fs.open(
           full,

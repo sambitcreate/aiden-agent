@@ -115,7 +115,7 @@ test("ordinary Ask tools retain their captured folder when approval is open", as
     const calls = [
       ["run_command", { command: "touch unapproved-effect", description: "Touch marker" }],
       ["write_file", { path: "unapproved-effect", content: "unapproved" }],
-      ["edit_file", { path: "notes.txt", old_text: "replacement", new_text: "unapproved" }],
+      ["edit_file", { path: "notes.txt", old_string: "replacement", new_string: "unapproved" }],
     ] as const;
     for (const [name, args] of calls) {
       const tool = tools.find((entry) => entry.name === name)!;
