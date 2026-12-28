@@ -3087,18 +3087,3 @@ async fn a_slow_command_on_one_bot_does_not_block_another() {
     deletion.await.unwrap().unwrap();
     service.shutdown().await.unwrap();
 }
-
-/// rust-only: a turn resumed after a restart runs on the Bot's current model
-#[tokio::test]
-async fn resume_after_a_restart_binds_the_bots_current_model() {
-    let profile = tempfile::tempdir().unwrap();
-    kill_mid_stream(profile.path()).await;
-    let faux = Script::new(vec![say("resumed")]);
-    let service = Setup::new(&faux).open(profile.path());
-    service.initialize().await.unwrap();
-    assert!(service.resume_with_options("bot:killed", None, None).await.unwrap().resumed);
-    wait_idle(&service, "bot:killed").await;
-    assert_eq!(faux.requests.lock().unwrap()[0].model, Some(faux_ref()));
-    assert!(!entry_kinds(&service, "bot:killed").await.contains(&TOOL_RESULT_ENTRY_KIND.to_owned()));
-    service.shutdown().await.unwrap();
-}

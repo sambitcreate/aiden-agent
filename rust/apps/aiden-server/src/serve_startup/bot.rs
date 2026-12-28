@@ -11,6 +11,7 @@ mod hooks;
 pub(super) mod host;
 pub(super) mod inventory;
 pub(super) mod messages;
+mod old_chats;
 mod old_folder;
 pub(super) mod open;
 mod presets;

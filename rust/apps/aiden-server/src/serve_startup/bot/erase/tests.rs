@@ -26,9 +26,9 @@ async fn a_message_saved_during_the_deletion_leaves_nothing_behind() {
     let log = bots.deliveries.log();
     let write = std::thread::spawn(move || {
         let publication = FnPublication::new(None, move || {
-            let _ = saving.send(());
+            saving.send(()).ok();
             // Ends once the other side is dropped.
-            let _ = released.lock().unwrap().recv_timeout(Duration::from_secs(20));
+            released.lock().unwrap().recv_timeout(Duration::from_secs(20)).ok();
             Ok(())
         });
         let row = BotDeliveryRow { bot_id: BOT.to_owned(), dedupe_key: "digest".to_owned(), ..Default::default() };

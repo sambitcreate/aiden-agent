@@ -3,7 +3,7 @@
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::*;
 
@@ -15,12 +15,15 @@ fn fire_apart(shared: &Shared) -> Vec<JoinHandle<()>> {
 
 /// Fires what is due until `ready`, and what that makes due.
 fn fire_until(shared: &Shared, what: &str, ready: impl Fn() -> bool) {
-    let end = Instant::now() + Duration::from_secs(10);
-    while !ready() {
-        assert!(Instant::now() < end, "{what}");
+    let (_open, pause) = channel::<()>();
+    for _ in 0..5_000 {
+        if ready() {
+            return;
+        }
         drop(fire_apart(shared));
-        std::thread::sleep(Duration::from_millis(2));
+        pause.recv_timeout(Duration::from_millis(2)).unwrap_err();
     }
+    panic!("{what}");
 }
 
 /// The first message B gets isn't accepted before something comes through the sender.

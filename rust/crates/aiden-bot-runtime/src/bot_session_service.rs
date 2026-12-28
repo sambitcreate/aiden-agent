@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
-use std::time::Duration;
 
 use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, SpecTool, ToolFailure, ToolUpdates};
@@ -57,13 +56,13 @@ use crate::harness_host::{
 use crate::tools::{BotToolCall, BotToolCandidate, BotToolReplay};
 
 mod input_origin;
+mod opening;
+mod peer_work;
 mod stop;
-
-/// How long [`BotSessionService::initialize_when_free`] waits before it tries again.
-const INITIALIZE_AGAIN: Duration = Duration::from_secs(2);
 
 pub use input_origin::{BotChatBridgeInput, BotRoutineRepairInput};
 use input_origin::{check_provenance, input_entry, is_quiet_request, verified_peer};
+pub use peer_work::BotPeerWork;
 pub use stop::{BotStopOutcome, BotStopTarget};
 
 /// Durable transcript entry kind for Bot lifecycle notices (`BOT_NOTICE_ENTRY_KIND`).
@@ -406,6 +405,11 @@ pub trait BotSessionExecution: Send + Sync {
     fn prepare_registry(&self, bot_id: &str);
 }
 
+/// Why a Bot may not spend more. The request ids are those of the running turn, and empty for a message that
+/// is not taken yet.
+pub type BotSpendingRefusal =
+    Arc<dyn Fn(String, Vec<Option<String>>) -> BoxFuture<Result<Option<String>, String>> + Send + Sync>;
+
 /// Host callbacks of [`create_bot_session_service_with_hooks`]. Each one left out keeps the TS default.
 #[derive(Clone, Default)]
 pub struct BotSessionServiceHooks {
@@ -413,8 +417,8 @@ pub struct BotSessionServiceHooks {
     /// authority refused the model, so a routine records the typed reason.
     pub resolve_model:
         Option<Arc<dyn Fn(String) -> BoxFuture<Result<Option<DurableModelRef>, BotModelFailure>> + Send + Sync>>,
-    /// The refusal to show when this Bot's month is over its spending limit.
-    pub spending_refusal: Option<Arc<dyn Fn(String) -> BoxFuture<Result<Option<String>, String>> + Send + Sync>>,
+    /// The refusal to show when this Bot's month, or the routine run it serves, is over its spending limit.
+    pub spending_refusal: Option<BotSpendingRefusal>,
     /// Check, at Resume, that the Bot may still do the interrupted work. `Err` names why not
     /// (`access_changed` or `bot_missing`), and nothing runs.
     pub readmit: Option<Arc<dyn Fn(String) -> BoxFuture<Result<(), String>> + Send + Sync>>,
@@ -430,6 +434,8 @@ pub struct BotSessionServiceHooks {
     pub on_resumed: Option<BotNotify>,
     /// A running reply was stopped, or an interrupted one dismissed.
     pub on_stopped: Option<BotNotify>,
+    /// Work between Bots, which a Stop or Dismiss of the turn behind it also stops.
+    pub peer_work: Option<Arc<dyn BotPeerWork>>,
     /// A person's own message was accepted (counted once).
     pub on_person_message: Option<Arc<dyn Fn(&str, &DurableModelRef) + Send + Sync>>,
     /// A failure that does not change the command's outcome.
@@ -632,8 +638,10 @@ pub fn create_bot_session_service_with_hooks(
         let registry = base_registry(bot_id);
         if let Some(refusal) = spending_refusal.clone() {
             let bot_id = bot_id.to_owned();
-            registry.on_before_request(Arc::new(move |_, request, _| {
-                let refusal = refusal(bot_id.clone());
+            registry.on_before_request(Arc::new(move |conversation, request, _| {
+                let running = conversation.running_inputs().into_iter();
+                let rows = running.map(|id| conversation.submission_by_id(id).ok().flatten());
+                let refusal = refusal(bot_id.clone(), rows.map(|row| row.and_then(|row| row.request_id)).collect());
                 Box::pin(async move { refusal.await?.map_or(Ok(request), Err) })
             }));
         }
@@ -1108,7 +1116,7 @@ impl ServiceInner {
         conversation: &DurableConversation,
         submission_id: &str,
     ) -> Outcome<()> {
-        conversation.abort().await.map_err(BotSessionFailure::plain)?;
+        self.settle_dismissed(bot_id, conversation, submission_id).await?;
         write_notice(conversation, json!({ "notice": "interrupted", "submissionId": submission_id }))?;
         lock(&self.blocked).remove(bot_id);
         Ok(())
@@ -1184,64 +1192,6 @@ impl BotSessionService {
     /// Why this Bot's interrupted turn may not resume, after a Resume was refused for it.
     pub fn blocked(&self, bot_id: &str) -> Option<String> {
         lock(&self.inner.blocked).get(bot_id).cloned()
-    }
-
-    /// Startup: finish deletes a crash cut short, remove sessions of Bots that no longer exist, and
-    /// report Bots with interrupted turns. Never runs a provider request.
-    pub async fn initialize(&self) -> Result<BotSessionInitReport, String> {
-        let _one = self.inner.initializing.lock().await;
-        let mut report = BotSessionInitReport::default();
-        for bot_id in read_pending_deletes(&self.inner.pending_deletes)? {
-            if let Err(error) = self.delete_bot(&bot_id).await {
-                self.inner.report(&bot_id, &error);
-            }
-        }
-        if let Some(ref known_fn) = self.inner.known_bot_ids {
-            let known = known_fn().await?;
-            report.swept_orphans = self.inner.host.sweep_orphans(&known).await.map_err(|e| e.to_string())?;
-        }
-        for interrupted in self.inner.host.interrupted_bots().await.map_err(|e| e.to_string())? {
-            match self.inner.publish_current(&interrupted.bot_id).await {
-                Ok(_) => report.interrupted_bots.push(interrupted.bot_id),
-                Err(error) => self.inner.report(&interrupted.bot_id, &error.message),
-            }
-        }
-        self.inner.initialized.store(true, Ordering::SeqCst);
-        Ok(report)
-    }
-
-    /// [`Self::initialize`], tried again until it succeeds: another Aiden may have the Bots for now. A
-    /// new reason is reported once. `None` when the service closed first. Between tries nothing keeps
-    /// the service.
-    pub fn initialize_when_free(
-        &self,
-        report: impl Fn(&str) + Send + 'static,
-    ) -> impl Future<Output = Option<BotSessionInitReport>> + Send + 'static {
-        let service = self.downgrade();
-        async move {
-            let mut reported = None;
-            loop {
-                let opened = {
-                    let service = service.upgrade().filter(|service| !service.inner.is_shut_down())?;
-                    service.initialize().await
-                };
-                match opened {
-                    Ok(found) => return Some(found),
-                    Err(error) if reported.as_ref() != Some(&error) => {
-                        report(&error);
-                        reported = Some(error);
-                    }
-                    Err(_) => {}
-                }
-                tokio::time::sleep(INITIALIZE_AGAIN).await;
-            }
-        }
-    }
-
-    /// Whether the Bots' sessions are this service's: it initialized, and no other Aiden has them. Until
-    /// then a Bot that can't be asked says nothing about the work that waits for it.
-    pub fn has_sessions(&self) -> bool {
-        self.inner.initialized.load(Ordering::SeqCst) && self.inner.host.has_profile()
     }
 
     /// Look up the submission id previously accepted for `(bot_id, request_id)`, if any.
@@ -1387,7 +1337,8 @@ impl BotSessionService {
         assert_current()?;
         inner.assert_not_paused(bot_id)?;
         if let Some(spending_refusal) = &inner.hooks.spending_refusal
-            && let Some(refusal) = spending_refusal(bot_id.to_owned()).await.map_err(BotSessionFailure::plain)?
+            && let Some(refusal) =
+                spending_refusal(bot_id.to_owned(), Vec::new()).await.map_err(BotSessionFailure::plain)?
         {
             return Err(BotSessionFailure::with(Reason::SpendingLimit, refusal));
         }
@@ -1427,7 +1378,7 @@ impl BotSessionService {
             inner.prepare_to_run(bot_id, &conversation).await?
         };
         if let BotSessionState::Interrupted { submission_id } = &before
-            && let Err(error) = inner.dismiss_interrupted_with_execution(bot_id, &conversation, submission_id).await
+            && let Err(error) = inner.dismiss_before_send(bot_id, &conversation, submission_id).await
         {
             if execution_claim_id.is_some()
                 && releases_claim
@@ -1920,6 +1871,7 @@ impl BotSessionService {
         if let Some(on_stopped) = &inner.hooks.on_stopped {
             on_stopped(bot_id);
         }
+        inner.run_waiting(bot_id, &conversation).await?;
         Ok((true, inner.publish_current(bot_id).await?))
     }
 

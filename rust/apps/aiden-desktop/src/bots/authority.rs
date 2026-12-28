@@ -21,8 +21,8 @@ use aiden_bots::capability::catalog_main::{
     ReconcileCatalogInput, RuntimeSnapshotInput, create_bot_capability_catalog_main_service,
 };
 use aiden_bots::capability::credential_signatures_core::{
-    BotMcpSignIn, BotProviderCredentialSignatureDependencies, bot_mcp_credential_signature_core,
-    create_bot_provider_credential_signature_core,
+    BotMcpSignIn, BotProviderCredentialSignatureDependencies, WithoutClassifierModels,
+    bot_mcp_credential_signature_core, create_bot_provider_credential_signature_core,
 };
 use aiden_bots::capability::incarnation_store::{BotCapabilityIncarnationStore, StoreIncarnationAdapter};
 use aiden_bots::capability::inventory_ports::{BotCapabilityInventoryPortDeps, create_bot_capability_inventory_ports};
@@ -48,10 +48,7 @@ use aiden_bots::runtime_inventory_lease::{
     BotRuntimeInventoryLease, BotRuntimeInventoryLeaseRegistry, BotRuntimeInventoryMutation, FreshLeaseReadError,
     read_under_fresh_bot_runtime_inventory_lease,
 };
-use aiden_bots::runtime_inventory_publication::{
-    BotSettingsAuthorityShape, admit_bot_after_provider_auth_preflight, invalidate_changed_bot_settings_authority,
-    with_bot_provider_inventory_mutation,
-};
+use aiden_bots::runtime_inventory_publication::admit_bot_after_provider_auth_preflight;
 use aiden_bots::skill_content_watcher::BotSkillContentWatcher;
 use aiden_bots::skill_inventory::{
     BotSkillApprovals, BotSkillInventoryDeps, ConfiguredSkillInput, DiscoveredSkillInput, resolve_bot_capability_skills,
@@ -86,20 +83,6 @@ fn bot_settings(stores: &PortableConfigStores) -> CapResult<AppSettings> {
     let document = stores.settings.load().map_err(message)?;
     let settings = document.get("settings").map_or_else(|| json!({}), Value::from);
     serde_json::from_value(settings).map_err(message)
-}
-
-/// The settings whose change makes a Bot's admitted tools out of date.
-fn settings_authority_shape(stores: &PortableConfigStores) -> CapResult<BotSettingsAuthorityShape> {
-    let document = stores.settings.load().map_err(message)?;
-    let settings = document.get("settings");
-    let flag = |key: &str| settings.and_then(|settings| settings.get(key)).and_then(aiden_json::Value::as_bool);
-    Ok(BotSettingsAuthorityShape {
-        exa_enabled: flag("exaEnabled"),
-        web_search: settings.and_then(|settings| settings.get("webSearch")).map(Value::from),
-        computer_use_enabled: flag("computerUseEnabled"),
-        computer_use_always_allow: flag("computerUseAlwaysAllow"),
-        scheduled_tasks_enabled: flag("scheduledTasksEnabled"),
-    })
 }
 
 struct ProviderCredentials {
@@ -419,10 +402,11 @@ impl DesktopBotCatalog {
         let key_store_for_load = Arc::clone(&key_store);
         let load_key = move || key_store_for_load.load().map_err(message);
         let signature_key = load_key.clone();
-        let sign = create_bot_provider_credential_signature_core(Arc::new(ProviderCredentials {
-            keys: Arc::clone(&keys),
-            builtin: pi_credentials,
-        }));
+        let earlier_key = load_key.clone();
+        let credentials = Arc::new(ProviderCredentials { keys: Arc::clone(&keys), builtin: pi_credentials });
+        let sign = create_bot_provider_credential_signature_core(credentials.clone());
+        let sign_earlier =
+            create_bot_provider_credential_signature_core(Arc::new(WithoutClassifierModels(credentials)));
         let mcp_manager: Arc<Mutex<Option<Arc<McpManager>>>> = Arc::default();
         let leases_for_mcp_gen = Arc::clone(&inventory_leases);
         let mcp_scope_cache = BotMcpScopeCache::new(BotMcpScopeCacheOptions {
@@ -430,10 +414,8 @@ impl DesktopBotCatalog {
             ..BotMcpScopeCacheOptions::default()
         });
         let notices = Arc::clone(&capability_store);
-        let leases_for_settings = Arc::clone(&inventory_leases);
         let leases_for_skills = Arc::clone(&inventory_leases);
         let leases_for_hooks = Arc::clone(&inventory_leases);
-        let last_settings: Arc<Mutex<Option<BotSettingsAuthorityShape>>> = Arc::default();
         let skill_watcher = Arc::new(BotSkillContentWatcher::new(Arc::new(move || {
             leases_for_skills.invalidate(BotRuntimeInventoryMutation::SkillConfiguration);
         })));
@@ -463,6 +445,11 @@ impl DesktopBotCatalog {
             load_opaque_selection_key: Some(Arc::new(load_key)),
             load_notice_status: Some(Arc::new(move |audience| notices.notice_status(audience))),
             list_providers: Some(Arc::new(move || {
+                // A catalog without them would count every provider as removed, and a Bot whose
+                // provider "came back" has to choose its model again.
+                if !providers_for_list.is_read() {
+                    return Err(message("Aiden is still reading your AI providers. Try again in a moment."));
+                }
                 providers_for_list
                     .all()
                     .into_iter()
@@ -479,6 +466,9 @@ impl DesktopBotCatalog {
             })),
             provider_credential_signature: Some(Arc::new(move |provider, signal| {
                 sign(provider, &signature_key()?, signal)
+            })),
+            earlier_provider_signature: Some(Arc::new(move |provider, signal| {
+                sign_earlier(provider, &earlier_key()?, signal)
             })),
             list_mcp_servers: Some(Arc::new(move || configured_mcp_servers(&mcp_for_list, &stores_for_mcp_list))),
             inspect_mcp_scopes: Some(Arc::new(move |signal| {
@@ -674,16 +664,7 @@ impl DesktopBotCatalog {
             })),
             list_approved_locations: Some(Arc::new(move || approved_location_inventory(&user_data).map_err(message))),
             incarnations: Some(Arc::new(StoreIncarnationAdapter(capability_store))),
-            get_settings: Some(Arc::new(move || {
-                let settings = bot_settings(&stores_for_settings)?;
-                let shape = settings_authority_shape(&stores_for_settings)?;
-                let mut prev = last_settings.lock().unwrap_or_else(PoisonError::into_inner);
-                invalidate_changed_bot_settings_authority(prev.as_ref(), &shape, |mutation| {
-                    leases_for_settings.invalidate(mutation);
-                });
-                *prev = Some(shape);
-                Ok(settings)
-            })),
+            get_settings: Some(Arc::new(move || bot_settings(&stores_for_settings))),
             web_search_availability: Some(Arc::new(move || {
                 web_search_ready(&stores_for_web, &keys_for_web, &clock_for_web)
             })),
@@ -758,17 +739,9 @@ impl DesktopBotCatalog {
         self.skill_watcher.watch_skill_files(files);
     }
 
-    /// Run a provider inventory mutation fenced on both sides via `with_bot_provider_inventory_mutation`.
-    pub fn fence_provider_inventory_mutation<T>(
-        inventory_leases: &BotRuntimeInventoryLeaseRegistry,
-        action: impl FnOnce() -> T,
-    ) -> T {
-        with_bot_provider_inventory_mutation(
-            |_| action(),
-            |mutation| {
-                inventory_leases.invalidate(mutation);
-            },
-        )
+    /// The leases hear what the app's stores report.
+    pub fn follow_inventory_changes(&self, changes: &super::inventory_changes::BotInventoryChanges) {
+        changes.follow(&self.inventory_leases);
     }
 
     /// Admit a Bot after a provider-auth preflight check (`admit_bot_after_provider_auth_preflight`).

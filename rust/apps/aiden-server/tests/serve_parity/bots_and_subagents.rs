@@ -16,7 +16,7 @@ use aiden_chats::store::{AppendMeta, NewChat};
 use aiden_core::EnvSnapshot;
 use aiden_pi_ai::{Content, Message, MessageContent, UserMessage};
 use aiden_remote_proto::Capability;
-use aiden_server::daemon_turns::{CliModelRuntime, CliModelStreamFn, DaemonChats, workspace_command};
+use aiden_server::daemon_turns::{CliModelRuntime, CliModelStreamFn, DaemonChats};
 use aiden_server::serve_hosts::{
     CliSubagentBudgets, CliSubagentModelVerifyOptions, CliSubagentRunInput, run_cli_subagent,
 };
@@ -24,6 +24,7 @@ use aiden_server::serve_parity::bots_and_subagents::{CliBotAvatars, CliBotSpendi
 use aiden_server::serve_parity::state::{atomic_json, read_json_value};
 use aiden_server::serve_startup::{
     CLI_DURABLE_BOT_MARKER, CliBots, LegacyBotChatFence, cli_durable_bot_marker, enable_cli_durable_bots,
+    workspace_admin_command,
 };
 use aiden_subagents::child_runtime::AssembledChildTool;
 use aiden_subagents::contracts::SubagentTaskStatus;
@@ -144,7 +145,7 @@ async fn a_paired_phone_sends_to_a_default_mode_bot_chat_only_while_the_server_o
 
     let daemon = DaemonChats::new(&dir);
     let bots = open_live_bots(&dir, daemon.clone()).await;
-    daemon.set_bots(bots.daemon_bot_runtime());
+    daemon.set_bots(bots.old_chat_admission());
 
     let bot_id = create_custom_bot(&bots, "Ada", "Help briefly", &Ticked::default()).await;
     let chat_id = create_bot_chat(&bots, &bot_id, "test").await;
@@ -504,8 +505,9 @@ async fn an_unreadable_durable_bot_marker_refuses_bot_chat_writes_and_leaves_ord
     let dir = _tmp.path().to_path_buf();
     write_models_json_for(&dir, "cli-test", "openai-completions", "http://127.0.0.1:9", "test");
     let dir_str = dir.to_string_lossy().into_owned();
-    let ws = workspace_command(&dir, &["add", &dir_str]).unwrap();
-    let ws_id = ws.id;
+    let env = EnvSnapshot::from_pairs(Vec::<(String, String)>::new());
+    let ws = workspace_admin_command(&dir, &["add".to_owned(), dir_str], &env).await.unwrap();
+    let ws_id = &ws["id"];
 
     let daemon = DaemonChats::new(&dir);
     let bots = open_live_bots(&dir, daemon.clone()).await;
@@ -1452,7 +1454,7 @@ async fn durable_cli_bots_can_message_each_other() {
     )
     .await;
     assert_eq!(ny_st, 200);
-    // A Bot that does wait: `bot::phone_sessions::a_phone_is_asked_and_answers`.
+    // A Bot that does wait: `bot::phone::sessions::a_phone_is_asked_and_answers`.
     let (w_st, w_body, _) = https_remote_request(port, &ca, "/bots", "GET", Some(&modern_cred), None, &[]).await;
     assert_eq!(w_st, 200);
     assert!(w_body["bots"].as_array().unwrap().iter().all(|row| row["needsYou"].is_null()), "{w_body}");
@@ -1825,7 +1827,7 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
             .contains("fields")
     );
 
-    // 3. Routine (what a phone is offered: `bot::phone_sessions`) execution + duplicate routine run deduplication:
+    // 3. Routine (what a phone is offered: `bot::phone::sessions`) execution + duplicate routine run deduplication:
     let routine_first = bots
         .send_durable(&bot_id, "Give a brief update", Some("routine:task-1:stable-routine-fire"), None)
         .await

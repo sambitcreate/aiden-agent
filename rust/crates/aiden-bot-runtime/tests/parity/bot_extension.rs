@@ -77,6 +77,7 @@ use crate::support::{
 
 mod hooks;
 mod outside_input;
+mod reopened_spending;
 
 const BOT: &str = "bot-1";
 const CHILD: &str = "bot-extension-child";

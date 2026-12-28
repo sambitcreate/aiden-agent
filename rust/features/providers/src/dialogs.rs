@@ -1,11 +1,10 @@
-//! The page's dialogs: `ProviderKeyDialog`, `LocalProviderDialog`, Pi's built-in setup
-//! (`BuiltinProviderEditor`'s API-key and sign-in paths), the custom endpoint `ProviderEditor`
-//! and the remove confirmation, with the reply routing for each.
+//! The page's dialogs: `ProviderKeyDialog`, `LocalProviderDialog`, the custom endpoint
+//! `ProviderEditor` and the remove confirmation, with the reply routing for each and for Pi's
+//! built-in setup ([`crate::builtin_setup`]).
 
 use aiden_provider_prefs::model_display::resolve_model_display;
 use aiden_provider_prefs::types::{ModelInfo, Provider};
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{Focus, input};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, alert_dialog, dialog, dialog_footer,
@@ -17,19 +16,20 @@ use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, el, row, text};
 
 use crate::Look;
+pub use crate::builtin_setup::{
+    BUILTIN_AUTH_ANSWER, BUILTIN_DIALOG, BUILTIN_KEY_INPUT, deliver_builtin_auth_event, open_builtin_setup,
+    open_builtin_setup_from,
+};
+use crate::builtin_setup::{builtin_done, builtin_view};
 use crate::host::{
-    BuiltinSetupUi, DiscoveredConnection, EditorUi, KeyDialogUi, LocalDialogUi, ProvidersHost, ProvidersLoad,
-    ProvidersReply, ProvidersRequest, RemoveUi, RequestId, Runtime,
+    DiscoveredConnection, EditorUi, KeyDialogUi, LocalDialogUi, ProvidersHost, ProvidersLoad, ProvidersReply,
+    ProvidersRequest, RemoveUi, RequestId, Runtime,
 };
 
 /// Element keys.
 pub const KEY_DIALOG: &str = "provider-key-dialog";
 pub const KEY_INPUT: &str = "provider-key-input";
 pub const LOCAL_DIALOG: &str = "local-provider-dialog";
-pub const BUILTIN_DIALOG: &str = "builtin-provider-dialog";
-pub const BUILTIN_KEY_INPUT: &str = "builtin-provider-key";
-const BUILTIN_MANUAL_CODE_INPUT: &str = "builtin-provider-manual-code";
-const BUILTIN_OPEN_AUTH_URL: &str = "builtin-provider-open-auth-url";
 pub const EDITOR_DIALOG: &str = "provider-editor";
 pub const EDITOR_NAME: &str = "provider-editor-name";
 pub const EDITOR_URL: &str = "provider-editor-url";
@@ -38,7 +38,7 @@ pub const EDITOR_AUTH: &str = "provider-editor-auth";
 pub const REMOVE_DIALOG: &str = "provider-remove-dialog";
 const KEY_DESCRIPTION: &str = "Your provider bills API usage. Aiden checks the key without sending a chat message and stores accepted keys encrypted on this device.";
 
-fn open_state(opener: Option<String>) -> DialogState {
+pub(crate) fn open_state(opener: Option<String>) -> DialogState {
     let mut s = DialogState::new();
     s.open = true;
     s.opener = opener;
@@ -90,41 +90,6 @@ pub fn choose_builtin_from<H: ProvidersHost>(
     } else {
         // Onboarding shows the same chooser and asks for Google's access itself.
         open_builtin_setup_from(s, provider, method, opener, tx);
-    }
-}
-
-/// `openBuiltinSetup`: Pi's setup for one built-in provider.
-pub fn open_builtin_setup<H: ProvidersHost>(s: &mut H, provider: &Provider, method: Option<&str>, _tx: &mut Tx) {
-    open_builtin_setup_from(s, provider, method, None, _tx);
-}
-
-/// [`open_builtin_setup`] remembering the control that opened it for focus return.
-pub fn open_builtin_setup_from<H: ProvidersHost>(
-    s: &mut H,
-    provider: &Provider,
-    method: Option<&str>,
-    opener: Option<&str>,
-    _tx: &mut Tx,
-) {
-    let methods = provider
-        .auth_methods
-        .as_ref()
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|m| m.get("type").and_then(|t| t.as_str()).map(str::to_owned)).collect::<Vec<_>>())
-        .unwrap_or_default();
-    let method = method.map(str::to_owned).or_else(|| methods.first().cloned()).unwrap_or_else(|| "api_key".into());
-    let focus = s.providers_ui_mut().take_editor_focus(opener);
-    s.providers_ui_mut().builtin = Some(BuiltinSetupUi {
-        provider: provider.clone(),
-        method,
-        started: false,
-        advanced_open: false,
-        key: TextEdit::default().secure(),
-        dialog: open_state(focus),
-        ..BuiltinSetupUi::default()
-    });
-    if aiden_acp::shared::is_acp_harness_provider(&provider.id) {
-        let _ = s.request(ProvidersRequest::HarnessStatus { provider_id: provider.id.clone() });
     }
 }
 
@@ -304,82 +269,6 @@ fn check_local<H: ProvidersHost>(s: &mut H) {
         d.discover = Some(id);
         d.error = None;
         d.dialog.busy = true;
-    }
-}
-
-fn save_builtin<H: ProvidersHost>(s: &mut H) {
-    let Some(d) = s.providers_ui().builtin.as_ref() else { return };
-    let provider_id = d.provider.id.clone();
-    if d.method != "api_key" && d.manual_code_prompt.is_some() {
-        let pasted = d.manual_code.text.trim().to_owned();
-        if pasted.is_empty() {
-            return;
-        }
-        let _ = s.request(ProvidersRequest::RespondBuiltinAuth { provider_id, value: pasted });
-        if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
-            d.manual_code.text.clear();
-            d.auth_status = Some("Continuing native provider setup…".to_owned());
-        }
-        return;
-    }
-    if d.pending.is_some() {
-        return;
-    }
-    let request = if d.method == "api_key" {
-        let key = d.key.text.trim().to_owned();
-        if key.is_empty() {
-            return;
-        }
-        ProvidersRequest::SetBuiltinKey { provider_id, key }
-    } else {
-        ProvidersRequest::StartBuiltinAuth { provider_id, method: d.method.clone() }
-    };
-    let id = s.request(request);
-    if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
-        d.pending = Some(id);
-        d.error = None;
-        d.dialog.busy = true;
-    }
-}
-
-fn close_builtin<H: ProvidersHost>(s: &mut H) {
-    let cancel_provider = s
-        .providers_ui()
-        .builtin
-        .as_ref()
-        .filter(|d| d.pending.is_some() && d.method != "api_key")
-        .map(|d| d.provider.id.clone());
-    s.providers_ui_mut().builtin = None;
-    if let Some(provider_id) = cancel_provider {
-        let _ = s.request(ProvidersRequest::CancelBuiltinAuth { provider_id });
-    }
-}
-
-/// Apply a live sign-in event pushed by the host (`BuiltinProviderEditor` `onEvent`/`onPrompt`).
-pub fn deliver_builtin_auth_event<H: ProvidersHost>(s: &mut H, event: crate::host::BuiltinAuthUiEvent) {
-    let Some(d) = s.providers_ui_mut().builtin.as_mut() else { return };
-    match event {
-        crate::host::BuiltinAuthUiEvent::Progress { provider_id, message } => {
-            if d.provider.id == provider_id {
-                d.auth_status = Some(message);
-            }
-        }
-        crate::host::BuiltinAuthUiEvent::AuthUrl { provider_id, url, instructions } => {
-            if d.provider.id == provider_id {
-                d.auth_url = Some(url);
-                d.auth_status = Some(instructions);
-            }
-        }
-        crate::host::BuiltinAuthUiEvent::ManualCodePrompt { provider_id, message, placeholder } => {
-            if d.provider.id == provider_id {
-                d.manual_code_prompt = Some((message, placeholder));
-            }
-        }
-        crate::host::BuiltinAuthUiEvent::Info { provider_id, message } => {
-            if d.provider.id == provider_id {
-                d.auth_status = Some(message);
-            }
-        }
     }
 }
 
@@ -693,46 +582,6 @@ fn local_done<H: ProvidersHost>(s: &mut H, id: RequestId, reply: ProvidersReply)
     }
 }
 
-fn builtin_done<H: ProvidersHost>(s: &mut H, reply: ProvidersReply) {
-    match reply {
-        ProvidersReply::Provider(Ok(provider)) => {
-            let allow_no_chat_model = s.providers_ui().builtin.as_ref().is_some_and(|d| d.allow_no_chat_model);
-            let scope = s.providers_ui().builtin.as_ref().and_then(|d| d.gemini_scope.clone());
-            if let Some(Err(error)) = scope.map(|scope| s.save_gemini_usage_scope(&scope)) {
-                // The key is saved; the setup stays open so Save can try the access again.
-                return builtin_done(s, ProvidersReply::Provider(Err(error)));
-            }
-            s.providers_ui_mut().builtin = None;
-            s.refetch_providers();
-            s.providers_ui_mut().chooser_open = false;
-            if allow_no_chat_model
-                || crate::available_chat_model(&provider, s.hidden_models(), s.gemini_usage_scope()).is_some()
-            {
-                s.toast_success(&format!("{} is configured.", provider.label), None);
-            } else {
-                s.toast_success(
-                    &format!("{} is configured, but no usable chat model is available yet.", provider.label),
-                    None,
-                );
-            }
-        }
-        ProvidersReply::Provider(Err(e)) => {
-            if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
-                d.pending = None;
-                d.dialog.busy = false;
-                if d.method != "api_key" {
-                    d.started = false;
-                    d.auth_status = None;
-                    d.auth_url = None;
-                    d.manual_code_prompt = None;
-                }
-                d.error = Some(e);
-            }
-        }
-        _ => {}
-    }
-}
-
 fn editor_done<H: ProvidersHost>(s: &mut H, id: RequestId, reply: ProvidersReply, tx: &mut Tx) {
     match reply {
         ProvidersReply::Discovered(found) => {
@@ -841,7 +690,7 @@ fn remove_done<H: ProvidersHost>(s: &mut H, reply: ProvidersReply) {
 
 // --- Views -----------------------------------------------------------------------------------
 
-fn alert(key: &str, message: &str, look: &Look) -> El {
+pub(crate) fn alert(key: &str, message: &str, look: &Look) -> El {
     callout(message.to_owned(), None, Some(Tone::Red), &look.p, &look.t)
         .key(key.to_owned())
         .role("alert")
@@ -997,279 +846,6 @@ fn local_dialog_view<H: ProvidersHost + 'static>(d: &LocalDialogUi, viewport: (f
         body,
         Some(footer),
         |s: &mut H, _| s.providers_ui_mut().local_dialog = None,
-        &look.m,
-        p,
-        t,
-    )
-}
-
-fn builtin_view<H: ProvidersHost + 'static>(
-    host: &H,
-    d: &BuiltinSetupUi,
-    platform: aiden_core::Platform,
-    viewport: (f32, f32),
-    look: &Look,
-) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let busy = d.pending.is_some();
-    let key_method = d.method == "api_key";
-    let is_harness = aiden_acp::shared::is_acp_harness_provider(&d.provider.id);
-    let harness_status = d.harness.status.as_ref();
-    let harness_ready = !is_harness
-        || harness_status.is_some_and(|st| st.runtime.status == aiden_acp::shared::AcpHarnessRuntimeStatus::Installed);
-    let sign_in_hint =
-        if is_harness { aiden_acp::shared::harness_sign_in_hint(harness_status.map(|st| &st.runtime)) } else { None };
-    let mut body = col().gap(16.0);
-    if is_harness {
-        body = body.child(crate::harness_runtime::harness_runtime_section::<H>(
-            &d.provider.id,
-            &d.provider.label,
-            &d.harness,
-            true,
-            look,
-        ));
-    }
-    if d.started && key_method {
-        let key_input = input(
-            BUILTIN_KEY_INPUT,
-            "API key",
-            &d.key,
-            |s: &mut H| &mut s.providers_ui_mut().builtin.get_or_insert_with(BuiltinSetupUi::default).key,
-            "Paste your API key",
-            (d.error.is_some(), busy),
-            Focus {
-                focused: d.key_focused,
-                set: |s: &mut H, on| {
-                    if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
-                        d.key_focused = on;
-                    }
-                },
-            },
-            p,
-            t,
-        );
-        body = body.child(field(
-            "builtin-provider-key-field",
-            "API key",
-            None,
-            key_input,
-            FieldLayout::Split,
-            Chrome::Default,
-            p,
-            t,
-        ));
-    } else if !d.started {
-        let hint = if key_method { "Your provider bills API usage." } else { "Choose how to connect this provider." };
-        let auth_label = d
-            .provider
-            .auth_methods
-            .as_ref()
-            .and_then(|v| v.as_array())
-            .and_then(|a| a.iter().find(|m| m.get("type").and_then(|t| t.as_str()) == Some(d.method.as_str())))
-            .and_then(|m| m.get("label").and_then(|l| l.as_str()))
-            .filter(|l| !l.is_empty());
-        let method_label = auth_label.unwrap_or(if key_method { "API key" } else { "Continue" });
-        let mut method_col = col().gap(8.0).child(text(hint).font(t.small).color(p.text2)).child(
-            Button::new("builtin-provider-start", method_label)
-                .variant(Variant::Muted)
-                .disabled(busy || !harness_ready)
-                .on_press(move |s: &mut H, tx| {
-                    if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
-                        d.started = true;
-                        d.error = None;
-                        d.auth_status = None;
-                        d.auth_url = None;
-                        d.manual_code_prompt = None;
-                        if key_method {
-                            tx.focus(BUILTIN_KEY_INPUT, false);
-                        }
-                    }
-                    if !key_method {
-                        save_builtin(s);
-                    }
-                })
-                .build(p, t)
-                .w_full(),
-        );
-        if let Some(hint_text) = sign_in_hint {
-            method_col = method_col.child(text(hint_text).font(t.small).color(p.text3).wrap());
-        }
-        body = body.child(method_col);
-    } else {
-        if let Some((prompt_msg, placeholder)) = &d.manual_code_prompt {
-            let manual_input = input(
-                BUILTIN_MANUAL_CODE_INPUT,
-                prompt_msg,
-                &d.manual_code,
-                |s: &mut H| &mut s.providers_ui_mut().builtin.get_or_insert_with(BuiltinSetupUi::default).manual_code,
-                placeholder,
-                (false, false),
-                Focus {
-                    focused: d.manual_code_focused,
-                    set: |s: &mut H, on| {
-                        if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
-                            d.manual_code_focused = on;
-                        }
-                    },
-                },
-                p,
-                t,
-            );
-            body = body.child(field(
-                "builtin-provider-manual-code-field",
-                prompt_msg,
-                None,
-                manual_input,
-                FieldLayout::Split,
-                Chrome::Default,
-                p,
-                t,
-            ));
-        }
-        if let Some(status_msg) = &d.auth_status {
-            body = body.child(text(status_msg).font(t.small).color(p.text3).role("status").wrap());
-        } else if busy {
-            body = body.child(text("Starting native provider setup…").font(t.small).color(p.text2).role("status"));
-        }
-        if let Some(auth_url) = &d.auth_url {
-            let url_to_open = auth_url.clone();
-            body = body.child(
-                Button::new(BUILTIN_OPEN_AUTH_URL, "Open sign-in page")
-                    .variant(Variant::Filled)
-                    .size(aiden_ui::components::button::Size::Small)
-                    .on_press(move |s: &mut H, _| {
-                        if let Err(err) = s.open_external(&url_to_open) {
-                            s.toast_error(&err, None);
-                        }
-                    })
-                    .build(p, t)
-                    .press_on_return(),
-            );
-        }
-    }
-    if let Some(e) = &d.error {
-        body = body.child(alert("builtin-provider-error", e, look));
-    }
-    let count = d.provider.models.len();
-    let shareable = d.provider.is_builtin == Some(true)
-        && d.provider.has_key
-        && d.provider.credential_type.as_deref() == Some("api_key");
-    let mut advanced = col().gap(12.0).px(16.0).py(12.0);
-    if shareable {
-        let checked = d.provider.connector_key_sharing == Some(true);
-        let next = !checked;
-        let provider_id = d.provider.id.clone();
-        let label = format!("Let custom connectors use the {} key", d.provider.label);
-        let mut sw = switch(
-            &format!("provider-connector-key-sharing-{}", d.provider.id),
-            &label,
-            checked,
-            move |s: &mut H| match s.set_connector_key_sharing(&provider_id, next) {
-                Ok(value) => {
-                    if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
-                        d.provider.connector_key_sharing = Some(value);
-                    }
-                }
-                Err(error) => s.toast_error(&error, None),
-            },
-            p,
-        );
-        if busy {
-            sw = sw.disabled(true);
-        }
-        advanced = advanced.child(field(
-            &format!("provider-connector-key-sharing-field-{}", d.provider.id),
-            "Let custom connectors use this key",
-            Some(
-                "Off by default. Each custom connector still needs your approval in Settings → Connectors on this device.",
-            ),
-            sw,
-            FieldLayout::Trailing,
-            Chrome::Default,
-            p,
-            t,
-        ));
-    }
-    advanced = advanced.children(crate::model_visibility::provider_model_visibility_section(
-        host,
-        &d.provider,
-        None,
-        shareable,
-        look,
-    ));
-    body = body
-        .child(
-            settings_disclosure(
-                "builtin-provider-advanced",
-                "Advanced",
-                Some("Key sharing and model visibility"),
-                None,
-                d.advanced_open,
-                advanced,
-                |s: &mut H| {
-                    if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
-                        d.advanced_open = !d.advanced_open;
-                    }
-                },
-                Chrome::Default,
-                p,
-                t,
-            )
-            .mb(0.0),
-        )
-        .child(
-            text(format!("{count} model{} currently available.", if count == 1 { " is" } else { "s are" }))
-                .font(t.small)
-                .color(p.text3),
-        );
-    let needs_confirm = if key_method { d.started } else { d.manual_code_prompt.is_some() };
-    let confirm_disabled = if key_method { d.key.text.trim().is_empty() } else { d.manual_code.text.trim().is_empty() };
-    let footer = dialog_footer(
-        DialogActions {
-            key: BUILTIN_DIALOG,
-            cancel_label: None,
-            confirm_label: Some(if key_method { "Save key" } else { "Continue" }),
-            confirm_hidden: !needs_confirm,
-            confirm_disabled,
-            confirm_destructive: false,
-            on_cancel: Box::new(|s: &mut H, _| close_builtin(s)),
-            on_confirm: Box::new(|s: &mut H, _| save_builtin(s)),
-        },
-        &d.dialog,
-        p,
-        t,
-    );
-    let title = format!("Set up {}", d.provider.label);
-    let description = if is_harness {
-        let owner = match harness_status.and_then(|st| st.publisher.as_deref()).filter(|s| !s.is_empty()) {
-            Some(pub_name) => format!("{pub_name}'s"),
-            None => "its own".to_owned(),
-        };
-        let noun = crate::page::local_computer_noun(platform);
-        format!(
-            "{} runs {owner} agent on this {noun}. It follows each folder's permission setting: in Ask, its changes and commands wait for your approval.",
-            d.provider.label
-        )
-    } else {
-        "Pi owns this provider's endpoint, models, credentials, and request transport.".to_owned()
-    };
-    dialog(
-        DialogFrame {
-            key: BUILTIN_DIALOG,
-            title: &title,
-            description: Some(&description),
-            size: DialogSize::Default,
-            layer: DialogLayer::Modal,
-            viewport,
-        },
-        &d.dialog,
-        body,
-        Some(footer),
-        |s: &mut H, tx| {
-            if !crate::harness_runtime::handle_harness_escape(s, tx) {
-                close_builtin(s);
-            }
-        },
         &look.m,
         p,
         t,

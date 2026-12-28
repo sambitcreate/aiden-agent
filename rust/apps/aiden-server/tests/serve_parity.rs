@@ -18,10 +18,13 @@ mod serve_parity {
         pub mod hooks;
         pub mod limits;
         pub mod messages;
+        pub mod old_chats;
         pub mod outside_words;
-        pub mod phone_errors;
-        pub mod phone_refusals;
-        pub mod phone_sessions;
+        pub mod phone {
+            pub mod errors;
+            pub mod refusals;
+            pub mod sessions;
+        }
         pub mod phones;
         pub mod planning;
         pub mod queue;

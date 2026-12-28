@@ -5,7 +5,7 @@
 use aiden_remote_proto::bot::session::parse_bot_session_state_view;
 use serde_json::{Value, json};
 
-use crate::serve_parity::bot::phone_sessions::{next, read};
+use crate::serve_parity::bot::phone::sessions::{next, read};
 use crate::serve_parity::bot::phones::Phone;
 use crate::serve_parity::bot::routine_turns::{Host, Reply};
 use crate::serve_parity::support::{HttpsSseStream, temp_dir};

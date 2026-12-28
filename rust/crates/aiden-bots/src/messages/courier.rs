@@ -26,7 +26,10 @@ use crate::messages::shared::{
     bot_message_request_id, bot_message_status_line, bot_message_turn_of, bot_reply_request_id, utf16_slice,
 };
 
+mod lanes;
+
 pub use crate::messages::approvals::BotApprovals;
+use lanes::{Action, Lane};
 
 /// `BotMessageRefusal`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -355,39 +358,6 @@ struct SharedWait {
     cancel: Option<Box<dyn FnOnce() + Send>>,
 }
 
-/// What waits for its turn; TS runs these as promise callbacks.
-enum Action {
-    /// Dispatch one delivery to its worker (a zero-delay timer).
-    Launch(String, Lane),
-    /// A delivery deadline passed.
-    Deadline(String),
-    /// Resume a parked worker.
-    Resume { delivery_id: String, outcome: Option<BotReplyOutcome> },
-    /// A session state change; wake the Bot's open rows.
-    Wake(Option<String>),
-    /// An approval prompt changed.
-    ApprovalChange(String),
-    /// A receipt watch settled.
-    TaskSettled { receipt_id: String, task_id: String, settled: bool },
-    /// Publish waiting notices for a delivery (a zero-delay timer).
-    PublishWaiting(String),
-}
-
-/// Actions of one lane run one after the other. Lanes don't wait for each other, so a Bot that takes
-/// long holds back only the deliveries it gets itself, and none of the deadlines.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum Lane {
-    /// The deliveries this Bot has to take next, in the order they were queued.
-    Bot(String),
-    /// A delivery whose Bot isn't known.
-    Delivery(String),
-    Deadline(String),
-    Notices(String),
-    Receipt(String),
-    Approvals(String),
-    Wake,
-}
-
 struct CourierState {
     disposed: bool,
     started: bool,
@@ -417,13 +387,6 @@ struct CourierCore {
     state: Mutex<CourierState>,
     /// Held while a delivery moves from `ready` to its lane, so that none overtakes another.
     order: Mutex<()>,
-}
-
-/// The Bot that has to take `row` next.
-fn next_bot(row: &BotMessageDelivery) -> &str {
-    let replies =
-        row.effects.iter().any(|effect| effect.kind == BotMessageEffectKind::Reply && effect.acknowledged_at.is_none());
-    if row.is_unfinished() && !replies { &row.to_bot_id } else { &row.from_bot_id }
 }
 
 fn notice(
@@ -515,38 +478,6 @@ impl CourierCore {
         self.lock().deleted.contains(bot_id)
     }
 
-    /// Runs `action` after those before it in `lane`: here, or on the thread that runs that lane now.
-    fn act(&self, lane: Lane, action: Action) {
-        if let Some(action) = self.line_up(&lane, action) {
-            self.run(&lane, action);
-        }
-    }
-
-    /// Puts `action` behind the others in `lane`, or gives it back when nothing runs there. The caller
-    /// then has the lane, and must [`Self::run`] it.
-    fn line_up(&self, lane: &Lane, action: Action) -> Option<Action> {
-        let mut state = self.lock();
-        if let Some(waiting) = state.lanes.get_mut(lane) {
-            waiting.push_back(action);
-            return None;
-        }
-        state.lanes.insert(lane.clone(), VecDeque::new());
-        Some(action)
-    }
-
-    fn run(&self, lane: &Lane, first: Action) {
-        let mut next = Some(first);
-        while let Some(action) = next {
-            self.run_action(action);
-            let mut state = self.lock();
-            next = state.lanes.get_mut(lane).and_then(VecDeque::pop_front);
-            if next.is_none() {
-                // With the lock held: the next action finds the lane free, and runs.
-                state.lanes.remove(lane);
-            }
-        }
-    }
-
     fn run_action(&self, action: Action) {
         if self.is_disposed() {
             return;
@@ -579,70 +510,6 @@ impl CourierCore {
                     self.report(&error);
                 }
             }
-        }
-    }
-
-    fn queue(&self, id: &str) {
-        let start = {
-            let mut state = self.lock();
-            if state.disposed {
-                return;
-            }
-            if state.workers.contains_key(id) {
-                state.dirty.insert(id.to_owned());
-                return;
-            }
-            if state.ready.iter().any(|waiting| waiting == id) {
-                return;
-            }
-            state.ready.push_back(id.to_owned());
-            state.next_start += 1;
-            let start = state.next_start;
-            state.starts.insert(start, None);
-            start
-        };
-        let core = self.weak.clone();
-        let callback = Box::new(move || {
-            if let Some(core) = core.upgrade() {
-                core.start_next(start);
-            }
-        });
-        let timer = (self.deps.set_timer)(callback, 0);
-        self.keep_timer(timer, |state| state.starts.get_mut(&start));
-    }
-
-    /// Keeps `timer` in its slot. Without one it has fired or was cancelled while it was being set.
-    fn keep_timer(
-        &self,
-        timer: BotMessageTimer,
-        slot: impl FnOnce(&mut CourierState) -> Option<&mut Option<BotMessageTimer>>,
-    ) {
-        let mut state = self.lock();
-        let Some(slot) = slot(&mut state) else {
-            drop(state);
-            return timer();
-        };
-        *slot = Some(timer);
-    }
-
-    /// Hands the delivery that waits longest to its worker.
-    fn start_next(&self, start: u64) {
-        let order = self.order.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let next = {
-            let mut state = self.lock();
-            state.starts.remove(&start);
-            state.ready.pop_front()
-        };
-        let Some(id) = next else { return };
-        let lane = match self.deps.ledger.get(&id) {
-            Ok(Some(row)) => Lane::Bot(next_bot(&row).to_owned()),
-            // The worker reports it.
-            Ok(None) | Err(_) => Lane::Delivery(id.clone()),
-        };
-        let first = self.line_up(&lane, Action::Launch(id, lane.clone()));
-        drop(order);
-        if let Some(action) = first {
-            self.run(&lane, action);
         }
     }
 
@@ -779,11 +646,6 @@ impl CourierCore {
     fn worker_cancelled(&self, id: &str) -> bool {
         let state = self.lock();
         state.workers.get(id).map(|worker| worker.cancel.is_cancelled()).unwrap_or(false)
-    }
-
-    /// The lane of the worker `id` has, if it has one.
-    fn lane_of(&self, id: &str) -> Option<Lane> {
-        self.lock().workers.get(id).map(|worker| worker.lane.clone())
     }
 
     fn enqueue_resume(&self, delivery_id: &str, outcome: Option<BotReplyOutcome>) {
@@ -1871,7 +1733,6 @@ impl CourierCore {
                             return Ok(WorkState::Done);
                         }
                         if !matches!(state, BotSessionState::Idle | BotSessionState::Running { .. }) {
-                            eprintln!("DEBUGX state {state:?}");
                             self.quiet(id, BotMessageStatusOutcome::Failed)?;
                             return Ok(WorkState::Done);
                         }
@@ -1909,7 +1770,6 @@ impl CourierCore {
                                 if error.reason_code() == "bot_busy" {
                                     return self.observe_busy(id, &effect.bot_id, signal, None);
                                 }
-                                eprintln!("DEBUGX send {error:?}");
                                 self.quiet(id, BotMessageStatusOutcome::Failed)?;
                                 return Ok(WorkState::Done);
                             }

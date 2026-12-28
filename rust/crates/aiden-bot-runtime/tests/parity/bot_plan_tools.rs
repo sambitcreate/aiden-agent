@@ -1009,14 +1009,7 @@ fn pending_other_plan(f: &Fixture, plan_id: &str) -> PendingOtherPlan {
     let memo = f.state.memos.lock().unwrap_or_else(|e| e.into_inner()).get(BOT_PLAN_MEMO).cloned().expect("plan memo");
     let proposal: aiden_bots::plans::BotPlanProposal =
         serde_json::from_value(memo.get("proposal").cloned().expect("proposal")).unwrap();
-    let request_ids: Vec<String> = memo
-        .get("requestIds")
-        .and_then(Value::as_array)
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
+    let request_ids: Vec<String> = serde_json::from_value(memo.get("requestIds").cloned().unwrap()).unwrap();
     let mut request = BotPlanRequest::new(BOT, plan_id, "other-call", proposal, request_ids);
     request.signal = None;
     let waiting = f.plans().request(request);

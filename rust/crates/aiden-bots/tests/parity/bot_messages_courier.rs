@@ -344,17 +344,7 @@ struct Harness {
 }
 
 fn default_roster() -> Vec<BotRosterEntry> {
-    ["A", "B", "C"]
-        .iter()
-        .map(|id| BotRosterEntry {
-            id: (*id).to_owned(),
-            name: (*id).to_owned(),
-            purpose: "help".to_owned(),
-            accepts_messages: true,
-            sends_messages: true,
-            unavailable: None,
-        })
-        .collect()
+    ["A", "B", "C"].iter().map(|id| roster_entry(id, id, true, true, None)).collect()
 }
 
 fn roster_entry(

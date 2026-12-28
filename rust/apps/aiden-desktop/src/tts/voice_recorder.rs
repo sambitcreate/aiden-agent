@@ -28,13 +28,14 @@ use aiden_voice_native::host::{LocalTranscribeRequest, NativeSpeechHost};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
+use crate::providers::account_auth::RequestKey;
 use crate::voice_usage::VoiceUsage;
 
 /// Where a recording is transcribed: the app's real cloud or on-device lane.
 #[derive(Clone)]
 pub enum RecorderEngine {
-    OpenAi { base_url: String, key: Option<String> },
-    Gemini { endpoint: String, key: Option<String> },
+    OpenAi { base_url: String, key: Option<RequestKey> },
+    Gemini { endpoint: String, key: Option<RequestKey> },
     Local { host: Arc<NativeSpeechHost>, request: Option<Box<LocalTranscribeRequest>> },
 }
 
@@ -140,15 +141,16 @@ impl aiden_tts::VoiceTranscriptionApi for DesktopTranscriptionApi {
         let bytes = BASE64.decode(base64_audio).map_err(|_| "Invalid recording audio.".to_owned())?;
         match &self.engine {
             RecorderEngine::OpenAi { base_url, key } => {
-                let Some(key) = key.as_deref() else {
+                let Some(key) = key else {
                     return Err(OPENAI_SETUP.to_owned());
                 };
+                let key = key(&|| self.is_cancelled())?;
                 let base_url = if base_url.trim().is_empty() { OPENAI_DEFAULT_BASE_URL } else { base_url.as_str() };
                 let resolved_model = resolve_cloud_voice_model("openai", model);
                 let counted = self.begin_cloud(operation_id, resolved_model.clone());
                 let result = transcribe_openai_with_usage(
                     base_url,
-                    key,
+                    &key,
                     &CloudTranscriptionInput {
                         bytes: &bytes,
                         mime_type,
@@ -171,13 +173,14 @@ impl aiden_tts::VoiceTranscriptionApi for DesktopTranscriptionApi {
                 result.map(|done| done.text)
             }
             RecorderEngine::Gemini { endpoint, key } => {
-                let Some(key) = key.as_deref() else {
+                let Some(key) = key else {
                     return Err(GEMINI_SETUP.to_owned());
                 };
+                let key = key(&|| self.is_cancelled())?;
                 let counted = self.begin_cloud(operation_id, GEMINI_TRANSCRIPTION_MODEL.to_owned());
                 let result = transcribe_gemini_with_usage(
                     endpoint,
-                    key,
+                    &key,
                     &CloudTranscriptionInput {
                         bytes: &bytes,
                         mime_type,
@@ -740,7 +743,10 @@ mod tests {
             transcribe_recording_with_core(
                 &audio,
                 &RecordingTranscription {
-                    engine: RecorderEngine::OpenAi { base_url: format!("{origin}/v1"), key: Some("sk-test".into()) },
+                    engine: RecorderEngine::OpenAi {
+                        base_url: format!("{origin}/v1"),
+                        key: Some(Arc::new(|_| Ok("sk-test".to_owned()))),
+                    },
                     model: Some("gpt-4o-transcribe".into()),
                     language: None,
                     vocabulary: Vec::new(),
