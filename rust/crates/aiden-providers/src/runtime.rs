@@ -377,7 +377,7 @@ pub fn resolve_model_runtime_with(
 }
 
 /// Pi's `Models.applyAuth`: explicit request options win per field over the resolved auth.
-fn apply_auth(model: &Model, options: &RuntimeStreamOptions, auth: &AuthResult) -> (Model, RuntimeStreamOptions) {
+pub fn apply_auth(model: &Model, options: &RuntimeStreamOptions, auth: &AuthResult) -> (Model, RuntimeStreamOptions) {
     let request_model = match &auth.base_url {
         Some(base_url) => Model { base_url: base_url.clone(), ..model.clone() },
         None => model.clone(),

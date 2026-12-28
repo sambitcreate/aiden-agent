@@ -96,7 +96,7 @@ fn aj_to_sj(v: &aiden_json::Value) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
 }
 
-fn sj_to_aj(v: &Value) -> aiden_json::Value {
+pub(crate) fn sj_to_aj(v: &Value) -> aiden_json::Value {
     aiden_json::parse(&v.to_string()).unwrap_or(aiden_json::Value::Null)
 }
 
@@ -1504,6 +1504,7 @@ pub mod sessions_usage_cache {
     mod journal;
     mod transfer;
     pub use journal::SessionManager;
+    pub(crate) use journal::{ContextMessage, text as entry_text};
     pub use transfer::{
         export_session, export_session_file, import_session, live_messages, message_text, search_sessions,
     };

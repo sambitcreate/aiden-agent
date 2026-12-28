@@ -1,0 +1,105 @@
+{
+ "id": "tools",
+ "title": "tools",
+ "workspaceId": "w-cac7573f-0c6e-4c6e-a65d-b42ff515ca16",
+ "providerId": "cli-test",
+ "model": "other",
+ "createdAt": 1798223858869,
+ "updatedAt": 1798223859511,
+ "messages": [
+  {
+   "id": "my3c21nb-3e564c",
+   "role": "user",
+   "content": "When do we water?",
+   "createdAt": 1798223858903
+  },
+  {
+   "id": "my3c21o7-3a4ee68ec4",
+   "role": "assistant",
+   "content": "On Mondays.",
+   "timeline": {
+    "version": 3,
+    "generationId": "stream-1",
+    "status": "completed",
+    "startedAt": 1798223858935,
+    "finishedAt": 1798223859280,
+    "steps": [
+     {
+      "id": "tool-1",
+      "order": 0,
+      "kind": "tool",
+      "toolCallId": "call-1",
+      "toolName": "read_file",
+      "label": "Read file",
+      "status": "completed",
+      "startedAt": 1798223859261,
+      "updatedAt": 1798223859268,
+      "finishedAt": 1798223859268,
+      "contentOffset": 0,
+      "target": "notes.txt"
+     }
+    ]
+   },
+   "createdAt": 1798223859281
+  },
+  {
+   "id": "my3c21zl-avgrcz",
+   "role": "user",
+   "content": "Compare this with dot.png",
+   "attachments": [
+    {
+     "id": "one",
+     "name": "dot.png",
+     "mimeType": "image/png",
+     "kind": "image",
+     "size": 70,
+     "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    }
+   ],
+   "createdAt": 1798223859346
+  },
+  {
+   "id": "my3c221a-c3f3be69a5",
+   "role": "assistant",
+   "content": "Two dots.",
+   "timeline": {
+    "version": 3,
+    "generationId": "stream-2",
+    "status": "completed",
+    "startedAt": 1798223859406,
+    "finishedAt": 1798223859511,
+    "steps": [
+     {
+      "id": "tool-1",
+      "order": 0,
+      "kind": "tool",
+      "toolCallId": "call-1",
+      "toolName": "read_file",
+      "label": "Read file",
+      "status": "completed",
+      "startedAt": 1798223859498,
+      "updatedAt": 1798223859501,
+      "finishedAt": 1798223859501,
+      "contentOffset": 0,
+      "target": "dot.png"
+     },
+     {
+      "id": "tool-2",
+      "order": 1,
+      "kind": "tool",
+      "toolCallId": "call-2",
+      "toolName": "list_files",
+      "label": "List Files",
+      "status": "failed",
+      "startedAt": 1798223859500,
+      "updatedAt": 1798223859500,
+      "finishedAt": 1798223859500,
+      "contentOffset": 0
+     }
+    ]
+   },
+   "createdAt": 1798223859511
+  }
+ ],
+ "summaryRevision": "rev_kd4xIEJW2gMcAihEDxr9JVPLcrNgZAZ-fPQANqMhLDI"
+}

@@ -26,6 +26,9 @@ mod managed_worktrees;
 #[path = "workspace_services/changes.rs"]
 mod changes;
 
+#[path = "workspace_services/chats.rs"]
+mod chats;
+
 #[path = "workspace_services/speech.rs"]
 mod speech;
 

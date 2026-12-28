@@ -992,13 +992,22 @@ impl DesktopChildChats {
         let Some(handle) = self.rt_handle.lock().unwrap_or_else(PoisonError::into_inner).clone() else { return };
         let (this, bot_id) = (Arc::clone(self), bot_id.to_owned());
         handle.spawn(async move {
-            for lead in this.bot_lead_chats(&bot_id).await {
-                this.completions.quiet_lead(&lead);
-                if let Err(error) = this.child_chats.stop_all(&lead, true).await {
-                    eprintln!("aiden-desktop: Bot {bot_id}'s started chats could not be stopped: {error}");
-                }
+            if let Err(error) = this.stop_paused_bot_chats(&bot_id).await {
+                eprintln!("aiden-desktop: Bot {bot_id}'s started chats could not be stopped: {error}");
             }
         });
+    }
+
+    /// [`Self::bot_stopped`], once those chats have stopped.
+    pub async fn stop_paused_bot_chats(&self, bot_id: &str) -> Result<(), String> {
+        let mut failure = None;
+        for lead in self.bot_lead_chats(bot_id).await {
+            self.completions.quiet_lead(&lead);
+            if let Err(error) = self.child_chats.stop_all(&lead, true).await {
+                failure.get_or_insert(error.to_string());
+            }
+        }
+        failure.map_or(Ok(()), Err)
     }
 
     /// Every chat this Bot started, newest first, for its settings (`botStartedChats`).

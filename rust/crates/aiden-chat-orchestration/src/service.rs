@@ -1521,6 +1521,7 @@ impl GenerationService {
         if let Some(notice) = deps.limits.check_admission(&usage_owner, &params.provider_id, &params.model) {
             return Err(AgentCommandError::Limited(notice));
         }
+        deps.models.assert_available(&params.provider_id, &params.model).map_err(AgentCommandError::Failed)?;
         let Some((model, deployment)) = deps.models.resolve(&params.provider_id, &params.model) else {
             return Err(AgentCommandError::Failed(START_FAILED.to_owned()));
         };

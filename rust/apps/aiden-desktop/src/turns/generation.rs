@@ -16,13 +16,12 @@ use aiden_agent_runtime::session::{MemorySession, recover_uncommitted_transactio
 use aiden_agent_runtime::{CompletionRequest, ModelRuntimePort, SessionPort};
 use aiden_approvals::approval_mode::{effective_approval_mode, workspace_approval_policy};
 use aiden_approvals::rules::WorkspaceApprovalIdentity;
-use aiden_chat_orchestration::projection::Deployment;
 use aiden_chat_orchestration::prompt::{
     AdmittedTool, ChatSystemPromptPermission, WorkspaceChatBasePromptInput, assemble_workspace_prompt_with_memory,
     build_workspace_chat_base_prompt,
 };
 use aiden_chat_orchestration::{
-    ApprovalNeed, ApprovalPolicy, GenerationSink, ModelCatalog, PromptSource, SessionFactory, ToolCatalog,
+    ApprovalNeed, ApprovalPolicy, GenerationSink, PromptSource, SessionFactory, ToolCatalog,
 };
 use aiden_chats::store::ChatStore;
 use aiden_compaction::PersistentSessions;
@@ -43,7 +42,7 @@ use aiden_pi_ai::{
     AbortHandle, AssistantMessage, AssistantMessageEvent, Content, Context, Message, MessageContent, Model,
 };
 use aiden_provider_prefs::custom_model_options::{
-    ImageLimitMessage, assert_custom_model_image_limit, parse_custom_model_options, stored_max_images,
+    ImageLimitMessage, assert_custom_model_image_limit, parse_custom_model_options,
 };
 use aiden_provider_prefs::types::Provider;
 use aiden_providers::catalog::{CatalogProvider, ModelCatalog as DevCatalog, resolve_provider_runtime_limits};
@@ -53,13 +52,19 @@ use aiden_providers::generation_runtime::{
     build_model as build_runtime_model, resolve_runtime_api_key, resolve_runtime_headers, settle_generation_cleanup,
 };
 use aiden_providers::runtime::{
-    ModelRuntimeDependencies, RuntimeModels, RuntimeStreamOptions, StreamSimple, pi_transport_stream,
+    ModelRuntimeDependencies, RuntimeModels, RuntimeStreamOptions, StreamSimple, apply_auth, pi_transport_stream,
     resolve_model_runtime_with,
 };
 use futures_util::StreamExt as _;
 
+pub use super::redirect::{OriginRedirect, RedirectFetch};
+
 use crate::app::{UiEvent, UiSender};
+pub use crate::providers::book::ProviderBook;
 use crate::turns::Event;
+
+mod usage_waits;
+use usage_waits::run_usage_limited_attempts;
 
 struct UiRecipient {
     ui: UiSender,
@@ -327,62 +332,6 @@ impl GenerationSink for CoalescingSink {
 
 const CODEX_UNAVAILABLE: &str = "ChatGPT / Codex is unavailable.";
 
-/// The configured providers, shared with the service threads.
-#[derive(Clone, Default)]
-pub struct ProviderBook(
-    Arc<Mutex<Vec<Provider>>>,
-    Arc<std::sync::OnceLock<Arc<aiden_acp::provider::AcpHarnessProvider>>>,
-    Arc<std::sync::OnceLock<aiden_providers::pi_catalog_refresh::PiModelsRegistry>>,
-    Arc<std::sync::OnceLock<Arc<crate::providers::codex::DesktopCodex>>>,
-);
-
-impl ProviderBook {
-    /// Registers Google Antigravity's harness provider, whose live catalog (restored or
-    /// discovered, with each model's `thinkingLevelMap`) the registry resolves models from.
-    pub fn attach_antigravity(&self, provider: Arc<aiden_acp::provider::AcpHarnessProvider>) {
-        drop(self.1.set(provider));
-    }
-
-    /// Registers Pi's model registry: the pinned catalogs under their pi.dev overlay, and the
-    /// providers whose catalog is only known after a refresh.
-    pub fn attach_registry(&self, registry: aiden_providers::pi_catalog_refresh::PiModelsRegistry) {
-        drop(self.2.set(registry));
-    }
-
-    /// Registers the ChatGPT / Codex service, which signs each Codex request itself.
-    pub fn attach_codex(&self, codex: Arc<crate::providers::codex::DesktopCodex>) {
-        drop(self.3.set(codex));
-    }
-
-    /// The ChatGPT / Codex service, when attached.
-    pub fn codex(&self) -> Option<Arc<crate::providers::codex::DesktopCodex>> {
-        self.3.get().cloned()
-    }
-
-    /// `models.getModel(providerId, modelId)`: a built-in's current model record.
-    pub fn native_model(&self, provider_id: &str, model_id: &str) -> Option<Model> {
-        self.2
-            .get()
-            .and_then(|registry| registry.get_model(provider_id, model_id))
-            .or_else(|| aiden_pi_ai::catalog::pinned_model(provider_id, model_id))
-    }
-
-    /// Replaces the list.
-    pub fn set(&self, providers: Vec<Provider>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = providers;
-    }
-
-    /// Every configured provider (`GET /models` on a paired phone).
-    pub fn all(&self) -> Vec<Provider> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
-    /// The provider `id`.
-    pub fn get(&self, id: &str) -> Option<Provider> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|p| p.id == id).cloned()
-    }
-}
-
 /// `buildModel(provider, modelId, CONSERVATIVE_RUNTIME_LIMITS)` via
 /// [`aiden_providers::generation_runtime::build_model`].
 pub fn build_model(provider: &Provider, model_id: &str) -> Model {
@@ -429,33 +378,9 @@ pub fn build_model(provider: &Provider, model_id: &str) -> Model {
     build_runtime_model(&catalog, model_id, &limits)
 }
 
-impl ModelCatalog for ProviderBook {
-    fn resolve(&self, provider_id: &str, model: &str) -> Option<(Model, Deployment)> {
-        let provider = self.get(provider_id)?;
-        let deployment =
-            if provider.deployment.as_deref() == Some("local") { Deployment::Local } else { Deployment::Hosted };
-        // `models.find(provider, id)`: a harness model comes from `provider.getModels()`, so the
-        // agent's native id per reasoning level (`thinkingLevelMap`) survives into the turn.
-        if provider_id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID
-            && let Some(live) = self.1.get().and_then(|p| p.get_models().into_iter().find(|m| m.id == model))
-        {
-            return Some((live, deployment));
-        }
-        if provider.is_builtin == Some(true)
-            && let Some(native) = self.native_model(provider_id, model)
-        {
-            return Some((native, deployment));
-        }
-        Some((build_model(&provider, model), deployment))
-    }
-
-    fn max_images_override(&self, provider_id: &str, model: &str) -> Option<f64> {
-        stored_max_images(&self.get(provider_id)?, model)
-    }
-}
-
 /// Where a needs-key provider's key comes from (the secrets store in the app; a map in tests).
-pub type KeySource = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+/// An error when it cannot be read: no other key may take its place.
+pub type KeySource = Arc<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>;
 
 /// Optional bridge connecting [`PiRuntime`] to the desktop [`Limits`](crate::turns::limits::Limits)
 /// gate and UI event channel for waiting out provider 429 usage limits.
@@ -565,7 +490,7 @@ impl aiden_providers::local_classifier::LocalClassifierSource for PiRuntime {
         provider_id: &str,
         model_id: &str,
     ) -> Result<aiden_providers::runtime::ResolvedModelRuntime, String> {
-        resolve_model_runtime_with(&self.dependencies(None), provider_id, model_id, None, None)
+        self.resolve(None, provider_id, model_id, None)
     }
 }
 
@@ -620,20 +545,17 @@ impl PiRuntime {
         self
     }
 
-    /// Runs a standalone, tool-free completion and returns its concatenated text response (used by
-    /// the keep-going goal reviewer).
-    pub fn complete_tool_free(&self, model: &Model, messages: Vec<Message>) -> Result<String, String> {
-        let (stream, _abort) = self.start(model, messages, None, None, None)?;
-        let Some(msg) = stream.result() else {
-            return Err("The model returned no response.".to_owned());
-        };
-        let mut out = String::new();
-        for block in &msg.content {
-            if let Content::Text(t) = block {
-                out.push_str(&t.text);
-            }
-        }
-        Ok(out)
+    /// `resolveModelRuntime(providerId, modelId)`: refuses a built-in's model that its account may
+    /// not use, before anything is sent.
+    fn resolve(
+        &self,
+        api_key: Option<String>,
+        provider_id: &str,
+        model_id: &str,
+        session_id: Option<&str>,
+    ) -> Result<aiden_providers::runtime::ResolvedModelRuntime, String> {
+        self.providers.assert_model_available(provider_id, model_id)?;
+        resolve_model_runtime_with(&self.dependencies(api_key), provider_id, model_id, None, session_id)
     }
 
     /// `resolveModelRuntime(providerId, modelId)` identity (the provider record and request model,
@@ -643,7 +565,7 @@ impl PiRuntime {
         provider_id: &str,
         model_id: &str,
     ) -> Result<(aiden_provider_prefs::types::Provider, aiden_pi_ai::Model), String> {
-        let resolved = resolve_model_runtime_with(&self.dependencies(None), provider_id, model_id, None, None)?;
+        let resolved = self.resolve(None, provider_id, model_id, None)?;
         Ok((resolved.provider, resolved.model))
     }
 
@@ -656,7 +578,7 @@ impl PiRuntime {
         model_id: &str,
     ) -> Result<aiden_chat_orchestration::title::TitleModelRuntime, String> {
         use aiden_chat_orchestration::title::{TitleModelRuntime, TitleStreamFn, title_headers};
-        let resolved = resolve_model_runtime_with(&self.dependencies(None), provider_id, model_id, None, None)?;
+        let resolved = self.resolve(None, provider_id, model_id, None)?;
         let streams = Arc::clone(&resolved.streams);
         Ok(TitleModelRuntime {
             local: aiden_provider_prefs::helpers::is_local_provider_deployment(
@@ -704,7 +626,7 @@ impl PiRuntime {
                 shutdown_for_transport.register(&stream.abort_handle());
                 Ok(stream)
             });
-        let codex = self.providers.3.get().cloned();
+        let codex = self.providers.codex();
         let shutdown_for_codex = Arc::clone(&self.stream_shutdown);
         let codex_stream: Arc<StreamSimple> = match &codex {
             Some(codex) => {
@@ -728,16 +650,39 @@ impl PiRuntime {
         let native_keys = self.keys.clone();
         let native_explicit = explicit_api_key.clone();
         let native_api = Arc::clone(&transport);
+        let native_auth_redirect = self.redirect.clone();
+        let native_shutdown = Arc::clone(&self.stream_shutdown);
+        let native_client = self.client.clone();
         let native_stream: Arc<StreamSimple> =
             Arc::new(move |model: &Model, context: &Context, options: &RuntimeStreamOptions| {
                 let mut opts = options.clone();
                 if opts.options.api_key.is_none()
                     && let Some(provider) = native_providers.get(&model.provider)
                 {
-                    let raw_key = if provider.needs_key {
-                        native_explicit.clone().or_else(|| (native_keys)(&model.provider))
-                    } else {
-                        None
+                    if native_explicit.is_none()
+                        && provider.is_builtin == Some(true)
+                        && native_providers.signed_in(&provider.id)?
+                    {
+                        // Signing the request in may refresh the account's token. The stream is
+                        // there at once, so Stop and every time limit reach the refresh too.
+                        let abort = opts.abort.get_or_insert_with(AbortHandle::new).clone();
+                        native_shutdown.register(&abort);
+                        let (providers, redirect) = (native_providers.clone(), native_auth_redirect.clone());
+                        let (api, context, signal) = (Arc::clone(&native_api), context.clone(), abort.clone());
+                        let (asked, now) = (model.clone(), native_client.now_ms());
+                        return Ok(aiden_pi_ai::EventStream::lazy(model, now, abort, move || {
+                            let mut auth = providers.account_auth(&provider.id, &signal)?;
+                            if let Some(redirect) = &redirect {
+                                auth.base_url = auth.base_url.map(|url| redirect.apply(&url));
+                            }
+                            let (model, opts) = apply_auth(&asked, &opts, &auth);
+                            api(&model, &context, &opts)
+                        }));
+                    }
+                    let raw_key = match &native_explicit {
+                        _ if !provider.needs_key => None,
+                        Some(key) => Some(key.clone()),
+                        None => (native_keys)(&model.provider)?,
                     };
                     opts.options.api_key = resolve_runtime_api_key(provider.needs_key, raw_key.as_deref());
                     if let Some(headers) = resolve_runtime_headers(&provider.kind, provider.needs_key) {
@@ -761,7 +706,10 @@ impl PiRuntime {
                 }
                 Ok(Some(provider))
             }),
-            get_api_key: Box::new(move |provider| Ok(explicit_api_key.clone().or_else(|| (keys)(&provider.id)))),
+            get_api_key: Box::new(move |provider| match &explicit_api_key {
+                Some(key) => Ok(Some(key.clone())),
+                None => (keys)(&provider.id),
+            }),
             resolve_runtime_limits: Box::new(|provider, model_id| {
                 let catalog = CatalogProvider {
                     id: provider.id.clone(),
@@ -773,9 +721,10 @@ impl PiRuntime {
                 Ok(resolve_provider_runtime_limits(&DevCatalog::default(), &catalog, model_id, None))
             }),
             codex_models,
-            codex_prepare_runtime_model: Box::new(move |model_id, signal| {
+            // Main refreshes the sign-in here, with the turn's signal. The stream does it anyway.
+            codex_prepare_runtime_model: Box::new(move |model_id, _| {
                 let codex = codex.as_ref().ok_or_else(|| CODEX_UNAVAILABLE.to_owned())?;
-                let mut model = codex.prepare_runtime_model(model_id, signal.as_ref())?;
+                let mut model = codex.service.runtime_model(model_id).map_err(|error| error.to_string())?;
                 if let Some(redirect) = &codex_redirect {
                     model.base_url = redirect.apply(&model.base_url);
                 }
@@ -800,17 +749,6 @@ impl PiRuntime {
         }
     }
 
-    fn start(
-        &self,
-        model: &Model,
-        messages: Vec<Message>,
-        reasoning: Option<String>,
-        session_id: Option<&str>,
-        api_key: Option<String>,
-    ) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String> {
-        self.start_with_options(model, messages, reasoning, session_id, api_key, CompleteOptions::default())
-    }
-
     fn start_with_options(
         &self,
         model: &Model,
@@ -820,8 +758,7 @@ impl PiRuntime {
         api_key: Option<String>,
         extra: CompleteOptions,
     ) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String> {
-        let deps = self.dependencies(api_key);
-        let resolved = resolve_model_runtime_with(&deps, &model.provider, &model.id, None, session_id)?;
+        let resolved = self.resolve(api_key, &model.provider, &model.id, session_id)?;
         if resolved.provider.is_builtin != Some(true)
             && let Some(overrides) = resolved
                 .provider
@@ -928,7 +865,7 @@ impl PiRuntime {
         let mut client = self.client.clone();
         if let Some(hook) = on_response {
             let observed_model = model.clone();
-            client = client.with_response_observer(Arc::new(move |status, _headers| hook(status, &observed_model)));
+            client = client.and_response_observer(Arc::new(move |status, _headers| hook(status, &observed_model)));
         }
         let stream = aiden_pi_ai::transport::stream_simple(&client, model, context, &options, abort.clone())?;
         Ok((stream, abort))
@@ -960,8 +897,7 @@ impl PiRuntime {
 
     /// The resolved pi `Model` of a helper call as JSON (the inference start frame's `model`).
     pub fn child_model_value(&self, provider_id: &str, model_id: &str) -> Result<serde_json::Value, String> {
-        let deps = self.dependencies(None);
-        let resolved = resolve_model_runtime_with(&deps, provider_id, model_id, None, None)?;
+        let resolved = self.resolve(None, provider_id, model_id, None)?;
         serde_json::to_value(&resolved.model).map_err(|err| err.to_string())
     }
 
@@ -994,8 +930,7 @@ impl PiRuntime {
         messages: Vec<Message>,
         tools: Vec<aiden_pi_ai::Tool>,
     ) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String> {
-        let deps = self.dependencies(None);
-        let resolved = resolve_model_runtime_with(&deps, provider_id, model_id, None, None)?;
+        let resolved = self.resolve(None, provider_id, model_id, None)?;
         let context =
             Context { system_prompt: Some(system_prompt), messages, tools: (!tools.is_empty()).then_some(tools) };
         let abort = self.stream_shutdown.new_abort();
@@ -1032,105 +967,6 @@ impl PiRuntime {
             .unwrap_or_else(PoisonError::into_inner)
             .ok_or_else(|| "Model runtime did not invoke stream_simple.".to_owned())??;
         Ok((stream, abort))
-    }
-}
-
-impl PiRuntime {
-    /// TS `SubagentRuntimeRegistry.childStreamOptions` for a chat's helper: its requests wait out
-    /// provider usage limits as the parent chat's would (the wait is the chat's), the chat's
-    /// spending limit is checked again before every send (also after Retry now), and each
-    /// response's cost counts toward the chat (`createSpendingMeter({ owner: chat })`).
-    #[allow(clippy::too_many_arguments, reason = "mirrors stream_child_with_thinking plus the owning chat")]
-    pub fn stream_child_for_chat(
-        &self,
-        chat_id: &str,
-        provider_id: &str,
-        model_id: &str,
-        thinking_level: Option<&str>,
-        system_prompt: String,
-        messages: Vec<Message>,
-        tools: Vec<aiden_pi_ai::Tool>,
-    ) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String> {
-        let Some(bridge) = self.usage_limits.clone().filter(|_| !chat_id.is_empty()) else {
-            return self.stream_child_with_thinking(
-                provider_id,
-                model_id,
-                thinking_level,
-                system_prompt,
-                messages,
-                tools,
-            );
-        };
-        let resolved = resolve_model_runtime_with(&self.dependencies(None), provider_id, model_id, None, None)?;
-        let model = resolved.model.clone();
-        let local = aiden_provider_prefs::helpers::is_local_provider_deployment(
-            resolved.provider.deployment.as_deref(),
-            Some(resolved.provider.base_url.as_str()),
-        );
-        let meter = aiden_limits::meter::SpendingMeter::new(aiden_limits::meter::SpendingMeterOptions {
-            spending: bridge.limits.spending.clone(),
-            owner: aiden_limits::spending_core::SpendingOwner::chat(chat_id),
-            counts: Box::new(move || Ok(!local)),
-            refuse: false,
-        });
-        let (tx, rx) = std::sync::mpsc::channel::<AssistantMessageEvent>();
-        let abort = self.stream_shutdown.new_abort();
-        let gate_abort = aiden_limits::usage_limit_gate::AbortSignal::new();
-        let active_abort: Arc<Mutex<Option<AbortHandle>>> = Arc::new(Mutex::new(None));
-        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        {
-            // pi's `AbortSignal` is a flag: watch it while the request (or its wait) is open.
-            let abort = abort.clone();
-            let gate_abort = gate_abort.clone();
-            let active_abort = Arc::clone(&active_abort);
-            let finished = Arc::clone(&finished);
-            tokio::spawn(async move {
-                while !abort.is_aborted() && !finished.load(std::sync::atomic::Ordering::Acquire) {
-                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                }
-                if abort.is_aborted() {
-                    gate_abort.abort();
-                    if let Some(handle) = active_abort.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
-                        handle.abort();
-                    }
-                }
-            });
-        }
-        let runtime = self.clone();
-        let chat_id = chat_id.to_owned();
-        let provider_id = provider_id.to_owned();
-        let model_id = model_id.to_owned();
-        let thinking_level = thinking_level.map(str::to_owned);
-        std::thread::spawn(move || {
-            run_usage_limited_attempts(
-                runtime,
-                bridge,
-                model,
-                chat_id,
-                gate_abort,
-                active_abort,
-                |event| {
-                    if let AssistantMessageEvent::Done { message, .. }
-                    | AssistantMessageEvent::Error { error: message, .. } = &event
-                    {
-                        meter.count(Some(message.usage.cost.total));
-                    }
-                    tx.send(event).is_ok()
-                },
-                |attempt_runtime| {
-                    attempt_runtime.stream_child_with_thinking(
-                        &provider_id,
-                        &model_id,
-                        thinking_level.as_deref(),
-                        system_prompt.clone(),
-                        messages.clone(),
-                        tools.clone(),
-                    )
-                },
-            );
-            finished.store(true, std::sync::atomic::Ordering::Release);
-        });
-        Ok((aiden_pi_ai::EventStream::new(rx, abort.clone()), abort))
     }
 }
 
@@ -1214,7 +1050,7 @@ impl StreamFn for PiRuntime {
                     runtime,
                     bridge,
                     model,
-                    chat_id,
+                    aiden_generation_core::contracts::UsageOwner::Chat(chat_id),
                     gate_abort,
                     active_abort,
                     |event| tx.send(event).is_ok(),
@@ -1234,118 +1070,6 @@ impl StreamFn for PiRuntime {
             let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|e| (e, rx)) });
             Ok(stream.boxed())
         })
-    }
-}
-
-/// TS `withUsageLimitWait(streamFn, limits)` with the chat's `beforeSendRefusal`: one request
-/// that waits out a provider usage limit on the shared gate (owner = the chat), rechecks the
-/// chat's spending limit before every send (including after Retry now), and forwards the
-/// answer's events through `send` (false once the reader is gone). `attempt` sends one request.
-#[allow(clippy::too_many_arguments, reason = "the TS closure's captured state, passed whole")]
-fn run_usage_limited_attempts(
-    runtime: PiRuntime,
-    bridge: Arc<UsageLimitWaitBridge>,
-    model: Model,
-    chat_id: String,
-    gate_abort: aiden_limits::usage_limit_gate::AbortSignal,
-    active_abort: Arc<Mutex<Option<aiden_pi_ai::AbortHandle>>>,
-    send: impl Fn(AssistantMessageEvent) -> bool,
-    attempt: impl Fn(&PiRuntime) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String>,
-) {
-    use aiden_generation_core::contracts::{UsageLimitWaitView, UsageOwner};
-    use aiden_limits::usage_limit_stream::{
-        ResponseRecorder, UsageLimitStreamOptions, stream_waiting_out_usage_limits, terminal_message,
-    };
-
-    let owner = UsageOwner::Chat(chat_id.clone());
-    let provider_label = bridge.limits.provider_label_for(&model.provider);
-    // `usage-limits:changed` -> the live row's "Waiting for …". A request without a chat shows none.
-    let show: Arc<dyn Fn(Event) + Send + Sync> = {
-        let (ui, has_chat) = (bridge.ui.clone(), !chat_id.is_empty());
-        Arc::new(move |event| {
-            if has_chat {
-                ui.send(UiEvent::Turns(event));
-            }
-        })
-    };
-    let cleared = || Event::UsageLimitCleared { chat_id: chat_id.clone() };
-    let now: Arc<dyn Fn() -> f64 + Send + Sync> = {
-        let clock = Arc::clone(&bridge.clock);
-        Arc::new(move || clock.now_ms() as f64)
-    };
-    let limits = UsageLimitStreamOptions {
-        gate: bridge.limits.gate.clone(),
-        owner: owner.clone(),
-        provider_label: provider_label.clone(),
-        max_wait_ms: {
-            let limits = bridge.limits.clone();
-            Arc::new(move || limits.max_wait_ms())
-        },
-        before_send_refusal: (!chat_id.is_empty()).then(|| {
-            let (limits, show, chat_id) = (bridge.limits.clone(), Arc::clone(&show), chat_id.clone());
-            let check: Arc<dyn Fn() -> Option<String> + Send + Sync> = Arc::new(move || {
-                let spending = limits.check_spending_refusal(&owner)?;
-                show(Event::UsageLimitSpendingRefused { chat_id: chat_id.clone(), spending: spending.clone() });
-                Some(crate::turns::spending_refusal(&spending))
-            });
-            check
-        }),
-        now: Arc::clone(&now),
-        random: Arc::new(|| {
-            let digits: String =
-                aiden_core::IdSource::uuid(&aiden_core::RandomIds).chars().filter(|c| *c != '-').take(12).collect();
-            u64::from_str_radix(&digits, 16).map_or(0.5, |bits| bits as f64 / (1u64 << 48) as f64)
-        }),
-        zone: Arc::new(crate::turns::limits::IanaLocalZone::system()),
-        on_held: {
-            let (show, chat_id) = (Arc::clone(&show), chat_id.clone());
-            Some(Arc::new(move |wait: aiden_limits::usage_limit_gate::UsageLimitWait| {
-                show(Event::UsageLimitWaiting {
-                    chat_id: chat_id.clone(),
-                    wait: UsageLimitWaitView {
-                        owner: wait.owner,
-                        provider_label: wait.provider_label,
-                        model_id: wait.model_id,
-                        next_try_at: wait.next_try_at,
-                        reset_at: wait.reset_at,
-                        trying: wait.trying,
-                    },
-                });
-            }))
-        },
-        on_wait: None,
-        on_give_up: None,
-        mark_failure: Some(aiden_compaction::mark_usage_limit_failure),
-    };
-
-    let mut call = |recorder: &ResponseRecorder| {
-        let recorder = recorder.clone();
-        let mut attempt_runtime = runtime.clone();
-        attempt_runtime.client = attempt_runtime
-            .client
-            .with_response_observer(Arc::new(move |status, headers| recorder.record(status, &headers)));
-        let (events, abort) = attempt(&attempt_runtime)?;
-        *active_abort.lock().unwrap_or_else(PoisonError::into_inner) = Some(abort.clone());
-        if gate_abort.aborted() {
-            abort.abort();
-        }
-        Ok(events)
-    };
-    let mut opened = false;
-    let mut forward = |event: AssistantMessageEvent| {
-        if !std::mem::replace(&mut opened, true) {
-            show(cleared());
-        }
-        let sent = send(event);
-        if !sent && let Some(abort) = active_abort.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
-            abort.abort();
-        }
-        sent
-    };
-    let outcome = stream_waiting_out_usage_limits(&model, Some(&gate_abort), &mut call, &limits, &mut forward);
-    if let Err(error) = outcome {
-        let error = terminal_message(&model, aiden_pi_ai::StopReason::Error, &error, now());
-        forward(AssistantMessageEvent::Error { reason: aiden_pi_ai::StopReason::Error, error });
     }
 }
 
@@ -2380,51 +2104,6 @@ impl SessionFactory for Sessions {
     }
 }
 
-/// Sends requests for one loopback origin to another (the e2e fixture's
-/// `AIDEN_E2E_LMSTUDIO_REDIRECT_ORIGIN`): the profile keeps the original URL while the requests
-/// reach the test's fake provider. Only tests set one; the app never does.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OriginRedirect {
-    /// `http://127.0.0.1:1234`.
-    pub from: String,
-    /// The fake provider's origin.
-    pub to: String,
-}
-
-impl OriginRedirect {
-    /// `url` with `from` replaced by `to` when it starts with `from`.
-    pub fn apply(&self, url: &str) -> String {
-        match url.strip_prefix(&self.from) {
-            Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{}{rest}", self.to),
-            _ => url.to_owned(),
-        }
-    }
-}
-
-/// [`HttpFetch`](aiden_providers::http::HttpFetch) through an [`OriginRedirect`].
-pub struct RedirectFetch<F> {
-    /// The transport.
-    pub inner: F,
-    /// The redirect, if any.
-    pub redirect: Option<OriginRedirect>,
-}
-
-impl<F: aiden_providers::http::HttpFetch> aiden_providers::http::HttpFetch for RedirectFetch<F> {
-    fn fetch(
-        &self,
-        request: &aiden_providers::http::FetchRequest,
-    ) -> Result<aiden_providers::http::FetchResponse, aiden_providers::http::FetchError> {
-        match &self.redirect {
-            Some(redirect) => {
-                let mut request = request.clone();
-                request.url = redirect.apply(&request.url);
-                self.inner.fetch(&request)
-            }
-            None => self.inner.fetch(request),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use aiden_generation_core::coalescer::CoalescerOptions;
@@ -2858,7 +2537,7 @@ mod tests {
         };
         let book = ProviderBook::default();
         book.set(vec![provider.clone()]);
-        let runtime = PiRuntime::new(Arc::new(aiden_core::SystemClock::new()), book, Arc::new(|_| None), None);
+        let runtime = PiRuntime::new(Arc::new(aiden_core::SystemClock::new()), book, Arc::new(|_| Ok(None)), None);
         let model = build_model(&provider, "vision-1");
         let two_images = vec![Message::User(aiden_pi_ai::UserMessage {
             content: MessageContent::Blocks(vec![
@@ -2867,7 +2546,8 @@ mod tests {
             ]),
             timestamp: 1.0,
         })];
-        let err = runtime.start(&model, two_images, None, Some("chat-1"), None).unwrap_err();
+        let options = CompleteOptions::default();
+        let err = runtime.start_with_options(&model, two_images, None, Some("chat-1"), None, options).unwrap_err();
         assert_eq!(err, "This model supports at most 1 images per message. Remove images or choose another model.");
     }
 

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 pub use aiden_core::AwakeTimerHandle as SilenceTimerHandle;
 use aiden_core::{AwakeTimeSource, AwakeTimeoutOptions, AwakeTimerScheduler, SystemClock, set_awake_timeout};
-use aiden_pi_ai::event::{AbortHandle, AssistantMessageEvent};
+use aiden_pi_ai::event::{AbortHandle, AssistantMessageEvent, content_slot};
 use aiden_pi_ai::types::{AssistantMessage, Content, StopReason, TextContent, ThinkingContent};
 use tokio::sync::{mpsc, oneshot};
 
@@ -100,12 +100,12 @@ fn apply_event(partial: &mut AssistantMessage, event: &AssistantMessageEvent) {
     match event {
         AssistantMessageEvent::Start => {}
         AssistantMessageEvent::TextStart { content_index } => {
-            ensure_slot(&mut partial.content, *content_index, || {
+            content_slot(&mut partial.content, *content_index, || {
                 Content::Text(TextContent { text: String::new(), text_signature: None })
             });
         }
         AssistantMessageEvent::TextDelta { content_index, delta } => {
-            ensure_slot(&mut partial.content, *content_index, || {
+            content_slot(&mut partial.content, *content_index, || {
                 Content::Text(TextContent { text: String::new(), text_signature: None })
             });
             if let Some(Content::Text(t)) = partial.content.get_mut(*content_index) {
@@ -113,7 +113,7 @@ fn apply_event(partial: &mut AssistantMessage, event: &AssistantMessageEvent) {
             }
         }
         AssistantMessageEvent::TextEnd { content_index, content } => {
-            ensure_slot(&mut partial.content, *content_index, || {
+            content_slot(&mut partial.content, *content_index, || {
                 Content::Text(TextContent { text: String::new(), text_signature: None })
             });
             if let Some(Content::Text(t)) = partial.content.get_mut(*content_index) {
@@ -121,12 +121,12 @@ fn apply_event(partial: &mut AssistantMessage, event: &AssistantMessageEvent) {
             }
         }
         AssistantMessageEvent::ThinkingStart { content_index } => {
-            ensure_slot(&mut partial.content, *content_index, || {
+            content_slot(&mut partial.content, *content_index, || {
                 Content::Thinking(ThinkingContent { thinking: String::new(), thinking_signature: None, redacted: None })
             });
         }
         AssistantMessageEvent::ThinkingDelta { content_index, delta } => {
-            ensure_slot(&mut partial.content, *content_index, || {
+            content_slot(&mut partial.content, *content_index, || {
                 Content::Thinking(ThinkingContent { thinking: String::new(), thinking_signature: None, redacted: None })
             });
             if let Some(Content::Thinking(t)) = partial.content.get_mut(*content_index) {
@@ -134,7 +134,7 @@ fn apply_event(partial: &mut AssistantMessage, event: &AssistantMessageEvent) {
             }
         }
         AssistantMessageEvent::ThinkingEnd { content_index, content } => {
-            ensure_slot(&mut partial.content, *content_index, || {
+            content_slot(&mut partial.content, *content_index, || {
                 Content::Thinking(ThinkingContent { thinking: String::new(), thinking_signature: None, redacted: None })
             });
             if let Some(Content::Thinking(t)) = partial.content.get_mut(*content_index) {
@@ -143,13 +143,13 @@ fn apply_event(partial: &mut AssistantMessage, event: &AssistantMessageEvent) {
         }
         AssistantMessageEvent::ToolcallStart { content_index, partial: call }
         | AssistantMessageEvent::ToolcallDelta { content_index, partial: call, .. } => {
-            ensure_slot(&mut partial.content, *content_index, || Content::ToolCall(call.clone()));
+            content_slot(&mut partial.content, *content_index, || Content::ToolCall(call.clone()));
             if let Some(slot) = partial.content.get_mut(*content_index) {
                 *slot = Content::ToolCall(call.clone());
             }
         }
         AssistantMessageEvent::ToolcallEnd { content_index, tool_call } => {
-            ensure_slot(&mut partial.content, *content_index, || Content::ToolCall(tool_call.clone()));
+            content_slot(&mut partial.content, *content_index, || Content::ToolCall(tool_call.clone()));
             if let Some(slot) = partial.content.get_mut(*content_index) {
                 *slot = Content::ToolCall(tool_call.clone());
             }
@@ -160,12 +160,6 @@ fn apply_event(partial: &mut AssistantMessage, event: &AssistantMessageEvent) {
         AssistantMessageEvent::Error { error, .. } => {
             *partial = error.clone();
         }
-    }
-}
-
-fn ensure_slot(content: &mut Vec<Content>, index: usize, make: impl Fn() -> Content) {
-    while content.len() <= index {
-        content.push(make());
     }
 }
 
