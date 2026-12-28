@@ -1,8 +1,8 @@
 //! rust-only (native menu and window-state writes): the acceptance tests for the desktop-shell
 //! package's menu and `main-window-state.json` steps, over the in-process [`AppHarness`].
 //!
-//! The menu model is `main/services/application-menu-core.ts` (`aiden-keymap`'s port) filtered to
-//! the build's command surface (v0.2 since the v0.2 wave, D10); the window state follows `main-window-state(-core).ts`.
+//! The menu model is `main/services/application-menu-core.ts` (`aiden-keymap`'s port); the window
+//! state follows `main-window-state(-core).ts`.
 
 use std::path::Path;
 
@@ -10,7 +10,7 @@ use aiden_desktop::view::COMPOSER_INPUT_KEY;
 use aiden_desktop::{menu, window_state};
 use aiden_e2e::{AppHarness, Options};
 use aiden_keymap::CommandId;
-use aiden_keymap::menu::{CommandItemMode, MenuNode};
+use aiden_keymap::menu::{CommandItemMode, MenuAction, MenuNode, MenuRole};
 use aiden_keymap::overrides::KeybindingMutation;
 use aiden_shell_core::route::Route;
 
@@ -43,7 +43,7 @@ fn item<'a>(items: &'a [MenuNode], name: &str) -> &'a MenuNode {
 }
 
 #[test]
-fn e2e_the_menu_model_is_the_v0_1_surface_with_the_effective_key_equivalents() {
+fn e2e_the_menu_model_has_every_item_with_the_effective_key_equivalents() {
     let app = launched();
     let model = menu::template(app.state());
     assert!(!model.is_empty());
@@ -56,21 +56,30 @@ fn e2e_the_menu_model_is_the_v0_1_surface_with_the_effective_key_equivalents() {
     assert_eq!(item(file, "New Chat in…").accelerator.as_deref(), Some("Command+Shift+N"));
     assert_eq!(item(file, "Open Workspace in Preferred Editor").accelerator.as_deref(), Some("Command+O"));
 
-    // View: v0.2 surfaces the terminal and Environment; Reload stays.
+    // View (application-menu-core.ts:121-161).
     let view = submenu(&model, "View");
     assert!(MenuNode::find(view, "Toggle Terminal").is_some());
     assert!(MenuNode::find(view, "Toggle Environment").is_some());
     assert!(MenuNode::find(view, "Toggle Sidebar").is_some());
     assert!(MenuNode::find(view, "Reload").is_some());
+    for (name, id) in [
+        ("Focus Sidebar", CommandId::FocusSidebar),
+        ("Focus Conversation", CommandId::FocusChat),
+        ("Focus Side Panel", CommandId::FocusPanel),
+    ] {
+        assert_eq!(item(view, name).command, Some((id, CommandItemMode::Shown)));
+    }
+    for role in [MenuRole::ResetZoom, MenuRole::ZoomIn, MenuRole::ZoomOut] {
+        assert!(view.iter().any(|node| node.role == Some(role)), "{role:?} in {view:?}");
+    }
 
-    // Go/Chat: sidebar and chat commands stay; hidden surfaces (bots, profile, compact) are
-    // removed while v0.2 chat fork/copy/export/find are present.
+    // Go and Chat (application-menu-core.ts:162-203).
     let go = submenu(&model, "Go");
     assert!(MenuNode::find(go, "Back").is_some());
-    // NOTE R-sched-A2: v0.3 ships the Scheduled view, so Go keeps TS's
-    // `shownItem("Scheduled", "scheduled.open")` (main/services/application-menu-core.ts:167).
     assert!(MenuNode::find(go, "Scheduled").is_some());
-    assert!(MenuNode::find(go, "Profile").is_none());
+    assert_eq!(item(go, "Bots").command, Some((CommandId::BotsOpen, CommandItemMode::Shown)));
+    assert_eq!(item(go, "Open a Bot…").command, Some((CommandId::BotsSearch, CommandItemMode::Shown)));
+    assert_eq!(item(go, "Profile").command, Some((CommandId::ProfileOpen, CommandItemMode::Shown)));
     let chat = submenu(&model, "Chat");
     assert!(MenuNode::find(chat, "Find in Chat").is_some());
     assert!(MenuNode::find(chat, "Rename…").is_some());
@@ -79,22 +88,28 @@ fn e2e_the_menu_model_is_the_v0_1_surface_with_the_effective_key_equivalents() {
     assert!(MenuNode::find(chat, "Export").is_some());
     assert!(MenuNode::find(chat, "Copy Last Reply").is_some());
     assert!(MenuNode::find(chat, "Delete…").is_some());
-    assert!(MenuNode::find(chat, "Compact").is_none());
+    // They act on an open chat, and there is none yet.
+    for name in ["Compact", "Chat Details"] {
+        assert_eq!(item(chat, name).enabled, Some(false), "{name}");
+    }
 
     let mut all = Vec::new();
     commands(&model, &mut all);
-    // v0.2: command palette, chat search, terminal, find in chat, and copy/export/fork reach the menu bar.
     assert!(all.contains(&(CommandId::CommandPaletteToggle, CommandItemMode::Registered)), "{all:?}");
     assert!(all.iter().any(|(id, _)| *id == CommandId::ChatSearch), "{all:?}");
     assert!(all.iter().any(|(id, _)| *id == CommandId::TerminalToggle), "{all:?}");
-    assert!(all.iter().any(|(id, _)| *id == CommandId::ChatFind), "Find in chat is in v0.2: {all:?}");
+    assert!(all.iter().any(|(id, _)| *id == CommandId::ChatFind), "{all:?}");
     assert!(all.iter().any(|(id, _)| *id == CommandId::ChatDuplicate), "{all:?}");
     assert!(all.iter().any(|(id, _)| *id == CommandId::ChatFork), "{all:?}");
     assert!(all.iter().any(|(id, _)| *id == CommandId::ChatExport), "{all:?}");
     assert!(all.iter().any(|(id, _)| *id == CommandId::ChatCopyLatest), "{all:?}");
 
-    // The updater item is not in a v0.1 build (zero update traffic).
-    assert!(!format!("{model:?}").contains("Check for Updates"));
+    // The macOS app menu asks for an update by hand (application-menu-core.ts:93-96).
+    let app_menu = MenuNode::find(&model, menu::APP_NAME).and_then(|node| node.submenu.as_deref());
+    assert_eq!(app_menu.is_some(), app.state().env.platform == aiden_core::Platform::MacOs);
+    if let Some(app_menu) = app_menu {
+        assert_eq!(item(app_menu, "Check for Updates…").action, Some(MenuAction::CheckForUpdates));
+    }
 
     // Shown items keep their key without owning it (`registerAccelerator: false`).
     let sidebar = item(view, "Toggle Sidebar");
@@ -157,6 +172,100 @@ fn e2e_the_linux_menu_popup_lists_the_model_and_dispatches_a_pick() {
         assert!(menu::popup_pick(s, "chat.new", tx));
     });
     assert_eq!(app.state().route(), &Route::Home);
+
+    // Zoom In, Zoom Out and Actual Size act on the window.
+    let actual = app.state().zoom_factor();
+    for (pick, larger) in [("role:zoom-in", true), ("role:reset-zoom", false)] {
+        app.h.update(|s, tx| assert!(menu::popup_pick(s, pick, tx), "{pick}"));
+        assert_eq!(app.state().zoom_factor() > actual, larger, "{pick}");
+    }
+}
+
+/// Off macOS Electron fills in Edit and Window, and Help has About (`application-menu-core.ts:191-201`).
+#[test]
+fn e2e_the_linux_menu_popup_has_edit_window_and_about() {
+    let mut app = AppHarness::launch(Options::default().with_platform(aiden_core::Platform::Linux));
+    app.finish_lm_studio_onboarding();
+    let menu = menu::popup_menu(app.state());
+    let labels = |title: &str| -> Vec<String> {
+        let items = menu
+            .entries()
+            .iter()
+            .find_map(|entry| match entry {
+                rune::PopupEntry::Submenu { title: found, menu, .. } if found == title => Some(menu),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no {title} menu"));
+        items
+            .entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                rune::PopupEntry::Item(item) => Some(item.title().to_owned()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(labels("Edit"), ["Undo", "Redo", "Cut", "Copy", "Paste", "Delete", "Select All"]);
+    assert_eq!(labels("Window"), ["Minimize", "Close"]);
+
+    // Edit works on the field that had the keyboard when the menu opened.
+    app.h.rt.set_in_window_popup_menus(true);
+    app.h.rt.set_on_popup_menu(Some(aiden_desktop::on_popup_menu));
+    app.h.focus(COMPOSER_INPUT_KEY);
+    app.type_text("buy lemons");
+    let edit = |app: &mut AppHarness, item: &str| {
+        app.h.update(|s, tx| menu::open_popup(s, (12.0, 52.0), tx));
+        app.pump();
+        app.click_role("menuitem", "Edit");
+        app.wait_until(item, |a| a.role("menuitem", item).is_some());
+        app.click_role("menuitem", item);
+        app.pump();
+        app.state().composer.edit.text.clone()
+    };
+    edit(&mut app, "Select All");
+    assert_eq!(edit(&mut app, "Cut"), "");
+    assert_eq!(edit(&mut app, "Undo"), "buy lemons");
+    assert_eq!(edit(&mut app, "Redo"), "");
+
+    assert!(labels("Help").contains(&"About Aiden".to_owned()));
+    app.h.update(|s, tx| assert!(menu::popup_pick(s, "role:about", tx)));
+    app.wait_until("the version", |a| a.has_state("tab", "About", "selected"));
+}
+
+/// The menu bar is built again when another page or chat changes what can run, and only then.
+#[test]
+fn e2e_the_menu_bar_follows_what_can_run() {
+    let mut app = launched();
+    app.advance_clock(1_000);
+    assert!(!app.state().menu.shown_commands.contains(&CommandId::ChatRename));
+    app.send("Start the conversation");
+    app.wait_for_reply(aiden_e2e::E2E_ASSISTANT_RESPONSE);
+    app.advance_clock(1_000);
+    assert!(app.state().menu.shown_commands.contains(&CommandId::ChatRename));
+
+    let built = app.state().menu.rebuilds;
+    app.advance_clock(1_000);
+    assert_eq!(app.state().menu.rebuilds, built, "nothing changed");
+    app.h.update(|s, _| s.navigate(Route::Settings { section: None }));
+    app.advance_clock(1_000);
+    assert_eq!(app.state().menu.rebuilds, built + 1);
+    assert!(!app.state().menu.shown_commands.contains(&CommandId::ChatRename));
+}
+
+/// The menu shows what can be done now, as main's does after each `app:setMenuCommands`.
+#[test]
+fn e2e_the_menu_offers_a_chats_commands_while_one_is_open() {
+    let mut app = launched();
+    let enabled = |app: &AppHarness, name: &str| {
+        let model = menu::template(app.state());
+        item(submenu(&model, "Chat"), name).enabled != Some(false)
+    };
+    assert!(!enabled(&app, "Compact") && !enabled(&app, "Chat Details"));
+    app.send("Start the conversation");
+    app.wait_for_reply(aiden_e2e::E2E_ASSISTANT_RESPONSE);
+    assert!(enabled(&app, "Compact") && enabled(&app, "Chat Details"));
+    app.h.update(|s, _| s.navigate(Route::Settings { section: None }));
+    assert!(!enabled(&app, "Compact") && !enabled(&app, "Change Folder Access"));
 }
 
 #[test]
@@ -260,7 +369,7 @@ fn e2e_keybinding_overrides_persist_through_the_shortcut_transaction() {
 }
 
 #[test]
-fn e2e_global_shortcuts_apply_from_settings_with_none_claimed_in_v0_1() {
+fn e2e_a_test_app_applies_the_global_shortcuts_and_claims_none() {
     let app = launched();
     // `applyShortcutFromSettings` ran at startup and its reconcile result is the app's status.
     assert!(app.state().menu.shortcut_applies >= 1, "the app applies the shortcut settings at startup");
@@ -268,7 +377,7 @@ fn e2e_global_shortcuts_apply_from_settings_with_none_claimed_in_v0_1() {
     let globals: Vec<CommandId> =
         aiden_keymap::COMMANDS.iter().filter(|definition| definition.global).map(|definition| definition.id).collect();
     assert_eq!(status.len(), globals.len(), "every global command has a status");
-    assert!(status.values().all(|registered| !registered), "v0.1 claims no global shortcut: {status:?}");
+    assert!(status.values().all(|registered| !registered), "a test app claims no system-wide key: {status:?}");
     assert!(!app.state().menu.is_registered("Command+Shift+Space"));
 }
 
@@ -290,6 +399,8 @@ fn e2e_changing_a_global_shortcut_releases_the_old_chord() {
     assert_eq!(save(bind), [false, true]);
     assert_eq!(save(KeybindingMutation::SetDisabled { command_id, disabled: true }), [false, false]);
     assert_eq!(save(KeybindingMutation::Reset { command_id }), [true, false]);
+    // The message box has a system-wide key of its own (keybindings.ts, `composer.focus`).
+    assert!(app.state().menu.is_registered("Command+Alt+Space"));
 }
 
 fn text(path: &Path) -> String {
