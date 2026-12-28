@@ -18,6 +18,7 @@ mod generation_watchdog;
 pub mod guard;
 pub mod host;
 pub mod one_shot;
+pub mod provider_sign_in;
 pub mod reachability;
 pub mod remote_extensions;
 pub mod run_command;
