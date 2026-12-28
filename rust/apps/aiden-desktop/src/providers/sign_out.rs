@@ -48,7 +48,7 @@ pub fn sign_out(
 }
 
 /// The opt-in belongs to the removed credential. Failing to clear it undoes nothing.
-fn stop_sharing(sharing: Option<&Sharing>, provider_id: &str) {
+pub(super) fn stop_sharing(sharing: Option<&Sharing>, provider_id: &str) {
     if let Some(sharing) = sharing {
         sharing.set_sharing(provider_id, false).ok();
     }

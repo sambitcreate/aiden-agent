@@ -405,7 +405,7 @@ fn a_command_the_app_could_not_run_keeps_the_words() {
     assert!(h.state().toasts.iter().any(|toast| toast == "That app action is unavailable right now."));
 }
 
-/// ts: Tab leaves a list of several commands, and takes the only one left
+/// Tab leaves a list of several commands, and takes the only one left
 /// (`slashTabAcceptsSelection`, `composer.tsx`).
 #[test]
 fn tab_takes_a_command_only_when_no_other_could_be_meant() {
