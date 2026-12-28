@@ -5,18 +5,22 @@
 //! (`workflowResumeHandoffs.handOff` over `createWorkflowResumeTurnDelivery` /
 //! `startWorkflowResumeTurnMain`). The handoff succeeds once that turn takes the workflow's claim.
 
+mod startup;
+
 use std::sync::Arc;
 use std::time::Duration;
 
 use aiden_subagent_tools::workflow::resume_service::{
-    AgentNoticePost, QueueIntoRunResult, StartTurnResult, WorkflowResumeHandoffs, WorkflowResumeMode,
-    WorkflowResumeTurnDeps, create_workflow_resume_turn_delivery, start_workflow_resume_turn,
+    AgentNoticePost, PreparedWorkflowResumeV2, QueueIntoRunResult, StartTurnResult, WorkflowResumeHandoffs,
+    WorkflowResumeMode, WorkflowResumeTurnDeps, create_workflow_resume_turn_delivery, start_workflow_resume_turn,
 };
 use async_trait::async_trait;
 use tokio::sync::oneshot;
 
 use crate::app::{App, AppEvent, UiEvent, UiSender};
 use crate::subagents_ui::SubagentsEvent;
+
+pub use startup::resume_interrupted_workflows;
 
 /// How long one look at the resume turn waits before looking again (`WORKFLOW_RESUME_TURN_PROBE_MS`).
 const WORKFLOW_RESUME_TURN_PROBE_MS: u64 = 60_000;
@@ -34,6 +38,8 @@ pub enum PanelResumeEvent {
     },
     /// Whether a turn holds the chat (`queueIntoResumingRun`'s busy probe).
     RunningTurn { chat_id: String, reply: oneshot::Sender<Option<String>> },
+    /// `surfaceWorkflowNeedsAttention(prepared)`: the workflow waits for fresh approval.
+    NeedsAttention(Box<PreparedWorkflowResumeV2>),
     /// Whether the turn `stream_id` in `chat_id` ended.
     TurnSettled { chat_id: String, stream_id: String, reply: oneshot::Sender<bool> },
 }
@@ -43,6 +49,9 @@ impl std::fmt::Debug for PanelResumeEvent {
         match self {
             Self::StartTurn { chat_id, .. } => f.debug_struct("StartTurn").field("chat_id", chat_id).finish(),
             Self::RunningTurn { chat_id, .. } => f.debug_struct("RunningTurn").field("chat_id", chat_id).finish(),
+            Self::NeedsAttention(prepared) => {
+                f.debug_tuple("NeedsAttention").field(&prepared.workflow.workflow_id).finish()
+            }
             Self::TurnSettled { chat_id, stream_id, .. } => {
                 f.debug_struct("TurnSettled").field("chat_id", chat_id).field("stream_id", stream_id).finish()
             }
@@ -56,19 +65,12 @@ pub fn resume_workflow_from_panel(app: &mut App, workflow_id: &str) {
     let Some((chat_id, workspace_id)) = app.subagents_ui.owner.clone() else { return };
     let Some(bg) = app.services.background.as_ref() else { return };
     let runtime = Arc::clone(&app.services.subagents);
-    let workspace_root = workspace_root(app, &workspace_id);
     let handoffs = handoffs(app);
+    let ui = app.services.ui.clone();
     let workflow_id = workflow_id.to_owned();
     bg.runtime.spawn(async move {
-        let prepared = match crate::subagents_ui::prepare_panel_resume(
-            &runtime,
-            &chat_id,
-            &workspace_id,
-            workspace_root,
-            &workflow_id,
-        )
-        .await
-        {
+        let prepared = crate::subagents_ui::prepare_panel_resume(&runtime, &chat_id, &workspace_id, &workflow_id);
+        let prepared = match prepared.await {
             Ok(prepared) => prepared,
             Err(error) => {
                 eprintln!("subagents: Workflow \"{workflow_id}\" could not resume: {error}");
@@ -76,7 +78,7 @@ pub fn resume_workflow_from_panel(app: &mut App, workflow_id: &str) {
             }
         };
         if prepared.status == "needs_attention" {
-            // `surfaceWorkflowNeedsAttention`: the workflow's record already reads needs-attention.
+            startup::needs_attention(&ui, &prepared);
             prepared.release_claim().await;
             return;
         }
@@ -86,21 +88,6 @@ pub fn resume_workflow_from_panel(app: &mut App, workflow_id: &str) {
             eprintln!("subagents: {error}");
         }
     });
-}
-
-/// The workspace's folder while its access is on (`subagent_workspace_root` in the turn's tools).
-fn workspace_root(app: &App, workspace_id: &str) -> Option<std::path::PathBuf> {
-    let local = app.services.stores.local.load().ok()?;
-    let record = local
-        .get("workspaces")?
-        .as_array()?
-        .iter()
-        .find(|w| w.get("id").and_then(aiden_json::Value::as_str) == Some(workspace_id))?
-        .clone();
-    if record.get("permission").and_then(aiden_json::Value::as_str) == Some("none") {
-        return None;
-    }
-    record.get("folderPath").and_then(aiden_json::Value::as_str).filter(|p| !p.is_empty()).map(std::path::PathBuf::from)
 }
 
 /// The process's one `workflowResumeHandoffs`, over this app's turn starter.
@@ -192,6 +179,7 @@ pub fn handle(app: &mut App, event: PanelResumeEvent) {
             let holder = app.turns.live.get(&chat_id).map(|live| live.stream_id.clone().unwrap_or_default());
             drop(reply.send(holder));
         }
+        PanelResumeEvent::NeedsAttention(prepared) => startup::surface_needs_attention(app, &prepared),
         PanelResumeEvent::TurnSettled { stream_id, reply, .. } => {
             let running = app.turns.live.values().any(|live| live.stream_id.as_deref() == Some(stream_id.as_str()));
             // The waiter may have left; nothing to report then.

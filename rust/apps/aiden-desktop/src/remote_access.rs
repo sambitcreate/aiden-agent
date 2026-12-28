@@ -1060,13 +1060,7 @@ impl DesktopRemoteHost {
             extensions.all_legacy_capabilities = true;
         }
         // NOTE G-agent: `/workspaces/:id/artifacts*` saved pages (contract revision 71).
-        extensions.workspace_artifacts =
-            Some(Arc::new(aiden_remote_server::workspace_artifacts::AidenRemoteWorkspaceArtifactService::from_store(
-                Arc::new(aiden_artifacts::store::WorkspaceArtifactStore::new(
-                    aiden_artifacts::store::WorkspaceArtifactStoreOptions::new(self.config.user_data.clone()),
-                )),
-                None,
-            )));
+        extensions.workspace_artifacts = crate::artifacts_ui::remote_pages(&self.config.user_data);
         // NOTE Fix-H1-live: Revision 72 phone Live voice calls over the computer's own key.
         if let Some(config) = self.live_voice_config.lock().unwrap_or_else(PoisonError::into_inner).clone()
             && let Some(relay) = create_desktop_live_voice_service(DesktopLiveVoiceDeps {

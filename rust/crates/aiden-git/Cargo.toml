@@ -9,6 +9,7 @@ description = "Hardened git runner, porcelain v2 parsers, `info` and generation 
 [dependencies]
 aiden-analytics.workspace = true
 aiden-core.workspace = true
+aiden-github.workspace = true
 aiden-json.workspace = true
 aiden-shared.workspace = true
 icu_collator.workspace = true

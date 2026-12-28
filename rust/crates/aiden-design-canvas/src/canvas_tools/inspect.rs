@@ -639,7 +639,7 @@ pub async fn inspect_design_page<R, RFut, U>(
 where
     U: Fn(&str) -> String,
     R: FnOnce(DesignInspectRequest) -> RFut,
-    RFut: Future<Output = DesignInspectProbe>,
+    RFut: Future<Output = Result<DesignInspectProbe, String>>,
 {
     let Some(frame_path) = frame.path.as_deref().filter(|p| !p.is_empty()) else {
         return Err("Only a page (file) frame can be inspected.".to_owned());
@@ -687,7 +687,7 @@ where
         tweak_targets: targets_set.into_iter().collect(),
         picture_top: if sees_images { picture_top } else { None },
     };
-    let probe = render(req).await;
+    let probe = render(req).await?;
     let findings = design_inspect_findings(
         &probe,
         &DesignInspectContext {

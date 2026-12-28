@@ -1631,6 +1631,7 @@ version = "0.1.0"
 dependencies = [
  "aiden-analytics",
  "aiden-core",
+ "aiden-github",
  "aiden-json",
  "aiden-shared",
  "aiden-testkit",
