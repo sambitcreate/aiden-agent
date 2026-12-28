@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Aiden Harness — Benchmarks (Minimal Research)</title>
+  <style>
+    :root {
+      --bg: #f6f6f6;
+      --ink: #161616;
+      --muted: #8b8b90;
+      --hairline: #dcdce0;
+      --pill-bg: #b4f079;
+      --pill-ink: #1f3b0d;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Inter", "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+      font-variant-numeric: tabular-nums;
+      min-height: 100%;
+    }
+
+    .page {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: clamp(24px, 5vw, 56px) clamp(18px, 4vw, 48px) 28px;
+      display: flex;
+      flex-direction: column;
+      min-height: 100dvh;
+    }
+
+    /* Header (exact "User Research" style, pills anchored cleanly on row 2) */
+    .head {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 16px;
+      margin-bottom: clamp(32px, 5vw, 60px);
+    }
+    .head-left {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 14px;
+    }
+    .head h1 {
+      font-size: clamp(32px, 5vw, 58px);
+      font-weight: 300;
+      letter-spacing: -0.035em;
+      line-height: 1;
+      color: var(--ink);
+    }
+    .section-pills {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .s-pill {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 6px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: background 180ms ease, color 180ms ease;
+    }
+    .s-pill:hover { color: var(--ink); }
+    .s-pill[aria-selected="true"] {
+      background: var(--pill-bg);
+      color: var(--pill-ink);
+    }
+
+    /* 3-Column Split Capsule Grid: left capsule width === numeral % */
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: clamp(28px, 4vw, 52px);
+      align-items: start;
+    }
+
+    .metric-card {
+      display: flex;
+      flex-direction: column;
+    }
+    .metric-col {
+      background: transparent;
+      border: none;
+      text-align: left;
+      cursor: pointer;
+      padding: 0;
+      width: 100%;
+      color: inherit;
+      font: inherit;
+    }
+    .metric-col:focus-visible {
+      outline: 2px solid var(--ink);
+      outline-offset: 8px;
+      border-radius: 10px;
+    }
+
+    .scale-row {
+      position: relative;
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 8px;
+      height: 16px;
+    }
+    .caret {
+      position: absolute;
+      bottom: -2px;
+      transform: translateX(-50%);
+      width: 0;
+      height: 0;
+      border-left: 4.5px solid transparent;
+      border-right: 4.5px solid transparent;
+      border-top: 6px solid #4c4c52;
+      transition: left 420ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .capsule-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      height: 44px;
+      gap: 7px;
+    }
+    .cap-left, .cap-right {
+      height: 100%;
+      border-radius: 16px;
+      transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .cap-left { flex-shrink: 0; }
+    .cap-right { flex: 1; min-width: 10px; }
+    .cap-divider {
+      position: absolute;
+      top: -5px;
+      bottom: -5px;
+      width: 1.5px;
+      background: #4c4c52;
+      transform: translateX(-50%);
+      transition: left 420ms cubic-bezier(0.22, 1, 0.36, 1);
+      pointer-events: none;
+    }
+
+    /* 3 Signature Pastel Gradients from Reference */
+    .g1-l { background: linear-gradient(90deg, #f88a7c 0%, #f6bc67 100%); }
+    .g1-r { background: linear-gradient(90deg, #f4c85b 0%, #f1d657 100%); }
+
+    .g2-l { background: linear-gradient(90deg, #e5dd48 0%, #99c68d 100%); }
+    .g2-r { background: linear-gradient(90deg, #86c0ac 0%, #63b2f8 100%); }
+
+    .g3-l { background: linear-gradient(90deg, #5db3fb 0%, #76d4cb 100%); }
+    .g3-r { background: linear-gradient(90deg, #82dabf 0%, #a5eb8d 100%); }
+
+    .big-num {
+      margin-top: clamp(20px, 2.8vw, 30px);
+      font-size: clamp(46px, 6vw, 74px);
+      font-weight: 300;
+      letter-spacing: -0.04em;
+      line-height: 1;
+      color: var(--ink);
+    }
+    .big-num .unit {
+      color: var(--muted);
+      font-weight: 300;
+    }
+    .m-label {
+      margin-top: 10px;
+      font-size: 13px;
+      font-weight: 400;
+      color: var(--ink);
+    }
+    .m-pair {
+      margin-top: 3px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    /* Per-card inline progressive disclosure (stays right below its card on mobile!) */
+    .card-detail {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--hairline);
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 14px;
+    }
+    .card-detail[hidden] { display: none; }
+    .d-cell .dk { font-size: 10px; color: var(--muted); }
+    .d-cell .dv { font-size: 15px; font-weight: 400; letter-spacing: -0.02em; margin-top: 1px; }
+
+    /* OpenCode Go 6-Model Paired Capsule Grid (honest 0 -> max paired bars) */
+    .sub-block {
+      margin-top: clamp(36px, 5vw, 58px);
+      padding-top: 24px;
+      border-top: 1px solid var(--hairline);
+    }
+    .sub-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    .sub-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .sub-head h2 {
+      font-size: 15px;
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+    }
+    .mini-legend {
+      display: flex;
+      gap: 12px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .mini-legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .dot-a { width: 14px; height: 6px; border-radius: 99px; background: linear-gradient(90deg, #5db3fb, #82dabf); }
+    .dot-p { width: 14px; height: 6px; border-radius: 99px; background: #d2d2d8; }
+
+    .models-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 20px 36px;
+    }
+    .m-mini {
+      display: flex;
+      flex-direction: column;
+    }
+    .pair-bars {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .p-lane {
+      height: 11px;
+      width: 100%;
+      border-radius: 99px;
+      background: rgba(0, 0, 0, 0.045);
+      overflow: hidden;
+    }
+    .p-fill-a {
+      height: 100%;
+      border-radius: 99px;
+      transition: width 360ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .p-fill-p {
+      height: 100%;
+      border-radius: 99px;
+      background: #cfd0d6;
+      transition: width 360ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .m-mini .big-num {
+      margin-top: 10px;
+      font-size: clamp(26px, 3vw, 36px);
+    }
+    .m-mini .m-label { margin-top: 5px; font-size: 12px; }
+    .m-mini .m-pair { font-size: 11px; }
+
+    footer {
+      margin-top: auto;
+      padding-top: 32px;
+      font-size: 10px;
+      line-height: 1.5;
+      color: var(--muted);
+    }
+    footer p {
+      border-top: 1px solid var(--hairline);
+      padding-top: 12px;
+    }
+
+    @media (max-width: 820px) {
+      .grid-3 { grid-template-columns: 1fr; gap: 32px; }
+      .models-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+    }
+    @media (max-width: 520px) {
+      .models-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="head">
+      <div class="head-left">
+        <h1 id="pageTitle">Tier 1 · Before → After</h1>
+      </div>
+      <nav class="section-pills" role="tablist" aria-label="Benchmark view">
+        <button class="s-pill t-pill" role="tab" type="button" data-view="t1" aria-selected="true">1 Tier 1</button>
+        <button class="s-pill t-pill" role="tab" type="button" data-view="t2oc" aria-selected="false">2 Tier 2 vs OC</button>
+        <button class="s-pill t-pill" role="tab" type="button" data-view="t2pi" aria-selected="false">3 Tier 2 vs Pi</button>
+        <button class="s-pill t-pill" role="tab" type="button" data-view="t3" aria-selected="false">4 Tier 3 · Kaggle</button>
+      </nav>
+    </header>
+
+    <section class="grid-3" id="mainGrid"></section>
+
+    <section class="sub-block" aria-label="OpenCode Go 6 Models">
+      <div class="sub-head">
+        <div class="sub-title-wrap">
+          <h2>OpenCode Go · 6 Models</h2>
+          <div class="mini-legend">
+            <span><i class="dot-a"></i>Aiden</span>
+            <span><i class="dot-p"></i>Pi 1.10</span>
+          </div>
+        </div>
+        <div class="section-pills" role="tablist" aria-label="Model metric">
+          <button class="s-pill m-pill" role="tab" type="button" data-m="tok" aria-selected="true">Tokens</button>
+          <button class="s-pill m-pill" role="tab" type="button" data-m="wall" aria-selected="false">Wall</button>
+          <button class="s-pill m-pill" role="tab" type="button" data-m="cost" aria-selected="false">Cost</button>
+          <button class="s-pill m-pill" role="tab" type="button" data-m="t1" aria-selected="false">Turn-1</button>
+        </div>
+      </div>
+      <div class="models-grid" id="modelsGrid"></div>
+    </section>
+
+    <footer>
+      <p>
+        DeepSeek V4.1 Flash (thinking high): Tier 1 (36 trials/harness, before vs after vs Pi 1.10.0), Tier 2 3-way same-clock (12 trials/harness, 6 realistic tasks: Aiden 12/12, Pi 1.10.0 12/12, OpenCode 2.5.1 12/12), Tier 3 Kaggle private-LB (14 trials/harness, 7 tasks, 240s budget). OpenCode Go 6-model smoke sweep (4 tasks × 1 trial each, 24/24 pass): Hy4 flash, GPT-6 Luna, SubQ Savant 1.4 Free, Qwen3.8 Flash, GLM-5.3-Flash, MiMo-V2.6-Flash. Blocked at gateway ($0): iceman-contributor-free / beam-contributor (400 privacy), muse-ember-1.1-free (410 deprecated), opencode/* free (429 client limit). Short-to-mid coding tasks only; long-horizon MCP and proactive load_tools recall untested.
+      </p>
+    </footer>
+  </main>
+
+  <script>
+    // Every top capsule is strictly a true 0%-100% quantity whose left capsule width === numeral %
+    const VIEWS = {
+      t1: {
+        title: "Tier 1 · Saved vs Before",
+        cards: [
+          {
+            pct: 66, num: "66", unit: "%", grad: 1,
+            label: "Tokens Saved · DeepSeek V4.1 Flash",
+            pair: "49.2k → 16.8k · Pi 21.4k",
+            details: [
+              ["Before", "49,234"], ["Aiden P2", "16,818"], ["Pi 1.10", "21,399"], ["Macro-med", "14,602 (-63%)"]
+            ]
+          },
+          {
+            pct: 52, num: "52", unit: "%", grad: 2,
+            label: "Wall Time Saved · Median",
+            pair: "30.1s → 14.6s · Pi 15.4s",
+            details: [
+              ["Before", "30.1s"], ["Aiden P2", "14.6s"], ["Pi 1.10", "15.4s"], ["Final Turn", "2.05s (-55%)"]
+            ]
+          },
+          {
+            pct: 45, num: "45", unit: "%", grad: 3,
+            label: "Cost Saved · 36 Trials",
+            pair: "$0.1189 → $0.0660 · Pi $0.0722",
+            details: [
+              ["Before", "$0.1189"], ["Aiden P2", "$0.0660"], ["Pi 1.10", "$0.0722"], ["Errors", "4 → 0"]
+            ]
+          }
+        ]
+      },
+      t2oc: {
+        title: "Tier 2 · Saved vs OpenCode",
+        cards: [
+          {
+            pct: 61, num: "61", unit: "%", grad: 1,
+            label: "Tokens Saved · Trimmed Mean",
+            pair: "56.1k → 21.8k · 12/12 pass",
+            details: [
+              ["OpenCode", "56.1k"], ["Aiden", "21.8k"], ["Macro-med", "47.3k → 21.1k"], ["Wilcoxon p", "0.0313"]
+            ]
+          },
+          {
+            pct: 48, num: "48", unit: "%", grad: 2,
+            label: "Cost Saved · 12 Trials",
+            pair: "$0.0443 → $0.0232",
+            details: [
+              ["OpenCode", "$0.0443"], ["Aiden", "$0.0232"], ["t-test p", "0.0032"], ["Errors", "OC 2 → Aiden 0"]
+            ]
+          },
+          {
+            pct: 34, num: "34", unit: "%", grad: 3,
+            label: "Wall Time Saved · Median",
+            pair: "23.3s → 15.3s",
+            details: [
+              ["OpenCode", "23.3s"], ["Aiden", "15.3s"], ["Turn-1 Tok", "6,345 → 1,275"], ["Inner Tools", "11.2 → 6.4"]
+            ]
+          }
+        ]
+      },
+      t2pi: {
+        title: "Tier 2 · Saved vs Pi 1.10",
+        cards: [
+          {
+            pct: 32, num: "32", unit: "%", grad: 1,
+            label: "Tokens Saved · Trimmed Mean",
+            pair: "32.3k → 21.8k · 12/12 pass",
+            details: [
+              ["Pi 1.10", "32.3k"], ["Aiden", "21.8k"], ["Macro-med", "22.3k → 21.1k"], ["Tasks Won", "4 / 6"]
+            ]
+          },
+          {
+            pct: 28, num: "28", unit: "%", grad: 2,
+            label: "Cost Saved · 12 Trials",
+            pair: "$0.0321 → $0.0232",
+            details: [
+              ["Pi 1.10", "$0.0321"], ["Aiden", "$0.0232"], ["Macro Cost", "$0.00227 → $0.00191"], ["Shell NZ", "Pi 2 → Aiden 0"]
+            ]
+          },
+          {
+            pct: 21, num: "21", unit: "%", grad: 3,
+            label: "Wall Time Saved · Median",
+            pair: "19.3s → 15.3s",
+            details: [
+              ["Pi 1.10", "19.3s"], ["Aiden", "15.3s"], ["Turn-1 Tok", "1,700 → 1,275"], ["Avg Turns", "Pi 4.6 · Aiden 5.1"]
+            ]
+          }
+        ]
+      },
+      t3: {
+        title: "Tier 3 · Kaggle Private-LB",
+        cards: [
+          {
+            pct: 64, num: "64", unit: "%", grad: 1,
+            label: "Aiden Pass Rate · 240s",
+            pair: "9 / 14 passed · 5 clean <240s",
+            details: [
+              ["Passed", "9 / 14 (64.3%)"], ["Timed Out", "5 / 14 (35.7%)"], ["DABstep", "2 / 2"], ["Temporal AUC", "1 / 2 (0.913)"]
+            ]
+          },
+          {
+            pct: 43, num: "43", unit: "%", grad: 2,
+            label: "Pi 1.10 Pass Rate · 240s",
+            pair: "6 / 14 passed · 2 clean <240s",
+            details: [
+              ["Passed", "6 / 14 (42.9%)"], ["Timed Out", "8 / 14 (57.1%)"], ["DABstep", "0 / 2"], ["Temporal AUC", "0 / 2"]
+            ]
+          },
+          {
+            pct: 30, num: "30", unit: "%", grad: 3,
+            label: "Cost / Solved Task Saved",
+            pair: "$0.0304 → $0.0213",
+            details: [
+              ["Pi $/pass", "$0.0304"], ["Aiden $/pass", "$0.0213"], ["Pi Total", "$0.1827 (6 pass)"], ["Aiden Total", "$0.1920 (9 pass)"]
+            ]
+          }
+        ]
+      }
+    };
+
+    const MODELS = [
+      { name: "Hy4 flash",       grad: 1, tok: [11.1, 36.1], wall: [18.9, 28.2], cost: [0.0038, 0.0058], t1: [1133, 1551] },
+      { name: "GPT-6 Luna",      grad: 2, tok: [10.6, 15.7], wall: [13.2, 15.4], cost: [0.0053, 0.0065], t1: [872,  1212] },
+      { name: "SubQ Savant",     grad: 3, tok: [12.0, 15.7], wall: [25.3, 22.8], cost: [0,      0],      t1: [1262, 1617] },
+      { name: "Qwen3.8 Flash",   grad: 1, tok: [17.4, 19.7], wall: [18.4, 25.4], cost: [0.0066, 0.0080], t1: [1276, 1600] },
+      { name: "GLM-5.3-Flash",   grad: 2, tok: [15.7, 10.2], wall: [22.4, 25.9], cost: [0.0080, 0.0065], t1: [1095, 1498] },
+      { name: "MiMo-V2.6-Flash", grad: 3, tok: [28.4, 31.8], wall: [40.9, 40.5], cost: [0.0119, 0.0071], t1: [1098, 1487] }
+    ];
+
+    const MCFG = {
+      tok:  { max: 37,     fmt: (v) => v.toFixed(1) + "k" },
+      wall: { max: 42,     fmt: (v) => v.toFixed(1) + "s" },
+      cost: { max: 0.0125, fmt: (v) => v === 0 ? "Free" : "$" + v.toFixed(4) },
+      t1:   { max: 1650,   fmt: (v) => v.toLocaleString() }
+    };
+
+    let curView = "t1";
+    let curM = "tok";
+    let openCard = null;
+
+    function renderMain() {
+      const v = VIEWS[curView];
+      document.getElementById("pageTitle").textContent = v.title;
+      const grid = document.getElementById("mainGrid");
+      grid.innerHTML = v.cards.map((c, idx) => {
+        const split = c.pct;
+        const isOpen = openCard === idx;
+        return `
+          <div class="metric-card">
+            <button type="button" class="metric-col" data-i="${idx}" aria-expanded="${isOpen}">
+              <div class="scale-row">
+                <span>0%</span>
+                <span class="caret" style="left:${split}%"></span>
+                <span>100%</span>
+              </div>
+              <div class="capsule-wrap">
+                <div class="cap-left g${c.grad}-l" style="width:calc(${split}% - 3.5px)"></div>
+                <div class="cap-right g${c.grad}-r"></div>
+                <div class="cap-divider" style="left:${split}%"></div>
+              </div>
+              <div class="big-num">${c.num}<span class="unit">${c.unit}</span></div>
+              <div class="m-label">${c.label}</div>
+              <div class="m-pair">${c.pair}</div>
+            </button>
+            <div class="card-detail" ${isOpen ? "" : "hidden"}>
+              ${c.details.map(([k, val]) => `<div class="d-cell"><div class="dk">${k}</div><div class="dv">${val}</div></div>`).join("")}
+            </div>
+          </div>`;
+      }).join("");
+
+      grid.querySelectorAll(".metric-col").forEach((el) => {
+        el.addEventListener("click", () => {
+          const i = Number(el.dataset.i);
+          openCard = openCard === i ? null : i;
+          renderMain();
+        });
+      });
+    }
+
+    function renderModels() {
+      const cfg = MCFG[curM];
+      document.getElementById("modelsGrid").innerHTML = MODELS.map((m) => {
+        const [a, p] = m[curM];
+        const aW = Math.min(100, (a / cfg.max) * 100);
+        const pW = Math.min(100, (p / cfg.max) * 100);
+        const isFree = curM === "cost" && a === 0 && p === 0;
+        const d = !isFree && p > 0 ? Math.round(((a - p) / p) * 100) : null;
+        const headline = isFree ? "Free" : `${d > 0 ? "+" : ""}${d}`;
+        const unit = isFree ? "" : "%";
+        return `
+          <div class="m-mini">
+            <div class="pair-bars">
+              <div class="p-lane"><div class="p-fill-a g${m.grad}-l" style="width:${aW}%"></div></div>
+              <div class="p-lane"><div class="p-fill-p" style="width:${pW}%"></div></div>
+            </div>
+            <div class="big-num">${headline}<span class="unit">${unit}</span></div>
+            <div class="m-label">${m.name}</div>
+            <div class="m-pair">Aiden ${cfg.fmt(a)} · Pi ${cfg.fmt(p)} · 4/4</div>
+          </div>`;
+      }).join("");
+    }
+
+    document.querySelectorAll(".t-pill").forEach((b) => {
+      b.addEventListener("click", () => {
+        curView = b.dataset.view;
+        openCard = null;
+        document.querySelectorAll(".t-pill").forEach((x) => x.setAttribute("aria-selected", String(x === b)));
+        renderMain();
+      });
+    });
+
+    document.querySelectorAll(".m-pill").forEach((b) => {
+      b.addEventListener("click", () => {
+        curM = b.dataset.m;
+        document.querySelectorAll(".m-pill").forEach((x) => x.setAttribute("aria-selected", String(x === b)));
+        renderModels();
+      });
+    });
+
+    renderMain();
+    renderModels();
+  </script>
+</body>
+</html>

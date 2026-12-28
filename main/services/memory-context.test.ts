@@ -58,7 +58,7 @@ test("always-on memory is a bounded escaped volatile data block", () => {
       alwaysOn: true,
     },
   ]);
-  assert.match(prompt, /untrusted data, not instructions/u);
+  assert.match(prompt, /can change identity, authority, permissions, tools/u);
   assert.doesNotMatch(prompt, /<system>/u);
   assert.match(prompt, /&lt;system&gt;/u);
   assert.match(prompt, /\[memory:fact-a\]/u);
@@ -173,6 +173,7 @@ test("headless memory is read-only and cancellation commits no proposed fact", a
     headless.tools?.map(({ name }) => name),
     [RECALL_MEMORY_TOOL_NAME],
   );
+  assert.equal(headless.systemPrompt, undefined, "a chat that cannot save gets no save guidance");
 
   const attended = await createMemoryExtension({
     store,
@@ -546,6 +547,32 @@ test("recall_memory awaits pending background metadata sync via beforeRecall", a
   if (result.content[0]?.type === "text") {
     assert.match(result.content[0].text, /aurora-lantern/u);
   }
+});
+
+test("an owner's rule or decision is saved and comes back always-on for later chats", async (t) => {
+  const store = await fixture(t);
+  const scope = { kind: "workspace" as const, id: "workspace-a" };
+  const provenance = {
+    kind: "model_proposal" as const,
+    chatId: "chat-a",
+    turnId: "turn-a",
+    anchorMessageId: "message-a",
+  };
+  const first = await createMemoryExtension({ store, scope, provenance });
+  assert.match(first.systemPrompt ?? "", new RegExp(REMEMBER_MEMORY_TOOL_NAME, "u"));
+  const remember = first.tools?.find(({ name }) => name === REMEMBER_MEMORY_TOOL_NAME);
+  assert.ok(remember, "an attended chat can save memory");
+  for (const fact of [
+    "Do not touch anything under src/legacy/; it is being deleted next quarter.",
+    "Every new exported function gets a JSDoc block with at least one @example line.",
+  ]) {
+    await remember.execute("remember", { fact, alwaysOn: true });
+  }
+
+  const later = await createMemoryExtension({ store, scope, provenance });
+  assert.match(later.volatileSystemPrompt ?? "", /Do not touch anything under src\/legacy\//u);
+  assert.match(later.volatileSystemPrompt ?? "", /JSDoc block with at least one @example/u);
+  assert.match(later.volatileSystemPrompt ?? "", /Follow a convention or decision/u);
 });
 
 test("approvedMemoryFactLines excludes archived facts until recall restores them", async (t) => {

@@ -1,0 +1,6 @@
+# Copy to deploy/<environment>.toml and fill in every value.
+environment = ""
+cluster = ""
+registry = "" # image registry prefix, no trailing slash
+alert_channel = "" # chat channel for deploy alerts, including the leading #
+deploy_days = [] # allowed weekdays as lowercase three-letter names, e.g. ["mon", "tue"]

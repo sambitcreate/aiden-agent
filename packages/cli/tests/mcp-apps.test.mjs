@@ -692,9 +692,17 @@ test("supervised /mcp turns in a full workspace are recall-only for memory and n
   assert.equal(finished.state, "done", JSON.stringify(finished));
   assert.ok(requests.length >= 1, "the provider was called");
   const offeredTools = requests[0].tools.map((tool) => tool.function.name);
-  assert.ok(offeredTools.includes("recall_memory"), offeredTools.join());
+  const loadToolsDesc =
+    requests[0].tools.find((tool) => tool.function.name === "load_tools")?.function?.description ??
+    "";
+  assert.ok(
+    offeredTools.includes("recall_memory") || loadToolsDesc.includes("recall_memory"),
+    `${offeredTools.join()} | ${loadToolsDesc}`,
+  );
   assert.equal(offeredTools.includes("remember_fact"), false, offeredTools.join());
   assert.equal(offeredTools.includes("forget_fact"), false, offeredTools.join());
+  assert.equal(loadToolsDesc.includes("remember_fact"), false, loadToolsDesc);
+  assert.equal(loadToolsDesc.includes("forget_fact"), false, loadToolsDesc);
   const pending =
     daemon.runs.list().find((entry) => entry.runId === started.runId)?.pendingApprovalIds ?? [];
   assert.deepEqual(pending, [], "an app turn never leaves a memory approval pending");

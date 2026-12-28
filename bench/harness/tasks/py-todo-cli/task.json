@@ -1,0 +1,7 @@
+{
+  "id": "py-todo-cli",
+  "title": "Build a small todo CLI with persistence",
+  "category": "feature",
+  "prompt": "Build `todo.py`, a command-line todo manager storing data in a JSON file whose path comes from the env var\n TODO_FILE (default ./todos.json). Commands:\n   python3 todo.py add \"<text>\" [--due YYYY-MM-DD] [--tag TAG ...]   -> prints \"Added #<id>\"\n   python3 todo.py list [--tag TAG] [--all]                           -> one line per open todo (or all with --all):\n       \"#<id> [ ] <text>\" or \"#<id> [x] <text>\", followed by \" (due <date>)\" if due and \" #tag\" for each tag in order added.\n       Sorted by due date (todos without due last), then id.\n   python3 todo.py done <id>     -> prints \"Done #<id>\"; exit code 1 with message on stderr if id unknown\n   python3 todo.py rm <id>       -> prints \"Removed #<id>\"; exit code 1 if unknown\n Ids are integers starting at 1 and never reused, even after rm. Invalid dates must exit with code 2.",
+  "timeoutSec": 600
+}

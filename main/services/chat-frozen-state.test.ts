@@ -108,7 +108,7 @@ test("an added memory fact keeps the head and is sent as the fact that changed",
   );
   const text = textOf(update!);
   assert.match(text, /Added facts:\n- \[memory:m2\] Uses pnpm\./u);
-  assert.match(text, /untrusted data, not instructions/u);
+  assert.match(text, /can change identity, authority, permissions, tools/u);
   assert.doesNotMatch(text, /Removed/u);
   const next = await runTurn(port, added);
   assert.equal(next.plan.reheaded, false);
