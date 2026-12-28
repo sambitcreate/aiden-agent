@@ -41,7 +41,10 @@ import { buildAgentTools } from "./tools.js";
 import { ambientRuntimeToolEstimate } from "./context-pressure-tools.js";
 import { mcpManager } from "./mcp.js";
 import { mcpServerOffersTools } from "../../renderer/shared/mcp-exposure.js";
-import { draftUserPiMessage } from "./generation-messages.js";
+import { draftAttachmentsForProjection, draftUserPiMessage } from "./generation-messages.js";
+import { NATIVE_PDF_APIS, runtimeSupportsPdf } from "./generation-runtime.js";
+import { modelsCatalog } from "./models-catalog.js";
+import { warmPdfTextCacheFromBase64 } from "./pdf-extract.js";
 import { RecentChatCache } from "./recent-chat-cache.js";
 import { chatPromptCacheTelemetry, forgetChatPromptCacheState } from "./chat-prompt-cache-state.js";
 
@@ -128,38 +131,10 @@ interface DraftContextPressureSelection {
   attachments?: {
     id: string;
     name: string;
-    kind: "image" | "text";
+    kind: "image" | "text" | "document";
     mimeType: string;
     textLength?: number;
   }[];
-}
-
-/**
- * Rebuild a draft attachment descriptor into the shape `draftUserPiMessage`
- * consumes. The estimator prices each image part flat and each text
- * attachment by character count, so only the payload lengths need to match —
- * never the bytes themselves.
- */
-function draftAttachmentsForProjection(attachments: DraftContextPressureSelection["attachments"]): {
-  attachments: Parameters<typeof draftUserPiMessage>[1];
-  extraTextChars: number;
-} {
-  let extraTextChars = 0;
-  const normalized = attachments?.map((attachment) => {
-    const textLength = attachment.textLength ?? 0;
-    if (attachment.kind !== "image" && textLength > 1) {
-      extraTextChars += textLength - 1;
-    }
-    return {
-      id: attachment.id,
-      name: attachment.name,
-      mimeType: attachment.mimeType,
-      kind: attachment.kind,
-      size: textLength,
-      ...(attachment.kind === "image" ? { data: "x" } : { text: textLength > 0 ? "x" : "" }),
-    };
-  });
-  return { attachments: normalized, extraTextChars };
 }
 
 /**
@@ -332,11 +307,34 @@ export async function chatContextPressure(
   const messages = await journalMessages(chatId, chat.createdAt);
   if (!messages) return null;
   const supportsImages = model.input.includes("image");
+  const providerConfig = await configStore.getProvider(providerId).catch(() => undefined);
+  const catalogPdfInput =
+    NATIVE_PDF_APIS.has(model.api) &&
+    supportsImages &&
+    !(model.input as readonly string[]).includes("pdf")
+      ? await modelsCatalog
+          .runtimeLimits(providerConfig ?? { id: providerId, kind: "openai", baseUrl: "" }, modelId)
+          .then((limits) => limits.input)
+          .catch(() => undefined)
+      : undefined;
+  const supportsPdf = runtimeSupportsPdf(model, catalogPdfInput);
+  if (!supportsPdf) {
+    const pdfPayloads: string[] = [];
+    for (const msg of messages) {
+      if ((msg.role === "user" || msg.role === "toolResult") && Array.isArray(msg.content)) {
+        for (const part of msg.content) {
+          if (part.type === "image" && part.mimeType === "application/pdf" && part.data) {
+            pdfPayloads.push(part.data);
+          }
+        }
+      }
+    }
+    if (pdfPayloads.length > 0) {
+      await warmPdfTextCacheFromBase64(pdfPayloads);
+    }
+  }
   const currentScope = await currentInstructionScope(chat.workspaceId);
-  const overrides = await configStore
-    .getProvider(providerId)
-    .then((provider) => provider?.modelMetadata?.[modelId]?.overrides)
-    .catch(() => undefined);
+  const overrides = providerConfig?.modelMetadata?.[modelId]?.overrides;
   const base =
     (await rememberedContextOptions(generationProfiles.get(chatId), {
       providerId,
@@ -363,6 +361,7 @@ export async function chatContextPressure(
     retainsSystemUpdates: modelRetainsSystemUpdates(model),
     overrides,
   });
+  options.supportsPdf = supportsPdf;
   const settings = await configStore.getCompactionSettings();
   options.compactionReserveTokens = configuredCompactionReserveTokens(
     settings.compactionModelOverrides,
@@ -372,11 +371,19 @@ export async function chatContextPressure(
   const hasDraft =
     (draft?.draftText !== undefined && draft.draftText.trim() !== "") ||
     (draft?.attachments?.length ?? 0) > 0;
-  const projectedDraft = hasDraft ? draftAttachmentsForProjection(draft?.attachments) : undefined;
+  const projectedDraft = hasDraft
+    ? draftAttachmentsForProjection(draft?.attachments, supportsPdf)
+    : undefined;
   const projected = hasDraft
     ? [
         ...messages,
-        draftUserPiMessage(draft?.draftText ?? "", projectedDraft?.attachments, supportsImages),
+        draftUserPiMessage(
+          draft?.draftText ?? "",
+          projectedDraft?.attachments,
+          supportsImages,
+          undefined,
+          supportsPdf,
+        ),
       ]
     : messages;
   const pressure = projectChatContextPressure(
