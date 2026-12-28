@@ -1181,7 +1181,7 @@ test("runtime metadata stays offline and only models.dev data is packaged", asyn
     contextWindow: 1_048_576,
     maxTokens: 65_536,
     reasoning: true,
-    input: ["text", "image"],
+    input: ["text", "image", "pdf"],
   });
 
   const packageJson = JSON.parse(
