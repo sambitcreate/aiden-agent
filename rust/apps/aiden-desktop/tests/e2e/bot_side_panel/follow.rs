@@ -6,12 +6,21 @@ use aiden_bots::memory::BotMemoryTarget;
 use aiden_bots::scheduled_routines::BotRoutineRunNowInput;
 use aiden_desktop::bots::routine_events::host_for_profile;
 use aiden_e2e::{AppHarness, ScriptedCall, ToolScenario};
+use aiden_fake_provider::ToolScenarioHandle;
 use aiden_json::{Value, json};
 
 use super::{BOT_ID, open_panel, planner, remember};
 
 /// The person asks Planner for something and it answers after running `tool`.
 fn planner_runs(app: &mut AppHarness, tool: &str, arguments: Value) {
+    let (scenario, done) = ask_planner_to_run(app, tool, arguments);
+    app.wait_until("the Bot's reply", |a| a.has_text_containing(&done) && !a.state().bots_ui.chat_pane.is_running());
+    let played = scenario.state();
+    assert_eq!(played.error, None, "{played:?}");
+}
+
+/// Asks, and returns what Planner says once `tool` has run.
+pub(super) fn ask_planner_to_run(app: &mut AppHarness, tool: &str, arguments: Value) -> (ToolScenarioHandle, String) {
     app.state().services.bots.acknowledge_notice("continue_full", false).expect("acknowledge full access");
     let Value::Object(arguments) = arguments else { unreachable!("an object literal") };
     let (prompt, done) = (format!("Please use {tool}."), format!("I used {tool}."));
@@ -22,9 +31,7 @@ fn planner_runs(app: &mut AppHarness, tool: &str, arguments: Value) {
         .expect("scripted reply");
     app.fill("bcp-composer", &prompt);
     app.press("Enter");
-    app.wait_until("the Bot's reply", |a| a.has_text_containing(&done) && !a.state().bots_ui.chat_pane.is_running());
-    let played = scenario.state();
-    assert_eq!(played.error, None, "{played:?}");
+    (scenario, done)
 }
 
 /// rust-only: main's Memory page follows `bots:memory:changed` (`use-bot-memory.ts`).
@@ -96,4 +103,12 @@ fn a_wake_up_and_a_routine_the_bot_makes_show_in_the_open_panel() {
         let shown = a.state().bots_ui.routines.iter().find(|it| it.id == routine.id);
         shown.is_some_and(|it| it.last_result.is_some())
     });
+
+    // One list on Activity, oldest first, whoever set each (`scheduled-bot-routines.ts:1187`).
+    app.click_button("Back to Planner");
+    app.wait_until("Activity", |a| a.role("switch", "Enable Daily digest").is_some());
+    let cancel = format!("bot-overview-wake-up-cancel-{}", wake_up(&app).expect("the wake-up"));
+    let first = app.h.by_key(&cancel).expect("the wake-up").info.rect[1];
+    let second = app.role("switch", "Enable Daily digest").expect("the routine").info.rect[1];
+    assert!(first < second, "the wake-up at {first} was set before the routine at {second}");
 }

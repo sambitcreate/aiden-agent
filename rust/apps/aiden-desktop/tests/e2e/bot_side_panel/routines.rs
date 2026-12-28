@@ -9,6 +9,7 @@ use aiden_schedule::store::ScheduleStoreGate;
 use aiden_schedule::types::ScheduledTask;
 use tokio::sync::Semaphore;
 
+use super::follow::ask_planner_to_run;
 use super::{BOT_ID, open_panel, planner, wait_for_focus};
 
 const SWITCH: &str = "Enable Weekly meal prep";
@@ -105,6 +106,30 @@ fn a_routines_switch_pressed_twice_asks_once() {
         assert_eq!(app.has_state("switch", SWITCH, "checked"), turned_on);
         app.state().services.schedule_store.set_gate(None);
     }
+}
+
+/// rust-only: a step that still runs shimmers, in the chat and on Activity, unless motion is reduced
+/// (`bot-activity-recap.tsx:48`).
+#[test]
+fn a_step_shimmers_while_it_runs() {
+    let mut app = planner();
+    open_panel(&mut app);
+    app.wait_until("no routines yet", |a| a.h.by_key("bot-overview-create-routine").is_some());
+    let held = Held::hold(&app, false);
+    let wake_up = aiden_json::json!({ "action": "set", "in_minutes": 60, "note": "check the oven" });
+    let (_scenario, done) = ask_planner_to_run(&mut app, "wake_up", wake_up);
+    let sweeps = |a: &AppHarness| {
+        let sweep = |path: &str| path.contains("bot-step-") && path.ends_with("-shimmer");
+        a.h.elements().into_iter().map(|e| e.path).filter(|path| sweep(path)).collect::<Vec<_>>()
+    };
+    app.wait_until("the step on its way", |a| held.asked() == 1 && !sweeps(a).is_empty());
+    app.h.update(|s, _| s.applied.reduce_motion = true);
+    app.wait_until("it to hold still", |a| sweeps(a).is_empty());
+    app.h.update(|s, _| s.applied.reduce_motion = false);
+    app.wait_until("it to move", |a| !sweeps(a).is_empty());
+    held.answer();
+    app.wait_until("the Bot's reply", |a| a.has_text_containing(&done) && !a.state().bots_ui.chat_pane.is_running());
+    app.wait_until("nothing that runs", |a| sweeps(a).is_empty());
 }
 
 /// rust-only: v0.74's `bot-panel.test.tsx:1378`:

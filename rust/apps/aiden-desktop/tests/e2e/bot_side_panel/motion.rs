@@ -2,7 +2,7 @@
 
 use aiden_e2e::AppHarness;
 
-use super::{TOGGLE, is_open, planner};
+use super::{BOT_ID, TOGGLE, is_open, open_panel, planner};
 
 const ROOM: &str = "bot-side-panel-room";
 
@@ -35,6 +35,28 @@ fn the_panel_eases_open_and_shut_beside_the_chat() {
     app.h.settle();
     assert_eq!(room(&app), 0.0);
     assert!(!is_open(&app));
+}
+
+/// rust-only: the mark on the card of a computer that starts moves (`bot-panel-overview.tsx:122`).
+#[test]
+fn the_mark_of_a_starting_computer_moves() {
+    let mut app = planner();
+    open_panel(&mut app);
+    app.wait_until("Activity", |a| a.h.by_key("bot-overview-create-routine").is_some());
+    let starting = serde_json::json!({
+        "botId": BOT_ID, "vmName": "vm-1", "computerId": BOT_ID, "computerName": "Planner’s computer",
+        "shared": false, "state": "starting", "baseBuild": "1", "outdated": false, "controller": "bot",
+    });
+    app.h.update(|s, _| s.bots_ui.computer_tab.computer = serde_json::from_value(starting).expect("a computer"));
+    app.pump();
+    let mark = |a: &AppHarness| -> Vec<[f32; 4]> {
+        a.h.elements().iter().filter(|e| e.path.contains("aiden-mark-")).map(|e| e.rect).collect()
+    };
+    let before = mark(&app);
+    assert!(!before.is_empty());
+    app.advance_clock(300);
+    app.pump();
+    assert_ne!(mark(&app), before);
 }
 
 /// rust-only: with reduced motion both are at once.
