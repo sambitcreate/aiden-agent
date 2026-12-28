@@ -139,6 +139,37 @@ async fn a_bot_never_answers_without_a_connection_the_person_chose() {
     host.close().await;
 }
 
+/// rust-only: a phone is told which chosen connection is away, as a refusal that changed nothing, so the
+/// same request is answered once the connection is back (bot-session-service.ts:1406-1420)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_is_told_which_connection_is_away_and_may_send_again() {
+    let tmp = temp_dir();
+    let mut host = Host::open(tmp.path()).await;
+    let up = Arc::new(AtomicBool::new(true));
+    let server = calendar(Arc::clone(&up)).await;
+    save_connection(&host.dir, &over_http(&server));
+    let ticked = Ticked { connections: &["Calendar"], ..Ticked::default() };
+    host.bot_id = create_custom_bot(&host.bots, "Planner", "Plan", &ticked).await;
+    up.store(false, Ordering::SeqCst);
+    drop(host.restart().await);
+
+    let phone = Phone::pair(&host).await;
+    let send = async || phone.post(&host.path("messages"), "phone-refused-002", json!({ "text": "Today?" })).await;
+    let (status, refused) = send().await;
+    assert_eq!((status, &refused["error"]["code"]), (409, &json!("operation_stale")), "{refused}");
+    let why = refused["error"]["message"].as_str().unwrap();
+    assert!(why.contains("MCP server \"Calendar\" is unavailable"), "{refused}");
+    assert_eq!(host.asked(), 0, "the model was asked");
+
+    up.store(true, Ordering::SeqCst);
+    host.script([Reply::Say("Nothing.")]);
+    let (status, receipt) = send().await;
+    assert_eq!((status, &receipt["deduped"]), (200, &json!(false)), "{receipt}");
+    let _ = phone.session_when(&host, |session| session["entries"].to_string().contains("Nothing.")).await;
+    phone.remote.stop().await;
+    host.close().await;
+}
+
 /// rust-only: a Bot is not given a connection that is away: nobody could check its tools. What the Bot
 /// may do stays as it was
 #[tokio::test(flavor = "multi_thread")]
@@ -210,7 +241,7 @@ async fn a_bot_with_full_access_says_which_connection_it_went_without() {
     assert_eq!(words.len(), 2, "{session}");
     let mut fields: Vec<_> = words[0].as_object().unwrap().keys().map(String::as_str).collect();
     fields.sort_unstable();
-    assert_eq!(fields, ["createdAt", "id", "role", "text", "type"], "the apps refuse any other field");
+    assert_eq!(fields, ["id", "role", "text", "type"], "the apps refuse any other field");
     assert_eq!((&words[0]["type"], &words[0]["role"]), (&json!("message"), &json!("assistant")));
     assert!(!session.to_string().contains("connectors_left_out"), "{session}");
     phone.remote.stop().await;

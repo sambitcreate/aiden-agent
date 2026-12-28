@@ -9,7 +9,7 @@ mod key_change;
 mod keyring;
 mod limits;
 mod limits_of_tools;
-mod outside_content;
+pub(crate) mod outside_content;
 mod pause_and_stop;
 mod peer_dismiss;
 mod peer_open_work;

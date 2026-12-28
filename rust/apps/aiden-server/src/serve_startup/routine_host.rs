@@ -45,8 +45,8 @@ pub(super) struct CliRoutineHost {
     scheduler: Weak<CliScheduler>,
     store: ScheduleStore,
     executor: BotRoutineExecutor,
-    routines: BotRoutineService,
-    proposals: BotRoutineProposalService,
+    pub(super) routines: BotRoutineService,
+    pub(super) proposals: BotRoutineProposalService,
     wake_ups: BotWakeUps,
     waits: BotWaitStore,
     notes: BotRoutineNotesStore,
@@ -54,7 +54,9 @@ pub(super) struct CliRoutineHost {
 }
 
 /// Runs blocking store work off the async threads.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+pub(super) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     tokio::task::spawn_blocking(work).await.map_err(|error| error.to_string())?
 }
 
@@ -317,7 +319,7 @@ impl CliBots {
         scheduler.set_bot_routine_executor(self.bot_routine_executor());
     }
 
-    fn routine_host(&self) -> Option<Arc<CliRoutineHost>> {
+    pub(super) fn routine_host(&self) -> Option<Arc<CliRoutineHost>> {
         self.routine_host.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 

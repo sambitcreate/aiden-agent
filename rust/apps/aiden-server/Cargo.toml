@@ -97,6 +97,7 @@ tokio = { workspace = true, features = ["test-util"] }
 rustls.workspace = true
 tokio-rustls.workspace = true
 pretty_assertions.workspace = true
+rusqlite.workspace = true
 
 [lints]
 workspace = true

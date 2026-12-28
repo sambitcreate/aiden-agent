@@ -56,6 +56,7 @@ use crate::harness_host::{
 use crate::tools::{BotToolCall, BotToolCandidate, BotToolReplay};
 
 mod input_origin;
+mod opening;
 mod peer_work;
 mod resuming;
 mod sending;
@@ -517,6 +518,9 @@ struct ServiceInner {
     suspending: Mutex<HashSet<String>>,
     /// Dismiss outcomes by request id.
     answered: Mutex<Vec<(String, BotSessionState)>>,
+    /// One [`BotSessionService::initialize`] at a time, and whether one succeeded.
+    initializing: AsyncMutex<()>,
+    initialized: AtomicBool,
     shut_down: AtomicBool,
     /// The app's fence: a committed quit refuses new Bot work before the service itself closes.
     quit: OnceLock<QuitFence>,
@@ -782,6 +786,8 @@ pub fn create_bot_session_service_with_hooks(
             blocked: Mutex::new(HashMap::new()),
             suspending: Mutex::new(HashSet::new()),
             answered: Mutex::new(Vec::new()),
+            initializing: AsyncMutex::default(),
+            initialized: AtomicBool::new(false),
             shut_down: AtomicBool::new(false),
             quit: OnceLock::new(),
         }),
@@ -1219,33 +1225,20 @@ impl BotSessionService {
         lock(&self.inner.blocked).get(bot_id).cloned()
     }
 
-    /// Startup: finish deletes a crash cut short, remove sessions of Bots that no longer exist, and
-    /// report Bots with interrupted turns. Never runs a provider request.
-    pub async fn initialize(&self) -> Result<BotSessionInitReport, String> {
-        let mut report = BotSessionInitReport::default();
-        for bot_id in read_pending_deletes(&self.inner.pending_deletes)? {
-            if let Err(error) = self.delete_bot(&bot_id).await {
-                self.inner.report(&bot_id, &error);
-            }
-        }
-        if let Some(ref known_fn) = self.inner.known_bot_ids {
-            let known = known_fn().await?;
-            report.swept_orphans = self.inner.host.sweep_orphans(&known).await.map_err(|e| e.to_string())?;
-        }
-        for interrupted in self.inner.host.interrupted_bots().await.map_err(|e| e.to_string())? {
-            match self.inner.publish_current(&interrupted.bot_id).await {
-                Ok(_) => report.interrupted_bots.push(interrupted.bot_id),
-                Err(error) => self.inner.report(&interrupted.bot_id, &error.message),
-            }
-        }
-        Ok(report)
-    }
-
     /// Look up the submission id previously accepted for `(bot_id, request_id)`, if any.
     pub async fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String> {
+        self.try_submission_for_request(bot_id, request_id).await.map_err(|error| error.message)
+    }
+
+    /// [`Self::submission_for_request`] with the reason a refusal carries.
+    pub async fn try_submission_for_request(
+        &self,
+        bot_id: &str,
+        request_id: &str,
+    ) -> Result<Option<String>, BotSessionFailure> {
         let _lane = self.inner.lane(bot_id).await;
-        let conversation = self.conversation(bot_id).await?;
-        let record = conversation.submission_by_request(request_id).map_err(|e| e.to_string())?;
+        let conversation = self.try_conversation(bot_id).await?;
+        let record = conversation.submission_by_request(request_id).map_err(BotSessionFailure::plain)?;
         Ok(record.map(|record| record.id.to_string()))
     }
 
@@ -1941,6 +1934,8 @@ impl BotSessionService {
         lock(&inner.deleted).insert(bot_id.to_owned());
         lock(&inner.blocked).remove(bot_id);
         inner.record_pending_delete(bot_id, true).await.map_err(|error| error.message)?;
+        // Nothing of the Bot goes while another Aiden has it.
+        inner.host.hold_profile().map_err(|error| error.to_string())?;
         if let Some(before_delete) = &inner.hooks.before_delete {
             before_delete(bot_id.to_owned()).await?;
         }

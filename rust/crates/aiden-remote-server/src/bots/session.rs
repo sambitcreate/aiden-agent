@@ -90,6 +90,7 @@ use replay::{LegacyFrame, SessionReplay};
 use turns::{TurnState, continue_turn, input_answered};
 
 mod replay;
+mod routines;
 mod turns;
 use crate::sse::SseCursor;
 pub use replay::{BOT_SESSION_REPLAY_MAX_BYTES, BOT_SESSION_REPLAY_MAX_FRAMES};
@@ -8182,95 +8183,6 @@ impl MemoryPort for Arc<dyn aiden_bots::memory::service::BotMemoryRuntime> {
                 message: result.message,
                 view: MemoryView::from(&result.view),
             })
-        })
-    }
-}
-
-fn routine_data_from_real(routine: aiden_bots::scheduled_routines::BotRoutine) -> RoutineData {
-    RoutineData {
-        id: routine.id,
-        bot_id: routine.bot_id,
-        name: routine.name,
-        prompt: routine.prompt,
-        schedule: routine
-            .schedule
-            .as_ref()
-            .and_then(|schedule| serde_json::to_value(schedule).ok())
-            .unwrap_or(SjValue::Null),
-        timezone: routine.timezone,
-        label: routine.label,
-        enabled: routine.enabled,
-        next_run_at: routine.next_run_at,
-        last_run_at: routine.last_run_at,
-        last_result: routine.last_result,
-        last_error: routine.last_error,
-        updated_at: routine.updated_at,
-    }
-}
-
-fn routine_schedule_from_value(value: &SjValue) -> HostResult<aiden_schedule::types::BotRoutineSchedule> {
-    serde_json::from_value(value.clone()).map_err(|_| HostError::msg("Invalid routine schedule."))
-}
-
-impl RoutinesPort for aiden_bots::scheduled_routines::BotRoutineService {
-    fn list(&self, bot_id: String) -> BoxFut<'static, HostResult<Vec<RoutineData>>> {
-        let service = self.clone();
-        Box::pin(async move { Ok(service.list(&bot_id).into_iter().map(routine_data_from_real).collect()) })
-    }
-
-    fn create(&self, input: RoutinePatch) -> BoxFut<'static, HostResult<RoutineData>> {
-        let service = self.clone();
-        Box::pin(async move {
-            let schedule = routine_schedule_from_value(&input.schedule.unwrap_or(SjValue::Null))?;
-            let routine = service
-                .create(aiden_bots::scheduled_routines::BotRoutineCreateInput {
-                    bot_id: input.bot_id,
-                    name: input.name.unwrap_or_default(),
-                    schedule,
-                    prompt: input.prompt.unwrap_or_default(),
-                    timezone: input.timezone,
-                    source_proposal_id: None,
-                    wake_up: None,
-                    enabled: input.enabled,
-                })
-                .map_err(HostError::msg)?;
-            Ok(routine_data_from_real(routine))
-        })
-    }
-
-    fn update(&self, input: RoutinePatch) -> BoxFut<'static, HostResult<RoutineData>> {
-        let service = self.clone();
-        Box::pin(async move {
-            let schedule = match input.schedule {
-                Some(value) => Some(routine_schedule_from_value(&value)?),
-                None => None,
-            };
-            let routine = service
-                .update(aiden_bots::scheduled_routines::BotRoutineUpdateInput {
-                    bot_id: input.bot_id,
-                    id: input.id.unwrap_or_default(),
-                    expected_updated_at: input.expected_updated_at.unwrap_or_default(),
-                    name: input.name,
-                    schedule,
-                    prompt: input.prompt,
-                    timezone: input.timezone,
-                    enabled: input.enabled,
-                })
-                .map_err(HostError::msg)?;
-            Ok(routine_data_from_real(routine))
-        })
-    }
-
-    fn delete(&self, input: RoutinePatch) -> BoxFut<'static, HostResult<()>> {
-        let service = self.clone();
-        Box::pin(async move {
-            service
-                .delete(aiden_bots::scheduled_routines::BotRoutineDeleteInput {
-                    bot_id: input.bot_id,
-                    id: input.id.unwrap_or_default(),
-                    expected_updated_at: input.expected_updated_at,
-                })
-                .map_err(HostError::msg)
         })
     }
 }
