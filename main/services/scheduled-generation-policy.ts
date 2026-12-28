@@ -3,9 +3,9 @@
 // the injected web search availability read so it can be tested without
 // Electron; `schedule-execution.ts` supplies the real service.
 
+import { ASSISTANT_AUTOMATION_TOOL_NAME } from "../../renderer/shared/assistant.js";
 import { APPROVAL_TOOL_NAMES } from "./coding-tools.js";
 import { scheduledTaskAllowsWebSearch } from "./schedule-guard.js";
-import { SCHEDULE_TOOL_NAME } from "./schedule-tool.js";
 import type { ScheduledMcpServerBinding, ScheduledTask } from "./types.js";
 
 export interface ScheduledGenerationToolPolicy {
@@ -30,7 +30,7 @@ export async function scheduledGenerationToolPolicy(
   webSearchAvailability: () => Promise<{ ready?: boolean }>,
 ): Promise<ScheduledGenerationToolPolicy> {
   // A scheduled run never creates further schedules.
-  const excluded = new Set<string>([SCHEDULE_TOOL_NAME]);
+  const excluded = new Set<string>([ASSISTANT_AUTOMATION_TOOL_NAME]);
   let webSearchReady = false;
   if (scheduledTaskAllowsWebSearch(task)) {
     try {
