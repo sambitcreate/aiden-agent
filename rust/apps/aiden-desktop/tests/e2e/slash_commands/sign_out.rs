@@ -91,8 +91,10 @@ fn a_sign_out_that_fails_says_so_plainly_and_can_be_tried_again() {
 fn nothing_signs_out_during_a_sign_in() {
     let mut app = signed_in();
     let codex = app.state().services.provider_services.codex.clone().expect("the ChatGPT service");
-    let session = codex.session("a-sign-in".to_owned()).expect("a sign-in");
-    session.start(Box::new(|_| {}));
+    let session = codex.session("5f0f6a52-7a0e-4b57-9c1f-2d3a1c0b9e8d".to_owned()).expect("a sign-in");
+    let (answer, started) = std::sync::mpsc::channel();
+    session.start(Box::new(move |result| drop(answer.send(result))));
+    assert_eq!(started.recv().expect("an answer"), Ok(()));
     answer_sign_out(&mut app);
     app.wait_until("the refusal", |a| !a.state().live_toasts().is_empty());
     assert_eq!(app.state().live_toasts(), ["Finish or cancel the active provider sign-in before signing out."]);

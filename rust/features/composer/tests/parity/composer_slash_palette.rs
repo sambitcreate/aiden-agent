@@ -420,7 +420,12 @@ fn tab_takes_a_command_only_when_no_other_could_be_meant() {
     assert_eq!(h.state().draft(), "/co");
     assert_ne!(h.focused().as_deref(), Some(COMPOSER_INPUT_KEY), "the keyboard moves on");
 
-    let mut h = mount(FakeComposerHost { supports_argument_slash_commands: true, ..FakeComposerHost::new() });
+    // Rows that cannot run do not count.
+    let mut host = FakeComposerHost { supports_argument_slash_commands: true, ..FakeComposerHost::new() };
+    for command in aiden_slash::catalog::SLASH_COMMANDS.iter().filter(|command| command.name != "name") {
+        host.unavailable_slash_commands.insert(command.name.to_owned(), "Not now.".to_owned());
+    }
+    let mut h = mount(host);
     h.focus(COMPOSER_INPUT_KEY);
     h.type_text("/renam");
     h.settle();
@@ -440,7 +445,10 @@ fn mount_with_skills() -> Harness<FakeComposerHost> {
         available: true,
         unavailable_reason: None,
     };
-    let mut h = mount(FakeComposerHost { skills: (0..12).map(skill).collect(), ..FakeComposerHost::new() });
+    let mut host = FakeComposerHost { skills: (0..12).map(skill).collect(), ..FakeComposerHost::new() };
+    // Local skills are read for the composer's workspace.
+    host.snap.active_workspace_id = Some("workspace-1".to_owned());
+    let mut h = mount(host);
     h.focus(COMPOSER_INPUT_KEY);
     h.type_text("$sk");
     h.settle();
@@ -450,6 +458,7 @@ fn mount_with_skills() -> Harness<FakeComposerHost> {
 #[test]
 fn tab_takes_a_skill_only_when_no_other_could_be_meant() {
     let mut h = mount_with_skills();
+    assert!(selectable_option_keys(&h).len() > 1);
     h.press("Tab");
     h.settle();
     assert!(h.state().state.skill_selection.selected.is_none());

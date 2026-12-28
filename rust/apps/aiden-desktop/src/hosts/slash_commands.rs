@@ -238,8 +238,7 @@ pub(super) fn composer_context(app: &App) -> SlashCommandActionContext<'_> {
 
 /// `slashCommandAvailability(command, context)`, except that `/visualize` is only stopped by the
 /// setting that turns visuals off. Its words are a message: they also start a chat, and wait their
-/// turn in a busy one. Electron's list says such a chat must have started and be idle, while its
-/// Send runs the command all the same.
+/// turn in a busy one, where Electron refuses them.
 pub(super) fn availability(
     command: &SlashCommandDefinition,
     context: &SlashCommandActionContext<'_>,

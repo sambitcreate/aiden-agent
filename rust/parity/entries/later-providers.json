@@ -407,7 +407,7 @@
     "rust": [
       "rust/crates/aiden-providers/tests/parity/provider_auth_flow_core.rs"
     ],
-    "reason": "V7-4: every case ported. The desktop does not use this coordinator yet.",
+    "reason": "V7-4: every case ported. The desktop runs its sign-ins and sign-outs through this coordinator (aiden_providers::sign_ins, e2e slash_commands::sign_out).",
     "portedAgainst": {
       "commit": "2e21b8587",
       "sha256": "81521b909d182e6d3efd7f0024d1930d4152fe1b507b958d004e5c371c9d8524"
