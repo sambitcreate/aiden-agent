@@ -174,6 +174,8 @@ pub struct FakeComposerHost {
     pub slash_palette_blocked: bool,
     /// Slash command names marked unavailable in this fake host (with reason).
     pub unavailable_slash_commands: std::collections::BTreeMap<String, String>,
+    /// Offered commands the app cannot run after all.
+    pub refused_slash_commands: Vec<String>,
     /// Skill catalog returned by `skill_catalog()`.
     pub skills: Vec<aiden_slash::catalog::SkillCatalogEntry>,
     /// Recorded `(message_id, position)` forks triggered by Alt+Enter in history.
@@ -314,6 +316,7 @@ impl Default for FakeComposerHost {
             slash_session_blocked_reason: None,
             slash_palette_blocked: false,
             unavailable_slash_commands: std::collections::BTreeMap::new(),
+            refused_slash_commands: Vec::new(),
             skills: Vec::new(),
             forks: Vec::new(),
             slash_commands_enabled: true,
@@ -527,6 +530,18 @@ impl ComposerHost for FakeComposerHost {
     }
     fn run_slash_command(&mut self, name: &str, argument: &str) {
         self.slash_runs.push((name.to_owned(), argument.to_owned()));
+    }
+    fn run_command_action(
+        &mut self,
+        command: &aiden_slash::catalog::SlashCommandDefinition,
+        argument: &str,
+        _tx: &mut rune::Tx,
+    ) -> bool {
+        if self.refused_slash_commands.iter().any(|name| name == command.name) {
+            return false;
+        }
+        self.run_slash_command(command.name, argument);
+        true
     }
     fn slash_palette_blocked(&self) -> bool {
         self.slash_palette_blocked

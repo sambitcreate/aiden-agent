@@ -1371,9 +1371,7 @@ fn persist_ribbon_offset(app: &mut App, offset: LiveRibbonOffset) {
         if state.remove(&key).is_some() {
             let path = app.paths.user_data.join(crate::ui_state::RUST_UI_STATE_FILE);
             crate::write_guard::check(&path, &app.paths);
-            let options =
-                aiden_fs::WriteJson { space: Some(2), trailing_newline: true, write: aiden_fs::WriteAtomic::default() };
-            drop(aiden_fs::write_json_atomic(&path, &Value::Object(state), options));
+            drop(crate::ui_state::write_at(&path, state));
         }
     }
 }
