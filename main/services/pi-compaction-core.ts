@@ -228,7 +228,7 @@ export function cachedPrefixSummaryInstruction(
     "[What is the user trying to accomplish? Can be multiple items if the session covers different tasks.]",
     "",
     "## Constraints & Preferences",
-    "- [Any constraints, preferences, or requirements mentioned by user]",
+    "- [Any constraints, preferences, reply language, or requirements mentioned or used by the user]",
     '- [Or "(none)" if none were mentioned]',
     "",
     "## Progress",
@@ -251,7 +251,7 @@ export function cachedPrefixSummaryInstruction(
     "- [Any data, examples, or references needed to continue]",
     '- [Or "(none)" if not applicable]',
     "",
-    `Keep each section concise. Preserve exact file paths, function names, and error messages. Include what any earlier summary in the conversation records. ${
+    `Keep each section concise. Preserve exact file paths, function names, and error messages. Note and preserve the user's reply language so the continuing assistant responds in the same language. Include what any earlier summary in the conversation records. ${
       tailShortened
         ? "Most of the latest messages are removed too, so also record what they asked for, did and found."
         : "The latest messages stay in the conversation word for word after this summary."
