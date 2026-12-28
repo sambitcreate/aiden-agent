@@ -52,7 +52,7 @@ export interface RuntimeModelLimits {
   contextWindow: number;
   maxTokens: number;
   reasoning: boolean;
-  input: Array<"text" | "image">;
+  input: Array<"text" | "image" | "pdf">;
   samplingParamsByThinkingLevel?: SamplingParamsByThinkingLevel;
   thinkingLevelMap?: ThinkingLevelMap;
   forceAdaptiveThinking?: boolean;
@@ -382,6 +382,10 @@ function supportsImage(input: readonly string[] | undefined): boolean | undefine
   return input === undefined ? undefined : input.includes("image");
 }
 
+function supportsPdf(input: readonly string[] | undefined): boolean | undefined {
+  return input === undefined ? undefined : input.includes("pdf");
+}
+
 /**
  * Resolve request-time limits without public-catalog or device-cache access.
  *
@@ -406,6 +410,15 @@ export function resolveRuntimeLimits(
           : undefined;
   const exactVision = supportsImage(exact?.input);
   const vision = exactVision ?? bundledVision ?? false;
+  // Provider-discovered and Pi-exact `input` arrays only represent `"text"` and
+  // `"image"` (never a dedicated PDF-negative override), so only a positive
+  // `"pdf"` entry overrides the bundled catalog's PDF capability.
+  const exactPdf = supportsPdf(exact?.input) === true ? true : undefined;
+  const bundledPdf = bundled === null ? undefined : supportsPdf(bundledInputs);
+  const pdf = exactPdf ?? bundledPdf ?? false;
+  const input: Array<"text" | "image" | "pdf"> = ["text"];
+  if (vision) input.push("image");
+  if (pdf) input.push("pdf");
 
   const limits: RuntimeModelLimits = {
     contextWindow:
@@ -421,7 +434,7 @@ export function resolveRuntimeLimits(
       (typeof bundled?.reasoning === "boolean"
         ? bundled.reasoning
         : CONSERVATIVE_RUNTIME_LIMITS.reasoning),
-    input: vision ? ["text", "image"] : ["text"],
+    input,
   };
   if (exact?.samplingParamsByThinkingLevel !== undefined)
     limits.samplingParamsByThinkingLevel = exact.samplingParamsByThinkingLevel;
@@ -493,7 +506,9 @@ export function resolveProviderRuntimeLimits(
     modelId,
     runtimeSlug ? mergeRuntimeMetadata(discovered, piExact) : discovered,
   );
-  if (provider.modelMetadata?.[modelId]?.overrides?.maxImages === 0) limits.input = ["text"];
+  if (provider.modelMetadata?.[modelId]?.overrides?.maxImages === 0) {
+    limits.input = limits.input.filter((modality) => modality !== "image");
+  }
   if (provider.modelMetadata?.[modelId]?.overrides)
     limits.maxTokens = Math.min(limits.maxTokens, limits.contextWindow);
   return limits;

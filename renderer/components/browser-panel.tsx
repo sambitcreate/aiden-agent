@@ -1437,8 +1437,15 @@ export function BrowserDeviceToolbar({ tab, run }: { tab: BrowserTab; run: RunCo
           );
         }}
       >
-        <SelectTrigger aria-label="Browser device preset" className="h-7 w-44">
-          <SelectValue />
+        <SelectTrigger
+          size="small"
+          aria-label="Browser device preset"
+          className="h-7 w-44 min-w-30"
+        >
+          {/* Radix's Select.Value ignores className, so long names are cut here. */}
+          <span className="min-w-0 truncate">
+            <SelectValue />
+          </span>
         </SelectTrigger>
         <SelectContent>
           <SelectItem value="responsive">Responsive</SelectItem>
@@ -1456,7 +1463,7 @@ export function BrowserDeviceToolbar({ tab, run }: { tab: BrowserTab; run: RunCo
         max={3840}
         value={width}
         aria-invalid={!valid}
-        className="h-7 w-18 px-2"
+        className="h-7 w-18 shrink-0 px-2"
         onChange={(event) => setWidth(event.target.value)}
         onBlur={() => commitSize("width")}
         onKeyDown={(event) => {
@@ -1471,7 +1478,7 @@ export function BrowserDeviceToolbar({ tab, run }: { tab: BrowserTab; run: RunCo
         max={3840}
         value={height}
         aria-invalid={!valid}
-        className="h-7 w-18 px-2"
+        className="h-7 w-18 shrink-0 px-2"
         onChange={(event) => setHeight(event.target.value)}
         onBlur={() => commitSize("height")}
         onKeyDown={(event) => {
