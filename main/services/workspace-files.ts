@@ -26,10 +26,10 @@ import { desktopLeaseHelperPath } from "./process-lifetime-lock.js";
 import { readRegularFile, type RegularFileIdentity } from "./regular-file-read.js";
 
 const MAX_INDEX_ENTRIES = 4_000;
-const MAX_INDEX_DEPTH = 20;
+export const MAX_INDEX_DEPTH = 20;
 const MAX_EDITOR_BYTES = 1_500_000;
 export const MAX_EDITOR_LINES = 50_000;
-const SKIP_DIRECTORIES = new Set([
+export const SKIP_DIRECTORIES: ReadonlySet<string> = new Set([
   ".git",
   ".cache",
   ".build",

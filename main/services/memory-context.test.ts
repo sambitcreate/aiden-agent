@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import {
+  approvedMemoryFactLines,
   authorizeMemoryRemoval,
   createMemoryExtension,
   formatAlwaysOnMemory,
@@ -544,4 +546,50 @@ test("recall_memory awaits pending background metadata sync via beforeRecall", a
   if (result.content[0]?.type === "text") {
     assert.match(result.content[0].text, /aurora-lantern/u);
   }
+});
+
+test("approvedMemoryFactLines excludes archived facts until recall restores them", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-context-archived-"));
+  const store = new MemoryStore({ root: () => root, now: () => 1_000 });
+  t.after(async () => {
+    await store.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const scope = { kind: "workspace" as const, id: "workspace-a" };
+  await store.put({
+    id: "active-fact",
+    scope,
+    text: "Active workspace rule.",
+    provenance: { kind: "chat_message", chatId: "chat-1", messageId: "m-1" },
+  });
+  await store.put({
+    id: "archived-fact",
+    scope,
+    text: "Archived workspace rule about prismbeacon.",
+    provenance: { kind: "chat_message", chatId: "chat-1", messageId: "m-2" },
+  });
+  const db = new DatabaseSync(path.join(root, "memory-v1.sqlite"));
+  db.prepare("UPDATE memory_facts SET archived_at = 500 WHERE id = 'archived-fact'").run();
+  db.close();
+
+  const extension = await createMemoryExtension({ store, scope });
+  const before = await approvedMemoryFactLines([extension]);
+  assert.equal(
+    before.some((line) => line.includes("active-fact")),
+    true,
+  );
+  assert.equal(
+    before.some((line) => line.includes("archived-fact")),
+    false,
+  );
+
+  const recallTool = extension.tools?.find((tool) => tool.name === RECALL_MEMORY_TOOL_NAME);
+  assert.ok(recallTool);
+  await recallTool.execute("call-restore", { query: "prismbeacon" });
+
+  const after = await approvedMemoryFactLines([extension]);
+  assert.equal(
+    after.some((line) => line.includes("archived-fact")),
+    true,
+  );
 });

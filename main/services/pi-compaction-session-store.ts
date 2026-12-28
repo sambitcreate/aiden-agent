@@ -840,10 +840,12 @@ export async function syncChatMessagesToPiSession(
     const desired = chatMessageToPiMessage(
       message,
       model,
-      // Journals are model-neutral. Request-time projection removes images for
-      // text-only models, so a later switch to a vision model remains faithful.
+      // Journals are model-neutral. Request-time projection removes images and
+      // extracts PDFs to text for models without native support, so a later
+      // switch to a vision/PDF-capable model remains faithful.
       true,
       contentOverrides.get(message.id),
+      true,
     );
     const context = await session.buildContext();
     const tail = context.messages[context.messages.length - 1];
@@ -933,7 +935,7 @@ export async function projectVisibleHistoryWithoutSkills<M extends PiSessionMeta
         parentId: null,
         seq: index * 2 - messages.length * 2,
         timestamp: message.createdAt,
-        message: chatMessageToPiMessage(message, model, true),
+        message: chatMessageToPiMessage(message, model, true, undefined, true),
       },
       marker,
       // A fork's ready summary follows its last copied message here too; the
