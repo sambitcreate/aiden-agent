@@ -48,7 +48,7 @@ export function NotificationsSettings({
       <FieldSet title="Privacy">
         <Field
           label="Message previews"
-          description="Show a clean single-line summary of Bot replies, routine outputs, handoffs, and goal updates. Turn off to hide content during screen sharing or on locked displays."
+          description="Show a single-line summary in notification banners. Turn off to hide content when screen sharing or locked."
         >
           <Switch
             checked={previewsEnabled}
