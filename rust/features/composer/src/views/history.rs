@@ -230,6 +230,16 @@ fn show_history_move(h: &mut dyn ComposerHost, mv: HistoryMove) {
     state.edit.replace_text(mv.text);
 }
 
+/// The highlighted prompt's message, while it can be changed in a fork (`canForkActiveHistory`).
+pub(super) fn forkable_prompt(h: &dyn ComposerHost) -> Option<String> {
+    if !h.supports_history_fork() || h.slash_session_blocked_reason().is_some() {
+        return None;
+    }
+    let entries = h.history_entries();
+    let highlighted = resolve_composer_history_index(&entries, &h.composer().history)?;
+    entries.into_iter().nth(highlighted)?.fork_message_id
+}
+
 /// The prompt history popover above the composer (`composer-history-popover.tsx`).
 pub fn history_popover<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> El {
     let state = host.composer();
@@ -241,6 +251,7 @@ pub fn history_popover<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal,
         state: &state.history,
         anchor: COMPOSER_KEY,
         composer_width: state.shell_width,
+        can_fork: forkable_prompt(host).is_some(),
     };
     history_list_popover(&list, Rc::new(|h: &mut H, id: &str, tx: &mut Tx| pick_history_entry(h, id, tx)), m, p, t)
 }
@@ -256,6 +267,8 @@ pub struct HistoryList<'a> {
     pub anchor: &'a str,
     /// The composer's width; 0 while it is not known.
     pub composer_width: f32,
+    /// Whether the highlighted message can be changed in a fork.
+    pub can_fork: bool,
 }
 
 /// Run with the id of the pressed row.
@@ -270,7 +283,7 @@ pub fn history_list_popover<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    let HistoryList { entries, state, anchor, composer_width } = *list;
+    let HistoryList { entries, state, anchor, composer_width, can_fork } = *list;
     if !state.open || entries.is_empty() {
         return el();
     }
@@ -343,10 +356,14 @@ pub fn history_list_popover<S: 'static>(
             heading = heading.child(text(format!("· {} of {count}", idx + 1)).font(t.mini).color(p.text3));
         }
         let mut top = row().w_full().items_center().justify_between().gap(8.0).child(heading);
-        // The key hint hides when the composer is narrow (`max-[520px]:hidden`). v0.1 has no
-        // Edit in fork, so the hint never offers it.
+        // The key hint hides when the composer is narrow (`max-[520px]:hidden`).
         if !(composer_width > 0.0 && composer_width <= 520.0) {
-            top = top.child(text("↑↓ browse · ↩ use · Esc close").font(t.mini).color(p.text3).a11y_hidden());
+            let keys = if can_fork {
+                "↑↓ browse · ↩ use · ⌥↩ edit in fork · Esc close"
+            } else {
+                "↑↓ browse · ↩ use · Esc close"
+            };
+            top = top.child(text(keys).font(t.mini).color(p.text3).a11y_hidden());
         }
         let mut reply_box = col()
             .key(HISTORY_REPLY_KEY)

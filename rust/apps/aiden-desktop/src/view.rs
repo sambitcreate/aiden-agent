@@ -1341,6 +1341,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(d) = crate::chat_copy_export::fork_summary_dialog(s) {
         root = root.child(layer(d));
     }
+    // `/session`'s details and `/logout`'s provider list and question.
+    for d in crate::composer::session_dialogs::dialogs(s) {
+        root = root.child(layer(d));
+    }
     // Settings → Memory's permanent-delete confirmation (`memory-facts-section.tsx`).
     let settings_look = aiden_feature_settings::Look::applied(&s.applied, s.applied.reduce_motion)
         .with_system_and_tier(cx.system_contrast(), cx.render_tier());

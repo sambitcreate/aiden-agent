@@ -73,7 +73,7 @@ pub enum ProfileFile {
     RemoteTlsLeaf,
     /// `aiden-rust.lock`.
     RustLock,
-    /// `rust-ui-state.json`.
+    /// `rust-ui-state.json`, and `rust-composer-drafts.json` with the words nobody sent yet.
     RustUiState,
     /// `rust-runs/…`.
     RustRuns,
@@ -481,7 +481,7 @@ pub fn classify(path: &Path, user_data: &Path, config_dir: &Path) -> Classified 
         ["aiden-remote-streams-v1.json" | "aiden-remote-streams-v1-live.json"] => F::RemoteStreamJournal,
         ["aiden-remote-tls" | "aiden-remote-identity", ..] => F::RemoteTlsLeaf,
         ["aiden-rust.lock"] => F::RustLock,
-        ["rust-ui-state.json"] => F::RustUiState,
+        ["rust-ui-state.json" | "rust-composer-drafts.json"] => F::RustUiState,
         ["rust-runs", _, ..] => F::RustRuns,
         ["logs", "diagnostic-health.json"] => F::DiagnosticHealth,
         ["logs", name] if is_diagnostic_health_temporary(name) => F::DiagnosticHealth,

@@ -183,6 +183,8 @@ struct Shared {
     kept_checks: Vec<serde_json::Value>,
     /// The round starter's appended notice, by chat, for its `start` (one lease per chat).
     appended: Mutex<HashMap<String, String>>,
+    /// Leases handed out by `begin_chat_turn`, by stream, so `start` can hand the live one over.
+    leases: Mutex<HashMap<String, Weak<RoundLease>>>,
     /// Settle notifications shown, newest last.
     notices: Mutex<Vec<GoalNotification>>,
     /// Whether they reach the desktop: test runs only record them.
@@ -648,9 +650,6 @@ impl GoalRoundLease for RoundLease {
     }
 }
 
-/// Leases handed out by `begin_chat_turn`, by stream, so `start` can hand the live one over.
-static LEASES: std::sync::LazyLock<Mutex<HashMap<String, Weak<RoundLease>>>> = std::sync::LazyLock::new(Mutex::default);
-
 #[async_trait]
 impl GoalRoundStarterDeps for StarterDeps {
     async fn offer(&self, chat_id: &str, payload: WindowRoundPayload) -> GoalWindowRoundResult {
@@ -673,7 +672,7 @@ impl GoalRoundStarterDeps for StarterDeps {
         let (service, admission, _) = guard.as_ref()?;
         let lease = admission.try_begin(chat_id, stream_id, owner_id, service.is_busy(chat_id))?;
         let lease = Arc::new(RoundLease(Mutex::new(Some(lease))));
-        lock(&LEASES).insert(stream_id.to_owned(), Arc::downgrade(&lease));
+        lock(&self.0.leases).insert(stream_id.to_owned(), Arc::downgrade(&lease));
         Some(lease)
     }
 
@@ -725,7 +724,8 @@ impl GoalRoundStarterDeps for StarterDeps {
         _owner: ChatGenerationOwner,
         _options: OwedTurnStartOptions,
     ) -> Result<bool, String> {
-        let lease = lock(&LEASES).remove(stream_id).and_then(|weak| weak.upgrade()).and_then(|l| lock(&l.0).take());
+        let lease =
+            lock(&self.0.leases).remove(stream_id).and_then(|weak| weak.upgrade()).and_then(|l| lock(&l.0).take());
         let prompt_id = lock(&self.0.appended).remove(&params.chat_id);
         let (reply, rx) = oneshot::channel();
         send(
@@ -962,6 +962,7 @@ impl GoalEngine {
             checks: Arc::clone(&checks),
             kept_checks,
             appended: Mutex::default(),
+            leases: Mutex::default(),
             notices: Mutex::default(),
             post_notices,
         });
