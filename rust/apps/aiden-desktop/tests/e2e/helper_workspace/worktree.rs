@@ -146,7 +146,8 @@ fn a_helpers_unused_worktree_goes_only_after_its_background_hook() {
     let mut app = launch_with_repository("full");
     let hooks = app.root().join("helper-setup.pids");
     save_setup_hook(&app, &long_running(&hooks), true);
-    let waits = format!("while [ ! -s '{}' ]; do sleep 0.05; done; pwd", hooks.display());
+    let go_on = app.root().join("go-on");
+    let waits = format!("while [ ! -e '{}' ]; do sleep 0.05; done; pwd", go_on.display());
     let child =
         script(&app, WORKER, vec![call("run_command", aiden_json::json!({ "command": waits }))], "Nothing to do.");
     let arguments = aiden_json::json!({
@@ -154,13 +155,13 @@ fn a_helpers_unused_worktree_goes_only_after_its_background_hook() {
         "tasks": [{ "role": "implementer", "label": "Idle worker", "task": WORKER, "acceptance": "none" }]
     });
     super::lead_turn(&mut app, "Worktree helper: nothing to do.", arguments);
-    let made = |app: &AppHarness| {
-        let listed = git(app.workspace_dir(), &["worktree", "list", "--porcelain"]);
-        listed.lines().filter(|line| line.starts_with("worktree ")).count() > 1
-    };
     app.wait_until("the background hook", |_| pids(&hooks).len() == 1);
     let pid = pids(&hooks)[0];
-    app.wait_until("the unused worktree goes", |a| !made(a));
+    let listed = git(app.workspace_dir(), &["worktree", "list", "--porcelain"]);
+    let own = listed.lines().filter_map(|line| line.strip_prefix("worktree ")).nth(1).map(PathBuf::from);
+    let own = own.expect("the helper's own worktree");
+    std::fs::write(&go_on, "").expect("the helper goes on");
+    app.wait_until("the unused worktree goes", |_| !own.exists());
     assert!(!alive(pid), "the hook ended before its folder went");
     assert!(child.state().error.is_none(), "{:?}", child.state());
     let run = super::ended_run(&mut app, "Idle worker", &[]);
