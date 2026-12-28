@@ -63,6 +63,7 @@ pub mod projection;
 pub mod prompt;
 pub mod renderer_mutations;
 pub mod reply;
+pub mod request_notes;
 pub mod rules_file;
 pub mod run_approval;
 pub mod scheduled_checks;

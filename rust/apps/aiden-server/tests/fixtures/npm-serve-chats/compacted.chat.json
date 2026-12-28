@@ -1,0 +1,67 @@
+{
+ "id": "compacted",
+ "title": "compacted",
+ "workspaceId": "w-cac7573f-0c6e-4c6e-a65d-b42ff515ca16",
+ "providerId": "cli-test",
+ "model": "test",
+ "createdAt": 1798223860880,
+ "updatedAt": 1798223861346,
+ "messages": [
+  {
+   "id": "my3c23cp-tgw3z1",
+   "role": "user",
+   "content": "When do we water?",
+   "createdAt": 1798223861113
+  },
+  {
+   "id": "my3c23dw-0624d508d0",
+   "role": "assistant",
+   "content": "On Mondays.",
+   "timeline": {
+    "version": 3,
+    "generationId": "stream-10",
+    "status": "completed",
+    "startedAt": 1798223861156,
+    "finishedAt": 1798223861211,
+    "steps": [
+     {
+      "id": "tool-1",
+      "order": 0,
+      "kind": "tool",
+      "toolCallId": "call-1",
+      "toolName": "read_file",
+      "label": "Read file",
+      "status": "completed",
+      "startedAt": 1798223861205,
+      "updatedAt": 1798223861206,
+      "finishedAt": 1798223861206,
+      "contentOffset": 0,
+      "target": "notes.txt"
+     }
+    ]
+   },
+   "createdAt": 1798223861211
+  },
+  {
+   "id": "my3c23go-4f7b5x",
+   "role": "user",
+   "content": "Where do the tomatoes go?",
+   "createdAt": 1798223861256
+  },
+  {
+   "id": "my3c23hm-5f3d5be045",
+   "role": "assistant",
+   "content": "Tomatoes in bed two.",
+   "timeline": {
+    "version": 3,
+    "generationId": "stream-11",
+    "status": "completed",
+    "startedAt": 1798223861290,
+    "finishedAt": 1798223861345,
+    "steps": []
+   },
+   "createdAt": 1798223861346
+  }
+ ],
+ "summaryRevision": "rev_9EdcgUjFwBZ9ZkpqVRHV6zYtLIk3U6zNsVL_jZ0yBRY"
+}

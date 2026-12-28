@@ -491,33 +491,40 @@ fn action_view<H: ProvidersHost + 'static>(host: &H, action: &CodexAction, look:
     }
 }
 
-fn choices<H: ProvidersHost + 'static>(options: &[CodexChoice], label: &str, look: &Look) -> El {
+/// One choice of a sign-in's question. The caller sizes it and answers its press.
+pub(crate) fn choice(key: String, option: &CodexChoice, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let hover = button::look(p, Variant::Filled, false).hover;
+    let choice = col()
+        .key(key)
+        .role("button")
+        .label(option.label.clone())
+        .focusable(true)
+        .px(12.0)
+        .py(8.0)
+        .radius(RADII.control)
+        .fill(p.popover)
+        .hover_fill(hover)
+        .focus_fill(p.list_selection)
+        .focus_ring(2.0, 2.0, p.focus_ring)
+        .child(text(option.label.clone()).font(t.small_strong).color(p.text).wrap());
+    match &option.description {
+        Some(description) => choice.child(text(description.clone()).font(t.small).color(p.text3).mt(2.0).wrap()),
+        None => choice,
+    }
+}
+
+fn choices<H: ProvidersHost + 'static>(options: &[CodexChoice], label: &str, look: &Look) -> El {
     let mut group = row().role("group").label(label.to_owned()).w_full().gap(8.0);
     for (index, option) in options.iter().enumerate() {
         let id = option.id.clone();
-        let mut choice = col()
-            .key(option_key(index))
-            .role("button")
-            .label(option.label.clone())
-            .focusable(true)
-            .grow(1.0)
-            .w(0.0)
-            .min_w(0.0)
-            .px(12.0)
-            .py(8.0)
-            .radius(RADII.control)
-            .fill(p.popover)
-            .hover_fill(hover)
-            .focus_fill(p.list_selection)
-            .focus_ring(2.0, 2.0, p.focus_ring)
-            .child(text(option.label.clone()).font(t.small_strong).color(p.text).wrap())
-            .on_press(move |s: &mut H| respond(s, id.clone()));
-        if let Some(description) = &option.description {
-            choice = choice.child(text(description.clone()).font(t.small).color(p.text3).mt(2.0).wrap());
-        }
-        group = group.child(choice);
+        group = group.child(
+            choice(option_key(index), option, look)
+                .grow(1.0)
+                .w(0.0)
+                .min_w(0.0)
+                .on_press(move |s: &mut H| respond(s, id.clone())),
+        );
     }
     group
 }

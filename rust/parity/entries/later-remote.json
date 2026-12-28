@@ -1211,13 +1211,14 @@
       "rust/apps/aiden-server/tests/serve_daemon_turns/compaction.rs",
       "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_core.rs",
       "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_hooks_cache.rs",
-      "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_security.rs"
+      "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_security.rs",
+      "rust/apps/aiden-server/tests/serve_daemon_turns/npm_chats.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "9626782cfdb6efb538cc5f87e634e69d168c38a2f752eb8eda59f4025c255568"
     },
-    "reason": "All 105 daemon_turns/runtime/extensions cases pass in rust/apps/aiden-server/tests/serve_daemon_turns/ (real workspace coding/todo/web_search/MCP tools with agent_run_command_env secret stripping, auth.json/models.json/env credential resolution, Pi v4 JournalSession replay & compaction retaining preparation.retained_tail, OS flock stale-lock recovery, real tokio background warming timers, bounded run_journals, generation watchdog & logged usage recording). Shipped aiden-server binary dispatches phone/MCP/Telegram turns and LLM schedules directly onto live daemon_turns::DaemonChats and run_scheduled_inference_with_env. Turns offer render_ui and render_artifact and put their pictures on the reply (turn_features.rs), think as the phone asked, and use the sign-ins of `aiden mcp login` (connector_sign_ins.rs)."
+    "reason": "All 105 daemon_turns/runtime/extensions cases pass in rust/apps/aiden-server/tests/serve_daemon_turns/ (real workspace coding/todo/web_search/MCP tools with agent_run_command_env secret stripping, auth.json/models.json/env credential resolution, Pi v4 JournalSession replay & compaction retaining preparation.retained_tail, OS flock stale-lock recovery, real tokio background warming timers, bounded run_journals, generation watchdog & logged usage recording). Shipped aiden-server binary dispatches phone/MCP/Telegram turns and LLM schedules directly onto live daemon_turns::DaemonChats and run_scheduled_inference_with_env. Turns offer render_ui and render_artifact and put their pictures on the reply (turn_features.rs), think as the phone asked, and use the sign-ins of `aiden mcp login` (connector_sign_ins.rs). Chats that main's own `aiden serve` made (Pi SessionManager journals, versions 1 to 3) go on with the request main would send: npm_chats.rs compares ten of them, made with main's code (tests/fixtures/npm-serve-chats), and npm_chats/files.rs covers the kept originals, crashes, damaged files and deletion."
   },
   {
     "ts": "packages/cli/tests/extensions.test.mjs",
@@ -1283,7 +1284,8 @@
       "rust/apps/aiden-server/tests/serve_parity/daemon_hooks_and_remote.rs",
       "rust/apps/aiden-server/tests/serve_parity/bots_and_subagents.rs",
       "rust/apps/aiden-server/tests/serve_daemon_turns/advisor.rs",
-      "rust/apps/aiden-server/src/daemon_turns/usage/tests.rs"
+      "rust/apps/aiden-server/src/daemon_turns/usage/tests.rs",
+      "rust/apps/aiden-server/tests/serve_parity/speech_command.rs"
     ],
     "excludedCases": [
       {

@@ -16,7 +16,7 @@ use aiden_remote_crypto::seal_aes_gcm;
 use aiden_remote_host::ports::ModelsPort as _;
 use aiden_server::daemon_turns::{
     CliModelRuntime, DaemonApprovalDecision, DaemonApprovalDescriptor, DaemonApprovals, DaemonApprovalsOptions,
-    DaemonBotRuntime, DaemonChatCustody, DaemonChatEvent, DaemonChats, DaemonChatsOptions, DaemonCustomTool,
+    DaemonBotTurn, DaemonChatCustody, DaemonChatEvent, DaemonChats, DaemonChatsOptions, DaemonCustomTool,
     DaemonGenerationRun, DaemonTurnOwner, DaemonTurnOwnerClient, DaemonTurnStartParams, LeasePreparation, ManagedRun,
     ScheduledInferenceTask, WorkspaceAccess, atomic_json, cli_remote_models, create_daemon_chat,
     project_aiden_remote_chat, run_scheduled_inference, run_subagent_worker, transition_daemon_chat, usage_summary,
@@ -25,6 +25,7 @@ use aiden_server::daemon_turns::{
 use base64::Engine as _;
 use tokio_util::sync::CancellationToken;
 
+use super::bot_fixtures::{admitting, brief_bot, plain_tool};
 use super::support::{
     BeginTurnOpts, DaemonFixture, FaultStorage, FixtureOptions, MockProviderServer, SeparatedFixture, anthropic_reply,
     assert_session_released, assistant_messages, begin_turn, call_tool, call_tools, hang_after, large_prompt_reply,
@@ -798,17 +799,6 @@ async fn shutdown_waits_for_a_cancelled_reservation_whose_append_is_still_in_fli
     assert!(!f.daemon.is_chat_busy("cancelled-append"));
 }
 
-/// What `aiden serve` gives the turns of a Bot's chat.
-fn brief_bot(tools: Vec<DaemonCustomTool>) -> DaemonBotRuntime {
-    DaemonBotRuntime {
-        managed_workspace_id: "bot-workspace".to_owned(),
-        instructions: Arc::new(|_| Box::pin(async { Ok("Be brief.".to_owned()) })),
-        working_directory: Arc::new(|_| Box::pin(async { Err("no hooks here".to_owned()) })),
-        tools,
-        revalidate_before_effect: Arc::new(|_| Box::pin(async { Ok(()) })),
-    }
-}
-
 /// ts: a stop during any Bot authority check before the prompt keeps the provider request from going out
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_during_any_bot_authority_check_before_the_prompt_keeps_the_provider_request_from_going_out() {
@@ -818,8 +808,8 @@ async fn a_stop_during_any_bot_authority_check_before_the_prompt_keeps_the_provi
         let checks = Arc::new(AtomicUsize::new(0));
         let daemon_c = Arc::clone(&f.daemon);
         let chat_c = chat_id.clone();
-        f.daemon.set_bots(DaemonBotRuntime {
-            revalidate_before_effect: Arc::new(move |_| {
+        f.daemon.set_bots(admitting(DaemonBotTurn {
+            revalidate_before_effect: Arc::new(move || {
                 let c = checks.fetch_add(1, Ordering::SeqCst) + 1;
                 let d = Arc::clone(&daemon_c);
                 let cid = chat_c.clone();
@@ -831,7 +821,7 @@ async fn a_stop_during_any_bot_authority_check_before_the_prompt_keeps_the_provi
                 })
             }),
             ..brief_bot(Vec::new())
-        });
+        }));
         let owner = DaemonTurnOwnerClient::new("owner");
         let _ = begin_turn(
             &f.daemon,
@@ -865,19 +855,17 @@ async fn a_stop_during_a_bot_tools_authority_check_keeps_the_tool_from_running()
     let ran = Arc::new(AtomicUsize::new(0));
     let ran_c = Arc::clone(&ran);
     let probe = DaemonCustomTool {
-        name: "probe".to_owned(),
-        description: "Probe".to_owned(),
-        parameters: json!({ "type": "object", "properties": {} }),
         sequential: false,
         execute: Arc::new(move |_, _, _| {
             ran_c.fetch_add(1, Ordering::SeqCst);
             Box::pin(async { Ok("ran".to_owned()) })
         }),
+        ..plain_tool("probe")
     };
     let stopping_c = Arc::clone(&stopping);
     let daemon_c = Arc::clone(&f.daemon);
-    f.daemon.set_bots(DaemonBotRuntime {
-        revalidate_before_effect: Arc::new(move |_| {
+    f.daemon.set_bots(admitting(DaemonBotTurn {
+        revalidate_before_effect: Arc::new(move || {
             let s = stopping_c.load(Ordering::SeqCst);
             let d = Arc::clone(&daemon_c);
             Box::pin(async move {
@@ -888,7 +876,7 @@ async fn a_stop_during_a_bot_tools_authority_check_keeps_the_tool_from_running()
             })
         }),
         ..brief_bot(vec![probe])
-    });
+    }));
     let stopping_step = Arc::clone(&stopping);
     f.server.push_step(Box::new(move |stream, body, headers| {
         stopping_step.store(true, Ordering::SeqCst);
@@ -925,9 +913,6 @@ async fn a_stop_during_a_tool_batch_shows_each_unfinished_call_as_stopped_and_th
     let started_c = Arc::clone(&started);
     let started_f = Arc::clone(&started_flag);
     let slow = DaemonCustomTool {
-        name: "slow".to_owned(),
-        description: "Slow".to_owned(),
-        parameters: json!({ "type": "object", "properties": {} }),
         sequential: true,
         execute: Arc::new(move |_, _, cancel| {
             started_f.store(true, Ordering::SeqCst);
@@ -937,19 +922,18 @@ async fn a_stop_during_a_tool_batch_shows_each_unfinished_call_as_stopped_and_th
                 Err("aborted".to_owned())
             })
         }),
+        ..plain_tool("slow")
     };
     let after_c = Arc::clone(&after_ran);
     let after = DaemonCustomTool {
-        name: "after".to_owned(),
-        description: "After".to_owned(),
-        parameters: json!({ "type": "object", "properties": {} }),
         sequential: true,
         execute: Arc::new(move |_, _, _| {
             after_c.fetch_add(1, Ordering::SeqCst);
             Box::pin(async { Ok("ran".to_owned()) })
         }),
+        ..plain_tool("after")
     };
-    f.daemon.set_bots(brief_bot(vec![slow, after]));
+    f.daemon.set_bots(admitting(brief_bot(vec![slow, after])));
     f.server.push_step(call_tools(vec![("slow".to_owned(), json!({})), ("after".to_owned(), json!({}))]));
     f.server.push_step(reply("Finished"));
     let owner = DaemonTurnOwnerClient::new("owner");
@@ -1650,6 +1634,7 @@ async fn subagent_worker_declares_and_executes_supplied_tools() {
     let calls_c = Arc::clone(&calls);
     let custom_tool = DaemonCustomTool {
         name: "lookup_metric".to_owned(),
+        label: None,
         description: "Look up one metric value.".to_owned(),
         parameters: json!({ "type": "object", "properties": { "key": { "type": "string" } } }),
         sequential: false,
@@ -1813,6 +1798,7 @@ async fn stale_session_lock_recovers_and_mid_turn_panic_releases_chat_lock() {
     let panicked_c = Arc::clone(&panicked_once);
     let panicking_tool = DaemonCustomTool {
         name: "boom".to_owned(),
+        label: None,
         description: "Panics on first invocation.".to_owned(),
         parameters: json!({ "type": "object", "properties": {} }),
         sequential: false,
@@ -1823,7 +1809,7 @@ async fn stale_session_lock_recovers_and_mid_turn_panic_releases_chat_lock() {
             Box::pin(async { Ok("recovered".to_owned()) })
         }),
     };
-    f.daemon.set_bots(brief_bot(vec![panicking_tool]));
+    f.daemon.set_bots(admitting(brief_bot(vec![panicking_tool])));
 
     f.server.push_step(call_tool("boom", json!({})));
     let _t_panic = begin_turn(

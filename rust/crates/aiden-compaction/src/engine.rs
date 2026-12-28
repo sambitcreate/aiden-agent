@@ -449,7 +449,7 @@ pub fn prepare_compaction(path: &[SessionEntry], settings: CompactionSettings) -
         Some(index) => {
             let entry = &path[index];
             let mut virtual_entries = Vec::new();
-            if let EntryKind::Compaction { summary, retained_tail, details, .. } = &entry.kind {
+            if let EntryKind::Compaction { summary, retained_tail, details, from_hook, .. } = &entry.kind {
                 previous_summary = Some(summary.clone());
                 for (i, message) in retained_tail.iter().enumerate() {
                     virtual_entries.push(SessionEntry {
@@ -463,7 +463,8 @@ pub fn prepare_compaction(path: &[SessionEntry], settings: CompactionSettings) -
                         kind: EntryKind::Message { message: message.clone() },
                     });
                 }
-                if let Some(details) = details.as_ref().and_then(Value::as_object) {
+                let own = details.as_ref().filter(|_| !from_hook);
+                if let Some(details) = own.and_then(Value::as_object) {
                     for (key, set) in [("readFiles", &mut file_ops.read), ("modifiedFiles", &mut file_ops.edited)] {
                         for path in details.get(key).and_then(Value::as_array).into_iter().flatten() {
                             if let Some(p) = path.as_str() {

@@ -283,8 +283,10 @@ use crate::contracts::{
 };
 use crate::error::BotSignal;
 use crate::proactive::context_read::run_read_outside;
+use crate::tools::connector_identity::{GrantedTools, servers_by_tool, serving_connection};
 use crate::tools::{BotLiveApproval, BotToolCall, arguments_to_serde};
 
+mod clock;
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// `assertCurrent()` of a call.
@@ -550,12 +552,11 @@ pub struct BotToolFactsInput {
 /// `createBotToolFacts`: exact identity joins against a fresh catalog and the live inventory.
 pub fn create_bot_tool_facts(input: BotToolFactsInput) -> BotToolFacts {
     let authority = input.authority.clone();
-    let mcp_tools_once: Arc<Mutex<Option<Result<BTreeMap<String, BotRuntimeMcpToolAuthority>, String>>>> =
-        Arc::new(Mutex::new(None));
+    let mcp_tools_once: Arc<Mutex<Option<Result<GrantedTools, String>>>> = Arc::new(Mutex::new(None));
     let skills_once: Arc<Mutex<Option<Result<(HashSet<String>, Option<SkillRegistrySnapshotRecord>), String>>>> =
         Arc::new(Mutex::new(None));
 
-    let mcp_fn = {
+    let granted_mcp = {
         let authority = authority.clone();
         let input = input.clone();
         let cache = Arc::clone(&mcp_tools_once);
@@ -564,18 +565,18 @@ pub fn create_bot_tool_facts(input: BotToolFactsInput) -> BotToolFacts {
             let computed = if let Some(value) = guard.as_ref() {
                 value.clone()
             } else {
-                let computed = (|| -> Result<BTreeMap<String, BotRuntimeMcpToolAuthority>, String> {
+                let computed = (|| -> Result<GrantedTools, String> {
                     if authority.connections.is_empty() {
-                        return Ok(BTreeMap::new());
+                        return Ok(GrantedTools::default());
                     }
                     let current = (input.catalog)()?;
                     let built = (input.mcp_tools)()?;
                     let granted = exact_bot_mcp_tool_names(&authority, &current.connections, &built)?;
                     let live = (input.live_mcp_tools)()?;
-                    Ok(granted
-                        .into_iter()
-                        .filter(|(name, grant)| bot_mcp_live_tool_matches_grant(grant, live.get(name)))
-                        .collect())
+                    let matching = |(name, grant): &(String, BotRuntimeMcpToolAuthority)| {
+                        bot_mcp_live_tool_matches_grant(grant, live.get(name))
+                    };
+                    Ok((granted.into_iter().filter(matching).collect(), servers_by_tool(&built)))
                 })();
                 *guard = Some(computed.clone());
                 computed
@@ -583,6 +584,9 @@ pub fn create_bot_tool_facts(input: BotToolFactsInput) -> BotToolFacts {
             computed.map_err(crate::error::BotError::new)
         })
     };
+    let granted = Arc::clone(&granted_mcp);
+    let mcp_fn = Arc::new(move || granted().map(|(tools, _)| tools));
+    let mcp_server = Arc::new(move |name: &str| granted_mcp().map(|(_, servers)| servers.get(name).cloned()));
     let skills_fn = {
         let authority = authority.clone();
         let input = input.clone();
@@ -645,6 +649,7 @@ pub fn create_bot_tool_facts(input: BotToolFactsInput) -> BotToolFacts {
     .with_skill_tool_names_fn(skill_names)
     .with_skill_tool_key_for(skill_key_for)
     .with_mcp_tool_descriptor(descriptor)
+    .with_mcp_tool_server(mcp_server)
 }
 
 /// `skillToolKeyForName`: the granted skill identity for a display name.
@@ -697,7 +702,8 @@ async fn describe_policy_action(
         Some(read) => read(tool_name).map_err(|error| error.message().to_owned())?,
         None => None,
     };
-    let adapter = McpRuleFacts::new(authority, &tools, descriptor.as_ref());
+    let serving = serving_connection(facts, authority, tool_name, grant).map_err(|error| error.message().to_owned())?;
+    let adapter = McpRuleFacts::new(serving, &tools, descriptor.as_ref());
     Ok(describe_mcp_action_rules(tool_name, args, &adapter))
 }
 
@@ -1588,10 +1594,8 @@ async fn page_subject_of(
     let tools = (facts.mcp_tools)().map_err(|error| error.message().to_owned())?;
     let mut connector = None;
     if let Some(grant) = tools.get(tool_name) {
-        let connection = authority.connections.iter().find(|connection| {
-            connection.tools.iter().any(|tool| tool.tool_id == grant.tool_id || tool.name == grant.name)
-        });
-        if let Some(connection) = connection {
+        let connection = serving_connection(facts, authority, tool_name, grant);
+        if let Some(connection) = connection.map_err(|error| error.message().to_owned())? {
             connector = Some((connection.source_id.clone(), grant.name.clone()));
         }
     } else if let Some(BotClassifiableAction::Mcp { server_id, remote_name, .. }) = action

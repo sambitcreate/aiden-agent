@@ -1,7 +1,14 @@
 //! port-of: main/services/subagents/workflow-reuse-core.test.ts
+//!
+//! What a restart does to a saved workflow (`reconcileWorkflowRunAfterRestart`) is no function of
+//! its own here: the cases of it open the store on a profile again, as the app does.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
 
 use aiden_subagent_tools::workflow::resume_service::{
-    ClaimWorkflowResumeResult, InMemoryWorkflowResumeStore, WorkflowResumeStorePort,
+    ClaimWorkflowResumeResult, InMemoryWorkflowResumeStore, RunStoreV2WorkflowResumeAdapter, WorkflowResumeStorePort,
 };
 use aiden_subagent_tools::workflow::reuse_core::{
     ERR_AUTHORITY_DENIED_ON_RESUME, ERR_CROSS_SCOPE_REUSE_FORBIDDEN, ERR_WORKTREE_DRIFT_DETECTED,
@@ -11,9 +18,11 @@ use aiden_subagent_tools::workflow::reuse_core::{
     WorkflowStepCapabilitiesV2, WorkflowStepJournalEntryV2, WorkflowStepOutcomeV2, WorktreeReuseStatus,
     canonicalize_json_for_fingerprint, compute_workflow_definition_digest, compute_workflow_step_fingerprint,
     evaluate_workflow_step_reuse_eligibility, is_workflow_eligible_for_auto_resume, is_workflow_explicitly_resumable,
-    parse_workflow_run_record_v2, reconcile_workflow_run_after_restart, sanitize_workflow_descriptor_payload_json,
-    sanitize_workflow_replay_structured_json, sanitize_workflow_replay_summary,
-    workflow_has_uncompleted_mutating_steps,
+    parse_workflow_run_record_v2, sanitize_workflow_descriptor_payload_json, sanitize_workflow_replay_structured_json,
+    sanitize_workflow_replay_summary, workflow_has_uncompleted_mutating_steps,
+};
+use aiden_subagents::run_store_v2::{
+    ProductionSubagentRunStoreOptions, SubagentRunStoreV2, create_production_subagent_run_store,
 };
 use aiden_subagents::wire::{SubagentWorkflowIsolation, parse_subagent_run_snapshot_v2};
 use serde_json::json;
@@ -79,6 +88,33 @@ fn make_workflow_record() -> WorkflowRunRecordV2 {
         steps: vec![make_step()],
         active_claim: None,
     }
+}
+
+/// Aiden is opened on the profile in `dir` at `now`: its helper store, and the resume service's view.
+async fn opened(dir: &Path, now: i64) -> (Arc<SubagentRunStoreV2>, RunStoreV2WorkflowResumeAdapter) {
+    let dispatcher = create_production_subagent_run_store(ProductionSubagentRunStoreOptions {
+        user_data_directory: std::fs::canonicalize(dir).unwrap(),
+        environment: HashMap::new(),
+        storage_factory: None,
+        now: Some(Arc::new(move || now)),
+        delete_chat_transcripts: None,
+        delete_chat_fork_overflows: None,
+    })
+    .unwrap();
+    dispatcher.initialize().await.unwrap();
+    let store = Arc::clone(dispatcher.v2_store().expect("the V2 store is on by default"));
+    (Arc::clone(&store), RunStoreV2WorkflowResumeAdapter::new(store))
+}
+
+/// `record` was saved at `saved_at` by an Aiden that then crashed; this is what a start at
+/// `restarted_at` makes of it.
+async fn after_restart(record: &WorkflowRunRecordV2, saved_at: i64, restarted_at: i64) -> WorkflowRunRecordV2 {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, workflows) = opened(dir.path(), saved_at).await;
+    workflows.upsert_workflow_run(record.clone()).await.unwrap();
+    store.close().await.unwrap();
+    let (_, workflows) = opened(dir.path(), restarted_at).await;
+    workflows.get_workflow_run(&record.workflow_id).await.expect("the workflow is still saved")
 }
 
 /// ts: workflow-reuse-core parses valid WorkflowRunRecordV2 and rejects reusableAuthority!==false, unknown keys, and over-limit depth
@@ -305,8 +341,8 @@ fn evaluate_workflow_step_reuse_eligibility_enforces_all_6_invariants() {
 }
 
 /// ts: restart reconciliation, 24h auto-resume cutoff, and explicit resumability enforce lifecycle rules
-#[test]
-fn restart_reconciliation_24h_auto_resume_cutoff_and_explicit_resumability() {
+#[tokio::test]
+async fn restart_reconciliation_24h_auto_resume_cutoff_and_explicit_resumability() {
     let now = 1_700_000_050_000;
     let mut running = make_workflow_record();
     running.state = WorkflowRunStateV2::Running;
@@ -317,7 +353,7 @@ fn restart_reconciliation_24h_auto_resume_cutoff_and_explicit_resumability() {
         claimed_at: now - 10_000,
         expires_at: now + 60_000,
     });
-    let reconciled = reconcile_workflow_run_after_restart(&running, now);
+    let reconciled = after_restart(&running, now - 10_000, now).await;
     assert_eq!(reconciled.state, WorkflowRunStateV2::Interrupted);
     assert!(reconciled.active_claim.is_none());
     assert!(is_workflow_eligible_for_auto_resume(&reconciled, now + 1_000));
@@ -337,9 +373,34 @@ fn restart_reconciliation_24h_auto_resume_cutoff_and_explicit_resumability() {
 /// ts: SubagentRunStoreV2 loads legacy V2 store lacking workflows, reconciles running workflows on restart, enforces atomic CAS claims, and purges workflows on deleteChat
 #[tokio::test]
 async fn store_reconciles_running_enforces_atomic_cas_claims_and_purges_on_delete_chat() {
-    let store = InMemoryWorkflowResumeStore::new();
+    // A V2 file from before workflows were saved: no `workflows` key.
+    let legacy = json!({
+        "version": 2,
+        "storeRevision": 2,
+        "migration": {
+            "status": "committed",
+            "adapterVersion": 1,
+            "source": "missing",
+            "sourceGeneration": "missing",
+            "sourceSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "migratedAt": 1,
+        },
+        "snapshots": [],
+        "manifests": [],
+        "backgroundRuns": [],
+        "acceptanceRecords": [],
+        "approvals": [],
+        "effects": [],
+        "pendingChatDeletions": [],
+        "deletionTransactions": [],
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("subagent-runs-v2/runs.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, legacy.to_string()).unwrap();
     let clock = 1_700_000_010_000;
-    assert!(store.list_interrupted_workflow_runs(50).await.is_empty());
+    let (store, workflows) = opened(dir.path(), clock).await;
+    assert!(workflows.list_interrupted_workflow_runs(50).await.is_empty());
 
     let mut running = make_workflow_record();
     running.state = WorkflowRunStateV2::Running;
@@ -350,36 +411,34 @@ async fn store_reconciles_running_enforces_atomic_cas_claims_and_purges_on_delet
         claimed_at: clock,
         expires_at: clock + 60_000,
     });
-    let reconciled = reconcile_workflow_run_after_restart(&running, clock + 5_000);
-    store.upsert_workflow_run(reconciled.clone()).await.unwrap();
+    workflows.upsert_workflow_run(running.clone()).await.unwrap();
+    store.close().await.unwrap();
 
-    let interrupted = store.list_interrupted_workflow_runs(50).await;
+    // Opened again: running is interrupted now, and the closed app's claim is gone.
+    let clock = clock + 5_000;
+    let (store, workflows) = opened(dir.path(), clock).await;
+    let interrupted = workflows.list_interrupted_workflow_runs(50).await;
     assert_eq!(interrupted.len(), 1);
     assert_eq!(interrupted[0].state, WorkflowRunStateV2::Interrupted);
     assert!(interrupted[0].active_claim.is_none());
 
-    let c1 = store
-        .claim_workflow_resume(&running.workflow_id, &running.chat_id, "wfclaim_a", "owner_a", 60_000, clock + 5_000)
-        .await;
+    let (id, chat) = (&running.workflow_id, &running.chat_id);
+    let c1 = workflows.claim_workflow_resume(id, chat, "wfclaim_a", "owner_a", 60_000, clock).await;
     assert!(matches!(c1, ClaimWorkflowResumeResult::Claimed(_)));
-
-    let c2 = store
-        .claim_workflow_resume(&running.workflow_id, &running.chat_id, "wfclaim_b", "owner_b", 60_000, clock + 5_000)
-        .await;
+    let c2 = workflows.claim_workflow_resume(id, chat, "wfclaim_b", "owner_b", 60_000, clock).await;
     assert_eq!(c2, ClaimWorkflowResumeResult::Rejected("busy"));
+    assert!(!workflows.release_workflow_resume_claim(id, "wfclaim_wrong").await);
+    assert!(workflows.release_workflow_resume_claim(id, "wfclaim_a").await);
 
-    assert!(!store.release_workflow_resume_claim(&running.workflow_id, "wfclaim_wrong").await);
-    assert!(store.release_workflow_resume_claim(&running.workflow_id, "wfclaim_a").await);
-
-    store.delete_chat(&running.chat_id);
-    assert!(store.get_workflow_run(&running.workflow_id).await.is_none());
-    assert!(store.list_by_chat(&running.chat_id).is_empty());
-    assert!(store.list_interrupted_workflow_runs(50).await.is_empty());
+    store.delete_chat(chat).await.unwrap();
+    assert!(workflows.get_workflow_run(id).await.is_none());
+    assert!(workflows.list_workflow_runs_by_chat(chat).await.is_empty());
+    assert!(workflows.list_interrupted_workflow_runs(50).await.is_empty());
 }
 
 /// ts: reconcileWorkflowRunAfterRestart preserves updatedAt so >24h crashed workflows are NOT auto-resumed (#268-1)
-#[test]
-fn reconcile_preserves_updated_at_so_stale_crashed_workflows_not_auto_resumed() {
+#[tokio::test]
+async fn reconcile_preserves_updated_at_so_stale_crashed_workflows_not_auto_resumed() {
     let now = 1_700_200_000_000;
     let mut stale = make_workflow_record();
     stale.state = WorkflowRunStateV2::Running;
@@ -394,7 +453,7 @@ fn reconcile_preserves_updated_at_so_stale_crashed_workflows_not_auto_resumed() 
         expires_at: now - 1_000,
     });
 
-    let reconciled = reconcile_workflow_run_after_restart(&stale, now);
+    let reconciled = after_restart(&stale, stale.updated_at, now).await;
     assert_eq!(reconciled.state, WorkflowRunStateV2::Interrupted);
     assert!(reconciled.active_claim.is_none());
     assert_eq!(reconciled.updated_at, stale.updated_at);

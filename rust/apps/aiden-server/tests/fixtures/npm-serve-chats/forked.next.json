@@ -1,0 +1,61 @@
+{
+ "text": "What did we decide?",
+ "model": "test",
+ "reasoningEffort": "medium",
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "When do we water?"
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": "On Mondays."
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "Compare this with dot.png"
+    },
+    {
+     "type": "image_url",
+     "image_url": {
+      "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+     }
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": "Two dots."
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "What did we decide?"
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": "Done"
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "What did we decide?"
+    }
+   ]
+  }
+ ]
+}

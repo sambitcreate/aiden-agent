@@ -173,6 +173,16 @@ impl PiCatalogRefresher {
     /// abort. A timed-out pass reports [`PI_CATALOG_REFRESH_TIMED_OUT`] for its first provider
     /// (or `provider catalogs`).
     pub fn refresh_builtin_catalogs(&self, provider_ids: Option<Vec<String>>, force: bool) -> RefreshPiCatalogsResult {
+        self.refresh_builtin_catalogs_until(provider_ids, force, CancelToken::new())
+    }
+
+    /// [`Self::refresh_builtin_catalogs`], which also ends when `cancelled` aborts.
+    pub fn refresh_builtin_catalogs_until(
+        &self,
+        provider_ids: Option<Vec<String>>,
+        force: bool,
+        cancelled: CancelToken,
+    ) -> RefreshPiCatalogsResult {
         self.ensure_builtin_catalogs();
         let deps = &self.state.deps;
         let (controller, signal) = CancelToken::controller();
@@ -197,7 +207,7 @@ impl PiCatalogRefresher {
         options.auth_context = Some(&deps.auth_context);
         options.provider_ids = provider_ids;
         options.force = force;
-        options.signal = signal;
+        options.signal = signal.with_link(cancelled);
         let mut result = refresh_pi_catalogs(options);
         drop(cancel_timer);
         if result.aborted {

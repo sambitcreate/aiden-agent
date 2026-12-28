@@ -981,6 +981,15 @@ impl BotRuntimeAuthorityResolver {
         Self { deps: Arc::new(deps) }
     }
 
+    fn inventory(&self) -> &BotRuntimeInventoryLeaseRegistry {
+        self.deps.inventory_leases.as_deref().unwrap_or_else(|| bot_runtime_inventory_leases())
+    }
+
+    /// How often a provider, key, connector, setting or skill changed so far.
+    pub fn configuration_revision(&self) -> u64 {
+        self.inventory().configuration_revision()
+    }
+
     /// Admit a Bot turn/chat with automatic retry on concurrent global inventory fencing.
     pub fn admit(
         &self,
@@ -1017,10 +1026,7 @@ impl BotRuntimeAuthorityResolver {
         grant: Option<&BotRoutineModelGrant>,
         can_retry: bool,
     ) -> Result<BotRuntimeAuthorityAdmission, AdmitOnceErr> {
-        let inventory_lease: BotRuntimeInventoryLease = match &self.deps.inventory_leases {
-            Some(reg) => reg.acquire(),
-            None => bot_runtime_inventory_leases().acquire(),
-        };
+        let inventory_lease: BotRuntimeInventoryLease = self.inventory().acquire();
         let mut policy_lease: Option<Arc<dyn BotRuntimePolicyLeasePort>> = None;
 
         let cleanup_err = |err: AdmitOnceErr,

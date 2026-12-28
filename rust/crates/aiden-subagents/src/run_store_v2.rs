@@ -2,6 +2,8 @@
 //! lifecycle selector (`subagent-run-store-v2-core.ts`, `subagent-run-store-v2-migration.ts`,
 //! `subagent-run-store-dispatcher.ts`, `subagent-run-store-production.ts`).
 
+mod restart;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
@@ -72,8 +74,9 @@ pub const MAX_BACKGROUND_STEER_CHARS_V2: usize = 8_000;
 pub const MAX_BACKGROUND_TASK_PREVIEW_CHARS_V2: usize = 240;
 pub const MAX_BACKGROUND_TERMINAL_REPORT_CHARS_V2: usize = 8_000;
 pub const MAX_SUBAGENT_ACCEPTANCE_RECORDS: usize = 512;
-pub const MAX_STORED_WORKFLOW_RUNS_V2: usize = 128;
-pub const WORKFLOW_AUTO_RESUME_SCAN_LIMIT: usize = 32;
+/// The most Electron reads: it refuses a file with more (`subagent-run-store-v2-core.ts:509`).
+pub const MAX_STORED_WORKFLOW_RUNS_V2: usize = 64;
+pub const WORKFLOW_AUTO_RESUME_SCAN_LIMIT: usize = 50;
 pub const DEFAULT_WORKFLOW_CLAIM_TTL_MS: i64 = 5 * 60 * 1_000;
 const MAX_NATIVE_GENERATION_CONFLICT_RETRIES: usize = 1;
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -855,7 +858,8 @@ pub fn validate_mutable_subagent_run_database_v2(db: &MutableSubagentRunDatabase
         }
     }
     if let Some(ref wfs) = db.workflows {
-        if wfs.len() > MAX_STORED_WORKFLOW_RUNS_V2 {
+        // Earlier Rust builds kept twice as many; the next save cuts the list.
+        if wfs.len() > 2 * MAX_STORED_WORKFLOW_RUNS_V2 {
             return None;
         }
         let mut wf_ids = HashSet::new();
@@ -1697,16 +1701,9 @@ impl SubagentRunStoreV2 {
             let workflows = db.workflows.as_ref().map(|wfs| {
                 wfs.iter()
                     .map(|wf| {
-                        if matches!(wf.state.as_str(), "queued" | "running" | "starting") {
-                            changed = true;
-                            let mut next = wf.clone();
-                            next.state = "interrupted".to_owned();
-                            next.updated_at = next.updated_at.max(restart_time);
-                            next.active_claim = None;
-                            next
-                        } else {
-                            wf.clone()
-                        }
+                        let next = restart::workflow_after_restart(wf, restart_time);
+                        changed |= next != *wf;
+                        next
                     })
                     .collect()
             });

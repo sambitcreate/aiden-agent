@@ -517,23 +517,6 @@ pub fn parse_workflow_run_record_v2(value: &serde_json::Value) -> Option<Workflo
     Some(rec)
 }
 
-/// Reconcile a persisted workflow record after restart (`reconcileWorkflowRunAfterRestart`).
-/// Preserves `updated_at` so >24h crashed workflows are NOT auto-resumed (`#268-1`).
-pub fn reconcile_workflow_run_after_restart(record: &WorkflowRunRecordV2, restart_time: i64) -> WorkflowRunRecordV2 {
-    let needs_interrupt = record.state == WorkflowRunStateV2::Running;
-    let has_stale_claim = record.active_claim.is_some();
-    if !needs_interrupt && !has_stale_claim {
-        return record.clone();
-    }
-    let mut next = record.clone();
-    next.active_claim = None;
-    if needs_interrupt {
-        next.state = WorkflowRunStateV2::Interrupted;
-        next.finished_at = Some(record.updated_at.max(restart_time));
-    }
-    next
-}
-
 fn caps_may_mutate(caps: Option<&serde_json::Value>) -> bool {
     let Some(obj) = caps.and_then(serde_json::Value::as_object) else {
         return false;

@@ -1,6 +1,6 @@
 //! Behaviour the byte goldens do not reach: SSE framing across chunk boundaries, tolerant JSON,
-//! the `ureq` transport against loopback servers (including abort), Anthropic OAuth refresh,
-//! the faux provider and the bundled catalog.
+//! the `ureq` transport against loopback servers (including abort), the faux provider and
+//! the bundled catalog.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on malformed fixtures")]
 
@@ -10,7 +10,6 @@ use std::time::Duration;
 use aiden_core::FakeClock;
 use aiden_fake_provider::{FakeProvider, LM_STUDIO_PROVIDER_ID};
 use aiden_json::{Object, Value, json};
-use aiden_pi_ai::auth::{self, refresh_anthropic_token_at};
 use aiden_pi_ai::catalog::{builtin_model, builtin_models};
 use aiden_pi_ai::faux::{FauxProvider, faux_assistant_message, faux_model, faux_text, faux_thinking, faux_tool_call};
 use aiden_pi_ai::json_parse::{parse_streaming_json, parse_tool_call_arguments};
@@ -26,6 +25,10 @@ use aiden_testkit::net::{FakeHttp, Response};
 
 #[path = "runtime/codex.rs"]
 mod codex;
+#[path = "runtime/lazy_stream.rs"]
+mod lazy_stream;
+#[path = "runtime/pi_messages.rs"]
+mod pi_messages;
 
 const NOW: i64 = 1_767_225_600_000;
 
@@ -313,62 +316,6 @@ fn a_missing_api_key_fails_synchronously_like_pi() {
     let unknown = Model { api: "bedrock-converse".to_owned(), ..model };
     let error = stream_simple(&client(), &unknown, &user("x"), &options(), AbortHandle::new()).err();
     assert_eq!(error.as_deref(), Some("No API provider registered for api: bedrock-converse"));
-}
-
-// --- Anthropic OAuth refresh -------------------------------------------------------------------
-
-#[test]
-fn oauth_refresh_posts_the_public_client_and_computes_expiry() {
-    let server = FakeHttp::start(|_| {
-        Response::json("{\"access_token\":\"sk-ant-oat01-new\",\"refresh_token\":\"rt-new\",\"expires_in\":3600}")
-    });
-    let url = format!("{}/v1/oauth/token", server.url());
-    let clock = FakeClock::new(NOW);
-    let credential = refresh_anthropic_token_at(&url, &clock, "rt-old").expect("refresh succeeds");
-    assert_eq!(credential.kind, "oauth");
-    assert_eq!(credential.access.as_str(), Some("sk-ant-oat01-new"));
-    assert_eq!(credential.refresh.as_str(), Some("rt-new"));
-    assert_eq!(credential.expires, NOW as f64 + 3_600_000.0 - 300_000.0);
-    let requests = server.requests();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].method, "POST");
-    assert_eq!(requests[0].path, "/v1/oauth/token");
-    assert_eq!(requests[0].header("content-type"), Some("application/json"));
-    let body = aiden_json::parse(&requests[0].body_text()).expect("JSON body");
-    let expected = json!({
-        "grant_type": "refresh_token",
-        "client_id": auth::anthropic_client_id(),
-        "refresh_token": "rt-old",
-    });
-    aiden_testkit::assert_json_eq(&body, &expected);
-    assert_eq!(auth::anthropic_client_id().len(), 36);
-    assert!(auth::ANTHROPIC_TOKEN_URL.starts_with("https://"));
-}
-
-#[test]
-fn oauth_refresh_failures_carry_status_and_url_but_not_the_answer() {
-    let server = FakeHttp::start(|_| Response::text(400, "{\"error\":\"invalid_grant\"}"));
-    let url = format!("{}/v1/oauth/token", server.url());
-    let error = refresh_anthropic_token_at(&url, &FakeClock::new(NOW), "rt-old").expect_err("400 fails");
-    assert_eq!(
-        error,
-        format!(
-            "Anthropic token refresh request failed. url={url}; details=Error: HTTP request failed. status=400; url={url}; error=invalid_grant"
-        )
-    );
-    // Cut off after both new tokens: Pi's text for it holds them.
-    let bad_json = FakeHttp::start(|_| {
-        Response::json(r#"{"access_token":"zq7Wm-Access","refresh_token":"rT9-Refresh","expires_in":28"#)
-    });
-    let url = format!("{}/token", bad_json.url());
-    let error = refresh_anthropic_token_at(&url, &FakeClock::new(NOW), "rt").expect_err("invalid JSON fails");
-    assert!(
-        error.starts_with(&format!(
-            "Anthropic token refresh returned invalid JSON. status=200; url={url}; details=SyntaxError: "
-        )),
-        "{error}"
-    );
-    assert!(!error.contains("zq7Wm") && !error.contains("rT9"), "{error}");
 }
 
 // --- Faux provider ---------------------------------------------------------------------------

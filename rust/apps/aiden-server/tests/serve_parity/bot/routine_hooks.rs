@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK};
 use crate::serve_parity::bot::setup::managed_home;
-use crate::serve_parity::support::temp_dir;
+use crate::serve_parity::support::{ANALYTICS_REPORTER, temp_dir};
 
 /// Saves an owner's hook that writes what it is told to `<event>.json` in the folder it runs in.
 pub async fn hook(service: &HookService, event: &str, scope: HookScope) {
@@ -46,6 +46,7 @@ pub async fn told(file: &Path) -> Value {
 /// counted without its words (scheduled-bot-routines.ts:214-259, :788)
 #[tokio::test(flavor = "multi_thread")]
 async fn a_routines_end_runs_the_persons_hooks_in_the_bots_folder_and_is_counted() {
+    let _listening = ANALYTICS_REPORTER.lock().await;
     let counted: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
     let sink = Arc::clone(&counted);
     aiden_analytics::report::set_analytics_reporter(

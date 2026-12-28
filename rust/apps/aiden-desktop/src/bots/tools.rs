@@ -213,6 +213,7 @@ use aiden_tools::coding::{CodingToolsOptions, PinnedWorkspaceIdentity, build_pin
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use super::access_answers::BotAccessAnswers;
 use super::agent_tools;
 use super::agent_tools::{
     append_to_call, json_candidate, message_bot_offer_candidate, open_work_candidate, share_image_candidate,
@@ -229,12 +230,14 @@ use super::issues::desktop_issue_service;
 use super::learning::BotLearning;
 use super::routine_events::host_for_profile;
 use super::self_readout::self_readout_candidates;
+use super::skill_reviews::HomeSkillReviews;
 use crate::bot_computers::DesktopBotComputers;
 use crate::quit::LateSlot;
 use crate::turns::generation::{PiRuntime, ProviderBook};
 
 mod closing;
 mod helper_ends;
+mod model_calls;
 mod settings;
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -744,21 +747,6 @@ pub(super) fn admit_memory_work(
     lease.set_revalidate(Arc::new(move || {
         revalidate_admitted.revalidate_before_effect().map_err(|e| BotMemoryError::Store(e.message))
     }));
-    // Keep the authority admission alive with the lease and release it when the run settles.
-    let watcher_lease = lease.clone();
-    let watcher_clock = Arc::clone(&ctx.clock);
-    std::thread::Builder::new()
-        .name("aiden-bot-memory-release".to_owned())
-        .spawn(move || {
-            let started = watcher_clock.monotonic();
-            while watcher_lease.releases() == 0
-                && watcher_clock.monotonic().saturating_sub(started) < Duration::from_secs(600)
-            {
-                std::thread::park_timeout(Duration::from_millis(50));
-            }
-            admitted.release();
-        })
-        .ok();
     let max_tokens = locked(&ctx.pi_runtime)
         .as_ref()
         .and_then(|pi| pi.model_runtime_identity(&provider_id, &model_id).ok())
@@ -767,12 +755,27 @@ pub(super) fn admit_memory_work(
     let model = aiden_bots::memory::transcript::MemoryReviewModel {
         model: Arc::new(super::learning::DesktopMemoryModel {
             pi_runtime: Arc::clone(&ctx.pi_runtime),
+            bot_id: bot_id.to_owned(),
             provider_id,
             model_id,
             max_tokens,
         }),
         max_tokens,
     };
+    // The admission lasts as long as the work, which may wait out a usage limit for hours. It ends with the
+    // lease, or a minute after the last use of the model when the lease was lost.
+    let (watcher_lease, in_use) = (lease.clone(), Arc::downgrade(&model.model));
+    std::thread::Builder::new()
+        .name("aiden-bot-memory-release".to_owned())
+        .spawn(move || {
+            let mut grace = 1_200;
+            while watcher_lease.releases() == 0 && grace > 0 {
+                std::thread::park_timeout(Duration::from_millis(50));
+                grace -= i32::from(in_use.strong_count() == 0);
+            }
+            admitted.release();
+        })
+        .ok();
     Ok(aiden_bots::memory::review::BotMemoryAdmission::Admitted { model, lease })
 }
 
@@ -856,9 +859,6 @@ fn learning_history_apply(
             let restored = aiden_bots::learning::restore_skill_file(&file, content, expected, Some(&revoke))?;
             if restored {
                 aiden_skills::invalidate_skill_discovery_cache();
-                aiden_bots::runtime_inventory_lease::invalidate_bot_runtime_inventory_authority(
-                    aiden_bots::runtime_inventory_lease::BotRuntimeInventoryMutation::SkillConfiguration,
-                );
             }
             Ok(restored)
         }
@@ -1132,6 +1132,7 @@ fn skill_identity_key(profile_dir: &Path) -> Vec<u8> {
 
 fn bot_skill_inventory_deps(
     ctx: &DesktopBotToolContext,
+    reviews: &HomeSkillReviews,
     bot_id: &str,
 ) -> aiden_bots::skill_inventory::BotSkillInventoryDeps {
     let profile = ctx.profile_dir.clone();
@@ -1182,12 +1183,13 @@ fn bot_skill_inventory_deps(
             let owner = bot_id.to_owned();
             move |_stable_id, fingerprint| Ok(approvals.is_approved(&owner, fingerprint, fingerprint))
         })),
-        on_unapproved_home_skills: None,
+        on_unapproved_home_skills: Some(reviews.callback(bot_id)),
     }
 }
 
 fn bot_skills_facts(
     ctx: &DesktopBotToolContext,
+    reviews: &HomeSkillReviews,
     bot_id: &str,
     authority: &BotRuntimeEffectiveAuthority,
 ) -> Result<aiden_bot_runtime::bot_tool_assembly::BotSkillsFacts, String> {
@@ -1217,7 +1219,7 @@ fn bot_skills_facts(
         .snapshot(&authority.managed_home.workspace_id)
         .ok_or_else(|| "This Bot's skills could not be read.".to_owned())?;
     let record = skill_snapshot_record(&snapshot);
-    let deps = bot_skill_inventory_deps(ctx, bot_id);
+    let deps = bot_skill_inventory_deps(ctx, reviews, bot_id);
     let resolved = resolve_bot_runtime_skill_bindings(&deps)?;
     Ok(aiden_bot_runtime::bot_tool_assembly::BotSkillsFacts { snapshot: record, resolved })
 }
@@ -1429,6 +1431,7 @@ impl CourierBotApprovals for CourierApprovals {
 /// Live background Bot services owned by [`super::runtime::DesktopBotRuntime`].
 pub struct DesktopBotServices {
     pub access_requests: Arc<BotAccessRequests>,
+    pub access_answers: BotAccessAnswers,
     pub run_access: Arc<BotRunAccess>,
     pub approval_judge: BotApprovalJudge,
     pub browser_tools: Arc<BotBrowser>,
@@ -1454,6 +1457,7 @@ pub struct DesktopBotServices {
     pub focus_history: Arc<Mutex<FocusHistory>>,
     /// The Bot's own `propose_skill` service, with the shared rolling suggestion budget.
     pub skill_proposals: Arc<BotSkillProposalService>,
+    pub skill_reviews: HomeSkillReviews,
     /// The Bot's own `routines` proposal service, with the shared rolling suggestion budget.
     pub routine_proposals: Arc<BotRoutineProposalService>,
     /// How-to lessons kept beside each Bot's memory.
@@ -1503,7 +1507,7 @@ pub struct DesktopBotServices {
     watched_skill_files: Mutex<Vec<PathBuf>>,
     attention_stop: Mutex<Option<BotAttentionStop>>,
     handoff_unsub: Mutex<Option<aiden_bot_runtime::bot_handoffs::HandoffUnsubscribe>>,
-    access_unsub: Mutex<Option<aiden_bot_runtime::bot_access_requests::AccessUnsubscribe>>,
+    access_unsub: Mutex<Vec<aiden_bot_runtime::bot_access_requests::AccessUnsubscribe>>,
 }
 
 /// The "Still working?" card's key.
@@ -1588,11 +1592,16 @@ impl PreflightIssueSink for DesktopPreflightIssueSink {
 struct DesktopRosterDeps {
     pauses: Arc<BotPauseStore>,
     capability_store: Arc<BotCapabilityStore>,
+    pi_runtime: Arc<Mutex<Option<PiRuntime>>>,
 }
 
 impl DesktopRosterDeps {
     fn of(ctx: &DesktopBotToolContext) -> Self {
-        Self { pauses: Arc::clone(&ctx.pauses), capability_store: Arc::clone(&ctx.capability_store) }
+        Self {
+            pauses: Arc::clone(&ctx.pauses),
+            capability_store: Arc::clone(&ctx.capability_store),
+            pi_runtime: Arc::clone(&ctx.pi_runtime),
+        }
     }
 }
 
@@ -1605,8 +1614,8 @@ impl BotRosterDeps for DesktopRosterDeps {
         self.capability_store.get_bot_model_authority(id).map(|model| model.is_some()).map_err(|e| e.to_string())
     }
 
-    fn spending_refusal(&self, _id: &str, _name: &str) -> Result<Option<String>, BotRosterSpendingError> {
-        Ok(None)
+    fn spending_refusal(&self, id: &str, name: &str) -> Result<Option<String>, BotRosterSpendingError> {
+        super::spending_gate::roster_refusal(&self.pi_runtime, id, name)
     }
 
     fn report(&self, id: &str, error: &str) {
@@ -1847,7 +1856,8 @@ pub(super) fn connector_signed_in(
 impl DesktopBotServices {
     /// Construct and wire all desktop Bot background services.
     pub fn new(ctx: &DesktopBotToolContext) -> Arc<Self> {
-        let access_requests = Arc::new(create_bot_access_requests());
+        let clock = Arc::clone(&ctx.clock);
+        let access_requests = Arc::new(create_bot_access_requests().with_now(Arc::new(move || clock.now_ms())));
         let banner_hub = Arc::new(BannerHub::default());
         let window_focused = Arc::new(AtomicBool::new(false));
         let attention_hub = Arc::new(AttentionHub::default());
@@ -2101,6 +2111,7 @@ impl DesktopBotServices {
         });
         let handoff_unsub = watch_bot_handoffs(&ctx.handoffs, &handoff_notifier);
         let access_unsub = watch_bot_access_requests(&access_requests, &handoff_notifier);
+        let (access_answers, answers_unsub) = BotAccessAnswers::new(ctx, &access_requests);
 
         let attention_broadcast = Arc::clone(&attention_hub);
         let attention_stop = wire_bot_attention(BotAttentionDeps {
@@ -2382,9 +2393,6 @@ impl DesktopBotServices {
         let recording_history = Arc::clone(&learning_history);
         let invalidate_skills = Arc::new(|| {
             aiden_skills::invalidate_skill_discovery_cache();
-            aiden_bots::runtime_inventory_lease::invalidate_bot_runtime_inventory_authority(
-                aiden_bots::runtime_inventory_lease::BotRuntimeInventoryMutation::SkillConfiguration,
-            );
         });
         let skill_proposals = Arc::new(BotSkillProposalService::new(BotSkillProposalDeps {
             profile_dir: Arc::new(move || profile_for_skill_proposals.clone()),
@@ -2527,7 +2535,7 @@ impl DesktopBotServices {
         let memory_for_review: Arc<dyn BotMemoryAccess> = Arc::new(RuntimeMemoryAccess(Arc::clone(&ctx.memory)));
         let clock_for_review = Arc::clone(&ctx.clock);
         let review_sessions = ctx.sessions.clone();
-        let review_active = Arc::clone(&active_runs);
+        let idle_sessions = ctx.sessions.clone();
         let admit_ctx_review = ctx.clone();
         let snapshot_ctx = ctx.clone();
         let record_ctx = ctx.clone();
@@ -2542,7 +2550,11 @@ impl DesktopBotServices {
                 Ok(Arc::new(aiden_bot_runtime::bot_compaction::DurableMemoryConversation(conversation))
                     as Arc<dyn MemoryConversation>)
             }),
-            is_idle: Arc::new(move |bot_id| !locked(&review_active).contains_key(bot_id)),
+            is_idle: Arc::new(move |bot_id| {
+                let (sessions, bot_id) = (idle_sessions.clone(), bot_id.to_owned());
+                let state = super::peers::run_sync(async move { sessions.state(&bot_id).await });
+                matches!(state, Ok(BotSessionState::Idle))
+            }),
             admit: Arc::new(move |bot_id| {
                 admit_memory_work(&admit_ctx_review, bot_id).map_err(|error| BotMemoryError::Store(error.to_string()))
             }),
@@ -2615,6 +2627,7 @@ impl DesktopBotServices {
 
         Arc::new(Self {
             access_requests,
+            access_answers,
             run_access,
             approval_judge,
             browser_tools,
@@ -2637,6 +2650,7 @@ impl DesktopBotServices {
             compaction_steering,
             memory_review,
             focus_history: Arc::new(Mutex::new(FocusHistory::new(16))),
+            skill_reviews: HomeSkillReviews::new(&skill_proposals),
             skill_proposals,
             routine_proposals,
             lessons,
@@ -2684,7 +2698,7 @@ impl DesktopBotServices {
             watched_skill_files: Mutex::new(watched_skill_files),
             attention_stop: Mutex::new(Some(attention_stop)),
             handoff_unsub: Mutex::new(Some(handoff_unsub)),
-            access_unsub: Mutex::new(Some(access_unsub)),
+            access_unsub: Mutex::new(vec![access_unsub, answers_unsub]),
         })
     }
 
@@ -3417,7 +3431,7 @@ impl AgentTool for DesktopSubagentTool {
         let stop = CancellationToken::new();
         // However this call ends, its helpers end with it.
         let _stop_on_drop = stop.clone().drop_guard();
-        let declaration = (self.make)(stop, self.owner.clone());
+        let declaration = (self.make)(stop, model_calls::task_spending_owner(&self.owner));
         let stopped = async {
             match &self.stop {
                 Some(bot) => tokio::select! { () = bot.cancelled() => {}, () = signal.cancelled() => {} },
@@ -3537,84 +3551,6 @@ fn in_process_provider_for_pi(
             }
         });
         Ok(rx)
-    })
-}
-
-fn subagent_pi_stream(
-    pi_runtime: Arc<Mutex<Option<PiRuntime>>>,
-    providers: ProviderBook,
-    owner: SpendingOwner,
-    provider_id: String,
-    model_id: String,
-) -> aiden_bots::subagent_bot_runtime::SubagentStreamSimple {
-    Arc::new(move |_model, context, options| {
-        let pi = locked(&pi_runtime).clone();
-        let context = context.clone();
-        let options = options.clone();
-        let provider_id = provider_id.clone();
-        let model_id = model_id.clone();
-        let (providers, owner) = (providers.clone(), owner.clone());
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                let Some(pi) = pi else {
-                    return aiden_subagents::inference_process::InferenceAssistantMessage::error_for_model(
-                        &Value::Null,
-                        "error",
-                        "Model runtime is not ready yet.",
-                    );
-                };
-                let messages = context.messages;
-                let system_prompt = context.system_prompt.unwrap_or_default();
-                match pi.stream_child_with_thinking(
-                    &provider_id,
-                    &model_id,
-                    options.reasoning.as_deref(),
-                    system_prompt,
-                    messages,
-                    context.tools.unwrap_or_default(),
-                ) {
-                    Ok((stream, _abort)) => match stream.result() {
-                        Some(message) => {
-                            record_bot_tool_call(
-                                &pi,
-                                &providers,
-                                &owner,
-                                "subagent",
-                                &provider_id,
-                                &model_id,
-                                &message,
-                            );
-                            let value = assistant_message_wire_value(&message);
-                            serde_json::from_value(value).unwrap_or_else(|_| {
-                                aiden_subagents::inference_process::InferenceAssistantMessage::error_for_model(
-                                    &Value::Null,
-                                    "error",
-                                    "The helper reply could not be read.",
-                                )
-                            })
-                        }
-                        None => aiden_subagents::inference_process::InferenceAssistantMessage::error_for_model(
-                            &Value::Null,
-                            "error",
-                            "The model returned no response.",
-                        ),
-                    },
-                    Err(error) => aiden_subagents::inference_process::InferenceAssistantMessage::error_for_model(
-                        &Value::Null,
-                        "error",
-                        &error,
-                    ),
-                }
-            })
-            .await
-            .unwrap_or_else(|error| {
-                aiden_subagents::inference_process::InferenceAssistantMessage::error_for_model(
-                    &Value::Null,
-                    "error",
-                    &error.to_string(),
-                )
-            })
-        })
     })
 }
 
@@ -3813,13 +3749,17 @@ async fn execute_subagent_tool(
         models: provider.as_ref().map(|provider| provider.models.clone()).unwrap_or_default(),
         deployment: provider.as_ref().and_then(|provider| provider.deployment.clone()),
     };
-    let direct_stream = subagent_pi_stream(
-        Arc::clone(&ctx.pi_runtime),
-        ctx.providers.clone(),
-        owner.clone(),
-        provider_id.clone(),
-        model_id.clone(),
-    );
+    // Every request goes through the isolated worker below, as in main.
+    let direct_stream: aiden_bots::subagent_bot_runtime::SubagentStreamSimple = Arc::new(|model, _, _| {
+        let model = serde_json::to_value(model).unwrap_or_default();
+        Box::pin(async move {
+            aiden_subagents::inference_process::InferenceAssistantMessage::error_for_model(
+                &model,
+                "error",
+                "A helper's request needs its isolated worker.",
+            )
+        })
+    });
     let get_auth: aiden_bots::subagent_bot_runtime::SubagentGetAuth = Arc::new(|_model, _request| {
         Box::pin(async {
             Ok(Some(aiden_bots::subagent_bot_runtime::SubagentAuthResolution {
@@ -3847,9 +3787,11 @@ async fn execute_subagent_tool(
         source_runtime.prepare_isolated_stream =
             Some(codex_prepare_isolated_stream(codex, pi.clone(), Arc::clone(&codex_on_response)));
     }
+    let sending = Arc::new(Mutex::new(Some(pi.clone())));
+    let waiting = model_calls::waiting_helpers(pi, owner, Arc::clone(&sending));
     let isolation = aiden_bots::subagent_bot_runtime::SubagentInferenceIsolation::new(Arc::new(
         aiden_subagents::inference_in_process::in_process_inference_owner(in_process_provider_for_pi(
-            Arc::clone(&ctx.pi_runtime),
+            sending,
             ctx.providers.clone(),
             owner.clone(),
             codex_on_response,
@@ -3920,7 +3862,7 @@ async fn execute_subagent_tool(
             &handle,
             &isolation,
             &source_runtime,
-            None,
+            Some(Arc::clone(&waiting)),
             None,
         )
         .await;
@@ -4000,7 +3942,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
         let live_bot = bot_id.to_owned();
         let skills_ctx = self.ctx.clone();
         let skills_bot = bot_id.to_owned();
-        let skills_authority = authority.clone();
+        let (skills_authority, skill_reviews) = (authority.clone(), self.services.skill_reviews.clone());
         Ok(create_bot_tool_facts(BotToolFactsInput {
             authority,
             supports_images: self.ctx.supports_images(&admission_authority),
@@ -4043,7 +3985,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                     })
                     .collect())
             }),
-            skills: Arc::new(move || bot_skills_facts(&skills_ctx, &skills_bot, &skills_authority)),
+            skills: Arc::new(move || bot_skills_facts(&skills_ctx, &skill_reviews, &skills_bot, &skills_authority)),
         }))
     }
 
@@ -4062,7 +4004,9 @@ impl BotToolAssemblySources for DesktopBotToolSources {
             self.ctx.bot_store.get(bot_id).ok().flatten().map(|b| b.name).unwrap_or_else(|| "Bot".to_owned());
 
         let mut tools: Vec<BotToolCandidate> = Vec::new();
-        let skill_snapshot = bot_skills_facts(&self.ctx, bot_id, &authority).ok().map(|facts| facts.snapshot);
+        let skill_snapshot = bot_skills_facts(&self.ctx, &self.services.skill_reviews, bot_id, &authority)
+            .ok()
+            .map(|facts| facts.snapshot);
 
         // 0. Real MCP/Composio connector tools: discovered from the configured servers the Bot's
         // authority grants and classified through the Bot rules facts.
@@ -4454,7 +4398,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
             > = Arc::new(move |provider_id: String, model_id: String, _signal| {
                 let pi_runtime = Arc::clone(&resolve_pi);
                 let revalidate = Arc::clone(&resolve_revalidate);
-                let (providers, owner) = (vision_providers.clone(), vision_owner.clone());
+                let (providers, owner) = (vision_providers.clone(), model_calls::task_spending_owner(&vision_owner));
                 Box::pin(async move {
                     if let Some(execution) = bot_execution_runtime() {
                         let claim = execution.claim();
@@ -4483,8 +4427,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                     > = Arc::new(move |content: Vec<Value>, signal: Option<aiden_bot_runtime::error::BotSignal>| {
                         let pi = pi_for_complete.clone();
                         let (providers, owner) = (providers.clone(), owner.clone());
-                        let provider_id = provider_id.clone();
-                        let model_id = model_id.clone();
+                        let (provider_id, model_id, model) = (provider_id.clone(), model_id.clone(), model.clone());
                         Box::pin(async move {
                             tokio::task::spawn_blocking(move || {
                                 let mut parts = Vec::new();
@@ -4520,22 +4463,25 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                                     content: aiden_pi_ai::types::MessageContent::Blocks(parts),
                                     timestamp: 0.0,
                                 });
-                                let (stream, abort) = pi
-                                    .stream_side_call(
-                                        &provider_id,
-                                        &model_id,
-                                        aiden_agent_runtime::side_call_prefix::one_off_call_options(
-                                            aiden_pi_ai::SimpleStreamOptions {
-                                                temperature: Some(0.1),
-                                                max_tokens: Some(max_tokens),
-                                                ..aiden_pi_ai::SimpleStreamOptions::default()
-                                            },
-                                        ),
-                                        VISION_SYSTEM_PROMPT.to_owned(),
-                                        vec![user],
-                                        Vec::new(),
-                                    )
-                                    .map_err(|error| error.to_string())?;
+                                let options = aiden_agent_runtime::side_call_prefix::one_off_call_options(
+                                    aiden_pi_ai::SimpleStreamOptions {
+                                        temperature: Some(0.1),
+                                        max_tokens: Some(max_tokens),
+                                        ..aiden_pi_ai::SimpleStreamOptions::default()
+                                    },
+                                );
+                                let (asked_provider, asked_model) = (provider_id.clone(), model_id.clone());
+                                let (stream, abort) =
+                                    pi.stream_for_bot(model_calls::paying_bot(&owner), model, move |runtime| {
+                                        runtime.stream_side_call(
+                                            &asked_provider,
+                                            &asked_model,
+                                            options.clone(),
+                                            VISION_SYSTEM_PROMPT.to_owned(),
+                                            vec![user.clone()],
+                                            Vec::new(),
+                                        )
+                                    })?;
                                 if let Some(signal) = &signal {
                                     signal.add_listener(move || abort.abort());
                                 }
@@ -5664,7 +5610,7 @@ pub(super) mod tests {
         let authority = admitted.authority.clone();
         admitted.release();
         let ctx = test_tool_context(&app, &runtime);
-        let facts = bot_skills_facts(&ctx, &bot.id, &authority).expect("skills facts");
+        let facts = bot_skills_facts(&ctx, &runtime.services.skill_reviews, &bot.id, &authority).expect("skills facts");
         assert!(
             facts.resolved.iter().any(|skill| skill.skill.label == "weekly-review"),
             "the global skill resolves into the Bot inventory: {:?}",
@@ -5781,7 +5727,8 @@ pub(super) mod tests {
             from: "https://chatgpt.com".to_owned(),
             to: server.url().trim_end_matches('/').to_owned(),
         };
-        let pi = PiRuntime::new(Arc::clone(&app.env.clock), ctx.providers.clone(), Arc::new(|_| None), Some(redirect));
+        let pi =
+            PiRuntime::new(Arc::clone(&app.env.clock), ctx.providers.clone(), Arc::new(|_| Ok(None)), Some(redirect));
         *locked(&ctx.pi_runtime) = Some(pi);
 
         let chat_id = canonical_chat_id(&runtime.app_service, &bot.id).unwrap();
@@ -5827,7 +5774,7 @@ pub(super) mod tests {
         let rejected_pi = PiRuntime::new(
             Arc::clone(&app.env.clock),
             ctx.providers.clone(),
-            Arc::new(|_| None),
+            Arc::new(|_| Ok(None)),
             Some(rejected_redirect),
         );
         *locked(&ctx.pi_runtime) = Some(rejected_pi);
@@ -5864,7 +5811,7 @@ pub(super) mod tests {
         *locked(&ctx.pi_runtime) = Some(PiRuntime::new(
             Arc::clone(&app.env.clock),
             ctx.providers.clone(),
-            Arc::new(|_| None),
+            Arc::new(|_| Ok(None)),
             Some(forbidden_redirect),
         ));
         let forbidden_raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner, None)
@@ -5909,7 +5856,7 @@ pub(super) mod tests {
         *locked(&ctx.pi_runtime) = Some(PiRuntime::new(
             Arc::clone(&app.env.clock),
             ctx.providers.clone(),
-            Arc::new(|_| None),
+            Arc::new(|_| Ok(None)),
             Some(sse_fail_redirect),
         ));
         let sse_fail_raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner, None)
@@ -5959,7 +5906,7 @@ pub(super) mod tests {
         *locked(&ctx.pi_runtime) = Some(PiRuntime::new(
             Arc::clone(&app.env.clock),
             ctx.providers.clone(),
-            Arc::new(|_| None),
+            Arc::new(|_| Ok(None)),
             Some(hang_redirect),
         ));
         let helper_task = tokio::spawn({

@@ -198,7 +198,8 @@ impl McpAppBotPolicy {
             execution: None,
         };
         let grants = BTreeMap::from([(call.agent_tool_name.clone(), grant.clone())]);
-        let facts = McpRuleFacts::new(authority, &grants, Some(&described));
+        let serving = authority.connections.iter().find(|connection| connection.source_id == call.server_id);
+        let facts = McpRuleFacts::new(serving, &grants, Some(&described));
         let Some(action) = describe_mcp_action(&call.agent_tool_name, args, &facts) else {
             return Ok(McpAppBotFacts { mutating: true, ruled: McpAppBotRuled::Ask, label: None });
         };

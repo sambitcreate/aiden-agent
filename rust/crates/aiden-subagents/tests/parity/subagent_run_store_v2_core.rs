@@ -21,7 +21,7 @@ use aiden_subagents::run_store_v2::{
     BackgroundSubagentSteerV2, FinishDurableSubagentEffectV2Input, MigrationSourceV2, MigrationStatusV2,
     MutableSubagentRunDatabaseV2, PrepareDurableSubagentEffectV2Input, SubagentManifestProvenanceV2,
     SubagentPrivateRunManifestV2, SubagentRunMigrationV2, SubagentRunStoreV1CheckpointV2, SubagentRunStoreV2,
-    SubagentRunStoreV2Options, parse_mutable_subagent_run_database_v2,
+    SubagentRunStoreV2Options, WorkflowRunRecordV2, parse_mutable_subagent_run_database_v2,
 };
 use aiden_subagents::wire::{
     SubagentContextModeV2, SubagentExecutionModeV2, SubagentProjectionNoticeKind, SubagentRole, SubagentRunSnapshotV2,
@@ -1184,4 +1184,44 @@ fn authority_digest_caches_frozen_authorities_without_colliding_distinct_grants(
     assert_eq!(digest1, digest2);
     assert_eq!(subagent_authority_digest_v2(&uncached_clone), digest1);
     assert_ne!(digest1, digest_distinct);
+}
+
+/// rust-only: a restart interrupts a running workflow, keeps the time of its last real progress
+/// (what the 24-hour automatic resume counts from), and drops every claim of the closed app
+/// (`reconcileWorkflowRunAfterRestart`, workflow-reuse-core.ts:627-650)
+#[tokio::test]
+async fn a_restart_keeps_when_a_workflow_last_made_progress_and_drops_stale_claims() {
+    let workflow = |id: &str, state: &str, claimed: bool| -> WorkflowRunRecordV2 {
+        let mut record = serde_json::json!({
+            "version": 2, "workflowId": id, "chatId": "chat-1", "workspaceId": "workspace-1",
+            "state": state, "updatedAt": 20, "label": "Kept"
+        });
+        if claimed {
+            record["activeClaim"] = serde_json::json!({
+                "claimId": "claim-1", "ownerId": "closed-app", "claimedAt": 20, "expiresAt": 9_000_000_000_i64
+            });
+        }
+        serde_json::from_value(record).unwrap()
+    };
+    let mut db = empty_db(vec![], vec![]);
+    db.workflows = Some(vec![
+        workflow("running", "running", true),
+        workflow("partial", "partial", true),
+        workflow("done", "completed", false),
+    ]);
+    let state = state_from(&db, false);
+    let store = make_store(Arc::clone(&state), Arc::new(AtomicI64::new(1_000_000)), 512);
+    store.initialize().await.unwrap();
+
+    let running = store.get_workflow_run("running").await.unwrap().unwrap();
+    assert_eq!((running.state.as_str(), running.updated_at), ("interrupted", 20));
+    assert_eq!(running.extra.get("finishedAt"), Some(&serde_json::json!(1_000_000)));
+    assert_eq!((running.active_claim.is_none(), running.extra.get("label")), (true, Some(&serde_json::json!("Kept"))));
+    assert_eq!(store.get_workflow_run("partial").await.unwrap(), Some(workflow("partial", "partial", false)));
+    assert_eq!(store.get_workflow_run("done").await.unwrap(), Some(workflow("done", "completed", false)));
+
+    // Nothing is left to reconcile, so the next start writes nothing.
+    let writes = state.lock().unwrap().writes;
+    make_store(Arc::clone(&state), Arc::new(AtomicI64::new(2_000_000)), 512).initialize().await.unwrap();
+    assert_eq!(state.lock().unwrap().writes, writes);
 }

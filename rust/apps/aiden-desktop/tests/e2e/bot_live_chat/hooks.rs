@@ -16,7 +16,13 @@ use super::outside_content::{approve_peer, ask, call, create_bot, launch, open, 
 const BOT: &str = "bot-hooked";
 
 /// Saves a hook of the person's, as Settings does.
-fn save_hook(app: &AppHarness, scope: HookScope, event: &str, matcher: Option<&str>, handler: serde_json::Value) {
+pub(super) fn save_hook(
+    app: &AppHarness,
+    scope: HookScope,
+    event: &str,
+    matcher: Option<&str>,
+    handler: serde_json::Value,
+) {
     let mut command = serde_json::json!({ "type": "command" });
     let fields = handler.as_object().expect("an object").clone();
     command.as_object_mut().expect("an object").extend(fields);
@@ -34,7 +40,7 @@ fn save_hook(app: &AppHarness, scope: HookScope, event: &str, matcher: Option<&s
     assert!(saved.is_ok_and(|hook| hook.is_some()), "the owner's hook saves");
 }
 
-fn of(bot: &str) -> HookScope {
+pub(super) fn of(bot: &str) -> HookScope {
     HookScope::Bot { bot_id: bot.to_owned() }
 }
 
@@ -42,7 +48,7 @@ fn refuses(reason: &str) -> serde_json::Value {
     serde_json::json!({ "command": format!("echo '{reason}' >&2; exit 2") })
 }
 
-fn asks(reason: &str) -> serde_json::Value {
+pub(super) fn asks(reason: &str) -> serde_json::Value {
     let answer = serde_json::json!({ "hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": reason,
     } });
@@ -58,7 +64,7 @@ fn notes(app: &AppHarness, bot: &str) -> Vec<String> {
     memory.user.entries.iter().map(|entry| entry.text.clone()).collect()
 }
 
-fn folder(app: &AppHarness, bot: &str) -> PathBuf {
+pub(super) fn folder(app: &AppHarness, bot: &str) -> PathBuf {
     app.state().services.bots.runtime.managed_workspace.resolve(bot).expect("the Bot's folder").home_path.into()
 }
 

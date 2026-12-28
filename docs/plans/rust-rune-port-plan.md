@@ -195,6 +195,16 @@ deviations are in section 8.9 (earlier: 8.4–8.8).
   all 8 stories (`R-S-sweep`); transcript `long-chat`/`long-markdown` still fail on tree.
 - Known gaps: see sections 8.4 (v0.2), 8.5 (v0.3), 8.6 (v0.4), 8.7 (v0.5), 8.8 (v0.6) and 8.9 (v0.7/v0.8).
 
+**Paused 2026-12-25; resume here first.** The port was measured again against `main` at `f50cd3847e`
+(v0.74.1), which gave 60 work packages. 35 of them are merged on `claude/aiden-rust-rune-handoff-6ad7ea`
+(local, not pushed). 13 are half done on the local branches `claude/rust-port-lane-N`, 12 are not started,
+and the security fixes (commands and hiding secrets; lanes 4, 12 and 14) are not merged. Until they are,
+run the Rust app only with `--profile-dir` and a throwaway folder, never with a real profile or real keys.
+Where each lane stopped, the review findings and the order of the remaining work are in
+`.orch/handoff/PAUSE-2026-12-25.md` in that branch's worktree (untracked). Order: security first, then the
+half-done lanes, then the packages not started, then the current `main`, Remote API revision 76 with iOS
+and Android, and the final gates.
+
 **Resume here (v1.0).** `GATE_MILESTONE` in `rust/xtask/src/main.rs`, `.github/workflows/ci.yml`
 (`rust-parity`), and `scripts/check-ci-policy.test.mjs` are gated on `v0.7` (`0 errors, 0 warnings`;
 v0.1–v0.7 all met). The v0.7 row closed every remaining ledger entry (Images Studio/Create Images,
@@ -1277,8 +1287,9 @@ Known differences and remaining caveats from the v0.6 wave (fixer/review reports
   colour picker; "Show all" at narrow canvas zooms below the live threshold shows a loading shape; a frame
   entered via the slash command does not mark canvas focus as the person's own action, and an entered
   frame's accessible name carries an ` (entered)` suffix React does not add; `Images` → "New from Starter"
-  is still a placeholder toast; there is no canvas status note sent to the model (so no automatic
-  `DESIGN.md` draft offer), and live-image/component snapshot export still returns an error.
+  is still a placeholder toast, and live-image/component snapshot export still returns an error. The
+  model hears of the canvas, is offered a missing `DESIGN.md`, and gets a report on each page it wrote
+  (`design/turn_notes.rs`).
 - **Design runtime/serve:** `aiden-server` serve parity rows are accepted from Wave I1; remaining later
   rows (Create Images release readiness, `chat-sidebar-scope` and other `later` integration entries) stay
   at `later` in the ledger.
@@ -1298,7 +1309,7 @@ Known differences and remaining caveats from the v0.7 wave (worker/reviewer repo
   close; Aiden Live reads chat activity directly instead of the shared `ChatActivityRegistry`; the
   Live pill hover lift is not ported (Rune has no hover translate); Images native drag is untested
   (harness restriction) and clearing image keys through onboarding reset is untested. v0.6
-  deviations in section 8.8 remain (canvas status note, minor comment/Tweaks/export gaps).
+  deviations in section 8.8 remain (minor comment/Tweaks/export gaps).
 - **v0.8 gap closure (wave V9, 2026-12-20):** the five desktop-parity gaps recorded after v0.7 are
   closed, with these residual limits:
   - **ChatGPT / Codex sign-in:** desktop OAuth sign-in (browser PKCE callback + pasted-code fallback,

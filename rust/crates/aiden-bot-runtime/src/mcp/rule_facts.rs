@@ -9,7 +9,7 @@ use aiden_bots::rules::mcp_support::{
     BotToolFacts as RulesBotToolFacts, McpToolGrantEffect, SubagentMcpRemoteTool as RulesRemoteTool,
 };
 use aiden_bots::rules::types::{BotRule, BotRuleBehavior};
-use aiden_bots::runtime_authority::{BotRuntimeEffectiveAuthority, BotRuntimeMcpToolAuthority};
+use aiden_bots::runtime_authority::{BotRuntimeConnectionAuthority, BotRuntimeMcpToolAuthority};
 
 /// The rules classifier's facts adapter over the policy facts.
 pub(crate) struct McpRuleFacts {
@@ -19,14 +19,14 @@ pub(crate) struct McpRuleFacts {
 }
 
 impl McpRuleFacts {
+    /// `serving` is the connection that runs the tool: two accounts of one app have the same grants.
     pub(crate) fn new(
-        authority: &BotRuntimeEffectiveAuthority,
+        serving: Option<&BotRuntimeConnectionAuthority>,
         tools: &BTreeMap<String, BotRuntimeMcpToolAuthority>,
         descriptor: Option<&BotMcpRemoteTool>,
     ) -> Self {
-        let connections = authority
-            .connections
-            .iter()
+        let connections = serving
+            .into_iter()
             .map(|connection| RulesConnection {
                 source_id: connection.source_id.clone(),
                 tools: connection.tools.iter().map(rules_mcp_grant).collect(),
