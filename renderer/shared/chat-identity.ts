@@ -1,4 +1,4 @@
-import { isSafeSubagentIdentifier } from "./subagent-runs.js";
+import { isSafeSubagentIdentifier } from "./subagent-reference.js";
 
 /** The UUID namespace used by first-message draft commits. */
 export function isDraftChatId(id: unknown): id is string {

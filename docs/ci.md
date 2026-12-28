@@ -15,27 +15,36 @@ Rename detection is disabled so both the removed and added paths select work.
 `npm ci`. Only explicit prose documentation paths
 (including root community docs such as `README.md`, `CONTRIBUTING.md`, `SECURITY.md`,
 and `CODE_OF_CONDUCT.md`, plus `.github/ISSUE_TEMPLATE/`—validated by the always-run
-policy job—and pull request templates) select nothing; unit-tested documents
+policy job—and pull request templates), `marketing/`, `website/`, and
+`.github/workflows/website*.yml` select no app areas; unit-tested documents
 listed in `desktopConsumedDocuments` (such as `AGENTS.md`, `docs/design-guide.md`,
-and `docs/analytics.md`) are not treated as prose and select `desktop`.
-Android-only and iOS-only PRs select their own platform checks, `assets/mobile-nav-icons/`
-selects only `ios` and `android`, renderer-only PRs select desktop checks (with
+and `docs/analytics.md`) are not treated as prose and select `desktop`. The
+marketing site under `website/` runs its own tests, static build, Cloudflare
+Worker previews (PRs), and Cloudflare production deploys (`main`) in
+`.github/workflows/website.yml` (with closed-PR preview cleanup in
+`.github/workflows/website-preview-cleanup.yml`), and `ci.yml` ignores
+`website/**` and `.github/workflows/website*.yml` on `push` to `main` so website
+merges do not trigger or cancel desktop `main` runs. Android-only and iOS-only
+PRs select their own platform checks, `assets/mobile-nav-icons/` selects only
+`ios` and `android`, renderer-only PRs select desktop checks (with
 `renderer/assets/provider-logos/*.svg` also selecting `ios` and `android`, and
 CLI-compiled `renderer/` helpers in `cliRendererModules` also selecting `cli`),
-and CLI-only PRs select the CLI jobs plus static checks (with `packages/cli/src/remote*.ts`
-also selecting `ios` and `android`). Desktop changes always imply `catalog`.
-`renderer/shared/` selects `desktop`, `cli` and `linux`; the Remote and native-cited
-shared contracts in `mobileSharedContracts` select every area. Remote `main/`
-modules (`main/{services,handlers}/**/aiden-remote*` plus `remoteServerModules`)
-select `ios` and `android` alongside host areas, while `remoteStopNodes`
-explicitly stops traversal at desktop wiring hubs (`main/loaded-subsystems.ts`,
-`main/services/chat-store.ts`, and other desktop-only services) so desktop-only
-edits keep skipping scarce mobile runners. Delimited `linux` path tokens promote
-the `linux` area only inside host trees (never under `ios/`, `android/`,
-`protocol/`, `packages/cli/`, Apple `native/` packages, `assets/mobile-nav-icons/`,
-or `renderer/assets/provider-logos/`), and `packaging/aur/` selects `desktop` and
-`linux`. Infrastructure, unknown paths, empty diffs and detection failures select
-every area, with narrower cases on PRs: `native/apple-foundation-models/` and
+and CLI-only PRs select the CLI jobs plus static checks (with
+`packages/cli/src/remote*.ts` also selecting `ios` and `android`). Desktop
+changes always imply `catalog`. `renderer/shared/` selects `desktop`, `cli` and
+`linux`; the Remote and native-cited shared contracts in `mobileSharedContracts`
+select every area. Remote `main/` modules (`main/{services,handlers}/**/aiden-remote*`
+plus `remoteServerModules`) select `ios` and `android` alongside host areas,
+while `remoteStopNodes` explicitly stops traversal at desktop wiring hubs
+(`main/loaded-subsystems.ts`, `main/services/chat-store.ts`, and other
+desktop-only services) so desktop-only edits keep skipping scarce mobile
+runners. Delimited `linux` path tokens promote the `linux` area only inside host
+trees (never under `ios/`, `android/`, `protocol/`, `packages/cli/`, Apple
+`native/` packages, `assets/mobile-nav-icons/`, or
+`renderer/assets/provider-logos/`), and `packaging/aur/` selects `desktop` and
+`linux`. Infrastructure, unknown paths, empty diffs and detection failures
+select every area, with narrower cases on PRs: `native/apple-foundation-models/`
+and
 `native/cua-s1-forms/` select `desktop` and `apple`, `scripts/ci-test-registry.json`
 selects `desktop`, and a
 root `package.json` change confined to `scripts` selects `desktop`, `cli` and
@@ -47,11 +56,10 @@ and fail closed in `npm run test:ci-policy` whenever a Remote import, native
 `renderer/shared/` citation, CLI `renderer/` import, or unit-tested `docs/*.md`
 file lacks coverage in `scripts/ci-routing-manifest.json`.
 
-Every main push and merge-group run is full (reason `forced-full`), including a
+Every main push that triggers CI and every merge-group run is full (reason `forced-full`), including a
 push that changes only the generated model catalog
-(`resources/model-capabilities.json`). CI cancels an older main run when a newer
-one starts, so a narrower catalog-only run on the newest commit would leave main
-without a full baseline. On pull requests, a change confined to
+(`resources/model-capabilities.json`), so every main commit and merge-queue
+batch runs the full baseline. On pull requests, a change confined to
 `resources/model-capabilities.json` selects `desktop`, `cli`, `linux`, and
 `catalog` (reason `catalog-only`) so CLI bundling, desktop packaging, and catalog
 contracts run while mobile and Apple jobs skip. Linux packaging jobs run
@@ -65,19 +73,23 @@ below), while `linux-build` and `linux-e2e` follow `desktop` or `linux`. Branch
 protection should require only **CI required** plus the per-arch `Linux x64` and
 `Linux arm64` checks.
 
-PR pushes cancel superseded PR CI, and main pushes cancel superseded main CI:
-when several merges land close together, the run that joined the concurrency
-group last finishes the full suite, which is normally the newest main commit and
-so covers every earlier one. GitHub orders the group by when each run starts
-waiting and does not guarantee that order, so with merges seconds apart the
-surviving run can be for an earlier commit. If the tip's CI shows cancelled, run
-`gh workflow run CI --ref main` (or re-run its CI) to validate it. A superseded
-main run shows its jobs as cancelled, and its `CI required`, `Linux x64` and
-`Linux arm64` gates as failed, because those gates fail closed on cancelled jobs. Manual `workflow_dispatch` runs keep their own group
-and are never superseded. Each main run of `Release consumer contract` still has
-its own concurrency group. The release workflows (`release.yml`, the TestFlight
-workflows) have their own non-cancelling groups and do not depend on CI, so
-cancelling CI never cancels a release. Runner capacity can still cause queueing.
+PR pushes and merge-queue batches (`merge_group`) share `ci-${{ github.ref }}`
+with `cancel-in-progress: true`, so a newer push or replacement batch cancels
+the superseded in-progress run. Main pushes and manual `workflow_dispatch` runs
+each use a run-scoped concurrency group (`ci-${{ github.run_id }}`) with
+`cancel-in-progress: false`, so rapid merges on `main` finish independently
+without out-of-order cancellation or manual restarts. When a workflow run is
+cancelled by concurrency or manually, `CI required` (`required`), `Linux x64` /
+`Linux arm64` (`linux-required`), and `CI timing report` (`timings`) are skipped
+via `if: ${{ always() && !cancelled() }}` instead of booting tail runners or
+marking superseded commits as failed; on a manually cancelled PR run, skipping
+`linux-required` leaves both per-arch checks unexpanded and blocks merging. In
+any non-cancelled run where an upstream job fails, times out, or skips
+unexpectedly, `required` and `linux-required` still run and fail closed. Each
+main run of `Release consumer contract` still has its own concurrency group. The
+release workflows (`release.yml`, the TestFlight workflows) have their own
+non-cancelling groups and do not depend on CI, so cancelling CI never cancels a
+release. Runner capacity can still cause queueing.
 
 ## Execution and coverage
 

@@ -1,6 +1,7 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { cn } from "../../lib/ui-utils";
+import { observeResize } from "../../lib/observe-resize";
 import { EmptyState, SidebarListItem } from "../ui";
 import { SectionHeader } from "./section-header";
 import { prefersReducedMotion } from "../../lib/appearance-runtime";
@@ -249,11 +250,9 @@ function useSidebarHeight(ref: React.RefObject<HTMLElement | null>): number | nu
   const [height, setHeight] = React.useState<number | null>(null);
   React.useEffect(() => {
     const sidebar = ref.current?.closest<HTMLElement>("[data-sidebar]");
-    if (!sidebar || typeof ResizeObserver !== "function") return;
-    const observer = new ResizeObserver(() => setHeight(sidebar.clientHeight || null));
-    observer.observe(sidebar);
+    if (!sidebar) return;
     setHeight(sidebar.clientHeight || null);
-    return () => observer.disconnect();
+    return observeResize(sidebar, () => setHeight(sidebar.clientHeight || null));
   }, [ref]);
   return height;
 }

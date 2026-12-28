@@ -491,7 +491,7 @@ function AidenMcpSettingsView({ computer }: { computer: LocalComputerNoun }) {
         open={revoking !== null}
         onOpenChange={(open) => !open && setRevoking(null)}
         title={revoking ? `Revoke ${revoking.name}?` : "Revoke app?"}
-        description="Its token stops working right away, and any runs it started stop. To connect it again, add it again and use the new token."
+        description="Its token stops working immediately, and its active runs stop. Add it again to issue a new token."
         confirmLabel="Revoke"
         confirmVariant="destructive"
         keepOpenOnConfirm
