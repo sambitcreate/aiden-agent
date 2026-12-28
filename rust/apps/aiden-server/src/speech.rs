@@ -27,7 +27,7 @@ use aiden_voice_native::{LocalTranscribeRequest, NativeSpeechHost, SpeechWorkerC
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
 
-use crate::daemon_turns::record_usage_request;
+use crate::daemon_turns::usage::record_usage_request;
 use crate::serve_lifetime::{acquire_lease, atomic_json, read_json};
 use crate::serve_startup::OutputSink;
 

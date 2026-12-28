@@ -16,7 +16,7 @@ use crate::app::{AppPaths, LaunchEnv};
 
 /// The variables the app reads by itself. What its other modules look up is in
 /// [`env_names::MODULE_ENV_NAMES`]; [`env_names::all`] is both, and nothing else reaches the app.
-pub const ENV_NAMES: [&str; 44] = [
+pub const ENV_NAMES: [&str; 46] = [
     "HOME",
     "XDG_CONFIG_HOME",
     "AIDEN_CONFIG_DIR",
@@ -34,8 +34,11 @@ pub const ENV_NAMES: [&str; 44] = [
     "LC_ALL",
     "TMPDIR",
     "__CF_USER_TEXT_ENCODING",
-    // Pi's loopback callback bind host for ChatGPT / Codex OAuth.
+    // Pi's loopback callback bind host for provider sign-ins.
     "PI_OAUTH_CALLBACK_HOST",
+    // Pi's host for Kimi Code sign-in.
+    "KIMI_CODE_OAUTH_HOST",
+    "KIMI_OAUTH_HOST",
     // Linux AppImage runtime mount/path facts (`app-updater-linux.ts`).
     "APPIMAGE",
     "APPDIR",

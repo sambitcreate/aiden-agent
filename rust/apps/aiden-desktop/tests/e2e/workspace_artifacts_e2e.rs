@@ -226,6 +226,17 @@ fn run_workspace_removal_e2e() {
     assert!(on_disk().is_empty(), "the workspace's artifacts are gone");
 }
 
+/// A turn's tools hold the artifacts service too, and a turn runs on an async worker.
+#[test]
+fn a_turn_may_be_the_last_to_let_go_of_the_artifacts() {
+    let app = AppHarness::launch(Options::default().with_workspace("Demo"));
+    let artifacts = std::sync::Arc::clone(&app.state().services.artifacts);
+    artifacts.list_sync("none").ok();
+    drop(app);
+    let last = std::sync::Arc::into_inner(artifacts).expect("the closed app holds none");
+    tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async move { drop(last) });
+}
+
 #[test]
 fn composer_context_breakdown_popover_opens_and_displays_categories() {
     let run = std::thread::Builder::new()

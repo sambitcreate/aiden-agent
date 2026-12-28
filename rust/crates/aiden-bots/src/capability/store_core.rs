@@ -1319,7 +1319,7 @@ impl BotCapabilityStateEditor {
         Ok((revision, sequence))
     }
 
-    fn issue_deletion_commit(&mut self) -> CapResult<()> {
+    pub(super) fn issue_deletion_commit(&mut self) -> CapResult<()> {
         if self.state.sequence >= MAX_SAFE_INTEGER {
             return Err(CapabilityError::Message("Bot capability revision sequence is exhausted.".to_owned()));
         }

@@ -158,7 +158,7 @@ pub struct DesktopArtifacts {
     turns: ArtifactTurns,
     pending_events: Arc<Mutex<Vec<WorkspaceArtifactsChangedEvent>>>,
     remote_changes: RemoteChanges,
-    rt: Arc<tokio::runtime::Runtime>,
+    runtime: std::sync::OnceLock<tokio::runtime::Runtime>,
     /// The native dialogs' answers for [`DesktopArtifactFiles`].
     chosen_files: ChosenFiles,
 }
@@ -166,9 +166,20 @@ pub struct DesktopArtifacts {
 /// The import token's owner: the desktop window (`event.sender` in TS).
 const DESKTOP_OWNER: &str = "desktop";
 
+impl Drop for DesktopArtifacts {
+    /// A turn's tools share this service, so a turn on an async worker can be the last to let go of
+    /// it. Dropping a runtime there panics, and that turn would never end.
+    fn drop(&mut self) {
+        if tokio::runtime::Handle::try_current().is_ok()
+            && let Some(runtime) = self.runtime.take()
+        {
+            runtime.shutdown_background();
+        }
+    }
+}
+
 impl DesktopArtifacts {
     /// Initializes the real artifact store, runner, and handlers rooted at `user_data`.
-    #[allow(clippy::expect_used, reason = "dedicated single-thread tokio runtime for artifact I/O")]
     pub fn new(
         user_data: PathBuf,
         stores: Arc<PortableConfigStores>,
@@ -178,8 +189,6 @@ impl DesktopArtifacts {
         ui: UiSender,
         remote_changes: &RemoteChanges,
     ) -> Self {
-        let rt =
-            Arc::new(tokio::runtime::Builder::new_current_thread().enable_all().build().expect("artifacts runtime"));
         let store = WorkspaceArtifactStore::new(store_options(&user_data, &stores));
         let chosen_files: ChosenFiles = Arc::default();
         live_artifact_stores().insert(user_data, store.clone());
@@ -264,14 +273,21 @@ impl DesktopArtifacts {
             turns: ArtifactTurns::default(),
             pending_events,
             remote_changes: remote_changes.clone(),
-            rt,
+            runtime: std::sync::OnceLock::new(),
             chosen_files,
         }
     }
 
+    #[allow(clippy::expect_used, reason = "dedicated single-thread tokio runtime for artifact I/O")]
+    fn rt(&self) -> &tokio::runtime::Runtime {
+        self.runtime.get_or_init(|| {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("artifacts runtime")
+        })
+    }
+
     /// `export`'s checks before its save dialog: the page's title and suggested file name.
     pub fn export_page_target_sync(&self, workspace_id: &str, artifact_id: &str) -> Result<(String, String), String> {
-        self.rt.block_on(self.handlers.export_page_target(workspace_id, artifact_id))
+        self.rt().block_on(self.handlers.export_page_target(workspace_id, artifact_id))
     }
 
     /// `workspaces:artifacts:export` with the path the window's save dialog answered.
@@ -282,14 +298,14 @@ impl DesktopArtifacts {
         path: &std::path::Path,
     ) -> Result<aiden_artifacts::handlers::ExportPageStatus, String> {
         self.choose(path);
-        let result = self.rt.block_on(self.handlers.export_page(DESKTOP_OWNER, workspace_id, artifact_id));
+        let result = self.rt().block_on(self.handlers.export_page(DESKTOP_OWNER, workspace_id, artifact_id));
         self.chosen_files.lock().unwrap_or_else(PoisonError::into_inner).remove(DESKTOP_OWNER);
         result
     }
 
     /// `importPreview`'s checks before its file dialog.
     pub fn import_preflight_sync(&self, workspace_id: &str) -> Result<(), String> {
-        self.rt.block_on(self.handlers.import_preflight(workspace_id))
+        self.rt().block_on(self.handlers.import_preflight(workspace_id))
     }
 
     /// `workspaces:artifacts:importPreview` with the file the window's open dialog answered.
@@ -299,7 +315,7 @@ impl DesktopArtifacts {
         path: &std::path::Path,
     ) -> Result<WorkspaceArtifactImportPreview, String> {
         self.choose(path);
-        let result = self.rt.block_on(self.handlers.import_preview(DESKTOP_OWNER, workspace_id));
+        let result = self.rt().block_on(self.handlers.import_preview(DESKTOP_OWNER, workspace_id));
         self.chosen_files.lock().unwrap_or_else(PoisonError::into_inner).remove(DESKTOP_OWNER);
         result
     }
@@ -310,7 +326,7 @@ impl DesktopArtifacts {
         workspace_id: &str,
         token: &str,
     ) -> Result<aiden_artifacts::types::WorkspaceArtifactV1, String> {
-        self.rt.block_on(self.handlers.import_confirm(DESKTOP_OWNER, workspace_id, token))
+        self.rt().block_on(self.handlers.import_confirm(DESKTOP_OWNER, workspace_id, token))
     }
 
     /// `workspaces:artifacts:importDiscard`.
@@ -409,23 +425,23 @@ impl DesktopArtifacts {
     }
 
     pub fn list_sync(&self, workspace_id: &str) -> Result<Vec<WorkspaceArtifactView>, String> {
-        self.rt.block_on(self.handlers.list(workspace_id))
+        self.rt().block_on(self.handlers.list(workspace_id))
     }
 
     pub fn refresh_sync(&self, workspace_id: &str, artifact_id: &str) -> Result<(), String> {
-        self.rt.block_on(self.handlers.refresh(workspace_id, artifact_id, "desktop")).map(|_| ())
+        self.rt().block_on(self.handlers.refresh(workspace_id, artifact_id, "desktop")).map(|_| ())
     }
 
     pub fn approve_sync(&self, workspace_id: &str, artifact_id: &str, digest: &str) -> Result<(), String> {
-        self.rt.block_on(self.handlers.approve(workspace_id, artifact_id, digest)).map(|_| ())
+        self.rt().block_on(self.handlers.approve(workspace_id, artifact_id, digest)).map(|_| ())
     }
 
     pub fn rename_sync(&self, workspace_id: &str, artifact_id: &str, title: &str) -> Result<(), String> {
-        self.rt.block_on(self.handlers.rename(workspace_id, artifact_id, title)).map(|_| ())
+        self.rt().block_on(self.handlers.rename(workspace_id, artifact_id, title)).map(|_| ())
     }
 
     pub fn delete_sync(&self, workspace_id: &str, artifact_id: &str) -> Result<(), String> {
-        self.rt.block_on(self.handlers.delete(workspace_id, artifact_id)).map(|_| ())
+        self.rt().block_on(self.handlers.delete(workspace_id, artifact_id)).map(|_| ())
     }
 
     pub fn history_sync(
@@ -433,11 +449,11 @@ impl DesktopArtifacts {
         workspace_id: &str,
         artifact_id: &str,
     ) -> Result<Vec<WorkspaceArtifactRevisionSummary>, String> {
-        self.rt.block_on(self.handlers.history(workspace_id, artifact_id))
+        self.rt().block_on(self.handlers.history(workspace_id, artifact_id))
     }
 
     pub fn restore_sync(&self, workspace_id: &str, artifact_id: &str, revision: u64) -> Result<(), String> {
-        self.rt.block_on(self.handlers.restore(workspace_id, artifact_id, revision)).map(|_| ())
+        self.rt().block_on(self.handlers.restore(workspace_id, artifact_id, revision)).map(|_| ())
     }
 
     pub fn run_action_sync(
@@ -448,7 +464,7 @@ impl DesktopArtifacts {
         args: &[serde_json::Value],
         digest: &str,
     ) -> Result<Option<String>, String> {
-        self.rt
+        self.rt()
             .block_on(self.handlers.run("desktop", workspace_id, artifact_id, action_name, args, digest))
             .map(|r| (!r.output.is_empty()).then_some(r.output))
     }
@@ -462,7 +478,7 @@ impl DesktopArtifacts {
     ) {
         let map: serde_json::Map<String, serde_json::Value> =
             state.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        drop(self.rt.block_on(self.handlers.save_state(
+        drop(self.rt().block_on(self.handlers.save_state(
             workspace_id,
             artifact_id,
             revision,
@@ -471,7 +487,7 @@ impl DesktopArtifacts {
     }
 
     pub fn keep_visual_sync(&self, chat_id: &str, message_id: &str, visual_id: &str) -> Result<(), String> {
-        self.rt.block_on(self.handlers.keep_visual(chat_id, message_id, visual_id)).map(|_| ())
+        self.rt().block_on(self.handlers.keep_visual(chat_id, message_id, visual_id)).map(|_| ())
     }
 }
 

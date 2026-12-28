@@ -17,6 +17,12 @@ pub trait BotCapabilityIncarnationStore: Send + Sync {
         resources: &[BotCapabilityIncarnationInput],
         partition: Option<&str>,
     ) -> CapResult<Vec<BotCapabilityIncarnation>>;
+
+    /// Let a provider that was signed `other` keep its credential incarnation as `signature`.
+    fn adopt_provider_signature(&self, provider_id: &str, other: &str, signature: &str) -> CapResult<()> {
+        let _ = (provider_id, other, signature);
+        Ok(())
+    }
 }
 
 /// The production implementation over the protected Bot capability store.
@@ -30,6 +36,10 @@ impl BotCapabilityIncarnationStore for StoreIncarnationAdapter {
         partition: Option<&str>,
     ) -> CapResult<Vec<BotCapabilityIncarnation>> {
         self.0.reconcile_namespace(namespace, resources, partition)
+    }
+
+    fn adopt_provider_signature(&self, provider_id: &str, other: &str, signature: &str) -> CapResult<()> {
+        self.0.adopt_provider_signature(provider_id, other, signature)
     }
 }
 
@@ -53,6 +63,10 @@ impl BotCapabilityIncarnationStore for ForwardingIncarnationStore {
         partition: Option<&str>,
     ) -> CapResult<Vec<BotCapabilityIncarnation>> {
         self.backend.reconcile_namespace(namespace, resources, partition)
+    }
+
+    fn adopt_provider_signature(&self, provider_id: &str, other: &str, signature: &str) -> CapResult<()> {
+        self.backend.adopt_provider_signature(provider_id, other, signature)
     }
 }
 

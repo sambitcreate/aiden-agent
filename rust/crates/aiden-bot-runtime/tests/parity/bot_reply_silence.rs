@@ -7,7 +7,7 @@ use aiden_bot_runtime::bot_reply_silence::{
     with_bot_reply_silence_limit,
 };
 use aiden_core::{AwakeTimeSource, AwakeTimeoutOptions, AwakeTimerScheduler, Clock, FakeClock};
-use aiden_pi_ai::event::{AbortHandle, AssistantMessageEvent};
+use aiden_pi_ai::event::{AbortHandle, AssistantMessageEvent, MAX_CONTENT_BLOCKS};
 use aiden_pi_ai::types::{AssistantMessage, Content, StopReason, TextContent, ToolCall, Usage};
 use tokio::task::JoinHandle;
 
@@ -195,6 +195,18 @@ async fn a_reply_that_goes_quiet_after_its_words_ends_as_finished_keeps_its_text
     h.source.push(AssistantMessageEvent::TextDelta { content_index: 0, delta: " more".to_owned() });
     tokio::task::yield_now().await;
     assert_eq!(h.seen.lock().unwrap().len(), 3);
+}
+
+/// Rust-only: an event may name any block; the kept reply must not grow to it.
+#[tokio::test]
+async fn a_block_past_the_limit_does_not_grow_the_kept_reply() {
+    let h = Harness::setup();
+    h.send(AssistantMessageEvent::Start).await;
+    h.say("Here's where things stand.").await;
+    h.send(AssistantMessageEvent::TextDelta { content_index: MAX_CONTENT_BLOCKS, delta: "far".to_owned() }).await;
+    h.fire().await;
+    let result = h.reading.await.unwrap().unwrap();
+    assert_eq!(result.content, [Content::text("Here's where things stand.")]);
 }
 
 /// ts: a reply that finishes on its own passes through untouched and leaves no timer

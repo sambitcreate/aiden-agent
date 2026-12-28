@@ -5724,7 +5724,8 @@ pub(super) mod tests {
             from: "https://chatgpt.com".to_owned(),
             to: server.url().trim_end_matches('/').to_owned(),
         };
-        let pi = PiRuntime::new(Arc::clone(&app.env.clock), ctx.providers.clone(), Arc::new(|_| None), Some(redirect));
+        let pi =
+            PiRuntime::new(Arc::clone(&app.env.clock), ctx.providers.clone(), Arc::new(|_| Ok(None)), Some(redirect));
         *locked(&ctx.pi_runtime) = Some(pi);
 
         let chat_id = canonical_chat_id(&runtime.app_service, &bot.id).unwrap();
@@ -5770,7 +5771,7 @@ pub(super) mod tests {
         let rejected_pi = PiRuntime::new(
             Arc::clone(&app.env.clock),
             ctx.providers.clone(),
-            Arc::new(|_| None),
+            Arc::new(|_| Ok(None)),
             Some(rejected_redirect),
         );
         *locked(&ctx.pi_runtime) = Some(rejected_pi);
@@ -5807,7 +5808,7 @@ pub(super) mod tests {
         *locked(&ctx.pi_runtime) = Some(PiRuntime::new(
             Arc::clone(&app.env.clock),
             ctx.providers.clone(),
-            Arc::new(|_| None),
+            Arc::new(|_| Ok(None)),
             Some(forbidden_redirect),
         ));
         let forbidden_raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner, None)
@@ -5852,7 +5853,7 @@ pub(super) mod tests {
         *locked(&ctx.pi_runtime) = Some(PiRuntime::new(
             Arc::clone(&app.env.clock),
             ctx.providers.clone(),
-            Arc::new(|_| None),
+            Arc::new(|_| Ok(None)),
             Some(sse_fail_redirect),
         ));
         let sse_fail_raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner, None)
@@ -5902,7 +5903,7 @@ pub(super) mod tests {
         *locked(&ctx.pi_runtime) = Some(PiRuntime::new(
             Arc::clone(&app.env.clock),
             ctx.providers.clone(),
-            Arc::new(|_| None),
+            Arc::new(|_| Ok(None)),
             Some(hang_redirect),
         ));
         let helper_task = tokio::spawn({

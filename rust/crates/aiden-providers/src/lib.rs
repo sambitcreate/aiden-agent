@@ -29,6 +29,7 @@ pub mod local_classifier;
 pub mod local_runtime_status;
 pub mod model_info;
 pub mod models_dev;
+pub mod oauth;
 pub mod onboarding;
 pub mod pi_auth;
 pub mod pi_catalog_refresh;
@@ -46,6 +47,7 @@ pub mod registry;
 pub mod remote_models;
 pub mod retired_model_scoring;
 pub mod runtime;
+pub mod sign_ins;
 pub mod thinking_selection;
 pub mod window_owner;
 

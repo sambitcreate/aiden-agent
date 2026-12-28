@@ -42,7 +42,20 @@ pub struct ProviderAuth {
     pub source: &'static str,
 }
 
+/// `withCauseDetail`: the message names its cause, unless it already does.
+pub(crate) fn with_cause_detail(message: String, cause: &PiError) -> String {
+    let detail = match cause.message.trim() {
+        "" => cause.name.trim(),
+        text => text,
+    };
+    if detail.is_empty() || message.contains(detail) { message } else { format!("{message}: {detail}") }
+}
+
 fn models_error(message: String, cause: Option<PiError>) -> PiError {
+    let message = match &cause {
+        Some(cause) => with_cause_detail(message, cause),
+        None => message,
+    };
     PiError { name: MODELS_ERROR.to_owned(), message, cause: cause.map(Box::new) }
 }
 
