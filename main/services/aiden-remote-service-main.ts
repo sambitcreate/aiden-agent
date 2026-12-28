@@ -1,4 +1,5 @@
 import { analyticsWorkspaceKind } from "./analytics/analytics-ids.js";
+import { mapWithConcurrency } from "../shared/concurrency.js";
 import { filterRemoteVisibleWorkspaces } from "./visible-chat-projection.js";
 import {
   createAidenRemoteBotAllowList,
@@ -275,24 +276,6 @@ const OPERATIONS_FILE = "aiden-remote-operations-v1.json";
 const STREAMS_FILE = "aiden-remote-streams-v1.json";
 const MAX_STATE_BYTES = AIDEN_REMOTE_STATE_MAX_BYTES;
 const execFileAsync = promisify(execFile);
-
-async function mapWithConcurrency<Input, Output>(
-  values: readonly Input[],
-  limit: number,
-  project: (value: Input) => Promise<Output>,
-): Promise<Output[]> {
-  const output = new Array<Output>(values.length);
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(limit, values.length) }, async () => {
-      while (next < values.length) {
-        const index = next++;
-        output[index] = await project(values[index]!);
-      }
-    }),
-  );
-  return output;
-}
 
 async function computerDisplayName(): Promise<string> {
   if (process.platform !== "darwin") return os.hostname();
