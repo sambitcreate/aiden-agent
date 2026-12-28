@@ -1567,3 +1567,41 @@ test("an idle agent between turns cannot read the chat's files", async () => {
   assert.equal(readAgentLog(h.env).find((entry) => entry.method === "lateRead")?.ok, false);
   await h.runtime.close();
 });
+
+test("disconnecting a bridged tool call clears pendingTools, cancels the orphaned turn, and allows idle eviction", async (t) => {
+  const h = harness(undefined, undefined, {
+    toolTimeoutMs: 60_000,
+    idleTimeoutMs: 150,
+    maxLiveSessions: 1,
+  });
+  t.after(() => h.runtime.close());
+  h.hosts.register(new RecordingHost("chat-1", h.dir));
+  const first = await turn(h, [userMessage("bridge-disconnect:aiden_lookup")], {
+    tools: lookupTools,
+  });
+  assert.equal(first.stopReason, "toolUse");
+  await waitForAgentLog(h.env, (entry) => entry.method === "bridgeDisconnected");
+  await waitForAgentLog(h.env, (entry) => entry.method === "cancel");
+
+  const idleDeadline = Date.now() + 2_000;
+  while (Date.now() < idleDeadline && h.runtime.liveCount > 0) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(h.runtime.liveCount, 0, "idle eviction runs once the orphaned turn settles");
+});
+
+test("a chat's next generation proceeds cleanly after a bridged tool call disconnects", async (t) => {
+  const h = harness(undefined, undefined, { toolTimeoutMs: 60_000 });
+  t.after(() => h.runtime.close());
+  h.hosts.register(new RecordingHost("chat-1", h.dir));
+  const messages: Message[] = [userMessage("bridge-disconnect:aiden_lookup")];
+  const first = await turn(h, messages, { tools: lookupTools });
+  assert.equal(first.stopReason, "toolUse");
+  await waitForAgentLog(h.env, (entry) => entry.method === "bridgeDisconnected");
+  await waitForAgentLog(h.env, (entry) => entry.method === "cancel");
+
+  messages.push(first, toolResultFor(first, "late result"), userMessage("echo:recovered"));
+  const second = await turn(h, messages, { tools: lookupTools });
+  assert.equal(second.stopReason, "stop", second.errorMessage);
+  assert.equal(text(second), "recovered");
+});

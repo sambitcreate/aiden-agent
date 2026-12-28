@@ -13,6 +13,8 @@ export const MAX_MODELS_DEV_MODELS = 100_000;
 export const MAX_MODELS_DEV_ID_LENGTH = 512;
 export const MAX_MODELS_DEV_NUMERIC_VALUE = 1_000_000_000;
 
+const MODELS_DEV_COST_FIELDS = ["input", "output", "cache_read", "cache_write"];
+
 function assertOptionalString(value, field) {
   if (value !== undefined && typeof value !== "string") {
     throw new Error(`models.dev model ${field} must be a string when present.`);
@@ -80,7 +82,33 @@ function validateModel(modelValue, providerId, modelId) {
     throw new Error(`models.dev model ${providerId}/${modelId}.limit must be an object.`);
   }
   assertOptionalLimit(limit?.context, `${providerId}/${modelId}.limit.context`);
+  assertOptionalLimit(limit?.input, `${providerId}/${modelId}.limit.input`);
   assertOptionalLimit(limit?.output, `${providerId}/${modelId}.limit.output`);
+
+  const cost = record(model.cost);
+  if (cost && cost.tiers !== undefined) {
+    if (!Array.isArray(cost.tiers)) {
+      throw new Error(`models.dev model ${providerId}/${modelId}.cost.tiers must be an array.`);
+    }
+    for (let index = 0; index < cost.tiers.length; index += 1) {
+      const entry = record(cost.tiers[index]);
+      const prefix = `${providerId}/${modelId}.cost.tiers[${index}]`;
+      if (!entry) {
+        throw new Error(`models.dev model ${prefix} must be an object.`);
+      }
+      const tier = record(entry.tier);
+      if (!tier || typeof tier.type !== "string" || tier.type.length === 0) {
+        throw new Error(`models.dev model ${prefix}.tier must have a non-empty type.`);
+      }
+      if (typeof tier.size !== "number") {
+        throw new Error(`models.dev model ${prefix}.tier.size must be a non-negative number.`);
+      }
+      assertOptionalLimit(tier.size, `${prefix}.tier.size`);
+      for (const field of MODELS_DEV_COST_FIELDS) {
+        assertOptionalLimit(entry[field], `${prefix}.${field}`);
+      }
+    }
+  }
 }
 
 export function validateModelsDevSnapshot(value) {
