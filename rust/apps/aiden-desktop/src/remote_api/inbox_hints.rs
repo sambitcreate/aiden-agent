@@ -16,6 +16,7 @@ use aiden_remote_proto::seamless_sync::InboxHintDomain;
 
 use super::{DesktopRemoteRuntime, lock};
 use crate::app::{AppEvent, UiEvent};
+use crate::bots::inventory_changes::BotInventoryChanges;
 use crate::providers::codex::CodexUiEvent;
 use crate::providers::{Event as ProviderEvent, ProviderReply};
 use crate::schedule_runtime::ScheduleUiEvent;
@@ -39,19 +40,23 @@ type Listener = Box<dyn Fn(RemoteChange) + Send + Sync>;
 
 /// Where the app's stores report changes; silent until the Remote runtime follows it.
 #[derive(Clone, Default)]
-pub struct RemoteChanges(Arc<OnceLock<Listener>>);
+pub struct RemoteChanges {
+    listener: Arc<OnceLock<Listener>>,
+    /// Where the same stores report what running Bot replies were checked against.
+    pub bot_inventory: BotInventoryChanges,
+}
 
 impl RemoteChanges {
     /// Reports `change`.
     pub fn note(&self, change: RemoteChange) {
-        if let Some(listener) = self.0.get() {
+        if let Some(listener) = self.listener.get() {
             listener(change);
         }
     }
 
     /// Hears every later change; the first follower wins.
     fn follow(&self, listener: impl Fn(RemoteChange) + Send + Sync + 'static) {
-        self.0.set(Box::new(listener)).ok();
+        self.listener.set(Box::new(listener)).ok();
     }
 
     /// A chat store's `onChange`, whatever snapshot it passes.
@@ -73,12 +78,12 @@ impl RemoteChanges {
             })
         };
         let providers = report("providers", RemoteChange::Models);
-        StoreHooks {
+        self.bot_inventory.store_hooks(StoreHooks {
             before_portable_external_cache_commit: Some(providers.clone()),
             after_portable_write_publish: Some(providers),
             after_local_write_publish: Some(report("workspaces", RemoteChange::Workspaces)),
             ..hooks
-        }
+        })
     }
 
     /// Reports the change an event of the window's queue announces.

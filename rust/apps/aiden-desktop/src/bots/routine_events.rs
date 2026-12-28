@@ -79,8 +79,7 @@ use aiden_bot_routine_events::webhook::{
 };
 use aiden_bot_runtime::bot_routine_sessions::{routine_state_of, stopped_with_run};
 use aiden_bot_runtime::bot_session_service::{
-    BotReplyOutcome, BotSendInput, BotSendResult, BotSessionFailure, BotSessionService,
-    BotSessionState as RuntimeSessionState,
+    BotReplyOutcome, BotSendInput, BotSessionFailure, BotSessionState as RuntimeSessionState,
 };
 use aiden_bot_runtime::error::BotSignal;
 use aiden_bots::bot_store::BotStore;
@@ -133,10 +132,16 @@ use aiden_schedule::triggers_runtime::ScheduledTaskTriggers;
 use async_trait::async_trait;
 
 use crate::app::{App, UiSender};
+use crate::bots::connector_sources::{
+    RetainConnector, SourceSelectionIds, issue_kind, retain_connector, source_selection_ids,
+};
 use crate::bots::connector_transport::{DesktopCredentialDeps, build_mcp_transport};
 use crate::bots::execution_port::DESKTOP_AUDIENCE_ID;
 use crate::bots::runtime::DesktopBotRuntime;
 use crate::quit::LateSlot;
+
+mod session_port;
+pub use session_port::{DesktopBotSessionPort, DesktopRoutineSessionPort};
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -552,85 +557,6 @@ pub fn composio_watch_check(
 // Bot session port used by routine execution
 // ---------------------------------------------------------------------------
 
-/// Async session boundary the Bot routine executor talks to. Production wraps the real
-/// [`BotSessionService`]; tests can substitute a scripted session without a model runtime.
-#[async_trait]
-pub trait DesktopRoutineSessionPort: Send + Sync {
-    /// Waits for what a claim for `bot_id` reads. `stop` ends the wait.
-    async fn prepare_claim(
-        &self,
-        _bot_id: &str,
-        _connector_server_id: Option<String>,
-        _stop: BotSignal,
-    ) -> Result<(), BotSessionFailure> {
-        Ok(())
-    }
-    async fn routine_state(&self, bot_id: &str) -> Result<RuntimeSessionState, String>;
-    async fn try_send(&self, bot_id: &str, input: BotSendInput) -> Result<BotSendResult, BotSessionFailure>;
-    async fn reply_outcome(
-        &self,
-        bot_id: &str,
-        submission_id: &str,
-        signal: BotSignal,
-    ) -> Result<BotReplyOutcome, String>;
-    async fn mark_silent(&self, bot_id: &str, submission_id: &str) -> Result<(), String>;
-    async fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String>;
-    async fn can_retry_routine_request(&self, bot_id: &str, request_id: &str) -> bool;
-    async fn consume_routine_no_update(&self, _bot_id: &str, _request_id: &str) -> Result<bool, String> {
-        Ok(false)
-    }
-}
-
-/// Real desktop session adapter over [`BotSessionService`].
-pub struct DesktopBotSessionPort {
-    pub sessions: BotSessionService,
-}
-
-#[async_trait]
-impl DesktopRoutineSessionPort for DesktopBotSessionPort {
-    async fn prepare_claim(
-        &self,
-        bot_id: &str,
-        connector_server_id: Option<String>,
-        stop: BotSignal,
-    ) -> Result<(), BotSessionFailure> {
-        self.sessions.prepare_claim(bot_id, connector_server_id, stop).await
-    }
-
-    async fn routine_state(&self, bot_id: &str) -> Result<RuntimeSessionState, String> {
-        self.sessions.routine_state(bot_id).await
-    }
-
-    async fn try_send(&self, bot_id: &str, input: BotSendInput) -> Result<BotSendResult, BotSessionFailure> {
-        self.sessions.try_send(bot_id, input).await
-    }
-
-    async fn reply_outcome(
-        &self,
-        bot_id: &str,
-        submission_id: &str,
-        signal: BotSignal,
-    ) -> Result<BotReplyOutcome, String> {
-        self.sessions.reply_outcome(bot_id, submission_id, signal).await
-    }
-
-    async fn mark_silent(&self, bot_id: &str, submission_id: &str) -> Result<(), String> {
-        self.sessions.mark_silent(bot_id, submission_id).await
-    }
-
-    async fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String> {
-        self.sessions.submission_for_request(bot_id, request_id).await
-    }
-
-    async fn can_retry_routine_request(&self, bot_id: &str, request_id: &str) -> bool {
-        self.sessions.can_retry_routine_request(bot_id, request_id).await
-    }
-
-    async fn consume_routine_no_update(&self, bot_id: &str, request_id: &str) -> Result<bool, String> {
-        self.sessions.consume_routine_no_update(bot_id, request_id).await
-    }
-}
-
 fn routine_session_state_kind(state: &RuntimeSessionState) -> &'static str {
     match state {
         RuntimeSessionState::Idle => "idle",
@@ -868,6 +794,10 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
         run_on_handle(&self.handle, async move { stalls.consume(&bot_id, &submission_id).await })
     }
 
+    fn spending_stop(&self, _bot_id: &str, request_id: &str) -> Option<String> {
+        self.bots.as_ref()?.spending_stops.reason(request_id)
+    }
+
     fn check_claims(&self, bot_id: &str) -> Option<RoutineClaimCheck> {
         let bots = Arc::clone(self.bots.as_ref()?);
         let bot_id = bot_id.to_owned();
@@ -976,6 +906,7 @@ struct DesktopConnectorEnvironment {
     capability_store: Arc<BotCapabilityStore>,
     canonical_chat: CanonicalChatFn,
     schedules_enabled: Arc<dyn Fn() -> BoxFuture<'static, Result<bool, String>> + Send + Sync>,
+    source_selection_ids: Option<SourceSelectionIds>,
     is_paused: Arc<dyn Fn(String) -> BoxFuture<'static, Result<bool, String>> + Send + Sync>,
 }
 
@@ -1050,7 +981,7 @@ impl DesktopConnectorEnvironment {
                 audience_id: DESKTOP_AUDIENCE_ID.to_owned(),
                 canonical_chat: Arc::clone(&env.canonical_chat),
                 schedules_enabled: Arc::clone(&env.schedules_enabled),
-                source_selection_ids: None,
+                source_selection_ids: env.source_selection_ids.clone(),
             };
             create_connector_source_admission(&bot_id, &server_id, &ports)
                 .await
@@ -1445,6 +1376,10 @@ pub struct DesktopRoutineEventsDeps {
     pub mail_available: bool,
     pub canonical_chat: CanonicalChatFn,
     pub schedules_enabled: Arc<dyn Fn() -> BoxFuture<'static, Result<bool, String>> + Send + Sync>,
+    /// What a reduced chat's access calls a connector and Schedules.
+    pub source_selection_ids: Option<SourceSelectionIds>,
+    /// Keeps a watched connection open between its checks.
+    pub retain_source: Option<RetainConnector>,
     pub known_bot: Arc<dyn Fn(String) -> BoxFuture<'static, Result<bool, String>> + Send + Sync>,
     pub is_paused: Arc<dyn Fn(String) -> BoxFuture<'static, Result<bool, String>> + Send + Sync>,
     pub with_bot_mutation: Option<WithBotMutationFn>,
@@ -2283,6 +2218,7 @@ impl DesktopBotEventRoutinesHost {
             capability_store: Arc::clone(&capability_store),
             canonical_chat: Arc::clone(&canonical_chat),
             schedules_enabled: Arc::clone(&schedules_enabled),
+            source_selection_ids: deps.source_selection_ids.clone(),
             is_paused: Arc::clone(&is_paused),
         });
         let mail_host = create_imcp_mail_host(DesktopImcpMailPorts { env: Arc::clone(&connector_env) });
@@ -2484,7 +2420,7 @@ impl DesktopBotEventRoutinesHost {
                 let now = Arc::clone(&now_fn);
                 Arc::new(move || now())
             },
-            retain_source: None,
+            retain_source: deps.retain_source.clone(),
             with_bot_mutation: with_bot_mutation.clone(),
         }));
         connector_service_slot.set(Arc::clone(&connector_service));
@@ -2755,7 +2691,7 @@ impl DesktopBotEventRoutinesHost {
                     bot_store.get(bot_id).map(|bot| bot.map(|b| b.name)).map_err(|error| error.to_string())
                 })
             },
-            issue_kind: None,
+            issue_kind: deps.bots.clone().map(issue_kind),
             now: {
                 let now = Arc::clone(&now_fn);
                 Arc::new(move || now())
@@ -2807,6 +2743,17 @@ impl DesktopBotEventRoutinesHost {
 
     /// Build the production host from the running desktop app.
     pub fn from_app(app: &App) -> Result<Arc<Self>, String> {
+        let deps = Self::app_deps(app)?;
+        let enabled = deps.enabled;
+        let host = Self::new(deps)?;
+        if enabled {
+            host.start();
+        }
+        Ok(host)
+    }
+
+    /// What the running app gives its host.
+    pub fn app_deps(app: &App) -> Result<DesktopRoutineEventsDeps, String> {
         let runtime = Arc::clone(&app.services.bots.runtime);
         let handle = app_handle(app).ok_or_else(|| "Aiden is still starting.".to_owned())?;
         let enabled = app.services.bots.capabilities.bots;
@@ -2965,7 +2912,7 @@ impl DesktopBotEventRoutinesHost {
             }) as Arc<dyn Fn(&str) + Send + Sync>
         };
         let clock_for_deps = Arc::clone(&app.env.clock);
-        let deps = DesktopRoutineEventsDeps {
+        Ok(DesktopRoutineEventsDeps {
             profile_dir: app.paths.user_data.clone(),
             clock: clock_for_deps,
             handle,
@@ -2985,6 +2932,10 @@ impl DesktopBotEventRoutinesHost {
             mail_available,
             canonical_chat,
             schedules_enabled,
+            source_selection_ids: Some(source_selection_ids(
+                app.paths.user_data.join(aiden_bot_runtime::bot_app_adapters::BOT_SERVICE_DIRECTORY),
+            )),
+            retain_source: Some(retain_connector(&mcp)),
             known_bot,
             is_paused,
             with_bot_mutation,
@@ -2999,12 +2950,7 @@ impl DesktopBotEventRoutinesHost {
             approvals: Some(approvals),
             environment,
             enabled,
-        };
-        let host = Self::new(deps)?;
-        if enabled {
-            host.start();
-        }
-        Ok(host)
+        })
     }
 
     pub fn profile_dir(&self) -> &Path {
@@ -3186,14 +3132,15 @@ impl DesktopBotEventRoutinesHost {
         let mut last_rearm = self.clock.now_ms();
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         loop {
-            tokio::select! {
-                _ = tick.tick() => {}
-                _ = self.signals.rearm.notified() => {}
-            }
+            // A changed routine is watched, or let go, at once (`rearmBotEventRoutines`).
+            let changed = tokio::select! {
+                _ = tick.tick() => false,
+                _ = self.signals.rearm.notified() => true,
+            };
             if self.stopped.load(Ordering::SeqCst) {
                 break;
             }
-            if self.clock.now_ms() - last_rearm >= 300_000 {
+            if changed || self.clock.now_ms() - last_rearm >= 300_000 {
                 self.rearm().await;
                 last_rearm = self.clock.now_ms();
             }
@@ -3476,6 +3423,8 @@ impl RoutineNotificationsPort for DesktopRoutineNotificationsPort {
 
 #[cfg(test)]
 mod tests {
+    use aiden_bot_runtime::bot_session_service::BotSendResult;
+
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -3663,6 +3612,8 @@ mod tests {
             mail_available: false,
             canonical_chat: Arc::new(|_| Box::pin(async { Ok(Some("chat-test".to_owned())) })),
             schedules_enabled: Arc::new(|| Box::pin(async { Ok(true) })),
+            source_selection_ids: None,
+            retain_source: None,
             known_bot: Arc::new(move |bot_id: String| {
                 let store = Arc::clone(&bot_store);
                 Box::pin(async move { Ok(store.get(&bot_id).ok().flatten().is_some()) })

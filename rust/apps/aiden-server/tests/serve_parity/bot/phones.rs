@@ -41,7 +41,7 @@ impl Phone {
         Self { port: remote.port().await, ca: remote.ca_cert_path(), remote, credential }
     }
 
-    async fn ask(&self, method: &str, path: &str, body: Option<Value>, headers: &[(&str, &str)]) -> (u16, Value) {
+    pub async fn ask(&self, method: &str, path: &str, body: Option<Value>, headers: &[(&str, &str)]) -> (u16, Value) {
         let credential = Some(self.credential.as_str());
         let (status, answer, _) =
             https_remote_request(self.port, &self.ca, path, method, credential, body.as_ref(), headers).await;

@@ -63,7 +63,15 @@ impl CliBots {
         bot_id: &str,
         wanted: Option<&str>,
     ) -> Result<BotAccess, String> {
-        let admitted = self.authority.admit(bot_id)?;
+        self.access_of(self.authority.admit(bot_id)?, wanted).await
+    }
+
+    /// What this admission lets its Bot use, as [`Self::bot_access`] says it.
+    pub(in crate::serve_startup) async fn access_of(
+        &self,
+        admitted: Arc<AdmittedBot>,
+        wanted: Option<&str>,
+    ) -> Result<BotAccess, String> {
         let (connection, skill) =
             (wanted.map(has_mcp_agent_tool_name_shape), wanted.map(|name| name.starts_with("skill_")));
         let mut specs = Vec::new();

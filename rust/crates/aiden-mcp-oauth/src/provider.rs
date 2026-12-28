@@ -31,7 +31,7 @@ use crate::loopback::{
 };
 use crate::metadata::AuthorizationServerMetadata;
 use crate::operation::{McpOAuthGeneration, McpOAuthOperation, McpOAuthOperationGate};
-use crate::renewals::Renewals;
+pub use crate::renewals::RefreshLocks;
 use crate::session::{
     CallbackResult, ClientInformation, McpOAuthAuthorizationFlow, McpOAuthSession, McpOAuthSessionTransaction,
     McpOAuthSignInState, OAuthTokens, ObservedTokens, has_mcp_oauth_session_data, mcp_interactive_authorization_scope,
@@ -140,29 +140,6 @@ impl McpOAuthConnectionPorts for NoConnectionPorts {
 
     fn verify(&self, _server: &McpServer, _tokens: &OAuthTokens) -> ProbeOutcome {
         ProbeOutcome::Authorized
-    }
-}
-
-/// The per-server refresh locks of this process.
-#[derive(Debug, Default)]
-pub struct RefreshLocks {
-    locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    /// The refreshes on their way.
-    pub renewals: Renewals,
-}
-
-impl RefreshLocks {
-    /// The lock for one server.
-    pub fn lock_for(&self, server_id: &str) -> Arc<Mutex<()>> {
-        let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(locks.entry(server_id.to_owned()).or_default())
-    }
-
-    /// Hold one server's refresh lock for `operation`.
-    pub fn with<T>(&self, server_id: &str, operation: impl FnOnce() -> T) -> T {
-        let lock = self.lock_for(server_id);
-        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        operation()
     }
 }
 

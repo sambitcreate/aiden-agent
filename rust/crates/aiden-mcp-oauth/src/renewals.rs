@@ -1,10 +1,11 @@
-//! Refreshes whose request is on its way.
+//! Token refreshes: one at a time for each server, and what is kept of one whose request is on its way.
 //!
 //! An authorization server that rotates refresh tokens takes the old one with the request. From then on
 //! the tokens in the answer are the only sign-in there is, so whoever ends the process waits for them
 //! first. Main does not.
 
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::collections::HashMap;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 /// How long an ending process waits for tokens on their way.
@@ -58,5 +59,28 @@ impl Drop for Renewal<'_> {
     fn drop(&mut self) {
         self.0.state.lock().unwrap_or_else(PoisonError::into_inner).open -= 1;
         self.0.settled.notify_all();
+    }
+}
+
+/// The per-server refresh locks of this process.
+#[derive(Debug, Default)]
+pub struct RefreshLocks {
+    locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// The refreshes on their way.
+    pub renewals: Renewals,
+}
+
+impl RefreshLocks {
+    /// The lock for one server.
+    pub fn lock_for(&self, server_id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(locks.entry(server_id.to_owned()).or_default())
+    }
+
+    /// Hold one server's refresh lock for `operation`.
+    pub fn with<T>(&self, server_id: &str, operation: impl FnOnce() -> T) -> T {
+        let lock = self.lock_for(server_id);
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        operation()
     }
 }

@@ -100,6 +100,7 @@ pub use crate::generation_watchdog::{
 use crate::serve_lifetime::{ServeLease, acquire_lease as acquire_serve_lease};
 
 mod advisor;
+mod bot_turn;
 mod compaction;
 mod config_value;
 mod connectors;
@@ -117,6 +118,7 @@ mod visuals;
 
 pub use advisor::{AdvisorQuestion, run_advisor_consultation};
 use advisor::{TurnAdvisor, advisor_attempts, advisor_declaration};
+pub use bot_turn::{DaemonBotAdmission, DaemonBotTurn, DaemonBotTurnRequest, DaemonCustomTool, DaemonToolExecutor};
 pub use compaction::CompactionReason;
 use compaction::{TurnCompaction, last_prompt_tokens, message_to_agent, prompt_tokens};
 use config_value::resolve_config_value;
@@ -3415,42 +3417,8 @@ fn to_serde_json(val: &Value) -> serde_json::Value {
 }
 
 // ===========================================================================
-// 10. Bot runtime hooks & Owner interface for DaemonChats
+// 10. Owner interface for DaemonChats
 // ===========================================================================
-
-/// Async execution callback for [`DaemonCustomTool`].
-pub type DaemonToolExecutor =
-    Arc<dyn Fn(String, Value, CancellationToken) -> BoxFut<'static, Result<String, String>> + Send + Sync>;
-
-/// A custom tool supplied by a Bot runtime (`fakeBots` in tests).
-#[derive(Clone)]
-pub struct DaemonCustomTool {
-    /// Tool name.
-    pub name: String,
-    /// Tool description.
-    pub description: String,
-    /// JSON schema parameters.
-    pub parameters: Value,
-    /// Whether calls in a batch execute sequentially.
-    pub sequential: bool,
-    /// Async tool execution callback.
-    pub execute: DaemonToolExecutor,
-}
-
-/// Bot generation runtime hook for daemon turns.
-#[derive(Clone)]
-pub struct DaemonBotRuntime {
-    /// Workspace id of the Bot's managed home.
-    pub managed_workspace_id: String,
-    /// What the Bot of the chat with this id is told, appended to the system prompt.
-    pub instructions: Arc<dyn Fn(String) -> BoxFut<'static, Result<String, String>> + Send + Sync>,
-    /// The folder the Bot of the chat with this id works in. Its hooks run there.
-    pub working_directory: Arc<dyn Fn(String) -> BoxFut<'static, Result<PathBuf, String>> + Send + Sync>,
-    /// Custom Bot tools.
-    pub tools: Vec<DaemonCustomTool>,
-    /// Whether the Bot of the chat with this id may still act. Asked before effects and provider calls.
-    pub revalidate_before_effect: Arc<dyn Fn(String) -> BoxFut<'static, Result<(), String>> + Send + Sync>,
-}
 
 /// Event sink callback invoked synchronously whenever [`DaemonTurnOwnerClient::send`] delivers
 /// an event to a live (non-destroyed) owner.
@@ -4120,7 +4088,8 @@ struct ToolCallContext<'a, F> {
     timeline: &'a mut GenerationTimelineProjector,
     workspace: &'a CliWorkspace,
     pinned_workspace: Option<&'a CanonicalDirectoryIdentity>,
-    bot_runtime: Option<&'a DaemonBotRuntime>,
+    bot_runtime: Option<&'a DaemonBotTurn>,
+    bot_tools: &'a [DaemonCustomTool],
     surface_hooks: Option<&'a SurfaceHooks>,
     bot_hooks: Option<&'a BotTurnHooks>,
     coding_tools: &'a [ToolSpec],
@@ -4277,7 +4246,7 @@ pub struct DaemonChats {
     /// Optional constructor-injected warmer delay override for deterministic tests.
     warming_delay_override: Option<Duration>,
     /// Optional Bot runtime.
-    bots: Arc<Mutex<Option<DaemonBotRuntime>>>,
+    bots: Arc<Mutex<Option<DaemonBotAdmission>>>,
     /// Optional HookService for workspace hooks.
     hook_service: Arc<Mutex<Option<Arc<HookService>>>>,
     /// Optional background subagent runtime coupled to busy/stop/delete/start lifecycle.
@@ -4477,9 +4446,9 @@ impl DaemonChats {
         self.activity.on_change(listener)
     }
 
-    /// Installs a Bot runtime.
-    pub fn set_bots(&self, runtime: DaemonBotRuntime) {
-        *lock(&self.bots) = Some(runtime);
+    /// Lets Bots work in their chats.
+    pub fn set_bots(&self, admission: DaemonBotAdmission) {
+        *lock(&self.bots) = Some(admission);
     }
 
     /// Installs a HookService (approved workspace/global hooks).
@@ -5370,14 +5339,17 @@ impl DaemonChats {
             .ok_or_else(|| "The chat is unavailable.".to_owned())?;
         let is_bot_chat = chat.get("botId").and_then(Value::as_str).is_some();
         let bot_runtime = if is_bot_chat {
-            let bots = lock(&self.bots).clone();
-            if bots.is_none() || params.bot_audience_id.is_none() {
-                return Err("This chat requires a Bot capability audience.".to_owned());
-            }
-            bots
+            let bots = lock(&self.bots).clone().filter(|_| params.bot_audience_id.is_some());
+            let admit = bots.ok_or("This chat requires a Bot capability audience.")?;
+            Some(admit(DaemonBotTurnRequest {
+                chat_id: params.chat_id.clone(),
+                provider_id: params.provider_id.clone(),
+                model: params.model.clone(),
+            })?)
         } else {
             None
         };
+        let _stops_with_access = bot_runtime.as_ref().map(|bot| bot_turn::stop_when_access_ends(bot, run));
 
         let workspace = if bot_runtime.is_some() {
             CliWorkspace {
@@ -5416,7 +5388,6 @@ impl DaemonChats {
         let assert_authority = || -> BoxFut<'static, Result<(), String>> {
             let bot_rt = bot_runtime.clone();
             let workspace_authority = workspace_authority.clone().filter(|_| bot_rt.is_none());
-            let chat_id = params.chat_id.clone();
             let run_c = Arc::clone(run);
             let owner_c = owner.clone();
             Box::pin(async move {
@@ -5425,7 +5396,7 @@ impl DaemonChats {
                     return Err("Generation authority was revoked.".to_owned());
                 }
                 if let Some(bot) = bot_rt {
-                    (bot.revalidate_before_effect)(chat_id).await?;
+                    (bot.revalidate_before_effect)().await?;
                 }
                 if let Some(check) = workspace_authority {
                     check()?;
@@ -5464,7 +5435,7 @@ impl DaemonChats {
         }
         if let Some(bot) = &bot_runtime {
             assert_authority().await?;
-            system_sections.push((bot.instructions)(params.chat_id.clone()).await?);
+            system_sections.push(bot.instructions.clone());
         }
 
         // Memory always-on facts (kept as tail after stable head for Anthropic cache breakpoints).
@@ -5547,8 +5518,15 @@ impl DaemonChats {
         let mut extra_agent_tools: Vec<Arc<dyn AgentTool>> = Vec::new();
         let mut memory_writes: Option<MemoryWriteGate> = None;
 
-        if let Some(bot) = &bot_runtime {
-            for t in &bot.tools {
+        let bot_tools = match &bot_runtime {
+            Some(bot) => (bot.tools)().await?,
+            None => Vec::new(),
+        };
+        if bot_runtime.is_some() {
+            let label = |tool: &DaemonCustomTool| Some((tool.name.clone(), tool.label.clone()?));
+            let labels: HashMap<String, String> = bot_tools.iter().filter_map(label).collect();
+            timeline.set_tool_labels(Box::new(move |name| labels.get(name).cloned()));
+            for t in &bot_tools {
                 declared_tools.push(Tool {
                     name: t.name.clone(),
                     description: t.description.clone(),
@@ -5618,8 +5596,7 @@ impl DaemonChats {
         // a card there.
         let bot_hooks = match (&bot_runtime, chat.get("botId").and_then(Value::as_str), self.hook_service()) {
             (Some(bots), Some(bot_id), Some(service)) => {
-                let folder = (bots.working_directory)(params.chat_id.clone()).await?;
-                Some(BotTurnHooks::new(service, bot_id, folder))
+                Some(BotTurnHooks::new(service, bot_id, bots.working_directory.clone()))
             }
             _ => None,
         };
@@ -5984,6 +5961,7 @@ impl DaemonChats {
                         workspace: &workspace,
                         pinned_workspace: pinned_workspace.as_ref(),
                         bot_runtime: bot_runtime.as_ref(),
+                        bot_tools: &bot_tools,
                         surface_hooks: surface_hooks.as_ref(),
                         bot_hooks: bot_hooks.as_ref(),
                         coding_tools: &coding_tools,
@@ -6267,6 +6245,7 @@ impl DaemonChats {
             workspace,
             pinned_workspace,
             bot_runtime,
+            bot_tools,
             surface_hooks,
             bot_hooks,
             coding_tools,
@@ -6289,11 +6268,11 @@ impl DaemonChats {
             return Err("Generation cancelled.".to_owned());
         }
         if let Some(bot) = bot_runtime {
-            (bot.revalidate_before_effect)(params.chat_id.clone()).await?;
+            (bot.revalidate_before_effect)().await?;
             if run.stop_requested() || owner.is_destroyed() {
                 return Err("Generation cancelled.".to_owned());
             }
-            let Some(tool) = bot.tools.iter().find(|t| t.name == tc.name) else {
+            let Some(tool) = bot_tools.iter().find(|t| t.name == tc.name) else {
                 return Ok(ToolCallExecution::err("This tool is outside the Bot capability grant.".to_owned()));
             };
             let args = to_serde_json(args_val);
@@ -6314,7 +6293,7 @@ impl DaemonChats {
                 if let Some(why) = before.blocked {
                     return Ok(ToolCallExecution { stop_turn, ..ToolCallExecution::err(why) });
                 }
-                (bot.revalidate_before_effect)(params.chat_id.clone()).await?;
+                (bot.revalidate_before_effect)().await?;
             }
             let ran = (tool.execute)(tc.id.clone(), args_val.clone(), run.cancel.clone()).await;
             if ran.is_err() && run.stop_requested() {

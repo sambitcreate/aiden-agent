@@ -32,13 +32,14 @@ use std::time::Duration;
 use super::hooks::{approval_mode, prompt_rules};
 use super::learning::{bot_can_schedule, memory_tool_options};
 use super::pending_changes::PendingChanges;
+use super::person_answers::{ask_person, open_rule_handoffs, settle_answers};
 use super::remote_lists::RemoteBotFeed;
+use super::spending_gate::{BotSpendingStops, session_refusal};
 use super::starter::SharedBotStarter;
 use super::startup::BotStartup;
 use super::tools::RuntimeMemoryAccess;
 use aiden_approvals::approval_mode::ApprovalMode;
 use aiden_approvals::rules::ToolApprovalRuleBook;
-use aiden_bot_computers::types::BotComputerStopReason;
 use aiden_bot_handlers::AsyncBotMutationGate;
 use aiden_bot_routine_events::composio_calendar_read_check::{
     ComposioCalendarReadCheckPublicResult, public_composio_calendar_read_check_result,
@@ -69,11 +70,11 @@ use aiden_bot_runtime::bot_extension::{
     bot_memory_agent_tool, install_bot_extension_runtime,
 };
 use aiden_bot_runtime::bot_handoffs::{BotHandoffs, create_bot_handoffs};
-use aiden_bot_runtime::bot_pause_steps::{BotPauseStep, LegacyChatWorkHost};
+use aiden_bot_runtime::bot_pause_steps::LegacyChatWorkHost;
 use aiden_bot_runtime::bot_questions::{BotQuestions, create_bot_questions};
 use aiden_bot_runtime::bot_session_service::{
-    BotDeleteEffect, BotProtectedRoots, BotSessionService, BotSessionServiceHooks, BotSessionServiceOptions,
-    BotSessionState, bot_session_deletion_pending, install_bot_protected_roots, require_bot_protected_roots,
+    BotProtectedRoots, BotSessionService, BotSessionServiceOptions, BotSessionState, bot_session_deletion_pending,
+    install_bot_protected_roots, require_bot_protected_roots,
 };
 use aiden_bot_runtime::bot_tool_assembly::{BotToolAssembly, BotToolAssemblyPorts, create_bot_tool_assembly};
 use aiden_bot_runtime::durable_harness::{
@@ -82,7 +83,7 @@ use aiden_bot_runtime::durable_harness::{
 use aiden_bot_runtime::error::{BotError, BotSignal};
 use aiden_bot_runtime::harness_host::{BotModelSpec, BotModelStream, BotRuntimeModels, create_bot_runtime_models};
 use aiden_bot_runtime::live_projection::{
-    BotLiveSessionState, BotRunStarts, BotTurnIntent, BotTurnIntents, LiveBoxFuture, SessionBotLiveProjection,
+    BotLiveSessionState, BotRunStarts, BotTurnIntents, LiveBoxFuture, SessionBotLiveProjection,
     SessionLiveProjectionDeps, create_bot_run_starts, create_bot_turn_intents, create_session_live_projection,
     wire_bot_live_turn_intents,
 };
@@ -98,7 +99,6 @@ use aiden_bots::avatar_store::{
     inspect_canonical_bot_avatar_png,
 };
 use aiden_bots::bot_store::{BotStore, BotStoreOptions};
-use aiden_bots::browser::forget_bot_browser_workspace;
 use aiden_bots::capability::store::{BotCapabilityStore, BotCapabilityStoreOptions, create_bot_capability_store};
 use aiden_bots::connection_dismissals::{BotConnectionDismissalStore, BotConnectionDismissalStoreOptions};
 use aiden_bots::delivery::BotDeliveryLog;
@@ -158,6 +158,10 @@ pub use super::execution_port::DESKTOP_AUDIENCE_ID;
 use super::execution_port::{
     BotProviderRequest, CapabilityRoutineModels, DesktopBotAdmission, DesktopBotExecutionDeps, DesktopBotExecutionPort,
     canonical_chat_id, stream_bot_request, supported_levels,
+};
+use super::inventory_changes::BotInventoryChanges;
+use super::lifecycle_effects::{
+    BotDeleteDeps, PeersSlot, SessionHookDeps, bot_delete_effects, bot_pause_steps, session_hooks,
 };
 use super::linked_work::DesktopLinkedWorkExecution;
 use super::tools::{
@@ -229,6 +233,7 @@ impl BotModelStream for DesktopBotModelStream {
             require_bot_protected_roots()?;
             let pi = pi_runtime.ok_or_else(|| "Model runtime is not ready yet.".to_owned())?;
             let request = BotProviderRequest {
+                bot_id: request.conversation_id,
                 provider_id,
                 model_id,
                 thinking_level: None,
@@ -439,125 +444,6 @@ fn bot_registry_builder(
     })
 }
 
-/// What a deleted Bot leaves behind, in the order `deleteEffects` erases it.
-/// The one peers service, held by the handlers that use it.
-type PeersSlot = Arc<Mutex<Weak<super::peers::DesktopBotPeersService>>>;
-
-struct BotDeleteDeps {
-    peers: PeersSlot,
-    open_work: Arc<BotOpenWorkService>,
-    deliveries: BotDeliveryLog,
-    memory: Arc<dyn BotMemoryRuntime>,
-    event_routines: BotEventRoutineStore,
-    models: BotRuntimeModels,
-    pi_runtime: Arc<Mutex<Option<PiRuntime>>>,
-    schedule_store: Arc<BotScheduleStore>,
-    plans: Arc<BotPlans>,
-    issues: Arc<BotIssueStore>,
-    allow_list: Arc<BotAllowList>,
-    rule_store: Arc<BotRuleStore>,
-    bot_computers: Arc<DesktopBotComputers>,
-    connection_dismissals: Arc<BotConnectionDismissalStore>,
-    routine_models: Arc<BotRoutineModelService>,
-    pending_changes: Arc<PendingChanges>,
-    app_service: BotApplicationService,
-    /// Filled before any delete can run.
-    services: ServicesSlot,
-}
-
-fn bot_delete_effects(deps: BotDeleteDeps) -> Vec<BotDeleteEffect> {
-    let deps = Arc::new(deps);
-    vec![Arc::new(move |bot_id: String| {
-        let deps = Arc::clone(&deps);
-        Box::pin(async move {
-            // What other Bots and its own tasks hold about it goes before anything it owns.
-            let (early, bot) = (Arc::clone(&deps), bot_id.clone());
-            tokio::task::spawn_blocking(move || {
-                if let Some(peers) = locked(&early.peers).upgrade() {
-                    peers.service().forget_bot(&bot)?;
-                }
-                early.open_work.forget_bot(&bot)?;
-                early.deliveries.forget_bot(&bot).map_err(|e| e.to_string())
-            })
-            .await
-            .map_err(|e| e.to_string())??;
-            forget_bot_browser_workspace(&bot_id);
-            deps.memory.forget_bot(&bot_id);
-            for routine in deps.event_routines.list(&bot_id).await? {
-                deps.event_routines.remove(&bot_id, &routine.id).await?;
-            }
-            deps.models.forget(&bot_id);
-            let spending = locked(&deps.pi_runtime)
-                .as_ref()
-                .and_then(|pi| pi.usage_limit_bridge().map(|b| b.limits.spending.clone()));
-            if let Some(spending) = spending {
-                spending.forget_bot(&bot_id).map_err(|e| e.message)?;
-            }
-            for task in deps.schedule_store.list() {
-                if task.bot_id.as_deref() == Some(bot_id.as_str()) {
-                    deps.schedule_store.remove(&task.id, None)?;
-                }
-            }
-            deps.plans.forget_bot(&bot_id).wait().map_err(|e| e.to_string())?;
-            deps.issues.forget_bot(&bot_id)?;
-            deps.allow_list.forget_bot(&bot_id).await.map_err(|e| e.to_string())?;
-            deps.rule_store.forget_bot(&bot_id).map_err(|e| e.to_string())?;
-            deps.bot_computers.forget_bot(&bot_id).await?;
-            deps.connection_dismissals.forget_bot(&bot_id).map_err(|e| e.to_string())?;
-            deps.routine_models.forget_bot(&bot_id)?;
-            // The workspaces it could start chats in, and the chats it started, which stop and stay.
-            if let Some((_, services)) = deps.services.get() {
-                services.chat_place_store.forget(&bot_id)?;
-                if let Some(chats) = services.child_chats() {
-                    chats.stop_deleted_bot_chats(&bot_id).await?;
-                }
-            }
-            // Photo, managed home, access, chat rows, then the Bot record last.
-            deps.app_service.delete_bot(&bot_id).map_err(|e| e.to_string())?;
-            // Only a finished delete may drop changes whose outcome was never confirmed.
-            if let Err(error) = deps.pending_changes.forget_bot(&bot_id) {
-                eprintln!("aiden-desktop: Bot {bot_id} was deleted but its saved changes stay: {error}");
-            }
-            Ok(())
-        })
-    })]
-}
-
-/// What a pause stops once the Bot's own run has closed (`afterBotPaused`).
-fn bot_pause_steps(
-    app_service: BotApplicationService,
-    chat_work: Arc<LegacyChatWorkHost>,
-    computers: Arc<DesktopBotComputers>,
-) -> Vec<BotPauseStep> {
-    let stop_chats = BotPauseStep {
-        background: false,
-        run: Arc::new(move |bot_id| {
-            let (app, work) = (app_service.clone(), Arc::clone(&chat_work));
-            Box::pin(async move {
-                let Some(chat) = app.get_canonical_chat(&bot_id).map_err(|e| e.to_string())? else { return Ok(()) };
-                match work.stop_chat_work(&chat.id).await? {
-                    true => Ok(()),
-                    false => Err("Its chat replies did not stop in time.".to_owned()),
-                }
-            })
-        }),
-    };
-    // A graceful stop can take half a minute, so the pause answers without waiting for it.
-    let stop_computer = BotPauseStep {
-        background: true,
-        run: Arc::new(move |bot_id| {
-            let computers = Arc::clone(&computers);
-            Box::pin(async move {
-                if !computers.supported() {
-                    return Ok(());
-                }
-                computers.host().stop(&bot_id, BotComputerStopReason::Pause).await.map_err(|e| e.message)
-            })
-        }),
-    };
-    vec![stop_chats, stop_computer]
-}
-
 /// Tells an open Bot chat that one of its waiting cards changed.
 fn refresh_live<F>(
     live: &SessionBotLiveProjection,
@@ -707,7 +593,7 @@ impl AppLifecycleJournalPort for GatedLifecycleJournalPort {
     }
 }
 
-fn plan_session_state(state: &BotSessionState) -> PlanSessionState {
+pub(super) fn plan_session_state(state: &BotSessionState) -> PlanSessionState {
     let kind = match state {
         BotSessionState::Idle => PlanSessionKind::Idle,
         BotSessionState::Running { .. } => PlanSessionKind::Running,
@@ -817,6 +703,7 @@ pub struct DesktopBotRuntime {
     pub(super) remote_feed: OnceLock<Weak<RemoteBotFeed>>,
     live_intents_disposer: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     pub(super) startup: BotStartup,
+    pub(super) spending_stops: Arc<BotSpendingStops>,
     pub event_routines: BotEventRoutineStore,
     pub bot_computers: Arc<DesktopBotComputers>,
     /// One for the window and the phone: see [`super::computer_handoff`].
@@ -1029,6 +916,7 @@ impl DesktopBotRuntime {
         let chats_for_authority = Arc::clone(&chats);
         let shared_chats = Arc::clone(&chats);
         let peers_slot = PeersSlot::default();
+        let spending_stops = Arc::new(BotSpendingStops::default());
         let remote_slot: Arc<LateSlot<Arc<DesktopRemoteHost>>> = Arc::default();
         let approved_folders = Arc::new(DesktopApprovedFolders::new(
             profile_dir,
@@ -1115,7 +1003,7 @@ impl DesktopBotRuntime {
                 let clock = Arc::clone(&clock);
                 Some(Arc::new(move || clock.now_ms()))
             },
-            url_watch_authority: Some(url_watch_authority),
+            url_watch_authority: Some(Arc::clone(&url_watch_authority)),
         });
 
         // Share ONE `LegacyChatWorkHost` between ordinary chat streaming and Bot pause steps.
@@ -1230,7 +1118,6 @@ impl DesktopBotRuntime {
         let models_for_sessions = models.clone();
         let stores_for_tools = Arc::clone(&stores);
         let state_changes = BotStateChanges::default();
-        let changes_for_state = state_changes.clone();
         let live_run_changes = state_changes.clone();
         let models_for_session_delete = models.clone();
 
@@ -1290,9 +1177,6 @@ impl DesktopBotRuntime {
         let capability_for_model = Arc::clone(&capability_store);
         // The live view is built over the session service, whose changes it then follows.
         let live_slot: Arc<LateSlot<SessionBotLiveProjection>> = Arc::default();
-        let live_for_state = Arc::clone(&live_slot);
-        let authority_for_resume = Arc::clone(&authority);
-        let app_for_resume = app_service.clone();
         let registries_for_delete = Arc::clone(&registries);
         let handles_for_delete = Arc::clone(&extension_handles);
         let tool_ctx_for_delete = Arc::clone(&tool_ctx_slot);
@@ -1302,12 +1186,8 @@ impl DesktopBotRuntime {
         let compaction_for_tools = Arc::clone(&compaction_slot);
         let handles_for_compact = Arc::clone(&extension_handles);
         let compaction_for_exec = Arc::clone(&compaction_slot);
-        let tool_ctx_for_state = Arc::clone(&tool_ctx_slot);
-        let tool_ctx_for_stopped = Arc::clone(&tool_ctx_slot);
-        let tool_ctx_for_paused = Arc::clone(&tool_ctx_slot);
         let live_turn_intents = Arc::new(create_bot_turn_intents(None));
         let live_run_starts = create_bot_run_starts();
-        let intents_for_resumed = Arc::clone(&live_turn_intents);
         // Cannot fail with the profile lock deferred: every storage problem is reported by the command that meets it.
         #[allow(clippy::expect_used)]
         let execution = create_bot_execution_service(BotExecutionServiceOptions {
@@ -1340,11 +1220,10 @@ impl DesktopBotRuntime {
                 after_paused: bot_pause_steps(
                     app_service.clone(),
                     Arc::clone(&legacy_chat_work),
+                    Arc::clone(&tool_ctx_slot),
                     Arc::clone(&bot_computers),
                 ),
                 delete_effects: bot_delete_effects(BotDeleteDeps {
-                    peers: Arc::clone(&peers_slot),
-                    open_work: Arc::clone(&open_work),
                     deliveries: {
                         let (profile, clock) = (profile_dir.to_path_buf(), Arc::clone(&clock));
                         BotDeliveryLog::new(Arc::new(move || profile.clone()), Arc::new(move || clock.now_ms()))
@@ -1360,7 +1239,6 @@ impl DesktopBotRuntime {
                     rule_store: Arc::clone(&rule_store),
                     bot_computers: Arc::clone(&bot_computers),
                     connection_dismissals: Arc::clone(&connection_dismissals),
-                    routine_models: Arc::clone(&routine_models),
                     pending_changes: Arc::clone(&pending_changes),
                     app_service: app_service.clone(),
                     services: Arc::clone(&tool_ctx_slot),
@@ -1385,57 +1263,25 @@ impl DesktopBotRuntime {
                     Some(Arc::new(move || clock.now_ms()))
                 },
             },
-            hooks: BotSessionServiceHooks {
-                // Notes saved since the last session reach the next prompt.
-                on_session_open: Some({
-                    let memory = Arc::clone(&memory);
-                    Arc::new(move |bot_id| {
-                        memory.begin_session(bot_id);
-                        Ok(())
-                    })
-                }),
-                defer_profile_lock: true,
-                idle_compaction: Some(aiden_bot_runtime::session_compaction::DEFAULT_BOT_IDLE_COMPACTION),
-                readmit: Some(Arc::new(move |bot_id: String| {
-                    let allowed = canonical_chat_id(&app_for_resume, &bot_id).and_then(|chat_id| {
-                        let admission = authority_for_resume
-                            .admit(DESKTOP_AUDIENCE_ID, &bot_id, &chat_id)
-                            .map_err(|e| e.message)?;
-                        let current = admission.revalidate_before_effect().map_err(|e| e.message);
-                        admission.release();
-                        current
-                    });
-                    Box::pin(async move { allowed.map_err(|_| "access_changed".to_owned()) })
-                })),
-                on_state_change: Some(Arc::new(move |bot_id, state| {
-                    changes_for_state.notify(bot_id);
-                    if let Some(live) = live_for_state.get() {
-                        live.notify_state(bot_id, state.clone().into());
-                    }
-                    let Some((ctx, services)) = tool_ctx_for_state.get() else { return };
-                    let ended = services.run_state_changed(bot_id, state, &ctx.sessions, live_for_state.get().as_ref());
-                    services.plan_lifecycle.state_changed(bot_id, plan_session_state(state));
-                    if ended && matches!(state, BotSessionState::Idle) {
-                        services.memory_review.after_reply(bot_id);
-                    }
-                })),
-                on_resumed: Some(Arc::new(move |bot_id| {
-                    intents_for_resumed.announce(bot_id, BotTurnIntent::Resuming);
-                })),
-                on_stopped: Some(Arc::new(move |bot_id| {
-                    if let Some((_, services)) = tool_ctx_for_stopped.get() {
-                        services.run_ended(bot_id);
-                        services.plan_lifecycle.stopped(bot_id);
-                    }
-                })),
-                on_paused: Some(Arc::new(move |bot_id| {
-                    if let Some((_, services)) = tool_ctx_for_paused.get() {
-                        services.run_ended(bot_id);
-                        services.plan_lifecycle.state_changed(bot_id, PlanSessionState::new(PlanSessionKind::Paused));
-                    }
-                })),
-                ..BotSessionServiceHooks::default()
-            },
+            hooks: session_hooks(SessionHookDeps {
+                memory: Arc::clone(&memory),
+                app_service: app_service.clone(),
+                authority: Arc::clone(&authority),
+                changes: state_changes.clone(),
+                live: Arc::clone(&live_slot),
+                services: Arc::clone(&tool_ctx_slot),
+                intents: Arc::clone(&live_turn_intents),
+                peers: Arc::clone(&peers_slot),
+                open_work: Arc::clone(&open_work),
+                routine_models: Arc::clone(&routine_models),
+                url_watches: Arc::clone(&url_watch_authority),
+                schedule: Arc::clone(&schedule_store),
+                spending_refusal: session_refusal(
+                    Arc::clone(&pi_runtime),
+                    Arc::clone(&bot_store),
+                    Arc::clone(&spending_stops),
+                ),
+            }),
             execution: exec_port,
             compaction: BotExecutionCompactionConfig::default(),
             retry: None,
@@ -1727,6 +1573,7 @@ impl DesktopBotRuntime {
             starter: OnceLock::new(),
             remote_feed: OnceLock::new(),
             startup: BotStartup::default(),
+            spending_stops,
             live_intents_disposer: Mutex::new(Some(Box::new(move || {
                 disposer();
                 live_card_stops.into_iter().for_each(|stop| stop());
@@ -1917,6 +1764,13 @@ impl DesktopBotRuntime {
         self.catalog.set_mcp_manager(manager);
     }
 
+    /// End a running reply when `changes` or a connector's sign-in in `mcp` say that what it was
+    /// checked against changed.
+    pub fn follow_inventory_changes(&self, changes: &BotInventoryChanges, mcp: &McpManager) {
+        self.catalog.follow_inventory_changes(changes);
+        mcp.on_grant_changed(changes.hook(BotRuntimeInventoryMutation::McpCredential));
+    }
+
     /// Bind every Bot's turns to the person's hooks, approval mode and rules.
     pub(crate) fn set_person_rules(&self, rules: super::hooks::BotPersonRules) {
         drop(self.services.person_rules.set(rules));
@@ -2085,16 +1939,10 @@ async fn prepare_bot_turn_runtime_inner(
         Ok(super::routine_events::host_for_profile(&profile_for_reads)
             .and_then(|host| host.routines().approved_read_actions(bot_id, task_id)))
     })));
-    let approvals = Arc::clone(&ctx.approvals);
-    let mut config = BotExtensionRuntimeConfig::for_assembly(
-        bot_id,
-        &assembly,
-        Arc::new(move |req| {
-            let approvals = Arc::clone(&approvals);
-            Box::pin(async move { approvals.request(req).await.map_err(|e| e.to_string()) })
-        }),
-    );
+    let mut config = BotExtensionRuntimeConfig::for_assembly(bot_id, &assembly, ask_person(ctx, services));
     config.bot_name = Some(bot_name.to_owned());
+    config.settle_approval = Some(settle_answers(ctx));
+    config.request_handoff = Some(open_rule_handoffs(ctx));
     if let Some(rules) = services.person_rules.get() {
         rules.bind_hooks(&mut config, &ctx.managed_workspace);
     }

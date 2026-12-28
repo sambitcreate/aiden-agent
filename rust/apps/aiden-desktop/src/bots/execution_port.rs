@@ -52,6 +52,7 @@ use aiden_pi_ai::types::{AssistantMessage, Content, Message, Model, StopReason, 
 use serde_json::{Value, json};
 
 use super::peers::DesktopBotPeersService;
+use super::reply_admission::ReplyAdmission;
 use super::routine_events::DesktopBotEventRoutinesHost;
 use super::runtime::DesktopBotRuntime;
 use crate::turns::generation::{PiRuntime, ProviderBook, build_model};
@@ -144,6 +145,8 @@ pub fn provider_messages(saved: &[Value], model: &Model) -> Result<Vec<Message>,
 
 /// One provider request of a Bot turn.
 pub struct BotProviderRequest {
+    /// The Bot whose budget pays; its requests wait out usage limits under its name.
+    pub bot_id: String,
     pub provider_id: String,
     pub model_id: String,
     pub thinking_level: Option<String>,
@@ -239,7 +242,8 @@ pub async fn stream_bot_request(
                         constrained_sampling: None,
                     })
                     .collect();
-                let (mut stream, abort) = match pi.stream_child_with_thinking(
+                let (mut stream, abort) = match pi.stream_child_for_bot(
+                    &request.bot_id,
                     &request.provider_id,
                     &request.model_id,
                     request.thinking_level.as_deref(),
@@ -321,7 +325,9 @@ pub async fn stream_bot_request(
 
 struct DesktopBotTransport {
     pi: PiRuntime,
-    authority: BotAbortSignal,
+    bot_id: String,
+    /// Fires when the reply's access ends.
+    authority: Arc<dyn Fn() -> BotAbortSignal + Send + Sync>,
     expected_provider: String,
     expected_model: String,
 }
@@ -333,7 +339,7 @@ impl BotExecutionTransport for DesktopBotTransport {
         signal: BotSignal,
     ) -> BoxFuture<Result<AssistantMessage, BotExecutionError>> {
         let pi = self.pi.clone();
-        let authority = self.authority.clone();
+        let (authority, bot_id) = ((self.authority)(), self.bot_id.clone());
         let expected_provider = self.expected_provider.clone();
         let expected_model = self.expected_model.clone();
         Box::pin(async move {
@@ -346,6 +352,7 @@ impl BotExecutionTransport for DesktopBotTransport {
             .map_err(|message| BotExecutionError::new(BotExecutionErrorKind::InvalidOperation, message))?;
             let partial = request.partial;
             let provider_request = BotProviderRequest {
+                bot_id,
                 provider_id: request.provider,
                 model_id: request.model_id,
                 thinking_level: Some(request.thinking_level),
@@ -389,7 +396,7 @@ impl Drop for PeerLease {
 }
 
 /// Gives an admission back unless the run took it over.
-struct HeldAdmission(Option<Arc<BotRuntimeAuthorityAdmission>>);
+struct HeldAdmission(Option<Box<dyn FnOnce() + Send>>);
 
 impl HeldAdmission {
     fn keep(mut self) {
@@ -399,8 +406,8 @@ impl HeldAdmission {
 
 impl Drop for HeldAdmission {
     fn drop(&mut self) {
-        if let Some(admission) = self.0.take() {
-            admission.release();
+        if let Some(release) = self.0.take() {
+            release();
         }
     }
 }
@@ -622,7 +629,8 @@ impl DesktopBotExecutionDeps {
                 .grant(&source.owner, &origin_claim.id, &origin_claim.request_id)
                 .map_err(|error| error.to_string())?;
             let origin = Arc::new(self.admit(&source.owner, Some(&grant))?);
-            let _held = HeldAdmission(Some(Arc::clone(&origin)));
+            let held = Arc::clone(&origin);
+            let _held = HeldAdmission(Some(Box::new(move || held.release())));
             origin.revalidate_before_effect().map_err(|error| error.message)?;
             source.assert_current(&routines, connection_of(&origin, &binding.server_id))?;
             if calendar {
@@ -728,12 +736,16 @@ impl DesktopBotExecutionPort {
         if claim.connector_server_id.is_none() {
             deps.connect_chosen_connectors(&claim.bot_id, &signal).await?;
         }
-        let admission = Arc::new(
-            deps.admit(&claim.bot_id, Some(&grant))
-                .map_err(|message| BotExecutionError::new(BotExecutionErrorKind::AdmissionRefused, message))?,
-        );
-        let held_admission = HeldAdmission(Some(Arc::clone(&admission)));
-        deps.source_current(&claim, &admission, &signal).await.map_err(unavailable)?;
+        let (admitting, authority, bot_id) = (Arc::clone(deps), Arc::clone(&deps.authority), claim.bot_id.clone());
+        let admission = ReplyAdmission::new(
+            move || admitting.admit(&bot_id, Some(&grant)),
+            move || authority.configuration_revision(),
+        )
+        .map_err(|message| BotExecutionError::new(BotExecutionErrorKind::AdmissionRefused, message))?;
+        let admission = Arc::new(admission);
+        let held = Arc::clone(&admission);
+        let held_admission = HeldAdmission(Some(Box::new(move || held.release())));
+        deps.source_current(&claim, &admission.current(), &signal).await.map_err(unavailable)?;
         let built = (|| {
             let provider_id = proof.binding.source_provider_id.clone();
             let model_id = proof.binding.source_model_id.clone();
@@ -756,9 +768,13 @@ impl DesktopBotExecutionPort {
             );
             let transport: Arc<dyn BotExecutionTransport> = Arc::new(DesktopBotTransport {
                 pi: pi.clone(),
-                authority: match &lease {
-                    Some(lease) => BotAbortSignal::any(&[admission.signal.clone(), lease.0.signal.clone()]),
-                    None => admission.signal.clone(),
+                bot_id: claim.root.bot_id.clone(),
+                authority: {
+                    let (admission, lease) = (Arc::clone(&admission), lease.clone());
+                    Arc::new(move || match &lease {
+                        Some(lease) => BotAbortSignal::any(&[admission.signal(), lease.0.signal.clone()]),
+                        None => admission.signal(),
+                    })
                 },
                 expected_provider: provider_id.clone(),
                 expected_model: model_id.clone(),
@@ -796,8 +812,8 @@ impl DesktopBotExecutionPort {
                             |message: String| BotExecutionError::new(BotExecutionErrorKind::AuthorityRevoked, message);
                         stopped(&signal, lease.as_deref())?;
                         proof.assert_current().map_err(model_error)?;
-                        deps.source_current(&claim, &admission, &signal).await.map_err(revoked)?;
-                        admission.revalidate_before_effect().map_err(|error| revoked(error.message))?;
+                        deps.source_current(&claim, &admission.current(), &signal).await.map_err(revoked)?;
+                        admission.revalidate().map_err(revoked)?;
                         stopped(&signal, lease.as_deref())
                     })
                 })

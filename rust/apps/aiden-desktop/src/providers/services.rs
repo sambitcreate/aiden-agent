@@ -17,6 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use aiden_bots::runtime_inventory_lease::BotRuntimeInventoryMutation;
 use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, EnvSnapshot, IdSource, Platform};
 use aiden_json::Value;
@@ -56,6 +57,7 @@ use aiden_secrets::{ElectronSafeStorage, LinuxBackend, SafeStorageNames, SecureS
 use zeroize::Zeroizing;
 
 use crate::app::{AppPaths, LaunchEnv, UiEvent, UiSender};
+use crate::bots::inventory_changes::BotInventoryChanges;
 use crate::providers::analytics::ConsentHandle;
 use crate::turns::generation::ProviderBook;
 
@@ -146,13 +148,17 @@ pub fn secure_storage(app_name: &str, platform: Platform, env: &EnvSnapshot) -> 
     SecureStorage::new(platform, Arc::new(cipher))
 }
 
-/// `pi-credential-store.ts`' production store over `secure`. v0.1 has no Bot runtime, so the
-/// grant-change fence has nothing to invalidate.
-pub fn pi_credential_store(user_data: &std::path::Path, secure: SecureStorage) -> EncryptedPiCredentialStore {
+/// `pi-credential-store.ts`' production store over `secure`. `fence_bots` runs around each changed
+/// sign-in, which ends the Bot replies that use it.
+pub fn pi_credential_store(
+    user_data: &std::path::Path,
+    secure: SecureStorage,
+    fence_bots: Arc<dyn Fn() + Send + Sync>,
+) -> EncryptedPiCredentialStore {
     EncryptedPiCredentialStore::new(PiStoreOptions::production(
         user_data.to_path_buf(),
         Arc::new(secure),
-        Arc::new(|| {}),
+        fence_bots,
         Arc::new(|error| eprintln!("Pi credentials were saved, but durability could not be confirmed: {error}")),
     ))
 }
@@ -281,11 +287,15 @@ impl ProviderServices {
         stores: Arc<PortableConfigStores>,
         providers: ProviderBook,
         ui: UiSender,
+        bot_inventory: &BotInventoryChanges,
     ) -> Self {
+        let fence_bots = bot_inventory.hook(BotRuntimeInventoryMutation::ProviderCredential);
         let snapshot = crate::providers::launch_snapshot(env);
         let secure = secure_storage(&safe_storage_app_name(&paths.user_data), env.platform, &snapshot);
-        let key_store = Arc::new(ProviderKeyStore::new(paths.user_data.clone(), secure.clone()));
-        let pi_credentials = pi_credential_store(&paths.user_data, secure);
+        let key_store = Arc::new(
+            ProviderKeyStore::new(paths.user_data.clone(), secure.clone()).with_publish_hook(Arc::clone(&fence_bots)),
+        );
+        let pi_credentials = pi_credential_store(&paths.user_data, secure, Arc::clone(&fence_bots));
         let models_dev =
             models_dev_runtime(&paths.user_data, &env.version, env.clock.clone(), env.ids.clone(), Arc::new(UreqFetch));
         let catalog_reader = Arc::new(ModelsCatalogReader::new(
@@ -380,6 +390,7 @@ impl ProviderServices {
             oauth: codex_oauth,
             clock: env.clock.clone(),
             env: snapshot.clone(),
+            fence_bots,
             open_external: Arc::new(move |url: &str| {
                 use aiden_providers::auth_flow::AuthFailure;
                 let url = crate::links::parse_external(url)
@@ -597,7 +608,8 @@ mod tests {
         let env = EnvSnapshot::empty();
         let key_store =
             Arc::new(ProviderKeyStore::new(user_data, secure_storage("Aiden Agent", Platform::MacOs, &env)));
-        let pi_credentials = pi_credential_store(user_data, secure_storage("Aiden Agent", Platform::MacOs, &env));
+        let pi_credentials =
+            pi_credential_store(user_data, secure_storage("Aiden Agent", Platform::MacOs, &env), Arc::new(|| {}));
 
         key_store.set_key("custom:keep", "sk-keep").expect("save kept provider key");
         key_store.set_key("telegram", "123:default-bot").expect("save default telegram token");
