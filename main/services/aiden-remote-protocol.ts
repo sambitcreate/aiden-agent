@@ -6589,10 +6589,6 @@ export interface AidenRemotePendingQuestion {
   expiresAt: string;
 }
 
-export interface AidenRemotePendingQuestionResponse {
-  question: AidenRemotePendingQuestion | null;
-}
-
 export type AidenRemoteQuestionAnswer = AskUserQuestionAnswerV1;
 
 export interface AidenRemoteQuestionRespondRequest {
@@ -6623,18 +6619,6 @@ export function parseAidenRemotePendingQuestion(value: unknown): AidenRemotePend
   const expiresAt = requiredString(value, "expiresAt");
   parseStrictRfc3339(expiresAt, "Pending question expiry");
   return { promptId, streamId, chatId, toolCallId, questions, expiresAt };
-}
-
-export function parseAidenRemotePendingQuestionResponse(
-  value: unknown,
-): AidenRemotePendingQuestionResponse {
-  if (!isRecord(value)) {
-    throw new Error("Pending question response must be an object.");
-  }
-  assertExactKeys(value, ["question"], "Pending question response");
-  return {
-    question: value.question === null ? null : parseAidenRemotePendingQuestion(value.question),
-  };
 }
 
 function parseQuestionAnswer(value: unknown): AidenRemoteQuestionAnswer {

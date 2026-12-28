@@ -27,6 +27,7 @@ import type { ScheduledTaskTrigger } from "./scheduled-task-trigger.js";
 import type { SkillProvenanceV1 } from "./slash-commands.js";
 import type { SubagentMessageReferenceV1 } from "./subagent-runs.js";
 import type { VisualSnapshotRefV1 } from "./visual-snapshots.js";
+import type { TurnCheckpointSummaryV1 } from "./turn-checkpoints.js";
 
 export type ChatRole = "user" | "assistant" | "system";
 
@@ -105,6 +106,8 @@ export interface ChatMessage {
   timeline?: GenerationTimeline;
   /** Content-free turn duration and provider-reported token totals for the footer. */
   turnStats?: AssistantTurnStatsV1;
+  /** Per-turn Git checkpoint refs and bounded diff summary for diff/rollback UI. */
+  turnCheckpoint?: TurnCheckpointSummaryV1;
   /** Bounded references to separately persisted renderer-safe child run records. */
   subagents?: SubagentMessageReferenceV1;
 }

@@ -163,10 +163,6 @@ function effectState(value: unknown): value is DurablePiRuntimeEffectState {
   );
 }
 
-export function isPiRuntimeOperationTerminal(state: DurablePiRuntimeOperationState): boolean {
-  return state !== "running";
-}
-
 export function isPiRuntimeEffectTerminal(state: DurablePiRuntimeEffectState): boolean {
   return state !== "prepared" && state !== "dispatch_started";
 }

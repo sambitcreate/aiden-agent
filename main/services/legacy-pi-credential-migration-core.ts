@@ -92,10 +92,6 @@ export function createLegacyPiCredentialMigrationGate(): LegacyPiCredentialMigra
 
 const processMigrationGate = createLegacyPiCredentialMigrationGate();
 
-export function isLegacyPiCredentialMigrationDone(): boolean {
-  return processMigrationGate.isDone();
-}
-
 export function resetLegacyPiCredentialMigration(): void {
   processMigrationGate.reset();
 }

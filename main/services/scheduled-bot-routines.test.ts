@@ -866,6 +866,7 @@ test("a firing routine submits to its Bot with a stable routine request id", asy
     {
       botId: "bot-chef",
       requestId: `routine:${routine.id}:${due}`,
+      routineId: routine.id,
       text: "Plan this week's dinners.\n\nIf there is nothing new to report, reply exactly [SILENT].",
       // A routine never dismisses a paused turn, and its turn carries the routine's name.
       routineOrigin: {
@@ -2386,6 +2387,78 @@ test("Bot routine executor decouples recordRun failures from delivery, settleRou
   assert.equal(recordErrors[0]?.taskId, routine.id);
   assert.equal(h.session.deliveries.length, 1, "routine delivery must still fire");
   assert.equal(broadcasts.length, 1, "bots:changed broadcast must still fire");
+});
+
+test("non-silent routine appends a bounded routine_report notice and delivers, while [SILENT] appends nothing", async () => {
+  const h = harness();
+  const routine = await h.routines.create({
+    botId: "bot-scout",
+    name: "Daily digest",
+    schedule: { kind: "daily", time: "08:00" },
+    prompt: "Summarize updates.",
+  });
+  const task = (await h.store.get(routine.id))!;
+  const reports: Array<{
+    botId: string;
+    routineId: string;
+    routineName: string;
+    runId: string;
+    text: string;
+    truncated?: boolean;
+    unverifiedTools?: string[];
+    at: number;
+  }> = [];
+  const executor = createBotRoutineExecutor({
+    store: h.store,
+    ports: () =>
+      Object.assign(h.session, {
+        appendRoutineReport: async (
+          botId: string,
+          report: {
+            routineId: string;
+            routineName: string;
+            runId: string;
+            text: string;
+            truncated?: boolean;
+            unverifiedTools?: string[];
+            at: number;
+          },
+        ) => {
+          reports.push({ botId, ...report });
+        },
+      }),
+    deliver: async (input) => {
+      h.session.deliveries.push(input);
+      return { delivered: true, suppressed: false } as never;
+    },
+    broadcast: () => {},
+  });
+
+  // [SILENT] run appends no report notice and triggers no delivery.
+  h.session.replies.push({ kind: "completed", text: "[SILENT]" });
+  const silentRun = await executor.run(task, {
+    trigger: { kind: "manual", key: "silent-1" },
+    signal: new AbortController().signal,
+  });
+  assert.equal(silentRun.result, "silent");
+  assert.equal(reports.length, 0);
+  assert.equal(h.session.deliveries.length, 0);
+
+  // Oversized non-silent run appends a bounded, truncated report notice AND delivers.
+  h.session.replies.push({ kind: "completed", text: "A".repeat(2_000) });
+  const verboseRun = await executor.run(task, {
+    trigger: { kind: "manual", key: "verbose-1" },
+    signal: new AbortController().signal,
+  });
+  assert.equal(verboseRun.result, "success");
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0]!.botId, "bot-scout");
+  assert.equal(reports[0]!.routineId, routine.id);
+  assert.equal(reports[0]!.routineName, "Daily digest");
+  assert.equal(reports[0]!.truncated, true);
+  assert.ok(reports[0]!.text.length <= 1_200, "report text is bounded");
+  assert.ok(reports[0]!.text.endsWith("…"));
+  assert.equal(h.session.deliveries.length, 1);
 });
 
 test("person-configured approvedReadActions round-trips through parse and service create/update while rejecting unsafe slugs", async () => {
