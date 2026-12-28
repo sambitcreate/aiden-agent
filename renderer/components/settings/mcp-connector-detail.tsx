@@ -5,7 +5,6 @@
 // outside the fold.
 
 import * as React from "react";
-import { ChevronLeft } from "lucide-react";
 import { Badge, Button, Callout, Field, FieldSet, SettingsDisclosure, Switch, Text } from "../ui";
 import type { McpCardStatusColor } from "../../lib/mcp-preset-state";
 import type { McpLiveStatus, McpServer } from "../../lib/types";
@@ -16,7 +15,7 @@ import {
 } from "../../shared/mcp-exposure";
 import { McpPresetIcon } from "./mcp-preset-icons";
 import { McpModelAccess, McpToolsSection, type McpAccessPatch } from "./mcp-exposure-controls";
-import { SettingsPageHeading } from "./settings-page";
+import { SettingsSubpage } from "./settings-page";
 
 const EXPOSURE_SUMMARY_LABELS: Record<McpExposure, string> = {
   auto: "On demand",
@@ -59,10 +58,6 @@ export function McpConnectorDetail({
   onRemove: () => void;
 }) {
   const name = server.name || "Untitled connector";
-  const backRef = React.useRef<HTMLButtonElement>(null);
-  React.useEffect(() => {
-    backRef.current?.focus();
-  }, []);
   const failure = server.enabled && !approval && live?.state === "failed" ? live.error : undefined;
   const offersTools = mcpServerOffersTools(server);
   const exposure = mcpServerExposure(server);
@@ -86,42 +81,23 @@ export function McpConnectorDetail({
   const needsFix = !approval && (status?.color === "warning" || status?.color === "red");
 
   return (
-    <div className="flex flex-col gap-6">
-      <Button
-        ref={backRef}
-        variant="transparent"
-        size="small"
-        className="self-start text-secondary"
-        aria-label="Back to Connectors"
-        onClick={onBack}
-      >
-        <ChevronLeft aria-hidden="true" className="size-4" />
-        Connectors
-      </Button>
-
-      <SettingsPageHeading
-        title={name}
-        titleClassName="truncate"
-        description={description}
-        descriptionClassName="truncate"
-        leading={
-          <div
-            aria-hidden
-            className="flex size-16 shrink-0 items-center justify-center rounded-dialog bg-control text-heading1 font-semibold text-primary"
-          >
-            <McpPresetIcon presetId={server.presetId ?? ""} name={name} className="size-8" />
-          </div>
-        }
-        actions={
-          <Switch
-            aria-label={`Enable ${server.name || "connector"}`}
-            checked={server.enabled}
-            disabled={busy}
-            aria-busy={busy || undefined}
-            onCheckedChange={onToggle}
-          />
-        }
-      >
+    <SettingsSubpage
+      backLabel="Connectors"
+      backAriaLabel="Back to Connectors"
+      onBack={onBack}
+      title={name}
+      description={description}
+      truncateTitle
+      className="gap-6"
+      leading={
+        <div
+          aria-hidden
+          className="flex size-16 shrink-0 items-center justify-center rounded-dialog bg-control text-heading1 font-semibold text-primary"
+        >
+          <McpPresetIcon presetId={server.presetId ?? ""} name={name} className="size-8" />
+        </div>
+      }
+      meta={
         <div
           className="mt-1.5 flex flex-wrap items-center gap-2"
           aria-label={`${name} status`}
@@ -146,8 +122,17 @@ export function McpConnectorDetail({
             </Text>
           ) : null}
         </div>
-      </SettingsPageHeading>
-
+      }
+      actions={
+        <Switch
+          aria-label={`Enable ${server.name || "connector"}`}
+          checked={server.enabled}
+          disabled={busy}
+          aria-busy={busy || undefined}
+          onCheckedChange={onToggle}
+        />
+      }
+    >
       {failure ? (
         <Callout color="red" role="alert">
           <Text variant="small-strong">Couldn’t connect</Text>
@@ -216,6 +201,6 @@ export function McpConnectorDetail({
           </Button>
         </Field>
       </FieldSet>
-    </div>
+    </SettingsSubpage>
   );
 }
