@@ -115,7 +115,9 @@ fn activity_shows_every_step_even_when_the_chat_keeps_its_activity_quiet() {
     assert_eq!(steps(&app), 0, "a Bot's chat starts out quiet");
     open_panel(&mut app);
     app.wait_until("the step on Activity", |a| steps(a) == 1);
-    assert!(app.has_text("Edited 1 file"));
+    let row =
+        |a: &AppHarness| a.h.elements().into_iter().filter_map(|e| e.text).find(|text| text.starts_with("Edited"));
+    assert_eq!(row(&app).as_deref(), Some("Edited 1 file · groceries.md"));
 }
 
 /// ts: switching Bots never shows the old Bot's conversation, even for an old event or a slow answer

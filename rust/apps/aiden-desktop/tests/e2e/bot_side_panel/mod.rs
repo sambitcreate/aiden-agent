@@ -32,10 +32,14 @@ const LIBRARY: &str = "bot-panel-files-tab";
 const SETTINGS: &str = "bot-panel-advanced-tab";
 
 fn launch(platform: Platform) -> AppHarness {
+    launch_with(platform, BOT_ID)
+}
+
+fn launch_with(platform: Platform, bot_id: &str) -> AppHarness {
     let mut app = AppHarness::launch(Options::default().with_platform(platform));
     app.resize((1280.0, 900.0));
     app.finish_lm_studio_onboarding();
-    create_bot(&app, BOT_ID, "Planner");
+    create_bot(&app, bot_id, "Planner");
     app
 }
 
