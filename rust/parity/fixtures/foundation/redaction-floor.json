@@ -4534,10 +4534,10 @@
       "report": "token:\n  [REDACTED]\nhost: a"
     },
     {
-      "text": "The step that needs a token:\nstep1a2b\nhost: a",
-      "diagnostic": "The step that needs a token:\n[redacted]\nhost: a",
-      "helper": "The step that needs a token:\n[REDACTED]\nhost: a",
-      "report": "The step that needs a token:\n[REDACTED]\nhost: a"
+      "text": "The file that needs a token:\nmp3a4b5c\nhost: a",
+      "diagnostic": "The file that needs a token:\n[redacted]\nhost: a",
+      "helper": "The file that needs a token:\n[REDACTED]\nhost: a",
+      "report": "The file that needs a token:\n[REDACTED]\nhost: a"
     },
     {
       "text": "Images that need a token:\n- web1a2b3c4d5e6f\n- api7a8b9c0d1e2f",

@@ -1118,7 +1118,7 @@ pub const ORDINARY: &[(&str, &str)] = &[
     ("attack-4-script-2", "\"in\": \"docker login h.example\", \"dev\": \"mkdir -p src/dist1\""),
     ("attack-4-assembly", "<assemblyIdentity name=\"App\" publickeytoken=\"b77a5c561934e089\" />"),
     ("attack-4-path", "token:\n  uploads/2026/a1b2c3d4e5.png\nhost: a"),
-    ("attack-4-step", "The step that needs a token:\nstep1a2b\nhost: a"),
+    ("attack-4-step", "The file that needs a token:\nmp3a4b5c\nhost: a"),
     ("attack-4-images", "Images that need a token:\n- web1a2b3c4d5e6f\n- api7a8b9c0d1e2f"),
     ("attack-4-type", "| api_key | varchar(64char) |"),
     ("attack-4-rename", " rename src/{token => secret}/v1beta1.ts (100%)"),

@@ -327,7 +327,6 @@ pub(crate) fn owner(name: &str) -> Option<Owner> {
         "id" => certain(is(&["session"]) || words.ends_with(&["access".into(), "key".into(), "id".into()])),
         // `PublicKeyToken` is a part of the name of a .NET assembly.
         "token" if is(&["public"]) || words.ends_with(&["public".into(), "key".into(), "token".into()]) => None,
-        "publickeytoken" => None,
         // The `existingSecret` of a Helm chart is a name.
         "secret" if is(&["existing"]) => None,
         "token" if is(ORDINARY_TOKENS) => Some(Owner::Doubtful),
