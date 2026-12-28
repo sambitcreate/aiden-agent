@@ -127,7 +127,7 @@ async function start(
   };
 }
 
-/** A renderer stand-in: applies events like `useBotLive` and records what arrived. */
+/** A renderer stand-in: applies events like `BotLiveStore` and records what arrived. */
 function recorder() {
   const events: BotLiveEvent[] = [];
   let view: BotLiveSnapshot | null = null;

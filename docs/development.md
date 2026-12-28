@@ -68,7 +68,7 @@ Native builds discover the newest compatible full Xcode without changing the mac
 
   See [`android/README.md`](../android/README.md).
 
-- **Headless server (`packages/cli/`)** — `aiden serve` is a daemon for paired phones and Macs, and `aiden run` does one task from standard input and exits. There is no interactive terminal UI. Build it from a clone, or verify the attested `aiden-server-keyed-linux-x64-<sha>-<run_id>-<run_attempt>` workflow artifact (`server-bundle.yml@refs/heads/main`), following [`packages/cli/README.md`](../packages/cli/README.md).
+- **Headless server (`packages/cli/`)** — `aiden serve` is a daemon for paired phones and Macs, and `aiden run` does one task from standard input and exits. There is no interactive terminal UI. Build it from a clone, or verify the attested `aiden-server-keyed-{linux-x64,linux-arm64,darwin-arm64}-<sha>-<run_id>-<run_attempt>` workflow artifact (`server-bundle.yml@refs/heads/main`), following [`packages/cli/README.md`](../packages/cli/README.md).
 
 ## Verify changes
 
@@ -126,7 +126,7 @@ Distribution builds use `npm run dist` on macOS (requires Developer ID signing p
 
 ### Release metadata and download aliases
 
-- The checked-in `models.dev` snapshot is refreshed only through `npm run models:refresh` or the guarded distribution path (`npm run dist` / `release.yml`).
+- The checked-in `models.dev` snapshot is refreshed only manually through `npm run models:refresh` in a reviewed pull request; `npm run dist`, `npm run dist:linux`, `release.yml`, `linux-installers.yml`, and `server-bundle.yml` package the committed snapshot offline.
 - `npm run models:check` lists models pi.dev offers that the pinned Pi catalog doesn't bundle. The release workflow runs it as an advisory warning; see [Built-in model lists](releasing.md#built-in-model-lists).
 - Aiden no longer fetches benchmark scores (OpenRouter, Artificial Analysis) or measures model pace; a delete-only cleanup removes what earlier versions stored.
 - Each public release publishes a signed Apple silicon macOS DMG/ZIP pair and verified Linux AppImage/DEB/RPM builds for x64 and arm64 with checksums.

@@ -156,34 +156,34 @@ test("normalizeAuditSourcePath aligns base, head, and generated Android lockfile
   );
   assert.equal(
     normalizeAuditSourcePath(
-      "/github/workspace/package-lock.json",
+      "/github/workspace/.osv-base/package-lock.json",
       "/home/runner/work/aiden-agent/aiden-agent",
     ),
     "package-lock.json",
   );
   assert.equal(
     normalizeAuditSourcePath(
-      "/github/workspace/.osv-base/package-lock.json",
+      "/github/workspace/package-lock.json",
       "/home/runner/work/aiden-agent/aiden-agent",
     ),
     "package-lock.json",
   );
 });
 
-test("evaluateOsvDelta aligns Docker /github/workspace paths when evaluated from host runner repoRoot", () => {
+test("evaluateOsvDelta aligns /github/workspace Docker container paths when evaluated on host runner", () => {
   const baseReport = {
     results: [
       {
         source: { path: "/github/workspace/.osv-base/package-lock.json", type: "lockfile" },
         packages: [
           {
-            package: { name: "parse5", version: "7.3.0", ecosystem: "npm" },
-            groups: [{ ids: ["GHSA-wp8c-jm64-5g84"], max_severity: "7.5" }],
+            package: { name: "axios", version: "1.20.0", ecosystem: "npm" },
+            groups: [{ ids: ["GHSA-6746-99mh-37fc"], max_severity: "7.5" }],
             vulnerabilities: [
               {
-                id: "GHSA-wp8c-jm64-5g84",
+                id: "GHSA-6746-99mh-37fc",
                 database_specific: { severity: "HIGH" },
-                summary: "Pre-existing DoS",
+                summary: "Pre-existing advisory",
               },
             ],
           },
@@ -198,13 +198,13 @@ test("evaluateOsvDelta aligns Docker /github/workspace paths when evaluated from
         source: { path: "/github/workspace/package-lock.json", type: "lockfile" },
         packages: [
           {
-            package: { name: "parse5", version: "7.3.0", ecosystem: "npm" },
-            groups: [{ ids: ["GHSA-wp8c-jm64-5g84"], max_severity: "7.5" }],
+            package: { name: "axios", version: "1.20.0", ecosystem: "npm" },
+            groups: [{ ids: ["GHSA-6746-99mh-37fc"], max_severity: "7.5" }],
             vulnerabilities: [
               {
-                id: "GHSA-wp8c-jm64-5g84",
+                id: "GHSA-6746-99mh-37fc",
                 database_specific: { severity: "HIGH" },
-                summary: "Pre-existing DoS",
+                summary: "Pre-existing advisory",
               },
             ],
           },

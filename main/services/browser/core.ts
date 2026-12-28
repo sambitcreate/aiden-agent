@@ -454,6 +454,9 @@ export class BrowserActionQueue {
   get signal(): AbortSignal | undefined {
     return this.active?.controller.signal;
   }
+  get busy(): boolean {
+    return this.pending.size > 0 || this.active !== undefined;
+  }
   /** Control revision: advances whenever an interruption takes control from the running action, or arrives while idle. */
   epoch = 0;
   /** Cancels every running and queued action, whoever started it. */

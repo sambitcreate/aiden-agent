@@ -159,14 +159,17 @@ test("composer focus tints the whole shell, not only the textarea", () => {
 
 test("composer context controls stay compact without exposing provider copy", () => {
   const composer = source("./composer.tsx");
-  const modelPicker = source("./model-picker.tsx");
+  const modelPopover = source("./agent-model-popover.tsx");
 
   assert.doesNotMatch(composer, /bg-control\/80/u);
-  assert.match(modelPicker, /\? selected\.label\s*: hasUnavailableSelection/u);
-  assert.match(modelPicker, /`Selected model: \$\{selected\.label\}\. Choose a model\.`/u);
-  assert.doesNotMatch(modelPicker, /ChevronsUpDown/u);
-  assert.doesNotMatch(modelPicker, /Selected model: \$\{selected\.label\} from/u);
-  assert.doesNotMatch(modelPicker, /\$\{selected\.label\} · \$\{selected\.providerLabel\}/u);
+  assert.match(modelPopover, /\? selected\.label\s*: hasUnavailableSelection/u);
+  assert.match(
+    modelPopover,
+    /`Selected model: \$\{selected\.label\}\$\{onStop \? `, \$\{onStop\.label\} on the Agent Slider` : ""\}\. Choose a model\.`/u,
+  );
+  assert.doesNotMatch(modelPopover, /ChevronsUpDown/u);
+  assert.doesNotMatch(modelPopover, /Selected model: \$\{selected\.label\} from/u);
+  assert.doesNotMatch(modelPopover, /\$\{selected\.label\} · \$\{selected\.providerLabel\}/u);
 });
 
 test("composer routes Finder drops and raster paste through the fixed preload bridge", () => {
