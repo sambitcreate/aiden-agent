@@ -80,12 +80,14 @@ impl BotPanelPart {
     }
 }
 
+/// Parts of Bots' panels, each with the revision it is at now where its store tells.
+type ChangedParts = HashMap<(String, BotPanelPart), Option<String>>;
+
 /// The parts of Bots' panels that changed in their stores, whoever changed them, until the window
 /// reads them again (`bots:changed`, `bots:memory:changed` and `bots:openWork:changed`).
 #[derive(Clone, Default)]
 pub struct PanelChanges {
-    /// With each part, the revision it is at now where its store tells.
-    waiting: Arc<Mutex<HashMap<(String, BotPanelPart), Option<String>>>>,
+    waiting: Arc<Mutex<ChangedParts>>,
     ui: Arc<OnceLock<UiSender>>,
 }
 
@@ -107,7 +109,7 @@ impl PanelChanges {
         }
     }
 
-    pub(super) fn take(&self) -> HashMap<(String, BotPanelPart), Option<String>> {
+    pub(super) fn take(&self) -> ChangedParts {
         std::mem::take(&mut *self.waiting.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }

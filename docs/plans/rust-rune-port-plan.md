@@ -1226,8 +1226,7 @@ Known differences from Electron and remaining caveats from Reviews 4–10 (`.orc
   - The Bots list sits beside the main sidebar; Electron replaces the sidebar and opens the latest Bot.
   - The Bot panel has Electron's Activity, Library and Settings, and remembers its view, width and whether it
     is open. Memory, Open work, What I've learned and Approved Bot pairs open inside it under a Back button,
-    where Electron has pages or a dialog for some of them. It opens and closes without a width animation, and
-    a running step in Activity doesn't shimmer.
+    where Electron has pages or a dialog for some of them.
   - The bubble's shrink animation has no caller.
   - A paired computer's Bot chat has no avatar or photo, Markdown bubbles, find bar, attach control, tool
     activity setting or "Update Aiden" photo notice. Its attachments use a store of their own.
