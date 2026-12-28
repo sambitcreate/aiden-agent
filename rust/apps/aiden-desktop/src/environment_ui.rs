@@ -1542,20 +1542,21 @@ impl App {
     /// validated at the boundary (`parseWorktreeCreateParams`) and the worktree goes through the
     /// managed-worktree application service, so it is registered, provisioned and owned like the
     /// composer's New worktree.
-    /// Failures toast, as `GitBranchPicker`. `true` when it opened a chat whose message box takes
-    /// the focus; while setup hooks run, that comes later ([`crate::git_review_ui::poll`]).
-    pub fn create_worktree_from_branch(&mut self, name: &str, from: WorktreeForm) -> bool {
+    /// Failures toast, as `GitBranchPicker`, and give `None`. `Some(true)` when it opened a chat whose
+    /// message box takes the focus; while setup hooks run, that comes later
+    /// ([`crate::git_review_ui::poll`]).
+    pub fn create_worktree_from_branch(&mut self, name: &str, from: WorktreeForm) -> Option<bool> {
         if self.environment_ui.git_busy || self.environment_ui.git_probe.unborn {
-            return false;
+            return None;
         }
         let Some(workspace_id) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) else {
-            return false;
+            return None;
         };
         let parsed = match aiden_worktrees::parse_worktree_create_params(Some(&workspace_id), Some(name)) {
             Ok(parsed) => parsed,
             Err(error) => {
                 self.toast_error_now(&error, None);
-                return false;
+                return None;
             }
         };
         // `createGitWorktree`'s refusals: work that leaving this checkout would interrupt or lose.
@@ -1569,7 +1570,7 @@ impl App {
         };
         if let Some(reason) = blocked {
             self.toast_error_now(reason, None);
-            return false;
+            return None;
         }
         let result = crate::worktree_delete::create_managed_worktree(self, &parsed.workspace_id, &parsed.branch);
         match result {
@@ -1580,14 +1581,14 @@ impl App {
                     // `Creating workspace…` stays until the person's hooks have set it up.
                     Some(setup) => {
                         self.start_worktree_setup(parsed.workspace_id, setup, ready);
-                        false
+                        Some(false)
                     }
-                    None => self.open_ready_worktree(ready),
+                    None => Some(self.open_ready_worktree(ready)),
                 }
             }
             Err(error) => {
                 self.toast_error_now(&error.message, None);
-                false
+                None
             }
         }
     }
@@ -1918,7 +1919,7 @@ fn close_strip_tab(s: &mut App, key: &str, tx: &mut Tx) {
 /// The worktree form's submit: the new chat it opens takes focus in its message box
 /// (`requestChatDraftComposerFocus`).
 fn create_worktree_and_focus(s: &mut App, name: &str, tx: &mut Tx) {
-    if s.create_worktree_from_branch(name, WorktreeForm::Menu) {
+    if s.create_worktree_from_branch(name, WorktreeForm::Menu) == Some(true) {
         tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
     }
 }

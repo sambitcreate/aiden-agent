@@ -56,8 +56,8 @@ const SCHEDULED_RUNS_GRACE: Duration = Duration::from_millis(2_500);
 /// How long connectors may take to close (`SHUTDOWN_BUDGET_MS.mcpServers`), within the step's budget.
 const CONNECTORS_WAIT: Duration = Duration::from_secs(2);
 
-/// How long the person's hooks may take to end once they are stopped.
-const HOOKS_WAIT: Duration = Duration::from_secs(3);
+/// How long the person's hooks may take to end once they are stopped, as in `aiden serve`.
+const HOOKS_WAIT: Duration = Duration::from_secs(2);
 
 const fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)
@@ -94,6 +94,8 @@ fn steps() -> Vec<TeardownStep<App>> {
         Step::on_worker("replies", order::GENERATIONS, ms(SHUTDOWN_GENERATION_GRACE_MS + 1_000), settle_replies),
         Step::on_host("replies cut short", order::GENERATIONS, ms(6_000), save_replies_cut_short),
         Step::on_worker("finished replies", order::GENERATIONS, ms(2_000), save_finished_replies),
+        // After the replies: guidance a stopped one never read is back in its chat's box by now.
+        Step::on_worker("unsent text", order::GENERATIONS, ms(2_000), crate::composer::drafts::save_on_quit),
         // The checks and jobs bound their own stops.
         Step::on_host("background jobs", order::BACKGROUND_WORK, ms(6_000), |s| s.goals.shutdown_checks()),
         Step::on_host("follow-through", order::BACKGROUND_WORK, ms(1_000), |s| s.services.github.shutdown()),
@@ -103,18 +105,6 @@ fn steps() -> Vec<TeardownStep<App>> {
             let handle = s.services.background.as_ref()?.runtime.handle().clone();
             let core = Arc::clone(&s.services.subagents_core);
             work(move || core.save_stopped_helpers(&handle))
-        }),
-        // `stopBackgroundHooks()` (`hook-service-main.ts:64-71`), after the replies and helpers whose end
-        // starts them.
-        Step::on_worker("hooks", order::SUBAGENTS, HOOKS_WAIT + ms(500), |s| {
-            // Without the background half none ran.
-            let handle = s.services.background.as_ref()?.runtime.handle().clone();
-            let setup = s.services.worktree_setup.clone();
-            work(move || {
-                if handle.block_on(async { tokio::time::timeout(HOOKS_WAIT, setup.shut_down()).await }).is_err() {
-                    eprintln!("aiden: a hook did not end before Aiden quit");
-                }
-            })
         }),
         Step::on_worker("spending and usage", order::ACCOUNTING_AND_ANALYTICS, ms(1_000), |s| {
             let (spending, usage) = (Arc::clone(&s.services.limits.spending), Arc::clone(&s.services.limits.usage));
@@ -154,6 +144,19 @@ fn steps() -> Vec<TeardownStep<App>> {
             let design = Arc::clone(&s.services.design);
             work(move || design.shutdown())
         }),
+        // `stopBackgroundHooks()` (`hook-service-main.ts:64-71`), after the replies and helpers whose end
+        // starts them. A Bot that ends beside it starts none either.
+        Step::on_worker("hooks", order::SUBSYSTEMS, HOOKS_WAIT + ms(500), |s| {
+            // Without the background half none ran.
+            let handle = s.services.background.as_ref()?.runtime.handle().clone();
+            let setup = s.services.worktree_setup.clone();
+            work(move || {
+                if handle.block_on(async { tokio::time::timeout(HOOKS_WAIT, setup.shut_down()).await }).is_err() {
+                    eprintln!("aiden: a hook did not end before Aiden quit");
+                }
+            })
+        })
+        .in_group(SUBSYSTEMS),
         Step::on_worker("Bots", order::SUBSYSTEMS, ms(5_000), |s| {
             let bots = Arc::clone(&s.services.bots);
             work(move || bots.shutdown())

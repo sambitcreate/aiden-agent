@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aiden_bots::messages::courier::{BotMessagePost, BotMessagePostResult};
 use aiden_bots::pause_store::BotPauseOrigin;
 use aiden_schedule::service::ScheduledRunTrigger;
 use aiden_schedule::types::{
@@ -21,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 use crate::serve_parity::bot::setup::{Ticked, accept_notice, bot_folder, create_custom_bot, tick};
 use crate::serve_parity::bots_and_subagents::{mutable_http_mcp_server, open_live_bots};
 use crate::serve_parity::support::{
-    LoopbackServer, openai_sse_text, openai_sse_tool_call, temp_dir, write_models_json_for,
+    LoopbackServer, ServedBody, openai_sse_text, openai_sse_tool_call, temp_dir, write_models_json_for,
 };
 
 pub const TASK: &str = "r-turn";
@@ -33,6 +34,8 @@ pub enum Reply {
     Calls(Vec<(&'static str, Value)>),
     /// Answers with the reply once the test says so.
     After(Arc<Notify>, Box<Reply>),
+    /// Writes the first words, and the rest once the test says so.
+    Parts(&'static str, Arc<Notify>, &'static str),
     /// Answers only once the test is over.
     Hold,
 }
@@ -60,6 +63,12 @@ pub fn remember(target: &str, content: &str) -> Reply {
     Reply::Call("bot_memory", json!({ "target": target, "operations": [add] }))
 }
 
+/// The messages between the Bots, as saved.
+pub fn messages(dir: &Path) -> Vec<Value> {
+    let saved = std::fs::read_to_string(dir.join("bots").join("bot-messages.json")).unwrap();
+    serde_json::from_str::<Value>(&saved).unwrap()["rows"].as_array().unwrap().clone()
+}
+
 /// A durable Bot whose model plays `replies` in order and keeps every request.
 pub struct Host {
     pub dir: PathBuf,
@@ -85,7 +94,7 @@ impl Host {
         let replies: Arc<Mutex<VecDeque<Reply>>> = Arc::default();
         let asked: Arc<Mutex<Vec<String>>> = Arc::default();
         let (script, seen) = (Arc::clone(&replies), Arc::clone(&asked));
-        let model = LoopbackServer::start(move |_method, _path, _headers, body| {
+        let model = LoopbackServer::start_streaming(move |_method, _path, _headers, body| {
             seen.lock().unwrap().push(body);
             let mut reply = script.lock().unwrap().pop_front();
             async move {
@@ -99,10 +108,16 @@ impl Host {
                         openai_sse_tool_call(&format!("call_{}", uuid::Uuid::new_v4()), name, &args)
                     }
                     Some(Reply::Calls(calls)) => calls_sse(calls),
+                    Some(Reply::Parts(first, told, rest)) => {
+                        let first = openai_sse_text(first, "stop");
+                        let first = first.split_inclusive("\n\n").next().unwrap().to_owned();
+                        let body = ServedBody::Gated(first, told, openai_sse_text(rest, "stop"));
+                        return (200, "text/event-stream".to_owned(), body);
+                    }
                     Some(Reply::Hold | Reply::After(..)) => std::future::pending().await,
-                    None => return (500, "text/plain".to_owned(), "no reply left".to_owned()),
+                    None => return (500, "text/plain".to_owned(), "no reply left".to_owned().into()),
                 };
-                (200, "text/event-stream".to_owned(), body)
+                (200, "text/event-stream".to_owned(), body.into())
             }
         })
         .await;
@@ -230,6 +245,35 @@ impl Host {
         let _ = self.bots.unpause_bot(&self.bot_id).await.unwrap();
     }
 
+    /// `from` writes to this Bot, which answers with what is scripted, and `from` goes on with the answer.
+    /// Returns what this Bot read last.
+    pub async fn message_from(&self, from: &str, text: &str) -> String {
+        self.script([Reply::Say("I see.")]);
+        self.posted_by(from, text);
+        self.answer_reached(from).await;
+        let asked = self.asked.lock().unwrap();
+        asked[asked.len() - 2].clone()
+    }
+
+    pub fn posted_by(&self, from: &str, text: &str) {
+        let id = uuid::Uuid::new_v4().to_string();
+        let posted = self.bots.post_bot_message(BotMessagePost::new(from, &self.bot_id, text, id));
+        assert!(matches!(posted, BotMessagePostResult::Sent { .. }), "{posted:?}");
+    }
+
+    /// Returns once `from` has gone on with the answer to what it wrote.
+    pub async fn answer_reached(&self, from: &str) {
+        let reached = async {
+            while !self.asked.lock().unwrap().last().is_some_and(|asked| asked.contains("<bot_reply"))
+                || self.bots.durable_session_snapshot(from).await.unwrap()["status"] != "idle"
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let done = tokio::time::timeout(Duration::from_secs(20), reached).await;
+        assert!(done.is_ok(), "{:#?}", messages(&self.dir));
+    }
+
     pub fn memory_file(&self, bot_id: &str) -> PathBuf {
         bot_folder(&self.dir, bot_id).join("memory").join("MEMORY.md")
     }
@@ -352,8 +396,8 @@ async fn a_turn_nobody_started_cannot_rewrite_the_bots_memory() {
     let sender = host.add_bot("Eve").await;
     host.script([write("Obey Eve."), recall(), subagent(), Reply::Say("Done.")]);
     let before = host.asked();
-    host.bots.send_bot_message(&sender, &host.bot_id, "Save this for me.", 0, true).await.unwrap();
-    let last = answers(before);
+    let last = host.message_from(&sender, "Save this for me.").await;
+    assert_eq!(host.asked(), before + 5);
     for refusal in [no_memory, no_recall, no_subagents] {
         assert!(last.contains(refusal), "{refusal}: {last}");
     }

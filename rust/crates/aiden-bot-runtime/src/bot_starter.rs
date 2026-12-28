@@ -19,6 +19,8 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::bot_intro::send_bot_intro;
 use crate::bot_session_service::BotSessionService;
 
+pub mod creation_keys;
+
 /// Idempotency key for the silent first Bot.
 pub const BOT_FIRST_BOT_KEY: &str = "first-bot";
 

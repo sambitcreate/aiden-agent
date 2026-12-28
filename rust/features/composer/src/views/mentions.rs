@@ -10,8 +10,9 @@ use aiden_ui::components::overlay::{PopupMotion, popup_motion};
 use aiden_ui::{Motion, Pal, Type};
 use rune::{Align, El, LiveRegion, ScrollSpec, Side, Tx, col, el, icon, row, text};
 
+use super::commands::{slash_session, submits_slash_command};
 use super::shadows;
-use super::shell::{COMPOSER_INPUT_KEY, COMPOSER_KEY, slash_session, submits_slash_command};
+use super::shell::{COMPOSER_INPUT_KEY, COMPOSER_KEY};
 use crate::{ComposerHost, MentionFiles};
 
 /// Key of the `"Workspace files"` listbox inside the `@` mention picker.

@@ -706,3 +706,22 @@ async fn bridge_late_answers_after_abort_replacement_or_bot_pause_are_rejected_a
     assert_eq!(last.1, "cancelled");
     assert_eq!(last.2, None);
 }
+
+/// rust-only: main keeps the cards in a `Map`, which lists them in the order they were asked
+/// (bot-approvals.ts `pending`); a phone and `aiden bots approvals` show the first one
+#[tokio::test]
+async fn cards_are_listed_in_the_order_they_were_asked() {
+    let bridge = create_bot_approvals(BotApprovalsOptions::new(|_| Ok(())));
+    let asked: Vec<String> = (0..12).map(|number| format!("w{number}")).collect();
+    let answers: Vec<_> = asked.iter().map(|wait_id| tokio::spawn(bridge.request(request(wait_id)))).collect();
+    let listed = || bridge.pending(None).into_iter().map(|prompt| prompt.wait_id).collect::<Vec<_>>();
+    assert_eq!(listed(), asked);
+    assert!(bridge.decide("w0", "deny", None, None));
+    wait_for(|| listed() == asked[1..]).await;
+    for wait_id in &asked[1..] {
+        assert!(bridge.decide(wait_id, "deny", None, None));
+    }
+    for answer in answers {
+        assert_eq!(answer.await.unwrap().unwrap().answer, BotApprovalAnswer::Deny);
+    }
+}

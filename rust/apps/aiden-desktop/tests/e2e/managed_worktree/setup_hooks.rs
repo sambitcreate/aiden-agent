@@ -147,7 +147,7 @@ fn a_repository_hook_sets_up_a_slash_worktree_only_once_it_is_approved() {
         s.new_chat(Some(E2E_WORKSPACE_ID));
         s.refresh_workspace_git_probe();
         let opened = s.create_worktree_from_branch("feature/approved", WorktreeForm::Menu);
-        assert!(!opened, "the worktree opens once its hooks are done");
+        assert_eq!(opened, Some(false), "the worktree opens once its hooks are done");
         assert!(s.environment_ui.git_busy);
         s.sync();
     });
@@ -233,14 +233,13 @@ fn deleting_a_worktree_stops_the_hook_that_still_sets_it_up() {
     let pid_file = app.root().join("hook.pid");
     let command = logging(&log, &format!("echo $$ > '{}'; exec sleep 60", pid_file.display()));
     save_setup_hook(&app, &command, false);
-    app.h.update(|s, _| {
-        s.create_worktree_from_branch("feature/slow", WorktreeForm::Menu);
-    });
+    app.send("/worktree feature/slow");
     app.wait_until("the hook is at work", |_| {
         std::fs::read_to_string(&pid_file).is_ok_and(|pid| pid.trim().parse::<u32>().is_ok())
     });
     let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
     assert!(crate::follow_through_lifecycle::alive(pid));
+    assert_eq!(app.state().composer.edit.text, "", "the command was carried out");
     let (id, folder) = worktree_on(&app, "feature/slow").expect("the worktree");
     app.h.update(|s, _| {
         aiden_desktop::worktree_delete::remove(s, &id, false).expect("delete");

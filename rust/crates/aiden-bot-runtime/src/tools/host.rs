@@ -1,5 +1,5 @@
 //! What the desktop app and `aiden serve` share to offer their own Bot tools: a tool made of a
-//! declaration and a closure, and `bot_recall` over the Bot's committed conversation
+//! declaration and a closure, `message_bot`, and `bot_recall` over the Bot's committed conversation
 //! (`bot-runtime/bot-tool-candidates.ts`).
 
 use std::pin::Pin;
@@ -9,6 +9,9 @@ use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, ToolFailure, ToolUpdates};
 use aiden_bots::memory::recall::create_bot_recall_tool;
 use aiden_bots::memory::transcript::{ContentPart, MemoryTool, SubmissionRecord};
+use aiden_bots::messages::candidate::{MessageBotOfferDeps, message_bot_offer};
+use aiden_bots::messages::shared::BotMessageCancel;
+use aiden_bots::messages::tool::MessageBotToolCall;
 use aiden_json::Object;
 use aiden_pi_ai::types::Content;
 use serde_json::Value;
@@ -17,7 +20,7 @@ use crate::bot_compaction::durable_to_memory_entry;
 use crate::bot_session_service::BotSessionService;
 use crate::durable_harness::DurableConversation;
 use crate::error::BotSignal;
-use crate::tools::{BotToolCall, BotToolCandidate, BotToolReplay, arguments_to_serde, to_aiden};
+use crate::tools::{BotToolCall, BotToolCandidate, BotToolReplay, arguments_to_serde, to_aiden, to_serde};
 
 /// What a tool call gives.
 pub type Outcome = Result<AgentToolResult, ToolFailure>;
@@ -140,6 +143,63 @@ pub fn recall_candidate(bot_id: &str, sessions: &BotSessionService) -> BotToolCa
             }
         })
     })
+}
+
+/// `botMessageOffer`: `message_bot`, when the person's switch and this Bot's own setting allow it.
+pub fn message_bot_offer_candidate(
+    bot_id: &str,
+    deps: &MessageBotOfferDeps,
+) -> Result<Option<BotToolCandidate>, String> {
+    let Some(offer) = message_bot_offer(bot_id, deps)? else {
+        return Ok(None);
+    };
+    let shape = HostTool::declared(
+        offer.tool.name(),
+        offer.tool.label(),
+        offer.tool.description(),
+        offer.tool.parameters(),
+        "The owning Bot run is unavailable.",
+    );
+    let bind = offer.bind;
+    Ok(Some(BotToolCandidate::bound(Arc::new(shape.clone()), Some(BotToolReplay::Safe), move |call| {
+        let bind = Arc::clone(&bind);
+        shape.running(move |_id, arguments, _signal| {
+            let (bind, call) = (Arc::clone(&bind), call.clone());
+            async move {
+                let cancel = BotMessageCancel::new();
+                let stop = cancel.clone();
+                let listener = call.signal.add_listener(move || stop.cancel());
+                if call.signal.aborted() {
+                    cancel.cancel();
+                }
+                let signal = call.signal.clone();
+                let result = off_thread(move || {
+                    let (memo_call, ids_call) = (call.clone(), call.clone());
+                    let tool = bind(MessageBotToolCall {
+                        memo: Arc::new(move |name, candidate| {
+                            memo_call
+                                .require_memo(name, to_serde(candidate))
+                                .map(|value| to_aiden(&value))
+                                .map_err(|e| e.message().to_owned())
+                        }),
+                        run_request_ids: Arc::new(move || ids_call.request_ids().map_err(|e| e.message().to_owned())),
+                        signal: Some(cancel),
+                        task_id: call.task_id.clone(),
+                    });
+                    tool.execute(&aiden_json::Value::Object(arguments))
+                })
+                .await;
+                signal.remove_listener(listener);
+                let result = result?;
+                Ok(AgentToolResult {
+                    content: result.content.into_iter().map(|part| Content::text(part.text)).collect(),
+                    details: Some(result.details),
+                    is_error: result.is_error.then_some(true),
+                    ..AgentToolResult::default()
+                })
+            }
+        })
+    })))
 }
 
 fn recall(conversation: &DurableConversation, id: &str, params: &Value) -> Result<AgentToolResult, String> {
