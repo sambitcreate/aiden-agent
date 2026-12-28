@@ -65,7 +65,7 @@ Every surface stops and starts a run through `GenerationService`, so what a Stop
 - **Stop**, from the window or a phone: the chat's background helpers no longer wake it, and the chats it started stop, except those the person took over.
 - **A turn or a steer the person wrote**, from the window or a phone: both may wake the chat again, a started chat becomes the person's, and a snooze ends. A scheduled run, a goal's round, a lead chat's message and an unattended follow-up are not the person.
 - The run's cancel signal also ends the person's hooks (`aiden-hooks` `HookSignal`) and the wait for a turn's MCP servers. Discovery runs beside the service's command loop, so a slow server holds up no other chat's Stop or approval. The same holds for a scheduled run in `aiden serve`.
-- The state of a helper batch belongs to the run (`turns/helper_batches.rs`, keyed by stream id), never to the chat: a stopped reply's batch cannot hold or change the next one's.
+- The state of a helper batch belongs to the run (`turns/helper_batches.rs`, keyed by stream id), never to the chat: a stopped reply's batch cannot hold or change the next one's. A stopped reply frees its chat at once while its helpers still stop; a quit waits for them (`GenerationService::has_unsettled_runs`), because a helper saves its last words and its end as it stops.
 
 ## Stale events
 
