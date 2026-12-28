@@ -69,7 +69,10 @@ fn sidebar_and_inbox_writes_to_a_slow_mac_never_hold_this_window() {
     wait_both(&mut mac_a, &mut mac_b, "the new name in the sidebar", |a, _| listed(a, "Release plan"));
     assert!(mac_a.state().live_toasts().iter().all(|toast| !toast.contains("rename")));
 
-    // Undo of the pin goes the same way.
+    // Undo of the pin goes the same way, once this window has heard that it is pinned.
+    wait_both(&mut mac_a, &mut mac_b, "the offer to undo", |a, _| {
+        a.state().inbox.ctrl.triage_toast.as_ref().is_some_and(|toast| toast.has_undo)
+    });
     let stalled = Stalled::new(&mac_b);
     mac_a.h.update(|s, _| aiden_desktop::dock_badge::undo_triage(s));
     write_in_the_composer(&mut mac_a, "While Mac B thinks again");
