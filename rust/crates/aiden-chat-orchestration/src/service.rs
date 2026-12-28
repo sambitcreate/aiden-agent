@@ -184,25 +184,7 @@ pub trait ToolCatalog: Send + Sync {
     }
 }
 
-/// What a [`ToolCatalog`] knows about the turn it builds tools for.
-#[derive(Debug, Clone, Copy)]
-pub struct TurnToolContext<'a> {
-    /// The durable turn id the start carried (`options.turnId`), if any.
-    pub turn_id: Option<&'a str>,
-    /// The generation's owner.
-    pub owner: &'a GenerationOwner,
-    /// `runtimeSupportsImages(model)` for the turn's model (`None` when unknown).
-    pub supports_images: Option<bool>,
-    /// The turn's own signal: connecting servers for a stopped turn ends at once.
-    pub stop: Option<&'a CancelSignal>,
-}
-
-impl TurnToolContext<'_> {
-    /// `owner.id !== 0`: a desktop window attends the turn (remote and headless owners do not).
-    pub fn renderer_attended(&self) -> bool {
-        self.owner.kind == aiden_generation_core::contracts::GenerationOwnerKind::Renderer
-    }
-}
+pub use crate::tool_context::TurnToolContext;
 
 /// An Assistant-mode turn, as its prompt states it.
 pub struct AssistantModeTurn<'a> {
@@ -1598,6 +1580,7 @@ impl GenerationService {
             owner: &owner,
             supports_images: Some(model.accepts_images()),
             stop: Some(&starting.signal),
+            model: Some((&params.provider_id, &params.model)),
         };
         // `options.unattended` / `options.allowMcpTools` (an unattended follow-up's
         // `UNATTENDED_FOLLOW_UP_GENERATION`): see [`crate::unattended_turn`].

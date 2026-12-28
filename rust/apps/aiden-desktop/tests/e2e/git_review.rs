@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::Command;
 
 use aiden_core::{Clock as _, SystemClock};
+use aiden_desktop::git_review_ui::review_diff::{REVIEW_DIFF_ADDED_KEY, REVIEW_DIFF_REMOVED_KEY};
 use aiden_desktop::git_review_ui::{
     COMMIT_CONFIRM_KEY, COMMIT_DIALOG_KEY, COMMIT_MESSAGE_KEY, PARSED_DIFF_CAPACITY, PUSH_CONFIRM_KEY,
     PUSH_DESTINATION_KEY, PUSH_DIALOG_KEY, REVIEW_COMMIT_KEY, REVIEW_DIFF_KEY, REVIEW_DIFF_MODE_KEY,
@@ -260,6 +261,65 @@ fn the_diff_switches_between_unified_and_split_and_keeps_the_choice() {
     }
     assert_eq!(app.state().git.diff_view.parsed_count(), 0, "hidden Review keeps no parses");
     assert_eq!(app.state().git.diff_view.state().files().len(), 1, "the shown diff is kept");
+}
+
+/// The review diff's elements keyed `key`, as `(row, rect)`.
+fn markers(app: &AppHarness, key: &str) -> Vec<(String, [f32; 4])> {
+    let row = |path: &str| path.split('/').find(|part| part.starts_with("df0.")).unwrap_or_default().to_owned();
+    app.h
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.rsplit('/').next() == Some(key)))
+        .map(|e| (row(&e.path), e.rect))
+        .collect()
+}
+
+/// rust-only (main: `diff-line-marker`, `renderer/components/review-panel.tsx:258` and
+/// `renderer/styles.css:653-667`): a changed line has a "+" or "\u{2212}" before its code, in
+/// both layouts, until Appearance says colours alone mark it
+#[test]
+fn changed_lines_have_markers_until_appearance_says_colors_alone() {
+    let mut app = launched_with_long_change();
+    let set = |app: &mut AppHarness, markers| {
+        app.h.update(move |s, _| {
+            let mut next = s.appearance.clone();
+            next.diff_markers = markers;
+            aiden_feature_settings::SettingsHost::preview_appearance(s, &next);
+            s.sync();
+        });
+        app.pump();
+    };
+    let number = |app: &AppHarness, row: &str, cell: &str| {
+        let found = app.h.elements().into_iter().find(|e| {
+            !e.exiting && e.path.contains(&format!("/{row}/")) && e.key.as_deref().is_some_and(|k| k.ends_with(cell))
+        });
+        found.unwrap_or_else(|| panic!("{row} {cell}")).rect
+    };
+    let (added, removed) = (markers(&app, REVIEW_DIFF_ADDED_KEY), markers(&app, REVIEW_DIFF_REMOVED_KEY));
+    let (row, plus) = added.first().cloned().expect("a plus");
+    assert_eq!(row, "df0.n10", "{added:?}");
+    assert_eq!(removed.first().map(|(row, _)| row.as_str()), Some("df0.o10"), "{removed:?}");
+    assert!(added.iter().all(|(row, _)| row.starts_with("df0.n")), "only added lines have one: {added:?}");
+    let numbers = number(&app, "df0.n10", "nn");
+    assert!((plus[0] - (numbers[0] + numbers[2])).abs() < 1.0, "right after the numbers: {plus:?} {numbers:?}");
+    assert!((plus[1] - numbers[1]).abs() < 1.0, "on the line itself: {plus:?} {numbers:?}");
+
+    app.h.click(&format!("{REVIEW_DIFF_MODE_KEY}-split"));
+    app.pump();
+    app.wait_until("both markers of a changed pair", |app| {
+        !markers(app, REVIEW_DIFF_ADDED_KEY).is_empty() && !markers(app, REVIEW_DIFF_REMOVED_KEY).is_empty()
+    });
+    let (added, removed) = (markers(&app, REVIEW_DIFF_ADDED_KEY), markers(&app, REVIEW_DIFF_REMOVED_KEY));
+    assert_eq!((added[0].0.as_str(), removed[0].0.as_str()), ("df0.o10", "df0.o10"), "a pair shares one row");
+    let view = app.h.by_key("git-review-diff-body").expect("the diff").info.rect;
+    let middle = view[0] + view[2] / 2.0;
+    assert!(removed[0].1[0] < middle && added[0].1[0] > middle, "each on its own side: {removed:?} {added:?}");
+
+    set(&mut app, aiden_theme::DiffMarkers::Color);
+    assert!(markers(&app, REVIEW_DIFF_ADDED_KEY).is_empty() && markers(&app, REVIEW_DIFF_REMOVED_KEY).is_empty());
+    assert!(row_mounted(&app, "df0.o10"), "the lines stay");
+    set(&mut app, aiden_theme::DiffMarkers::Symbols);
+    assert!(!markers(&app, REVIEW_DIFF_ADDED_KEY).is_empty());
 }
 
 /// With the diff focused, `j` walks hunks down the file (scrolling rows in), and a line picked

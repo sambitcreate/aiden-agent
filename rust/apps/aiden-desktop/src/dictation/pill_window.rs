@@ -29,16 +29,18 @@ pub fn pill_window_spec(bridge: Arc<PillBridge>) -> rune::WindowSpec<PillWindow>
     rune::WindowSpec::from_app(PILL_WINDOW_KEY, app).options(opts)
 }
 
-fn pill_view(w: &PillWindow, _cx: &mut rune::Cx<PillWindow>) -> rune::El {
-    let (mut state, look) = {
+fn pill_view(w: &PillWindow, cx: &mut rune::Cx<PillWindow>) -> rune::El {
+    let (mut state, look, pointer_cursors) = {
         let shared = w.bridge.lock();
         let applied = shared.appearance.as_ref().and_then(PillAppearanceSync::applied);
         let look = applied.map_or_else(
             || aiden_feature_settings::Look::fallback(false),
             |applied| aiden_feature_settings::Look::applied(applied, applied.reduce_motion),
         );
-        (shared.state.clone(), look)
+        let pointer_cursors = shared.appearance.as_ref().is_some_and(PillAppearanceSync::pointer_cursors);
+        (shared.state.clone(), look, pointer_cursors)
     };
+    crate::view::use_pointer_cursors(cx, pointer_cursors);
     state.retry_revealed = w.retry_hover || w.retry_focus;
     aiden_feature_voice::pill::dictation_pill_view_with_reveal(
         &state,

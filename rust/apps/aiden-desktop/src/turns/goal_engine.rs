@@ -1298,16 +1298,7 @@ impl App {
             _ => params.workspace_id.clone(),
         };
         self.services.sessions.record_visible_history(chat_id, &prior);
-        if let Some(workspace) = self.workspace_of(workspace_id.as_deref()).cloned()
-            && let Some(folder) = workspace.folder_path.as_deref().filter(|s| !s.is_empty())
-        {
-            super::lock(&self.services.tool_folders).insert(chat_id.to_owned(), PathBuf::from(folder));
-            super::lock(&self.services.chat_workspaces)
-                .insert(chat_id.to_owned(), (workspace.id.clone(), PathBuf::from(folder)));
-        } else {
-            super::lock(&self.services.tool_folders).remove(chat_id);
-            super::lock(&self.services.chat_workspaces).remove(chat_id);
-        }
+        self.bind_turn_folder(chat_id, workspace_id.as_deref());
         self.turns.turn_errors.remove(chat_id);
         // NOTE Fix-sub: the turn's helpers bind to this generation (TS `subagentSupervisor` per
         // start): a round or follow-up turn's `subagent` tool (status, or a resume turn's

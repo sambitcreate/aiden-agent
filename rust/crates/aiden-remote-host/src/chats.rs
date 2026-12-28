@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use aiden_json::{Object, Value};
 use aiden_remote_proto::ErrorCode;
+use aiden_shared::app_controls::{REMOTE_APP_CONTROL_TOPICS, parse_app_control_panels};
 use sha2::Digest as _;
 
 use crate::error::{HostError, HostResult};
@@ -64,55 +65,6 @@ fn utf16_len(value: &str) -> usize {
 
 fn workspace_of(chat: &Object) -> String {
     chat.get("workspaceId").and_then(Value::as_str).unwrap_or(DEFAULT_WORKSPACE_ID).to_owned()
-}
-
-/// `APP_CONTROL_TOPICS`.
-const APP_CONTROL_TOPICS: [&str; 5] = ["appearance", "memory", "web-search", "skills", "models"];
-/// `REMOTE_APP_CONTROL_TOPICS`: the cards paired phones understand.
-const REMOTE_APP_CONTROL_TOPICS: [&str; 4] = ["appearance", "memory", "web-search", "skills"];
-
-fn is_app_control_id(value: &Value) -> bool {
-    value.as_str().is_some_and(|id| {
-        (1..=128).contains(&id.len())
-            && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    })
-}
-
-/// `parseAppControlPanels`: `None` when any card is malformed (all cards are then dropped).
-fn parse_app_panels(value: Option<&Value>) -> Option<Vec<Object>> {
-    let entries = value?.as_array()?;
-    if entries.len() > 4 {
-        return None;
-    }
-    let mut ids = HashSet::new();
-    let mut panels = Vec::new();
-    for entry in entries {
-        let panel = entry.as_object()?;
-        let id = panel.get("id").filter(|id| is_app_control_id(id))?.as_str()?.to_owned();
-        let topic = panel.get("topic").and_then(Value::as_str)?;
-        let fallback = panel.get("fallback").and_then(Value::as_str)?;
-        if panel.get("version").and_then(Value::as_f64) != Some(1.0)
-            || !ids.insert(id.clone())
-            || !APP_CONTROL_TOPICS.contains(&topic)
-            || fallback.chars().count() > 500
-            || panel.get("workspaceId").is_some_and(|workspace| !is_app_control_id(workspace))
-            || panel.keys().any(|key| !["version", "id", "topic", "fallback", "workspaceId"].contains(&key.as_str()))
-        {
-            return None;
-        }
-        let mut out = Object::new();
-        out.insert("version", 1.0.into());
-        out.insert("id", id.into());
-        out.insert("topic", topic.into());
-        out.insert("fallback", fallback.into());
-        if let Some(workspace) =
-            panel.get("workspaceId").filter(|_| panel.get("workspaceId").is_some_and(|w| !w.is_null()))
-        {
-            out.insert("workspaceId", workspace.clone());
-        }
-        panels.push(out);
-    }
-    Some(panels)
 }
 
 /// `parseChatInputSource`: only `"voice"` is a source.
@@ -806,25 +758,13 @@ pub fn project_message(chat: &Object, message: &Object) -> Object {
     let content = message.get("content").and_then(Value::as_str).unwrap_or_default();
     let attachments = project_attachments(message);
     let visuals = project_visuals(message, &attachments);
-    let all_panels = parse_app_panels(message.get("appPanels"));
-    let phone_panels: Vec<Object> = all_panels
-        .iter()
-        .flatten()
-        .filter(|panel| {
-            panel.get("topic").and_then(Value::as_str).is_some_and(|topic| REMOTE_APP_CONTROL_TOPICS.contains(&topic))
-        })
-        .cloned()
-        .collect();
-    let text_only: Vec<&str> = all_panels
-        .iter()
-        .flatten()
-        .filter(|panel| {
-            !panel.get("topic").and_then(Value::as_str).is_some_and(|topic| REMOTE_APP_CONTROL_TOPICS.contains(&topic))
-        })
-        .filter_map(|panel| panel.get("fallback").and_then(Value::as_str))
-        .collect();
+    let panels = parse_app_control_panels(message.get("appPanels")).unwrap_or_default();
+    let (phone_panels, other_panels): (Vec<Value>, Vec<Value>) = panels.into_iter().partition(|panel| {
+        panel.get("topic").and_then(Value::as_str).is_some_and(|topic| REMOTE_APP_CONTROL_TOPICS.contains(&topic))
+    });
+    let text_only = other_panels.iter().filter_map(|panel| panel.get("fallback").and_then(Value::as_str));
     let joined = std::iter::once(remote_message_text(message))
-        .chain(text_only.into_iter().map(str::to_owned))
+        .chain(text_only.map(str::to_owned))
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
@@ -853,7 +793,7 @@ pub fn project_message(chat: &Object, message: &Object) -> Object {
         out.insert("attachments", Value::Array(attachments));
     }
     if !phone_panels.is_empty() {
-        out.insert("appPanels", Value::Array(phone_panels.into_iter().map(Value::Object).collect()));
+        out.insert("appPanels", Value::Array(phone_panels));
     }
     // Revision 75: a Bot's chat never shows a card about the whole app.
     if !aiden_app_proposals::belongs_to_bot(chat)

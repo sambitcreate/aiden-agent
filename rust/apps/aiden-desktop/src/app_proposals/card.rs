@@ -108,6 +108,15 @@ impl AppProposalsUi {
         }
     }
 
+    /// The chat was deleted.
+    pub fn forget_chat(&mut self, chat_id: &str) {
+        for view in self.cards.get_mut().remove(chat_id).into_iter().flat_map(|known| known.views) {
+            self.errors.remove(&view.id);
+            self.scopes.remove(&view.id);
+            self.forget_secrets(&view.id);
+        }
+    }
+
     fn forget_secrets(&mut self, id: &str) {
         self.secrets.retain(|(card, _), _| card != id);
     }
@@ -144,12 +153,6 @@ impl App {
     /// The app's one proposal service.
     pub fn app_proposals_service(&self) -> Arc<DesktopAppProposals> {
         Arc::clone(self.app_controls.proposals.service.get_or_init(|| Arc::new(DesktopAppProposals::open(self))))
-    }
-
-    /// `appProposals` for the reply just finished in `chat_id`.
-    pub fn take_shown_proposals(&mut self, chat_id: &str) -> Option<Value> {
-        self.app_controls.proposals.refresh();
-        self.app_controls.proposals.service.get()?.take_shown(chat_id)
     }
 
     /// Reads the chat's cards again if they may have changed. A failed read keeps the last ones.
