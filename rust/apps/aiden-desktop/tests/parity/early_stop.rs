@@ -310,7 +310,9 @@ fn a_failed_start_shows_its_error_under_an_early_stop() {
             chat_id: "another-chat".to_owned(),
             level: None,
             owner: GenerationOwner { kind: GenerationOwnerKind::Renderer, id: "test".to_owned() },
-            reply: Box::new(move |_| drop(read.send(()))),
+            reply: Box::new(move |_| {
+                read.send(()).ok();
+            }),
         });
         is_read.recv_timeout(Duration::from_secs(10)).expect("the start is read");
         let service = background.service.clone();
