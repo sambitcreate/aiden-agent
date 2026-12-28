@@ -68,7 +68,7 @@ Native builds discover the newest compatible full Xcode without changing the mac
 
   See [`android/README.md`](../android/README.md).
 
-- **Headless server (`packages/cli/`)** — `aiden serve` is a daemon for paired phones and Macs, and `aiden run` does one task from standard input and exits. There is no interactive terminal UI. Build it from a clone, or verify the attested `aiden-server-keyed-linux-x64-<sha>-<run_id>-<run_attempt>` workflow artifact (`server-bundle.yml@refs/heads/main`), following [`packages/cli/README.md`](../packages/cli/README.md).
+- **Headless server (`packages/cli/`)** — `aiden serve` is a daemon for paired phones and Macs, and `aiden run` does one task from standard input and exits. There is no interactive terminal UI. Build it from a clone, or verify the attested `aiden-server-keyed-{linux-x64,linux-arm64,darwin-arm64}-<sha>-<run_id>-<run_attempt>` workflow artifact (`server-bundle.yml@refs/heads/main`), following [`packages/cli/README.md`](../packages/cli/README.md).
 - **Marketing website (`website/`)** — Self-contained Vite + React static site for `chatwithaiden.com` and the `download.chatwithaiden.com` redirect Worker, deployed to Cloudflare Workers via `.github/workflows/website.yml` independently of desktop, mobile, and CLI builds. Local `.githooks/pre-push` still runs root `verify:static`; run `cd website && npm test && npm run build && npm run check:worker` to verify website changes locally. See [`website/README.md`](../website/README.md).
 
 ## Verify changes

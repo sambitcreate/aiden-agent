@@ -23,10 +23,10 @@ import {
   collapseSubagentTextToSingleLine,
   sanitizeSubagentSnapshotText,
 } from "../../../renderer/shared/subagent-safe-text.js";
+import { hasExactKeys, isRecord } from "../../shared/guards.js";
 import {
   SUBAGENT_AUTHORITY_VERSION,
-  createSubagentAuthorityV2,
-  type CreateSubagentAuthorityV2Input,
+  parseSubagentAuthorityV2,
   type SubagentAuthorityV2,
 } from "./authority-v2.js";
 import { sanitizeSubagentText } from "../../../renderer/shared/subagent-safe-text.js";
@@ -155,28 +155,6 @@ export interface BackgroundSubagentStoreV2 {
   list(): Promise<BackgroundSubagentRunV2[]>;
 }
 
-const AUTHORITY_KEYS = [
-  "version",
-  "grantId",
-  "treeRootId",
-  "runId",
-  "depth",
-  "authorityRevision",
-  "generationId",
-  "chatId",
-  "workspaceId",
-  "workspaceRevision",
-  "ownerDocumentId",
-  "providerFingerprint",
-  "modelFingerprint",
-  "contextRevision",
-  "execution",
-  "context",
-  "thinkingLevel",
-  "capabilities",
-  "budgets",
-  "expiresAt",
-] as const;
 const EVENT_KINDS = new Set<BackgroundSubagentEventV2["kind"]>([
   "accepted",
   "transition",
@@ -198,24 +176,10 @@ const RUN_STATES = new Set<SubagentRunStateV2>([
   "unknown",
 ]);
 
-function exact(
-  value: Record<string, unknown>,
-  required: readonly string[],
-  optional: readonly string[] = [],
-): boolean {
-  const keys = Object.keys(value);
-  return (
-    required.every((key) => key in value) &&
-    keys.every((key) => required.includes(key) || optional.includes(key)) &&
-    keys.length >= required.length &&
-    keys.length <= required.length + optional.length
-  );
-}
-
 function parseBackgroundAuthority(value: unknown): SubagentAuthorityV2 | undefined {
-  if (!record(value) || !exact(value, AUTHORITY_KEYS, ["parentRunId"])) return undefined;
+  const authority = parseSubagentAuthorityV2(value);
+  if (!authority) return undefined;
   try {
-    const authority = createSubagentAuthorityV2(value as unknown as CreateSubagentAuthorityV2Input);
     assertBackgroundAuthority(authority);
     return authority;
   } catch {
@@ -226,8 +190,8 @@ function parseBackgroundAuthority(value: unknown): SubagentAuthorityV2 | undefin
 /** Strict private parser used before any background record crosses durable storage. */
 export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagentRunV2 | undefined {
   if (
-    !record(value) ||
-    !exact(
+    !isRecord(value) ||
+    !hasExactKeys(
       value,
       ["version", "manifest", "snapshot", "events", "steering", "waitCount", "waitedMs"],
       [
@@ -242,8 +206,8 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
       ],
     ) ||
     value.version !== 2 ||
-    !record(value.manifest) ||
-    !exact(
+    !isRecord(value.manifest) ||
+    !hasExactKeys(
       value.manifest,
       ["version", "execution", "context", "reusableAuthority", "acceptedAt", "task", "authority"],
       ["outputSchemaDigest", "acceptancePolicyDigest", "customAgentName", "customAgentDigest"],
@@ -328,8 +292,8 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
   for (let index = 0; index < value.events.length; index += 1) {
     const item = value.events[index];
     if (
-      !record(item) ||
-      !exact(item, ["sequence", "at", "kind", "state"]) ||
+      !isRecord(item) ||
+      !hasExactKeys(item, ["sequence", "at", "kind", "state"]) ||
       !Number.isSafeInteger(item.sequence) ||
       (item.sequence as number) < 1 ||
       (index > 0 && item.sequence !== previousEventSequence + 1) ||
@@ -352,8 +316,8 @@ export function parseBackgroundSubagentRunV2(value: unknown): BackgroundSubagent
   for (let index = 0; index < value.steering.length; index += 1) {
     const item = value.steering[index];
     if (
-      !record(item) ||
-      !exact(item, ["sequence", "at", "instruction", "consumed"]) ||
+      !isRecord(item) ||
+      !hasExactKeys(item, ["sequence", "at", "instruction", "consumed"]) ||
       item.sequence !== index + 1 ||
       typeof item.at !== "number" ||
       !Number.isFinite(item.at) ||
@@ -435,10 +399,6 @@ export interface BackgroundSubagentManagementRequestV2 {
   instruction?: string;
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function bounded(value: unknown, maximum = 256): value is string {
   return (
     typeof value === "string" &&
@@ -451,7 +411,7 @@ function bounded(value: unknown, maximum = 256): value is string {
 export function parseBackgroundSubagentManagementRequestV2(
   value: unknown,
 ): BackgroundSubagentManagementRequestV2 {
-  if (!record(value)) throw new Error("Invalid background subagent management request.");
+  if (!isRecord(value)) throw new Error("Invalid background subagent management request.");
   const required = [
     "version",
     "action",
@@ -465,7 +425,7 @@ export function parseBackgroundSubagentManagementRequestV2(
   if (
     value.version !== SUBAGENT_AUTHORITY_VERSION ||
     !["status", "wait", "stop", "steer"].includes(String(value.action)) ||
-    !exact(value, required, ["ownerDocumentId"]) ||
+    !hasExactKeys(value, required, ["ownerDocumentId"]) ||
     ![value.runId, value.chatId, value.workspaceId].every(isSafeSubagentIdentifier) ||
     (value.ownerDocumentId !== undefined && !bounded(value.ownerDocumentId)) ||
     !Number.isSafeInteger(value.authorityRevision) ||

@@ -4,6 +4,12 @@ name: Build keyed server bundle
 # from a clone, Docker images and CI have no key and cannot send usage data.
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "package.json"
+      - "packages/cli/package.json"
 
 permissions:
   contents: read
@@ -13,14 +19,64 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Block keyed server bundles before building on any platform when
+  # packages/cli/package-lock.json contains unwaived high or critical
+  # advisories. Runs on ubuntu-24.04 because osv-scanner-action is a Docker
+  # container action (Linux-only) and avoids scanning the same lockfile 3 times.
+  dependency-audit:
+    name: Dependency vulnerability audit
+    if: ${{ github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22.23.4
+
+      - name: Scan CLI lockfile with OSV-Scanner
+        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        continue-on-error: true
+        with:
+          scan-args: |-
+            --config=osv-scanner.toml
+            --format=json
+            --output-file=osv-cli-results.json
+            -L
+            packages/cli/package-lock.json
+
+      - name: Block server bundle on unwaived high or critical advisories
+        run: |
+          set -euo pipefail
+          node scripts/audit-deps.mjs --evaluate-json osv-cli-results.json --min-severity high
+          rm -f osv-cli-results.json
+
   bundle:
-    name: Keyed server bundle
+    name: Keyed server bundle (${{ matrix.platform }})
+    needs: [dependency-audit]
     if: ${{ github.ref == 'refs/heads/main' }}
     permissions:
       contents: read
       id-token: write
       attestations: write
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+          - platform: darwin-arm64
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     environment: release
     steps:
@@ -63,23 +119,6 @@ jobs:
       - name: Verify workflow script worker sandbox
         run: node scripts/workflow-script-worker-smoke.mjs packages/cli/dist/app/workflow-script-host.cjs
 
-      - name: Scan CLI lockfile with OSV-Scanner
-        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
-        continue-on-error: true
-        with:
-          scan-args: |-
-            --config=osv-scanner.toml
-            --format=json
-            --output-file=osv-cli-results.json
-            -L
-            packages/cli/package-lock.json
-
-      - name: Block server bundle on unwaived high or critical advisories
-        run: |
-          set -euo pipefail
-          node scripts/audit-deps.mjs --evaluate-json osv-cli-results.json --min-severity high
-          rm -f osv-cli-results.json
-
       - name: Build the keyed bundle
         env:
           AIDEN_POSTHOG_PROJECT_KEY: ${{ secrets.AIDEN_POSTHOG_PROJECT_KEY }}
@@ -93,7 +132,7 @@ jobs:
         run: |
           set -euo pipefail
           grep -rqF "$AIDEN_POSTHOG_PROJECT_KEY" packages/cli/dist/app/chunks packages/cli/dist/app/cli.js || { echo "::error::The server bundle does not carry the analytics project key."; exit 1; }
-          test "$(node packages/cli/dist/app/cli.js --version)" = "$(node -p 'require("./packages/cli/package.json").version')"
+          test "$(node packages/cli/dist/app/cli.js --version)" = "$(node -p 'require("./package.json").version')"
           # A client chunk that fails to load would only mean silence at run time.
           client_chunk="$(grep -rlF us.i.posthog.com packages/cli/dist/app/chunks)"
           test "$(wc -l <<< "$client_chunk")" -eq 1
@@ -103,12 +142,31 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          npm prune --omit=dev --prefix packages/cli
           mkdir -p "$RUNNER_TEMP/server-bundle"
           npm pack ./packages/cli --pack-destination "$RUNNER_TEMP/server-bundle"
           (
             cd "$RUNNER_TEMP/server-bundle"
-            sha256sum -- *.tgz > SHA256SUMS
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum -- *.tgz > SHA256SUMS
+            else
+              shasum -a 256 -- *.tgz > SHA256SUMS
+            fi
           )
+
+      - name: Verify packed server archive in isolation
+        shell: bash
+        env:
+          AIDEN_POSTHOG_PROJECT_KEY: ${{ secrets.AIDEN_POSTHOG_PROJECT_KEY }}
+          AIDEN_ANALYTICS: "0"
+        run: |
+          set -euo pipefail
+          expected_version="$(node -p 'require("./package.json").version')"
+          node scripts/verify-server-bundle.mjs \
+            --bundle-dir "$RUNNER_TEMP/server-bundle" \
+            --expected-version "$expected_version" \
+            --platform "${{ matrix.platform }}" \
+            --expect-key
 
       - name: Attest keyed server package and checksums
         if: ${{ github.ref == 'refs/heads/main' }}
@@ -123,8 +181,8 @@ jobs:
       - name: Upload the server package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          # Native helpers come from the build host: this package is Linux x64 only.
-          name: aiden-server-keyed-linux-x64-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          # Native helpers and optional speech packages come from each matrix build host.
+          name: aiden-server-keyed-${{ matrix.platform }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/server-bundle/*.tgz
             ${{ runner.temp }}/server-bundle/SHA256SUMS
