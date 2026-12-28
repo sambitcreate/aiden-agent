@@ -5,6 +5,9 @@ node_modules/
 build/
 release/
 native/computer-use-broker/target/
+website/dist/
+website/.tmp/
+website/.wrangler/
 
 # Xcode user and build data
 DerivedData/

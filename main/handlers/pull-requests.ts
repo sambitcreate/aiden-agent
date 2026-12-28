@@ -2,7 +2,10 @@
 // allowlisted inputs (URL, ref, create fields); every value is parsed here and
 // all GitHub traffic stays in the main process through `gh`.
 
-import { ipcMain } from "../platform.js";
+import { createTrustedIpc } from "../platform.js";
+import { singleArg, tripleArgs, tupleArgs } from "../trusted-ipc-core.js";
+import { bindTrustedIpcGroup } from "./define-ipc-group.js";
+import { PULL_REQUEST_IPC_GROUP } from "./core-lazy-groups.js";
 import {
   isSafeChatPullRequestChatId,
   normalizePullRequestRef,
@@ -77,69 +80,71 @@ function asDetectInput(value: unknown) {
 }
 
 export function registerPullRequestHandlers(): void {
-  ipcMain.handle("pullRequests:current", async (_event, chatId: unknown) =>
-    chatPullRequestService.current(asChatId(chatId)),
-  );
-
-  ipcMain.handle("pullRequests:candidates", async (_event, chatId: unknown, workspaceId: unknown) =>
-    chatPullRequestService.candidates(
-      asChatId(chatId),
-      asOptionalBoundedString(workspaceId, "workspaceId", 128),
-    ),
-  );
-
-  ipcMain.handle("pullRequests:link", async (_event, chatId: unknown, input: unknown) =>
-    chatPullRequestService.link(asChatId(chatId), asLinkInput(input)),
-  );
-
-  ipcMain.handle("pullRequests:linkRef", async (_event, chatId: unknown, input: unknown) => {
-    const record = asRecord(input, "input");
-    return chatPullRequestService.linkExisting(
-      asChatId(chatId),
-      asPullRequestRef(record),
-      record.source === "branch-discovered" ? "branch-discovered" : "manual",
-    );
+  bindTrustedIpcGroup(PULL_REQUEST_IPC_GROUP, createTrustedIpc(), {
+    "pullRequests:current": {
+      decode: singleArg(asChatId),
+      handle: async (_event, chatId) => chatPullRequestService.current(chatId),
+    },
+    "pullRequests:candidates": {
+      decode: tupleArgs(asChatId, (workspaceId) =>
+        asOptionalBoundedString(workspaceId, "workspaceId", 128),
+      ),
+      handle: async (_event, chatId, workspaceId) =>
+        chatPullRequestService.candidates(chatId, workspaceId),
+    },
+    "pullRequests:link": {
+      decode: tupleArgs(asChatId, asLinkInput),
+      handle: async (_event, chatId, input) => chatPullRequestService.link(chatId, input),
+    },
+    "pullRequests:linkRef": {
+      decode: tupleArgs(asChatId, (input) => {
+        const record = asRecord(input, "input");
+        return {
+          ref: asPullRequestRef(record),
+          source: (record.source === "branch-discovered" ? "branch-discovered" : "manual") as
+            | "branch-discovered"
+            | "manual",
+        };
+      }),
+      handle: async (_event, chatId, input) =>
+        chatPullRequestService.linkExisting(chatId, input.ref, input.source),
+    },
+    "pullRequests:unlink": {
+      decode: tupleArgs(asChatId, asPullRequestRef),
+      handle: async (_event, chatId, ref) => chatPullRequestService.unlink(chatId, ref),
+    },
+    "pullRequests:refresh": {
+      decode: tupleArgs(asChatId, (ref) =>
+        ref === undefined || ref === null ? undefined : asPullRequestRef(ref),
+      ),
+      handle: async (_event, chatId, ref) => chatPullRequestService.refresh(chatId, ref),
+    },
+    "pullRequests:detectAfterPush": {
+      decode: tupleArgs(asChatId, asDetectInput),
+      handle: async (_event, chatId, input) =>
+        chatPullRequestService.detectAfterPush(chatId, input),
+    },
+    "pullRequests:create": {
+      decode: tupleArgs(asChatId, asCreateInput),
+      handle: async (_event, chatId, input) => chatPullRequestService.create(chatId, input),
+    },
+    "pullRequests:dismissPending": {
+      decode: tupleArgs(asChatId, (operationId) => asBoundedString(operationId, "operationId", 64)),
+      handle: async (_event, chatId, operationId) =>
+        chatPullRequestService.dismissPending(chatId, operationId),
+    },
+    "pullRequests:pending": {
+      decode: singleArg(asChatId),
+      handle: async (_event, chatId) => chatPullRequestService.reconcilePending(chatId),
+    },
+    "pullRequests:adopt": {
+      decode: tripleArgs(
+        asChatId,
+        (operationId) => asBoundedString(operationId, "operationId", 64),
+        asPullRequestRef,
+      ),
+      handle: async (_event, chatId, operationId, ref) =>
+        chatPullRequestService.adoptCandidate(chatId, operationId, ref),
+    },
   });
-
-  ipcMain.handle("pullRequests:unlink", async (_event, chatId: unknown, ref: unknown) =>
-    chatPullRequestService.unlink(asChatId(chatId), asPullRequestRef(ref)),
-  );
-
-  ipcMain.handle("pullRequests:refresh", async (_event, chatId: unknown, ref: unknown) =>
-    chatPullRequestService.refresh(
-      asChatId(chatId),
-      ref === undefined || ref === null ? undefined : asPullRequestRef(ref),
-    ),
-  );
-
-  ipcMain.handle("pullRequests:detectAfterPush", async (_event, chatId: unknown, input: unknown) =>
-    chatPullRequestService.detectAfterPush(asChatId(chatId), asDetectInput(input)),
-  );
-
-  ipcMain.handle("pullRequests:create", async (_event, chatId: unknown, input: unknown) =>
-    chatPullRequestService.create(asChatId(chatId), asCreateInput(input)),
-  );
-
-  ipcMain.handle(
-    "pullRequests:dismissPending",
-    async (_event, chatId: unknown, operationId: unknown) =>
-      chatPullRequestService.dismissPending(
-        asChatId(chatId),
-        asBoundedString(operationId, "operationId", 64),
-      ),
-  );
-
-  ipcMain.handle("pullRequests:pending", async (_event, chatId: unknown) =>
-    chatPullRequestService.reconcilePending(asChatId(chatId)),
-  );
-
-  ipcMain.handle(
-    "pullRequests:adopt",
-    async (_event, chatId: unknown, operationId: unknown, ref: unknown) =>
-      chatPullRequestService.adoptCandidate(
-        asChatId(chatId),
-        asBoundedString(operationId, "operationId", 64),
-        asPullRequestRef(ref),
-      ),
-  );
 }

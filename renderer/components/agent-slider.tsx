@@ -11,6 +11,7 @@ import * as React from "react";
 import { RotateCcw } from "lucide-react";
 import { Button } from "./ui";
 import { cn } from "../lib/ui-utils";
+import { observeResize } from "../lib/observe-resize";
 import { isComposingKey } from "../lib/dismiss-key";
 import {
   agentSliderValueText,
@@ -75,10 +76,7 @@ export function AgentSlider({
     if (!element) return;
     const measure = () => setTrackWidth(element.clientWidth);
     measure();
-    if (typeof ResizeObserver !== "function") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
+    return observeResize(element, measure);
   }, []);
   const travel = Math.max(0, trackWidth - THUMB - INSET * 2);
   /** The stop under the pointer while a drag is in progress. */

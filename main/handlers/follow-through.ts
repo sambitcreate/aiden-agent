@@ -1,4 +1,7 @@
-import { ipcMain } from "../platform.js";
+import { createTrustedIpc } from "../platform.js";
+import { singleArg } from "../trusted-ipc-core.js";
+import { bindTrustedIpcGroup } from "./define-ipc-group.js";
+import { FOLLOW_THROUGH_IPC_GROUP } from "./core-lazy-groups.js";
 import { isBackgroundJobId } from "../../renderer/shared/background-jobs.js";
 import {
   normalizeGitHubHost,
@@ -40,57 +43,87 @@ function activeDocument(event: Parameters<typeof rendererDocumentOwner>[0]): voi
 }
 
 export function registerFollowThroughHandlers(): void {
-  ipcMain.handle("chats:followThrough", (_event, id: unknown) => chatFollowThrough(chatId(id)));
-
-  ipcMain.handle("chats:followThroughJobOutput", (_event, input: unknown) => {
-    const value = record(input);
-    return readJobOutput(chatId(value.chatId), jobId(value.jobId));
-  });
-
-  ipcMain.handle("chats:followThroughStopJob", async (event, input: unknown) => {
-    activeDocument(event);
-    const value = record(input);
-    await stopJobForPerson(chatId(value.chatId), jobId(value.jobId));
-  });
-
-  ipcMain.handle("chats:followThroughFollowPullRequest", async (event, input: unknown) => {
-    activeDocument(event);
-    const id = chatId(record(input).chatId);
-    await followChatPullRequest(id, () =>
-      resolvePullRequestTarget(id, undefined, (chat) => chatPullRequestService.current(chat)),
-    );
-  });
-
-  ipcMain.handle("chats:followThroughStopFollow", (event, input: unknown) => {
-    activeDocument(event);
-    const value = record(input);
-    const host = normalizeGitHubHost(value.host);
-    const repository = normalizeGitHubRepositoryIdentity(value.repository);
-    const number =
-      typeof value.number === "number" && Number.isSafeInteger(value.number) && value.number > 0
-        ? value.number
-        : undefined;
-    if (!host || !repository || !number) throw new Error("Invalid pull request.");
-    pullRequestFollows.stop(chatId(value.chatId), { host, repository, number }, "person");
-  });
-
-  // The person opened a chat's followed pull requests, or the app came back
-  // online: read them soon. Debounced and rate-capped in PullRequestFollows.
-  ipcMain.handle("chats:followThroughNudgePullRequests", (event, input: unknown) => {
-    activeDocument(event);
-    const value = record(input);
-    if (value.chatId === undefined) {
-      pullRequestFollows.nudgeAll("ambient");
-      return;
-    }
-    pullRequestFollows.nudge(chatId(value.chatId), "action");
-  });
-
-  ipcMain.handle("chats:followThroughCancelCheckBack", (event, input: unknown) => {
-    activeDocument(event);
-    const value = record(input);
-    if (typeof value.id !== "string" || !value.id || value.id.length > 200)
-      throw new Error("Invalid check-back.");
-    return cancelCheckBackForPerson(chatId(value.chatId), value.id);
+  bindTrustedIpcGroup(FOLLOW_THROUGH_IPC_GROUP, createTrustedIpc(), {
+    "chats:followThrough": {
+      decode: singleArg(chatId),
+      handle: (_event, id) => chatFollowThrough(id),
+    },
+    "chats:followThroughJobOutput": {
+      decode: singleArg((input) => {
+        const value = record(input);
+        return { chatId: chatId(value.chatId), jobId: jobId(value.jobId) };
+      }),
+      handle: (_event, input) => readJobOutput(input.chatId, input.jobId),
+    },
+    "chats:followThroughStopJob": {
+      decode: singleArg((input) => {
+        const value = record(input);
+        return { chatId: chatId(value.chatId), jobId: jobId(value.jobId) };
+      }),
+      handle: async (event, input) => {
+        activeDocument(event);
+        await stopJobForPerson(input.chatId, input.jobId);
+      },
+    },
+    "chats:followThroughFollowPullRequest": {
+      decode: singleArg((input) => ({ chatId: chatId(record(input).chatId) })),
+      handle: async (event, input) => {
+        activeDocument(event);
+        await followChatPullRequest(input.chatId, () =>
+          resolvePullRequestTarget(input.chatId, undefined, (chat) =>
+            chatPullRequestService.current(chat),
+          ),
+        );
+      },
+    },
+    "chats:followThroughStopFollow": {
+      decode: singleArg((input) => {
+        const value = record(input);
+        const host = normalizeGitHubHost(value.host);
+        const repository = normalizeGitHubRepositoryIdentity(value.repository);
+        const number =
+          typeof value.number === "number" && Number.isSafeInteger(value.number) && value.number > 0
+            ? value.number
+            : undefined;
+        if (!host || !repository || !number) throw new Error("Invalid pull request.");
+        return { chatId: chatId(value.chatId), host, repository, number };
+      }),
+      handle: (event, input) => {
+        activeDocument(event);
+        pullRequestFollows.stop(
+          input.chatId,
+          { host: input.host, repository: input.repository, number: input.number },
+          "person",
+        );
+      },
+    },
+    // The person opened a chat's followed pull requests, or the app came back
+    // online: read them soon. Debounced and rate-capped in PullRequestFollows.
+    "chats:followThroughNudgePullRequests": {
+      decode: singleArg((input) => {
+        const value = record(input);
+        return value.chatId === undefined ? {} : { chatId: chatId(value.chatId) };
+      }),
+      handle: (event, input) => {
+        activeDocument(event);
+        if (input.chatId === undefined) {
+          pullRequestFollows.nudgeAll("ambient");
+          return;
+        }
+        pullRequestFollows.nudge(input.chatId, "action");
+      },
+    },
+    "chats:followThroughCancelCheckBack": {
+      decode: singleArg((input) => {
+        const value = record(input);
+        if (typeof value.id !== "string" || !value.id || value.id.length > 200)
+          throw new Error("Invalid check-back.");
+        return { chatId: chatId(value.chatId), id: value.id };
+      }),
+      handle: (event, input) => {
+        activeDocument(event);
+        return cancelCheckBackForPerson(input.chatId, input.id);
+      },
+    },
   });
 }
