@@ -49,8 +49,12 @@ fn the_mark_of_a_starting_computer_moves() {
     });
     app.h.update(|s, _| s.bots_ui.computer_tab.computer = serde_json::from_value(starting).expect("a computer"));
     app.pump();
-    let mark = |a: &AppHarness| -> Vec<[f32; 4]> {
-        a.h.elements().iter().filter(|e| e.path.contains("aiden-mark-")).map(|e| e.rect).collect()
+    // Its parts in whole points, from where the mark itself stands: the card around it settles too.
+    let mark = |a: &AppHarness| -> Vec<[f32; 2]> {
+        let parts = a.h.elements().into_iter().filter(|e| e.path.contains("aiden-mark-"));
+        let at: Vec<_> = parts.map(|e| [e.rect[0], e.rect[1]]).collect();
+        let [x, y] = at.first().copied().unwrap_or_default();
+        at.iter().map(|part| [(part[0] - x).round(), (part[1] - y).round()]).collect()
     };
     let before = mark(&app);
     assert!(!before.is_empty());
