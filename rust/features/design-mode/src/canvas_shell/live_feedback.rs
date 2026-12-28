@@ -89,6 +89,21 @@ impl DesignCanvasShell {
         self.live_feedback.scheme = previous.live_feedback.scheme;
     }
 
+    /// [`Self::poll`], and whether the canvas has to be drawn again for it. An "Updated" dot goes a
+    /// second after it was seen and an error card half a second after its page is well: by then the
+    /// page may say nothing more, and nothing else would draw the canvas.
+    pub fn poll_frames(&mut self, now_ms: i64, tx: &mut rune::Tx) -> bool {
+        let passed = self.last_poll_ms.map_or(0, |last| epoch_u64(now_ms.saturating_sub(last)));
+        let due = |left: Option<u64>| left.is_some_and(|left| left <= passed);
+        let timer = self.app_nodes.values().any(|node| due(node.next_timer_delay_ms()))
+            || self.component_nodes.values().any(|node| due(node.next_timer_delay_ms()))
+            || self.styles_nodes.values().any(|node| due(node.next_timer_delay_ms()))
+            || self.file_nodes.values().any(|node| due(node.next_timer_delay_ms()));
+        let shown = self.stores.feedback.borrow().changes();
+        self.poll(now_ms, tx);
+        timer || self.stores.feedback.borrow().changes() != shown
+    }
+
     /// Aiden turned dark or light (`useAppliedAppearanceScheme`).
     pub fn set_app_scheme(&mut self, scheme: SnapshotScheme) {
         if self.live_feedback.scheme != scheme {

@@ -215,7 +215,7 @@ impl DesktopDesignPane {
         }
         self.sync_window_focus();
         let (toasts, answers) = (self.shell.toasts.stack().ids(), self.shell.answers_shown());
-        self.shell.poll(now_ms, tx);
+        changed |= self.shell.poll_frames(now_ms, tx);
         changed |= self.shell.toasts.stack().ids() != toasts || self.shell.answers_shown() != answers;
         let due = [self.shell.view.report_due_ms(), self.shell.sync.next_timer_due_ms(), self.shell.late_save_due_ms()]
             .into_iter()

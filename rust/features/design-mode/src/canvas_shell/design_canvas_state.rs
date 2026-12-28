@@ -540,7 +540,7 @@ pub struct DesignCanvasShell {
     pending_trash_op: Option<(u64, PageActionOpId)>,
     pending_adopt_plan: Option<(u64, AdoptOpenOpId)>,
     pending_adopt_exec: Option<(u64, AdoptConfirmOpId, String)>,
-    last_poll_ms: Option<i64>,
+    pub(super) last_poll_ms: Option<i64>,
 
     // Interactive shell state
     pub draw_tool: Option<DesignDrawTool>,

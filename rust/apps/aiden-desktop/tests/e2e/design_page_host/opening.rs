@@ -172,3 +172,44 @@ fn a_page_that_waited_its_turn_keeps_its_admission() {
         assert!(registry.awaits(&name), "the page would be refused and stay blank");
     });
 }
+
+/// A dot goes a second after the person could see the frame. The page has nothing to say then, so
+/// the canvas has to be drawn for that alone: the dot stayed until something else drew it.
+#[test]
+fn a_seen_dot_goes_from_a_canvas_whose_pages_are_quiet() {
+    on_big_stack(|| {
+        let engine = Arc::new(PlannedEngine::default());
+        let mut app = launch_with(&engine);
+        poll_until(&mut app, 30, "both pages", |a| has_page(a, "Home") && has_page(a, "Pricing"));
+        app.click_button("Fit to screen");
+        let id = frame_id_at(&frame_group(&app, "Home").expect("the frame"));
+        let marked = |a: &AppHarness| a.state().design_pane.shell.stores.feedback.borrow().frame_feedback(&id).updated;
+        let dots = |a: &AppHarness| {
+            let elements = a.h.elements();
+            elements
+                .iter()
+                .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with("-updated-dot")))
+                .count()
+        };
+        // Until nothing else draws the window any more.
+        for _ in 0..200 {
+            app.pump();
+        }
+        let updated = id.clone();
+        app.h.update(move |s, _| {
+            s.design_pane.shell.stores.feedback.borrow_mut().mark_frame_updated(&updated, 1);
+        });
+        app.pump();
+        assert_eq!((marked(&app), dots(&app)), (true, 1));
+
+        for _ in 0..200 {
+            app.pump();
+            if !marked(&app) {
+                break;
+            }
+        }
+        assert!(!marked(&app), "seen for a second");
+        app.pump();
+        assert_eq!(dots(&app), 0, "the canvas still shows a dot that is over");
+    });
+}
