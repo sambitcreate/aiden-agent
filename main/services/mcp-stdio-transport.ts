@@ -278,6 +278,8 @@ class AidenStdioTransport extends StdioTransport {
   private readonly stderrFramer?: StderrDiagnosticFramer;
   private stderrDecoder?: TextDecoder;
   private framedStderrTail = "";
+  /** Pending kernel start-ID lookup for the spawned process-group leader. */
+  private startIdReady?: Promise<string | undefined>;
   /** Pending pre-exit observation started on startup, first stdout chunk, or close. */
   private preExitObservation?: Promise<void>;
   /** Pending post-exit survivor capture started when the leader exits. */
@@ -376,19 +378,25 @@ class AidenStdioTransport extends StdioTransport {
     const pid = this.groupPid;
     const record = this.groupRecord;
     const child = this.trackedChild;
-    if (pid === undefined || record === undefined || record.leaderExited || !record.leaderStartId) {
+    if (pid === undefined || record === undefined || record.leaderExited) {
       return Promise.resolve();
     }
     if (liveGroups.get(pid) !== record) return Promise.resolve();
     if (child && (child.exitCode !== null || child.signalCode !== null)) {
       return Promise.resolve();
     }
-    const leaderStartId = record.leaderStartId;
-    const run = observePreExitProcessGroupMembersAsync(pid, leaderStartId)
-      .then((observed) => {
-        if (observed.length > 0 && liveGroups.get(pid) === record) {
-          mergePreExitMembers(record, observed);
-        }
+    const leaderStartIdPromise = record.leaderStartId
+      ? Promise.resolve<string | undefined>(record.leaderStartId)
+      : this.startIdReady;
+    if (!leaderStartIdPromise) return Promise.resolve();
+    const run = leaderStartIdPromise
+      .then((leaderStartId) => {
+        if (!leaderStartId || liveGroups.get(pid) !== record) return;
+        return observePreExitProcessGroupMembersAsync(pid, leaderStartId).then((observed) => {
+          if (observed.length > 0 && liveGroups.get(pid) === record) {
+            mergePreExitMembers(record, observed);
+          }
+        });
       })
       .catch(() => undefined);
     const tracked = this.preExitObservation ? this.preExitObservation.then(() => run) : run;
@@ -422,6 +430,7 @@ class AidenStdioTransport extends StdioTransport {
     const startIdReady = new Promise<string | undefined>((resolve) => {
       resolveStartId = resolve;
     });
+    this.startIdReady = startIdReady;
     const captureLeaderExit = (): void => {
       if (liveGroups.get(pid) !== record || record.leaderExited) return;
       record.leaderExited = true;

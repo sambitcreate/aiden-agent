@@ -954,6 +954,7 @@ export function createMcpExtension(
         process.stderr.write(`aiden: MCP servers unavailable (${errorText(error)}).\n`);
         return;
       }
+      if (servers.length === 0) return;
       // Connect concurrently under one startup budget; a slow server cannot hold the others.
       const limit = AbortSignal.timeout(options.startupBudgetMs ?? 15_000);
       const budget = options.signal ? AbortSignal.any([limit, options.signal]) : limit;

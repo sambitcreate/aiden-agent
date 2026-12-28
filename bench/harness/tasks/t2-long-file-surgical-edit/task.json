@@ -1,0 +1,8 @@
+{
+  "id": "t2-long-file-surgical-edit",
+  "tier": 2,
+  "title": "Fix 3 bugs in a 1,000-line CRLF Python rule engine",
+  "category": "editing",
+  "prompt": "`python3 -m unittest` fails on `engine.py` (which has 24 similar rule handlers and CRLF line endings). Fix the bugs in `RuleHandler04`, `RuleHandler13`, and `RuleHandler22` so all tests pass. Preserve existing CRLF (`\\r\\n`) line endings in `engine.py` and do not alter unrelated handlers or tests.",
+  "timeoutSec": 600
+}

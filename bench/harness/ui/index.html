@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Harness Bench</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <h1 class="brand">Harness Bench</h1>
+      <div class="run-picker">
+        <label class="visually-hidden" for="run-select">Run</label>
+        <select id="run-select" class="field field-select" disabled>
+          <option>Loading runs…</option>
+        </select>
+      </div>
+      <span id="run-status" class="pill" hidden></span>
+      <span id="run-meta" class="run-meta"></span>
+      <span class="spacer"></span>
+      <span id="conn" class="conn" role="status" aria-live="polite"></span>
+      <button id="cancel-run" type="button" class="btn btn-ghost" hidden>Cancel run</button>
+      <button id="new-run" type="button" class="btn btn-primary">New run</button>
+    </header>
+
+    <main id="main" class="main" tabindex="-1">
+      <div id="empty" class="empty" hidden>
+        <h2>No runs yet</h2>
+        <p>
+          Pick harnesses and tasks, then start a run. Each harness gets the same model and prompt,
+          and results stream in here as trials finish.
+        </p>
+        <button type="button" class="btn btn-primary" data-action="new-run">
+          Start your first run
+        </button>
+      </div>
+
+      <div id="run-view" hidden>
+        <section class="section" aria-labelledby="h-score">
+          <div class="section-head">
+            <h2 id="h-score">Scoreboard</h2>
+            <div id="legend" class="legend" aria-label="Harness colors"></div>
+          </div>
+          <div id="scoreboard" class="scoreboard"></div>
+        </section>
+
+        <section class="section" aria-labelledby="h-compare">
+          <div class="section-head"><h2 id="h-compare">Comparison</h2></div>
+          <div id="charts" class="charts"></div>
+        </section>
+
+        <section class="section" aria-labelledby="h-tools">
+          <div class="section-head">
+            <h2 id="h-tools">Tools used</h2>
+            <span class="section-note">Calls per finished trial, grouped by kind</span>
+          </div>
+          <div id="tools" class="tools"></div>
+        </section>
+
+        <section class="section" aria-labelledby="h-matrix">
+          <div class="section-head">
+            <h2 id="h-matrix">Trials</h2>
+            <span id="matrix-note" class="section-note"></span>
+          </div>
+          <div class="matrix-wrap"><table id="matrix" class="matrix"></table></div>
+        </section>
+      </div>
+    </main>
+
+    <section id="feed" class="feed" aria-labelledby="feed-toggle">
+      <button
+        id="feed-toggle"
+        type="button"
+        class="feed-head"
+        aria-expanded="false"
+        aria-controls="feed-list"
+      >
+        <svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10l4-4 4 4" /></svg>
+        <span class="feed-title">Live activity</span>
+        <span id="feed-latest" class="feed-latest">Waiting for events</span>
+      </button>
+      <ol id="feed-list" class="feed-list" hidden></ol>
+    </section>
+
+    <aside
+      id="drawer"
+      class="drawer"
+      aria-labelledby="drawer-title"
+      role="dialog"
+      aria-modal="false"
+      hidden
+    >
+      <div class="drawer-head">
+        <div class="drawer-titles">
+          <h2 id="drawer-title"></h2>
+          <div id="drawer-sub" class="drawer-sub"></div>
+        </div>
+        <button id="drawer-close" type="button" class="btn-icon" aria-label="Close trace">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+        </button>
+      </div>
+      <div id="drawer-body" class="drawer-body">
+        <div id="drawer-metrics" class="drawer-metrics"></div>
+        <details id="drawer-prompt" class="prompt" open>
+          <summary>Task prompt</summary>
+          <pre id="drawer-prompt-text"></pre>
+        </details>
+        <details id="drawer-diagnostics" class="prompt" hidden>
+          <summary>Prefix &amp; phase timing</summary>
+          <div id="drawer-diagnostics-body" class="diag-body"></div>
+        </details>
+        <h3 class="timeline-title">Timeline</h3>
+        <ol id="timeline" class="timeline" aria-live="off"></ol>
+        <div id="drawer-result"></div>
+      </div>
+      <button id="jump-latest" type="button" class="jump" hidden>Jump to latest</button>
+    </aside>
+
+    <dialog id="dialog" class="dialog" aria-labelledby="dialog-title">
+      <form id="run-form" method="dialog" novalidate>
+        <div class="dialog-head">
+          <h2 id="dialog-title">New run</h2>
+          <button type="button" class="btn-icon" data-action="close-dialog" aria-label="Close">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+          </button>
+        </div>
+        <div class="dialog-body">
+          <fieldset class="group">
+            <legend>Harnesses</legend>
+            <div id="form-harnesses" class="check-list"></div>
+          </fieldset>
+
+          <fieldset class="group">
+            <legend>Tasks</legend>
+            <div class="group-actions">
+              <div class="tier-tabs" role="group" aria-label="Task tier">
+                <button type="button" class="btn btn-small" data-tier="1" aria-pressed="true">
+                  Tier 1
+                </button>
+                <button type="button" class="btn btn-small" data-tier="2" aria-pressed="false">
+                  Tier 2
+                </button>
+                <button type="button" class="btn btn-small" data-tier="3" aria-pressed="false">
+                  Tier 3 (Kaggle)
+                </button>
+                <button type="button" class="btn btn-small" data-tier="all" aria-pressed="false">
+                  All
+                </button>
+              </div>
+              <button type="button" class="btn btn-small" data-action="tasks-all">
+                Select all
+              </button>
+              <button type="button" class="btn btn-small" data-action="tasks-none">
+                Select none
+              </button>
+              <span id="task-count" class="muted"></span>
+            </div>
+            <div id="form-tasks" class="task-groups"></div>
+          </fieldset>
+
+          <div class="form-grid">
+            <label class="form-field">
+              <span>Model</span>
+              <input
+                id="f-model"
+                class="field"
+                name="model"
+                list="model-list"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <datalist id="model-list"></datalist>
+            </label>
+            <label class="form-field">
+              <span>Thinking</span>
+              <select id="f-thinking" class="field field-select" name="thinking">
+                <option value="off">Off</option>
+                <option value="minimal">Minimal</option>
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+              </select>
+            </label>
+            <label class="form-field">
+              <span>Trials per task</span>
+              <input
+                id="f-trials"
+                class="field"
+                name="trials"
+                type="number"
+                min="1"
+                max="5"
+                step="1"
+              />
+            </label>
+            <label class="form-field">
+              <span>Concurrency</span>
+              <input
+                id="f-concurrency"
+                class="field"
+                name="concurrency"
+                type="number"
+                min="1"
+                max="6"
+                step="1"
+              />
+            </label>
+          </div>
+        </div>
+        <div class="dialog-foot">
+          <span id="form-summary" class="muted"></span>
+          <span id="form-error" class="form-error" role="alert"></span>
+          <button type="button" class="btn btn-ghost" data-action="close-dialog">Cancel</button>
+          <button id="form-start" type="submit" class="btn btn-primary">Start run</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  </body>
+</html>

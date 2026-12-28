@@ -1,0 +1,7 @@
+{
+  "id": "sh-batch-rename",
+  "title": "Write a batch-rename script",
+  "category": "scripting",
+  "prompt": "Write an executable bash script `rename.sh` in the project root. Usage: `./rename.sh <dir>`.\n For every file in <dir> (not recursive) named like `IMG_<YYYYMMDD>_<anything>.<ext>`, rename it to\n `<YYYY>-<MM>-<DD>_<n>.<ext-lowercased>` where n is a 3-digit counter (001, 002, \u2026) per date, assigned in\n lexicographic order of the original filenames. Leave other files untouched. It must handle spaces in names.\n Print one line per rename as `old -> new`.",
+  "timeoutSec": 600
+}

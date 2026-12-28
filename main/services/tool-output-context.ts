@@ -38,20 +38,28 @@ export function truncateMiddle(
   );
 }
 
+/**
+ * Attempts to retain oversized text in the active chat's durable `ToolOutputStore`.
+ * Returns the retention notice string on success, or `undefined` when no store
+ * sink is active or saving failed.
+ */
+export async function retainToolOutputInSink(text: string): Promise<string | undefined> {
+  const sink = context.getStore();
+  if (!sink) return undefined;
+  try {
+    const kept = text.slice(0, MAX_STORED_TOOL_OUTPUT_CHARS);
+    const handle = await sink.save(kept);
+    return `read the full text with read_tool_output handle=${handle}; offsets are UTF-16 characters. Retained ${kept.length} of ${text.length} characters, for up to 7 days subject to storage limits`;
+  } catch {
+    // A storage failure must not turn a successful mutation into a retryable failure.
+    return undefined;
+  }
+}
+
 /** Called before a tool discards text; no raw output ever enters Activity metadata. */
 export async function boundedToolOutput(text: string, limit: number): Promise<string> {
   if (text.length <= limit) return text;
-  let retained = "no retained output available";
-  const sink = context.getStore();
-  if (sink) {
-    try {
-      const kept = text.slice(0, MAX_STORED_TOOL_OUTPUT_CHARS);
-      const handle = await sink.save(kept);
-      retained = `read the full text with read_tool_output handle=${handle}; offsets are UTF-16 characters. Retained ${kept.length} of ${text.length} characters, for up to 7 days subject to storage limits`;
-    } catch {
-      // A storage failure must not turn a successful mutation into a retryable failure.
-    }
-  }
+  const retained = (await retainToolOutputInSink(text)) ?? "no retained output available";
   return truncateMiddle(
     text,
     limit,
