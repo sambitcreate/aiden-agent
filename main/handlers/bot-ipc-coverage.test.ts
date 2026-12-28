@@ -176,7 +176,7 @@ test("typed Bot IPC group sender policies match the bubble overlay preload allow
     "Overlay-reachable Bot channels must match BOT_BUBBLE_OVERLAY_BOT_ARGUMENT + BOT_BUBBLE_OVERLAY_UNSCOPED_CHANNELS + bots:list",
   );
 
-  assert.equal(BOT_ROUTINE_IPC_GROUP.channels.length, 6);
+  assert.equal(BOT_ROUTINE_IPC_GROUP.channels.length, 7);
   assert.equal(BOT_READ_IPC_GROUP.channels.length, 1);
   assert.equal(BOT_IPC_GROUP.channels.length, 87);
   assert.equal(BOT_BUBBLE_IPC_GROUP.channels.length, 11);

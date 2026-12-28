@@ -4,6 +4,9 @@ import path from "node:path";
 import os from "node:os";
 import test from "node:test";
 import { createModelFreeMailFixture } from "./imcp-mail-test-support.js";
+import { createImcpMailHost } from "./imcp-mail-host.js";
+import type { BotConnectorSourceAdmission } from "./connector-source-admission.js";
+import type { McpServer } from "../types.js";
 import { readImcpWatch } from "./connector-watch-imcp.js";
 
 test("real protected source admission discovers and reads the exact Mail account without an available default provider", async (t) => {
@@ -39,4 +42,60 @@ test("real protected source admission discovers and reads the exact Mail account
   f.close();
   await assert.rejects(read());
   assert.equal(f.counts().reads, before);
+});
+
+test("Mail host releases a late admission immediately when aborted before admit resolves", async () => {
+  let finishAdmit!: (admission: BotConnectorSourceAdmission) => void;
+  let admitStarted!: () => void;
+  const admitPending = new Promise<void>((resolve) => {
+    admitStarted = resolve;
+  });
+  let releasedObserved!: () => void;
+  const releasePromise = new Promise<void>((resolve) => {
+    releasedObserved = resolve;
+  });
+  let releases = 0,
+    clients = 0,
+    revalidations = 0;
+  const host = createImcpMailHost({
+    server: async () => ({ id: "preset-imcp" }) as McpServer,
+    isPaused: async () => false,
+    admit: () => {
+      admitStarted();
+      return new Promise<BotConnectorSourceAdmission>((resolve) => {
+        finishAdmit = resolve;
+      });
+    },
+    assertConnection: async () => {
+      throw new Error("late work must stop");
+    },
+    connection: async () => {
+      throw new Error("late work must stop");
+    },
+    withClient: async () => {
+      clients++;
+      throw new Error("late work must stop");
+    },
+  });
+  const controller = new AbortController();
+  const pending = host.discover("bot", "preset-imcp", controller.signal, async () => {});
+  await admitPending;
+  controller.abort(new Error("cancelled-during-admit"));
+  await assert.rejects(pending, /cancelled-during-admit/u);
+  assert.equal(releases, 0);
+  finishAdmit({
+    signal: new AbortController().signal,
+    revalidateBeforeEffect: async () => {
+      revalidations++;
+    },
+    release: () => {
+      releases++;
+      releasedObserved();
+    },
+  });
+  await releasePromise;
+  await Promise.resolve();
+  assert.equal(releases, 1);
+  assert.equal(revalidations, 0);
+  assert.equal(clients, 0);
 });
