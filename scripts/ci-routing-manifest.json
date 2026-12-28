@@ -146,6 +146,7 @@
     "main/services/bot-connection-setup.ts",
     "main/services/bot-inbox-projection.ts",
     "main/services/bot-runtime/live-projection.ts",
+    "main/services/bot-runtime/live-stream-coalescer.ts",
     "main/services/chat-activity.ts",
     "main/services/chat-pending-attention.ts",
     "main/services/chat-progress-events.ts",
