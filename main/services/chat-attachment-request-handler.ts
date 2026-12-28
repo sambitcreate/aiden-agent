@@ -7,15 +7,19 @@
 // for a hash, so the response may be cached for good and carries the hash as
 // its ETag.
 
-import { isCanonicalRasterImageMimeType } from "../../renderer/shared/attachment-contract.js";
+import {
+  isCanonicalDocumentMimeType,
+  isCanonicalRasterImageMimeType,
+} from "../../renderer/shared/attachment-contract.js";
 import { isImageSha256 } from "./chat-image-store.js";
 import { CHAT_ATTACHMENT_SCHEME } from "./custom-schemes-core.js";
 
 const IMAGE_HOST = "image";
+const DOCUMENT_HOST = "document";
 const SAFE_CHAT_ID = /^[A-Za-z0-9._:-]{1,160}$/u;
 
 export interface ChatAttachmentSource {
-  /** The type and size of an image file the chat lists, or undefined. */
+  /** The type and size of a stored image or document file the chat lists, or undefined. */
   findStoredImage(
     chatId: string,
     sha256: string,
@@ -27,17 +31,29 @@ export function chatImageUrl(chatId: string, sha256: string): string {
   return `${CHAT_ATTACHMENT_SCHEME}://${IMAGE_HOST}/${encodeURIComponent(chatId)}/${sha256}`;
 }
 
-/** The chat and hash of an exact image link, or undefined. */
-export function parseChatImageUrl(url: string): { chatId: string; sha256: string } | undefined {
+export function chatDocumentUrl(chatId: string, sha256: string): string {
+  return `${CHAT_ATTACHMENT_SCHEME}://${DOCUMENT_HOST}/${encodeURIComponent(chatId)}/${sha256}`;
+}
+
+/** The kind, chat, and hash of an exact image or document link, or undefined. */
+export function parseChatAttachmentUrl(
+  url: string,
+): { kind: "image" | "document"; chatId: string; sha256: string } | undefined {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
     return undefined;
   }
+  const kind =
+    parsed.hostname === IMAGE_HOST
+      ? "image"
+      : parsed.hostname === DOCUMENT_HOST
+        ? "document"
+        : undefined;
   if (
     parsed.protocol !== `${CHAT_ATTACHMENT_SCHEME}:` ||
-    parsed.hostname !== IMAGE_HOST ||
+    !kind ||
     parsed.port ||
     parsed.username ||
     parsed.password ||
@@ -56,7 +72,14 @@ export function parseChatImageUrl(url: string): { chatId: string; sha256: string
   }
   const sha256 = segments[2]!;
   if (!SAFE_CHAT_ID.test(chatId) || !isImageSha256(sha256)) return undefined;
-  return { chatId, sha256 };
+  return { kind, chatId, sha256 };
+}
+
+/** The chat and hash of an exact image link, or undefined. */
+export function parseChatImageUrl(url: string): { chatId: string; sha256: string } | undefined {
+  const parsed = parseChatAttachmentUrl(url);
+  if (!parsed || parsed.kind !== "image") return undefined;
+  return { chatId: parsed.chatId, sha256: parsed.sha256 };
 }
 
 function failure(status: 304 | 404 | 405 | 500, headers: Record<string, string> = {}): Response {
@@ -87,12 +110,19 @@ export function createChatAttachmentRequestHandler(
 ): (request: Request) => Promise<Response> {
   return async (request) => {
     if (request.method !== "GET" && request.method !== "HEAD") return failure(405);
-    const target = parseChatImageUrl(request.url);
+    const target = parseChatAttachmentUrl(request.url);
     if (!target) return failure(404);
     let bytes: Uint8Array | undefined;
     try {
       const attachment = await source.findStoredImage(target.chatId, target.sha256);
-      if (!attachment || !isCanonicalRasterImageMimeType(attachment.mimeType)) return failure(404);
+      if (
+        !attachment ||
+        (target.kind === "image"
+          ? !isCanonicalRasterImageMimeType(attachment.mimeType)
+          : !isCanonicalDocumentMimeType(attachment.mimeType))
+      ) {
+        return failure(404);
+      }
       const etag = `"${target.sha256}"`;
       const cache = {
         etag,

@@ -245,6 +245,7 @@ import { MAX_FORK_QUERY_CODE_UNITS, type ChatForkPosition } from "../shared/chat
 import {
   attachmentInlineBytesRemaining,
   attachmentSlotsRemaining,
+  formatAttachmentSize,
   MAX_ATTACHMENTS_PER_MESSAGE,
 } from "../shared/attachment-contract";
 import { MAX_CHAT_MESSAGE_CONTENT_BYTES } from "../shared/chat-message-contract";
@@ -385,6 +386,8 @@ interface ComposerProps {
   gitMutationBlockedReason?: string;
   /** Whether the selected model accepts image input. */
   visionSupported?: boolean;
+  /** Whether the selected model accepts native PDF document input. */
+  pdfSupported?: boolean;
   /** The model picker element, rendered in the input row. */
   modelPicker?: React.ReactNode;
   /** Native model reasoning effort control, rendered only for supported models. */
@@ -611,6 +614,7 @@ export const Composer = React.memo(function Composer({
   gitWorktreeDescription = "Creates a separate workspace and keeps this checkout unchanged.",
   gitMutationBlockedReason,
   visionSupported,
+  pdfSupported,
   modelPicker,
   thinkingControl,
   contextMeter,
@@ -3885,32 +3889,59 @@ export const Composer = React.memo(function Composer({
             ) : null}
             {visibleAttachments.length > 0 ? (
               <div className="mb-1.5 flex flex-wrap gap-2 px-1.5">
-                {visibleAttachments.map((a) => (
-                  <div
-                    key={a.id}
-                    className="group relative flex min-h-10 items-center gap-1.5 rounded-control bg-control pl-1.5 pr-0"
-                  >
-                    {a.kind === "image" && a.data ? (
-                      <img
-                        src={`data:${a.mimeType};base64,${a.data}`}
-                        alt={a.name}
-                        className="size-7 rounded object-cover"
-                      />
-                    ) : (
-                      <FileText className="size-4 shrink-0 text-tertiary" />
-                    )}
-                    <span className="max-w-[10rem] truncate text-small">{a.name}</span>
-                    <button
-                      type="button"
-                      disabled={composerInputLocked}
-                      onClick={() => removeAttachment(a.id)}
-                      aria-label={`Remove ${a.name}`}
-                      className="grid size-10 shrink-0 place-items-center rounded-control text-tertiary outline-none transition-[background-color,box-shadow,color] duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-primary active:bg-list-selection focus-visible:bg-list-selection"
+                {visibleAttachments.map((a) => {
+                  const isPdf = a.kind === "document";
+                  return (
+                    <div
+                      key={a.id}
+                      data-attachment-kind={a.kind}
+                      className="group relative flex min-h-10 items-center gap-2 rounded-control bg-control pl-2 pr-0"
                     >
-                      <X aria-hidden="true" className="size-3.5" />
-                    </button>
-                  </div>
-                ))}
+                      {a.kind === "image" && a.data ? (
+                        <img
+                          src={`data:${a.mimeType};base64,${a.data}`}
+                          alt={a.name}
+                          className="size-7 rounded object-cover"
+                        />
+                      ) : isPdf ? (
+                        <span
+                          aria-hidden="true"
+                          className="grid size-7 shrink-0 place-items-center rounded bg-accent/15 text-accent-text"
+                        >
+                          <FileText className="size-4" />
+                        </span>
+                      ) : (
+                        <FileText className="size-4 shrink-0 text-tertiary" />
+                      )}
+                      {isPdf ? (
+                        <div className="min-w-0 py-1">
+                          <div className="max-w-[10rem] truncate text-small font-medium leading-tight text-primary">
+                            {a.name}
+                          </div>
+                          <div className="text-mini leading-tight text-tertiary">
+                            {formatAttachmentSize(a.size)} ·{" "}
+                            {pdfSupported === undefined
+                              ? "PDF"
+                              : pdfSupported
+                                ? "Native PDF"
+                                : "Text only"}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="max-w-[10rem] truncate text-small">{a.name}</span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={composerInputLocked}
+                        onClick={() => removeAttachment(a.id)}
+                        aria-label={`Remove ${a.name}`}
+                        className="grid size-10 shrink-0 place-items-center rounded-control text-tertiary outline-none transition-[background-color,box-shadow,color] duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-primary active:bg-list-selection focus-visible:bg-list-selection"
+                      >
+                        <X aria-hidden="true" className="size-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             ) : null}
             <Textarea

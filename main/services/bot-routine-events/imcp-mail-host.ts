@@ -1,11 +1,6 @@
 /** Existing approved iMCP Mail reads, independent of any inference/default model. */
 import { isDeepStrictEqual } from "node:util";
-import {
-  withBotConnectorCachedInventoryScope,
-  withBotConnectorForegroundLifetime,
-  withBotConnectorInventoryScope,
-  withBotConnectorMetadataRenewal,
-} from "../bot-connector-inventory-scope.js";
+import { withBotConnectorMetadataRenewal } from "../bot-connector-inventory-scope.js";
 import { botMcpLiveToolGrantFacts, botMcpLiveToolMatchesGrant } from "../bot-tool-authority.js";
 import type { BotRuntimeConnectionAuthority } from "../bot-runtime-authority.js";
 import type { BotConnectorMcpClientPort } from "../mcp.js";
@@ -13,6 +8,7 @@ import type { McpServer } from "../types.js";
 import type { SubagentMcpRemoteTool } from "../subagents/subagent-mcp-read.js";
 import { imcpMailToolSchemaEligible } from "./connector-bindings.js";
 import { BotConnectorWatchError } from "./connector-service.js";
+import { authorizeConnectorHost, runConnectorHostOperation } from "./connector-host-lifecycle.js";
 import type { BotConnectorSourceAdmission } from "./connector-source-admission.js";
 import type { ImcpMailWatchBinding } from "./connector-types.js";
 import { boundedConnectorText } from "./connector-text.js";
@@ -84,38 +80,16 @@ export function createImcpMailHost(ports: {
     existing?: BotConnectorSourceAdmission,
     capture?: (current: () => void) => void,
   ): Promise<T> {
-    const whole = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
-    let held: BotConnectorSourceAdmission | undefined,
-      released = false;
-    const release = () => {
-      if (held && !existing && !released) {
-        released = true;
-        held.release();
-      }
-    };
-    const active = async () => {
-      whole.throwIfAborted();
-      if (await ports.isPaused(botId)) return fail("This Bot is paused.");
-      await foreground?.();
-      whole.throwIfAborted();
-    };
-    const run = async () => {
-      await active();
-      const server = await ports.server(serverId);
-      await active();
-      held = existing ?? (await ports.admit(botId, serverId));
-      try {
-        const admitted = held,
-          combined = AbortSignal.any([whole, admitted.signal]);
-        const current = async () => {
-          combined.throwIfAborted();
-          await active();
-          await ports.server(serverId);
-          await admitted.revalidateBeforeEffect();
-          await active();
-          combined.throwIfAborted();
-        };
-        await current();
+    return runConnectorHostOperation({
+      botId,
+      serverId,
+      signal,
+      foreground,
+      existing,
+      server: ports.server,
+      admit: ports.admit,
+      isPaused: ports.isPaused,
+      execute: async ({ server, held: admitted, combined, current, foreground: isForeground }) => {
         // A Custom/Chat source ceiling without either verified read refuses
         // before even its selected metadata request.
         if (
@@ -130,19 +104,19 @@ export function createImcpMailHost(ports: {
           return fail(
             "Allow the verified Mail read tools and Schedules in this Bot's current Access settings.",
           );
-        return await ports.withClient(server, combined, async (raw) => {
+        return ports.withClient(server, combined, async (raw) => {
           let eligible: ImcpWatchTool | undefined;
           let grant: BotRuntimeConnectionAuthority | undefined;
           const inspect = async () => {
             await current();
-            await ports.assertConnection(admitted, server, raw, !!foreground);
+            await ports.assertConnection(admitted, server, raw, isForeground);
             await current();
             const tools = await withBotConnectorMetadataRenewal(
               { serverId, signal: combined, assertCurrent: current },
               () => raw.list(),
             );
             await current();
-            const connection = await ports.connection(admitted, server, raw, tools, !!foreground);
+            const connection = await ports.connection(admitted, server, raw, tools, isForeground);
             await current();
             if (binding && !isDeepStrictEqual(connection, binding.connection))
               return fail(
@@ -181,31 +155,8 @@ export function createImcpMailHost(ports: {
           };
           return action(port, grant!);
         });
-      } finally {
-        release();
-      }
-    };
-    const scoped = () =>
-      foreground
-        ? withBotConnectorForegroundLifetime({ signal: whole, assertCurrent: active }, () =>
-            withBotConnectorInventoryScope(serverId, run),
-          )
-        : withBotConnectorCachedInventoryScope(serverId, run);
-    let onAbort!: () => void;
-    const cancelled = new Promise<never>((_resolve, reject) => {
-      onAbort = () => {
-        release();
-        reject(whole.reason);
-      };
-      whole.addEventListener("abort", onAbort, { once: true });
-      if (whole.aborted) onAbort();
+      },
     });
-    try {
-      return await Promise.race([scoped(), cancelled]);
-    } finally {
-      whole.removeEventListener("abort", onAbort);
-      release();
-    }
   }
   return {
     withPort: <T>(
@@ -214,40 +165,21 @@ export function createImcpMailHost(ports: {
       signal: AbortSignal,
       action: (port: ImcpWatchPort) => Promise<T>,
     ) => operation(botId, binding.serverId, binding, signal, (port) => action(port)),
-    authorize: async (botId: string, binding: ImcpMailWatchBinding, signal: AbortSignal) => {
-      const held = await ports.admit(botId, binding.serverId);
-      let current: (() => void) | undefined;
-      const validate = async () => {
-        await operation(
-          botId,
-          binding.serverId,
-          binding,
-          signal,
-          async () => {},
-          undefined,
-          held,
-          (guard) => {
-            current = guard;
-          },
-        );
-        held.signal.throwIfAborted();
-      };
-      try {
-        await validate();
-        return {
-          ...held,
-          assertCurrent: () => {
-            held.signal.throwIfAborted();
-            held.assertCurrent?.();
-            current?.();
-          },
-          revalidateBeforeEffect: validate,
-        };
-      } catch (error) {
-        held.release();
-        throw error;
-      }
-    },
+    authorize: (botId: string, binding: ImcpMailWatchBinding, signal: AbortSignal) =>
+      authorizeConnectorHost({
+        admit: () => ports.admit(botId, binding.serverId),
+        validate: (held, capture) =>
+          operation(
+            botId,
+            binding.serverId,
+            binding,
+            signal,
+            async () => {},
+            undefined,
+            held,
+            capture,
+          ),
+      }),
     discover: (
       botId: string,
       serverId: string,
