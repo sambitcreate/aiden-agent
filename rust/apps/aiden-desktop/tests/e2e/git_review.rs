@@ -16,6 +16,7 @@ use aiden_e2e::{AppHarness, Options};
 use rune_kit::diff::DiffMode;
 
 mod create_pull_request;
+mod held_git;
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
