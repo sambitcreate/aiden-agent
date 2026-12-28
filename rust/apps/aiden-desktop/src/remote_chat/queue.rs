@@ -141,5 +141,7 @@ fn admission(receipt: &ChatRunInputAdmissionResult) -> RunInputAdmission {
 
 /// A computer was forgotten: its chats can no longer be reached, so nothing waits for them.
 pub fn forget_host(app: &mut App, host_id: &str) {
-    queue::forget_chats_starting(app, &chat_key(host_id, ""));
+    let prefix = chat_key(host_id, "");
+    queue::forget_chats_starting(app, &prefix);
+    super::background::forget_drafts(app, &prefix);
 }

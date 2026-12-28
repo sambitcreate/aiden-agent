@@ -390,7 +390,7 @@ pub fn insert_stored_message_fields(full: &mut Object, source: &Object) {
     let user = role == Some("user");
     let content_len = source.get("content").and_then(Value::as_str).map_or(0, js_len) as f64;
     if assistant {
-        if let Some(panels) = crate::app_controls::parse_app_control_panels(source.get("appPanels")) {
+        if let Some(panels) = aiden_shared::app_controls::stored_app_control_panels(source.get("appPanels")) {
             full.insert("appPanels", Value::Array(panels));
         }
         if let Some(proposals) = app_proposal_refs(source) {
@@ -555,7 +555,7 @@ pub fn rebuild_stored_message(source: &Object, provider_failure: Option<Value>) 
                 continue;
             }
             if key == "appPanels" {
-                if let Some(panels) = crate::app_controls::parse_app_control_panels(source.get("appPanels")) {
+                if let Some(panels) = aiden_shared::app_controls::stored_app_control_panels(source.get("appPanels")) {
                     out.insert(key, Value::Array(panels));
                 }
                 continue;

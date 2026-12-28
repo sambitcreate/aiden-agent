@@ -1,0 +1,73 @@
+{
+ "id": "failures",
+ "title": "failures",
+ "workspaceId": "w-cac7573f-0c6e-4c6e-a65d-b42ff515ca16",
+ "providerId": "cli-test",
+ "model": "test",
+ "createdAt": 1798223859701,
+ "updatedAt": 1798223860250,
+ "messages": [
+  {
+   "id": "my3c22ac-vz2k6j",
+   "role": "user",
+   "content": "Try this.",
+   "createdAt": 1798223859732
+  },
+  {
+   "id": "my3c22bb-82ef26efbe",
+   "role": "assistant",
+   "content": "It worked the second time.",
+   "timeline": {
+    "version": 3,
+    "generationId": "stream-4",
+    "status": "completed",
+    "startedAt": 1798223859767,
+    "finishedAt": 1798223859835,
+    "steps": []
+   },
+   "createdAt": 1798223859835
+  },
+  {
+   "id": "my3c22eu-fer9bn",
+   "role": "user",
+   "content": "This is refused.",
+   "createdAt": 1798223859894
+  },
+  {
+   "id": "my3c22ga-c453942373",
+   "role": "assistant",
+   "content": "",
+   "timeline": {
+    "version": 3,
+    "generationId": "stream-5",
+    "status": "failed",
+    "startedAt": 1798223859946,
+    "finishedAt": 1798223859996,
+    "steps": []
+   },
+   "createdAt": 1798223859996
+  },
+  {
+   "id": "my3c22jh-s8h8s9",
+   "role": "user",
+   "content": "This is stopped.",
+   "createdAt": 1798223860061
+  },
+  {
+   "id": "my3c22k9-d96fd34e78",
+   "role": "assistant",
+   "content": "Half an ans",
+   "timeline": {
+    "version": 3,
+    "generationId": "stream-6",
+    "status": "cancelled",
+    "startedAt": 1798223860089,
+    "finishedAt": 1798223860249,
+    "steps": [],
+    "cancellationOrigin": "chat_deletion"
+   },
+   "createdAt": 1798223860250
+  }
+ ],
+ "summaryRevision": "rev_dYIxCUTzYw56SmwqBCq0XXyr_PvDKnfPPQSYqpEB4Jo"
+}

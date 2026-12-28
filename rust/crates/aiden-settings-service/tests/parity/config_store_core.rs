@@ -157,13 +157,13 @@ impl SecretsPort for FakeSecrets {
     }
 }
 
-struct Harness {
+pub(super) struct Harness {
     base: Base,
-    store: ConfigStore,
+    pub(super) store: ConfigStore,
     secrets: Arc<FakeSecrets>,
 }
 
-fn harness(legacy: Option<Value>) -> Harness {
+pub(super) fn harness(legacy: Option<Value>) -> Harness {
     let base = Base::new();
     if let Some(legacy) = legacy {
         fs::write(base.local_file(), aiden_json::to_string_pretty(&legacy)).unwrap();
@@ -173,7 +173,7 @@ fn harness(legacy: Option<Value>) -> Harness {
     Harness { base, store, secrets }
 }
 
-fn read_json(path: &Path) -> Value {
+pub(super) fn read_json(path: &Path) -> Value {
     aiden_json::parse(&fs::read_to_string(path).unwrap()).unwrap()
 }
 
@@ -1689,16 +1689,16 @@ fn harness_with_keys(legacy: Option<Value>, keys: Value) -> Harness {
     Harness { base, store, secrets }
 }
 
-fn settings_file(h: &Harness) -> std::path::PathBuf {
+pub(super) fn settings_file(h: &Harness) -> std::path::PathBuf {
     h.base.user_data().join("settings.json")
 }
 
-fn write_file(path: &Path, value: &Value) {
+pub(super) fn write_file(path: &Path, value: &Value) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, aiden_json::to_string(value)).unwrap();
 }
 
-fn field<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
+pub(super) fn field<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
     path.iter().try_fold(value, |value, key| value.get(key))
 }
 
@@ -3426,7 +3426,7 @@ fn an_unresolvable_legacy_secret_is_migrated_and_reported_once_per_process() {
     assert!(!store.provider_legacy_credential_migration_ready());
 }
 
-fn revision(settings: &Object, control: &str) -> String {
+pub(super) fn revision(settings: &Object, control: &str) -> String {
     aiden_settings_service::app_controls::app_control_revision(settings, None, control)
 }
 

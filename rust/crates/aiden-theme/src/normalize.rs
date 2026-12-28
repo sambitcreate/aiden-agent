@@ -151,7 +151,16 @@ fn normalize_stored_variant(value: Option<&Value>, fallback: &ThemeVariant, sche
     if let Some(o) = value.and_then(record)
         && let Some(id) = PresetId::from_value(o.get("preset"))
     {
-        return preset_variant(id, scheme);
+        // The colors are the preset's. Main resets the rest too, so a font, contrast or sidebar
+        // chosen from chat is lost at once there (ELECTRON-DEFECTS).
+        let preset = preset_variant(id, scheme);
+        let chosen = normalize_variant(value, &preset);
+        return ThemeVariant {
+            accent: preset.accent,
+            background: preset.background,
+            foreground: preset.foreground,
+            ..chosen
+        };
     }
     normalize_variant(value, fallback)
 }

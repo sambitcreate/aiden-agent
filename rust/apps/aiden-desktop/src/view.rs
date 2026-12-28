@@ -1073,10 +1073,20 @@ fn presentation_overlay(s: &App) -> Option<El> {
     Some(cover.child(canvas.grow(1.0).min_h(0.0)))
 }
 
+/// `appearance.pointerCursors`: the pointing hand over controls (`renderer/styles.css`
+/// `:root[data-pointer-cursors="true"]`). Every window that follows the app's look sets it on
+/// each run of its view.
+pub(crate) fn use_pointer_cursors<S>(cx: &mut Cx<S>, on: bool) {
+    if on {
+        cx.press_cursor(rune::Cursor::Pointer);
+    }
+}
+
 /// The window.
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // Every control is a `<button>` in main, which Return presses as Space does.
     cx.press_on_return();
+    use_pointer_cursors(cx, s.appearance.pointer_cursors);
     let cx: &Cx<App> = cx;
     let dark = cx.system_dark();
     crate::kernel_features::observe_system(
@@ -1221,6 +1231,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 let now = s.now();
                 s.git_queries.window_activated(now);
                 s.expired_cache_window_focused();
+                s.services
+                    .github
+                    .pr_follows
+                    .nudge_all(aiden_github::follow_through::pull_request_follows::FollowNudgeKind::Ambient);
                 crate::foundation_models::check_status(s);
                 crate::providers::codex_sign_in::window_activated(s);
             }
@@ -1324,6 +1338,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         root = root.child(layer(d));
     }
     if let Some(d) = crate::chat_copy_export::fork_summary_dialog(s) {
+        root = root.child(layer(d));
+    }
+    // `/session`'s details and `/logout`'s provider list and question.
+    for d in crate::composer::session_dialogs::dialogs(s) {
         root = root.child(layer(d));
     }
     // Settings → Memory's permanent-delete confirmation (`memory-facts-section.tsx`).

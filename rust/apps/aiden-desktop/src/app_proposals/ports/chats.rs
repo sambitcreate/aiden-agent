@@ -84,10 +84,7 @@ impl ChatPort {
         let workspaces = self.host.workspaces()?;
         Ok(workspaces
             .iter()
-            .filter_map(|workspace| {
-                let privilege = Privilege::parse(text(workspace, "permission").unwrap_or("full"));
-                Some((text(workspace, "id")?.to_owned(), privilege))
-            })
+            .filter_map(|workspace| Some((text(workspace, "id")?.to_owned(), self.host.access(workspace))))
             .collect())
     }
 
@@ -142,8 +139,8 @@ impl ChatManagePort for ChatPort {
         let chat = self.host.chats.get_meta(chat_id).map_err(|error| error.to_string())?;
         let Some(chat) = chat.filter(is_user_visible_chat) else { return Ok(None) };
         let workspace = self.host.workspace(workspace_of(&chat))?;
-        let permission = workspace.as_ref().and_then(|workspace| text(workspace, "permission")).unwrap_or("full");
-        Ok(managed(&chat, Privilege::parse(permission)))
+        let privilege = workspace.map_or(Privilege::Full, |workspace| self.host.access(&workspace));
+        Ok(managed(&chat, privilege))
     }
 
     fn read(&self, chat_id: &str, limit: usize, per_message: usize, total: usize) -> Result<Vec<Value>, String> {

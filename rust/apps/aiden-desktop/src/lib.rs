@@ -34,6 +34,7 @@ pub mod chat_lead;
 pub mod child_chats;
 pub mod command_palette;
 pub mod commands;
+pub mod composer;
 pub mod computer_use;
 pub mod core;
 pub mod create_images;
@@ -176,8 +177,8 @@ pub fn on_modifiers(s: &mut App, mods: rune::Mods, tx: &mut rune::Tx) {
     }
 }
 
-/// `AppSpec::on_focus`: cancel any pending or visible shortcut hints on blur, and wake
-/// supervised paired computers when the window regains focus (e.g. after screen unlock).
+/// `AppSpec::on_focus`: cancel any pending or visible shortcut hints on blur; a window back in front
+/// looks again at what may have moved meanwhile, like a wake-up ([`online_signal::apply_peer_wake`]).
 pub fn on_focus(s: &mut App, focused: bool, _tx: &mut rune::Tx) {
     if !focused {
         aiden_shell::sidebar::cancel_shortcut_reveal(s);

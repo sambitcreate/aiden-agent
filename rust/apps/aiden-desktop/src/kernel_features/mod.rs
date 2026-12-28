@@ -117,6 +117,8 @@ pub const FEATURES: &[&dyn Feature<App>] = &[
     &Window,
     &crate::environment_ui::files::open::DiscardFileEdits,
     &crate::workspace_remove::WorkspaceRemove,
+    &crate::composer::session_dialogs::SessionDialogs,
+    &crate::composer::drafts::ComposerDrafts,
     &crate::updates_ui::UpdatesUi,
     &crate::hosts::models::AgentSliderToast,
     &crate::hosts::voice::VoiceDownloads,
@@ -264,15 +266,21 @@ pub(crate) fn set_text_renderer_pref(s: &mut App, pref: aiden_ui::platform::Text
 
 /// Pure helper resolving whether `Tx::set_font_smoothing` should be invoked for `effective_pref`.
 ///
-/// Returns `None` when staying on `TextRendererPref::Default` with no prior override (zero
-/// default behavior change) or when the target mode is already applied.
+/// Returns `None` when the target mode is already applied, and while nothing was applied and the
+/// saved look asks for nothing but the platform's own mode (zero default behavior change). Only
+/// `appearance.fontSmoothing: false` on macOS asks for more
+/// (`renderer/styles.css` `:root[data-font-smoothing="false"]`).
 pub(crate) fn next_font_smoothing_push(
     effective_pref: aiden_ui::platform::TextRendererPref,
     applied_font_smoothing: Option<rune::text::FontSmoothing>,
     host: aiden_ui::platform::Host,
     font_smoothing_setting: bool,
 ) -> Option<rune::text::FontSmoothing> {
-    if effective_pref == aiden_ui::platform::TextRendererPref::Default && applied_font_smoothing.is_none() {
+    let asks_for_smoothing = host == aiden_ui::platform::Host::MacOs && !font_smoothing_setting;
+    if effective_pref == aiden_ui::platform::TextRendererPref::Default
+        && applied_font_smoothing.is_none()
+        && !asks_for_smoothing
+    {
         return None;
     }
     let target = aiden_ui::platform::font_smoothing_with_override(host, font_smoothing_setting, effective_pref);
@@ -412,7 +420,15 @@ mod tests {
         // The order the view paints them in, bottom to top.
         assert_eq!(
             kernel.overlays.stacking_order(),
-            ["discard-file-edits", "remove-workspace", "whats-new", "app-popup-menu"]
+            [
+                "discard-file-edits",
+                "remove-workspace",
+                "session-details",
+                "sign-out-provider",
+                "confirm-provider-sign-out",
+                "whats-new",
+                "app-popup-menu"
+            ]
         );
 
         let order = kernel.lifecycle.order();
@@ -425,6 +441,7 @@ mod tests {
                 "composer.question-countdown",
                 "sidebar.update-banner",
                 "updates.toast-pulse",
+                "composer.save-drafts",
                 "shell.hover-preview",
                 "environment.quick-view",
                 "palette.result-count",
@@ -463,6 +480,24 @@ mod tests {
 
         let back = next_font_smoothing_push(TextRendererPref::Default, first, Host::MacOs, true);
         assert_eq!(back, Some(FontSmoothing::Off), "reverting to Default restores platform mode");
+    }
+
+    /// rust-only: the saved `fontSmoothing: false` had no effect until an experimental renderer
+    /// had been chosen once.
+    #[test]
+    fn turning_font_smoothing_off_in_the_look_is_applied() {
+        use aiden_ui::platform::{Host, TextRendererPref};
+        use rune::text::FontSmoothing;
+
+        let off = next_font_smoothing_push(TextRendererPref::Default, None, Host::MacOs, false);
+        assert_eq!(off, Some(FontSmoothing::On));
+        assert_eq!(next_font_smoothing_push(TextRendererPref::Default, off, Host::MacOs, false), None);
+        assert_eq!(
+            next_font_smoothing_push(TextRendererPref::Default, off, Host::MacOs, true),
+            Some(FontSmoothing::Off),
+            "and back"
+        );
+        assert_eq!(next_font_smoothing_push(TextRendererPref::Default, None, Host::Linux, false), None);
     }
 
     #[test]

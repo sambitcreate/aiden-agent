@@ -1065,10 +1065,8 @@ pub fn remember_command(s: &mut App, id: CommandId) {
     state.insert(COMMAND_PALETTE_RECENT_KEY.to_owned(), aiden_json::Value::from(raw));
     let path = s.paths.user_data.join(crate::ui_state::RUST_UI_STATE_FILE);
     crate::write_guard::check(&path, &s.paths);
-    let options =
-        aiden_fs::WriteJson { space: Some(2), trailing_newline: true, write: aiden_fs::WriteAtomic::default() };
     // Best effort: a failed write keeps the in-memory order for this session.
-    aiden_fs::write_json_atomic(&path, &aiden_json::Value::Object(state), options).ok();
+    crate::ui_state::write_at(&path, state).ok();
 }
 
 /// Settles the polite result-count announcement 500 ms after its message last changed

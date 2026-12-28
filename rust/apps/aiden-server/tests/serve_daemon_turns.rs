@@ -17,6 +17,7 @@ mod serve_daemon_turns {
     pub mod extensions;
     pub mod http_mcp;
     pub mod memory_approvals;
+    pub mod npm_chats;
     pub mod own_tools;
     pub mod provider_billing;
     pub mod recovery;

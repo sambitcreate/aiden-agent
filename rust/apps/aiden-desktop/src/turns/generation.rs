@@ -16,14 +16,11 @@ use aiden_agent_runtime::session::{MemorySession, recover_uncommitted_transactio
 use aiden_agent_runtime::{CompletionRequest, ModelRuntimePort, SessionPort};
 use aiden_approvals::approval_mode::{effective_approval_mode, workspace_approval_policy};
 use aiden_approvals::rules::WorkspaceApprovalIdentity;
-use aiden_chat_orchestration::projection::Deployment;
 use aiden_chat_orchestration::prompt::{
     AdmittedTool, ChatSystemPromptPermission, WorkspaceChatBasePromptInput, assemble_workspace_prompt_with_memory,
     build_workspace_chat_base_prompt,
 };
-use aiden_chat_orchestration::{
-    ApprovalNeed, ApprovalPolicy, GenerationSink, ModelCatalog, PromptSource, SessionFactory, ToolCatalog,
-};
+use aiden_chat_orchestration::{GenerationSink, PromptSource, SessionFactory, ToolCatalog};
 use aiden_chats::store::ChatStore;
 use aiden_compaction::PersistentSessions;
 use aiden_config::PortableConfigStores;
@@ -43,7 +40,7 @@ use aiden_pi_ai::{
     AbortHandle, AssistantMessage, AssistantMessageEvent, Content, Context, Message, MessageContent, Model,
 };
 use aiden_provider_prefs::custom_model_options::{
-    ImageLimitMessage, assert_custom_model_image_limit, parse_custom_model_options, stored_max_images,
+    ImageLimitMessage, assert_custom_model_image_limit, parse_custom_model_options,
 };
 use aiden_provider_prefs::types::Provider;
 use aiden_providers::catalog::{CatalogProvider, ModelCatalog as DevCatalog, resolve_provider_runtime_limits};
@@ -53,15 +50,22 @@ use aiden_providers::generation_runtime::{
     build_model as build_runtime_model, resolve_runtime_api_key, resolve_runtime_headers, settle_generation_cleanup,
 };
 use aiden_providers::runtime::{
-    ModelRuntimeDependencies, RuntimeModels, RuntimeStreamOptions, StreamSimple, pi_transport_stream,
+    ModelRuntimeDependencies, RuntimeModels, RuntimeStreamOptions, StreamSimple, apply_auth, pi_transport_stream,
     resolve_model_runtime_with,
 };
 use futures_util::StreamExt as _;
 
+pub use super::redirect::{OriginRedirect, RedirectFetch};
+
 use crate::app::{UiEvent, UiSender};
+pub use crate::providers::book::ProviderBook;
 use crate::turns::Event;
 
+mod ask_policy;
+mod usage_notice;
 mod usage_waits;
+
+pub use ask_policy::AskPolicy;
 use usage_waits::run_usage_limited_attempts;
 
 struct UiRecipient {
@@ -330,69 +334,6 @@ impl GenerationSink for CoalescingSink {
 
 const CODEX_UNAVAILABLE: &str = "ChatGPT / Codex is unavailable.";
 
-/// The configured providers, shared with the service threads.
-#[derive(Clone, Default)]
-pub struct ProviderBook(
-    Arc<Mutex<Vec<Provider>>>,
-    Arc<std::sync::OnceLock<Arc<aiden_acp::provider::AcpHarnessProvider>>>,
-    Arc<std::sync::OnceLock<aiden_providers::pi_catalog_refresh::PiModelsRegistry>>,
-    Arc<std::sync::OnceLock<Arc<crate::providers::codex::DesktopCodex>>>,
-    Arc<std::sync::atomic::AtomicBool>,
-);
-
-impl ProviderBook {
-    /// Registers Google Antigravity's harness provider, whose live catalog (restored or
-    /// discovered, with each model's `thinkingLevelMap`) the registry resolves models from.
-    pub fn attach_antigravity(&self, provider: Arc<aiden_acp::provider::AcpHarnessProvider>) {
-        drop(self.1.set(provider));
-    }
-
-    /// Registers Pi's model registry: the pinned catalogs under their pi.dev overlay, and the
-    /// providers whose catalog is only known after a refresh.
-    pub fn attach_registry(&self, registry: aiden_providers::pi_catalog_refresh::PiModelsRegistry) {
-        drop(self.2.set(registry));
-    }
-
-    /// Registers the ChatGPT / Codex service, which signs each Codex request itself.
-    pub fn attach_codex(&self, codex: Arc<crate::providers::codex::DesktopCodex>) {
-        drop(self.3.set(codex));
-    }
-
-    /// The ChatGPT / Codex service, when attached.
-    pub fn codex(&self) -> Option<Arc<crate::providers::codex::DesktopCodex>> {
-        self.3.get().cloned()
-    }
-
-    /// `models.getModel(providerId, modelId)`: a built-in's current model record.
-    pub fn native_model(&self, provider_id: &str, model_id: &str) -> Option<Model> {
-        self.2
-            .get()
-            .and_then(|registry| registry.get_model(provider_id, model_id))
-            .or_else(|| aiden_pi_ai::catalog::pinned_model(provider_id, model_id))
-    }
-
-    /// Replaces the list.
-    pub fn set(&self, providers: Vec<Provider>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = providers;
-        self.4.store(true, std::sync::atomic::Ordering::Release);
-    }
-
-    /// Whether the providers were read. Until then an empty list doesn't mean there are none.
-    pub fn is_read(&self) -> bool {
-        self.4.load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// Every configured provider (`GET /models` on a paired phone).
-    pub fn all(&self) -> Vec<Provider> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
-    /// The provider `id`.
-    pub fn get(&self, id: &str) -> Option<Provider> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|p| p.id == id).cloned()
-    }
-}
-
 /// `buildModel(provider, modelId, CONSERVATIVE_RUNTIME_LIMITS)` via
 /// [`aiden_providers::generation_runtime::build_model`].
 pub fn build_model(provider: &Provider, model_id: &str) -> Model {
@@ -439,33 +380,9 @@ pub fn build_model(provider: &Provider, model_id: &str) -> Model {
     build_runtime_model(&catalog, model_id, &limits)
 }
 
-impl ModelCatalog for ProviderBook {
-    fn resolve(&self, provider_id: &str, model: &str) -> Option<(Model, Deployment)> {
-        let provider = self.get(provider_id)?;
-        let deployment =
-            if provider.deployment.as_deref() == Some("local") { Deployment::Local } else { Deployment::Hosted };
-        // `models.find(provider, id)`: a harness model comes from `provider.getModels()`, so the
-        // agent's native id per reasoning level (`thinkingLevelMap`) survives into the turn.
-        if provider_id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID
-            && let Some(live) = self.1.get().and_then(|p| p.get_models().into_iter().find(|m| m.id == model))
-        {
-            return Some((live, deployment));
-        }
-        if provider.is_builtin == Some(true)
-            && let Some(native) = self.native_model(provider_id, model)
-        {
-            return Some((native, deployment));
-        }
-        Some((build_model(&provider, model), deployment))
-    }
-
-    fn max_images_override(&self, provider_id: &str, model: &str) -> Option<f64> {
-        stored_max_images(&self.get(provider_id)?, model)
-    }
-}
-
 /// Where a needs-key provider's key comes from (the secrets store in the app; a map in tests).
-pub type KeySource = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+/// An error when it cannot be read: no other key may take its place.
+pub type KeySource = Arc<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>;
 
 /// Optional bridge connecting [`PiRuntime`] to the desktop [`Limits`](crate::turns::limits::Limits)
 /// gate and UI event channel for waiting out provider 429 usage limits.
@@ -575,7 +492,7 @@ impl aiden_providers::local_classifier::LocalClassifierSource for PiRuntime {
         provider_id: &str,
         model_id: &str,
     ) -> Result<aiden_providers::runtime::ResolvedModelRuntime, String> {
-        resolve_model_runtime_with(&self.dependencies(None), provider_id, model_id, None, None)
+        self.resolve(None, provider_id, model_id, None)
     }
 }
 
@@ -630,20 +547,17 @@ impl PiRuntime {
         self
     }
 
-    /// Runs a standalone, tool-free completion and returns its concatenated text response (used by
-    /// the keep-going goal reviewer).
-    pub fn complete_tool_free(&self, model: &Model, messages: Vec<Message>) -> Result<String, String> {
-        let (stream, _abort) = self.start(model, messages, None, None, None)?;
-        let Some(msg) = stream.result() else {
-            return Err("The model returned no response.".to_owned());
-        };
-        let mut out = String::new();
-        for block in &msg.content {
-            if let Content::Text(t) = block {
-                out.push_str(&t.text);
-            }
-        }
-        Ok(out)
+    /// `resolveModelRuntime(providerId, modelId)`: refuses a built-in's model that its account may
+    /// not use, before anything is sent.
+    fn resolve(
+        &self,
+        api_key: Option<String>,
+        provider_id: &str,
+        model_id: &str,
+        session_id: Option<&str>,
+    ) -> Result<aiden_providers::runtime::ResolvedModelRuntime, String> {
+        self.providers.assert_model_available(provider_id, model_id)?;
+        resolve_model_runtime_with(&self.dependencies(api_key), provider_id, model_id, None, session_id)
     }
 
     /// `resolveModelRuntime(providerId, modelId)` identity (the provider record and request model,
@@ -653,7 +567,7 @@ impl PiRuntime {
         provider_id: &str,
         model_id: &str,
     ) -> Result<(aiden_provider_prefs::types::Provider, aiden_pi_ai::Model), String> {
-        let resolved = resolve_model_runtime_with(&self.dependencies(None), provider_id, model_id, None, None)?;
+        let resolved = self.resolve(None, provider_id, model_id, None)?;
         Ok((resolved.provider, resolved.model))
     }
 
@@ -666,7 +580,7 @@ impl PiRuntime {
         model_id: &str,
     ) -> Result<aiden_chat_orchestration::title::TitleModelRuntime, String> {
         use aiden_chat_orchestration::title::{TitleModelRuntime, TitleStreamFn, title_headers};
-        let resolved = resolve_model_runtime_with(&self.dependencies(None), provider_id, model_id, None, None)?;
+        let resolved = self.resolve(None, provider_id, model_id, None)?;
         let streams = Arc::clone(&resolved.streams);
         Ok(TitleModelRuntime {
             local: aiden_provider_prefs::helpers::is_local_provider_deployment(
@@ -714,7 +628,7 @@ impl PiRuntime {
                 shutdown_for_transport.register(&stream.abort_handle());
                 Ok(stream)
             });
-        let codex = self.providers.3.get().cloned();
+        let codex = self.providers.codex();
         let shutdown_for_codex = Arc::clone(&self.stream_shutdown);
         let codex_stream: Arc<StreamSimple> = match &codex {
             Some(codex) => {
@@ -738,16 +652,39 @@ impl PiRuntime {
         let native_keys = self.keys.clone();
         let native_explicit = explicit_api_key.clone();
         let native_api = Arc::clone(&transport);
+        let native_auth_redirect = self.redirect.clone();
+        let native_shutdown = Arc::clone(&self.stream_shutdown);
+        let native_client = self.client.clone();
         let native_stream: Arc<StreamSimple> =
             Arc::new(move |model: &Model, context: &Context, options: &RuntimeStreamOptions| {
                 let mut opts = options.clone();
                 if opts.options.api_key.is_none()
                     && let Some(provider) = native_providers.get(&model.provider)
                 {
-                    let raw_key = if provider.needs_key {
-                        native_explicit.clone().or_else(|| (native_keys)(&model.provider))
-                    } else {
-                        None
+                    if native_explicit.is_none()
+                        && provider.is_builtin == Some(true)
+                        && native_providers.signed_in(&provider.id)?
+                    {
+                        // Signing the request in may refresh the account's token. The stream is
+                        // there at once, so Stop and every time limit reach the refresh too.
+                        let abort = opts.abort.get_or_insert_with(AbortHandle::new).clone();
+                        native_shutdown.register(&abort);
+                        let (providers, redirect) = (native_providers.clone(), native_auth_redirect.clone());
+                        let (api, context, signal) = (Arc::clone(&native_api), context.clone(), abort.clone());
+                        let (asked, now) = (model.clone(), native_client.now_ms());
+                        return Ok(aiden_pi_ai::EventStream::lazy(model, now, abort, move || {
+                            let mut auth = providers.account_auth(&provider.id, &signal)?;
+                            if let Some(redirect) = &redirect {
+                                auth.base_url = auth.base_url.map(|url| redirect.apply(&url));
+                            }
+                            let (model, opts) = apply_auth(&asked, &opts, &auth);
+                            api(&model, &context, &opts)
+                        }));
+                    }
+                    let raw_key = match &native_explicit {
+                        _ if !provider.needs_key => None,
+                        Some(key) => Some(key.clone()),
+                        None => (native_keys)(&model.provider)?,
                     };
                     opts.options.api_key = resolve_runtime_api_key(provider.needs_key, raw_key.as_deref());
                     if let Some(headers) = resolve_runtime_headers(&provider.kind, provider.needs_key) {
@@ -771,7 +708,10 @@ impl PiRuntime {
                 }
                 Ok(Some(provider))
             }),
-            get_api_key: Box::new(move |provider| Ok(explicit_api_key.clone().or_else(|| (keys)(&provider.id)))),
+            get_api_key: Box::new(move |provider| match &explicit_api_key {
+                Some(key) => Ok(Some(key.clone())),
+                None => (keys)(&provider.id),
+            }),
             resolve_runtime_limits: Box::new(|provider, model_id| {
                 let catalog = CatalogProvider {
                     id: provider.id.clone(),
@@ -783,9 +723,10 @@ impl PiRuntime {
                 Ok(resolve_provider_runtime_limits(&DevCatalog::default(), &catalog, model_id, None))
             }),
             codex_models,
-            codex_prepare_runtime_model: Box::new(move |model_id, signal| {
+            // Main refreshes the sign-in here, with the turn's signal. The stream does it anyway.
+            codex_prepare_runtime_model: Box::new(move |model_id, _| {
                 let codex = codex.as_ref().ok_or_else(|| CODEX_UNAVAILABLE.to_owned())?;
-                let mut model = codex.prepare_runtime_model(model_id, signal.as_ref())?;
+                let mut model = codex.service.runtime_model(model_id).map_err(|error| error.to_string())?;
                 if let Some(redirect) = &codex_redirect {
                     model.base_url = redirect.apply(&model.base_url);
                 }
@@ -810,17 +751,6 @@ impl PiRuntime {
         }
     }
 
-    fn start(
-        &self,
-        model: &Model,
-        messages: Vec<Message>,
-        reasoning: Option<String>,
-        session_id: Option<&str>,
-        api_key: Option<String>,
-    ) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String> {
-        self.start_with_options(model, messages, reasoning, session_id, api_key, CompleteOptions::default())
-    }
-
     fn start_with_options(
         &self,
         model: &Model,
@@ -830,8 +760,7 @@ impl PiRuntime {
         api_key: Option<String>,
         extra: CompleteOptions,
     ) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String> {
-        let deps = self.dependencies(api_key);
-        let resolved = resolve_model_runtime_with(&deps, &model.provider, &model.id, None, session_id)?;
+        let resolved = self.resolve(api_key, &model.provider, &model.id, session_id)?;
         if resolved.provider.is_builtin != Some(true)
             && let Some(overrides) = resolved
                 .provider
@@ -970,8 +899,7 @@ impl PiRuntime {
 
     /// The resolved pi `Model` of a helper call as JSON (the inference start frame's `model`).
     pub fn child_model_value(&self, provider_id: &str, model_id: &str) -> Result<serde_json::Value, String> {
-        let deps = self.dependencies(None);
-        let resolved = resolve_model_runtime_with(&deps, provider_id, model_id, None, None)?;
+        let resolved = self.resolve(None, provider_id, model_id, None)?;
         serde_json::to_value(&resolved.model).map_err(|err| err.to_string())
     }
 
@@ -1004,8 +932,7 @@ impl PiRuntime {
         messages: Vec<Message>,
         tools: Vec<aiden_pi_ai::Tool>,
     ) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String> {
-        let deps = self.dependencies(None);
-        let resolved = resolve_model_runtime_with(&deps, provider_id, model_id, None, None)?;
+        let resolved = self.resolve(None, provider_id, model_id, None)?;
         let context =
             Context { system_prompt: Some(system_prompt), messages, tools: (!tools.is_empty()).then_some(tools) };
         let abort = self.stream_shutdown.new_abort();
@@ -1769,178 +1696,6 @@ pub fn workspace_identity(folder: &std::path::Path) -> Option<WorkspaceApprovalI
     .validated()
 }
 
-impl AskPolicy {
-    /// `startedChatApprovalCeiling(chatId, startedBy)`, read on every reviewed call.
-    fn started_chat_ceiling(&self, chat_id: &str) -> Option<aiden_approvals::run_approval::ApprovalCeiling> {
-        crate::child_chats::started_chat_approval_ceiling(
-            self.child_links.as_deref()?,
-            self.chats.as_deref()?,
-            &self.stores,
-            chat_id,
-        )
-    }
-
-    /// A `computer_use` call after its access gate ([`ApprovalPolicy::tool_access_gate`]) let it
-    /// through: `workspaceToolApproval` has nothing more to ask (a hook's ask still adds its own
-    /// card in the service).
-    fn computer_use_access(&self, _chat_id: &str, tool_name: &str) -> Option<ApprovalNeed> {
-        self.computer_use.as_ref()?;
-        (tool_name == aiden_computer_use::contract::COMPUTER_USE_TOOL_NAME).then_some(ApprovalNeed::Allow)
-    }
-}
-
-/// Evaluates every workspace and web tool call through the 9-step `workspace_tool_approval` gate.
-pub struct AskPolicy {
-    /// Persistent settings and workspace policies.
-    pub stores: Arc<PortableConfigStores>,
-    /// Chat store (for persisted per-chat Computer Use grants).
-    pub chats: Option<Arc<ChatStore>>,
-    /// Started-chat links (`startedChatApprovalCeiling`): a chat another chat started runs
-    /// under its stored ceiling narrowed by its lead's policy now.
-    pub child_links: Option<Arc<aiden_chat_orchestration::child_chats::links::ChatLinkStore>>,
-    /// Live run taints (`leadRunTaint`): each chat's run registers here as it starts.
-    pub run_taints: Option<Arc<crate::child_chats::LiveRunTaints>>,
-    /// Computer Use readiness and per-stream access state (`access-gate.ts`).
-    pub computer_use: Option<Arc<crate::computer_use::DesktopComputerUse>>,
-    /// Chat id → (workspace id, folder).
-    pub workspaces: Arc<Mutex<HashMap<String, (String, std::path::PathBuf)>>>,
-    /// The home folder (`homedir()` in `commandReadingForCall`), read once at launch.
-    pub home: std::path::PathBuf,
-    /// Names the images a `generate_image` call sends on its card.
-    pub extensions: Option<Arc<crate::turns::extensions::DesktopExtensions>>,
-}
-
-impl ApprovalPolicy for AskPolicy {
-    fn started_chat_run_trust(
-        &self,
-        chat_id: &str,
-    ) -> aiden_chat_orchestration::child_chats::service::StartedChatRunTrust {
-        match self.child_links.as_deref() {
-            Some(links) => crate::child_chats::started_chat_run_trust(links, chat_id),
-            None => aiden_chat_orchestration::child_chats::service::StartedChatRunTrust {
-                tainted: false,
-                judge_trusted: true,
-            },
-        }
-    }
-
-    fn register_live_run_taint(&self, chat_id: &str, tainted: Arc<dyn Fn() -> bool + Send + Sync>) {
-        if let Some(taints) = &self.run_taints {
-            taints.register(chat_id, tainted);
-        }
-    }
-
-    fn interrupted_child_chat_starts(&self, lead_chat_id: &str, call_keys: &[String]) -> Option<String> {
-        aiden_chat_orchestration::child_chats::service::interrupted_starts_note(
-            self.child_links.as_deref()?,
-            lead_chat_id,
-            call_keys,
-        )
-    }
-
-    fn review(&self, chat_id: &str, tool_name: &str, args: &Object) -> ApprovalNeed {
-        if let Some(need) = self.computer_use_access(chat_id, tool_name) {
-            return need;
-        }
-        let ceiling = self.started_chat_ceiling(chat_id);
-        crate::turns::tools::review_workspace_tool_call_in_run_with_ceiling(
-            &self.stores,
-            self.chats.as_deref(),
-            &self.workspaces,
-            chat_id,
-            tool_name,
-            "",
-            args,
-            &aiden_chat_orchestration::run_approval::NoRunApproval,
-            ceiling.as_ref(),
-        )
-    }
-
-    fn review_in_run(
-        &self,
-        chat_id: &str,
-        tool_name: &str,
-        tool_call_id: &str,
-        args: &Object,
-        run: &dyn aiden_chat_orchestration::run_approval::RunApprovalPort,
-    ) -> ApprovalNeed {
-        if let Some(need) = self.computer_use_access(chat_id, tool_name) {
-            return need;
-        }
-        let ceiling = self.started_chat_ceiling(chat_id);
-        let need = crate::turns::tools::review_workspace_tool_call_in_run_with_ceiling(
-            &self.stores,
-            self.chats.as_deref(),
-            &self.workspaces,
-            chat_id,
-            tool_name,
-            tool_call_id,
-            args,
-            run,
-            ceiling.as_ref(),
-        );
-        match &self.extensions {
-            Some(extensions) if tool_name == "generate_image" => {
-                extensions.disclose_image_references(chat_id, args, need)
-            }
-            _ => need,
-        }
-    }
-
-    /// `parseApprovalModel((await configStore.getSettings()).approvalModel)`.
-    fn approval_model(&self) -> Option<(String, String)> {
-        let settings = self.stores.settings.load().ok()?;
-        aiden_approvals::approval_mode::parse_approval_model(settings.get("settings")?.get("approvalModel")?)
-    }
-
-    /// `commandReadingForCall(...)` with the chat's workspace and the home directory.
-    fn command_reading(
-        &self,
-        chat_id: &str,
-        tool_name: &str,
-        args: &Object,
-    ) -> Option<aiden_shared::command_reading::CommandReading> {
-        crate::turns::tools::command_reading_for_call(&self.workspaces, Some(&self.home), chat_id, tool_name, args)
-    }
-
-    /// `workspaceAutoWouldJudge(workspaceGateInput)` at the card that was shown.
-    fn auto_would_judge(
-        &self,
-        chat_id: &str,
-        tool_name: &str,
-        args: &Object,
-        run: &dyn aiden_chat_orchestration::run_approval::RunApprovalPort,
-    ) -> bool {
-        let ceiling = self.started_chat_ceiling(chat_id);
-        crate::turns::tools::auto_would_judge_in_run_with_ceiling(
-            &self.stores,
-            &self.workspaces,
-            chat_id,
-            tool_name,
-            args,
-            run,
-            ceiling.as_ref(),
-        )
-    }
-
-    /// `authorizeComputerUseAccess(context.toolCall.id, signal, runApproval?.mode)`: the stream's
-    /// once-per-chat Computer Use access gate, with the run's approval mode read now.
-    fn tool_access_gate(
-        &self,
-        chat_id: &str,
-        tool_name: &str,
-    ) -> Option<Arc<dyn aiden_chat_orchestration::service::ToolAccessGate>> {
-        let computer_use = self.computer_use.as_ref()?;
-        (tool_name == aiden_computer_use::contract::COMPUTER_USE_TOOL_NAME).then(|| {
-            computer_use.access_gate(Some(crate::turns::tools::computer_use_run_mode(
-                &self.stores,
-                &self.workspaces,
-                chat_id,
-            )))
-        })
-    }
-}
-
 /// The per-chat model-context journals. Persistent sessions delegate to
 /// [`aiden_compaction::PersistentSessions`]: Pi 0.87.1 JSONL journals kept by the ported
 /// `piCompactionSessionStore` (newest valid journal, corrupt-duplicate quarantine, private
@@ -2176,51 +1931,6 @@ impl SessionFactory for Sessions {
             return Ok(Arc::new(projected));
         }
         Ok(session)
-    }
-}
-
-/// Sends requests for one loopback origin to another (the e2e fixture's
-/// `AIDEN_E2E_LMSTUDIO_REDIRECT_ORIGIN`): the profile keeps the original URL while the requests
-/// reach the test's fake provider. Only tests set one; the app never does.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OriginRedirect {
-    /// `http://127.0.0.1:1234`.
-    pub from: String,
-    /// The fake provider's origin.
-    pub to: String,
-}
-
-impl OriginRedirect {
-    /// `url` with `from` replaced by `to` when it starts with `from`.
-    pub fn apply(&self, url: &str) -> String {
-        match url.strip_prefix(&self.from) {
-            Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{}{rest}", self.to),
-            _ => url.to_owned(),
-        }
-    }
-}
-
-/// [`HttpFetch`](aiden_providers::http::HttpFetch) through an [`OriginRedirect`].
-pub struct RedirectFetch<F> {
-    /// The transport.
-    pub inner: F,
-    /// The redirect, if any.
-    pub redirect: Option<OriginRedirect>,
-}
-
-impl<F: aiden_providers::http::HttpFetch> aiden_providers::http::HttpFetch for RedirectFetch<F> {
-    fn fetch(
-        &self,
-        request: &aiden_providers::http::FetchRequest,
-    ) -> Result<aiden_providers::http::FetchResponse, aiden_providers::http::FetchError> {
-        match &self.redirect {
-            Some(redirect) => {
-                let mut request = request.clone();
-                request.url = redirect.apply(&request.url);
-                self.inner.fetch(&request)
-            }
-            None => self.inner.fetch(request),
-        }
     }
 }
 
@@ -2657,7 +2367,7 @@ mod tests {
         };
         let book = ProviderBook::default();
         book.set(vec![provider.clone()]);
-        let runtime = PiRuntime::new(Arc::new(aiden_core::SystemClock::new()), book, Arc::new(|_| None), None);
+        let runtime = PiRuntime::new(Arc::new(aiden_core::SystemClock::new()), book, Arc::new(|_| Ok(None)), None);
         let model = build_model(&provider, "vision-1");
         let two_images = vec![Message::User(aiden_pi_ai::UserMessage {
             content: MessageContent::Blocks(vec![
@@ -2666,7 +2376,8 @@ mod tests {
             ]),
             timestamp: 1.0,
         })];
-        let err = runtime.start(&model, two_images, None, Some("chat-1"), None).unwrap_err();
+        let options = CompleteOptions::default();
+        let err = runtime.start_with_options(&model, two_images, None, Some("chat-1"), None, options).unwrap_err();
         assert_eq!(err, "This model supports at most 1 images per message. Remove images or choose another model.");
     }
 

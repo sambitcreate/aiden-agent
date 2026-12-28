@@ -214,13 +214,8 @@ pub(crate) fn track_surface(app: &mut App) {
     ui.confirm = None;
 }
 
-/// Invalidates the document/window owner when the main window closes on macOS or reloads:
-/// suppresses and cancels any active Codex sign-in so no late callback can commit a credential
-/// after the window is gone, while keeping the coordinator usable for a reopened/reloaded window.
-pub(crate) fn invalidate_owner(app: &mut App, next_document_id: Option<&str>) {
-    if let Some(codex) = &app.services.provider_services.codex {
-        codex.invalidate_document(next_document_id);
-    }
+/// The window is gone or reloads: its sign-in ends without a word, and the card is as new.
+pub(crate) fn forget_surface(app: &mut App) {
     let codex = &mut app.providers.codex;
     if let Some(session) = codex.session.take() {
         session.dispose();

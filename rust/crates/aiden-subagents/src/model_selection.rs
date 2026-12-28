@@ -7,6 +7,8 @@ use crate::eligibility::can_dispatch_subagent_model;
 use crate::safe_text::sanitize_subagent_text;
 use crate::wire::{SubagentModelSelectionSource, SubagentRole};
 
+mod refusals;
+
 pub const MAX_SUBAGENT_MODEL_CHOICES: usize = 6;
 pub const MAX_SUBAGENT_MODEL_CANDIDATES: usize = 128;
 pub const MAX_MODEL_SCOPE_PATTERNS: usize = 64;
@@ -682,24 +684,76 @@ pub fn parse_subagent_model_settings(value: &serde_json::Value) -> Option<Subage
                 "implementer" => SubagentRole::Implementer,
                 _ => continue,
             };
-            let Some(ro) = rv.as_object() else { continue };
-            let model = ro
-                .get("model")
-                .and_then(serde_json::Value::as_str)
-                .filter(|s| is_subagent_model_key(s))
-                .map(str::to_owned);
-            let effort = ro
-                .get("effort")
-                .and_then(serde_json::Value::as_str)
-                .filter(|s| is_generation_thinking_level(s))
-                .map(str::to_owned);
-            let locked = ro.get("locked").and_then(serde_json::Value::as_bool).unwrap_or(false);
-            if model.is_some() || effort.is_some() || locked {
-                out.roles.insert(role, SubagentModelRoleSetting { model, effort, locked });
+            if let Some(setting) = parse_role_setting_lenient(rv) {
+                out.roles.insert(role, setting);
             }
         }
     }
-    Some(out)
+    if let Some(agents) = obj.get("customAgents").and_then(serde_json::Value::as_object) {
+        out.custom_agents = agents
+            .iter()
+            .filter(|(name, _)| crate::custom_agents::is_valid_custom_agent_name(name))
+            .filter(|(name, _)| !FORBIDDEN_KEYS.contains(&name.as_str()))
+            .filter_map(|(name, raw)| Some((name.clone(), parse_role_setting_lenient(raw)?)))
+            .take(MAX_CUSTOM_AGENT_MODEL_OVERRIDES)
+            .collect();
+    }
+    out.model_scope = obj.get("modelScope").and_then(parse_model_scope_lenient);
+    out.auto_resume_on_reopen = obj.get("autoResumeOnReopen").and_then(serde_json::Value::as_bool);
+    out.model_response_aliases = obj.get("modelResponseAliases").and_then(parse_response_aliases_lenient);
+    (out != SubagentModelSettings::default()).then_some(out)
+}
+
+/// `parseRoleSettingLenient`.
+fn parse_role_setting_lenient(raw: &serde_json::Value) -> Option<SubagentModelRoleSetting> {
+    let raw = raw.as_object()?;
+    let text = |key: &str, valid: fn(&str) -> bool| {
+        raw.get(key).and_then(serde_json::Value::as_str).filter(|value| valid(value)).map(str::to_owned)
+    };
+    let setting = SubagentModelRoleSetting {
+        model: text("model", is_subagent_model_key),
+        effort: text("effort", is_generation_thinking_level),
+        locked: raw.get("locked").and_then(serde_json::Value::as_bool).unwrap_or(false),
+    };
+    (setting.model.is_some() || setting.effort.is_some() || setting.locked).then_some(setting)
+}
+
+/// The first `max` valid values, each once.
+fn distinct_texts(values: &[serde_json::Value], valid: fn(&str) -> bool, max: usize) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let valid = values.iter().filter_map(serde_json::Value::as_str).filter(|value| valid(value));
+    valid.filter(|value| seen.insert(*value)).take(max).map(str::to_owned).collect()
+}
+
+/// `parseModelScopeLenient`.
+fn parse_model_scope_lenient(raw: &serde_json::Value) -> Option<SubagentModelScopeSetting> {
+    let raw = raw.as_object()?;
+    let mode =
+        raw.get("mode").and_then(serde_json::Value::as_str).filter(|mode| matches!(*mode, "all" | "selected"))?;
+    let patterns = raw.get("patterns").and_then(serde_json::Value::as_array);
+    Some(SubagentModelScopeSetting {
+        mode: mode.to_owned(),
+        patterns: patterns
+            .map(|patterns| distinct_texts(patterns, is_valid_model_scope_pattern, MAX_MODEL_SCOPE_PATTERNS))
+            .unwrap_or_default(),
+        strict: raw.get("strict").and_then(serde_json::Value::as_bool).unwrap_or(false),
+    })
+}
+
+/// `parseSubagentModelResponseAliasesLenient`.
+fn parse_response_aliases_lenient(raw: &serde_json::Value) -> Option<HashMap<String, Vec<String>>> {
+    let aliases: HashMap<String, Vec<String>> = raw
+        .as_object()?
+        .iter()
+        .filter(|(key, _)| !FORBIDDEN_KEYS.contains(&key.as_str()) && is_subagent_model_key(key))
+        .filter_map(|(key, raw)| {
+            let ids =
+                distinct_texts(raw.as_array()?, is_valid_response_alias_value, MAX_MODEL_RESPONSE_ALIASES_PER_KEY);
+            (!ids.is_empty()).then(|| (key.clone(), ids))
+        })
+        .take(MAX_MODEL_RESPONSE_ALIAS_KEYS)
+        .collect();
+    (!aliases.is_empty()).then_some(aliases)
 }
 
 /// Strictly validates C3 `SubagentModelSettings` (`parseSubagentModelSettingsStrict`).
@@ -726,6 +780,7 @@ pub fn parse_subagent_model_settings_strict(value: &serde_json::Value) -> Result
         }
     }
     let mut out = parse_subagent_model_settings(value).unwrap_or_default();
+    refusals::refuse_dropped(obj, &out)?;
     if let Some(scope_val) = obj.get("modelScope") {
         let Some(so) = scope_val.as_object() else {
             return Err("modelScope must be an object.".to_owned());

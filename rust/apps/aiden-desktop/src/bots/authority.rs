@@ -21,8 +21,8 @@ use aiden_bots::capability::catalog_main::{
     ReconcileCatalogInput, RuntimeSnapshotInput, create_bot_capability_catalog_main_service,
 };
 use aiden_bots::capability::credential_signatures_core::{
-    BotMcpSignIn, BotProviderCredentialSignatureDependencies, bot_mcp_credential_signature_core,
-    create_bot_provider_credential_signature_core,
+    BotMcpSignIn, BotProviderCredentialSignatureDependencies, WithoutClassifierModels,
+    bot_mcp_credential_signature_core, create_bot_provider_credential_signature_core,
 };
 use aiden_bots::capability::incarnation_store::{BotCapabilityIncarnationStore, StoreIncarnationAdapter};
 use aiden_bots::capability::inventory_ports::{BotCapabilityInventoryPortDeps, create_bot_capability_inventory_ports};
@@ -402,10 +402,11 @@ impl DesktopBotCatalog {
         let key_store_for_load = Arc::clone(&key_store);
         let load_key = move || key_store_for_load.load().map_err(message);
         let signature_key = load_key.clone();
-        let sign = create_bot_provider_credential_signature_core(Arc::new(ProviderCredentials {
-            keys: Arc::clone(&keys),
-            builtin: pi_credentials,
-        }));
+        let earlier_key = load_key.clone();
+        let credentials = Arc::new(ProviderCredentials { keys: Arc::clone(&keys), builtin: pi_credentials });
+        let sign = create_bot_provider_credential_signature_core(credentials.clone());
+        let sign_earlier =
+            create_bot_provider_credential_signature_core(Arc::new(WithoutClassifierModels(credentials)));
         let mcp_manager: Arc<Mutex<Option<Arc<McpManager>>>> = Arc::default();
         let leases_for_mcp_gen = Arc::clone(&inventory_leases);
         let mcp_scope_cache = BotMcpScopeCache::new(BotMcpScopeCacheOptions {
@@ -465,6 +466,9 @@ impl DesktopBotCatalog {
             })),
             provider_credential_signature: Some(Arc::new(move |provider, signal| {
                 sign(provider, &signature_key()?, signal)
+            })),
+            earlier_provider_signature: Some(Arc::new(move |provider, signal| {
+                sign_earlier(provider, &earlier_key()?, signal)
             })),
             list_mcp_servers: Some(Arc::new(move || configured_mcp_servers(&mcp_for_list, &stores_for_mcp_list))),
             inspect_mcp_scopes: Some(Arc::new(move |signal| {

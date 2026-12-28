@@ -96,7 +96,7 @@ fn aj_to_sj(v: &aiden_json::Value) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
 }
 
-fn sj_to_aj(v: &Value) -> aiden_json::Value {
+pub(crate) fn sj_to_aj(v: &Value) -> aiden_json::Value {
     aiden_json::parse(&v.to_string()).unwrap_or(aiden_json::Value::Null)
 }
 
@@ -1165,14 +1165,16 @@ pub mod credentials {
 /// Catalog/models.dev, provider import, Azure migration, app controls, native settings,
 /// auth coordinator, Speech, worktrees, and Pi default models.
 pub mod providers_and_config {
-    use super::state::{JsonStore, acquire_lease, atomic_json, http_request, read_json_value};
+    use super::state::{atomic_json, http_request, read_json_value};
     use super::*;
 
+    mod app_controls;
     mod models_config;
     mod provider_import;
     pub(crate) mod worktrees;
 
     pub use aiden_pi_ai::catalog::{PI_DEFAULT_MODEL_PER_PROVIDER, pi_default_model_for};
+    pub use app_controls::CliAppControls;
     pub use provider_import::import_providers;
     pub use worktrees::worktree_command;
 
@@ -1383,141 +1385,6 @@ pub mod providers_and_config {
         }
     }
 
-    /// CLI app controls delegating revision hashing and value projection directly to
-    /// `aiden_settings_service::app_controls`.
-    #[derive(Clone)]
-    pub struct CliAppControls {
-        agent_dir: PathBuf,
-        settings_store: JsonStore,
-        ledger_store: JsonStore,
-    }
-
-    impl CliAppControls {
-        /// Creates CLI app controls rooted at `agent_dir`.
-        pub fn new(agent_dir: &Path) -> Self {
-            Self {
-                agent_dir: agent_dir.to_path_buf(),
-                settings_store: JsonStore::new(agent_dir.join("aiden.json"), json!({})),
-                ledger_store: JsonStore::new(agent_dir.join("app-control-operations.json"), json!([])),
-            }
-        }
-
-        async fn settings_object(&self) -> Result<aiden_json::Object, String> {
-            let v = self.settings_store.load().await?;
-            Ok(sj_to_aj(&v).as_object().cloned().unwrap_or_default())
-        }
-
-        /// Returns a snapshot of controls for `topic` using `aiden_settings_service::app_controls`.
-        ///
-        /// # Errors
-        /// Returns an error if the topic is unsupported or settings cannot be read.
-        pub async fn snapshot(&self, topic: &str) -> Result<Value, String> {
-            let ids: &[&str] = match topic {
-                "memory" => &["memory.enabled"],
-                "web-search" => &["webSearch.enabled"],
-                "skills" => &["skills.enabled"],
-                _ => return Err(format!("Unsupported CLI app topic: {topic}")),
-            };
-            let settings = self.settings_object().await?;
-            let rows: Vec<Value> = ids
-                .iter()
-                .map(|id| {
-                    let val = aj_to_sj(&aiden_settings_service::app_controls::app_control_value(&settings, None, id));
-                    let rev = aiden_settings_service::app_controls::app_control_revision(&settings, None, id);
-                    let mut row = json!({ "id": id, "value": val, "revision": rev });
-                    if *id != "memory.enabled" && *id != "webSearch.enabled" {
-                        row["disabledReason"] = json!(
-                            "The Aiden server does not apply this setting. Change it in the Aiden Agent desktop app."
-                        );
-                    }
-                    row
-                })
-                .collect();
-            Ok(json!({ "topic": topic, "rows": rows }))
-        }
-
-        /// Applies a verified app control operation idempotently under `app-controls-owner` lease.
-        ///
-        /// # Errors
-        /// Returns an error if the control is desktop-only, the revision is stale, or persistence fails.
-        pub async fn apply(&self, input: &Value) -> Result<Value, String> {
-            let control =
-                input.get("control").and_then(Value::as_str).ok_or_else(|| "Missing control id.".to_owned())?;
-            if control != "memory.enabled" && control != "webSearch.enabled" {
-                return Err("This control can only be changed in Aiden Agent.".to_owned());
-            }
-            let expected_rev = input
-                .get("expectedRevision")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "Missing expectedRevision.".to_owned())?;
-            let op_id =
-                input.get("operationId").and_then(Value::as_str).ok_or_else(|| "Missing operationId.".to_owned())?;
-            let next_val = input
-                .get("value")
-                .and_then(Value::as_bool)
-                .ok_or_else(|| "Control value must be a boolean.".to_owned())?;
-
-            let lease = acquire_lease(&self.agent_dir.join("app-controls-owner"), None)?;
-            let res = (async {
-                let ledger = self.ledger_store.load().await?;
-                if let Some(existing) = ledger
-                    .as_array()
-                    .and_then(|arr| arr.iter().find(|item| item.get("operationId").and_then(Value::as_str) == Some(op_id)))
-                {
-                    return Ok(existing.get("result").cloned().unwrap_or_else(|| existing.clone()));
-                }
-                let settings = self.settings_object().await?;
-                let current_rev = aiden_settings_service::app_controls::app_control_revision(&settings, None, control);
-                if current_rev != expected_rev {
-                    return Err("Settings changed. Refresh this control.".to_owned());
-                }
-                if control == "memory.enabled" {
-                    let _ignored = self
-                        .settings_store
-                        .update(|draft| {
-                            if let Some(obj) = draft.as_object_mut() {
-                                obj.insert("memoryEnabled".to_owned(), Value::Bool(next_val));
-                            }
-                            Ok(())
-                        })
-                        .await?;
-                } else {
-                    let web_store = JsonStore::new(self.agent_dir.join("web-search.json"), json!({}));
-                    let _ignored = web_store
-                        .update(|draft| {
-                            if let Some(obj) = draft.as_object_mut() {
-                                obj.insert("enabled".to_owned(), Value::Bool(next_val));
-                            }
-                            Ok(())
-                        })
-                        .await?;
-                }
-                let result = json!({
-                    "status": "applied",
-                    "control": control,
-                    "value": next_val,
-                    "effective": "next_session",
-                    "warning": "Saved. New sessions use the change. Disabling is also checked by existing tools before further work.",
-                });
-                let result_c = result.clone();
-                let op_id_owned = op_id.to_owned();
-                let _ignored = self
-                    .ledger_store
-                    .update(move |draft| {
-                        if let Some(arr) = draft.as_array_mut() {
-                            arr.push(json!({ "operationId": op_id_owned, "result": result_c }));
-                        }
-                        Ok(())
-                    })
-                    .await?;
-                Ok(result)
-            })
-            .await;
-            drop(lease);
-            res
-        }
-    }
-
     /// Native settings manager (`SettingsManager`) keeping install telemetry off and persisting
     /// one UUIDv4 `deviceId` on demand.
     pub struct NativeSettingsManager {
@@ -1637,6 +1504,7 @@ pub mod sessions_usage_cache {
     mod journal;
     mod transfer;
     pub use journal::SessionManager;
+    pub(crate) use journal::{ContextMessage, text as entry_text};
     pub use transfer::{
         export_session, export_session_file, import_session, live_messages, message_text, search_sessions,
     };

@@ -77,7 +77,8 @@ impl AuthFailure {
         self.code = Some(code.to_owned());
         self
     }
-    fn cancelled() -> Self {
+    /// The person cancelled the sign-in.
+    pub fn cancelled() -> Self {
         Self::named("ProviderAuthCancellationError", "Provider authentication was cancelled.")
     }
     fn prompt_aborted() -> Self {
@@ -230,36 +231,72 @@ pub enum AuthEvent {
     },
 }
 
+/// Where a provider's login reaches the person: the app's window through [`AuthFlowCoordinator`],
+/// or the terminal of `aiden auth login`.
+pub trait AuthHost: Send + Sync {
+    /// Aborts with the whole sign-in.
+    fn signal(&self) -> CancelToken;
+    /// Asks the person, and waits for the answer.
+    ///
+    /// # Errors
+    /// When the sign-in or this prompt is cancelled, or the prompt cannot be shown.
+    fn prompt(&self, prompt: &AuthPrompt) -> Result<String, AuthFailure>;
+    /// Tells the person something.
+    ///
+    /// # Errors
+    /// When the provider supplied a link or code that must not be used.
+    fn notify(&self, event: AuthEvent) -> Result<(), AuthFailure>;
+}
+
 /// What a provider's login can use to reach the person (`AuthInteraction`).
 #[derive(Clone)]
-pub struct AuthInteraction {
-    flow: Arc<Flow>,
-    session: Arc<Session>,
-}
+pub struct AuthInteraction(Arc<dyn AuthHost>);
 
 impl std::fmt::Debug for AuthInteraction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AuthInteraction").field("provider_id", &self.session.provider_id).finish_non_exhaustive()
+        f.debug_struct("AuthInteraction").finish_non_exhaustive()
     }
 }
 
 impl AuthInteraction {
+    /// Reaches the person through `host`.
+    pub fn new(host: Arc<dyn AuthHost>) -> Self {
+        Self(host)
+    }
     /// Aborts with the whole flow.
     pub fn signal(&self) -> CancelToken {
-        self.session.cancel.clone()
+        self.0.signal()
     }
     /// Asks the person, and waits for the answer.
     ///
     /// # Errors
     /// When the flow or this prompt is cancelled, or the prompt cannot be shown.
     pub fn prompt(&self, prompt: AuthPrompt) -> Result<String, AuthFailure> {
-        self.flow.request_prompt(&self.session, &prompt)
+        self.0.prompt(&prompt)
     }
     /// Tells the person something. Ignored once the flow has ended.
     ///
     /// # Errors
     /// When the provider supplied a link or code that must not be used.
     pub fn notify(&self, event: AuthEvent) -> Result<(), AuthFailure> {
+        self.0.notify(event)
+    }
+}
+
+/// The window's own sign-in.
+struct FlowHost {
+    flow: Arc<Flow>,
+    session: Arc<Session>,
+}
+
+impl AuthHost for FlowHost {
+    fn signal(&self) -> CancelToken {
+        self.session.cancel.clone()
+    }
+    fn prompt(&self, prompt: &AuthPrompt) -> Result<String, AuthFailure> {
+        self.flow.request_prompt(&self.session, prompt)
+    }
+    fn notify(&self, event: AuthEvent) -> Result<(), AuthFailure> {
         self.flow.notify(&self.session, event)
     }
 }
@@ -294,6 +331,12 @@ pub trait AuthBackend: LogoutBackend {
     /// # Errors
     /// When it was not stored.
     fn commit_credential(&self, credential: Value) -> Result<Option<String>, AuthFailure>;
+    /// What follows a stored credential, such as reading the account's models; `Some` is a warning.
+    /// It ends early when `signal` aborts: the app is quitting, and does not wait for it.
+    fn after_commit(&self, signal: &CancelToken) -> Option<String> {
+        let _ = signal;
+        None
+    }
 }
 
 /// Removes an invalidation listener.
@@ -412,6 +455,8 @@ struct Session {
     backend: Arc<dyn AuthBackend>,
     owner: Arc<dyn AuthOwner>,
     cancel: CancelToken,
+    /// Ends what follows the stored credential.
+    follow_up: CancelToken,
     wake: Mutex<Sender<Wake>>,
     state: Mutex<SessionState>,
 }
@@ -488,6 +533,8 @@ impl Session {
 #[derive(Default)]
 struct FlowState {
     active: Option<Arc<Session>>,
+    /// The active sign-in's credential is stored.
+    saved: bool,
     logging_out: bool,
     disposed: bool,
 }
@@ -555,6 +602,7 @@ impl AuthFlowCoordinator {
             backend,
             owner,
             cancel: CancelToken::new(),
+            follow_up: CancelToken::new(),
             wake: Mutex::new(wake),
             state: Mutex::default(),
         });
@@ -580,6 +628,7 @@ impl AuthFlowCoordinator {
                 }));
             }
             state.active = Some(Arc::clone(&session));
+            state.saved = false;
         }
         let invalidated = Arc::downgrade(&session);
         let remove = session.owner.on_invalidated(Box::new(move || {
@@ -643,6 +692,23 @@ impl AuthFlowCoordinator {
     /// When a sign-in or sign-out is under way, or the credential was not removed. The message
     /// never carries the provider's own.
     pub fn logout(&self, provider_id: &str) -> Result<Value, AuthRequestError> {
+        let dependencies = &self.0.dependencies;
+        self.logout_through(provider_id, |id| match &dependencies.logout_backend_for {
+            Some(logout_backend_for) => logout_backend_for(id),
+            None => (dependencies.backend_for)(id, AuthType::OAuth).map(|backend| backend as Arc<dyn LogoutBackend>),
+        })
+    }
+
+    /// [`Self::logout`] of a provider whose sign-out the caller brings. It takes the same turn as
+    /// every other sign-in and sign-out, and [`Self::shutdown`] waits for it.
+    ///
+    /// # Errors
+    /// As [`Self::logout`].
+    pub fn logout_through(
+        &self,
+        provider_id: &str,
+        backend_for: impl FnOnce(&str) -> Result<Arc<dyn LogoutBackend>, AuthFailure>,
+    ) -> Result<Value, AuthRequestError> {
         let flow = &self.0;
         let provider_id = parse_provider_id(Some(provider_id))?;
         {
@@ -659,13 +725,7 @@ impl AuthFlowCoordinator {
             state.logging_out = true;
         }
         let _finished = LogoutFinished(flow);
-        let signed_out = match &flow.dependencies.logout_backend_for {
-            Some(logout_backend_for) => {
-                logout_backend_for(&provider_id).and_then(|backend| backend.logout().map(|()| backend))
-            }
-            None => (flow.dependencies.backend_for)(&provider_id, AuthType::OAuth)
-                .and_then(|backend| backend.logout().map(|()| backend as Arc<dyn LogoutBackend>)),
-        };
+        let signed_out = backend_for(&provider_id).and_then(|backend| backend.logout().map(|()| backend));
         let backend = signed_out.map_err(|failure| {
             flow.report("logout", &provider_id, &failure);
             refuse("Provider sign-out did not complete. Try again.")
@@ -677,7 +737,7 @@ impl AuthFlowCoordinator {
     }
 
     /// Cancels the sign-in silently and refuses new ones; waits for a save, a cancelled login's
-    /// cleanup or a sign-out that is still running.
+    /// cleanup or a sign-out that is still running, but not for what follows a save.
     pub fn shutdown(&self) {
         let flow = &self.0;
         let active = {
@@ -687,10 +747,11 @@ impl AuthFlowCoordinator {
         };
         if let Some(session) = active {
             lock(&session.state).suppressed = true;
+            session.follow_up.abort();
             session.abort();
         }
         let mut state = lock(&flow.state);
-        while state.active.is_some() || state.logging_out {
+        while state.active.is_some() && !state.saved || state.logging_out {
             state = flow.settled.wait(state).unwrap_or_else(PoisonError::into_inner);
         }
     }
@@ -732,10 +793,11 @@ impl Drop for SessionFinished<'_> {
 impl Flow {
     fn run(self: &Arc<Self>, session: &Arc<Session>, woken: &Receiver<Wake>) {
         let finished = SessionFinished(self, session);
-        let interaction = AuthInteraction { flow: Arc::clone(self), session: Arc::clone(session) };
+        let interaction =
+            AuthInteraction::new(Arc::new(FlowHost { flow: Arc::clone(self), session: Arc::clone(session) }));
+        let backend = Arc::clone(&session.backend);
         let settle = lock(&session.wake).clone();
         std::thread::spawn(move || {
-            let backend = Arc::clone(&interaction.session.backend);
             let login = std::panic::AssertUnwindSafe(|| backend.authenticate(&interaction));
             let outcome = std::panic::catch_unwind(login)
                 .unwrap_or_else(|_| Err(AuthFailure::new("Provider authentication ended unexpectedly.")));
@@ -766,7 +828,11 @@ impl Flow {
             state.committing
         };
         let stored = match outcome {
-            Ok(credential) if committing => session.backend.commit_credential(credential),
+            Ok(credential) if committing => session.backend.commit_credential(credential).map(|warning| {
+                lock(&self.state).saved = true;
+                self.settled.notify_all();
+                warning.or_else(|| session.backend.after_commit(&session.follow_up))
+            }),
             Ok(_) => {
                 session.send_stopped();
                 return;

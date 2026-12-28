@@ -92,6 +92,26 @@ macro_rules! jumps {
     };
 }
 
+/// Why no panel opens or closes while Git works on the folder.
+pub const PANELS_BLOCKED_GIT_BUSY: &str = "Wait for the current Git operation to finish before changing panels.";
+
+fn in_settings(s: &App) -> bool {
+    matches!(s.route(), Route::Settings { .. })
+}
+
+fn on_bots_page(s: &App) -> bool {
+    crate::bots::ui::parse_bots_route(&s.route().path()).is_some()
+}
+
+/// Whether a workspace panel may open or close now; says so when it may not.
+fn panels_free(s: &mut App) -> bool {
+    if s.environment_ui.git_busy {
+        aiden_kernel::AppFeedback::toast(s, PANELS_BLOCKED_GIT_BUSY, None);
+        return false;
+    }
+    true
+}
+
 fn open_chat(s: &App) -> bool {
     s.open_chat_id().is_some()
 }
@@ -251,20 +271,26 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
             })
         }),
         CommandHandler::new(CommandId::EnvironmentToggle, |s: &mut App, tx| {
-            if matches!(s.route(), Route::Settings { .. }) {
-                return;
+            if !in_settings(s) && panels_free(s) {
+                s.toggle_environment_panel(tx);
             }
-            if s.environment_ui.git_busy {
-                aiden_kernel::AppFeedback::toast(
-                    s,
-                    "Wait for the current Git operation to finish before changing panels.",
-                    None,
-                );
-                return;
-            }
-            s.toggle_environment_panel(tx);
         })
-        .enabled_when(|s| !matches!(s.route(), Route::Settings { .. })),
+        .enabled_when(|s| !in_settings(s)),
+        // The header leaves Terminal out while it can't open, so the shortcut says why.
+        CommandHandler::new(CommandId::TerminalToggle, |s: &mut App, tx| {
+            match crate::terminal::unavailable_reason(s) {
+                Some(reason) if !s.terminal.is_open() => aiden_kernel::AppFeedback::toast(s, reason, None),
+                _ => crate::terminal::toggle(s, tx),
+            }
+        })
+        .enabled_when(|s| !in_settings(s)),
+        CommandHandler::new(CommandId::QuickViewToggle, |s: &mut App, tx| {
+            // Quick View is not shown beside a Bot, where toggling it would change hidden state.
+            if !on_bots_page(s) && panels_free(s) {
+                s.toggle_quick_view(tx);
+            }
+        })
+        .enabled_when(|s| !in_settings(s)),
         CommandHandler::new(CommandId::SubagentsToggleTray, |s: &mut App, tx| {
             s.toggle_subagents_tray(tx);
         })
@@ -367,10 +393,8 @@ pub const fn claims_from_browser(id: CommandId) -> bool {
     )
 }
 
-/// Desktop-dispatchable commands registered outside [`handlers`] (e.g. `providers::register_slider_commands`
-/// or surface-local handlers).
-const EXTERNALLY_HANDLED: [CommandId; 4] =
-    [CommandId::AgentSliderPrevious, CommandId::AgentSliderNext, CommandId::QuickViewToggle, CommandId::TerminalToggle];
+/// Desktop-dispatchable commands registered outside [`handlers`] (`providers::register_slider_commands`).
+const EXTERNALLY_HANDLED: [CommandId; 2] = [CommandId::AgentSliderPrevious, CommandId::AgentSliderNext];
 
 /// Validates `handlers` for duplicate registrations and ensures every desktop-dispatchable command
 /// is either registered or explicitly listed in [`EXTERNALLY_HANDLED`].

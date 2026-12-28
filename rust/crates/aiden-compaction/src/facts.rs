@@ -147,7 +147,7 @@ fn entry_without_facts(entry: &SessionEntry, kept: &[String]) -> SessionEntry {
             entry.kind = EntryKind::Message { message: next };
             entry
         }
-        EntryKind::Compaction { summary, retained_tail, tokens_before, details, usage } => {
+        EntryKind::Compaction { summary, retained_tail, tokens_before, details, usage, from_hook } => {
             let next: Vec<AgentMessage> = retained_tail.iter().map(|m| with_facts_kept(m, kept)).collect();
             if next == *retained_tail {
                 return entry.clone();
@@ -159,6 +159,7 @@ fn entry_without_facts(entry: &SessionEntry, kept: &[String]) -> SessionEntry {
                 tokens_before: *tokens_before,
                 details: details.clone(),
                 usage: usage.clone(),
+                from_hook: *from_hook,
             };
             entry
         }

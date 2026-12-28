@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use aiden_json::{Object, Value};
+use aiden_shared::app_destinations::AIDEN_APP_DESTINATIONS;
 
 use crate::gemini_live::app_control::screen::{
     AIDEN_SCREEN_LIMITS, AidenScreen, AidenScreenElement, AidenScreenLimits,
@@ -25,8 +26,6 @@ use crate::signal::{AbortController, AbortSignal};
 
 /// The renderer tool name.
 pub const AIDEN_APP_CONTROL_RENDERER_TOOL: &str = LIVE_APP_CONTROL_RENDERER_TOOL;
-/// Aiden Settings destinations.
-pub const AIDEN_APP_DESTINATIONS: &[&str] = &["appearance", "memory", "limits", "skills", "providers", "web-search"];
 const APP_CONTROL_ACTIONS: &[&str] = &["press", "type", "toggle", "select", "scroll", "key"];
 const AIDEN_PAGE_KEYS: &[&str] = &[
     "Enter",

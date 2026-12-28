@@ -35,7 +35,7 @@ use crate::app::App;
 use crate::hosts::kit;
 
 #[path = "git_review_diff/mod.rs"]
-mod review_diff;
+pub mod review_diff;
 pub use review_diff::{PARSED_DIFF_CAPACITY, REVIEW_DIFF_MODE_KEY, REVIEW_DIFF_VIEW_KEY, ReviewDiffView};
 #[path = "git_review_panel/mod.rs"]
 mod panel;
@@ -410,6 +410,7 @@ impl App {
     fn finish_push(&mut self, job: &GitJob, result: Result<PushResult, GitError>, tx: &mut Tx) {
         match result {
             Ok(result) => {
+                self.services.github.pr_follows.nudge_after_push(result.pull_request_repository.as_deref());
                 self.toast_now(
                     ToastKind::Success,
                     &format!("Pushed {} to {}/{}.", result.branch, result.remote, result.destination_branch),
@@ -503,12 +504,11 @@ impl App {
             number: view.number,
         };
         let key = pr_key(view);
-        let number = view.number;
         let chat_id = pushed.chat_id.clone();
         drop(std::thread::Builder::new().name("aiden-pr-link".into()).spawn(move || {
             let result = service.link_existing(&chat_id, &pr_ref, ChatPullRequestSource::BranchDiscovered);
             // A closed receiver means the Pushed dialog closed; nobody is left to show the result.
-            drop(sender.send(PrFollowUp::Linked { key, number, result }));
+            drop(sender.send(PrFollowUp::Linked { key, number: pr_ref.number, result }));
         }));
     }
 

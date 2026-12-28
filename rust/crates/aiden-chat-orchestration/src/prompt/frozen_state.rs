@@ -551,13 +551,14 @@ fn with_facts_kept_entry(entry: &SessionEntry, kept: &HashSet<String>) -> Sessio
             let mut next = with_facts_kept(std::slice::from_ref(message), kept);
             SessionEntry { kind: EntryKind::Message { message: next.remove(0) }, ..entry.clone() }
         }
-        EntryKind::Compaction { summary, retained_tail, tokens_before, details, usage } => SessionEntry {
+        EntryKind::Compaction { summary, retained_tail, tokens_before, details, usage, from_hook } => SessionEntry {
             kind: EntryKind::Compaction {
                 summary: summary.clone(),
                 retained_tail: with_facts_kept(retained_tail, kept),
                 tokens_before: *tokens_before,
                 details: details.clone(),
                 usage: usage.clone(),
+                from_hook: *from_hook,
             },
             ..entry.clone()
         },

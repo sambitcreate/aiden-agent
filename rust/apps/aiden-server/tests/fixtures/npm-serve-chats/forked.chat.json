@@ -1,0 +1,67 @@
+{
+ "id": "0c23fc8e-ba9e-4e11-9c65-582f4a289b4b",
+ "title": "tools (fork)",
+ "workspaceId": "w-cac7573f-0c6e-4c6e-a65d-b42ff515ca16",
+ "providerId": "cli-test",
+ "model": "test",
+ "forkedFrom": {
+  "chatId": "tools",
+  "messageId": "my3c226k-1895b1066e",
+  "position": "after",
+  "at": 1798223862343
+ },
+ "createdAt": 1798223862343,
+ "updatedAt": 1798223862343,
+ "messages": [
+  {
+   "id": "f4161440-98e4-4b96-a27b-a9246dc9bdac",
+   "role": "user",
+   "content": "When do we water?",
+   "createdAt": 1798223858903
+  },
+  {
+   "id": "bbdb4d11-172a-403b-b472-fcc53d5898a3",
+   "role": "assistant",
+   "content": "On Mondays.",
+   "createdAt": 1798223859281,
+   "htmlArtifacts": []
+  },
+  {
+   "id": "0e2b4fc9-3a7d-4cf6-a0ea-d6dd684970ee",
+   "role": "user",
+   "content": "Compare this with dot.png",
+   "createdAt": 1798223859346,
+   "attachments": [
+    {
+     "id": "one",
+     "name": "dot.png",
+     "mimeType": "image/png",
+     "kind": "image",
+     "size": 70,
+     "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    }
+   ]
+  },
+  {
+   "id": "94aed390-30e1-46fe-8b40-88a1a8383e1c",
+   "role": "assistant",
+   "content": "Two dots.",
+   "createdAt": 1798223859511,
+   "htmlArtifacts": []
+  },
+  {
+   "id": "1920a618-9258-465e-8075-3588195c8627",
+   "role": "user",
+   "content": "What did we decide?",
+   "createdAt": 1798223859564
+  },
+  {
+   "id": "94d8ec6a-3a84-43b4-a3b0-523653251089",
+   "role": "assistant",
+   "content": "Done",
+   "createdAt": 1798223859653,
+   "htmlArtifacts": []
+  }
+ ],
+ "summaryRevision": "rev_7Wg3xU_tkBv2ILVhW33hgA6tJ_xV4v8midbGCKkd8J8"
+}

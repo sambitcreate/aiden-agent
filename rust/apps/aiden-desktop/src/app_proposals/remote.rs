@@ -5,7 +5,6 @@
 use std::sync::Arc;
 
 use aiden_app_proposals::{ProposalKind, web_search_proposal_uses_custom_endpoint};
-use aiden_chats::app_controls::parse_app_control_panels;
 use aiden_config::PortableConfigStores;
 use aiden_json::{Object, Value};
 use aiden_remote_host::app_proposals::{CardAccess, CardAuthority, ProposalHost, RemoteAppProposals};
@@ -15,6 +14,7 @@ use aiden_remote_host::{HostError, HostResult};
 use aiden_remote_proto::{Capability, ErrorCode};
 use aiden_settings_service::app_controls::{app_control_policy, parse_app_control_operation};
 use aiden_settings_service::app_controls_service::{AppControlContext, AppControlSnapshot};
+use aiden_shared::app_controls::parse_app_control_panels;
 use tokio::runtime::Handle;
 
 use super::host::{Host, settings_in_force, text};

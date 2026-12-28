@@ -5,9 +5,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_generation_core::contracts::UsageOwner;
 use aiden_pi_ai::{AbortHandle, AssistantMessage, AssistantMessageEvent, Message, Model};
-use aiden_providers::runtime::resolve_model_runtime_with;
 
-use super::{PiRuntime, UsageLimitWaitBridge};
+use super::{PiRuntime, UsageLimitWaitBridge, usage_notice};
 use crate::app::UiEvent;
 use crate::turns::Event;
 
@@ -37,7 +36,7 @@ impl PiRuntime {
                 tools,
             );
         };
-        let resolved = resolve_model_runtime_with(&self.dependencies(None), provider_id, model_id, None, None)?;
+        let resolved = self.resolve(None, provider_id, model_id, None)?;
         let model = resolved.model.clone();
         let local = aiden_provider_prefs::helpers::is_local_provider_deployment(
             resolved.provider.deployment.as_deref(),
@@ -75,7 +74,7 @@ impl PiRuntime {
         if aiden_acp::shared::is_acp_harness_provider(provider_id) {
             return request.send(self);
         }
-        let model = resolve_model_runtime_with(&self.dependencies(None), provider_id, model_id, None, None)?.model;
+        let model = self.resolve(None, provider_id, model_id, None)?.model;
         self.stream_for_bot(bot_id, model, move |runtime| request.send(runtime))
     }
 
@@ -235,6 +234,8 @@ pub(super) fn run_usage_limited_attempts(
         let clock = Arc::clone(&bridge.clock);
         Arc::new(move || clock.now_ms() as f64)
     };
+    let zone: Arc<dyn aiden_limits::zone::LocalZone> = Arc::new(crate::turns::limits::IanaLocalZone::system());
+    let give_up = usage_notice::on_give_up(&bridge, &owner, Arc::clone(&zone));
     let limits = UsageLimitStreamOptions {
         gate: bridge.limits.gate.clone(),
         owner: owner.clone(),
@@ -259,7 +260,7 @@ pub(super) fn run_usage_limited_attempts(
                 aiden_core::IdSource::uuid(&aiden_core::RandomIds).chars().filter(|c| *c != '-').take(12).collect();
             u64::from_str_radix(&digits, 16).map_or(0.5, |bits| bits as f64 / (1u64 << 48) as f64)
         }),
-        zone: Arc::new(crate::turns::limits::IanaLocalZone::system()),
+        zone,
         on_held: {
             let (show, chat_id) = (Arc::clone(&show), chat_id.clone());
             Some(Arc::new(move |wait: aiden_limits::usage_limit_gate::UsageLimitWait| {
@@ -277,7 +278,7 @@ pub(super) fn run_usage_limited_attempts(
             }))
         },
         on_wait: None,
-        on_give_up: None,
+        on_give_up: give_up,
         mark_failure: Some(aiden_compaction::mark_usage_limit_failure),
     };
 

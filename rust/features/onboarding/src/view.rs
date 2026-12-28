@@ -204,6 +204,11 @@ pub const NOTICE_TURN_OFF_KEY: &str = "usage-data-notice-turn-off";
 pub const NOTICE_DISMISS_KEY: &str = "usage-data-notice-dismiss";
 pub const CHECKING_KEY: &str = "onboarding-checking";
 
+/// The key of one choice of a sign-in's question.
+pub fn inline_auth_option_key(index: usize) -> String {
+    format!("onboarding-inline-auth-option-{index}")
+}
+
 /// Card max width for a step (`#1047`: `740px` on Connect AI, `540px` on Steps 1 & 3).
 pub const fn card_max_width(step: Step) -> f32 {
     match step {
