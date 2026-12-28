@@ -22,6 +22,7 @@ import {
   BROWSER_VALUE_SELECTOR_REFUSED,
   BROWSER_XPATH_SELECTOR_REFUSED,
 } from "../browser/credential-boundary.js";
+import { botBrowserApproval } from "./bot-browser-approval.js";
 import { createBotHandoffs, ruleHandoffRequest } from "./bot-handoffs.js";
 import { type BotExtensionDeps } from "./bot-extension.js";
 import {
@@ -752,4 +753,52 @@ test("a Bot's request carries its screenshots until a ninth cuts them to the new
   } finally {
     await harness.close(ctx);
   }
+});
+
+test("botBrowserApproval binds approval to the live target after probing wakes a sleeping tab", async () => {
+  let revision = "2:2";
+  let currentUrl = "https://example.com/start";
+  let authorizedRevision: string | undefined;
+
+  const result = await botBrowserApproval(
+    "browser_click",
+    {
+      callId: "call-wake-1",
+      args: { selector: "button.submit" },
+      signal: undefined,
+    },
+    {
+      currentTabId: () => "tab-1",
+      heldReason: () => undefined,
+      approvalTarget: (tabId) => ({
+        workspaceId: "bot-home-1",
+        tabId,
+        url: currentUrl,
+        documentRevision: revision,
+        controlRevision: 0,
+      }),
+      probe: async () => {
+        // Waking a sleeping tab advances navigation counters and reloads the URL.
+        revision = "4:4";
+        currentUrl = "https://example.com/loaded";
+        return { tag: "button", role: "button", name: "Submit" };
+      },
+      authorize: (_callId, approval) => {
+        authorizedRevision = approval.target.documentRevision;
+      },
+    },
+  );
+
+  assert.ok(result.approval?.onAllow);
+  const onAllow = result.approval.onAllow;
+  assert.equal(result.browserTarget?.documentRevision, "4:4");
+  assert.equal(result.browserTarget?.url, "https://example.com/loaded");
+
+  // Allowing immediately after probe succeeds against the live woken document.
+  onAllow();
+  assert.equal(authorizedRevision, "4:4");
+
+  // A later navigation or re-sleep after approval preparation still expires it.
+  revision = "5:5";
+  assert.throws(() => onAllow(), /page navigated/);
 });
