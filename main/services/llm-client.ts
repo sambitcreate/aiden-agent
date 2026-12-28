@@ -263,6 +263,7 @@ import { DESIGN_CANVAS_SKILLS } from "./design-canvas/skill.js";
 import {
   assistantTurnTextSeparator,
   buildAgentRuntimeOptions,
+  NATIVE_PDF_APIS,
   reconcileTerminalAssistantProjection,
   terminalAssistantActivityAnchors,
   terminalAssistantReasoning,
@@ -270,10 +271,12 @@ import {
   terminalAssistantText,
   resolveGenerationThinkingLevel,
   runtimeSupportsImages,
+  runtimeSupportsPdf,
   settleGenerationCleanup,
   shouldExposeReasoning,
   waitForGenerationStateClear,
 } from "./generation-runtime.js";
+import { modelsCatalog } from "./models-catalog.js";
 import { ANTHROPIC_PROVIDER_ID } from "./anthropic-provider.js";
 import {
   preflightBotModelAuth,
@@ -391,6 +394,7 @@ import {
 } from "./tool-approval-rules.js";
 import { toolApprovalRules } from "./tool-approval-rules-main.js";
 import { chatMessageToPiMessage, chatUserTextWithAttachments } from "./generation-messages.js";
+import { warmPdfTextCacheFromBase64 } from "./pdf-extract.js";
 import { createPiCompactionModels, type PiCompactionEvent } from "./pi-compaction-core.js";
 import {
   AIDEN_CHAT_MESSAGE_MARKER,
@@ -2037,6 +2041,14 @@ async function prepareGeneration(
     modelName: model.name,
     providerFingerprint: scheduledProviderFingerprint(runtime.provider),
   };
+  const catalogPdfInput =
+    NATIVE_PDF_APIS.has(model.api) && !(model.input as readonly string[]).includes("pdf")
+      ? await modelsCatalog
+          .runtimeLimits(runtime.provider, model.id)
+          .then((limits) => limits.input)
+          .catch(() => undefined)
+      : undefined;
+  const supportsPdf = runtimeSupportsPdf(model, catalogPdfInput);
   try {
     options.onTurnSettings?.({
       agentSlider: settings.agentSlider,
@@ -6590,6 +6602,7 @@ async function prepareGeneration(
     uiVisualPlacements,
     mcpAppsExtension,
     supportsImages,
+    supportsPdf,
     thinkingLevel,
     computerUse,
     formFill,
@@ -7079,6 +7092,7 @@ export const llmClient = {
       uiVisualPlacements,
       mcpAppsExtension,
       supportsImages,
+      supportsPdf,
       thinkingLevel,
       computerUse,
       formFill,
@@ -8151,6 +8165,7 @@ export const llmClient = {
         systemPrompt,
         tools: runtimeTools,
         supportsImages,
+        supportsPdf,
         providerId: model.provider,
         modelId: model.id,
         retainsSystemUpdates: modelRetainsSystemUpdates(model),
@@ -8447,12 +8462,34 @@ export const llmClient = {
           );
         }
       }
+      if (!supportsPdf) {
+        const pdfPayloads: string[] = [];
+        for (const attachment of effectiveCurrentUser?.attachments ?? []) {
+          if (attachment.kind === "document" && attachment.data) {
+            pdfPayloads.push(attachment.data);
+          }
+        }
+        const journalContext = await promptJournal.buildContext();
+        for (const msg of journalContext.messages) {
+          if ((msg.role === "user" || msg.role === "toolResult") && Array.isArray(msg.content)) {
+            for (const part of msg.content) {
+              if (part.type === "image" && part.mimeType === "application/pdf" && part.data) {
+                pdfPayloads.push(part.data);
+              }
+            }
+          }
+        }
+        if (pdfPayloads.length > 0) {
+          await warmPdfTextCacheFromBase64(pdfPayloads);
+        }
+      }
       currentPromptMessage = effectiveCurrentUser
         ? chatMessageToPiMessage(
             effectiveCurrentUser,
             model,
             supportsImages,
             contentOverrides.get(effectiveCurrentUser.id),
+            supportsPdf,
           )
         : undefined;
       // A keep-going goal the person just set: its kickoff note follows their
