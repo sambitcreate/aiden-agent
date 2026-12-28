@@ -148,7 +148,7 @@ impl PersistentSessions {
     ) -> Result<(), aiden_agent_runtime::session::SessionError> {
         match entry.kind {
             EntryKind::Message { message } => journal.append_message(&message).await.map(|_| ()),
-            EntryKind::Compaction { summary, retained_tail, tokens_before, details, usage } => journal
+            EntryKind::Compaction { summary, retained_tail, tokens_before, details, usage, .. } => journal
                 .append_compaction(aiden_agent_runtime::CompactionAppend {
                     id: entry.id,
                     summary,

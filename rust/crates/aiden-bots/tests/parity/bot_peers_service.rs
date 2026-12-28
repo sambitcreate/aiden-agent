@@ -786,3 +786,38 @@ fn stored_peer_provenance_is_parsed_strictly() {
         assert!(parse_bot_peer_input_origin(&bad).is_none(), "{bad}");
     }
 }
+
+/// Timers on another thread: a round that is due now has ended before `set` returns.
+struct FasterTimers(AtomicUsize);
+
+impl BotPeerWakeTimers for FasterTimers {
+    fn set(&self, callback: Box<dyn FnOnce() + Send>, ms: u64) -> u64 {
+        if ms == 0 {
+            callback();
+        }
+        self.0.fetch_add(1, Ordering::SeqCst) as u64
+    }
+    fn clear(&self, _handle: u64) {}
+}
+
+/// rust-only: a round that ends before its timer is noted does not keep every later wake from running, which left
+/// messages between Bots lying until the next launch
+#[test]
+fn a_round_that_ends_at_once_does_not_block_the_next_wake() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    let sched = BotPeerWakeScheduler::new(BotPeerWakeSchedulerOptions {
+        run: Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(true)
+        }),
+        on_error: None,
+        busy_ms: 2_000,
+        idle_ms: 60_000,
+        timers: Arc::new(FasterTimers(AtomicUsize::new(1))),
+    });
+    sched.start();
+    sched.wake();
+    sched.wake();
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+}

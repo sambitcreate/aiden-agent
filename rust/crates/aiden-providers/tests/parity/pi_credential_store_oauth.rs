@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use aiden_json::{Value, json};
 use aiden_providers::pi_auth::EncryptedPiCredentials;
 use aiden_providers::pi_catalog_refresh::{CredentialStore, PiModelsRegistry};
-use aiden_providers::pi_remote_catalog::{AuthConfig, AuthContext, CancelToken, OAuthAuth, StaticProvider};
+use aiden_providers::pi_remote_catalog::{AuthConfig, AuthContext, CancelToken, OAuthAuth, PiError, StaticProvider};
 use aiden_secrets::MemorySafeStorage;
 use aiden_secrets::pi_store::{Credential, EncryptedPiCredentialStore, PiCredentialWriteChange, PiStoreOptions};
 use aiden_testkit::TempRoot;
@@ -61,9 +61,7 @@ fn expired(access: &str) -> Credential {
 }
 
 /// `{ ...base, auth: { oauth: { name: "Fixture", login, refresh, toAuth } } }` for `openai-codex`.
-fn models_with_refresh(
-    refresh: impl Fn(&Value) -> Result<Value, aiden_providers::pi_remote_catalog::PiError> + Send + Sync + 'static,
-) -> PiModelsRegistry {
+fn models_with_refresh(refresh: impl Fn(&Value) -> Result<Value, PiError> + Send + Sync + 'static) -> PiModelsRegistry {
     let models = PiModelsRegistry::new();
     let auth = AuthConfig {
         api_key: None,
@@ -193,4 +191,25 @@ fn a_pi_oauth_refresh_publishes_as_the_same_grant_so_a_running_bot_lease_survive
     store.delete("openai-codex", None).unwrap();
     assert_eq!(*changes.lock().unwrap(), vec![true, false, true, true]);
     assert!(turn.assert_current().is_err());
+}
+
+/// Rust-only: Pi's `ModelsError` names its cause (`withCauseDetail`), so a failed refresh says why.
+#[test]
+fn a_failed_refresh_says_what_the_provider_answered() {
+    let fixture = Fixture::new();
+    let store = fixture.make_store();
+    let credentials: Arc<dyn CredentialStore> = Arc::new(EncryptedPiCredentials(store.clone()));
+    let failing = |error: PiError| {
+        let models = models_with_refresh(move |_| Err(error.clone()));
+        models.get_auth("openai-codex", &AuthContext::default(), Arc::clone(&credentials), &CancelToken::new())
+    };
+    set(&store, expired("expired"));
+    let refused = failing(PiError::new(" The session expired (status 401). ")).unwrap_err();
+    assert_eq!(refused.message, "OAuth refresh failed for openai-codex: The session expired (status 401).");
+    let unnamed = failing(PiError::named("TypeError", "")).unwrap_err();
+    assert_eq!(unnamed.message, "OAuth refresh failed for openai-codex: TypeError");
+
+    std::fs::write(&fixture.file, "{ damaged").unwrap();
+    let unreadable = failing(PiError::new("unused")).unwrap_err().message;
+    assert!(unreadable.starts_with("Credential store read failed for openai-codex: "), "{unreadable}");
 }

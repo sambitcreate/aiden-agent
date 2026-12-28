@@ -79,12 +79,17 @@ fn a_delete_waits_for_its_undo_while_the_person_looks_at_other_views() {
     app.click_button("Back to Planner");
     app.wait_until("Activity", |a| a.role("tabpanel", "Activity").is_some());
     app.click_key("bot-panel-files-tab");
-    app.pump();
+    // The closed panel is only out of sight (`workbench-panel.tsx:450-471`).
+    app.click_button("Close Bot panel");
+    for _ in 0..5 {
+        app.pump();
+    }
     assert_eq!(saved(&app, BOT_ID), ["Prefers short answers."], "looking elsewhere sends nothing");
     app.click_button("Undo");
     app.advance_clock(7_000);
     app.pump();
     assert_eq!(saved(&app, BOT_ID), ["Prefers short answers."]);
+    app.click_button("Show panel");
     app.click_key("bot-panel-activity-tab");
     app.click_key("bot-overview-memory");
     app.wait_until("the entry again", |a| a.has_text("Prefers short answers."));

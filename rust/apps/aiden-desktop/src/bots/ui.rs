@@ -6,6 +6,14 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod routines;
+
+pub(super) use self::routines::{
+    cancel_wake_up, handle_bot_routines_action, handle_routine_editor_change, settle_routine_delete,
+    settle_routine_toggle,
+};
+#[cfg(test)]
+use self::routines::{routine_create_payload, routine_update_payload};
 use aiden_bot_runtime::bot_handoffs::BotHandoffAnswerOutcome;
 use aiden_bot_runtime::bot_questions::BotQuestionAnswerOutcome;
 use aiden_bot_runtime::bot_resume_operations::BotResumeOperationOptions;

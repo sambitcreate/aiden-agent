@@ -1,0 +1,52 @@
+{
+ "id": "branched",
+ "title": "branched",
+ "workspaceId": "w-cac7573f-0c6e-4c6e-a65d-b42ff515ca16",
+ "providerId": "cli-test",
+ "model": "test",
+ "createdAt": 1798223861919,
+ "updatedAt": 1798223862162,
+ "messages": [
+  {
+   "id": "my3c23zs-nywxef",
+   "role": "user",
+   "content": "Plan the garden.",
+   "createdAt": 1798223861944
+  },
+  {
+   "id": "my3c240o-e8c5b24da3",
+   "role": "assistant",
+   "content": "Left behind.",
+   "timeline": {
+    "version": 3,
+    "generationId": "stream-16",
+    "status": "completed",
+    "startedAt": 1798223861976,
+    "finishedAt": 1798223862026,
+    "steps": []
+   },
+   "createdAt": 1798223862026
+  },
+  {
+   "id": "my3c243k-xrbiyr",
+   "role": "user",
+   "content": "First way.",
+   "createdAt": 1798223862080
+  },
+  {
+   "id": "my3c244m-935b2fe3d4",
+   "role": "assistant",
+   "content": "Left behind too.",
+   "timeline": {
+    "version": 3,
+    "generationId": "stream-17",
+    "status": "completed",
+    "startedAt": 1798223862118,
+    "finishedAt": 1798223862162,
+    "steps": []
+   },
+   "createdAt": 1798223862162
+  }
+ ],
+ "summaryRevision": "rev_LSi4YDx63ZEaEq5MYs3taoNjf2WqP1CwjfrBYDP2gIY"
+}

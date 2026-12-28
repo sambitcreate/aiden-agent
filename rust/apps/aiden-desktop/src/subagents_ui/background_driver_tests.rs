@@ -155,7 +155,7 @@ async fn a_run_whose_approvals_fail_closed_is_refused_without_a_card() {
         needs_key: false,
         ..Provider::default()
     }]);
-    runtime.set_pi_runtime(PiRuntime::new(clock, book, Arc::new(|_| None), None));
+    runtime.set_pi_runtime(PiRuntime::new(clock, book, Arc::new(|_| Ok(None)), None));
     chats
         .create(NewChat {
             id: Some("chat".to_owned()),

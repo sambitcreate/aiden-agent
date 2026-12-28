@@ -23,6 +23,17 @@ So the Rust port of this area is, at its core, **a Rust port of the subset of pi
 - OpenRouter image models split into `openrouter-chat-images` (`/chat/completions`, `image_config.aspect_ratio`) and `openrouter-images` (`/images`, top-level `aspect_ratio`), chosen by the bundled catalog.
 - `Usage.imageOutput`, `ModelCost.imageOutput` and `cost.totalFromProvider` (OpenRouter's billed total) are read, priced and stored.
 
+**Account sign-ins (2026-12-24).** `aiden_providers::oauth::ProviderOAuth` is Pi's login and refresh for `anthropic`, `github-copilot`, `kimi-coding`, `meta`, `openai` (ChatGPT), `openrouter`, `radius` and `xai`; `openai-codex` keeps `CodexOAuth`.
+
+- `aiden_providers::sign_ins::SignIns` runs one sign-in at a time per window over the auth-flow coordinator. The desktop's Settings and onboarding and `aiden auth login` use the same one. A sign-in starts only when the person asks for it, and ends when the page or window closes.
+- A stored account, one saved by Electron too, is refreshed when it has less than five minutes left, once for all callers. Errors carry the status and one of the known OAuth or device-flow codes, never the token endpoint's text.
+- A refresh ends after 15 seconds in all. Stop, or quitting, ends only the wait for it: the answer is still stored, because the provider may have retired the old refresh token. Quitting waits for a credential that is on its way to the file, and for nothing else of a sign-in. No refresh runs on an async worker (`aiden_pi_ai::event::EventStream::lazy`; `daemon_turns::account_auth` in the server).
+- A credential file that can't be read is an error everywhere (chat, voice, the goal reviewer, `aiden serve`). It never falls back to a key from the environment.
+- Before a turn, a built-in provider's model has to be one the account may use, else main's "is not currently available through Pi's … provider" is shown and nothing is sent.
+- Copilot's `availableClassifierModelIds` never makes a stored account another one, and a refresh leaves it as it was, because Electron signs a Bot's approval with it. An approval signed without that list stays and is signed the present way (`adopt_provider_signature`).
+- Only the ChatGPT sign-in sends the per-install device id: `<userData>/provider-login-device-id` on the desktop, `deviceId` in `<agentDir>/settings.json` for the server.
+- Radius speaks Pi's own `pi-messages` protocol (`aiden_pi_ai::api::pi_messages`). Its account's model list comes from `https://radius.pi.dev/v1/config`, only when the person refreshes the catalogs or signs in.
+
 Note: this worktree's `node_modules/@earendil-works/pi-ai/package.json` reports `1.5.2` while `package.json:292` pins `1.6.0`. Port from a fresh `npm pack @earendil-works/pi-ai@1.6.0`, not from the stale `node_modules`.
 
 ---

@@ -63,8 +63,7 @@ fn nothing_unsaved_of_a_deleted_bot_reaches_the_next_one() {
     app.type_text("Ada");
     app.wait_until("something to save", |a| a.role("region", "Unsaved changes").is_some());
     app.press("Enter");
-    app.click_button("More for Ada");
-    app.click_role("menuitem", "Delete Bot");
+    choose(&mut app, "Delete Bot");
     app.click_key("bot-delete-confirm");
     app.wait_until("the delete", |a| a.state().services.bots.get_bot(BOT_ID).unwrap().is_none());
 
@@ -116,7 +115,7 @@ fn activity_shows_every_step_even_when_the_chat_keeps_its_activity_quiet() {
     assert_eq!(steps(&app), 0, "a Bot's chat starts out quiet");
     open_panel(&mut app);
     app.wait_until("the step on Activity", |a| steps(a) == 1);
-    assert!(app.has_text_containing("lists/groceries.md"));
+    assert!(app.has_text("Edited 1 file"));
 }
 
 /// ts: switching Bots never shows the old Bot's conversation, even for an old event or a slow answer

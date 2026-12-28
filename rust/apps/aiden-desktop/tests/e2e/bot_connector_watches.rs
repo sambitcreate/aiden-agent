@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,6 +15,7 @@ use aiden_bot_handlers::ipc::RendererDocumentOwner;
 use aiden_bot_routine_events::connector_operation::{
     BotConnectorMcpClientPort, ClientAction, ClientOutput, HostResult,
 };
+use aiden_bot_routine_events::connector_types::BotConnectorWatchBinding;
 use aiden_bot_routine_events::connector_watch_composio::{CALENDAR_SCHEMA_SLUGS, ComposioCalendarRead};
 use aiden_bot_routine_events::connector_watch_imcp::js_iso_string;
 use aiden_bot_routine_events::connector_watch_startup::install_electron_connector_watch_transport;
@@ -50,6 +51,7 @@ use serde_json::{Value, json};
 const BOT_MAIL: &str = "bot-mail";
 const BOT_CALENDAR: &str = "bot-calendar";
 const IMCP_SERVER_ID: &str = "preset-imcp";
+const FIXTURE_ID: &str = "mcp-fixture";
 const COMPOSIO_ACCOUNT_ID: &str = "ca_syntheticwork00001";
 const TEAM_CALENDAR_ID: &str = "team-events@example.test";
 
@@ -504,6 +506,18 @@ struct MountedConnectorHost {
     host: Arc<DesktopBotEventRoutinesHost>,
     sessions: Arc<RecordingRoutineSession>,
     connections: Arc<AtomicUsize>,
+    held: Arc<HeldChecks>,
+}
+
+/// While on, a connected app never answers: a check ends only when it is cancelled. And how many watches
+/// keep their connection open.
+#[derive(Default)]
+struct HeldChecks {
+    on: AtomicBool,
+    waiting: AtomicUsize,
+    /// Why the last one ended.
+    ended: Mutex<String>,
+    kept_open: Arc<AtomicUsize>,
 }
 
 impl MountedConnectorHost {
@@ -563,27 +577,38 @@ fn mount_real_connector_host(
     let clock_for_client = Arc::clone(&clock);
     let connections = Arc::new(AtomicUsize::new(0));
     let connected = Arc::clone(&connections);
-    let with_client: DesktopWithConnectorClient =
-        Arc::new(move |server, _signal, _foreground, action: ClientAction| {
-            connected.fetch_add(1, Ordering::SeqCst);
-            let mail_fp = mail_fp.clone();
-            let cal_fp = cal_fp.clone();
-            let email = email.clone();
-            let clock = Arc::clone(&clock_for_client);
-            Box::pin(async move {
-                let port: Arc<dyn BotConnectorMcpClientPort> = if server.id == COMPOSIO_SERVICE_SERVER_ID {
-                    Arc::new(MockCalendarClient { fingerprint: cal_fp, clock })
-                } else {
-                    Arc::new(MockMailClient {
-                        fingerprint: mail_fp,
-                        account_email: email,
-                        mailbox_id: "mailbox-inbox".to_owned(),
-                        clock,
-                    })
-                };
-                action(port).await
-            }) as BoxFuture<'static, HostResult<ClientOutput>>
-        });
+    let held = Arc::new(HeldChecks::default());
+    let holding = Arc::clone(&held);
+    let with_client: DesktopWithConnectorClient = Arc::new(move |server, signal, _foreground, action: ClientAction| {
+        connected.fetch_add(1, Ordering::SeqCst);
+        let mail_fp = mail_fp.clone();
+        let cal_fp = cal_fp.clone();
+        let email = email.clone();
+        let clock = Arc::clone(&clock_for_client);
+        let holding = Arc::clone(&holding);
+        Box::pin(async move {
+            if holding.on.load(Ordering::SeqCst) {
+                holding.waiting.fetch_add(1, Ordering::SeqCst);
+                let (ended, cancelled) = tokio::sync::oneshot::channel();
+                signal.on_abort(move |reason| drop(ended.send(reason)));
+                let reason = cancelled.await.unwrap_or_default();
+                holding.ended.lock().expect("reason").clone_from(&reason);
+                holding.waiting.fetch_sub(1, Ordering::SeqCst);
+                return Err(reason.into());
+            }
+            let port: Arc<dyn BotConnectorMcpClientPort> = if server.id == COMPOSIO_SERVICE_SERVER_ID {
+                Arc::new(MockCalendarClient { fingerprint: cal_fp, clock })
+            } else {
+                Arc::new(MockMailClient {
+                    fingerprint: mail_fp,
+                    account_email: email,
+                    mailbox_id: "mailbox-inbox".to_owned(),
+                    clock,
+                })
+            };
+            action(port).await
+        }) as BoxFuture<'static, HostResult<ClientOutput>>
+    });
 
     let canonical_chat = {
         let app_service = runtime.app_service.clone();
@@ -648,6 +673,11 @@ fn mount_real_connector_host(
         Arc::new(move |_bot_id: &str| ui.wake())
     };
 
+    // What the running app gives its own host. iMCP's id runs only iMCP's own app, so the test's
+    // connector stands in for it here.
+    let app_deps = DesktopBotEventRoutinesHost::app_deps(app.state()).expect("the app's own wiring");
+    let (ids, retain) = (app_deps.source_selection_ids.expect("ids"), app_deps.retain_source.expect("retain"));
+    let kept_open = Arc::clone(&held.kept_open);
     let deps = DesktopRoutineEventsDeps {
         profile_dir: app.state().paths.user_data.clone(),
         clock,
@@ -668,6 +698,19 @@ fn mount_real_connector_host(
         mail_available: true,
         canonical_chat,
         schedules_enabled,
+        source_selection_ids: Some(Arc::new(move |server_id: &str| {
+            ids(if server_id == IMCP_SERVER_ID { FIXTURE_ID } else { server_id })
+        })),
+        retain_source: Some(Arc::new(move |binding: &BotConnectorWatchBinding| {
+            let id = if binding.server_id == IMCP_SERVER_ID { FIXTURE_ID } else { &binding.server_id };
+            let release = retain(&BotConnectorWatchBinding { server_id: id.to_owned(), ..binding.clone() })?;
+            let kept_open = Arc::clone(&kept_open);
+            kept_open.fetch_add(1, Ordering::SeqCst);
+            Some(Arc::new(move || {
+                release();
+                kept_open.fetch_sub(1, Ordering::SeqCst);
+            }))
+        })),
         known_bot,
         is_paused,
         with_bot_mutation,
@@ -684,8 +727,11 @@ fn mount_real_connector_host(
         enabled: true,
     };
     let host = DesktopBotEventRoutinesHost::new(deps).expect("real DesktopBotEventRoutinesHost");
-    host.start();
-    MountedConnectorHost { rt, host, sessions, connections }
+    // The Calendar test asks for each check itself: a check of the host's own would start the run it counts.
+    if !include_calendar {
+        host.start();
+    }
+    MountedConnectorHost { rt, host, sessions, connections, held }
 }
 
 fn invoke_watch(
@@ -993,4 +1039,122 @@ fn an_eligible_calendar_watch_supports_preview_editing_pause_same_request_run_re
     });
     assert_eq!(saved_watches(&app, &mounted, BOT_CALENDAR), json!([]));
     assert_no_keychain_head(&app);
+}
+
+/// Saves a Mail watch through the open Watches tab.
+fn add_mail_watch(app: &mut AppHarness) {
+    app.click_key("cw-open-add");
+    app.fill("cw-name", "Work invoices");
+    app.fill("cw-prompt", "Summarize important invoice changes.");
+    app.click_key("cw-discover");
+    let source = "iMCP Mail · work@example.test · Inbox";
+    app.wait_until("the mailbox is offered", |a| a.role("option", source).is_some());
+    app.click_role("option", source);
+    app.click_key("cw-submit");
+    app.wait_until("the watch is saved", |a| a.button("Edit watch Work invoices").is_some());
+}
+
+/// rust-only: pausing a Bot cancels the check its watch runs right now (`botConnectorWatches.pauseBot`)
+#[test]
+fn pausing_a_bot_cancels_a_running_connector_check() {
+    let mut app = AppHarness::launch(Options::default().with_platform(Platform::MacOs));
+    app.finish_lm_studio_onboarding();
+    create_full_access_bot(&mut app, BOT_MAIL, "Inbox Helper");
+    let mounted = mount_real_connector_host(&app, false, "work@example.test");
+    open_watches(&mut app, BOT_MAIL);
+    app.click_key("cw-open-add");
+    mounted.held.on.store(true, Ordering::SeqCst);
+    app.click_key("cw-discover");
+    let waiting = |held: &HeldChecks| held.waiting.load(Ordering::SeqCst);
+    app.wait_until("the app is asked", |_| waiting(&mounted.held) == 1);
+    app.state().services.bots.pause_bot_async(BOT_MAIL);
+    app.wait_until("the check was cancelled", |_| waiting(&mounted.held) == 0);
+    let ended = mounted.held.ended.lock().expect("reason").clone();
+    assert_eq!(ended, "This operation was aborted", "by the pause, not by its own time limit");
+}
+
+/// rust-only: a watched connection stays open between its checks and closes as idle once nothing watches
+/// it (`retainExistingConnector`)
+#[test]
+fn a_watched_connection_stays_open_until_its_watch_is_removed() {
+    let mut app = AppHarness::launch(Options::default().with_platform(Platform::MacOs));
+    app.finish_lm_studio_onboarding();
+    crate::mcp_turn::add_fixture_server(&app, &[]);
+    create_full_access_bot(&mut app, BOT_MAIL, "Inbox Helper");
+    let mcp = Arc::clone(&app.state().services.mcp);
+    assert!(!mcp.tools_for_turn(Some(&[FIXTURE_ID.to_owned()]), None, false).is_empty());
+    assert!(mcp.has_existing_connector(FIXTURE_ID), "a chat opened it");
+    let mounted = mount_real_connector_host(&app, false, "work@example.test");
+    open_watches(&mut app, BOT_MAIL);
+    add_mail_watch(&mut app);
+    let kept_open = |count| {
+        let held = Arc::clone(&mounted.held);
+        move |_: &AppHarness| held.kept_open.load(Ordering::SeqCst) == count
+    };
+    app.wait_until("the watch holds it", kept_open(1));
+
+    app.advance_clock(11 * 60_000);
+    assert_eq!(mcp.close_idle_connections_now(), 0, "the watch keeps it open");
+    app.click_button("Remove watch Work invoices");
+    app.click_key("cw-rm-confirm");
+    app.wait_until("the watch is gone", |a| a.has_text("No connected-app watches"));
+    app.wait_until("nothing holds it", kept_open(0));
+    app.advance_clock(11 * 60_000);
+    assert_eq!(mcp.close_idle_connections_now(), 1, "nothing needs it any more");
+    drop(mounted);
+}
+
+/// rust-only: a chat allowed only some connectors watches exactly those (`sourceSelectionIds`)
+#[test]
+fn a_chat_with_less_access_watches_only_the_connectors_it_still_has() {
+    use aiden_bots::application_service::AppChatAccessUpdate;
+    use aiden_bots::capability::shared::BotCustomSelection;
+    let mut app = AppHarness::launch(Options::default().with_platform(Platform::MacOs));
+    app.finish_lm_studio_onboarding();
+    crate::mcp_turn::add_fixture_server(&app, &[]);
+    let status = app.state().services.mcp.status(FIXTURE_ID);
+    assert!(status.connected, "{:?}", status.error);
+    create_full_access_bot(&mut app, BOT_MAIL, "Inbox Helper");
+    let service = app.state().services.bots.runtime.app_service.clone();
+    let store = Arc::clone(&app.state().services.bots.runtime.capability_store);
+    let chat = service.get_canonical_chat(BOT_MAIL).expect("chats").expect("the Bot's chat").id;
+    let reduce = |connected: bool| {
+        let catalog = service.capability_catalog(DESKTOP_AUDIENCE_ID, Some(BOT_MAIL)).expect("the catalog");
+        let mail = catalog.connections.iter().find(|option| option.label == "Fixture").expect("the connector");
+        let schedules =
+            catalog.other_capabilities.iter().find(|option| option.label == "Schedules").expect("Schedules");
+        let provider = catalog.providers.first().expect("a provider");
+        let access = AppChatAccessUpdate {
+            mode: "custom".to_owned(),
+            catalog_revision: catalog.revision.clone(),
+            expected_bot_policy_revision: store.get_bot_policy(BOT_MAIL).expect("policy").revision,
+            custom: Some(BotCustomSelection {
+                provider_id: provider.id.clone(),
+                model_id: provider.models.first().expect("a model").id.clone(),
+                file_scope_ids: Vec::new(),
+                shell_enabled: false,
+                connection_ids: if connected { vec![mail.id.clone()] } else { Vec::new() },
+                skill_ids: Vec::new(),
+                other_capability_ids: vec![schedules.id.clone()],
+            }),
+        };
+        let revision = store.get_chat_policy(&chat).expect("chat policy").revision;
+        service.update_chat_access(DESKTOP_AUDIENCE_ID, BOT_MAIL, &chat, &revision, &access).expect("less access");
+    };
+    let mounted = mount_real_connector_host(&app, false, "work@example.test");
+    let handlers = Arc::clone(&app.state().services.bots.handlers);
+    let discover = || {
+        invoke_watch(
+            mounted.rt.handle(),
+            &handlers,
+            "bots:connectorWatches:discoverSources",
+            json!({ "botId": BOT_MAIL }),
+        )
+    };
+    reduce(true);
+    let found = discover().expect("the connector is still allowed");
+    assert!(found.to_string().contains("work@example.test"), "{found}");
+    reduce(false);
+    let refused = discover();
+    assert!(!refused.as_ref().is_ok_and(|found| found.to_string().contains("work@example.test")), "{refused:?}");
 }

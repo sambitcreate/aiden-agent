@@ -296,7 +296,6 @@ pub(crate) fn toggle(app: &mut App, tx: &mut Tx) {
 /// Closes the panel. The keyboard goes back only when it was inside.
 pub(super) fn close(app: &mut App, tx: &mut Tx) {
     let inside = tx.focus_within(PANEL_KEY);
-    memory::send_deletes(app);
     let ui = &mut app.bots_ui;
     ui.panel_open = false;
     ui.browser_tab.panel_open = false;

@@ -23,7 +23,7 @@ pub(in crate::bots) fn handle_routine_editor_change(app: &mut App, change: Routi
     app.sync();
 }
 
-fn routine_create_payload(bot_id: &str, draft: &RoutineEditorDraft) -> Result<serde_json::Value, String> {
+pub(super) fn routine_create_payload(bot_id: &str, draft: &RoutineEditorDraft) -> Result<serde_json::Value, String> {
     let schedule = draft.validate()?;
     let reads = draft.approved_read_actions()?;
     let mut payload = serde_json::json!({
@@ -42,7 +42,7 @@ fn routine_create_payload(bot_id: &str, draft: &RoutineEditorDraft) -> Result<se
     Ok(payload)
 }
 
-fn routine_update_payload(bot_id: &str, draft: &RoutineEditorDraft) -> Result<serde_json::Value, String> {
+pub(super) fn routine_update_payload(bot_id: &str, draft: &RoutineEditorDraft) -> Result<serde_json::Value, String> {
     let mut payload = routine_create_payload(bot_id, draft)?;
     payload["id"] = serde_json::json!(draft.editing_id.as_deref().ok_or("This routine is not saved yet.")?);
     payload["expectedUpdatedAt"] = serde_json::json!(draft.expected_updated_at.unwrap_or(0));
@@ -149,7 +149,13 @@ pub(in crate::bots) fn cancel_wake_up(app: &mut App, id: String) {
 }
 
 /// The person's delete of a routine or wake-up was answered: it is gone, or back.
-pub(in crate::bots) fn settle_routine_delete(app: &mut App, shown: bool, id: &str, at: u64, result: Result<(), String>) {
+pub(in crate::bots) fn settle_routine_delete(
+    app: &mut App,
+    shown: bool,
+    id: &str,
+    at: u64,
+    result: Result<(), String>,
+) {
     if shown {
         let ui = &mut app.bots_ui;
         ui.side_panel.advance(BotPanelPart::Routines, at);
@@ -187,4 +193,3 @@ pub(in crate::bots) fn settle_routine_toggle(
         app.toast_error_now(&error, None);
     }
 }
-

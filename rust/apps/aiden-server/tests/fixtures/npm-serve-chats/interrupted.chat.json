@@ -1,0 +1,16 @@
+{
+ "id": "interrupted",
+ "title": "interrupted",
+ "workspaceId": "w-cac7573f-0c6e-4c6e-a65d-b42ff515ca16",
+ "createdAt": 1798223862501,
+ "updatedAt": 1798223862537,
+ "messages": [
+  {
+   "id": "my3c24g9-u3hdyw",
+   "role": "user",
+   "content": "When do we water?",
+   "createdAt": 1798223862537
+  }
+ ],
+ "summaryRevision": "rev_Iq67Svm8RGBdPA7U9aRvoDChXnftRcwE8cTUqjRnTHE"
+}

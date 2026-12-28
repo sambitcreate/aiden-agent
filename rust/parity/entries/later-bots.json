@@ -3863,7 +3863,8 @@
       "sha256": "ce526545cfd8e4c0b8c2ce5315a22c8f95ac5b7242c77a82f8fb4b1656645031"
     },
     "rust": [
-      "rust/features/bots-pages/tests/parity/bot_browser_tab.rs"
+      "rust/features/bots-pages/tests/parity/bot_browser_tab.rs",
+      "rust/apps/aiden-desktop/tests/e2e/bot_side_panel/browser.rs"
     ]
   },
   {
