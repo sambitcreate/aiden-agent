@@ -384,6 +384,7 @@ export interface AidenRemoteDeviceCapabilitiesUpdateRequest {
 
 export interface AidenRemoteDeviceCapabilitiesUpdateResponse {
   capabilities: AidenRemoteCapability[];
+  lastEventLoopStall?: AidenRemoteEventLoopStall;
 }
 
 export type AidenRemoteBotSessionStateKind = (typeof AIDEN_REMOTE_BOT_SESSION_STATES)[number];

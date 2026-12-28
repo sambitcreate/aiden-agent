@@ -11885,6 +11885,9 @@
             },
             "description": "Complete updated capability grants for the authenticated device.",
             "uniqueItems": true
+          },
+          "lastEventLoopStall": {
+            "$ref": "#/components/schemas/EventLoopStall"
           }
         },
         "additionalProperties": false
@@ -19873,6 +19876,36 @@
         "additionalProperties": false,
         "description": "The approved grant sealed to the requester's X25519 key with a fresh host ephemeral key. key = HKDF-SHA256(X25519(hostEphemeral, requesterPublicKey), salt, \"aiden-pairing-request-v1\\n\" + requestId + \"\\n\" + requesterPublicKey + \"\\n\" + hostPublicKey, 32); AES-256-GCM with AAD \"aiden-pairing-request-v1\\n\" + requestId + \"\\n\" + expiresAt. The plaintext is {kind: \"aiden-pairing-grant-v1\", requestId, trust, exchange} where trust is a PairingTrust and exchange is a PairingExchangeResponse."
       },
+      "EventLoopStall": {
+        "type": "object",
+        "required": [
+          "detectedAt",
+          "durationMs",
+          "cpuCount"
+        ],
+        "properties": {
+          "detectedAt": {
+            "type": "string",
+            "format": "date-time",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "durationMs": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "loadAverage": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "cpuCount": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false,
+        "description": "Optional host-freeze summary reported on reconnect after a noticeable main-process event-loop stall."
+      },
       "HostHealth": {
         "type": "object",
         "required": [
@@ -19916,6 +19949,9 @@
           "pairingRequests": {
             "type": "boolean",
             "description": "Whether this host accepts desktop pairing requests right now. Only a host at contract revision 20 or newer serves /pairing/requests, so requesters also check contractRevision."
+          },
+          "lastEventLoopStall": {
+            "$ref": "#/components/schemas/EventLoopStall"
           }
         },
         "additionalProperties": false,

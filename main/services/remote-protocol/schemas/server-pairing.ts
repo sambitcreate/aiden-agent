@@ -793,6 +793,7 @@ export const DeviceCapabilitiesUpdateResponseSchema = ExactObject({
       uniqueItems: true,
     },
   ),
+  lastEventLoopStall: Type.Optional(SchemaRef("EventLoopStall")),
 });
 
 export const SimulatorDeviceSchema = Type.Object(
@@ -1592,6 +1593,31 @@ export const PairingRequestEnvelopeSchema = ExactObject(
   },
 );
 
+export const EventLoopStallSchema = ExactObject(
+  {
+    detectedAt: Type.String({
+      format: "date-time",
+      minLength: 1,
+      maxLength: 64,
+    }),
+    durationMs: Type.Number({
+      exclusiveMinimum: 0,
+    }),
+    loadAverage: Type.Optional(
+      Type.Number({
+        exclusiveMinimum: 0,
+      }),
+    ),
+    cpuCount: Type.Integer({
+      minimum: 1,
+    }),
+  },
+  {
+    description:
+      "Optional host-freeze summary reported on reconnect after a noticeable main-process event-loop stall.",
+  },
+);
+
 export const HostHealthSchema = ExactObject(
   {
     ok: Type.Literal(true),
@@ -1616,6 +1642,7 @@ export const HostHealthSchema = ExactObject(
       description:
         "Whether this host accepts desktop pairing requests right now. Only a host at contract revision 20 or newer serves /pairing/requests, so requesters also check contractRevision.",
     }),
+    lastEventLoopStall: Type.Optional(SchemaRef("EventLoopStall")),
   },
   {
     description:
@@ -1778,6 +1805,7 @@ export const ServerPairingSchemas: Record<string, TSchema> = {
   PairingRequestStatus: PairingRequestStatusSchema,
   PairingRequestCancelled: PairingRequestCancelledSchema,
   PairingRequestEnvelope: PairingRequestEnvelopeSchema,
+  EventLoopStall: EventLoopStallSchema,
   HostHealth: HostHealthSchema,
   ServerHost: ServerHostSchema,
   KeepAwakeStatus: KeepAwakeStatusSchema,

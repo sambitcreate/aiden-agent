@@ -183,6 +183,7 @@ export const AIDEN_REMOTE_OPENAPI_SCHEMA_ORDER = [
   "PairingRequestStatus",
   "PairingRequestCancelled",
   "PairingRequestEnvelope",
+  "EventLoopStall",
   "HostHealth",
   "RepositoryIdentity",
   "HostFeedWorkspace",

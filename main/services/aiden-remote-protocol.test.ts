@@ -7748,12 +7748,31 @@ test("OpenAPI generator emits protocol/aiden-remote/v1/openapi.json deterministi
   };
   assert.equal(doc.openapi, "3.1.0");
   assert.equal(Object.keys(doc.paths).length, 193);
-  assert.equal(Object.keys(doc.components.schemas).length, 308);
+  assert.equal(Object.keys(doc.components.schemas).length, 309);
 
   // Shared Ajv 2020-12 factory validates host components and peer operations without openapi.json.
   const hostServerHost = getHostComponentValidator("ServerHost");
   assert.equal(hostServerHost({ platform: "darwin", kind: "desktop" }), true);
   assert.equal(hostServerHost({ platform: "darwin", kind: "desktop", extra: 1 }), false);
+
+  const eventLoopStall = getHostComponentValidator("EventLoopStall");
+  assert.equal(
+    eventLoopStall({
+      detectedAt: "2026-12-28T20:00:00.000Z",
+      durationMs: 5500,
+      loadAverage: 4.2,
+      cpuCount: 8,
+    }),
+    true,
+  );
+  assert.equal(
+    eventLoopStall({
+      detectedAt: "2026-12-28T20:00:00.000Z",
+      durationMs: 0,
+      cpuCount: 8,
+    }),
+    false,
+  );
 
   const peerSummaries = getPeerResponseValidator("summaries");
   assert.ok(peerSummaries, "summaries peer validator should be compiled");
