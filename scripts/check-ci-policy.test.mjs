@@ -121,10 +121,15 @@ function workflowStep(workflow, name) {
 
 test("CI assigns platform work conservatively and exposes one complete required result", async () => {
   const workflow = await readFile(workflowUrl, "utf8");
-  const { jobs } = parse(workflow);
+  const parsed = parse(workflow);
+  const { jobs } = parsed;
+  assert.ok(
+    Object.prototype.hasOwnProperty.call(parsed.on, "merge_group"),
+    "CI workflow must trigger on merge_group",
+  );
   assert.deepEqual(jobs.required.needs.toSorted(), Object.keys(REQUIRED_JOB_RULES).toSorted());
   assert.equal(jobs.required.name, "CI required");
-  assert.equal(jobs.required.if, "${{ always() }}");
+  assert.equal(jobs.required.if, "${{ always() && !cancelled() }}");
   const gate = jobs.required.steps.find((step) => step.run === "node scripts/ci-required.mjs");
   assert.equal(gate.env.CI_NEEDS_JSON, "${{ toJSON(needs) }}");
   assert.equal(gate.env.CI_CHANGES_JSON, "${{ toJSON(needs.changes.outputs) }}");
@@ -149,11 +154,25 @@ test("CI assigns platform work conservatively and exposes one complete required 
     }
   }
   const filter = jobs.changes.steps.find((step) => step.id === "filter");
+  const selection = jobs.changes.steps.find((step) => step.id === "selection");
   assert.equal(filter.run, "node scripts/ci-changes.mjs");
-  assert.equal(
-    filter.env.FORCE_FULL,
-    "${{ (github.event_name == 'push' || github.event_name == 'merge_group') && 'true' || 'false' }}",
-  );
+  for (const step of [filter, selection]) {
+    assert.equal(
+      step.env.BASE_SHA,
+      "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}",
+      step.id,
+    );
+    assert.equal(
+      step.env.HEAD_SHA,
+      "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}",
+      step.id,
+    );
+    assert.equal(
+      step.env.FORCE_FULL,
+      "${{ (github.event_name == 'push' || github.event_name == 'merge_group') && 'true' || 'false' }}",
+      step.id,
+    );
+  }
   assert.equal(jobs.changes.steps[0].with["fetch-depth"], 0);
   assert.deepEqual(
     Object.keys(jobs.changes.outputs).toSorted(),
@@ -1821,6 +1840,30 @@ test("release preflight checks drafts for every publishing job", async () => {
     !pathsIgnore.includes(".github/workflows/release.yml"),
     "release.yml must not ignore pushes to .github/workflows/release.yml",
   );
+  assert.ok(
+    !pathsIgnore.includes("resources/model-capabilities.json"),
+    "release.yml must not ignore pushes to resources/model-capabilities.json",
+  );
+  const packageJson = JSON.parse(
+    await readFile(new URL("../package.json", import.meta.url), "utf8"),
+  );
+  assert.equal(
+    packageJson.scripts?.["release:update-model-capabilities"],
+    undefined,
+    "package.json must not define release:update-model-capabilities",
+  );
+  for (const [label, workflowUrl] of [
+    ["release.yml", releaseWorkflowUrl],
+    ["linux-installers.yml", new URL("../.github/workflows/linux-installers.yml", import.meta.url)],
+    ["server-bundle.yml", new URL("../.github/workflows/server-bundle.yml", import.meta.url)],
+  ]) {
+    const rawWorkflow = await readFile(workflowUrl, "utf8");
+    assert.doesNotMatch(
+      rawWorkflow,
+      /models:refresh|release:update-model-capabilities|update-model-capabilities\.mjs/u,
+      `${label} must package the committed model catalog offline without live models.dev refreshes`,
+    );
+  }
   assert.deepEqual(
     jobs.prepare.permissions,
     { contents: "write" },
@@ -2091,7 +2134,7 @@ test("every workflow upload is immutable and attempt-scoped across reruns and co
   );
   assert.equal(
     serverUpload?.with?.name,
-    "aiden-server-keyed-linux-x64-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}",
+    "aiden-server-keyed-${{ matrix.platform }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}",
   );
 
   for (const [label, mutate] of [
@@ -2642,6 +2685,12 @@ function assertReleaseProvenance(workflow) {
 
 function assertServerBundleProvenance(workflow) {
   assertTopLevelReadOnlyPermissions(workflow, "server-bundle.yml");
+  assert.match(workflow, /^ {2}workflow_dispatch:/mu, "server-bundle must support manual dispatch");
+  assert.match(
+    workflow,
+    /^ {2}push:\n {4}branches:\n {6}- main\n/mu,
+    "server-bundle must trigger on main-branch release pushes",
+  );
   const bundleJob = workflowJob(workflow, "bundle");
   assert.match(
     bundleJob,
@@ -2653,13 +2702,37 @@ function assertServerBundleProvenance(workflow) {
     ["attestations: write", "contents: read", "id-token: write"],
     "Server bundle job",
   );
+  for (const [platform, runner] of [
+    ["linux-x64", "ubuntu-24.04"],
+    ["linux-arm64", "ubuntu-24.04-arm"],
+    ["darwin-arm64", "macos-26"],
+  ]) {
+    assert.match(
+      bundleJob,
+      new RegExp(`- platform: ${platform}\\n {12}runner: ${runner}`, "u"),
+      `Server bundle matrix must include ${platform} on ${runner}`,
+    );
+  }
 
   const pack = workflowStep(bundleJob, "Pack the server");
+  assert.match(
+    pack,
+    /npm prune --omit=dev --prefix packages\/cli/u,
+    "Pack step must prune devDependencies before npm pack",
+  );
   assert.match(
     pack,
     /npm pack \.\/packages\/cli --pack-destination "\$RUNNER_TEMP\/server-bundle"/u,
   );
   assert.match(pack, /sha256sum -- \*\.tgz > SHA256SUMS/u);
+  assert.match(pack, /shasum -a 256 -- \*\.tgz > SHA256SUMS/u);
+
+  const postPackVerifyName = "Verify packed server archive in isolation";
+  const postPackVerify = workflowStep(bundleJob, postPackVerifyName);
+  assert.match(postPackVerify, /AIDEN_ANALYTICS:\s*"0"/u);
+  assert.match(postPackVerify, /node scripts\/verify-server-bundle\.mjs/u);
+  assert.match(postPackVerify, /--expect-key/u);
+  assert.doesNotMatch(postPackVerify, /continue-on-error:/u);
 
   const expectedSubjects = [
     "${{ runner.temp }}/server-bundle/*.tgz",
@@ -2675,7 +2748,7 @@ function assertServerBundleProvenance(workflow) {
   const upload = workflowStep(bundleJob, "Upload the server package");
   assert.match(
     upload,
-    /^ {10}name: aiden-server-keyed-linux-x64-\$\{\{ github\.sha \}\}-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}$/mu,
+    /^ {10}name: aiden-server-keyed-\$\{\{ matrix\.platform \}\}-\$\{\{ github\.sha \}\}-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}$/mu,
   );
   const uploadedPaths = upload.match(/^ {10}path: \|\n((?: {12}[^\n]+\n)+)/mu)?.[1];
   assert.ok(uploadedPaths, "Server bundle upload must list explicit artifact paths");
@@ -2686,12 +2759,13 @@ function assertServerBundleProvenance(workflow) {
       .map((line) => line.trim()),
     expectedSubjects,
   );
-  assert.doesNotMatch(upload, /continue-on-error:|always\(\)/u);
+  assert.doesNotMatch(upload, /continue-on-error:|always\(\)|overwrite:\s*true/u);
 
   const orderedSteps = [
     "Build the keyed bundle",
     "Verify the bundle carries the key and starts",
     "Pack the server",
+    postPackVerifyName,
     attestName,
     "Upload the server package",
   ];
@@ -3037,6 +3111,30 @@ test("provenance policy rejects bypasses, incomplete subjects, ordering regressi
         ),
     ],
     [
+      "server-bundle missing devDependencies prune",
+      (source) =>
+        mutateJob(source, "bundle", (job) =>
+          job.replace("          npm prune --omit=dev --prefix packages/cli\n", ""),
+        ),
+    ],
+    [
+      "server-bundle missing isolated post-pack verification",
+      (source) =>
+        mutateJob(source, "bundle", (job) => {
+          const step = workflowStep(job, "Verify packed server archive in isolation");
+          return job.replace(step, "");
+        }),
+    ],
+    [
+      "server-bundle attestation before isolated post-pack verification",
+      (source) =>
+        mutateJob(source, "bundle", (job) => {
+          const verify = workflowStep(job, "Verify packed server archive in isolation");
+          const attest = workflowStep(job, "Attest keyed server package and checksums");
+          return job.replace(verify, "").replace(attest, `${attest}\n${verify}`);
+        }),
+    ],
+    [
       "server-bundle attestation after upload",
       (source) =>
         mutateJob(source, "bundle", (job) => {
@@ -3136,16 +3234,16 @@ test("provenance policy rejects bypasses, incomplete subjects, ordering regressi
   }
 });
 
-test("CI supersedes older PR and main runs, keeps dispatches independent, and keeps portable static checks on Linux", async () => {
+test("CI supersedes older PR and merge-group runs, isolates main pushes and dispatches, and keeps portable static checks on Linux", async () => {
   const workflow = parse(await readFile(workflowUrl, "utf8"));
   const packageJson = JSON.parse(await readFile(packageJsonUrl, "utf8"));
   assert.equal(
     workflow.concurrency["cancel-in-progress"],
-    "${{ github.event_name != 'workflow_dispatch' }}",
+    "${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}",
   );
   assert.equal(
     workflow.concurrency.group,
-    "ci-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}",
+    "ci-${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && github.ref || github.run_id }}",
   );
   assert.equal(workflow.jobs.static["runs-on"], "ubuntu-24.04");
   const staticSteps = workflow.jobs.static.steps;
@@ -3186,9 +3284,22 @@ test("CI supersedes older PR and main runs, keeps dispatches independent, and ke
   assert.match(packageJson.scripts["test:cli"], /\bnpm --prefix packages\/cli run type-check\b/u);
   for (const [name, job] of Object.entries(workflow.jobs))
     assert.ok(job["timeout-minutes"] > 0, name);
+  assert.equal(workflow.jobs.timings.if, "${{ always() && !cancelled() }}");
   assert.equal(workflow.jobs.timings["continue-on-error"], true);
   assert.equal(workflow.jobs.timings.permissions.actions, "read");
   assert.deepEqual(workflow.jobs.timings.needs, ["required", "linux-required", "ios-27"]);
+});
+
+test("CLI package version stays synchronized with root package.json", async () => {
+  const rootManifest = JSON.parse(await readFile(packageJsonUrl, "utf8"));
+  const cliManifest = JSON.parse(
+    await readFile(new URL("../packages/cli/package.json", import.meta.url), "utf8"),
+  );
+  assert.equal(
+    cliManifest.version,
+    rootManifest.version,
+    "packages/cli/package.json version must match root package.json",
+  );
 });
 
 test("CLI lint runs from the repository root in test:cli, server-bundle.yml, and packages/cli/Dockerfile", async () => {
@@ -3578,7 +3689,7 @@ test("Linux required contexts exist for scoped PRs and fail closed", async () =>
   const { jobs } = parse(await readFile(workflowUrl, "utf8"));
   const gate = jobs["linux-required"];
   assert.equal(gate.name, "Linux ${{ matrix.arch }}");
-  assert.equal(gate.if, "${{ always() }}");
+  assert.equal(gate.if, "${{ always() && !cancelled() }}");
   assert.deepEqual(gate.strategy.matrix.arch, ["x64", "arm64"]);
   assert.deepEqual(gate.needs, ["changes", "linux-build", "linux", "linux-e2e"]);
   assert.deepEqual(jobs["linux-e2e"].strategy.matrix.shard, [1, 2, 3, 4]);
@@ -5266,24 +5377,35 @@ test("dependency review, scheduled OSV-Scanner, release preflight audits, and os
   assert.ok([releaseYaml.jobs["macos-build"].needs].flat().includes("dependency-audit"));
   assert.ok([releaseYaml.jobs["linux-release"].needs].flat().includes("dependency-audit"));
 
-  // 4. Server bundle preflight audit in server-bundle.yml
-  const bundleSteps = serverBundleYaml.jobs.bundle.steps;
-  const bundleOsvIdx = bundleSteps.findIndex((s) =>
+  // 4. Server bundle preflight audit in server-bundle.yml (Linux-only Docker action gates matrix)
+  const serverBundleAudit = serverBundleYaml.jobs["dependency-audit"];
+  assert.ok(serverBundleAudit, "server-bundle.yml must define dependency-audit job");
+  assert.equal(serverBundleAudit["runs-on"], "ubuntu-24.04");
+  assert.ok(serverBundleAudit["timeout-minutes"] > 0);
+  assert.deepEqual(serverBundleAudit.permissions, { contents: "read" });
+  const serverBundleAuditCheckout = serverBundleAudit.steps.find((s) =>
+    s.uses?.startsWith("actions/checkout@"),
+  );
+  assert.equal(serverBundleAuditCheckout?.with?.["persist-credentials"], false);
+  const bundleOsvIdx = serverBundleAudit.steps.findIndex((s) =>
     s.uses?.startsWith("google/osv-scanner-action/osv-scanner-action@"),
   );
-  const bundleGateIdx = bundleSteps.findIndex((s) =>
+  const bundleGateIdx = serverBundleAudit.steps.findIndex((s) =>
     String(s.run ?? "").includes("node scripts/audit-deps.mjs --evaluate-json"),
   );
-  const bundleDistIdx = bundleSteps.findIndex((s) => s.run === "npm run cli:dist");
   assert.ok(
-    bundleOsvIdx >= 0 && bundleGateIdx > bundleOsvIdx && bundleGateIdx < bundleDistIdx,
-    "server-bundle.yml must run blocking OSV-Scanner check before npm run cli:dist",
+    bundleOsvIdx >= 0 && bundleGateIdx > bundleOsvIdx,
+    "server-bundle.yml:dependency-audit must run blocking OSV-Scanner check",
   );
   assert.match(
-    String(bundleSteps[bundleOsvIdx].with?.["scan-args"] ?? ""),
+    String(serverBundleAudit.steps[bundleOsvIdx].with?.["scan-args"] ?? ""),
     /packages\/cli\/package-lock\.json/u,
   );
-  assert.equal(bundleSteps[bundleGateIdx]["continue-on-error"], undefined);
+  assert.equal(serverBundleAudit.steps[bundleGateIdx]["continue-on-error"], undefined);
+  assert.ok(
+    [serverBundleYaml.jobs.bundle.needs].flat().includes("dependency-audit"),
+    "server-bundle.yml:bundle must depend on dependency-audit",
+  );
 
   // 5. osv-scanner.toml waiver discipline
   const osvConfigWithoutComments = osvConfigRaw.replace(/^\s*#.*$/gmu, "");

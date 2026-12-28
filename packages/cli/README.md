@@ -26,23 +26,25 @@ npm ci --ignore-scripts   # root install; the bundle compiles shared code from m
 npm run cli:install       # installs packages/cli's own lockfile
 npm run cli:build         # bundles packages/cli/dist/app/
 cd packages/cli && npm link
-aiden --version           # 0.1.0
+aiden --version           # matches root package.json (e.g. 0.74.1)
 ```
 
 The root install is required: without it the build fails with `Could not resolve "@earendil-works/pi-ai"` and similar errors. In a clone you also use for desktop development, run the usual `npm ci` (with install scripts) instead: `--ignore-scripts` reinstalls the root `node_modules` without the desktop's postinstall patches and Electron download.
 
 `npm link` puts `aiden` on your `PATH` and points it at this checkout, so `git pull` plus `npm run cli:build` (from the repository root) updates it. Remove the link with `npm uninstall -g aiden-cli`. If npm's global folder is not writable (Node from the nodejs.org installer uses `/usr/local`), both `npm link` and the uninstall need `sudo`, or install Node with Homebrew. Without the link, run `./packages/cli/dist/app/cli.js` instead of `aiden`.
 
-`aiden --version` prints the server package version (`0.1.0`), which is separate from the desktop app's version.
+`aiden --version`, packed tarball names (`aiden-cli-<version>.tgz`), and server analytics all use the synchronized root application version from `package.json`.
 
-### Verifying the keyed Linux x64 server bundle (`server-bundle.yml`)
+### Verifying and installing attested server archives (`server-bundle.yml`)
 
-When deploying the manual `Build keyed server bundle` workflow artifact (`aiden-server-keyed-linux-x64-<sha>-<run_id>-<run_attempt>`, built on `refs/heads/main` with `AIDEN_POSTHOG_PROJECT_KEY`), verify `SHA256SUMS` and both files' SLSA v1 provenance against the approved 40-character `main` commit with `gh` 2.68+ before unpacking or installing the tarball:
+The `Build keyed server bundle` workflow runs on manual dispatch and main-branch release version pushes (`refs/heads/main`) to produce self-contained, attested archives for `linux-x64`, `linux-arm64`, and `darwin-arm64` (`aiden-server-keyed-<platform>-<sha>-<run_id>-<run_attempt>`). Each `aiden-cli-<version>.tgz` bundles all locked runtime dependencies, the host-specific optional speech package, native helpers, and all vendored offline visualization libraries, and passes isolated post-pack smoke checks before attestation.
+
+Verify `SHA256SUMS` and both files' SLSA v1 provenance against the approved 40-character `main` commit with `gh` 2.68+ before unpacking or installing the tarball:
 
 ```bash
 approved_commit=REPLACE_WITH_APPROVED_40_CHARACTER_COMMIT
-bundle_dir=/absolute/path/to/extracted/aiden-server-keyed-linux-x64
-(cd "$bundle_dir" && sha256sum --check SHA256SUMS)
+bundle_dir=/absolute/path/to/extracted/aiden-server-keyed-linux-x64  # or linux-arm64 / darwin-arm64
+(cd "$bundle_dir" && (sha256sum --check SHA256SUMS 2>/dev/null || shasum -a 256 -c SHA256SUMS))
 for subject in "$bundle_dir"/SHA256SUMS "$bundle_dir"/aiden-cli-*.tgz; do
   gh attestation verify "$subject" \
     --hostname github.com \
@@ -56,6 +58,14 @@ for subject in "$bundle_dir"/SHA256SUMS "$bundle_dir"/aiden-cli-*.tgz; do
     --predicate-type https://slsa.dev/provenance/v1 \
     --format json
 done
+```
+
+After verification, install the archive offline with zero npm registry access (or extract it directly with `tar -xzf` and run `package/dist/app/cli.js`):
+
+```bash
+mkdir -p /opt/aiden-server && cd /opt/aiden-server
+npm install --offline --ignore-scripts --omit=dev "$bundle_dir"/aiden-cli-*.tgz
+./node_modules/.bin/aiden --version
 ```
 
 ## First-time setup

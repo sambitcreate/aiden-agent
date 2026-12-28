@@ -8,6 +8,7 @@ import { createBotTestQueryClient } from "../main/bots/test-providers";
 import { queryKeys } from "../lib/queries";
 import type { GitFileDiff, GitReview, Workspace } from "../lib/types";
 import { chunkDiffLines, ReviewPanel } from "./review-panel";
+import { TurnFooter } from "./turn-footer";
 import { TooltipProvider } from "./ui";
 
 afterEach(cleanup);
@@ -165,6 +166,146 @@ test("ReviewPanel caches file diffs in React Query across file switches and inac
   view.rerender(panelFor(true));
   await screen.findByText("a.ts content");
   assert.equal(diffCalls, 2);
+});
+
+test("ReviewPanel turn mode renders turn-scoped file changes and shows blocked rollback notice", async () => {
+  installBotTestIpc({
+    "git:turnCheckpoints": () => ({
+      isRepo: true,
+      chatId: "chat-turn",
+      checkpoints: [
+        {
+          messageId: "msg-1",
+          createdAt: 1_700_000_000_000,
+          checkpoint: {
+            version: 1,
+            turnId: "turn-1",
+            preRef: "refs/aiden/checkpoints/chat-turn/turn-1/pre",
+            postRef: "refs/aiden/checkpoints/chat-turn/turn-1/post",
+            preCommit: "a".repeat(40),
+            postCommit: "b".repeat(40),
+            fileCount: 1,
+            additions: 2,
+            deletions: 1,
+            hasChanges: true,
+            capturedAt: 1_700_000_000_000,
+          },
+        },
+      ],
+    }),
+    "git:turnDiff": () => ({
+      chatId: "chat-turn",
+      turnId: "turn-1",
+      preRef: "refs/aiden/checkpoints/chat-turn/turn-1/pre",
+      postRef: "refs/aiden/checkpoints/chat-turn/turn-1/post",
+      files: [
+        {
+          path: "src/module.ts",
+          status: "modified",
+          staged: false,
+          unstaged: true,
+          additions: 2,
+          deletions: 1,
+        },
+      ],
+      summary: {
+        fileCount: 1,
+        additions: 2,
+        deletions: 1,
+        unavailableStats: 0,
+        stagedFiles: 0,
+        unstagedFiles: 1,
+        conflictedFiles: 0,
+      },
+      patch: "@@ -1,1 +1,2 @@\n-old line\n+new line 1\n+new line 2",
+      binary: false,
+      truncated: false,
+      headChanged: false,
+      excludedImportFileCount: 0,
+    }),
+    "git:rollbackTurn": () => ({
+      ok: false,
+      chatId: "chat-turn",
+      turnId: "turn-1",
+      blocked: {
+        allowed: false,
+        reason: "shared_active_chat",
+        message: "Rollback is blocked because another active chat shares this worktree checkout.",
+        alternatives: ["view_diff", "copy_reverse_patch"],
+      },
+    }),
+  });
+
+  const qc = createBotTestQueryClient();
+  render(
+    <QueryClientProvider client={qc}>
+      <TooltipProvider>
+        <ReviewPanel
+          workspace={WORKSPACE}
+          chatId="chat-turn"
+          active
+          mode="turn"
+          selectedTurnId="turn-1"
+          onModeChange={() => {}}
+          onOpenFile={() => {}}
+        />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+
+  await screen.findByText("new line 1");
+  fireEvent.click(screen.getByRole("button", { name: /Rollback turn/u }));
+  fireEvent.click(screen.getByRole("button", { name: /Confirm rollback/u }));
+  await screen.findByText(/another active chat shares this worktree checkout/u);
+});
+
+test("TurnFooter opens turn diff in one click and surfaces blocked rollback alternatives", async () => {
+  const opened: string[] = [];
+  let copied = false;
+  render(
+    <TurnFooter
+      items={[{ kind: "duration", text: "1.2s", description: "1.2 seconds" }]}
+      checkpoint={{
+        version: 1,
+        turnId: "turn-42",
+        preRef: "refs/aiden/checkpoints/chat-1/turn-42/pre",
+        postRef: "refs/aiden/checkpoints/chat-1/turn-42/post",
+        preCommit: "a".repeat(40),
+        postCommit: "b".repeat(40),
+        fileCount: 2,
+        additions: 5,
+        deletions: 1,
+        hasChanges: true,
+        capturedAt: 1_700_000_000_000,
+      }}
+      onOpenTurnDiff={(turnId) => opened.push(turnId)}
+      onRollbackTurn={async () => ({
+        ok: false,
+        chatId: "chat-1",
+        turnId: "turn-42",
+        blocked: {
+          allowed: false,
+          reason: "not_managed_worktree",
+          message: "Rollback is only allowed in an isolated managed worktree.",
+          alternatives: ["view_diff", "copy_reverse_patch"],
+        },
+      })}
+      onCopyReversePatch={async () => {
+        copied = true;
+        return true;
+      }}
+    />,
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: /2 files/u }));
+  assert.deepEqual(opened, ["turn-42"]);
+
+  fireEvent.click(screen.getByRole("button", { name: /^Rollback$/u }));
+  fireEvent.click(screen.getByRole("button", { name: /^Confirm$/u }));
+  await screen.findByText(/isolated managed worktree/u);
+
+  fireEvent.click(screen.getByRole("button", { name: /Copy reverse patch/u }));
+  await waitFor(() => assert.equal(copied, true));
 });
 
 test("reviewRequest focuses the requested file and filters to the reply until Show all is clicked", async () => {

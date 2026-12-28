@@ -5,6 +5,7 @@
 import * as React from "react";
 import { ArrowRight, Plus, Trash2 } from "lucide-react";
 import { Button, Field, Input, Text } from "../ui";
+import { InfoHint } from "../ui-info-hint";
 import { useSettings } from "../../lib/queries";
 import { useSettingsSave } from "../../lib/use-settings-save";
 import { SettingsSaveBanner } from "./settings-save-banner";
@@ -43,7 +44,13 @@ export function DictationDictionaryView({
   return (
     <Field
       label="Replacements"
-      description="Rewrites words dictation gets wrong in every transcript, matching whole words and ignoring case. Leave “Replace with” empty to keep the spelling you type."
+      hint={
+        <InfoHint topic="replacements">
+          Matches whole words and ignores case. Leave “Replace with” empty to keep the spelling you
+          type.
+        </InfoHint>
+      }
+      description="Rewrites words dictation gets wrong in every transcript."
       orientation="vertical"
     >
       <form
