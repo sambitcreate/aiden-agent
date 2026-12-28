@@ -9,6 +9,7 @@
 pub mod allowed;
 pub mod files;
 pub mod handoffs;
+pub mod host_feed;
 pub mod issues;
 pub mod open_work;
 pub mod routes;

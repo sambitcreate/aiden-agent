@@ -91,6 +91,7 @@ use crate::support::{
     child_arguments, faux_call, faux_text, faux_tool_use, kill_child, print_tag, spawn_child, wait_for_child_tag,
 };
 
+mod initialize;
 mod input_origin;
 mod quit_fence;
 mod stall_stop;
@@ -1860,6 +1861,8 @@ async fn courier_expiry_leaves_a_busy_real_harness_and_queued_human_follow_ups_i
         }),
     );
     let courier = Arc::new(BotMessageCourier::new(deps));
+    // As main does before it starts the messages (bot-session-lifecycle-core.ts:93-98).
+    service.initialize().await.unwrap();
 
     let first = service.send("bot:b", input("human work", "human-first")).await.unwrap();
     let follow_up = BotSendInput { when_busy: Some("followUp".to_owned()), ..input("queued human", "human-second") };
@@ -2063,6 +2066,7 @@ async fn simultaneous_cross_message_tools_remain_host_free_through_pause_delete_
         tokio_bot_message_timer(handle),
     )));
     courier_slot.set(Arc::clone(&courier)).ok().unwrap();
+    service.initialize().await.unwrap();
     courier.start().unwrap();
     let first = service.send("bot:a", input("ask the peer", "person-bot:a")).await.unwrap();
     let second = service.send("bot:b", input("ask the peer", "person-bot:b")).await.unwrap();
@@ -3081,20 +3085,5 @@ async fn a_slow_command_on_one_bot_does_not_block_another() {
     assert_eq!(reply(&service, "bot:b", &sent.submission_id).await, completed("from b"));
     release.add_permits(1);
     deletion.await.unwrap().unwrap();
-    service.shutdown().await.unwrap();
-}
-
-/// rust-only: a turn resumed after a restart runs on the Bot's current model
-#[tokio::test]
-async fn resume_after_a_restart_binds_the_bots_current_model() {
-    let profile = tempfile::tempdir().unwrap();
-    kill_mid_stream(profile.path()).await;
-    let faux = Script::new(vec![say("resumed")]);
-    let service = Setup::new(&faux).open(profile.path());
-    service.initialize().await.unwrap();
-    assert!(service.resume_with_options("bot:killed", None, None).await.unwrap().resumed);
-    wait_idle(&service, "bot:killed").await;
-    assert_eq!(faux.requests.lock().unwrap()[0].model, Some(faux_ref()));
-    assert!(!entry_kinds(&service, "bot:killed").await.contains(&TOOL_RESULT_ENTRY_KIND.to_owned()));
     service.shutdown().await.unwrap();
 }
