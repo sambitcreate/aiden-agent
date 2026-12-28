@@ -103,3 +103,36 @@ test("the budget fails on either raw or gzip growth and passes at the limit", as
     2,
   );
 });
+
+test("fails when a forbidden lazy chunk enters the initial closure and passes while it stays lazy", async (t) => {
+  const { html } = await fixture(t);
+  const assetsDir = path.join(path.dirname(html), "assets");
+  await writeFile(
+    path.join(assetsDir, "workspace-artifacts-view-abc123.js"),
+    "export const view = 1;\n",
+  );
+
+  // Lazy dynamic import does not enter the initial closure.
+  await writeFile(
+    path.join(assetsDir, "static-dep.js"),
+    [
+      'export { helper } from "./transitive-dep.js";',
+      'export const loadLazy = () => import("./workspace-artifacts-view-abc123.js");\n',
+    ].join("\n"),
+  );
+  const lazyMeasurement = await measureInitialJavaScript(html);
+  assert.deepEqual(budgetViolations(lazyMeasurement, { raw: Infinity, gzip: Infinity }), []);
+
+  // Static import pulls the forbidden lazy chunk into the initial closure.
+  await writeFile(
+    path.join(assetsDir, "static-dep.js"),
+    [
+      'export { helper } from "./transitive-dep.js";',
+      'export { view } from "./workspace-artifacts-view-abc123.js";\n',
+    ].join("\n"),
+  );
+  const eagerMeasurement = await measureInitialJavaScript(html);
+  const violations = budgetViolations(eagerMeasurement, { raw: Infinity, gzip: Infinity });
+  assert.equal(violations.length, 1);
+  assert.match(violations[0], /workspace-artifacts-view-abc123\.js/u);
+});
