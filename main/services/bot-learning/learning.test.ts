@@ -171,6 +171,27 @@ test("undoing an added skill revokes the approval of exactly that content", asyn
   assert.equal(await approvals.isApproved("bot-a", fingerprint, fingerprint), false);
 });
 
+test("undoing a skill with an unquoted colon in description revokes its approval", async () => {
+  const root = fixedRoot()();
+  const approvals = createBotSkillApprovals({ profileDir: () => root });
+  const draft = {
+    name: "meal-plan",
+    description: "Use when: planning meals.",
+    instructions: "List seven dinners.",
+  };
+  const fingerprint = botSkillContentFingerprint(draft);
+  await approvals.approve("bot-a", fingerprint, fingerprint);
+  const file = path.join(root, "home", "meal-plan", "SKILL.md");
+  mkdirSync(path.dirname(file), { recursive: true });
+  const text = `---\nname: ${draft.name}\ndescription: ${draft.description}\n---\n\n${draft.instructions}\n`;
+  writeFileSync(file, text);
+  assert.equal(
+    await restoreSkillFile(file, null, text, (approved) => approvals.revoke("bot-a", approved)),
+    true,
+  );
+  assert.equal(await approvals.isApproved("bot-a", fingerprint, fingerprint), false);
+});
+
 test("the 13th learning request of a local day is refused; a new day resets it", async () => {
   const clock = { at: Date.UTC(2026, 9, 27, 12) };
   const budget = createBotLearningBudget({
