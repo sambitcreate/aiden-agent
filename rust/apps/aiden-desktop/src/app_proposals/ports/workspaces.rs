@@ -4,7 +4,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use aiden_approvals::coordinator::AbortSignal;
-use aiden_chat_orchestration::app_tools::chats::Privilege;
 use aiden_chat_orchestration::app_tools::workspaces::{
     Capability, ManagedWorkspace, WorkspaceManagePort, WorktreeSafety,
 };
@@ -25,7 +24,7 @@ fn hidden(workspace: &Object) -> bool {
     workspace.get("noWorkspace") == Some(&Value::Bool(true))
 }
 
-fn managed(workspace: &Object) -> Option<ManagedWorkspace> {
+fn managed(host: &Host, workspace: &Object) -> Option<ManagedWorkspace> {
     if hidden(workspace) {
         return None;
     }
@@ -34,7 +33,7 @@ fn managed(workspace: &Object) -> Option<ManagedWorkspace> {
         id: text(workspace, "id")?.to_owned(),
         name: text(workspace, "name").unwrap_or_default().to_owned(),
         folder_path: text(workspace, "folderPath").map(str::to_owned),
-        permission: Privilege::parse(text(workspace, "permission").unwrap_or("none")),
+        permission: host.access(workspace),
         is_managed_worktree: worktree.is_some(),
         worktree_branch: worktree.and_then(|worktree| text(worktree, "branch")).map(str::to_owned),
         disabled_mcp_server_ids: strings(workspace.get("disabledMcpServerIds")),
@@ -44,11 +43,11 @@ fn managed(workspace: &Object) -> Option<ManagedWorkspace> {
 
 impl WorkspaceManagePort for WorkspacePort {
     fn list(&self) -> Result<Vec<ManagedWorkspace>, String> {
-        Ok(self.host.workspaces()?.iter().filter_map(managed).collect())
+        Ok(self.host.workspaces()?.iter().filter_map(|workspace| managed(&self.host, workspace)).collect())
     }
 
     fn workspace(&self, id: &str) -> Result<Option<ManagedWorkspace>, String> {
-        Ok(self.host.workspace(id)?.as_ref().and_then(managed))
+        Ok(self.host.workspace(id)?.as_ref().and_then(|workspace| managed(&self.host, workspace)))
     }
 
     fn switch(&self, id: &str, _signal: Option<&AbortSignal>) -> Result<Value, String> {

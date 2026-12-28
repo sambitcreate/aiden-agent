@@ -95,6 +95,12 @@ impl PillAppearanceSync {
         self.applied.as_ref()
     }
 
+    /// The saved `appearance.pointerCursors` (`renderer/pill/pill.css:364`).
+    #[must_use]
+    pub fn pointer_cursors(&self) -> bool {
+        self.config.as_ref().is_some_and(|config| config.pointer_cursors)
+    }
+
     /// Stop following; the last look stays.
     pub fn stop(&mut self) {
         self.active = false;

@@ -214,7 +214,7 @@ fn snap_axis(min: f64, max: f64, step: f64, value: f64) -> f64 {
 }
 
 /// A colour well's `#rrggbb` for what was typed, with or without `#`.
-fn whole_hex(typed: &str) -> Option<String> {
+pub fn whole_hex(typed: &str) -> Option<String> {
     let digits = typed.trim().trim_start_matches('#').to_ascii_lowercase();
     if !digits.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;

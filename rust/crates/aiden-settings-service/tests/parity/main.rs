@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on unexpected values")]
 
 mod app_controls_core;
+mod appearance_controls;
 mod appearance_preview_core;
 mod assistant_parse;
 mod config_store_core;

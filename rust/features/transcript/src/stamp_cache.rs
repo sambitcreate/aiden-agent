@@ -300,7 +300,7 @@ pub(crate) fn settled_row_stamp(
     let prefix = format!("{key}-");
     let static_row = !ctx.math_unknown
         && message.provider_failure.is_none()
-        && !["uiVisuals", "visuals", "htmlArtifacts", "subagents", "appProposals"]
+        && !["uiVisuals", "visuals", "htmlArtifacts", "subagents", "appPanels", "appProposals"]
             .iter()
             .any(|k| message.extra.contains_key(*k))
         && !snap.read_aloud.as_ref().is_some_and(|ra| ra.message_id == message.id)

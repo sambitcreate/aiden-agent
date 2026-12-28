@@ -4,7 +4,7 @@
 //! `SelectTrigger`.
 
 use aiden_theme::generated::RADII;
-use rune::{El, HasPopup, TextEdit, el, icon, row, text, text_input};
+use rune::{El, HasPopup, KeyEvent, TextEdit, Tx, el, icon, row, text, text_input};
 
 use super::DISABLED_OPACITY;
 use crate::focus::FocusExt;
@@ -99,6 +99,55 @@ pub fn input_submitting<S: 'static>(
         .hover_border(hover_border(p))
         .fill(fill)
         .focus_within_flat()
+        .child(field);
+    if disabled {
+        shell = shell.opacity(DISABLED_OPACITY).disabled(true);
+    }
+    shell
+}
+
+/// [`input`] with handlers of its own: `on_key` sees a key such as Enter, Escape or an arrow before
+/// the field does.
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+pub fn input_with<S: 'static>(
+    key: &str,
+    label: &str,
+    role: Option<&'static str>,
+    edit: &TextEdit,
+    placeholder: &str,
+    focused: bool,
+    disabled: bool,
+    access: impl Fn(&mut S) -> &mut TextEdit + 'static,
+    on_focus: impl Fn(&mut S, bool, &mut Tx) + 'static,
+    on_key: impl Fn(&mut S, &KeyEvent, &mut Tx) -> bool + 'static,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let fill = if focused { p.control } else { p.input };
+    let mut field = text_input(edit, t.regular)
+        .key(key.to_owned())
+        .label(label.to_owned())
+        .single_line()
+        .placeholder(placeholder.to_owned(), p.text2)
+        .caret(p.text, p.list_selection)
+        .color(p.text)
+        .grow(1.0)
+        .no_focus_ring()
+        .on_focus_change(on_focus)
+        .on_key_preview(on_key)
+        .on_edit(access);
+    if let Some(r) = role {
+        field = field.role(r);
+    }
+    let mut shell = row()
+        .key(format!("{key}-shell"))
+        .items_center()
+        .h(32.0)
+        .px(12.0)
+        .radius(RADII.control)
+        .border(1.0, p.border_field)
+        .hover_border(hover_border(p))
+        .fill(fill)
         .child(field);
     if disabled {
         shell = shell.opacity(DISABLED_OPACITY).disabled(true);
