@@ -8,7 +8,10 @@ import { projectRuntime } from "../services/acp/status.js";
 import { antigravityEnabled, antigravityService } from "../services/antigravity/index.js";
 import type { AntigravityService } from "../services/antigravity/service.js";
 import { ANTIGRAVITY_PROVIDER_ID } from "../services/antigravity/models.js";
-import { ipcMain, logger } from "../platform.js";
+import { createTrustedIpc, ipcMain, logger } from "../platform.js";
+import { singleArg } from "../trusted-ipc-core.js";
+import { ACP_HARNESS_IPC_GROUP } from "./core-lazy-groups.js";
+import { bindTrustedIpcGroup } from "./define-ipc-group.js";
 
 interface HarnessEntry {
   service(): AntigravityService;
@@ -20,8 +23,15 @@ function harnesses(): ReadonlyMap<string, HarnessEntry> {
   return entries;
 }
 
-function harnessFor(providerId: unknown): HarnessEntry {
-  const entry = typeof providerId === "string" ? harnesses().get(providerId) : undefined;
+function parseHarnessProviderId(providerId: unknown): string {
+  if (typeof providerId !== "string" || !harnesses().has(providerId)) {
+    throw new Error("This provider does not use a managed runtime.");
+  }
+  return providerId;
+}
+
+function harnessFor(providerId: string): HarnessEntry {
+  const entry = harnesses().get(providerId);
   if (!entry) throw new Error("This provider does not use a managed runtime.");
   return entry;
 }
@@ -58,30 +68,41 @@ export function registerAcpHarnessHandlers(): void {
     });
   };
 
-  ipcMain.handle("providers:harness:status", async (_event, providerId: unknown) => {
-    const entry = harnessFor(providerId);
-    subscribe(providerId as string, entry);
-    return statusOf(providerId as string, entry);
-  });
-
-  ipcMain.handle("providers:harness:install", async (_event, providerId: unknown) => {
-    const entry = harnessFor(providerId);
-    subscribe(providerId as string, entry);
-    try {
-      await entry.service().install();
-    } catch (error) {
-      logger.warn("acp", "Harness runtime install did not finish.", error);
-    }
-    return statusOf(providerId as string, entry);
-  });
-
-  ipcMain.handle("providers:harness:cancel", async (_event, providerId: unknown) => {
-    harnessFor(providerId).service().cancelInstall();
-  });
-
-  ipcMain.handle("providers:harness:remove", async (_event, providerId: unknown) => {
-    const entry = harnessFor(providerId);
-    await entry.service().removeRuntime();
-    return statusOf(providerId as string, entry);
+  bindTrustedIpcGroup(ACP_HARNESS_IPC_GROUP, createTrustedIpc(), {
+    "providers:harness:status": {
+      decode: singleArg(parseHarnessProviderId),
+      handle: async (_event, providerId) => {
+        const entry = harnessFor(providerId);
+        subscribe(providerId, entry);
+        return statusOf(providerId, entry);
+      },
+    },
+    "providers:harness:install": {
+      decode: singleArg(parseHarnessProviderId),
+      handle: async (_event, providerId) => {
+        const entry = harnessFor(providerId);
+        subscribe(providerId, entry);
+        try {
+          await entry.service().install();
+        } catch (error) {
+          logger.warn("acp", "Harness runtime install did not finish.", error);
+        }
+        return statusOf(providerId, entry);
+      },
+    },
+    "providers:harness:cancel": {
+      decode: singleArg(parseHarnessProviderId),
+      handle: async (_event, providerId) => {
+        harnessFor(providerId).service().cancelInstall();
+      },
+    },
+    "providers:harness:remove": {
+      decode: singleArg(parseHarnessProviderId),
+      handle: async (_event, providerId) => {
+        const entry = harnessFor(providerId);
+        await entry.service().removeRuntime();
+        return statusOf(providerId, entry);
+      },
+    },
   });
 }

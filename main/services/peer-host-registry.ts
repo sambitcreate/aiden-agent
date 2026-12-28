@@ -2,6 +2,7 @@ import {
   hostIdentifier,
   LOCAL_HOST_ID,
   MAX_PEER_HOSTS,
+  type PeerHostEventLoopStall,
   type PeerHostView,
 } from "../../renderer/shared/peer-host.js";
 import {
@@ -48,6 +49,7 @@ import {
   AIDEN_REMOTE_CHAT_QUESTION_PROMPTS_FEATURE,
   AIDEN_REMOTE_CHAT_SKILLS_FEATURE,
   AIDEN_REMOTE_CHAT_TASKS_FEATURE,
+  parseAidenRemoteEventLoopStall,
   AIDEN_REMOTE_HOST_EVENTS_FEATURE,
   AIDEN_REMOTE_RUN_CONTROL_FEATURE,
   AIDEN_REMOTE_RUN_STREAMS_FEATURE,
@@ -274,6 +276,7 @@ export class PeerHostRegistry {
   private listeners = new Set<() => void>();
   private stateOverride: ((id: string) => PeerHostView["state"] | undefined) | undefined;
   private states = new Map<string, PeerHostView["state"]>();
+  private lastEventLoopStalls = new Map<string, PeerHostEventLoopStall>();
   private activeRoutes = new Map<string, PeerRoute>();
   /**
    * Shared route policy state. `PeerHostManager` reads this instance for
@@ -496,6 +499,12 @@ export class PeerHostRegistry {
     this.stateOverride = state;
   }
 
+  /** Latest noticeable host-freeze summary observed during capability negotiation, if any. */
+  lastEventLoopStall(id: string): PeerHostEventLoopStall | undefined {
+    const stall = this.lastEventLoopStalls.get(id);
+    return stall ? { ...stall } : undefined;
+  }
+
   private async verify(
     host: StoredPeerHost,
     client: PeerClient,
@@ -598,13 +607,17 @@ export class PeerHostRegistry {
           body: { accepts },
         }),
       );
-      if (current())
+      if (current()) {
+        const stall = parseAidenRemoteEventLoopStall(upgraded.lastEventLoopStall);
+        if (stall) this.lastEventLoopStalls.set(host.id, stall);
+        else this.lastEventLoopStalls.delete(host.id);
         await this.refreshGrants(
           host.id,
           peerStrings(upgraded.capabilities, PEER_MAX_CAPABILITIES),
           features,
           current,
         );
+      }
     } catch (error) {
       // An older host without the route, or a refusal, leaves the existing grants in place.
       // A lost answer is tried again on the next reconnect.
@@ -1022,6 +1035,7 @@ export class PeerHostRegistry {
       this.hosts = next;
       this.invalidate(id);
       this.states.delete(id);
+      this.lastEventLoopStalls.delete(id);
       this.epochs.delete(id);
       this.notify();
     });

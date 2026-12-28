@@ -1,4 +1,5 @@
-import { ipcMain, logger } from "../platform.js";
+import { createTrustedIpc, ipcMain, logger } from "../platform.js";
+import { noArgs, singleArg } from "../trusted-ipc-core.js";
 import { configStore } from "../services/config-store.js";
 import {
   rendererDocumentOwner,
@@ -15,6 +16,8 @@ import {
   type KeybindingSnapshot,
   type KeybindingMutation,
 } from "../../renderer/shared/keybindings.js";
+import { bindTrustedIpcGroup } from "./define-ipc-group.js";
+import { SHORTCUT_IPC_GROUP } from "./core-lazy-groups.js";
 
 interface ShortcutRecorderOwner {
   document: RendererDocumentOwner;
@@ -120,54 +123,71 @@ function parseMutation(value: unknown): KeybindingMutation {
 }
 
 export function registerShortcutHandlers(): void {
-  ipcMain.handle("shortcut:get", async () => shortcutSnapshot(await configStore.getSettings()));
-  ipcMain.handle("shortcut:set-recording", async (event, suspended: unknown) => {
-    if (typeof suspended !== "boolean") throw new Error("Invalid shortcut recorder state.");
-    const document = rendererDocumentOwner(
-      event,
-      () => new Error("Shortcut recording requires the active renderer document."),
-    );
-    if (suspended) return startRecorder(claimRecorder(event));
-    const owner = recorderOwner;
-    if (owner && owner.document.documentId !== document.documentId)
-      throw new Error("Only the active shortcut recorder document can end recording.");
-    try {
-      const snapshot = await setShortcutRecordingSuspended(false);
-      if (owner) clearRecorderOwner(owner);
-      ipcMain.broadcast("shortcut:changed", snapshot);
-      return snapshot;
-    } catch (error) {
-      if (owner) clearRecorderOwner(owner);
-      try {
-        ipcMain.broadcast("shortcut:changed", shortcutSnapshot(await configStore.getSettings()));
-      } catch {
-        // Preserve the recorder restoration failure.
-      }
-      throw error;
-    }
-  });
-
-  ipcMain.handle("shortcut:set", async (_event, value: unknown) => {
-    const mutation = parseMutation(value);
-    try {
-      const { snapshot } = await transactShortcutSettings((previous) => {
-        const keybindings = applyKeybindingMutation(previous.keybindings, mutation, previous);
-        return {
-          next: { ...previous, keybindings },
-          persist: () => configStore.setSettings({ keybindings }).then(() => undefined),
-          value: undefined,
-        };
-      });
-      ipcMain.broadcast("shortcut:changed", snapshot);
-      return snapshot;
-    } catch (error) {
-      try {
-        ipcMain.broadcast("shortcut:changed", shortcutSnapshot(await configStore.getSettings()));
-      } catch {
-        // Preserve the transaction failure. A subsequent settings retry can
-        // refresh status if the settings store itself is unavailable.
-      }
-      throw error;
-    }
+  bindTrustedIpcGroup(SHORTCUT_IPC_GROUP, createTrustedIpc(), {
+    "shortcut:get": {
+      decode: noArgs,
+      handle: async () => shortcutSnapshot(await configStore.getSettings()),
+    },
+    "shortcut:set-recording": {
+      decode: singleArg((suspended) => {
+        if (typeof suspended !== "boolean") throw new Error("Invalid shortcut recorder state.");
+        return suspended;
+      }),
+      handle: async (event, suspended) => {
+        const document = rendererDocumentOwner(
+          event,
+          () => new Error("Shortcut recording requires the active renderer document."),
+        );
+        if (suspended) return startRecorder(claimRecorder(event));
+        const owner = recorderOwner;
+        if (owner && owner.document.documentId !== document.documentId)
+          throw new Error("Only the active shortcut recorder document can end recording.");
+        try {
+          const snapshot = await setShortcutRecordingSuspended(false);
+          if (owner) clearRecorderOwner(owner);
+          ipcMain.broadcast("shortcut:changed", snapshot);
+          return snapshot;
+        } catch (error) {
+          if (owner) clearRecorderOwner(owner);
+          try {
+            ipcMain.broadcast(
+              "shortcut:changed",
+              shortcutSnapshot(await configStore.getSettings()),
+            );
+          } catch {
+            // Preserve the recorder restoration failure.
+          }
+          throw error;
+        }
+      },
+    },
+    "shortcut:set": {
+      decode: singleArg(parseMutation),
+      handle: async (_event, mutation) => {
+        try {
+          const { snapshot } = await transactShortcutSettings((previous) => {
+            const keybindings = applyKeybindingMutation(previous.keybindings, mutation, previous);
+            return {
+              next: { ...previous, keybindings },
+              persist: () => configStore.setSettings({ keybindings }).then(() => undefined),
+              value: undefined,
+            };
+          });
+          ipcMain.broadcast("shortcut:changed", snapshot);
+          return snapshot;
+        } catch (error) {
+          try {
+            ipcMain.broadcast(
+              "shortcut:changed",
+              shortcutSnapshot(await configStore.getSettings()),
+            );
+          } catch {
+            // Preserve the transaction failure. A subsequent settings retry can
+            // refresh status if the settings store itself is unavailable.
+          }
+          throw error;
+        }
+      },
+    },
   });
 }

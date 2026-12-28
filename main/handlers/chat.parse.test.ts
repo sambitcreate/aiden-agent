@@ -21,6 +21,7 @@ import { materializeGrabbedElementDraft } from "../../renderer/lib/browser-eleme
 import { parseChatCancelOptions, parseChatCancelOrigin } from "../services/chat-cancel.js";
 import { ChatTurnAdmission } from "../services/chat-turn-admission.js";
 import { subagentsAllowedForGeneration } from "../services/subagents/eligibility.js";
+import { createTrustedIpcRegistrar } from "../trusted-ipc-core.js";
 import type { llmClient } from "../services/llm-client.js";
 import {
   MAX_CHAT_ID_CHARS,
@@ -86,6 +87,17 @@ test("registered chat:start forwards foreground delegation and the appended turn
   };
   const mocks: Record<string, unknown> = {
     "../platform.js": {
+      createTrustedIpc: () =>
+        createTrustedIpcRegistrar(
+          (name, handler) => {
+            handlers.set(name, handler as Handler);
+          },
+          {
+            assertMainWindow: (received) => {
+              assert.equal(received, event);
+            },
+          },
+        ),
       ipcMain: { handle: (name: string, handler: Handler) => handlers.set(name, handler) },
     },
     "../services/llm-client.js": { llmClient: { start } },

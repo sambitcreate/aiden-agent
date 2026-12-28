@@ -614,8 +614,8 @@ test("a stale Aiden route is taken over only after an explicit, bounded review",
   const review = await screen.findByRole("alertdialog", {
     name: "Take over Aiden’s mobile route?",
   });
-  assert.match(review.textContent ?? "", /replace only \/api\/aiden\/v1/u);
-  assert.match(review.textContent ?? "", /preserve every other Serve handler/u);
+  assert.match(review.textContent ?? "", /Replaces only \/api\/aiden\/v1/u);
+  assert.match(review.textContent ?? "", /other Serve handlers, Funnel, and LAN stay intact/u);
   assert.equal(server.calls("remote:tailscaleTakeOver").length, 0);
 
   fireEvent.click(within(review).getByRole("button", { name: "Take Over" }));
@@ -801,7 +801,7 @@ test("approved folders are added and removed through main without touching works
 
   fireEvent.click(screen.getByRole("button", { name: "Remove Projects" }));
   const review = await screen.findByRole("alertdialog", { name: "Remove this approved folder?" });
-  assert.match(review.textContent ?? "", /Existing Aiden workspaces are unchanged/u);
+  assert.match(review.textContent ?? "", /Existing workspaces stay/u);
   fireEvent.click(within(review).getByRole("button", { name: "Remove" }));
   await waitFor(() =>
     assert.deepEqual(

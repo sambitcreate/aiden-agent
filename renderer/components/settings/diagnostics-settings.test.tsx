@@ -17,7 +17,7 @@ test("Settings exposes local-only reveal export delete and explicit crash consen
   assert.match(component, /diagnosticsApi\.reveal/u);
   assert.match(component, /diagnosticsApi\.export\(includeCrashDumps\)/u);
   assert.match(component, /diagnosticsApi\.delete/u);
-  assert.match(component, /Memory dumps can contain prompts, workspace content, credentials/u);
+  assert.match(component, /Memory dumps can contain prompts, workspace content, or credentials/u);
   assert.match(component, /confirmVariant="destructive"/u);
   assert.match(component, /returnFocus/u);
   assert.match(component, /Active until Aiden restarts/u);

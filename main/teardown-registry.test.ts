@@ -399,6 +399,7 @@ test("SHUTDOWN_HARD_CEILING_MS is derived above the worst-case sum of registered
     b.terminalHistory + b.terminalDaemon,
     b.imageRuns + b.studioAssets,
     b.piRuntimeEffects,
+    b.memoryStore,
     b.browser,
     b.botComputers,
     b.devices,

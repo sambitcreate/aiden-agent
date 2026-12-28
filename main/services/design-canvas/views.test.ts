@@ -693,9 +693,15 @@ test("closing lazy IPC refuses new view invokes while shutdown waits for an acti
   };
 
   const ipcGroup = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "design-canvas",
-    ["designCanvas:view", "designCanvas:get"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "design-canvas",
+      channels: ["designCanvas:view", "designCanvas:get"],
+      policies: {
+        "designCanvas:view": "main-window",
+        "designCanvas:get": "main-window",
+      },
+    },
     async () => {
       registry.register("designCanvas", { designCanvasViews: flushSpy });
       return () => {
