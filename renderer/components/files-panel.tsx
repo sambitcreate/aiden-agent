@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Eye,
   File,
   FileCode2,
@@ -13,13 +14,34 @@ import {
   Globe,
   Link2,
   Pencil,
+  Quote,
   RefreshCw,
   Save,
   WrapText,
 } from "lucide-react";
-import { AlertDialog, Button, Callout, EmptyState, Text, toast } from "./ui";
+import {
+  AlertDialog,
+  Button,
+  Callout,
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+  EmptyState,
+  Text,
+  toast,
+} from "./ui";
 import { ListSearchField } from "./list-search-field";
+import { Markdown } from "./markdown";
+import { SelectionQuoteToolbar } from "./selection-quote-toolbar";
+import {
+  TEXT_QUOTE_UNAVAILABLE,
+  textQuoteDelivery,
+  type TextQuoteInput,
+  type TextQuoteSource,
+} from "../lib/text-quote";
 import { browserApi, onNotification, workspacesApi } from "../lib/ipc";
+import { observeResize } from "../lib/observe-resize";
 import { errorMessage } from "../lib/ipc-error";
 import { queryKeys, useWorkspaceFileIndex } from "../lib/queries";
 import { useHighlightCode } from "../lib/syntax-highlight-hooks";
@@ -73,6 +95,22 @@ const TREE_OVERSCAN = 12;
 const DEFAULT_TREE_VIEWPORT_HEIGHT = 600;
 const MAX_LINE_NUMBER_CACHE_ENTRIES = 64;
 const lineNumbersCache = new Map<number, string>();
+
+export function isMarkdownPath(path: string | null): boolean {
+  return Boolean(path && /\.(?:md|mdx|markdown)$/iu.test(path));
+}
+
+function selectedTextWithinElement(container: Element | null): string {
+  if (!container || typeof window === "undefined" || typeof window.getSelection !== "function") {
+    return "";
+  }
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return "";
+  const range = selection.getRangeAt(0);
+  return container.contains(range.startContainer) && container.contains(range.endContainer)
+    ? selection.toString()
+    : "";
+}
 
 /** Count lines without splitting the entire document into an intermediate string array. */
 export function countTextLines(text: string): number {
@@ -241,12 +279,10 @@ const FilesTreePane = React.memo(function FilesTreePane({
 
   React.useEffect(() => {
     const container = treeScrollRef.current;
-    if (!container || typeof ResizeObserver !== "function") return;
+    if (!container) return;
     const updateHeight = () => setViewportHeight(container.clientHeight);
     updateHeight();
-    const observer = new ResizeObserver(updateHeight);
-    observer.observe(container);
-    return () => observer.disconnect();
+    return observeResize(container, updateHeight);
   }, [showTree, workspaceId]);
 
   const allEntries = indexData?.entries ?? [];
@@ -498,7 +534,14 @@ function FilesEditorPane({
   const [openingBrowser, setOpeningBrowser] = React.useState(false);
   const [wrap, setWrap] = React.useState(false);
   const [previewPath, setPreviewPath] = React.useState<string | null>(null);
-  const previewMode = previewPath !== null && previewPath === selectedPath;
+  const [markdownMode, setMarkdownMode] = React.useState<"preview" | "edit">("edit");
+  const [previewSelectedText, setPreviewSelectedText] = React.useState("");
+  const gutterRef = React.useRef<HTMLPreElement>(null);
+  const markdownPreviewRef = React.useRef<HTMLDivElement>(null);
+  const isMarkdownFile = isMarkdownPath(selectedPath);
+  const showingMarkdownPreview = isMarkdownFile && markdownMode === "preview";
+  const previewMode =
+    !showingMarkdownPreview && previewPath !== null && previewPath === selectedPath;
   const fileLanguage = React.useMemo(
     () => resolveHighlightLanguageForPath(selectedPath ?? undefined),
     [selectedPath],
@@ -508,7 +551,23 @@ function FilesEditorPane({
     fileLanguage,
     previewMode && Boolean(documentState.data),
   );
-  const gutterRef = React.useRef<HTMLPreElement>(null);
+  const handleQuoteFromPreview = React.useCallback(
+    (quote: TextQuoteInput) => {
+      if (!workspaceId) {
+        toast.info(TEXT_QUOTE_UNAVAILABLE);
+        return;
+      }
+      const recipient = textQuoteDelivery.capture(workspaceId);
+      if (!recipient?.deliver(quote)) {
+        toast.info(TEXT_QUOTE_UNAVAILABLE);
+      }
+    },
+    [workspaceId],
+  );
+  const resolvePreviewQuoteSource = React.useCallback((): TextQuoteSource | null => {
+    if (!selectedPath) return null;
+    return { kind: "file", path: selectedPath };
+  }, [selectedPath]);
   const alertReturnFocusRef = React.useRef<HTMLElement | null>(null);
   const loadRequestRef = React.useRef(0);
   const saveRequestRef = React.useRef(0);
@@ -804,6 +863,42 @@ function FilesEditorPane({
                           ? "Saved"
                           : ""}
               </Text>
+              {isMarkdownFile ? (
+                <div
+                  role="group"
+                  aria-label="Markdown view mode"
+                  className="inline-flex shrink-0 items-center rounded-menu bg-well p-0.5"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={showingMarkdownPreview}
+                    data-markdown-mode="preview"
+                    onClick={() => setMarkdownMode("preview")}
+                    className={cn(
+                      "cursor-default rounded-sm border-0 px-2 py-0.5 text-mini font-medium outline-none transition-colors duration-(--motion-duration) ease-standard focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                      showingMarkdownPreview
+                        ? "bg-control text-primary shadow-control"
+                        : "bg-transparent text-tertiary hover:text-primary",
+                    )}
+                  >
+                    Preview
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={!showingMarkdownPreview}
+                    data-markdown-mode="edit"
+                    onClick={() => setMarkdownMode("edit")}
+                    className={cn(
+                      "cursor-default rounded-sm border-0 px-2 py-0.5 text-mini font-medium outline-none transition-colors duration-(--motion-duration) ease-standard focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                      !showingMarkdownPreview
+                        ? "bg-control text-primary shadow-control"
+                        : "bg-transparent text-tertiary hover:text-primary",
+                    )}
+                  >
+                    Edit
+                  </button>
+                </div>
+              ) : null}
               {/\.(?:html?|pdf)$/iu.test(selectedPath) ? (
                 <Button
                   variant="transparent"
@@ -830,31 +925,35 @@ function FilesEditorPane({
                   <Globe />
                 </Button>
               ) : null}
-              <Button
-                variant="transparent"
-                size="small"
-                iconOnly
-                disabled={!documentState.data}
-                onClick={() =>
-                  setPreviewPath((current) => (current === selectedPath ? null : selectedPath))
-                }
-                aria-label={previewMode ? "Edit file" : "Preview syntax highlighting"}
-                aria-pressed={previewMode}
-                title={previewMode ? "Edit file" : "Preview syntax highlighting"}
-              >
-                {previewMode ? <Pencil /> : <Eye />}
-              </Button>
-              <Button
-                variant="transparent"
-                size="small"
-                iconOnly
-                onClick={() => setWrap((value) => !value)}
-                aria-label={wrap ? "Turn off line wrapping" : "Wrap long lines"}
-                aria-pressed={wrap}
-                title={wrap ? "Turn off line wrapping" : "Wrap long lines"}
-              >
-                <WrapText />
-              </Button>
+              {!showingMarkdownPreview ? (
+                <>
+                  <Button
+                    variant="transparent"
+                    size="small"
+                    iconOnly
+                    disabled={!documentState.data}
+                    onClick={() =>
+                      setPreviewPath((current) => (current === selectedPath ? null : selectedPath))
+                    }
+                    aria-label={previewMode ? "Edit file" : "Preview syntax highlighting"}
+                    aria-pressed={previewMode}
+                    title={previewMode ? "Edit file" : "Preview syntax highlighting"}
+                  >
+                    {previewMode ? <Pencil /> : <Eye />}
+                  </Button>
+                  <Button
+                    variant="transparent"
+                    size="small"
+                    iconOnly
+                    onClick={() => setWrap((value) => !value)}
+                    aria-label={wrap ? "Turn off line wrapping" : "Wrap long lines"}
+                    aria-pressed={wrap}
+                    title={wrap ? "Turn off line wrapping" : "Wrap long lines"}
+                  >
+                    <WrapText />
+                  </Button>
+                </>
+              ) : null}
               <Button
                 variant="filled"
                 size="small"
@@ -936,84 +1035,139 @@ function FilesEditorPane({
                   ) : null}
                 </div>
               ) : documentState.data ? (
-                <div
-                  className={cn(
-                    "code-font-sized grid h-full min-h-0 overflow-hidden bg-background font-mono leading-5",
-                    wrap ? "grid-cols-1" : "grid-cols-[auto_minmax(0,1fr)]",
-                  )}
-                >
-                  <pre
-                    ref={gutterRef}
-                    aria-hidden="true"
+                showingMarkdownPreview ? (
+                  <>
+                    <ContextMenu>
+                      <ContextMenuTrigger asChild>
+                        <div
+                          ref={markdownPreviewRef}
+                          data-markdown-preview=""
+                          data-markdown-path={selectedPath}
+                          onContextMenu={(event) => {
+                            const selected = selectedTextWithinElement(event.currentTarget);
+                            if (!selected.trim()) {
+                              event.preventDefault();
+                              setPreviewSelectedText("");
+                              return;
+                            }
+                            setPreviewSelectedText(selected);
+                          }}
+                          className="h-full min-h-0 overflow-y-auto bg-background px-5 py-4"
+                        >
+                          <Markdown content={draft} />
+                        </div>
+                      </ContextMenuTrigger>
+                      {previewSelectedText.trim() ? (
+                        <ContextMenuContent>
+                          <ContextMenuItem
+                            onSelect={() =>
+                              void navigator.clipboard?.writeText(previewSelectedText)
+                            }
+                          >
+                            <Copy aria-hidden="true" className="size-4 text-tertiary" />
+                            Copy
+                          </ContextMenuItem>
+                          <ContextMenuItem
+                            onSelect={() => {
+                              if (!selectedPath) return;
+                              handleQuoteFromPreview({
+                                source: { kind: "file", path: selectedPath },
+                                text: previewSelectedText,
+                              });
+                            }}
+                          >
+                            <Quote aria-hidden="true" className="size-4 text-accent-text" />
+                            Quote
+                          </ContextMenuItem>
+                        </ContextMenuContent>
+                      ) : null}
+                    </ContextMenu>
+                    <SelectionQuoteToolbar
+                      containerRef={markdownPreviewRef}
+                      resolveSource={resolvePreviewQuoteSource}
+                      onQuote={handleQuoteFromPreview}
+                    />
+                  </>
+                ) : (
+                  <div
                     className={cn(
-                      "m-0 min-w-10 overflow-hidden border-r border-separator bg-well px-2 py-3 text-right tabular-nums text-tertiary select-none",
-                      wrap && "hidden",
+                      "code-font-sized grid h-full min-h-0 overflow-hidden bg-background font-mono leading-5",
+                      wrap ? "grid-cols-1" : "grid-cols-[auto_minmax(0,1fr)]",
                     )}
                   >
-                    {lineNumbers}
-                  </pre>
-                  {previewMode ? (
                     <pre
-                      role="region"
-                      aria-label={`Preview ${selectedPath}`}
-                      tabIndex={0}
-                      onScroll={(event) => {
-                        if (gutterRef.current)
-                          gutterRef.current.scrollTop = event.currentTarget.scrollTop;
-                      }}
+                      ref={gutterRef}
+                      aria-hidden="true"
                       className={cn(
-                        "m-0 h-full min-h-0 w-full overflow-auto bg-transparent p-3 text-primary outline-none select-text",
-                        wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre",
+                        "m-0 min-w-10 overflow-hidden border-r border-separator bg-well px-2 py-3 text-right tabular-nums text-tertiary select-none",
+                        wrap && "hidden",
                       )}
                     >
-                      {highlightedPreview !== null ? (
-                        <code
-                          className="hljs font-mono"
-                          dangerouslySetInnerHTML={{ __html: highlightedPreview }}
-                        />
-                      ) : (
-                        <code className="hljs font-mono">{draft}</code>
-                      )}
+                      {lineNumbers}
                     </pre>
-                  ) : (
-                    <textarea
-                      data-command-scope="fileEditor"
-                      ref={textareaRef}
-                      value={draft}
-                      onChange={(event) => {
-                        if (interactionBlocked) return;
-                        const nextDraft = event.target.value;
-                        draftRef.current = nextDraft;
-                        onEditorStateChange?.(
-                          {
-                            workspaceId: reportedWorkspaceId,
-                            path: selectedPath,
-                            dirty: Boolean(
-                              documentState.data && nextDraft !== documentState.data.content,
-                            ),
-                            saving,
-                          },
-                          { touch: true },
-                        );
-                        setDraft(nextDraft);
-                        setSaveError((current) =>
-                          current?.code === "changed_on_disk" ? current : null,
-                        );
-                        setSaved(false);
-                      }}
-                      onScroll={(event) => {
-                        if (gutterRef.current)
-                          gutterRef.current.scrollTop = event.currentTarget.scrollTop;
-                      }}
-                      aria-label={`Edit ${selectedPath}`}
-                      aria-readonly={saving || interactionBlocked}
-                      readOnly={saving || interactionBlocked}
-                      wrap={wrap ? "soft" : "off"}
-                      spellCheck={false}
-                      className="h-full min-h-0 w-full resize-none overflow-auto border-0 bg-transparent p-3 text-primary outline-none select-text"
-                    />
-                  )}
-                </div>
+                    {previewMode ? (
+                      <pre
+                        role="region"
+                        aria-label={`Preview ${selectedPath}`}
+                        tabIndex={0}
+                        onScroll={(event) => {
+                          if (gutterRef.current)
+                            gutterRef.current.scrollTop = event.currentTarget.scrollTop;
+                        }}
+                        className={cn(
+                          "m-0 h-full min-h-0 w-full overflow-auto bg-transparent p-3 text-primary outline-none select-text",
+                          wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre",
+                        )}
+                      >
+                        {highlightedPreview !== null ? (
+                          <code
+                            className="hljs font-mono"
+                            dangerouslySetInnerHTML={{ __html: highlightedPreview }}
+                          />
+                        ) : (
+                          <code className="hljs font-mono">{draft}</code>
+                        )}
+                      </pre>
+                    ) : (
+                      <textarea
+                        data-command-scope="fileEditor"
+                        ref={textareaRef}
+                        value={draft}
+                        onChange={(event) => {
+                          if (interactionBlocked) return;
+                          const nextDraft = event.target.value;
+                          draftRef.current = nextDraft;
+                          onEditorStateChange?.(
+                            {
+                              workspaceId: reportedWorkspaceId,
+                              path: selectedPath,
+                              dirty: Boolean(
+                                documentState.data && nextDraft !== documentState.data.content,
+                              ),
+                              saving,
+                            },
+                            { touch: true },
+                          );
+                          setDraft(nextDraft);
+                          setSaveError((current) =>
+                            current?.code === "changed_on_disk" ? current : null,
+                          );
+                          setSaved(false);
+                        }}
+                        onScroll={(event) => {
+                          if (gutterRef.current)
+                            gutterRef.current.scrollTop = event.currentTarget.scrollTop;
+                        }}
+                        aria-label={`Edit ${selectedPath}`}
+                        aria-readonly={saving || interactionBlocked}
+                        readOnly={saving || interactionBlocked}
+                        wrap={wrap ? "soft" : "off"}
+                        spellCheck={false}
+                        className="h-full min-h-0 w-full resize-none overflow-auto border-0 bg-transparent p-3 text-primary outline-none select-text"
+                      />
+                    )}
+                  </div>
+                )
               ) : null}
             </div>
           </div>

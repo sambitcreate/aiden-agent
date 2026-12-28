@@ -5,12 +5,14 @@ import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import test from "node:test";
 import { isProtectedAgentConfigPath } from "./protected-agent-config-paths.js";
+import { desktopLeaseHelperPath } from "./process-lifetime-lock.js";
 import { mapWorkspaceMetadata } from "./workspace-metadata.js";
 import {
   hasWorkspaceGitSegment,
   listWorkspaceFiles,
   listWorkspaceDirectory,
   readWorkspaceFile,
+  recoveryUse,
   WorkspaceFileError,
   writeWorkspaceFile,
   writeWorkspaceFileInstalling,
@@ -900,3 +902,69 @@ test("identity-bound writes fail closed across target, ancestor, hardlink, and s
   assert.equal(await fs.readFile(protectedPath, "utf8"), shared);
   assert.equal(await fs.readFile(targetFile, "utf8"), '{"ok":2}\n');
 });
+
+test("workspace editor uses native recovery probe to clean clear saves and retain open handles", async (t) => {
+  const root = await workspace(t);
+  const file = path.join(root, "native-probe.txt");
+  await fs.writeFile(file, "initial\n");
+  const opened = await readWorkspaceFile(root, "native-probe.txt");
+
+  const cleanSave = await writeWorkspaceFile(root, "native-probe.txt", "clean\n", opened.version);
+  assert.equal(cleanSave.warning, undefined);
+  assert.equal(await fs.readFile(file, "utf8"), "clean\n");
+  assert.deepEqual(
+    (await fs.readdir(root)).filter((name) => name.includes("aiden-recovery")),
+    [],
+  );
+
+  const externalHandle = await fs.open(file, "r+");
+  t.after(() => externalHandle.close());
+  const openSave = await writeWorkspaceFile(
+    root,
+    "native-probe.txt",
+    "updated\n",
+    cleanSave.version,
+  );
+  assert.match(openSave.warning ?? "", /still had the previous file open/);
+  assert.equal(await fs.readFile(file, "utf8"), "updated\n");
+  const recoveryFiles = (await fs.readdir(root)).filter((name) => name.includes("aiden-recovery"));
+  assert.equal(recoveryFiles.length, 1);
+});
+
+test(
+  "macOS native --check-open probe detects clear and open files, fails closed on symlinks and exit 11, and falls back on exit 12",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const helper = desktopLeaseHelperPath();
+    await fs.access(helper);
+    const root = await workspace(t);
+    const file = path.join(root, "recovery.txt");
+    await fs.writeFile(file, "original\n");
+
+    assert.equal(await recoveryUse(file, { helperPath: helper }), "clear");
+
+    const handle = await fs.open(file, "r+");
+    try {
+      assert.equal(await recoveryUse(file, { helperPath: helper }), "open");
+    } finally {
+      await handle.close();
+    }
+    assert.equal(await recoveryUse(file, { helperPath: helper }), "clear");
+
+    const symlinkPath = path.join(root, "recovery-link.txt");
+    await fs.symlink(file, symlinkPath);
+    assert.equal(await recoveryUse(symlinkPath, { helperPath: helper }), "unknown");
+
+    const directoryPath = path.join(root, "subdir");
+    await fs.mkdir(directoryPath);
+    assert.equal(await recoveryUse(directoryPath, { helperPath: helper }), "unknown");
+
+    const failClosedHelper = path.join(root, "helper-exit-11.sh");
+    await fs.writeFile(failClosedHelper, "#!/bin/sh\nexit 11\n", { mode: 0o755 });
+    assert.equal(await recoveryUse(file, { helperPath: failClosedHelper }), "unknown");
+
+    const fallbackHelper = path.join(root, "helper-exit-12.sh");
+    await fs.writeFile(fallbackHelper, "#!/bin/sh\nexit 12\n", { mode: 0o755 });
+    assert.equal(await recoveryUse(file, { helperPath: fallbackHelper }), "clear");
+  },
+);

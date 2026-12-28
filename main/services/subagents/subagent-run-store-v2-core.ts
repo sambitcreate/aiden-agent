@@ -5,6 +5,7 @@ import {
   isSafeSubagentIdentifier,
   isSubagentAcceptanceStatus,
   markTrustedSubagentRunSnapshotList,
+  MAX_SUBAGENT_TASK_PREVIEW_CHARS,
   parseSubagentRunSnapshotV2,
   sameSubagentRunSnapshotIdentity,
   SUBAGENT_V2_ACTIVE_STATES,
@@ -230,7 +231,7 @@ function parseImportedManifest(
     ) ||
     typeof value.task !== "string" ||
     value.task.length === 0 ||
-    value.task.length > 240 ||
+    value.task.length > MAX_SUBAGENT_TASK_PREVIEW_CHARS ||
     value.task.includes("\0")
   ) {
     return undefined;
@@ -283,7 +284,7 @@ function parseNativeManifest(
     ) ||
     typeof value.task !== "string" ||
     value.task.length === 0 ||
-    value.task.length > 240 ||
+    value.task.length > MAX_SUBAGENT_TASK_PREVIEW_CHARS ||
     value.task.includes("\0") ||
     (value.outputSchemaDigest !== undefined &&
       !isSubagentOutputSchemaDigest(value.outputSchemaDigest)) ||

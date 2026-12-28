@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mapWithConcurrency } from "./concurrency.js";
+import { clampConcurrency, mapWithConcurrency } from "./concurrency.js";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -12,9 +12,21 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+test("clampConcurrency clamps positive, zero, negative, fractional, and non-finite inputs", () => {
+  assert.equal(clampConcurrency(4, 1), 4);
+  assert.equal(clampConcurrency(3.9, 1), 3);
+  assert.equal(clampConcurrency(0.5, 8), 1);
+  assert.equal(clampConcurrency(0, 8), 1);
+  assert.equal(clampConcurrency(-5, 8), 1);
+  assert.equal(clampConcurrency(Number.NaN, 8), 8);
+  assert.equal(clampConcurrency(Number.POSITIVE_INFINITY, 8), 8);
+  assert.equal(clampConcurrency(Number.NEGATIVE_INFINITY, 8), 8);
+  assert.equal(clampConcurrency(undefined, 8), 8);
+});
+
 test("mapWithConcurrency returns empty array for empty input", async () => {
   let called = 0;
-  const result = await mapWithConcurrency([], 4, async () => {
+  const result: number[] = await mapWithConcurrency([], 4, async () => {
     called += 1;
     return 1;
   });
@@ -64,23 +76,25 @@ test("mapWithConcurrency enforces concurrency cap and preserves input index orde
   gates[5]!.resolve("r5");
   gates[4]!.resolve("r4");
 
-  const results = await pending;
+  const results: string[] = await pending;
   assert.deepEqual(results, ["r0", "r1", "r2", "r3", "r4", "r5", "r6"]);
 });
 
-test("mapWithConcurrency normalizes non-positive and non-finite concurrency values", async () => {
-  let maxInFlight = 0;
-  let inFlight = 0;
+test("mapWithConcurrency normalizes non-positive, fractional, and non-finite concurrency values", async () => {
+  for (const serialLimit of [0, -3, 0.2, Number.NaN, Number.NEGATIVE_INFINITY]) {
+    let maxInFlight = 0;
+    let inFlight = 0;
 
-  const serialResult = await mapWithConcurrency([1, 2, 3], 0, async (n) => {
-    inFlight += 1;
-    maxInFlight = Math.max(maxInFlight, inFlight);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    inFlight -= 1;
-    return n * 2;
-  });
-  assert.deepEqual(serialResult, [2, 4, 6]);
-  assert.equal(maxInFlight, 1);
+    const serialResult = await mapWithConcurrency([1, 2, 3], serialLimit, async (n) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight -= 1;
+      return n * 2;
+    });
+    assert.deepEqual(serialResult, [2, 4, 6]);
+    assert.equal(maxInFlight, 1);
+  }
 
   const unboundedResult = await mapWithConcurrency(
     [1, 2, 3],
@@ -178,4 +192,30 @@ test("mapWithConcurrency skips all items when already aborted or shouldStop retu
   );
   assert.deepEqual(started, [0, 1]);
   assert.deepEqual(stoppedResults, ["v0", "v1", undefined, undefined]);
+
+  let stopFn = false;
+  const startedConcurrent: number[] = [];
+  const gates = [deferred<number>(), deferred<number>()];
+  const pendingConcurrent: Promise<Array<number | undefined>> = mapWithConcurrency(
+    [0, 1, 2, 3, 4],
+    2,
+    async (n) => {
+      startedConcurrent.push(n);
+      if (n < 2) {
+        return await gates[n]!.promise;
+      }
+      return n * 10;
+    },
+    () => stopFn,
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(startedConcurrent, [0, 1]);
+
+  stopFn = true;
+  gates[0]!.resolve(0);
+  gates[1]!.resolve(10);
+
+  const fnStoppedResults = await pendingConcurrent;
+  assert.deepEqual(startedConcurrent, [0, 1]);
+  assert.deepEqual(fnStoppedResults, [0, 10, undefined, undefined, undefined]);
 });

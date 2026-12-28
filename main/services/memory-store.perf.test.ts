@@ -13,9 +13,11 @@ import type { Chat } from "./types.js";
  * Run it alone: `npm run test:memory:perf`.
  * It is deliberately not part of `npm test`, so parallel CPU contention cannot make it flaky.
  *
- * `MemoryStore` uses `PRAGMA synchronous = NORMAL` under WAL mode and applies
- * private `0o600` modes once on file/WAL creation, so these budgets measure
- * end-to-end commit latency directly.
+ * `MemoryStore` uses `PRAGMA synchronous = NORMAL` under WAL mode, offloads
+ * `memory_documents_fts` writes to a background `worker_threads` indexer via
+ * `memory_documents_fts_queue`, and applies private `0o600` modes once on
+ * file/WAL creation, so these budgets measure end-to-end main-thread commit
+ * latency directly.
  */
 const DELETE_SOURCE_CHAT_BUDGET_MS = 2;
 const INCREMENTAL_APPEND_BUDGET_MS = 5;

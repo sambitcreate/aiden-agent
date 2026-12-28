@@ -1,6 +1,7 @@
 import * as React from "react";
 import { ArrowDownToLine, Square } from "lucide-react";
 import { prefersReducedMotion } from "../lib/appearance-runtime";
+import { observeResize } from "../lib/observe-resize";
 import {
   subagentDetailGrowthAction,
   subagentDetailIsAwayFromLatest,
@@ -85,18 +86,22 @@ export function useSubagentAutoScroll({
 
   React.useEffect(() => {
     const element = scrollRef.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
+    if (!element) return;
+    const onResize = () => {
       if (followGrowthRef.current && !userNavigatedRef.current) {
         element.scrollTop = element.scrollHeight;
         setAwayFromLatest(false);
         return;
       }
       updateScrollPosition();
-    });
-    observer.observe(element);
-    if (element.firstElementChild) observer.observe(element.firstElementChild);
-    return () => observer.disconnect();
+    };
+    const unsubscribes = [observeResize(element, onResize)];
+    if (element.firstElementChild) {
+      unsubscribes.push(observeResize(element.firstElementChild, onResize));
+    }
+    return () => {
+      for (const unsubscribe of unsubscribes) unsubscribe();
+    };
   }, [updateScrollPosition]);
 
   const markUserNavigation = React.useCallback(() => {

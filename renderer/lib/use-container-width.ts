@@ -1,4 +1,5 @@
 import * as React from "react";
+import { observeResize } from "./observe-resize";
 
 /** Live pixel width of `ref`, seeded with `window.innerWidth` and updated via `ResizeObserver`. */
 export function useContainerWidth(ref: React.RefObject<HTMLElement | null>): number {
@@ -8,9 +9,7 @@ export function useContainerWidth(ref: React.RefObject<HTMLElement | null>): num
     if (!element) return;
     const measure = () => setWidth(element.getBoundingClientRect().width);
     measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
+    return observeResize(element, measure);
   }, [ref]);
   return width;
 }

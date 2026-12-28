@@ -25,6 +25,7 @@ import {
   toast,
   type DialogLayer,
 } from "../ui";
+import { InfoHint } from "../ui-info-hint";
 import { providersApi } from "../../lib/ipc";
 import { useModelInfo, useSettings } from "../../lib/queries";
 import { resolveModelDisplay } from "../../lib/model-display";
@@ -563,7 +564,13 @@ export function ProviderEditor({
             <FieldSet>
               <Field
                 label="llama.cpp classification"
-                description="Enable only for an existing llama-server. Saved models become available to the classifier tool with your approval. No models are downloaded or loaded by this option."
+                hint={
+                  <InfoHint topic="llama.cpp classification">
+                    Enable only for an existing llama-server. No models are downloaded or loaded by
+                    this option.
+                  </InfoHint>
+                }
+                description="Makes saved models available to the classifier tool with your approval. Does not load models."
               >
                 <Switch
                   aria-label="Enable llama.cpp classification"
