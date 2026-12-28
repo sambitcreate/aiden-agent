@@ -8,6 +8,8 @@ use aiden_desktop::environment_ui::EnvironmentTab;
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
 use aiden_json::{Object, json};
 
+mod agent_calls;
+
 const MARKUP: &str = r#"<Visual title="Release metrics">
   <Stat label="Open PRs" value={4} />
   <Text>Ready for release.</Text>
@@ -200,7 +202,7 @@ fn run_workspace_removal_e2e() {
     let user_data = app.state().paths.user_data.clone();
     let on_disk = || {
         let store = aiden_artifacts::store::WorkspaceArtifactStore::new(
-            aiden_artifacts::store::WorkspaceArtifactStoreOptions::new(user_data.clone()),
+            aiden_artifacts::store::WorkspaceArtifactStoreOptions::new(user_data.join("workspace-artifacts")),
         );
         tokio::runtime::Builder::new_current_thread()
             .enable_all()

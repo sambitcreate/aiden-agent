@@ -2316,7 +2316,7 @@ impl CliBackgroundSubagents {
         let Some(v2) = self.store.v2_store() else {
             return Err("V2 workflow store unavailable.".to_owned());
         };
-        input.store = Arc::new(RunStoreV2WorkflowResumeAdapter::new(Arc::clone(v2), Some(self.agent_dir.clone())));
+        input.store = Arc::new(RunStoreV2WorkflowResumeAdapter::new(Arc::clone(v2)));
         prepare_workflow_resume_v2(input).await.map_err(|e| e.to_string())
     }
 

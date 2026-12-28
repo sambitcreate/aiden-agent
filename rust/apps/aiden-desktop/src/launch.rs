@@ -1,6 +1,7 @@
 //! Launch: the environment is read once into an [`EnvSnapshot`], the profile resolved and
 //! bootstrapped, and the single-writer lease taken before any profile file is opened.
 
+pub mod env_names;
 pub mod run;
 
 use std::path::{Path, PathBuf};
@@ -13,8 +14,9 @@ use aiden_profile::RuntimeProfileInput;
 
 use crate::app::{AppPaths, LaunchEnv};
 
-/// The variables the launch reads (and nothing else).
-pub const ENV_NAMES: [&str; 40] = [
+/// The variables the app reads by itself. What its other modules look up is in
+/// [`env_names::MODULE_ENV_NAMES`]; [`env_names::all`] is both, and nothing else reaches the app.
+pub const ENV_NAMES: [&str; 46] = [
     "HOME",
     "XDG_CONFIG_HOME",
     "AIDEN_CONFIG_DIR",
@@ -63,7 +65,18 @@ pub const ENV_NAMES: [&str; 40] = [
     "XDG_DATA_HOME",
     "XDG_DATA_DIRS",
     "DISPLAY",
+    // Automated starts, where nobody sits at the window: no banner, and no interrupted workflow
+    // goes on by itself (`isInteractiveAttendedDesktopLaunch`).
+    "NODE_ENV",
+    "CI",
+    "AIDEN_E2E",
+    "AIDEN_SMOKE",
+    "AIDEN_PACKAGED_SOAK",
+    HEADLESS_ENV,
 ];
+
+/// Set for every `--profile-dir` launch: a test or a render on a scratch profile.
+pub const HEADLESS_ENV: &str = "AIDEN_HEADLESS";
 
 /// The snapshot entry [`with_linux_password_store`] adds: never read from the environment.
 pub const PASSWORD_STORE_VALUE: &str = "--password-store";
@@ -76,6 +89,12 @@ pub fn with_linux_password_store(env: EnvSnapshot, platform: Platform, argv: &[S
         Some(store) => env.with(PASSWORD_STORE_VALUE, store),
         None => env,
     }
+}
+
+/// A launch on a scratch profile (`--profile-dir`) is a test or a render, never a person's own.
+#[must_use]
+pub fn attended_or_headless(env: EnvSnapshot, args: &DesktopArgs) -> EnvSnapshot {
+    if args.profile_dir.is_some() { env.with(HEADLESS_ENV, "1") } else { env }
 }
 
 /// The desktop's own arguments (Rune's tooling flags are parsed by Rune).

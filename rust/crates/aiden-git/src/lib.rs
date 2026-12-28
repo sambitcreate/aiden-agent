@@ -54,9 +54,7 @@ pub use crate::parse::{
     ParsedStatus, RemoteRefs, ReviewFile, ReviewFileStatus, parse_git_name_status, parse_git_numstat,
     parse_git_review_status, parse_git_status, parse_remote_refs,
 };
-pub use crate::push::{
-    PushCapability, PushInput, PushResult, PushTransport, pull_request_repository_from_push_endpoint,
-};
+pub use crate::push::{PushCapability, PushInput, PushResult, PushTransport};
 pub use crate::review::{CommitState, DiffInput, FileDiff, GitReview, ReviewEntry, ReviewSummary};
 pub use crate::service::{
     GitBranches, GitInfo, GitService, GitServiceOptions, GitServiceTuning, RepositoryPaths, ReviewFsHooks,

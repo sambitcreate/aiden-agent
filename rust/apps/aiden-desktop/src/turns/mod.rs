@@ -226,6 +226,8 @@ pub enum Event {
     UsageLimitWaiting { chat_id: String, wait: aiden_generation_core::contracts::UsageLimitWaitView },
     /// Provider usage-limit wait ended (retry started, content arrived, or aborted).
     UsageLimitCleared { chat_id: String },
+    /// A reply waited for a usage limit and stopped waiting: a system notification says so.
+    UsageLimitGaveUp { opens: aiden_shell_core::route::Route, notice: aiden_goals::notification::GoalNotification },
     /// Re-checking spending after a usage-limit wait refused the retry.
     UsageLimitSpendingRefused { chat_id: String, spending: aiden_generation_core::contracts::SpendingStatusView },
 }
@@ -2628,6 +2630,7 @@ pub fn apply_event(s: &mut App, event: Event) {
                 s.sync();
             }
         }
+        Event::UsageLimitGaveUp { opens, notice } => s.goals.engine.show_notice(opens, notice),
         Event::UsageLimitSpendingRefused { chat_id, spending } => {
             let refusal = spending_refusal(&spending);
             if let Some(live) = s.turns.live.get_mut(&chat_id) {

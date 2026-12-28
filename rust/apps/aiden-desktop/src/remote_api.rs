@@ -459,7 +459,7 @@ impl DesktopRemoteRuntime {
                 on_pushed: Some({
                     let follows = self.deps.pr_follows.clone();
                     Arc::new(move |pushed: &aiden_git::PushResult| {
-                        follows.repository_pushed(pushed.pull_request_repository.as_deref());
+                        follows.nudge_after_push(pushed.pull_request_repository.as_deref());
                     })
                 }),
             },

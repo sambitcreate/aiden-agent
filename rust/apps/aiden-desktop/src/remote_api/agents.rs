@@ -151,7 +151,6 @@ pub(super) fn agent_ports(runtime: &Arc<DesktopRemoteRuntime>) -> AgentProgressP
                     }
                     let resumed = crate::subagent_panel_resume::resume_workflow(
                         &runtime,
-                        &helpers.deps.stores,
                         &helpers.deps.ui,
                         (&chat_id, &workspace_id),
                         &workflow_id,

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crate::design::page_broker::DesignPageBroker;
+use crate::design::page_broker::{DesignPageBroker, PageFaults};
 use aiden_browser::design_page::{DesignPage, DesignPageKind};
 use aiden_browser::engine::BrowserEngine;
 use aiden_core::{Clock as _, SystemClock};
@@ -188,6 +188,33 @@ impl ExportPage {
         self.run(self.settle).map(drop)
     }
 
+    /// How tall the page is at `width` (`measureHeight`).
+    pub(super) fn height_at(&self, width: i64) -> Result<i64, String> {
+        self.lay_out(width, START_HEIGHT, START_HEIGHT)?;
+        let measured = self.evaluate(HEIGHT_SCRIPT)?.as_f64().filter(|h| h.is_finite()).map(|h| h.ceil() as i64);
+        Ok(measured.unwrap_or(START_HEIGHT).clamp(1, DESIGN_EXPORT_MAX_HEIGHT))
+    }
+
+    /// A JPEG (base64) of `shown` CSS pixels of the page from `top` down, at `zoom` times their size.
+    pub(super) fn jpeg(&self, width: i64, top: i64, shown: i64, zoom: f64) -> Result<String, String> {
+        self.lay_out(width, (top + shown).min(DESIGN_EXPORT_MAX_HEIGHT), shown)?;
+        let clip = json!({ "x": 0, "y": top, "width": width, "height": shown, "scale": zoom });
+        let ask = json!({ "format": "jpeg", "quality": 80, "clip": clip, "fromSurface": true });
+        let shot = self.cdp("Page.captureScreenshot", ask)?;
+        Ok(shot.get("data").and_then(Value::as_str).ok_or("The page could not be drawn.")?.to_owned())
+    }
+
+    /// Draws at one device pixel to a CSS pixel from now on.
+    pub(super) fn at_design_scale(mut self) -> Self {
+        self.scale = 1;
+        self
+    }
+
+    /// What went wrong on the page so far.
+    pub(super) fn faults(&self) -> PageFaults {
+        self.broker.as_ref().map(|broker| broker.faults(&self.tab_id)).unwrap_or_default()
+    }
+
     /// The page at `width` by `height`, from the top down.
     pub(super) fn draw(&self, width: i64, height: i64) -> Result<image::RgbaImage, String> {
         let device = |css: i64| u32::try_from(css * self.scale).map_err(|e| e.to_string());
@@ -250,15 +277,30 @@ pub fn render_file_frame(
     req: &ExportRenderRequest,
 ) -> Result<Vec<u8>, String> {
     let width = req.width.clamp(16, 4096);
-    let document = broker.read_document(&req.url)?;
+    let page = open_file_page(engine, broker, &req.url, width, Arc::default())?;
+    draw(&page, width, req)
+}
+
+/// Opens a design file's page at `width`, where nobody sees it, and waits for what it loads.
+/// Blocks; run it off the async workers. Setting `stopped` ends it early.
+pub(super) fn open_file_page(
+    engine: Arc<dyn BrowserEngine>,
+    broker: &Arc<DesignPageBroker>,
+    url: &str,
+    width: i64,
+    stopped: Arc<AtomicBool>,
+) -> Result<ExportPage, String> {
+    let document = broker.read_document(url)?;
     broker.serve_if_idle(&engine);
-    let page = ExportPage::new(engine, Some(Arc::clone(broker)));
+    let mut page = ExportPage::new(engine, Some(Arc::clone(broker)));
+    page.stopped = stopped;
     broker.open(&page.tab_id, &page.tab_id);
+    broker.watch_faults(&page.tab_id);
     let opened = DesignPage {
         tab_id: page.tab_id.clone(),
         kind: DesignPageKind::File,
         title: String::new(),
-        src: req.url.clone(),
+        src: url.to_owned(),
         name: page.tab_id.clone(),
         sandbox: String::new(),
         allow: String::new(),
@@ -274,7 +316,7 @@ pub fn render_file_frame(
     };
     page.engine.create_design_page(&opened).map_err(|e| e.to_string())?;
     page.wait_loaded("aiden-design:")?;
-    draw(&page, width, req)
+    Ok(page)
 }
 
 /// What [`open_app_page`] opens.
@@ -381,9 +423,7 @@ fn draw(page: &ExportPage, width: i64, req: &ExportRenderRequest) -> Result<Vec<
         page.run(page.settle)?;
         return print_pdf(page, req);
     }
-    page.lay_out(width, START_HEIGHT, START_HEIGHT)?;
-    let measured = page.evaluate(HEIGHT_SCRIPT)?.as_f64().filter(|h| h.is_finite()).map(|h| h.ceil() as i64);
-    let height = measured.unwrap_or(START_HEIGHT).clamp(1, DESIGN_EXPORT_MAX_HEIGHT);
+    let height = page.height_at(width)?;
     encode_png(&page.draw(width, height)?)
 }
 

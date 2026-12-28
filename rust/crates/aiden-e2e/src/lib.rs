@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod env_names;
 mod live_audio;
 
 use std::path::{Path, PathBuf};
@@ -533,6 +534,9 @@ impl AppHarness {
             // Never auto-discover the dev CEF bundle: a test that needs the real engine injects
             // one (`SidecarBrowserEngine::with_binary`) and serves loopback pages itself.
             ("AIDEN_BROWSER_ENGINE_DISCOVERY".to_owned(), "off".to_owned()),
+            // Nobody sits at this window (`playwright.config.ts`): a test of what only an attended
+            // start does sets it to `0`.
+            ("AIDEN_E2E".to_owned(), "1".to_owned()),
             // Never launch this Mac's real Apple Foundation Models helper.
             (aiden_desktop::foundation_models::FOUNDATION_MODELS_HELPER_ENV.to_owned(), "off".to_owned()),
         ];
@@ -555,6 +559,7 @@ impl AppHarness {
             .programs
             .as_ref()
             .map_or_else(|| "/usr/bin:/bin".to_owned(), |folder| format!("{}:/usr/bin:/bin", folder.display()));
+        env_names::assert_known(env_pairs.iter().map(|(name, _)| name.as_str()));
         let env = LaunchEnv {
             platform: options.platform.unwrap_or_else(Platform::current),
             env_snapshot: aiden_core::EnvSnapshot::from_pairs(env_pairs),

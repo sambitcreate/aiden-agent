@@ -576,9 +576,9 @@ fn a_push_nudges_the_followed_pull_requests_of_its_repository() {
     h.follows.kick();
     let read = h.reads_len();
     h.advance(MINUTE);
-    assert_eq!(h.follows.repository_pushed(None), 0, "a remote that is not a known repository");
-    assert_eq!(h.follows.repository_pushed(Some("github.com/acme/other")), 0);
-    assert_eq!(h.follows.repository_pushed(Some("GitHub.com/Acme/App")), 2);
+    assert_eq!(h.follows.nudge_after_push(None), 0, "a remote that is not a known repository");
+    assert_eq!(h.follows.nudge_after_push(Some("github.com/acme/other")), 0);
+    assert_eq!(h.follows.nudge_after_push(Some("GitHub.com/Acme/App")), 2);
     h.elapse(30_000);
     assert_eq!(h.reads_len(), read + 2);
 }
