@@ -6411,10 +6411,8 @@ where
             () = external_cancel.cancelled() => return Err("Scheduled inference cancelled.".to_owned()),
             tools = mcp_mgr.strict_tools_or_drop(Some(&task.mcp_server_ids), None) => tools?.tools,
         };
-        for tool in mcp_tools {
-            declared_tools.push(tool_declaration(tool.as_ref()));
-            extra_tools.push(tool);
-        }
+        declared_tools.extend(mcp_tools.iter().map(|tool| tool_declaration(tool.as_ref())));
+        extra_tools.extend(mcp_tools);
         guard
     } else {
         None
