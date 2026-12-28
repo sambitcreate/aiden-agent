@@ -16,6 +16,7 @@ import {
   aidenRemotePortCandidates,
   memoizeAidenRemoteWorkspaceApi,
   type AidenRemoteServiceOptions,
+  type AidenRemoteWorkspaceApi,
 } from "./aiden-remote-service.js";
 
 import {
@@ -3085,5 +3086,197 @@ test("beginPairing distinguishes disabled Remote Access from an enabled service 
     );
   } finally {
     await stopped.cleanup();
+  }
+});
+
+test("stopAndSettle drains an in-flight HTTP response before closing and force-destroys a hung socket after the grace deadline", async () => {
+  let requestEntered!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    requestEntered = resolve;
+  });
+  let releaseList!: () => void;
+  const canReturn = new Promise<void>((resolve) => {
+    releaseList = resolve;
+  });
+
+  const drainApp = await fixture({
+    mode: "both",
+    workspaceApi: () =>
+      ({
+        workspaces: {
+          list: async () => {
+            requestEntered();
+            await canReturn;
+            return [];
+          },
+        },
+        workspaceBrowser: {},
+        chats: {},
+      }) as never,
+  });
+  try {
+    await drainApp.service.setEnabled(true);
+    const issued = await drainApp.state.issueDevice({
+      name: "Drain Phone",
+      type: "iphone",
+      clientVersion: "1",
+    });
+    const tsPort = drainApp.persisted().lanPort + 1;
+    const responsePromise = new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = http.get(
+        {
+          host: "127.0.0.1",
+          port: tsPort,
+          path: "/api/aiden/v1/workspaces",
+          headers: {
+            authorization: `Bearer ${issued.credential}`,
+            "aiden-protocol-version": "1",
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (chunk: Buffer) => chunks.push(chunk));
+          res.once("end", () => {
+            resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") });
+          });
+        },
+      );
+      req.once("error", reject);
+    });
+
+    await entered;
+    const stopPromise = drainApp.service.stopAndSettle();
+    releaseList();
+    const response = await responsePromise;
+    assert.equal(response.status, 200);
+    await stopPromise;
+  } finally {
+    await drainApp.cleanup();
+  }
+
+  let hungEntered!: () => void;
+  const hungArrived = new Promise<void>((resolve) => {
+    hungEntered = resolve;
+  });
+  let releaseHung!: () => void;
+  const neverResolves = new Promise<void>((resolve) => {
+    releaseHung = resolve;
+  });
+  const hungApp = await fixture({
+    mode: "both",
+    workspaceApi: () =>
+      ({
+        workspaces: {
+          list: async () => {
+            hungEntered();
+            await neverResolves;
+            return [];
+          },
+        },
+        workspaceBrowser: {},
+        chats: {},
+      }) as never,
+  });
+  (
+    hungApp.service as unknown as { options: { shutdownDrainGraceMs?: number } }
+  ).options.shutdownDrainGraceMs = 100;
+  try {
+    await hungApp.service.setEnabled(true);
+    const issued = await hungApp.state.issueDevice({
+      name: "Hung Phone",
+      type: "iphone",
+      clientVersion: "1",
+    });
+    const tsPort = hungApp.persisted().lanPort + 1;
+    const clientEnded = new Promise<void>((resolve) => {
+      const req = http.get({
+        host: "127.0.0.1",
+        port: tsPort,
+        path: "/api/aiden/v1/workspaces",
+        headers: {
+          authorization: `Bearer ${issued.credential}`,
+          "aiden-protocol-version": "1",
+        },
+      });
+      req.once("error", () => resolve());
+      req.once("close", () => resolve());
+    });
+
+    await hungArrived;
+    const startedAt = Date.now();
+    await hungApp.service.stopAndSettle();
+    const elapsedMs = Date.now() - startedAt;
+    await clientEnded;
+    assert.ok(
+      elapsedMs >= 70 && elapsedMs < 1_500,
+      `expected bounded force close, took ${elapsedMs}ms`,
+    );
+  } finally {
+    releaseHung();
+    await hungApp.cleanup();
+  }
+});
+
+test("AidenRemoteWorkspaceApi aligns with router capabilities without requiring drifted subsets", async () => {
+  type ReadAloudSubset = NonNullable<AidenRemoteWorkspaceApi["readAloud"]>;
+  type RequiredChats = Pick<
+    NonNullable<AidenRemoteWorkspaceApi["chats"]>,
+    | "list"
+    | "classify"
+    | "authorizeRetainedBotChat"
+    | "runMutation"
+    | "get"
+    | "create"
+    | "rename"
+    | "move"
+    | "remove"
+    | "startTurn"
+  >;
+  const readAloud: ReadAloudSubset = {
+    status: () => ({}) as ReturnType<ReadAloudSubset["status"]>,
+    start: async () => ({}) as Awaited<ReturnType<ReadAloudSubset["start"]>>,
+    read: async () => ({}) as Awaited<ReturnType<ReadAloudSubset["read"]>>,
+    stop: () => ({ ok: true }),
+  };
+  const chatsWithoutSummaries: RequiredChats = {
+    list: async () => ({}) as Awaited<ReturnType<RequiredChats["list"]>>,
+    classify: async () => ({}) as Awaited<ReturnType<RequiredChats["classify"]>>,
+    authorizeRetainedBotChat: async () =>
+      ({}) as Awaited<ReturnType<RequiredChats["authorizeRetainedBotChat"]>>,
+    runMutation: async () => undefined as never,
+    get: async () => ({}) as Awaited<ReturnType<RequiredChats["get"]>>,
+    create: async () => ({}) as Awaited<ReturnType<RequiredChats["create"]>>,
+    rename: async () => ({}) as Awaited<ReturnType<RequiredChats["rename"]>>,
+    move: async () => ({}) as Awaited<ReturnType<RequiredChats["move"]>>,
+    remove: async () => undefined,
+    startTurn: async () => ({}) as Awaited<ReturnType<RequiredChats["startTurn"]>>,
+  };
+  const api: AidenRemoteWorkspaceApi = {
+    workspaces: {
+      ...({} as AidenRemoteWorkspaceApi["workspaces"]),
+      supportsClone: true,
+    },
+    workspaceBrowser: {} as AidenRemoteWorkspaceApi["workspaceBrowser"],
+    chats: chatsWithoutSummaries,
+    readAloud,
+    botNeedsYou: async () => new Set<string>(),
+    botAllowed: {
+      list: async (_deviceId, botId) => ({ botId, entries: [] }),
+      remove: async (_deviceId, botId) => ({ botId, entries: [] }),
+    },
+  };
+  const syncFactory: NonNullable<AidenRemoteServiceOptions["workspaceApi"]> = () => api;
+  const asyncFactory: NonNullable<AidenRemoteServiceOptions["workspaceApi"]> = async () => api;
+  assert.equal(await asyncFactory("instance-1"), api);
+  assert.equal("listSummaries" in (api.chats ?? {}), false);
+  assert.equal(api.workspaces.supportsClone, true);
+  assert.equal("resume" in (api.readAloud ?? {}), false);
+
+  const app = await fixture({ workspaceApi: syncFactory });
+  try {
+    await app.service.setEnabled(true);
+    assert.equal((await app.service.status()).running, true);
+  } finally {
+    await app.cleanup();
   }
 });

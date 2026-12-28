@@ -1006,4 +1006,11 @@ describe("the background summary registry", () => {
     assert.equal(run.signal()?.aborted, true);
     assert.equal(chatCompactionPrecomputes.has(CHAT_ID), false);
   });
+
+  test("cachedPrefixSummaryInstruction instructs preserving the user's reply language", async () => {
+    const { cachedPrefixSummaryInstruction } = await import("./pi-compaction-core.js");
+    const instruction = cachedPrefixSummaryInstruction();
+    assert.match(instruction, /reply language/iu);
+    assert.match(instruction, /Constraints & Preferences/u);
+  });
 });

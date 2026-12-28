@@ -1,6 +1,3 @@
-import { remoteAppControls } from "./aiden-remote-app-controls.js";
-import type { AidenRemoteProviderService } from "./aiden-remote-providers.js";
-import { AidenRemoteTtsService } from "./aiden-remote-tts.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import type Bonjour from "bonjour-service";
 import { createHash, X509Certificate } from "node:crypto";
@@ -10,6 +7,14 @@ import { createServer as createNetServer, type Server as NetServer, type Socket 
 import os from "node:os";
 import { peerLanInterfaceAddresses } from "./peer-routes.js";
 import { registerListeningPort } from "./loopback-ports.js";
+import { SHUTDOWN_BUDGET_MS } from "../shutdown-budgets.js";
+import {
+  drainAndCloseHttpServer,
+  exemptLongUploadsFromRequestTimeout,
+  guardHttpResponseWriteErrors,
+  keepIdleConnections,
+  type DrainAndCloseHttpServerOptions,
+} from "./http-server-guards.js";
 import type { Duplex } from "node:stream";
 import {
   AIDEN_REMOTE_BASE_PATH,
@@ -57,18 +62,6 @@ import {
   aidenTailscaleCanonicalLoopbackTargets,
   planAidenTailscaleConnect,
 } from "./aiden-remote-tailscale-route.js";
-import type { AidenRemoteWorkspaceBrowserService } from "./aiden-remote-workspace-browser.js";
-import type { AidenRemoteWorkspaceService } from "./aiden-remote-workspaces.js";
-import type { AidenRemoteChatService } from "./aiden-remote-chats.js";
-import type { AidenRemoteModelService } from "./aiden-remote-models.js";
-import type { AidenRemoteStreamService } from "./aiden-remote-streams.js";
-import type { AidenRemoteFileService } from "./aiden-remote-files.js";
-import type { AidenRemoteBotFileService } from "./aiden-remote-bot-files.js";
-import type { AidenRemoteGitService } from "./aiden-remote-git.js";
-import type { AidenRemoteMemorySettingsService } from "./aiden-remote-memory-settings.js";
-import type { AidenRemoteBotService } from "./aiden-remote-bots.js";
-import type { AidenRemoteSpeechService } from "./aiden-remote-speech.js";
-import type { UsageDateRange, UsageSummary } from "./types.js";
 import {
   AIDEN_REMOTE_PRODUCTION_LAN_PORT,
   aidenRemotePortCandidatesForRange,
@@ -76,6 +69,15 @@ import {
 
 const MAX_CONNECTIONS = 64;
 const REQUEST_TIMEOUT_MS = 30_000;
+/**
+ * Bounded drain window for in-flight HTTP responses during listener teardown.
+ * Kept strictly below `SHUTDOWN_BUDGET_MS.remoteAccess` (5 s) so Remote
+ * teardown finishes cleanly before the outer app shutdown budget expires.
+ */
+const DEFAULT_SERVER_DRAIN_GRACE_MS = Math.min(
+  3_500,
+  Math.max(250, SHUTDOWN_BUDGET_MS.remoteAccess - 1_500),
+);
 /** First keepalive probe after this much silence; the kernel then probes and drops a dead peer. */
 const SOCKET_KEEPALIVE_MS = 30_000;
 /** The certificate renews 7 days before expiry, so a daily check has days of slack. */
@@ -135,6 +137,31 @@ export function aidenRemoteBonjourServiceName(displayName: string, instanceId: s
   return `${label || "Aiden"}${suffix}`;
 }
 
+export type AidenRemoteWorkspaceApi = Omit<
+  AidenRemoteRouterDependencies,
+  | "instanceId"
+  | "displayName"
+  | "appVersion"
+  | "peerRoutes"
+  | "devices"
+  | "pairing"
+  | "pairingRequests"
+  | "botRoutineWebhook"
+  | "taskTriggerWebhook"
+  | "pushCoordination"
+  | "simulators"
+  | "platform"
+  | "hostKind"
+  | "hostOs"
+  | "connectionMode"
+  | "now"
+  | "acceptStrippedBasePath"
+  | "log"
+> &
+  Required<Pick<AidenRemoteRouterDependencies, "workspaces" | "workspaceBrowser">> & {
+    settle?: () => Promise<void>;
+  };
+
 export interface AidenRemoteServiceOptions {
   state: AidenRemoteStateRegistry;
   appVersion: string;
@@ -146,6 +173,11 @@ export interface AidenRemoteServiceOptions {
    * certificate is served without restarting Remote. Defaults to daily.
    */
   tlsRefreshIntervalMs?: number;
+  /**
+   * Maximum grace window to drain in-flight HTTP responses when stopping
+   * listeners. Clamped strictly below `SHUTDOWN_BUDGET_MS.remoteAccess`.
+   */
+  shutdownDrainGraceMs?: number;
   resolveTlsEndpointPin?: (hostname: string, port?: number) => Promise<string>;
   tailscale: Pick<AidenRemoteTailscaleController, "status" | "connect" | "disconnect"> &
     Partial<
@@ -168,7 +200,7 @@ export interface AidenRemoteServiceOptions {
   /** Called whenever the set of incoming connection requests may have changed. */
   notifyPairingRequestsChanged?: () => void;
   /** Simulator sharing relay (Simulator devices Phase 5); absent when the feature is off. */
-  simulators?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["simulators"];
+  simulators?: AidenRemoteRouterDependencies["simulators"];
   /** Host platform for the opt-in `/health?detail=host` descriptor. */
   hostPlatform?: import("./aiden-remote-protocol.js").AidenRemoteHostPlatform;
   /** Revision 71: `GET /server`'s `host.kind`; `server` for the headless `aiden serve`. */
@@ -177,215 +209,7 @@ export interface AidenRemoteServiceOptions {
   botRoutineWebhook?: AidenRemoteRouterDependencies["botRoutineWebhook"];
   /** Chat tasks' links (`POST /hooks/tasks/{token}`). */
   taskTriggerWebhook?: AidenRemoteRouterDependencies["taskTriggerWebhook"];
-  workspaceApi?: (instanceId: string) =>
-    | {
-        workspaces: Pick<
-          AidenRemoteWorkspaceService,
-          "list" | "get" | "create" | "update" | "remove"
-        >;
-        workspaceBrowser: Pick<
-          AidenRemoteWorkspaceBrowserService,
-          "listRoots" | "listChildren" | "createSelection"
-        >;
-        chats?: Pick<
-          AidenRemoteChatService,
-          | "list"
-          | "listSummaries"
-          | "classify"
-          | "authorizeRetainedBotChat"
-          | "runMutation"
-          | "get"
-          | "create"
-          | "rename"
-          | "move"
-          | "remove"
-          | "startTurn"
-        > &
-          Partial<Pick<AidenRemoteChatService, "messagesWindow">>;
-        hostFeed?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["hostFeed"];
-        inboxHints?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["inboxHints"];
-        push?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["push"];
-        hostRuns?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["hostRuns"];
-        chatProgress?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["chatProgress"];
-        models?: Pick<AidenRemoteModelService, "list">;
-        streams?: Pick<
-          AidenRemoteStreamService,
-          | "streamChatId"
-          | "status"
-          | "pendingApproval"
-          | "approvalRequiredCapability"
-          | "cancel"
-          | "respondApproval"
-          | "openEvents"
-        >;
-        files?: Pick<AidenRemoteFileService, "list" | "read" | "write">;
-        botFiles?: Pick<AidenRemoteBotFileService, "list" | "read" | "write">;
-        git?: Pick<
-          AidenRemoteGitService,
-          | "review"
-          | "diff"
-          | "branches"
-          | "checkout"
-          | "createBranch"
-          | "commit"
-          | "pushCapability"
-          | "push"
-          | "compare"
-          | "comparisonDiff"
-          | "worktrees"
-          | "createWorktree"
-          | "deleteManagedWorktree"
-        >;
-        schedules?: AidenRemoteRouterDependencies["schedules"];
-        appControls?: typeof remoteAppControls;
-        providers?: Pick<AidenRemoteProviderService, "create">;
-        memorySettings?: Pick<AidenRemoteMemorySettingsService, "get" | "update">;
-        spending?: AidenRemoteRouterDependencies["spending"];
-        backgroundJobs?: AidenRemoteRouterDependencies["backgroundJobs"];
-        usage?: { summary(range: UsageDateRange): Promise<UsageSummary> };
-        readAloud?: AidenRemoteTtsService;
-        liveVoice?: AidenRemoteRouterDependencies["liveVoice"];
-        speech?: Pick<
-          AidenRemoteSpeechService,
-          "status" | "select" | "startDownload" | "cancelDownload" | "deleteModel" | "transcribe"
-        >;
-        botSessions?: AidenRemoteRouterDependencies["botSessions"];
-        botWatches?: AidenRemoteRouterDependencies["botWatches"];
-        botRecency?: AidenRemoteRouterDependencies["botRecency"];
-        workspaceArtifacts?: AidenRemoteRouterDependencies["workspaceArtifacts"];
-        botOpenWork?: AidenRemoteRouterDependencies["botOpenWork"];
-        botRoutineModels?: AidenRemoteRouterDependencies["botRoutineModels"];
-        botPeers?: AidenRemoteRouterDependencies["botPeers"];
-        approvalSettings?: AidenRemoteRouterDependencies["approvalSettings"];
-        bots?: Pick<
-          AidenRemoteBotService,
-          | "list"
-          | "get"
-          | "create"
-          | "updateIdentity"
-          | "capabilityCatalog"
-          | "updateAccess"
-          | "createChat"
-        > &
-          Partial<
-            Pick<
-              AidenRemoteBotService,
-              | "listConversations"
-              | "putAvatar"
-              | "deleteAvatar"
-              | "avatarContent"
-              | "delete"
-              | "supportsChatActivity"
-              | "supportsBotMessaging"
-              | "updateMessaging"
-            >
-          >;
-        settle?: () => Promise<void>;
-      }
-    | Promise<{
-        workspaces: Pick<
-          AidenRemoteWorkspaceService,
-          "list" | "get" | "create" | "update" | "remove"
-        >;
-        workspaceBrowser: Pick<
-          AidenRemoteWorkspaceBrowserService,
-          "listRoots" | "listChildren" | "createSelection"
-        >;
-        chats?: Pick<
-          AidenRemoteChatService,
-          | "list"
-          | "listSummaries"
-          | "classify"
-          | "authorizeRetainedBotChat"
-          | "runMutation"
-          | "get"
-          | "create"
-          | "rename"
-          | "move"
-          | "remove"
-          | "startTurn"
-        > &
-          Partial<Pick<AidenRemoteChatService, "messagesWindow">>;
-        hostFeed?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["hostFeed"];
-        inboxHints?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["inboxHints"];
-        push?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["push"];
-        hostRuns?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["hostRuns"];
-        chatProgress?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["chatProgress"];
-        models?: Pick<AidenRemoteModelService, "list">;
-        streams?: Pick<
-          AidenRemoteStreamService,
-          | "streamChatId"
-          | "status"
-          | "pendingApproval"
-          | "approvalRequiredCapability"
-          | "cancel"
-          | "respondApproval"
-          | "openEvents"
-        >;
-        files?: Pick<AidenRemoteFileService, "list" | "read" | "write">;
-        botFiles?: Pick<AidenRemoteBotFileService, "list" | "read" | "write">;
-        git?: Pick<
-          AidenRemoteGitService,
-          | "review"
-          | "diff"
-          | "branches"
-          | "checkout"
-          | "createBranch"
-          | "commit"
-          | "pushCapability"
-          | "push"
-          | "compare"
-          | "comparisonDiff"
-          | "worktrees"
-          | "createWorktree"
-          | "deleteManagedWorktree"
-        >;
-        schedules?: AidenRemoteRouterDependencies["schedules"];
-        appControls?: typeof remoteAppControls;
-        providers?: Pick<AidenRemoteProviderService, "create">;
-        memorySettings?: Pick<AidenRemoteMemorySettingsService, "get" | "update">;
-        spending?: AidenRemoteRouterDependencies["spending"];
-        backgroundJobs?: AidenRemoteRouterDependencies["backgroundJobs"];
-        usage?: { summary(range: UsageDateRange): Promise<UsageSummary> };
-        readAloud?: AidenRemoteTtsService;
-        liveVoice?: AidenRemoteRouterDependencies["liveVoice"];
-        speech?: Pick<
-          AidenRemoteSpeechService,
-          "status" | "select" | "startDownload" | "cancelDownload" | "deleteModel" | "transcribe"
-        >;
-        botSessions?: AidenRemoteRouterDependencies["botSessions"];
-        botWatches?: AidenRemoteRouterDependencies["botWatches"];
-        botRecency?: AidenRemoteRouterDependencies["botRecency"];
-        workspaceArtifacts?: AidenRemoteRouterDependencies["workspaceArtifacts"];
-        botOpenWork?: AidenRemoteRouterDependencies["botOpenWork"];
-        botRoutineModels?: AidenRemoteRouterDependencies["botRoutineModels"];
-        botPeers?: AidenRemoteRouterDependencies["botPeers"];
-        approvalSettings?: AidenRemoteRouterDependencies["approvalSettings"];
-        bots?: Pick<
-          AidenRemoteBotService,
-          | "list"
-          | "get"
-          | "create"
-          | "updateIdentity"
-          | "capabilityCatalog"
-          | "updateAccess"
-          | "createChat"
-        > &
-          Partial<
-            Pick<
-              AidenRemoteBotService,
-              | "listConversations"
-              | "putAvatar"
-              | "deleteAvatar"
-              | "avatarContent"
-              | "delete"
-              | "supportsChatActivity"
-              | "supportsBotMessaging"
-              | "updateMessaging"
-            >
-          >;
-        settle?: () => Promise<void>;
-      }>;
+  workspaceApi?: (instanceId: string) => AidenRemoteWorkspaceApi | Promise<AidenRemoteWorkspaceApi>;
   now?: () => number;
   portCandidates?: (preferredPort: number) => readonly number[];
   afterListenerBound?: (input: { transport: "lan" | "tailscale"; port: number }) => Promise<void>;
@@ -434,7 +258,9 @@ function configureServer(server: HttpServer | HttpsServer): void {
   server.maxConnections = MAX_CONNECTIONS;
   server.headersTimeout = REQUEST_TIMEOUT_MS;
   server.requestTimeout = REQUEST_TIMEOUT_MS;
-  server.keepAliveTimeout = 5_000;
+  guardHttpResponseWriteErrors(server);
+  keepIdleConnections(server);
+  exemptLongUploadsFromRequestTimeout(server);
   // Event streams and sockets stay open for hours. A phone that sleeps or
   // changes networks never sends a FIN; TCP keepalive lets the kernel notice
   // a silent peer and release its connection slot.
@@ -464,19 +290,19 @@ async function listen(server: NetServer, port: number, host: string): Promise<vo
   });
 }
 
-async function closeServer(server: NetServer | null): Promise<void> {
+async function closeServer(
+  server: NetServer | null,
+  options?: DrainAndCloseHttpServerOptions,
+): Promise<void> {
   if (!server) return;
   listeningPortRemovals.get(server)?.();
   listeningPortRemovals.delete(server);
+  if ("closeIdleConnections" in server) {
+    await drainAndCloseHttpServer(server as HttpServer | HttpsServer, options);
+    return;
+  }
   await new Promise<void>((resolve) => {
     server.close(() => resolve());
-    // Stop admitting sockets before forcing existing HTTP(S) connections
-    // closed. Reversing this order leaves a race where a new connection can
-    // arrive after closeAllConnections() and keep server.close() pending.
-    if ("closeIdleConnections" in server) {
-      (server as HttpServer).closeIdleConnections?.();
-      (server as HttpServer).closeAllConnections?.();
-    }
   });
 }
 
@@ -1041,7 +867,10 @@ export class AidenRemoteService {
         } catch (error) {
           this.destroyConnections(this.lanConnections);
           this.destroyConnections(this.tailscaleConnections);
-          await Promise.all([closeServer(lanServer), closeServer(tailscaleServer)]);
+          await Promise.all([
+            closeServer(lanServer, { graceMs: 0 }),
+            closeServer(tailscaleServer, { graceMs: 0 }),
+          ]);
           if (isAddressInUse(error) && maySelectAlternatePort) continue;
           if (isAddressInUse(error)) throw new AidenRemotePortInUseError(state.lanPort);
           throw error;
@@ -1056,7 +885,10 @@ export class AidenRemoteService {
         } catch (error) {
           this.destroyConnections(this.lanConnections);
           this.destroyConnections(this.tailscaleConnections);
-          await Promise.all([closeServer(selectedLanServer), closeServer(selectedTailscaleServer)]);
+          await Promise.all([
+            closeServer(selectedLanServer, { graceMs: 0 }),
+            closeServer(selectedTailscaleServer, { graceMs: 0 }),
+          ]);
           throw error;
         }
       }
@@ -1204,15 +1036,23 @@ export class AidenRemoteService {
     const tailscale = this.tailscaleServer;
     this.lanServer = null;
     this.tailscaleServer = null;
-    this.destroyConnections(this.lanConnections);
-    this.destroyConnections(this.tailscaleConnections);
     this.activeState = null;
     const settleRemoteApi = this.settleRemoteApi;
     this.settleRemoteApi = undefined;
+    const drainGraceMs = Math.min(
+      SHUTDOWN_BUDGET_MS.remoteAccess - 1,
+      Math.max(0, this.options.shutdownDrainGraceMs ?? DEFAULT_SERVER_DRAIN_GRACE_MS),
+    );
     await Promise.all([
-      closeServer(lan),
-      closeServer(tailscale),
       settleRemoteApi?.() ?? Promise.resolve(),
+      closeServer(lan, {
+        graceMs: drainGraceMs,
+        onForceClose: () => this.destroyConnections(this.lanConnections),
+      }),
+      closeServer(tailscale, {
+        graceMs: drainGraceMs,
+        onForceClose: () => this.destroyConnections(this.tailscaleConnections),
+      }),
       // Undelivered approvals are revoked: nobody can collect them any more.
       pairingRequests?.close() ?? Promise.resolve(),
     ]);

@@ -8,10 +8,11 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { emitBotTestNotification, installBotTestIpc } from "../../main/bots/test-dom";
 import { createBotTestQueryClient } from "../../main/bots/test-providers";
 import type { McpPresetState, McpServer, Provider } from "../../lib/types";
-import { Toaster } from "../ui";
+import { Toaster, TooltipProvider } from "../ui";
 import { useMcpPresets, useMcpServers } from "../../lib/queries-settings";
 import { McpSettings } from "./mcp-settings";
-import { SettingsOpenContext } from "./settings-page";
+import { SettingsOpenContext, SettingsPage, SettingsPageTabs } from "./settings-page";
+import { pageFor } from "../../lib/settings-section";
 import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../../lib/app-capabilities";
 import { PresetSetupDialog } from "./mcp-preset-setup";
 import { McpOAuthMetadataField, mcpOAuthMetadataFieldError } from "./mcp-oauth-metadata-field";
@@ -105,10 +106,14 @@ async function openConnector(name: string) {
   return screen.findByRole("heading", { level: 1, name });
 }
 
-/** Opens a saved connector's page and its Advanced section (model access, Edit or Manage, Remove). */
+/** Opens a saved connector's page and its Advanced SettingsDisclosure (model access, Edit or Manage). */
 async function openAdvanced(name: string) {
   await openConnector(name);
-  fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  const summary = screen.getByText("Advanced").closest("summary");
+  assert.ok(summary, "Advanced should render as a SettingsDisclosure summary");
+  const details = summary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(details);
+  if (!details.open) fireEvent.click(summary);
 }
 
 test("the directory starts with a few connectors, shows all on request, and searching narrows it", async () => {
@@ -208,6 +213,34 @@ test("a connector's page names the server its controls act on", async () => {
   assert.ok(screen.getByRole("button", { name: "Edit Files" }));
   assert.ok(screen.getByRole("button", { name: "Remove Files" }));
   assert.ok(screen.getByRole("switch", { name: "Enable Files" }));
+});
+
+test("connector detail folds Advanced in SettingsDisclosure with live summary, opens when hidden, and keeps Remove outside", async () => {
+  mount();
+  await openConnector("Files");
+  const summary = screen.getByText("Advanced").closest("summary");
+  assert.ok(summary);
+  const details = summary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(details);
+  assert.equal(details.open, false);
+  assert.match(summary.textContent ?? "", /On demand · Command, arguments and environment/u);
+  const removeButton = screen.getByRole("button", { name: "Remove Files" });
+  assert.equal(details.contains(removeButton), false, "Remove must stay outside the Advanced fold");
+  cleanup();
+
+  mount({
+    "mcp:list": () => [{ ...localServer, exposure: "hidden" }],
+  });
+  await openConnector("Files");
+  const hiddenSummary = screen.getByText("Advanced").closest("summary");
+  assert.ok(hiddenSummary);
+  const hiddenDetails = hiddenSummary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(hiddenDetails);
+  assert.equal(hiddenDetails.open, true, "Advanced opens automatically when Off for the model");
+  assert.match(
+    hiddenSummary.textContent ?? "",
+    /Off for the model · Command, arguments and environment/u,
+  );
 });
 
 test("a failed toggle reports the error and blocks a second toggle while pending", async () => {
@@ -1377,8 +1410,9 @@ test("before any discovery the Tools list can load tools with a connection test 
 test("a tile opens its connector's page, and going back returns focus to that tile", async () => {
   mount();
   await openConnector("Files");
+  const heading = screen.getByRole("heading", { level: 1, name: "Files" });
   const back = screen.getByRole("button", { name: "Back to Connectors" });
-  assert.equal(document.activeElement, back, "the page starts at its way back");
+  assert.equal(document.activeElement, heading, "the subpage focuses its h1 heading on open");
   assert.equal(
     screen.queryByRole("searchbox", { name: "Search connectors" }),
     null,
@@ -1879,7 +1913,9 @@ test("a pending connector keeps values masked and requires the explicit launch r
     assert.match((await findTile("Files")).textContent ?? "", /Needs approval/u),
   );
   await openConnector("Files");
-  fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  const advancedSummary = screen.getByText("Advanced").closest("summary");
+  assert.ok(advancedSummary);
+  fireEvent.click(advancedSummary);
   const group = await screen.findByRole("group", { name: "Files needs approval" });
   assert.match(group.textContent ?? "", /Added outside Aiden — Approve to run/u);
   assert.match(
@@ -2310,4 +2346,66 @@ test("preset setup dialogs never trap initial focus inside collapsed Connection 
     }
     cleanup();
   }
+});
+
+test("opening a connector detail inside SettingsPage renders one h1, hides tabs, focuses heading, and resets on sidebar re-select", async () => {
+  installBotTestIpc({
+    "mcp:list": () => [localServer],
+    "mcp:presets": () => catalogPresetStates(),
+    "mcp:liveStatus": () => [],
+    "mcp:dependents": () => ({ schedules: [], bots: [] }),
+    "mcp:launchApprovals": () => [],
+    "mcp:toolList": () => [],
+    "providers:list": () => [],
+  });
+  let triggerReopen = () => {};
+  function Shell() {
+    const [request, setRequest] = React.useState(0);
+    triggerReopen = () => setRequest((n) => n + 1);
+    return (
+      <QueryClientProvider client={createBotTestQueryClient()}>
+        <TooltipProvider delayDuration={0}>
+          <AppCapabilitiesProvider capabilities={DISABLED_APP_CAPABILITIES}>
+            <SettingsOpenContext.Provider value={request}>
+              <SettingsPage
+                title={pageFor("mcp").title}
+                description="Connect tools and services."
+                section="mcp"
+              >
+                <SettingsPageTabs page={pageFor("mcp")} section="mcp" onSelect={() => {}}>
+                  <McpSettings />
+                </SettingsPageTabs>
+              </SettingsPage>
+            </SettingsOpenContext.Provider>
+          </AppCapabilitiesProvider>
+        </TooltipProvider>
+      </QueryClientProvider>
+    );
+  }
+
+  render(<Shell />);
+  assert.equal(screen.getAllByRole("heading", { level: 1 }).length, 1);
+  assert.ok(screen.getByRole("tablist", { name: "Skills & Connectors" }));
+
+  const tile = await findTile("Files");
+  fireEvent.click(tile);
+
+  const detailHeading = await screen.findByRole("heading", { level: 1, name: "Files" });
+  assert.equal(screen.getAllByRole("heading", { level: 1 }).length, 1);
+  assert.equal(screen.queryByRole("tablist"), null);
+  assert.equal(document.activeElement, detailHeading);
+
+  fireEvent.click(screen.getByRole("button", { name: "Back to Connectors" }));
+  assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Skills & Connectors");
+  assert.ok(screen.getByRole("tablist", { name: "Skills & Connectors" }));
+  const restoredTile = await findTile("Files");
+  await waitFor(() => assert.equal(document.activeElement, restoredTile));
+
+  fireEvent.click(restoredTile);
+  await screen.findByRole("heading", { level: 1, name: "Files" });
+  assert.equal(screen.queryByRole("tablist"), null);
+
+  act(() => triggerReopen());
+  assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Skills & Connectors");
+  assert.ok(screen.getByRole("tablist", { name: "Skills & Connectors" }));
 });

@@ -10,12 +10,15 @@ import { parse } from "yaml";
 import { spawnSync } from "node:child_process";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { AREA_NAMES } from "./ci-changes.mjs";
+import { AREA_NAMES, readRoutingManifest } from "./ci-changes.mjs";
 import { discoverSpecs } from "./ci-e2e-shards.mjs";
 import {
   isDarwinDivergentE2ESpec,
   isDarwinDivergentUnitTest,
+  isSupplementalUnitTest,
+  listSourceFiles,
   readE2ESpecMap,
+  selectRelatedUnitFiles,
   unitTestHasDarwinPlatformBranch,
   unitTestHasLinuxPlatformBranch,
 } from "./ci-related-tests.mjs";
@@ -125,6 +128,7 @@ test("CI assigns platform work conservatively and exposes one complete required 
   const gate = jobs.required.steps.find((step) => step.run === "node scripts/ci-required.mjs");
   assert.equal(gate.env.CI_NEEDS_JSON, "${{ toJSON(needs) }}");
   assert.equal(gate.env.CI_CHANGES_JSON, "${{ toJSON(needs.changes.outputs) }}");
+  assert.equal(gate.env.CI_EVENT_NAME, "${{ github.event_name }}");
   for (const [name, rule] of Object.entries(REQUIRED_JOB_RULES)) {
     assert.ok(jobs[name], name);
     if (rule.areas) {
@@ -133,6 +137,11 @@ test("CI assigns platform work conservatively and exposes one complete required 
       assert.ok([jobs[name].needs].flat().includes("changes"), name);
       const condition = rule.areas
         .map((area) => `needs.changes.outputs.${area} == 'true'`)
+        .join(" || ");
+      assert.equal(jobs[name].if, `\${{ ${condition} }}`, name);
+    } else if (rule.events) {
+      const condition = rule.events
+        .map((eventName) => `github.event_name == '${eventName}'`)
         .join(" || ");
       assert.equal(jobs[name].if, `\${{ ${condition} }}`, name);
     } else {
@@ -1841,6 +1850,7 @@ test("every release build and publisher requires main even on manual dispatch", 
     "${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}";
   assert.equal(jobs.prepare.if, mainEnabled);
   for (const name of [
+    "dependency-audit",
     "macos-build",
     "unit",
     "apple",
@@ -4724,6 +4734,589 @@ test("workflow failure receipts require explicit details argument and gate relea
   }
 });
 
+const REMOTE_SERVER_FILE_RE =
+  /^main\/(?:services|handlers)\/(?:[^/]+\/)*aiden-remote[^/]*(?:\/.*)?$/u;
+const CLI_REMOTE_FILE_RE = /^packages\/cli\/src\/remote[^/]*\.ts$/u;
+
+async function walkNonTestFiles(rootDir, relativeDir, extensionRe) {
+  const results = [];
+  const startDir = path.join(rootDir, relativeDir);
+  if (!existsSync(startDir)) return results;
+  async function visit(dir) {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === "node_modules" || entry.name === "fixtures" || entry.name === "dist") {
+          continue;
+        }
+        await visit(fullPath);
+      } else if (extensionRe.test(entry.name) && !/\.test\./u.test(entry.name)) {
+        results.push(path.relative(rootDir, fullPath).split(path.sep).join("/"));
+      }
+    }
+  }
+  await visit(startDir);
+  return results.sort();
+}
+
+async function walkTestFiles(rootDir, relativeDirs) {
+  const results = [];
+  async function visit(dir) {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === "node_modules" || entry.name === "fixtures" || entry.name === "dist") {
+          continue;
+        }
+        await visit(fullPath);
+      } else if (/\.test\.(?:cjs|mjs|js|ts|tsx)$/u.test(entry.name)) {
+        results.push(path.relative(rootDir, fullPath).split(path.sep).join("/"));
+      }
+    }
+  }
+  for (const relativeDir of relativeDirs) {
+    const startDir = path.join(rootDir, relativeDir);
+    if (existsSync(startDir)) {
+      await visit(startDir);
+    }
+  }
+  return results.sort();
+}
+
+async function collectRoutingPolicyGroundTruth(rootDir) {
+  const rootConfigPath = path.join(rootDir, "tsconfig.json");
+  const rootParsed = ts.parseJsonConfigFileContent(
+    ts.readConfigFile(rootConfigPath, ts.sys.readFile).config,
+    ts.sys,
+    rootDir,
+  );
+  const cliConfigPath = path.join(rootDir, "packages/cli/tsconfig.json");
+  const cliParsed = ts.parseJsonConfigFileContent(
+    ts.readConfigFile(cliConfigPath, ts.sys.readFile).config,
+    ts.sys,
+    path.join(rootDir, "packages/cli"),
+  );
+  const compilerHost = ts.createCompilerHost(rootParsed.options);
+
+  const importCache = new Map();
+  async function resolveLocalImports(fileRel) {
+    if (importCache.has(fileRel)) return importCache.get(fileRel);
+    const absPath = path.join(rootDir, fileRel);
+    if (!existsSync(absPath)) {
+      importCache.set(fileRel, []);
+      return [];
+    }
+    const sourceText = await readFile(absPath, "utf8");
+    const sourceFile = ts.createSourceFile(absPath, sourceText, ts.ScriptTarget.Latest, false);
+    const options = fileRel.startsWith("packages/cli/") ? cliParsed.options : rootParsed.options;
+    const resolved = new Set();
+    function visit(node) {
+      let specifier = null;
+      if (
+        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+        node.moduleSpecifier &&
+        ts.isStringLiteral(node.moduleSpecifier)
+      ) {
+        specifier = node.moduleSpecifier.text;
+      } else if (
+        ts.isCallExpression(node) &&
+        node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+        node.arguments.length === 1 &&
+        ts.isStringLiteral(node.arguments[0])
+      ) {
+        specifier = node.arguments[0].text;
+      } else if (
+        ts.isImportTypeNode(node) &&
+        ts.isLiteralTypeNode(node.argument) &&
+        ts.isStringLiteral(node.argument.literal)
+      ) {
+        specifier = node.argument.literal.text;
+      }
+      if (specifier && (specifier.startsWith(".") || specifier.startsWith("@/"))) {
+        const lookup = ts.resolveModuleName(specifier, absPath, options, compilerHost);
+        if (lookup.resolvedModule && !lookup.resolvedModule.isExternalLibraryImport) {
+          const rel = path
+            .relative(rootDir, lookup.resolvedModule.resolvedFileName)
+            .split(path.sep)
+            .join("/");
+          if (!rel.startsWith("..") && !rel.includes("node_modules")) {
+            resolved.add(rel);
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(sourceFile);
+    const list = [...resolved].sort();
+    importCache.set(fileRel, list);
+    return list;
+  }
+
+  const [mainFiles, cliFiles, iosFiles, androidFiles, docsFiles, testFiles] = await Promise.all([
+    walkNonTestFiles(rootDir, "main", /\.(?:ts|tsx|mts|cts)$/u),
+    walkNonTestFiles(rootDir, "packages/cli/src", /\.(?:ts|tsx|mts|cts)$/u),
+    walkNonTestFiles(rootDir, "ios", /\.swift$/u),
+    walkNonTestFiles(rootDir, "android", /\.kts?$/u),
+    walkNonTestFiles(rootDir, "docs", /\.(?:md|markdown)$/u),
+    walkTestFiles(rootDir, ["main", "renderer", "scripts"]),
+  ]);
+
+  const remoteEntrypoints = [
+    ...mainFiles.filter((file) => REMOTE_SERVER_FILE_RE.test(file)),
+    ...cliFiles.filter((file) => CLI_REMOTE_FILE_RE.test(file)),
+  ].sort();
+
+  const nativeCitedShared = new Set();
+  for (const nativeFile of [...iosFiles, ...androidFiles]) {
+    const text = await readFile(path.join(rootDir, nativeFile), "utf8");
+    for (const match of text.matchAll(/renderer\/shared\/[A-Za-z0-9._/-]+\.tsx?/gu)) {
+      if (existsSync(path.join(rootDir, match[0]))) {
+        nativeCitedShared.add(match[0]);
+      }
+    }
+  }
+
+  const cliProgram = ts.createProgram(cliParsed.fileNames, cliParsed.options);
+  const cliNonSharedRendererFiles = new Set();
+  for (const sourceFile of cliProgram.getSourceFiles()) {
+    if (sourceFile.isDeclarationFile) continue;
+    const rel = path.relative(rootDir, sourceFile.fileName).split(path.sep).join("/");
+    if (rel.startsWith("renderer/") && !rel.startsWith("renderer/shared/")) {
+      cliNonSharedRendererFiles.add(rel);
+    }
+  }
+
+  const rootPkg = JSON.parse(await readFile(path.join(rootDir, "package.json"), "utf8"));
+  const policyTestFiles = new Set(
+    [
+      ...String(rootPkg.scripts?.["test:ci-policy"] ?? "").matchAll(
+        /scripts\/[^\s]+\.test\.[cm]?js/gu,
+      ),
+    ].map((match) => match[0]),
+  );
+  const existingDocs = new Set(docsFiles);
+  const unitTestedDocs = new Set();
+  for (const testFile of testFiles) {
+    if (policyTestFiles.has(testFile)) continue;
+    const text = await readFile(path.join(rootDir, testFile), "utf8");
+    if (!/readFile(?:Sync)?/u.test(text)) continue;
+    for (const match of text.matchAll(/(?:\.\.\/)*docs\/[A-Za-z0-9._/-]+\.(?:md|markdown)/gu)) {
+      const normalized = match[0].replace(/^(?:\.\.\/)+/u, "");
+      if (existingDocs.has(normalized)) unitTestedDocs.add(normalized);
+    }
+    for (const match of text.matchAll(
+      /["']docs["']\s*,\s*["']([A-Za-z0-9._/-]+\.(?:md|markdown))["']/gu,
+    )) {
+      const normalized = `docs/${match[1]}`;
+      if (existingDocs.has(normalized)) unitTestedDocs.add(normalized);
+    }
+  }
+
+  return {
+    cliNonSharedRendererFiles: [...cliNonSharedRendererFiles].sort(),
+    nativeCitedShared: [...nativeCitedShared].sort(),
+    remoteEntrypoints,
+    resolveLocalImports,
+    unitTestedDocs: [...unitTestedDocs].sort(),
+  };
+}
+
+async function assertCiRoutingManifestPolicy(manifest, groundTruth, rootDir = repoRoot) {
+  assert.equal(manifest.version, 1, "scripts/ci-routing-manifest.json must declare version: 1");
+  const listFields = [
+    "mobileSharedContracts",
+    "remoteServerModules",
+    "remoteStopNodes",
+    "cliRendererModules",
+    "desktopConsumedDocuments",
+  ];
+  for (const field of listFields) {
+    const entries = manifest[field];
+    assert.ok(Array.isArray(entries), `${field} must be an array`);
+    assert.deepEqual(entries, [...new Set(entries)].sort(), `${field} must be sorted and unique`);
+    const missingOnDisk = entries.filter((entry) => !existsSync(path.join(rootDir, entry)));
+    assert.deepEqual(
+      missingOnDisk,
+      [],
+      `${field} lists paths that do not exist on disk:\n${missingOnDisk.join("\n")}`,
+    );
+  }
+
+  const mobileShared = new Set(manifest.mobileSharedContracts);
+  const remoteServerModules = new Set(manifest.remoteServerModules);
+  const remoteStopNodes = new Set(manifest.remoteStopNodes);
+  const cliRendererModules = new Set(manifest.cliRendererModules);
+  const desktopConsumedDocs = new Set(manifest.desktopConsumedDocuments);
+
+  const overlap = manifest.remoteServerModules.filter((entry) => remoteStopNodes.has(entry));
+  assert.deepEqual(
+    overlap,
+    [],
+    `remoteServerModules and remoteStopNodes must be disjoint:\n${overlap.join("\n")}`,
+  );
+  const remoteEntrypointsInStopNodes = manifest.remoteStopNodes.filter(
+    (entry) => REMOTE_SERVER_FILE_RE.test(entry) || CLI_REMOTE_FILE_RE.test(entry),
+  );
+  assert.deepEqual(
+    remoteEntrypointsInStopNodes,
+    [],
+    `Remote entrypoints must not be listed in remoteStopNodes:\n${remoteEntrypointsInStopNodes.join("\n")}`,
+  );
+  for (const hub of ["main/loaded-subsystems.ts", "main/services/chat-store.ts"]) {
+    assert.ok(
+      remoteStopNodes.has(hub),
+      `Desktop wiring hub ${hub} must stay in remoteStopNodes so desktop edits skip mobile runners`,
+    );
+  }
+
+  // Walk imports from all Remote entrypoints, remoteServerModules, and mobileSharedContracts,
+  // stopping at remoteStopNodes. Every imported file must be explicitly classified.
+  const visited = new Set([
+    ...groundTruth.remoteEntrypoints,
+    ...manifest.remoteServerModules,
+    ...manifest.mobileSharedContracts,
+  ]);
+  const queue = [...visited];
+  const uncategorizedShared = new Set();
+  const uncategorizedRemoteDeps = new Set();
+
+  while (queue.length > 0) {
+    const current = queue.shift();
+    for (const imported of await groundTruth.resolveLocalImports(current)) {
+      if (imported.startsWith("renderer/shared/")) {
+        if (!mobileShared.has(imported)) {
+          uncategorizedShared.add(`${imported} (imported by ${current})`);
+        } else if (!visited.has(imported)) {
+          visited.add(imported);
+          queue.push(imported);
+        }
+      } else if (
+        REMOTE_SERVER_FILE_RE.test(imported) ||
+        CLI_REMOTE_FILE_RE.test(imported) ||
+        remoteServerModules.has(imported)
+      ) {
+        if (!visited.has(imported)) {
+          visited.add(imported);
+          queue.push(imported);
+        }
+      } else if (!remoteStopNodes.has(imported)) {
+        uncategorizedRemoteDeps.add(`${imported} (imported by ${current})`);
+      }
+    }
+  }
+
+  assert.deepEqual(
+    [...uncategorizedShared].sort(),
+    [],
+    `Remote shared contracts missing from scripts/ci-routing-manifest.json mobileSharedContracts:\n${[...uncategorizedShared].sort().join("\n")}`,
+  );
+  assert.deepEqual(
+    [...uncategorizedRemoteDeps].sort(),
+    [],
+    `Remote dependencies missing from scripts/ci-routing-manifest.json remoteServerModules or remoteStopNodes:\n${[...uncategorizedRemoteDeps].sort().join("\n")}`,
+  );
+
+  const missingNativeCitations = groundTruth.nativeCitedShared.filter(
+    (entry) => !mobileShared.has(entry),
+  );
+  assert.deepEqual(
+    missingNativeCitations,
+    [],
+    `Native iOS/Android cited renderer/shared contracts missing from mobileSharedContracts:\n${missingNativeCitations.join("\n")}`,
+  );
+
+  const missingCliRenderer = groundTruth.cliNonSharedRendererFiles.filter(
+    (entry) => !cliRendererModules.has(entry),
+  );
+  assert.deepEqual(
+    missingCliRenderer,
+    [],
+    `CLI-compiled non-shared renderer files missing from cliRendererModules:\n${missingCliRenderer.join("\n")}`,
+  );
+
+  const missingTestedDocs = groundTruth.unitTestedDocs.filter(
+    (entry) => !desktopConsumedDocs.has(entry),
+  );
+  assert.deepEqual(
+    missingTestedDocs,
+    [],
+    `Unit-tested docs/*.md files missing from desktopConsumedDocuments:\n${missingTestedDocs.join("\n")}`,
+  );
+}
+
+test("scripts/ci-routing-manifest.json stays complete against Remote imports, native citations, CLI renderer files, and unit-tested docs", async () => {
+  const manifest = readRoutingManifest();
+  const groundTruth = await collectRoutingPolicyGroundTruth(repoRoot);
+  await assertCiRoutingManifestPolicy(manifest, groundTruth);
+
+  // Verify the policy fails closed and names the missing file for each drift class.
+  const mutations = [
+    [
+      "missing Remote shared contract",
+      {
+        ...manifest,
+        mobileSharedContracts: manifest.mobileSharedContracts.filter(
+          (entry) => entry !== "renderer/shared/chat-started-by.ts",
+        ),
+      },
+      /renderer\/shared\/chat-started-by\.ts/u,
+    ],
+    [
+      "missing native-cited shared contract",
+      {
+        ...manifest,
+        mobileSharedContracts: manifest.mobileSharedContracts.filter(
+          (entry) => entry !== "renderer/shared/generation-thinking.ts",
+        ),
+      },
+      /renderer\/shared\/generation-thinking\.ts/u,
+    ],
+    [
+      "missing Remote main/ server module or stop-node",
+      {
+        ...manifest,
+        remoteServerModules: manifest.remoteServerModules.filter(
+          (entry) => entry !== "main/shared/guards.ts",
+        ),
+      },
+      /main\/shared\/guards\.ts/u,
+    ],
+    [
+      "missing CLI renderer module",
+      {
+        ...manifest,
+        cliRendererModules: manifest.cliRendererModules.filter(
+          (entry) => entry !== "renderer/lib/settings-section.ts",
+        ),
+      },
+      /renderer\/lib\/settings-section\.ts/u,
+    ],
+    [
+      "missing unit-tested doc",
+      {
+        ...manifest,
+        desktopConsumedDocuments: manifest.desktopConsumedDocuments.filter(
+          (entry) => entry !== "docs/analytics.md",
+        ),
+      },
+      /docs\/analytics\.md/u,
+    ],
+  ];
+
+  for (const [label, mutated, pattern] of mutations) {
+    await assert.rejects(() => assertCiRoutingManifestPolicy(mutated, groundTruth), pattern, label);
+  }
+});
+
+test("dependency review, scheduled OSV-Scanner, release preflight audits, and osv-scanner.toml stay blocking and policy-compliant", async () => {
+  const dependencyAuditWorkflowUrl = new URL(
+    "../.github/workflows/dependency-audit.yml",
+    import.meta.url,
+  );
+  const osvConfigUrl = new URL("../osv-scanner.toml", import.meta.url);
+  const [
+    ciRaw,
+    depAuditRaw,
+    releaseRaw,
+    serverBundleRaw,
+    osvConfigRaw,
+    packageJsonRaw,
+    agentsDoc,
+    ciDoc,
+  ] = await Promise.all([
+    readFile(workflowUrl, "utf8"),
+    readFile(dependencyAuditWorkflowUrl, "utf8"),
+    readFile(releaseWorkflowUrl, "utf8"),
+    readFile(serverBundleWorkflowUrl, "utf8"),
+    readFile(osvConfigUrl, "utf8"),
+    readFile(packageJsonUrl, "utf8"),
+    readFile(new URL("../AGENTS.md", import.meta.url), "utf8"),
+    readFile(new URL("../docs/ci.md", import.meta.url), "utf8"),
+  ]);
+
+  const ciDocYaml = parse(ciRaw);
+  const depAuditYaml = parse(depAuditRaw);
+  const releaseYaml = parse(releaseRaw);
+  const serverBundleYaml = parse(serverBundleRaw);
+
+  // 1. PR dependency-review job in ci.yml
+  const depReview = ciDocYaml.jobs["dependency-review"];
+  assert.ok(depReview, "ci.yml must define dependency-review job");
+  assert.equal(depReview["runs-on"], "ubuntu-24.04");
+  assert.ok(depReview["timeout-minutes"] > 0, "dependency-review must declare timeout-minutes");
+  assert.equal(depReview.if, "${{ github.event_name == 'pull_request' }}");
+  assert.deepEqual(depReview.permissions, { contents: "read" });
+  assert.equal(depReview["continue-on-error"], undefined);
+  const depReviewCheckout = depReview.steps.find((s) => s.uses?.startsWith("actions/checkout@"));
+  assert.equal(depReviewCheckout?.with?.["persist-credentials"], false);
+  const depReviewDetect = depReview.steps.find((s) =>
+    String(s.run ?? "").includes("node scripts/audit-deps.mjs --prepare-pr-diff"),
+  );
+  assert.ok(depReviewDetect, "dependency-review must detect changed dependency manifests");
+  const depReviewOsvSteps = depReview.steps.filter((s) =>
+    s.uses?.startsWith("google/osv-scanner-action/osv-scanner-action@"),
+  );
+  assert.equal(
+    depReviewOsvSteps.length,
+    2,
+    "dependency-review must run SHA-pinned OSV-Scanner for head and base lockfiles",
+  );
+  for (const step of depReviewOsvSteps) {
+    assert.match(
+      step.uses,
+      /^google\/osv-scanner-action\/osv-scanner-action@[0-9a-f]{40}$/u,
+      "dependency-review OSV-Scanner action must be 40-char SHA pinned",
+    );
+    const args = String(step.with?.["scan-args"] ?? "");
+    assert.match(args, /--config=osv-scanner\.toml/u);
+    assert.doesNotMatch(args, /resources\/design-app-template|resources\/design-board-runner/u);
+  }
+  const depReviewGate = depReview.steps.find((s) =>
+    String(s.run ?? "").includes("node scripts/audit-deps.mjs --evaluate-json"),
+  );
+  assert.ok(
+    depReviewGate,
+    "dependency-review must block on newly introduced high/critical findings",
+  );
+  assert.match(String(depReviewGate.run ?? ""), /--base-json\b/u);
+  assert.equal(depReviewGate["continue-on-error"], undefined);
+
+  // 2. Daily & main-push dependency-audit.yml workflow
+  assertTopLevelReadOnlyPermissions(depAuditRaw, "dependency-audit.yml");
+  assert.ok(Array.isArray(depAuditYaml.on?.schedule) && depAuditYaml.on.schedule.length > 0);
+  assert.ok("workflow_dispatch" in (depAuditYaml.on ?? {}));
+  assert.deepEqual(depAuditYaml.on?.push?.branches, ["main"]);
+  const osvJob = depAuditYaml.jobs["osv-scan"];
+  assert.ok(osvJob, "dependency-audit.yml must define osv-scan job");
+  assert.equal(osvJob["runs-on"], "ubuntu-24.04");
+  assert.ok(osvJob["timeout-minutes"] > 0, "dependency-audit.yml:osv-scan must declare timeout");
+  assert.deepEqual(osvJob.permissions, { contents: "read", "security-events": "write" });
+  const osvCheckout = osvJob.steps.find((s) => s.uses?.startsWith("actions/checkout@"));
+  assert.equal(osvCheckout?.with?.["persist-credentials"], false);
+  const exportAndroidStep = osvJob.steps.find((s) =>
+    String(s.run ?? "").includes("--export-android-lockfile"),
+  );
+  assert.ok(exportAndroidStep, "dependency-audit.yml must export Android Gradle catalog lockfile");
+  const osvScannerSteps = osvJob.steps.filter((s) =>
+    s.uses?.startsWith("google/osv-scanner-action/osv-scanner-action@"),
+  );
+  assert.ok(
+    osvScannerSteps.length >= 2,
+    "dependency-audit.yml must run OSV-Scanner for SARIF and JSON",
+  );
+  for (const step of osvScannerSteps) {
+    assert.match(
+      step.uses,
+      /^google\/osv-scanner-action\/osv-scanner-action@[0-9a-f]{40}$/u,
+      "OSV-Scanner action must be 40-char SHA pinned",
+    );
+    const args = String(step.with?.["scan-args"] ?? "");
+    assert.match(args, /--config=osv-scanner\.toml/u);
+    for (const expectedTarget of [
+      "package-lock.json",
+      "packages/cli/package-lock.json",
+      "native/computer-use-broker/Cargo.lock",
+      "native/linux-managed-payload/Cargo.lock",
+      "gradle.lockfile:.osv-android-deps.lockfile",
+      "ios/AidenOnTheGo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved",
+    ]) {
+      assert.ok(args.includes(expectedTarget), `OSV-Scanner must scan ${expectedTarget}`);
+    }
+    assert.doesNotMatch(args, /resources\/design-app-template|resources\/design-board-runner/u);
+  }
+  const uploadSarifStep = osvJob.steps.find((s) =>
+    s.uses?.startsWith("github/codeql-action/upload-sarif@"),
+  );
+  assert.ok(uploadSarifStep, "dependency-audit.yml must upload SARIF to GitHub Security");
+  assert.match(uploadSarifStep.uses, /^github\/codeql-action\/upload-sarif@[0-9a-f]{40}$/u);
+  assert.equal(uploadSarifStep["continue-on-error"], undefined);
+  const depAuditGateStep = osvJob.steps.find((s) =>
+    String(s.run ?? "").includes("node scripts/audit-deps.mjs --evaluate-json"),
+  );
+  assert.ok(depAuditGateStep, "dependency-audit.yml must block on unwaived high/critical findings");
+  assert.equal(depAuditGateStep["continue-on-error"], undefined);
+
+  // 3. Release preflight audit in release.yml
+  const releaseAudit = releaseYaml.jobs["dependency-audit"];
+  assert.ok(releaseAudit, "release.yml must define dependency-audit job");
+  assert.equal(releaseAudit["runs-on"], "ubuntu-24.04");
+  assert.ok(releaseAudit["timeout-minutes"] > 0);
+  assert.deepEqual(releaseAudit.permissions, { contents: "read" });
+  const releaseAuditCheckout = releaseAudit.steps.find((s) =>
+    s.uses?.startsWith("actions/checkout@"),
+  );
+  assert.equal(releaseAuditCheckout?.with?.["persist-credentials"], false);
+  const releaseOsvStep = releaseAudit.steps.find((s) =>
+    s.uses?.startsWith("google/osv-scanner-action/osv-scanner-action@"),
+  );
+  assert.ok(releaseOsvStep, "release.yml:dependency-audit must run OSV-Scanner");
+  const releaseOsvArgs = String(releaseOsvStep.with?.["scan-args"] ?? "");
+  for (const target of [
+    "package-lock.json",
+    "native/computer-use-broker/Cargo.lock",
+    "native/linux-managed-payload/Cargo.lock",
+  ]) {
+    assert.ok(releaseOsvArgs.includes(target), `release.yml must scan ${target}`);
+  }
+  const releaseGateStep = releaseAudit.steps.find((s) =>
+    String(s.run ?? "").includes("node scripts/audit-deps.mjs --evaluate-json"),
+  );
+  assert.ok(releaseGateStep, "release.yml:dependency-audit must block on high/critical findings");
+  assert.equal(releaseGateStep["continue-on-error"], undefined);
+  assert.ok([releaseYaml.jobs["macos-build"].needs].flat().includes("dependency-audit"));
+  assert.ok([releaseYaml.jobs["linux-release"].needs].flat().includes("dependency-audit"));
+
+  // 4. Server bundle preflight audit in server-bundle.yml
+  const bundleSteps = serverBundleYaml.jobs.bundle.steps;
+  const bundleOsvIdx = bundleSteps.findIndex((s) =>
+    s.uses?.startsWith("google/osv-scanner-action/osv-scanner-action@"),
+  );
+  const bundleGateIdx = bundleSteps.findIndex((s) =>
+    String(s.run ?? "").includes("node scripts/audit-deps.mjs --evaluate-json"),
+  );
+  const bundleDistIdx = bundleSteps.findIndex((s) => s.run === "npm run cli:dist");
+  assert.ok(
+    bundleOsvIdx >= 0 && bundleGateIdx > bundleOsvIdx && bundleGateIdx < bundleDistIdx,
+    "server-bundle.yml must run blocking OSV-Scanner check before npm run cli:dist",
+  );
+  assert.match(
+    String(bundleSteps[bundleOsvIdx].with?.["scan-args"] ?? ""),
+    /packages\/cli\/package-lock\.json/u,
+  );
+  assert.equal(bundleSteps[bundleGateIdx]["continue-on-error"], undefined);
+
+  // 5. osv-scanner.toml waiver discipline
+  const osvConfigWithoutComments = osvConfigRaw.replace(/^\s*#.*$/gmu, "");
+  assert.doesNotMatch(
+    osvConfigWithoutComments,
+    /group\s*=\s*"dev"/u,
+    "osv-scanner.toml must not ignore devDependencies because packages/cli bundles them",
+  );
+  const waiverBlocks = osvConfigRaw.split(/^\[\[IgnoredVulns\]\]\s*$/mu).slice(1);
+  assert.ok(waiverBlocks.length > 0, "osv-scanner.toml must declare temporary baseline waivers");
+  for (const block of waiverBlocks) {
+    assert.match(block, /^id\s*=\s*"[^"]+"/mu, "each waiver must declare id");
+    assert.match(
+      block,
+      /^effectiveUntil\s*=\s*\d{4}-\d{2}-\d{2}\b/mu,
+      "each waiver must declare YYYY-MM-DD effectiveUntil date",
+    );
+    assert.match(block, /^reason\s*=\s*"[^"]+"/mu, "each waiver must declare reason");
+  }
+
+  // 6. Local audit:deps script, offline verify:static separation, and docs parity
+  const { scripts } = JSON.parse(packageJsonRaw);
+  assert.equal(scripts["audit:deps"], "node scripts/audit-deps.mjs");
+  const { STATIC_VERIFICATION_GATES } = await import("./run-verify-static.mjs");
+  assert.equal(
+    STATIC_VERIFICATION_GATES.includes("audit:deps"),
+    false,
+    "audit:deps must not be added to offline STATIC_VERIFICATION_GATES",
+  );
+  assert.match(agentsDoc, /\bnpm run audit:deps\b/u, "AGENTS.md must document npm run audit:deps");
+  assert.match(ciDoc, /\bnpm run audit:deps\b/u, "docs/ci.md must document npm run audit:deps");
+});
+
 test("opencode-pty manifest matches build script pins and every CI/release packaging path runs terminal:vendor", async () => {
   const [manifestRaw, ciWorkflow, releaseWorkflow, pkg] = await Promise.all([
     readFile(new URL("../resources/terminal/opencode-pty-artifact.json", import.meta.url), "utf8"),
@@ -4750,4 +5343,31 @@ test("opencode-pty manifest matches build script pins and every CI/release packa
   assert.match(pkg.scripts["dist:linux"], /npm run terminal:vendor/u);
   assert.match(pkg.scripts["package:linux"], /npm run terminal:vendor/u);
   assert.match(pkg.scripts.package, /npm run terminal:vendor/u);
+});
+
+test("pull-request unit test selection gives every main/ and renderer/ file behavioral unit coverage or full-suite fallback", () => {
+  const registry = readRegistry();
+  const registeredTests = (registry.lanes ?? []).flatMap((lane) => lane.files ?? []);
+  const desktopFiles = listSourceFiles().filter(
+    (file) =>
+      (file.startsWith("main/") || file.startsWith("renderer/")) &&
+      !/\.test\.(?:cjs|mjs|js|ts|tsx)$/u.test(file),
+  );
+  assert.ok(desktopFiles.length > 0);
+
+  const maskedFiles = [];
+  for (const file of desktopFiles) {
+    const selected = selectRelatedUnitFiles({
+      changedPaths: [file],
+      testFiles: registeredTests,
+    });
+    if (selected.mode !== "related") continue;
+    const behavioral = selected.files.filter((testFile) => !isSupplementalUnitTest(testFile, file));
+    if (behavioral.length === 0) maskedFiles.push(file);
+  }
+  assert.deepEqual(
+    maskedFiles,
+    [],
+    `Expected every main/ and renderer/ file under mode: "related" to run at least one behavioral unit suite, but found only supplemental suites for: ${maskedFiles.join(", ")}`,
+  );
 });

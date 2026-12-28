@@ -168,6 +168,47 @@ test("command_output_chunk deltas append verbatim without extra newlines, redact
   }
 });
 
+test("command_output_chunk deltas marked redacted: true forward verbatim without re-redacting", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const streaming = countingTool("run_command", async (_params, _signal, onUpdate) => {
+    onUpdate?.({
+      content: [{ type: "text", text: "OPENAI_API_KEY=sk-proj-PREREDACTED123456\n" }],
+      details: {
+        kind: "command_output_chunk",
+        stream: "stdout",
+        text: "OPENAI_API_KEY=sk-proj-PREREDACTED123456\n",
+        redacted: true,
+      },
+    });
+    await gate;
+    return "finished";
+  });
+  const { harness, root } = await harnessWith(adaptAidenTool(streaming, { replay: "unsafe" }), [
+    fauxAssistantMessage([fauxToolCall("run_command", { text: "x" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage("done"),
+  ]);
+  try {
+    const submission = await root.submit({ type: "input", content: "go" }, ctx);
+    const view = await root.watch(ctx);
+    view.start(async () => undefined);
+    const slot = () =>
+      (
+        view.value.docs["pi.live"] as
+          | { tools?: Array<{ output?: string; details?: unknown }> }
+          | undefined
+      )?.tools?.[0];
+    await waitFor(() => slot()?.output === "OPENAI_API_KEY=sk-proj-PREREDACTED123456\n", {
+      what: "pre-redacted command_output_chunk delta forwarded directly",
+    });
+    release();
+    assert.equal((await submission.wait(ctx)).status, "done");
+    await view.stop();
+  } finally {
+    await harness.close(ctx);
+  }
+});
+
 test("stopping the conversation aborts the signal the Aiden tool received", async () => {
   let seen: AbortSignal | undefined;
   const hanging = countingTool("hang", async (_params, signal) => {

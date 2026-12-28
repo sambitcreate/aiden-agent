@@ -1,19 +1,27 @@
 // A saved connector's own page in Settings → Connectors. It opens from the
 // connector's tile and shows the essentials first: what it is, whether it
-// works, and its main switch. Tools come next, grouped and capped, and the
-// rarely needed controls (model access, connection details, removal) wait
-// under Advanced.
+// works, and its main switch. Tools come next, grouped and capped; model
+// access and connection details wait under Advanced, and Remove stays visible
+// outside the fold.
 
 import * as React from "react";
-import { ChevronLeft } from "lucide-react";
-import { Badge, Button, Callout, Field, FieldSet, Switch, Text } from "../ui";
-import { Disclosure } from "../ui-primitives";
+import { Badge, Button, Callout, Field, FieldSet, SettingsDisclosure, Switch, Text } from "../ui";
 import type { McpCardStatusColor } from "../../lib/mcp-preset-state";
 import type { McpLiveStatus, McpServer } from "../../lib/types";
-import { mcpServerOffersTools } from "../../shared/mcp-exposure";
+import {
+  mcpServerExposure,
+  mcpServerOffersTools,
+  type McpExposure,
+} from "../../shared/mcp-exposure";
 import { McpPresetIcon } from "./mcp-preset-icons";
 import { McpModelAccess, McpToolsSection, type McpAccessPatch } from "./mcp-exposure-controls";
-import { SettingsPageHeading } from "./settings-page";
+import { SettingsSubpage } from "./settings-page";
+
+const EXPOSURE_SUMMARY_LABELS: Record<McpExposure, string> = {
+  auto: "On demand",
+  direct: "Always visible",
+  hidden: "Off for the model",
+};
 
 export function McpConnectorDetail({
   server,
@@ -50,12 +58,17 @@ export function McpConnectorDetail({
   onRemove: () => void;
 }) {
   const name = server.name || "Untitled connector";
-  const backRef = React.useRef<HTMLButtonElement>(null);
-  React.useEffect(() => {
-    backRef.current?.focus();
-  }, []);
   const failure = server.enabled && !approval && live?.state === "failed" ? live.error : undefined;
   const offersTools = mcpServerOffersTools(server);
+  const exposure = mcpServerExposure(server);
+  const connectionDescription = server.presetId
+    ? "Address, sign-in and keys"
+    : server.transport === "stdio"
+      ? "Command, arguments and environment"
+      : "Address, headers and sign-in";
+  const advancedSummary = approval
+    ? connectionDescription
+    : `${EXPOSURE_SUMMARY_LABELS[exposure]} · ${connectionDescription}`;
   // One change at a time on this page (Enable, model access, tools, Manage or Fix), so none
   // saves over another's result. Both locks live with the overview, so leaving and reopening
   // the page mid-save keeps them.
@@ -68,42 +81,23 @@ export function McpConnectorDetail({
   const needsFix = !approval && (status?.color === "warning" || status?.color === "red");
 
   return (
-    <div className="flex flex-col gap-6">
-      <Button
-        ref={backRef}
-        variant="transparent"
-        size="small"
-        className="self-start text-secondary"
-        aria-label="Back to Connectors"
-        onClick={onBack}
-      >
-        <ChevronLeft aria-hidden="true" className="size-4" />
-        Connectors
-      </Button>
-
-      <SettingsPageHeading
-        title={name}
-        titleClassName="truncate"
-        description={description}
-        descriptionClassName="truncate"
-        leading={
-          <div
-            aria-hidden
-            className="flex size-16 shrink-0 items-center justify-center rounded-dialog bg-control text-heading1 font-semibold text-primary"
-          >
-            <McpPresetIcon presetId={server.presetId ?? ""} name={name} className="size-8" />
-          </div>
-        }
-        actions={
-          <Switch
-            aria-label={`Enable ${server.name || "connector"}`}
-            checked={server.enabled}
-            disabled={busy}
-            aria-busy={busy || undefined}
-            onCheckedChange={onToggle}
-          />
-        }
-      >
+    <SettingsSubpage
+      backLabel="Connectors"
+      backAriaLabel="Back to Connectors"
+      onBack={onBack}
+      title={name}
+      description={description}
+      truncateTitle
+      className="gap-6"
+      leading={
+        <div
+          aria-hidden
+          className="flex size-16 shrink-0 items-center justify-center rounded-dialog bg-control text-heading1 font-semibold text-primary"
+        >
+          <McpPresetIcon presetId={server.presetId ?? ""} name={name} className="size-8" />
+        </div>
+      }
+      meta={
         <div
           className="mt-1.5 flex flex-wrap items-center gap-2"
           aria-label={`${name} status`}
@@ -128,8 +122,17 @@ export function McpConnectorDetail({
             </Text>
           ) : null}
         </div>
-      </SettingsPageHeading>
-
+      }
+      actions={
+        <Switch
+          aria-label={`Enable ${server.name || "connector"}`}
+          checked={server.enabled}
+          disabled={busy}
+          aria-busy={busy || undefined}
+          onCheckedChange={onToggle}
+        />
+      }
+    >
       {failure ? (
         <Callout color="red" role="alert">
           <Text variant="small-strong">Couldn’t connect</Text>
@@ -159,48 +162,45 @@ export function McpConnectorDetail({
         </FieldSet>
       )}
 
-      <Disclosure title="Advanced" contentClassName="pl-0 pt-2">
-        <div className="settings-group-card">
-          {approval ? null : (
-            <Field label="Model access" orientation="vertical">
-              <McpModelAccess server={server} disabled={busy} onSave={save} />
-            </Field>
-          )}
-          <Field
-            label="Connection"
-            description={
-              server.presetId
-                ? "Address, sign-in and keys"
-                : server.transport === "stdio"
-                  ? "Command, arguments and environment"
-                  : "Address, headers and sign-in"
-            }
-          >
-            <Button
-              variant="filled"
-              size="small"
-              disabled={busy || (Boolean(server.presetId) && !catalogReady)}
-              aria-label={`${manageLabel} ${server.name || "untitled connector"}`}
-              onClick={onManage}
-            >
-              {manageLabel}
-            </Button>
+      <SettingsDisclosure
+        title="Advanced"
+        summary={advancedSummary}
+        defaultOpen={!offersTools}
+        className="mb-0"
+      >
+        {approval ? null : (
+          <Field label="Model access" orientation="vertical">
+            <McpModelAccess server={server} disabled={busy} onSave={save} />
           </Field>
-          <Field
-            label="Remove this connector"
-            description="Disconnects it and deletes its saved settings."
+        )}
+        <Field label="Connection" description={connectionDescription}>
+          <Button
+            variant="filled"
+            size="small"
+            disabled={busy || (Boolean(server.presetId) && !catalogReady)}
+            aria-label={`${manageLabel} ${server.name || "untitled connector"}`}
+            onClick={onManage}
           >
-            <Button
-              variant="destructive"
-              size="small"
-              aria-label={`Remove ${server.name || "untitled connector"}`}
-              onClick={onRemove}
-            >
-              Remove
-            </Button>
-          </Field>
-        </div>
-      </Disclosure>
-    </div>
+            {manageLabel}
+          </Button>
+        </Field>
+      </SettingsDisclosure>
+
+      <FieldSet className="mb-0">
+        <Field
+          label="Remove this connector"
+          description="Disconnects it and deletes its saved settings."
+        >
+          <Button
+            variant="destructive"
+            size="small"
+            aria-label={`Remove ${server.name || "untitled connector"}`}
+            onClick={onRemove}
+          >
+            Remove
+          </Button>
+        </Field>
+      </FieldSet>
+    </SettingsSubpage>
   );
 }

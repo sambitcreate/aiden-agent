@@ -10,31 +10,51 @@ itself does not change repository protection settings.
 PRs compare the merge base and PR head using complete, NUL-delimited Git output.
 Rename detection is disabled so both the removed and added paths select work.
 `scripts/ci-changes.mjs` maps each path to seven areas: `desktop`, `apple`, `ios`,
-`android`, `cli`, `linux` and `catalog`. Only explicit prose documentation paths
+`android`, `cli`, `linux` and `catalog`, reading its policy-verified tables from
+`scripts/ci-routing-manifest.json` using only built-in Node.js modules before
+`npm ci`. Only explicit prose documentation paths
 (including root community docs such as `README.md`, `CONTRIBUTING.md`, `SECURITY.md`,
 and `CODE_OF_CONDUCT.md`, plus `.github/ISSUE_TEMPLATE/`—validated by the always-run
-policy job—and pull request templates) select nothing; contributor-instruction files
-such as `AGENTS.md` and the design guide are not treated as prose. Android-only and iOS-only PRs select their own
-platform checks, renderer-only PRs select desktop checks, and CLI-only PRs select
-the CLI jobs plus static checks. Desktop changes always imply `catalog`.
-`renderer/shared/` selects `desktop`, `cli` and `linux`; the files native clients
-mirror (listed in `scripts/ci-changes.mjs`) select every area. Infrastructure,
-unknown paths, empty diffs and detection failures select every area, with
-narrower cases on PRs: `native/apple-foundation-models/` and
+policy job—and pull request templates) select nothing; unit-tested documents
+listed in `desktopConsumedDocuments` (such as `AGENTS.md`, `docs/design-guide.md`,
+and `docs/analytics.md`) are not treated as prose and select `desktop`.
+Android-only and iOS-only PRs select their own platform checks, `assets/mobile-nav-icons/`
+selects only `ios` and `android`, renderer-only PRs select desktop checks (with
+`renderer/assets/provider-logos/*.svg` also selecting `ios` and `android`, and
+CLI-compiled `renderer/` helpers in `cliRendererModules` also selecting `cli`),
+and CLI-only PRs select the CLI jobs plus static checks (with `packages/cli/src/remote*.ts`
+also selecting `ios` and `android`). Desktop changes always imply `catalog`.
+`renderer/shared/` selects `desktop`, `cli` and `linux`; the Remote and native-cited
+shared contracts in `mobileSharedContracts` select every area. Remote `main/`
+modules (`main/{services,handlers}/**/aiden-remote*` plus `remoteServerModules`)
+select `ios` and `android` alongside host areas, while `remoteStopNodes`
+explicitly stops traversal at desktop wiring hubs (`main/loaded-subsystems.ts`,
+`main/services/chat-store.ts`, and other desktop-only services) so desktop-only
+edits keep skipping scarce mobile runners. Delimited `linux` path tokens promote
+the `linux` area only inside host trees (never under `ios/`, `android/`,
+`protocol/`, `packages/cli/`, Apple `native/` packages, `assets/mobile-nav-icons/`,
+or `renderer/assets/provider-logos/`), and `packaging/aur/` selects `desktop` and
+`linux`. Infrastructure, unknown paths, empty diffs and detection failures select
+every area, with narrower cases on PRs: `native/apple-foundation-models/` and
 `native/cua-s1-forms/` select `desktop` and `apple`, `scripts/ci-test-registry.json`
 selects `desktop`, and a
 root `package.json` change confined to `scripts` selects `desktop`, `cli` and
 `linux`. That case compares the merge base and head manifests, and stays full if
 either cannot be read or the change touches what the Apple and iOS jobs execute:
 `test:native`, `test:form-fill:native`, `test:ios-release`, their hooks and any
-script they reach through `npm run` or `npm run-script`. Policy checks always run.
+script they reach through `npm run` or `npm run-script`. Policy checks always run
+and fail closed in `npm run test:ci-policy` whenever a Remote import, native
+`renderer/shared/` citation, CLI `renderer/` import, or unit-tested `docs/*.md`
+file lacks coverage in `scripts/ci-routing-manifest.json`.
 
 Every main push and merge-group run is full (reason `forced-full`), including a
 push that changes only the generated model catalog
 (`resources/model-capabilities.json`). CI cancels an older main run when a newer
 one starts, so a narrower catalog-only run on the newest commit would leave main
-without a full baseline. Only a pull request that changes nothing but the catalog
-selects just the `catalog` area (reason `catalog-only`). Linux packaging jobs run
+without a full baseline. On pull requests, a change confined to
+`resources/model-capabilities.json` selects `desktop`, `cli`, `linux`, and
+`catalog` (reason `catalog-only`) so CLI bundling, desktop packaging, and catalog
+contracts run while mobile and Apple jobs skip. Linux packaging jobs run
 only when the `linux` area is selected, which includes every full main run.
 
 `scripts/ci-required.mjs` lists, per job, either `always` or the areas that select
@@ -341,12 +361,21 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
 
 On pull requests only, unit lanes run the registry files whose import graph
 reaches a changed path. A quoted path to a source file (`new URL("./x.tsx",
-import.meta.url)`, `"main/services/x.ts"`) counts as an import, so a test that
-reads a file's source as text is still selected when that file changes.
-`path.join("renderer", "preload.ts")` segments and `readdir` of a `main/` or
-`renderer/` tree count as well, so a registered inventory test such as
-`main/handlers/ipc-contract.test.ts` still runs when a handler it walks
-changes. Electron E2E selection (`selectRelatedE2ESpecs`) also expands changed
+import.meta.url)`, `"main/services/x.ts"`, worklet `?no-inline` URLs, or
+compiled `.js` worker references resolved back to `.ts`/`.js`) counts as an
+import, so a test or worker host that reads or spawns a file is still selected
+when that source changes. `path.join("renderer", "preload.ts")` segments and
+targeted subdirectory `readdir` walks count as well, while top-level `main/`,
+`renderer/`, `scripts/`, and `packages/cli/` root walks are ignored so
+whole-tree contract scanners cannot mask missing unit coverage. Built-in unit
+ownership rules cover out-of-band Browser Grab sources, workers whose built
+filename differs from source, dynamically loaded search/VM/device-model
+fixtures, secondary preloads, and secondary window entrypoints. Handler and IPC
+edits directly own `main/handlers/ipc-contract.test.ts`; on other desktop
+edits, cross-cutting contract (`main/handlers/ipc-contract.test.ts`), policy,
+and packaging suites (`scripts/*.test.*`) run as non-masking supplemental
+checks so any `main/` or `renderer/` file with zero behavioral unit matches
+falls back to `mode: "all"` (`reason: "unmapped-path"`). Electron E2E selection (`selectRelatedE2ESpecs`) also expands changed
 production files through `buildReverseImportGraph` before matching prefixes in
 `scripts/ci-e2e-spec-map.json`, stopping reverse-import walks at `requiresFullE2E`
 paths (`map.full`, configs, shared harness), wiring hubs (`main/handlers/index.ts`,
@@ -884,3 +913,11 @@ not block, so it was left alone, and no check, timeout or retry was changed.
 ## Cua Space disk reclaim
 
 `cua cache prune` drops old image digests inside the VM, but its `datadisk` is mounted without `discard`, so the space returns to macOS only after `fstrim`. The runner invokes cua's internal `limactl` best-effort after teardown; the manual form is `LIMA_HOME=~/.cua/runtimes/linux/vm/_lima <limactl> shell --workdir / colima-cua sudo fstrim -v /mnt/lima-colima-cua`. Tests of the runner set `CUA_HOME` so they never touch the real VM.
+
+## Dependency vulnerability auditing
+
+- **Pull request delta gate (`dependency-review` in `.github/workflows/ci.yml`)**: Runs on `ubuntu-24.04` on `pull_request` events using `scripts/audit-deps.mjs --prepare-pr-diff` and SHA-pinned `google/osv-scanner-action/osv-scanner-action` with `--config=osv-scanner.toml` across all six production lockfiles and manifests (including `devDependencies` and `android/gradle/libs.versions.toml`). PRs that do not touch any production manifest or `osv-scanner.toml` exit quickly without scanning; manifest changes diff base vs head findings (`--base-json`) so newly introduced high or critical advisories fail **CI required** without blocking unrelated pull requests on pre-existing advisories or depending on GitHub's Dependency Graph API. `osv-scanner.toml` edits validate all six manifests against the updated config. `scripts/ci-required.mjs` allows `dependency-review` to skip only outside `pull_request` events (`push`, `workflow_dispatch`, `merge_group`) and fails closed otherwise.
+- **Scheduled and `main` OSV-Scanner workflow (`.github/workflows/dependency-audit.yml`)**: Runs daily, on `workflow_dispatch`, and on `main` lockfile pushes on `ubuntu-24.04` with top-level `contents: read` and job-scoped `security-events: write`. It runs SHA-pinned OSV-Scanner with `--config=osv-scanner.toml` across all six production lockfiles and manifests (`package-lock.json`, `packages/cli/package-lock.json` including `devDependencies` bundled by `packages/cli/scripts/build.mjs`, `native/computer-use-broker/Cargo.lock`, `native/linux-managed-payload/Cargo.lock`, `android/gradle/libs.versions.toml` exported via `scripts/audit-deps.mjs --export-android-lockfile`, and `ios/AidenOnTheGo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`), uploads SARIF results to GitHub Security, and fails on any unwaived high or critical advisory.
+- **Release preflight gates**: `.github/workflows/release.yml` runs a blocking `ubuntu-24.04` `dependency-audit` job scanning root npm and both Rust `Cargo.lock` files before `macos-build` and `linux-release`. `.github/workflows/server-bundle.yml` scans the full `packages/cli/package-lock.json` graph before `npm run cli:dist`, packaging, and attestation.
+- **Waivers and template exclusions (`osv-scanner.toml`)**: Temporary waivers for pre-existing advisories live in root `osv-scanner.toml` with explicit `effectiveUntil` dates and reasons. Template fixtures (`resources/design-app-template/package-lock.json` and `resources/design-board-runner/package-lock.json`) are excluded from release blocking and automated lockfile mutation.
+- **Local reproduction (`npm run audit:deps`)**: Contributors can run `npm run audit:deps` locally (using `osv-scanner` on `PATH` or `OSV_SCANNER_BIN`) to run the same six-manifest OSV-Scanner check against `osv-scanner.toml`. It stays separate from offline `npm run verify:static`.
