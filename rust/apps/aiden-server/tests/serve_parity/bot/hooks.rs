@@ -212,8 +212,8 @@ async fn turns_nobody_started_run_the_hooks() {
 
     let eve = on.host.add_bot("Eve").await;
     on.host.script([notes(), Reply::Say("Tea.")]);
-    on.host.bots.send_bot_message(&eve, &on.host.bot_id, "What does she like?", 0, true).await.unwrap();
-    assert!(on.last_asked().contains(blocked), "{}", on.last_asked());
+    let read = on.host.message_from(&eve, "What does she like?").await;
+    assert!(read.contains(blocked), "{read}");
 
     on.own("PreToolUse", Some("bot_recall"), &asks("Check this call")).await;
     on.host.script([recall(), Reply::Say("Up.")]);

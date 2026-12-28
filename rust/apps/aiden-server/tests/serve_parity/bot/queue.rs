@@ -279,8 +279,14 @@ async fn a_provider_error_stays_in_the_conversation_as_a_failed_turn() {
     let key = [("idempotency-key", "5b0a2ab2-6d3f-4a67-9b2f-2f3f3f3f3f3f")];
     let body = json!({ "text": "From the phone" });
     let (status, answer, seen) = https_remote_request(port, &ca, &path, "POST", Some(&phone), Some(&body), &key).await;
-    assert_eq!((status / 100, &answer["status"]), (2, &json!("failed")), "{seen}");
-    assert!(!seen.contains("no reply left"), "{seen}");
+    // The phone hears at once that the Bot has it (aiden-remote-router.ts:5456-5469).
+    assert_eq!((status, &answer["deduped"]), (200, &json!(false)), "{seen}");
+    while host.status().await["status"] != "idle" {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let path = format!("/bots/{}/session", host.bot_id);
+    let (_, _, seen) = https_remote_request(port, &ca, &path, "GET", Some(&phone), None, &[]).await;
+    assert!(seen.contains(r#""retryText":"From the phone""#) && !seen.contains("no reply left"), "{seen}");
     remote.stop().await;
 
     // The next request holds the message, not the failure.
