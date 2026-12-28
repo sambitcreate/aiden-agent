@@ -75,3 +75,29 @@ fn invalidation_is_unavailable() {
     );
     assert_eq!(navigation.acknowledge(Some(&payload.request_id), "opened", &owner), None);
 }
+
+/// main `aiden-app-navigation.test.ts:47`: the newer destinations open their Settings sections, and
+/// every one of them is a section Settings has.
+#[test]
+fn every_destination_opens_its_settings_section() {
+    let (clock, ids) = (FakeClock::new(0), SequentialIds::new(1, 0));
+    let owner = owner(9);
+    let mut navigation = AidenAppNavigation::new();
+    for (destination, section) in [
+        ("mcp", "mcp"),
+        ("aiden-live", "geminiLive"),
+        ("scheduled-tasks", "scheduledTasks"),
+        ("computer-use", "computerUse"),
+        ("bot-bubbles", "botBubbles"),
+        ("approvals", "approvals"),
+    ] {
+        let OpenOutcome::Pending(request) = navigation.open(destination, Some(&owner), false, &clock, &ids).unwrap()
+        else {
+            panic!("sent to the document")
+        };
+        assert_eq!(request.path, format!("/settings?section={section}"));
+        assert!(navigation.acknowledge(Some(&request.request_id), "opened", &owner).is_some());
+    }
+    assert_eq!(AidenDestination::ALL.len(), 31);
+    assert!(AidenDestination::ALL.iter().all(|d| AidenDestination::parse(d.as_str()) == Some(*d)));
+}

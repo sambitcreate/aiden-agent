@@ -480,7 +480,8 @@ pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock
     fn chat_max_width(&self) -> Option<f32> {
         Some(crate::list::CHAT_COLUMN_MAX_W)
     }
-    /// The cards a saved reply shows below its text (`message.appProposals`). A row with cards builds
+    /// The cards a saved reply shows below its text (`message.appPanels`,
+    /// `message.appProposals`). A row with cards builds
     /// every frame, so they may change without the message changing.
     fn message_cards(&self, _message: &ChatMessage) -> Vec<rune::El> {
         Vec::new()
