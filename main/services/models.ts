@@ -8,6 +8,7 @@ import {
 } from "./google-provider.js";
 import { isLmStudioProviderId, isOllamaProviderId } from "./custom-provider-id.js";
 import { readBoundedBody } from "../shared/bounded-body.js";
+import { mapWithConcurrency } from "../shared/concurrency.js";
 
 interface GenericModelEntry {
   id?: string;
@@ -508,26 +509,6 @@ function ollamaContextLength(modelInfo: Record<string, unknown> | undefined): nu
     )
     .map(([, value]) => value as number);
   return lengths.length > 0 ? Math.max(...lengths) : undefined;
-}
-
-async function mapWithConcurrency<T, R>(
-  values: T[],
-  limit: number,
-  transform: (value: T) => Promise<R>,
-): Promise<R[]> {
-  const output = new Array<R>(values.length);
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(limit, values.length) }, async () => {
-      for (;;) {
-        const index = next;
-        next += 1;
-        if (index >= values.length) return;
-        output[index] = await transform(values[index]);
-      }
-    }),
-  );
-  return output;
 }
 
 export async function discoverOllamaModels(

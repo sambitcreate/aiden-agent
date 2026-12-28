@@ -375,7 +375,7 @@ export function PeerHostsSettings({ hostLabel }: { hostLabel: string }) {
         open={routeRemoval !== null}
         onOpenChange={(open) => !open && setRouteRemoval(null)}
         title="Remove learned route?"
-        description="Aiden will stop using this route and won't learn it again until you choose Restore learned routes. Removing the active route may briefly interrupt this connection."
+        description="Stops using this route until you choose Restore learned routes. Removing the active route may briefly interrupt it."
         confirmLabel="Remove route"
         keepOpenOnConfirm
         busy={routeRemoval !== null && busy === routeRemoval.host.id}

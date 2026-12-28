@@ -9,6 +9,10 @@ import {
   SqliteScheduleRunLedger,
   readScheduledRunChatIdsFromSqlite,
 } from "./schedule-run-ledger.js";
+import {
+  applyScheduleRunsMigrations,
+  readSqliteUserVersion,
+} from "./sqlite-migrations/schedule-runs/index.js";
 import { createScheduleStore, normalizeStoredRun } from "./schedule-store-core.js";
 import { MemoryPersistence } from "./task-persistence-test-support.js";
 import type { ScheduledRun } from "./types.js";
@@ -406,4 +410,274 @@ test("scheduleStore.remove tolerates ledger failure, sweeps orphans on recovery,
   } finally {
     ledger.close();
   }
+});
+
+test("opening a v1 schedule-runs DB applies 0002_finished_at_index atomically and uses index range search without temp sort", async () => {
+  const dir = tempDir("aiden-run-ledger-v1-upgrade-");
+  const dbPath = path.join(dir, SCHEDULE_RUNS_DB_FILE);
+
+  // Create a v1 database using only migration 0001_initial.
+  const v1Db = new DatabaseSync(dbPath);
+  assert.equal(applyScheduleRunsMigrations(v1Db, 1), 1);
+  assert.equal(readSqliteUserVersion(v1Db), 1);
+  const seeded = makeRun("task-v1", "run-v1", 1_000, { finishedAt: 1_500 });
+  const seededPayload = JSON.stringify(seeded);
+  v1Db
+    .prepare(
+      `INSERT INTO schedule_runs
+        (task_id, run_id, started_at, finished_at, result, chat_id, payload_bytes, payload)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      seeded.taskId,
+      seeded.id,
+      seeded.startedAt,
+      seeded.finishedAt,
+      seeded.result,
+      null,
+      Buffer.byteLength(seededPayload, "utf8"),
+      seededPayload,
+    );
+  v1Db.close();
+
+  const ledger = new SqliteScheduleRunLedger({
+    root: () => dir,
+    normalizeRun: normalizeStoredRun,
+  });
+  try {
+    const runs = await ledger.listRunsFinishedSince({ since: 1_500, limit: 10 });
+    assert.deepEqual(
+      runs.map((r) => r.id),
+      ["run-v1"],
+    );
+
+    const inspectDb = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      assert.equal(readSqliteUserVersion(inspectDb), 2);
+      const initialPlan = inspectDb
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT task_id, run_id, finished_at, result, payload
+           FROM schedule_runs
+           WHERE finished_at >= ? AND result NOT IN (?, ?)
+           ORDER BY finished_at ASC, result ASC, task_id ASC, run_id ASC
+           LIMIT ?`,
+        )
+        .all(1_500, "silent", "skipped", 100) as Array<{ detail: string }>;
+      const initialDetails = initialPlan.map((row) => row.detail).join("\n");
+      assert.match(
+        initialDetails,
+        /SEARCH schedule_runs USING INDEX idx_schedule_runs_finished_result/u,
+      );
+      assert.doesNotMatch(initialDetails, /TEMP B-TREE/u);
+      assert.doesNotMatch(initialDetails, /SCAN schedule_runs\b/u);
+
+      const keysetPlan = inspectDb
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT task_id, run_id, finished_at, result, payload
+           FROM schedule_runs
+           WHERE (finished_at, result, task_id, run_id) > (?, ?, ?, ?)
+             AND result NOT IN (?, ?)
+           ORDER BY finished_at ASC, result ASC, task_id ASC, run_id ASC
+           LIMIT ?`,
+        )
+        .all(1_500, "success", "task-v1", "run-v1", "silent", "skipped", 100) as Array<{
+        detail: string;
+      }>;
+      const keysetDetails = keysetPlan.map((row) => row.detail).join("\n");
+      assert.match(
+        keysetDetails,
+        /SEARCH schedule_runs USING INDEX idx_schedule_runs_finished_result/u,
+      );
+      assert.doesNotMatch(keysetDetails, /TEMP B-TREE/u);
+      assert.doesNotMatch(keysetDetails, /SCAN schedule_runs\b/u);
+    } finally {
+      inspectDb.close();
+    }
+  } finally {
+    ledger.close();
+  }
+});
+
+test("SqliteScheduleRunLedger.listRunsFinishedSince handles inclusive since, excludeResults, taskIds without parsing excluded rows, corrupt rows, and keyset continuation", async () => {
+  const dir = tempDir("aiden-run-ledger-since-");
+  let normalizedTaskIds: string[] = [];
+  const ledger = new SqliteScheduleRunLedger({
+    root: () => dir,
+    normalizeRun: (value) => {
+      if (
+        value &&
+        typeof value === "object" &&
+        typeof (value as { taskId?: unknown }).taskId === "string"
+      ) {
+        normalizedTaskIds.push((value as { taskId: string }).taskId);
+      }
+      return normalizeStoredRun(value);
+    },
+    runsPerTask: 200,
+    maxRows: 5_000,
+  });
+  try {
+    // Seed 5 excluded-task rows (e.g. bot/trigger/deleted) and 2 corrupt rows BEFORE eligible runs,
+    // plus silent/skipped runs and sibling runs sharing the exact same finished_at timestamp.
+    for (let i = 0; i < 5; i += 1) {
+      await ledger.recordRun(
+        makeRun("task-excluded", `ex-${i}`, 1_000 + i, { finishedAt: 2_000 }),
+        new Set(),
+      );
+    }
+    await ledger.recordRun(makeRun("task-a", "run-before", 900, { finishedAt: 1_999 }), new Set());
+    await ledger.recordRun(
+      makeRun("task-a", "run-silent", 1_000, { finishedAt: 2_000, result: "silent" }),
+      new Set(),
+    );
+    await ledger.recordRun(
+      makeRun("task-a", "run-skipped", 1_000, { finishedAt: 2_000, result: "skipped" }),
+      new Set(),
+    );
+    await ledger.recordRun(
+      makeRun("task-a", "run-boundary-1", 1_000, { finishedAt: 2_000, result: "success" }),
+      new Set(),
+    );
+    await ledger.recordRun(
+      makeRun("task-b", "run-boundary-2", 1_000, {
+        finishedAt: 2_000,
+        result: "error",
+        error: "boom",
+      }),
+      new Set(),
+    );
+    await ledger.recordRun(
+      makeRun("task-a", "run-after-1", 2_000, { finishedAt: 2_500, result: "success" }),
+      new Set(),
+    );
+    await ledger.recordRun(
+      makeRun("task-b", "run-after-2", 2_100, {
+        finishedAt: 2_600,
+        result: "blocked",
+        error: "denied",
+      }),
+      new Set(),
+    );
+
+    // Inject corrupt payloads directly into SQLite (invalid JSON and invalid shape) at finished_at = 2_000.
+    const db = new DatabaseSync(path.join(dir, SCHEDULE_RUNS_DB_FILE));
+    try {
+      const insertCorrupt = db.prepare(
+        `INSERT INTO schedule_runs
+          (task_id, run_id, started_at, finished_at, result, chat_id, payload_bytes, payload)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      insertCorrupt.run("task-a", "corrupt-json", 1_000, 2_000, "success", null, 5, "{bad}");
+      insertCorrupt.run(
+        "task-a",
+        "corrupt-shape",
+        1_000,
+        2_000,
+        "success",
+        null,
+        2,
+        JSON.stringify({ invalid: true }),
+      );
+    } finally {
+      db.close();
+    }
+
+    normalizedTaskIds = [];
+    // Limit = 3 forces keyset continuation across the 5 excluded-task rows + 2 corrupt rows!
+    const page = await ledger.listRunsFinishedSince({
+      since: 2_000,
+      excludeResults: ["silent", "skipped"],
+      taskIds: new Set(["task-a", "task-b"]),
+      limit: 3,
+    });
+    assert.deepEqual(
+      page.map((r) => r.id),
+      ["run-boundary-2", "run-boundary-1", "run-after-1"],
+    );
+    assert.ok(
+      !normalizedTaskIds.includes("task-excluded"),
+      "excluded task rows must never be JSON-parsed or normalized",
+    );
+
+    // Limit = 10 returns all 4 valid eligible runs in ascending finished_at order.
+    const all = await ledger.listRunsFinishedSince({
+      since: 2_000,
+      excludeResults: ["silent", "skipped"],
+      taskIds: new Set(["task-a", "task-b"]),
+      limit: 10,
+    });
+    assert.deepEqual(
+      all.map((r) => r.id),
+      ["run-boundary-2", "run-boundary-1", "run-after-1", "run-after-2"],
+    );
+
+    // Empty taskIds or non-positive limit short-circuits without returning runs.
+    assert.deepEqual(
+      await ledger.listRunsFinishedSince({ since: 2_000, taskIds: new Set(), limit: 10 }),
+      [],
+    );
+    assert.deepEqual(await ledger.listRunsFinishedSince({ since: 2_000, limit: 0 }), []);
+  } finally {
+    ledger.close();
+  }
+});
+
+test("createScheduleStore.runsFinishedSince falls back cleanly on legacy JSON persistence", async () => {
+  const store = createScheduleStore(
+    new MemoryPersistence<unknown[]>([]),
+    new MemoryPersistence<unknown[]>([]),
+    () => 1_800_000_000_000,
+  );
+  const taskA = await store.save({
+    name: "Legacy A",
+    mode: "llm",
+    cron: "0 9 * * *",
+    timezone: "UTC",
+    prompt: "Check",
+  });
+  const taskB = await store.save({
+    name: "Legacy B",
+    mode: "llm",
+    cron: "0 10 * * *",
+    timezone: "UTC",
+    prompt: "Check",
+  });
+  await store.recordRun({
+    id: "r1",
+    taskId: taskA.id,
+    startedAt: 100,
+    finishedAt: 200,
+    result: "success",
+    output: "ok-1",
+  });
+  await store.recordRun({
+    id: "r2",
+    taskId: taskB.id,
+    startedAt: 150,
+    finishedAt: 250,
+    result: "silent",
+    output: "",
+  });
+  await store.recordRun({
+    id: "r3",
+    taskId: taskB.id,
+    startedAt: 200,
+    finishedAt: 300,
+    result: "error",
+    output: "",
+    error: "fail",
+  });
+
+  const runs = await store.runsFinishedSince({
+    since: 200,
+    excludeResults: ["silent"],
+    taskIds: new Set([taskA.id, taskB.id]),
+    limit: 10,
+  });
+  assert.deepEqual(
+    runs.map((r) => r.id),
+    ["r1", "r3"],
+  );
 });

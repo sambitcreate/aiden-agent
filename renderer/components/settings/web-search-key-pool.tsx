@@ -7,6 +7,7 @@
 import * as React from "react";
 import { ArrowDown, ArrowUp, KeyRound, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { Badge, Button, Field, Input, RadioChoiceCard, RadioGroup, Text, Tooltip } from "../ui";
+import { InfoHint } from "../ui-info-hint";
 import { webSearchApi } from "../../lib/ipc-settings";
 import {
   formatWebSearchKeyPoolCooldown,
@@ -288,7 +289,12 @@ export function WebSearchKeyPoolEditor({
     <div className="grid gap-4">
       <Field
         label="API keys"
-        description="Stored encrypted on this device and never shown again. When a key is rejected or hits its quota, Aiden cools it down and tries the next one."
+        hint={
+          <InfoHint topic="API key rotation">
+            When a key is rejected or hits its quota, Aiden cools it down and tries the next one.
+          </InfoHint>
+        }
+        description="Stored encrypted on this device and never shown again."
         orientation="vertical"
       >
         {state ? (

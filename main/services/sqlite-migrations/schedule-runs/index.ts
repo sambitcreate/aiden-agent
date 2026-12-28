@@ -1,9 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
 import { MIGRATION_0001_INITIAL, type SqliteMigration } from "./0001_initial.js";
+import { MIGRATION_0002_FINISHED_AT_INDEX } from "./0002_finished_at_index.js";
 
 export type { SqliteMigration };
 
-export const SCHEDULE_RUNS_MIGRATIONS: readonly SqliteMigration[] = [MIGRATION_0001_INITIAL];
+export const SCHEDULE_RUNS_MIGRATIONS: readonly SqliteMigration[] = [
+  MIGRATION_0001_INITIAL,
+  MIGRATION_0002_FINISHED_AT_INDEX,
+];
 
 export const LATEST_SCHEDULE_RUNS_SCHEMA_VERSION =
   SCHEDULE_RUNS_MIGRATIONS[SCHEDULE_RUNS_MIGRATIONS.length - 1]!.version;
