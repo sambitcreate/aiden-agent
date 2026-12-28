@@ -1,76 +1,46 @@
 import {
+  WEB_SEARCH_CORE_MAX_REQUEST_BYTES,
+  WEB_SEARCH_CORE_MAX_RESPONSE_BYTES,
   WEB_SEARCH_RESULTS_MAX_COUNT,
   boundWebSearchText,
-  createWebSearchCoreError,
-  decodeWebSearchBody,
+  buildWebSearchCorePostRequest,
+  buildWebSearchMcpToolCallBody,
   isRecord,
-  isValidWebSearchResultCount,
   mapWebSearchCoreHttpError,
   mapWebSearchCoreTransportError,
+  parseWebSearchCoreMcpResponse,
   parseWebSearchFormattedResults,
-  parseWebSearchMcpCandidates,
-  requireWebSearchCoreApiKey,
-  requireWebSearchCoreQuery,
-  requireWebSearchCoreResultCount,
+  resolveWebSearchCoreOptionalApiKey,
   validateWebSearchResultUrl,
-  webSearchBodyByteLength,
   type WebSearchCoreErrorCategory,
   type WebSearchCoreErrorContract,
+  type WebSearchCoreEvidence,
+  type WebSearchCoreOptionalApiKeyCredential,
+  type WebSearchCoreParseOutcome,
+  type WebSearchCoreRequestContract,
+  type WebSearchCoreResponseContract,
+  type WebSearchCoreResult,
 } from "./web-search-adapter-kit.js";
 
 export const EXA_MCP_ORIGIN = "https://mcp.exa.ai";
 export const EXA_MCP_ENDPOINT = `${EXA_MCP_ORIGIN}/mcp?tools=web_search_exa`;
 export const EXA_MCP_TOOL = "web_search_exa";
-export const MAX_EXA_MCP_REQUEST_BYTES = 32 * 1024;
-export const MAX_EXA_MCP_RESPONSE_BYTES = 256 * 1024;
+export const MAX_EXA_MCP_REQUEST_BYTES = WEB_SEARCH_CORE_MAX_REQUEST_BYTES;
+export const MAX_EXA_MCP_RESPONSE_BYTES = WEB_SEARCH_CORE_MAX_RESPONSE_BYTES;
 export const MAX_EXA_RESULT_TITLE_CHARACTERS = 300;
 export const MAX_EXA_RESULT_URL_CHARACTERS = 2_048;
 export const MAX_EXA_RESULT_TEXT_CHARACTERS = 1_200;
 
 const EXA_LABEL = "Exa";
-const JSON_RPC_ID = 1;
 
-export type ExaCredential = { mode: "anonymous" } | { mode: "api-key"; apiKey: string };
-
-export interface ExaMcpRequestContract {
-  url: typeof EXA_MCP_ENDPOINT;
-  init: {
-    method: "POST";
-    redirect: "error";
-    headers: Readonly<Record<string, string>>;
-    body: string;
-  };
-}
-
+export type ExaCredential = WebSearchCoreOptionalApiKeyCredential;
+export type ExaMcpRequestContract = WebSearchCoreRequestContract<typeof EXA_MCP_ENDPOINT, false>;
 export type ExaMcpErrorCategory = WebSearchCoreErrorCategory;
-
 export type ExaMcpErrorContract = WebSearchCoreErrorContract<"exa">;
-
-export interface ExaMcpResult {
-  title: string;
-  url: string;
-  text: string;
-}
-
-export interface ExaMcpEvidence {
-  providerId: "exa";
-  trust: "untrusted-web-evidence";
-  results: ExaMcpResult[];
-}
-
-export type ExaMcpParseOutcome =
-  | { ok: true; value: ExaMcpEvidence }
-  | { ok: false; error: ExaMcpErrorContract };
-
-export interface ExaMcpResponseContract {
-  status: number;
-  body: string | Uint8Array;
-  contentType?: string;
-}
-
-function closedError(category: ExaMcpErrorCategory): ExaMcpErrorContract {
-  return createWebSearchCoreError("exa", EXA_LABEL, category);
-}
+export type ExaMcpResult = WebSearchCoreResult;
+export type ExaMcpEvidence = WebSearchCoreEvidence<"exa">;
+export type ExaMcpParseOutcome = WebSearchCoreParseOutcome<"exa">;
+export type ExaMcpResponseContract = WebSearchCoreResponseContract;
 
 /**
  * Builds the reviewed hosted-Exa MCP request without performing I/O. The URL,
@@ -81,37 +51,23 @@ export function buildExaMcpRequest(
   numResultsValue: number | undefined,
   credential: ExaCredential,
 ): ExaMcpRequestContract {
-  const query = requireWebSearchCoreQuery(queryValue, "exa", EXA_LABEL);
-  const numResults = requireWebSearchCoreResultCount(numResultsValue, "exa", EXA_LABEL);
-  const headers: Record<string, string> = {
-    accept: "application/json, text/event-stream",
-    "content-type": "application/json",
-  };
-  if (credential?.mode === "api-key") {
-    headers["x-api-key"] = requireWebSearchCoreApiKey(credential.apiKey, "exa", EXA_LABEL);
-  } else if (credential?.mode !== "anonymous") {
-    throw new Error(closedError("authentication").message);
-  }
-  const body = JSON.stringify({
-    jsonrpc: "2.0",
-    id: JSON_RPC_ID,
-    method: "tools/call",
-    params: {
-      name: EXA_MCP_TOOL,
-      arguments: { query, numResults },
-    },
-  });
-  if (webSearchBodyByteLength(body) > MAX_EXA_MCP_REQUEST_BYTES) {
-    throw new Error(closedError("invalid_request").message);
-  }
-  return Object.freeze({
+  return buildWebSearchCorePostRequest({
+    providerId: "exa",
+    providerLabel: EXA_LABEL,
     url: EXA_MCP_ENDPOINT,
-    init: Object.freeze({
-      method: "POST",
-      redirect: "error",
-      headers: Object.freeze(headers),
-      body,
-    }),
+    query: queryValue,
+    numResults: numResultsValue,
+    hardened: false,
+    buildHeaders: () => {
+      const apiKey = resolveWebSearchCoreOptionalApiKey(credential, "exa", EXA_LABEL);
+      return {
+        accept: "application/json, text/event-stream",
+        "content-type": "application/json",
+        ...(apiKey ? { "x-api-key": apiKey } : {}),
+      };
+    },
+    buildBody: (query, numResults) =>
+      buildWebSearchMcpToolCallBody(EXA_MCP_TOOL, { query, numResults }),
   });
 }
 
@@ -121,26 +77,6 @@ export function exaMcpHttpError(status: unknown): ExaMcpErrorContract {
 
 export function exaMcpTransportError(kind: unknown): ExaMcpErrorContract {
   return mapWebSearchCoreTransportError("exa", EXA_LABEL, kind);
-}
-
-function validatedRpcContent(candidate: unknown): string | undefined {
-  if (!isRecord(candidate)) return undefined;
-  if (candidate.jsonrpc !== "2.0" || candidate.id !== JSON_RPC_ID) return undefined;
-  if (isRecord(candidate.error)) return undefined;
-  if (!isRecord(candidate.result) || candidate.result.isError === true) return undefined;
-  const content = candidate.result.content;
-  if (!Array.isArray(content)) return undefined;
-  for (const item of content) {
-    if (
-      isRecord(item) &&
-      item.type === "text" &&
-      typeof item.text === "string" &&
-      item.text.trim().length > 0
-    ) {
-      return item.text;
-    }
-  }
-  return undefined;
 }
 
 function resultFromRecord(value: unknown, index: number): ExaMcpResult | undefined {
@@ -201,37 +137,14 @@ export function parseExaMcpResponse(
   response: ExaMcpResponseContract,
   maximumResults = WEB_SEARCH_RESULTS_MAX_COUNT,
 ): ExaMcpParseOutcome {
-  if (!isValidWebSearchResultCount(maximumResults)) {
-    return { ok: false, error: closedError("invalid_request") };
-  }
-  const status = isRecord(response) ? response.status : undefined;
-  if (
-    typeof status !== "number" ||
-    !Number.isSafeInteger(status) ||
-    status < 200 ||
-    status >= 300
-  ) {
-    return { ok: false, error: exaMcpHttpError(status) };
-  }
-  const body = decodeWebSearchBody(response.body, MAX_EXA_MCP_RESPONSE_BYTES);
-  if (body === undefined) return { ok: false, error: closedError("invalid_response") };
-  const candidates = parseWebSearchMcpCandidates(body, response.contentType);
-  if (!candidates) return { ok: false, error: closedError("invalid_response") };
-  for (const candidate of candidates) {
-    const content = validatedRpcContent(candidate);
-    if (!content) continue;
-    const results =
-      parseJsonResults(content, maximumResults) ?? parseFormattedResults(content, maximumResults);
-    if (results) {
-      return {
-        ok: true,
-        value: {
-          providerId: "exa",
-          trust: "untrusted-web-evidence",
-          results,
-        },
-      };
-    }
-  }
-  return { ok: false, error: closedError("invalid_response") };
+  return parseWebSearchCoreMcpResponse({
+    providerId: "exa",
+    providerLabel: EXA_LABEL,
+    response,
+    maximumResults,
+    parsePayload: (payload, limit) =>
+      typeof payload === "string"
+        ? (parseJsonResults(payload, limit) ?? parseFormattedResults(payload, limit))
+        : undefined,
+  });
 }

@@ -108,6 +108,7 @@ class AidenRemoteClient(
     private data class ConditionalResponse(val etag: String, val bytes: ByteArray)
     private val conditionalResponses = linkedMapOf<String, ConditionalResponse>()
     @Volatile private var speechRequestGzipSupported = false
+    @Volatile private var workspaceFileByPathUnsupported = false
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -3301,6 +3302,28 @@ class AidenRemoteClient(
 
     suspend fun workspaceLinkedFile(workspaceId: String, reference: String): AidenWorkspaceFileDocument {
         val path = AidenWorkspaceFileLink.path(reference) ?: throw AidenRemoteClientException.InvalidResponse()
+        if (!workspaceFileByPathUnsupported) {
+            try {
+                val encodedPath = URLEncoder.encode(path, Charsets.UTF_8.name()).replace("+", "%20")
+                return executeRequest(
+                    "/workspaces/$workspaceId/files/by-path?path=$encodedPath",
+                    maximumResponseBytes = AidenRemoteProtocol.MAX_FILE_JSON_BODY_BYTES
+                ) { bytes ->
+                    val doc = json.decodeFromString<AidenWorkspaceFileDocument>(String(bytes, Charsets.UTF_8))
+                    AidenWorkspaceEnvironmentValidation.validatedSave(doc, path)
+                }
+            } catch (error: AidenRemoteClientException.Server) {
+                if (error.statusCode == 404 && error.body.code == AidenRemoteErrorCode.NOT_FOUND) {
+                    workspaceFileByPathUnsupported = true
+                } else {
+                    throw error
+                }
+            }
+        }
+        return workspaceLinkedFileLegacyWalk(workspaceId, path)
+    }
+
+    private suspend fun workspaceLinkedFileLegacyWalk(workspaceId: String, path: String): AidenWorkspaceFileDocument {
         val parts = path.split("/")
         var directory: String? = null
         var requests = 0

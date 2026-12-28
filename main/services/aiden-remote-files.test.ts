@@ -1621,3 +1621,129 @@ test("shared remote file helpers preserve display-path scope messages, wire boun
       caught.message === "Aiden could not safely save this file on your computer.",
   );
 });
+
+test("remote Files readByPath opens nested files directly, supports PUT saves, enforces confinement, and handles >8000-entry folders", async () => {
+  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-remote-files-by-path-"));
+  const root = path.join(temporary, "workspace");
+  const outside = path.join(temporary, "outside.txt");
+  await fs.mkdir(path.join(root, "a", "b", "c", "d", "e", "f"), { recursive: true });
+  await fs.mkdir(path.join(root, ".git"), { recursive: true });
+  await fs.mkdir(path.join(root, "node_modules", "pkg"), { recursive: true });
+  await fs.mkdir(path.join(root, "dist"), { recursive: true });
+  await fs.writeFile(
+    path.join(root, "a", "b", "c", "d", "e", "f", "fixture-target.ts"),
+    "export const ok = true;\n",
+    "utf8",
+  );
+  await fs.writeFile(path.join(root, ".git", "config"), "[core]\n", "utf8");
+  await fs.writeFile(path.join(root, "node_modules", "pkg", "index.js"), "module.exports = 1;\n");
+  await fs.writeFile(path.join(root, "dist", "bundle.js"), "console.log(1);\n");
+  await fs.writeFile(path.join(root, "binary.bin"), Buffer.from([0x00, 0x01, 0x02, 0xff]));
+  await fs.writeFile(path.join(root, "oversized.txt"), "x".repeat(1_500_001), "utf8");
+  await fs.writeFile(outside, "secret\n", "utf8");
+  await fs.symlink(outside, path.join(root, "escape-link.txt"));
+  await fs.symlink(path.join(root, ".git", "config"), path.join(root, "git-link.txt"));
+
+  const workspace: Workspace = {
+    id: "workspace-by-path",
+    name: "Project",
+    folderPath: root,
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 2,
+  };
+  const workspaces = new Map([[workspace.id, workspace]]);
+  const application = createWorkspaceEnvironmentApplicationService({
+    configStore: { getWorkspace: async (id) => workspaces.get(id) },
+    workspaceMutationGate: new WorkspaceMutationGate(),
+    workspaceOperationRegistry: new WorkspaceOperationRegistry(),
+    assertManagedWorktreeAdmission: async () => undefined,
+    realpath: fs.realpath,
+    stat: fs.stat,
+  });
+  const handles = new AidenOpaqueHandleStore();
+  const owners = new AidenRemoteWorkspaceOwnerRegistry();
+  const service = new AidenRemoteFileService({
+    instanceId: "instance-1",
+    application,
+    owners,
+    handles,
+  });
+
+  try {
+    // Direct read of deeply nested file returns live opaque handle and content.
+    const doc = await service.readByPath("device-1", workspace.id, "a/b/c/d/e/f/fixture-target.ts");
+    assert.match(doc.id, /^file_[A-Za-z0-9_-]{43}$/u);
+    assert.equal(doc.displayPath, "a/b/c/d/e/f/fixture-target.ts");
+    assert.equal(doc.content, "export const ok = true;\n");
+    assert.equal(
+      doc.version,
+      createHash("sha256").update("export const ok = true;\n").digest("hex"),
+    );
+    assert.equal(doc.truncated, false);
+
+    // The issued handle is usable for subsequent reads and writes (PUT compatibility).
+    const reread = await service.read("device-1", workspace.id, doc.id);
+    assert.equal(reread.content, doc.content);
+    const saved = await service.write("device-1", workspace.id, doc.id, {
+      content: "export const ok = false;\n",
+      expectedVersion: doc.version,
+    });
+    assert.equal(saved.displayPath, "a/b/c/d/e/f/fixture-target.ts");
+    assert.equal(saved.content, "export const ok = false;\n");
+    const targetFilePath = path.join(root, "a", "b", "c", "d", "e", "f", "fixture-target.ts");
+    assert.equal(await fs.readFile(targetFilePath, "utf8"), "export const ok = false;\n");
+
+    // Invalid, excluded, traversal, escaping, non-regular, binary, missing, and oversized paths fail closed with 409.
+    const deep21 = `${Array.from({ length: 20 }, (_, i) => `d${i}`).join("/")}/file.ts`;
+    const rejectedPaths = [
+      "../outside.txt",
+      "a/../outside.txt",
+      "./a/b/c/d/e/f/target.ts",
+      "a/./b/c/d/e/f/target.ts",
+      "/etc/passwd",
+      "a\\b\\target.ts",
+      "a//b/target.ts",
+      deep21,
+      ".git/config",
+      ".GIT/config",
+      "node_modules/pkg/index.js",
+      "dist/bundle.js",
+      "escape-link.txt",
+      "git-link.txt",
+      "a/b",
+      "does-not-exist.ts",
+      "binary.bin",
+      "oversized.txt",
+    ];
+    for (const badPath of rejectedPaths) {
+      await assert.rejects(
+        () => service.readByPath("device-1", workspace.id, badPath),
+        (error: unknown) =>
+          error instanceof AidenRemoteServiceError &&
+          error.status === 409 &&
+          error.code === "workspace_unavailable",
+        `Expected 409 workspace_unavailable for ${badPath}`,
+      );
+    }
+
+    // Large directory with >8,000 entries still opens cleanly in one call.
+    const bigDir = path.join(root, "big");
+    await fs.mkdir(bigDir, { recursive: true });
+    const batchSize = 200;
+    for (let start = 0; start < 8_100; start += batchSize) {
+      await Promise.all(
+        Array.from({ length: batchSize }, (_, offset) =>
+          fs.writeFile(path.join(bigDir, `f_${String(start + offset).padStart(5, "0")}.txt`), ""),
+        ),
+      );
+    }
+    await fs.writeFile(path.join(bigDir, "zzz_target.txt"), "found in >8000 entries\n", "utf8");
+    const bigDoc = await service.readByPath("device-1", workspace.id, "big/zzz_target.txt");
+    assert.equal(bigDoc.displayPath, "big/zzz_target.txt");
+    assert.equal(bigDoc.content, "found in >8000 entries\n");
+    assert.match(bigDoc.id, /^file_[A-Za-z0-9_-]{43}$/u);
+  } finally {
+    await fs.rm(temporary, { recursive: true, force: true });
+  }
+});
