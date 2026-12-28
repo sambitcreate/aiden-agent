@@ -43,12 +43,18 @@ export function parseBotRoutineTiming(value: unknown): BotRoutineTiming {
 
 export interface BotRoutineSessionPort {
   /** Read-only Pi admission lookup; never starts or resumes the Bot. */
-  submissionForRequest(botId: string, requestId: string): Promise<string | undefined>;
+  submissionForRequest(
+    botId: string,
+    requestId: string,
+    routineId?: string,
+  ): Promise<string | undefined>;
   send(
     botId: string,
     input: {
       text: string;
       requestId: string;
+      /** Isolated routine harness id; omitted for wake-ups (which stay on main). */
+      routineId?: string;
       /** Refuse with `bot_paused` instead of dismissing an interrupted turn. */
       ifNotInterrupted?: boolean;
       /** The routine name, shown on the turn. */
@@ -60,7 +66,7 @@ export interface BotRoutineSessionPort {
       retryOf?: string;
     },
   ): Promise<{ submissionId: string; deduped: boolean }>;
-  state(botId: string): Promise<BotSessionState>;
+  state(botId: string, routineId?: string): Promise<BotSessionState>;
 }
 
 export type BotRoutineSubmissionOutcome = BotReplyOutcome;
@@ -71,9 +77,10 @@ export interface BotRoutineReplyPort {
     botId: string,
     submissionId: string,
     signal: AbortSignal,
+    routineId?: string,
   ): Promise<BotRoutineSubmissionOutcome>;
   /** Keeps the reply for audit but hides it from the transcript, preview and unread state. */
-  markSilent(botId: string, submissionId: string): Promise<void>;
+  markSilent(botId: string, submissionId: string, routineId?: string): Promise<void>;
 }
 
 export type BotRoutinePorts = BotRoutineSessionPort & BotRoutineReplyPort;

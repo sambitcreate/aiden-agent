@@ -53,12 +53,53 @@ test("the CLI imports shared sources instead of vendoring advisor copies", () =>
   assert.deepEqual(readdirSync(vendorDir).sort(), ["electron-stub.ts"]);
 });
 
-test("bundled app package.json carries the Aiden rebrand", () => {
+test("bundled app package.json carries the Aiden rebrand and root release version", () => {
+  const rootPackageJson = JSON.parse(
+    readFileSync(join(pkgDir, "..", "..", "package.json"), "utf-8"),
+  );
   const appPackageJson = JSON.parse(readFileSync(join(appDir, "package.json"), "utf-8"));
   const outerPackageJson = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf-8"));
   assert.deepEqual(appPackageJson.piConfig, { name: "aiden", configDir: ".aiden" });
   assert.equal(appPackageJson.type, "module");
-  assert.equal(appPackageJson.version, outerPackageJson.version);
+  assert.equal(
+    outerPackageJson.version,
+    rootPackageJson.version,
+    "packages/cli/package.json version must match root package.json",
+  );
+  assert.equal(
+    appPackageJson.version,
+    rootPackageJson.version,
+    "dist/app/package.json version must match root package.json",
+  );
+});
+
+test("runtime and optional dependencies are declared in bundleDependencies for offline archives", () => {
+  const outerPackageJson = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf-8"));
+  const expectedBundled = Object.keys({
+    ...outerPackageJson.dependencies,
+    ...outerPackageJson.optionalDependencies,
+  }).sort();
+  const actualBundled = [...(outerPackageJson.bundleDependencies ?? [])].sort();
+  assert.deepEqual(
+    actualBundled,
+    expectedBundled,
+    "bundleDependencies must include every runtime dependency and optionalDependency",
+  );
+});
+
+test("dist/app retains all vendored visualization assets and zero ignore files", () => {
+  for (const asset of ["chart.umd.min.js", "plotly.min.js", "katex.min.js", "katex.min.css"]) {
+    assert.ok(
+      existsSync(join(appDir, "generative-ui", asset)),
+      `missing vendored visualization asset ${asset}`,
+    );
+  }
+  const ignoreFiles = readdirSync(appDir, { recursive: true, withFileTypes: true })
+    .filter(
+      (entry) => entry.isFile() && (entry.name === ".gitignore" || entry.name === ".npmignore"),
+    )
+    .map((entry) => join(entry.parentPath, entry.name));
+  assert.deepEqual(ignoreFiles, [], "dist/app must not ship .gitignore or .npmignore files");
 });
 
 test("bundle entry is executable and lazy loaders are emitted beside the shared chunks", () => {
