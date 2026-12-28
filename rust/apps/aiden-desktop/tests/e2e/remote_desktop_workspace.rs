@@ -114,6 +114,11 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 /// The desktop with one workspace, onboarded, Remote Access on (loopback only) and a phone paired
 /// through a real pairing window. Returns `(port, credential, device id)`.
 fn launch_and_pair(accepts_progress: bool) -> (AppHarness, u32, String, String) {
+    launch_and_pair_with(accepts_progress, Value::Null)
+}
+
+/// [`launch_and_pair`] with `settings` saved before the phone pairs.
+fn launch_and_pair_with(accepts_progress: bool, settings: Value) -> (AppHarness, u32, String, String) {
     let mut app = AppHarness::launch(
         Options::default()
             .with_workspace("Aiden E2E workspace")
@@ -121,6 +126,11 @@ fn launch_and_pair(accepts_progress: bool) -> (AppHarness, u32, String, String) 
             .with_env("AIDEN_REMOTE_LOOPBACK_ONLY", "1"),
     );
     app.finish_lm_studio_onboarding();
+    if !settings.is_null() {
+        app.h.update(move |state, _| {
+            aiden_feature_settings::SettingsHost::save_settings(state, &settings).expect("the settings are saved");
+        });
+    }
     let mut port = 0u32;
     let mut secret = String::new();
     app.h.update(|state, _| {
@@ -609,6 +619,63 @@ fn a_phone_turn_that_fails_after_handoff_saves_the_failed_assistant_once() {
     });
 }
 
+/// rust-only: a phone's turn works in the folder its chat's workspace has now. Once the workspace
+/// has none, the turn has no file tools, instead of those of the folder before it
+#[test]
+fn a_phones_turn_lets_go_of_a_folder_its_workspace_no_longer_has() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let (mut app, port, credential, _device) = launch_and_pair(true);
+    let chat_id = create_chat(port, &credential);
+    let run = |app: &mut AppHarness, prompt: &str, key: &str| {
+        let scenario = script_question(app, prompt, "Which format should we use?", "Done.");
+        let (status, start) =
+            post(port, &format!("/chats/{chat_id}/turns"), &credential, key, &json!({ "text": prompt }));
+        assert_eq!(status, 202, "turn start: {start:?}");
+        let stream = text(&start, "streamId").to_owned();
+        pending_question(app, port, &stream, &credential);
+        let folder = app.state().services.tool_folders.lock().unwrap().get(&chat_id).cloned();
+        let (status, stopped) =
+            post(port, &format!("/streams/{stream}/cancel"), &credential, &format!("{key}-stop"), &json!({}));
+        assert!(status < 300, "stop: {stopped:?}");
+        app.wait_until("the run to end", |a| {
+            let state = a.state();
+            !state.turns.live.contains_key(&chat_id)
+                && !state.services.admission.is_admitted(&chat_id)
+                && !state.services.background.as_ref().is_some_and(|background| background.service.is_busy(&chat_id))
+        });
+        drop(scenario);
+        folder
+    };
+    let folder = app.workspace_dir().to_path_buf();
+    assert_eq!(run(&mut app, "Work in the folder", "turn-start-key-0000011"), Some(folder));
+
+    app.with_app(|s| {
+        s.services
+            .stores
+            .local
+            .mutate(|config| {
+                for workspace in config
+                    .as_object_mut()
+                    .and_then(|config| config.get_mut("workspaces"))
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(workspace) = workspace.as_object_mut() {
+                        workspace.remove("folderPath");
+                    }
+                }
+                Ok(())
+            })
+            .expect("save the workspaces");
+        s.reload_workspaces();
+        s.sync();
+    });
+    app.pump();
+    assert_eq!(run(&mut app, "Work without one", "turn-start-key-0000012"), None);
+    assert!(app.state().services.chat_workspaces.lock().unwrap().get(&chat_id).is_none());
+}
+
 /// rust-only (`host-runs.ts` `recordRunBegin` with a remote owner): a phone's run on the
 /// desktop-hosted Remote is journaled in the host-run registry the Inbox and Dock badge read, with
 /// `origin: "remote"`, and it ends as done when the stream does.
@@ -711,4 +778,65 @@ fn a_phone_created_workspace_reaches_the_desktop_sidebar() {
             .is_some_and(|workspaces| workspaces.iter().any(|workspace| text(workspace, "id") == workspace_id)),
         "the phone lists the workspace it made: {listed:?}"
     );
+}
+
+/// rust-only: a card a phone's turn shows is part of its saved reply (`appPanels`, `llm-client.ts:7528`
+/// at main), so the phone reads it, changes the setting on it, and the window shows it too
+#[test]
+fn a_phone_gets_the_settings_card_its_turn_showed_and_changes_the_setting_on_it() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let (mut app, port, credential, _device) =
+        launch_and_pair_with(true, json!({ "appControlPolicy": "safe", "remoteAppControlsEnabled": true }));
+    let accepts = json!({ "accepts": ["app-controls:read", "app-controls:respond"] });
+    let (status, negotiated) = post(port, "/device/capabilities", &credential, "negotiate-key-panels01", &accepts);
+    assert_eq!(status, 200, "negotiate: {negotiated:?}");
+    let chat_id = create_chat(port, &credential);
+    let call = |name: &str, args: Value| ScriptedCall {
+        name: name.to_owned(),
+        arguments: args.as_object().cloned().expect("arguments"),
+    };
+    let prompt = "Show me the skill settings";
+    app.provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: prompt.to_owned(),
+            calls: vec![call("aiden_show_controls", json!({ "topic": "skills" }))],
+            final_text: "Here they are.".to_owned(),
+        })
+        .expect("enqueue the scenario");
+    let turns = format!("/chats/{chat_id}/turns");
+    let (status, start) = post(port, &turns, &credential, "turn-start-key-0000011", &json!({ "text": prompt }));
+    assert_eq!(status, 202, "turn start: {start:?}");
+    let events = stream_until_end(port, text(&start, "streamId"), &credential);
+    assert!(events.contains("\"type\":\"done\""), "{events}");
+
+    let (status, chat) = get(port, &format!("/chats/{chat_id}"), &credential);
+    assert_eq!(status, 200, "{chat:?}");
+    let messages = chat.get("messages").and_then(Value::as_array).expect("messages");
+    let cards: Vec<&Value> =
+        messages.iter().filter_map(|message| message.get("appPanels")?.as_array()).flatten().collect();
+    assert_eq!(cards.len(), 1, "{messages:?}");
+    assert_eq!(text(cards[0], "topic"), "skills");
+
+    let card = format!("/chats/{chat_id}/controls/{}", text(cards[0], "id"));
+    let enabled = |snapshot: &Value| {
+        let rows = snapshot.get("rows").and_then(Value::as_array).expect("rows");
+        rows.iter().find(|row| text(row, "id") == "skills.enabled").cloned().expect("the skills row")
+    };
+    let (status, shown) = get(port, &card, &credential);
+    assert_eq!(status, 200, "{shown:?}");
+    let row = enabled(&shown);
+    assert_eq!(row.get("value"), Some(&Value::Bool(true)));
+    let off = json!({
+        "control": "skills.enabled",
+        "value": false,
+        "expectedRevision": text(&row, "revision"),
+        "operationId": "phone-skills-off",
+    });
+    let (status, receipt) = post(port, &card, &credential, "controls-key-00000001", &off);
+    assert_eq!(status, 200, "{receipt:?}");
+    assert_eq!(text(&receipt, "status"), "applied");
+    assert_eq!(enabled(&get(port, &card, &credential).1).get("value"), Some(&Value::Bool(false)));
+
+    app.h.update(move |s, tx| aiden_shell::host::SidebarHost::open_chat(s, &chat_id, tx));
+    app.wait_until("the card in the window", |app| app.role("region", "skills controls").is_some());
 }

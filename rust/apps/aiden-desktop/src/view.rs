@@ -1073,10 +1073,20 @@ fn presentation_overlay(s: &App) -> Option<El> {
     Some(cover.child(canvas.grow(1.0).min_h(0.0)))
 }
 
+/// `appearance.pointerCursors`: the pointing hand over controls (`renderer/styles.css`
+/// `:root[data-pointer-cursors="true"]`). Every window that follows the app's look sets it on
+/// each run of its view.
+pub(crate) fn use_pointer_cursors<S>(cx: &mut Cx<S>, on: bool) {
+    if on {
+        cx.press_cursor(rune::Cursor::Pointer);
+    }
+}
+
 /// The window.
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // Every control is a `<button>` in main, which Return presses as Space does.
     cx.press_on_return();
+    use_pointer_cursors(cx, s.appearance.pointer_cursors);
     let cx: &Cx<App> = cx;
     let dark = cx.system_dark();
     crate::kernel_features::observe_system(

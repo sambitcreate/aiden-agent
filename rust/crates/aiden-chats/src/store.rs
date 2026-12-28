@@ -56,6 +56,7 @@ use crate::images::{ChatImageStore, ImageStoreError};
 use crate::message_fields::{insert_stored_message_fields, node_base64_decode, safe_stored_attachments};
 use crate::summary_revision::{chat_summary_revision, is_chat_summary_revision, new_chat_summary_revision};
 
+mod app_panels;
 mod file_stamp;
 mod index_coalescer;
 mod shared_reads;
@@ -816,9 +817,8 @@ pub fn meta_of(chat: &Object) -> Object {
     let last_assistant = messages.iter().rposition(|m| {
         m.get("role").and_then(Value::as_str) == Some("assistant")
             && (!trim(content_of(m)).is_empty()
-                || ["attachments", "htmlArtifacts", "uiVisuals", "appPanels", "appProposals"]
-                    .iter()
-                    .any(|k| has_items(m, k))
+                || ["attachments", "htmlArtifacts", "uiVisuals", "appProposals"].iter().any(|k| has_items(m, k))
+                || aiden_shared::app_controls::parse_app_control_panels(m.get("appPanels")).is_some()
                 || failed_turn(m))
             && safe_timestamp(m.get("createdAt"))
     });

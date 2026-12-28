@@ -1847,6 +1847,7 @@ dependencies = [
  "aiden-core",
  "aiden-json",
  "aiden-net-trust",
+ "aiden-shared",
  "fancy-regex 0.21.0",
  "getrandom 0.4.3",
  "icu_normalizer",
