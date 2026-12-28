@@ -376,9 +376,7 @@ impl DesktopSubagentTools {
 
         let workflow_processes = Arc::new(WorkflowProcessRegistry::new());
         let workflow_resume_store: Arc<dyn WorkflowResumeStorePort> = match run_store_v2.as_ref() {
-            Some(v2) => {
-                Arc::new(RunStoreV2WorkflowResumeAdapter::new(Arc::clone(v2), Some(user_data_abs.join("subagents"))))
-            }
+            Some(v2) => Arc::new(RunStoreV2WorkflowResumeAdapter::new(Arc::clone(v2))),
             None => Arc::new(InMemoryWorkflowResumeStore::new()),
         };
         let workspace_operations = Arc::new(WorkspaceOperationRegistry::new());

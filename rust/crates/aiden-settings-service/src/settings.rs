@@ -97,6 +97,15 @@ impl std::fmt::Debug for SettingsService {
     }
 }
 
+/// The helper settings, which [`SettingsService::set`] leaves out: each has a settings call of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HelperSettings {
+    /// `subagentModels`
+    Models,
+    /// `subagentWatchdog`
+    Watchdog,
+}
+
 /// What a successful `set` returns.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SetOutcome {
@@ -228,6 +237,41 @@ impl SettingsService {
             return Err(SettingsServiceError::PartialApply(detail));
         }
         Ok(SetOutcome { settings, approval_mode_changed })
+    }
+
+    /// `setSubagentModels` and `setSubagentWatchdog`: replaces the whole setting, or removes it when
+    /// nothing is chosen. The caller has checked `chosen` with the setting's strict parser.
+    ///
+    /// # Errors
+    /// A read-only store or the write error.
+    pub fn replace_helper_settings(
+        &self,
+        setting: HelperSettings,
+        chosen: Option<Object>,
+    ) -> Result<(), SettingsServiceError> {
+        if !self.stores.writable() {
+            return Err(SettingsWriteError::ReadOnly.into());
+        }
+        let key = match setting {
+            HelperSettings::Models => "subagentModels",
+            HelperSettings::Watchdog => "subagentWatchdog",
+        };
+        let saved = self.stores.settings.mutate(|document| {
+            let Some(root) = document.as_object_mut() else {
+                return Err(aiden_fs::StoreError::other("Invalid settings document."));
+            };
+            if !root.get("settings").is_some_and(Value::is_object) {
+                root.insert("settings", Value::Object(Object::new()));
+            }
+            if let Some(settings) = root.get_mut("settings").and_then(Value::as_object_mut) {
+                match chosen.filter(|chosen| !chosen.is_empty()) {
+                    Some(chosen) => drop(settings.insert(key, Value::Object(chosen))),
+                    None => drop(settings.remove(key)),
+                }
+            }
+            Ok(())
+        });
+        saved.map_err(|error| SettingsWriteError::from(error).into())
     }
 
     /// `appearance:get-state`: the effective appearance (a pending preview wins) and whether it

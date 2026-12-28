@@ -357,6 +357,45 @@ fn model_settings_parsing_drops_invalid_fields_instead_of_rejecting_whole_object
     assert!(parse_subagent_model_settings(&json!("nope")).is_none());
 }
 
+/// rust-only: the saved scope, named helpers, aliases and resume choice are read too, without what
+/// is invalid in them (`parseSubagentModelSettings`, subagent-model-selection.ts:299-355)
+#[test]
+fn model_settings_parsing_reads_the_scope_the_named_helpers_the_aliases_and_the_resume_choice() {
+    let parsed = parse_subagent_model_settings(&json!({
+        "autoResumeOnReopen": false,
+        "modelScope": { "mode": "selected", "patterns": ["inherit", "a?b", "inherit", "openai/*", 4], "strict": true },
+        "customAgents": {
+            "release-notes": { "model": "openai/gpt-mini", "effort": "turbo" },
+            "empty": { "model": "no-slash" },
+            "constructor": { "locked": true }
+        },
+        "modelResponseAliases": {
+            "openai/gpt-mini": ["gpt-mini-2026", "gpt-mini-2026", "gpt-*"],
+            "no-slash": ["gpt-mini-2026"]
+        }
+    }))
+    .unwrap();
+    let release_notes = SubagentModelRoleSetting { model: Some("openai/gpt-mini".into()), effort: None, locked: false };
+    assert_eq!(
+        parsed,
+        SubagentModelSettings {
+            auto_resume_on_reopen: Some(false),
+            model_scope: Some(aiden_subagents::model_selection::SubagentModelScopeSetting {
+                mode: "selected".into(),
+                patterns: vec!["inherit".into(), "openai/*".into()],
+                strict: true,
+            }),
+            custom_agents: HashMap::from([("release-notes".to_owned(), release_notes)]),
+            model_response_aliases: Some(HashMap::from([(
+                "openai/gpt-mini".to_owned(),
+                vec!["gpt-mini-2026".to_owned()],
+            )])),
+            ..Default::default()
+        }
+    );
+    assert!(parse_subagent_model_settings(&json!({ "modelScope": { "mode": "some" } })).is_none(), "nothing valid");
+}
+
 /// TS `runtime(providerId, modelId, reasoning, deployment?)`.
 fn runtime(provider_id: &str, model_id: &str, reasoning: bool, deployment: Option<&str>) -> Arc<SubagentModelRuntime> {
     Arc::new(SubagentModelRuntime {
