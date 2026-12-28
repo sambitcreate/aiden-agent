@@ -981,9 +981,17 @@ function proselessActions(
   return <MessageActions copyText="" footer={footer} fork={fork} />;
 }
 
-function settledTurnFooter(message: ChatMessage): React.ReactNode {
+function settledTurnFooter(
+  message: ChatMessage,
+  workspaceId?: string,
+  chatId?: string,
+): React.ReactNode {
   const items = turnFooterItems(message);
-  return items.length > 0 ? <TurnFooter items={items} /> : undefined;
+  const checkpoint = message.turnCheckpoint;
+  if (items.length === 0 && !(checkpoint?.hasChanges && workspaceId)) return undefined;
+  return (
+    <TurnFooter items={items} checkpoint={checkpoint} workspaceId={workspaceId} chatId={chatId} />
+  );
 }
 
 interface SettledMessageRowProps {
@@ -1030,6 +1038,7 @@ interface SettledMessageRowProps {
   renderSettledUiVisual?: (visual: ChatUiVisualV1, message: ChatMessage) => React.ReactNode;
   /** False for a chat stored on a paired host: Save and Copy read this Mac's chats. */
   storedImageActions?: boolean;
+  workspaceId?: string;
 }
 
 /**
@@ -1065,6 +1074,7 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
   uiVisuals,
   renderSettledUiVisual,
   storedImageActions = true,
+  workspaceId,
 }: SettledMessageRowProps) {
   const placements = message?.htmlArtifactPlacements;
   const { visualPlacements, wideVisuals } = React.useMemo(() => {
@@ -1173,7 +1183,7 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
           // Snapshots exist for phones; Aiden Agent draws the visual itself.
           attachments={attachmentsShownWithVisuals(message)}
           readAloud={readAloud}
-          footer={settledTurnFooter(message)}
+          footer={settledTurnFooter(message, workspaceId, chatId)}
           fork={fork}
           imageActions={imageActions}
           imagePlacements={imagePlacements}
@@ -2322,6 +2332,7 @@ export const MessageList = React.memo(function MessageList({
                 showDraftWorktreeSend={showDraftWorktreeSend}
                 draftWorktreeSend={draftWorktreeSend}
                 draftWorktreeGrabbedElements={draftWorktreeGrabbedElements}
+                workspaceId={liveTurnContext?.workspaceId}
                 onOpenSubagent={onOpenSubagent}
                 subagentsEnabled={subagentsEnabled}
                 backgroundSubagents={backgroundSubagents}
@@ -2409,6 +2420,7 @@ interface SettledTranscriptProps {
   streamingRowVisible: boolean;
   settlingIndex: number;
   liveSubagentRunIds: readonly string[];
+  workspaceId?: string;
 }
 
 const SettledTranscript = React.memo(function SettledTranscript({
@@ -2446,6 +2458,7 @@ const SettledTranscript = React.memo(function SettledTranscript({
   streamingRowVisible,
   settlingIndex,
   liveSubagentRunIds,
+  workspaceId,
 }: SettledTranscriptProps) {
   const transcriptRows: React.ReactNode[] = [];
 
@@ -2509,6 +2522,7 @@ const SettledTranscript = React.memo(function SettledTranscript({
         uiVisuals={uiByMessage.get(message.id)}
         renderSettledUiVisual={renderSettledUiVisual}
         storedImageActions={storedImageActions}
+        workspaceId={workspaceId}
       />,
     );
     if (forkSummary?.afterMessageId === message.id) {
