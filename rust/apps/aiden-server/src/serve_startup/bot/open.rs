@@ -1,6 +1,7 @@
 //! Opens the Bots of one server over the files the desktop app and the npm CLI use
 //! (`createCliBots` in `packages/cli/src/bots.ts:220-451`).
 
+use aiden_bot_runtime::bot_approvals::{BotApprovalsOptions, create_bot_approvals};
 use aiden_bots::application_service::{AppChat, AppInventoryLease, AppInventoryLeasePort};
 
 use super::super::deliveries::CliBotDeliveries;
@@ -197,20 +198,21 @@ impl CliBots {
             spending: CliBotSpending::new(agent_dir),
             avatars,
             fence: LegacyBotChatFence::new(),
-            signals: CliBotSignals::new(),
             clock,
             durable_latched: Arc::new(AtomicBool::new(initially_durable)),
             inventory_leases,
             inventory_files: files,
             daemon_chats,
             chat_store,
-            pending_approvals: Arc::default(),
+            approvals: create_bot_approvals(BotApprovalsOptions::new(|_| Ok(()))),
+            asked_at: Mutex::default(),
+            starter: OnceLock::new(),
+            messages: OnceLock::new(),
             bot_service,
             host,
             deliveries,
             routine_host: Mutex::default(),
             stopping,
-            device_sse_cancels: Arc::default(),
             mutation_gate,
             initialized: OnceCell::new(),
         })

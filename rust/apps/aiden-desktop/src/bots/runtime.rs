@@ -868,12 +868,14 @@ impl DesktopBotRuntime {
         let linked_sessions: Arc<LateSlot<BotSessionService>> = Arc::default();
         let profile_for_ow = profile_dir.to_path_buf();
         let bot_store_for_ow = Arc::clone(&bot_store);
+        let clock_for_ow = Arc::clone(&clock);
         let open_work_store = Arc::new(BotOpenWorkStore::new(BotOpenWorkStoreOptions {
             profile_dir: Box::new(move || profile_for_ow.clone()),
             bot_exists: Box::new(move |bot_id| {
                 bot_store_for_ow.get(bot_id).map(|b| b.is_some()).map_err(|e| e.to_string())
             }),
-            now: None,
+            // The clock of the Bots that message each other: a place kept for a request ends on its time.
+            now: Some(Box::new(move || clock_for_ow.now_ms())),
             id: None,
             before_publish: None,
         }));
@@ -1184,6 +1186,10 @@ impl DesktopBotRuntime {
             Arc::clone(&extension_handles),
         );
         let capability_for_model = Arc::clone(&capability_store);
+        let deliveries = {
+            let (profile, clock) = (profile_dir.to_path_buf(), Arc::clone(&clock));
+            BotDeliveryLog::new(Arc::new(move || profile.clone()), Arc::new(move || clock.now_ms()))
+        };
         // The live view is built over the session service, whose changes it then follows.
         let live_slot: Arc<LateSlot<SessionBotLiveProjection>> = Arc::default();
         let registries_for_delete = Arc::clone(&registries);
@@ -1233,10 +1239,6 @@ impl DesktopBotRuntime {
                     Arc::clone(&bot_computers),
                 ),
                 delete_effects: bot_delete_effects(BotDeleteDeps {
-                    deliveries: {
-                        let (profile, clock) = (profile_dir.to_path_buf(), Arc::clone(&clock));
-                        BotDeliveryLog::new(Arc::new(move || profile.clone()), Arc::new(move || clock.now_ms()))
-                    },
                     memory: Arc::clone(&memory),
                     event_routines: event_routines.clone(),
                     models: models.clone(),
@@ -1282,6 +1284,7 @@ impl DesktopBotRuntime {
                 intents: Arc::clone(&live_turn_intents),
                 peers: Arc::clone(&peers_slot),
                 open_work: Arc::clone(&open_work),
+                deliveries: deliveries.clone(),
                 routine_models: Arc::clone(&routine_models),
                 url_watches: Arc::clone(&url_watch_authority),
                 schedule: Arc::clone(&schedule_store),
@@ -1370,6 +1373,7 @@ impl DesktopBotRuntime {
         let tool_ctx = DesktopBotToolContext {
             profile_dir: profile_dir.to_path_buf(),
             config_dir: config_dir.to_path_buf(),
+            deliveries,
             pauses: Arc::clone(&pause_store),
             host_env,
             stores: stores_for_tools,
@@ -1727,7 +1731,7 @@ impl DesktopBotRuntime {
     pub fn attach_host(&self, env: BotHostEnv, remote: Arc<DesktopRemoteHost>) {
         self.remote.set(remote);
         if self.tool_ctx.host_env.set(env).is_ok() {
-            self.startup.follow_messages(Arc::clone(&self.services.message_lifecycle));
+            self.startup.attach_messages(Arc::clone(&self.services.message_lifecycle));
         }
     }
 

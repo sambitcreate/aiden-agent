@@ -161,7 +161,7 @@ pub(crate) fn saved_inputs(app: &AppHarness, bot: &str, words: &str) -> Vec<(Str
     inputs.map(|entry| (entry.kind, entry.data.unwrap_or_default())).collect()
 }
 
-pub(super) fn launch(options: Options) -> AppHarness {
+pub(crate) fn launch(options: Options) -> AppHarness {
     let mut app = AppHarness::launch(options);
     app.finish_lm_studio_onboarding();
     app.wait_until("the Bot store", |a| a.state().services.bots.access_notice().is_ok());
@@ -177,7 +177,7 @@ pub(super) fn open(app: &mut AppHarness, bot: &str) {
     });
 }
 
-pub(super) fn create_bot(app: &AppHarness, id: &str) {
+pub(crate) fn create_bot(app: &AppHarness, id: &str) {
     app.state()
         .services
         .bots
