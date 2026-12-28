@@ -58,9 +58,12 @@ fn the_mark_of_a_starting_computer_moves() {
     };
     let before = mark(&app);
     assert!(!before.is_empty());
-    app.advance_clock(300);
-    app.pump();
-    assert_ne!(mark(&app), before);
+    // Where in its bounce it stands depends on the clock, so it is looked at more than once.
+    let moved = (0..12).any(|_| {
+        app.advance_clock(130);
+        mark(&app) != before
+    });
+    assert!(moved, "it stands still: {before:?}");
 }
 
 /// rust-only: with reduced motion both are at once.
