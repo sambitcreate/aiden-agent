@@ -995,6 +995,7 @@ function routineExecutor(
     },
     ports: () => ({
       ...service,
+      wakeUpAllowed: async () => true,
       ...extra,
       send: (botId, input) =>
         service.send(botId, {
@@ -2491,6 +2492,8 @@ test("a preserved follow-up running after a stall stop still leaves the routine 
       id: "stalled-routine",
       botId: "bot:a",
       prompt: "Brief me.",
+      timezone: "UTC",
+      wakeUp: { setAt: 1, generation: "g1" },
       enabled: true,
     } as ScheduledTask;
     const signal = new AbortController().signal;
@@ -2552,6 +2555,8 @@ test("a person's Stop that wins the queue clears the stall mark so the routine i
       id: "person-stopped",
       botId: "bot:a",
       prompt: "Brief me.",
+      timezone: "UTC",
+      wakeUp: { setAt: 1, generation: "g1" },
       enabled: true,
     } as ScheduledTask;
     const signal = new AbortController().signal;
@@ -3060,6 +3065,140 @@ test("initialize isolates per-bot state publication errors and still publishes r
           report.botId === "bot:pub-bad" && /state publication boom/u.test(String(report.error)),
       ),
       "state publication error was reported through onReport",
+    );
+  } finally {
+    await service.shutdown();
+  }
+});
+
+test("isolated routine runs concurrently with main chat, keeps [SILENT] out of main, and supports stopRoutine and pause", async () => {
+  const hold = countingTool("hold", (_params, signal) => blockingUntilAborted(signal));
+  let releaseRoutine!: () => void;
+  const routineGate = new Promise<void>((resolve) => {
+    releaseRoutine = resolve;
+  });
+  const routineTool = countingTool("routine_hold", async (_params, signal) => {
+    await Promise.race([routineGate, blockingUntilAborted(signal)]);
+    return "done";
+  });
+
+  const activeUpdates: Array<{ botId: string; ids: string[] }> = [];
+  const profile = tempProfile();
+  const service = await serviceFor(
+    profile,
+    createFauxModels([
+      fauxAssistantMessage([fauxToolCall("routine_hold", { text: "hold" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage("Main reply while routine is running"),
+      fauxAssistantMessage("[SILENT]"),
+      fauxAssistantMessage([fauxToolCall("hold", { text: "hold" })], { stopReason: "toolUse" }),
+    ]),
+    {
+      extension: recordingDeps({
+        tools: [
+          { tool: routineTool, replay: "unsafe" },
+          { tool: hold, replay: "unsafe" },
+        ],
+      }),
+      settings: { retry: { enabled: false } },
+      onActiveRoutinesChange: (botId, active) => {
+        activeUpdates.push({ botId, ids: active.map((item) => item.routineId) });
+      },
+    },
+  );
+  try {
+    const signal = new AbortController().signal;
+    // Start a routine in its isolated harness.
+    const r1 = await service.send("bot:a", {
+      text: "Check inbox.",
+      requestId: "routine:r-1:100",
+      routineId: "r-1",
+      label: "Inbox check",
+    });
+    await waitFor(() => routineTool.executions.length === 1, { what: "routine tool running" });
+    assert.deepEqual(
+      service.activeRoutines("bot:a").map((item) => item.routineId),
+      ["r-1"],
+      "activeRoutines reports the running routine",
+    );
+
+    // Interactive chat on main runs concurrently without waiting for the routine.
+    const mainSend = await service.send("bot:a", { text: "Hi main!", requestId: "desk-1" });
+    assert.deepEqual(await service.awaitReply("bot:a", mainSend.submissionId, signal), {
+      kind: "completed",
+      text: "Main reply while routine is running",
+    });
+
+    // Release the routine so it finishes with [SILENT].
+    releaseRoutine();
+    assert.deepEqual(await service.awaitReply("bot:a", r1.submissionId, signal, "r-1"), {
+      kind: "completed",
+      text: "[SILENT]",
+    });
+    await service.markSilent("bot:a", r1.submissionId, "r-1");
+    await waitFor(() => service.activeRoutines("bot:a").length === 0, {
+      what: "activeRoutines cleared after routine settles",
+    });
+
+    // Main conversation contains zero routine entries.
+    const mainConv = await service.conversation("bot:a");
+    const mainEntries = (await mainConv.context(ctx)).entries;
+    assert.equal(
+      mainEntries.some((entry) => JSON.stringify(entry).includes("Check inbox.")),
+      false,
+      "routine prompt never entered main conversation",
+    );
+    assert.equal(
+      mainEntries.some((entry) => JSON.stringify(entry).includes("[SILENT]")),
+      false,
+      "silent routine reply never entered main conversation",
+    );
+
+    // Idempotent requestId lookup works on the routine harness, not main.
+    assert.equal(
+      await service.submissionForRequest("bot:a", "routine:r-1:100", "r-1"),
+      r1.submissionId,
+    );
+    assert.equal(await service.submissionForRequest("bot:a", "routine:r-1:100"), undefined);
+
+    // Start a second routine and stop it via stopRoutine without affecting main.
+    const r2 = await service.send("bot:a", {
+      text: "Long routine.",
+      requestId: "routine:r-2:200",
+      routineId: "r-2",
+      label: "Long routine",
+    });
+    await waitFor(() => hold.executions.length === 1, { what: "second routine running" });
+    const stoppedState = await service.stopRoutine("bot:a", "r-2");
+    assert.equal(stoppedState.kind, "idle");
+    const r2Outcome = await service.awaitReply("bot:a", r2.submissionId, signal, "r-2");
+    assert.equal(r2Outcome.kind, "interrupted");
+
+    // Pausing the Bot refuses new routine sends with paused_by_person.
+    await service.pause("bot:a", "mac");
+    await assert.rejects(
+      () =>
+        service.send("bot:a", {
+          text: "Blocked routine",
+          requestId: "routine:r-1:300",
+          routineId: "r-1",
+        }),
+      (error: { reason?: string }) => error.reason === "paused_by_person",
+    );
+    await service.unpause("bot:a");
+
+    // destroyRoutine cleans up the routine harness without touching main.
+    await service.destroyRoutine("bot:a", "r-1");
+    assert.equal(await service.submissionForRequest("bot:a", "routine:r-1:100", "r-1"), undefined);
+    assert.equal(
+      (await (await service.conversation("bot:a")).context(ctx)).entries.length > 0,
+      true,
+      "main conversation remains intact after destroyRoutine",
+    );
+    assert.ok(
+      activeUpdates.some((entry) => entry.botId === "bot:a" && entry.ids.includes("r-1")),
+      "onActiveRoutinesChange published active routine",
     );
   } finally {
     await service.shutdown();
