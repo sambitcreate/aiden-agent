@@ -2473,8 +2473,8 @@ pub fn apply_event(s: &mut App, event: Event) {
                 }
                 // A failed initialization writes its terminal assistant message before the turn
                 // leaves the live map (TS `escape.settle` -> `persistInitializationTerminal`).
-                // The start is answered before a Stop behind it is read, so a Stop pressed meanwhile
-                // is never why it failed: the error is reported and the prompt stays.
+                // A start that a Stop ended is answered as a stopped one, so a Stop pressed meanwhile is
+                // never why this one failed: the error is reported and the prompt stays.
                 let persisted = s.persist_initialization_failure(&chat_id, &error);
                 s.settle_legacy_chat_stream(&stream_id);
                 s.turns.live.remove(&chat_id);

@@ -1384,7 +1384,7 @@ fn parse_role(raw: Option<&str>) -> SubagentRole {
 }
 
 /// The reply's `signal` as the token helpers take, for as long as the guard is held.
-fn reply_token(signal: &CancelSignal) -> (CancellationToken, DropGuard) {
+pub(crate) fn reply_token(signal: &CancelSignal) -> (CancellationToken, DropGuard) {
     let (token, settled) = (CancellationToken::new(), CancellationToken::new());
     let (follower, over, signal) = (token.clone(), settled.clone(), signal.clone());
     if signal.is_cancelled() {
@@ -1480,10 +1480,7 @@ impl AgentTool for DesktopSubagentTool {
             let (scope, _following) = reply_token(&signal);
             execute(scope, false).await
         } else {
-            // A run no window attends keeps no batch: a one-call batch only ties it to the signal.
-            let held = self.runtime.batches.of(&self.generation_id);
-            let batch = held.unwrap_or_default();
-            batch.run(tool_call_id, follow_up, Some(signal), execute).await
+            self.runtime.batches.run(&self.generation_id, tool_call_id, follow_up, signal, execute).await
         }
         .map_err(ToolFailure)?;
         Ok(AgentToolResult { content: vec![Content::text(output_text)], ..AgentToolResult::default() })

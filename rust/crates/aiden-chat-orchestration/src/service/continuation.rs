@@ -62,12 +62,17 @@ impl GenerationService {
         hook.run_began(stream_id, owner, params, undelivered_steer);
     }
 
-    /// Lets the run's helpers go without holding up the run's end.
+    /// Lets the run's helpers go without holding up the run's end. A quit waits for them: what a
+    /// stopped helper had done is saved as it stops.
     pub(super) fn continuation_ended(&self, stream_id: &str) {
         let Some(hook) = lock(&self.0.turn_continuation).clone() else { return };
         let stream_id = stream_id.to_owned();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move { hook.run_ended(&stream_id).await });
+            let settling = self.settling();
+            runtime.spawn(async move {
+                hook.run_ended(&stream_id).await;
+                drop(settling);
+            });
         }
     }
 }
