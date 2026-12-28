@@ -61,6 +61,7 @@ async function loadComposer() {
     "./started-chats-chip": "export const StartedChatsChip=()=>null;",
     "./busy-send-button": "export const BusySendButton=()=>null;",
     "./grabbed-element-chip": "export const GrabbedElementChips=()=>null;",
+    "./quote-chip": "export const QuoteChips=()=>null;",
     "./provider-icon": "export const ProviderIcon=()=>null;",
     // Tests set the open chat's design mode on globalThis; null means design mode isn't offered.
     "../lib/design-mode":
