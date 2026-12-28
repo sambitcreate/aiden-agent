@@ -353,6 +353,8 @@ pub struct PendingBtwStart {
     pub token: u64,
     pub previous_view: Option<BtwLiveView>,
     pub question: String,
+    /// Asked with `/btw` in the message box, and not in the card.
+    pub from_composer: bool,
 }
 
 /// Test-only seams for driving deterministic `chats:btwStart` refusals and held starts
@@ -414,10 +416,10 @@ pub fn apply_btw_event(s: &mut App, event: BtwEventV1) {
 ///
 /// Mirrors `chat-pane.tsx`:
 /// - On success: clears the pending record (the `"started"` event owns the card).
-/// - On refusal: if the refusal belongs to a chat that is no longer the open chat (or its token
-///   was superseded), it is ignored so a late refusal from a previous chat can never restore its
-///   card into the next chat. Otherwise, restores the previous card and the typed follow-up text
-///   and shows an error toast.
+/// - On refusal: the previous card comes back, unless a later start owns it. A follow-up typed in
+///   the card returns there, with an error toast, if that chat is still the open one. A `/btw`
+///   typed in the message box returns to that chat's box or, with another chat open, to its draft
+///   (`sendComposerPayload` in `composer.tsx`), and the toast shows either way.
 pub fn apply_btw_start_settled(s: &mut App, chat_id: &str, token: u64, result: Result<BtwStartReceiptV1, String>) {
     let Some(pending) = s.turns.btw.pending.get(chat_id).cloned() else {
         return;
@@ -440,24 +442,35 @@ pub fn apply_btw_start_settled(s: &mut App, chat_id: &str, token: u64, result: R
                     s.turns.btw.views.remove(chat_id);
                 }
             }
-            // Only restore the follow-up draft and toast if the person is still on this chat.
-            if s.open_chat_id() == Some(chat_id) {
+            if pending.from_composer {
+                refuse_slash_question(s, chat_id, &pending.question, &error);
+            } else if s.open_chat_id() == Some(chat_id) {
+                // Only restore the follow-up draft and toast if the person is still on this chat.
                 let draft = s.turns.btw.drafts.entry(chat_id.to_owned()).or_default();
                 if draft.text.is_empty() {
                     *draft = TextEdit::new(&pending.question);
                 }
-                let msg = if error.is_empty() { "Couldn't ask the side question." } else { error.as_str() };
-                s.toast_error_now(msg, None);
+                s.toast_error_now(refusal(&error), None);
             }
             s.sync();
         }
     }
 }
 
+fn refusal(error: &str) -> &str {
+    if error.is_empty() { "Couldn't ask the side question." } else { error }
+}
+
+/// A `/btw` from the message box was refused: its words go back there, and the person hears why.
+fn refuse_slash_question(s: &mut App, chat_id: &str, question: &str, error: &str) {
+    s.return_to_draft(chat_id, &format!("/btw {question}"));
+    s.toast_error_now(refusal(error), None);
+}
+
 /// Starts a `/btw` side question from the composer slash command.
 pub fn start_btw_from_slash(s: &mut App, argument: &str) {
-    let chat_id = s.open_chat_id().map(str::to_owned);
-    let is_ordinary_chat = chat_id.is_some();
+    let chat_id = s.open_chat_id().map(str::to_owned).unwrap_or_default();
+    let is_ordinary_chat = !chat_id.is_empty();
     let has_messages = !s.transcript.messages.is_empty();
     let is_assistant_workspace = false;
     if let Some(reason) = btw_slash_blocked_reason(is_ordinary_chat, has_messages, is_assistant_workspace) {
@@ -469,9 +482,56 @@ pub fn start_btw_from_slash(s: &mut App, argument: &str) {
         s.toast_error_now("Enter a side question after /btw.", None);
         return;
     }
-    if let Err(err) = BtwCardHost::btw_ask(s, question) {
-        s.toast_error_now(&err, None);
+    if let Err(error) = ask(s, question.clone(), true) {
+        refuse_slash_question(s, &chat_id, &question, &error);
     }
+}
+
+/// Starts a side question about the open chat.
+fn ask(s: &mut App, question: String, from_composer: bool) -> Result<(), String> {
+    let Some(chat_id) = s.open_chat_id().map(str::to_owned) else {
+        return Err("Send the first message before asking a side question.".to_owned());
+    };
+    if let Some(err) = s.turns.btw.test_seams.refuse_start.clone() {
+        return Err(err);
+    }
+
+    s.turns.btw.next_token += 1;
+    let token = s.turns.btw.next_token;
+    let previous_view = s.turns.btw.views.get(&chat_id).cloned();
+    let has_history = previous_view.as_ref().is_some_and(|v| v.view.has_history);
+
+    let pending = PendingBtwStart { token, previous_view, question: question.clone(), from_composer };
+    s.turns.btw.pending.insert(chat_id.clone(), pending);
+    s.turns.btw.views.insert(
+        chat_id.clone(),
+        BtwLiveView {
+            view: BtwCardView {
+                request_id: "pending".to_owned(),
+                question: question.clone(),
+                answer: String::new(),
+                status: BtwCardStatus::Starting,
+                message: None,
+                has_history,
+                context_trimmed: false,
+            },
+            sequence: -1,
+        },
+    );
+
+    if s.turns.btw.test_seams.hold_starts {
+        s.turns.btw.test_seams.held_starts.insert(chat_id, (token, question));
+        s.sync();
+        return Ok(());
+    }
+
+    if let Some(bg) = &s.services.background {
+        s.services.btw.start_async(bg.runtime.handle(), chat_id, question, token);
+    } else {
+        apply_btw_start_settled(s, &chat_id, token, Err("Side questions are unavailable.".to_owned()));
+    }
+    s.sync();
+    Ok(())
 }
 
 impl BtwCardHost for App {
@@ -488,51 +548,7 @@ impl BtwCardHost for App {
     }
 
     fn btw_ask(&mut self, question: String) -> Result<(), String> {
-        let Some(chat_id) = self.open_chat_id().map(str::to_owned) else {
-            return Err("Send the first message before asking a side question.".to_owned());
-        };
-        if let Some(err) = self.turns.btw.test_seams.refuse_start.clone() {
-            return Err(err);
-        }
-
-        self.turns.btw.next_token += 1;
-        let token = self.turns.btw.next_token;
-        let previous_view = self.turns.btw.views.get(&chat_id).cloned();
-        let has_history = previous_view.as_ref().is_some_and(|v| v.view.has_history);
-
-        self.turns
-            .btw
-            .pending
-            .insert(chat_id.clone(), PendingBtwStart { token, previous_view, question: question.clone() });
-        self.turns.btw.views.insert(
-            chat_id.clone(),
-            BtwLiveView {
-                view: BtwCardView {
-                    request_id: "pending".to_owned(),
-                    question: question.clone(),
-                    answer: String::new(),
-                    status: BtwCardStatus::Starting,
-                    message: None,
-                    has_history,
-                    context_trimmed: false,
-                },
-                sequence: -1,
-            },
-        );
-
-        if self.turns.btw.test_seams.hold_starts {
-            self.turns.btw.test_seams.held_starts.insert(chat_id, (token, question));
-            self.sync();
-            return Ok(());
-        }
-
-        if let Some(bg) = &self.services.background {
-            self.services.btw.start_async(bg.runtime.handle(), chat_id, question, token);
-        } else {
-            apply_btw_start_settled(self, &chat_id, token, Err("Side questions are unavailable.".to_owned()));
-        }
-        self.sync();
-        Ok(())
+        ask(self, question, false)
     }
 
     fn btw_cancel(&mut self) {
@@ -561,7 +577,8 @@ impl BtwCardHost for App {
             return;
         };
         self.turns.btw.views.remove(&chat_id);
-        self.turns.btw.pending.remove(&chat_id);
+        // A `/btw` still being asked gives its words back if it is refused, card or no card.
+        self.turns.btw.pending.retain(|id, start| *id != chat_id || start.from_composer);
         self.sync();
     }
 

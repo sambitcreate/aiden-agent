@@ -14,6 +14,7 @@
 //! composer caret (`dictationInsertion`) instead of pasting.
 
 pub(crate) mod hold_portal;
+pub(crate) mod leave_chat;
 mod pill_window;
 mod speech_worker;
 
@@ -3440,6 +3441,9 @@ fn finish_job(s: &mut App, done: JobDone) {
                 }
             }
         }
+        // The person left the chat it was for ([`leave_chat`]).
+        CaptureTarget::Composer { session_id }
+            if !session_id.is_empty() && s.composer_dictation.session_id.as_ref() != Some(&session_id) => {}
         CaptureTarget::Composer { .. } => {
             let committed = s.composer_dictation.committed_live.clone();
             match done.result {
