@@ -6,64 +6,12 @@
 use std::collections::{HashSet, VecDeque};
 
 use aiden_core::{Clock, EnvSnapshot, IdSource};
+pub use aiden_shared::app_destinations::AidenDestination;
 pub use aiden_shared::deep_link::{
     AIDEN_PROTOCOL_SCHEME, DEEP_LINK_CHAT_NOT_FOUND_PATH, MAX_DEEP_LINK_CHAT_ID_LENGTH, MAX_DEEP_LINK_LENGTH,
     ParsedChatDeepLink, extract_deep_link_candidate_from_argv, format_chat_deep_link, is_safe_deep_link_chat_id,
     parse_chat_deep_link, summarize_rejected_deep_link,
 };
-
-/// TS `AIDEN_APP_DESTINATIONS`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AidenDestination {
-    /// `appearance`.
-    Appearance,
-    /// `memory`.
-    Memory,
-    /// `limits`.
-    Limits,
-    /// `skills`.
-    Skills,
-    /// `providers`.
-    Providers,
-    /// `web-search`.
-    WebSearch,
-}
-
-impl AidenDestination {
-    /// Parse a destination name.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        Some(match value {
-            "appearance" => Self::Appearance,
-            "memory" => Self::Memory,
-            "limits" => Self::Limits,
-            "skills" => Self::Skills,
-            "providers" => Self::Providers,
-            "web-search" => Self::WebSearch,
-            _ => return None,
-        })
-    }
-
-    /// TS spelling.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Appearance => "appearance",
-            Self::Memory => "memory",
-            Self::Limits => "limits",
-            Self::Skills => "skills",
-            Self::Providers => "providers",
-            Self::WebSearch => "web-search",
-        }
-    }
-
-    /// The Settings path it opens.
-    #[must_use]
-    pub fn path(self) -> String {
-        let section = if self == Self::WebSearch { "websearch" } else { self.as_str() };
-        format!("/settings?section={section}")
-    }
-}
 
 /// TS `ChatGenerationOwner` (the fields navigation reads).
 #[derive(Debug, Clone, PartialEq, Eq)]

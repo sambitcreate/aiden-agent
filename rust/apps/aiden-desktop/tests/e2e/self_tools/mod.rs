@@ -3,10 +3,13 @@
 
 mod dictation;
 mod other_windows;
+mod turn_access;
 
 use aiden_desktop::app::App;
 use aiden_desktop::terminal::TERMINAL_TOGGLE_KEY;
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario, hold_process_seams};
+use aiden_feature_approvals::{ApprovalReply, Decision};
+use aiden_feature_terminal::TerminalHost as _;
 use aiden_json::{Object, Value, json};
 use aiden_shell_core::route::Route;
 
@@ -156,6 +159,46 @@ fn use_a_terminal(mut app: AppHarness) {
     app.wait_until("the shell to end", |_| {
         !aiden_worktrees::managed_worktree_session_has_members(i64::from(shell)).expect("audit")
     });
+}
+
+/// rust-only: the person is asked whether to close a busy terminal while a chat closes that same one
+/// (its card can still be answered elsewhere): the question goes with it, and the window can be used again
+#[test]
+fn the_question_about_a_terminal_goes_when_a_chat_closes_it() {
+    let _seams = hold_process_seams();
+    let mut app = launch("ask");
+    let (answers, _) = ask(&mut app, "Terminal: open one.", vec![call("terminal_panel", json!({ "action": "open" }))]);
+    let id = session_id(&answers[0]);
+    app.wait_until("a running shell", |a| shells(a).len() == 1);
+    let pane = app.state().terminal.panes[0].id;
+    app.with_app(|s| s.terminal.panes[0].write_input(b"sleep 300\n"));
+    let busy = |s: &mut App| s.terminal.panes[0].check_foreground_command_now().as_deref() == Some("sleep");
+    let shell_is_busy = (0..400).any(|_| app.with_app(busy) || app.try_wait_until(50, &|_| false));
+    assert!(shell_is_busy);
+
+    let closing = "Terminal: close it.".to_owned();
+    app.provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: closing.clone(),
+            calls: vec![terminal("close", &id, None)],
+            final_text: "Closed it.".to_owned(),
+        })
+        .expect("enqueue the reply");
+    app.send(&closing);
+    app.wait_until("the chat's card", |a| a.button("Allow once").is_some());
+    app.h.update(|s, tx| s.terminal_request_close_pane(pane, "Terminal 1".to_owned(), tx));
+    app.pump();
+    assert!(app.button("Close terminal").is_some(), "the person is asked too");
+
+    let approval_id = app.state().approvals.pending.as_ref().expect("the card").approval_id.clone();
+    let allow = ApprovalReply { approval_id, decision: Decision::Allow, scope: None };
+    app.with_app(move |s| s.decide(&allow));
+    app.wait_until("the terminal to go", |a| a.state().terminal.panes.is_empty());
+    app.wait_until("the turn to end", |a| a.state().turns.live.is_empty());
+    assert!(app.state().terminal.pending_close.is_none());
+    assert!(app.button("Close terminal").is_none(), "there is nothing left to ask about");
+    app.send("Hello");
+    app.wait_for_reply("Hello");
 }
 
 /// rust-only: a chat reaches only its own workspace's terminals, and one the person left in another

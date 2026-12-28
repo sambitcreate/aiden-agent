@@ -13,7 +13,7 @@
 mod card;
 mod commit;
 mod host;
-mod pins;
+pub(crate) mod pins;
 mod ports;
 mod remote;
 mod review;
@@ -22,7 +22,7 @@ mod turn;
 mod window;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -94,6 +94,11 @@ impl DesktopAppProposals {
         let git = Arc::clone(&s.services.git);
         let reviews = ToolReviews::open(git, host.window.clone(), &s.services.chat_workspaces);
         Self { service, host, reviews, shown: Mutex::default() }
+    }
+
+    /// The window, for work that runs beside it.
+    pub fn window(&self) -> Window {
+        self.host.window.clone()
     }
 
     /// Why `chat_id`'s running turn cannot run `tool_name`, though it declares it.

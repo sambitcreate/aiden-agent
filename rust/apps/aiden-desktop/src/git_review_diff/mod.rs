@@ -11,8 +11,8 @@ use aiden_ui::components::controls::{Choice, segmented};
 use aiden_ui::components::skeleton::pulsing;
 use aiden_ui::focus::FocusExt as _;
 use aiden_ui::{Pal, Type};
-use rune::{Color, El, Key, KeyEvent, Tx, col, el, row, text};
-use rune_kit::diff::{DiffMode, DiffState, DiffView, FileDiff, FoldRow};
+use rune::{Color, El, Key, KeyEvent, Live, Tx, col, el, row, text};
+use rune_kit::diff::{DiffMode, DiffRowMeta, DiffState, DiffView, FileDiff, FoldRow, LineKind};
 use rune_kit::syntax::{Syntax, SyntaxTheme};
 
 use super::{Button, REVIEW_DIFF_KEY, Size};
@@ -29,6 +29,13 @@ const REVIEW_DIFF_RETRY_KEY: &str = "git-review-diff-retry";
 pub const PARSED_DIFF_CAPACITY: usize = 8;
 /// The diff never collapses below this, so a long change list still leaves room to read it.
 const DIFF_MIN_H: f32 = 240.0;
+/// A changed line's "+" and "−", drawn when `appearance.diffMarkers` is "symbols".
+pub const REVIEW_DIFF_ADDED_KEY: &str = "git-review-diff-added";
+pub const REVIEW_DIFF_REMOVED_KEY: &str = "git-review-diff-removed";
+/// The space `DiffView` keeps between a line's numbers and its code, which the marker stands in.
+const MARKER_W: f32 = 12.0;
+/// The largest marker that fits [`MARKER_W`]; a bigger code size keeps this one.
+const MARKER_MAX_SIZE: f32 = 16.0;
 
 /// Which patch a parse belongs to: a refreshed review that read the same patch again keeps the
 /// view (scroll, selection, opened ranges) instead of parsing it afresh.
@@ -48,9 +55,36 @@ impl PatchId {
     }
 }
 
+/// The line numbers a file removed from its old side and added to its new one, ascending.
+#[derive(Default)]
+struct ChangedLines {
+    removed: Vec<u32>,
+    added: Vec<u32>,
+}
+
+impl ChangedLines {
+    fn of(file: &FileDiff) -> ChangedLines {
+        let mut changed = ChangedLines::default();
+        for line in file.hunks.iter().flat_map(|hunk| &hunk.lines) {
+            match line.kind {
+                LineKind::Removed => changed.removed.extend(line.old),
+                LineKind::Added => changed.added.extend(line.new),
+                LineKind::Context => {}
+            }
+        }
+        changed
+    }
+}
+
 /// The diff Review shows and the parses kept for files shown before it.
 pub struct ReviewDiffView {
     state: DiffState,
+    /// The changed lines of each file of the shown diff, for its "+" and "−" markers.
+    changed: Vec<ChangedLines>,
+    /// How far the lines are scrolled sideways, as the shift their markers follow.
+    shift: Live<[f32; 2]>,
+    /// The width the diff was last laid out at: where the new side starts in the split layout.
+    width: f32,
     shown: Option<PatchId>,
     /// Most recent first; at most [`PARSED_DIFF_CAPACITY`].
     parsed: VecDeque<(PatchId, Vec<FileDiff>)>,
@@ -60,7 +94,14 @@ impl Default for ReviewDiffView {
     fn default() -> Self {
         let mut state = DiffState::default();
         state.set_highlighter(aiden_markdown::chat::aiden_highlighter());
-        ReviewDiffView { state, shown: None, parsed: VecDeque::new() }
+        ReviewDiffView {
+            state,
+            changed: Vec::new(),
+            shift: Live::new([0.0, 0.0]),
+            width: 0.0,
+            shown: None,
+            parsed: VecDeque::new(),
+        }
     }
 }
 
@@ -110,6 +151,7 @@ impl ReviewDiffView {
                 files
             }
         };
+        self.changed = files.iter().map(ChangedLines::of).collect();
         self.state.set_files(files);
         self.shown = Some(id);
     }
@@ -132,6 +174,59 @@ impl super::GitPanel {
             self.diff_view.show(diff);
         }
         self.diff = diff;
+    }
+}
+
+/// Where a line's marker stands and what it looks like (`renderer/styles.css:653-666`): in the
+/// space before the code, bold, in the support colours. Hidden from assistive technology, which
+/// hears each line's own "Added" or "Removed" label.
+#[derive(Clone)]
+struct LineMarkers {
+    font: rune::TextStyle,
+    added: Color,
+    removed: Color,
+    shift: Live<[f32; 2]>,
+    /// Each file's line-number gutter in the shown layout.
+    gutters: Vec<f32>,
+    /// Where the new side starts when both sides show; `None` until the split layout is measured.
+    new_side: Option<f32>,
+}
+
+impl LineMarkers {
+    fn draw(&self, view: &ReviewDiffView, meta: &DiffRowMeta, line: El) -> El {
+        let (Some(changed), Some(gutter)) = (view.changed.get(meta.file), self.gutters.get(meta.file)) else {
+            return line;
+        };
+        let removed = meta.old_line.is_some_and(|n| changed.removed.binary_search(&n).is_ok());
+        let added = meta.new_line.is_some_and(|n| changed.added.binary_search(&n).is_ok());
+        if !removed && !added {
+            return line;
+        }
+        let one_column = view.state.mode() == DiffMode::Unified || view.state.single_column(meta.file).is_some();
+        let new_side = if one_column { Some(0.0) } else { self.new_side };
+        // The marker holds beside the pinned gutter and slides with the code inside its own
+        // width, so a line scrolled sideways takes its marker along.
+        let marker = |key: &'static str, sign: &'static str, color: Color, side: f32| {
+            let left = side + gutter;
+            row()
+                .key(key)
+                .absolute(left, 0.0)
+                .sticky_left(left)
+                .w(MARKER_W)
+                .h(self.font.line_height)
+                .justify_center()
+                .clip_soft(0.0)
+                .a11y_hidden()
+                .child(text(sign).font(self.font).color(color).nowrap().live_offset(&self.shift))
+        };
+        let mut row = col().w_full().child(line);
+        if removed {
+            row = row.child(marker(REVIEW_DIFF_REMOVED_KEY, "\u{2212}", self.removed, 0.0));
+        }
+        if let (true, Some(side)) = (added, new_side) {
+            row = row.child(marker(REVIEW_DIFF_ADDED_KEY, "+", self.added, side));
+        }
+        row
     }
 }
 
@@ -217,13 +312,32 @@ pub(super) fn diff_pane(s: &App) -> El {
         );
     }
     let markdown = aiden_markdown::MarkdownTheme::new(&s.applied, s.applied.reduce_motion);
-    let diff_view = DiffView::new(|s: &App| &s.git.diff_view.state, |s: &mut App| &mut s.git.diff_view.state)
+    let code_font = markdown.code_font();
+    let mut diff_view = DiffView::new(|s: &App| &s.git.diff_view.state, |s: &mut App| &mut s.git.diff_view.state)
         .key(REVIEW_DIFF_VIEW_KEY)
         .fold_row(FoldRow::LineInfo)
         .syntax_theme(syntax_theme(&markdown))
-        .code_font(markdown.code_font())
-        .scroll_bar(true)
-        .build(s, &diff_kit(&p, &t, s.shell.docked_right_panel));
+        .code_font(code_font)
+        .scroll_bar(true);
+    if s.appearance.diff_markers == aiden_theme::DiffMarkers::Symbols {
+        let markers = LineMarkers {
+            font: rune::TextStyle { size: code_font.size.min(MARKER_MAX_SIZE), weight: 700.0, ..code_font },
+            added: p.support[1].fill,
+            removed: p.support[0].fill,
+            shift: view.shift.clone(),
+            gutters: (0..view.state.files().len())
+                .map(|file| diff_view.annotation_gutter_w(&view.state, file))
+                .collect(),
+            new_side: (view.width > 0.0).then(|| (view.width - 1.0) / 2.0 + 1.0),
+        };
+        let shift = view.shift.clone();
+        diff_view = diff_view
+            .on_scroll_offset(move |at| {
+                shift.set([-at.offset[0], 0.0]);
+            })
+            .decorate_row(move |s: &App, meta, line| markers.draw(&s.git.diff_view, &meta, line));
+    }
+    let diff_view = diff_view.build(s, &diff_kit(&p, &t, s.shell.docked_right_panel));
     pane.child(row().w_full().items_center().child(el().grow(1.0)).child(modes)).child(
         col()
             .key("git-review-diff-body")
@@ -234,6 +348,15 @@ pub(super) fn diff_pane(s: &App) -> El {
             .focusable(true)
             .focus_inset(&p)
             .on_key(diff_key)
+            .on_layout_tx(|s: &mut App, [_, _, width, _], tx: &mut Tx| {
+                let view = &mut s.git.diff_view;
+                // Only the split layout is drawn from the width; a move changes nothing.
+                let drawn_from_it = view.width != width && view.mode() == DiffMode::Split;
+                view.width = width;
+                if !drawn_from_it {
+                    tx.live_only();
+                }
+            })
             .child(diff_view),
     )
 }

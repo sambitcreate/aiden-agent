@@ -37,7 +37,7 @@
       "rust/crates/aiden-chats/tests/parity/app_controls_core.rs",
       "rust/crates/aiden-settings-service/tests/parity/app_controls_core.rs"
     ],
-    "reason": "Every case runs against the shipping Rust code.",
+    "reason": "Every case runs against the shipping Rust code. `aiden app` runs the same service over the server's files; its Rust-only cases are in apps/aiden-server/tests/serve_parity/cli_admin_and_credentials.rs.",
     "portedAgainst": {
       "commit": "2e21b8587",
       "sha256": "fd2a3d57ecd3a901bf15653dafdc806cd7714d92488eb50bede9651a703f3694"
@@ -796,7 +796,7 @@
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/app_controls.rs"
     ],
-    "reason": "3/3 cases. turns/tools.rs registers app_controls::build_app_control_tools for every desktop turn: inert in-chat settings cards (memory/appearance) save without inference, aiden_set_preference checks the TS revision and refuses models no provider lists, aiden_open navigates. Gap: aiden_help answers from a fixed text, not the bounded offline docs index (app-controls-core.ts, a later row).",
+    "reason": "3/3 cases. turns/tools.rs registers app_controls::build_app_control_tools for every desktop turn: inert in-chat settings cards save without inference, aiden_set_preference checks the revision and refuses models no provider lists, aiden_open reaches the 31 places of aiden_shared::app_destinations, aiden_help answers from aiden-settings-service resources/aiden-help.json. The cards are saved on the reply (appPanels) and drawn from it. The Appearance details card, the one-click card and a card asked for again after its chat moved have Rust-only cases in the same file; a card on a paired phone has one in remote_desktop_workspace.rs.",
     "portedAgainst": {
       "commit": "fef272760",
       "sha256": "6bfc25a2e2257db957b40f646e234285200e6d83b60e508e04fa95574436fc2c"

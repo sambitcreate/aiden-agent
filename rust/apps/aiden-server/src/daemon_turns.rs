@@ -507,7 +507,8 @@ pub fn aiden_settings_path(agent_dir: &Path) -> PathBuf {
     agent_dir.join("aiden.json")
 }
 
-fn normalize_aiden_settings(value: &Value) -> AidenCliSettings {
+/// `normalizeAidenSettings`.
+pub(crate) fn normalize_aiden_settings(value: &Value) -> AidenCliSettings {
     let Some(obj) = value.as_object() else {
         return AidenCliSettings::default();
     };

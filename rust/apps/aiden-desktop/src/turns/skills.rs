@@ -16,14 +16,22 @@ use aiden_config::PortableConfigStores;
 use aiden_json::Value;
 use aiden_protocol::{Attachment, ChatRole};
 use aiden_settings_service::ConfigStore;
+use aiden_settings_service::app_help::aiden_app_skill;
 use aiden_shared::skill_provenance::SkillInvocationError;
 use aiden_skills::{
     HostSkills, PrepareSkillInvocationForAppendInput, RegisteredSkill, ResolveFreshSkill, SkillHostSources,
-    configured_skill_from_value, prepare_skill_invocation_for_append, registry_workspace_from_value,
-    skills_enabled_from_settings,
+    SkillRegistryCandidate, SkillSource, configured_skill_from_value, prepare_skill_invocation_for_append,
+    registry_workspace_from_value, skills_enabled_from_settings,
 };
 use aiden_slash::catalog::SkillCatalogEntry as SlashSkillCatalogEntry;
 use aiden_slash::core::SelectedSkillInvocation;
+
+/// The skills that come with the app (`listBuiltin` of `skill-registry-main.ts`).
+fn builtin_skills() -> Vec<SkillRegistryCandidate> {
+    let app = aiden_app_skill();
+    let source = SkillSource::Builtin;
+    vec![SkillRegistryCandidate::new("builtin:aiden-app", &app.name, &app.description, &app.instructions, source, true)]
+}
 
 /// Constructs the desktop's shared [`HostSkills`] from its stores and launch environment.
 pub fn host_skills_from_stores(
@@ -57,7 +65,7 @@ pub fn host_skills_from_stores(
     };
     // `aidenConfigDir()`: the global `.aiden` skill root follows `AIDEN_CONFIG_DIR` with the rest
     // of the portable profile.
-    let sources = sources.with_aiden_dir(stores.roots().portable.clone());
+    let sources = sources.with_aiden_dir(stores.roots().portable.clone()).with_builtin(builtin_skills());
     HostSkills::new(sources).ok().map(Arc::new)
 }
 

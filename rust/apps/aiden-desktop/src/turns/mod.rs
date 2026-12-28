@@ -5,6 +5,7 @@
 //! finishing a turn read and rebuild the rest of the app (the route, the transcript, the
 //! provider selection and the services). `app::UiEvent::Turns` carries their background events.
 
+pub(crate) mod access;
 pub mod acp;
 pub mod btw;
 pub mod busy_send;
@@ -39,7 +40,7 @@ pub mod visual_snapshots;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use aiden_agent_core::CancelSignal;
 use aiden_chat_orchestration::context_lifecycle::{
@@ -418,6 +419,26 @@ impl StreamPayloadParser for DesktopStreamParser {
     }
 }
 
+/// The folder `chat_id`'s next turn works in (`workspace?.folderPath`), or none: a chat moved to a
+/// workspace without one must not keep the folder it had.
+pub(crate) fn bind_chat_folder(
+    tool_folders: &Mutex<HashMap<String, PathBuf>>,
+    chat_workspaces: &Mutex<HashMap<String, (String, PathBuf)>>,
+    chat_id: &str,
+    workspace: Option<(String, PathBuf)>,
+) {
+    match workspace {
+        Some((workspace_id, folder)) => {
+            lock(tool_folders).insert(chat_id.to_owned(), folder.clone());
+            lock(chat_workspaces).insert(chat_id.to_owned(), (workspace_id, folder));
+        }
+        None => {
+            lock(tool_folders).remove(chat_id);
+            lock(chat_workspaces).remove(chat_id);
+        }
+    }
+}
+
 fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -772,6 +793,16 @@ impl App {
 
     fn workspace_of(&self, id: Option<&str>) -> Option<&WorkspaceEntry> {
         id.and_then(|id| self.workspaces.iter().find(|w| w.id == id))
+    }
+
+    /// Binds the folder of the chat's workspace for its next turn. Hidden `noWorkspace` chat
+    /// folders count too; `turns/tools.rs` gates the coding tools on the workspace's access.
+    fn bind_turn_folder(&self, chat_id: &str, workspace_id: Option<&str>) {
+        let folder = self.workspace_of(workspace_id).and_then(|workspace| {
+            let folder = workspace.folder_path.as_deref().filter(|folder| !folder.is_empty())?;
+            Some((workspace.id.clone(), PathBuf::from(folder)))
+        });
+        bind_chat_folder(&self.services.tool_folders, &self.services.chat_workspaces, chat_id, folder);
     }
 
     /// `memoryStore.replaceChatMetadata(scope, chatId, memoryMetadataForChat(chat))`: index the
@@ -1456,17 +1487,7 @@ impl App {
         // The turn's prompt-time `syncChatMessagesToPiSession` journals the saved history (with
         // its `aiden.chat-message.v1` markers); a fresh journal needs no separate seed.
         self.services.sessions.record_visible_history(&chat_id, &history);
-        // TS `llm-client.ts`: `const folderPath = workspace?.folderPath;` binds hidden
-        // `noWorkspace` chat folders too; `turns/tools.rs` gates coding tools on `permission != "none"`.
-        if let Some(workspace) = self.workspace_of(workspace_id.as_deref()).cloned()
-            && let Some(folder) = workspace.folder_path.as_deref().filter(|s| !s.is_empty())
-        {
-            lock(&self.services.tool_folders).insert(chat_id.clone(), PathBuf::from(folder));
-            lock(&self.services.chat_workspaces).insert(chat_id.clone(), (workspace.id.clone(), PathBuf::from(folder)));
-        } else {
-            lock(&self.services.tool_folders).remove(&chat_id);
-            lock(&self.services.chat_workspaces).remove(&chat_id);
-        }
+        self.bind_turn_folder(&chat_id, workspace_id.as_deref());
         // `memoryStore.replaceChatMetadata(...)` before the prompt's memory block is read.
         self.index_chat_memory(&chat_id, workspace_id.as_deref());
         let stream_id = self.env.ids.uuid();
@@ -1836,15 +1857,7 @@ impl App {
         }
         // The owed turn's prompt-time sync journals the saved history; no separate seed.
         self.services.sessions.record_visible_history(&chat_id, &prior);
-        if let Some(workspace) = self.workspace_of(workspace_id.as_deref()).cloned()
-            && let Some(folder) = workspace.folder_path.as_deref().filter(|s| !s.is_empty())
-        {
-            lock(&self.services.tool_folders).insert(chat_id.clone(), PathBuf::from(folder));
-            lock(&self.services.chat_workspaces).insert(chat_id.clone(), (workspace.id.clone(), PathBuf::from(folder)));
-        } else {
-            lock(&self.services.tool_folders).remove(&chat_id);
-            lock(&self.services.chat_workspaces).remove(&chat_id);
-        }
+        self.bind_turn_folder(&chat_id, workspace_id.as_deref());
         self.turns.turn_errors.remove(&chat_id);
         self.begin_host_run(&chat_id, &stream_id);
         // `owedTurnPrompts`: this run's cards are an owed turn's (answerable from another surface,
@@ -2253,14 +2266,14 @@ impl App {
         self.turns.approval_since.remove(chat_id);
         let failure = aiden_shared::provider_failure::parse_provider_failure_v1(end.provider_failure.as_ref());
         let visuals = reply_visuals::TurnVisuals::take(&self.services.extensions, &live.chat_id);
-        let app_proposals = self.take_shown_proposals(&live.chat_id);
+        let cards = self.take_reply_cards(&live.chat_id);
         let stream_id = live.stream_id.clone();
         let service = self.services.background.as_ref().map(|background| background.service.clone());
         let mut saved_message_id: Option<String> = None;
         let mut save_failed = false;
         let mut settlement: Option<aiden_chats::ChatTurnSettlement> = None;
         let mut persisted: Option<Object> = None;
-        if aiden_chat_orchestration::reply::should_save_reply(end) || !visuals.is_empty() || app_proposals.is_some() {
+        if aiden_chat_orchestration::reply::should_save_reply(end) || !visuals.is_empty() || !cards.is_empty() {
             let previous_summary_revision = self
                 .services
                 .chats
@@ -2276,9 +2289,7 @@ impl App {
                 self.now() as f64,
             );
             visuals.attach(&mut message, end.public_tool_call_ids.as_ref());
-            if let (Some(refs), Some(object)) = (app_proposals, message.as_object_mut()) {
-                object.insert("appProposals", refs);
-            }
+            cards.attach(&mut message);
             match self.services.chats.append_message(&live.chat_id, &message, AppendMeta::default()) {
                 Ok(persisted_chat) => {
                     // `turnLease.commit(persisted.messageId)`: the persisted assistant is marked

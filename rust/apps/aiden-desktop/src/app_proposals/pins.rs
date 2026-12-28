@@ -39,6 +39,14 @@ impl<T> Pins<T> {
         self.lock().remove(call_id);
     }
 
+    /// `call_id`'s pin, which stays: one browser call can reach its page more than once.
+    pub fn get(&self, call_id: &str) -> Option<T>
+    where
+        T: Clone,
+    {
+        self.lock().get(call_id).cloned().flatten()
+    }
+
     /// Takes `call_id`'s pin.
     pub fn take(&self, call_id: &str) -> Pinned<T> {
         match self.lock().get_mut(call_id) {
