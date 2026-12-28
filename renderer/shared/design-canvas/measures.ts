@@ -136,10 +136,6 @@ export function parseDesignMeasureList(
   return { measures, dropped };
 }
 
-export function parseDesignMeasures(value: unknown): DesignMeasure[] {
-  return parseDesignMeasureList(value).measures;
-}
-
 /**
  * The same measurement: the same ends and relation. An end is its selector and
  * its tag, as finding it again needs both (S205), so an element whose tag
