@@ -45,6 +45,7 @@ test("changed-area classification is conservative and table-driven", () => {
     ["docs/executable.js", desktopOnly],
     ["docs/chatgpt-ui-element-specimen.html", desktopOnly],
     ["docs/design-guide.md", desktopOnly],
+    ["docs/analytics.md", desktopOnly],
     ["README.md", allFalse],
     ["CHANGELOG.markdown", allFalse],
     ["AGENTS.md", desktopOnly],
@@ -63,6 +64,13 @@ test("changed-area classification is conservative and table-driven", () => {
     ["ios/AidenOnTheGo/ContentView.swift", select("ios")],
     ["renderer/components/chat.tsx", desktopOnly],
     ["renderer/components/settings/linux-keyring.tsx", select("desktop", "catalog", "linux")],
+    [
+      "renderer/assets/provider-logos/anthropic.svg",
+      select("desktop", "catalog", "ios", "android"),
+    ],
+    ["renderer/lib/settings-section.ts", select("desktop", "catalog", "cli")],
+    ["renderer/preload-channels.ts", select("desktop", "catalog", "cli")],
+    ["assets/mobile-nav-icons/bots-filled.svg", select("ios", "android")],
     ["tests/e2e/chat.spec.ts", desktopOnly],
     ["tests/e2e/linux-packaging.spec.ts", select("desktop", "catalog", "linux")],
     ["renderer/shared/provider.ts", select("desktop", "catalog", "cli", "linux")],
@@ -71,6 +79,17 @@ test("changed-area classification is conservative and table-driven", () => {
     ["renderer/shared/image-generation/aspect-ratio.ts", allTrue],
     ["renderer/shared/image-generation/placeholder-spec.ts", allTrue],
     ["main/services/chat.ts", select("desktop", "catalog", "cli", "linux")],
+    ["main/loaded-subsystems.ts", select("desktop", "catalog", "cli", "linux")],
+    ["main/services/chat-store.ts", select("desktop", "catalog", "cli", "linux")],
+    ["main/shared/guards.ts", select("desktop", "catalog", "cli", "linux", "ios", "android")],
+    [
+      "main/services/gemini-live/protocol.ts",
+      select("desktop", "catalog", "cli", "linux", "ios", "android"),
+    ],
+    [
+      "main/services/host-run-registry.ts",
+      select("desktop", "catalog", "cli", "linux", "ios", "android"),
+    ],
     [
       "main/services/aiden-remote-router.ts",
       select("desktop", "catalog", "cli", "linux", "ios", "android"),
@@ -93,7 +112,12 @@ test("changed-area classification is conservative and table-driven", () => {
     ["protocol/aiden-appearance-v1.json", select("desktop", "catalog", "cli", "ios", "android")],
     ["packages/cli/src/commands.ts", select("desktop", "catalog", "cli")],
     ["packages/cli/package.json", select("desktop", "catalog", "cli")],
-    ["resources/model-capabilities.json", select("catalog")],
+    ["packages/cli/src/remote.ts", select("desktop", "catalog", "cli", "ios", "android")],
+    ["packages/cli/src/remote-bots.ts", select("desktop", "catalog", "cli", "ios", "android")],
+    ["packages/cli/src/remote-chats.ts", select("desktop", "catalog", "cli", "ios", "android")],
+    ["packages/cli/src/remote-worktrees.ts", select("desktop", "catalog", "cli", "ios", "android")],
+    ["resources/model-capabilities.json", select("desktop", "cli", "linux", "catalog")],
+    ["packaging/aur/aiden-agent-bin/PKGBUILD", select("desktop", "catalog", "linux")],
     ["resources/generative-ui/runtime.js", allTrue],
     ["scripts/ci-changes.mjs", allTrue],
     [".githooks/pre-commit", allTrue],
@@ -187,18 +211,59 @@ test("phone connect cards, message outcomes, triage and approval/provider inputs
   }
 });
 
-test("host-only shared helpers still avoid unrelated native and Apple jobs", () => {
+test("newly routed Remote and native-cited shared contracts select both native clients", () => {
   for (const path of [
-    "renderer/shared/provider.ts",
+    "renderer/shared/chat-started-by.ts",
+    "renderer/shared/scheduled-task-trigger.ts",
+    "renderer/shared/ipc-chat-schedule-contracts.ts",
+    "renderer/shared/subagent-escalations.ts",
+    "renderer/shared/generation-thinking.ts",
+    "renderer/shared/approval-card-model.ts",
     "renderer/shared/unicode-prefix.ts",
     "renderer/shared/model-visibility.ts",
     "renderer/shared/subagent-safe-text.ts",
+  ]) {
+    assert.deepEqual(decideChangedAreas([path]), allTrue, path);
+  }
+});
+
+test("host-only shared helpers still avoid unrelated native and Apple jobs", () => {
+  for (const path of [
+    "renderer/shared/provider.ts",
+    "renderer/shared/aiden-mcp.ts",
+    "renderer/shared/analytics.ts",
+    "renderer/shared/design-canvas/drawing.ts",
   ]) {
     assert.deepEqual(
       decideChangedAreas([path]),
       select("desktop", "catalog", "cli", "linux"),
       path,
     );
+  }
+});
+
+test("non-host directories ignore LINUX_SPECIFIC token promotion", () => {
+  for (const [path, expected] of [
+    ["ios/AidenOnTheGo/Models/LinuxHostView.swift", select("ios")],
+    ["ios/AidenOnTheGo/Models/linux-host.swift", select("ios")],
+    ["android/app/src/main/java/linux_helper.kt", select("android")],
+    [
+      "protocol/aiden-remote/v1/fixtures/linux-host.json",
+      select("desktop", "catalog", "cli", "ios", "android"),
+    ],
+    ["packages/cli/src/linux-notes.ts", select("desktop", "catalog", "cli")],
+    ["packages/cli/src/remote-linux.ts", select("desktop", "catalog", "cli", "ios", "android")],
+    [
+      "native/apple-foundation-models/Sources/linux-stub.swift",
+      select("desktop", "catalog", "apple"),
+    ],
+    ["native/cua-s1-forms/Sources/linux-stub.swift", select("desktop", "catalog", "apple")],
+    ["assets/mobile-nav-icons/linux-filled.svg", select("ios", "android")],
+    ["renderer/assets/provider-logos/linux.svg", select("desktop", "catalog", "ios", "android")],
+  ]) {
+    const areas = classifyChangedPath(path);
+    assert.equal(areas.linux, false, `${path} should not promote linux`);
+    assert.deepEqual(areas, expected, path);
   }
 });
 
@@ -220,6 +285,7 @@ test("documentation-only decisions are restricted to the explicit safe paths", (
   assert.equal(isSafeDocumentationPath(".github/PULL_REQUEST_TEMPLATE/default.md"), true);
   // Tests or packaging read these documents.
   assert.equal(isSafeDocumentationPath("AGENTS.md"), false);
+  assert.equal(isSafeDocumentationPath("docs/analytics.md"), false);
   assert.equal(isSafeDocumentationPath("docs/design-guide.md"), false);
   assert.equal(isSafeDocumentationPath("THIRD_PARTY_NOTICES.md"), false);
   assert.equal(isSafeDocumentationPath("LICENSE"), false);
@@ -641,7 +707,7 @@ test("a catalog-only change is narrow on pull requests but full on forced main p
     headSha: "head",
     spawn: prGit.spawn,
   });
-  assert.deepEqual(areasOf(pr), select("catalog"));
+  assert.deepEqual(areasOf(pr), select("desktop", "cli", "linux", "catalog"));
   assert.equal(pr.reason, "catalog-only");
   assert.equal(pr.safeDocsOnly, false);
 
@@ -711,8 +777,9 @@ test("workflow outputs expose every area the CI jobs read", () => {
           return [line.slice(0, separator), line.slice(separator + 1)];
         }),
     );
+    const catalogPrAreas = new Set(["desktop", "cli", "linux", "catalog"]);
     for (const name of Object.keys(allFalse)) {
-      assert.equal(outputs[name], name === "catalog" ? "true" : "false", name);
+      assert.equal(outputs[name], catalogPrAreas.has(name) ? "true" : "false", name);
     }
     assert.equal(outputs.decision_reason, "catalog-only");
     assert.match(outputs.summary, /model catalog only/u);

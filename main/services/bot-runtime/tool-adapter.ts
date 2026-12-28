@@ -183,11 +183,11 @@ function linkedSignal(context: Context): { signal: AbortSignal; dispose(): void 
   return { signal: controller.signal, dispose: () => parent.removeEventListener("abort", onAbort) };
 }
 
-function commandOutputChunkText(details: unknown): string | undefined {
+function commandOutputChunk(details: unknown): { text: string; redacted: boolean } | undefined {
   if (!details || typeof details !== "object" || Array.isArray(details)) return undefined;
   const record = details as Record<string, unknown>;
   if (record.kind !== "command_output_chunk" || typeof record.text !== "string") return undefined;
-  return record.text;
+  return { text: record.text, redacted: record.redacted === true };
 }
 
 /**
@@ -196,20 +196,24 @@ function commandOutputChunkText(details: unknown): string | undefined {
  * Most Aiden tools report cumulative partial snapshots, so only the new suffix
  * is appended (starting a new line if a snapshot does not extend the previous
  * one). `run_command` emits incremental `command_output_chunk` deltas, which
- * are redacted and appended verbatim without synthetic newlines or per-chunk
- * `api.details()` writes.
+ * are redacted (unless already stamped `redacted: true` upstream) and appended
+ * verbatim without synthetic newlines or per-chunk `api.details()` writes.
  */
 function createUpdateForwarder(api: ToolExecutionApi, context: Context) {
   let shown = "";
   let chunkRedactor: CommandOutputRedactor | null = null;
   return (partial: AgentToolResult<unknown>) => {
-    const chunkText = commandOutputChunkText(partial.details);
-    if (chunkText !== undefined) {
-      if (chunkText.length > 0) {
-        chunkRedactor ??= new CommandOutputRedactor();
-        const redacted = chunkRedactor.push(chunkText);
-        if (redacted.kind !== "noop" && redacted.text.length > 0) {
-          api.output(redacted.text);
+    const chunk = commandOutputChunk(partial.details);
+    if (chunk !== undefined) {
+      if (chunk.text.length > 0) {
+        if (chunk.redacted) {
+          api.output(chunk.text);
+        } else {
+          chunkRedactor ??= new CommandOutputRedactor();
+          const redacted = chunkRedactor.push(chunk.text);
+          if (redacted.kind !== "noop" && redacted.text.length > 0) {
+            api.output(redacted.text);
+          }
         }
       }
       return;
