@@ -1,5 +1,8 @@
 import type { Static } from "typebox";
-import type { KeepAwakeStatusSchema, ServerHostSchema } from "./schemas/server-pairing.js";
+import type {
+  KeepAwakeStatusSchema,
+  ServerHostSchema,
+} from "./schemas/server-pairing.js";
 import {
   type ChatRunInputMode,
   type ChatRunInputRejectionReason,
@@ -107,25 +110,31 @@ import {
   AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES,
 } from "./revisions.js";
 
-export type AidenRemoteProgressCapability = (typeof AIDEN_REMOTE_PROGRESS_CAPABILITIES)[number];
+export type AidenRemoteProgressCapability =
+  (typeof AIDEN_REMOTE_PROGRESS_CAPABILITIES)[number];
 
 export type AidenRemoteMobileSimulatorCapability =
   (typeof AIDEN_REMOTE_MOBILE_SIMULATOR_CAPABILITIES)[number];
 
-export type AidenRemoteHostCapability = (typeof AIDEN_REMOTE_HOST_CAPABILITIES)[number];
+export type AidenRemoteHostCapability =
+  (typeof AIDEN_REMOTE_HOST_CAPABILITIES)[number];
 
 export type AidenRemoteBotHandoffCapability =
   (typeof AIDEN_REMOTE_BOT_HANDOFF_CAPABILITIES)[number];
 
-export type AidenRemoteBotIssueCapability = (typeof AIDEN_REMOTE_BOT_ISSUE_CAPABILITIES)[number];
+export type AidenRemoteBotIssueCapability =
+  (typeof AIDEN_REMOTE_BOT_ISSUE_CAPABILITIES)[number];
 
-export type AidenRemoteNegotiableCapability = (typeof AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES)[number];
+export type AidenRemoteNegotiableCapability =
+  (typeof AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES)[number];
 
 export type AidenRemoteCapability = (typeof AIDEN_REMOTE_CAPABILITIES)[number];
 
-export type AidenRemoteHostPlatform = (typeof AIDEN_REMOTE_HOST_PLATFORMS)[number];
+export type AidenRemoteHostPlatform =
+  (typeof AIDEN_REMOTE_HOST_PLATFORMS)[number];
 
-export type AidenRemoteHostFeedEventType = (typeof AIDEN_REMOTE_HOST_FEED_EVENT_TYPES)[number];
+export type AidenRemoteHostFeedEventType =
+  (typeof AIDEN_REMOTE_HOST_FEED_EVENT_TYPES)[number];
 
 export type AidenRemoteRunState = (typeof AIDEN_REMOTE_RUN_STATES)[number];
 
@@ -168,9 +177,11 @@ export interface AidenRemoteErrorEnvelope {
 export type AidenRemoteWorkspaceUnavailableReason =
   (typeof AIDEN_REMOTE_WORKSPACE_UNAVAILABLE_REASONS)[number];
 
-export type AidenRemoteResolvedApprovalDecision = "allow" | "deny" | "expired" | "cancelled";
+export type AidenRemoteResolvedApprovalDecision =
+  "allow" | "deny" | "expired" | "cancelled";
 
-export type AidenRemoteResolvedQuestionOutcome = "answered" | "expired" | "cancelled";
+export type AidenRemoteResolvedQuestionOutcome =
+  "answered" | "expired" | "cancelled";
 
 export interface AidenRemoteStreamEvent {
   protocolVersion: typeof AIDEN_REMOTE_PROTOCOL_VERSION;
@@ -182,7 +193,8 @@ export interface AidenRemoteStreamEvent {
   payload: Record<string, unknown>;
 }
 
-export type AidenRemoteChatTaskStatus = (typeof AIDEN_REMOTE_CHAT_TASK_STATUSES)[number];
+export type AidenRemoteChatTaskStatus =
+  (typeof AIDEN_REMOTE_CHAT_TASK_STATUSES)[number];
 
 export type AidenRemoteChatTaskUnavailableReason =
   (typeof AIDEN_REMOTE_CHAT_TASK_UNAVAILABLE_REASONS)[number];
@@ -221,16 +233,20 @@ export type AidenRemoteChatTaskProgress = AidenRemoteChatTaskProgressBase &
       }
   );
 
-export type AidenRemoteChatAgentState = (typeof AIDEN_REMOTE_CHAT_AGENT_STATES)[number];
+export type AidenRemoteChatAgentState =
+  (typeof AIDEN_REMOTE_CHAT_AGENT_STATES)[number];
 
-export type AidenRemoteChatAgentRole = (typeof AIDEN_REMOTE_CHAT_AGENT_ROLES)[number];
+export type AidenRemoteChatAgentRole =
+  (typeof AIDEN_REMOTE_CHAT_AGENT_ROLES)[number];
 
-export type AidenRemoteChatAgentMilestone = (typeof AIDEN_REMOTE_CHAT_AGENT_MILESTONES)[number];
+export type AidenRemoteChatAgentMilestone =
+  (typeof AIDEN_REMOTE_CHAT_AGENT_MILESTONES)[number];
 
 export type AidenRemoteChatAgentAcceptanceStatus =
   (typeof AIDEN_REMOTE_CHAT_AGENT_ACCEPTANCE_STATUSES)[number];
 
-export type AidenRemoteChatAgentNotice = (typeof AIDEN_REMOTE_CHAT_AGENT_NOTICES)[number];
+export type AidenRemoteChatAgentNotice =
+  (typeof AIDEN_REMOTE_CHAT_AGENT_NOTICES)[number];
 
 export type AidenRemoteChatAgentRosterUnavailableReason =
   (typeof AIDEN_REMOTE_CHAT_AGENT_ROSTER_UNAVAILABLE_REASONS)[number];
@@ -252,7 +268,8 @@ export interface AidenRemoteChatAgentWorktree {
   statLine?: string;
 }
 
-export type AidenRemoteChatAgentExecution = (typeof AIDEN_REMOTE_CHAT_AGENT_EXECUTIONS)[number];
+export type AidenRemoteChatAgentExecution =
+  (typeof AIDEN_REMOTE_CHAT_AGENT_EXECUTIONS)[number];
 
 export type AidenRemoteChatAgentQuestionKind =
   (typeof AIDEN_REMOTE_CHAT_AGENT_QUESTION_KINDS)[number];
@@ -386,12 +403,14 @@ export interface AidenRemoteDeviceCapabilitiesUpdateResponse {
   capabilities: AidenRemoteCapability[];
 }
 
-export type AidenRemoteBotSessionStateKind = (typeof AIDEN_REMOTE_BOT_SESSION_STATES)[number];
+export type AidenRemoteBotSessionStateKind =
+  (typeof AIDEN_REMOTE_BOT_SESSION_STATES)[number];
 
 export type AidenRemoteBotSessionBlockedReason =
   (typeof AIDEN_REMOTE_BOT_SESSION_BLOCKED_REASONS)[number];
 
-export type AidenRemoteBotHealth = (typeof AIDEN_REMOTE_BOT_HEALTH_STATES)[number];
+export type AidenRemoteBotHealth =
+  (typeof AIDEN_REMOTE_BOT_HEALTH_STATES)[number];
 
 /**
  * Colour plus shape (contract revision 25). Clients may still send the retired
@@ -399,7 +418,8 @@ export type AidenRemoteBotHealth = (typeof AIDEN_REMOTE_BOT_HEALTH_STATES)[numbe
  */
 export interface AidenRemoteBotAvatarRecipe {
   version: 1;
-  shape: "wisp" | "orb" | "drop" | "hex" | "cloud" | "peak" | "squircle" | "capsule";
+  shape:
+    "wisp" | "orb" | "drop" | "hex" | "cloud" | "peak" | "squircle" | "capsule";
   color: (typeof AIDEN_REMOTE_BOT_AVATAR_COLOR_VALUES)[number];
 }
 
@@ -462,7 +482,8 @@ export type AidenRemoteBotSummary = AidenRemoteBotSummaryBase & {
   lastTurnEnd?: AidenRemoteBotLastTurnEnd;
 };
 
-export type AidenRemoteBotLastTurnEnd = (typeof AIDEN_REMOTE_BOT_LAST_TURN_ENDS)[number];
+export type AidenRemoteBotLastTurnEnd =
+  (typeof AIDEN_REMOTE_BOT_LAST_TURN_ENDS)[number];
 
 export interface AidenRemoteBotCustomSelection {
   fileScopeIds: string[];
@@ -534,17 +555,18 @@ export interface AidenRemoteBotConversationItemBase {
   preview?: string;
 }
 
-export type AidenRemoteBotConversationItem = AidenRemoteBotConversationItemBase &
-  (
-    | {
-        activityState: "waiting_for_approval";
-        canRespondToApproval: boolean;
-      }
-    | {
-        activityState: "idle" | "queued" | "running" | "reconciling";
-        canRespondToApproval: false;
-      }
-  );
+export type AidenRemoteBotConversationItem =
+  AidenRemoteBotConversationItemBase &
+    (
+      | {
+          activityState: "waiting_for_approval";
+          canRespondToApproval: boolean;
+        }
+      | {
+          activityState: "idle" | "queued" | "running" | "reconciling";
+          canRespondToApproval: false;
+        }
+    );
 
 export interface AidenRemoteBotConversationPage {
   conversations: AidenRemoteBotConversationItem[];
@@ -645,7 +667,8 @@ export interface AidenRemoteBotAvatarUploadFixture {
   response: AidenRemoteBotAvatarAsset;
 }
 
-export type AidenRemoteConnectCardStatus = "pending" | "connected" | "dismissed";
+export type AidenRemoteConnectCardStatus =
+  "pending" | "connected" | "dismissed";
 
 export type AidenRemoteBotSessionEntry =
   | {
@@ -777,7 +800,12 @@ export interface AidenRemoteBotMemory {
 export type AidenRemoteBotMemoryTarget = "memory" | "user";
 
 export type AidenRemoteBotMemoryEdit =
-  | { kind: "replace"; target: AidenRemoteBotMemoryTarget; entryId: string; text: string }
+  | {
+      kind: "replace";
+      target: AidenRemoteBotMemoryTarget;
+      entryId: string;
+      text: string;
+    }
   | { kind: "remove"; target: AidenRemoteBotMemoryTarget; entryId: string }
   | { kind: "clear" };
 
@@ -851,7 +879,8 @@ export interface AidenRemoteBotRoutineNotificationList {
   now: string;
 }
 
-export type AidenRemoteBotWhenBusy = (typeof AIDEN_REMOTE_BOT_WHEN_BUSY_MODES)[number];
+export type AidenRemoteBotWhenBusy =
+  (typeof AIDEN_REMOTE_BOT_WHEN_BUSY_MODES)[number];
 
 /** What a Bot in a running turn is doing (spec §5). Exactly these keys cross the wire (§11). */
 export interface AidenRemoteBotSessionActivity {
@@ -913,7 +942,14 @@ export interface AidenRemoteBotQuestion {
  * (Computer Use is allowed on the Mac).
  */
 export type AidenRemoteBotAllowedEntry =
-  | { id: string; kind: "rule"; what: string; addedAt: string; uses: number; lastUsedAt?: string }
+  | {
+      id: string;
+      kind: "rule";
+      what: string;
+      addedAt: string;
+      uses: number;
+      lastUsedAt?: string;
+    }
   | { id: string; kind: "folder"; what: string; addedAt: string };
 
 export interface AidenRemoteBotAllowedList {
@@ -938,16 +974,19 @@ export interface AidenRemoteBotApproval {
  * `POST /bots/{botId}/questions/{waitId}/answer`: the same body as a workspace
  * chat's question response. The `Idempotency-Key` header is the request UUID.
  */
-export type AidenRemoteBotQuestionAnswerRequest = AidenRemoteQuestionRespondRequest;
+export type AidenRemoteBotQuestionAnswerRequest =
+  AidenRemoteQuestionRespondRequest;
 
 /** The same receipt on every repeat of one request UUID. */
 export interface AidenRemoteBotQuestionAnswerReceipt {
   waitId: string;
 }
 
-export type AidenRemoteBotHandoffKind = (typeof AIDEN_REMOTE_BOT_HANDOFF_KINDS)[number];
+export type AidenRemoteBotHandoffKind =
+  (typeof AIDEN_REMOTE_BOT_HANDOFF_KINDS)[number];
 
-export type AidenRemoteBotHandoffOutcome = (typeof AIDEN_REMOTE_BOT_HANDOFF_OUTCOMES)[number];
+export type AidenRemoteBotHandoffOutcome =
+  (typeof AIDEN_REMOTE_BOT_HANDOFF_OUTCOMES)[number];
 
 /**
  * Contract revision 37, only for `bot:handoffs` devices: a step the Bot hands
@@ -1020,14 +1059,18 @@ export interface AidenRemoteBotAccessAnswerReceipt {
   savedForFuture?: true;
 }
 
-export type AidenRemoteBotIssueKind = (typeof AIDEN_REMOTE_BOT_ISSUE_KINDS)[number];
+export type AidenRemoteBotIssueKind =
+  (typeof AIDEN_REMOTE_BOT_ISSUE_KINDS)[number];
 
 /**
  * One action a phone may take on a card. `open_settings` is desktop-only (its
  * sections are the Bot's Advanced page and Providers settings), so it never
  * crosses the wire: a card that offered only that shows "Open on your Mac".
  */
-export type AidenRemoteBotIssueAction = Exclude<BotIssueAction, { kind: "open_settings" }>;
+export type AidenRemoteBotIssueAction = Exclude<
+  BotIssueAction,
+  { kind: "open_settings" }
+>;
 
 /**
  * Contract revision 42, only for `bot:issues` devices: one host-owned "Needs
@@ -1141,10 +1184,16 @@ export type AidenRemoteBotSessionEventPayload =
   | { type: "state"; payload: AidenRemoteBotSessionStateView }
   | { type: "question"; payload: { question: AidenRemoteBotQuestion | null } }
   | { type: "approval"; payload: { approval: AidenRemoteBotApproval | null } }
-  | { type: "activity"; payload: { activity: AidenRemoteBotSessionActivity | null } }
+  | {
+      type: "activity";
+      payload: { activity: AidenRemoteBotSessionActivity | null };
+    }
   | { type: "queued"; payload: { queued: AidenRemoteBotQueuedMessage[] } }
   | { type: "plan"; payload: { plan: AidenRemoteBotPlan | null } }
-  | { type: "access_request"; payload: { accessRequest: AidenRemoteBotAccessRequest | null } }
+  | {
+      type: "access_request";
+      payload: { accessRequest: AidenRemoteBotAccessRequest | null };
+    }
   | { type: "handoff"; payload: { handoff: AidenRemoteBotHandoff | null } }
   | { type: "issues"; payload: { issues: AidenRemoteBotIssue[] } }
   | { type: "closed"; payload: Record<string, never> };
@@ -1379,9 +1428,18 @@ export interface AidenRemoteContractFixture {
   botSession: AidenRemoteBotSession;
   botSessionNeedsModel: AidenRemoteBotSession;
   botSessionEvents: AidenRemoteBotSessionEvent[];
-  botSessionSend: { request: AidenRemoteBotMessageRequest; response: AidenRemoteBotMessageReceipt };
-  botSessionResume: { request: Record<string, never>; response: AidenRemoteBotSessionStateView };
-  botSessionDismiss: { request: Record<string, never>; response: AidenRemoteBotSessionStateView };
+  botSessionSend: {
+    request: AidenRemoteBotMessageRequest;
+    response: AidenRemoteBotMessageReceipt;
+  };
+  botSessionResume: {
+    request: Record<string, never>;
+    response: AidenRemoteBotSessionStateView;
+  };
+  botSessionDismiss: {
+    request: Record<string, never>;
+    response: AidenRemoteBotSessionStateView;
+  };
   botSessionQuestionAnswer: {
     request: AidenRemoteBotQuestionAnswerRequest;
     response: AidenRemoteBotQuestionAnswerReceipt;
@@ -1564,7 +1622,11 @@ export interface AidenRemoteMobileSimulatorsFixture {
 }
 
 export interface AidenRemoteChatForkFixtureExchange {
-  request: { messageId: string; position: "after" | "before"; summary?: { focus?: string } };
+  request: {
+    messageId: string;
+    position: "after" | "before";
+    summary?: { focus?: string };
+  };
   response: AidenRemoteChatForkResult;
 }
 
@@ -1607,9 +1669,17 @@ export interface AidenRemotePairingRequestsFixture {
       publicKey: string;
       clientVersion?: string;
     };
-    response: { requestId: string; pollSecret: string; expiresAt: string; hostCommitment: string };
+    response: {
+      requestId: string;
+      pollSecret: string;
+      expiresAt: string;
+      hostCommitment: string;
+    };
   };
-  reveal: { request: { requesterNonce: string }; response: { hostNonce: string } };
+  reveal: {
+    request: { requesterNonce: string };
+    response: { hostNonce: string };
+  };
   status: AidenRemotePairingRequestStatusFixture[];
   error: AidenRemoteErrorEnvelope;
   matchCodeVectors: {
@@ -1645,7 +1715,8 @@ export interface AidenRemoteHostFeedFixtureEvent {
   payload: Record<string, unknown>;
 }
 
-export type AidenRemoteSkillSource = (typeof AIDEN_REMOTE_SKILL_SOURCES)[number];
+export type AidenRemoteSkillSource =
+  (typeof AIDEN_REMOTE_SKILL_SOURCES)[number];
 
 export interface AidenRemoteSkillCatalogEntry {
   invocationId: string;
@@ -1714,10 +1785,6 @@ export interface AidenRemotePendingQuestion {
   expiresAt: string;
 }
 
-export interface AidenRemotePendingQuestionResponse {
-  question: AidenRemotePendingQuestion | null;
-}
-
 export type AidenRemoteQuestionAnswer = AskUserQuestionAnswerV1;
 
 export interface AidenRemoteQuestionRespondRequest {
@@ -1744,8 +1811,14 @@ export interface AidenRemoteBotActivityFixture {
   /** A queued message placed in the turn: its bubble carries the same `submissionId`. */
   entryEvent: AidenRemoteBotSessionEvent;
   detail: AidenRemoteBotDetail;
-  identityPatch: { request: AidenRemoteBotIdentityPatchRequest; response: AidenRemoteBotDetail };
-  send: { request: AidenRemoteBotMessageRequest; response: AidenRemoteBotMessageReceipt };
+  identityPatch: {
+    request: AidenRemoteBotIdentityPatchRequest;
+    response: AidenRemoteBotDetail;
+  };
+  send: {
+    request: AidenRemoteBotMessageRequest;
+    response: AidenRemoteBotMessageReceipt;
+  };
 }
 
 /** Canonical revision 56 plan examples shared by host and native decoders. */
@@ -1758,7 +1831,10 @@ export interface AidenRemoteBotAllowedFixture {
     afterRemove: AidenRemoteBotAllowedList;
     afterRemoveNextPage: AidenRemoteBotAllowedList;
   };
-  remove: { request: Record<string, never>; response: AidenRemoteBotAllowedList };
+  remove: {
+    request: Record<string, never>;
+    response: AidenRemoteBotAllowedList;
+  };
   denied: AidenRemoteErrorEnvelope;
   approval: AidenRemoteBotApproval;
   legacyApproval: AidenRemoteBotApproval;
@@ -1778,7 +1854,10 @@ export interface AidenRemoteBotPlansFixture {
     response: AidenRemoteBotPlanRespondReceipt;
   };
   expired: AidenRemoteErrorEnvelope;
-  legacy: { session: AidenRemoteBotSession; events: AidenRemoteBotSessionEvent[] };
+  legacy: {
+    session: AidenRemoteBotSession;
+    events: AidenRemoteBotSessionEvent[];
+  };
 }
 
 export interface AidenRemoteBotAccessRequestsFixture {
@@ -1814,9 +1893,15 @@ export interface AidenRemoteBotHandoffsFixture {
     request: AidenRemoteBotHandoffAnswerRequest;
     response: AidenRemoteBotHandoffAnswerReceipt;
   };
-  openOnMac: { request: Record<string, never>; response: AidenRemoteBotHandoffOpenOnMacReceipt };
+  openOnMac: {
+    request: Record<string, never>;
+    response: AidenRemoteBotHandoffOpenOnMacReceipt;
+  };
   /** `POST /bots/{botId}/pause`. */
-  pause: { request: Record<string, never>; response: AidenRemoteBotSessionStateView };
+  pause: {
+    request: Record<string, never>;
+    response: AidenRemoteBotSessionStateView;
+  };
   /** `DELETE /bots/{botId}/pause` (no body). */
   unpause: { response: AidenRemoteBotSessionStateView };
   pausedSession: AidenRemoteBotSession;
@@ -1837,7 +1922,11 @@ export interface AidenRemoteBotHandoffsFixture {
 export interface AidenRemoteScheduleCardsFixture {
   capability: (typeof AIDEN_REMOTE_SCHEDULE_CARD_CAPABILITIES)[number];
   /** `GET /streams/{id}/approval` as a `schedule:cards` holder sees it. */
-  streamApproval: { approval: Record<string, unknown> & { schedule: AidenRemoteApprovalSchedule } };
+  streamApproval: {
+    approval: Record<string, unknown> & {
+      schedule: AidenRemoteApprovalSchedule;
+    };
+  };
   /** A phone run stream whose scheduled-task approval carries the card. */
   phoneRunEvents: unknown[];
   /** Named cards covering the layouts every client draws. */
@@ -1866,7 +1955,10 @@ export interface AidenRemoteBrowserRecordingsFixture {
 }
 
 export interface AidenRemoteBotAttachmentsFixture {
-  send: { request: AidenRemoteBotMessageRequest; response: AidenRemoteBotMessageReceipt };
+  send: {
+    request: AidenRemoteBotMessageRequest;
+    response: AidenRemoteBotMessageReceipt;
+  };
   attachmentsOnly: AidenRemoteBotMessageRequest;
 }
 
@@ -1880,7 +1972,10 @@ export interface AidenRemoteBotIssuesFixture {
   session: AidenRemoteBotSession;
   /** The cards opening, settling, and a card that only opens settings on the Mac. */
   events: AidenRemoteBotSessionEvent[];
-  act: { request: AidenRemoteBotIssueActRequest; response: AidenRemoteBotIssueActReceipt };
+  act: {
+    request: AidenRemoteBotIssueActRequest;
+    response: AidenRemoteBotIssueActReceipt;
+  };
   /** The act route's other success: nothing was open under that id. */
   notOpen: AidenRemoteBotIssueActReceipt;
   /** A summary carrying `issueCount`. */
@@ -2064,7 +2159,10 @@ export interface AidenRemoteSpendingStatus {
 export interface AidenRemoteSpendingFixture {
   chat: AidenRemoteSpendingStatus;
   chatReached: AidenRemoteSpendingStatus;
-  chatAllowMore: { request: Record<string, never>; response: AidenRemoteSpendingStatus };
+  chatAllowMore: {
+    request: Record<string, never>;
+    response: AidenRemoteSpendingStatus;
+  };
   bot: AidenRemoteSpendingStatus;
   none: AidenRemoteSpendingStatus;
   /** A turn or Bot message over its limit. */
@@ -2106,7 +2204,11 @@ export interface AidenRemoteBackgroundJobs {
 
 export interface AidenRemoteBackgroundJobsFixture {
   list: AidenRemoteBackgroundJobs;
-  stop: { jobId: string; request: Record<string, never>; response: AidenRemoteBackgroundJobs };
+  stop: {
+    jobId: string;
+    request: Record<string, never>;
+    response: AidenRemoteBackgroundJobs;
+  };
   /** Stop or read of a job the chat does not have. */
   notFound: AidenRemoteErrorEnvelope;
 }
@@ -2164,9 +2266,11 @@ export interface AidenRemoteChatNewWorktreeFixture {
   failed: AidenRemoteErrorEnvelope;
 }
 
-export type AidenRemoteServerHostPlatform = (typeof AIDEN_REMOTE_SERVER_HOST_PLATFORMS)[number];
+export type AidenRemoteServerHostPlatform =
+  (typeof AIDEN_REMOTE_SERVER_HOST_PLATFORMS)[number];
 
-export type AidenRemoteServerHostKind = (typeof AIDEN_REMOTE_SERVER_HOST_KINDS)[number];
+export type AidenRemoteServerHostKind =
+  (typeof AIDEN_REMOTE_SERVER_HOST_KINDS)[number];
 
 /** Revision 71: what kind of computer answers, on every `GET /server`. */
 export type AidenRemoteServerHost = Static<typeof ServerHostSchema>;
@@ -2238,7 +2342,8 @@ export interface AidenRemotePhoneDirectionFixture {
   workspaceArtifacts: AidenRemoteWorkspaceArtifactList;
 }
 
-export type AidenRemoteInboxHintDomain = (typeof AIDEN_REMOTE_INBOX_HINT_DOMAINS)[number];
+export type AidenRemoteInboxHintDomain =
+  (typeof AIDEN_REMOTE_INBOX_HINT_DOMAINS)[number];
 
 /** Revision 73: one event frame on `GET /inbox/events`. */
 export type AidenRemoteInboxHintEvent =

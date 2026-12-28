@@ -49,7 +49,8 @@
       "renderer/components/composer",
       "renderer/components/grabbed-element-chip",
       "renderer/components/command-palette",
-      "renderer/components/model-picker",
+      "renderer/components/agent-model-popover",
+      "renderer/components/model-list-panel",
       "renderer/components/ui.tsx",
       "renderer/components/settings/",
       "renderer/main/settings-view.tsx"
@@ -210,7 +211,8 @@
     ],
     "chat-top-bar.spec.ts": [
       "renderer/components/chat-top-bar",
-      "renderer/components/model-picker"
+      "renderer/components/agent-model-popover",
+      "renderer/components/model-list-panel"
     ],
     "crash-reporting.spec.ts": [
       "renderer/components/settings/diagnostics",
@@ -671,7 +673,8 @@
     ],
     "settings-model-picker.spec.ts": [
       "renderer/components/settings/",
-      "renderer/components/model-picker"
+      "renderer/components/agent-model-popover",
+      "renderer/components/model-list-panel"
     ],
     "settings-simulator-ssh-hosts.spec.ts": [
       "renderer/components/settings/",

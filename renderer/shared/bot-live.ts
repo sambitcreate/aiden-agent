@@ -273,6 +273,18 @@ export type BotTranscriptEntry =
       since: number;
       routines: { routineId: string; name: string; count: number }[];
       at?: number;
+    }
+  /** Bounded report posted to main chat when an isolated routine finishes with actionable output. */
+  | {
+      id: string;
+      type: "routine_report";
+      routineId: string;
+      routineName: string;
+      runId: string;
+      text: string;
+      truncated?: boolean;
+      unverifiedTools?: string[];
+      at?: number;
     };
 
 /** What a failed turn says, on every client. */
@@ -336,6 +348,14 @@ export interface BotQueuedMessage {
   imageCount: number;
 }
 
+/** A background routine currently executing in its isolated harness. */
+export interface BotActiveRoutine {
+  routineId: string;
+  name: string;
+  submissionId: string;
+  startedAt: number;
+}
+
 export interface BotLiveSnapshot {
   botId: string;
   epoch: string;
@@ -359,6 +379,8 @@ export interface BotLiveSnapshot {
   activity: BotLiveActivity | null;
   /** Messages waiting for the running turn, oldest first. */
   queued: BotQueuedMessage[];
+  /** Routines currently running in their own isolated harnesses. */
+  activeRoutines?: BotActiveRoutine[];
 }
 
 export type BotLiveEventBody =
@@ -371,6 +393,7 @@ export type BotLiveEventBody =
   | { type: "plan"; plan: BotPlanView | null }
   | { type: "activity"; activity: BotLiveActivity | null }
   | { type: "queued"; queued: BotQueuedMessage[] }
+  | { type: "active_routines"; activeRoutines: BotActiveRoutine[] }
   /** Replaces everything: after an overflow, a reopen, or a retroactive change. */
   | { type: "snapshot"; snapshot: BotLiveSnapshot };
 
@@ -463,20 +486,7 @@ function peerAttention(entries: readonly BotTranscriptEntry[]): {
 }
 /** The newest person-facing reply; peer intermediates do not create unread attention. */
 export function botLastReplyAt(entries: readonly BotTranscriptEntry[]): number | null {
-  const attention = peerAttention(entries);
-  for (let index = entries.length - 1; index >= 0; index--) {
-    const entry = entries[index]!,
-      final = attention.finals.get(entry.id);
-    if (final?.at !== undefined) return final.at;
-    if (
-      entry.type === "assistant" &&
-      !attention.quiet.has(entry.id) &&
-      entry.text.trim() &&
-      entry.at !== undefined
-    )
-      return entry.at;
-  }
-  return null;
+  return botRecentReplyTimes(entries, 1)[0] ?? null;
 }
 /** When the newest person-facing replies arrived, newest first, by the same rule as botLastReplyAt. */
 export function botRecentReplyTimes(
@@ -487,17 +497,19 @@ export function botRecentReplyTimes(
   const times: number[] = [];
   for (let index = entries.length - 1; index >= 0 && times.length < limit; index--) {
     const entry = entries[index]!,
-      final = attention.finals.get(entry.id);
-    if (final?.at !== undefined) times.push(final.at);
-    else if (
-      entry.type === "assistant" &&
-      !attention.quiet.has(entry.id) &&
-      entry.text.trim() &&
-      entry.at !== undefined
-    )
-      times.push(entry.at);
+      at =
+        attention.finals.get(entry.id)?.at ??
+        ((entry.type === "routine_report" ||
+          (entry.type === "assistant" && !attention.quiet.has(entry.id))) &&
+        entry.text.trim()
+          ? entry.at
+          : undefined);
+    if (at !== undefined) times.push(at);
   }
   return times;
+}
+function withOptionalAt(text: string, at?: number): { text: string; at?: number } {
+  return at === undefined ? { text } : { text, at };
 }
 /** The last thing worth previewing; full quiet text remains available in the transcript. */
 export function botTranscriptPreview(
@@ -509,24 +521,21 @@ export function botTranscriptPreview(
       final = attention.finals.get(entry.id);
     if (final) return { ...final, text: oneLine(final.text) };
     if (entry.type === "assistant" && !attention.quiet.has(entry.id) && entry.text.trim())
-      return { text: oneLine(entry.text), ...(entry.at === undefined ? {} : { at: entry.at }) };
+      return withOptionalAt(oneLine(entry.text), entry.at);
     if (entry.type === "user" && (entry.text.trim() || entry.imageCount > 0)) {
       const text = entry.text.trim()
         ? oneLine(entry.text)
         : entry.imageCount === 1
           ? "Photo"
           : `${entry.imageCount} photos`;
-      return { text, ...(entry.at === undefined ? {} : { at: entry.at }) };
+      return withOptionalAt(text, entry.at);
     }
-    if (entry.type === "question_answer")
-      return { text: oneLine(entry.text), ...(entry.at === undefined ? {} : { at: entry.at }) };
+    if (entry.type === "question_answer") return withOptionalAt(oneLine(entry.text), entry.at);
     if (entry.type === "handoff_result")
-      return {
-        text: oneLine(botHandoffResultLine(entry)),
-        ...(entry.at === undefined ? {} : { at: entry.at }),
-      };
-    if (entry.type === "routine")
-      return { text: entry.label, ...(entry.at === undefined ? {} : { at: entry.at }) };
+      return withOptionalAt(oneLine(botHandoffResultLine(entry)), entry.at);
+    if (entry.type === "routine_report" && entry.text.trim())
+      return withOptionalAt(oneLine(`${entry.routineName}: ${entry.text}`), entry.at);
+    if (entry.type === "routine") return withOptionalAt(entry.label, entry.at);
   }
   return null;
 }
@@ -571,5 +580,7 @@ export function applyBotLiveEvent(
       return { ...snapshot, seq: event.seq, activity: event.activity };
     case "queued":
       return { ...snapshot, seq: event.seq, queued: event.queued };
+    case "active_routines":
+      return { ...snapshot, seq: event.seq, activeRoutines: event.activeRoutines };
   }
 }
