@@ -224,10 +224,16 @@ function jobEndedNotice({ job, tail }: BackgroundJobEnded): void {
 
 /** Design mode's listeners for its dev-server jobs; design-canvas subscribes here, so nothing imports it from this file. */
 const designJobListeners = new Set<(view: DesignJobView) => void>();
+const backgroundJobChangeListeners = new Set<(chatId: string) => void>();
 
 export function onDesignJobChange(listener: (view: DesignJobView) => void): () => void {
   designJobListeners.add(listener);
   return () => designJobListeners.delete(listener);
+}
+
+export function onBackgroundJobsChange(listener: (chatId: string) => void): () => void {
+  backgroundJobChangeListeners.add(listener);
+  return () => backgroundJobChangeListeners.delete(listener);
 }
 
 export const backgroundJobs = new BackgroundJobs({
@@ -236,6 +242,13 @@ export const backgroundJobs = new BackgroundJobs({
   onChange: (chatId) => {
     changed(chatId);
     if (!deletedChats.has(chatId)) chatSettlement.jobsChanged(chatId);
+    for (const listener of [...backgroundJobChangeListeners]) {
+      try {
+        listener(chatId);
+      } catch (error) {
+        logger.warn("background-jobs", "A background job listener failed.", error);
+      }
+    }
   },
   onDesignChange: (view) => {
     for (const listener of designJobListeners) {

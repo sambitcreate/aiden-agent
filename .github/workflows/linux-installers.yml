@@ -71,7 +71,6 @@ jobs:
           AIDEN_ANALYTICS: "0"
         run: |
           set -euo pipefail
-          npm run models:refresh
           npm run dist:linux
           node scripts/verify-linux-package.mjs release/linux-distribution
           node scripts/prepare-linux-update-feed.mjs release/linux-distribution "${{ matrix.arch }}" "$(node -p 'require("./package.json").version')"

@@ -315,6 +315,19 @@ export interface GitFileDiff {
   truncated: boolean;
 }
 
+export type {
+  CheckpointRestoreAlternative,
+  CheckpointRestoreBlockReason,
+  CheckpointRestoreSafetyResult,
+  GitTurnCheckpointListItem,
+  GitTurnCheckpointsResult,
+  GitTurnDiffInput,
+  GitTurnDiffResult,
+  GitTurnRollbackInput,
+  GitTurnRollbackResult,
+  TurnCheckpointSummaryV1,
+} from "./turn-checkpoints.js";
+
 export type WorkspaceFileKind = "directory" | "file" | "symlink";
 
 /** Renderer-safe workspace directory entry; filesystem device/inode identities stay in main. */

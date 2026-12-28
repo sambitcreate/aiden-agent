@@ -47,6 +47,12 @@ export interface CommandOutputAppendOptions {
    * redactor retroactively redacted an already-emitted partial-line prefix.
    */
   replaceTailChars?: number;
+  /**
+   * When true, the caller guarantees `text` has already been passed through
+   * `CommandOutputRedactor` and hub-level redaction can be skipped.
+   * Defaults to false so direct callers remain protected by defense-in-depth.
+   */
+  preRedacted?: boolean;
 }
 
 interface SubscriberState {
@@ -63,13 +69,19 @@ interface SubscriberState {
   removeInvalidation: (() => void) | null;
 }
 
+interface TailChunk {
+  text: string;
+  bytes: number;
+}
+
 interface CommandEntry {
   key: string;
   streamId: string;
   toolCallId: string;
   ownerDocumentId?: string;
-  redactor: CommandOutputRedactor;
-  tail: string;
+  redactor: CommandOutputRedactor | null;
+  tailChunks: TailChunk[];
+  tailHeadIndex: number;
   tailBytes: number;
   truncated: boolean;
   finished: boolean;
@@ -115,6 +127,70 @@ function trimFrontToUtf8Bytes(text: string, maxBytes: number): { text: string; b
   return { text: sliced.toString("utf8"), bytes: sliced.length };
 }
 
+function compactTailQueueIfNeeded(entry: CommandEntry): void {
+  if (entry.tailHeadIndex === 0) return;
+  if (entry.tailHeadIndex >= entry.tailChunks.length) {
+    entry.tailChunks = [];
+    entry.tailHeadIndex = 0;
+    return;
+  }
+  if (entry.tailHeadIndex * 2 >= entry.tailChunks.length && entry.tailHeadIndex >= 32) {
+    entry.tailChunks = entry.tailChunks.slice(entry.tailHeadIndex);
+    entry.tailHeadIndex = 0;
+  }
+}
+
+function trimTailBackChars(entry: CommandEntry, removeChars: number): void {
+  let remaining = removeChars;
+  while (remaining > 0 && entry.tailChunks.length > entry.tailHeadIndex) {
+    const last = entry.tailChunks[entry.tailChunks.length - 1]!;
+    if (remaining >= last.text.length) {
+      remaining -= last.text.length;
+      entry.tailBytes -= last.bytes;
+      entry.tailChunks.pop();
+    } else {
+      const keptText = last.text.slice(0, last.text.length - remaining);
+      const keptBytes = Buffer.byteLength(keptText, "utf8");
+      entry.tailBytes -= last.bytes - keptBytes;
+      last.text = keptText;
+      last.bytes = keptBytes;
+      remaining = 0;
+    }
+  }
+  if (entry.tailChunks.length <= entry.tailHeadIndex) {
+    entry.tailChunks = [];
+    entry.tailHeadIndex = 0;
+    entry.tailBytes = 0;
+  }
+}
+
+function readEntryTail(entry: CommandEntry): string {
+  const activeCount = entry.tailChunks.length - entry.tailHeadIndex;
+  if (activeCount <= 0) {
+    if (entry.tailChunks.length > 0) {
+      entry.tailChunks = [];
+      entry.tailHeadIndex = 0;
+    }
+    return "";
+  }
+  if (activeCount === 1) {
+    const only = entry.tailChunks[entry.tailHeadIndex]!;
+    if (entry.tailHeadIndex > 0) {
+      entry.tailChunks = [only];
+      entry.tailHeadIndex = 0;
+    }
+    return only.text;
+  }
+  const parts: string[] = new Array(activeCount);
+  for (let i = 0; i < activeCount; i += 1) {
+    parts[i] = entry.tailChunks[entry.tailHeadIndex + i]!.text;
+  }
+  const joined = parts.join("");
+  entry.tailChunks = [{ text: joined, bytes: entry.tailBytes }];
+  entry.tailHeadIndex = 0;
+  return joined;
+}
+
 export class CommandOutputHub {
   private readonly maxLive: number;
   private readonly maxFinished: number;
@@ -155,8 +231,9 @@ export class CommandOutputHub {
       streamId,
       toolCallId,
       ...(ownerDocumentId !== undefined ? { ownerDocumentId } : {}),
-      redactor: new CommandOutputRedactor(),
-      tail: "",
+      redactor: null,
+      tailChunks: [],
+      tailHeadIndex: 0,
       tailBytes: 0,
       truncated: false,
       finished: false,
@@ -193,41 +270,63 @@ export class CommandOutputHub {
     const upstreamRemoveChars =
       options?.replaceTailChars && options.replaceTailChars > 0 ? options.replaceTailChars : 0;
 
-    // Redact BEFORE any truncation or subscriber queueing.
-    const redactionStep = entry.redactor.push(text);
-    if (redactionStep.kind === "noop") return;
+    let removeChars = upstreamRemoveChars;
+    let redactedText = text;
+    if (options?.preRedacted !== true) {
+      // Redact BEFORE any truncation or subscriber queueing.
+      entry.redactor ??= new CommandOutputRedactor();
+      const redactionStep = entry.redactor.push(text);
+      if (redactionStep.kind === "noop") return;
+      removeChars += redactionStep.kind === "rewrite_suffix" ? redactionStep.removeChars : 0;
+      redactedText = redactionStep.text;
+    }
 
-    const removeChars =
-      upstreamRemoveChars +
-      (redactionStep.kind === "rewrite_suffix" ? redactionStep.removeChars : 0);
-    const redactedText = redactionStep.text;
-
+    const chunkBytes = Buffer.byteLength(redactedText, "utf8");
     if (removeChars > 0) {
-      const keptTail =
-        removeChars >= entry.tail.length
-          ? ""
-          : entry.tail.slice(0, entry.tail.length - removeChars);
-      const combined = keptTail + redactedText;
-      const combinedBytes = Buffer.byteLength(combined, "utf8");
-      if (combinedBytes <= this.maxTailBytes) {
-        entry.tail = combined;
-        entry.tailBytes = combinedBytes;
-      } else {
-        entry.truncated = true;
-        const trimmed = trimFrontToUtf8Bytes(combined, this.maxTailBytes);
-        entry.tail = trimmed.text;
-        entry.tailBytes = trimmed.bytes;
+      trimTailBackChars(entry, removeChars);
+    }
+
+    if (chunkBytes > this.maxTailBytes) {
+      entry.truncated = true;
+      entry.tailChunks = [];
+      entry.tailHeadIndex = 0;
+      entry.tailBytes = 0;
+      if (this.maxTailBytes > 0) {
+        const trimmed = trimFrontToUtf8Bytes(redactedText, this.maxTailBytes);
+        if (trimmed.text.length > 0) {
+          entry.tailChunks.push({ text: trimmed.text, bytes: trimmed.bytes });
+          entry.tailBytes = trimmed.bytes;
+        }
       }
     } else {
-      const chunkBytes = Buffer.byteLength(redactedText, "utf8");
-      if (entry.tailBytes + chunkBytes <= this.maxTailBytes) {
-        entry.tail += redactedText;
+      if (redactedText.length > 0) {
+        entry.tailChunks.push({ text: redactedText, bytes: chunkBytes });
         entry.tailBytes += chunkBytes;
-      } else {
+      }
+      if (entry.tailBytes > this.maxTailBytes) {
         entry.truncated = true;
-        const trimmed = trimFrontToUtf8Bytes(entry.tail + redactedText, this.maxTailBytes);
-        entry.tail = trimmed.text;
-        entry.tailBytes = trimmed.bytes;
+        while (
+          entry.tailHeadIndex < entry.tailChunks.length &&
+          entry.tailBytes - entry.tailChunks[entry.tailHeadIndex]!.bytes >= this.maxTailBytes
+        ) {
+          entry.tailBytes -= entry.tailChunks[entry.tailHeadIndex]!.bytes;
+          entry.tailHeadIndex += 1;
+        }
+        if (entry.tailBytes > this.maxTailBytes && entry.tailHeadIndex < entry.tailChunks.length) {
+          const head = entry.tailChunks[entry.tailHeadIndex]!;
+          const bytesAfterHead = entry.tailBytes - head.bytes;
+          const allowedHeadBytes = this.maxTailBytes - bytesAfterHead;
+          const trimmed = trimFrontToUtf8Bytes(head.text, allowedHeadBytes);
+          if (trimmed.bytes === 0) {
+            entry.tailHeadIndex += 1;
+            entry.tailBytes = bytesAfterHead;
+          } else {
+            head.text = trimmed.text;
+            head.bytes = trimmed.bytes;
+            entry.tailBytes = bytesAfterHead + trimmed.bytes;
+          }
+        }
+        compactTailQueueIfNeeded(entry);
       }
     }
 
@@ -253,7 +352,6 @@ export class CommandOutputHub {
           sub.pendingAppendBytes = 0;
         }
       } else if (!sub.needsReplace) {
-        const chunkBytes = Buffer.byteLength(redactedText, "utf8");
         sub.pendingAppend += redactedText;
         sub.pendingAppendBytes += chunkBytes;
         if (sub.pendingAppendBytes > this.maxPendingAppendBytes) {
@@ -309,7 +407,7 @@ export class CommandOutputHub {
               toolCallId,
               ...this.subscriptionIdField(sub),
               kind: "replace",
-              text: entry.tail,
+              text: readEntryTail(entry),
               truncated: entry.truncated || overflowed,
               finished: true,
             }
@@ -365,7 +463,7 @@ export class CommandOutputHub {
         toolCallId,
         ...this.subscriptionIdField(subscriber),
         kind: "replace",
-        text: finishedEntry.tail,
+        text: readEntryTail(finishedEntry),
         truncated: finishedEntry.truncated,
         finished: true,
       });
@@ -436,7 +534,7 @@ export class CommandOutputHub {
         toolCallId,
         ...this.subscriptionIdField(state),
         kind: "replace",
-        text: liveEntry.tail,
+        text: readEntryTail(liveEntry),
         truncated: liveEntry.truncated,
         finished: false,
       });
@@ -602,7 +700,7 @@ export class CommandOutputHub {
         toolCallId: entry.toolCallId,
         ...this.subscriptionIdField(sub),
         kind: "replace",
-        text: entry.tail,
+        text: readEntryTail(entry),
         truncated: entry.truncated || overflowed,
         finished: false,
       });
@@ -724,7 +822,7 @@ export class CommandOutputHub {
       streamId: entry.streamId,
       toolCallId: entry.toolCallId,
       status,
-      text: entry.tail,
+      text: readEntryTail(entry),
       truncated: entry.truncated,
       finished: entry.finished,
     };
