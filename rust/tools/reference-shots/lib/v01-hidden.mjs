@@ -127,8 +127,8 @@ export const V03_SLASH_COMMANDS = V01_SLASH_COMMANDS;
 export const V04_SLASH_COMMANDS = V01_SLASH_COMMANDS;
 
 /**
- * v1.0 runs the v0.1 set plus the argument commands (aiden-feature-composer `active_commands_for`
- * with `supports_argument_slash_commands`, which the desktop host answers true). `/design` needs
+ * v1.0 runs the whole catalog (aiden-feature-composer `active_commands_for` with
+ * `supports_argument_slash_commands`, which the desktop host answers true). `/design` needs
  * design mode, which the stub's capabilities leave off.
  */
 export const V10_SLASH_COMMANDS = [
@@ -144,6 +144,22 @@ export const V10_SLASH_COMMANDS = [
   "goal",
   "until",
   "follow",
+  "session",
+  "resume",
+  "login",
+  "logout",
+  "providers",
+  "assistant",
+  "terminal",
+  "environment",
+  "quick-view",
+  "review",
+  "sidebar",
+  "editor",
+  "access",
+  "connectors",
+  "skills",
+  "theme",
 ];
 
 /** The milestone the references are captured for when `--milestone` is not given. */

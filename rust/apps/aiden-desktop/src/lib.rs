@@ -34,6 +34,7 @@ pub mod chat_lead;
 pub mod child_chats;
 pub mod command_palette;
 pub mod commands;
+pub mod composer;
 pub mod computer_use;
 pub mod core;
 pub mod create_images;

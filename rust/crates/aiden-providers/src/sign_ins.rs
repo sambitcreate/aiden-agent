@@ -10,7 +10,7 @@ use aiden_json::Value;
 
 use crate::auth_flow::{
     AuthFlowCoordinator, AuthFlowDependencies, AuthOwner, AuthResponseRequest, AuthStartRequest, AuthType,
-    CancelOutcome, RemoveListener,
+    CancelOutcome, LogoutBackend, RemoveListener,
 };
 use crate::codex_auth_session::{
     Answer, CodexAuthRequest, CodexAuthSession, CodexAuthSessionApi, CodexAuthSessionHandlers, NotificationHandler,
@@ -131,6 +131,15 @@ impl SignIns {
     /// A sign-in is under way, or the credential was not removed.
     pub fn logout(&self, provider_id: &str) -> Result<(), String> {
         self.flow.logout(provider_id).map(|_| ()).map_err(|error| error.0)
+    }
+
+    /// [`Self::logout`] of a provider whose sign-out the app brings as `backend`. It takes the same
+    /// turn, and [`Self::shutdown`] waits for it.
+    ///
+    /// # Errors
+    /// As [`Self::logout`].
+    pub fn logout_through(&self, provider_id: &str, backend: Arc<dyn LogoutBackend>) -> Result<(), String> {
+        self.flow.logout_through(provider_id, |_| Ok(backend)).map(|_| ()).map_err(|error| error.0)
     }
 
     /// Invalidates the current document/window owner: suppresses and aborts any active sign-in
