@@ -2231,8 +2231,7 @@ impl ResolvedCliRuntime {
         self.auth.resolve_api_key(&self.model.provider, self.api_key.as_deref())
     }
 
-    /// Dispatches one streaming request through `aiden-pi-ai` with authority revalidation at
-    /// pre-dispatch, `get_auth`, `transform_headers`, and `on_payload` boundaries.
+    /// Sends one streaming request through `aiden-pi-ai`, checking the authority again at each step.
     pub fn stream_simple(
         &self,
         context: &Context,
