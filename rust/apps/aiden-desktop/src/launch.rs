@@ -14,7 +14,7 @@ use aiden_profile::RuntimeProfileInput;
 use crate::app::{AppPaths, LaunchEnv};
 
 /// The variables the launch reads (and nothing else).
-pub const ENV_NAMES: [&str; 38] = [
+pub const ENV_NAMES: [&str; 40] = [
     "HOME",
     "XDG_CONFIG_HOME",
     "AIDEN_CONFIG_DIR",
@@ -32,8 +32,11 @@ pub const ENV_NAMES: [&str; 38] = [
     "LC_ALL",
     "TMPDIR",
     "__CF_USER_TEXT_ENCODING",
-    // Pi's loopback callback bind host for ChatGPT / Codex OAuth.
+    // Pi's loopback callback bind host for provider sign-ins.
     "PI_OAUTH_CALLBACK_HOST",
+    // Pi's host for Kimi Code sign-in.
+    "KIMI_CODE_OAUTH_HOST",
+    "KIMI_OAUTH_HOST",
     // Linux AppImage runtime mount/path facts (`app-updater-linux.ts`).
     "APPIMAGE",
     "APPDIR",

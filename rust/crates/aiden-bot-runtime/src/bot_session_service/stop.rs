@@ -1,10 +1,10 @@
 //! Stopping a Bot's work (`stopWithOutcome` and the linked-work Stop of
 //! `main/services/bot-runtime/bot-session-service.ts`).
 
-use aiden_bots::open_work::stop::BotLinkedWorkStopOutcome;
+use aiden_bots::open_work::stop::{BotLinkedWorkInspection, BotLinkedWorkStopOutcome};
 
 use super::{BotSessionFailure, BotSessionService, BotSessionState, ServiceInner};
-use crate::bot_linked_work::{LINKED_STOP_DEADLINE, stop_linked_bot_work};
+use crate::bot_linked_work::{LINKED_STOP_DEADLINE, inspect_linked_bot_work, stop_linked_bot_work};
 use crate::durable_harness::DurableConversation;
 
 /// What one Stop is aimed at.
@@ -87,7 +87,19 @@ impl BotSessionService {
     ) -> Result<BotLinkedWorkStopOutcome, String> {
         let _lane = self.inner.lane(bot_id).await;
         let conversation = self.conversation(bot_id).await?;
-        Ok(stop_linked_bot_work(&conversation, submission_id, LINKED_STOP_DEADLINE).await)
+        let shared = |inputs: &[String]| inputs != [submission_id];
+        match inspect_linked_bot_work(&conversation, submission_id).map_err(|error| error.to_string())? {
+            BotLinkedWorkInspection::Running { input_submission_ids, .. }
+            | BotLinkedWorkInspection::Interrupted { input_submission_ids, .. }
+                if shared(&input_submission_ids) =>
+            {
+                return Ok(BotLinkedWorkStopOutcome::MixedInputs);
+            }
+            _ => {}
+        }
+        let peer = self.inner.stop_input_peer_work(bot_id, &conversation, submission_id).await;
+        let outcome = stop_linked_bot_work(&conversation, submission_id, LINKED_STOP_DEADLINE).await;
+        peer.map(|()| outcome).map_err(|error| error.message)
     }
 
     async fn stop_target<F: FnOnce()>(
@@ -107,16 +119,26 @@ impl BotSessionService {
             return Ok(BotStopOutcome::SubmissionMismatch);
         }
         let conversation = self.try_conversation(bot_id).await?;
-        if matches!(target, BotStopTarget::SubmissionOnly(_)) {
+        let only = matches!(target, BotStopTarget::SubmissionOnly(_));
+        let running = conversation.running_inputs();
+        if only && running.len() > 1 {
+            return Ok(BotStopOutcome::MixedInputs);
+        }
+        // Work for other Bots stops with the turn behind it, and only that turn: what waits behind it
+        // may belong to another task.
+        let peer = self.inner.stop_running_peer_work(bot_id, &conversation, &running).await?;
+        if only || matches!(peer, Ok(true)) {
             let outcome = stop_only(&conversation, &submission_id).await;
-            if outcome != BotStopOutcome::Stopped {
+            // A person's Stop goes on: the other Bots' work ended, and this turn is told to. A turn that
+            // another input joined since goes on running.
+            if outcome != BotStopOutcome::Stopped && (only || outcome == BotStopOutcome::MixedInputs) {
                 return Ok(outcome);
             }
         } else {
             conversation.abort().await.map_err(BotSessionFailure::plain)?;
         }
         self.inner.run_stopped(bot_id, &conversation, &submission_id, on_stopped).await?;
-        Ok(BotStopOutcome::Stopped)
+        peer.map(|_| BotStopOutcome::Stopped)
     }
 }
 

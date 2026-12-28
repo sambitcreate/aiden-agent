@@ -8,7 +8,7 @@ use aiden_bot_runtime::bot_run_watchdog::{
     BotRunStalls, BotStallStopResult, create_bot_run_stalls, stop_bot_run_for_stall,
 };
 use aiden_bot_runtime::bot_session_service::{
-    BotReplyOutcome, BotSendInput, BotSessionService, BotSessionState, BotStopOutcome, BotStopTarget,
+    BotPeerWork, BotReplyOutcome, BotSendInput, BotSessionService, BotSessionState, BotStopOutcome, BotStopTarget,
 };
 use aiden_bot_runtime::durable_harness::ToolReplay;
 use aiden_bots::health::BotRoutineFailureKind;
@@ -122,6 +122,56 @@ async fn a_persons_stop_still_withdraws_queued_follow_ups() {
         assert!(matches!(ended, BotReplyOutcome::Interrupted { .. }), "{ended:?}");
     }
     assert_eq!(faux.calls(), 1);
+    service.shutdown().await.unwrap();
+}
+
+/// Every input asked another Bot for something, which stops at once.
+struct AskedAnotherBot;
+
+impl BotPeerWork for AskedAnotherBot {
+    fn has_source(&self, _bot_id: &str, _request_ids: &[String]) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    fn stop_source(&self, _bot_id: &str, _request_ids: &[String]) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+/// rust-only: a turn with work for another Bot whose tool doesn't hear Stop: a person's Stop still counts and
+/// ends what goes with the turn (`stopWithOutcome`), and a stall stop says it can't tell
+#[tokio::test]
+async fn a_persons_stop_of_a_slow_turn_with_peer_work_still_runs_its_effects() {
+    let profile = tempfile::tempdir().unwrap();
+    let stopped = Stopped::default();
+    let gate = Arc::new(Semaphore::new(0));
+    let mut hold = CountingTool::new("hold", ToolReplay::Unsafe, ToolRun::Done);
+    let (started, released) = (Arc::new(Semaphore::new(0)), Arc::clone(&gate));
+    let starting = Arc::clone(&started);
+    hold.tool.execute = Arc::new(move |_, _, _| {
+        let (starting, released) = (Arc::clone(&starting), Arc::clone(&released));
+        Box::pin(async move {
+            starting.add_permits(1);
+            released.acquire().await.unwrap().forget();
+            Err("ended late".to_owned())
+        })
+    });
+    let faux = Script::new(vec![call_tool("hold", "slow")]);
+    let setup = Setup::new(&faux).tools(vec![hold.tool.clone()]);
+    let setup = setup.hooks(|hooks| hooks.peer_work = Some(Arc::new(AskedAnotherBot)));
+    let service = recording(setup, &stopped).open(profile.path());
+    let slow = service.send("bot:a", input("Ask the other Bot", "desk-slow")).await.unwrap();
+    started.acquire().await.unwrap().forget();
+
+    assert_eq!(stop_only(&service, &slow.submission_id).await, BotStopOutcome::Uncertain);
+    assert!(stopped.lock().unwrap().is_empty());
+    let person = service.stop_with_outcome("bot:a", BotStopTarget::Current).await.unwrap();
+    assert_eq!(person, BotStopOutcome::Stopped);
+    assert_eq!(*stopped.lock().unwrap(), ["bot:a"]);
+
+    gate.add_permits(1);
+    let ended = reply(&service, "bot:a", &slow.submission_id).await;
+    assert!(matches!(ended, BotReplyOutcome::Interrupted { .. }), "{ended:?}");
     service.shutdown().await.unwrap();
 }
 

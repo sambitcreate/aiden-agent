@@ -86,6 +86,8 @@ pub struct BotRuleHandoffRequest {
     pub wait_id: String,
     /// Tool call id.
     pub tool_call_id: String,
+    /// The tool the rule stopped.
+    pub tool_name: String,
     /// Card action.
     pub action: String,
     /// Why.

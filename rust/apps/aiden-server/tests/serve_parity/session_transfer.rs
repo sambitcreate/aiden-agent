@@ -184,3 +184,59 @@ fn a_search_finds_every_word_in_the_title_or_first_message_with_the_last_used_fi
     assert_eq!(cli.json(&["search", "garden winter"]), json!([]));
     assert!(cli.refused(&["search", " "]).contains("Provide a search query."));
 }
+
+/// main's own journals of its server export and import (`sessions.ts`), and so do these once the
+/// chat went on here: with what was said, the images and the name.
+#[test]
+fn a_chat_of_this_server_exports_and_imports_like_one_of_the_npm_server() {
+    let cli = Cli::new();
+    let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let picture = json!([
+        { "type": "text", "text": "Compare this" },
+        { "type": "image", "data": pixel, "mimeType": "image/png" },
+    ]);
+    let write = |fields: Value| {
+        let mut line = json!({ "kind": "value", "op": "set" });
+        line.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        line
+    };
+    let message = |id: &str, parent: Value, seq: i64, message: Value| json!({ "kind": "entry", "type": "message", "id": id, "parentId": parent, "seq": seq, "timestamp": seq * 1_000, "message": message });
+    let lines = [
+        json!({ "v": 4, "kind": "header", "id": "a-chat", "storageVersion": 1, "createdAt": 1_788_253_200_000_i64, "cwd": "/work" }),
+        write(json!({ "seq": 1, "namespace": "aiden", "key": "session-metadata", "value": { "chatId": "chat" } })),
+        write(json!({ "seq": 2, "namespace": "pi.session.name", "key": "", "value": "Spring beds" })),
+        message("e1", Value::Null, 3, json!({ "role": "user", "content": picture, "timestamp": 3_000 })),
+        message(
+            "e2",
+            json!("e1"),
+            4,
+            json!({
+                "role": "assistant", "content": [{ "type": "text", "text": "Two dots" }], "api": "openai-completions",
+                "provider": "openai", "model": "gpt-test", "stopReason": "stop", "timestamp": 4_000,
+                "usage": { "input": 1, "output": 1, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 2,
+                    "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 } },
+            }),
+        ),
+        write(json!({ "seq": 5, "namespace": "pi.branch.tip", "key": "main", "value": "e2" })),
+    ];
+    let journal: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    let path = write_journal(&cli, "ours.jsonl", &journal);
+    cli.json(&["export", path.to_str().unwrap()]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), journal);
+
+    let document = cli.read("agent/sessions/ours.jsonl.aiden-chat.json");
+    let chat = &document["chat"];
+    assert_eq!(texts(&chat["messages"]), owned(&[("user", "Compare this"), ("assistant", "Two dots")]));
+    assert_eq!((&chat["title"], &chat["model"]), (&json!("Spring beds"), &json!("gpt-test")));
+    assert_eq!(chat["createdAt"], 1_788_253_200_000_i64);
+    assert_eq!(chat["messages"][0]["attachments"][0]["data"], pixel);
+    let staged = fs::read_dir(cli.agent().join("import-staging"));
+    assert_eq!(staged.map_or(0, Iterator::count), 0);
+
+    for source in [path, cli.agent().join("sessions/ours.jsonl.aiden-chat.json")] {
+        let imported = cli.json(&["import", source.to_str().unwrap()]);
+        assert_eq!(imported["messages"], 2);
+        let journal = fs::read_to_string(imported["path"].as_str().unwrap()).unwrap();
+        assert!(journal.contains("Compare this") && journal.contains(pixel), "{journal}");
+    }
+}

@@ -271,6 +271,36 @@ fn render_endpoint_controls<H: OnboardingHost + 'static>(
     body
 }
 
+/// The choices of a sign-in's question.
+fn inline_auth_choices<H: OnboardingHost + 'static>(
+    options: &[crate::host::InlineAuthOption],
+    message: &str,
+    look: &Look,
+) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let mut choices = col()
+        .role("group")
+        .label(message.to_owned())
+        .w_full()
+        .gap(8.0)
+        .child(text(message.to_owned()).font(t.small).color(p.text2).wrap());
+    for (index, option) in options.iter().enumerate() {
+        let id = option.id.clone();
+        choices = choices.child(
+            Button::new(crate::view::inline_auth_option_key(index), option.label.clone())
+                .variant(Variant::Muted)
+                .size(Size::Small)
+                .on_press(move |s: &mut H, _tx: &mut Tx| machine::respond_inline_auth(s, &id))
+                .build(p, t)
+                .w_full(),
+        );
+        if let Some(description) = &option.description {
+            choices = choices.child(text(description.clone()).font(t.small).color(p.text3).wrap());
+        }
+    }
+    choices
+}
+
 fn render_active_inline_auth<H: OnboardingHost + 'static>(
     auth: &crate::host::InlineBuiltinAuth,
     ui: &crate::host::OnboardingUi,
@@ -278,8 +308,11 @@ fn render_active_inline_auth<H: OnboardingHost + 'static>(
 ) -> El {
     let (p, t) = (&look.p, &look.t);
     let mut body = col().w_full().gap(8.0);
-    if let Some(prompt_msg) = &auth.prompt_message {
-        let placeholder = auth.prompt_placeholder.as_deref().unwrap_or(copy::API_KEY_PLACEHOLDER);
+    if let (Some(prompt_msg), crate::host::InlineAuthQuestion::Select(options)) = (&auth.prompt_message, &auth.question)
+    {
+        body = body.child(inline_auth_choices::<H>(options, prompt_msg, look));
+    } else if let Some(prompt_msg) = &auth.prompt_message {
+        let placeholder = auth.prompt_placeholder.as_deref().unwrap_or_default();
         let field_label = if auth.method_type == "api_key" { copy::API_KEY_LABEL } else { prompt_msg.as_str() };
         let auth_input = input_submitting(
             INLINE_AUTH_INPUT_KEY,
@@ -295,7 +328,7 @@ fn render_active_inline_auth<H: OnboardingHost + 'static>(
         )
         .w_full();
         let submit_label = if auth.responding { copy::SUBMITTING } else { copy::SUBMIT };
-        let can_submit = !auth.responding && !ui.saving && !auth.input.text.trim().is_empty();
+        let can_submit = !ui.saving && auth.can_submit();
         body = body.child(text(prompt_msg.clone()).font(t.small_strong).color(p.text).wrap()).child(auth_input).child(
             row()
                 .w_full()
@@ -322,9 +355,6 @@ fn render_active_inline_auth<H: OnboardingHost + 'static>(
     if let Some(msg) = &auth.progress_message {
         body = body.child(text(msg.clone()).role("status").font(t.small).color(p.text2).wrap());
     }
-    if let Some(instructions) = &auth.auth_instructions {
-        body = body.child(text(instructions.clone()).font(t.small).color(p.text2).wrap());
-    }
     if let Some(url) = &auth.auth_url {
         let link = url.clone();
         body = body.child(
@@ -342,7 +372,9 @@ fn render_active_inline_auth<H: OnboardingHost + 'static>(
             ),
         );
     }
-    if auth.method_type == "oauth" && auth.prompt_message.is_none() {
+    let answering =
+        auth.prompt_message.is_some() && !matches!(auth.question, crate::host::InlineAuthQuestion::Select(_));
+    if auth.method_type == "oauth" && !answering {
         body = body.child(
             row().justify_end().child(
                 Button::new("onboarding-inline-auth-cancel", "Cancel")

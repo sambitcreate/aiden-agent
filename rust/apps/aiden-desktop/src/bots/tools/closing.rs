@@ -14,7 +14,8 @@ impl DesktopBotServices {
         if let Some(stop) = locked(&self.handoff_unsub).take() {
             stop.call();
         }
-        if let Some(stop) = locked(&self.access_unsub).take() {
+        let stop_access = std::mem::take(&mut *locked(&self.access_unsub));
+        for stop in stop_access {
             stop.call();
         }
     }
