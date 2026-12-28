@@ -275,10 +275,6 @@ pub fn classify_library_file(filename: &str) -> BotLibraryFileKind {
     }
 }
 
-pub fn is_media_library_file(filename: &str) -> bool {
-    classify_library_file(filename) == BotLibraryFileKind::Media
-}
-
 pub fn library_file_preview_mode(filename: &str) -> BotLibraryPreviewMode {
     let ext = extension_of(filename);
     if ext.is_empty() {
