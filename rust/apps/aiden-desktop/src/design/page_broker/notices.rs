@@ -59,10 +59,10 @@ pub(super) struct PageNotices {
 impl PageNotices {
     pub(super) fn push(&mut self, notice: PageNotice) {
         let (kind, page) = notice.source();
-        let count = self.counts.entry((Kind::Message, String::new())).or_default();
+        let count = self.counts.entry((kind, page.to_owned())).or_default();
         if *count < MAX_WAITING {
             *count += 1;
-        } else if let Some(oldest) = self.waiting.iter().position(|_| kind == kind && !page.is_empty()) {
+        } else if let Some(oldest) = self.waiting.iter().position(|other| other.source() == (kind, page)) {
             self.waiting.remove(oldest);
         }
         self.waiting.push_back(notice);

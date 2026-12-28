@@ -778,7 +778,6 @@ impl AppHarness {
     /// as wall time does under Playwright. Advances the secondary Quick Chat window when open or
     /// when commands are pending on the bridge.
     pub fn pump(&mut self) {
-        std::thread::sleep(Duration::from_millis(200)); // RED ONLY
         self.clock.advance(16);
         self.h.advance(16.0);
         // The app asked for another window size (design mode widening): the harness is the window.

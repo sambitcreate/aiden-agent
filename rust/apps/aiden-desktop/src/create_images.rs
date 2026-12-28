@@ -1018,7 +1018,7 @@ pub(crate) fn save_before_quit(s: &mut App) {
 /// Before the app goes: the canvas's last edits are saved too, unless the person let them go. A
 /// quit from the window saved them already ([`may_close`]); the system can end the app without it.
 pub(crate) fn save_canvas_before_quit(s: &mut App) {
-    if false && !s.design_pane.save_before_quit(CANVAS_SAVE_WAIT) {
+    if !s.create_images.discarded && !s.design_pane.save_before_quit(CANVAS_SAVE_WAIT) {
         eprintln!("aiden: the canvas's last edits were not saved while quitting");
     }
 }

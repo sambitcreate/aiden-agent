@@ -32,7 +32,7 @@ use super::runtime::new_uuid;
 const MAX_PIXELS: f32 = 4_000_000.0;
 /// How often a page is opened before its frame says that it cannot be. The engine loses a page to a
 /// busy computer or to its own process ending, and nothing but the person would ask for it again.
-const OPEN_TRIES: u32 = 1;
+const OPEN_TRIES: u32 = 3;
 /// How often an open page's newest picture is looked for.
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 
@@ -318,7 +318,7 @@ impl DesignPageHost {
         let broker = Arc::clone(&self.broker);
         self.enqueue(Box::new(move || {
             // Pages open one after another. An admission lasts for seconds, not for that queue.
-            if again {
+            if again || !broker.awaits(&page.name) {
                 broker.expect_again(&page.name, &page.src);
             }
             let error = engine.create_design_page(&page).err();
