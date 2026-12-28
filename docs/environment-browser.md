@@ -2,7 +2,7 @@
 
 Open **Environment → Browser**. Tabs remain alive when another Environment tab is selected or the panel closes. The compact tab strip and navigation row follow the supplied desktop browser reference and use Aiden's appearance tokens.
 
-Each local chat remembers the browser pages opened from it and the page you selected. Switching back to that chat shows its live page again. A page opened by a chat working in the background appears in that chat’s Environment panel when you return. Live pages last for the app session. Browser profiles, settings and permissions belong to the workspace or browser as before.
+Each local chat remembers the browser pages opened from it and the page you selected. Switching back to that chat shows its live page again. A page opened by a chat working in the background appears in that chat’s Environment panel when you return. Hidden idle tabs freeze after 2 minutes of inactivity and automatically sleep (unloading their Chromium renderer while preserving tab metadata) after 15 minutes, after 5 minutes under low available host memory, or beyond a global cap of 3 awake idle tabs (after a 2-minute grace period); selecting a sleeping tab or running a Bot/agent command on it wakes and reloads it transparently. Visible tabs, active commands, held tabs, recordings, Picture-in-Picture, Grab/Annotate, unmuted audio, open DevTools, open child popups, tabs with unsent form text, `about:blank`, and local file previews stay awake. Browser profiles, settings and permissions belong to the workspace or browser as before.
 
 The browser is adapted from the local T3 Code reference. Its selector runtime is Playwright's injected runtime; notices are in `THIRD_PARTY_NOTICES.md` and `main/services/browser/PLAYWRIGHT-LICENSE`.
 
