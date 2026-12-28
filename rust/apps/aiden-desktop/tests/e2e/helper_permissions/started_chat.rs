@@ -177,3 +177,27 @@ fn a_started_chats_helper_run_again_keeps_the_leads_lower_limit() {
     assert_eq!(cards.len(), 1, "the second run asks again: {cards:?}");
     assert_eq!(cards[0].0, "Allow for run");
 }
+
+/// A page the started chat saves runs its commands only after a card, as its lead's chat would.
+#[test]
+fn a_started_chats_page_keeps_the_leads_lower_limit() {
+    let mut app = started_chat_with_a_lower_limit();
+    let prompt = "Save a page that runs a command.";
+    scenario(
+        &app,
+        prompt,
+        vec![call(
+            "workspace_artifact",
+            aiden_json::json!({
+                "operation": "create", "title": "Counts",
+                "markup": "<Visual title=\"Counts\"><Text>{$sources.counts}</Text></Visual>",
+                "sources": [{ "name": "counts", "kind": "shell", "command": "echo started-chat-page", "parse": "text" }]
+            }),
+        )],
+        "Saved the counts.",
+    );
+    app.send_with_button(prompt);
+    let cards = allow_until(&mut app, "Saved the counts.");
+    assert_eq!(cards.len(), 1, "the lead's Ask limit reaches the page: {cards:?}");
+    assert!(cards[0].1.contains("echo started-chat-page"), "{cards:?}");
+}

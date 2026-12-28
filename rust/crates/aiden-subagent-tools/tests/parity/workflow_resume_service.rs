@@ -61,9 +61,7 @@ use aiden_subagents::authority_v2::{
 use aiden_subagents::contracts::SubagentTaskStatus;
 use aiden_subagents::management_v2::{SubagentManagementRequestV2, parse_subagent_management_request_v2};
 use aiden_subagents::nesting_core::{SubagentTreeBudgetLedgerV2, SubagentTreeBudgetLimitsV2};
-use aiden_subagents::run_store_v2::{
-    ProductionSubagentRunStoreOptions, SUBAGENT_RUNS_V2_DIRECTORY, create_production_subagent_run_store,
-};
+use aiden_subagents::run_store_v2::{ProductionSubagentRunStoreOptions, create_production_subagent_run_store};
 use aiden_subagents::subagent_tool::{SubagentToolDeclarationOptions, create_subagent_tool};
 use aiden_subagents::wire::{
     SubagentContextModeV2, SubagentExecutionModeV2, SubagentMilestoneKind, SubagentWorkflowIsolation,
@@ -80,7 +78,7 @@ async fn make_real_store(clock: Arc<AtomicI64>) -> (tempfile::TempDir, Arc<RunSt
     let dir = tempfile::tempdir().unwrap();
     let user_data = std::fs::canonicalize(dir.path()).unwrap();
     let dispatcher = create_production_subagent_run_store(ProductionSubagentRunStoreOptions {
-        user_data_directory: user_data.clone(),
+        user_data_directory: user_data,
         environment: HashMap::new(),
         storage_factory: None,
         now: Some(Arc::new(move || clock.load(Ordering::SeqCst))),
@@ -90,9 +88,7 @@ async fn make_real_store(clock: Arc<AtomicI64>) -> (tempfile::TempDir, Arc<RunSt
     .unwrap();
     dispatcher.initialize().await.unwrap();
     let store = Arc::clone(dispatcher.v2_store().expect("v2 store enabled by default"));
-    let adapter =
-        Arc::new(RunStoreV2WorkflowResumeAdapter::new(store, Some(user_data.join(SUBAGENT_RUNS_V2_DIRECTORY))));
-    (dir, adapter)
+    (dir, Arc::new(RunStoreV2WorkflowResumeAdapter::new(store)))
 }
 
 fn aj(v: serde_json::Value) -> Value {
@@ -408,6 +404,30 @@ async fn prepare_workflow_resume_v2_enforces_all_5_security_gates() {
     assert!(store.get_workflow_run(&wf.workflow_id).await.unwrap().active_claim.is_none());
 }
 
+/// An attended reopen with the setting on that hands every ready workflow over and does nothing.
+fn reopened(
+    store: &Arc<RunStoreV2WorkflowResumeAdapter>,
+    owner_id: &str,
+    now: i64,
+) -> StartupWorkflowAutoResumeOptions {
+    StartupWorkflowAutoResumeOptions {
+        store: Arc::clone(store) as Arc<dyn WorkflowResumeStorePort>,
+        auto_resume_on_reopen: true,
+        is_headless: false,
+        allow_auto_resume_in_tests: true,
+        owner_id: owner_id.to_owned(),
+        env: HashMap::new(),
+        now: Arc::new(move || now),
+        scan_limit: None,
+        process_registry: None,
+        resolve_live_authority: allow_ro(),
+        resolve_expected_base_git_head_sha: None,
+        inspect_worktree: None,
+        execute_resumed_workflow: Arc::new(|_| Box::pin(async { Ok(()) })),
+        on_needs_attention: None,
+    }
+}
+
 /// ts: runStartupWorkflowAutoResume suppresses CI/E2E/test/headless and setting-off, enforces 24h TTL, and pauses Ask workflows in needs_attention
 #[tokio::test]
 async fn run_startup_auto_resume_suppresses_non_interactive_enforces_24h_ttl_and_pauses_ask() {
@@ -445,19 +465,8 @@ async fn run_startup_auto_resume_suppresses_non_interactive_enforces_24h_ttl_and
     }
 
     let disabled = run_startup_workflow_auto_resume(StartupWorkflowAutoResumeOptions {
-        store: Arc::clone(&store) as Arc<dyn WorkflowResumeStorePort>,
         auto_resume_on_reopen: false,
-        is_headless: false,
-        allow_auto_resume_in_tests: true,
-        owner_id: "startup_1".to_owned(),
-        env: HashMap::new(),
-        now,
-        scan_limit: None,
-        process_registry: None,
-        resolve_live_authority: allow_ro(),
-        inspect_worktree: None,
-        execute_resumed_workflow: Arc::new(|_| Box::pin(async { Ok(()) })),
-        on_needs_attention: None,
+        ..reopened(&store, "startup_1", now)
     })
     .await;
     assert_eq!(disabled.skipped_reason, Some("setting_disabled"));
@@ -468,15 +477,6 @@ async fn run_startup_auto_resume_suppresses_non_interactive_enforces_24h_ttl_and
     let pa = Arc::clone(&paused);
 
     let res = run_startup_workflow_auto_resume(StartupWorkflowAutoResumeOptions {
-        store: Arc::clone(&store) as Arc<dyn WorkflowResumeStorePort>,
-        auto_resume_on_reopen: true,
-        is_headless: false,
-        allow_auto_resume_in_tests: true,
-        owner_id: "startup_2".to_owned(),
-        env: HashMap::new(),
-        now,
-        scan_limit: None,
-        process_registry: None,
         resolve_live_authority: Arc::new(|wf, _, _, _| {
             Box::pin(async move {
                 Ok(WorkflowResumeLiveAuthorityVerdict::Allowed {
@@ -493,7 +493,6 @@ async fn run_startup_auto_resume_suppresses_non_interactive_enforces_24h_ttl_and
                 })
             })
         }),
-        inspect_worktree: None,
         execute_resumed_workflow: Arc::new(move |prep| {
             let ex = Arc::clone(&ex);
             Box::pin(async move {
@@ -507,6 +506,7 @@ async fn run_startup_auto_resume_suppresses_non_interactive_enforces_24h_ttl_and
                 pa.lock().unwrap().push(prep.workflow.workflow_id);
             })
         })),
+        ..reopened(&store, "startup_2", now)
     })
     .await;
 
@@ -873,22 +873,11 @@ impl ResumeHarness {
     ) -> aiden_subagent_tools::workflow::resume_service::StartupWorkflowAutoResumeResult {
         let handoffs = Arc::clone(&self.handoffs);
         run_startup_workflow_auto_resume(StartupWorkflowAutoResumeOptions {
-            store: Arc::clone(&self.store) as Arc<dyn WorkflowResumeStorePort>,
-            auto_resume_on_reopen: true,
-            is_headless: false,
-            allow_auto_resume_in_tests: true,
-            owner_id: owner_id.to_owned(),
-            env: HashMap::new(),
-            now: self.now(),
-            scan_limit: None,
-            process_registry: None,
-            resolve_live_authority: allow_ro(),
-            inspect_worktree: None,
             execute_resumed_workflow: Arc::new(move |prepared| {
                 let handoffs = Arc::clone(&handoffs);
                 Box::pin(async move { handoffs.hand_off(prepared, WorkflowResumeMode::AutoResume).await })
             }),
-            on_needs_attention: None,
+            ..reopened(&self.store, owner_id, self.now())
         })
         .await
     }

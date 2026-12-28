@@ -27,6 +27,12 @@ impl EnvLookup for std::collections::HashMap<String, String> {
     }
 }
 
+impl EnvLookup for aiden_core::EnvSnapshot {
+    fn get_var(&self, name: &str) -> Option<&str> {
+        self.get(name)
+    }
+}
+
 impl EnvLookup for [(&str, &str)] {
     fn get_var(&self, name: &str) -> Option<&str> {
         self.iter().rev().find(|(k, _)| *k == name).map(|(_, v)| *v)

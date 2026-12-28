@@ -406,3 +406,37 @@ fn fresh_profile_web_search_and_web_fetch_execute_with_loopback_fakes_and_respec
         "web tools still advertised after disabling webSearch: {tool_names:?}",
     );
 }
+
+/// rust-only: the wiring of `onGiveUp` (usage-limit-main.ts:40-83). A chat's reply that waited and
+/// then met a reset past the longest wait says so outside the app; a limit it never waited for
+/// fails in the chat only.
+#[test]
+fn a_reply_that_stops_waiting_for_a_usage_limit_notifies_the_person() {
+    let mut app = launched();
+    app.h.update(|s, _| {
+        s.services.stores.patch_settings(patch(&[("usageLimitWaitHours", Value::Number(1.0))])).expect("one hour");
+        s.reload_settings();
+    });
+    let notices = |a: &AppHarness| a.state().goals.engine.notifications();
+
+    // One minute is worth the wait; the limit after it is not.
+    app.provider.rate_limit_completions("Waits first", 1, &[("retry-after", "60")]).expect("429");
+    app.provider.rate_limit_completions("Waits first", 1, &[("retry-after", "7200")]).expect("429");
+    app.send("Waits first");
+    app.wait_until("the reply waits", |a| a.button("Retry now").is_some());
+    assert_eq!(notices(&app).len(), 0, "a wait is no news");
+    app.click_button("Retry now");
+    app.wait_until("the stopped wait is notified", |a| !notices(a).is_empty());
+    let shown = notices(&app);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].title, "Stopped waiting for LM Studio (local)");
+    assert!(shown[0].body.contains("after the longest wait you set (1 hour)"), "{}", shown[0].body);
+    app.wait_until("the reply failed", |a| a.has_text("Generation failed") && a.state().turns.live.is_empty());
+
+    // The limit still holds, past the longest wait: a new chat's reply fails at once.
+    app.click_button("New Agent");
+    app.wait_until("an empty chat", |a| !a.has_text("Generation failed"));
+    app.send("Never waits");
+    app.wait_until("the reply fails at once", |a| a.has_text("Generation failed") && a.state().turns.live.is_empty());
+    assert_eq!(notices(&app).len(), 1, "nobody waited for this one");
+}
