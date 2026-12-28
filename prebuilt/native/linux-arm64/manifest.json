@@ -1,14 +1,14 @@
 {
   "target": "linux-arm64",
-  "builtAt": "2026-11-05T01:08:22.207Z",
+  "builtAt": "2026-12-27T19:58:35.273Z",
   "helpers": {
     "worktree-remover": {
       "sha256": "90b3ae30a8ba9efcaf8977d3be3d4a8a08b5dbd31b172e8ad8e62c6ad283baa2",
       "source": "bae1c9565939f0bbab15a5562685d17a41156733a0703ad0836e4b0294a45e48"
     },
     "lease-flock": {
-      "sha256": "c3d953b03ae58a28a714ac80576d070b07d52b1e5f02b30a2a7525675660bba1",
-      "source": "cde095d4e2059b8cc252c2f63701ed279f84a6f909c7842bc36c35cdd87a0dcc"
+      "sha256": "5ce2da06669402d868aa655c6e4f5d7aea18131decb743da8d4ee41e9c2b3493",
+      "source": "d256163de8a6b633fe395afe25a9b3f968ea33dc584b8813be3b787afff5ccb7"
     },
     "subagent-run-store": {
       "sha256": "ac4e3ec071986ffd77c891ee619e3fffee4498f620ff5acefacdf3e442aade44",

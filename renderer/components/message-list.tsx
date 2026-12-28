@@ -4,6 +4,7 @@ import * as React from "react";
 import { Button, Callout, Text } from "./ui-core";
 import { useScrollAreaContentGrowth } from "./ui-scroll-area";
 import { cn } from "../lib/ui-utils";
+import { observeResize } from "../lib/observe-resize";
 import { AidenActivityMark } from "./aiden-activity-mark";
 import { ActivityFeed } from "./activity-feed";
 import { useAppearancePreference } from "../lib/use-appearance-preference";
@@ -11,6 +12,17 @@ import { latestWorkDetailsStart } from "../lib/work-details";
 import type { WorkDetailsMode } from "../shared/appearance";
 import { EventPresence } from "./event-presence";
 import { SafeMessageBubble } from "./message-bubble";
+const LazySelectionQuoteToolbar = React.lazy(() =>
+  import("./selection-quote-toolbar").then((m) => ({ default: m.SelectionQuoteToolbar })),
+);
+import {
+  TEXT_QUOTE_UNAVAILABLE,
+  textQuoteDelivery,
+  type TextQuoteInput,
+  type TextQuoteSource,
+} from "../lib/text-quote-delivery";
+import { subscribeDocumentSelectionChange } from "../lib/selection-change-hub";
+import { toast } from "./ui-toast";
 import { DraftWorktreeSendStatus } from "./draft-worktree-send-view";
 import type { ActiveWorktreeSend } from "../lib/draft-worktree-send";
 import { AgentNoticeCard } from "./agent-notice-card";
@@ -61,19 +73,13 @@ import type {
   ChatHtmlArtifactV1,
   HtmlArtifactLayout,
 } from "../shared/chat-artifacts";
-import {
-  isChatHtmlArtifact,
-  isChatImageArtifact,
-} from "../shared/chat-artifacts";
+import { isChatHtmlArtifact, isChatImageArtifact } from "../shared/chat-artifacts";
 import { attachmentsShownWithVisuals } from "../shared/visual-snapshots";
 import type { GuestPromptHandler } from "../lib/html-artifact-preview-cache";
-import { McpAppSlot, McpAppsTranscriptProvider } from "./mcp-app-frame";
+import { McpAppSlot, McpAppsTranscriptProvider } from "./mcp-app-slot";
 import type { HtmlArtifactFrame } from "./html-artifact-frame";
 import type { AidenUiBlock } from "./aiden-ui/aiden-ui-block";
-import {
-  useKeepVisualActions,
-  useSendToCanvasActions,
-} from "../lib/visual-menu-actions";
+import { useKeepVisualActions, useSendToCanvasActions } from "../lib/visual-menu-actions";
 import { AIDEN_UI_LIMITS, type ChatUiVisualV1 } from "../shared/aiden-ui/types";
 import { isWireSafeKey } from "../shared/aiden-ui/visual";
 import {
@@ -83,14 +89,8 @@ import {
   type UiDrafts,
 } from "../lib/ui-visual-transcript";
 import { chatsApi, type ApprovalPrompt } from "../lib/ipc";
-import {
-  ImageScanPlaceholder,
-  useImageGenerationSlots,
-} from "./image-generation-placeholder";
-import {
-  imageGenerationRowSlots,
-  type ImageGenerationSlot,
-} from "../lib/image-generation-slots";
+import { ImageScanPlaceholder, useImageGenerationSlots } from "./image-generation-placeholder";
+import { imageGenerationRowSlots, type ImageGenerationSlot } from "../lib/image-generation-slots";
 import { withInferredImagePlacements } from "../shared/image-placements";
 import {
   activityPresentationDelay,
@@ -121,10 +121,7 @@ import {
   withSubagentApprovalWaitSnapshots,
   type SubagentHelperPeer,
 } from "../lib/subagent-helper-chat-state";
-import {
-  RENDER_ARTIFACT_TOOL_NAME,
-  RENDER_UI_TOOL_NAME,
-} from "../shared/generative-ui";
+import { RENDER_ARTIFACT_TOOL_NAME, RENDER_UI_TOOL_NAME } from "../shared/generative-ui";
 import { useUsageLimitNow } from "../lib/use-usage-limit-wait";
 import type { UsageLimitWaitView } from "../shared/usage-limits";
 import {
@@ -341,10 +338,7 @@ interface AssistantResponseProps {
   renderUiVisual?: RenderUiVisual;
 }
 
-type RenderUiVisual = (
-  visual: ChatUiVisualV1,
-  draft: boolean,
-) => React.ReactNode;
+type RenderUiVisual = (visual: ChatUiVisualV1, draft: boolean) => React.ReactNode;
 
 const EMPTY_UI_VISUALS: readonly ChatUiVisualV1[] = [];
 const EMPTY_UI_DRAFTS: UiDrafts = new Map();
@@ -371,12 +365,10 @@ let htmlArtifactFramePromise: Promise<HtmlArtifactFrameModule> | null = null;
 
 function loadHtmlArtifactFrameModule(): Promise<HtmlArtifactFrameModule> {
   if (htmlArtifactFrameModule) return Promise.resolve(htmlArtifactFrameModule);
-  htmlArtifactFramePromise ??= import("./html-artifact-frame").then(
-    (module) => {
-      htmlArtifactFrameModule = module;
-      return module;
-    },
-  );
+  htmlArtifactFramePromise ??= import("./html-artifact-frame").then((module) => {
+    htmlArtifactFrameModule = module;
+    return module;
+  });
   return htmlArtifactFramePromise;
 }
 
@@ -396,26 +388,17 @@ const LazyHtmlArtifactDraftFrame = React.lazy(() =>
 );
 
 export function FollowUpAwareHtmlArtifactFrame(
-  props: Omit<
-    React.ComponentProps<typeof HtmlArtifactFrame>,
-    "followUpBusy" | "actions"
-  >,
+  props: Omit<React.ComponentProps<typeof HtmlArtifactFrame>, "followUpBusy" | "actions">,
 ) {
   const actions = useSendToCanvasActions(props.chatId, props.artifact.mediaId);
   const followUpBusy = React.useContext(VisualFollowUpBusyContext);
   if (htmlArtifactFrameModule) {
     const LoadedFrame = htmlArtifactFrameModule.HtmlArtifactFrame;
-    return (
-      <LoadedFrame {...props} actions={actions} followUpBusy={followUpBusy} />
-    );
+    return <LoadedFrame {...props} actions={actions} followUpBusy={followUpBusy} />;
   }
   return (
     <React.Suspense fallback={null}>
-      <LazyHtmlArtifactFrame
-        {...props}
-        actions={actions}
-        followUpBusy={followUpBusy}
-      />
+      <LazyHtmlArtifactFrame {...props} actions={actions} followUpBusy={followUpBusy} />
     </React.Suspense>
   );
 }
@@ -453,25 +436,15 @@ const LazyAidenUiBlock = React.lazy(() =>
 export function FollowUpAwareAidenUiBlock({
   messageId,
   ...props
-}: Omit<
-  React.ComponentProps<typeof AidenUiBlock>,
-  "followUpBusy" | "actions"
-> & {
+}: Omit<React.ComponentProps<typeof AidenUiBlock>, "followUpBusy" | "actions"> & {
   /** The settled reply it belongs to; a visual still streaming has none and cannot be kept yet. */
   messageId?: string;
 }) {
-  const actions = useKeepVisualActions(
-    props.draft ? undefined : messageId,
-    props.visual.id,
-  );
+  const actions = useKeepVisualActions(props.draft ? undefined : messageId, props.visual.id);
   const followUpBusy = React.useContext(VisualFollowUpBusyContext);
   return (
     <React.Suspense fallback={null}>
-      <LazyAidenUiBlock
-        {...props}
-        actions={actions}
-        followUpBusy={followUpBusy}
-      />
+      <LazyAidenUiBlock {...props} actions={actions} followUpBusy={followUpBusy} />
     </React.Suspense>
   );
 }
@@ -511,14 +484,10 @@ function resolveShownLiveSubagents(
   liveSubagents: readonly SubagentRunSnapshot[],
   config: LiveSubagentRenderConfig,
 ): readonly SubagentRunSnapshot[] {
-  const merged = mergeSubagentSnapshots(
-    liveSubagents,
-    config.detachedSubagents ?? [],
-    {
-      chatId: config.chatId,
-      workspaceId: config.workspaceId,
-    },
-  );
+  const merged = mergeSubagentSnapshots(liveSubagents, config.detachedSubagents ?? [], {
+    chatId: config.chatId,
+    workspaceId: config.workspaceId,
+  });
   return withSubagentApprovalWaitSnapshots(
     merged,
     config.approvals ?? [],
@@ -557,10 +526,7 @@ function timelineMetadataMatches(
   );
 }
 
-function stepsReferenceEqual(
-  a: readonly AgentStep[],
-  b: readonly AgentStep[],
-): boolean {
+function stepsReferenceEqual(a: readonly AgentStep[], b: readonly AgentStep[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
   for (let index = 0; index < a.length; index += 1) {
@@ -675,31 +641,22 @@ function AssistantResponse({
   renderUiVisual: renderUiVisualProp,
 }: AssistantResponseProps) {
   const storeLive = useLiveTurnSnapshot(liveActive ? liveTurnStore : undefined);
-  const fragmentCacheRef = React.useRef<Map<string, CachedActivityFragment>>(
-    new Map(),
-  );
+  const fragmentCacheRef = React.useRef<Map<string, CachedActivityFragment>>(new Map());
   const usingStore = Boolean(liveActive && liveTurnStore && storeLive);
   const content = usingStore
     ? (storeLive!.streamingText ?? liveTurnContext?.detachedContent ?? "")
     : contentProp;
   const reasoning = usingStore
     ? (storeLive!.streamingReasoning ??
-      (liveTurnContext?.detachedReasoning?.trim()
-        ? liveTurnContext.detachedReasoning
-        : null))
+      (liveTurnContext?.detachedReasoning?.trim() ? liveTurnContext.detachedReasoning : null))
     : reasoningProp;
   const timeline = usingStore
-    ? (storeLive!.generationTimeline ??
-      liveTurnContext?.detachedTimeline ??
-      null)
+    ? (storeLive!.generationTimeline ?? liveTurnContext?.detachedTimeline ?? null)
     : timelineProp;
   const streamComplete = usingStore
-    ? storeLive!.streamComplete ||
-      Boolean(liveTurnContext?.detachedStreamComplete)
+    ? storeLive!.streamComplete || Boolean(liveTurnContext?.detachedStreamComplete)
     : streamCompleteProp;
-  const storeHasArtifacts = Boolean(
-    storeLive && storeLive.streamingArtifacts.length > 0,
-  );
+  const storeHasArtifacts = Boolean(storeLive && storeLive.streamingArtifacts.length > 0);
   const displayedArtifacts = usingStore
     ? storeHasArtifacts
       ? storeLive!.streamingArtifacts
@@ -723,19 +680,14 @@ function AssistantResponse({
       : (liveTurnContext?.detachedUiVisuals ?? EMPTY_UI_VISUALS)
     : uiVisualsProp;
   const uiDrafts = usingStore ? storeLive!.uiDrafts : uiDraftsProp;
-  const renderUiVisual =
-    usingStore && renderLiveUiVisual ? renderLiveUiVisual : renderUiVisualProp;
+  const renderUiVisual = usingStore && renderLiveUiVisual ? renderLiveUiVisual : renderUiVisualProp;
   const visuals = React.useMemo(() => {
-    if (!usingStore || !visualsProp.length || !displayedArtifacts.length)
-      return visualsProp;
+    if (!usingStore || !visualsProp.length || !displayedArtifacts.length) return visualsProp;
     const latestHtmlByMediaId = new Map<string, ChatHtmlArtifactV1>();
     for (const artifact of displayedArtifacts) {
-      if (isChatHtmlArtifact(artifact))
-        latestHtmlByMediaId.set(artifact.mediaId, artifact);
+      if (isChatHtmlArtifact(artifact)) latestHtmlByMediaId.set(artifact.mediaId, artifact);
     }
-    return visualsProp.map(
-      (artifact) => latestHtmlByMediaId.get(artifact.mediaId) ?? artifact,
-    );
+    return visualsProp.map((artifact) => latestHtmlByMediaId.get(artifact.mediaId) ?? artifact);
   }, [displayedArtifacts, usingStore, visualsProp]);
   const attachments = React.useMemo(() => {
     if (!usingStore) return attachmentsProp;
@@ -763,12 +715,8 @@ function AssistantResponse({
     usingStore,
   ]);
   const storeSubagents = React.useMemo(() => {
-    if (!usingStore || !liveSubagentConfig?.subagentsEnabled)
-      return EMPTY_LIVE_SUBAGENTS;
-    return resolveShownLiveSubagents(
-      storeLive!.liveSubagents,
-      liveSubagentConfig,
-    );
+    if (!usingStore || !liveSubagentConfig?.subagentsEnabled) return EMPTY_LIVE_SUBAGENTS;
+    return resolveShownLiveSubagents(storeLive!.liveSubagents, liveSubagentConfig);
   }, [liveSubagentConfig, storeLive, usingStore]);
   const subagentChips = usingStore ? (
     storeSubagents.length > 0 && liveSubagentConfig ? (
@@ -792,8 +740,7 @@ function AssistantResponse({
     () =>
       imageGeneration.hiddenAttachmentIds.size && attachments
         ? attachments.filter(
-            (attachment) =>
-              !imageGeneration.hiddenAttachmentIds.has(attachment.id),
+            (attachment) => !imageGeneration.hiddenAttachmentIds.has(attachment.id),
           )
         : (attachments ?? []),
     [attachments, imageGeneration.hiddenAttachmentIds],
@@ -821,32 +768,15 @@ function AssistantResponse({
         />
       ))}
       {images?.length ? (
-        <MessageAttachments
-          attachments={images}
-          role="assistant"
-          imageActions={imageActions}
-        />
+        <MessageAttachments attachments={images} role="assistant" imageActions={imageActions} />
       ) : null}
     </>
   );
-  const media = mediaNodes(
-    imageSlots.trailingSlots,
-    imageSlots.trailingAttachments,
-  );
-  const slots = htmlArtifactSlots(
-    timeline ? rows : null,
-    visuals,
-    visualPlacements,
-    visualDrafts,
-  );
+  const media = mediaNodes(imageSlots.trailingSlots, imageSlots.trailingAttachments);
+  const slots = htmlArtifactSlots(timeline ? rows : null, visuals, visualPlacements, visualDrafts);
   const uiSlots = uiVisualSlots(timeline ? rows : null, uiVisuals, uiDrafts);
-  const uiNodes = (
-    list: readonly ChatUiVisualV1[] | undefined,
-    draft: boolean,
-  ) =>
-    renderUiVisual && list?.length
-      ? list.map((visual) => renderUiVisual(visual, draft))
-      : null;
+  const uiNodes = (list: readonly ChatUiVisualV1[] | undefined, draft: boolean) =>
+    renderUiVisual && list?.length ? list.map((visual) => renderUiVisual(visual, draft)) : null;
   const visualNodes = (artifacts: readonly ChatHtmlArtifactV1[] | undefined) =>
     renderVisual && artifacts?.length
       ? artifacts.map((artifact) =>
@@ -883,10 +813,7 @@ function AssistantResponse({
       );
     }) ?? null;
   const reasoningActive = hasActiveThinkingStep(timeline ?? null);
-  const active =
-    streaming &&
-    !streamComplete &&
-    (reasoningActive || (!timeline && !content));
+  const active = streaming && !streamComplete && (reasoningActive || (!timeline && !content));
   const reasoningLabel = reasoningActivityLabel(timeline, active);
   // One action row closes the turn, after its last row. While the reply
   // streams it is laid out but hidden there, so a new paragraph never moves it.
@@ -955,14 +882,9 @@ function AssistantResponse({
           ...(timeline?.steps
             .filter(isQuestionnaireStep)
             .map((step) => (
-              <AskUserQuestionRecap
-                key={`questionnaire-${step.id}`}
-                recap={step.questionnaire}
-              />
+              <AskUserQuestionRecap key={`questionnaire-${step.id}`} recap={step.questionnaire} />
             )) ?? []),
-          subagentChips ? (
-            <React.Fragment key="subagents">{subagentChips}</React.Fragment>
-          ) : null,
+          subagentChips ? <React.Fragment key="subagents">{subagentChips}</React.Fragment> : null,
           showReasoning ? (
             <ReasoningBlock
               key="reasoning"
@@ -1004,8 +926,7 @@ function AssistantResponse({
       {subagentChips && !subagentActivityKey ? subagentChips : null}
       {rows.map((row, index) => {
         if (row.kind === "reasoning") {
-          const stepActive =
-            streaming && !streamComplete && row.step.finishedAt === undefined;
+          const stepActive = streaming && !streamComplete && row.step.finishedAt === undefined;
           return (
             <ReasoningBlock
               key={row.key}
@@ -1025,12 +946,7 @@ function AssistantResponse({
           );
         }
         if (row.kind === "questionnaire") {
-          return (
-            <AskUserQuestionRecap
-              key={row.key}
-              recap={row.step.questionnaire}
-            />
-          );
+          return <AskUserQuestionRecap key={row.key} recap={row.step.questionnaire} />;
         }
         if (row.kind === "extraction") {
           return (
@@ -1065,21 +981,14 @@ function AssistantResponse({
                 )}
                 animate={streaming}
                 mode={workDetails}
-                retainDetails={
-                  retainWorkDetails || (streaming && !streamComplete)
-                }
+                retainDetails={retainWorkDetails || (streaming && !streamComplete)}
               />
               {visualNodes(slots.byRowKey.get(row.key))}
               {draftNodes(slots.draftsByRowKey.get(row.key))}
-              {rowImages
-                ? mediaNodes(rowImages.slots, rowImages.attachments)
-                : null}
+              {rowImages ? mediaNodes(rowImages.slots, rowImages.attachments) : null}
               {uiNodes(uiSlots.byRowKey.get(row.key), false)}
               {uiNodes(uiSlots.draftsByRowKey.get(row.key), true)}
-              <McpAppSlot
-                generationId={timeline?.generationId}
-                steps={row.steps}
-              />
+              <McpAppSlot generationId={timeline?.generationId} steps={row.steps} />
               {subagentActivityKey === row.key ? subagentChips : null}
             </React.Fragment>
           );
@@ -1091,19 +1000,14 @@ function AssistantResponse({
             imageScope={imageScope}
             role="assistant"
             content={row.content}
-            replayedTextLength={Math.max(
-              0,
-              replayedTextLength - row.startOffset,
-            )}
+            replayedTextLength={Math.max(0, replayedTextLength - row.startOffset)}
             // Every text row of a running turn stays on the gated reveal path,
             // so text a tool step closed keeps its release slot after newer
             // prose takes over the last row.
             streaming={streaming}
             streamComplete={streamComplete}
             textClosed={index < rows.length - 1}
-            onStreamHandoffComplete={
-              isLastText ? onStreamHandoffComplete : undefined
-            }
+            onStreamHandoffComplete={isLastText ? onStreamHandoffComplete : undefined}
             showCopy={false}
           />
         );
@@ -1129,15 +1033,9 @@ function settledTurnFooter(
 ): React.ReactNode {
   const items = turnFooterItems(message);
   const checkpoint = message.turnCheckpoint;
-  if (items.length === 0 && !(checkpoint?.hasChanges && workspaceId))
-    return undefined;
+  if (items.length === 0 && !(checkpoint?.hasChanges && workspaceId)) return undefined;
   return (
-    <TurnFooter
-      items={items}
-      checkpoint={checkpoint}
-      workspaceId={workspaceId}
-      chatId={chatId}
-    />
+    <TurnFooter items={items} checkpoint={checkpoint} workspaceId={workspaceId} chatId={chatId} />
   );
 }
 
@@ -1182,10 +1080,7 @@ interface SettledMessageRowProps {
   /** Native visuals this row currently owns (live copies win during handoff). */
   uiVisuals?: readonly ChatUiVisualV1[];
   /** Stable; receives the owning message so local state can be remembered. */
-  renderSettledUiVisual?: (
-    visual: ChatUiVisualV1,
-    message: ChatMessage,
-  ) => React.ReactNode;
+  renderSettledUiVisual?: (visual: ChatUiVisualV1, message: ChatMessage) => React.ReactNode;
   /** False for a chat stored on a paired host: Save and Copy read this Mac's chats. */
   storedImageActions?: boolean;
   workspaceId?: string;
@@ -1249,8 +1144,7 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
     ) {
       return undefined;
     }
-    const position: ChatForkPosition =
-      message.role === "user" ? "before" : "after";
+    const position: ChatForkPosition = message.role === "user" ? "before" : "after";
     return {
       onFork: () => onFork(message.id, position),
       ...(onForkWithSummary
@@ -1265,20 +1159,14 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
     [chatId, storedImageActions],
   );
   const storedImagePlacements = message?.imagePlacements;
-  const messageTimeline =
-    message?.role === "assistant" ? message.timeline : undefined;
+  const messageTimeline = message?.role === "assistant" ? message.timeline : undefined;
   const messageAttachments = message?.attachments;
   const imagePlacements = React.useMemo(
     () =>
       withInferredImagePlacements(
         messageTimeline,
         messageAttachments ?? [],
-        new Map(
-          (storedImagePlacements ?? []).map((p) => [
-            p.attachmentId,
-            p.toolCallId,
-          ]),
-        ),
+        new Map((storedImagePlacements ?? []).map((p) => [p.attachmentId, p.toolCallId])),
       ),
     [messageAttachments, messageTimeline, storedImagePlacements],
   );
@@ -1294,6 +1182,9 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
     // Hovering anywhere on a reply reveals the action row at its end.
     <div
       data-transcript-reply={assistant ? "" : undefined}
+      data-streaming-reply={isLive ? "true" : undefined}
+      data-quote-role={!isLive && message && !message.notice ? message.role : undefined}
+      data-quote-message-id={!isLive && message && !message.notice ? message.id : undefined}
       data-live-item=""
       data-message-id={message ? message.id : undefined}
       data-fork-message-id={fork && message ? message.id : undefined}
@@ -1377,9 +1268,7 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
             grabbedElements={message.grabbedElements}
             skill={message.skill}
             inputSource={message.inputSource}
-            {...(message.role === "user" &&
-            message.fromLeadChat &&
-            leadChatLabel
+            {...(message.role === "user" && message.fromLeadChat && leadChatLabel
               ? { fromLeadChat: leadChatLabel }
               : {})}
             fork={fork}
@@ -1395,11 +1284,7 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
       message.appPanels.length > 0 ? (
         <React.Suspense fallback={null}>
           {message.appPanels.map((panel) => (
-            <LazyAppControlsPanel
-              key={panel.id}
-              panel={panel}
-              chatId={chatId}
-            />
+            <LazyAppControlsPanel key={panel.id} panel={panel} chatId={chatId} />
           ))}
         </React.Suspense>
       ) : null}
@@ -1409,19 +1294,12 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
       message.appProposals.length > 0 ? (
         <React.Suspense fallback={null}>
           {message.appProposals.map((proposalRef) => (
-            <LazyAppProposalCard
-              key={proposalRef.id}
-              proposalRef={proposalRef}
-              chatId={chatId}
-            />
+            <LazyAppProposalCard key={proposalRef.id} proposalRef={proposalRef} chatId={chatId} />
           ))}
         </React.Suspense>
       ) : null}
       {!isLive && message?.role === "assistant" && message.providerFailure ? (
-        <ProviderFailureCallout
-          failure={message.providerFailure}
-          actions={failureActions}
-        />
+        <ProviderFailureCallout failure={message.providerFailure} actions={failureActions} />
       ) : null}
     </div>
   );
@@ -1464,11 +1342,7 @@ export type InterruptedReplyActions = {
 };
 
 /** Shown after the last message when Aiden quit or crashed mid-reply; Resume is never automatic. */
-export function InterruptedReplyCallout({
-  actions,
-}: {
-  actions: InterruptedReplyActions;
-}) {
+export function InterruptedReplyCallout({ actions }: { actions: InterruptedReplyActions }) {
   return (
     <Callout role="status" data-interrupted-reply="true">
       <Text variant="small-strong">This reply was interrupted</Text>
@@ -1477,10 +1351,7 @@ export function InterruptedReplyCallout({
           <Text variant="small" color="secondary" className="mt-0.5 block">
             Aiden saved an approval request before it closed.
           </Text>
-          <ul
-            className="mt-1 flex flex-col gap-0.5"
-            aria-label="Saved approval requests"
-          >
+          <ul className="mt-1 flex flex-col gap-0.5" aria-label="Saved approval requests">
             {actions.approvalSummaries.map((summary, index) => (
               <li key={index} className="break-words text-small text-primary">
                 {summary}
@@ -1515,20 +1386,14 @@ export function ProviderFailureCallout({
   const presentation = providerFailurePresentation(failure);
   const action = providerFailureAction(failure);
   return (
-    <Callout
-      color="red"
-      role="alert"
-      aria-atomic="true"
-      data-provider-failure={failure.category}
-    >
+    <Callout color="red" role="alert" aria-atomic="true" data-provider-failure={failure.category}>
       <Text variant="small-strong" color="red">
         {presentation.title}
       </Text>
       <Text variant="small" color="secondary" className="mt-0.5 block">
         {presentation.description}
       </Text>
-      {actions &&
-      (actions.supports?.(action) !== false || actions.onSwitchModel) ? (
+      {actions && (actions.supports?.(action) !== false || actions.onSwitchModel) ? (
         <div className="mt-2 flex flex-wrap items-center gap-2">
           {actions.supports?.(action) !== false ? (
             <Button
@@ -1560,12 +1425,10 @@ const UI_STATE_SAVE_DELAY_MS = 800;
 
 function stateKeysAreWireSafe(value: unknown, depth = 0): boolean {
   if (depth > 16) return false;
-  if (Array.isArray(value))
-    return value.every((item) => stateKeysAreWireSafe(item, depth + 1));
+  if (Array.isArray(value)) return value.every((item) => stateKeysAreWireSafe(item, depth + 1));
   if (!value || typeof value !== "object") return true;
   return Object.entries(value).every(
-    ([key, inner]) =>
-      isWireSafeKey(key) && stateKeysAreWireSafe(inner, depth + 1),
+    ([key, inner]) => isWireSafeKey(key) && stateKeysAreWireSafe(inner, depth + 1),
   );
 }
 const pendingUiStateSaves = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1591,9 +1454,7 @@ export function scheduleUiVisualStateSave(
     key,
     setTimeout(() => {
       pendingUiStateSaves.delete(key);
-      void chatsApi
-        .updateUiVisualState(chatId, messageId, visualId, state)
-        .catch(() => undefined);
+      void chatsApi.updateUiVisualState(chatId, messageId, visualId, state).catch(() => undefined);
     }, UI_STATE_SAVE_DELAY_MS),
   );
 }
@@ -1606,13 +1467,8 @@ function replyRowKey(previous: ChatMessage | undefined): string {
   return `reply:${previous?.id ?? "start"}`;
 }
 
-function transcriptRowKey(
-  message: ChatMessage,
-  previous: ChatMessage | undefined,
-): string {
-  return message.role === "assistant"
-    ? replyRowKey(previous)
-    : `message:${message.id}`;
+function transcriptRowKey(message: ChatMessage, previous: ChatMessage | undefined): string {
+  return message.role === "assistant" ? replyRowKey(previous) : `message:${message.id}`;
 }
 
 const EMPTY_STRING_ARRAY: readonly string[] = [];
@@ -1678,25 +1534,14 @@ class PrependScrollAnchor extends React.Component<PrependScrollAnchorProps> {
     if (!asyncPrepend && !topEviction) {
       return null;
     }
-    const scroller =
-      this.props.transcriptRef.current?.closest<HTMLElement>(
-        "[data-scroll-top]",
-      );
+    const scroller = this.props.transcriptRef.current?.closest<HTMLElement>("[data-scroll-top]");
     if (!scroller) return null;
-    const anchorId = topEviction
-      ? this.props.firstMessageId
-      : prevProps.firstMessageId;
-    const anchorEl = findMessageRowElement(
-      this.props.transcriptRef.current,
-      anchorId,
-    );
+    const anchorId = topEviction ? this.props.firstMessageId : prevProps.firstMessageId;
+    const anchorEl = findMessageRowElement(this.props.transcriptRef.current, anchorId);
     const anchorRect = anchorEl?.getBoundingClientRect();
     const scrollerRect = scroller.getBoundingClientRect();
     const hasElementGeometry = Boolean(
-      anchorRect &&
-      (anchorRect.height > 0 ||
-        anchorRect.top !== 0 ||
-        scrollerRect.height > 0),
+      anchorRect && (anchorRect.height > 0 || anchorRect.top !== 0 || scrollerRect.height > 0),
     );
     return {
       scrollHeight: scroller.scrollHeight,
@@ -1717,15 +1562,10 @@ class PrependScrollAnchor extends React.Component<PrependScrollAnchorProps> {
   ): void {
     this.props.skipNextAnchorRef.current = false;
     if (!snapshot) return;
-    const scroller =
-      this.props.transcriptRef.current?.closest<HTMLElement>(
-        "[data-scroll-top]",
-      );
+    const scroller = this.props.transcriptRef.current?.closest<HTMLElement>("[data-scroll-top]");
     if (!scroller) return;
     const viewportHeight =
-      scroller.clientHeight > 0
-        ? scroller.clientHeight
-        : DEFAULT_VIRTUAL_VIEWPORT_HEIGHT;
+      scroller.clientHeight > 0 ? scroller.clientHeight : DEFAULT_VIRTUAL_VIEWPORT_HEIGHT;
     const syncVirtual = (nextScrollTop: number) => {
       if (this.props.isVirtualized) {
         this.props.onAnchoredScrollTop(nextScrollTop, viewportHeight);
@@ -1748,10 +1588,7 @@ class PrependScrollAnchor extends React.Component<PrependScrollAnchorProps> {
           anchorRectAfter.top !== 0;
         if (hasGeometry) {
           if (elementDelta !== 0) {
-            const nextScrollTop = Math.max(
-              0,
-              scroller.scrollTop + elementDelta,
-            );
+            const nextScrollTop = Math.max(0, scroller.scrollTop + elementDelta);
             scroller.scrollTop = nextScrollTop;
             syncVirtual(nextScrollTop);
           }
@@ -1847,10 +1684,7 @@ export const MessageList = React.memo(function MessageList({
 }: MessageListProps) {
   const workDetails = useAppearancePreference("workDetails");
   const collapseTiming = useAppearancePreference("workDetailsCollapseTiming");
-  const latestExchangeStart = React.useMemo(
-    () => latestWorkDetailsStart(messages),
-    [messages],
-  );
+  const latestExchangeStart = React.useMemo(() => latestWorkDetailsStart(messages), [messages]);
   const listLayout = useLiveTurnListLayout(liveTurnStore);
   const usingLiveStore = Boolean(liveTurnStore && listLayout);
   const onForkRef = React.useRef(onFork);
@@ -1866,19 +1700,11 @@ export const MessageList = React.memo(function MessageList({
     onLoadNewerRef.current = onLoadNewer;
     onJumpToOldestRef.current = onJumpToOldest;
     onJumpToNewestRef.current = onJumpToNewest;
-  }, [
-    onFork,
-    onForkWithSummary,
-    onJumpToNewest,
-    onJumpToOldest,
-    onLoadNewer,
-    onLoadOlder,
-  ]);
+  }, [onFork, onForkWithSummary, onJumpToNewest, onJumpToOldest, onLoadNewer, onLoadOlder]);
   const forkEnabled = Boolean(onFork);
   const forkWithSummaryEnabled = forkEnabled && Boolean(onForkWithSummary);
   const stableOnFork = React.useCallback(
-    (messageId: string, position: ChatForkPosition) =>
-      onForkRef.current?.(messageId, position),
+    (messageId: string, position: ChatForkPosition) => onForkRef.current?.(messageId, position),
     [],
   );
   const stableOnForkWithSummary = React.useCallback(
@@ -1896,8 +1722,7 @@ export const MessageList = React.memo(function MessageList({
   } | null>(null);
   const isBrowser = typeof window !== "undefined";
   const gapPx = compact ? 16 : 20;
-  const isVirtualized =
-    isBrowser && messages.length > VIRTUALIZE_MESSAGE_THRESHOLD;
+  const isVirtualized = isBrowser && messages.length > VIRTUALIZE_MESSAGE_THRESHOLD;
   const measuredHeightsRef = React.useRef<Map<string, number>>(new Map());
   const measuredChatIdRef = React.useRef(chatId);
   React.useInsertionEffect(() => {
@@ -1937,9 +1762,7 @@ export const MessageList = React.memo(function MessageList({
       isVirtualized
         ? computeVirtualLayout(
             messages,
-            measuredChatIdRef.current === chatId
-              ? measuredHeightsRef.current
-              : new Map(),
+            measuredChatIdRef.current === chatId ? measuredHeightsRef.current : new Map(),
             gapPx,
           )
         : null,
@@ -1986,14 +1809,11 @@ export const MessageList = React.memo(function MessageList({
     promptId: string;
     handoffId: string | null;
   } | null>(null);
-  const chipFocusCaptureRef = React.useRef<SubagentChipFocusCapture | null>(
-    null,
-  );
+  const chipFocusCaptureRef = React.useRef<SubagentChipFocusCapture | null>(null);
   const persistedAttachmentIds = React.useMemo(() => {
     const ids = new Set<string>();
     for (const message of messages) {
-      for (const attachment of message.attachments ?? [])
-        ids.add(attachment.id);
+      for (const attachment of message.attachments ?? []) ids.add(attachment.id);
     }
     return ids;
   }, [messages]);
@@ -2032,9 +1852,7 @@ export const MessageList = React.memo(function MessageList({
     // During handoff, include attachments from the persisted message that's being suppressed
     // so they're shown exactly once in the live row instead of disappearing
     if (resolvedPersistedHandoffMessageId) {
-      const persistedMessage = messages.find(
-        (m) => m.id === resolvedPersistedHandoffMessageId,
-      );
+      const persistedMessage = messages.find((m) => m.id === resolvedPersistedHandoffMessageId);
       if (persistedMessage?.attachments) {
         for (const attachment of persistedMessage.attachments) {
           // Only add if not already included from streaming artifacts
@@ -2092,19 +1910,14 @@ export const MessageList = React.memo(function MessageList({
         streamingUiDrafts.size > 0,
       );
   const htmlArtifactPlan = React.useMemo(
-    () =>
-      htmlArtifactTranscriptPlan(
-        messages,
-        liveHtmlArtifacts,
-        streamingRowVisible,
-      ),
+    () => htmlArtifactTranscriptPlan(messages, liveHtmlArtifacts, streamingRowVisible),
     [liveHtmlArtifacts, messages, streamingRowVisible],
   );
   // The plan decides which anchor owns each artifact (live copies win during
   // handoff); the owning response then places it after its tool row.
-  const previousArtifactsByAnchor = React.useRef<
-    Map<string, ChatHtmlArtifactV1[]> | undefined
-  >(undefined);
+  const previousArtifactsByAnchor = React.useRef<Map<string, ChatHtmlArtifactV1[]> | undefined>(
+    undefined,
+  );
   const htmlArtifactsByAnchor = React.useMemo(() => {
     const entries = new Map<string, ChatHtmlArtifactV1[]>();
     for (const entry of htmlArtifactPlan) {
@@ -2112,10 +1925,7 @@ export const MessageList = React.memo(function MessageList({
       anchored.push(entry.artifact);
       entries.set(entry.anchor, anchored);
     }
-    return reuseUnchangedArtifactLists(
-      previousArtifactsByAnchor.current,
-      entries,
-    );
+    return reuseUnchangedArtifactLists(previousArtifactsByAnchor.current, entries);
   }, [htmlArtifactPlan]);
   React.useEffect(() => {
     previousArtifactsByAnchor.current = htmlArtifactsByAnchor;
@@ -2124,9 +1934,7 @@ export const MessageList = React.memo(function MessageList({
     () => new Set(resolvedStreamingUiVisuals.map((visual) => visual.id)),
     [resolvedStreamingUiVisuals],
   );
-  const previousUiByMessage = React.useRef<
-    Map<string, ChatUiVisualV1[]> | undefined
-  >(undefined);
+  const previousUiByMessage = React.useRef<Map<string, ChatUiVisualV1[]> | undefined>(undefined);
   const uiByMessage = React.useMemo(
     () =>
       reuseUnchangedUiLists(
@@ -2151,11 +1959,7 @@ export const MessageList = React.memo(function MessageList({
     [],
   );
   const renderVisual = React.useCallback(
-    (
-      artifact: ChatHtmlArtifactV1,
-      placementCallId?: string,
-      layout?: HtmlArtifactLayout,
-    ) => (
+    (artifact: ChatHtmlArtifactV1, placementCallId?: string, layout?: HtmlArtifactLayout) => (
       <FollowUpAwareHtmlArtifactFrame
         key={`html:${artifact.mediaId}`}
         chatId={chatId}
@@ -2175,8 +1979,7 @@ export const MessageList = React.memo(function MessageList({
         visual={visual}
         draft={draft}
         onAction={(action) => {
-          if (action.kind === "send")
-            stableVisualPrompt(action.text, visual.id);
+          if (action.kind === "send") stableVisualPrompt(action.text, visual.id);
         }}
       />
     ),
@@ -2190,12 +1993,9 @@ export const MessageList = React.memo(function MessageList({
         messageId={message.id}
         attachments={message.attachments}
         onAction={(action) => {
-          if (action.kind === "send")
-            stableVisualPrompt(action.text, visual.id);
+          if (action.kind === "send") stableVisualPrompt(action.text, visual.id);
         }}
-        onStateChange={(state) =>
-          scheduleUiVisualStateSave(chatId, message.id, visual.id, state)
-        }
+        onStateChange={(state) => scheduleUiVisualStateSave(chatId, message.id, visual.id, state)}
       />
     ),
     [chatId, stableVisualPrompt],
@@ -2273,9 +2073,7 @@ export const MessageList = React.memo(function MessageList({
   );
   // The persisted copy of the reply still on screen waits until the live row
   // hands over, then takes the live row's key: one reply, settled in place.
-  const settlingMessageId = streamingRowVisible
-    ? resolvedPersistedHandoffMessageId
-    : null;
+  const settlingMessageId = streamingRowVisible ? resolvedPersistedHandoffMessageId : null;
   const settlingIndex = settlingMessageId
     ? messages.findIndex((message) => message.id === settlingMessageId)
     : -1;
@@ -2285,8 +2083,7 @@ export const MessageList = React.memo(function MessageList({
   // handoff has finished gives way to the next one.
   if (
     !streamingRowVisible ||
-    (liveRunRef.current?.handoffId &&
-      liveRunRef.current.handoffId !== settlingMessageId)
+    (liveRunRef.current?.handoffId && liveRunRef.current.handoffId !== settlingMessageId)
   ) {
     liveRunRef.current = null;
   }
@@ -2296,8 +2093,7 @@ export const MessageList = React.memo(function MessageList({
   // When newer messages exist below the current sliding window (`hasNewer`),
   // the active prompt at the newest edge has been evicted from view — never
   // attach the streaming reply to an unrelated older turn at `messages[last]`.
-  const liveRowInWindow =
-    streamingRowVisible && (!hasNewer || settlingIndex >= 0);
+  const liveRowInWindow = streamingRowVisible && (!hasNewer || settlingIndex >= 0);
   const promptMessageForLiveRow =
     startedFrom ??
     (settlingIndex >= 0
@@ -2333,9 +2129,7 @@ export const MessageList = React.memo(function MessageList({
     let previous: ChatMessage | undefined;
     for (const message of messages) {
       if (message.id !== settlingMessageId) {
-        const key =
-          handedOffKeysRef.current.get(message.id) ??
-          transcriptRowKey(message, previous);
+        const key = handedOffKeysRef.current.get(message.id) ?? transcriptRowKey(message, previous);
         settledRowKeys.set(message.id, key);
         if (message.role === "assistant") settledReplyKeys.add(key);
       }
@@ -2351,8 +2145,7 @@ export const MessageList = React.memo(function MessageList({
         handoffId: null,
       };
     }
-    if (liveRunRef.current && settlingMessageId)
-      liveRunRef.current.handoffId = settlingMessageId;
+    if (liveRunRef.current && settlingMessageId) liveRunRef.current.handoffId = settlingMessageId;
     const held = liveKeyRef.current;
     if (held?.base === liveBaseKey && !settledReplyKeys.has(held.key)) {
       liveKey = held.key;
@@ -2363,23 +2156,19 @@ export const MessageList = React.memo(function MessageList({
       // text differs from what streamed) leaves the live row a key of its own.
       for (
         let n = 1;
-        settledReplyKeysRef.current.has(liveKey) ||
-        settledReplyKeys.has(liveKey);
+        settledReplyKeysRef.current.has(liveKey) || settledReplyKeys.has(liveKey);
         n += 1
       ) {
         liveKey = `${liveBaseKey}~${n}`;
       }
     }
     liveKeyRef.current = { base: liveBaseKey, key: liveKey };
-    if (settlingMessageId)
-      handedOffKeysRef.current.set(settlingMessageId, liveKey);
+    if (settlingMessageId) handedOffKeysRef.current.set(settlingMessageId, liveKey);
   } else if (!streamingRowVisible) {
     liveKeyRef.current = null;
   }
 
-  const liveSubagentConfig = React.useMemo<
-    LiveSubagentRenderConfig | undefined
-  >(
+  const liveSubagentConfig = React.useMemo<LiveSubagentRenderConfig | undefined>(
     () =>
       usingLiveStore
         ? {
@@ -2409,13 +2198,9 @@ export const MessageList = React.memo(function MessageList({
   const liveSubagentRunIds = React.useMemo(() => {
     if (!streamingRowVisible) return EMPTY_STRING_ARRAY;
     if (usingLiveStore) {
-      return storeSubagentIdsKey
-        ? storeSubagentIdsKey.split("\0")
-        : EMPTY_STRING_ARRAY;
+      return storeSubagentIdsKey ? storeSubagentIdsKey.split("\0") : EMPTY_STRING_ARRAY;
     }
-    return liveSubagents.length > 0
-      ? liveSubagents.map((run) => run.runId)
-      : EMPTY_STRING_ARRAY;
+    return liveSubagents.length > 0 ? liveSubagents.map((run) => run.runId) : EMPTY_STRING_ARRAY;
   }, [liveSubagents, storeSubagentIdsKey, streamingRowVisible, usingLiveStore]);
 
   const liveRow = liveRowInWindow ? (
@@ -2460,11 +2245,7 @@ export const MessageList = React.memo(function MessageList({
           attachments: liveAttachments,
           subagentChips:
             subagentsEnabled && liveSubagents.length > 0 ? (
-              <SubagentChips
-                runs={liveSubagents}
-                chatId={chatId}
-                onOpen={onOpenSubagent}
-              />
+              <SubagentChips runs={liveSubagents} chatId={chatId} onOpen={onOpenSubagent} />
             ) : undefined,
           streamComplete,
           onStreamHandoffComplete,
@@ -2501,92 +2282,76 @@ export const MessageList = React.memo(function MessageList({
     [chatId],
   );
 
-  // Measure mounted virtualized rows with a single shared ResizeObserver.
+  // Measure mounted virtualized rows with the shared ResizeObserver.
   React.useEffect(() => {
     if (!isVirtualized || typeof ResizeObserver === "undefined") return;
     const root = transcriptRef.current;
     if (!root) return;
     const scroller = root.closest<HTMLElement>("[data-scroll-top]");
-    const observer = new ResizeObserver((entries) => {
-      let changed = false;
-      let aboveDelta = 0;
+    const handleRowResize = (entry: ResizeObserverEntry) => {
+      const element = entry.target as HTMLElement;
+      const messageId = element.dataset.virtualMessageId;
+      if (!messageId) return;
+      const nextHeight = Math.round(
+        entry.borderBoxSize?.[0]?.blockSize ??
+          entry.contentRect.height ??
+          element.getBoundingClientRect().height,
+      );
+      if (!Number.isFinite(nextHeight) || nextHeight <= 0) return;
+      const prevMeasured = measuredHeightsRef.current.get(messageId);
+      if (prevMeasured !== undefined && Math.abs(prevMeasured - nextHeight) <= 1) {
+        return;
+      }
       const layoutNow = virtualLayoutRef.current;
       const scrollNow = effectiveScrollRef.current;
       const pinnedBottom =
         scrollNow.anchoredToBottom ||
         (scroller
-          ? scroller.scrollTop >=
-            scroller.scrollHeight - scroller.clientHeight - 24
+          ? scroller.scrollTop >= scroller.scrollHeight - scroller.clientHeight - 24
           : true);
-
-      for (const entry of entries) {
-        const element = entry.target as HTMLElement;
-        const messageId = element.dataset.virtualMessageId;
-        if (!messageId) continue;
-        const nextHeight = Math.round(
-          entry.borderBoxSize?.[0]?.blockSize ??
-            entry.contentRect.height ??
-            element.getBoundingClientRect().height,
-        );
-        if (!Number.isFinite(nextHeight) || nextHeight <= 0) continue;
-        const prevMeasured = measuredHeightsRef.current.get(messageId);
-        if (
-          prevMeasured !== undefined &&
-          Math.abs(prevMeasured - nextHeight) <= 1
-        )
-          continue;
-        const indexAttr = element.dataset.virtualIndex;
-        const index = indexAttr !== undefined ? Number(indexAttr) : -1;
-        if (
-          !pinnedBottom &&
-          scroller &&
-          layoutNow &&
-          index >= 0 &&
-          index < layoutNow.count &&
-          layoutNow.offsets[index]! < scroller.scrollTop
-        ) {
-          aboveDelta += nextHeight - layoutNow.heights[index]!;
+      const indexAttr = element.dataset.virtualIndex;
+      const index = indexAttr !== undefined ? Number(indexAttr) : -1;
+      if (
+        !pinnedBottom &&
+        scroller &&
+        layoutNow &&
+        index >= 0 &&
+        index < layoutNow.count &&
+        layoutNow.offsets[index]! < scroller.scrollTop
+      ) {
+        const delta = nextHeight - layoutNow.heights[index]!;
+        if (delta !== 0) {
+          scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
         }
-        measuredHeightsRef.current.set(messageId, nextHeight);
-        changed = true;
       }
-      if (aboveDelta !== 0 && scroller) {
-        scroller.scrollTop = Math.max(0, scroller.scrollTop + aboveDelta);
-      }
-      if (changed) {
-        setMeasureTick((tick) => tick + 1);
-      }
-    });
-    const rows = root.querySelectorAll<HTMLElement>(
-      "[data-virtual-message-id]",
-    );
-    for (const row of rows) observer.observe(row);
-    return () => observer.disconnect();
+      measuredHeightsRef.current.set(messageId, nextHeight);
+      setMeasureTick((tick) => tick + 1);
+    };
+    const rows = root.querySelectorAll<HTMLElement>("[data-virtual-message-id]");
+    const unsubscribers: Array<() => void> = [];
+    for (const row of rows) {
+      unsubscribers.push(observeResize(row, handleRowResize));
+    }
+    return () => {
+      for (const unobserve of unsubscribers) unobserve();
+    };
   }, [isVirtualized, virtualRange.startIndex, virtualRange.endIndex, chatId]);
 
   // Track viewport scroll for virtualization, edge paging, and Home/End keys.
   React.useEffect(() => {
     if (!isBrowser || (!isVirtualized && !hasOlder && !hasNewer)) return;
-    const scroller =
-      transcriptRef.current?.closest<HTMLElement>("[data-scroll-top]");
+    const scroller = transcriptRef.current?.closest<HTMLElement>("[data-scroll-top]");
     if (!scroller) return;
 
     const syncFromScroller = () => {
       const scrollTop = scroller.scrollTop;
       const viewportHeight =
-        scroller.clientHeight > 0
-          ? scroller.clientHeight
-          : DEFAULT_VIRTUAL_VIEWPORT_HEIGHT;
+        scroller.clientHeight > 0 ? scroller.clientHeight : DEFAULT_VIRTUAL_VIEWPORT_HEIGHT;
       const scrollable = scroller.scrollHeight > scroller.clientHeight + 2;
       const pinnedBottom =
-        scrollable &&
-        scrollTop >= scroller.scrollHeight - scroller.clientHeight - 24;
+        scrollable && scrollTop >= scroller.scrollHeight - scroller.clientHeight - 24;
 
-      if (
-        hasOlder &&
-        !isLoadingOlder &&
-        scrollTop <= LOAD_OLDER_TOP_THRESHOLD_PX
-      ) {
+      if (hasOlder && !isLoadingOlder && scrollTop <= LOAD_OLDER_TOP_THRESHOLD_PX) {
         if (!pinnedBottom || !scrollable) {
           onLoadOlderRef.current?.();
         }
@@ -2594,8 +2359,7 @@ export const MessageList = React.memo(function MessageList({
         hasNewer &&
         onLoadNewerRef.current &&
         scrollable &&
-        scroller.scrollHeight - scrollTop - scroller.clientHeight <=
-          BOTTOM_LOAD_THRESHOLD_PX
+        scroller.scrollHeight - scrollTop - scroller.clientHeight <= BOTTOM_LOAD_THRESHOLD_PX
       ) {
         onLoadNewerRef.current();
       }
@@ -2635,17 +2399,11 @@ export const MessageList = React.memo(function MessageList({
       }
       const target = event.target;
       if (target instanceof HTMLElement) {
-        if (
-          target.isContentEditable ||
-          /^(INPUT|TEXTAREA|SELECT)$/u.test(target.tagName)
-        )
-          return;
+        if (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/u.test(target.tagName)) return;
         if (!scroller.contains(target) && target !== document.body) return;
       }
       const viewportHeight =
-        scroller.clientHeight > 0
-          ? scroller.clientHeight
-          : DEFAULT_VIRTUAL_VIEWPORT_HEIGHT;
+        scroller.clientHeight > 0 ? scroller.clientHeight : DEFAULT_VIRTUAL_VIEWPORT_HEIGHT;
       if (event.key === "Home") {
         if (hasOlder && onJumpToOldestRef.current) {
           skipNextAnchorRef.current = true;
@@ -2702,13 +2460,10 @@ export const MessageList = React.memo(function MessageList({
   React.useLayoutEffect(() => {
     const pendingEdge = pendingEdgeScrollRef.current;
     if (!pendingEdge) return;
-    const scroller =
-      transcriptRef.current?.closest<HTMLElement>("[data-scroll-top]");
+    const scroller = transcriptRef.current?.closest<HTMLElement>("[data-scroll-top]");
     if (!scroller) return;
     const viewportHeight =
-      scroller.clientHeight > 0
-        ? scroller.clientHeight
-        : DEFAULT_VIRTUAL_VIEWPORT_HEIGHT;
+      scroller.clientHeight > 0 ? scroller.clientHeight : DEFAULT_VIRTUAL_VIEWPORT_HEIGHT;
     if (pendingEdge === "top" && !hasOlder) {
       scroller.scrollTop = 0;
       if (isVirtualized) {
@@ -2744,23 +2499,17 @@ export const MessageList = React.memo(function MessageList({
     ) {
       return;
     }
-    const targetIndex = messages.findIndex(
-      (message) => message.id === revealMessage.messageId,
-    );
+    const targetIndex = messages.findIndex((message) => message.id === revealMessage.messageId);
     if (targetIndex < 0) return;
-    const scroller =
-      transcriptRef.current?.closest<HTMLElement>("[data-scroll-top]");
+    const scroller = transcriptRef.current?.closest<HTMLElement>("[data-scroll-top]");
     if (!scroller) return;
     handledRevealRef.current = { chatId, request: revealMessage.request };
     const viewportHeight =
-      scroller.clientHeight > 0
-        ? scroller.clientHeight
-        : DEFAULT_VIRTUAL_VIEWPORT_HEIGHT;
+      scroller.clientHeight > 0 ? scroller.clientHeight : DEFAULT_VIRTUAL_VIEWPORT_HEIGHT;
     if (isVirtualized && virtualLayoutRef.current) {
       const targetTop = Math.max(
         0,
-        virtualLayoutRef.current.offsets[targetIndex]! -
-          Math.floor(viewportHeight / 3),
+        virtualLayoutRef.current.offsets[targetIndex]! - Math.floor(viewportHeight / 3),
       );
       scroller.scrollTop = targetTop;
       setVirtualScroll({
@@ -2781,10 +2530,48 @@ export const MessageList = React.memo(function MessageList({
     }
   }, [chatId, isBrowser, isVirtualized, messages, revealMessage]);
 
+  const [quoteToolbarActive, setQuoteToolbarActive] = React.useState(false);
+  React.useEffect(() => {
+    if (quoteToolbarActive) return;
+    return subscribeDocumentSelectionChange(() => {
+      if (typeof window !== "undefined" && !window.getSelection()?.isCollapsed) {
+        setQuoteToolbarActive(true);
+      }
+    });
+  }, [quoteToolbarActive]);
+
+  const handleQuoteSelection = React.useCallback(
+    (quote: TextQuoteInput) => {
+      const recipient = textQuoteDelivery.captureByChat(chatId);
+      if (!recipient?.deliver(quote)) {
+        toast.info(TEXT_QUOTE_UNAVAILABLE);
+      }
+    },
+    [chatId],
+  );
+  const resolveTranscriptQuoteSource = React.useCallback((range: Range): TextQuoteSource | null => {
+    const startEl =
+      range.startContainer.nodeType === 1
+        ? (range.startContainer as Element)
+        : range.startContainer.parentElement;
+    const endEl =
+      range.endContainer.nodeType === 1
+        ? (range.endContainer as Element)
+        : range.endContainer.parentElement;
+    const startRow = startEl?.closest<HTMLElement>("[data-quote-role]") ?? null;
+    const endRow = endEl?.closest<HTMLElement>("[data-quote-role]") ?? null;
+    if (!startRow || startRow !== endRow) return null;
+    const role = startRow.dataset.quoteRole;
+    if (role !== "assistant" && role !== "user") return null;
+    return {
+      kind: "message",
+      role,
+      ...(startRow.dataset.quoteMessageId ? { messageId: startRow.dataset.quoteMessageId } : {}),
+    };
+  }, []);
   const handleTranscriptContextMenu = React.useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
-      if (!event.defaultPrevented)
-        forkMenuHandlerRef.current?.openFromEvent(event);
+      if (!event.defaultPrevented) forkMenuHandlerRef.current?.openFromEvent(event);
     },
     [],
   );
@@ -2823,9 +2610,7 @@ export const MessageList = React.memo(function MessageList({
             />
             <div
               ref={transcriptRef}
-              onContextMenu={
-                forkEnabled ? handleTranscriptContextMenu : undefined
-              }
+              onContextMenu={handleTranscriptContextMenu}
               onKeyDown={forkEnabled ? handleTranscriptKeyDown : undefined}
               className={
                 compact
@@ -2836,17 +2621,11 @@ export const MessageList = React.memo(function MessageList({
               // Chat text is data, never instructions: Aiden Live sees only how many messages there are.
               data-live-content="chat"
               data-draft-worktree-send={
-                showDraftWorktreeSend
-                  ? draftWorktreeSend!.view.status
-                  : undefined
+                showDraftWorktreeSend ? draftWorktreeSend!.view.status : undefined
               }
             >
               {hasOlder ? (
-                <div
-                  data-chat-find-skip
-                  className="flex justify-center py-1"
-                  aria-live="polite"
-                >
+                <div data-chat-find-skip className="flex justify-center py-1" aria-live="polite">
                   {isLoadingOlder ? (
                     <Text variant="small" color="secondary">
                       Loading earlier messages…
@@ -2916,14 +2695,22 @@ export const MessageList = React.memo(function MessageList({
                 onRetryUsageLimit={onRetryUsageLimit}
               />
             </div>
+            {quoteToolbarActive ? (
+              <React.Suspense fallback={null}>
+                <LazySelectionQuoteToolbar
+                  containerRef={transcriptRef}
+                  resolveSource={resolveTranscriptQuoteSource}
+                  onQuote={handleQuoteSelection}
+                />
+              </React.Suspense>
+            ) : null}
             <DelegatedForkContextMenu
               enabled={forkEnabled}
               transcriptRef={transcriptRef}
               handlerRef={forkMenuHandlerRef}
               onFork={stableOnFork}
-              onForkWithSummary={
-                forkWithSummaryEnabled ? stableOnForkWithSummary : undefined
-              }
+              onForkWithSummary={forkWithSummaryEnabled ? stableOnForkWithSummary : undefined}
+              onQuote={handleQuoteSelection}
             />
           </ForkDisabledReasonContext.Provider>
         </McpAppsTranscriptProvider>
@@ -2942,9 +2729,7 @@ interface SettledTranscriptProps {
   bottomSpacerHeight: number;
   virtualized: boolean;
   workDetails: WorkDetailsMode;
-  collapseTiming: ReturnType<
-    typeof useAppearancePreference<"workDetailsCollapseTiming">
-  >;
+  collapseTiming: ReturnType<typeof useAppearancePreference<"workDetailsCollapseTiming">>;
   latestExchangeStart: number;
   showDraftWorktreeSend: boolean;
   draftWorktreeSend?: ActiveWorktreeSend;
@@ -2957,10 +2742,7 @@ interface SettledTranscriptProps {
   unforkablePromptId?: string;
   summaryRows: ReadonlySet<string> | null;
   stableOnFork: (messageId: string, position: ChatForkPosition) => void;
-  stableOnForkWithSummary: (
-    messageId: string,
-    position: ChatForkPosition,
-  ) => void;
+  stableOnForkWithSummary: (messageId: string, position: ChatForkPosition) => void;
   forkSummary?: { afterMessageId: string; node: React.ReactNode };
   readAloudMessageId?: string;
   readAloud?: ReadAloudActionProps;
@@ -2968,10 +2750,7 @@ interface SettledTranscriptProps {
   htmlArtifactsByAnchor: Map<string, ChatHtmlArtifactV1[]>;
   renderVisual: RenderVisual;
   uiByMessage: Map<string, ChatUiVisualV1[]>;
-  renderSettledUiVisual: (
-    visual: ChatUiVisualV1,
-    message: ChatMessage,
-  ) => React.ReactNode;
+  renderSettledUiVisual: (visual: ChatUiVisualV1, message: ChatMessage) => React.ReactNode;
   interruptedReply?: InterruptedReplyActions;
   settlingMessageId: string | null;
   settledRowKeys: ReadonlyMap<string, string>;
@@ -3031,15 +2810,11 @@ const SettledTranscript = React.memo(function SettledTranscript({
       role: "user",
       content: draftWorktreeSend.text,
       attachments:
-        draftWorktreeSend.attachments.length > 0
-          ? [...draftWorktreeSend.attachments]
-          : undefined,
+        draftWorktreeSend.attachments.length > 0 ? [...draftWorktreeSend.attachments] : undefined,
       ...(draftWorktreeGrabbedElements?.length
         ? { grabbedElements: [...draftWorktreeGrabbedElements] }
         : {}),
-      ...(draftWorktreeSend.inputSource
-        ? { inputSource: draftWorktreeSend.inputSource }
-        : {}),
+      ...(draftWorktreeSend.inputSource ? { inputSource: draftWorktreeSend.inputSource } : {}),
       createdAt: 0,
     };
     transcriptRows.push(
@@ -3070,11 +2845,7 @@ const SettledTranscript = React.memo(function SettledTranscript({
   }
 
   const clampedEnd = Math.min(messages.length - 1, endIndex);
-  for (
-    let messageIndex = startIndex;
-    messageIndex <= clampedEnd;
-    messageIndex += 1
-  ) {
+  for (let messageIndex = startIndex; messageIndex <= clampedEnd; messageIndex += 1) {
     const message = messages[messageIndex]!;
     if (message.id === settlingMessageId) {
       transcriptRows.push(liveRow);
@@ -3087,31 +2858,19 @@ const SettledTranscript = React.memo(function SettledTranscript({
         imageScope={`${chatId}:${rowKey}`}
         leadChatLabel={leadChatLabel}
         workDetails={workDetails}
-        retainWorkDetails={
-          collapseTiming === "next-input" && messageIndex >= latestExchangeStart
-        }
+        retainWorkDetails={collapseTiming === "next-input" && messageIndex >= latestExchangeStart}
         chatId={chatId}
         deferOffscreenLayout={false}
         message={message}
         readAloud={readAloudMessageId === message.id ? readAloud : undefined}
-        failureActions={
-          failureActions?.messageId === message.id ? failureActions : undefined
-        }
+        failureActions={failureActions?.messageId === message.id ? failureActions : undefined}
         subagentsEnabled={subagentsEnabled}
         subagentRuns={
-          message.subagents && backgroundSubagents?.length
-            ? backgroundSubagents
-            : undefined
+          message.subagents && backgroundSubagents?.length ? backgroundSubagents : undefined
         }
         onOpenSubagent={onOpenSubagent}
-        onFork={
-          forkEnabled && message.id !== unforkablePromptId
-            ? stableOnFork
-            : undefined
-        }
-        onForkWithSummary={
-          summaryRows?.has(message.id) ? stableOnForkWithSummary : undefined
-        }
+        onFork={forkEnabled && message.id !== unforkablePromptId ? stableOnFork : undefined}
+        onForkWithSummary={summaryRows?.has(message.id) ? stableOnForkWithSummary : undefined}
         visuals={htmlArtifactsByAnchor.get(`message:${message.id}`)}
         renderVisual={renderVisual}
         uiVisuals={uiByMessage.get(message.id)}
@@ -3122,11 +2881,7 @@ const SettledTranscript = React.memo(function SettledTranscript({
     );
     if (virtualized) {
       transcriptRows.push(
-        <div
-          key={rowKey}
-          data-virtual-message-id={message.id}
-          data-virtual-index={messageIndex}
-        >
+        <div key={rowKey} data-virtual-message-id={message.id} data-virtual-index={messageIndex}>
           {row}
         </div>,
       );
@@ -3134,9 +2889,7 @@ const SettledTranscript = React.memo(function SettledTranscript({
       transcriptRows.push(row);
     }
     if (forkSummary?.afterMessageId === message.id) {
-      transcriptRows.push(
-        <React.Fragment key="fork-summary">{forkSummary.node}</React.Fragment>,
-      );
+      transcriptRows.push(<React.Fragment key="fork-summary">{forkSummary.node}</React.Fragment>);
     }
   }
 
@@ -3151,21 +2904,13 @@ const SettledTranscript = React.memo(function SettledTranscript({
     );
   }
 
-  if (
-    streamingRowVisible &&
-    (settlingIndex < 0 || settlingIndex > clampedEnd)
-  ) {
+  if (streamingRowVisible && (settlingIndex < 0 || settlingIndex > clampedEnd)) {
     transcriptRows.push(liveRow);
   }
-  if (
-    subagentsEnabled &&
-    backgroundSubagents &&
-    backgroundSubagents.length > 0
-  ) {
+  if (subagentsEnabled && backgroundSubagents && backgroundSubagents.length > 0) {
     const referencedRunIds = new Set<string>();
     for (const message of messages) {
-      for (const runId of message.subagents?.runIds ?? [])
-        referencedRunIds.add(runId);
+      for (const runId of message.subagents?.runIds ?? []) referencedRunIds.add(runId);
     }
     if (streamingRowVisible) {
       for (const runId of liveSubagentRunIds) referencedRunIds.add(runId);
@@ -3190,10 +2935,7 @@ const SettledTranscript = React.memo(function SettledTranscript({
   }
   if (interruptedReply && !streamingRowVisible) {
     transcriptRows.push(
-      <InterruptedReplyCallout
-        key="interrupted-reply"
-        actions={interruptedReply}
-      />,
+      <InterruptedReplyCallout key="interrupted-reply" actions={interruptedReply} />,
     );
   }
   return <>{transcriptRows}</>;
@@ -3221,20 +2963,13 @@ const LiveTurnSlot = React.memo(function LiveTurnSlot({
   onRetryUsageLimit?: () => void;
 }) {
   const storeLive = useLiveTurnSnapshot(liveTurnStore);
-  const usageLimitNow = useUsageLimitNow(
-    liveTurnContext?.usageLimitWait ?? undefined,
-  );
-  const [modelCallRetryNow, setModelCallRetryNow] = React.useState(() =>
-    Date.now(),
-  );
+  const usageLimitNow = useUsageLimitNow(liveTurnContext?.usageLimitWait ?? undefined);
+  const [modelCallRetryNow, setModelCallRetryNow] = React.useState(() => Date.now());
   const modelCallRetry = storeLive?.modelCallRetry ?? null;
   React.useEffect(() => {
     if (!modelCallRetry) return;
     setModelCallRetryNow(Date.now());
-    const timer = window.setInterval(
-      () => setModelCallRetryNow(Date.now()),
-      1_000,
-    );
+    const timer = window.setInterval(() => setModelCallRetryNow(Date.now()), 1_000);
     return () => window.clearInterval(timer);
   }, [modelCallRetry]);
 
@@ -3250,9 +2985,7 @@ const LiveTurnSlot = React.memo(function LiveTurnSlot({
       storeLive.streamingText ?? liveTurnContext?.detachedContent ?? null;
     const displayedStreamingReasoning =
       storeLive.streamingReasoning ??
-      (liveTurnContext?.detachedReasoning?.trim()
-        ? liveTurnContext.detachedReasoning
-        : null);
+      (liveTurnContext?.detachedReasoning?.trim() ? liveTurnContext.detachedReasoning : null);
     const displayedGenerationTimeline =
       storeLive.generationTimeline ?? liveTurnContext?.detachedTimeline ?? null;
     const activeStep = latestActiveAgentStep(displayedGenerationTimeline);
@@ -3281,20 +3014,14 @@ const LiveTurnSlot = React.memo(function LiveTurnSlot({
       now: liveTurnContext?.usageLimitWait ? usageLimitNow : modelCallRetryNow,
     });
     const streamComplete =
-      storeLive.streamComplete ||
-      Boolean(liveTurnContext?.detachedStreamComplete);
+      storeLive.streamComplete || Boolean(liveTurnContext?.detachedStreamComplete);
     const visualizingLive =
-      (hasActiveToolStep(
-        displayedGenerationTimeline,
-        RENDER_ARTIFACT_TOOL_NAME,
-      ) ||
+      (hasActiveToolStep(displayedGenerationTimeline, RENDER_ARTIFACT_TOOL_NAME) ||
         hasActiveToolStep(displayedGenerationTimeline, RENDER_UI_TOOL_NAME)) &&
       !streamComplete &&
       !liveTurnContext?.detachedActive;
     const timelineActivity =
-      visualizingLive &&
-      baseActivity?.phase !== "waiting" &&
-      baseActivity?.phase !== "stopping"
+      visualizingLive && baseActivity?.phase !== "waiting" && baseActivity?.phase !== "stopping"
         ? {
             phase: "visualizing" as const,
             label: "Visualizing",
@@ -3401,17 +3128,10 @@ function AgentActivityTransition({
     }
     const timer = window.setTimeout(() => setCurrent(activity), delay);
     return () => window.clearTimeout(timer);
-  }, [
-    activity?.phase,
-    activity?.label,
-    activity?.mark,
-    activity?.canRetryNow,
-    current,
-  ]);
+  }, [activity?.phase, activity?.label, activity?.mark, activity?.canRetryNow, current]);
 
   if (!current && !reserve) return null;
-  const retry =
-    current?.phase === "limited" && current.canRetryNow && onRetryUsageLimit;
+  const retry = current?.phase === "limited" && current.canRetryNow && onRetryUsageLimit;
   const shimmer =
     current?.phase === "thinking" ||
     current?.phase === "loading" ||
@@ -3421,10 +3141,7 @@ function AgentActivityTransition({
     // wrapping label, or a line that came and went with each step, would move
     // the bottom edge the transcript follows.
     <div
-      className={cn(
-        "flex items-center",
-        current?.phase === "limited" ? "h-7" : "h-6",
-      )}
+      className={cn("flex items-center", current?.phase === "limited" ? "h-7" : "h-6")}
       data-agent-activity-slot=""
     >
       {current ? (
@@ -3434,21 +3151,13 @@ function AgentActivityTransition({
           className="agent-activity-layer agent-event-in flex w-fit max-w-full items-center gap-2"
           data-agent-activity={current.phase}
         >
-          <AidenActivityMark
-            mark={current.mark}
-            size={20}
-            className="shrink-0 text-primary"
-          />
+          <AidenActivityMark mark={current.mark} size={20} className="shrink-0 text-primary" />
           <Text
             variant="small"
             color="secondary"
             title={current.label}
             ref={shimmer ? pauseWhenUnseen : undefined}
-            className={
-              shimmer
-                ? "agent-thinking-shimmer min-w-0 truncate"
-                : "min-w-0 truncate"
-            }
+            className={shimmer ? "agent-thinking-shimmer min-w-0 truncate" : "min-w-0 truncate"}
           >
             {current.label}
           </Text>

@@ -11,6 +11,7 @@ import { isEscapeKey } from "../lib/dismiss-key";
 import { returnFocus as restoreFocus } from "../lib/focus-return";
 import { invoke } from "../lib/ipc-bridge";
 import { hasOpenLayer, isOverlayLayer, useLayer } from "../lib/layer-stack";
+import { observeResize } from "../lib/observe-resize";
 import { cn } from "../lib/ui-utils";
 import { useResizeHandle } from "../lib/use-resize-handle";
 import { leadingClusterOffset, useWindowChrome, useWindowMenuButton } from "../lib/window-chrome";
@@ -418,32 +419,38 @@ export function Sidebar({
   React.useLayoutEffect(() => {
     const element = viewport.current;
     if (!element) return;
-    let frame = 0;
-    const scheduleUpdate = () => {
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        updateScrollEdges(element);
-      });
-    };
-    scheduleUpdate();
-    const resizeObserver = new ResizeObserver(scheduleUpdate);
-    resizeObserver.observe(element);
-    const observeChildren = () => {
+    const onResize = () => updateScrollEdges(element);
+    onResize();
+    const stopViewport = observeResize(element, onResize);
+    const childSubscriptions = new Map<Element, () => void>();
+    const syncChildren = () => {
+      const currentChildren = new Set<Element>();
       for (const child of element.children) {
-        if (child instanceof HTMLElement) resizeObserver.observe(child);
+        if (child instanceof HTMLElement) {
+          currentChildren.add(child);
+          if (!childSubscriptions.has(child)) {
+            childSubscriptions.set(child, observeResize(child, onResize));
+          }
+        }
+      }
+      for (const [child, unsubscribe] of childSubscriptions) {
+        if (!currentChildren.has(child)) {
+          unsubscribe();
+          childSubscriptions.delete(child);
+        }
       }
     };
-    observeChildren();
+    syncChildren();
     const mutationObserver = new MutationObserver(() => {
-      observeChildren();
-      scheduleUpdate();
+      syncChildren();
+      onResize();
     });
-    // Direct child sections already observe their own height via ResizeObserver.
+    // Direct child sections already observe their own height via observeResize.
     mutationObserver.observe(element, { childList: true });
     return () => {
-      if (frame) cancelAnimationFrame(frame);
-      resizeObserver.disconnect();
+      stopViewport();
+      for (const unsubscribe of childSubscriptions.values()) unsubscribe();
+      childSubscriptions.clear();
       mutationObserver.disconnect();
     };
   }, [updateScrollEdges]);
