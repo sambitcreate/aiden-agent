@@ -7,83 +7,47 @@
  */
 
 import {
+  WEB_SEARCH_CORE_MAX_REQUEST_BYTES,
+  WEB_SEARCH_CORE_MAX_RESPONSE_BYTES,
   WEB_SEARCH_RESULTS_MAX_COUNT,
   boundWebSearchText,
-  createWebSearchCoreError,
-  decodeWebSearchBody,
+  buildWebSearchCorePostRequest,
   isRecord,
-  isValidWebSearchResultCount,
   mapWebSearchCoreHttpError,
   mapWebSearchCoreTransportError,
-  parseWebSearchMediaType,
-  requireWebSearchCoreApiKey,
-  requireWebSearchCoreQuery,
-  requireWebSearchCoreResultCount,
+  parseWebSearchCoreJsonResponse,
+  requireWebSearchCoreApiKeyCredential,
   validateWebSearchResultUrl,
-  webSearchBodyByteLength,
+  type WebSearchCoreApiKeyCredential,
   type WebSearchCoreErrorCategory,
   type WebSearchCoreErrorContract,
+  type WebSearchCoreEvidence,
+  type WebSearchCoreParseOutcome,
+  type WebSearchCoreRequestContract,
+  type WebSearchCoreResponseContract,
+  type WebSearchCoreResult,
 } from "./web-search-adapter-kit.js";
 
 export const GEMINI_ORIGIN = "https://generativelanguage.googleapis.com";
 export const GEMINI_API_VERSION = "v1beta";
 export const GEMINI_MODEL = "gemini-3.6-flash";
 export const GEMINI_API_ENDPOINT = `${GEMINI_ORIGIN}/${GEMINI_API_VERSION}/models/${GEMINI_MODEL}:generateContent`;
-export const MAX_GEMINI_REQUEST_BYTES = 32 * 1024;
-export const MAX_GEMINI_RESPONSE_BYTES = 256 * 1024;
+export const MAX_GEMINI_REQUEST_BYTES = WEB_SEARCH_CORE_MAX_REQUEST_BYTES;
+export const MAX_GEMINI_RESPONSE_BYTES = WEB_SEARCH_CORE_MAX_RESPONSE_BYTES;
 export const MAX_GEMINI_RESULT_TITLE_BYTES = 512;
 export const MAX_GEMINI_RESULT_URL_BYTES = 2_048;
 export const MAX_GEMINI_RESULT_TEXT_BYTES = 4_096;
 
 const GEMINI_LABEL = "Gemini";
 
-export interface GeminiRequestContract {
-  url: typeof GEMINI_API_ENDPOINT;
-  init: {
-    method: "POST";
-    redirect: "error";
-    credentials: "omit";
-    cache: "no-store";
-    referrerPolicy: "no-referrer";
-    headers: Readonly<Record<string, string>>;
-    body: string;
-  };
-}
-
-export interface GeminiApiKeyCredential {
-  readonly mode: "api-key";
-  readonly apiKey: string;
-}
-
+export type GeminiRequestContract = WebSearchCoreRequestContract<typeof GEMINI_API_ENDPOINT>;
+export type GeminiApiKeyCredential = WebSearchCoreApiKeyCredential;
 export type GeminiErrorCategory = WebSearchCoreErrorCategory;
-
 export type GeminiErrorContract = WebSearchCoreErrorContract<"gemini">;
-
-export interface GeminiResult {
-  title: string;
-  url: string;
-  text: string;
-}
-
-export interface GeminiEvidence {
-  providerId: "gemini";
-  trust: "untrusted-web-evidence";
-  results: GeminiResult[];
-}
-
-export type GeminiParseOutcome =
-  | { ok: true; value: GeminiEvidence }
-  | { ok: false; error: GeminiErrorContract };
-
-export interface GeminiResponseContract {
-  status: number;
-  body: string | Uint8Array;
-  contentType?: string;
-}
-
-function closedError(category: GeminiErrorCategory): GeminiErrorContract {
-  return createWebSearchCoreError("gemini", GEMINI_LABEL, category);
-}
+export type GeminiResult = WebSearchCoreResult;
+export type GeminiEvidence = WebSearchCoreEvidence<"gemini">;
+export type GeminiParseOutcome = WebSearchCoreParseOutcome<"gemini">;
+export type GeminiResponseContract = WebSearchCoreResponseContract;
 
 /** Build Gemini's fixed-origin `generateContent` request with Google Search. */
 export function buildGeminiRequest(
@@ -91,40 +55,25 @@ export function buildGeminiRequest(
   numResultsValue: number | undefined,
   apiKeyValue: string | GeminiApiKeyCredential,
 ): GeminiRequestContract {
-  const query = requireWebSearchCoreQuery(queryValue, "gemini", GEMINI_LABEL);
   // Google Search grounding does not expose a result-count request field;
   // Aiden applies the common cap while mapping grounding chunks below.
-  requireWebSearchCoreResultCount(numResultsValue, "gemini", GEMINI_LABEL);
-  const rawApiKey =
-    typeof apiKeyValue === "string"
-      ? apiKeyValue
-      : apiKeyValue?.mode === "api-key"
-        ? apiKeyValue.apiKey
-        : undefined;
-  const apiKey = requireWebSearchCoreApiKey(rawApiKey, "gemini", GEMINI_LABEL);
-  const body = JSON.stringify({
-    contents: [{ role: "user", parts: [{ text: query }] }],
-    // Keep this spelling aligned with the audited Pi Web Access integration.
-    tools: [{ google_search: {} }],
-  });
-  if (webSearchBodyByteLength(body) > MAX_GEMINI_REQUEST_BYTES) {
-    throw new Error(closedError("invalid_request").message);
-  }
-  return Object.freeze({
+  return buildWebSearchCorePostRequest({
+    providerId: "gemini",
+    providerLabel: GEMINI_LABEL,
     url: GEMINI_API_ENDPOINT,
-    init: Object.freeze({
-      method: "POST",
-      redirect: "error",
-      credentials: "omit",
-      cache: "no-store",
-      referrerPolicy: "no-referrer",
-      headers: Object.freeze({
-        Accept: "application/json",
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-      }),
-      body,
+    query: queryValue,
+    numResults: numResultsValue,
+    buildHeaders: () => ({
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "x-goog-api-key": requireWebSearchCoreApiKeyCredential(apiKeyValue, "gemini", GEMINI_LABEL),
     }),
+    buildBody: (query) =>
+      JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: query }] }],
+        // Keep this spelling aligned with the audited Pi Web Access integration.
+        tools: [{ google_search: {} }],
+      }),
   });
 }
 
@@ -198,39 +147,12 @@ function applyGroundingSupports(
   }
 }
 
-/** Parse one bounded Gemini grounding response into attributed source evidence. */
-export function parseGeminiResponse(
-  response: GeminiResponseContract,
-  maximumResults = WEB_SEARCH_RESULTS_MAX_COUNT,
-): GeminiParseOutcome {
-  if (!isValidWebSearchResultCount(maximumResults)) {
-    return { ok: false, error: closedError("invalid_request") };
-  }
-  if (
-    typeof response?.status !== "number" ||
-    !Number.isSafeInteger(response.status) ||
-    response.status < 200 ||
-    response.status >= 300
-  ) {
-    return { ok: false, error: geminiHttpError(response?.status) };
-  }
-  const mediaType = parseWebSearchMediaType(response.contentType);
-  if (mediaType !== undefined && mediaType !== "application/json") {
-    return { ok: false, error: closedError("invalid_response") };
-  }
-  const body = decodeWebSearchBody(response?.body, MAX_GEMINI_RESPONSE_BYTES);
-  if (body === undefined) return { ok: false, error: closedError("invalid_response") };
-  let payload: unknown;
-  try {
-    payload = JSON.parse(body) as unknown;
-  } catch {
-    return { ok: false, error: closedError("invalid_response") };
-  }
+function parsePayload(payload: unknown, maximumResults: number): GeminiResult[] | undefined {
   if (!isRecord(payload) || !Array.isArray(payload.candidates) || !payload.candidates[0]) {
-    return { ok: false, error: closedError("invalid_response") };
+    return undefined;
   }
   const candidate = payload.candidates[0];
-  if (!isRecord(candidate)) return { ok: false, error: closedError("invalid_response") };
+  if (!isRecord(candidate)) return undefined;
   const metadata = isRecord(candidate.groundingMetadata)
     ? candidate.groundingMetadata
     : isRecord(candidate.grounding_metadata)
@@ -240,18 +162,25 @@ export function parseGeminiResponse(
     metadata?.groundingChunks ?? metadata?.grounding_chunks,
     maximumResults,
   );
-  if (!parsedChunks) return { ok: false, error: closedError("invalid_response") };
+  if (!parsedChunks) return undefined;
   applyGroundingSupports(
     parsedChunks.results,
     parsedChunks.resultIndexByChunk,
     metadata?.groundingSupports ?? metadata?.grounding_supports,
   );
-  return {
-    ok: true,
-    value: {
-      providerId: "gemini",
-      trust: "untrusted-web-evidence",
-      results: parsedChunks.results,
-    },
-  };
+  return parsedChunks.results;
+}
+
+/** Parse one bounded Gemini grounding response into attributed source evidence. */
+export function parseGeminiResponse(
+  response: GeminiResponseContract,
+  maximumResults = WEB_SEARCH_RESULTS_MAX_COUNT,
+): GeminiParseOutcome {
+  return parseWebSearchCoreJsonResponse({
+    providerId: "gemini",
+    providerLabel: GEMINI_LABEL,
+    response,
+    maximumResults,
+    parsePayload,
+  });
 }
