@@ -16,6 +16,8 @@ use aiden_github::credentials::{
 };
 use aiden_github::fake_server::{FakeCheck, FakeGitHub, FakePullRequest};
 
+mod looks_again;
+
 struct TestCredentials;
 
 impl GitHubCredentialProvider for TestCredentials {

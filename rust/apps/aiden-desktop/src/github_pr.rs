@@ -73,6 +73,7 @@ use rune::{El, col, el, icon, row, text};
 use crate::app::{App, AppEvent, UiEvent, UiSender};
 
 mod chip_ui;
+mod commands;
 mod current;
 mod links;
 
@@ -380,6 +381,7 @@ pub struct DesktopGitHubState {
     pub pr_service: Arc<ChatPullRequestService>,
     pub pr_follows: PullRequestFollows,
     pub check_backs: CheckBacks,
+    tools: FollowThroughTools,
     timers: Arc<ThreadTimers>,
     shared: Arc<Shared>,
     clock: Arc<dyn Clock>,
@@ -528,7 +530,13 @@ impl DesktopGitHubState {
             log: Some(Arc::new(|message: &str| eprintln!("follow-through: {message}"))),
         });
 
+        let bound = FollowThroughServices {
+            pr_service: Arc::clone(&pr_service),
+            pr_follows: pr_follows.clone(),
+            check_backs: check_backs.clone(),
+        };
         Self {
+            tools: FollowThroughTools { bound: Arc::new(Mutex::new(bound)), capable: shared.capable },
             services,
             pr_service,
             pr_follows,
@@ -561,6 +569,9 @@ impl DesktopGitHubState {
         if let Some(answering) = self.shared.answering.get() {
             next.watch_answers(Arc::clone(answering));
         }
+        // The turn tools were handed out at launch: they go on with the new services too.
+        *self.tools.bound.lock().unwrap_or_else(PoisonError::into_inner) = next.tools.services();
+        next.tools = self.tools.clone();
         *self = next;
         // Already started (the harness launches the app first): start again over the new client.
         if let (Some(ui), Some(stores), Some(chats)) = (attached.ui, attached.stores, attached.chats) {
@@ -690,32 +701,36 @@ impl DesktopGitHubState {
 
     /// What turn tools need, shareable with the tool builder.
     pub fn tools_handle(&self) -> FollowThroughTools {
-        FollowThroughTools {
-            pr_service: Arc::clone(&self.pr_service),
-            pr_follows: self.pr_follows.clone(),
-            check_backs: self.check_backs.clone(),
-            capable: self.shared.capable,
-        }
+        self.tools.clone()
     }
 }
 
 /// The follow-through turn tools' services (TS `follow-through-tools-main.ts`).
 #[derive(Clone)]
 pub struct FollowThroughTools {
-    pr_service: Arc<ChatPullRequestService>,
-    pr_follows: PullRequestFollows,
-    check_backs: CheckBacks,
+    bound: Arc<Mutex<FollowThroughServices>>,
     /// `hostPlatformCapabilities().chatCheckBacks`.
     pub capable: bool,
 }
 
+#[derive(Clone)]
+struct FollowThroughServices {
+    pr_service: Arc<ChatPullRequestService>,
+    pr_follows: PullRequestFollows,
+    check_backs: CheckBacks,
+}
+
 impl FollowThroughTools {
+    fn services(&self) -> FollowThroughServices {
+        self.bound.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     /// The chat's `check_back` tool (TS `createChatCheckBackTool`).
     pub fn check_back_tool(&self, chat_id: &str, turn_id: Option<String>) -> ToolSpec {
         let tool = CheckBackTool {
             chat_id: chat_id.to_owned(),
             turn_id,
-            check_backs: self.check_backs.clone(),
+            check_backs: self.services().check_backs,
             timezone: Arc::new(aiden_schedule::tz::system_timezone),
             refusal: None,
         };
@@ -757,8 +772,7 @@ impl FollowThroughTools {
     /// The chat's `follow_pull_request` tool (TS `createPullRequestFollowTool`).
     pub fn follow_pull_request_tool(&self, chat_id: &str) -> ToolSpec {
         let chat_id = chat_id.to_owned();
-        let follows = self.pr_follows.clone();
-        let service = Arc::clone(&self.pr_service);
+        let FollowThroughServices { pr_follows: follows, pr_service: service, .. } = self.services();
         let mut spec = ToolSpec::new(
             FOLLOW_PULL_REQUEST_TOOL_NAME,
             Arc::new(move |call, _signal| {

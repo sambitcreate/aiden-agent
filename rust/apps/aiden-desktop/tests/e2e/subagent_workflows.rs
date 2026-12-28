@@ -1,5 +1,8 @@
 //! port-of: tests/e2e/subagent-workflows.spec.ts
 
+mod startup_resume;
+mod usage;
+
 use std::path::Path;
 
 use aiden_desktop::subagents_ui::ENVIRONMENT_SUBAGENTS_PANEL_KEY;

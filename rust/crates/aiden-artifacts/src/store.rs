@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Mutex;
 
-use crate::file_policy::assert_artifact_file_path;
+use crate::file_policy::{artifact_file_allowed, assert_artifact_file_path};
 use crate::markup_edits::utf16_len;
 use crate::types::{
     WORKSPACE_ARTIFACT_LIMITS, WorkspaceArtifactActionV1, WorkspaceArtifactRefreshV1, WorkspaceArtifactRevisionSummary,
@@ -595,7 +595,29 @@ pub struct WorkspaceArtifactStoreOptions {
     pub on_after_get: Option<AfterGetFn>,
 }
 
+/// The folder a workspace has now; `None` when the workspace is gone or has no folder, an error when
+/// the settings cannot be read.
+pub type WorkspaceFolderFn = Arc<dyn Fn(&str) -> Result<Option<PathBuf>, String> + Send + Sync>;
+
 impl WorkspaceArtifactStoreOptions {
+    /// `workspaceArtifactStore` (`workspace-artifacts/main.ts`): the pages of one profile, on this
+    /// device only. A file source is shown only while its workspace has the folder and the file may
+    /// be read.
+    pub fn for_profile(user_data: &Path, folder_of: WorkspaceFolderFn) -> Self {
+        let mut options = Self::new(user_data.join("workspace-artifacts"));
+        options.file_source_allowed = Some(Arc::new(move |workspace_id, file| {
+            let answer = folder_of(workspace_id).and_then(|folder| match folder {
+                Some(folder) => artifact_file_allowed(&folder, file).map_err(|error| error.to_string()),
+                None => Ok(false),
+            });
+            Box::pin(async move { answer })
+        }));
+        // History is a convenience: a failed write is logged and the update stands.
+        options.on_history_error =
+            Arc::new(|error| eprintln!("aiden: Could not keep an earlier version of an artifact. {error}"));
+        options
+    }
+
     /// Creates options rooted at `root` with default clocks, UUIDs, and byte limits.
     pub fn new(root: PathBuf) -> Self {
         Self {

@@ -60,6 +60,7 @@ use super::DesktopSubagentRuntime;
 use super::turn_permission::lower;
 use crate::subagent_tools::child_grant::ChildGrant;
 use crate::subagent_tools::child_mcp_read::ChildMcpReadTools;
+use crate::subagents_ui::child_usage::{self, AnswerRecorder};
 
 // NOTE O-subcore6: desktop background runtime host (coordinator, lifecycle records, re-run/detach).
 #[path = "subagent_background_host.rs"]
@@ -166,6 +167,7 @@ struct DesktopChildStream {
     chat_id: String,
     provider_id: String,
     model_id: String,
+    record_usage: Option<AnswerRecorder>,
 }
 
 #[async_trait::async_trait]
@@ -210,8 +212,16 @@ impl aiden_agent_core::StreamFn for DesktopChildStream {
             signal.cancelled().await;
             watch_abort.abort();
         });
+        let record_usage = self.record_usage.clone();
         std::thread::spawn(move || {
             while let Some(event) = stream.next_event() {
+                if let (
+                    Some(record),
+                    AssistantMessageEvent::Done { message, .. } | AssistantMessageEvent::Error { error: message, .. },
+                ) = (&record_usage, &event)
+                {
+                    record(message);
+                }
                 if tx.send(event).is_err() {
                     abort.abort();
                     break;
@@ -248,27 +258,21 @@ fn child_summary_accounting(
     pi: &crate::turns::generation::PiRuntime,
     chat_id: &str,
     model: &aiden_pi_ai::Model,
-    local: bool,
 ) -> (Option<aiden_compaction::SummaryAccounting>, Option<aiden_compaction::SummaryRefusal>) {
     let Some(bridge) = pi.usage_limit_bridge().filter(|_| !chat_id.is_empty()) else { return (None, None) };
     let owner = aiden_limits::spending_core::SpendingOwner::chat(chat_id);
-    let recorder = bridge.limits.usage_recorder(pi.provider_book());
+    let local = child_usage::runs_locally(pi, &model.provider);
+    let record_usage = child_usage::answer_recorder(pi, model, "compaction");
     let accounting: aiden_compaction::SummaryAccounting = {
         let spending = Arc::clone(&bridge.limits.spending);
         let owner = owner.clone();
-        let model = model.clone();
-        let clock = Arc::clone(&bridge.clock);
         Arc::new(move |message: aiden_pi_ai::AssistantMessage| {
             if !local {
                 drop(spending.record(&owner, message.usage.cost.total));
             }
-            recorder.record(&aiden_chat_orchestration::usage::ResponseUsage::from_assistant(
-                &message,
-                &model,
-                local,
-                "compaction",
-                clock.now_ms() as f64,
-            ));
+            if let Some(record) = &record_usage {
+                record(&message);
+            }
             Box::pin(async {})
         })
     };
@@ -1560,12 +1564,9 @@ impl SupervisorHooks for DesktopSupervisorHooks {
                         let model: aiden_pi_ai::Model =
                             serde_json::from_value(pi.child_model_value(&provider_id, &model_id)?)
                                 .map_err(|_| "The helper's model could not be resolved.".to_owned())?;
-                        let local = pi
-                            .provider_book()
-                            .get(&provider_id)
-                            .is_some_and(|provider| provider.deployment.as_deref() == Some("local"));
                         let (summary_accounting, summary_refusal) =
-                            child_summary_accounting(&pi, &child_chat_id, &model, local);
+                            child_summary_accounting(&pi, &child_chat_id, &model);
+                        let record_usage = child_usage::answer_recorder(&pi, &model, "subagent");
                         let clock: Arc<dyn aiden_core::Clock> = Arc::clone(&harness_clock);
                         let ids: Arc<dyn aiden_core::IdSource> = Arc::new(aiden_core::RandomIds);
                         let (_, session_id) = aiden_subagent_tools::child_harness::child_identity(
@@ -1589,6 +1590,7 @@ impl SupervisorHooks for DesktopSupervisorHooks {
                                 chat_id: child_chat_id.clone(),
                                 provider_id: provider_id.clone(),
                                 model_id: model_id.clone(),
+                                record_usage,
                             }),
                             runtime: Arc::new(pi),
                             compaction_overrides: compaction.model_overrides.clone(),

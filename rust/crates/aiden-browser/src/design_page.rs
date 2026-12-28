@@ -182,8 +182,8 @@ pub enum DesignPageEvent {
     Load { tab_id: String },
     /// A `message` event from the iframe's own window.
     Message { tab_id: String, origin: String, data: Value },
-    /// A console line of any frame.
-    Console { tab_id: String, message: String },
+    /// A console line of any frame. `error` for the lines Chromium shows as errors.
+    Console { tab_id: String, message: String, error: bool, line: Option<u32>, source: Option<String> },
     /// The engine itself refused something that is not HTTP.
     Blocked { tab_id: String, url: String, navigation: bool, frames: Vec<DesignPageFrame> },
     /// The page's renderer died, or the host page itself failed.
@@ -249,7 +249,13 @@ impl DesignPageEvent {
             "design_event" => match value.get("kind").and_then(Value::as_str)? {
                 "commit" => Self::Commit { tab_id, url, status: number("status") },
                 "error" => Self::Failed { tab_id, url, code: number("code") },
-                "console" => Self::Console { tab_id, message: text(value, "message") },
+                "console" => Self::Console {
+                    tab_id,
+                    message: text(value, "message"),
+                    error: text(value, "level") == "error",
+                    line: u32::try_from(number("line")).ok().filter(|line| *line > 0),
+                    source: Some(text(value, "source")).filter(|source| !source.is_empty()),
+                },
                 "blocked" => Self::Blocked { tab_id, url, navigation: flag("navigation"), frames: frames(value) },
                 "crashed" | "host_error" => Self::Gone { tab_id },
                 "relay" => {

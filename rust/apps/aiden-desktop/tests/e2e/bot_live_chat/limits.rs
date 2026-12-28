@@ -87,6 +87,34 @@ fn a_bots_work_waits_out_a_providers_usage_limit() {
     assert!(!matches!(run.join().expect("the review"), BotMemoryReviewOutcome::Aborted));
 }
 
+/// rust-only: a Bot's reply that waited, then met a reset past the longest wait, says so outside the app
+/// (`onGiveUp`, usage-limit-main.ts:40-73)
+#[test]
+fn a_bots_reply_that_stops_waiting_notifies_the_person() {
+    let mut app = launch(Options::default().empty());
+    app.h.update(|s, _| {
+        let mut patch = aiden_json::Object::new();
+        patch.insert("usageLimitWaitHours", aiden_json::Value::Number(1.0));
+        s.services.stores.patch_settings(patch).expect("one hour");
+        s.reload_settings();
+    });
+    create_bot(&app, BOT);
+    open(&mut app, BOT);
+    let prompt = "How long do lentils take?";
+    app.provider.rate_limit_completions(prompt, 1, &[("retry-after", "60")]).expect("a limit");
+    app.provider.rate_limit_completions(prompt, 1, &[("retry-after", "7200")]).expect("a limit");
+    app.fill("bcp-composer", prompt);
+    app.press("Enter");
+    app.wait_until("the chat waits", |a| a.button("Retry now").is_some());
+    let notices = |a: &AppHarness| a.state().goals.engine.notifications();
+    assert_eq!(notices(&app).len(), 0, "a wait is no news");
+    app.click_button("Retry now");
+    app.wait_until("the stopped wait is notified", |a| !notices(a).is_empty());
+    let shown = notices(&app);
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0].title.starts_with("Stopped waiting for "), "{}", shown[0].title);
+}
+
 /// rust-only: a Bot at its monthly limit sends nothing: its chat and its routine say why, and other Bots
 /// see it as unavailable
 #[test]

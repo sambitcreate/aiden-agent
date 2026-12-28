@@ -674,13 +674,13 @@ async fn inspect_design_page_draws_look_and_reports_controls_picture_and_finding
             });
             reqs1.lock().unwrap().push(req);
             async move {
-                DesignInspectProbe {
+                Ok(DesignInspectProbe {
                     height: 2600,
                     scroll_width: 390,
                     tweaks_read: vec!["--accent".to_owned()],
                     picture: pic,
                     ..quiet()
-                }
+                })
             }
         },
         Some(0),
@@ -720,12 +720,12 @@ async fn inspect_design_page_draws_look_and_reports_controls_picture_and_finding
         move |req| {
             reqs2.lock().unwrap().push(req);
             async move {
-                DesignInspectProbe {
+                Ok(DesignInspectProbe {
                     height: 2600,
                     scroll_width: 390,
                     tweaks_read: vec!["--accent".to_owned()],
                     ..quiet()
-                }
+                })
             }
         },
         Some(0),
@@ -744,7 +744,7 @@ async fn inspect_design_page_draws_look_and_reports_controls_picture_and_finding
         |rel| format!("aiden-design://grant-1/{rel}"),
         move |req| {
             reqs3.lock().unwrap().push(req);
-            async move { quiet() }
+            async move { Ok(quiet()) }
         },
         None,
         true,
