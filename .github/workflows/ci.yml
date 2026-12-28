@@ -23,8 +23,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
+  # Hold StitchBot PRs at a manual-approval environment gate so autonomous bot
+  # PRs do not consume runner capacity during release windows. GitHub pauses at
+  # the environment boundary before provisioning any runner, and required checks
+  # stay pending rather than falsely passing or failing.
+  stitchbot-gate:
+    name: Approve StitchBot CI
+    if: ${{ github.event_name == 'pull_request' && (github.event.pull_request.user.login == 'google-labs-stitch[bot]' || startsWith(github.head_ref, 'stitch/')) }}
+    environment: stitchbot-ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: StitchBot CI approved
+        run: echo "StitchBot CI approved for ${{ github.head_ref }}"
+
   changes:
     name: Detect changed areas
+    needs: stitchbot-gate
+    if: ${{ always() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -86,6 +102,8 @@ jobs:
 
   policy:
     name: CI policy and test inventory
+    needs: stitchbot-gate
+    if: ${{ always() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -114,7 +132,8 @@ jobs:
 
   dependency-review:
     name: Dependency review
-    if: ${{ github.event_name == 'pull_request' }}
+    needs: stitchbot-gate
+    if: ${{ always() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') && github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
