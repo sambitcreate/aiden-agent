@@ -1662,6 +1662,14 @@ export interface AidenRemotePairingRequestsFixture {
   }[];
 }
 
+/** Optional host-freeze summary reported on reconnect after a noticeable main-process stall. */
+export interface AidenRemoteEventLoopStall {
+  detectedAt: string;
+  durationMs: number;
+  loadAverage?: number;
+  cpuCount: number;
+}
+
 /** `GET /health?detail=host`: non-secret host identity for desktop controllers. */
 export interface AidenRemoteHostHealth {
   ok: true;
@@ -1671,6 +1679,7 @@ export interface AidenRemoteHostHealth {
   platform?: AidenRemoteHostPlatform;
   contractRevision: number;
   pairingRequests: boolean;
+  lastEventLoopStall?: AidenRemoteEventLoopStall;
 }
 
 /** Envelope shared by the host feed and run streams in fixtures. */

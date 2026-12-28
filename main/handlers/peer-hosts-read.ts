@@ -1,5 +1,7 @@
-import { app, ipcMain } from "../platform.js";
+import { app, createTrustedIpc } from "../platform.js";
 import { hasPersistedDataStoreFile } from "../services/data-store.js";
+import { PEER_HOSTS_READ_IPC_GROUP } from "./core-lazy-groups.js";
+import { bindTrustedIpcGroup } from "./define-ipc-group.js";
 
 const PAIRED_HOSTS_FILE = "paired-hosts.json";
 
@@ -9,11 +11,15 @@ const PAIRED_HOSTS_FILE = "paired-hosts.json";
  * when no peer hosts are paired.
  */
 export function registerPeerHostsReadHandlers(): void {
-  ipcMain.handle("remote:peersList", async () => {
-    if (!(await hasPersistedDataStoreFile(app.getPath("userData"), PAIRED_HOSTS_FILE))) {
-      return [];
-    }
-    const { getPeerHostRegistry } = await import("../services/peer-host-service-main.js");
-    return getPeerHostRegistry().list();
+  bindTrustedIpcGroup(PEER_HOSTS_READ_IPC_GROUP, createTrustedIpc(), {
+    "remote:peersList": {
+      handle: async () => {
+        if (!(await hasPersistedDataStoreFile(app.getPath("userData"), PAIRED_HOSTS_FILE))) {
+          return [];
+        }
+        const { getPeerHostRegistry } = await import("../services/peer-host-service-main.js");
+        return getPeerHostRegistry().list();
+      },
+    },
   });
 }

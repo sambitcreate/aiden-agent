@@ -1,0 +1,30 @@
+{
+  "name": "aiden-website",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build && vite build --ssr src/entry-server.tsx --outDir .tmp/server --emptyOutDir true && node scripts/prerender.mjs && rm -rf .tmp/server",
+    "preview": "vite preview",
+    "test": "vitest run && node --test cloudflare/download-redirect/index.node-test.mjs scripts/parse-wrangler-preview-url.node-test.mjs scripts/wrangler-config.node-test.mjs",
+    "check:worker": "wrangler deploy --dry-run && wrangler deploy --dry-run --config cloudflare/download-redirect/wrangler.jsonc",
+    "deploy": "wrangler deploy",
+    "deploy:download-redirect": "wrangler deploy --config cloudflare/download-redirect/wrangler.jsonc"
+  },
+  "dependencies": {
+    "react": "19.3.0-canary-900ae094-20260605",
+    "react-dom": "19.3.0-canary-900ae094-20260605"
+  },
+  "devDependencies": {
+    "@testing-library/dom": "10.4.2",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "jsdom": "29.1.1",
+    "typescript": "6.0.3",
+    "vite": "8.4.1",
+    "vitest": "4.1.12",
+    "wrangler": "4.176.0"
+  }
+}

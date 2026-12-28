@@ -426,6 +426,7 @@ export type {
   AidenRemoteChatForkFixture,
   AidenRemotePairingRequestStatusFixture,
   AidenRemotePairingRequestsFixture,
+  AidenRemoteEventLoopStall,
   AidenRemoteHostHealth,
   AidenRemoteHostFeedFixtureEvent,
   AidenRemoteSkillSource,
@@ -519,6 +520,7 @@ export {
   parseAidenRemoteKeepAwakeStatus,
   parseAidenRemotePushRegistration,
   parseAidenRemoteLiveActivityToken,
+  parseAidenRemoteEventLoopStall,
 } from "./remote-protocol/server-pairing.js";
 
 export {

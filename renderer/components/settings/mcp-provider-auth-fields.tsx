@@ -96,7 +96,7 @@ export function McpProviderAuthFields(props: {
         <Field
           label="Key sharing"
           orientation="vertical"
-          description="Only attended workspace chats in Aiden Agent can use this connection. Imported settings can’t approve it; each device needs your approval."
+          description="Only attended workspace chats can use this connection. Each device needs your approval; imports can’t approve it."
         >
           <p className="break-all text-small text-secondary">
             Allow this server to receive the selected provider’s API key on every request:{" "}

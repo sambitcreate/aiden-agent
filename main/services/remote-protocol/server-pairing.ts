@@ -19,6 +19,7 @@ import {
   type AidenRemoteKeepAwakeStatus,
   type AidenRemotePushRegistration,
   type AidenRemoteLiveActivityToken,
+  type AidenRemoteEventLoopStall,
 } from "./types.js";
 import {
   assertExactKeys,
@@ -355,4 +356,51 @@ export function parseAidenRemoteLiveActivityToken(value: unknown): AidenRemoteLi
     throw new Error("Live Activity token must be a hexadecimal string.");
   }
   return { token: record.token };
+}
+
+/** Parse and validate an optional `lastEventLoopStall` payload; returns `undefined` if malformed. */
+export function parseAidenRemoteEventLoopStall(
+  value: unknown,
+): AidenRemoteEventLoopStall | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const candidate = value as Record<string, unknown>;
+  if (
+    typeof candidate.detectedAt !== "string" ||
+    candidate.detectedAt.length === 0 ||
+    candidate.detectedAt.length > 64 ||
+    !Number.isFinite(Date.parse(candidate.detectedAt))
+  ) {
+    return undefined;
+  }
+  if (
+    typeof candidate.durationMs !== "number" ||
+    !Number.isFinite(candidate.durationMs) ||
+    candidate.durationMs <= 0
+  ) {
+    return undefined;
+  }
+  if (
+    typeof candidate.cpuCount !== "number" ||
+    !Number.isInteger(candidate.cpuCount) ||
+    candidate.cpuCount <= 0
+  ) {
+    return undefined;
+  }
+  let loadAverage: number | undefined;
+  if (candidate.loadAverage !== undefined) {
+    if (
+      typeof candidate.loadAverage !== "number" ||
+      !Number.isFinite(candidate.loadAverage) ||
+      candidate.loadAverage <= 0
+    ) {
+      return undefined;
+    }
+    loadAverage = candidate.loadAverage;
+  }
+  return {
+    detectedAt: candidate.detectedAt,
+    durationMs: Math.round(candidate.durationMs),
+    ...(loadAverage === undefined ? {} : { loadAverage }),
+    cpuCount: candidate.cpuCount,
+  };
 }

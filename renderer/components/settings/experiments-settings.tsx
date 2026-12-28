@@ -1,5 +1,6 @@
 import * as React from "react";
 import { Badge, Button, Callout, Field, FieldSet, Switch, Text } from "../ui";
+import { InfoHint } from "../ui-info-hint";
 import { settingsApi } from "../../lib/ipc";
 import { errorMessage } from "../../lib/ipc-error";
 import {
@@ -235,7 +236,13 @@ export function ExperimentsSettings() {
               <Badge size="compact">Experimental</Badge>
             </span>
           }
-          description="Show one prompt and reply per magnetic card with a left scrubber rail, calm working bubble, opt-in Work Trace, and minimized outcome pills."
+          hint={
+            <InfoHint topic="chat bubbles">
+              Includes a left scrubber rail, calm working bubble, opt-in Work Trace, and minimized
+              outcome pills.
+            </InfoHint>
+          }
+          description="Show one prompt and reply per magnetic card instead of the classic chat stream."
         >
           <Switch
             checked={chatBubblesEnabled}

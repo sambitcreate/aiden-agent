@@ -18,7 +18,7 @@ export function DeviceWorkspaceSettingsView({
     <FieldSet title="Workspace">
       <Field
         label={AUTO_FLOAT_DEVICE_LABEL}
-        description="When Aiden opens a simulator in a chat, show it in a small player over the chat. Turn this off to open it in its Environment tab instead."
+        description="Show chat simulators in a floating player. Turn off to open them in the Environment tab instead."
       >
         <div className="flex items-center justify-end">
           <Switch

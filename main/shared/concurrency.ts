@@ -1,6 +1,14 @@
+// Bounded-concurrency async array mapper.
+// Pure and Electron-free so both desktop main services and the headless CLI can use it.
+
 export interface MapWithConcurrencyOptions {
   signal?: AbortSignal;
   shouldStop?: () => boolean;
+}
+
+export function clampConcurrency(value: number | undefined, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(1, Math.floor(value));
 }
 
 function normalizeConcurrency(concurrency: number, itemCount: number): number {
@@ -16,27 +24,31 @@ function normalizeConcurrency(concurrency: number, itemCount: number): number {
  * `shouldStop?.()` becomes true, workers stop picking up new items and leave
  * unstarted slots `undefined`.
  */
-export async function mapWithConcurrency<T, R>(
+export function mapWithConcurrency<T, R>(
   items: readonly T[],
   concurrency: number,
   mapper: (item: T, index: number) => Promise<R>,
 ): Promise<R[]>;
-export async function mapWithConcurrency<T, R>(
+export function mapWithConcurrency<T, R>(
   items: readonly T[],
   concurrency: number,
   mapper: (item: T, index: number) => Promise<R>,
-  options: MapWithConcurrencyOptions,
+  options: MapWithConcurrencyOptions | (() => boolean),
 ): Promise<Array<R | undefined>>;
 export async function mapWithConcurrency<T, R>(
   items: readonly T[],
   concurrency: number,
   mapper: (item: T, index: number) => Promise<R>,
-  options?: MapWithConcurrencyOptions,
+  optionsOrShouldStop?: MapWithConcurrencyOptions | (() => boolean),
 ): Promise<Array<R | undefined>> {
   const results = Array.from({ length: items.length }, (): R | undefined => undefined);
   if (items.length === 0) return results;
 
   const limit = Math.min(normalizeConcurrency(concurrency, items.length), items.length);
+  const options =
+    typeof optionsOrShouldStop === "function"
+      ? { shouldStop: optionsOrShouldStop }
+      : optionsOrShouldStop;
   const isStopped = () => Boolean(options?.signal?.aborted || options?.shouldStop?.());
   let nextIndex = 0;
   let failed = false;

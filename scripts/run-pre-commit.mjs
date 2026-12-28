@@ -96,6 +96,9 @@ function isUncoveredTypeScriptPath(file) {
   if (file.startsWith("packages/cli/src/") && file.endsWith(".ts")) {
     return false;
   }
+  if (file === "website/vite.config.ts" || file.startsWith("website/src/")) {
+    return false;
+  }
   return true;
 }
 
@@ -104,6 +107,7 @@ export function shouldRunCiPolicy({ present, deleted }) {
     if (
       file === "package.json" ||
       file === "package-lock.json" ||
+      file === "website/package.json" ||
       file === "tsconfig.json" ||
       file === "tsconfig.main.json" ||
       file === "tsconfig.renderer.json" ||

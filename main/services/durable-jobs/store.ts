@@ -116,7 +116,7 @@ export class DurableJobStore {
         this.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").get()
       )
         throw new JobError("unsafe", "Unversioned durable-job database.");
-      this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE;");
+      this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; BEGIN IMMEDIATE;");
       try {
         if (version === 0)
           this.db.exec(`

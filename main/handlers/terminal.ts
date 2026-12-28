@@ -1,7 +1,10 @@
 // IPC handlers for the user-operated terminal drawer.
 
 import * as fs from "fs/promises";
-import { BrowserWindow, ipcMain } from "../platform.js";
+import { BrowserWindow, createTrustedIpc } from "../platform.js";
+import { singleArg, tripleArgs, tupleArgs } from "../trusted-ipc-core.js";
+import { TERMINAL_IPC_GROUP } from "./core-lazy-groups.js";
+import { bindTrustedIpcGroup } from "./define-ipc-group.js";
 import { configStore } from "../services/config-store.js";
 import { terminalService } from "../services/terminal.js";
 import {
@@ -120,109 +123,130 @@ function withSessionAccess<T>(
   );
 }
 
+function asWorkspaceId(value: unknown): string {
+  if (typeof value !== "string" || value.length === 0) {
+    throw new Error("Expected a workspace id.");
+  }
+  return value;
+}
+
 export function registerTerminalHandlers(): void {
-  ipcMain.handle("terminal:create", async (event, workspaceId: unknown) => {
-    const owner = terminalOwner(event);
-    if (typeof workspaceId !== "string" || workspaceId.length === 0) {
-      throw new Error("Expected a workspace id.");
-    }
-    const admission = workspaceMutationGate.admit(workspaceId);
-    const lifecycle = new AbortController();
-    const onWorkspaceMutation = () =>
-      lifecycle.abort(
-        admission.signal.reason instanceof Error
-          ? admission.signal.reason
-          : new Error("The workspace changed."),
-      );
-    const onDestroyed = () =>
-      lifecycle.abort(new Error("The renderer document is no longer active."));
-    if (admission.signal.aborted) onWorkspaceMutation();
-    else
-      admission.signal.addEventListener("abort", onWorkspaceMutation, {
-        once: true,
-      });
-    const removeOwnerInvalidation = owner.onInvalidated(onDestroyed);
-    try {
-      const workspace = await workspaceFolder(workspaceId);
-      return await terminalService.create(
-        workspace.id,
-        workspace.folderPath,
-        owner,
-        lifecycle.signal,
-        async () => {
-          if (owner.isDestroyed()) {
-            throw new Error("The renderer document is no longer active.");
-          }
-          const latest = await workspaceFolder(workspace.id);
-          if (latest.folderPath !== workspace.folderPath) {
-            throw new Error("The workspace changed before the terminal could start.");
-          }
-        },
-      );
-    } finally {
-      admission.signal.removeEventListener("abort", onWorkspaceMutation);
-      removeOwnerInvalidation();
-      admission.release();
-    }
-  });
-  ipcMain.handle("terminal:list", async (_event, workspaceId: unknown) => {
-    const workspace = await workspaceFolder(workspaceId);
-    return terminalService.listForWorkspace(workspace.id);
-  });
-  ipcMain.handle("terminal:attach", async (event, workspaceId: unknown, sessionId: unknown) => {
-    const owner = terminalOwner(event);
-    const id = asSessionId(sessionId);
-    if (typeof workspaceId !== "string" || workspaceId.length === 0) {
-      throw new Error("Expected a workspace id.");
-    }
-    const admission = workspaceMutationGate.admit(workspaceId);
-    try {
-      const workspace = await workspaceFolder(workspaceId);
-      if (admission.signal.aborted) {
-        throw new Error("The workspace is changing; terminal attach is paused.");
-      }
-      return await terminalService.attach(id, workspace.id, owner);
-    } finally {
-      admission.release();
-    }
-  });
-  ipcMain.handle("terminal:snapshot", async (event, sessionId: unknown) => {
-    const owner = terminalOwner(event);
-    const id = asSessionId(sessionId);
-    return withSessionAccess(owner, id, () => terminalService.snapshot(id, owner));
-  });
-  ipcMain.handle("terminal:write", async (event, sessionId: unknown, data: unknown) => {
-    const owner = terminalOwner(event);
-    const id = asSessionId(sessionId);
-    // Each keystroke is its own write; their checks run side by side, but they
-    // reach the shell in the order they were typed.
-    const place = terminalService.input.enter(id);
-    try {
-      await withSessionAccess(
-        owner,
-        id,
-        () => terminalService.write(id, data, owner),
-        place.previous,
-      );
-    } finally {
-      place.done();
-    }
-  });
-  ipcMain.handle(
-    "terminal:resize",
-    async (event, sessionId: unknown, cols: unknown, rows: unknown) => {
-      const owner = terminalOwner(event);
-      const id = asSessionId(sessionId);
-      return withSessionAccess(owner, id, () => terminalService.resize(id, cols, rows, owner));
+  bindTrustedIpcGroup(TERMINAL_IPC_GROUP, createTrustedIpc(), {
+    "terminal:create": {
+      decode: singleArg(asWorkspaceId),
+      handle: async (event, workspaceId) => {
+        const owner = terminalOwner(event);
+        const admission = workspaceMutationGate.admit(workspaceId);
+        const lifecycle = new AbortController();
+        const onWorkspaceMutation = () =>
+          lifecycle.abort(
+            admission.signal.reason instanceof Error
+              ? admission.signal.reason
+              : new Error("The workspace changed."),
+          );
+        const onDestroyed = () =>
+          lifecycle.abort(new Error("The renderer document is no longer active."));
+        if (admission.signal.aborted) onWorkspaceMutation();
+        else
+          admission.signal.addEventListener("abort", onWorkspaceMutation, {
+            once: true,
+          });
+        const removeOwnerInvalidation = owner.onInvalidated(onDestroyed);
+        try {
+          const workspace = await workspaceFolder(workspaceId);
+          return await terminalService.create(
+            workspace.id,
+            workspace.folderPath,
+            owner,
+            lifecycle.signal,
+            async () => {
+              if (owner.isDestroyed()) {
+                throw new Error("The renderer document is no longer active.");
+              }
+              const latest = await workspaceFolder(workspace.id);
+              if (latest.folderPath !== workspace.folderPath) {
+                throw new Error("The workspace changed before the terminal could start.");
+              }
+            },
+          );
+        } finally {
+          admission.signal.removeEventListener("abort", onWorkspaceMutation);
+          removeOwnerInvalidation();
+          admission.release();
+        }
+      },
     },
-  );
-  ipcMain.handle("terminal:detach", (event, sessionId: unknown) =>
-    terminalService.detach(asSessionId(sessionId), terminalOwner(event)),
-  );
-  ipcMain.handle("terminal:close", (event, sessionId: unknown) =>
-    terminalService.close(asSessionId(sessionId), terminalOwner(event)),
-  );
-  ipcMain.handle("terminal:foregroundCommand", (event, sessionId: unknown) =>
-    terminalService.foregroundCommand(asSessionId(sessionId), terminalOwner(event)),
-  );
+    "terminal:list": {
+      decode: singleArg((workspaceId) => workspaceId),
+      handle: async (_event, workspaceId) => {
+        const workspace = await workspaceFolder(workspaceId);
+        return terminalService.listForWorkspace(workspace.id);
+      },
+    },
+    "terminal:attach": {
+      decode: tupleArgs(asWorkspaceId, asSessionId),
+      handle: async (event, workspaceId, id) => {
+        const owner = terminalOwner(event);
+        const admission = workspaceMutationGate.admit(workspaceId);
+        try {
+          const workspace = await workspaceFolder(workspaceId);
+          if (admission.signal.aborted) {
+            throw new Error("The workspace is changing; terminal attach is paused.");
+          }
+          return await terminalService.attach(id, workspace.id, owner);
+        } finally {
+          admission.release();
+        }
+      },
+    },
+    "terminal:snapshot": {
+      decode: singleArg(asSessionId),
+      handle: async (event, id) => {
+        const owner = terminalOwner(event);
+        return withSessionAccess(owner, id, () => terminalService.snapshot(id, owner));
+      },
+    },
+    "terminal:write": {
+      decode: tupleArgs(asSessionId, (data) => data),
+      handle: async (event, id, data) => {
+        const owner = terminalOwner(event);
+        // Each keystroke is its own write; their checks run side by side, but they
+        // reach the shell in the order they were typed.
+        const place = terminalService.input.enter(id);
+        try {
+          await withSessionAccess(
+            owner,
+            id,
+            () => terminalService.write(id, data, owner),
+            place.previous,
+          );
+        } finally {
+          place.done();
+        }
+      },
+    },
+    "terminal:resize": {
+      decode: tripleArgs(
+        asSessionId,
+        (cols) => cols,
+        (rows) => rows,
+      ),
+      handle: async (event, id, cols, rows) => {
+        const owner = terminalOwner(event);
+        return withSessionAccess(owner, id, () => terminalService.resize(id, cols, rows, owner));
+      },
+    },
+    "terminal:detach": {
+      decode: singleArg(asSessionId),
+      handle: (event, id) => terminalService.detach(id, terminalOwner(event)),
+    },
+    "terminal:close": {
+      decode: singleArg(asSessionId),
+      handle: (event, id) => terminalService.close(id, terminalOwner(event)),
+    },
+    "terminal:foregroundCommand": {
+      decode: singleArg(asSessionId),
+      handle: (event, id) => terminalService.foregroundCommand(id, terminalOwner(event)),
+    },
+  });
 }
