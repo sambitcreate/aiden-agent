@@ -1206,6 +1206,18 @@ export type WorkspaceEndpoints = WorkspaceIntakeEndpoints & {
     readonly args: readonly [workspaceId: unknown, input: unknown];
     readonly result: unknown;
   };
+  "git:turnCheckpoints": {
+    readonly args: readonly [workspaceId: unknown, chatId: unknown];
+    readonly result: unknown;
+  };
+  "git:turnDiff": {
+    readonly args: readonly [workspaceId: unknown, input: unknown];
+    readonly result: unknown;
+  };
+  "git:rollbackTurn": {
+    readonly args: readonly [workspaceId: unknown, input: unknown];
+    readonly result: unknown;
+  };
   "git:branches": { readonly args: readonly [workspaceId: unknown]; readonly result: unknown };
   "git:checkout": {
     readonly args: readonly [workspaceId: unknown, name: unknown];
@@ -1278,6 +1290,9 @@ export const WORKSPACE_IPC_GROUP = defineIpcGroup<WorkspaceEndpoints, "workspace
   "git:push": "main-window",
   "git:compare": "main-window",
   "git:comparisonDiff": "main-window",
+  "git:turnCheckpoints": "main-window",
+  "git:turnDiff": "main-window",
+  "git:rollbackTurn": "main-window",
   "git:branches": "main-window",
   "git:checkout": "main-window",
   "git:createBranch": "main-window",
