@@ -251,7 +251,14 @@ pub fn build(deps: ServerRemoteDeps) -> Result<ServerRemote, String> {
         on_pushed: None,
     }));
     let artifact_store = Arc::new(aiden_artifacts::store::WorkspaceArtifactStore::new(
-        aiden_artifacts::store::WorkspaceArtifactStoreOptions::new(deps.user_data.clone()),
+        aiden_artifacts::store::WorkspaceArtifactStoreOptions::for_profile(&deps.user_data, {
+            let stores = Arc::clone(&deps.stores);
+            Arc::new(move |workspace_id| {
+                let workspace = stores.get_workspace(workspace_id).map_err(|error| error.to_string())?;
+                let folder = workspace.as_ref().and_then(|workspace| workspace.get("folderPath")?.as_str());
+                Ok(folder.filter(|folder| !folder.is_empty()).map(Into::into))
+            })
+        }),
     ));
     let workspace_artifacts = Arc::new(
         aiden_remote_server::workspace_artifacts::AidenRemoteWorkspaceArtifactService::from_store(artifact_store, None),

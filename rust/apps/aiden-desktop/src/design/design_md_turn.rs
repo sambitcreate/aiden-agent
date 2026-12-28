@@ -11,6 +11,7 @@ use aiden_design_canvas::app_frames::app_inspect::{
 use aiden_design_canvas::app_frames::support::AbortController;
 use aiden_design_canvas::app_server_b::server_main::DesignAppRoutesResult;
 use aiden_design_canvas::canvas_store::offer_log::OfferLogOptions;
+use aiden_design_canvas::canvas_store::store::BoxFuture;
 use aiden_design_canvas::canvas_tools::handlers::DesignWorkspacePermission;
 use aiden_design_canvas::canvas_tools::tools::DesignMdLineFn;
 use aiden_design_canvas::design_md::draft::LiveVarsPayload;
@@ -19,6 +20,7 @@ use aiden_design_canvas::design_md::offers::DesignMdOffers;
 use aiden_design_canvas::design_md::support::CancellationToken;
 use aiden_design_canvas::design_md::tool::{LiveTokensFn, StillAvailableFn};
 use aiden_design_canvas::design_md::turn::{DesignMdTurn, DesignMdTurnDeps, PlaceStylesFn, create_design_md_turn};
+use aiden_design_canvas::design_md::turn_wiring::DesignNoteTurn;
 
 use super::inspect_app::{hidden_window, running_servers};
 use super::runtime::DesktopDesignRuntime;
@@ -46,9 +48,8 @@ impl ChatDesignMdTurn {
             app_roots: create_design_app_roots(None).into_fn(),
             config: None,
             still_available: Some(still_available(weak.clone(), input)),
-            // The canvas status note, which carries the draft offer, has no caller in this window yet.
-            offerable: false,
-            ask_offered: false,
+            offerable: input.offerable,
+            ask_offered: input.ask_offered,
             report: Some(Arc::new(move |_, _| {
                 reported.fetch_add(1, Ordering::AcqRel);
             })),
@@ -68,6 +69,19 @@ impl ChatDesignMdTurn {
     }
 }
 
+impl DesignNoteTurn for ChatDesignMdTurn {
+    fn status_sentence<'a>(&'a self, signal: Option<&'a CancellationToken>) -> BoxFuture<'a, String> {
+        Box::pin(self.turn.status_sentence(signal))
+    }
+
+    fn settle<'a>(&'a self, delivered: bool) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.turn.settle(delivered).await;
+            Ok(())
+        })
+    }
+}
+
 /// `designMdLine`: what `canvas_read` says about the app's DESIGN.md.
 pub(super) fn design_md_line(turn: Arc<ChatDesignMdTurn>) -> DesignMdLineFn {
     Arc::new(move |_signal| {
@@ -77,7 +91,7 @@ pub(super) fn design_md_line(turn: Arc<ChatDesignMdTurn>) -> DesignMdLineFn {
 }
 
 /// `canvasStillAvailable`: design mode still on, the same folder, access kept.
-fn still_available(runtime: Weak<DesktopDesignRuntime>, input: &DesignTurnToolsInput) -> StillAvailableFn {
+pub(super) fn still_available(runtime: Weak<DesktopDesignRuntime>, input: &DesignTurnToolsInput) -> StillAvailableFn {
     let (chat, workspace, root) = (input.chat_id.clone(), input.workspace_id.clone(), input.workspace_root.clone());
     Arc::new(move || {
         let available = runtime.upgrade().is_some_and(|runtime| {

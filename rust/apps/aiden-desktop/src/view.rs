@@ -1222,6 +1222,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 let now = s.now();
                 s.git_queries.window_activated(now);
                 s.expired_cache_window_focused();
+                s.services
+                    .github
+                    .pr_follows
+                    .nudge_all(aiden_github::follow_through::pull_request_follows::FollowNudgeKind::Ambient);
                 crate::foundation_models::check_status(s);
                 crate::providers::codex_sign_in::window_activated(s);
             }
