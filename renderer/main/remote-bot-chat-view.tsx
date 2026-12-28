@@ -39,7 +39,7 @@ import {
 import { useAppCapabilities } from "../lib/app-capabilities";
 import { botListLocation } from "../lib/bot-routes";
 import { insertTextIntoTextarea } from "../lib/composer-type-focus";
-import { composerHistoryFromBotEntries } from "../lib/composer-history";
+import { composerHistoryFromBotEntries } from "../lib/bot-composer-history";
 import { hostQueryKeys } from "../lib/hosts/host-query-keys";
 import { remoteBotPhotoAsset } from "../lib/hosts/remote-bot-photo-asset";
 import { markRemoteBotSeen, remoteBotShownReplyAt } from "../lib/remote-bot-seen";

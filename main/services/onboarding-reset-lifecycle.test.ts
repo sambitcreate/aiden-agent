@@ -5,7 +5,7 @@ import test from "node:test";
 test("the onboarding reset closes the renderer before destructive cleanup and preserves unrelated local storage", async () => {
   const source = await fs.readFile(new URL("../index.ts", import.meta.url), "utf8");
   const start = source.indexOf("async function requestOnboardingReset");
-  const end = source.indexOf('ipcMain.handle("app:setCloseGuard"', start);
+  const end = source.indexOf('mainTrustedIpc.handle("app:setCloseGuard"', start);
   assert.ok(start >= 0 && end > start, "onboarding reset lifecycle is registered in main");
   const reset = source.slice(start, end);
 

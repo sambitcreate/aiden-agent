@@ -157,4 +157,4 @@ export function isCurrentPillEvent(event: IpcMainInvokeEvent): boolean {
 }
 
 import { registerLoadedSubsystem } from "../loaded-subsystems.js";
-registerLoadedSubsystem("pillWindow", { destroyPill });
+registerLoadedSubsystem("pillWindow", { destroyPill, isCurrentPillEvent });

@@ -62,7 +62,7 @@ test("generation ownership wires activity start, settlement, and reload snapshot
   assert.match(settlement, /ipcMain\.broadcast\("chats:settled"/u);
   assert.match(
     handlers,
-    /ipcMain\.handle\(\s*"chats:activitySnapshot",\s*\(\)\s*=>\s*chatActivityRegistry\.snapshot\(\),?\s*\)/u,
+    /"chats:activitySnapshot": \{\s*decode: noArgs,\s*handle: \(\) => chatActivityRegistry\.snapshot\(\),?\s*\}/u,
   );
 });
 

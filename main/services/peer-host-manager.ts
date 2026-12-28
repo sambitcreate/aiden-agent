@@ -3,6 +3,7 @@ import {
   type PeerBlockedReason,
   type PeerConnectionState,
   type PeerFeedState,
+  type PeerHostEventLoopStall,
   type PeerHostFeedChange,
   type PeerHostFeedMessage,
   type PeerHostFeedSnapshot,
@@ -21,6 +22,7 @@ import {
   AIDEN_REMOTE_BOT_DURABLE_SESSION_FEATURE,
   AIDEN_REMOTE_HOST_EVENTS_FEATURE,
   AIDEN_REMOTE_RUN_STREAMS_FEATURE,
+  parseAidenRemoteEventLoopStall,
 } from "./aiden-remote-protocol.js";
 import type { PeerBotSessionSubscription } from "../../renderer/shared/peer-bot-session.js";
 import { PeerBotSessionStreams } from "./peer-bot-sessions.js";
@@ -94,6 +96,8 @@ export interface PeerManagerRegistry {
   remove(id: string): Promise<void>;
   onChanged(listener: () => void): () => void;
   attachConnectionState(state: (id: string) => PeerConnectionState | undefined): void;
+  /** Latest noticeable host-freeze summary observed during capability negotiation, if any. */
+  lastEventLoopStall?(id: string): PeerHostEventLoopStall | undefined;
 }
 
 export type PeerHostFailurePhase =
@@ -152,6 +156,7 @@ interface Supervisor {
   probing?: boolean;
   lastSyncedAt?: number;
   failure?: PeerHostStatus["failure"];
+  lastEventLoopStall?: PeerHostEventLoopStall;
   lastReportedFailureKey?: string;
 }
 
@@ -774,8 +779,14 @@ export class PeerHostManager {
     this.options.registry.connect(sup.hostId, signal).then(
       (view) => {
         if (!this.current(sup, generation)) return;
+        const reconnecting = sup.failures > 0;
+        const capabilitiesStall = this.options.registry.lastEventLoopStall?.(sup.hostId);
+        if (capabilitiesStall) sup.lastEventLoopStall = capabilitiesStall;
         sup.view = view;
         const live = this.transition(sup, { kind: "connected", since: this.now() });
+        if (reconnecting) {
+          void this.refreshHostStall(sup, live);
+        }
         sup.stableTimer = this.timers.set(() => {
           sup.stableTimer = undefined;
           if (this.current(sup, live)) {
@@ -948,7 +959,42 @@ export class PeerHostManager {
       stale: sup.cache.stale,
       ...(sup.lastSyncedAt === undefined ? {} : { lastSyncedAt: sup.lastSyncedAt }),
       ...(sup.failure === undefined ? {} : { failure: sup.failure }),
+      ...(sup.lastEventLoopStall === undefined
+        ? {}
+        : { lastEventLoopStall: { ...sup.lastEventLoopStall } }),
     };
+  }
+
+  /**
+   * Best-effort host health check on reconnect so a recent main-process freeze
+   * is surfaced immediately even when capabilities were already negotiated.
+   */
+  private async refreshHostStall(sup: Supervisor, generation: number): Promise<void> {
+    try {
+      const response = await this.options.registry.request(sup.hostId, {
+        path: "/health?detail=host",
+        timeoutMs: 3_000,
+        signal: sup.controller.signal,
+      });
+      if (!this.current(sup, generation)) return;
+      if (!response || typeof response !== "object" || Array.isArray(response)) return;
+      const parsed = parseAidenRemoteEventLoopStall(
+        (response as Record<string, unknown>).lastEventLoopStall,
+      );
+      const previous = sup.lastEventLoopStall;
+      if (
+        previous?.detectedAt === parsed?.detectedAt &&
+        previous?.durationMs === parsed?.durationMs &&
+        previous?.loadAverage === parsed?.loadAverage &&
+        previous?.cpuCount === parsed?.cpuCount
+      ) {
+        return;
+      }
+      sup.lastEventLoopStall = parsed;
+      this.publish(sup);
+    } catch {
+      // Optional reconnect telemetry must never disturb peer supervision.
+    }
   }
 
   private disabledStatus(hostId: string): PeerHostStatus {
