@@ -7,16 +7,32 @@ import { fileCredentialCipher } from "./credentials.ts";
 import { acquireLease, atomicJson, readJson } from "./state.ts";
 
 const writers = new Map<string, Promise<unknown>>();
+const migrations = new Map<string, Promise<void>>();
+
+function needsMigration(current: Record<string, unknown> | null): boolean {
+  return (
+    !current ||
+    current.version !== 1 ||
+    !current.entries ||
+    Object.hasOwn(current.entries, "azure-openai-responses")
+  );
+}
 
 /** Compatible Pi credentials with atomic, owner-private migration of legacy auth.json. */
 export function createCliProviderCredentials(file: string): CredentialStore {
   const cipher = fileCredentialCipher(dirname(file));
   const store = new EncryptedPiCredentialStore({ filePath: () => file, cipher });
-  async function locked<T>(operation: () => Promise<T>): Promise<T> {
+  async function locked<T>(operation: () => Promise<T>, skipIfMigrated = false): Promise<T> {
     const previous = writers.get(file) ?? Promise.resolve();
     const next = previous
       .catch(() => {})
       .then(async () => {
+        if (
+          skipIfMigrated &&
+          !needsMigration(readJson<Record<string, unknown> | null>(file, null))
+        ) {
+          return undefined as T;
+        }
         const release = acquireLease(`${file}.writer`);
         try {
           const current = readJson<Record<string, unknown> | null>(file, null);
@@ -58,15 +74,18 @@ export function createCliProviderCredentials(file: string): CredentialStore {
     }
   }
   async function ready() {
+    const inFlight = migrations.get(file);
+    if (inFlight) return inFlight;
     const current = readJson<Record<string, unknown> | null>(file, null);
-    if (
-      !current ||
-      current.version !== 1 ||
-      !current.entries ||
-      Object.hasOwn(current.entries, "azure-openai-responses")
-    ) {
-      await locked(() => store.list());
-    }
+    if (!needsMigration(current)) return;
+    const migration = locked(async () => {
+      const latest = readJson<Record<string, unknown> | null>(file, null);
+      if (needsMigration(latest)) await store.list();
+    }, true).finally(() => {
+      if (migrations.get(file) === migration) migrations.delete(file);
+    });
+    migrations.set(file, migration);
+    return migration;
   }
   return {
     read: async (id, options) => {

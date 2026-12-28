@@ -2,6 +2,7 @@
   "$schema": "./node_modules/oxfmt/configuration_schema.json",
   "experimentalSortPackageJson": false,
   "ignorePatterns": [
+    "bench/**",
     "build/**",
     "release/**",
     "prebuilt/**",

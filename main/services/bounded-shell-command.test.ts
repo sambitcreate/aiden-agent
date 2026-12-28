@@ -2,9 +2,13 @@
 // shell exits, even when something it backgrounded still holds the output.
 
 import assert from "node:assert/strict";
+import * as fs from "node:fs/promises";
 import test from "node:test";
 import {
+  cleanupSpilledShellOutput,
+  formatHeadTailShellOutput,
   runBoundedShellCommand,
+  spillShellOutputToTempFile,
   type BoundedShellCommandOptions,
 } from "./bounded-shell-command.js";
 
@@ -180,6 +184,104 @@ test("onOutput honors abort signals and output byte limits", posixOnly, async ()
   );
   assert.equal(cappedResult.outputLimitExceeded, true);
   assert.ok(streamedBytes <= 512, `expected streamed bytes <= 512, got ${streamedBytes}`);
+});
+
+test("formatHeadTailShellOutput keeps head and tail lines on boundaries with exact omitted math", () => {
+  const lines = Array.from(
+    { length: 400 },
+    (_, i) => `line-${String(i + 1).padStart(4, "0")}-payload`,
+  );
+  const full = `${lines.join("\n")}\n`;
+  let capturedOmitted = -1;
+  const marker = (omitted: number) => {
+    capturedOmitted = omitted;
+    return `\n[Output truncated: ${omitted} of ${full.length} characters omitted from the middle.]\n`;
+  };
+  const out = formatHeadTailShellOutput(full, {
+    maxChars: 3_000,
+    headLines: 40,
+    tailLines: 160,
+    marker,
+  });
+  assert.ok(out.length <= 3_000, `expected <= 3000 chars, got ${out.length}`);
+  assert.ok(capturedOmitted > 0);
+  const expectedMarker = `\n[Output truncated: ${capturedOmitted} of ${full.length} characters omitted from the middle.]\n`;
+  assert.equal(out.length, full.length - capturedOmitted + expectedMarker.length);
+  assert.match(out, /^line-0001-payload\n/u);
+  assert.match(out, /line-0400-payload\n$/u);
+  assert.ok(!out.includes("line-0150-payload"), "middle lines omitted");
+
+  // Single oversized line with emoji surrogate pairs never splits surrogates.
+  const emojiLine = "😀".repeat(2_000);
+  const emojiOut = formatHeadTailShellOutput(emojiLine, {
+    maxChars: 400,
+    marker: (omitted) => `\n[cut ${omitted}]\n`,
+  });
+  assert.ok(emojiOut.length <= 400);
+  assert.equal(Buffer.from(emojiOut, "utf8").toString("utf8"), emojiOut);
+
+  // Huge trailing line followed by blank trailing lines never drops the error content.
+  const trailingBlank = `HEAD\n${"E".repeat(5_000)}\n\n`;
+  const trailingOut = formatHeadTailShellOutput(trailingBlank, {
+    maxChars: 500,
+    marker: (omitted) => `\n[cut ${omitted}]\n`,
+  });
+  assert.ok(trailingOut.length <= 500);
+  assert.match(trailingOut, /^HEAD\n/u);
+  assert.match(trailingOut, /E{100,}\n\n$/u);
+
+  // Whitespace-only leading lines followed by a huge line preserve leading content too.
+  const leadingBlank = `\n\n${"H".repeat(5_000)}\nTAIL\n`;
+  const leadingOut = formatHeadTailShellOutput(leadingBlank, {
+    maxChars: 500,
+    marker: (omitted) => `\n[cut ${omitted}]\n`,
+  });
+  assert.ok(leadingOut.length <= 500);
+  assert.match(leadingOut, /^\n\nH+/u);
+  assert.match(leadingOut, /TAIL\n$/u);
+
+  // Boundary conditions: empty, exact limit, maxChars < marker length, maxChars <= 0.
+  assert.equal(formatHeadTailShellOutput("", { maxChars: 100, marker: (n) => `[${n}]` }), "");
+  assert.equal(
+    formatHeadTailShellOutput("exact", { maxChars: 5, marker: (n) => `[${n}]` }),
+    "exact",
+  );
+  assert.equal(formatHeadTailShellOutput("anything", { maxChars: 0, marker: (n) => `[${n}]` }), "");
+  assert.equal(
+    formatHeadTailShellOutput("anything", { maxChars: -5, marker: (n) => `[${n}]` }),
+    "",
+  );
+  const tinyEmojiMarker = formatHeadTailShellOutput("x".repeat(200), {
+    maxChars: 5,
+    marker: () => "abcd😀efgh",
+  });
+  assert.ok(tinyEmojiMarker.length <= 5);
+  assert.equal(tinyEmojiMarker, "abcd", "marker slice never leaves a dangling high surrogate");
+});
+
+test("spillShellOutputToTempFile creates a 0o600 temp file, enforces maxSpillBytes, and cleans up cleanly", async () => {
+  const payload = "header\n" + "body\n".repeat(1_000) + "FOOTER_OK\n";
+  const spilled = await spillShellOutputToTempFile(payload);
+  try {
+    const info = await fs.stat(spilled);
+    if (process.platform !== "win32") {
+      assert.equal(info.mode & 0o777, 0o600, "spilled output must be owner-only 0600");
+    }
+    assert.equal(await fs.readFile(spilled, "utf8"), payload);
+  } finally {
+    await cleanupSpilledShellOutput(spilled);
+  }
+  await assert.rejects(fs.stat(spilled), { code: "ENOENT" });
+
+  // maxSpillBytes clips cleanly on a UTF-8 boundary without U+FFFD.
+  const cappedPath = await spillShellOutputToTempFile("é".repeat(500), { maxSpillBytes: 101 });
+  try {
+    const content = await fs.readFile(cappedPath, "utf8");
+    assert.ok(!content.includes("\uFFFD"), "no broken UTF-8 codepoint");
+    assert.match(content, /\[Spilled output truncated at 101 bytes\]$/u);
+  } finally {
+    await cleanupSpilledShellOutput(cappedPath);
+  }
 });
 
 test("onChunk streams UTF-8 decoded stdout and stderr before process exit", posixOnly, async () => {

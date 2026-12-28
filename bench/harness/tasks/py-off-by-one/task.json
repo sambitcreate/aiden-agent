@@ -1,0 +1,7 @@
+{
+  "id": "py-off-by-one",
+  "title": "Fix a pagination off-by-one",
+  "category": "bugfix",
+  "prompt": "The `paginate` function in pager.py drops the last item on some pages. Fix it.\n Running `python3 -m unittest` should pass.",
+  "timeoutSec": 600
+}

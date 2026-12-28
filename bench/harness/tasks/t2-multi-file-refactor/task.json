@@ -1,0 +1,8 @@
+{
+  "id": "t2-multi-file-refactor",
+  "tier": 2,
+  "title": "Refactor options signature and budget status across 10 modules",
+  "category": "refactor",
+  "prompt": "Refactor all 10 modules under `src/` and `test/pipeline.test.js` so that:\n1. Every pipeline stage (`tokenize`, `parse`, `validate`, `compile`, `optimize`, `execute`, `formatOutput`, `createDiagnostics`, `runPipeline`, `runCli`) takes an options object `{ env = {}, flags = {} } = {}` as its 2nd parameter instead of positional `(input, env, flags)`.\n2. The flag `maxSteps` is renamed to `stepBudget` everywhere (default `100`).\n3. Exceeding `stepBudget` returns `status: \"BUDGET_EXCEEDED\"` instead of `\"ABORTED\"`.\n4. `node --test` passes and zero files under `src/` or `test/` mention `maxSteps` or `ABORTED`.",
+  "timeoutSec": 600
+}

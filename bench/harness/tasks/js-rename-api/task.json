@@ -1,0 +1,7 @@
+{
+  "id": "js-rename-api",
+  "title": "Rename an API across a codebase",
+  "category": "refactor",
+  "prompt": "Rename the function `getUsr` to `getUser` everywhere in this project (definition, all call sites, and the\n re-export in src/index.js). Keep behavior identical and keep `node --test` passing. No file may mention `getUsr` afterwards.",
+  "timeoutSec": 600
+}

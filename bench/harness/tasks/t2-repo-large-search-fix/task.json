@@ -1,0 +1,8 @@
+{
+  "id": "t2-repo-large-search-fix",
+  "tier": 2,
+  "title": "Trace and fix checkout pricing bugs in a 200-file repo",
+  "category": "search",
+  "prompt": "`node --test` fails in this repository: checkout totals are wrong for case-insensitive regional tax exemptions, non-stackable coupon tax basis, and post-discount free shipping thresholds. Find the root causes across the codebase and fix them without changing the tests or modifying ignored `vendor_cache/` files.",
+  "timeoutSec": 600
+}
