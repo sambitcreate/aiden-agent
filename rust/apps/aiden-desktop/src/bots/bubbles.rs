@@ -333,6 +333,8 @@ fn map_rect(rect: BotBubbleRect) -> SharedRect {
     SharedRect { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
 }
 
+type BubbleLook = (Pal, Type, Motion);
+
 /// Desktop Bot Bubbles service + secondary Rune overlay window controller.
 pub struct DesktopBotBubbles {
     pub service: Arc<BotBubbleService>,
@@ -346,7 +348,7 @@ pub struct DesktopBotBubbles {
     active_transition: Mutex<Option<OverlayTransitionState>>,
     next_transition_key: AtomicU64,
     pending_actions: Mutex<VecDeque<OverlayMainAction>>,
-    look: Mutex<Option<(Pal, Type, Motion)>>,
+    look: Mutex<Option<(BubbleLook, bool)>>,
     board: Mutex<Arc<HeadBoard>>,
     results: Mutex<HeadResults>,
     /// The app the overlays belong to, once its event loop exists.
@@ -581,18 +583,15 @@ impl DesktopBotBubbles {
         resolve_runtime_displays()
     }
 
-    /// Update the `(Pal, Type, Motion)` look mirrored into secondary overlay windows.
-    pub fn set_look(&self, look: (Pal, Type, Motion)) {
-        *locked(&self.look) = Some(look);
+    /// Update the look and `appearance.pointerCursors` mirrored into secondary overlay windows.
+    pub fn set_look(&self, look: BubbleLook, pointer_cursors: bool) {
+        *locked(&self.look) = Some((look, pointer_cursors));
     }
 
     /// Read the look for rendering overlay views, falling back to the default theme if unset.
-    pub fn look(&self) -> (Pal, Type, Motion) {
-        if let Some(look) = *locked(&self.look) {
-            return look;
-        }
-        let fallback = aiden_feature_settings::Look::fallback(false);
-        (fallback.p, fallback.t, fallback.m)
+    pub fn look(&self) -> BubbleLook {
+        let fallback = || aiden_feature_settings::Look::fallback(false);
+        locked(&self.look).map_or_else(|| (fallback().p, fallback().t, fallback().m), |(look, _)| look)
     }
 
     /// Overlay access policy enforced for bubble overlay IPC events.
@@ -1295,9 +1294,9 @@ fn overlay_window_poll(w: &mut BotBubbleOverlayWindow, dt: f64, tx: &mut Tx) -> 
     dirty
 }
 
-/// Live Rune `view` closure for [`BotBubbleOverlayWindow`]: draws both bubble heads and any active
-/// shrink/grow transition inside the secondary overlay window.
-pub fn overlay_window_view(w: &BotBubbleOverlayWindow, _cx: &mut rune::Cx<BotBubbleOverlayWindow>) -> El {
+/// The view of a [`BotBubbleOverlayWindow`]: its bubble heads and any shrink or grow transition.
+pub fn overlay_window_view(w: &BotBubbleOverlayWindow, cx: &mut rune::Cx<BotBubbleOverlayWindow>) -> El {
+    crate::view::use_pointer_cursors(cx, locked(&w.bubbles.look).is_some_and(|(_, hand)| hand));
     w.render()
 }
 
@@ -1408,7 +1407,7 @@ pub fn sync_app_overlay(s: &mut App) -> bool {
         s.services.bots.bubbles.set_headless(true);
     }
     let bubbles = Arc::clone(&s.services.bots.bubbles);
-    bubbles.set_look(kit(s));
+    bubbles.set_look(kit(s), s.appearance.pointer_cursors);
     let gone = |id: &str| !s.bots_ui.cached_bots.iter().any(|bot| bot.id == id);
     if bubbles.current_state().bubbles.iter().any(|bubble| gone(&bubble.bot_id))
         && let Err(error) = bubbles.service.bots_changed(None)

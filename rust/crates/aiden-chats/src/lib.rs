@@ -6,7 +6,6 @@
 
 #![forbid(unsafe_code)]
 
-pub mod app_controls;
 pub mod append_commit;
 pub mod application;
 mod artifact_index;

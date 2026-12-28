@@ -830,7 +830,7 @@ Malformed or absent hints leave manual/QR pairing available.
 
 The desktop owner must explicitly allow **Paired-device chat controls** in Settings → Approvals → Controls in chat. Only then does `/server` advertise `chat-ui-panels-enabled-v1`; capable clients may negotiate `app-controls:read` and `app-controls:respond` through the existing additive capability endpoint. Chat write access alone grants neither. Disabling owner consent blocks future reads/changes even when old grants remain on the device record.
 
-Desktop-only controls (Color theme and Model for new chats, added 2026-10-27) are not part of this vocabulary. Card snapshots for paired devices omit those rows, and a `models` card in a desktop chat is projected to devices as its plain text fallback, so v1 clients never receive an unknown control or topic.
+Desktop-only controls (Color theme and Model for new chats, added 2026-10-27; colors, fonts, contrast, sidebar and the Appearance details topic, added 2026-12-25) are not part of this vocabulary. Card snapshots for paired devices omit those rows, and a `models` or `appearance-details` card in a desktop chat is projected to devices as its plain text fallback, so v1 clients never receive an unknown control or topic.
 
 The Terminal theme control (`appearance.terminalTheme`) was removed from the contract on 2026-11-18, with no contract revision bump. Only the interactive Aiden CLI ever reported it, and that terminal UI was retired on 2026-10-30; `aiden serve` has no terminal theme, so no host has emitted the row or accepted an operation for it since then. Dropping it from the `AppControlRow`, `AppControlOperation` and `AppControlReceipt` enums and from the iOS and Android accepted sets changes nothing on the wire in either direction.
 

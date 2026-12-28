@@ -18,6 +18,7 @@ use aiden_settings_service::app_tools::{
     AIDEN_APP_TOOL_NAMES, AidenAppTools, AppControlPanel, AppToolChat, AppToolTurn, aiden_app_tool_declarations,
     aiden_app_tool_unavailable_reason,
 };
+use aiden_settings_service::appearance::check_appearance_control;
 use pretty_assertions::assert_eq;
 
 #[derive(Default)]
@@ -28,6 +29,8 @@ struct Host {
     commits: Cell<u32>,
     crash: Cell<bool>,
     busy: Cell<bool>,
+    /// Checks a look before it is written down, as the app does.
+    checks_looks: Cell<bool>,
 }
 
 impl AppControlHost for Host {
@@ -46,7 +49,12 @@ impl AppControlHost for Host {
         if self.crash.get() {
             return Err("interrupted publication".to_owned());
         }
-        self.state.borrow_mut().settings.insert("memoryEnabled", operation.value.clone());
+        let mut state = self.state.borrow_mut();
+        if operation.control.starts_with("appearance.") {
+            state.settings = committed(&state.settings, operation);
+        } else {
+            state.settings.insert("memoryEnabled", operation.value.clone());
+        }
         Ok(None)
     }
     fn load_operations(&self) -> Result<Vec<StoredAppOperation>, String> {
@@ -60,7 +68,11 @@ impl AppControlHost for Host {
         Ok(())
     }
     fn changed(&self) {}
-    fn admit(&self, _operation: &AppControlOperation) -> Result<(), String> {
+    fn admit(&self, operation: &AppControlOperation) -> Result<(), String> {
+        if self.checks_looks.get() {
+            let settings = &self.state.borrow().settings;
+            check_appearance_control(settings, &operation.control, &operation.value)?;
+        }
         if self.busy.get() { Err("Appearance is still saving".to_owned()) } else { Ok(()) }
     }
     fn now(&self) -> i64 {
@@ -82,7 +94,7 @@ fn fixture() -> Service {
     service(AppControlState {
         settings: object(json!({ "memoryEnabled": true })),
         workspace: Some(object(json!({ "id": "work", "name": "Project", "memoryEnabled": true }))),
-        new_chat_models: None,
+        ..AppControlState::default()
     })
 }
 
@@ -107,6 +119,32 @@ const USER: AppControlContext<'static> = AppControlContext {
 };
 const AGENT: AppControlContext<'static> =
     AppControlContext { actor: "agent", workspace_id: None, human_gesture: false, ..USER };
+
+/// The settings after `operation`; `config_store_core.rs` tests the real store.
+fn committed(settings: &Object, operation: &AppControlOperation) -> Object {
+    let mut appearance = object(aiden_theme::normalize(settings.get("appearance").unwrap_or(&Value::Null)).to_value());
+    let field = operation.control.strip_prefix("appearance.").unwrap();
+    let text = operation.value.as_str();
+    if let ("theme", Some(preset)) = (field, text.and_then(aiden_theme::PresetId::parse)) {
+        for scheme in [aiden_theme::Scheme::Light, aiden_theme::Scheme::Dark] {
+            let key = if scheme == aiden_theme::Scheme::Light { "light" } else { "dark" };
+            appearance.insert(key, aiden_theme::preset_variant(preset, scheme).to_value());
+        }
+    } else if let Some((scheme, field)) = field.split_once('.') {
+        let mut variant = object(appearance.get(scheme).cloned().unwrap());
+        if text.is_some_and(|text| text.starts_with('#')) {
+            variant.insert("preset", "custom".into());
+        }
+        variant.insert(field, operation.value.clone());
+        appearance.insert(scheme, Value::Object(variant));
+    } else {
+        let number = text.and_then(|text| text.parse::<f64>().ok());
+        appearance.insert(field, number.map_or_else(|| operation.value.clone(), Value::from));
+    }
+    let mut out = settings.clone();
+    out.insert("appearance", Value::Object(appearance));
+    out
+}
 
 fn change(service: &Service, control: &str, value: impl Into<Value>, operation_id: &str) -> Value {
     json!({
@@ -277,6 +315,46 @@ fn product_help_finds_topics_from_everyday_wording_not_only_exact_words() {
     assert!(changing.topics[0].text.contains("Everything else stays in Settings"));
 }
 
+/// main v0.74 rewrote five topics (`resources/aiden-help/manifest.json`). Every Settings page a topic
+/// names is one this app's Settings has, and what chat can do now is not denied any more.
+#[test]
+fn the_help_names_pages_that_exist_and_what_chat_can_change_now() {
+    use aiden_settings_core::search_rows::SETTINGS_ROWS;
+    use aiden_settings_core::section::{SETTINGS_PAGES, SETTINGS_SECTIONS, settings_tab_label};
+    let names: Vec<&str> = SETTINGS_SECTIONS
+        .iter()
+        .flat_map(|section| [section.destination().title, settings_tab_label(*section)])
+        .chain(SETTINGS_PAGES.iter().map(|page| page.title))
+        .chain(SETTINGS_ROWS.iter().map(|row| row.group))
+        .chain(["What Aiden remembers"]) // a group of the Memory page (features/settings/src/memory.rs)
+        .collect();
+    let topics = read_aiden_help("no such topic").unwrap().available;
+    let mut pages = 0;
+    for id in topics {
+        let help = read_aiden_help(id).unwrap();
+        for path in help.topics[0].text.split("Settings → ").skip(1) {
+            let path = path.split(['.', ';', ',', '(', ')', ':']).next().unwrap();
+            for page in path.split(" → ") {
+                assert!(names.iter().any(|name| page.starts_with(name)), "{id}: Settings has no {page:?}");
+                pages += 1;
+            }
+        }
+    }
+    assert!(pages >= 10, "{pages}");
+    let text = |id| read_aiden_help(id).unwrap().topics[0].text;
+    for (topic, said) in [
+        ("appearance", "Aiden can change the color mode (System, Light or Dark), theme presets, custom light/dark"),
+        ("changing-settings", "1-click confirmation cards for MCP connectors, custom providers"),
+        ("models", "custom provider proposal card"),
+        ("voice", "Aiden can read replies aloud"),
+        ("bots", "Settings → Bots → Messaging"),
+    ] {
+        assert!(text(topic).contains(said), "{topic}");
+    }
+    assert!(!text("models").contains("cannot add providers"));
+    assert!(!text("voice").contains("not changed from chat"));
+}
+
 /// ts: authorization is rechecked after the durable intent and unknown policy fails closed
 #[test]
 fn authorization_is_rechecked_after_the_durable_intent_and_unknown_policy_fails_closed() {
@@ -357,50 +435,129 @@ fn new_chat_model_choices_leave_out_embedding_and_reranking_models() {
     // And the control refuses one even when asked by value.
     let service = service(AppControlState {
         settings: object(json!({ "appControlPolicy": "safe" })),
-        workspace: None,
         new_chat_models: Some(choices),
+        ..AppControlState::default()
     });
     let embed = change(&service, "models.newChat", format!("custom::{EMBEDDING}"), "op-embed");
     assert!(refusal(&service, &embed, &USER).contains("not available for new chats"));
     assert_eq!(service.host().commits.get(), 0);
 }
 
-/// ts: theme and new-chat model controls: custom colors need a click, unknown models are refused, phones never see them
-#[test]
-fn custom_colors_need_a_click_unknown_models_are_refused_and_phones_never_see_either() {
+fn custom_light_state() -> AppControlState {
     let mut appearance = object(aiden_theme::normalize(&Value::Null).to_value());
     let mut light = object(appearance.get("light").cloned().unwrap());
     light.insert("preset", "custom".into());
     light.insert("accent", "#123456".into());
     appearance.insert("light", Value::Object(light));
-    let service = service(AppControlState {
+    AppControlState {
         settings: object(json!({
             "appControlPolicy": "safe",
             "lastProviderId": "lmstudio",
             "lastModel": "qwen3-8b",
             "appearance": Value::Object(appearance),
         })),
-        workspace: None,
         new_chat_models: Some(NewChatModels {
             options: vec![choice("lmstudio::qwen3-8b", "LM Studio · qwen3-8b")],
             selectable: ["lmstudio::qwen3-8b".to_owned()].into(),
         }),
-    });
-    let rows = service.snapshot("appearance", &AGENT).unwrap().rows;
-    let theme = rows.iter().find(|row| row.id == "appearance.theme").unwrap();
+        ..AppControlState::default()
+    }
+}
+
+/// ts: theme and new-chat model controls: custom colors need a click, unknown models are refused, phones never see them
+///
+/// main renamed and rewrote this case (`app-controls-core.test.ts:376`): the color rows are on the
+/// card, so a preset over custom colors, a color, a size and a switch all apply without a click.
+#[test]
+fn appearance_controls_apply_freely_here_unknown_models_are_refused_and_phones_stay_on_the_first_rows() {
+    let service = service(custom_light_state());
+    let row = |id: &str| {
+        let topic = aiden_settings_service::app_controls::topic_for_app_control(id);
+        service.snapshot(topic, &AGENT).unwrap().rows.into_iter().find(|row| row.id == id).unwrap()
+    };
+    let theme = row("appearance.theme");
     assert_eq!(theme.value, Value::from("custom"));
     assert!(theme.options.iter().flatten().any(|option| option.value == "moss"));
-    let moss = change(&service, "appearance.theme", "moss", "t");
-    assert!(refusal(&service, &moss, &AGENT).contains("foreground confirmation"));
+    let apply = |control: &str, value: Value, id: &str| {
+        let operation = change(&service, control, value, id);
+        let receipt = service.apply(&operation, &AGENT).unwrap();
+        assert_eq!(receipt.status, ReceiptStatus::Applied, "{control}");
+        receipt.value
+    };
+    apply("appearance.theme", "moss".into(), "t-preset");
+    assert_eq!(row("appearance.theme").value, Value::from("moss"));
+    assert!(row("appearance.dark.accent").color);
+    assert_eq!(apply("appearance.dark.accent", "#FF6600".into(), "t-color"), Value::from("#ff6600"));
+    assert_eq!(row("appearance.theme").value, Value::from("custom"), "a color of your own is a custom theme");
+    apply("appearance.uiFontSize", "16".into(), "t-font");
+    apply("appearance.light.translucentSidebar", false.into(), "t-sidebar");
+    assert_eq!(service.host().commits.get(), 4);
+
     assert_eq!(service.snapshot("models", &AGENT).unwrap().rows[0].value, Value::from("lmstudio::qwen3-8b"));
     let unknown = change(&service, "models.newChat", "openai::nope", "m");
     assert!(refusal(&service, &unknown, &AGENT).contains("not available for new chats"));
-    assert_eq!(service.host().commits.get(), 0);
+    assert_eq!(service.host().commits.get(), 4);
     // Paired phones reject cards with rows they do not know, so they get the v1 rows only.
     let phone = AppControlContext { remote: true, ..AGENT };
     let ids = |topic| service.snapshot(topic, &phone).unwrap().rows.iter().map(|row| row.id).collect::<Vec<_>>();
     assert_eq!(ids("appearance"), ["appearance.mode", "appearance.chatWidth", "appearance.reduceMotion"]);
+    assert_eq!(ids("appearance-details"), Vec::<&str>::new());
     assert_eq!(ids("models"), Vec::<&str>::new());
+}
+
+/// rust-only: main writes the change down first, so a color the theme refuses stays an unknown outcome
+/// for good and counts against the history's limit (`app-controls-core.ts:577-630`).
+#[test]
+fn a_color_nobody_could_read_is_refused_and_leaves_no_operation_behind() {
+    let service = service(custom_light_state());
+    service.host().checks_looks.set(true);
+    let white = change(&service, "appearance.light.foreground", "#ffffff", "white-on-white");
+    for _ in 0..2 {
+        assert!(refusal(&service, &white, &USER).to_lowercase().contains("contrast"));
+    }
+    assert_eq!(service.host().commits.get(), 0);
+    assert_eq!(*service.host().durable.borrow(), None, "nothing to check again, and nothing kept");
+}
+
+/// `parseAppControlOperation` (`app-controls.ts:330`): the value comes back as it is saved.
+#[test]
+fn a_value_is_checked_and_comes_back_as_it_is_saved() {
+    let parse = |control: &str, value: Value| {
+        parse_app_control_operation(
+            &json!({ "control": control, "value": value, "expectedRevision": "r", "operationId": "o" }),
+        )
+        .map(|operation| operation.value)
+    };
+    assert_eq!(parse("appearance.dark.accent", " #3B82F6 ".into()), Ok("#3b82f6".into()));
+    assert_eq!(parse("appearance.light.contrast", " 007 ".into()), Ok("7".into()));
+    assert!(parse("appearance.dark.accent", "red".into()).unwrap_err().contains("hex color"));
+    assert!(parse("appearance.dark.accent", "#fff".into()).unwrap_err().contains("hex color"));
+    assert!(parse("appearance.uiFontSize", "30".into()).unwrap_err().contains("integer from 12 to 18"));
+    assert!(parse("appearance.uiFontSize", "1e1".into()).unwrap_err().contains("integer from 12 to 18"));
+    assert!(parse("appearance.pointerCursors", "true".into()).unwrap_err().contains("boolean"));
+    assert!(parse("appearance.workDetails", "all".into()).unwrap_err().contains("Unsupported"));
+}
+
+/// `app-controls-core.ts:593`: only a computer with a Dock has the Dock icon row.
+#[test]
+fn the_dock_icon_is_offered_only_where_there_is_a_dock() {
+    let service = service(custom_light_state());
+    let rows = service.snapshot("appearance-details", &USER).unwrap().rows;
+    assert!(rows.iter().all(|row| row.id != "appearance.dockIcon"));
+    let change = change(&service, "appearance.dockIcon", "monochrome", "dock");
+    assert!(refusal(&service, &change, &USER).contains("only available on macOS"));
+    service.host().state.borrow_mut().dock_icon = true;
+    assert_eq!(status(&service, &change), ReceiptStatus::Applied);
+}
+
+/// A change saved by Electron v0.74 stays in the ledger both apps share.
+#[test]
+fn a_ledger_with_the_newer_controls_is_read() {
+    let service = service(custom_light_state());
+    let operation = change(&service, "appearance.dark.accent", "#ff6600", "t-color");
+    service.apply(&operation, &USER).unwrap();
+    let ledger = service.host().durable.borrow().clone().unwrap();
+    assert_eq!(parse_operations(&ledger).unwrap()[0].operation.control, "appearance.dark.accent");
 }
 
 #[derive(Default)]
@@ -485,4 +642,41 @@ fn on_this_computer_every_app_tool_runs_and_aiden_open_needs_a_window_that_asked
     let no_window = AppToolTurn { live_state: true, can_open: false };
     let reason = aiden_app_tool_unavailable_reason("aiden_open", &Value::Null, no_window);
     assert!(reason.unwrap().contains("no Aiden window asked"));
+}
+
+/// main `app-controls-core.test.ts:528`: aiden_set_preference shows a one-step confirmation card when
+/// enabling a capability or under Ask policy.
+#[test]
+fn a_change_that_needs_a_click_shows_its_card_in_the_same_call() {
+    let service = fixture();
+    let chat = Chat::default();
+    let ask = |operation: &Value| call(&service, &chat, HERE, "aiden_set_preference", operation);
+    set(&service, "memoryEnabled", false);
+    let shown = ask(&change(&service, "memory.enabled", true, "op-enable")).unwrap();
+    assert_eq!(
+        shown,
+        json!({
+            "status": "foreground_required",
+            "panelShown": true,
+            "control": "memory.enabled",
+            "requestedValue": true,
+            "reason": "Enabling this capability requires a foreground click. Shown the control card for one-click confirmation.",
+        })
+    );
+    {
+        let panels = chat.panels.borrow();
+        assert_eq!((panels.len(), panels[0].topic.as_str()), (1, "memory"));
+        assert_eq!(panels[0].fallback, "Memory — This desktop. Click the control to confirm this change.");
+    }
+    // Ask every time: how Aiden looks needs the click too, on the card that has the control.
+    set(&service, "appControlPolicy", "ask");
+    let shown = ask(&change(&service, "appearance.pointerCursors", true, "op-cursor")).unwrap();
+    assert!(shown.get("reason").and_then(Value::as_str).unwrap().contains("Ask every time"));
+    assert_eq!(chat.panels.borrow()[1].topic, "appearance-details");
+    // Nothing to click: the value is already so, or the policy allows no change at all.
+    assert!(ask(&change(&service, "memory.enabled", false, "op-same")).unwrap_err().contains("confirmation"));
+    set(&service, "appControlPolicy", "disabled");
+    assert!(ask(&change(&service, "memory.enabled", true, "op-off")).unwrap_err().contains("not authorized"));
+    assert_eq!(chat.panels.borrow().len(), 2);
+    assert_eq!(service.host().commits.get(), 0);
 }

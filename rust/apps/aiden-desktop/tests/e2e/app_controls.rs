@@ -80,7 +80,7 @@ fn owned_help_and_inert_settings_cards_work_with_no_workspace_file_access_clicks
     assert!(app.has_state("switch", &mem_switch_name, "checked"));
 
     let model_requests = app.provider.requests().len();
-    app.click_role("switch", &mem_switch_name);
+    click_on_card(&mut app, "switch", &mem_switch_name);
     app.pump();
     assert!(!app.has_state("switch", &mem_switch_name, "checked"));
     assert!(app.has_text_containing("Saved"));
@@ -91,7 +91,7 @@ fn owned_help_and_inert_settings_cards_work_with_no_workspace_file_access_clicks
     );
 
     // Turning Memory back ON requires confirmation dialog.
-    app.click_role("switch", &mem_switch_name);
+    click_on_card(&mut app, "switch", &mem_switch_name);
     app.pump();
     assert!(app.role("dialog", "Change Memory?").is_some());
     app.click_button("Apply change");
@@ -105,7 +105,7 @@ fn owned_help_and_inert_settings_cards_work_with_no_workspace_file_access_clicks
         .into_iter()
         .find_map(|c| c.name().filter(|n| n.starts_with("Color mode \u{2014} This ")).map(str::to_owned))
         .expect("Color mode combobox");
-    app.click_role("combobox", &mode_combo);
+    click_on_card(&mut app, "combobox", &mode_combo);
     app.pump();
     app.click_role("option", "Dark");
     app.pump();
@@ -113,7 +113,7 @@ fn owned_help_and_inert_settings_cards_work_with_no_workspace_file_access_clicks
     assert_eq!(app.provider.requests().len(), model_requests);
 
     // Turn Memory off again and relaunch.
-    app.click_role("switch", &mem_switch_name);
+    click_on_card(&mut app, "switch", &mem_switch_name);
     app.pump();
     assert!(!app.has_state("switch", &mem_switch_name, "checked"));
     assert_eq!(app.provider.requests().len(), model_requests);
@@ -309,4 +309,195 @@ fn aiden_changes_the_color_theme_and_the_model_for_new_chats_from_chat_and_the_a
         aiden_desktop::ui_state::load(app.state()).get("aiden-agent.model").and_then(Value::as_str),
         Some("aiden-e2e-second")
     );
+}
+
+/// Scrolls the transcript to a control of a card, as a person does, until it rests there.
+fn show_on_card(app: &mut AppHarness, role: &str, name: &str) {
+    let key = app.role(role, name).unwrap_or_else(|| panic!("no {role} {name}")).key().to_owned();
+    app.h.update(|_, tx| tx.scroll_center(key));
+    let seen = std::cell::Cell::new([f32::NAN; 4]);
+    app.wait_until(name, |a| {
+        a.role(role, name).is_some_and(|node| seen.replace(node.info.rect) == node.info.rect && a.hittable(&node))
+    });
+}
+
+/// Clicks a control of a card. `click_role` alone scrolls it to the nearest edge, which is under the
+/// chat's toolbar.
+fn click_on_card(app: &mut AppHarness, role: &str, name: &str) {
+    show_on_card(app, role, name);
+    app.click_role(role, name);
+}
+
+/// Sends `prompt`, plays `calls` and waits for the reply; what each call was answered.
+fn play(app: &mut AppHarness, prompt: &str, calls: Vec<ScriptedCall>, reply: &str) -> Vec<String> {
+    let scenario = app
+        .provider
+        .enqueue_tool_scenario(ToolScenario { prompt: prompt.to_owned(), calls, final_text: reply.to_owned() })
+        .expect("enqueue the scenario");
+    // Someone who read further up stays there (`chat-pane.tsx:5625` at main).
+    app.h.update(|_, tx| tx.scroll_to_bottom_instant(aiden_feature_transcript::list::SCROLL_KEY));
+    app.fill(COMPOSER_INPUT_KEY, prompt);
+    app.click_button("Send message");
+    app.wait_until(reply, |a| {
+        scenario.state().completed && a.has_text_containing(reply) && a.state().turns.live.is_empty()
+    });
+    let played = scenario.state();
+    assert_eq!(played.error, None);
+    played.results.iter().map(|(_, answer)| aiden_json::to_string(answer)).collect()
+}
+
+fn control(app: &AppHarness, role: &str, name: &str) -> String {
+    let starts = format!("{name} \u{2014} This ");
+    app.all(role)
+        .into_iter()
+        .find_map(|node| node.name().filter(|shown| shown.starts_with(&starts)).map(str::to_owned))
+        .unwrap_or_else(|| panic!("no {role} {name}"))
+}
+
+/// The rest of the Appearance controls (`app-controls-core.test.ts:171-260` at main): the chat's
+/// cards show and save them, and the window follows without Settings being opened.
+#[test]
+fn every_appearance_control_works_from_a_chats_cards() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    mutate_settings(&mut app, |s| {
+        s.insert("appControlPolicy", Value::from("safe"));
+    });
+    let shown = play(
+        &mut app,
+        "App control test: show me every look setting.",
+        vec![
+            call("aiden_show_controls", json!({ "topic": "appearance" })),
+            call("aiden_show_controls", json!({ "topic": "appearance-details" })),
+        ],
+        "Both cards are below.",
+    );
+    assert!(shown.iter().all(|answer| !answer.contains("error")), "{shown:?}");
+    assert!(app.role("region", "appearance controls").is_some());
+    assert!(app.role("region", "appearance-details controls").is_some());
+
+    // Pointer cursors: the hand over a control, in this window, at once.
+    let cursors = control(&app, "switch", "Pointer cursors");
+    click_on_card(&mut app, "switch", &cursors);
+    app.pump();
+    assert!(app.has_state("switch", &cursors, "checked"));
+    assert!(app.state().appearance.pointer_cursors, "the window follows the card");
+    show_on_card(&mut app, "switch", &cursors);
+    let (x, y) = app.role("switch", &cursors).expect("the switch").center();
+    app.h.rt.pointer_move(x, y);
+    app.pump();
+    assert_eq!(app.h.rt.cursor(), rune::Cursor::Pointer);
+
+    let markers = control(&app, "combobox", "Diff markers");
+    click_on_card(&mut app, "combobox", &markers);
+    app.pump();
+    app.click_role("option", "Color");
+    app.pump();
+    assert_eq!(app.state().appearance.diff_markers, aiden_theme::DiffMarkers::Color);
+
+    // A colour is typed whole; Return saves it.
+    let field = control(&app, "textbox", "Light accent");
+    let key = app.role("textbox", &field).expect("the field").key().to_owned();
+    app.h.focus(&key);
+    app.h.press("mod+a");
+    app.type_text("#085c3a");
+    app.press("Enter");
+    app.pump();
+    let saved = read_settings(&app);
+    let look = saved.get("settings").and_then(|s| s.get("appearance")).cloned().expect("the saved look");
+    let accent = look.get("light").and_then(|v| v.get("accent")).and_then(Value::as_str).expect("the saved color");
+    assert!(accent.eq_ignore_ascii_case("#085c3a"), "{accent}");
+    assert_eq!(look.get("diffMarkers").and_then(Value::as_str), Some("color"));
+    assert_eq!(look.get("pointerCursors").and_then(Value::as_bool), Some(true));
+    assert!(app.all("dialog").is_empty(), "no look needs a second question");
+
+    // Aiden sets one itself, and the open card follows.
+    let revision = app_control_revision(&read_settings(&app), "appearance.pointerCursors", None);
+    let set = json!({
+        "control": "appearance.pointerCursors",
+        "value": false,
+        "expectedRevision": revision,
+        "operationId": "e2e-cursors-off",
+    });
+    let answers =
+        play(&mut app, "App control test: cursors off.", vec![call("aiden_set_preference", set)], "Cursors are off.");
+    assert!(answers[0].contains("applied"), "{answers:?}");
+    assert!(!app.state().appearance.pointer_cursors);
+}
+
+/// `app-controls-core.test.ts` at main ("one call shows the card"): what only the person's click may
+/// do puts the card in the reply at once, and nothing is saved until they click.
+#[test]
+fn a_change_that_needs_a_click_shows_its_card_in_one_call() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    mutate_settings(&mut app, |s| {
+        s.insert("appControlPolicy", Value::from("ask"));
+    });
+    let revision = app_control_revision(&read_settings(&app), "appearance.mode", None);
+    let set = json!({
+        "control": "appearance.mode",
+        "value": "dark",
+        "expectedRevision": revision,
+        "operationId": "e2e-ask-dark",
+    });
+    let answers =
+        play(&mut app, "App control test: go dark.", vec![call("aiden_set_preference", set)], "Click to confirm.");
+    assert!(answers[0].contains("foreground_required") && answers[0].contains("one-click"), "{answers:?}");
+    assert!(app.role("region", "appearance controls").is_some(), "the card is there without a second call");
+    assert!(!app.state().applied.dark(), "nothing changed yet");
+}
+
+/// rust-only: every call puts its own card in its own reply, for the workspace the chat is in at that
+/// time (`aiden-app-tools.ts` `present` at main), and a card of the workspace the chat left changes nothing
+#[test]
+fn a_card_asked_for_again_after_the_chat_moved_changes_only_the_new_workspace() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    mutate_settings(&mut app, |s| {
+        s.insert("appControlPolicy", Value::from("safe"));
+    });
+    let show = |topic: &str| call("aiden_show_controls", json!({ "topic": topic }));
+    let state = call("aiden_get_state", json!({ "topic": "memory" }));
+    let answers = play(&mut app, "Show my memory settings.", vec![state, show("memory")], "The first card.");
+    // Main tells the agent what it runs on (`llm-client.ts:4256`).
+    let runs_on =
+        format!("\\\"providerId\\\":\\\"{LM_STUDIO_PROVIDER_ID}\\\",\\\"modelId\\\":\\\"{}", aiden_e2e::E2E_MODEL_ID);
+    assert!(answers[0].contains(&runs_on), "{answers:?}");
+
+    let chat_id = app.state().open_chat_id().expect("the open chat").to_owned();
+    let mut other = String::new();
+    app.h.update(|s, _| {
+        other = aiden_desktop::workspaces::create(s, "Another workspace", None).expect("another workspace");
+        s.move_empty_chat_to_workspace(&chat_id, &other).expect("the chat moves");
+    });
+    app.pump();
+    assert!(app.role("region", "memory controls").is_some(), "the card stays where it was shown");
+    assert!(app.all("switch").iter().all(|node| !node.name().unwrap_or_default().starts_with("Workspace memory")));
+    assert!(app.has_text_containing("These settings are for “Aiden E2E workspace”"));
+
+    play(&mut app, "Show them again.", vec![show("memory")], "The second card.");
+    let cards = app.all("region").into_iter().filter(|node| node.name() == Some("memory controls")).count();
+    assert_eq!(cards, 2);
+    let memory_of = |app: &AppHarness, id: &str| {
+        let local = app.state().services.stores.local.load().expect("the workspaces");
+        let listed = local.get("workspaces").and_then(Value::as_array).cloned().expect("a list");
+        let found = listed.iter().find(|workspace| workspace.get("id").and_then(Value::as_str) == Some(id));
+        found.expect("the workspace").get("memoryEnabled").and_then(Value::as_bool)
+    };
+    let before = memory_of(&app, E2E_WORKSPACE_ID);
+    let workspace_memory: Vec<String> = app
+        .all("switch")
+        .iter()
+        .filter_map(|node| node.name().filter(|name| name.starts_with("Workspace memory")).map(str::to_owned))
+        .collect();
+    assert_eq!(workspace_memory.len(), 1, "{workspace_memory:?}");
+    let on = app.has_state("switch", &workspace_memory[0], "checked");
+    click_on_card(&mut app, "switch", &workspace_memory[0]);
+    app.pump();
+    if app.button("Apply change").is_some() {
+        app.click_button("Apply change");
+    }
+    app.wait_until("the change is saved", |app| memory_of(app, &other) == Some(!on));
+    assert_eq!(memory_of(&app, E2E_WORKSPACE_ID), before, "the first workspace keeps its setting");
 }

@@ -141,6 +141,8 @@ pub struct DesktopRemoteDeps {
     pub extensions: Arc<RemoteTurnExtensions>,
     /// The window's turn extensions: a phone's run presents its images and visuals through them.
     pub window_extensions: Arc<crate::turns::extensions::DesktopExtensions>,
+    /// The settings and proposal cards a phone's turn shows, saved with its reply like the window's.
+    pub shown_cards: crate::app_controls::ShownCards,
     /// `displayImageArtifactStore`.
     pub display_image_artifacts: Arc<aiden_chats::display_image_store::DisplayImageArtifactStore>,
     /// `hostRunRegistry`: a phone's run is journaled like the window's (`origin: "remote"`), so
@@ -315,7 +317,8 @@ impl DesktopRemoteMirror {
     fn save_reply(&self, stream_id: &str, route: &Route, end: &mut GenerationEnd) -> Result<(), String> {
         let service = self.service.get();
         let visuals = TurnVisuals::take(&self.deps.window_extensions, &route.chat_id);
-        if !aiden_chat_orchestration::reply::should_save_reply(end) && visuals.is_empty() {
+        let cards = self.deps.shown_cards.take(&route.chat_id);
+        if !aiden_chat_orchestration::reply::should_save_reply(end) && visuals.is_empty() && cards.is_empty() {
             if let Some(service) = &service {
                 service.rollback_visible_turn(stream_id, false);
             }
@@ -329,6 +332,7 @@ impl DesktopRemoteMirror {
             self.deps.clock.now_ms() as f64,
         );
         visuals.attach(&mut message, end.public_tool_call_ids.as_ref());
+        cards.attach(&mut message);
         let chat = match self.deps.chats.append_message(
             &route.chat_id,
             &message,
@@ -1782,12 +1786,13 @@ impl DesktopRemoteTurns {
         let deps = &self.deps;
         let Ok(Some(chat)) = deps.chats.get(chat_id) else { return String::new() };
         let workspace_id = chat.get("workspaceId").and_then(Value::as_str).unwrap_or_default().to_owned();
-        if !workspace_id.is_empty()
-            && let Some(folder) = workspaces.folder(&workspace_id)
-        {
-            lock(&deps.chat_workspaces).insert(chat_id.to_owned(), (workspace_id.clone(), folder.clone()));
-            lock(&deps.tool_folders).insert(chat_id.to_owned(), folder);
-        }
+        let folder = if workspace_id.is_empty() { None } else { workspaces.folder(&workspace_id) };
+        crate::turns::bind_chat_folder(
+            &deps.tool_folders,
+            &deps.chat_workspaces,
+            chat_id,
+            folder.map(|folder| (workspace_id.clone(), folder)),
+        );
         let messages = chat.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
         // The just-saved user message is this turn's own input, not history.
         let history = &messages[..messages.len().saturating_sub(1)];

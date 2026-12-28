@@ -135,3 +135,62 @@ fn a_reload_between_ask_and_allow_refuses_the_approved_browser_action() {
     app.wait_for_reply("Renamed it.");
     assert_eq!(page_title(&app, &tab_id), "renamed", "the approved script ran on the approved page");
 }
+
+/// rust-only (main keeps `browserActionApprovals` in the generation, llm-client.ts): some providers
+/// use the same call ids in every chat and reply, so what one turn's card allowed says nothing
+/// about another turn's call
+#[test]
+fn an_approved_browser_action_belongs_to_the_turn_that_asked() {
+    use aiden_browser::engine::{BrowserHistoryStep, UserAction};
+    use aiden_browser::tools::{BrowserAbortSignal, BrowserToolPort as _};
+    use aiden_desktop::browser_tool_port::{
+        DesktopBrowserToolPort, prepare_browser_action_approval, register_approval_browser, start_browser_review,
+    };
+    use std::sync::Arc;
+
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    app.h.update(|s, _| {
+        s.services.browser.set_engine_for_tests(Arc::new(crate::browser_floating::OfflineEngine));
+    });
+    let ws = app.state().active_browser_workspace_id();
+    let browser = Arc::clone(&app.state().services.browser);
+    let workspaces = Arc::clone(&app.state().services.chat_workspaces);
+    for chat in ["one", "two"] {
+        workspaces.lock().unwrap().insert(chat.to_owned(), (ws.clone(), app.workspace_dir().to_path_buf()));
+    }
+    register_approval_browser(&workspaces, &browser);
+    let turn = |chat: &str| {
+        DesktopBrowserToolPort::new(Arc::clone(&browser), None, ws.clone(), chat.to_owned()).for_running_turn()
+    };
+    let tab = browser
+        .create_tab(UserAction::explicit(), &ws, Some("https://first.invalid/"), None, None, true)
+        .expect("a page")
+        .tab_id
+        .expect("its tab");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let evaluate = |port: &DesktopBrowserToolPort| {
+        let command = serde_json::json!({ "action": "evaluate", "tabId": tab, "expression": "1" });
+        runtime.block_on(port.command(command, &BrowserAbortSignal::new(), "call_1")).map(|_| ())
+    };
+    let args = json!({ "tabId": tab.as_str(), "expression": "1" }).as_object().cloned().expect("arguments");
+    let allow = |chat: &str| {
+        start_browser_review(&workspaces, chat, "call_1");
+        prepare_browser_action_approval(&workspaces, chat, "call_1", "browser_evaluate", &args).expect("a card")
+    };
+
+    let (one, two) = (turn("one"), turn("two"));
+    allow("one");
+    assert_eq!(evaluate(&one), Ok(()), "the page is the approved one");
+    // The engine answers a reload with another address.
+    browser.history_tab(&ws, &tab, BrowserHistoryStep::Reload { ignore_cache: false }).expect("the page changes");
+    let refused = evaluate(&one).expect_err("the approved page is gone");
+    assert!(refused.contains("page navigated"), "{refused}");
+    assert_eq!(evaluate(&two), Ok(()), "the other chat's call with that id was never asked about");
+
+    let next = turn("one");
+    assert_eq!(evaluate(&next), Ok(()), "nor was the next reply's");
+    allow("one");
+    assert_eq!(evaluate(&next), Ok(()));
+    assert!(evaluate(&one).is_err(), "a new card changes nothing for the turn before it");
+}
