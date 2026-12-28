@@ -126,8 +126,12 @@ export function screenshotsLeftOut(
   return first;
 }
 
-type TrimmablePart = { type: string; data?: unknown };
+type TrimmablePart = { type: string; data?: unknown; mimeType?: unknown };
 type TrimmableMessage = { role?: unknown; toolName?: unknown; content?: unknown };
+
+function isTrimmableImagePart(part: TrimmablePart | undefined): boolean {
+  return part?.type === "image" && part.mimeType !== "application/pdf";
+}
 
 function isTrimmableImageMessage(
   candidate: TrimmableMessage,
@@ -160,7 +164,7 @@ export function measureInlineMedia<M>(messages: readonly M[]): InlineMediaMeasur
     const candidate = value as TrimmableMessage;
     if (!isTrimmableImageMessage(candidate)) continue;
     for (const part of candidate.content) {
-      if (part?.type !== "image") continue;
+      if (!isTrimmableImagePart(part)) continue;
       imageCount += 1;
       totalBytes += typeof part.data === "string" ? part.data.length : 0;
     }
@@ -186,7 +190,7 @@ export function trimScreenshots<M>(
     const candidate = value as TrimmableMessage;
     if (!isTrimmableImageMessage(candidate)) return;
     candidate.content.forEach((part, index) => {
-      if (part?.type !== "image") return;
+      if (!isTrimmableImagePart(part)) return;
       positions.push({ message, part: index });
       sizes.push(typeof part.data === "string" ? part.data.length : 0);
     });

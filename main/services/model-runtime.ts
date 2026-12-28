@@ -13,6 +13,7 @@ import {
 import { catalogProviderSlug } from "./models-catalog-core.js";
 import { modelsCatalog } from "./models-catalog.js";
 import { withoutMessageThreads } from "./pi-message-threads.js";
+import { withNativePdfDocumentStreams } from "./pi-provider-compatibility.js";
 import { withOpenCodeSessionAttribution } from "./opencode-session-attribution.js";
 import { providerRegistry } from "./provider-registry.js";
 import { providerConnectionSnapshot } from "./provider-credential-rotation-core.js";
@@ -72,7 +73,7 @@ export async function resolveModelRuntime(
         prepareRuntimeModel: providerRegistry.codex.prepareRuntimeModel.bind(
           providerRegistry.codex,
         ),
-        streamSimple: providerRegistry.codex.streamSimple,
+        streamSimple: withNativePdfDocumentStreams(providerRegistry.codex.streamSimple),
         prepareIsolatedStream: providerRegistry.codex.prepareIsolatedStream.bind(
           providerRegistry.codex,
         ),
