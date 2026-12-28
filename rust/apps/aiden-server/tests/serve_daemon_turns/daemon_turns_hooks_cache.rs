@@ -1297,7 +1297,7 @@ async fn cli_model_runtime_gives_built_in_providers_a_refreshable_remote_catalog
     refreshed.id = "gpt-refreshed".to_owned();
     let body = aiden_json::to_string(&Value::Array(vec![aiden_json::to_value(&refreshed).unwrap()]));
     let server = Arc::new(PiDev(FakeHttp::start(move |_| {
-        Response::json(&body).with_header("last-modified", &super::provider_requests::newer(60))
+        Response::json(&body).with_header("last-modified", super::provider_requests::newer(60))
     })));
     atomic_json(
         &dir.path().join("models.json"),

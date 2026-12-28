@@ -261,7 +261,7 @@ async fn a_refreshed_list_is_saved_and_a_restarted_serve_uses_it() {
         match provider {
             "deepseek" | "groq" => {
                 Response::json(&aiden_json::to_string(&Value::Array(vec![list_with(provider, "brand-new")])))
-                    .with_header("last-modified", &newer(60))
+                    .with_header("last-modified", newer(60))
                     .with_header("etag", "\"v1\"")
             }
             _ => Response::text(404, ""),
@@ -294,8 +294,7 @@ async fn a_refreshed_list_is_saved_and_a_restarted_serve_uses_it() {
 
     // serve is started again: it lists the new model and talks to it.
     f.daemon.stop().await;
-    let mut options = DaemonChatsOptions::default();
-    options.env = env.clone();
+    let options = DaemonChatsOptions { env: env.clone(), ..DaemonChatsOptions::default() };
     let daemon = DaemonChats::with_options(&f.dir, options);
     let phone = models_on_the_phone(&f.dir, &env);
     assert!(phone.contains("brand-new") && phone.contains("deepseek"), "{phone}");
