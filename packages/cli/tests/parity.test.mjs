@@ -28,6 +28,7 @@ import { createServer as createNetServer, createConnection } from "node:net";
 import { once } from "node:events";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { request as httpsRequest } from "node:https";
+import { DatabaseSync } from "node:sqlite";
 import * as api from "../dist/parity-test-api.js";
 
 const pkg = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -10518,4 +10519,132 @@ test("expandTildePath matches Pi's Windows shell path and tilde rules without de
   }
   assert.equal(api.expandTildePath("/c/Users/x", "linux"), "/c/Users/x");
   assert.equal(api.expandTildePath("~\\x", "linux"), "~\\x");
+});
+
+test("CLI schedule notifications uses the indexed v2 run ledger and preserves ordering, filtering, and error codes", async (t) => {
+  const dir = temporary(t);
+  const taskFileA = join(dir, "task-a.json");
+  const taskFileB = join(dir, "task-b.json");
+  writeFileSync(
+    taskFileA,
+    JSON.stringify({
+      name: "Morning report",
+      mode: "llm",
+      cron: "0 9 * * *",
+      timezone: "UTC",
+      prompt: "Report",
+      permission: "read-only",
+      enabled: false,
+      notify: true,
+    }),
+  );
+  writeFileSync(
+    taskFileB,
+    JSON.stringify({
+      name: "Nightly check",
+      mode: "llm",
+      cron: "0 23 * * *",
+      timezone: "UTC",
+      prompt: "Check",
+      permission: "read-only",
+      enabled: false,
+      notify: false,
+    }),
+  );
+
+  const taskA = await api.scheduleCommand(dir, ["save", taskFileA]);
+  const taskB = await api.scheduleCommand(dir, ["save", taskFileB]);
+
+  // First call initializes the v2 SQLite ledger and returns empty notifications.
+  const initial = await api.scheduleCommand(dir, ["notifications"]);
+  assert.deepEqual(initial.notifications, []);
+  assert.equal(typeof initial.now, "number");
+
+  const dbPath = join(dir, "schedule-runs-v1.sqlite");
+  const db = new DatabaseSync(dbPath);
+  try {
+    const version = db.prepare("PRAGMA user_version").get();
+    assert.equal(version.user_version, 2);
+
+    const insert = db.prepare(
+      `INSERT INTO schedule_runs
+        (task_id, run_id, started_at, finished_at, result, chat_id, payload_bytes, payload)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const seedRun = (run) => {
+      const payload = JSON.stringify(run);
+      insert.run(
+        run.taskId,
+        run.id,
+        run.startedAt,
+        run.finishedAt,
+        run.result,
+        null,
+        Buffer.byteLength(payload, "utf8"),
+        payload,
+      );
+    };
+
+    // Seed silent run (excluded), error run, blocked run, and 105 success runs to test oldest-100 cap.
+    seedRun({
+      id: "run-silent",
+      taskId: taskA.id,
+      startedAt: 1_000,
+      finishedAt: 1_050,
+      result: "silent",
+      output: "quiet",
+    });
+    seedRun({
+      id: "run-err",
+      taskId: taskA.id,
+      startedAt: 2_000,
+      finishedAt: 2_050,
+      result: "error",
+      output: "",
+      error: "network failed",
+    });
+    seedRun({
+      id: "run-blocked",
+      taskId: taskB.id,
+      startedAt: 2_100,
+      finishedAt: 2_150,
+      result: "blocked",
+      output: "",
+      error: "policy denied",
+    });
+    for (let i = 1; i <= 105; i += 1) {
+      seedRun({
+        id: `run-ok-${String(i).padStart(3, "0")}`,
+        taskId: i % 2 === 0 ? taskB.id : taskA.id,
+        startedAt: 3_000 + i * 10,
+        finishedAt: 3_000 + i * 10 + 5,
+        result: "success",
+        output: `ok-${i}`,
+      });
+    }
+  } finally {
+    db.close();
+  }
+
+  const feed = await api.scheduleCommand(dir, ["notifications", "2050"]);
+  assert.equal(feed.notifications.length, 100);
+  // Oldest 100 runs at/after 2050: run-err (2050), run-blocked (2150), run-ok-001..run-ok-098,
+  // returned newest-first so run-ok-098 is first and run-err is last.
+  assert.equal(feed.notifications[0].id, "run-ok-098");
+  assert.equal(feed.notifications[0].status, "succeeded");
+  assert.equal(feed.notifications[98].id, "run-blocked");
+  assert.equal(feed.notifications[98].status, "failed");
+  assert.equal(feed.notifications[98].errorCode, "blocked");
+  assert.equal(feed.notifications[98].notify, false);
+  assert.equal(feed.notifications[99].id, "run-err");
+  assert.equal(feed.notifications[99].status, "failed");
+  assert.equal(feed.notifications[99].errorCode, "execution_failed");
+  assert.equal(feed.notifications[99].summary, "network failed");
+  assert.equal(feed.notifications[99].notify, true);
+  assert.ok(feed.notifications.every((item) => item.id !== "run-silent"));
+
+  await assert.rejects(
+    api.scheduleCommand(dir, ["notifications", "not-a-timestamp"]),
+    /epoch-milliseconds cursor/u,
+  );
 });
