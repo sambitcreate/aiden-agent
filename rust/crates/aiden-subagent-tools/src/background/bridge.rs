@@ -852,13 +852,7 @@ impl DefaultBackgroundTaskLauncher {
             } else {
                 None
             };
-            let effective_workspace = match &allocated {
-                Some(a) => LiveSubagentWorkspace {
-                    folder_path: Some(a.worktree_root.to_string_lossy().into_owned()),
-                    ..live.clone()
-                },
-                None => live.clone(),
-            };
+            let effective_workspace = live.effective(allocated.as_ref());
             let effective_root = effective_workspace.folder_path.clone().unwrap_or_default();
             let exact_requested = aiden_subagents::request_capabilities_v2::resolve_requested_subagent_capabilities_v2(
                 &effective_requested,

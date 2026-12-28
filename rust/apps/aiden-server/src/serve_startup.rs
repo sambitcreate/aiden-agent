@@ -236,6 +236,7 @@ mod routine_host;
 mod workspace_services;
 mod workspaces;
 mod worktrees;
+pub(crate) use worktrees::close_worktree;
 
 use aiden_bot_runtime::bot_approvals::BotApprovalPrompt;
 use bot::authority::ServeBotAuthority;
@@ -6002,7 +6003,7 @@ pub async fn stop_cli_hooks(service: Option<&Arc<HookService>>) {
     let Some(hooks) = service else {
         return;
     };
-    hooks.dispatcher().stop_background_hooks();
+    hooks.dispatcher().shut_down_background_hooks();
     drop(timeout(HOOK_BACKGROUND_STOP_TIMEOUT, hooks.dispatcher().when_background_idle()).await);
     hooks.flush().await;
 }
@@ -6569,6 +6570,7 @@ async fn serve_owned(
                 bg_progress_esc.changed(chat_id);
             })),
             notice_poster: Some(notice_poster),
+            hooks: hooks.clone(),
             on_worktree_hook_notice: Some(Arc::new(move |notice: &str| {
                 hook_notice_sink(&format!("aiden: hooks: {notice}\n"));
             })),

@@ -37,9 +37,14 @@ pub(crate) fn logging(log: &Path, then: &str) -> String {
 
 /// A hook the owner added, which is approved with that. A background one is not waited for.
 pub(crate) fn save_setup_hook(app: &AppHarness, command: &str, background: bool) {
+    save_hook(app, "WorktreeSetup", command, background);
+}
+
+/// [`save_setup_hook`] for any event.
+pub(crate) fn save_hook(app: &AppHarness, event: &str, command: &str, background: bool) {
     let saved = runtime().block_on(app.state().hooks.save_hook(aiden_hooks::HookProposalInput {
         scope: aiden_hooks::HookScope::Global,
-        event: "WorktreeSetup".to_owned(),
+        event: event.to_owned(),
         matcher: None,
         handler: Some(serde_json::json!({ "type": "command", "command": command, "async": background })),
         name: Some("Set up".to_owned()),
@@ -48,6 +53,18 @@ pub(crate) fn save_setup_hook(app: &AppHarness, command: &str, background: bool)
         origin: aiden_hooks::HookOrigin::Owner,
     }));
     assert!(saved.is_ok(), "the owner's hook saves");
+}
+
+/// A hook command that writes its process id to `file`, one line for each run, and then works on for
+/// much longer than a test takes.
+pub(crate) fn long_running(file: &Path) -> String {
+    format!("echo $$ >> '{}'; exec sleep 300", file.display())
+}
+
+/// The processes that wrote their id to `file`.
+pub(crate) fn pids(file: &Path) -> Vec<u32> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    text.lines().filter_map(|line| line.trim().parse().ok()).collect()
 }
 
 /// What each run so far was told.

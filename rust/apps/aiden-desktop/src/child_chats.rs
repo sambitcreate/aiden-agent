@@ -239,8 +239,6 @@ impl RunApprovalPorts for DesktopApprovalPorts {
 
 struct DesktopChildChatServices {
     chats: Arc<ChatStore>,
-    stores: Arc<PortableConfigStores>,
-    git: Arc<aiden_git::GitService>,
     worktrees: Arc<aiden_worktrees::RemoteNewWorktrees<WorktreeMaker>>,
     runs: Arc<DesktopChildRuns>,
     clock: Arc<dyn aiden_core::Clock>,
@@ -407,8 +405,8 @@ impl ChildChatServices for DesktopChildChatServices {
             }),
             Err(error) => {
                 // The chat stayed out of the worktree made for it: take it away again.
-                let (stores, git, id) = (Arc::clone(&self.stores), Arc::clone(&self.git), made.workspace_id);
-                drop(tokio::task::spawn_blocking(move || discard_unused_worktree(&stores, &git, &id)).await);
+                let (ui, id) = (self.ui.clone(), made.workspace_id);
+                drop(tokio::task::spawn_blocking(move || discard_unused_worktree(&ui, &id)).await);
                 Err(RunCoreError::remote(error.to_string()))
             }
         }
@@ -668,7 +666,7 @@ impl DesktopChildChats {
         let rt_handle: Arc<Mutex<Option<tokio::runtime::Handle>>> = Arc::new(Mutex::new(None));
         let worktrees = Arc::new(aiden_worktrees::create_remote_new_worktrees(WorktreeMaker {
             stores: Arc::clone(&stores),
-            git: Arc::clone(&git),
+            git,
             setup,
             user_data: user_data.to_path_buf(),
             ids,
@@ -676,8 +674,6 @@ impl DesktopChildChats {
         }));
         let services: Arc<dyn ChildChatServices> = Arc::new(DesktopChildChatServices {
             chats: Arc::clone(&chats),
-            stores: Arc::clone(&stores),
-            git: Arc::clone(&git),
             worktrees,
             runs: Arc::clone(&runs),
             clock: Arc::clone(&clock),
@@ -746,7 +742,7 @@ impl DesktopChildChats {
             let chats_c = Arc::clone(&chats);
             let chats_end = Arc::clone(&chats);
             let stores_c = Arc::clone(&stores);
-            let stores_d = Arc::clone(&stores);
+            let ui_d = ui.clone();
             let bots_lead = Arc::clone(&bots);
             let places = Arc::new(BotPlaces { bots: Arc::clone(&bots), stores: Arc::clone(&stores) });
             let completions_c = Arc::clone(&completions);
@@ -828,12 +824,9 @@ impl DesktopChildChats {
                     }
                 })),
                 discard_worktree: Some(Arc::new(move |workspace_id| {
-                    let (stores, git) = (Arc::clone(&stores_d), Arc::clone(&git));
+                    let ui = ui_d.clone();
                     Box::pin(async move {
-                        drop(
-                            tokio::task::spawn_blocking(move || discard_unused_worktree(&stores, &git, &workspace_id))
-                                .await,
-                        );
+                        drop(tokio::task::spawn_blocking(move || discard_unused_worktree(&ui, &workspace_id)).await);
                     })
                 })),
                 on_changed: Some(Arc::new(move |lead_chat_id| {

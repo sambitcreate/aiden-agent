@@ -465,6 +465,8 @@ impl DesktopSubagentTools {
             self.env_map.get("PATH").cloned(),
         );
         deps.worktree_enabled = aiden_subagents::feature_flag::subagent_worktree_enabled(&self.env_map);
+        let close = setup.clone();
+        deps.close_worktree = Some(Arc::new(move |worktree| Ok(Box::new(close.close(worktree)?))));
         deps.run_worktree_setup_hooks = Some(Arc::new(move |created| {
             let run = setup.plan(crate::worktree_delete::setup::NewWorktree {
                 source_workspace_id: created.workspace_id,

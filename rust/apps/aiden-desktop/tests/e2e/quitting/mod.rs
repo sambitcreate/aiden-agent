@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "macos")]
 mod browser_engine;
+#[cfg(unix)]
+mod hooks;
 mod mid_turn;
 #[cfg(unix)]
 mod signals;

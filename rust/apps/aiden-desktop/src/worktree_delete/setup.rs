@@ -15,10 +15,11 @@ use std::time::Duration;
 use aiden_chats::application::{SETTLEMENT_TIMEOUT_MESSAGE, WorkspaceOperationAdmission, WorkspaceOperationRegistry};
 use aiden_config::PortableConfigStores;
 use aiden_git::GitService;
-use aiden_hooks::{HookDispatcher, HookService, WorktreeSetupHookInput};
+use aiden_hooks::{ClosedFolder, HookDispatcher, HookService, WorktreeSetupHookInput};
 use aiden_json::Value;
 use aiden_skills::workspace_gate::WorkspaceMutationGate;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use crate::app::{AppEvent, AppPaths, LaunchEnv, UiEvent, UiSender};
 use crate::app_proposals::WindowTask;
@@ -41,6 +42,10 @@ struct Parts {
     ui: UiSender,
     /// The background runtime while the app runs. A hook's background part outlives the wait.
     runtime: LateSlot<tokio::runtime::Handle>,
+    /// Stops every run that is waited for; the app quits.
+    quitting: CancellationToken,
+    /// The runs that are waited for.
+    runs: TaskTracker,
 }
 
 /// A worktree Aiden just created.
@@ -96,6 +101,8 @@ impl WorktreeSetup {
             mutations: Arc::new(WorkspaceMutationGate::new()),
             ui,
             runtime: LateSlot::default(),
+            quitting: CancellationToken::new(),
+            runs: TaskTracker::new(),
         }))
     }
 
@@ -145,7 +152,7 @@ impl WorktreeSetup {
         if !aiden_hooks::has_worktree_setup_hooks(&input, self.dispatcher()) {
             return None;
         }
-        let stop = CancellationToken::new();
+        let stop = self.0.quitting.child_token();
         let mut held = vec![created.workspace_id];
         if created.source_workspace_id != created.workspace_id {
             held.push(created.source_workspace_id);
@@ -184,17 +191,31 @@ impl WorktreeSetup {
         })
     }
 
-    /// Stops the background hooks that still work in `folder`, which is about to be deleted.
+    /// Stops the background hooks that still work in `folder`, which is about to be deleted. None
+    /// starts there while the answer is held: a reply that ends meanwhile runs the person's hooks once
+    /// more. Nothing is held while the app does not run, because no hook runs then.
     ///
     /// # Errors
     /// When one did not end in time; the folder must stay then.
-    pub fn stop_in(&self, folder: &Path) -> Result<(), String> {
-        let Some(runtime) = self.0.runtime.get() else { return Ok(()) };
+    pub fn close(&self, folder: &Path) -> Result<Option<ClosedFolder>, String> {
+        let Some(runtime) = self.0.runtime.get() else { return Ok(None) };
         let hooks = self.0.hooks.dispatcher().clone();
-        run_to_end(Some(runtime), async move {
-            tokio::time::timeout(HOOK_SETTLEMENT, hooks.stop_background_hooks_in(folder)).await
-        })?
+        run_to_end(
+            Some(runtime),
+            async move { tokio::time::timeout(HOOK_SETTLEMENT, hooks.close_folder(folder)).await },
+        )?
+        .map(Some)
         .map_err(|_| SETTLEMENT_TIMEOUT_MESSAGE.to_owned())
+    }
+
+    /// The app quits (`before-quit` in `hook-service-main.ts:64-71`): no hook outlives it. The ones a
+    /// new worktree still waits for stop too, and no background hook starts any more.
+    pub async fn shut_down(&self) {
+        self.0.quitting.cancel();
+        let hooks = self.0.hooks.dispatcher();
+        hooks.shut_down_background_hooks();
+        self.0.runs.close();
+        tokio::join!(self.0.runs.wait(), hooks.when_background_idle());
     }
 
     fn dispatcher(&self) -> Arc<dyn Fn() -> Arc<dyn HookDispatcher> + Send + Sync> {
@@ -208,6 +229,8 @@ impl SetupRun {
     pub fn run(self) {
         let Self { setup, input, stop, held } = self;
         let parts = &setup.0;
+        // A quit waits for this.
+        let running = parts.runs.token();
         let Some(runtime) = parts.runtime.get() else { return };
         // A change that began before the hooks were held did not see them, so it can be deleting
         // this folder already.
@@ -219,7 +242,7 @@ impl SetupRun {
             Some(runtime),
             aiden_hooks::run_worktree_setup_hooks_with_result(&input, setup.dispatcher(), Some(stop)),
         );
-        drop(held);
+        drop((held, running));
         let ran = match ran {
             Ok(ran) => ran,
             Err(error) => {

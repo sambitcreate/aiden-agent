@@ -6,7 +6,51 @@ use std::sync::{Arc, Mutex};
 use aiden_server::serve_hosts::{CliBackgroundSubagents, CliBackgroundSubagentsOptions};
 use aiden_subagents::agent_discovery::DiscoverWorkspace;
 
-use crate::support::MemorySubagentStorageFactory;
+use crate::support::{MemorySubagentStorageFactory, alive, pid_written_to, save_background_setup_hook};
+
+fn git(repo: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(repo)
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// What a background hook in a helper's worktree still does ends before the folder goes, and the hooks
+/// are the server's own, so they end with the server too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helpers_worktree_goes_only_after_its_background_hook() {
+    let dir = tempfile::tempdir().unwrap();
+    let (agent_dir, repo) = (dir.path().join("agent"), dir.path().join("repo"));
+    std::fs::create_dir_all(agent_dir.join("hooks")).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let deps = aiden_hooks::HookServiceDeps::new(agent_dir.join("hooks"), agent_dir.clone());
+    let hooks = Arc::new(aiden_hooks::HookService::new(deps));
+    hooks.load().await.unwrap();
+    let pid_file = dir.path().join("hook.pid");
+    save_background_setup_hook(&hooks, &pid_file).await;
+    let options = CliBackgroundSubagentsOptions {
+        storage_factory: Some(MemorySubagentStorageFactory::new().as_factory()),
+        hooks: Some(Arc::clone(&hooks)),
+        ..Default::default()
+    };
+    let bg = CliBackgroundSubagents::new(agent_dir, options).unwrap();
+    let made = bg.worktree_manager.allocate_for_run("run-wt", "chat-wt", "ws", &repo).await.unwrap();
+    let pid = pid_written_to(&pid_file).await;
+    assert_eq!(hooks.dispatcher().background_hook_count(), 1, "the server's own hooks ran it");
+
+    bg.worktree_manager.discard_worktree("run-wt", "chat-wt", "ws", true).await.unwrap();
+    assert!(!alive(pid), "the hook ended first");
+    assert!(!made.worktree_root.exists());
+    bg.shutdown(500).await.unwrap();
+}
 
 /// Worktree setup hooks receive the real `workspace_id` and forward their notices.
 #[tokio::test(flavor = "multi_thread")]
@@ -18,18 +62,7 @@ async fn worktree_setup_hooks_receive_real_workspace_id_and_forward_notices() {
     std::fs::create_dir_all(&repo).unwrap();
 
     // Initialize a real git repo with one commit.
-    let git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(&repo)
-            .env("GIT_AUTHOR_NAME", "Test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.com")
-            .env("GIT_COMMITTER_NAME", "Test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.com")
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    };
+    let git = |args: &[&str]| git(&repo, args);
     git(&["init", "-b", "main"]);
     std::fs::write(repo.join("README.md"), "hello\n").unwrap();
     git(&["add", "README.md"]);

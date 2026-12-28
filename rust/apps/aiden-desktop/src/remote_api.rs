@@ -1941,7 +1941,7 @@ fn desktop_new_worktrees(deps: &DesktopRemoteDeps) -> aiden_remote_server::chats
     }));
     let service = Arc::new(aiden_worktrees::create_remote_new_worktrees(crate::worktree_send::WorktreeMaker {
         stores: deps.stores.clone(),
-        git: Arc::clone(&git),
+        git,
         setup: deps.worktree_setup.clone(),
         user_data: deps.user_data.clone(),
         ids: Arc::clone(&deps.ids),
@@ -1991,15 +1991,13 @@ fn desktop_new_worktrees(deps: &DesktopRemoteDeps) -> aiden_remote_server::chats
     // The chat couldn't move into the worktree just made for it: remove it, never by force (TS
     // `workspaceWorktreeApplicationService.remove(..., { force: false })`).
     let discard: aiden_remote_server::chats::NewWorktreeDiscard = {
-        let stores = deps.stores.clone();
+        let ui = deps.ui.clone();
         Arc::new(move |workspace_id: &str| {
-            let stores = stores.clone();
-            let git = Arc::clone(&git);
+            let ui = ui.clone();
             let workspace_id = workspace_id.to_owned();
             Box::pin(async move {
                 tokio::task::spawn_blocking(move || {
-                    crate::worktree_delete::discard_unused_worktree(&stores, &git, &workspace_id)
-                        .map_err(HostError::msg)
+                    crate::worktree_delete::discard_unused_worktree(&ui, &workspace_id).map_err(HostError::msg)
                 })
                 .await
                 .map_err(|_| HostError::msg("The worktree could not be removed."))?

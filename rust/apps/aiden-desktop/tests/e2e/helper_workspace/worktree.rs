@@ -9,8 +9,9 @@ use aiden_e2e::{AppHarness, E2E_WORKSPACE_ID, ToolScenarioHandle};
 use aiden_json::Value;
 
 use super::{allow_button, call, script, write_file};
+use crate::follow_through_lifecycle::alive;
 use crate::managed_worktree::setup_hooks::{
-    git, hook_log, launch_with_repository, logging, runs, save_setup_hook, worktree_on,
+    git, hook_log, launch_with_repository, logging, long_running, pids, runs, save_setup_hook, worktree_on,
 };
 
 const WORKER: &str = "E2E helper in a worktree";
@@ -136,4 +137,32 @@ fn each_helper_worktree_is_set_up_before_the_helper_works_in_it() {
         let output = state.results.first().map(|(_, value)| aiden_json::to_string(value)).unwrap_or_default();
         assert!(output.contains("ready"), "the helper finds what the hook made: {state:?}");
     }
+}
+
+/// A helper that changed nothing leaves no worktree. The background hook that still sets the worktree
+/// up ends before the folder goes.
+#[test]
+fn a_helpers_unused_worktree_goes_only_after_its_background_hook() {
+    let mut app = launch_with_repository("full");
+    let hooks = app.root().join("helper-setup.pids");
+    save_setup_hook(&app, &long_running(&hooks), true);
+    let waits = format!("while [ ! -s '{}' ]; do sleep 0.05; done; pwd", hooks.display());
+    let child =
+        script(&app, WORKER, vec![call("run_command", aiden_json::json!({ "command": waits }))], "Nothing to do.");
+    let arguments = aiden_json::json!({
+        "execution": "background",
+        "tasks": [{ "role": "implementer", "label": "Idle worker", "task": WORKER, "acceptance": "none" }]
+    });
+    super::lead_turn(&mut app, "Worktree helper: nothing to do.", arguments);
+    let made = |app: &AppHarness| {
+        let listed = git(app.workspace_dir(), &["worktree", "list", "--porcelain"]);
+        listed.lines().filter(|line| line.starts_with("worktree ")).count() > 1
+    };
+    app.wait_until("the background hook", |_| pids(&hooks).len() == 1);
+    let pid = pids(&hooks)[0];
+    app.wait_until("the unused worktree goes", |a| !made(a));
+    assert!(!alive(pid), "the hook ended before its folder went");
+    assert!(child.state().error.is_none(), "{:?}", child.state());
+    let run = super::ended_run(&mut app, "Idle worker", &[]);
+    assert_eq!(run.snapshot.state, aiden_subagents::wire::SubagentRunStateV2::Completed, "{:?}", run.snapshot);
 }

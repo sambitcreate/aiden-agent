@@ -9,13 +9,15 @@ use aiden_chat_orchestration::background_jobs::StartJobInput;
 use aiden_chats::NewChat;
 use aiden_core::Clock as _;
 use aiden_desktop::worktree_delete;
-use aiden_e2e::{AppHarness, E2E_WORKSPACE_ID};
+use aiden_e2e::{AppHarness, E2E_WORKSPACE_ID, ScriptedCall, ToolScenario};
 use aiden_json::Value;
 use aiden_worktrees::ManagedWorktreeRecord;
 
 use crate::design_app_server::helpers::{self, allow_and_run, answers, canvas, seed_app, send_first_message, slash};
 use crate::follow_through_lifecycle::alive;
-use crate::managed_worktree::setup_hooks::{git, hook_log, launch_with_repository, logging, save_setup_hook};
+use crate::managed_worktree::setup_hooks::{
+    git, hook_log, launch_with_repository, logging, long_running, pids, save_hook, save_setup_hook,
+};
 
 /// A worktree on `branch` as the window makes it, set up and listed.
 fn make_worktree(app: &mut AppHarness, branch: &str) -> (String, PathBuf) {
@@ -139,6 +141,86 @@ fn a_background_hook_in_a_worktree_stops_before_the_worktree_goes() {
     });
     assert!(!alive(pid), "the hook ended first");
     assert!(!folder.exists());
+}
+
+/// The reply that still works in the worktree ends its command as the worktree is deleted, and that
+/// starts the person's PostToolUse hook. None may work in the folder any more.
+#[test]
+fn a_reply_that_ends_with_its_worktree_starts_no_background_hook_there() {
+    let mut app = launch_with_repository("full");
+    let (id, folder) = make_worktree(&mut app, "feature/live-reply");
+    open_chat_in(&mut app, &id);
+    let hooks = app.root().join("after-tool.pids");
+    save_hook(&app, "PostToolUse", &long_running(&hooks), true);
+    let run = |command: &str| ScriptedCall {
+        name: "run_command".to_owned(),
+        arguments: aiden_json::json!({ "command": command, "description": "Works on" })
+            .as_object()
+            .expect("object")
+            .clone(),
+    };
+    let prompt = "Delete e2e: work in this worktree.";
+    let calls = vec![run("true"), run("touch at-work; exec sleep 60")];
+    let reply = ToolScenario { prompt: prompt.to_owned(), calls, final_text: "Done.".to_owned() };
+    drop(app.provider.enqueue_tool_scenario(reply).expect("the reply"));
+    app.send_with_button(prompt);
+    app.wait_until("the hook of the first command and the second command", |_| {
+        pids(&hooks).len() == 1 && folder.join("at-work").exists()
+    });
+    app.h.update(|s, _| {
+        worktree_delete::remove(s, &id, true).expect("delete");
+    });
+    assert!(!folder.exists());
+    let working = app.state().hooks.dispatcher().background_hook_count();
+    assert_eq!(working, 0, "no hook works in the deleted folder: {:?}", pids(&hooks));
+    assert!(pids(&hooks).into_iter().all(|pid| !alive(pid)));
+}
+
+/// A worktree made for a started chat that cannot move into it goes again, and what the person's
+/// hooks still do there ends first (`child-chats-main.ts:97-101`).
+#[test]
+fn a_worktree_its_chat_never_moved_into_goes_only_after_its_background_hook() {
+    let mut app = launch_with_repository("full");
+    let (hooks, go_on) = (app.root().join("unused.pids"), app.root().join("go-on"));
+    save_setup_hook(&app, &long_running(&hooks), true);
+    // The setup that is waited for: the person deletes the empty chat meanwhile.
+    let waits = format!("while [ ! -e '{}' ]; do sleep 0.05; done", go_on.display());
+    save_setup_hook(&app, &waits, false);
+    let before: Vec<String> = chat_ids(&app);
+    let prompt = "Delete e2e: start a chat in its own worktree.";
+    let arguments = aiden_json::json!({
+        "action": "start",
+        "chats": [{ "title": "Never starts", "task": "E2E never starts.", "workspace": "new_worktree" }]
+    });
+    let calls = vec![ScriptedCall {
+        name: "child_chats".to_owned(),
+        arguments: arguments.as_object().expect("object").clone(),
+    }];
+    let lead = ToolScenario { prompt: prompt.to_owned(), calls, final_text: "It did not start.".to_owned() };
+    let lead = app.provider.enqueue_tool_scenario(lead).expect("the lead");
+    app.send_with_button(prompt);
+    app.wait_until("the background hook", |_| pids(&hooks).len() == 1);
+    let pid = pids(&hooks)[0];
+    let folder = made_worktree(&app).expect("the new worktree");
+    let started = chat_ids(&app).into_iter().find(|id| !before.contains(id)).expect("the started chat");
+    app.state().services.chats.remove(&started).expect("the person deletes it");
+    std::fs::write(&go_on, "").expect("the setup goes on");
+    app.wait_until("the unused worktree goes", |_| !folder.exists());
+    assert!(!alive(pid), "the hook ended before its folder went");
+    app.wait_until("the lead's answer", |_| lead.state().completed);
+    assert!(made_worktree(&app).is_none(), "its record goes too");
+}
+
+fn chat_ids(app: &AppHarness) -> Vec<String> {
+    let chats = app.state().services.chats.list(None).expect("chats");
+    chats.iter().filter_map(|chat| chat.get("id").and_then(Value::as_str)).map(str::to_owned).collect()
+}
+
+/// The folder of the profile's managed worktree, if it has one.
+fn made_worktree(app: &AppHarness) -> Option<PathBuf> {
+    let workspaces = app.state().services.stores.list_workspaces().expect("workspaces");
+    let made = workspaces.iter().find(|workspace| workspace.get("managedWorktree").is_some())?;
+    made.get("folderPath").and_then(Value::as_str).map(PathBuf::from)
 }
 
 /// The dev server design mode runs in a worktree, the canvas and the chat's access to its files.

@@ -572,3 +572,44 @@ impl MemorySubagentStorageFactory {
         })
     }
 }
+
+/// Saves a WorktreeSetup hook that is not waited for: it writes its process id to `pid_file` and works
+/// on for much longer than a test takes.
+pub async fn save_background_setup_hook(hooks: &aiden_hooks::HookService, pid_file: &Path) {
+    let command = format!("echo $$ > '{}'; exec sleep 300", pid_file.display());
+    hooks
+        .save_hook(aiden_hooks::HookProposalInput {
+            scope: aiden_hooks::HookScope::Global,
+            event: "WorktreeSetup".to_owned(),
+            matcher: None,
+            handler: Some(serde_json::json!({ "type": "command", "command": command, "async": true })),
+            name: Some("Set up".to_owned()),
+            existing_id: None,
+            delete: false,
+            origin: aiden_hooks::HookOrigin::Owner,
+        })
+        .await
+        .unwrap();
+    hooks.flush().await;
+}
+
+/// The process id a hook wrote to `pid_file`, once it is there.
+pub async fn pid_written_to(pid_file: &Path) -> i32 {
+    let written = async {
+        loop {
+            let text = std::fs::read_to_string(pid_file).unwrap_or_default();
+            if let Ok(pid) = text.trim().parse() {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), written).await.expect("the hook starts")
+}
+
+/// Whether the process still runs. A zombie nobody has reaped yet does not.
+pub fn alive(pid: i32) -> bool {
+    let output = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
+    let state = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    !state.is_empty() && !state.starts_with('Z')
+}

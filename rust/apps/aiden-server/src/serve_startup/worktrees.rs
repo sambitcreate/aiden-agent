@@ -5,10 +5,14 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use aiden_chats::application::{WorkspaceOperationAdmission, WorkspaceOperationDocumentOwner as _};
+use aiden_chats::application::{
+    SETTLEMENT_TIMEOUT_MESSAGE, WorkspaceOperationAdmission, WorkspaceOperationDocumentOwner as _,
+};
 use aiden_git::{CancelToken, GitService, ManagedDeleteError};
 use aiden_hooks::surface::{WorktreeSetupHookInput, run_worktree_setup_hooks_with_result};
+use aiden_hooks::{ClosedFolder, HookService};
 use aiden_json::{Object, Value};
 use aiden_remote_host::files::{WorkspaceEnvironmentService, WorkspaceOwner};
 use aiden_remote_host::git::{RemoteWorktreesPort, ValidateWorktree};
@@ -27,6 +31,9 @@ use aiden_worktrees::{
 use super::DaemonChats;
 use super::workspaces::{CliWorkspaceHost, run_to_end};
 
+/// How long a stopped background hook may take to end before its folder is deleted.
+const HOOK_SETTLEMENT: Duration = Duration::from_secs(5);
+
 const CHANGED_BEFORE_START: &str = "The workspace changed before the operation could start.";
 
 /// `managedWorktreeUsable`: whether the checkout behind `managed` is still the one Aiden made.
@@ -44,6 +51,16 @@ pub(super) fn worktree_is_usable(git: &GitService, managed: &ManagedWorktreeReco
     .map_err(WorktreeServiceError::from)
 }
 
+/// Ends the background hooks that still work in `worktree`, which is about to be deleted, and starts
+/// none there while the answer is held.
+pub(crate) fn close_worktree(hooks: &HookService, worktree: &Path) -> Result<ClosedFolder, String> {
+    run_to_end(async {
+        tokio::time::timeout(HOOK_SETTLEMENT, hooks.dispatcher().close_folder(worktree))
+            .await
+            .map_err(|_| SETTLEMENT_TIMEOUT_MESSAGE.to_owned())
+    })
+}
+
 /// `createCliRemoteWorktrees`.
 pub(super) struct ServeWorktrees {
     pub(super) workspaces: Arc<CliWorkspaceHost>,
@@ -55,7 +72,13 @@ pub(super) struct ServeWorktrees {
 
 impl ServeWorktrees {
     fn transaction<'a>(&'a self, owner: &'a WorkspaceOwner) -> Transaction<'a> {
-        Transaction { parts: self, owner, admitted: BTreeMap::new(), changing: BTreeMap::new() }
+        Transaction {
+            parts: self,
+            owner,
+            admitted: BTreeMap::new(),
+            changing: BTreeMap::new(),
+            closed: BTreeMap::new(),
+        }
     }
 
     fn refusal(&self, error: &WorktreeServiceError) -> HostError {
@@ -148,6 +171,8 @@ struct Transaction<'a> {
     admitted: BTreeMap<String, Admitted>,
     /// The workspaces this transaction holds closed to new work.
     changing: BTreeMap<String, WorkspaceMutation>,
+    /// Their folders, in which no background hook starts.
+    closed: BTreeMap<String, ClosedFolder>,
 }
 
 impl Transaction<'_> {
@@ -404,6 +429,7 @@ impl WorkspaceWorktreeDependencies for Transaction<'_> {
         Ok(())
     }
     fn finish_workspace_mutation(&mut self, workspace_id: &str) {
+        self.closed.remove(workspace_id);
         self.changing.remove(workspace_id);
     }
     fn workspace_is_changing(&mut self, workspace_id: &str) -> bool {
@@ -411,7 +437,14 @@ impl WorkspaceWorktreeDependencies for Transaction<'_> {
     }
     fn cancel_workspace_operations(&mut self, workspace_id: &str, _except: &CancelToken) -> ServiceResult<()> {
         let own = self.admitted.get(workspace_id).map(|admitted| admitted.admission.as_ref());
-        Ok(self.host().operations.cancel_and_settle(workspace_id, own, None)?)
+        self.host().operations.cancel_and_settle(workspace_id, own, None)?;
+        // Main leaves the person's background hooks running in the folder it deletes.
+        let workspace = self.host().get_workspace(workspace_id)?.map(Value::Object);
+        let managed = workspace.as_ref().and_then(ManagedWorktreeRecord::from_workspace);
+        if let (Some(managed), Some(hooks)) = (managed, self.parts.chats.hook_service()) {
+            self.closed.insert(workspace_id.to_owned(), close_worktree(&hooks, &managed.worktree_path)?);
+        }
+        Ok(())
     }
     /// The server owns no terminals.
     fn close_workspace_terminals(&mut self, _workspace_id: &str) -> ServiceResult<()> {

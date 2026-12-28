@@ -408,6 +408,10 @@ pub struct CreatedSubagentWorktree<'a> {
 /// `runWorktreeSetupHooks`: an error takes the worktree back.
 pub type WorktreeSetupHookFn = Arc<dyn Fn(CreatedSubagentWorktree<'_>) -> Result<(), String> + Send + Sync>;
 /// `verifyAdmission` override.
+/// Ends what the person's hooks still do in a worktree that is about to be deleted, and starts no
+/// more there while the answer is held. An error keeps the worktree.
+pub type CloseWorktreeFn = Arc<dyn Fn(&Path) -> Result<Box<dyn Send>, String> + Send + Sync>;
+
 pub type VerifyAdmissionFn = Arc<dyn Fn(&ManagedWorktree) -> Result<bool, String> + Send + Sync>;
 
 /// `SubagentWorktreeManagerDependencies`.
@@ -424,6 +428,7 @@ pub struct SubagentWorktreeManagerDeps {
     pub delete_managed_worktree: Option<DeleteManagedWorktreeFn>,
     pub provision_included_files: Option<ProvisionIncludedFilesFn>,
     pub run_worktree_setup_hooks: Option<WorktreeSetupHookFn>,
+    pub close_worktree: Option<CloseWorktreeFn>,
     pub verify_admission: Option<VerifyAdmissionFn>,
     /// `checkCreateCapacity` / `checkWorktreeAllocation` (tests on small volumes skip it).
     pub check_capacity: bool,
@@ -452,6 +457,7 @@ impl SubagentWorktreeManagerDeps {
             delete_managed_worktree: None,
             provision_included_files: None,
             run_worktree_setup_hooks: None,
+            close_worktree: None,
             verify_admission: None,
             check_capacity: true,
             worktree_enabled: true,
@@ -863,12 +869,18 @@ impl Inner {
         .map_err(|error| error.to_string())
     }
 
+    /// Main deletes a helper's worktree while the person's background hooks still work in it.
+    fn close(&self, worktree: &Path) -> Result<Option<Box<dyn Send>>, String> {
+        self.deps.close_worktree.as_ref().map(|close| close(worktree)).transpose()
+    }
+
     fn delete_managed(
         &self,
         managed: &SubagentManagedWorktree,
         force: bool,
         provisioned: &[String],
     ) -> Result<(), String> {
+        let _closed = self.close(&managed.worktree_path)?;
         if let Some(delete) = &self.deps.delete_managed_worktree {
             return delete(managed, force, provisioned);
         }
@@ -1017,7 +1029,10 @@ impl Inner {
             Ok(SubagentWorktreeAllocation { record, worktree_root: canonical, summary })
         })();
         if outcome.is_err() {
-            drop(git.rollback_worktree(source_folder, &created, &provisioned));
+            match self.close(&created.path) {
+                Ok(_closed) => drop(git.rollback_worktree(source_folder, &created, &provisioned)),
+                Err(error) => eprintln!("aiden: subagents: An unused helper worktree was kept: {error}"),
+            }
         }
         outcome
     }
@@ -1454,7 +1469,11 @@ impl WorkflowLaneWorktreeManager for WorkspaceWorktreeManager {
             }
         };
         let allocation = self.manager.allocate_for_run(run_id, chat_id, &workspace_id, workspace_root).await?;
-        Ok(AllocatedLaneWorktree { worktree_root: allocation.worktree_root, summary: allocation.summary })
+        Ok(AllocatedLaneWorktree {
+            worktree_root: allocation.worktree_root,
+            managed_worktree: allocation.record.managed_worktree.info(),
+            summary: allocation.summary,
+        })
     }
 
     async fn validate_allocated_worktree(&self, worktree_root: &PathBuf) -> Result<(), String> {

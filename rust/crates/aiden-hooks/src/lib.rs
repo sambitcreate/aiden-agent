@@ -38,9 +38,9 @@ pub use config::{
     parse_hooks_config, parse_hooks_config_text, tool_call_idempotency_key, validate_hook_handler,
 };
 pub use dispatcher::{
-    ActiveHook, AidenHookDispatcher, HOOK_ASYNC_CONCURRENCY, HOOK_ASYNC_QUEUE_LIMIT, HOOK_RUN_CONCURRENCY,
-    HOOK_RUN_LOG_SIZE, HookDispatcherOptions, HookDispatcherSource, HookHealth, HookRunFn, dedupe_hooks,
-    is_inside_hook_run, normalize_hook_payload, with_hook_run_scope,
+    ActiveHook, AidenHookDispatcher, ClosedFolder, HOOK_ASYNC_CONCURRENCY, HOOK_ASYNC_QUEUE_LIMIT,
+    HOOK_RUN_CONCURRENCY, HOOK_RUN_LOG_SIZE, HookDispatcherOptions, HookDispatcherSource, HookHealth, HookRunFn,
+    dedupe_hooks, is_inside_hook_run, normalize_hook_payload, with_hook_run_scope,
 };
 pub use handlers::{HookHandlerDeps, HookHandlers};
 pub use matcher::{

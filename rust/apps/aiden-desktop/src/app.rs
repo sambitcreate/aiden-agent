@@ -1152,6 +1152,7 @@ impl Services {
             &paths.user_data,
             &paths.home,
             &env.env_snapshot,
+            worktree_setup.mutations(),
         );
         design.set_design_mode_enabled(design_mode_enabled);
         design.set_design_live_enabled(design_live_enabled);

@@ -310,6 +310,28 @@ fn not_now_writes_nothing_and_only_the_person_asks_again() {
     assert!(!in_workspace(&app, "design-app").exists());
 }
 
+/// `gate: workspaceMutationGate` (`design-canvas/main.ts:453`): nothing is written into a workspace
+/// that is being changed or deleted.
+#[test]
+fn no_design_app_is_written_while_its_workspace_is_changing() {
+    let mut app = linked(&[]);
+    open_design_chat(&mut app, DESIGN_CHAT);
+    wait_chip(&mut app, "Connect", 20_000);
+    choose(&mut app, ADD);
+    let card = wait_scaffold_card(&mut app, STARTER_QUESTION);
+    let change = app.state().workspace_changes.mutations.begin(aiden_e2e::E2E_WORKSPACE_ID).expect("the change");
+    press_button(&mut app, &card, "Add design app");
+    wait_long(&mut app, "the card to go", 30_000, |a| !any_scaffold_card(a));
+    run_for(&mut app, 1_000);
+    assert!(!in_workspace(&app, "design-app").exists());
+
+    drop(change);
+    choose(&mut app, ADD);
+    let card = wait_scaffold_card(&mut app, STARTER_QUESTION);
+    press_button(&mut app, &card, "Add design app");
+    wait_long(&mut app, "the design app", 30_000, |a| in_workspace(a, "design-app/package.json").exists());
+}
+
 /// ts: E: a root script that hands off to a workspace runner gets no card; the tool and the chip say why
 #[test]
 fn a_root_script_that_hands_off_to_a_workspace_runner_gets_no_card() {

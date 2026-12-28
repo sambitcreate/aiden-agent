@@ -632,7 +632,7 @@ impl DesktopSupervisorHooks {
             // TS `preGrantedRunGrant: entry.runGrants.writeRunGrant` (background launches).
             let pre_granted =
                 self.write_grants.lock().unwrap_or_else(PoisonError::into_inner).get(&input.identity.run_id).cloned();
-            if let Ok(broker) = tools.create_workspace_write_broker_with_grant(
+            match tools.create_workspace_write_broker_with_grant(
                 &grant,
                 child_id.clone(),
                 label.clone(),
@@ -643,7 +643,8 @@ impl DesktopSupervisorHooks {
                 Some(signal.clone()),
                 pre_granted,
             ) {
-                write_broker = Some(broker);
+                Ok(broker) => write_broker = Some(broker),
+                Err(error) => eprintln!("aiden: subagents: A helper works without file changes: {error}"),
             }
         }
 
@@ -679,17 +680,20 @@ impl DesktopSupervisorHooks {
                     None => None,
                 }
             };
-            if let Ok(broker) = tools.create_shell_broker_with_grant(
-                &grant,
-                child_id.clone(),
-                label.clone(),
-                role,
-                ws.clone(),
-                lower(ws.permission, self.parent_permission),
-                approval,
-                Some(signal.clone()),
-                shared_grant,
-            ) {
+            if let Ok(broker) = tools
+                .create_shell_broker_with_grant(
+                    &grant,
+                    child_id.clone(),
+                    label.clone(),
+                    role,
+                    ws.clone(),
+                    lower(ws.permission, self.parent_permission),
+                    approval,
+                    Some(signal.clone()),
+                    shared_grant,
+                )
+                .inspect_err(|error| eprintln!("aiden: subagents: A helper works without a shell: {error}"))
+            {
                 let broker = Arc::new(broker);
                 let sig = signal.clone();
                 let b = Arc::clone(&broker);

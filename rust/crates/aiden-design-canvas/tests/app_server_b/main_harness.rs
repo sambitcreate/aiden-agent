@@ -12,7 +12,7 @@ use aiden_design_canvas::app_server_b::launch_support::{
     DesignAppConsentOwner, DesignAppRecords, DesignAppsSnapshot, DesignWorkspace, FileDesignAppRecords, JobSockets,
     LaunchDirIds, LaunchDirs, LaunchScriptEntry, LaunchSurface, LaunchSurfaceOutcome, LaunchSurfaceProblem,
     LaunchSurfaceRead, OwnedRebindInput, OwnedRecheckInput, PidSocket, ProcessRow, RebindResult,
-    ScanRunningServersResult, SocketAddress, TimerDriver, UnsubscribeFn, WorkspaceMutationGate, WorkspacePermission,
+    ScanRunningServersResult, SocketAddress, TimerDriver, UnsubscribeFn, WorkspacePermission,
 };
 use aiden_design_canvas::app_server_b::mock_app::{
     CanvasConfigSaveStatus, MockDesignMd, MockDesignMdStarterReason, MockWriteResult,
@@ -37,6 +37,8 @@ use aiden_design_core::design_app::{DesignAppPhase, DesignAppStatus, FrameworkId
 use indexmap::IndexMap;
 use serde_json::Value;
 use tempfile::TempDir;
+
+use super::mutation_gate::WorkspaceMutationGate;
 
 pub const NODE_PATH: &str = "/opt/tools/bin/node";
 pub const MANAGER_PATH: &str = "/opt/tools/bin/npm";
@@ -1096,7 +1098,7 @@ impl Harness {
                 let ws = st_ws.lock().unwrap().workspaces.get(&id).cloned();
                 Box::pin(async move { ws })
             }),
-            gate: gate.clone(),
+            gate: Arc::new(gate.clone()),
             recovery_ready: Arc::new(move || {
                 let rx_opt = rec_rx.clone();
                 let cached = Arc::clone(&rec_cached);

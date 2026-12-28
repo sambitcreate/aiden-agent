@@ -45,7 +45,7 @@ use aiden_worktrees::{
 };
 use rune::{El, Tx};
 
-use crate::app::App;
+use crate::app::{App, UiSender};
 use crate::app_proposals::Window;
 use crate::workspace_host::{DesktopWorkspaceHost, DesktopWorkspaces};
 
@@ -270,31 +270,13 @@ pub(crate) fn record_root_source(stores: &PortableConfigStores, source_workspace
 }
 
 /// `workspaceWorktreeApplicationService.remove(..., { force: false })` for a worktree its chat never
-/// moved into: it and its workspace go, and a worktree that gained changes stays where it is.
-pub(crate) fn discard_unused_worktree(
-    stores: &PortableConfigStores,
-    git: &GitService,
-    workspace_id: &str,
-) -> Result<(), String> {
-    let workspace = stores.get_workspace(workspace_id).map_err(|error| error.to_string())?;
-    let Some(managed) = workspace.as_ref().and_then(|workspace| workspace.get("managedWorktree")) else {
-        return Ok(());
-    };
-    let field = |key: &str| managed.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-    let (repository, worktree) = (field("repositoryPath"), field("worktreePath"));
-    let removed = git
-        .run(Path::new(&repository), &["worktree", "remove", "--", &worktree], &Default::default())
-        .map_err(|error| error.message)?;
-    if removed.exit_code != 0 {
-        return Err("The unused worktree has changes, so Aiden left it in place.".to_owned());
-    }
-    stores.remove_workspace(workspace_id).map_err(|error| error.to_string())?;
-    // `removeWorkspace`: the workspace's saved artifacts and rules go with its record.
-    if let Some(user_data) = stores.local.path().ok().and_then(|path| path.parent().map(Path::to_path_buf)) {
-        crate::artifacts_ui::remove_workspace_artifacts(&user_data, workspace_id);
-    }
-    forget_saved_worktree_rules(stores, workspace_id);
-    Ok(())
+/// moved into (`child-chats-main.ts:97-101`, `aiden-remote-service-main.ts:758-763`): the same
+/// deletion as the person's, so whatever still works there is stopped first. Never call it from the
+/// window's own thread.
+pub(crate) fn discard_unused_worktree(ui: &UiSender, workspace_id: &str) -> Result<(), String> {
+    let window = Window::new(ui.clone());
+    let worktrees = window.call(|s| Ok(ManagedWorktrees::of(s)))?;
+    worktrees.remove(window, workspace_id, false).map(drop).map_err(|error| error.message)
 }
 
 /// `removeWorkspace`: the deleted worktree's record goes, then its artifacts, its rules, its design
@@ -495,6 +477,7 @@ impl ManagedWorktrees {
             window,
             operation: None,
             mutations: BTreeMap::new(),
+            closed: BTreeMap::new(),
             follow_through: BTreeMap::new(),
             setup: None,
         })
@@ -557,6 +540,8 @@ struct DesktopWorktrees<W> {
     operation: Option<WorkspaceOperationAdmission>,
     /// The workspaces this transaction holds closed to new work.
     mutations: BTreeMap<String, aiden_skills::workspace_gate::WorkspaceMutation>,
+    /// Their folders, in which no background hook starts.
+    closed: BTreeMap<String, aiden_hooks::ClosedFolder>,
     /// What each workspace whose checks and background jobs were stopped still has to finish.
     follow_through: BTreeMap<String, FinishFollowThrough>,
     /// The hooks of the worktree this transaction made.
@@ -905,6 +890,7 @@ impl<W: WorktreeWindow> WorkspaceWorktreeDependencies for DesktopWorktrees<W> {
         Ok(())
     }
     fn finish_workspace_mutation(&mut self, workspace_id: &str) {
+        self.closed.remove(workspace_id);
         self.mutations.remove(workspace_id);
     }
     fn workspace_is_changing(&mut self, workspace_id: &str) -> bool {
@@ -917,10 +903,16 @@ impl<W: WorktreeWindow> WorkspaceWorktreeDependencies for DesktopWorktrees<W> {
             .cancel_and_settle(workspace_id, self.operation.as_ref(), None)
             .map_err(WorktreeServiceError::from)?;
         // Main leaves these running in the folder it deletes: background hooks and design mode's
-        // apps (the project's own dev servers).
-        let Some(folder) = folder_of(&self.parts.stores, workspace_id) else { return Ok(()) };
-        self.parts.setup.stop_in(Path::new(&folder)).map_err(WorktreeServiceError::from)?;
-        changes.host.forget_design_apps(workspace_id, &folder).map_err(WorktreeServiceError::from)
+        // apps (the project's own dev servers). The replies end only after this; what they would
+        // still start is refused, a hook by the closed folder and an app by the mutation.
+        let Some(workspace) = self.parts.stores.get_workspace(workspace_id).ok().flatten() else { return Ok(()) };
+        let folder = workspace.get("folderPath").and_then(Value::as_str).unwrap_or_default();
+        let worktree = ManagedWorktreeRecord::from_workspace(&workspace);
+        let worktree = worktree.map_or_else(|| PathBuf::from(folder), |managed| managed.worktree_path);
+        if let Some(closed) = self.parts.setup.close(&worktree)? {
+            self.closed.insert(workspace_id.to_owned(), closed);
+        }
+        changes.host.forget_design_apps(workspace_id, folder).map_err(WorktreeServiceError::from)
     }
     fn close_workspace_git_watcher(&mut self, workspace_id: &str) {
         self.window.close_git_watch(workspace_id);

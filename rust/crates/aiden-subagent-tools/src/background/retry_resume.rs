@@ -391,13 +391,7 @@ impl BackgroundRetryResumeAdapter {
 
     async fn launch_allocated(&self, a: LaunchAllocated<'_>) -> Result<BackgroundRerunOutcome, String> {
         let deps = &self.deps;
-        let effective_workspace = match a.allocated {
-            Some(alloc) => LiveSubagentWorkspace {
-                folder_path: Some(alloc.worktree_root.to_string_lossy().into_owned()),
-                ..a.workspace.clone()
-            },
-            None => a.workspace.clone(),
-        };
+        let effective_workspace = a.workspace.effective(a.allocated);
         let effective_root = effective_workspace.folder_path.clone().unwrap_or_default();
 
         let issued_at = (deps.now)();

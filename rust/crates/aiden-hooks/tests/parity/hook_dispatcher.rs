@@ -464,9 +464,22 @@ async fn background_hooks_of_one_folder_stop_before_it_is_deleted() {
     }
     assert_eq!(dispatcher.background_hook_count(), 3, "two run, the third waits");
 
-    dispatcher.stop_background_hooks_in(std::path::Path::new("/work/tree")).await;
+    let closed = dispatcher.close_folder(std::path::Path::new("/work/tree")).await;
     assert_eq!(dispatcher.background_hook_count(), 1, "the other folder's hook goes on");
     assert_eq!(started.load(Ordering::SeqCst), 2, "the waiting one never starts");
-    dispatcher.stop_background_hooks();
+
+    // A reply that ends while the folder is being deleted starts none there.
+    let stop_in = async |cwd: &str| {
+        let context = HookDispatchContext { cwd: cwd.to_owned(), ..ctx() };
+        dispatcher.dispatch(HookEvent::Stop, stop_payload(), context).await.expect("ok");
+        dispatcher.background_hook_count()
+    };
+    assert_eq!(stop_in("/work/tree/sub").await, 1);
+    // The folder stayed after all: hooks work there again.
+    drop(closed);
+    assert_eq!(stop_in("/work/tree").await, 2);
+
+    dispatcher.shut_down_background_hooks();
     dispatcher.when_background_idle().await;
+    assert_eq!(stop_in("/work/other").await, 0, "none starts once the app ends");
 }

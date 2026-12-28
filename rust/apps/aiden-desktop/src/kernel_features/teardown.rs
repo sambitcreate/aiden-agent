@@ -56,6 +56,9 @@ const SCHEDULED_RUNS_GRACE: Duration = Duration::from_millis(2_500);
 /// How long connectors may take to close (`SHUTDOWN_BUDGET_MS.mcpServers`), within the step's budget.
 const CONNECTORS_WAIT: Duration = Duration::from_secs(2);
 
+/// How long the person's hooks may take to end once they are stopped.
+const HOOKS_WAIT: Duration = Duration::from_secs(3);
+
 const fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)
 }
@@ -100,6 +103,18 @@ fn steps() -> Vec<TeardownStep<App>> {
             let handle = s.services.background.as_ref()?.runtime.handle().clone();
             let core = Arc::clone(&s.services.subagents_core);
             work(move || core.save_stopped_helpers(&handle))
+        }),
+        // `stopBackgroundHooks()` (`hook-service-main.ts:64-71`), after the replies and helpers whose end
+        // starts them.
+        Step::on_worker("hooks", order::SUBAGENTS, HOOKS_WAIT + ms(500), |s| {
+            // Without the background half none ran.
+            let handle = s.services.background.as_ref()?.runtime.handle().clone();
+            let setup = s.services.worktree_setup.clone();
+            work(move || {
+                if handle.block_on(async { tokio::time::timeout(HOOKS_WAIT, setup.shut_down()).await }).is_err() {
+                    eprintln!("aiden: a hook did not end before Aiden quit");
+                }
+            })
         }),
         Step::on_worker("spending and usage", order::ACCOUNTING_AND_ANALYTICS, ms(1_000), |s| {
             let (spending, usage) = (Arc::clone(&s.services.limits.spending), Arc::clone(&s.services.limits.usage));
@@ -511,6 +526,8 @@ mod tests {
             // A reply waits for its helpers.
             ("background subagents", "replies"),
             ("finished replies", "subagents"),
+            // Their end runs the person's hooks once more.
+            ("subagents", "hooks"),
             ("subagents", "spending and usage"),
             ("spending and usage", "usage data"),
             ("usage data", "Remote Access"),

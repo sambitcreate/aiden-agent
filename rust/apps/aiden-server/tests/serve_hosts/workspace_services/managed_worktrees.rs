@@ -8,7 +8,9 @@ use aiden_remote_proto::Capability;
 
 use super::changes::asked;
 use super::{Phone, Project, Serving, confirmed, git, refused, route, text};
-use crate::support::{HOST_ANALYTICS_LOCK, WORKSPACE_ID, fake_provider};
+use crate::support::{
+    HOST_ANALYTICS_LOCK, WORKSPACE_ID, alive, fake_provider, pid_written_to, save_background_setup_hook,
+};
 
 /// The folder of workspace `id`, from the server's own records: a phone never learns it.
 fn folder_of(project: &Project, id: &str) -> Option<PathBuf> {
@@ -106,6 +108,34 @@ async fn a_phone_makes_uses_and_removes_a_managed_worktree() {
     assert_eq!(folder_of(&project, &id), None);
     assert_eq!(remove(&serving, &phone, &id, "drop-worktree-000001", &revision).await, (202, removed));
     assert!(serving.listed(&phone, &id).await.is_none());
+    serving.host.stop().await;
+}
+
+/// Main leaves the person's background hooks running in the folder it deletes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_worktrees_background_hook_ends_before_its_folder_goes() {
+    let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
+    let project = Project::new();
+    let pid_file = project.serve.root.path().join("hook.pid");
+    let hooks = project.serve.agent_dir.join("hooks");
+    let hooks =
+        aiden_hooks::HookService::new(aiden_hooks::HookServiceDeps::new(hooks, project.serve.agent_dir.clone()));
+    hooks.load().await.unwrap();
+    save_background_setup_hook(&hooks, &pid_file).await;
+    let serving = project.start().await;
+    let phone = serving.pair("Phone", None).await;
+    let (status, made) = create(&serving, &phone, "make-worktree-000001", "try-it").await;
+    assert_eq!(status, 202, "{}", aiden_json::to_string(&made));
+    let id = text(&made, &["result", "workspaceId"]).to_owned();
+    let folder = folder_of(&project, &id).unwrap();
+    let pid = pid_written_to(&pid_file).await;
+    assert!(alive(pid));
+
+    let revision = text(&serving.listed(&phone, &id).await.unwrap(), &["revision"]).to_owned();
+    let (status, removed) = remove(&serving, &phone, &id, "drop-worktree-000001", &revision).await;
+    assert_eq!(status, 202, "{}", aiden_json::to_string(&removed));
+    assert!(!alive(pid), "the hook ended first");
+    assert!(!folder.exists());
     serving.host.stop().await;
 }
 

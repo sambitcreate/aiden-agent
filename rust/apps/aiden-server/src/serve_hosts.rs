@@ -1409,6 +1409,9 @@ pub struct CliBackgroundSubagentsOptions {
     pub notice_poster: Option<Arc<dyn NoticePoster>>,
     pub home_dir: Option<PathBuf>,
     pub workspaces: Vec<DiscoverWorkspace>,
+    /// The server's hook service, which sets up helper worktrees and stops with the server. One of
+    /// its own when `None`.
+    pub hooks: Option<Arc<HookService>>,
     /// Optional callback receiving worktree setup hook notices (defaults to stderr).
     pub on_worktree_hook_notice: Option<CliLogSink>,
     /// Optional custom `StreamFn` used by the default background child runner and acceptance
@@ -1883,7 +1886,10 @@ impl CliBackgroundSubagents {
             resolver: Arc::new(GitExecutableResolver::system(Arc::clone(&clock))),
         })));
         let hooks_dir = agent_dir.join("hooks");
-        let hook_service = HookService::new(HookServiceDeps::new(hooks_dir, home_dir.clone()));
+        let hook_service = options
+            .hooks
+            .clone()
+            .unwrap_or_else(|| Arc::new(HookService::new(HookServiceDeps::new(hooks_dir, home_dir.clone()))));
         let mut wt_deps = SubagentWorktreeManagerDeps::new(
             Arc::clone(&git),
             agent_dir.join("subagent-worktrees"),
@@ -1894,6 +1900,10 @@ impl CliBackgroundSubagents {
         wt_deps.check_capacity = true;
         let hook_git = Arc::clone(&git);
         let hook_notice_sink = options.on_worktree_hook_notice.clone();
+        let worktree_hooks = Arc::clone(&hook_service);
+        wt_deps.close_worktree = Some(Arc::new(move |worktree| {
+            Ok(Box::new(crate::serve_startup::close_worktree(&worktree_hooks, worktree)?))
+        }));
         wt_deps.run_worktree_setup_hooks = Some(Arc::new(move |created| {
             let service = hook_service.clone();
             let text = |path: &Path| path.to_string_lossy().into_owned();
@@ -1912,7 +1922,7 @@ impl CliBackgroundSubagents {
                     let svc = service.clone();
                     let dispatcher: Arc<dyn Fn() -> Arc<dyn aiden_hooks::HookDispatcher> + Send + Sync> =
                         Arc::new(move || {
-                            Arc::new(aiden_chat_orchestration::service::ServiceDispatcher(svc.clone()))
+                            Arc::new(aiden_chat_orchestration::service::ServiceDispatcher(svc.as_ref().clone()))
                                 as Arc<dyn aiden_hooks::HookDispatcher>
                         });
                     run_worktree_setup_hooks_with_result(&input, dispatcher, None).await
