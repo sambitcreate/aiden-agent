@@ -1,6 +1,6 @@
 //! Where the durable Bots of `aiden serve` live: each conversation in its `session.sqlite` and each
 //! memory in `MEMORY.md` and `USER.md`, the same files the desktop app and the npm CLI use
-//! (`createBotSessionService` and `createBotMemoryStore` in `packages/cli/src/bot-durable.ts:178-860`).
+//! (`createBotSessionService` and `createBotMemoryStore` in `packages/cli/src/bot-durable.ts:178-783`).
 //!
 //! Earlier versions of this server kept a JSON file and one `memory.md` for each Bot. Both are brought
 //! over once, when the Bot is first opened, and stay where they are.

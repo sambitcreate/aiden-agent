@@ -1,5 +1,5 @@
 //! The Bots' conversations for paired phones: what they show, and what a phone may ask of them
-//! (`botSessions` in packages/cli/src/remote-bots.ts:297-320).
+//! (`botSessions` in packages/cli/src/remote-bots.ts:252-271).
 
 use aiden_bot_runtime::bot_session_service::{BotInputAttachment, BotSendInput};
 use aiden_bots::routine_notifications::{BotNotificationFeed, BotNotificationFeedDeps};

@@ -1,5 +1,5 @@
 //! What a paired phone may do with the Bots of `aiden serve`, asked over HTTPS as the phone does
-//! (`createCliRemoteBots`, packages/cli/src/remote-bots.ts:135-330).
+//! (`createCliRemoteBots`, packages/cli/src/remote-bots.ts:139-279).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -201,7 +201,7 @@ async fn a_request_a_phone_repeats_after_a_restart_is_carried_out_once() {
     host.close().await;
 }
 
-/// `inbox` and `resolveProviderModel` (remote-bots.ts:190-296).
+/// `inbox` and `resolveProviderModel` (remote-bots.ts:190-245).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_opens_a_bot_chat_with_an_offered_model_and_finds_it_in_its_list() {
     let tmp = temp_dir();
@@ -229,7 +229,7 @@ async fn a_phone_opens_a_bot_chat_with_an_offered_model_and_finds_it_in_its_list
     host.close().await;
 }
 
-/// `botFiles` (remote-bots.ts:297-302): a phone reads and writes only what the Bot itself may.
+/// `botFiles` (remote-bots.ts:246-251): a phone reads and writes only what the Bot itself may.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_reads_and_writes_the_files_of_a_bot_only_while_the_bot_may() {
     let tmp = temp_dir();

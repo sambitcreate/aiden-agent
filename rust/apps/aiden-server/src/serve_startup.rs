@@ -4219,7 +4219,7 @@ impl CliRemote {
             streams: streams.clone(),
             models: Arc::clone(&models_port),
         });
-        // Both belong to durable Bots (remote-bots.ts:297-330).
+        // Both belong to durable Bots (remote-bots.ts:252-274).
         let durable = bots.is_durable_enabled();
         let bot_sessions = durable.then(|| bots.remote_bot_sessions(Arc::clone(&remote_bots), &operations));
         let bot_signals = durable.then(|| CliBotSignals::new(&bots));

@@ -1,4 +1,4 @@
-//! A Bot's conversation on a paired phone (`createCliRemoteBots`, packages/cli/src/remote-bots.ts:135-330,
+//! A Bot's conversation on a paired phone (`createCliRemoteBots`, packages/cli/src/remote-bots.ts:139-279,
 //! over `AidenRemoteBotSessionService`). Every answer is read as strictly as the iPhone and Android apps do.
 
 use std::sync::Arc;
@@ -158,7 +158,7 @@ async fn a_phone_reads_a_conversation_and_goes_on_with_its_stream() {
 }
 
 /// `approval` in the session and `respondApproval` (aiden-remote-bot-session.ts:4380-4470); `needsYou`
-/// follows the live projection (remote-bots.ts:60-150). The Bot goes on with the phone's answer.
+/// follows the live projection (remote-bots.ts:58-137). The Bot goes on with the phone's answer.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_is_asked_and_answers() {
     let tmp = temp_dir();
@@ -266,7 +266,7 @@ async fn a_phones_requests_are_answered_at_once_and_carried_out_once() {
     host.close().await;
 }
 
-/// `presets`, `memory`, `routines`, `proposals` and `routineNotifications` (remote-bots.ts:225-300): what the
+/// `presets`, `memory`, `routines`, `proposals` and `routineNotifications` (remote-bots.ts:252-271): what the
 /// computer offers a phone, and what a phone can change
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_has_the_bots_templates_memory_and_routines() {

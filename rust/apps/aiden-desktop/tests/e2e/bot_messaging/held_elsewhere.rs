@@ -2,7 +2,7 @@
 //! (`initializeBotSessionRuntime` in main/services/bot-runtime/bot-session-lifecycle-core.ts:88-124).
 
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use aiden_bot_runtime::profile_lock::{ProfileLockResult, acquire_bot_profile_lock};
@@ -19,8 +19,12 @@ use super::DEADLINE_MS;
 const DELIVERY: &str = "00000000-0000-4000-8000-000000000201";
 const ASKED: &str = "When do we meet on Friday?";
 
+fn ledger_file(user_data: &Path) -> PathBuf {
+    user_data.join("bots").join("bot-messages.json")
+}
+
 fn ledger(user_data: &Path) -> std::sync::Arc<dyn BotMessageLedger> {
-    let file = user_data.join("bots").join("bot-messages.json");
+    let file = ledger_file(user_data);
     create_bot_message_ledger(BotMessageLedgerOptions::new(move || file.clone(), || i64::from(u32::MAX)))
 }
 
@@ -71,10 +75,11 @@ fn the_messages_wait_while_another_aiden_has_the_bots() {
     let app = launch(Options::default().empty());
     create_bot(&app, "bot-asks");
     create_bot(&app, "bot-answers");
-    let other = RefCell::new(None);
+    let (other, saved) = (RefCell::new(None), RefCell::default());
     let mut app = app.relaunch_with(|profile| {
         let reserved = ledger(&profile.paths.user_data).reserve(waiting()).unwrap();
         assert!(matches!(reserved, BotMessageReserve::Row { .. }));
+        *saved.borrow_mut() = std::fs::read(ledger_file(&profile.paths.user_data)).unwrap();
         match acquire_bot_profile_lock(&profile.paths.user_data.join("bots")).unwrap() {
             ProfileLockResult::Ok(lock) => *other.borrow_mut() = Some(lock),
             ProfileLockResult::Refused { .. } => panic!("the app that quit still has the Bots"),
@@ -82,13 +87,11 @@ fn the_messages_wait_while_another_aiden_has_the_bots() {
     });
     let user_data = app.state().paths.user_data.clone();
     let row = || ledger(&user_data).get(DELIVERY).unwrap().unwrap();
-    let file = user_data.join("bots").join("bot-messages.json");
-    let saved = std::fs::read(&file).unwrap();
     for _ in 0..20 {
         app.pump();
         pause(Duration::from_millis(50));
     }
-    assert_eq!(std::fs::read(&file).unwrap(), saved, "{:#?}", row());
+    assert_eq!(std::fs::read(ledger_file(&user_data)).unwrap(), *saved.borrow(), "{:#?}", row());
 
     other.take().expect("the lock").release().unwrap();
     app.wait_until("the message is answered", |_| row().outcome == Some(BotMessageOutcome::Replied));

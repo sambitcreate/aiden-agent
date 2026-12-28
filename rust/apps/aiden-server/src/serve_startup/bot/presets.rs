@@ -1,4 +1,4 @@
-//! The Bots a phone can make from a template (`presets` in packages/cli/src/bot-durable.ts:726-775).
+//! The Bots a phone can make from a template (`presets` in packages/cli/src/bot-durable.ts:736-767).
 
 use aiden_bot_runtime::bot_starter::creation_keys::{BotCreationKeyStore, find_bot_by_creation_key};
 use aiden_bot_runtime::bot_starter::{BotStartOptions, BotStarterBot, BotStarterDeps, create_bot_starter};
@@ -34,7 +34,7 @@ fn starter(bots: &Arc<CliBots>) -> BotStarter {
             };
             Box::pin(create(app.clone(), input))
         }),
-        // Main's server adds none (bot-durable.ts:735-748).
+        // Main's server adds none (bot-durable.ts:737-749).
         add_paused_routine: None,
         session: bots.bot_service.clone(),
         on_intro_error: Some(Arc::new(|bot_id, error| {

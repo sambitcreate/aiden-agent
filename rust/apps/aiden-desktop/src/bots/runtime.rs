@@ -860,12 +860,14 @@ impl DesktopBotRuntime {
         let linked_sessions: Arc<LateSlot<BotSessionService>> = Arc::default();
         let profile_for_ow = profile_dir.to_path_buf();
         let bot_store_for_ow = Arc::clone(&bot_store);
+        let clock_for_ow = Arc::clone(&clock);
         let open_work_store = Arc::new(BotOpenWorkStore::new(BotOpenWorkStoreOptions {
             profile_dir: Box::new(move || profile_for_ow.clone()),
             bot_exists: Box::new(move |bot_id| {
                 bot_store_for_ow.get(bot_id).map(|b| b.is_some()).map_err(|e| e.to_string())
             }),
-            now: None,
+            // The clock of the Bots that message each other: a place kept for a request ends on its time.
+            now: Some(Box::new(move || clock_for_ow.now_ms())),
             id: None,
             before_publish: None,
         }));

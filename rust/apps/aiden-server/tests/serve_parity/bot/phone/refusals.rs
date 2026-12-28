@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::serve_parity::bot::phones::Phone;
 use crate::serve_parity::bot::routine_turns::{Host, Reply};
+use crate::serve_parity::bot::setup::{Ticked, tick};
 use crate::serve_parity::support::temp_dir;
 
 const KEY: &str = "phone-refused-001";
@@ -17,7 +18,7 @@ async fn send(phone: &Phone, host: &Host) -> (u16, Value) {
 }
 
 /// A model that is not there now is a conflict with the reason. The phone's request is not used up: sent
-/// again with the same key once the model is back, it is answered (bot-session-service.ts:1406-1414).
+/// again with the same key once the Bot has a model, it is answered (bot-session-service.ts:1406-1414).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_refused_for_its_model_may_be_sent_again() {
     let tmp = temp_dir();
@@ -34,7 +35,10 @@ async fn a_message_refused_for_its_model_may_be_sent_again() {
     }
     assert_eq!(host.asked(), 0);
 
+    // A provider that went away and came back is another one, so the person chooses the model again
+    // (`present`, bot-capability-store-core.ts:1598-1645).
     fs::write(&models, kept).unwrap();
+    tick(&host.bots, &host.bot_id, &Ticked::default()).await;
     host.script([Reply::Say("Hi.")]);
     let (status, receipt) = send(&phone, &host).await;
     assert_eq!((status, &receipt["deduped"]), (200, &json!(false)), "{receipt}");

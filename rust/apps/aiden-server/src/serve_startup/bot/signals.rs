@@ -1,6 +1,6 @@
 //! What the Bot lists of phones and paired computers show live: who waits for the person, whose last
 //! turn failed, and the newest reply with its line (`createCliBotSignals`,
-//! packages/cli/src/remote-bots.ts:60-150).
+//! packages/cli/src/remote-bots.ts:58-137).
 
 use aiden_bot_runtime::live_projection::{
     BotLiveSessionState, LiveConversationPort, SessionBotLiveProjection, SessionLiveProjectionDeps,
