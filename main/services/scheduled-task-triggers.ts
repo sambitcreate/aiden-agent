@@ -13,6 +13,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { BOT_WATCH_LIMITS } from "../../renderer/shared/bot-routine-trigger.js";
+import { mapWithConcurrency } from "../shared/concurrency.js";
 import {
   SCHEDULED_TASK_CODEMODE_LIMITS,
   SCHEDULED_TASK_TRIGGER_LIMITS,
@@ -45,6 +46,8 @@ import {
   type TaskTriggerRoutine,
 } from "./scheduled-task-triggers-store.js";
 import type { ScheduledRun, ScheduledTask } from "./types.js";
+
+const MCP_SUBSCRIPTION_RECONCILE_CONCURRENCY = 4;
 
 type EventTrigger = Extract<ScheduledRunTrigger, { kind: "event" }>;
 
@@ -1405,82 +1408,117 @@ export function createScheduledTaskTriggers(deps: ScheduledTaskTriggersDependenc
 
   async function reconcileMcpEventSubscriptionsOnce(epoch: number): Promise<void> {
     if (!mcpLive(epoch) || !deps.isActive() || !deps.subscribeMcpEvent) {
-      for (const taskId of [...mcpSubscriptions.keys()]) {
-        await unsubscribeMcpTask(taskId);
-      }
+      await mapWithConcurrency(
+        [...mcpSubscriptions.keys()],
+        MCP_SUBSCRIPTION_RECONCILE_CONCURRENCY,
+        (taskId) => unsubscribeMcpTask(taskId),
+      );
       return;
     }
     const active = await deps.store.listActiveMcpEvents();
     if (!mcpLive(epoch)) return;
     const wanted = new Map<string, TaskTriggerRoutine>();
+    const expired: TaskTriggerRoutine[] = [];
     const now = deps.now();
     for (const routine of active) {
       if (routine.task.expiresAt !== undefined && now >= routine.task.expiresAt) {
-        await unsubscribeMcpTask(routine.id);
-        await deps
-          .completeTask?.(routine.id, "expired")
-          .catch((error: unknown) => deps.onError?.(error));
-        deps.changed?.(routine.id);
+        expired.push(routine);
         continue;
       }
       wanted.set(routine.id, routine);
     }
-    if (!mcpLive(epoch)) return;
-
-    for (const [taskId, existing] of [...mcpSubscriptions.entries()]) {
-      const target = wanted.get(taskId);
-      if (!target || mcpSubKey(target) !== existing.key) {
-        await unsubscribeMcpTask(taskId);
-      }
+    if (expired.length > 0) {
+      await mapWithConcurrency(
+        expired,
+        MCP_SUBSCRIPTION_RECONCILE_CONCURRENCY,
+        async (routine) => {
+          await unsubscribeMcpTask(routine.id);
+          await deps
+            .completeTask?.(routine.id, "expired")
+            .catch((error: unknown) => deps.onError?.(error));
+          deps.changed?.(routine.id);
+        },
+        { shouldStop: () => !mcpLive(epoch) },
+      );
     }
     if (!mcpLive(epoch)) return;
 
+    const staleTaskIds: string[] = [];
+    for (const [taskId, existing] of mcpSubscriptions.entries()) {
+      const target = wanted.get(taskId);
+      if (!target || mcpSubKey(target) !== existing.key) {
+        staleTaskIds.push(taskId);
+      }
+    }
+    if (staleTaskIds.length > 0) {
+      await mapWithConcurrency(
+        staleTaskIds,
+        MCP_SUBSCRIPTION_RECONCILE_CONCURRENCY,
+        (taskId) => unsubscribeMcpTask(taskId),
+        { shouldStop: () => !mcpLive(epoch) },
+      );
+    }
+    if (!mcpLive(epoch)) return;
+
+    const toSubscribe: Array<{ taskId: string; routine: TaskTriggerRoutine; key: string }> = [];
     for (const [taskId, routine] of wanted) {
       const key = mcpSubKey(routine);
       if (mcpSubscriptions.get(taskId)?.key === key) continue;
       if (routine.task.trigger.kind !== "mcp_event") continue;
-      const abort = new AbortController();
-      const entry: ActiveMcpSubscription = {
-        key,
-        abort,
-        pending: [],
-        draining: false,
-      };
-      mcpSubscriptions.set(taskId, entry);
-      try {
-        const subscription = await deps.subscribeMcpEvent({
-          task: routine.task,
-          trigger: routine.task.trigger,
-          cursor: routine.eventCursor ?? null,
-          signal: abort.signal,
-          onEvent: (envelope) => enqueueMcpEvent(taskId, key, envelope),
-          onClosed: () => {
-            if (mcpSubscriptions.get(taskId) === entry) {
-              entry.expiryTimer?.cancel();
-              mcpSubscriptions.delete(taskId);
-            }
-          },
-        });
-        if (!mcpLive(epoch) || abort.signal.aborted || mcpSubscriptions.get(taskId) !== entry) {
-          await subscription?.unsubscribe().catch(() => undefined);
-          if (mcpSubscriptions.get(taskId) === entry) mcpSubscriptions.delete(taskId);
-          continue;
-        }
-        if (!subscription) {
-          mcpSubscriptions.delete(taskId);
-          continue;
-        }
-        entry.subscription = subscription;
-        if (routine.task.expiresAt !== undefined) {
-          armMcpExpiryTimer(taskId, entry, routine.task.expiresAt);
-        }
-      } catch (error) {
-        if (mcpSubscriptions.get(taskId) === entry) mcpSubscriptions.delete(taskId);
-        if (mcpLive(epoch) && !abort.signal.aborted) {
-          deps.onError?.(error);
-        }
-      }
+      toSubscribe.push({ taskId, routine, key });
     }
+    const subscribeMcpEvent = deps.subscribeMcpEvent;
+    await mapWithConcurrency(
+      toSubscribe,
+      MCP_SUBSCRIPTION_RECONCILE_CONCURRENCY,
+      async ({ taskId, routine, key }) => {
+        if (!mcpLive(epoch)) return;
+        if (mcpSubscriptions.get(taskId)?.key === key) return;
+        if (routine.task.trigger.kind !== "mcp_event") return;
+        const abort = new AbortController();
+        const entry: ActiveMcpSubscription = {
+          key,
+          abort,
+          pending: [],
+          draining: false,
+        };
+        mcpSubscriptions.set(taskId, entry);
+        try {
+          const subscription = await subscribeMcpEvent({
+            task: routine.task,
+            trigger: routine.task.trigger,
+            cursor: routine.eventCursor ?? null,
+            signal: abort.signal,
+            onEvent: (envelope) => enqueueMcpEvent(taskId, key, envelope),
+            onClosed: () => {
+              if (mcpSubscriptions.get(taskId) === entry) {
+                entry.expiryTimer?.cancel();
+                mcpSubscriptions.delete(taskId);
+              }
+            },
+          });
+          if (!mcpLive(epoch) || abort.signal.aborted || mcpSubscriptions.get(taskId) !== entry) {
+            await subscription?.unsubscribe().catch(() => undefined);
+            if (mcpSubscriptions.get(taskId) === entry) mcpSubscriptions.delete(taskId);
+            return;
+          }
+          if (!subscription) {
+            mcpSubscriptions.delete(taskId);
+            return;
+          }
+          entry.subscription = subscription;
+          if (routine.task.expiresAt !== undefined) {
+            armMcpExpiryTimer(taskId, entry, routine.task.expiresAt);
+          }
+        } catch (error) {
+          if (mcpSubscriptions.get(taskId) === entry) mcpSubscriptions.delete(taskId);
+          if (mcpLive(epoch) && !abort.signal.aborted) {
+            deps.onError?.(error);
+          }
+        }
+      },
+      { shouldStop: () => !mcpLive(epoch) },
+    );
   }
 
   function reconcileMcpEventSubscriptions(): Promise<void> {
