@@ -422,8 +422,18 @@ test("malformed or non-string YAML metadata does not admit a skill or hide valid
     "name: { nested: value }",
     "description: [first, second]",
     "name: !!unknown tagged",
+    "name: !!unknown a: b",
     "metadata: &identity alias-name\nname: *identity",
     "metadata: &loop [*loop]\ndescription: *loop",
+    "name: duplicate\nname: duplicate\ndescription: Use when: x",
+    "description: { nested: value: extra }",
+    "description: [first: second]",
+    "description: - item: value",
+    "description: ? key: value",
+    "description: : value",
+    "description: ] foo: bar",
+    "description: } foo: bar",
+    "description: , foo: bar",
   ];
   for (const [index, metadata] of invalid.entries()) {
     await writeSkill(
@@ -442,6 +452,67 @@ test("malformed or non-string YAML metadata does not admit a skill or hide valid
     skills.map((skill) => skill.name),
     ["valid"],
   );
+});
+
+test("unquoted colons in top-level plain scalars are recovered in memory for LF and CRLF files", async (t) => {
+  const home = await temporaryDirectory(t, "aiden-skills-unquoted-colon-");
+  const root = path.join(home, ".aiden", "skills");
+  const fixtures = [
+    {
+      directory: "lf-colon-space",
+      content:
+        "---\nname: lf-colon-space\ndescription: Use when: reviewing pull requests\n---\nReview instructions.\n",
+      description: "Use when: reviewing pull requests",
+      instructions: "Review instructions.",
+    },
+    {
+      directory: "crlf-colon-space",
+      content:
+        "\uFEFF---\r\nname: crlf-colon-space\r\ndescription: Use when: debugging: prod issues\r\n---\r\nDebug instructions.\r\n",
+      description: "Use when: debugging: prod issues",
+      instructions: "Debug instructions.",
+    },
+    {
+      directory: "trailing-colon",
+      content:
+        "---\nname: trailing-colon\ndescription: Use when:\n---\nTrailing colon instructions.\n",
+      description: "Use when:",
+      instructions: "Trailing colon instructions.",
+    },
+    {
+      directory: "embedded-quotes",
+      content:
+        '---\r\nname: embedded-quotes\r\ndescription: Explain "strict" mode when: enabled\r\n---\r\nQuote instructions.\r\n',
+      description: 'Explain "strict" mode when: enabled',
+      instructions: "Quote instructions.",
+    },
+    {
+      directory: "inline-comments",
+      content:
+        "---\nname: inline-comments # note: keep short\ndescription: Use when: writing C# code # internal: note\ndisable-model-invocation: true # see: docs\n---\nComment instructions.\n",
+      description: "Use when: writing C# code",
+      instructions: "Comment instructions.",
+      modelInvocable: false,
+    },
+  ];
+  for (const fixture of fixtures) {
+    await writeSkill(root, fixture.directory, fixture.content);
+  }
+
+  const skills = await discoverSkillCandidates(undefined, home);
+  assert.equal(skills.length, fixtures.length);
+  for (const fixture of fixtures) {
+    const skill = skills.find((entry) => entry.name === fixture.directory);
+    assert.ok(skill, fixture.directory);
+    assert.equal(skill.description, fixture.description);
+    assert.equal(skill.instructions, fixture.instructions);
+    if (fixture.modelInvocable !== undefined) {
+      assert.equal(skill.modelInvocable, fixture.modelInvocable);
+    }
+    // Recovery is strictly in-memory: files on disk stay untouched.
+    const onDisk = await fs.readFile(path.join(root, fixture.directory, "SKILL.md"), "utf8");
+    assert.equal(onDisk, fixture.content);
+  }
 });
 
 test("nested skill names cannot shadow a separately authored skill", async (t) => {
