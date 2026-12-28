@@ -295,7 +295,8 @@ pub struct Background {
     pub computer_use: Arc<crate::computer_use::DesktopComputerUse>,
     pub antigravity: Arc<aiden_acp::antigravity::AntigravityService>,
     pub mcp: Arc<aiden_chat_orchestration::mcp::McpManager>,
-    pub codex: Option<Arc<crate::providers::codex::DesktopCodex>>,
+    pub sign_in: Arc<aiden_providers::sign_ins::SignIns>,
+    pub pi_credentials: aiden_secrets::pi_store::EncryptedPiCredentialStore,
     pub foundation_models: Arc<crate::foundation_models::DesktopFoundationModels>,
     pub suppress_graceful_shutdown: Arc<std::sync::atomic::AtomicBool>,
     /// Aborts any still-open provider HTTP/SSE streams during quit so `tokio::runtime::Runtime`
@@ -317,9 +318,7 @@ impl Drop for Background {
     /// it finds nothing. After a simulated crash it only lets go of what would outlive the app.
     fn drop(&mut self) {
         self.foundation_models.dispose();
-        if let Some(codex) = &self.codex {
-            codex.shutdown();
-        }
+        self.sign_in.shutdown();
         self.service.shut_down_owed_turns();
         // Abort any remaining stalled provider HTTP/SSE streams (side calls, watchdogs, timed-out
         // turns, or simulated hard-crash teardown) before dropping the tokio runtime.
@@ -330,6 +329,7 @@ impl Drop for Background {
             self.foundation_models.settle_stops();
         }
         crate::quit::end_runtime(&mut self.runtime);
+        crate::providers::sign_in::finish_credential_writes(&self.pi_credentials);
     }
 }
 
@@ -1142,12 +1142,11 @@ impl Services {
             .on_late_failure(Box::new(move |message| late_ui.send(UiEvent::App(AppEvent::OpenFailed { message }))));
         bots.runtime.follow_inventory_changes(&remote_changes.bot_inventory, &mcp);
         bots.runtime.set_mcp_manager(Arc::clone(&mcp));
-        let design_mode_enabled = env.env_snapshot.get("AIDEN_DESIGN_MODE").map(str::trim) != Some("0");
-        let design_live_enabled = design_mode_enabled
-            && env.env_snapshot.get("AIDEN_DESIGN_LIVE").map(str::trim) != Some("0")
-            && env.env_snapshot.get("AIDEN_E2E_DESIGN_LIVE_OFF_ALL").map(str::trim) != Some("1");
-        let create_images_enabled =
-            env.env_snapshot.get("AIDEN_EXPERIMENTAL_CREATE_IMAGES").map(str::trim) == Some("1");
+        let studio = aiden_design_core::feature_flags::studio_capabilities(&env.env_snapshot);
+        let design_mode_enabled = studio.design_mode;
+        let design_live_enabled =
+            studio.design_live && env.env_snapshot.get("AIDEN_E2E_DESIGN_LIVE_OFF_ALL").map(str::trim) != Some("1");
+        let create_images_enabled = studio.create_images;
         let (design, design_runtime_owner) = crate::design::DesktopDesignRuntime::new_for_desktop_with_env(
             &paths.user_data,
             &paths.home,
@@ -1909,6 +1908,7 @@ impl App {
         self.services
             .subagents
             .install_background_controls(Arc::clone(&self.services.subagents_core.control), runtime.handle());
+        crate::subagent_panel_resume::resume_interrupted_workflows(self, runtime.handle());
         // NOTE G-subui: attach tokio runtime handle to child-chat completion notifications.
         self.services.child_chats.attach_runtime(runtime.handle().clone());
         // NOTE G-sched: attach tokio runtime handle to Storage/Schedule/MCP-server host.
@@ -2126,6 +2126,7 @@ impl App {
                 workspaces: s.chat_workspaces.clone(),
                 home: self.paths.home.clone(),
                 extensions: Some(Arc::clone(&s.extensions)),
+                artifacts: Some(Arc::clone(&s.artifacts)),
             }),
             rules: Some(s.rules.clone()),
             limits: Arc::new(s.limits.clone()),
@@ -2241,7 +2242,8 @@ impl App {
             computer_use: Arc::clone(&self.services.computer_use),
             antigravity: Arc::clone(&self.services.provider_services.antigravity),
             mcp: Arc::clone(&self.services.mcp),
-            codex: self.services.provider_services.codex.clone(),
+            sign_in: Arc::clone(&self.services.provider_services.sign_in),
+            pi_credentials: self.services.provider_services.pi_credentials.clone(),
             foundation_models: Arc::clone(&self.services.foundation_models),
             suppress_graceful_shutdown: Arc::clone(&self.suppress_graceful_shutdown),
             stream_shutdown,
@@ -2544,9 +2546,6 @@ impl App {
         self.reload_onboarding_state(false);
     }
 
-    /// Rebuilds every snapshot the views read from the state above.
-    /// Each sidebar row's live state (`chatRowState`): a waiting approval outranks a waiting
-    /// question, which outranks a running turn.
     /// Every running turn, background run and waiting prompt, per chat.
     fn chat_activity_now(&self) -> aiden_chat_orchestration::chat_activity::ChatActivityNow {
         use aiden_chat_orchestration::chat_activity::{ChatActivityNow, ChatAttentionKind};
@@ -2570,12 +2569,15 @@ impl App {
                 .map(|(id, turn)| (turn.stream_id.clone().unwrap_or_else(|| format!("starting:{id}")), id.clone()))
                 .collect(),
             background_runs: self.subagents_ui.active_background_runs(),
-            prompts: approvals.chain(questions).collect(),
+            prompts: approvals.chain(questions).chain(self.subagents_ui.waiting_workflows()).collect(),
         }
     }
 
+    /// Each sidebar row's live state (`chatRowState`): a waiting approval outranks a waiting
+    /// question, which outranks a running turn.
     fn sync_chat_row_states(&mut self) {
         use aiden_shared::chat_activity::{ChatActivityState, apply_chat_activity_snapshot, chat_row_state_for};
+        self.subagents_ui.paused_workflows.retain(|_, chat| !self.turns.live.contains_key(chat));
         let now = self.chat_activity_now();
         self.chat_activity.reconcile(&now);
         let mut state = ChatActivityState::default();
@@ -2742,7 +2744,7 @@ impl App {
             crate::workspace_folder::refresh_for_open_chat(self);
         }
         crate::tts::sync_transcript(self);
-        crate::providers::codex_sign_in::track_surface(self);
+        crate::providers::sign_in::track_surface(self);
         crate::workspace_folder::refresh_composer_branch(self);
         let image_recovery = crate::turns::recovery::image_recovery_state(self, &chat_id);
         let reconciliation_required = crate::turns::recovery::is_append_reconciliation_required(self, &chat_id);
@@ -3013,7 +3015,7 @@ impl App {
         self.services.design.design_live_enabled()
     }
 
-    /// Whether Create Images Studio is enabled (`AIDEN_EXPERIMENTAL_CREATE_IMAGES == "1"`).
+    /// Whether Create Images Studio is enabled (`AIDEN_EXPERIMENTAL_CREATE_IMAGES`).
     pub fn create_images_enabled(&self) -> bool {
         self.services.design.create_images_enabled()
     }
@@ -4803,10 +4805,8 @@ impl DesignPromptSource {
         let workspace = self.workspaces.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).cloned();
         if self.design.design_mode_enabled()
             && let Some((workspace_id, root)) = workspace
-            && let Some(routes) =
-                crate::design::WrittenRoutesExtension::for_turn(&self.design, chat_id, &workspace_id, root)
         {
-            extensions.push(routes);
+            extensions.extend(crate::design::written_file_extensions(&self.design, chat_id, &workspace_id, root));
         }
         extensions
     }

@@ -8,10 +8,12 @@ use std::sync::{Arc, Mutex};
 use aiden_agent_core::{
     AfterToolCallContext, AfterToolCallResult, Agent, AgentContext, AgentError, AgentEvent, AgentHooks, AgentMessage,
     AgentOptions, AgentTool, AgentToolResult, BeforeToolCallContext, BeforeToolCallResult, CancelSignal, CompletedTurn,
-    NoHooks, QueueMode, RunToolCallOptions, ToolExecution, TurnAction, run_tool_call, truncated_tool_call_text,
+    NoHooks, QueueMode, RunToolCallOptions, ToolExecution, TurnAction, fold_event, run_tool_call,
+    truncated_tool_call_text,
 };
 use aiden_agent_testkit::{FakeTool, FauxModel, FauxStep, Recorder, clock, reply, text_reply, tool_reply, user};
 use aiden_json::json;
+use aiden_pi_ai::event::MAX_CONTENT_BLOCKS;
 use aiden_pi_ai::faux::faux_tool_call;
 use aiden_pi_ai::{Content, Message, StopReason};
 use async_trait::async_trait;
@@ -397,4 +399,16 @@ async fn nested_run_tool_call_passes_the_same_hooks_and_emits_nothing() {
     )
     .await;
     assert_eq!(aborted.result.first_text(), Some("Operation aborted"));
+}
+
+/// An event past the limit names a block that no reply has; the message must not grow to it.
+#[test]
+fn a_reply_folds_a_gap_but_never_grows_past_the_limit() {
+    use aiden_pi_ai::AssistantMessageEvent::TextDelta;
+    let mut partial = text_reply("Hello");
+    let delta = |content_index| TextDelta { content_index, delta: "!".to_owned() };
+    fold_event(&mut partial, &delta(2));
+    assert_eq!(partial.content, [Content::text("Hello"), Content::text(""), Content::text("!")]);
+    fold_event(&mut partial, &delta(MAX_CONTENT_BLOCKS));
+    assert_eq!(partial.content.len(), 3);
 }

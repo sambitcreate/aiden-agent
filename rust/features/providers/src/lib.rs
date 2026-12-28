@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod builtin_setup;
 pub mod codex;
 pub mod dialogs;
 pub mod fake;
@@ -23,9 +24,9 @@ use aiden_provider_prefs::types::{Provider, ProviderModelMetadata};
 use std::collections::BTreeMap;
 
 pub use host::{
-    BuiltinAuthUiEvent, CatalogStatus, CatalogUpdate, ChooserMethod, Discovery, FoundationModelsConnectionStatus,
-    FoundationModelsState, ProvidersHost, ProvidersLoad, ProvidersReply, ProvidersRequest, ProvidersUi, RequestId,
-    Runtime,
+    BuiltinAuthPrompt, BuiltinAuthQuestion, BuiltinAuthUiEvent, CatalogStatus, CatalogUpdate, ChooserMethod, Discovery,
+    FoundationModelsConnectionStatus, FoundationModelsState, ProvidersHost, ProvidersLoad, ProvidersReply,
+    ProvidersRequest, ProvidersUi, RequestId, Runtime,
 };
 pub use page::{connection_chooser, providers_overlays, providers_page};
 

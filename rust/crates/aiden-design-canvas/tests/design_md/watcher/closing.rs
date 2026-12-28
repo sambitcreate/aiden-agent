@@ -131,7 +131,7 @@ async fn evicting_a_watch_does_not_wait_for_an_event_that_wants_the_same_lock() 
     h.watcher.close_all();
 }
 
-/// ts: the error listener reads `entry.isRef` when the error comes (`watcher.ts:560`)
+/// rust-only: the error listener reads `entry.isRef` when the error comes (`watcher.ts:560`)
 #[tokio::test]
 async fn an_error_of_a_component_folder_that_became_a_design_md_folder_is_reported() {
     let (_g, ws) = workspace(&[("apps/a/DESIGN.md", f(DOC)), ("apps/Button.canvas.tsx", f("export {};\n"))]);

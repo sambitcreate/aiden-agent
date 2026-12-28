@@ -155,11 +155,11 @@ struct Transcribed {
 enum Route {
     OpenAi {
         base_url: String,
-        key: Option<String>,
+        key: Option<crate::providers::account_auth::RequestKey>,
     },
     Gemini {
         endpoint: String,
-        key: Option<String>,
+        key: Option<crate::providers::account_auth::RequestKey>,
     },
     /// On-device: the speech worker decodes the audio with `request`'s model.
     Local {
@@ -2095,13 +2095,10 @@ fn settings_object(s: &App) -> Object {
     s.services.settings.get_raw().unwrap_or_default()
 }
 
-fn has_key(s: &App, provider_id: &str) -> bool {
-    s.services
-        .provider_services
-        .providers
-        .get(provider_id)
-        .and_then(|p| s.services.provider_services.stored_key(&p))
-        .is_some_and(|k| !k.trim().is_empty())
+fn has_key(s: &App, provider_id: &str) -> Result<bool, String> {
+    let services = &s.services.provider_services;
+    let Some(provider) = services.providers.get(provider_id) else { return Ok(false) };
+    Ok(services.request_key(&provider)?.is_some())
 }
 
 /// `resolveVoiceProviderNow`: local-first resolution over the saved settings, the installed
@@ -2141,39 +2138,30 @@ pub fn resolve_voice_now(s: &App, settings: &Object) -> VoiceProviderResolution 
                 .is_some_and(|spec| self.app.dictation.local.engine_status(spec.family).ready))
         }
         fn has_openai_key(&self) -> Result<bool, String> {
-            Ok(has_key(self.app, "openai"))
+            has_key(self.app, "openai")
         }
         fn has_google_key(&self) -> Result<bool, String> {
-            Ok(has_key(self.app, aiden_shared::google_provider::GOOGLE_PROVIDER_ID))
+            has_key(self.app, aiden_shared::google_provider::GOOGLE_PROVIDER_ID)
         }
     }
     aiden_tts::resolve_voice_provider_with_deps(&DesktopVoiceResolverDeps { app: s, settings })
 }
 
 fn route_for(s: &App, voice: &VoiceProviderResolution) -> Route {
-    let provider_key = |id: &str| {
-        s.services
-            .provider_services
-            .providers
-            .get(id)
-            .and_then(|p| s.services.provider_services.stored_key(&p))
-            .map(|k| k.to_string())
-    };
+    let services = &s.services.provider_services;
     match voice {
         VoiceProviderResolution::ReadyCloud { provider: "gemini", .. } => Route::Gemini {
             endpoint: s.dictation.gemini_recording_endpoint.clone(),
-            key: provider_key(aiden_shared::google_provider::GOOGLE_PROVIDER_ID),
+            key: services.request_key_for(aiden_shared::google_provider::GOOGLE_PROVIDER_ID),
         },
         VoiceProviderResolution::ReadyCloud { .. } => {
-            let base_url = s
-                .services
-                .provider_services
+            let base_url = services
                 .providers
                 .get("openai")
                 .map(|p| p.base_url)
                 .filter(|u| !u.trim().is_empty())
                 .unwrap_or_else(|| OPENAI_DEFAULT_BASE_URL.to_owned());
-            Route::OpenAi { base_url, key: provider_key("openai") }
+            Route::OpenAi { base_url, key: services.request_key_for("openai") }
         }
         VoiceProviderResolution::ReadyLocal { model_id, .. } => Route::Local {
             host: Arc::clone(&s.dictation.local.host),
@@ -2624,7 +2612,9 @@ fn start_gemini_live(s: &mut App, target: &CaptureTarget, voice: &VoiceProviderR
         CaptureTarget::Global { operation_id } => (operation_id.clone(), LiveTranscriptionSurface::Pill),
         CaptureTarget::Composer { session_id } => (session_id.clone(), LiveTranscriptionSurface::Composer),
     };
-    if let Route::Gemini { key: Some(api_key), .. } = route_for(s, voice) {
+    if let Route::Gemini { key: Some(key), .. } = route_for(s, voice)
+        && let Ok(api_key) = key(&|| false)
+    {
         let language = settings.get("voiceLanguage").and_then(Value::as_str);
         let start = LiveTranscriptionStart {
             id: id.clone(),
@@ -3552,8 +3542,12 @@ impl DictationHistoryRetryDeps for HistoryRetryDeps {
             budget_ms: None,
         };
         match &self.route {
-            Route::OpenAi { base_url, key: Some(key) } => self.usage.transcribe_openai(base_url, key, &input),
-            Route::Gemini { endpoint, key: Some(key) } => self.usage.transcribe_gemini(endpoint, key, &input),
+            Route::OpenAi { base_url, key: Some(key) } => {
+                self.usage.transcribe_openai(base_url, &key(&|| false)?, &input)
+            }
+            Route::Gemini { endpoint, key: Some(key) } => {
+                self.usage.transcribe_gemini(endpoint, &key(&|| false)?, &input)
+            }
             Route::OpenAi { key: None, .. } => Err(OPENAI_KEY_MISSING.to_owned()),
             Route::Gemini { key: None, .. } => Err(GEMINI_KEY_MISSING.to_owned()),
             Route::Local { .. } => Err(LOCAL_MODEL_MISSING.to_owned()),

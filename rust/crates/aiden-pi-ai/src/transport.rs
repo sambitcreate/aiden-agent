@@ -10,14 +10,14 @@ use aiden_core::Clock;
 
 use crate::api::{
     self, HttpRequest, ProtocolStream, anthropic_messages, google_generative_ai, openai_codex_responses,
-    openai_completions, openai_responses,
+    openai_completions, openai_responses, pi_messages,
 };
 use crate::error::RequestFailure;
 use crate::event::{AbortHandle, AssistantMessageEvent, EventStream};
 use crate::faux::FauxProvider;
 use crate::types::{
     API_ANTHROPIC_MESSAGES, API_FAUX, API_GOOGLE_GENERATIVE_AI, API_OPENAI_CODEX_RESPONSES, API_OPENAI_COMPLETIONS,
-    API_OPENAI_RESPONSES, Context, Model, SimpleStreamOptions,
+    API_OPENAI_RESPONSES, API_PI_MESSAGES, Context, Model, SimpleStreamOptions,
 };
 
 const POLL: Duration = Duration::from_millis(25);
@@ -50,6 +50,11 @@ impl Client {
     /// A client stamping messages with `clock`.
     pub fn new(clock: Arc<dyn Clock>) -> Self {
         Self { clock, faux: None, on_response: None }
+    }
+
+    /// `Date.now()`.
+    pub fn now_ms(&self) -> f64 {
+        self.clock.now_ms() as f64
     }
 
     /// Route `api: "faux"` models to `faux`.
@@ -102,6 +107,9 @@ pub fn prepare(
             google_generative_ai::build_request(model, context, options)?,
             Box::new(google_generative_ai::Parser::new(model, now)),
         )),
+        API_PI_MESSAGES => {
+            Ok((pi_messages::build_request(model, context, options)?, Box::new(pi_messages::Parser::new(model, now))))
+        }
         other => Err(format!("No API provider registered for api: {other}")),
     }
 }
@@ -140,7 +148,7 @@ pub fn stream_simple_with_payload(
     if on_payload.is_none() || model.api == API_FAUX {
         return stream_simple(client, model, context, options, abort);
     }
-    let now = client.clock.now_ms() as f64;
+    let now = client.now_ms();
     let (sender, receiver) = mpsc::channel();
     let (request, mut parser) = prepare_with_payload(model, context, options, now, on_payload)?;
     let worker_abort = abort.clone();
@@ -163,7 +171,7 @@ pub fn stream_simple(
     options: &SimpleStreamOptions,
     abort: AbortHandle,
 ) -> Result<EventStream, String> {
-    let now = client.clock.now_ms() as f64;
+    let now = client.now_ms();
     let (sender, receiver) = mpsc::channel();
     if model.api == API_FAUX {
         let Some(faux) = client.faux.clone() else {

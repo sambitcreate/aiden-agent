@@ -332,6 +332,7 @@ mod tests {
                         "modifiedFiles": ["src/compaction_mod_ignored.rs"],
                     })),
                     usage: None,
+                    from_hook: false,
                 },
             },
             SessionEntry {

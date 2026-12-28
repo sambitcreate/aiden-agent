@@ -20,7 +20,9 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::OpenOptionsExt;
 
-use crate::session::{CompactionAppend, EntryKind, SessionContext, SessionEntry, SessionError, SessionPort};
+use crate::session::{
+    CompactionAppend, EntryKind, SessionContext, SessionEntry, SessionError, SessionPort, root_to_leaf,
+};
 
 /// `JSONL_FORMAT_VERSION`.
 pub const JSONL_FORMAT_VERSION: f64 = 4.0;
@@ -144,19 +146,7 @@ struct JournalState {
 
 impl JournalState {
     fn branch(&self) -> Vec<SessionEntry> {
-        let mut out = Vec::new();
-        let mut cursor = self.leaf_id.clone();
-        while let Some(id) = cursor {
-            match self.entries.iter().find(|e| e.id == id) {
-                Some(entry) => {
-                    cursor = entry.parent_id.clone();
-                    out.push(entry.clone());
-                }
-                None => break,
-            }
-        }
-        out.reverse();
-        out
+        root_to_leaf(&self.entries, self.leaf_id.as_deref())
     }
 }
 
@@ -194,7 +184,7 @@ fn entry_to_value(seq: f64, entry: &SessionEntry) -> Result<Value, SessionError>
             object.insert("customType", Value::from(custom_type.as_str()));
             object.insert("data", data.clone());
         }
-        EntryKind::Compaction { summary, retained_tail, tokens_before, details, usage } => {
+        EntryKind::Compaction { summary, retained_tail, tokens_before, details, usage, from_hook } => {
             object.insert("type", Value::from("compaction"));
             object.insert("id", Value::from(entry.id.as_str()));
             object.insert("parentId", parent);
@@ -207,7 +197,7 @@ fn entry_to_value(seq: f64, entry: &SessionEntry) -> Result<Value, SessionError>
             if let Some(usage) = usage {
                 object.insert("usage", to_value(usage)?);
             }
-            object.insert("fromHook", Value::Bool(false));
+            object.insert("fromHook", Value::Bool(*from_hook));
         }
         EntryKind::BranchSummary { summary, from_id, details, from_hook } => {
             object.insert("type", Value::from("branch_summary"));
@@ -650,6 +640,7 @@ impl SessionPort for JournalSession {
                 tokens_before: compaction.tokens_before,
                 details: compaction.details,
                 usage: compaction.usage,
+                from_hook: false,
             },
             Some(compaction.id),
         )
@@ -784,6 +775,29 @@ pub fn create_empty_journal(path: &Path, header: &JournalHeader) -> Result<(), S
     file.write_all(content.as_bytes()).map_err(write_error)?;
     file.sync_data().map_err(write_error)?;
     Ok(())
+}
+
+/// A whole journal of the current format, for a session kept in another one: `values` as
+/// `(namespace, key, value)`, then `entries` as they are, with the branch at `tip`.
+pub fn journal_text(
+    header: &JournalHeader,
+    values: Vec<(&str, &str, Value)>,
+    entries: &[SessionEntry],
+    tip: Option<&str>,
+) -> Result<String, SessionError> {
+    let mut journal = transaction_line(vec![to_value(header)?]);
+    let mut seq = 1.0;
+    for (namespace, key, value) in values {
+        journal.push_str(&transaction_line(vec![value_write(seq, namespace, key, value)]));
+        seq += 1.0;
+    }
+    for entry in entries {
+        journal.push_str(&transaction_line(vec![entry_to_value(seq, entry)?]));
+        seq += 1.0;
+    }
+    let tip = tip.map_or(Value::Null, Value::from);
+    journal.push_str(&transaction_line(vec![value_write(seq, BRANCH_TIP_NAMESPACE, MAIN_LANE, tip)]));
+    Ok(journal)
 }
 
 /// `upgradeOldPiV4File`: keep exact old bytes as `<path>.pi084-backup` and publish a validated
@@ -1228,6 +1242,28 @@ mod tests {
             JournalSession::open(&path, Arc::new(FakeClock::new(10)), Arc::new(SequentialIds::new(1, 0))).unwrap();
         assert_eq!(reopened.branch().await.unwrap().len(), 1);
         assert!(!PathBuf::from(format!("{}.tmp", path.display())).exists());
+    }
+
+    /// Only a damaged file has such a loop. Reading it must end, not fill the memory.
+    #[tokio::test]
+    async fn a_branch_whose_parents_form_a_loop_ends() {
+        let (_dir, session) = journal();
+        for text in ["one", "two", "three"] {
+            session.append_message(&aiden_agent_core::AgentMessage::user_text(text, 1.0)).await.unwrap();
+        }
+        let ids: Vec<String> = session.branch().await.unwrap().into_iter().map(|e| e.id).collect();
+        let path = session.path().to_path_buf();
+        drop(session);
+        let text = fs::read_to_string(&path).unwrap();
+        for parent in &ids {
+            let looped = text.replacen("\"parentId\":null", &format!("\"parentId\":\"{parent}\""), 1);
+            assert_ne!(looped, text);
+            fs::write(&path, looped).unwrap();
+            let reopened =
+                JournalSession::open(&path, Arc::new(FakeClock::new(10)), Arc::new(SequentialIds::new(1, 0))).unwrap();
+            let read: Vec<String> = reopened.branch().await.unwrap().into_iter().map(|e| e.id).collect();
+            assert_eq!(read, ids, "the first entry follows {parent}");
+        }
     }
 
     #[tokio::test]

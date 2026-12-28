@@ -75,8 +75,40 @@ pub struct OnboardingEndpointDiscovery {
 pub enum InlineAuthEvent {
     Progress { provider_id: String, message: String },
     AuthUrl { provider_id: String, url: String, instructions: String },
-    ManualCodePrompt { provider_id: String, message: String, placeholder: String },
+    Prompt { provider_id: String, question: InlineAuthQuestion, message: String, placeholder: Option<String> },
     Info { provider_id: String, message: String },
+}
+
+impl InlineAuthEvent {
+    /// The provider being signed in to.
+    pub fn provider_id(&self) -> &str {
+        match self {
+            Self::Progress { provider_id, .. }
+            | Self::AuthUrl { provider_id, .. }
+            | Self::Prompt { provider_id, .. }
+            | Self::Info { provider_id, .. } => provider_id,
+        }
+    }
+}
+
+/// One choice of a sign-in's question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineAuthOption {
+    pub id: String,
+    pub label: String,
+    pub description: Option<String>,
+}
+
+/// What a provider asks for inside its card (`ProviderAuthPrompt.type`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum InlineAuthQuestion {
+    /// An API key or other secret.
+    #[default]
+    Secret,
+    Text,
+    /// The redirect address or code, when the browser cannot come back to Aiden by itself.
+    ManualCode,
+    Select(Vec<InlineAuthOption>),
 }
 
 /// Verified hosted API key kept inline on Step 2 (`validatedHosted`).
@@ -106,13 +138,27 @@ pub struct InlineBuiltinAuth {
     pub method_label: String,
     pub input: TextEdit,
     pub input_focused: bool,
+    pub question: InlineAuthQuestion,
     pub prompt_message: Option<String>,
     pub prompt_placeholder: Option<String>,
     pub progress_message: Option<String>,
     pub auth_url: Option<String>,
-    pub auth_instructions: Option<String>,
     pub starting: bool,
     pub responding: bool,
+}
+
+impl InlineBuiltinAuth {
+    /// Whether what is typed can be sent. A plain question may have an empty answer: GitHub
+    /// Copilot's "blank for github.com".
+    pub fn can_submit(&self) -> bool {
+        !self.responding
+            && self.prompt_message.is_some()
+            && match self.question {
+                InlineAuthQuestion::Text => true,
+                InlineAuthQuestion::Secret | InlineAuthQuestion::ManualCode => !self.input.text.trim().is_empty(),
+                InlineAuthQuestion::Select(_) => false,
+            }
+    }
 }
 
 impl Default for InlineBuiltinAuth {
@@ -123,11 +169,11 @@ impl Default for InlineBuiltinAuth {
             method_label: String::new(),
             input: TextEdit::default().secure(),
             input_focused: false,
+            question: InlineAuthQuestion::Secret,
             prompt_message: None,
             prompt_placeholder: None,
             progress_message: None,
             auth_url: None,
-            auth_instructions: None,
             starting: false,
             responding: false,
         }

@@ -20,7 +20,7 @@ type Sharing = Arc<McpProviderAuthService>;
 /// whether the provider can still be used, with a key from the environment. It reads and writes the
 /// encrypted store, so call it off the UI thread.
 ///
-/// It takes the turn every sign-in and sign-out takes ([`super::codex::DesktopCodex`]), so it is
+/// It takes the turn every sign-in and sign-out takes ([`aiden_providers::sign_ins::SignIns`]), so it is
 /// refused while another is under way, and quitting waits for it.
 ///
 /// # Errors
@@ -32,9 +32,8 @@ pub fn sign_out(
     sharing: Option<Sharing>,
     provider_id: &str,
 ) -> Result<bool, String> {
-    let codex = services.codex.as_ref().ok_or(super::CODEX_UNAVAILABLE)?;
     if provider_id == OPENAI_CODEX_PROVIDER_ID {
-        codex.logout()?;
+        services.codex.as_ref().ok_or(super::CODEX_UNAVAILABLE)?.logout()?;
         stop_sharing(sharing.as_ref(), provider_id);
         return Ok(false);
     }
@@ -44,7 +43,7 @@ pub fn sign_out(
         config: Arc::clone(config),
         sharing,
     };
-    codex.logout_through(provider_id, Arc::new(account))?;
+    services.sign_in.logout_through(provider_id, Arc::new(account))?;
     Ok(services.env_api_key(provider_id).is_some())
 }
 

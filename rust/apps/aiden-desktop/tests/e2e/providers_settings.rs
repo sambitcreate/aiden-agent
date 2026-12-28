@@ -170,8 +170,8 @@ fn a_builtin_providers_key_is_a_pi_credential() {
     assert!(row.has_key, "a stored Pi credential configures the provider");
     assert_eq!(row.can_logout, Some(true));
     let source = aiden_desktop::providers::credential_source(services.clone());
-    assert_eq!(source("anthropic").as_deref(), Some("sk-ant-fixture"), "turns authenticate with it");
-    assert_eq!(source("openai"), None, "other built-ins stay keyless");
+    assert_eq!(source("anthropic"), Ok(Some("sk-ant-fixture".to_owned())), "turns authenticate with it");
+    assert_eq!(source("openai"), Ok(None), "other built-ins stay keyless");
 
     let text = std::fs::read_to_string(app.paths().user_data.join("pi-provider-credentials.json")).unwrap();
     assert!(!text.contains("sk-ant-fixture"), "never written in plaintext");

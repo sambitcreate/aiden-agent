@@ -60,6 +60,27 @@ fn allow_starts_the_app_and_leaving_design_mode_stops_it_after_the_grace_period(
     stopped(&mut app, &chat_id, &origin);
 }
 
+/// rust-only: the app runs without the keys of the person's model providers (`launchEnv` in
+/// `design-canvas/main.ts`), and keeps the tokens its own tools sign in with.
+#[test]
+fn the_app_runs_without_the_model_providers_keys() {
+    let mut app = launch(&[
+        (GRACE, "2000"),
+        ("OPENROUTER_API_KEY", "or-e2e"),
+        ("ANTHROPIC_AUTH_TOKEN", "bearer-e2e"),
+        ("AWS_BEARER_TOKEN_BEDROCK", "bedrock-e2e"),
+        ("GH_TOKEN", "gh-e2e"),
+    ]);
+    seed_app(app.workspace_dir(), "env > seen-env.txt && node server.mjs", None);
+    let chat_id = open_design_chat(&mut app, DESIGN_CHAT);
+    allow_and_run(&mut app, &chat_id);
+    let seen = std::fs::read_to_string(app.workspace_dir().join("seen-env.txt")).expect("the app's environment");
+    assert!(seen.contains("GH_TOKEN=gh-e2e"), "a tool's own token stays");
+    for key in ["or-e2e", "bearer-e2e", "bedrock-e2e"] {
+        assert!(!seen.contains(key), "{key} reached the app");
+    }
+}
+
 /// ts: showing the Chat pane in the stacked layout stops the server after the grace period
 #[test]
 fn showing_the_chat_pane_in_the_stacked_layout_stops_the_server_after_the_grace_period() {

@@ -8,6 +8,8 @@ use aiden_desktop::environment_ui::EnvironmentTab;
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
 use aiden_json::{Object, json};
 
+mod agent_calls;
+
 const MARKUP: &str = r#"<Visual title="Release metrics">
   <Stat label="Open PRs" value={4} />
   <Text>Ready for release.</Text>
@@ -200,7 +202,7 @@ fn run_workspace_removal_e2e() {
     let user_data = app.state().paths.user_data.clone();
     let on_disk = || {
         let store = aiden_artifacts::store::WorkspaceArtifactStore::new(
-            aiden_artifacts::store::WorkspaceArtifactStoreOptions::new(user_data.clone()),
+            aiden_artifacts::store::WorkspaceArtifactStoreOptions::new(user_data.join("workspace-artifacts")),
         );
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -222,6 +224,17 @@ fn run_workspace_removal_e2e() {
     application.remove(&ws_id, &|_| Ok(())).expect("remove the workspace");
     assert!(app.state().services.stores.get_workspace(&ws_id).unwrap().is_none(), "the record is gone");
     assert!(on_disk().is_empty(), "the workspace's artifacts are gone");
+}
+
+/// A turn's tools hold the artifacts service too, and a turn runs on an async worker.
+#[test]
+fn a_turn_may_be_the_last_to_let_go_of_the_artifacts() {
+    let app = AppHarness::launch(Options::default().with_workspace("Demo"));
+    let artifacts = std::sync::Arc::clone(&app.state().services.artifacts);
+    artifacts.list_sync("none").ok();
+    drop(app);
+    let last = std::sync::Arc::into_inner(artifacts).expect("the closed app holds none");
+    tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async move { drop(last) });
 }
 
 #[test]

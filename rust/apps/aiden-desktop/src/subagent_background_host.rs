@@ -1257,7 +1257,7 @@ impl DesktopBackgroundHost {
 
     /// TS runtime start: crash-left background runs become `interrupted` once, before any launch
     /// is accepted (the V2 store finishes its own startup initialization first).
-    async fn ensure_reconciled(&self) {
+    pub(crate) async fn ensure_reconciled(&self) {
         self.reconciled
             .get_or_init(|| async {
                 // TS `reconcileStartup`: then `worktreeManager.reconcileStartup().catch(() => undefined)`.
@@ -2662,7 +2662,7 @@ mod tests {
         };
         let book = ProviderBook::default();
         book.set(vec![provider]);
-        let pi_runtime = PiRuntime::new(Arc::clone(&clock), book, Arc::new(|_| None), None);
+        let pi_runtime = PiRuntime::new(Arc::clone(&clock), book, Arc::new(|_| Ok(None)), None);
         runtime.set_pi_runtime(pi_runtime);
 
         chats

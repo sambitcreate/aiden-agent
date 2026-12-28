@@ -181,51 +181,6 @@ fn alias_id(clock: &dyn aiden_core::Clock) -> String {
     format!("{nanos:032x}{:016x}{:08x}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed))
 }
 
-/// `pullRequestRepositoryFromPushEndpoint`: `owner/repo` for a GitHub endpoint only.
-pub fn pull_request_repository_from_push_endpoint(endpoint: &str) -> Option<String> {
-    if endpoint != endpoint.trim() || endpoint.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return None;
-    }
-    let (host, repository) = if let Some(rest) = endpoint.strip_prefix("git@")
-        && let Some((scp_host, scp_path)) = rest.split_once(':')
-        && !scp_path.contains(':')
-        && scp_path.matches('/').count() == 1
-    {
-        (scp_host.to_owned(), scp_path.to_owned())
-    } else {
-        let (scheme, rest) = endpoint.split_once("://")?;
-        if !matches!(scheme, "https" | "ssh") {
-            return None;
-        }
-        let (authority, path) = rest.split_once('/')?;
-        let authority_host = if authority.contains('@') {
-            let (user, authority_host) = authority.rsplit_once('@')?;
-            if scheme != "ssh" || user != "git" {
-                return None;
-            }
-            authority_host
-        } else {
-            authority
-        };
-        if authority_host.contains(':') || authority_host.contains('?') || authority_host.contains('#') {
-            return None;
-        }
-        (authority_host.to_owned(), path.to_owned())
-    };
-    match host.to_ascii_lowercase().as_str() {
-        "github.com" | "www.github.com" => {}
-        _ => return None,
-    }
-    let repository = repository.trim_end_matches('/').trim_end_matches(".git").to_owned();
-    let mut parts = repository.split('/');
-    let owner = parts.next()?;
-    let name = parts.next()?;
-    if parts.next().is_some() || owner.is_empty() || name.is_empty() {
-        return None;
-    }
-    Some(format!("{owner}/{name}"))
-}
-
 impl GitService {
     fn cohesive_push_head(
         &self,
@@ -891,7 +846,9 @@ impl GitService {
             commit: input.expected_head.clone(),
             destination_branch: input.destination_branch.clone(),
             remote: input.remote.clone(),
-            pull_request_repository: pull_request_repository_from_push_endpoint(&frozen_remote.endpoint),
+            pull_request_repository: aiden_github::chat_pull_requests::pull_request_repository_from_push_endpoint(
+                &frozen_remote.endpoint,
+            ),
             upstream_set,
             warning,
         })
