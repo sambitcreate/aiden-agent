@@ -463,7 +463,7 @@ impl BotHarnessHost {
     }
 
     /// Own the profile before touching any Bot session in it.
-    fn hold_profile(&self) -> Result<(), BotHarnessHostError> {
+    pub(crate) fn hold_profile(&self) -> Result<(), BotHarnessHostError> {
         let mut held = self.inner.lock.lock().unwrap_or_else(|e| e.into_inner());
         // Checked under the same mutex that shutdown releases the lock with.
         if self.inner.shut_down.load(Ordering::SeqCst) {
@@ -476,6 +476,11 @@ impl BotHarnessHost {
             }
         }
         Ok(())
+    }
+
+    /// Whether the profile is this host's. Without any session in it, nobody has it.
+    pub(crate) fn has_profile(&self) -> bool {
+        !self.inner.bots_dir.exists() || self.hold_profile().is_ok()
     }
 
     /// Register a hook run whenever a Bot's harness is opened from disk.

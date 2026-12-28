@@ -1,11 +1,11 @@
 //! `renderer/lib/composer-draft-store.ts`: device-local composer drafts.
 //!
 //! The draft text lives in a plain key-value [`DraftStorage`] (localStorage in the TypeScript
-//! app). Typing is coalesced: edits wait in memory and reach storage at most once per
-//! [`COMPOSER_DRAFT_WRITE_DELAY_MS`], driven by [`DraftStore::tick`] with an injected time, and
-//! at once on [`DraftStore::flush_all`] (page hide, quit) or a chat switch. Attachment seeds and
-//! grabbed browser elements stay in memory only. A mounted composer receives restored or staged
-//! text as a [`DraftDelivery`] instead of storage.
+//! app). Typing is coalesced: edits wait in memory and reach storage when the person pauses
+//! ([`DraftTimer`]), driven by [`DraftStore::tick`] with an injected time, and at once on
+//! [`DraftStore::flush_all`] (page hide, quit) or a chat switch. Attachment seeds and grabbed
+//! browser elements stay in memory only. A mounted composer receives restored or staged text as a
+//! [`DraftDelivery`] instead of storage.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,11 +15,46 @@ use indexmap::IndexMap;
 
 use crate::text::is_blank;
 
-/// How long typed edits wait before they are written.
+/// How long a pause in typing is before the edits are written.
 pub const COMPOSER_DRAFT_WRITE_DELAY_MS: f64 = 400.0;
+/// The longest typed edits wait while the typing goes on.
+pub const COMPOSER_DRAFT_WRITE_MAX_WAIT_MS: f64 = 2_000.0;
 /// At most this many undelivered guidance messages are restored.
 pub const MAX_RESTORED_GUIDANCE: usize = 32;
 const PREFIX: &str = "aiden:composer-draft:";
+
+/// When typed edits are written: [`COMPOSER_DRAFT_WRITE_DELAY_MS`] after the last one, and at most
+/// [`COMPOSER_DRAFT_WRITE_MAX_WAIT_MS`] after the first (`pendingTimer`, `pendingMaxWaitTimer`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct DraftTimer {
+    /// The latest moment the waiting edits are written, and the moment they are written now.
+    waiting: Option<(f64, f64)>,
+}
+
+impl DraftTimer {
+    /// An edit at `now`.
+    pub fn typed(&mut self, now: f64) {
+        let latest = self.waiting.map_or(now + COMPOSER_DRAFT_WRITE_MAX_WAIT_MS, |(latest, _)| latest);
+        self.waiting = Some((latest, latest.min(now + COMPOSER_DRAFT_WRITE_DELAY_MS)));
+    }
+
+    /// When the waiting edits are due, if any wait.
+    #[must_use]
+    pub fn due_at(&self) -> Option<f64> {
+        self.waiting.map(|(_, due)| due)
+    }
+
+    /// Whether the waiting edits are due.
+    #[must_use]
+    pub fn is_due(&self, now: f64) -> bool {
+        self.due_at().is_some_and(|due| now >= due)
+    }
+
+    /// Nothing waits any more.
+    pub fn clear(&mut self) {
+        self.waiting = None;
+    }
+}
 
 /// The submission could not be recorded before sending.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -111,7 +146,7 @@ struct GrabbedDraft {
 pub struct DraftStore<S: DraftStorage> {
     storage: S,
     pending: IndexMap<String, StoredDraft>,
-    due_at: Option<f64>,
+    timer: DraftTimer,
     attachment_seeds: BTreeMap<String, Vec<Attachment>>,
     grabbed: BTreeMap<String, GrabbedDraft>,
     worktree_grabbed: BTreeMap<String, Vec<Value>>,
@@ -162,7 +197,7 @@ impl<S: DraftStorage> DraftStore<S> {
         Self {
             storage,
             pending: IndexMap::new(),
-            due_at: None,
+            timer: DraftTimer::default(),
             attachment_seeds: BTreeMap::new(),
             grabbed: BTreeMap::new(),
             worktree_grabbed: BTreeMap::new(),
@@ -177,7 +212,7 @@ impl<S: DraftStorage> DraftStore<S> {
 
     /// When the pending write is due, if one is.
     pub fn due_at(&self) -> Option<f64> {
-        self.due_at
+        self.timer.due_at()
     }
 
     fn read_stored(&self, chat_id: &str) -> StoredDraft {
@@ -218,14 +253,23 @@ impl<S: DraftStorage> DraftStore<S> {
         self.pending.get(chat_id).cloned().unwrap_or_else(|| self.read_stored(chat_id))
     }
 
+    /// Takes `chat_id`'s waiting edits; the timer ends with the last ones.
+    fn take_pending(&mut self, chat_id: &str) -> Option<StoredDraft> {
+        let record = self.pending.shift_remove(chat_id);
+        if self.pending.is_empty() {
+            self.timer.clear();
+        }
+        record
+    }
+
     fn write(&mut self, chat_id: &str, record: &StoredDraft) {
-        self.pending.shift_remove(chat_id);
+        self.take_pending(chat_id);
         self.write_stored(chat_id, record);
     }
 
     /// Write every pending typed draft now (page hide, before unload).
     pub fn flush_all(&mut self) {
-        self.due_at = None;
+        self.timer.clear();
         let pending = std::mem::take(&mut self.pending);
         for (chat_id, record) in pending {
             self.write_stored(&chat_id, &record);
@@ -234,16 +278,13 @@ impl<S: DraftStorage> DraftStore<S> {
 
     /// Write one chat's pending draft now, for example when the composer leaves it.
     pub fn flush(&mut self, chat_id: &str) {
-        let Some(record) = self.pending.shift_remove(chat_id) else { return };
+        let Some(record) = self.take_pending(chat_id) else { return };
         self.write_stored(chat_id, &record);
-        if self.pending.is_empty() {
-            self.due_at = None;
-        }
     }
 
     /// Run the coalescing timer: writes pending drafts once their delay has passed.
     pub fn tick(&mut self, now: f64) {
-        if self.due_at.is_some_and(|due| now >= due) {
+        if self.timer.is_due(now) {
             self.flush_all();
         }
     }
@@ -259,23 +300,21 @@ impl<S: DraftStorage> DraftStore<S> {
         StoredDraft { text, ..record }
     }
 
-    /// `saveComposerDraftText`: a keystroke; the write waits for the delay.
+    /// `saveComposerDraftText`: a keystroke; the write waits for a pause.
     pub fn save_text(&mut self, chat_id: &str, text: &str, now: f64) {
         let current = self.pending.get(chat_id).cloned().unwrap_or_else(|| self.read_stored(chat_id));
         if self.pending.contains_key(chat_id) && current.text == text {
             return;
         }
         self.pending.insert(chat_id.to_owned(), StoredDraft { text: text.to_owned(), ..current });
-        if self.due_at.is_none() {
-            self.due_at = Some(now + COMPOSER_DRAFT_WRITE_DELAY_MS);
-        }
+        self.timer.typed(now);
     }
 
     /// `markComposerSubmission`: record the text being sent before it is sent.
     pub fn mark_submission(&mut self, chat_id: &str, text: &str) -> Result<(), DraftStorageFull> {
         let value = json!({ "version": 1, "text": text, "unresolvedText": text });
         self.storage.set(&key(chat_id), &aiden_json::to_string(&value))?;
-        self.pending.shift_remove(chat_id);
+        self.take_pending(chat_id);
         Ok(())
     }
 
@@ -290,7 +329,7 @@ impl<S: DraftStorage> DraftStore<S> {
     pub fn discard(&mut self, chat_id: &str) {
         self.attachment_seeds.remove(chat_id);
         self.grabbed.remove(chat_id);
-        self.pending.shift_remove(chat_id);
+        self.take_pending(chat_id);
         self.storage.remove(&key(chat_id));
     }
 

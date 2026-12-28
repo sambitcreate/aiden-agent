@@ -657,8 +657,25 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed | panes::follow_focus(s, tx)
 }
 
-/// Opens the terminal drawer for the active workspace, spawning its first PTY if needed.
+/// Why the terminal can't open in this workspace (`unavailableReason` in
+/// `workspace-terminal-provider.tsx`); `None` when it can.
+#[must_use]
+pub fn unavailable_reason(s: &App) -> Option<&'static str> {
+    let Some((workspace_id, ..)) = active_workspace_info(s) else {
+        return Some("Choose a workspace folder to use the terminal.");
+    };
+    let record = crate::workspace_folder::workspace_record_value(s, &workspace_id);
+    let permission = record.as_ref().and_then(|ws| ws.get("permission")).and_then(aiden_json::Value::as_str);
+    let off = permission == Some("none");
+    off.then_some("Workspace access is off for this folder, so the terminal can't open.")
+}
+
+/// Opens the terminal drawer for the active workspace, spawning its first PTY if needed. It stays
+/// closed where the terminal is unavailable.
 pub fn open(s: &mut App, tx: &mut Tx) {
+    if unavailable_reason(s).is_some() {
+        return;
+    }
     let Some(ctx) = spawn_ctx(s) else { return };
     if !workspaces::show_pane(s, &ctx) {
         return;
