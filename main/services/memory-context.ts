@@ -606,7 +606,10 @@ export async function createMemoryExtension(options: {
     const now = Date.now();
     return (await options.store.list(options.scope))
       .filter(
-        (fact) => fact.state === "active" && (fact.expiresAt === undefined || fact.expiresAt > now),
+        (fact) =>
+          fact.state === "active" &&
+          fact.archivedAt === undefined &&
+          (fact.expiresAt === undefined || fact.expiresAt > now),
       )
       .map(formatMemoryFactLine);
   });
