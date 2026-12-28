@@ -6,7 +6,6 @@
 //! exist and the connection check passed. The MCP connection itself is an injected port: OAuth
 //! owns the protocol, the MCP client owns MCP.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
