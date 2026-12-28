@@ -293,7 +293,8 @@ pub struct Background {
     pub computer_use: Arc<crate::computer_use::DesktopComputerUse>,
     pub antigravity: Arc<aiden_acp::antigravity::AntigravityService>,
     pub mcp: Arc<aiden_chat_orchestration::mcp::McpManager>,
-    pub codex: Option<Arc<crate::providers::codex::DesktopCodex>>,
+    pub sign_in: Arc<aiden_providers::sign_ins::SignIns>,
+    pub pi_credentials: aiden_secrets::pi_store::EncryptedPiCredentialStore,
     pub foundation_models: Arc<crate::foundation_models::DesktopFoundationModels>,
     pub suppress_graceful_shutdown: Arc<std::sync::atomic::AtomicBool>,
     /// Aborts any still-open provider HTTP/SSE streams during quit so `tokio::runtime::Runtime`
@@ -315,9 +316,7 @@ impl Drop for Background {
     /// it finds nothing. After a simulated crash it only lets go of what would outlive the app.
     fn drop(&mut self) {
         self.foundation_models.dispose();
-        if let Some(codex) = &self.codex {
-            codex.shutdown();
-        }
+        self.sign_in.shutdown();
         self.service.shut_down_owed_turns();
         // Abort any remaining stalled provider HTTP/SSE streams (side calls, watchdogs, timed-out
         // turns, or simulated hard-crash teardown) before dropping the tokio runtime.
@@ -328,6 +327,7 @@ impl Drop for Background {
             self.foundation_models.settle_stops();
         }
         crate::quit::end_runtime(&mut self.runtime);
+        crate::providers::sign_in::finish_credential_writes(&self.pi_credentials);
     }
 }
 
@@ -2232,7 +2232,8 @@ impl App {
             computer_use: Arc::clone(&self.services.computer_use),
             antigravity: Arc::clone(&self.services.provider_services.antigravity),
             mcp: Arc::clone(&self.services.mcp),
-            codex: self.services.provider_services.codex.clone(),
+            sign_in: Arc::clone(&self.services.provider_services.sign_in),
+            pi_credentials: self.services.provider_services.pi_credentials.clone(),
             foundation_models: Arc::clone(&self.services.foundation_models),
             suppress_graceful_shutdown: Arc::clone(&self.suppress_graceful_shutdown),
             stream_shutdown,
@@ -2732,7 +2733,7 @@ impl App {
             crate::workspace_folder::refresh_for_open_chat(self);
         }
         crate::tts::sync_transcript(self);
-        crate::providers::codex_sign_in::track_surface(self);
+        crate::providers::sign_in::track_surface(self);
         crate::workspace_folder::refresh_composer_branch(self);
         let image_recovery = crate::turns::recovery::image_recovery_state(self, &chat_id);
         let reconciliation_required = crate::turns::recovery::is_append_reconciliation_required(self, &chat_id);

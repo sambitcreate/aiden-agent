@@ -196,6 +196,16 @@ deviations are in section 8.9 (earlier: 8.4–8.8).
   all 8 stories (`R-S-sweep`); transcript `long-chat`/`long-markdown` still fail on tree.
 - Known gaps: see sections 8.4 (v0.2), 8.5 (v0.3), 8.6 (v0.4), 8.7 (v0.5), 8.8 (v0.6) and 8.9 (v0.7/v0.8).
 
+**Paused 2026-12-25; resume here first.** The port was measured again against `main` at `f50cd3847e`
+(v0.74.1), which gave 60 work packages. 35 of them are merged on `claude/aiden-rust-rune-handoff-6ad7ea`
+(local, not pushed). 13 are half done on the local branches `claude/rust-port-lane-N`, 12 are not started,
+and the security fixes (commands and hiding secrets; lanes 4, 12 and 14) are not merged. Until they are,
+run the Rust app only with `--profile-dir` and a throwaway folder, never with a real profile or real keys.
+Where each lane stopped, the review findings and the order of the remaining work are in
+`.orch/handoff/PAUSE-2026-12-25.md` in that branch's worktree (untracked). Order: security first, then the
+half-done lanes, then the packages not started, then the current `main`, Remote API revision 76 with iOS
+and Android, and the final gates.
+
 **Resume here (v1.0).** `GATE_MILESTONE` in `rust/xtask/src/main.rs`, `.github/workflows/ci.yml`
 (`rust-parity`), and `scripts/check-ci-policy.test.mjs` are gated on `v0.7` (`0 errors, 0 warnings`;
 v0.1–v0.7 all met). The v0.7 row closed every remaining ledger entry (Images Studio/Create Images,

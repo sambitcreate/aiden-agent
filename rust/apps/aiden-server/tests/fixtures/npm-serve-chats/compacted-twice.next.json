@@ -1,0 +1,42 @@
+{
+ "text": "What did we decide?",
+ "model": "test",
+ "reasoningEffort": "medium",
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "The conversation history before this point was compacted into the following summary:\n\n<summary>\n## Goal\nPlan the beds and the beans.\n\n---\n\n**Turn Context (split turn):**\n\nDone\n</summary>"
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": "Beans in bed three."
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "Is that all?"
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": "Yes."
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "What did we decide?"
+    }
+   ]
+  }
+ ]
+}

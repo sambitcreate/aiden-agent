@@ -1,0 +1,51 @@
+{
+ "text": "What did we decide?",
+ "model": "test",
+ "reasoningEffort": "medium",
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "Plan the garden."
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": "Left behind."
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "The following is a summary of a branch that this conversation came back from:\n\n<summary>\nThey tried a first way.</summary>"
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "Second way."
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": "Kept."
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "What did we decide?"
+    }
+   ]
+  }
+ ]
+}

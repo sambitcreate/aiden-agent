@@ -1,42 +1,30 @@
-//! ChatGPT / Codex sign-in for the desktop: the service over Pi's encrypted credentials, its
-//! sign-in flow, and the one window that flow belongs to (`main/services/provider-registry.ts`,
-//! `main/handlers/providers.ts`).
+//! ChatGPT / Codex for the desktop: the service over Pi's encrypted credentials, and its side of
+//! the app's sign-ins ([`super::sign_in`], `main/services/provider-registry.ts`).
 //!
 //! Nothing here contacts ChatGPT until the person signs in or sends a Codex request. Requests use
 //! SSE: this build has no Codex WebSocket, so `inProcessCodexTransport` always settles on it.
 
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
-use aiden_core::{Clock, EnvSnapshot, IdSource as _, RandomIds};
+use aiden_core::{Clock, EnvSnapshot};
 use aiden_feature_providers::codex::CodexStatus;
 use aiden_json::Value;
 use aiden_pi_ai::transport::{Client, stream_simple_with_payload};
-use aiden_providers::auth_flow::{
-    AuthBackend, AuthFailure, AuthFlowCoordinator, AuthFlowDependencies, AuthInteraction, AuthOwner,
-    AuthResponseRequest, AuthStartRequest, AuthType, CancelOutcome, LogoutBackend, OpenExternal, RemoveListener,
-};
-use aiden_providers::codex_auth_session::{
-    Answer, CodexAuthDone, CodexAuthError, CodexAuthRequest, CodexAuthSession, CodexAuthSessionApi,
-    CodexAuthSessionHandlers, NotificationHandler,
-};
+use aiden_providers::auth_flow::{AuthBackend, AuthFailure, AuthInteraction, LogoutBackend};
+use aiden_providers::codex_auth_session::{CodexAuthDone, CodexAuthError, CodexAuthSession, CodexAuthSessionHandlers};
 use aiden_providers::codex_auth_view_state::{CodexAuthEvent, CodexAuthPrompt};
 use aiden_providers::codex_oauth::CodexOAuth;
 use aiden_providers::codex_provider::{
     CodexProviderOptions, CodexProviderService, CodexStream, CodexStreamOptions, PiCodexModels,
 };
 use aiden_providers::pi_catalog_refresh::CredentialStore;
-use aiden_providers::pi_remote_catalog::{CancelToken, PiError};
+use aiden_providers::pi_remote_catalog::PiError;
 use aiden_providers::provider_list::{
     CodexProviderSnapshot, OPENAI_CODEX_PROVIDER_ID, forward_codex_provider_status_changes,
 };
+use aiden_providers::sign_ins::SignIns;
 
 use crate::app::{UiEvent, UiSender};
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// What a ChatGPT sign-in tells the UI thread. `flow` names the attempt, so a late answer of an
 /// earlier one changes nothing.
@@ -62,81 +50,7 @@ pub enum CodexUiEvent {
     CancelAnswered { flow: String, result: Result<bool, ()> },
 }
 
-type InvalidationListener = Box<dyn Fn() + Send + Sync>;
-
-/// The app's window as the owner of a flow: it hands each notification to the open session.
-struct Window {
-    next: Mutex<u64>,
-    listeners: Mutex<BTreeMap<u64, (String, NotificationHandler)>>,
-    invalidation: Arc<Mutex<BTreeMap<u64, InvalidationListener>>>,
-    document_id: Mutex<String>,
-    closed: AtomicBool,
-}
-
-impl Default for Window {
-    fn default() -> Self {
-        Self {
-            next: Mutex::default(),
-            listeners: Mutex::default(),
-            invalidation: Arc::default(),
-            document_id: Mutex::new("main-window".to_owned()),
-            closed: AtomicBool::new(false),
-        }
-    }
-}
-
-impl Window {
-    fn invalidate_document(&self, next_document_id: Option<&str>) {
-        let listeners: Vec<InvalidationListener> =
-            std::mem::take(&mut *lock(&self.invalidation)).into_values().collect();
-        let next = next_document_id.map(str::to_owned).unwrap_or_else(|| RandomIds.uuid());
-        *lock(&self.document_id) = next;
-        for listener in listeners {
-            listener();
-        }
-    }
-
-    fn set_document_id(&self, document_id: &str) {
-        *lock(&self.document_id) = document_id.to_owned();
-    }
-}
-
-impl AuthOwner for Window {
-    fn id(&self) -> i64 {
-        1
-    }
-    fn document_id(&self) -> String {
-        lock(&self.document_id).clone()
-    }
-    fn is_destroyed(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
-    }
-    fn send(&self, channel: &str, payload: Value) -> Result<(), String> {
-        // Handlers unsubscribe while they run, so none is called under the lock.
-        let handlers: Vec<NotificationHandler> = lock(&self.listeners)
-            .values()
-            .filter(|(name, _)| name == channel)
-            .map(|(_, handler)| Arc::clone(handler))
-            .collect();
-        for handler in handlers {
-            handler(&payload);
-        }
-        Ok(())
-    }
-    fn on_invalidated(&self, listener: Box<dyn Fn() + Send + Sync>) -> RemoveListener {
-        let mut next = lock(&self.next);
-        *next += 1;
-        let id = *next;
-        drop(next);
-        lock(&self.invalidation).insert(id, listener);
-        let invalidation = Arc::clone(&self.invalidation);
-        Box::new(move || {
-            lock(&invalidation).remove(&id);
-        })
-    }
-}
-
-fn failure(error: &PiError) -> AuthFailure {
+pub(super) fn failure(error: &PiError) -> AuthFailure {
     AuthFailure::named(&error.name, error.message.clone())
 }
 
@@ -152,9 +66,15 @@ fn snapshot_value(snapshot: &CodexProviderSnapshot) -> Value {
 }
 
 /// `providerAuthBackend("openai-codex", "oauth")`.
-struct Backend {
+pub(super) struct Backend {
     service: CodexProviderService,
     oauth: CodexOAuth,
+}
+
+impl Backend {
+    pub(super) fn new(service: CodexProviderService, oauth: CodexOAuth) -> Self {
+        Self { service, oauth }
+    }
 }
 
 impl LogoutBackend for Backend {
@@ -193,30 +113,49 @@ fn codex_stream(clock: Arc<dyn Clock>) -> Arc<CodexStream> {
     })
 }
 
-/// What the sign-in needs from the app.
-pub struct CodexDependencies {
-    /// Pi's encrypted credential store.
-    pub credentials: Arc<dyn CredentialStore>,
-    /// The ChatGPT sign-in itself.
-    pub oauth: CodexOAuth,
-    /// Times the waits and dates credentials.
-    pub clock: Arc<dyn Clock>,
-    /// The environment the app captured at launch.
-    pub env: EnvSnapshot,
-    /// Ends the Bot replies that the sign-in was checked for.
-    pub fence_bots: Arc<dyn Fn() + Send + Sync>,
-    /// Opens a checked page in the person's browser.
-    pub open_external: Arc<OpenExternal>,
-    /// Where notifications go.
-    pub ui: UiSender,
+/// The service Codex requests and the provider list read. Reads and contacts nothing. `fence_bots`
+/// ends the Bot replies that the sign-in was checked for.
+///
+/// # Errors
+/// Pi has no Codex sign-in.
+pub fn service(
+    credentials: Arc<dyn CredentialStore>,
+    oauth: &CodexOAuth,
+    clock: Arc<dyn Clock>,
+    env: EnvSnapshot,
+    fence_bots: Arc<dyn Fn() + Send + Sync>,
+    ui: UiSender,
+) -> Result<CodexProviderService, String> {
+    let models = PiCodexModels {
+        credentials: Arc::clone(&credentials),
+        oauth: oauth.provider(),
+        stream: codex_stream(Arc::clone(&clock)),
+    };
+    let now = Arc::clone(&clock);
+    let options = CodexProviderOptions {
+        clock,
+        now_ms: Arc::new(move || now.now_ms()),
+        env: Arc::new(move || env.clone()),
+        ..CodexProviderOptions::default()
+    };
+    let service = CodexProviderService::new(Arc::new(models), credentials, options)?;
+    // Listens for as long as the app runs.
+    drop(forward_codex_provider_status_changes(
+        |listener| service.on_status_change(listener),
+        move |_channel, event| {
+            let event = CodexUiEvent::StatusChanged { needs_attention: event.needs_attention };
+            ui.send(UiEvent::Providers(super::Event::Codex(event)));
+        },
+        move || fence_bots(),
+    ));
+    Ok(service)
 }
 
-/// The app's ChatGPT sign-in.
+/// The app's ChatGPT / Codex sign-in.
 pub struct DesktopCodex {
     /// The service Codex requests and the provider list read.
     pub service: CodexProviderService,
-    flow: AuthFlowCoordinator,
-    window: Arc<Window>,
+    sign_in: Arc<SignIns>,
     ui: UiSender,
 }
 
@@ -227,59 +166,9 @@ impl std::fmt::Debug for DesktopCodex {
 }
 
 impl DesktopCodex {
-    /// The service and its flow. Reads and contacts nothing.
-    ///
-    /// # Errors
-    /// Pi has no Codex sign-in.
-    pub fn new(dependencies: CodexDependencies) -> Result<Arc<Self>, String> {
-        let CodexDependencies { credentials, oauth, clock, env, fence_bots, open_external, ui } = dependencies;
-        let models = PiCodexModels {
-            credentials: Arc::clone(&credentials),
-            oauth: oauth.provider(),
-            stream: codex_stream(Arc::clone(&clock)),
-        };
-        let now = Arc::clone(&clock);
-        let options = CodexProviderOptions {
-            clock,
-            now_ms: Arc::new(move || now.now_ms()),
-            env: Arc::new(move || env.clone()),
-            ..CodexProviderOptions::default()
-        };
-        let service = CodexProviderService::new(Arc::new(models), credentials, options)?;
-        let status_ui = ui.clone();
-        // Listens for as long as the app runs.
-        drop(forward_codex_provider_status_changes(
-            |listener| service.on_status_change(listener),
-            move |_channel, event| {
-                let event = CodexUiEvent::StatusChanged { needs_attention: event.needs_attention };
-                status_ui.send(UiEvent::Providers(super::Event::Codex(event)));
-            },
-            move || fence_bots(),
-        ));
-        let backend = Arc::new(Backend { service: service.clone(), oauth });
-        let mut flow = AuthFlowDependencies::new(
-            move |id, auth_type| {
-                if id != OPENAI_CODEX_PROVIDER_ID {
-                    return Err(AuthFailure::new(format!("Unknown built-in provider: {id}")));
-                }
-                if auth_type != AuthType::OAuth {
-                    return Err(AuthFailure::new("ChatGPT / Codex uses its native OAuth sign-in."));
-                }
-                Ok(Arc::clone(&backend) as Arc<dyn AuthBackend>)
-            },
-            move |url| open_external(url),
-        );
-        // Names and codes only; the coordinator has already dropped everything else.
-        flow.diagnostic = Arc::new(|diagnostic| {
-            eprintln!(
-                "Provider authentication {} failed: {} {}",
-                diagnostic.operation,
-                diagnostic.error_name,
-                diagnostic.error_code.as_deref().unwrap_or_default()
-            );
-        });
-        flow.connected = Arc::new(|id, _| super::analytics::report_builtin_signed_in(id));
-        Ok(Arc::new(Self { service, flow: AuthFlowCoordinator::new(flow), window: Arc::default(), ui }))
+    /// The service with the app's sign-ins, which know this one through [`Backend`].
+    pub(super) fn new(service: CodexProviderService, sign_in: Arc<SignIns>, ui: UiSender) -> Arc<Self> {
+        Arc::new(Self { service, sign_in, ui })
     }
 
     /// `providers:auth:status`, as the card reads it.
@@ -297,66 +186,16 @@ impl DesktopCodex {
     /// # Errors
     /// A sign-in is under way, or the credential was not removed.
     pub fn logout(&self) -> Result<(), String> {
-        self.flow.logout(OPENAI_CODEX_PROVIDER_ID).map(|_| ()).map_err(|error| error.0)
+        self.sign_in.logout(OPENAI_CODEX_PROVIDER_ID)
     }
 
     /// `createCodexAuthSession`: a session whose notifications reach the UI thread.
     ///
     /// # Errors
     /// The notifications cannot be listened to.
-    pub fn session(self: &Arc<Self>, flow: String) -> Result<CodexAuthSession, String> {
+    pub fn session(&self, flow: String) -> Result<CodexAuthSession, String> {
         let handlers = Arc::new(Handlers { flow: flow.clone(), ui: self.ui.clone() });
-        CodexAuthSession::new(Arc::new(Api(Arc::clone(self))), handlers, flow)
-    }
-
-    /// Invalidates the current document/window owner: suppresses and aborts any active sign-in
-    /// (preventing a late callback from committing) without permanently disposing the coordinator,
-    /// so a reloaded or reopened window can start fresh sign-ins.
-    pub fn invalidate_document(&self, next_document_id: Option<&str>) {
-        self.window.invalidate_document(next_document_id);
-    }
-
-    /// Aligns the auth owner's document id with the window's active document id.
-    pub fn set_document_id(&self, document_id: &str) {
-        self.window.set_document_id(document_id);
-    }
-
-    /// `providerAuthFlow.shutdown()`: ends a sign-in under way and waits for a credential that is
-    /// being saved.
-    pub fn shutdown(&self) {
-        self.window.closed.store(true, Ordering::SeqCst);
-        self.flow.shutdown();
-    }
-
-    /// `prepareRuntimeModel` with the runtime's abort flag.
-    ///
-    /// # Errors
-    /// What to tell the person.
-    pub fn prepare_runtime_model(
-        &self,
-        id: &str,
-        signal: Option<&Arc<AtomicBool>>,
-    ) -> Result<aiden_pi_ai::Model, String> {
-        let Some(signal) = signal else {
-            return self.service.prepare_runtime_model(id, None).map_err(|error| error.to_string());
-        };
-        // The runtime's flag is a plain atomic; this carries it over to the service's token.
-        let token = CancelToken::new();
-        let finished = AtomicBool::new(false);
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                while !finished.load(Ordering::SeqCst) {
-                    if signal.load(Ordering::SeqCst) {
-                        token.abort();
-                        return;
-                    }
-                    std::thread::park_timeout(std::time::Duration::from_millis(20));
-                }
-            });
-            let prepared = self.service.prepare_runtime_model(id, Some(&token));
-            finished.store(true, Ordering::SeqCst);
-            prepared.map_err(|error| error.to_string())
-        })
+        self.sign_in.session(OPENAI_CODEX_PROVIDER_ID, flow, handlers)
     }
 }
 
@@ -387,41 +226,6 @@ impl CodexAuthSessionHandlers for Handlers {
     }
 }
 
-/// The coordinator as the session reaches it. None of these waits for the sign-in itself.
-struct Api(Arc<DesktopCodex>);
-
-fn start_request(request: CodexAuthRequest) -> AuthStartRequest {
-    AuthStartRequest { flow_id: request.flow_id, provider_id: request.provider_id, auth_type: AuthType::OAuth }
-}
-
-impl CodexAuthSessionApi for Api {
-    fn start(&self, request: CodexAuthRequest, answer: Answer<()>) {
-        let owner = Arc::clone(&self.0.window) as Arc<dyn AuthOwner>;
-        answer(self.0.flow.start(owner, &start_request(request)).map_err(|error| error.0));
-    }
-    fn respond(&self, request: AuthResponseRequest, answer: Answer<()>) {
-        answer(self.0.flow.respond(self.0.window.as_ref(), &request).map_err(|error| error.0));
-    }
-    fn cancel(&self, request: CodexAuthRequest, answer: Answer<CancelOutcome>) {
-        answer(self.0.flow.cancel(self.0.window.as_ref(), &start_request(request)).map_err(|error| error.0));
-    }
-    fn subscribe(&self, channel: &'static str, handler: NotificationHandler) -> Result<RemoveListener, String> {
-        let window = &self.0.window;
-        let id = {
-            let mut next = lock(&window.next);
-            *next += 1;
-            *next
-        };
-        lock(&window.listeners).insert(id, (channel.to_owned(), handler));
-        let window = Arc::downgrade(window);
-        Ok(Box::new(move || {
-            if let Some(window) = window.upgrade() {
-                lock(&window.listeners).remove(&id);
-            }
-        }))
-    }
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly")]
 mod tests {
@@ -429,7 +233,7 @@ mod tests {
     use std::time::Duration;
 
     use aiden_config::{ConfigRoots, PortableConfigStores, StoreHooks};
-    use aiden_core::{FakeClock, Platform, RandomIds, SequentialIds};
+    use aiden_core::{FakeClock, IdSource as _, Platform, RandomIds, SequentialIds};
     use aiden_json::json;
     use aiden_pi_ai::{AssistantMessageEvent, Context, Message};
     use aiden_providers::local_classifier::LocalClassifierSource as _;
@@ -514,7 +318,7 @@ mod tests {
             PiRuntime::new(
                 Arc::new(FakeClock::new(NOW)),
                 self.book.clone(),
-                Arc::new(|_| None),
+                Arc::new(|_| Ok(None)),
                 Some(self.redirect.clone()),
             )
         }
@@ -650,7 +454,7 @@ mod tests {
         assert_eq!(answered.recv_timeout(Duration::from_secs(20)), Ok(false));
         assert!(session.is_active());
 
-        desk.codex().shutdown();
+        desk.services.sign_in.shutdown();
         assert_eq!(desk.codex().status(), Ok(CodexStatus::default()));
         assert!(server.requests().is_empty());
     }
@@ -662,7 +466,7 @@ mod tests {
         let (session, method) = started(&desk);
         assert!(session.is_active());
 
-        desk.codex().invalidate_document(Some("reopened-doc"));
+        desk.services.sign_in.invalidate_document(Some("reopened-doc"));
         // Stale session can no longer respond under the rotated document id.
         let (send, answered) = std::sync::mpsc::channel();
         session.respond(
@@ -691,6 +495,6 @@ mod tests {
         assert!(started_again, "a reopened document can start a new sign-in");
         assert_eq!(desk.codex().status(), Ok(CodexStatus::default()));
         assert!(server.requests().is_empty());
-        desk.codex().shutdown();
+        desk.services.sign_in.shutdown();
     }
 }

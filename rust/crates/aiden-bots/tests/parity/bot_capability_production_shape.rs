@@ -11,7 +11,7 @@ use aiden_bots::capability::catalog_main::{
     BindCustomInput, BotCapabilityCatalogMainService, BotCatalogMainHooks, CatalogSnapshotInput,
 };
 use aiden_bots::capability::credential_signatures_core::{
-    BotProviderCredentialSignatureDependencies, create_bot_provider_credential_signature_core,
+    BotProviderCredentialSignatureDependencies, WithoutClassifierModels, create_bot_provider_credential_signature_core,
 };
 use aiden_bots::capability::incarnation_store::StoreIncarnationAdapter;
 use aiden_bots::capability::inventory_ports::{BotCapabilityInventoryPortDeps, create_bot_capability_inventory_ports};
@@ -131,6 +131,24 @@ fn bot_provider_signatures_survive_an_oauth_token_refresh_but_not_a_different_ac
     assert_ne!(sign(&codex, &key, &signal).unwrap(), signed_in);
     *stored.lock().unwrap() = None;
     assert_eq!(sign(&codex, &key, &signal).unwrap(), None);
+}
+
+/// The signature an approval got before Copilot's list of decision models was stored.
+#[test]
+fn the_earlier_copilot_signature_is_the_one_without_the_list_of_decision_models() {
+    let credential = json!({ "type": "oauth", "access": "a", "refresh": "r", "expires": 1, "aidenGrantId": "grant" });
+    let mut listing = credential.clone();
+    listing["availableClassifierModelIds"] = json!(["decides"]);
+    let deps = |stored: &Value| {
+        Arc::new(CredentialDeps { stored: Arc::new(Mutex::new(Some(stored.clone()))), custom: Arc::default() })
+    };
+    let copilot = builtin_provider("github-copilot", true);
+    let (key, signal) = ([7u8; 32], BotAbortSignal::new());
+    let present = create_bot_provider_credential_signature_core(deps(&listing))(&copilot, &key, &signal).unwrap();
+    let earlier = create_bot_provider_credential_signature_core(Arc::new(WithoutClassifierModels(deps(&listing))));
+    let before = create_bot_provider_credential_signature_core(deps(&credential))(&copilot, &key, &signal).unwrap();
+    assert_ne!(present, before);
+    assert_eq!(earlier(&copilot, &key, &signal).unwrap(), before);
 }
 
 struct Services {

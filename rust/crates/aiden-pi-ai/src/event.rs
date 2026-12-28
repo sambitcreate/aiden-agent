@@ -13,8 +13,9 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use aiden_json::{Object, Value};
+use aiden_shared::redaction::redact_registered_secrets;
 
-use crate::types::{AssistantMessage, StopReason, ToolCall};
+use crate::types::{AssistantMessage, Model, StopReason, ToolCall};
 
 /// One `AssistantMessageEvent` (without `partial`, except a tool call's own block).
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +66,23 @@ pub enum AssistantMessageEvent {
         reason: StopReason,
         error: AssistantMessage,
     },
+}
+
+/// The most blocks one reply may have. An event can name any block, and the message must not grow
+/// to whatever number a server sends.
+pub const MAX_CONTENT_BLOCKS: usize = 4_096;
+
+/// `partial.content[index]` of a message that is folded from events, filled up with `empty` as far
+/// as it is missing. `None` past [`MAX_CONTENT_BLOCKS`]: that event is left out.
+pub fn content_slot(
+    content: &mut Vec<crate::types::Content>,
+    index: usize,
+    empty: impl Fn() -> crate::types::Content,
+) -> Option<&mut crate::types::Content> {
+    if content.len() <= index && index < MAX_CONTENT_BLOCKS {
+        content.resize_with(index + 1, empty);
+    }
+    content.get_mut(index)
 }
 
 /// `partial.content[index]` when it is a tool call: the block a tool-call start or delta event
@@ -213,6 +231,36 @@ impl EventStream {
     /// A stream over `receiver`, aborted through `abort`.
     pub fn new(receiver: Receiver<AssistantMessageEvent>, abort: AbortHandle) -> Self {
         Self { receiver, abort, finished: false }
+    }
+
+    /// Pi's `lazyStream`: the stream exists at once, and `setup` (signing the request in, say)
+    /// opens the real one on its own thread. A failed setup ends the stream with an error event,
+    /// or an aborted one when `abort` was set meanwhile.
+    pub fn lazy(
+        model: &Model,
+        timestamp: f64,
+        abort: AbortHandle,
+        setup: impl FnOnce() -> Result<Self, String> + Send + 'static,
+    ) -> Self {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut failed = AssistantMessage::pending(model, timestamp);
+        let signal = abort.clone();
+        std::thread::spawn(move || match setup() {
+            Ok(inner) => {
+                for event in inner {
+                    if sender.send(event).is_err() {
+                        return;
+                    }
+                }
+            }
+            Err(error) => {
+                let reason = if signal.is_aborted() { StopReason::Aborted } else { StopReason::Error };
+                failed.stop_reason = reason;
+                failed.error_message = Some(redact_registered_secrets(&error, "[redacted]"));
+                sender.send(AssistantMessageEvent::Error { reason, error: failed }).ok();
+            }
+        });
+        Self::new(receiver, abort)
     }
 
     /// The handle that aborts this stream's request.
