@@ -14,6 +14,14 @@ fn title_on(app: &AppHarness, chat_id: &str) -> String {
     chat.get("title").and_then(aiden_json::Value::as_str).unwrap_or_default().to_owned()
 }
 
+/// Whether Mac A's row is of the chat as Mac B has it now. A rename names the row's revision, so
+/// one sent from a row that is still behind is refused until the newer row comes.
+fn row_is_current(a: &AppHarness, b: &AppHarness, host_id: &str, chat_id: &str) -> bool {
+    let row = aiden_desktop::peer_sidebar::remote_chat(a.state(), host_id, chat_id).and_then(|chat| chat.revision);
+    let chat = b.state().services.chats.get(chat_id).ok().flatten().expect("the chat");
+    row == Some(aiden_chats::chat_summary_revision(&chat))
+}
+
 fn write_in_the_composer(app: &mut AppHarness, note: &str) {
     app.fill(aiden_desktop::view::COMPOSER_INPUT_KEY, note);
     assert_eq!(app.state().composer.edit.text, note, "the window takes what the person types");
@@ -41,7 +49,10 @@ fn sidebar_and_inbox_writes_to_a_slow_mac_never_hold_this_window() {
     let listed = |a: &AppHarness, title: &str| {
         a.state().remote_sidebar().is_some_and(|remote| remote.chats.iter().any(|chat| chat.title == title))
     };
-    wait_both(&mut mac_a, &mut mac_b, "the chat in the sidebar", |a, _| listed(a, &title));
+    // With its last reply: the title alone is there since the first one.
+    wait_both(&mut mac_a, &mut mac_b, "the chat in the sidebar", |a, b| {
+        listed(a, &title) && row_is_current(a, b, &host_id, &chat_id)
+    });
 
     // Pin and mark read: asked, and the window goes on.
     let stalled = Stalled::new(&mac_b);
