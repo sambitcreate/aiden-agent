@@ -138,12 +138,6 @@ export function getSubagentMemoryRefinementsService(): SubagentMemoryRefinements
   return service;
 }
 
-export function initializeSubagentMemoryRefinementsService(): SubagentMemoryRefinementsService {
-  const current = getSubagentMemoryRefinementsService();
-  current.registerProtectedRoots();
-  return current;
-}
-
 export function resolveDesktopSubagentAgentProfileContext(params: {
   readonly chatId: string;
   readonly canonicalWorkspaceRoot?: string;
