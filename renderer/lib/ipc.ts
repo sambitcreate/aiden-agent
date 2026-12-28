@@ -812,7 +812,12 @@ export const chatsApi = {
         name: attachment.name,
         kind: attachment.kind,
         mimeType: attachment.mimeType,
-        textLength: attachment.kind === "text" ? attachment.text?.length : undefined,
+        textLength:
+          attachment.kind === "text"
+            ? attachment.text?.length
+            : attachment.kind === "document"
+              ? Math.min(attachment.size, 100_000)
+              : undefined,
       })),
     });
     if (value === null) return null;

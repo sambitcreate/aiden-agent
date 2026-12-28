@@ -3,9 +3,13 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { Type } from "typebox";
+import { scheduledMcpServerBinding } from "./schedule-mcp-binding.js";
 import {
   createScheduledTaskApplicationService,
   scheduledTaskRevision,
+  type ScheduledTaskApplicationDependencies,
 } from "./scheduled-task-application-service.js";
 import { scheduledSettingsPatch } from "./scheduled-settings-core.js";
 import type {
@@ -22,6 +26,7 @@ function fixture(
     ...(typeof input.enabled === "boolean" ? { scheduledTasksEnabled: input.enabled } : {}),
   }),
   workspaceRoot = "/safe",
+  overrides: Partial<ScheduledTaskApplicationDependencies> = {},
 ) {
   let clock = 10;
   let settings: AppSettings = {};
@@ -150,6 +155,7 @@ function fixture(
     chatCheckBacksChanged: (enabled) => {
       checkBackSwitches.push(enabled);
     },
+    ...overrides,
   });
   return { service, tasks, savedOptions, checkBackSwitches, storedSettings: () => settings };
 }
@@ -413,4 +419,218 @@ test("keep this computer awake is on by default and only an off choice is stored
   assert.equal(on.value.keepAwakeWhileWorking, true);
   // Back to the default: nothing is stored, so a saved file never says `true`.
   assert.equal(JSON.parse(JSON.stringify(value.storedSettings())).keepAwakeWhileWorking, undefined);
+});
+
+function makeAgentTool(
+  name: string,
+  execute: AgentTool["execute"] = async () => ({
+    content: [{ type: "text", text: `ok:${name}` }],
+    details: null,
+  }),
+  prepareArguments?: AgentTool["prepareArguments"],
+): AgentTool {
+  return {
+    name,
+    label: name,
+    description: `Tool ${name}`,
+    parameters: Type.Object({}),
+    ...(prepareArguments ? { prepareArguments } : {}),
+    execute,
+  };
+}
+
+test("testCodemode short-circuits zero-tool scripts without touching workspace or MCP callbacks", async () => {
+  let workspaceCalls = 0;
+  let readinessCalls = 0;
+  let buildWorkspaceCalls = 0;
+  let mcpListCalls = 0;
+  let mcpCollectCalls = 0;
+
+  const value = fixture([], undefined, "/safe", {
+    getWorkspace: async () => {
+      workspaceCalls += 1;
+      throw new Error("should not look up workspace");
+    },
+    assertWorkspaceReady: async () => {
+      readinessCalls += 1;
+      throw new Error("should not check readiness");
+    },
+    buildWorkspaceTools: async () => {
+      buildWorkspaceCalls += 1;
+      return [];
+    },
+    listMcpServers: async () => {
+      mcpListCalls += 1;
+      throw new Error("should not list MCP servers");
+    },
+    collectMcpTools: async () => {
+      mcpCollectCalls += 1;
+      throw new Error("should not connect MCP servers");
+    },
+  });
+
+  const wsResult = await value.service.testCodemode({
+    code: "return { state: { ok: true } };",
+    workspaceId: "workspace-1",
+    permission: "read-only",
+  });
+  assert.equal(wsResult.ok, true);
+  assert.deepEqual(wsResult.nextState, { ok: true });
+
+  const mcpResult = await value.service.testCodemode({
+    code: "return { state: { runs: input.runs } };",
+    mcpServerIds: ["srv-1"],
+    permission: "full",
+  });
+  assert.equal(mcpResult.ok, true);
+  assert.deepEqual(mcpResult.nextState, { runs: 0 });
+
+  assert.equal(workspaceCalls, 0);
+  assert.equal(readinessCalls, 0);
+  assert.equal(buildWorkspaceCalls, 0);
+  assert.equal(mcpListCalls, 0);
+  assert.equal(mcpCollectCalls, 0);
+});
+
+test("testCodemode enforces workspace readiness, filters approval/forbidden tools, and dispatches via default executor", async () => {
+  const checkedWorkspaces: string[] = [];
+  const value = fixture([], undefined, "/safe", {
+    assertWorkspaceReady: async (workspace) => {
+      checkedWorkspaces.push(workspace.id);
+    },
+    buildWorkspaceTools: async () => [
+      makeAgentTool(
+        "read_file",
+        async (_id, args) => ({
+          content: [{ type: "text", text: JSON.stringify(args) }],
+          details: null,
+        }),
+        (args) => ({ ...(args as Record<string, unknown>), prepared: true }),
+      ),
+      makeAgentTool("write_file"),
+      makeAgentTool("subagent"),
+      makeAgentTool("web_search"),
+    ],
+  });
+
+  const okPreview = await value.service.testCodemode({
+    code: 'const r = await tools.read_file({ path: "README.md" }); return { state: JSON.parse(r.content[0].text) };',
+    workspaceId: "workspace-1",
+    permission: "read-only",
+  });
+  assert.equal(okPreview.ok, true);
+  assert.deepEqual(checkedWorkspaces, ["workspace-1"]);
+  assert.deepEqual(okPreview.nextState, { path: "README.md", prepared: true });
+
+  const approvalBlocked = await value.service.testCodemode({
+    code: 'await tools.write_file({ path: "x" }); return null;',
+    workspaceId: "workspace-1",
+    permission: "full",
+  });
+  assert.equal(approvalBlocked.ok, false);
+  assert.match(approvalBlocked.error ?? "", /unavailable/u);
+
+  const webSearchBlocked = await value.service.testCodemode({
+    code: 'await tools.web_search({ query: "news" }); return null;',
+    workspaceId: "workspace-1",
+    permission: "full",
+  });
+  assert.equal(webSearchBlocked.ok, false);
+  assert.match(webSearchBlocked.error ?? "", /unavailable/u);
+
+  const unready = fixture([], undefined, "/safe", {
+    assertWorkspaceReady: async () => {
+      throw new Error("Workspace folder is missing.");
+    },
+    buildWorkspaceTools: async () => [makeAgentTool("read_file")],
+  });
+  await assert.rejects(
+    unready.service.testCodemode({
+      code: 'await tools.read_file({ path: "README.md" }); return null;',
+      workspaceId: "workspace-1",
+      permission: "read-only",
+    }),
+    /Workspace folder is missing/u,
+  );
+});
+
+test("testCodemode gates MCP access on Full permission, resolves ordered servers, and verifies bindings", async () => {
+  const srvA: McpServer = {
+    id: "srv-a",
+    name: "Server A",
+    transport: "http",
+    url: "https://a.example.com",
+    enabled: true,
+  };
+  const srvB: McpServer = {
+    id: "srv-b",
+    name: "Server B",
+    transport: "http",
+    url: "https://b.example.com",
+    enabled: true,
+  };
+  const collectedServerOrders: string[][] = [];
+  const value = fixture([srvA, srvB], undefined, "/safe", {
+    collectMcpTools: async (servers) => {
+      collectedServerOrders.push(servers.map((server) => server.id));
+      return [
+        makeAgentTool("srv_b_ping", async () => ({
+          content: [{ type: "text", text: "pong" }],
+          details: null,
+        })),
+      ];
+    },
+  });
+
+  // Undefined permission fails closed via scheduledGenerationToolPolicy without connecting MCP.
+  const undefinedPerm = await value.service.testCodemode({
+    code: "await tools.srv_b_ping({}); return null;",
+    mcpServerIds: ["srv-b"],
+  });
+  assert.equal(undefinedPerm.ok, false);
+  assert.match(undefinedPerm.error ?? "", /unavailable/u);
+  assert.deepEqual(collectedServerOrders, []);
+
+  // Read-only permission also fails closed without connecting MCP.
+  const readOnlyPerm = await value.service.testCodemode({
+    code: "await tools.srv_b_ping({}); return null;",
+    mcpServerIds: ["srv-b"],
+    permission: "read-only",
+  });
+  assert.equal(readOnlyPerm.ok, false);
+  assert.match(readOnlyPerm.error ?? "", /unavailable/u);
+  assert.deepEqual(collectedServerOrders, []);
+
+  // Full permission resolves servers in exact selected ID order and verifies bindings.
+  const fullPerm = await value.service.testCodemode({
+    code: "const res = await tools.srv_b_ping({}); return { state: res.content[0].text };",
+    mcpServerIds: ["srv-b", "srv-a"],
+    mcpServerBindings: [scheduledMcpServerBinding(srvB), scheduledMcpServerBinding(srvA)],
+    permission: "full",
+  });
+  assert.equal(fullPerm.ok, true);
+  assert.equal(fullPerm.nextState, "pong");
+  assert.deepEqual(collectedServerOrders, [["srv-b", "srv-a"]]);
+
+  // Mismatched bindings are rejected.
+  await assert.rejects(
+    value.service.testCodemode({
+      code: "await tools.srv_b_ping({}); return null;",
+      mcpServerIds: ["srv-b"],
+      mcpServerBindings: [scheduledMcpServerBinding(srvA)],
+      permission: "full",
+    }),
+    /MCP/iu,
+  );
+
+  // Workspace + MCP mutual exclusion is enforced for tool-using scripts.
+  await assert.rejects(
+    value.service.testCodemode({
+      code: "await tools.srv_b_ping({}); return null;",
+      workspaceId: "workspace-1",
+      mcpServerIds: ["srv-b"],
+      permission: "full",
+    }),
+    /either one project or MCP servers/u,
+  );
 });
