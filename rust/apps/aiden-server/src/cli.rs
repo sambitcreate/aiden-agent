@@ -39,7 +39,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::daemon_turns::{
     CLI_APP_TOPICS, CLI_COMMAND_HELP, CLI_COMMANDS, CliModelRuntime, DELETED_WORKING_DIRECTORY_MESSAGE,
-    read_aiden_settings, resolve_cli_agent_dir, unknown_command_message, write_stdout_quiet_on_epipe,
+    read_aiden_settings, refresh_after_sign_in, refresh_model_lists, resolve_cli_agent_dir, unknown_command_message,
+    write_stdout_quiet_on_epipe,
 };
 use crate::guard::{ProfileSnapshot, SINGLETON_POLL, disallowed_writes, watch_singleton};
 use crate::host::{Host, HostOptions, log_line};
@@ -647,6 +648,11 @@ async fn run_auth_command(agent_dir: &Path, rest: &[String], env: &EnvSnapshot) 
             if registered.is_none() && builtin.is_none() {
                 return Err("Provider not found.".to_owned());
             }
+            if registered.is_none()
+                && let Some(message) = aiden_pi_ai::catalog::without_transport(provider)
+            {
+                return Err(message);
+            }
             match method {
                 "oauth" => {
                     if !offers_account_login(provider) {
@@ -695,7 +701,13 @@ async fn run_auth_command(agent_dir: &Path, rest: &[String], env: &EnvSnapshot) 
                     store
                         .modify(provider, move |_| Ok(Some(serde_json::json!({ "type": "api_key", "key": key }))))
                         .await?;
-                    Ok(serde_json::json!({ "provider": provider, "signedIn": true }))
+                    let mut answer = serde_json::json!({ "provider": provider, "signedIn": true });
+                    let (dir, env, id) = (agent_dir.to_owned(), env.clone(), provider.clone());
+                    let refresh = move || refresh_after_sign_in(&dir, &env, Arc::new(UreqFetch), &id);
+                    if let Some(warning) = tokio::task::spawn_blocking(refresh).await.map_err(|e| e.to_string())? {
+                        answer["warning"] = warning.into();
+                    }
+                    Ok(answer)
                 }
                 _ => Err("Expected login with oauth or api_key, or logout.".to_owned()),
             }
@@ -1037,6 +1049,13 @@ async fn dispatch_v06(agent_dir: &Path, cwd: &Path, argv: &[String], env: &EnvSn
             Ok(0)
         }
         "catalog" => {
+            if let [action] = rest
+                && action == "refresh"
+            {
+                let refreshed = refresh_model_lists(agent_dir, env, Arc::new(UreqFetch)).await?;
+                write_pretty_aiden(&refreshed)?;
+                return Ok(0);
+            }
             let val = catalog_command(agent_dir, rest, None).await?;
             write_pretty_serde(&val)?;
             Ok(0)

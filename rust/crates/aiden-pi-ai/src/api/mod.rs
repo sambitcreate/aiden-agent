@@ -87,7 +87,7 @@ pub fn default_user_agent() -> String {
 }
 
 /// `buildCopilotDynamicHeaders`: Copilot bills by who started the request, and needs to be told
-/// about images. Only the OpenAI-shaped protocols send them.
+/// about images. Every protocol that Copilot models use sends them.
 pub(crate) fn set_copilot_headers(headers: &mut Headers, model: &Model, messages: &[Message]) {
     if model.provider != "github-copilot" {
         return;

@@ -59,7 +59,7 @@ Each run is owned by the paired device through
 
 Logs carry only the route category, status class, latency and error code. `serve.log` keeps 10 MiB;
 what was in it before is in `serve.log.1`. Every key the server reads (stored providers, web search,
-images, voice and the environment) is masked in command output, provider errors and logs, also one
+images, voice and the environment) and every secret in a `models.json` header is masked in command output, provider errors and logs, also one
 without a known shape.
 
 ## Commands on the agent folder
@@ -76,6 +76,14 @@ These read and write `<agentDir>` in the formats of main's `packages/cli`:
   asks its questions, on stderr. The account is saved only when the sign-in is complete.
   A turn refreshes it when it is about to expire. Stopping the turn does not lose the new token, and
   an account that can't be read is an error, never a reason to use a key from the environment.
+  After a sign-in, with an account or a key, the provider's model list is fetched as below; when that
+  fails you are signed in all the same and `warning` says so.
+- `catalog refresh` fetches the model lists of the providers that are set up from pi.dev, at most once in
+  four hours, and saves them in `models-store.json`, which `packages/cli` uses too. No key is sent.
+  `serve` and every other command only read that file; a change counts from the next request, without a
+  restart. A list that can't be fetched is named in `errors` and stays as it was.
+- Google Vertex AI is not offered, because this app can't talk to it yet. What `models.json` and `auth.json`
+  hold for it stays, and a chat, Bot or routine that uses it says why it doesn't run.
 - `mcp preset <id>` and `mcp add` save the server and print `{"saved":"<id>"}`. At startup an old
   `mcp.json` moves into `aiden-mcp.json` only when every server in it is valid and none differs;
   else both files stay, no MCP server is used, and `serve` asks you to reconcile the two files. It
@@ -107,8 +115,9 @@ These read and write `<agentDir>` in the formats of main's `packages/cli`:
 
 - With `--json` a retried provider failure also prints `auto_retry_start` and `auto_retry_end`.
 - The version in the `--json` session header is that of the Rust journal, 4.
-- An `apiKey` in `models.json` can name a variable (`$NAME` or `${NAME}`), but not a command
-  (`!command`), and a provider's `headers` and a model's `compat` are not read yet.
+- An `apiKey` or a header in `models.json` can name a variable (`$NAME` or `${NAME}`), but not a command
+  (`!command`). `headers`, `authHeader` and `compat` count for a provider and for a model; of
+  `modelOverrides`, only `headers` and `compat` do.
 - `compaction_end` carries the summary, the token counts and what the summary cost, but no
   `firstKeptEntryId`.
 - The model's instructions do not point to engine documentation, because the Rust app ships none.

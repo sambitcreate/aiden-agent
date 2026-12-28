@@ -1,5 +1,5 @@
 //! `$NAME` and `${NAME}` in a configured value: the environment part of Pi's
-//! `resolve-config-value.ts`, for the provider keys in `models.json`. A value may mix text and
+//! `resolve-config-value.ts`, for the provider keys and headers in `models.json`. A value may mix text and
 //! names; `$$` and `$!` write a plain `$` and `!`.
 
 use aiden_core::EnvSnapshot;
@@ -17,6 +17,31 @@ pub(super) fn resolve_config_value(value: &str, env: &EnvSnapshot) -> Option<Str
     }
     resolved.push_str(rest);
     Some(resolved)
+}
+
+/// The first variable that `value` names and `env` does not have. Never a value.
+pub(super) fn missing_variable(value: &str, env: &EnvSnapshot) -> Option<String> {
+    variables(value).into_iter().find(|name| env.get(name).is_none_or(str::is_empty))
+}
+
+/// The environment variables that `value` names (`getConfigValueEnvVarNames`).
+pub(super) fn variables(value: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut rest = value;
+    while let Some(at) = rest.find('$') {
+        let after = &rest[at + 1..];
+        rest = after;
+        if after.starts_with(['$', '!']) {
+            rest = &after[1..];
+            continue;
+        }
+        let braced = after.strip_prefix('{').and_then(|text| text.split_once('}')).map(|(name, _)| name);
+        let name = braced.unwrap_or(&after[..name_length(after)]);
+        if !name.is_empty() && name_length(name) == name.len() {
+            names.push(name.to_owned());
+        }
+    }
+    names
 }
 
 /// What the text after a `$` stands for, and how many bytes of it that took.
@@ -76,6 +101,9 @@ mod tests {
         ] {
             assert_eq!(resolved(value).as_deref(), Some(expected), "{value}");
         }
+        assert_eq!(variables("${KEY}-$REGION/$$NOT-$!NOR-${not a name}-$5"), ["KEY", "REGION"]);
+        let env = EnvSnapshot::from_pairs([("KEY", "secret")]);
+        assert_eq!(missing_variable("$KEY and ${GONE}", &env).as_deref(), Some("GONE"));
         assert_eq!(resolved("$MISSING"), None);
         assert_eq!(resolved("${EMPTY}"), None);
     }

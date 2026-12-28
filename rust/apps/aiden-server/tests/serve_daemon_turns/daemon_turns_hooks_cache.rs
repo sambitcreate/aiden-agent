@@ -1275,50 +1275,37 @@ async fn a_serve_compaction_after_a_removed_fact_sends_the_isolated_request() {
 }
 
 /// ts: CLI model runtime gives built-in providers a refreshable remote catalog without touching the network
-#[test]
-fn cli_model_runtime_gives_built_in_providers_a_refreshable_remote_catalog_without_touching_the_network() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_model_runtime_gives_built_in_providers_a_refreshable_remote_catalog_without_touching_the_network() {
+    use aiden_providers::http::{FetchError, FetchRequest, FetchResponse, HttpFetch};
+    use aiden_server::daemon_turns::refresh_model_lists;
+    use aiden_testkit::net::{FakeHttp, Response};
+
+    /// pi.dev on this computer.
+    struct PiDev(FakeHttp);
+    impl HttpFetch for PiDev {
+        fn fetch(&self, request: &FetchRequest) -> Result<FetchResponse, FetchError> {
+            let path = request.url.strip_prefix("https://pi.dev").expect("the fixed address");
+            let request = FetchRequest { url: format!("{}{path}", self.0.url()), ..request.clone() };
+            aiden_providers::http::UreqFetch.fetch(&request)
+        }
+    }
 
     let dir = tempfile::tempdir().unwrap();
-    // Bind a real local TCP server and point `openai` at it so any unsolicited network fetch
-    // during `CliModelRuntime::open` would be observed immediately.
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    listener.set_nonblocking(true).unwrap();
-    let hits = Arc::new(AtomicUsize::new(0));
-    let done = Arc::new(AtomicBool::new(false));
-    let hits_bg = Arc::clone(&hits);
-    let done_bg = Arc::clone(&done);
-    let server = std::thread::spawn(move || {
-        while !done_bg.load(Ordering::SeqCst) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    hits_bg.fetch_add(1, Ordering::SeqCst);
-                    let mut buf = [0u8; 2048];
-                    drop(stream.read(&mut buf));
-                    let body = aiden_json::to_string(&json!({ "data": [{ "id": "gpt-refreshed" }] }));
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    stream.write_all(resp.as_bytes()).ok();
-                    stream.flush().ok();
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::yield_now();
-                }
-                Err(_) => break,
-            }
-        }
-    });
-
+    // A real local server is `openai` and pi.dev, so that any fetch during `CliModelRuntime::open` would be seen.
+    let mut refreshed = aiden_pi_ai::catalog::pinned_models("openai").remove(0);
+    refreshed.id = "gpt-refreshed".to_owned();
+    let body = aiden_json::to_string(&Value::Array(vec![aiden_json::to_value(&refreshed).unwrap()]));
+    let server = Arc::new(PiDev(FakeHttp::start(move |_| {
+        Response::json(&body).with_header("last-modified", &super::provider_requests::newer(60))
+    })));
     atomic_json(
         &dir.path().join("models.json"),
         &json!({
             "providers": {
                 "openai": {
                     "api": "openai-completions",
-                    "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+                    "baseUrl": format!("{}/v1", server.0.url()),
                     "apiKey": "test-only",
                     "models": []
                 }
@@ -1327,20 +1314,22 @@ fn cli_model_runtime_gives_built_in_providers_a_refreshable_remote_catalog_witho
     )
     .unwrap();
 
-    let runtime = CliModelRuntime::open(dir.path()).unwrap();
+    let env = aiden_core::EnvSnapshot::empty();
+    let runtime = CliModelRuntime::open_with_env(dir.path(), env.clone()).unwrap();
     for id in ["anthropic", "openai", "google", "opencode-go"] {
         let provider = runtime.get_provider(id).expect("built-in provider registered");
         assert!(provider.can_refresh_models, "{id} must support explicit catalog refresh");
     }
-    assert_eq!(hits.load(Ordering::SeqCst), 0, "creating the runtime must never touch the network");
+    assert!(server.0.requests().is_empty(), "creating the runtime must never touch the network");
+    assert!(runtime.get_model("openai", "gpt-refreshed").is_none());
 
-    // Explicit catalog refresh DOES contact the provider endpoint and parse returned models.
-    let refreshed = runtime.refresh_provider_models("openai").unwrap();
-    assert_eq!(hits.load(Ordering::SeqCst), 1, "explicit refresh must fetch once");
-    assert_eq!(refreshed, vec!["gpt-refreshed"]);
-
-    done.store(true, Ordering::SeqCst);
-    server.join().unwrap();
+    // Explicit catalog refresh DOES fetch the provider's list, once, and the next runtime has its models.
+    refresh_model_lists(dir.path(), &env, server.clone()).await.unwrap();
+    assert_eq!(server.0.requests().len(), 1, "explicit refresh must fetch once");
+    let runtime = CliModelRuntime::open_with_env(dir.path(), env).unwrap();
+    let (model, _) = runtime.get_model("openai", "gpt-refreshed").expect("the refreshed model");
+    assert_eq!(model.base_url, format!("{}/v1", server.0.url()));
+    assert_eq!(server.0.requests().len(), 1);
 }
 
 /// ts: CLI bridge runtimes send XHIGH thinkingLevel for Gemini 4 models through resolveRuntimeFromContext

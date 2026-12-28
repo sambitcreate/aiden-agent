@@ -1197,6 +1197,8 @@ pub mod providers_and_config {
     /// Injectable catalog HTTP fetch callback (production defaults to `ureq` TLS).
     pub type CatalogFetcher = Arc<dyn Fn(CatalogFetchRequest) -> Result<Value, String> + Send + Sync>;
 
+    const CATALOG_USAGE: &str = "Usage: catalog refresh | models-dev fetch | models-dev status";
+
     /// Implements `aiden catalog models-dev status | fetch`, validating via
     /// `aiden_providers::models_dev::validate_models_dev_catalog`.
     ///
@@ -1210,7 +1212,7 @@ pub mod providers_and_config {
         let source = args.first().map(String::as_str).unwrap_or("");
         let action = args.get(1).map(String::as_str).unwrap_or("");
         if source != "models-dev" {
-            return Err("Usage: catalog models-dev status | fetch".to_owned());
+            return Err(CATALOG_USAGE.to_owned());
         }
         let cache_file = agent_dir.join("models-dev.json");
         match action {
@@ -1253,7 +1255,7 @@ pub mod providers_and_config {
                 atomic_json(&cache_file, &doc)?;
                 Ok(doc)
             }
-            _ => Err("Usage: catalog models-dev status | fetch".to_owned()),
+            _ => Err(CATALOG_USAGE.to_owned()),
         }
     }
 

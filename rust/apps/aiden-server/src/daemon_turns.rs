@@ -57,15 +57,13 @@ use aiden_json::{Object, Value, json};
 use aiden_mcp::identity::mcp_tool_activity_label;
 use aiden_memory::shared::shared_workspace_scope_id;
 use aiden_memory::writer::MemoryScope as WriterMemoryScope;
-use aiden_pi_ai::catalog::{pi_default_model_for, pinned_models};
+use aiden_pi_ai::catalog::pi_default_model_for;
 use aiden_pi_ai::catalog_generated::BUILTIN_PROVIDERS;
 use aiden_pi_ai::env_api_keys::{api_key_env_vars, env_api_key};
-use aiden_pi_ai::prompt_cache_lifetimes::PromptCacheConfig;
 use aiden_pi_ai::transport::{Client, PayloadFn, prepare_with_payload, stream_simple_with_payload};
 use aiden_pi_ai::types::{
-    API_ANTHROPIC_MESSAGES, API_GOOGLE_GENERATIVE_AI, API_OPENAI_COMPLETIONS, AssistantMessage, CacheRetention,
-    Content, Context, Message, MessageContent, Model, ModelCost, SimpleStreamOptions, StopReason, SystemMessage, Tool,
-    ToolCall, ToolResultMessage, Usage, UserMessage,
+    API_ANTHROPIC_MESSAGES, AssistantMessage, CacheRetention, Content, Context, Message, MessageContent, Model,
+    ModelCost, SimpleStreamOptions, StopReason, SystemMessage, Tool, ToolCall, ToolResultMessage, Usage, UserMessage,
 };
 use aiden_pi_ai::{AbortHandle, AssistantMessageEvent};
 use aiden_provider_prefs::types::{Provider, ProviderModelMetadata};
@@ -106,12 +104,15 @@ mod advisor;
 mod bot_turn;
 mod compaction;
 mod config_value;
+mod configured_models;
 mod connectors;
 mod instructions;
+mod model_lists;
 mod npm_session;
 mod one_shot_turn;
 mod own_tools;
 mod recovery;
+mod request_headers;
 pub(crate) mod stored_keys;
 mod summary;
 mod system_prompt;
@@ -130,9 +131,12 @@ pub use connectors::shared_cli_mcp_manager;
 use connectors::{ClosingConnectors, OpenConnectors, load_cli_mcp_manager};
 pub use instructions::read_cli_agents_instructions;
 use instructions::read_limited_agents_instructions;
+pub(crate) use model_lists::refresh_after_sign_in;
+pub use model_lists::refresh_model_lists;
 pub use one_shot_turn::{OneShotTurn, TurnEvent, TurnEventListener, WrittenCompaction};
 use own_tools::OwnToolCall;
 use recovery::{NextStep, Recovery, RecoverySettings, model_settings_key};
+use request_headers::{ConfiguredHeaders, ProviderHeaders, RequestHeaders};
 pub use summary::{CachedSessionPrefix, CompactionInput, WrittenSummary, compact_without_memory_facts};
 use system_prompt::workspace_prompt;
 use thinking::turn_thinking_level;
@@ -1904,6 +1908,8 @@ pub struct CliRegisteredProvider {
     pub can_refresh_models: bool,
     /// Registered models.
     pub models: Vec<Model>,
+    /// The headers `models.json` adds to its requests.
+    headers: ProviderHeaders,
 }
 
 /// Credential resolution port for [`CliModelRuntime`] (`getAuth` boundary).
@@ -1920,6 +1926,23 @@ pub trait ProviderAuthPort: Send + Sync {
     /// [`resolve_api_key`](Self::resolve_api_key) left it. `None` without one.
     fn account_auth(&self, _provider_id: &str) -> Option<Value> {
         None
+    }
+
+    /// The models the provider's stored account sign-in may use, when it says so.
+    fn account_models(&self, _provider_id: &str) -> Option<Vec<String>> {
+        None
+    }
+
+    /// The `configured` headers of `provider_id` as they are sent, with environment variables filled in.
+    ///
+    /// # Errors
+    /// A value stands for something this computer does not have. Never the value.
+    fn request_headers(
+        &self,
+        _provider_id: &str,
+        configured: &ConfiguredHeaders,
+    ) -> Result<Vec<(String, String)>, String> {
+        configured.filled_in(&EnvSnapshot::empty())
     }
 }
 
@@ -1996,20 +2019,24 @@ fn encrypt_cli_credential_entry(agent_dir: &Path, cred: &Value) -> Result<Value,
 }
 
 fn write_auth_json_atomic(path: &Path, value: &Value) -> Result<(), String> {
+    write_private_atomic(path, &format!("{}\n", aiden_json::to_string(value)))
+}
+
+/// Replaces `path` in one step with a file that only its owner can read.
+fn write_private_atomic(path: &Path, body: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
-    let body = format!("{}\n", aiden_json::to_string(value));
     let mut file = OpenOptions::new()
         .create_new(true)
         .write(true)
         .mode(0o600)
         .open(&tmp)
-        .map_err(|e| format!("Failed to create temporary auth file: {e}"))?;
+        .map_err(|e| format!("Failed to create a temporary file: {e}"))?;
     file.write_all(body.as_bytes()).map_err(|e| {
         fs::remove_file(&tmp).ok();
-        format!("Failed to write temporary auth file: {e}")
+        format!("Failed to write a temporary file: {e}")
     })?;
     file.sync_all().ok();
     drop(file);
@@ -2205,6 +2232,22 @@ impl ProviderAuthPort for CliProviderAuth {
         (credential.get("type").and_then(Value::as_str) == Some("oauth"))
             .then(|| request_auth(provider_id, &credential))
     }
+
+    fn account_models(&self, provider_id: &str) -> Option<Vec<String>> {
+        let (_, _, credential) = read_auth_credential(&self.agent_dir, provider_id).ok().flatten()?;
+        let models = credential.get("availableModelIds")?.as_array()?;
+        Some(models.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+    }
+
+    fn request_headers(
+        &self,
+        provider_id: &str,
+        configured: &ConfiguredHeaders,
+    ) -> Result<Vec<(String, String)>, String> {
+        let headers = configured.filled_in(&self.env)?;
+        stored_keys::remember_filled_in_headers(&self.agent_dir.join("models.json"), provider_id, configured, &headers);
+        Ok(headers)
+    }
 }
 
 /// Resolved provider/model credentials and stream dispatcher returned by [`CliModelRuntime::resolve_runtime_from_context`].
@@ -2220,6 +2263,7 @@ pub struct ResolvedCliRuntime {
     /// Underlying HTTP client.
     pub client: Client,
     auth: Arc<dyn ProviderAuthPort>,
+    headers: RequestHeaders,
 }
 
 /// Header transformation hook for [`ResolvedCliRuntime::stream_simple`].
@@ -2268,6 +2312,11 @@ impl ResolvedCliRuntime {
     }
 }
 
+/// Why nothing answers for `provider_id`: this app cannot talk to it at all, or what `otherwise` says.
+pub(crate) fn unavailable(provider_id: &str, otherwise: impl FnOnce() -> String) -> String {
+    aiden_pi_ai::catalog::without_transport(provider_id).unwrap_or_else(otherwise)
+}
+
 /// CLI model runtime (`createCliModelRuntime`): built-in pinned Pi catalog + `<agentDir>/models.json`
 /// + `<agentDir>/auth.json` / environment credential resolution.
 #[derive(Clone)]
@@ -2280,46 +2329,6 @@ struct CliModelRuntimeInner {
     providers: Vec<CliRegisteredProvider>,
     authority: Option<CliAuthorityCheck>,
     auth: Arc<dyn ProviderAuthPort>,
-}
-
-fn builtin_cli_providers() -> Vec<CliRegisteredProvider> {
-    BUILTIN_PROVIDERS
-        .iter()
-        .map(|builtin| {
-            let mut models = pinned_models(builtin.id);
-            for model in &mut models {
-                without_message_threads(model);
-            }
-            let default_api = models.first().map(|m| m.api.clone()).unwrap_or_else(|| match builtin.id {
-                "anthropic" => API_ANTHROPIC_MESSAGES.to_owned(),
-                "google" => API_GOOGLE_GENERATIVE_AI.to_owned(),
-                _ => API_OPENAI_COMPLETIONS.to_owned(),
-            });
-            let base_url = if !builtin.base_url.is_empty() {
-                builtin.base_url.to_owned()
-            } else {
-                models.first().map(|m| m.base_url.clone()).unwrap_or_default()
-            };
-            CliRegisteredProvider {
-                id: builtin.id.to_owned(),
-                name: builtin.name.to_owned(),
-                api: default_api,
-                base_url,
-                api_key: None,
-                can_refresh_models: true,
-                models,
-            }
-        })
-        .collect()
-}
-
-/// The model that lends its api and address to a later one (`findModelDefaults`).
-fn find_model_defaults<'m>(models: &'m [Model], id: &str, api: Option<&str>) -> Option<&'m Model> {
-    let first = |wanted: &dyn Fn(&Model) -> bool| models.iter().find(|model| wanted(model));
-    first(&|model| model.id == id)
-        .or_else(|| first(&|model| Some(model.api.as_str()) == api))
-        .or_else(|| first(&|model| model.api == API_OPENAI_COMPLETIONS))
-        .or_else(|| models.first())
 }
 
 impl CliModelRuntime {
@@ -2350,127 +2359,13 @@ impl CliModelRuntime {
 
     /// Creates a CLI model runtime for `agent_dir` with an injected [`ProviderAuthPort`].
     pub fn open_with_auth(agent_dir: &Path, auth: Arc<dyn ProviderAuthPort>) -> Result<Self, String> {
-        let mut providers = builtin_cli_providers();
-
+        let mut providers = configured_models::builtin(agent_dir);
         let models_path = agent_dir.join("models.json");
         let models = read_json_optional(&models_path)?;
         let configured = models.as_ref().and_then(|root| root.get("providers")).and_then(Value::as_object);
-        stored_keys::remember_configured_keys(&models_path, configured);
-        if let Some(map) = configured {
-            for (pid, pval) in map {
-                let Some(pobj) = pval.as_object() else { continue };
-                let existing_idx = providers.iter().position(|p| p.id == *pid);
-                let explicit_api = pobj.get("api").and_then(Value::as_str).filter(|s| !s.is_empty());
-                let default_api = explicit_api
-                    .map(str::to_owned)
-                    .or_else(|| existing_idx.map(|i| providers[i].api.clone()))
-                    .unwrap_or_else(|| API_OPENAI_COMPLETIONS.to_owned());
-                let explicit_base_url = pobj.get("baseUrl").and_then(Value::as_str).filter(|s| !s.is_empty());
-                let base_url = explicit_base_url
-                    .map(str::to_owned)
-                    .or_else(|| existing_idx.map(|i| providers[i].base_url.clone()))
-                    .unwrap_or_default();
-                let api_key = pobj.get("apiKey").and_then(Value::as_str).map(str::to_owned);
-                let mut parsed_models = Vec::new();
-                if let Some(arr) = pobj.get("models").and_then(Value::as_array) {
-                    for mval in arr {
-                        let Some(mobj) = mval.as_object() else { continue };
-                        let id = mobj.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
-                        if id.is_empty() {
-                            continue;
-                        }
-                        let name = mobj.get("name").and_then(Value::as_str).unwrap_or(&id).to_owned();
-                        let own_api = mobj.get("api").and_then(Value::as_str).or(explicit_api);
-                        let own_url = mobj.get("baseUrl").and_then(Value::as_str).or(explicit_base_url);
-                        // A provider Pi does not ship has no defaults of its own: a model without
-                        // an api or address borrows an earlier model's.
-                        let lender = existing_idx.is_none().then(|| find_model_defaults(&parsed_models, &id, own_api));
-                        let lender = lender.flatten();
-                        let model_api =
-                            own_api.or(lender.map(|lender| &*lender.api)).unwrap_or(&default_api).to_owned();
-                        let model_url =
-                            own_url.or(lender.map(|lender| &*lender.base_url)).unwrap_or(&base_url).to_owned();
-                        let reasoning = mobj.get("reasoning").and_then(Value::as_bool).unwrap_or(false);
-                        let input: Vec<String> = mobj
-                            .get("input")
-                            .and_then(Value::as_array)
-                            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
-                            .unwrap_or_else(|| vec!["text".to_owned()]);
-                        let context_window = mobj.get("contextWindow").and_then(Value::as_f64).unwrap_or(32_000.0);
-                        let max_tokens = mobj.get("maxTokens").and_then(Value::as_f64).unwrap_or(4096.0);
-                        let cost = mobj
-                            .get("cost")
-                            .and_then(Value::as_object)
-                            .map(|c| ModelCost {
-                                input: c.get("input").and_then(Value::as_f64).unwrap_or(0.0),
-                                output: c.get("output").and_then(Value::as_f64).unwrap_or(0.0),
-                                cache_read: c.get("cacheRead").and_then(Value::as_f64).unwrap_or(0.0),
-                                cache_write: c.get("cacheWrite").and_then(Value::as_f64).unwrap_or(0.0),
-                                image_output: None,
-                                tiers: None,
-                            })
-                            .unwrap_or_default();
-                        let prompt_cache =
-                            mobj.get("promptCache").and_then(Value::as_object).map(|pc| PromptCacheConfig {
-                                short: pc.get("short").and_then(Value::as_f64),
-                                long: pc.get("long").and_then(Value::as_f64),
-                            });
-                        let thinking_level_map = mobj.get("thinkingLevelMap").and_then(Value::as_object).cloned();
-                        let mut model = Model {
-                            id,
-                            name,
-                            api: model_api,
-                            provider: pid.clone(),
-                            base_url: model_url,
-                            reasoning,
-                            input,
-                            cost,
-                            context_window,
-                            max_tokens,
-                            headers: None,
-                            compat: None,
-                            prompt_cache,
-                            thinking_level_map,
-                            ..Model::default()
-                        };
-                        without_message_threads(&mut model);
-                        parsed_models.push(model);
-                    }
-                }
-                if let Some(idx) = existing_idx {
-                    let existing = &mut providers[idx];
-                    if let Some(api) = explicit_api {
-                        existing.api = api.to_owned();
-                    }
-                    if let Some(override_url) = explicit_base_url {
-                        existing.base_url = override_url.to_owned();
-                        for model in &mut existing.models {
-                            model.base_url = override_url.to_owned();
-                        }
-                    }
-                    if api_key.is_some() {
-                        existing.api_key = api_key;
-                    }
-                    // Merge models.json overrides onto the built-in catalog without wiping built-in models.
-                    for override_model in parsed_models {
-                        if let Some(slot) = existing.models.iter_mut().find(|m| m.id == override_model.id) {
-                            *slot = override_model;
-                        } else {
-                            existing.models.push(override_model);
-                        }
-                    }
-                } else {
-                    providers.push(CliRegisteredProvider {
-                        id: pid.clone(),
-                        name: pid.clone(),
-                        api: default_api,
-                        base_url,
-                        api_key,
-                        can_refresh_models: false,
-                        models: parsed_models,
-                    });
-                }
-            }
+        stored_keys::remember_configured_secrets(&models_path, configured);
+        if let Some(configured) = configured {
+            configured_models::apply(&mut providers, configured);
         }
 
         Ok(Self {
@@ -2508,6 +2403,13 @@ impl CliModelRuntime {
         auth.resolve_api_key(provider_id, configured_key.as_deref())
     }
 
+    /// The providers that have a key or a sign-in.
+    fn set_up_providers(&self) -> Vec<String> {
+        let guard = lock(&self.inner);
+        let set_up = guard.providers.iter().filter(|one| guard.auth.has_credentials(&one.id, one.api_key.as_deref()));
+        set_up.map(|provider| provider.id.clone()).collect()
+    }
+
     /// Returns available providers projected into `aiden-provider-prefs` [`Provider`] records
     /// (`listCliProviders` in `packages/cli/src/providers.ts`).
     pub fn list_available_providers(&self) -> Vec<Provider> {
@@ -2516,7 +2418,7 @@ impl CliModelRuntime {
             (guard.providers.clone(), Arc::clone(&guard.auth))
         };
         let mut out = Vec::new();
-        for provider in providers {
+        for mut provider in providers {
             if provider.models.is_empty() {
                 continue;
             }
@@ -2525,6 +2427,10 @@ impl CliModelRuntime {
             // Pi leaves out every provider it has no sign-in for, also one from `models.json`.
             if !has_key {
                 continue;
+            }
+            // `filterModels`: an account offers its own models only.
+            if let Some(offered) = auth.account_models(&provider.id) {
+                provider.models.retain(|model| offered.contains(&model.id));
             }
             let model_ids: Vec<String> = provider.models.iter().map(|m| m.id.clone()).collect();
             let mut metadata = BTreeMap::new();
@@ -2575,27 +2481,6 @@ impl CliModelRuntime {
         remote.list().map_err(|e| e.to_string())
     }
 
-    /// Explicitly refreshes a refreshable provider's remote model catalog (never called automatically).
-    pub fn refresh_provider_models(&self, provider_id: &str) -> Result<Vec<String>, String> {
-        let provider =
-            self.get_provider(provider_id).ok_or_else(|| format!("Provider {provider_id} is unavailable."))?;
-        if !provider.can_refresh_models {
-            return Err(format!("Provider {provider_id} does not support remote catalog refresh."));
-        }
-        let url = format!("{}/models", provider.base_url.trim_end_matches('/'));
-        let body = guarded_http_get(&url)?;
-        let parsed = aiden_json::parse(&body).map_err(|e| format!("Invalid model catalog response: {e}"))?;
-        let ids: Vec<String> = parsed
-            .get("data")
-            .or_else(|| parsed.get("models"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|item| item.get("id").or_else(|| item.get("name")).and_then(Value::as_str).map(str::to_owned))
-            .collect();
-        Ok(ids)
-    }
-
     /// Binds an authority revalidation check onto this runtime (`bindCliModelRuntimeAuthority`).
     pub fn bind_authority(&self, check: CliAuthorityCheck) {
         let mut guard = lock(&self.inner);
@@ -2619,25 +2504,26 @@ impl CliModelRuntime {
         provider_id: &str,
         model_id: &str,
     ) -> Result<ResolvedCliRuntime, String> {
-        let (model, api_key, authority, auth) = {
+        let (model, api_key, headers, authority, auth) = {
             let guard = lock(&self.inner);
             let provider = guard
                 .providers
                 .iter()
                 .find(|p| p.id == provider_id)
-                .ok_or_else(|| format!("Provider {provider_id} is unavailable."))?;
+                .ok_or_else(|| unavailable(provider_id, || format!("Provider {provider_id} is unavailable.")))?;
             let model = provider
                 .models
                 .iter()
                 .find(|m| m.id == model_id)
                 .ok_or_else(|| format!("Model {provider_id}/{model_id} is unavailable."))?
                 .clone();
-            (model, provider.api_key.clone(), guard.authority.clone(), Arc::clone(&guard.auth))
+            let headers = provider.headers.of(provider_id, model_id);
+            (model, provider.api_key.clone(), headers, guard.authority.clone(), Arc::clone(&guard.auth))
         };
         if let Some(check) = &authority {
             check()?;
         }
-        Ok(ResolvedCliRuntime { model, api_key, authority, client: self.client.clone(), auth })
+        Ok(ResolvedCliRuntime { model, api_key, authority, client: self.client.clone(), auth, headers })
     }
 
     /// Returns current bound authority check.
@@ -2656,13 +2542,13 @@ impl CliModelRuntime {
         if let Ok(resolved) = self.resolve_runtime_from_context(provider_id, model_id) {
             return Ok(resolved);
         }
-        let (model, api_key, authority, auth) = {
+        let (model, api_key, headers, authority, auth) = {
             let guard = lock(&self.inner);
             let provider = guard
                 .providers
                 .iter()
                 .find(|p| p.id == provider_id)
-                .ok_or_else(|| format!("Provider {provider_id} is unavailable."))?;
+                .ok_or_else(|| unavailable(provider_id, || format!("Provider {provider_id} is unavailable.")))?;
             if provider.base_url.trim().is_empty() {
                 return Err(format!("Model {provider_id}/{model_id} is unavailable."));
             }
@@ -2678,12 +2564,13 @@ impl CliModelRuntime {
                 ..Model::default()
             };
             without_message_threads(&mut model);
-            (model, provider.api_key.clone(), guard.authority.clone(), Arc::clone(&guard.auth))
+            let headers = provider.headers.of(provider_id, model_id);
+            (model, provider.api_key.clone(), headers, guard.authority.clone(), Arc::clone(&guard.auth))
         };
         if let Some(check) = &authority {
             check()?;
         }
-        Ok(ResolvedCliRuntime { model, api_key, authority, client: self.client.clone(), auth })
+        Ok(ResolvedCliRuntime { model, api_key, authority, client: self.client.clone(), auth, headers })
     }
 }
 
@@ -5094,9 +4981,10 @@ impl DaemonChats {
         };
 
         let runtime = CliModelRuntime::open_with_env(&self.agent_dir, self.env.clone())?;
-        let (mut model, _) = runtime
-            .get_model(&params.provider_id, &params.model)
-            .ok_or_else(|| "The saved provider/model is unavailable.".to_owned())?;
+        let (mut model, _) = runtime.get_model(&params.provider_id, &params.model).ok_or_else(|| {
+            unavailable(&params.provider_id, || "The saved provider/model is unavailable.".to_owned())
+        })?;
+        let signing_turn = runtime.resolve_runtime_from_context(&params.provider_id, &params.model)?;
         let hold = watchdog.hold(); // a refresh has a limit of its own
         let (signing, id) = (runtime.clone(), params.provider_id.clone());
         let api_key = account_auth::off_worker(run.cancel.cancelled(), move || signing.resolve_api_key(&id))
@@ -5479,8 +5367,21 @@ impl DaemonChats {
             let abort = AbortHandle::new();
             run.set_abort_handle(Some(abort.clone()));
             let client = Client::new(Arc::new(SystemClock::new()));
-            let mut stream =
-                stream_simple_with_payload(&client, &model, &req_context, &req_options, abort, on_payload.as_deref())?;
+            let hold = watchdog.hold();
+            let (signing, unsigned) = (signing_turn.clone(), req_options.clone());
+            let signed =
+                account_auth::off_worker(run.cancel.cancelled(), move || account_auth::signed(&signing, unsigned));
+            let (mut signed_model, signed_options) = signed.await?.ok_or("Generation cancelled.")?;
+            drop(hold);
+            without_message_threads(&mut signed_model);
+            let mut stream = stream_simple_with_payload(
+                &client,
+                &signed_model,
+                &req_context,
+                &signed_options,
+                abort,
+                on_payload.as_deref(),
+            )?;
 
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AssistantMessageEvent>();
             tokio::task::spawn_blocking(move || {
