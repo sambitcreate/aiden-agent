@@ -177,6 +177,7 @@
     "main/services/visible-chat-projection.ts",
     "main/services/visual-snapshot-core.ts",
     "main/services/visual-viewer-document.ts",
+    "main/shared/concurrency.ts",
     "main/shared/guards.ts",
     "main/shared/path-containment.ts",
     "main/shared/plain-record.ts",
