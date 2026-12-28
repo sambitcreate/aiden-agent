@@ -220,7 +220,7 @@ export interface AidenRemoteMessageAttachmentProjection {
   id: string;
   name: string;
   mimeType: string;
-  kind: "image" | "text";
+  kind: "image" | "text" | "document";
   size: number;
   /**
    * Additive (contract revision 44): on an assistant image, the timeline tool
