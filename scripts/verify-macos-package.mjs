@@ -20,6 +20,11 @@ import { extractFile, listPackage, statFile } from "@electron/asar";
 import { parse as parseAcorn } from "acorn";
 import { verifyPackagedRendererCsp } from "./verify-renderer-csp.mjs";
 import {
+  SOURCE_MODEL_CATALOG,
+  expectedPackagedModelCatalogDigest,
+  modelCatalogDigest,
+} from "./prepare-packaged-model-catalog.mjs";
+import {
   AIDEN_APP_BUNDLE_ID,
   AIDEN_COMPUTER_USE_BUNDLE_ID,
   AIDEN_SIGNING_TEAM_ID,
@@ -597,7 +602,10 @@ export function assertPackagedModelCatalogEntries(entries) {
   }
 }
 
-export async function verifyPackagedModelCatalogResources(appAsar) {
+export async function verifyPackagedModelCatalogResources(
+  appAsar,
+  { expectedDigest, expectedSourcePath } = {},
+) {
   await assertRegularFile(appAsar);
   assertPackagedModelCatalogEntries(listPackage(appAsar, { isPack: false }));
   const entry = statFile(appAsar, PACKAGED_MODELS_DEV_ENTRY, false);
@@ -627,8 +635,20 @@ export async function verifyPackagedModelCatalogResources(appAsar) {
     throw new Error("Packaged models.dev capability snapshot is not valid JSON.");
   }
   validateModelsDevSnapshot(snapshot);
-  if (bytes.toString("utf8") !== JSON.stringify(snapshot)) {
+  const compact = bytes.toString("utf8");
+  if (compact !== JSON.stringify(snapshot)) {
     throw new Error("Packaged models.dev capability snapshot must be compact JSON.");
+  }
+  const resolvedExpectedDigest =
+    expectedDigest ??
+    (expectedSourcePath ? await expectedPackagedModelCatalogDigest(expectedSourcePath) : undefined);
+  if (resolvedExpectedDigest !== undefined) {
+    const actualDigest = modelCatalogDigest(compact);
+    if (actualDigest !== resolvedExpectedDigest) {
+      throw new Error(
+        `Packaged models.dev capability snapshot digest (${actualDigest}) does not match the committed source snapshot (${resolvedExpectedDigest}).`,
+      );
+    }
   }
 }
 
@@ -1894,7 +1914,9 @@ export async function verifyMacPackage(appPath) {
   }
   verifyPackagedRendererCsp(appAsar);
   await verifyPackagedMainBundle(appAsar);
-  await verifyPackagedModelCatalogResources(appAsar);
+  await verifyPackagedModelCatalogResources(appAsar, {
+    expectedSourcePath: SOURCE_MODEL_CATALOG,
+  });
   await verifyPackagedSlimness(appAsar);
   await verifyPackagedSubagentInferenceWorker(appAsar);
   await verifyPackagedLocalSpeechWorker(appAsar);

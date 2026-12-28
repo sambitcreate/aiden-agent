@@ -45,6 +45,7 @@ import { AIDEN_PI_CLIENT_IDENTITY } from "../pi-client-identity.js";
 import { MODEL_CALL_RETRY_POLICY } from "../model-call-retry.js";
 
 export const BOT_SESSION_FILE = "session.sqlite";
+export const BOT_ROUTINES_DIR = "routines";
 /**
  * Recovered work never runs until the person chooses Resume, so the person
  * already decides whether a task a crash cut off runs again. Pi Durable's
@@ -77,7 +78,10 @@ export interface BotHarnessHostOptions {
    * Installed on every open, before anything can run (`createBotRegistry`).
    * A registry with `attachHarness` is bound to the harness it serves.
    */
-  buildRegistry(botId: string): RegistryReader & { attachHarness?(harness: Harness): void };
+  buildRegistry(
+    botId: string,
+    routineId?: string,
+  ): RegistryReader & { attachHarness?(harness: Harness): void };
   /** pi-ai model access for generation: one view for every Bot, or each Bot's own. */
   models: Models | ((botId: string) => Models);
   settings?: HarnessSettings;
@@ -113,29 +117,58 @@ export interface BotInterruption {
   submissionId: string;
 }
 
+export interface BotRoutineInterruption {
+  botId: string;
+  routineId: string;
+  /** Unfinished input submission, as a decimal string. */
+  submissionId: string;
+}
+
 export interface BotHarnessHost {
   open(botId: string): Promise<BotHarnessOpenResult>;
+  /** Open a routine's isolated SQLite harness under `<profile>/bots/<botDir>/routines/<routineDir>/session.sqlite`. */
+  openRoutine(botId: string, routineId: string): Promise<BotHarnessOpenResult>;
   /** Restart the idle timer, for example on every submit. */
   touch(botId: string): void;
+  /** Restart a routine harness's idle timer. */
+  touchRoutine(botId: string, routineId: string): void;
   /** Inspect an open (or openable) Bot without scheduling anything. */
   inspect(botId: string): Promise<HarnessInspection>;
+  /** Inspect an open (or openable) routine harness without scheduling anything. */
+  inspectRoutine(botId: string, routineId: string): Promise<HarnessInspection>;
+  /** Whether a routine's `session.sqlite` exists on disk (without opening it). */
+  hasRoutineSession(botId: string, routineId: string): Promise<boolean>;
   /** Startup scan: every Bot with unfinished work. Never resumes anything. */
   interruptedBots(): Promise<BotInterruption[]>;
+  /** Scan routine harnesses for unfinished work without resuming anything. */
+  interruptedRoutines(botId?: string): Promise<BotRoutineInterruption[]>;
   close(botId: string): Promise<void>;
+  closeRoutine(botId: string, routineId: string): Promise<void>;
   /**
-   * Pause support: close the Bot's harness even while a turn is live, bounded
-   * like quit. Closing signals every task and joins it without writing, so a
-   * running turn stays placed and is reported `interrupted` once reopened;
-   * nothing is aborted or dismissed. `timed_out`: a task ignored its signal;
-   * the close keeps running, and later opens of this Bot wait behind it.
-   * Unlike `destroy`, the Bot can be reopened at once.
+   * Pause support: close the Bot's harness (and every open routine harness for
+   * that Bot) even while a turn is live, bounded like quit. Closing signals
+   * every task and joins it without writing, so a running turn stays placed
+   * and is reported `interrupted` once reopened; nothing is aborted or
+   * dismissed. `timed_out`: a task ignored its signal; the close keeps
+   * running, and later opens wait behind it. Unlike `destroy`, the Bot can be
+   * reopened at once.
    */
   suspend(botId: string, timeoutMs?: number): Promise<"closed" | "timed_out" | "not_open">;
-  /** Abort the live submission, close, and remove `bots/<id>/`. */
+  /** Suspend one routine harness, leaving any running turn interrupted. */
+  suspendRoutine(
+    botId: string,
+    routineId: string,
+    timeoutMs?: number,
+  ): Promise<"closed" | "timed_out" | "not_open">;
+  /** Abort the live submission, close, and remove `bots/<id>/` (including all routine harnesses). */
   destroy(botId: string): Promise<void>;
+  /** Abort any live run in this routine harness, close it, and remove `bots/<botDir>/routines/<routineDir>/`. */
+  destroyRoutine(botId: string, routineId: string): Promise<void>;
   /** Remove Bot directories with no known Bot record. Returns the removed directory names. */
   sweepOrphans(knownBotIds: ReadonlySet<string>): Promise<string[]>;
   isOpen(botId: string): boolean;
+  isRoutineOpen(botId: string, routineId: string): boolean;
+  openRoutineIds(botId: string): string[];
   shutdown(): Promise<void>;
 }
 
@@ -172,6 +205,16 @@ export function assertBotId(botId: string): void {
   }
 }
 
+export function assertRoutineId(routineId: string): void {
+  const unsafe = [...routineId].some((character) => {
+    const code = character.codePointAt(0)!;
+    return code < 0x20 || code === 0x7f || character === "/" || character === "\\";
+  });
+  if (routineId.length === 0 || routineId.length > MAX_BOT_ID_LENGTH || unsafe) {
+    throw new Error(`Invalid routine id: ${JSON.stringify(routineId)}`);
+  }
+}
+
 /**
  * The directory name of a Bot: its id with every character outside
  * `[A-Za-z0-9_-]` written as `~xx` UTF-8 bytes (`bot:1` -> `bot~3a1`). It is
@@ -180,8 +223,18 @@ export function assertBotId(botId: string): void {
  */
 export function botDirectoryName(botId: string): string {
   assertBotId(botId);
+  return encodeDirectoryName(botId);
+}
+
+/** Directory name of a routine under `<profile>/bots/<botDir>/routines/`. */
+export function routineDirectoryName(routineId: string): string {
+  assertRoutineId(routineId);
+  return encodeDirectoryName(routineId);
+}
+
+function encodeDirectoryName(value: string): string {
   let name = "";
-  for (const character of botId) {
+  for (const character of value) {
     if (PLAIN_DIRECTORY_CHARACTER.test(character)) {
       name += character;
       continue;
@@ -192,8 +245,7 @@ export function botDirectoryName(botId: string): string {
   return name;
 }
 
-/** Inverse of `botDirectoryName`, or `null` for a name it never produces. */
-export function botIdFromDirectoryName(name: string): string | null {
+function decodeDirectoryName(name: string): string | null {
   if (!ENCODED_DIRECTORY_NAME.test(name)) return null;
   const bytes: number[] = [];
   for (let index = 0; index < name.length; ) {
@@ -205,9 +257,26 @@ export function botIdFromDirectoryName(name: string): string | null {
       index += 1;
     }
   }
-  const botId = Buffer.from(bytes).toString("utf8");
+  return Buffer.from(bytes).toString("utf8");
+}
+
+/** Inverse of `botDirectoryName`, or `null` for a name it never produces. */
+export function botIdFromDirectoryName(name: string): string | null {
+  const botId = decodeDirectoryName(name);
+  if (botId === null) return null;
   try {
     return botDirectoryName(botId) === name ? botId : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Inverse of `routineDirectoryName`, or `null` for a name it never produces. */
+export function routineIdFromDirectoryName(name: string): string | null {
+  const routineId = decodeDirectoryName(name);
+  if (routineId === null) return null;
+  try {
+    return routineDirectoryName(routineId) === name ? routineId : null;
   } catch {
     return null;
   }
@@ -227,10 +296,18 @@ function isCorruptDatabaseError(error: unknown): boolean {
 }
 
 interface OpenEntry {
+  botId: string;
+  routineId?: string;
   harness: Harness;
   conversation: Conversation;
   idleTimer: ReturnType<typeof setTimeout> | null;
   pendingNotice?: string;
+}
+
+interface HarnessTarget {
+  key: string;
+  botId: string;
+  routineId?: string;
 }
 
 interface SessionFileIdentity {
@@ -296,7 +373,8 @@ export async function createBotHarnessHost(
   /** Keep failed teardowns out of the reusable-entry path. */
   const closing = new Set<string>();
   const deleted = new Set<string>();
-  /** Per-Bot serialization of open/close/destroy. */
+  const deletedRoutines = new Set<string>();
+  /** Per-slot serialization of open/close/destroy. */
   const lifecycle = new Map<string, Promise<unknown>>();
   const activeCompactions = new Map<
     string,
@@ -307,34 +385,61 @@ export async function createBotHarnessHost(
   let shutDown = false;
   let shutdownPromise: Promise<void> | null = null;
 
-  async function stopCompaction(botId: string): Promise<void> {
-    const running = activeCompactions.get(botId);
+  const mainTarget = (botId: string): HarnessTarget => ({ key: `main:${botId}`, botId });
+  const routineTarget = (botId: string, routineId: string): HarnessTarget => ({
+    key: `routine:${botId}\0${routineId}`,
+    botId,
+    routineId,
+  });
+
+  function assertTargetIds(target: HarnessTarget): void {
+    assertBotId(target.botId);
+    if (target.routineId !== undefined) assertRoutineId(target.routineId);
+  }
+
+  const botDir = (botId: string) => path.join(botsDir, botDirectoryName(botId));
+  const routinesRootDir = (botId: string) => path.join(botDir(botId), BOT_ROUTINES_DIR);
+  const routineDir = (botId: string, routineId: string) =>
+    path.join(routinesRootDir(botId), routineDirectoryName(routineId));
+  const targetDir = (target: HarnessTarget) =>
+    target.routineId === undefined
+      ? botDir(target.botId)
+      : routineDir(target.botId, target.routineId);
+  const targetSessionFile = (target: HarnessTarget) =>
+    path.join(targetDir(target), BOT_SESSION_FILE);
+
+  function isTargetDeleted(target: HarnessTarget): boolean {
+    return deleted.has(target.botId) || deletedRoutines.has(target.key);
+  }
+
+  async function stopCompaction(key: string): Promise<void> {
+    const running = activeCompactions.get(key);
     if (!running) return;
     running.controller.abort();
     await running.promise.catch(() => undefined);
   }
 
-  function startIdleCompaction(botId: string): void {
-    if (shutDown || deleted.has(botId) || open.has(botId) || !opts.idleCompaction) return;
-    if (activeCompactions.has(botId)) return;
+  function startIdleCompaction(target: HarnessTarget): void {
+    if (shutDown || isTargetDeleted(target) || open.has(target.key) || !opts.idleCompaction) return;
+    if (activeCompactions.has(target.key)) return;
     const compactionOptions = opts.idleCompaction === true ? {} : opts.idleCompaction;
     const controller = new AbortController();
-    const promise = runSessionCompaction(sessionFile(botId), {
+    const promise = runSessionCompaction(targetSessionFile(target), {
       ...compactionOptions,
       signal: controller.signal,
     })
       .then(() => undefined)
       .catch((error: unknown) => {
         if (!controller.signal.aborted) {
-          opts.onReport?.(botId, error);
+          opts.onReport?.(target.botId, error);
         }
       })
       .finally(() => {
-        if (activeCompactions.get(botId)?.controller === controller) {
-          activeCompactions.delete(botId);
+        if (activeCompactions.get(target.key)?.controller === controller) {
+          activeCompactions.delete(target.key);
         }
       });
-    activeCompactions.set(botId, { controller, promise });
+    activeCompactions.set(target.key, { controller, promise });
   }
 
   function admit<T>(action: () => Promise<T>): Promise<T> {
@@ -345,16 +450,13 @@ export async function createBotHarnessHost(
     return operation;
   }
 
-  const botDir = (botId: string) => path.join(botsDir, botDirectoryName(botId));
-  const sessionFile = (botId: string) => path.join(botDir(botId), BOT_SESSION_FILE);
-
-  function serialize<T>(botId: string, action: () => Promise<T>): Promise<T> {
-    const previous = lifecycle.get(botId) ?? Promise.resolve();
+  function serialize<T>(key: string, action: () => Promise<T>): Promise<T> {
+    const previous = lifecycle.get(key) ?? Promise.resolve();
     const next = previous.catch(() => undefined).then(action);
     const tail = next.catch(() => undefined);
-    lifecycle.set(botId, tail);
+    lifecycle.set(key, tail);
     void tail.then(() => {
-      if (lifecycle.get(botId) === tail) lifecycle.delete(botId);
+      if (lifecycle.get(key) === tail) lifecycle.delete(key);
     });
     return next;
   }
@@ -362,9 +464,11 @@ export async function createBotHarnessHost(
   const preflightSignal = (signal?: AbortSignal): AbortSignal =>
     signal ? AbortSignal.any([shutdownController.signal, signal]) : shutdownController.signal;
 
-  async function identifySessionFile(botId: string): Promise<SessionFileIdentity | undefined> {
+  async function identifySessionFile(
+    target: HarnessTarget,
+  ): Promise<SessionFileIdentity | undefined> {
     try {
-      const stat = await fs.stat(sessionFile(botId), { bigint: true });
+      const stat = await fs.stat(targetSessionFile(target), { bigint: true });
       return { dev: stat.dev, ino: stat.ino, size: stat.size, mtimeNs: stat.mtimeNs };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
@@ -372,10 +476,12 @@ export async function createBotHarnessHost(
     }
   }
 
-  async function preflightSessionFile(botId: string): Promise<SessionPreflight | undefined> {
-    const identity = await identifySessionFile(botId);
+  async function preflightSessionFile(
+    target: HarnessTarget,
+  ): Promise<SessionPreflight | undefined> {
+    const identity = await identifySessionFile(target);
     if (identity === undefined) return undefined;
-    const result = await runSqlitePreflightCheck(sessionFile(botId), {
+    const result = await runSqlitePreflightCheck(targetSessionFile(target), {
       ...opts.sqlitePreflight,
       signal: preflightSignal(opts.sqlitePreflight?.signal),
     });
@@ -383,11 +489,12 @@ export async function createBotHarnessHost(
   }
 
   async function openHarness(
-    botId: string,
+    target: HarnessTarget,
   ): Promise<{ harness: Harness; conversation: Conversation }> {
+    const file = targetSessionFile(target);
     // Configure an empty file before Pi enables WAL, which materializes the
     // SQLite header. Existing files preserve their format and schema.
-    const database = new DatabaseSync(sessionFile(botId));
+    const database = new DatabaseSync(file);
     let effectiveMaxPageCount = sqliteMaxPageCount;
     try {
       database.exec("PRAGMA busy_timeout=5000");
@@ -399,7 +506,7 @@ export async function createBotHarnessHost(
     } finally {
       database.close();
     }
-    const sqliteDb = await openNodeSqliteDatabase(sessionFile(botId));
+    const sqliteDb = await openNodeSqliteDatabase(file);
     let storage: SqliteStorage;
     try {
       await sqliteDb.exec("PRAGMA trusted_schema = OFF");
@@ -411,16 +518,16 @@ export async function createBotHarnessHost(
     }
     let harness: Harness | undefined;
     try {
-      const registry = opts.buildRegistry(botId);
+      const registry = opts.buildRegistry(target.botId, target.routineId);
       harness = await Harness.open(
         storage,
         {
-          models: typeof opts.models === "function" ? opts.models(botId) : opts.models,
+          models: typeof opts.models === "function" ? opts.models(target.botId) : opts.models,
           identity: AIDEN_PI_CLIENT_IDENTITY,
           registry,
           settings: { ...BOT_HARNESS_SETTINGS, ...opts.settings },
           now,
-          onReport: (report) => opts.onReport?.(botId, report.error),
+          onReport: (report) => opts.onReport?.(target.botId, report.error),
         },
         ctx,
       );
@@ -434,12 +541,14 @@ export async function createBotHarnessHost(
     }
   }
 
-  async function moveCorruptAside(botId: string): Promise<string> {
+  async function moveCorruptAside(target: HarnessTarget): Promise<string> {
     const stamp = `${now()}`;
     const moved = `${BOT_SESSION_FILE}.corrupt-${stamp}`;
+    const file = targetSessionFile(target);
+    const dir = targetDir(target);
     for (const suffix of ["", "-wal", "-shm"]) {
       await fs
-        .rename(`${sessionFile(botId)}${suffix}`, path.join(botDir(botId), `${moved}${suffix}`))
+        .rename(`${file}${suffix}`, path.join(dir, `${moved}${suffix}`))
         .catch((error: NodeJS.ErrnoException) => {
           if (error.code !== "ENOENT") throw error;
         });
@@ -447,43 +556,43 @@ export async function createBotHarnessHost(
     return moved;
   }
 
-  async function quarantineCorruptSession(botId: string): Promise<string> {
-    const moved = await moveCorruptAside(botId);
+  async function quarantineCorruptSession(target: HarnessTarget): Promise<string> {
+    const moved = await moveCorruptAside(target);
     opts.onReport?.(
-      botId,
+      target.botId,
       new Error(`The Bot's session database was corrupt and was moved aside to ${moved}.`),
     );
     return moved;
   }
 
   async function quarantineConfirmedCorrupt(
-    botId: string,
+    target: HarnessTarget,
     preflight: SessionPreflight,
   ): Promise<string | undefined> {
     if (preflight.identity === undefined) return undefined;
-    const current = await identifySessionFile(botId);
+    const current = await identifySessionFile(target);
     if (current === undefined || !sameSessionFileIdentity(current, preflight.identity)) {
       return undefined;
     }
-    return quarantineCorruptSession(botId);
+    return quarantineCorruptSession(target);
   }
 
-  function scheduleIdle(botId: string, entry: OpenEntry): void {
+  function scheduleIdle(target: HarnessTarget, entry: OpenEntry): void {
     if (entry.idleTimer !== null) clearTimeout(entry.idleTimer);
     entry.idleTimer = setTimeout(() => {
       entry.idleTimer = null;
-      void admit(() => closeIfIdle(botId, entry)).catch(() => undefined);
+      void admit(() => closeIfIdle(target, entry)).catch(() => undefined);
     }, idleCloseMs);
     entry.idleTimer.unref?.();
   }
 
-  async function closeIfIdle(botId: string, entry: OpenEntry): Promise<void> {
+  async function closeIfIdle(target: HarnessTarget, entry: OpenEntry): Promise<void> {
     if (shutDown) return;
-    if (open.get(botId) !== entry) return;
+    if (open.get(target.key) !== entry) return;
     try {
       const inspection = await entry.harness.inspect(ctx);
       if (inspection.tasks.length > 0 || inspection.submissions.length > 0) {
-        scheduleIdle(botId, entry);
+        scheduleIdle(target, entry);
         return;
       }
     } catch {
@@ -491,56 +600,56 @@ export async function createBotHarnessHost(
     }
     if (!shutDown) {
       let closedIdle = false;
-      await serialize(botId, async () => {
-        if (open.get(botId) === entry) {
-          await closeEntry(botId);
+      await serialize(target.key, async () => {
+        if (open.get(target.key) === entry) {
+          await closeEntry(target.key);
           closedIdle = true;
         }
       }).catch(() => undefined);
-      if (closedIdle && !shutDown && !deleted.has(botId) && !open.has(botId)) {
-        startIdleCompaction(botId);
+      if (closedIdle && !shutDown && !isTargetDeleted(target) && !open.has(target.key)) {
+        startIdleCompaction(target);
       }
     }
   }
 
   async function ensureOpen(
-    botId: string,
+    target: HarnessTarget,
     precomputedPreflight?: SessionPreflight,
   ): Promise<OpenEntry> {
-    assertBotId(botId);
+    assertTargetIds(target);
     if (shutDown) throw new BotHarnessHostClosedError();
-    if (deleted.has(botId)) throw new BotDeletedError(botId);
-    return serialize(botId, async () => {
+    if (isTargetDeleted(target)) throw new BotDeletedError(target.botId);
+    return serialize(target.key, async () => {
       if (shutDown) throw new BotHarnessHostClosedError();
-      if (deleted.has(botId)) throw new BotDeletedError(botId);
-      const already = open.get(botId);
+      if (isTargetDeleted(target)) throw new BotDeletedError(target.botId);
+      const already = open.get(target.key);
       if (already !== undefined) {
-        if (closing.has(botId)) await closeEntry(botId);
+        if (closing.has(target.key)) await closeEntry(target.key);
         else {
-          scheduleIdle(botId, already);
+          scheduleIdle(target, already);
           return already;
         }
       }
-      await stopCompaction(botId);
-      await fs.mkdir(botDir(botId), { recursive: true, mode: 0o700 });
+      await stopCompaction(target.key);
+      await fs.mkdir(targetDir(target), { recursive: true, mode: 0o700 });
       let opened: { harness: Harness; conversation: Conversation };
       let notice: string | undefined;
       let preflight =
         precomputedPreflight !== undefined
           ? precomputedPreflight
-          : await preflightSessionFile(botId);
+          : await preflightSessionFile(target);
       if (preflight !== undefined && !preflight.result.ok) {
         if (preflight.result.kind === "corrupt") {
-          notice = await quarantineConfirmedCorrupt(botId, preflight);
+          notice = await quarantineConfirmedCorrupt(target, preflight);
           if (notice === undefined) {
             // The file changed after the scan-time verdict (for example a
             // concurrent open already recovered it): re-check the current file.
-            preflight = await preflightSessionFile(botId);
+            preflight = await preflightSessionFile(target);
             if (preflight !== undefined && !preflight.result.ok) {
               if (preflight.result.kind === "corrupt") {
-                notice = await quarantineConfirmedCorrupt(botId, preflight);
+                notice = await quarantineConfirmedCorrupt(target, preflight);
               } else {
-                opts.onReport?.(botId, preflight.result.error);
+                opts.onReport?.(target.botId, preflight.result.error);
               }
             }
           }
@@ -548,44 +657,46 @@ export async function createBotHarnessHost(
           // Only a definite corruption verdict may quarantine. A timeout,
           // worker crash, or missing worker bundle falls back to opening in
           // process (which still recovers a corrupt file if opening fails).
-          opts.onReport?.(botId, preflight.result.error);
+          opts.onReport?.(target.botId, preflight.result.error);
         }
       }
       if (shutDown) throw new BotHarnessHostClosedError();
       try {
-        opened = await openHarness(botId);
+        opened = await openHarness(target);
       } catch (error) {
         if (!isCorruptDatabaseError(error) || notice !== undefined) throw error;
-        notice = await quarantineCorruptSession(botId);
-        opened = await openHarness(botId);
+        notice = await quarantineCorruptSession(target);
+        opened = await openHarness(target);
       }
       const entry: OpenEntry = {
+        botId: target.botId,
+        ...(target.routineId === undefined ? {} : { routineId: target.routineId }),
         ...opened,
         idleTimer: null,
         ...(notice === undefined ? {} : { pendingNotice: notice }),
       };
-      open.set(botId, entry);
-      closing.delete(botId);
-      scheduleIdle(botId, entry);
+      open.set(target.key, entry);
+      closing.delete(target.key);
+      scheduleIdle(target, entry);
       // pi-durable 1.2 closes a Session for good when any Storage call fails;
       // drop it so the next open reopens and recovers from what was committed.
       void entry.harness.closed.then((end) => {
-        if (end.kind !== "failed" || open.get(botId) !== entry) return;
-        open.delete(botId);
+        if (end.kind !== "failed" || open.get(target.key) !== entry) return;
+        open.delete(target.key);
         if (entry.idleTimer !== null) clearTimeout(entry.idleTimer);
-        opts.onReport?.(botId, end.error);
+        opts.onReport?.(target.botId, end.error);
       });
       return entry;
     });
   }
 
-  async function closeEntry(botId: string): Promise<void> {
-    const entry = open.get(botId);
+  async function closeEntry(key: string): Promise<void> {
+    const entry = open.get(key);
     if (entry === undefined) {
-      closing.delete(botId);
+      closing.delete(key);
       return;
     }
-    closing.add(botId);
+    closing.add(key);
     if (entry.idleTimer !== null) clearTimeout(entry.idleTimer);
     // pi-ai keeps per-session provider state (Anthropic thread state, strict
     // tool limits) keyed by the conversation's provider session ID; release it
@@ -595,8 +706,92 @@ export async function createBotHarnessHost(
       .catch(() => undefined);
     await entry.harness.close(ctx);
     if (provider !== undefined) cleanupSessionResources(provider.sessionId);
-    if (open.get(botId) === entry) open.delete(botId);
-    closing.delete(botId);
+    if (open.get(key) === entry) open.delete(key);
+    closing.delete(key);
+  }
+
+  async function abortAndCloseTarget(target: HarnessTarget): Promise<void> {
+    const entry = open.get(target.key);
+    if (entry !== undefined) {
+      // Abort the live run (provider stream, tools) before closing, bounded
+      // so a tool that ignores its signal cannot block deletion.
+      const { context: abortCtx, cancel } = withCancel(ctx);
+      const timer = setTimeout(
+        () => cancel(new Error("abort timed out")),
+        DESTROY_ABORT_TIMEOUT_MS,
+      );
+      try {
+        await entry.conversation.abort(abortCtx, { background: true });
+      } catch {
+        // Closing below still stops scheduling.
+      } finally {
+        clearTimeout(timer);
+      }
+      await closeEntry(target.key).catch(() => undefined);
+    }
+    await stopCompaction(target.key);
+  }
+
+  async function suspendTargets(
+    botId: string,
+    targets: readonly HarnessTarget[],
+    timeoutMs: number,
+  ): Promise<"closed" | "timed_out" | "not_open"> {
+    const closingAll = Promise.all(
+      targets.map((target) =>
+        serialize(target.key, async () => {
+          if (!open.has(target.key)) return "not_open" as const;
+          await closeEntry(target.key);
+          return "closed" as const;
+        }),
+      ),
+    ).then((outcomes) =>
+      outcomes.includes("closed") ? ("closed" as const) : ("not_open" as const),
+    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<"timed_out">((resolve) => {
+      timer = setTimeout(() => resolve("timed_out"), timeoutMs);
+    });
+    try {
+      const outcome = await Promise.race([closingAll, timedOut]);
+      if (outcome === "timed_out") {
+        opts.onReport?.(
+          botId,
+          new Error(`The Bot's session did not close within ${timeoutMs} ms; it keeps closing.`),
+        );
+        void closingAll.catch((error: unknown) => opts.onReport?.(botId, error));
+      }
+      return outcome;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function openRoutineTargets(botId: string): HarnessTarget[] {
+    const targets: HarnessTarget[] = [];
+    for (const [key, entry] of open) {
+      if (entry.botId === botId && entry.routineId !== undefined) {
+        targets.push({ key, botId, routineId: entry.routineId });
+      }
+    }
+    return targets;
+  }
+
+  async function listRoutineDirectories(botId: string): Promise<string[]> {
+    let names: string[];
+    try {
+      names = await fs.readdir(routinesRootDir(botId));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+    const result: string[] = [];
+    for (const name of names) {
+      if (name.startsWith(".")) continue;
+      const stat = await fs.lstat(path.join(routinesRootDir(botId), name)).catch(() => null);
+      if (stat?.isDirectory()) result.push(name);
+    }
+    return result;
   }
 
   async function listBotDirectories(): Promise<string[]> {
@@ -620,7 +815,20 @@ export async function createBotHarnessHost(
   const host: BotHarnessHost = {
     open(botId) {
       return admit(async () => {
-        const entry = await ensureOpen(botId);
+        const entry = await ensureOpen(mainTarget(botId));
+        const notice = entry.pendingNotice;
+        delete entry.pendingNotice;
+        return {
+          harness: entry.harness,
+          conversation: entry.conversation,
+          ...(notice === undefined ? {} : { recoveredCorruptFile: notice }),
+        };
+      });
+    },
+
+    openRoutine(botId, routineId) {
+      return admit(async () => {
+        const entry = await ensureOpen(routineTarget(botId, routineId));
         const notice = entry.pendingNotice;
         delete entry.pendingNotice;
         return {
@@ -633,27 +841,54 @@ export async function createBotHarnessHost(
 
     touch(botId) {
       if (shutDown) throw new BotHarnessHostClosedError();
-      const entry = open.get(botId);
-      if (entry !== undefined) scheduleIdle(botId, entry);
+      const target = mainTarget(botId);
+      const entry = open.get(target.key);
+      if (entry !== undefined) scheduleIdle(target, entry);
+    },
+
+    touchRoutine(botId, routineId) {
+      if (shutDown) throw new BotHarnessHostClosedError();
+      const target = routineTarget(botId, routineId);
+      const entry = open.get(target.key);
+      if (entry !== undefined) scheduleIdle(target, entry);
     },
 
     inspect(botId) {
       return admit(async () => {
-        const entry = await ensureOpen(botId);
+        const entry = await ensureOpen(mainTarget(botId));
         return entry.harness.inspect(ctx);
+      });
+    },
+
+    inspectRoutine(botId, routineId) {
+      return admit(async () => {
+        const entry = await ensureOpen(routineTarget(botId, routineId));
+        return entry.harness.inspect(ctx);
+      });
+    },
+
+    hasRoutineSession(botId, routineId) {
+      return admit(async () => {
+        assertBotId(botId);
+        assertRoutineId(routineId);
+        const target = routineTarget(botId, routineId);
+        if (isTargetDeleted(target)) return false;
+        if (open.has(target.key)) return true;
+        return (await identifySessionFile(target)) !== undefined;
       });
     },
 
     interruptedBots() {
       return admit(async () => {
         const result: BotInterruption[] = [];
-        const candidates: string[] = [];
+        const candidates: HarnessTarget[] = [];
         for (const name of await listBotDirectories()) {
           const botId = botIdFromDirectoryName(name);
           if (botId === null || deleted.has(botId)) continue;
+          const target = mainTarget(botId);
           try {
-            await fs.stat(sessionFile(botId));
-            candidates.push(botId);
+            await fs.stat(targetSessionFile(target));
+            candidates.push(target);
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
             opts.onReport?.(botId, error);
@@ -661,18 +896,18 @@ export async function createBotHarnessHost(
         }
         const preflightConcurrency =
           opts.sqlitePreflight?.maxConcurrency ?? BOT_SQLITE_PREFLIGHT_CONCURRENCY;
-        const preflightByBot = new Map<string, SessionPreflight | undefined>();
-        const needsPreflight = candidates.filter((botId) => !open.has(botId));
+        const preflightByKey = new Map<string, SessionPreflight | undefined>();
+        const needsPreflight = candidates.filter((target) => !open.has(target.key));
         if (needsPreflight.length > 0) {
           const checks = await runWithBoundedConcurrency(
             needsPreflight,
             preflightConcurrency,
-            async (botId): Promise<readonly [string, SessionPreflight | undefined]> => {
+            async (target): Promise<readonly [string, SessionPreflight | undefined]> => {
               try {
-                return [botId, await preflightSessionFile(botId)] as const;
+                return [target.key, await preflightSessionFile(target)] as const;
               } catch (error) {
                 return [
-                  botId,
+                  target.key,
                   {
                     result: {
                       ok: false,
@@ -684,29 +919,79 @@ export async function createBotHarnessHost(
               }
             },
           );
-          for (const [botId, check] of checks) {
-            preflightByBot.set(botId, check);
+          for (const [key, check] of checks) {
+            preflightByKey.set(key, check);
           }
         }
-        for (const botId of candidates) {
+        for (const target of candidates) {
           if (shutDown) break;
-          if (deleted.has(botId)) continue;
+          if (isTargetDeleted(target)) continue;
           try {
-            const entry = await ensureOpen(botId, preflightByBot.get(botId));
+            const entry = await ensureOpen(target, preflightByKey.get(target.key));
             const inspection = await entry.harness.inspect(ctx);
             const unfinished = inspection.submissions.find(
               (submission) => submission.type === "input",
             );
             if (unfinished !== undefined) {
-              result.push({ botId, submissionId: String(unfinished.id) });
+              result.push({ botId: target.botId, submissionId: String(unfinished.id) });
             } else if (inspection.tasks.length === 0 && inspection.submissions.length === 0) {
               // Nothing to recover: do not keep this Bot's database open.
-              await serialize(botId, () => closeEntry(botId));
+              await serialize(target.key, () => closeEntry(target.key));
             }
           } catch (error) {
             if (error instanceof BotHarnessHostClosedError) throw error;
             if (error instanceof BotDeletedError) continue;
-            opts.onReport?.(botId, error);
+            opts.onReport?.(target.botId, error);
+          }
+        }
+        return result;
+      });
+    },
+
+    interruptedRoutines(filterBotId) {
+      return admit(async () => {
+        if (filterBotId !== undefined) assertBotId(filterBotId);
+        const result: BotRoutineInterruption[] = [];
+        const botIds: string[] = [];
+        if (filterBotId !== undefined) {
+          if (!deleted.has(filterBotId)) botIds.push(filterBotId);
+        } else {
+          for (const name of await listBotDirectories()) {
+            const botId = botIdFromDirectoryName(name);
+            if (botId !== null && !deleted.has(botId)) botIds.push(botId);
+          }
+        }
+        for (const botId of botIds) {
+          if (shutDown) break;
+          for (const name of await listRoutineDirectories(botId)) {
+            if (shutDown) break;
+            const routineId = routineIdFromDirectoryName(name);
+            if (routineId === null) continue;
+            const target = routineTarget(botId, routineId);
+            if (isTargetDeleted(target)) continue;
+            try {
+              await fs.stat(targetSessionFile(target));
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+              opts.onReport?.(botId, error);
+              continue;
+            }
+            try {
+              const entry = await ensureOpen(target);
+              const inspection = await entry.harness.inspect(ctx);
+              const unfinished = inspection.submissions.find(
+                (submission) => submission.type === "input",
+              );
+              if (unfinished !== undefined) {
+                result.push({ botId, routineId, submissionId: String(unfinished.id) });
+              } else if (inspection.tasks.length === 0 && inspection.submissions.length === 0) {
+                await serialize(target.key, () => closeEntry(target.key));
+              }
+            } catch (error) {
+              if (error instanceof BotHarnessHostClosedError) throw error;
+              if (error instanceof BotDeletedError) continue;
+              opts.onReport?.(botId, error);
+            }
           }
         }
         return result;
@@ -714,36 +999,28 @@ export async function createBotHarnessHost(
     },
 
     close(botId) {
-      return admit(() => serialize(botId, () => closeEntry(botId)));
+      const target = mainTarget(botId);
+      return admit(() => serialize(target.key, () => closeEntry(target.key)));
+    },
+
+    closeRoutine(botId, routineId) {
+      const target = routineTarget(botId, routineId);
+      return admit(() => serialize(target.key, () => closeEntry(target.key)));
     },
 
     suspend(botId, timeoutMs = DEFAULT_BOT_SUSPEND_TIMEOUT_MS) {
       return admit(async () => {
         assertBotId(botId);
-        const closing = serialize(botId, async () => {
-          if (!open.has(botId)) return "not_open" as const;
-          await closeEntry(botId);
-          return "closed" as const;
-        });
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const timedOut = new Promise<"timed_out">((resolve) => {
-          timer = setTimeout(() => resolve("timed_out"), timeoutMs);
-        });
-        try {
-          const outcome = await Promise.race([closing, timedOut]);
-          if (outcome === "timed_out") {
-            opts.onReport?.(
-              botId,
-              new Error(
-                `The Bot's session did not close within ${timeoutMs} ms; it keeps closing.`,
-              ),
-            );
-            void closing.catch((error: unknown) => opts.onReport?.(botId, error));
-          }
-          return outcome;
-        } finally {
-          clearTimeout(timer);
-        }
+        const targets = [mainTarget(botId), ...openRoutineTargets(botId)];
+        return suspendTargets(botId, targets, timeoutMs);
+      });
+    },
+
+    suspendRoutine(botId, routineId, timeoutMs = DEFAULT_BOT_SUSPEND_TIMEOUT_MS) {
+      return admit(async () => {
+        assertBotId(botId);
+        assertRoutineId(routineId);
+        return suspendTargets(botId, [routineTarget(botId, routineId)], timeoutMs);
       });
     },
 
@@ -751,27 +1028,30 @@ export async function createBotHarnessHost(
       return admit(async () => {
         assertBotId(botId);
         deleted.add(botId);
-        await serialize(botId, async () => {
-          const entry = open.get(botId);
-          if (entry !== undefined) {
-            // Abort the live run (provider stream, tools) before closing, bounded
-            // so a tool that ignores its signal cannot block deletion.
-            const { context: abortCtx, cancel } = withCancel(ctx);
-            const timer = setTimeout(
-              () => cancel(new Error("abort timed out")),
-              DESTROY_ABORT_TIMEOUT_MS,
-            );
-            try {
-              await entry.conversation.abort(abortCtx, { background: true });
-            } catch {
-              // Closing below still stops scheduling.
-            } finally {
-              clearTimeout(timer);
-            }
-            await closeEntry(botId).catch(() => undefined);
+        const main = mainTarget(botId);
+        const routines = openRoutineTargets(botId);
+        await Promise.all(
+          routines.map((target) => serialize(target.key, () => abortAndCloseTarget(target))),
+        );
+        await serialize(main.key, async () => {
+          await abortAndCloseTarget(main);
+          for (const key of [...activeCompactions.keys()]) {
+            if (key.startsWith(`routine:${botId}\0`)) await stopCompaction(key);
           }
-          await stopCompaction(botId);
           await fs.rm(botDir(botId), { recursive: true, force: true });
+        });
+      });
+    },
+
+    destroyRoutine(botId, routineId) {
+      return admit(async () => {
+        assertBotId(botId);
+        assertRoutineId(routineId);
+        const target = routineTarget(botId, routineId);
+        deletedRoutines.add(target.key);
+        await serialize(target.key, async () => {
+          await abortAndCloseTarget(target);
+          await fs.rm(routineDir(botId, routineId), { recursive: true, force: true });
         });
       });
     },
@@ -783,8 +1063,13 @@ export async function createBotHarnessHost(
           const botId = botIdFromDirectoryName(name);
           if (botId !== null && knownBotIds.has(botId)) continue;
           if (botId !== null) {
-            await serialize(botId, () => closeEntry(botId)).catch(() => undefined);
-            await stopCompaction(botId);
+            const main = mainTarget(botId);
+            for (const target of openRoutineTargets(botId)) {
+              await serialize(target.key, () => closeEntry(target.key)).catch(() => undefined);
+              await stopCompaction(target.key);
+            }
+            await serialize(main.key, () => closeEntry(main.key)).catch(() => undefined);
+            await stopCompaction(main.key);
           }
           await fs.rm(path.join(botsDir, name), { recursive: true, force: true });
           removed.push(name);
@@ -794,7 +1079,15 @@ export async function createBotHarnessHost(
     },
 
     isOpen(botId) {
-      return open.has(botId);
+      return open.has(mainTarget(botId).key);
+    },
+
+    isRoutineOpen(botId, routineId) {
+      return open.has(routineTarget(botId, routineId).key);
+    },
+
+    openRoutineIds(botId) {
+      return openRoutineTargets(botId).map((target) => target.routineId!);
     },
 
     async shutdown() {
@@ -804,7 +1097,7 @@ export async function createBotHarnessHost(
         shutdownPromise = (async () => {
           await Promise.allSettled([...admittedOperations]);
           const closes = await Promise.allSettled(
-            [...open.keys()].map((botId) => serialize(botId, () => closeEntry(botId))),
+            [...open.keys()].map((key) => serialize(key, () => closeEntry(key))),
           );
           const failed = closes.find(
             (result): result is PromiseRejectedResult => result.status === "rejected",

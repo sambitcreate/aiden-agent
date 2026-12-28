@@ -10,31 +10,51 @@ itself does not change repository protection settings.
 PRs compare the merge base and PR head using complete, NUL-delimited Git output.
 Rename detection is disabled so both the removed and added paths select work.
 `scripts/ci-changes.mjs` maps each path to seven areas: `desktop`, `apple`, `ios`,
-`android`, `cli`, `linux` and `catalog`. Only explicit prose documentation paths
+`android`, `cli`, `linux` and `catalog`, reading its policy-verified tables from
+`scripts/ci-routing-manifest.json` using only built-in Node.js modules before
+`npm ci`. Only explicit prose documentation paths
 (including root community docs such as `README.md`, `CONTRIBUTING.md`, `SECURITY.md`,
 and `CODE_OF_CONDUCT.md`, plus `.github/ISSUE_TEMPLATE/`—validated by the always-run
-policy job—and pull request templates) select nothing; contributor-instruction files
-such as `AGENTS.md` and the design guide are not treated as prose. Android-only and iOS-only PRs select their own
-platform checks, renderer-only PRs select desktop checks, and CLI-only PRs select
-the CLI jobs plus static checks. Desktop changes always imply `catalog`.
-`renderer/shared/` selects `desktop`, `cli` and `linux`; the files native clients
-mirror (listed in `scripts/ci-changes.mjs`) select every area. Infrastructure,
-unknown paths, empty diffs and detection failures select every area, with
-narrower cases on PRs: `native/apple-foundation-models/` and
+policy job—and pull request templates) select nothing; unit-tested documents
+listed in `desktopConsumedDocuments` (such as `AGENTS.md`, `docs/design-guide.md`,
+and `docs/analytics.md`) are not treated as prose and select `desktop`.
+Android-only and iOS-only PRs select their own platform checks, `assets/mobile-nav-icons/`
+selects only `ios` and `android`, renderer-only PRs select desktop checks (with
+`renderer/assets/provider-logos/*.svg` also selecting `ios` and `android`, and
+CLI-compiled `renderer/` helpers in `cliRendererModules` also selecting `cli`),
+and CLI-only PRs select the CLI jobs plus static checks (with `packages/cli/src/remote*.ts`
+also selecting `ios` and `android`). Desktop changes always imply `catalog`.
+`renderer/shared/` selects `desktop`, `cli` and `linux`; the Remote and native-cited
+shared contracts in `mobileSharedContracts` select every area. Remote `main/`
+modules (`main/{services,handlers}/**/aiden-remote*` plus `remoteServerModules`)
+select `ios` and `android` alongside host areas, while `remoteStopNodes`
+explicitly stops traversal at desktop wiring hubs (`main/loaded-subsystems.ts`,
+`main/services/chat-store.ts`, and other desktop-only services) so desktop-only
+edits keep skipping scarce mobile runners. Delimited `linux` path tokens promote
+the `linux` area only inside host trees (never under `ios/`, `android/`,
+`protocol/`, `packages/cli/`, Apple `native/` packages, `assets/mobile-nav-icons/`,
+or `renderer/assets/provider-logos/`), and `packaging/aur/` selects `desktop` and
+`linux`. Infrastructure, unknown paths, empty diffs and detection failures select
+every area, with narrower cases on PRs: `native/apple-foundation-models/` and
 `native/cua-s1-forms/` select `desktop` and `apple`, `scripts/ci-test-registry.json`
 selects `desktop`, and a
 root `package.json` change confined to `scripts` selects `desktop`, `cli` and
 `linux`. That case compares the merge base and head manifests, and stays full if
 either cannot be read or the change touches what the Apple and iOS jobs execute:
 `test:native`, `test:form-fill:native`, `test:ios-release`, their hooks and any
-script they reach through `npm run` or `npm run-script`. Policy checks always run.
+script they reach through `npm run` or `npm run-script`. Policy checks always run
+and fail closed in `npm run test:ci-policy` whenever a Remote import, native
+`renderer/shared/` citation, CLI `renderer/` import, or unit-tested `docs/*.md`
+file lacks coverage in `scripts/ci-routing-manifest.json`.
 
 Every main push and merge-group run is full (reason `forced-full`), including a
 push that changes only the generated model catalog
 (`resources/model-capabilities.json`). CI cancels an older main run when a newer
 one starts, so a narrower catalog-only run on the newest commit would leave main
-without a full baseline. Only a pull request that changes nothing but the catalog
-selects just the `catalog` area (reason `catalog-only`). Linux packaging jobs run
+without a full baseline. On pull requests, a change confined to
+`resources/model-capabilities.json` selects `desktop`, `cli`, `linux`, and
+`catalog` (reason `catalog-only`) so CLI bundling, desktop packaging, and catalog
+contracts run while mobile and Apple jobs skip. Linux packaging jobs run
 only when the `linux` area is selected, which includes every full main run.
 
 `scripts/ci-required.mjs` lists, per job, either `always` or the areas that select

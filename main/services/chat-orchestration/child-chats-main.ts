@@ -2,8 +2,19 @@
 
 import { configStore } from "../config-store.js";
 import { chatStore } from "../chat-store.js";
+import { chatActivityRegistry } from "../chat-activity.js";
 import { approvalCeilingOf, currentWorkspaceApproval } from "../approval-gate/run-approval.js";
 import { ipcMain, logger } from "../../platform.js";
+import { peekLoadedSubsystem } from "../../loaded-subsystems.js";
+import { hostRunRegistry } from "../host-runs-main.js";
+import { backgroundJobs, onBackgroundJobsChange } from "../follow-through/follow-through-main.js";
+import { noticeDelivery } from "../follow-through/notice-delivery-main.js";
+import {
+  backgroundSubagentMain,
+  backgroundSubagentNoticesMain,
+} from "../subagents/background-subagent-main.js";
+import { subagentRuntimeRegistry } from "../subagents/child-agent-runtime.js";
+import { createChildChatWorkLedger } from "./child-chat-work-ledger.js";
 import { ChildChatRefusal, ChildChats } from "./child-chats.js";
 import { botLeadCeiling, botStartPlace } from "./bot-lead.js";
 import { botStore } from "../bot-store.js";
@@ -53,9 +64,36 @@ export const childChatCompletions = new ChildChatCompletions({
     ),
 });
 
+export const childChatWorkLedger = createChildChatWorkLedger({
+  listSubagentRunsForChat: (chatId) => backgroundSubagentMain.listRunsForChat(chatId),
+  hasPendingSubagentNotice: (chatId) => backgroundSubagentNoticesMain.hasPending(chatId),
+  hasPendingNoticeDelivery: (chatId) => noticeDelivery.hasPending(chatId),
+  listBackgroundJobs: (chatId) => backgroundJobs.list(chatId),
+  currentHostRunForChat: (chatId) => hostRunRegistry.currentRunForChat(chatId),
+  hostRunSummary: (runId) => hostRunRegistry.summary(runId),
+  onHostRunChange: (listener) => hostRunRegistry.onChange(listener),
+  onSubagentSnapshot: (listener) => backgroundSubagentMain.onSnapshot(listener),
+  onSubagentNoticeChange: (listener) => backgroundSubagentNoticesMain.onChange(listener),
+  onNoticeDeliveryChange: (listener) => noticeDelivery.onChange(listener),
+  onBackgroundJobsChange: (listener) => onBackgroundJobsChange(listener),
+  cancelHostRun: (runId) => peekLoadedSubsystem("llmClient")?.cancel(runId, "user_stop") ?? false,
+  stopSubagentRun: async (scope, runId) => {
+    const result = await backgroundSubagentMain.stopForChat(scope, runId);
+    return result?.changed === true;
+  },
+  markSubagentStoppedByCaller: (scope, runId) =>
+    backgroundSubagentNoticesMain.markStoppedByCaller(scope, runId),
+  abortChatSubagents: (chatId) => {
+    chatActivityRegistry.settleBackgroundSubagentsForChat(chatId);
+    subagentRuntimeRegistry.abortChat(chatId);
+  },
+  stopBackgroundJobsForChat: (chatId) => backgroundJobs.stopChat(chatId, "agent"),
+});
+
 export const childChats = new ChildChats({
   services: async () => (await remote()).aidenChatOrchestrationServices(),
   links: chatLinks,
+  workLedger: childChatWorkLedger,
   lead: async (leadChatId) => {
     const meta = await chatStore.getMeta(leadChatId);
     if (meta?.botId) {
@@ -112,6 +150,7 @@ export function childChatsChanged(leadChatId: string): void {
 /** The person wrote in a started chat: it is theirs now. */
 export async function personTookOverStartedChat(chatId: string): Promise<void> {
   await markPersonTookOver(chatId);
+  childChats.personTookOver(chatId);
   const lead = chatLinks.get(chatId)?.leadChatId;
   if (lead) childChatsChanged(lead);
 }
