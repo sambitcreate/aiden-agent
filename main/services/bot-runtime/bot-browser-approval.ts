@@ -165,8 +165,11 @@ export async function botBrowserApproval(
     throw new Error("No current browser tab is available. Call browser_open first.");
   if (port.heldReason(tabId) !== undefined) throw new Error(BROWSER_HELD_TAB_REFUSED);
   const pinned = { ...args, tabId };
-  const approval = prepareBrowserToolApproval(tool, pinned, port.approvalTarget(tabId));
+  // Validate the target before probing, then re-bind after probing so a sleeping
+  // tab woken by `probe` pins the approval to the live woken document.
+  prepareBrowserToolApproval(tool, pinned, port.approvalTarget(tabId));
   const field = await port.probe(tabId, probeTarget(tool, args), call.signal);
+  const approval = prepareBrowserToolApproval(tool, pinned, port.approvalTarget(tabId));
   const locator = stringField(args, "locator");
   const selector = stringField(args, "selector");
   const key = tool === "browser_press" ? keyChord(args) : undefined;
