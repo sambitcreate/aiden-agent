@@ -19,7 +19,7 @@ mod sign_in;
 use crate::app::{AppEvent, UiEvent};
 use crate::launch::{bootstrap, launch_env, test_profile};
 
-pub(super) fn test_app(temp: &TempDir) -> App {
+pub(crate) fn test_app(temp: &TempDir) -> App {
     crate::providers::services::install_memory_keyring_for_test();
     let paths = test_profile(temp.path());
     std::fs::create_dir_all(paths.user_data.join("chats")).unwrap();
@@ -87,9 +87,10 @@ fn chat_with(s: &mut App, tool: &str, arguments: Value) -> (String, aiden_app_pr
     answered.lock().unwrap().take().unwrap().expect("a card");
     assert_eq!(s.owned_proposals(&chat_id), Vec::new(), "no saved message shows it yet");
 
-    let refs = s.take_shown_proposals(&chat_id).expect("the reply's cards");
-    assert_eq!(s.take_shown_proposals(&chat_id), None, "one reply keeps them");
-    let reply = json!({ "role": "assistant", "content": "", "appProposals": refs });
+    let cards = s.take_reply_cards(&chat_id);
+    assert!(!cards.is_empty() && s.take_reply_cards(&chat_id).is_empty(), "one reply keeps them");
+    let mut reply = json!({ "role": "assistant", "content": "" });
+    cards.attach(&mut reply);
     s.services.chats.append_message(&chat_id, &reply, AppendMeta::default()).expect("the reply");
     s.app_controls.proposals.refresh();
     let mut cards = s.owned_proposals(&chat_id);

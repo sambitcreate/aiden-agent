@@ -35,7 +35,7 @@ use crate::app::App;
 use crate::hosts::kit;
 
 #[path = "git_review_diff/mod.rs"]
-mod review_diff;
+pub mod review_diff;
 pub use review_diff::{PARSED_DIFF_CAPACITY, REVIEW_DIFF_MODE_KEY, REVIEW_DIFF_VIEW_KEY, ReviewDiffView};
 #[path = "git_review_panel/mod.rs"]
 mod panel;
