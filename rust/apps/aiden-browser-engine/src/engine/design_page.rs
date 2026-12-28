@@ -781,10 +781,10 @@ wrap_display_handler! {
         fn on_console_message(
             &self,
             _browser: Option<&mut Browser>,
-            _level: cef::LogSeverity,
+            level: cef::LogSeverity,
             message: Option<&CefString>,
             source: Option<&CefString>,
-            _line: ::std::os::raw::c_int,
+            line: ::std::os::raw::c_int,
         ) -> ::std::os::raw::c_int {
             let message = message.map(CefString::to_string).unwrap_or_default();
             if let Some(record) = message.strip_prefix(&self.shared.relay_prefix)
@@ -796,7 +796,16 @@ wrap_display_handler! {
                 return 1;
             }
             let text: String = message.chars().take(CONSOLE_LIMIT).collect();
-            self.shared.event("console", json!({ "message": text }));
+            let failed = level == cef::LogSeverity::ERROR || level == cef::LogSeverity::FATAL;
+            self.shared.event(
+                "console",
+                json!({
+                    "message": text,
+                    "level": if failed { "error" } else { "info" },
+                    "line": line,
+                    "source": source.map(|s| s.to_string().chars().take(CONSOLE_LIMIT).collect::<String>()),
+                }),
+            );
             1
         }
     }
