@@ -28,7 +28,7 @@
   {
     "rule": "network-allowlist",
     "file": "scripts/update-model-capabilities.mjs",
-    "reason": "npm run models:refresh and the release refresh contact models.dev."
+    "reason": "Manual npm run models:refresh contacts models.dev; release builds package the committed snapshot offline."
   },
   {
     "rule": "literal-motion",

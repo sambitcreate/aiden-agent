@@ -33,6 +33,40 @@ interface Frontmatter {
   description?: string;
 }
 
+const YAML_PARSE_OPTIONS = {
+  schema: "core",
+  version: "1.2",
+  prettyErrors: false,
+  uniqueKeys: true,
+} as const;
+
+const YAML_INDICATOR_START = /^(?:["'|>[{\]},&*!%@`#]|[-?:](?:[ \t]|$))/;
+const TOP_LEVEL_PLAIN_SCALAR = /^([A-Za-z0-9_][A-Za-z0-9_.-]*)(:[ \t]+)(.+)$/;
+
+/**
+ * Quote top-level plain scalars containing an unquoted colon followed by
+ * whitespace or line end so strict YAML 1.2 parsing can recover them in memory
+ * without weakening alias, anchor, tag, collection, or duplicate-key checks.
+ */
+function quoteUnquotedFrontmatterColons(frontmatter: string): string {
+  return frontmatter.replace(/[^\r\n]+/g, (line) => {
+    const match = TOP_LEVEL_PLAIN_SCALAR.exec(line);
+    if (!match) return line;
+    const key = match[1];
+    const separator = match[2];
+    const rawValue = match[3];
+    if (!key || !separator || !rawValue) return line;
+    const commentIndex = rawValue.search(/[ \t]+#/);
+    const scalarPart = commentIndex === -1 ? rawValue : rawValue.slice(0, commentIndex);
+    const commentPart = commentIndex === -1 ? "" : rawValue.slice(commentIndex);
+    const value = scalarPart.trimEnd();
+    if (!value || YAML_INDICATOR_START.test(value) || !/:(?:[ \t]|$)/.test(value)) {
+      return line;
+    }
+    return `${key}${separator}${JSON.stringify(value)}${commentPart}`;
+  });
+}
+
 /**
  * Read only top-level string metadata from YAML's syntax tree. Never convert
  * the document to JS: unrelated metadata and aliases must not be expanded or
@@ -46,13 +80,15 @@ export function parseSkillMd(input: string): { frontmatter: Frontmatter; body: s
   const closing = /^---[\t ]*(?:\r?\n|$)/m.exec(remaining);
   if (!closing) return null;
   const body = remaining.slice(closing.index + closing[0].length).trim();
+  const frontmatterText = remaining.slice(0, closing.index);
   try {
-    const document = parseDocument(remaining.slice(0, closing.index), {
-      schema: "core",
-      version: "1.2",
-      prettyErrors: false,
-      uniqueKeys: true,
-    });
+    let document = parseDocument(frontmatterText, YAML_PARSE_OPTIONS);
+    if (document.errors.length || document.warnings.length) {
+      const repaired = quoteUnquotedFrontmatterColons(frontmatterText);
+      if (repaired !== frontmatterText) {
+        document = parseDocument(repaired, YAML_PARSE_OPTIONS);
+      }
+    }
     if (document.errors.length || document.warnings.length) return null;
     if (document.contents === null) return { frontmatter: {}, body };
     if (!isMap(document.contents)) return null;
