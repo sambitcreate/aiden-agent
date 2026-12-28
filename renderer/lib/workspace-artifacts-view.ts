@@ -129,6 +129,8 @@ export function pickWorkspaceArtifact(
   return views[0]?.artifact.id ?? null;
 }
 
+export { revealsWorkspaceArtifact } from "./workspace-artifact-reveal";
+
 /** Text staged in the composer by "Ask Aiden to change this". */
 export function workspaceArtifactChangeRequest(view: WorkspaceArtifactView): string {
   return `Update the "${view.artifact.visual.title}" artifact (id ${view.artifact.id}): `;
