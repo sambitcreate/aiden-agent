@@ -5,7 +5,7 @@
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { parse as parseAcorn, type AnyNode } from "acorn";
-import type { AgentTool, AgentToolCallOutcome } from "@earendil-works/pi-agent-core";
+import type { AgentTool, AgentToolCall, AgentToolCallOutcome } from "@earendil-works/pi-agent-core";
 import {
   CodemodeSandbox,
   toCodemodeIdentifier,
@@ -78,6 +78,16 @@ export interface ScheduledCodemodeEventInput {
   data: unknown;
 }
 
+export type ScheduledCodemodeToolExecutor = (
+  name: string,
+  args: unknown,
+  signal: AbortSignal,
+) => Promise<AgentToolCallOutcome>;
+
+export interface ScheduledCodemodeToolExecutorOptions {
+  callIdPrefix?: string;
+}
+
 export interface ScheduledCodemodeRunOptions {
   code: string;
   binding?: ScheduledCodemodeBinding;
@@ -88,7 +98,7 @@ export interface ScheduledCodemodeRunOptions {
   runs: number;
   event?: ScheduledCodemodeEventInput;
   tools: readonly AgentTool[];
-  executeTool(name: string, args: unknown, signal: AbortSignal): Promise<AgentToolCallOutcome>;
+  executeTool?: ScheduledCodemodeToolExecutor;
   signal?: AbortSignal;
   timeoutMs?: number;
   memoryLimitBytes?: number;
@@ -993,6 +1003,75 @@ function buildWrappedScript(
 }
 
 /**
+ * Create the default tool executor for scheduled codemode checks: normalizes
+ * non-object arguments, runs `prepareArguments` when present, propagates
+ * `result.isError`, records `durationMs`, and catches execution errors.
+ */
+export function createScheduledCodemodeToolExecutor(
+  tools: readonly AgentTool[],
+  options?: ScheduledCodemodeToolExecutorOptions,
+): ScheduledCodemodeToolExecutor {
+  const toolByName = new Map(tools.map((entry) => [entry.name, entry]));
+  const callIdPrefix = options?.callIdPrefix ?? "scheduled-codemode";
+  let callSeq = 0;
+
+  return async (
+    name: string,
+    args: unknown,
+    signal: AbortSignal,
+  ): Promise<AgentToolCallOutcome> => {
+    callSeq += 1;
+    const callId = `${callIdPrefix}-${callSeq}`;
+    const normalizedArgs =
+      args && typeof args === "object" && !Array.isArray(args)
+        ? (args as AgentToolCall["arguments"])
+        : ({} as AgentToolCall["arguments"]);
+    const toolCall: AgentToolCall = {
+      type: "toolCall",
+      id: callId,
+      name,
+      arguments: normalizedArgs,
+    };
+    const tool = toolByName.get(name);
+    if (!tool) {
+      return {
+        toolCall,
+        result: {
+          content: [{ type: "text", text: `Tool ${name} is not permitted.` }],
+          details: null,
+          isError: true,
+        },
+        isError: true,
+      };
+    }
+    const startedAt = Date.now();
+    try {
+      const prepared = tool.prepareArguments
+        ? tool.prepareArguments(normalizedArgs)
+        : normalizedArgs;
+      const result = await tool.execute(callId, prepared, signal);
+      return {
+        toolCall,
+        result,
+        isError: result.isError === true,
+        durationMs: Math.max(0, Date.now() - startedAt),
+      };
+    } catch (error) {
+      return {
+        toolCall,
+        result: {
+          content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
+          details: null,
+          isError: true,
+        },
+        isError: true,
+        durationMs: Math.max(0, Date.now() - startedAt),
+      };
+    }
+  };
+}
+
+/**
  * Execute a scheduled zero-token codemode check inside a bounded QuickJS-WASI sandbox
  * exposing only the statically approved tools.
  */
@@ -1069,8 +1148,10 @@ export async function runScheduledCodemodeCheck(
   let callCount = 0;
   const toolCalls: string[] = [];
   const pending = new Set<Promise<unknown>>();
+  const matchedTools = [...matchedToolsByName.values()];
+  const executeTool = options.executeTool ?? createScheduledCodemodeToolExecutor(matchedTools);
 
-  const definitions = [...matchedToolsByName.values()].map((tool) => ({
+  const definitions = matchedTools.map((tool) => ({
     name: tool.name,
     description: tool.description.slice(0, 1024),
     inputSchema: tool.parameters as unknown as Record<string, unknown>,
@@ -1083,7 +1164,7 @@ export async function runScheduledCodemodeCheck(
       const operation = (async () => {
         context.signal.throwIfAborted();
         const { outcome, script } = await captureMcpScriptResult(() =>
-          options.executeTool(tool.name, parameters, context.signal),
+          executeTool(tool.name, parameters, context.signal),
         );
         if (script) return script;
         return {

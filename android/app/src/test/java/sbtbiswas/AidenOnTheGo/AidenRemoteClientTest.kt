@@ -1761,7 +1761,7 @@ class AidenRemoteClientTest {
     @Test
     fun streamSnapshotReasonsDecodeSharedFixtureRejectInvalidReasonsAndNegotiateSolo() = runBlocking {
         val fixture = contractFixture()
-        assertEquals(76, fixture.getValue("contractRevision").jsonPrimitive.int)
+        assertEquals(77, fixture.getValue("contractRevision").jsonPrimitive.int)
         val section = fixture.getValue("streamRecovery").jsonObject
         assertEquals("stream:snapshot-reasons", section.getValue("capability").jsonPrimitive.content)
 
@@ -2042,7 +2042,7 @@ class AidenRemoteClientTest {
     @Test
     fun seamlessSyncSharedFixtureDecodesAndEnforcesStrictContract() = runBlocking {
         val fixture = contractFixture()
-        assertEquals(76, fixture.getValue("contractRevision").jsonPrimitive.int)
+        assertEquals(77, fixture.getValue("contractRevision").jsonPrimitive.int)
         val section = fixture.getValue("seamlessSync").jsonObject
 
         val capabilities = section.getValue("capabilities").jsonArray.map {
@@ -2235,5 +2235,142 @@ class AidenRemoteClientTest {
         val reqWithoutCursor = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("/api/aiden/v1/bots/$botId/session/events", reqWithoutCursor.path)
         assertNull(reqWithoutCursor.getHeader("Last-Event-ID"))
+    }
+
+    @Test
+    fun workspaceLinkedFileUsesSingleByPathRequestOnRevision76Host(): Unit = runBlocking {
+        val fileId = "file_" + "a".repeat(43)
+        val version = "b".repeat(64)
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"id":"$fileId","displayPath":"src/deep/nested/File.kt","content":"val answer = 42\n","version":"$version","truncated":false}"""
+                )
+        )
+
+        val doc = client.workspaceLinkedFile("ws-1", "./src/deep/nested/File.kt")
+        assertEquals(fileId, doc.id)
+        assertEquals("src/deep/nested/File.kt", doc.displayPath)
+        assertEquals("val answer = 42\n", doc.content)
+        assertEquals(version, doc.version)
+        assertFalse(doc.truncated)
+
+        assertEquals(1, server.requestCount)
+        val req = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("GET", req.method)
+        assertEquals("/api/aiden/v1/workspaces/ws-1/files/by-path?path=src%2Fdeep%2Fnested%2FFile.kt", req.path)
+    }
+
+    @Test
+    fun workspaceLinkedFileFallsBackToLegacyWalkOn404NotFoundAndCachesUnsupportedHost(): Unit = runBlocking {
+        val dirId = "file_" + "d".repeat(43)
+        val fileId = "file_" + "f".repeat(43)
+        val version = "c".repeat(64)
+
+        // First call: 404 not_found on by-path -> falls back to root page -> src page -> file read.
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(404)
+                .setBody("""{"error":{"code":"not_found","message":"Not found","requestId":"req-404","retryable":false}}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"snapshotId":"files_snap_root","entries":[{"id":"$dirId","displayPath":"src","name":"src","kind":"directory"}],"truncated":false,"maxEntries":4000,"maxDepth":20,"directoryPath":""}"""
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"snapshotId":"files_snap_src","entries":[{"id":"$fileId","displayPath":"src/App.kt","name":"App.kt","kind":"file"}],"truncated":false,"maxEntries":4000,"maxDepth":20,"directoryPath":"src"}"""
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"id":"$fileId","displayPath":"src/App.kt","content":"class App","version":"$version","truncated":false}"""
+                )
+        )
+
+        val first = client.workspaceLinkedFile("ws-1", "./src/App.kt")
+        assertEquals(fileId, first.id)
+        assertEquals("src/App.kt", first.displayPath)
+        assertEquals(4, server.requestCount)
+        val firstPaths = (1..4).map { server.takeRequest(5, TimeUnit.SECONDS)!!.path!! }
+        assertEquals("/api/aiden/v1/workspaces/ws-1/files/by-path?path=src%2FApp.kt", firstPaths[0])
+        assertEquals("/api/aiden/v1/workspaces/ws-1/files?tree=1", firstPaths[1])
+        assertEquals("/api/aiden/v1/workspaces/ws-1/files?tree=1&directory=$dirId", firstPaths[2])
+        assertEquals("/api/aiden/v1/workspaces/ws-1/files/$fileId", firstPaths[3])
+
+        // Second call in the same session skips by-path and goes directly to the legacy walk (3 requests).
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"snapshotId":"files_snap_root2","entries":[{"id":"$dirId","displayPath":"src","name":"src","kind":"directory"}],"truncated":false,"maxEntries":4000,"maxDepth":20,"directoryPath":""}"""
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"snapshotId":"files_snap_src2","entries":[{"id":"$fileId","displayPath":"src/App.kt","name":"App.kt","kind":"file"}],"truncated":false,"maxEntries":4000,"maxDepth":20,"directoryPath":"src"}"""
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"id":"$fileId","displayPath":"src/App.kt","content":"class App","version":"$version","truncated":false}"""
+                )
+        )
+
+        val second = client.workspaceLinkedFile("ws-1", "./src/App.kt")
+        assertEquals(fileId, second.id)
+        assertEquals(7, server.requestCount)
+        val secondPaths = (1..3).map { server.takeRequest(5, TimeUnit.SECONDS)!!.path!! }
+        assertTrue(secondPaths.none { it.contains("/files/by-path") })
+        assertEquals("/api/aiden/v1/workspaces/ws-1/files?tree=1", secondPaths[0])
+    }
+
+    @Test
+    fun workspaceLinkedFileDoesNotFallbackOn409WorkspaceUnavailableOrInvalidDocument(): Unit = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(409)
+                .setBody("""{"error":{"code":"workspace_unavailable","message":"File missing","requestId":"req-409","retryable":false}}""")
+        )
+
+        val error = runCatching {
+            client.workspaceLinkedFile("ws-1", "./src/Missing.kt")
+        }.exceptionOrNull()
+        assertTrue("expected Server 409 error, got $error", error is AidenRemoteClientException.Server)
+        val serverError = error as AidenRemoteClientException.Server
+        assertEquals(409, serverError.statusCode)
+        assertEquals(AidenRemoteErrorCode.WORKSPACE_UNAVAILABLE, serverError.body.code)
+        assertEquals(1, server.requestCount)
+        server.takeRequest(5, TimeUnit.SECONDS)
+
+        // Mismatched displayPath in 200 response fails validation without fallback.
+        val fileId = "file_" + "a".repeat(43)
+        val version = "b".repeat(64)
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"id":"$fileId","displayPath":"src/Other.kt","content":"wrong","version":"$version","truncated":false}"""
+                )
+        )
+        val mismatch = runCatching {
+            client.workspaceLinkedFile("ws-1", "./src/Expected.kt")
+        }.exceptionOrNull()
+        assertTrue("expected InvalidResponse, got $mismatch", mismatch is AidenRemoteClientException.InvalidResponse)
+        assertEquals(2, server.requestCount)
+        server.takeRequest(5, TimeUnit.SECONDS)
+        Unit
     }
 }

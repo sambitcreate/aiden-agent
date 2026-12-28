@@ -29,6 +29,7 @@ import { queryKeys, useSettings } from "../../lib/queries";
 import { useEngineStatus, useLocalModels } from "../../lib/queries-settings";
 import { useSettingsSave, type SettingsSaveController } from "../../lib/use-settings-save";
 import { ModelManagerView } from "./model-manager-view";
+import { useSettingsSubpage } from "./settings-page";
 import { SettingsSaveBanner } from "./settings-save-banner";
 import { effectiveLocalModelId } from "../../shared/voice-provider";
 import {
@@ -380,7 +381,7 @@ function ActiveModel({
         label="Models"
         description="Download, remove, and choose your on-device transcription model."
       >
-        <Button size="small" variant="filled" onClick={onManage}>
+        <Button id="voice-manage-models" size="small" variant="filled" onClick={onManage}>
           <Settings2 />
           Manage Models
         </Button>
@@ -389,8 +390,8 @@ function ActiveModel({
   );
 }
 
-export function LocalVoiceSettings() {
-  const [managing, setManaging] = React.useState(false);
+export function LocalVoiceSettings({ onManageModels }: { onManageModels?: () => void } = {}) {
+  const subpage = useSettingsSubpage();
   const saveController = useSettingsSave();
   const settings = useSettings();
   const preload = localVoicePreloadEnabled(settings.data?.localVoicePreload);
@@ -401,7 +402,16 @@ export function LocalVoiceSettings() {
   const trimSilence = voiceTrimSilenceEnabled(settings.data?.voiceTrimSilence);
   const performanceSummary = `Preload ${preload ? "on" : "off"} · ${idleUnloadSummary(unloadMinutes)} · Trim silence ${trimSilence ? "on" : "off"}`;
 
-  if (managing) return <ModelManagerView onBack={() => setManaging(false)} />;
+  const openManager =
+    onManageModels ??
+    (() =>
+      subpage.push("models", {
+        returnFocus: () => document.getElementById("voice-manage-models"),
+      }));
+
+  if (!onManageModels && subpage.current?.id === "models") {
+    return <ModelManagerView onBack={() => subpage.pop()} />;
+  }
 
   return (
     <>
@@ -413,7 +423,7 @@ export function LocalVoiceSettings() {
       />
       <FieldSet title="On-device engine">
         <EngineStatus />
-        <ActiveModel onManage={() => setManaging(true)} saveController={saveController} />
+        <ActiveModel onManage={openManager} saveController={saveController} />
       </FieldSet>
       <SettingsDisclosure title="Engine performance" summary={performanceSummary}>
         <LoadInAdvance saveController={saveController} />
