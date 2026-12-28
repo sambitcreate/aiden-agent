@@ -13,9 +13,12 @@ import {
   MAX_ATTACHMENT_INLINE_BYTES,
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_INLINE_IMAGE_BYTES,
+  MAX_INLINE_PDF_BYTES,
 } from "../../renderer/shared/attachment-contract.js";
+import { detectPdfEncryption, isPdfMagicBytes } from "./pdf-extract-core.js";
 
 export const MAX_IMAGE_BYTES = MAX_INLINE_IMAGE_BYTES;
+export const MAX_PDF_BYTES = MAX_INLINE_PDF_BYTES;
 export const MAX_TEXT_CHARS = 100_000;
 export const MAX_TEXT_READ_BYTES = MAX_TEXT_CHARS * 4;
 export const MAX_ATTACHMENT_BATCH_BYTES = MAX_ATTACHMENT_INLINE_BYTES;
@@ -27,10 +30,15 @@ export const MAX_ATTACHMENT_INGESTION_REPRESENTATION_BYTES =
 export const TEXT_TRUNCATION_SUFFIX = "\n… [truncated]";
 
 export {
+  CANONICAL_DOCUMENT_MIME_TYPES,
   CANONICAL_RASTER_IMAGE_MIME_TYPES,
+  isCanonicalDocumentMimeType,
   isCanonicalRasterImageMimeType,
 } from "../../renderer/shared/attachment-contract.js";
-export type { CanonicalRasterImageMimeType } from "../../renderer/shared/attachment-contract.js";
+export type {
+  CanonicalDocumentMimeType,
+  CanonicalRasterImageMimeType,
+} from "../../renderer/shared/attachment-contract.js";
 
 function ascii(bytes: Uint8Array, offset: number, length: number): string {
   if (offset < 0 || length < 0 || offset + length > bytes.byteLength) return "";
@@ -270,6 +278,14 @@ export function isImageAttachmentPath(filePath: string): boolean {
   return Boolean(IMAGE_MIME[path.extname(filePath).slice(1).toLowerCase()]);
 }
 
+export function isPdfAttachmentPath(filePath: string): boolean {
+  return path.extname(filePath).slice(1).toLowerCase() === "pdf";
+}
+
+export function pdfBytesValid(bytes: Uint8Array): boolean {
+  return isPdfMagicBytes(bytes);
+}
+
 function newId(): string {
   return `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -475,6 +491,54 @@ async function readOne(
       };
     }
 
+    const readPdfAttachment = async (
+      initialBuf?: Buffer,
+    ): Promise<{ attachment: Attachment; bytesRead: number }> => {
+      if (stat.size === 0) throw new Error(`${name} is empty and can't be attached as a PDF.`);
+      if (stat.size > MAX_PDF_BYTES) {
+        throw new Error(`${name} is too large to attach (max 8 MB).`);
+      }
+      if (stat.size > remainingBatchBytes) {
+        throw new Error(
+          `The selected attachments exceed the ${MAX_ATTACHMENT_BATCH_BYTES / 1024 / 1024} MB batch limit.`,
+        );
+      }
+      const buf =
+        initialBuf && initialBuf.length === stat.size
+          ? initialBuf
+          : await readBounded(handle, MAX_PDF_BYTES + 1, stat.size);
+      if (buf.length !== stat.size) {
+        throw new Error(`${name} changed while it was being attached. Please select it again.`);
+      }
+      if (!isActive()) throw new Error("The renderer document is no longer active.");
+      await beforeConsistencyCheck?.(filePath);
+      await assertFileUnchanged(handle, stat, name);
+      await assertPickedPathIdentity(identity, stat);
+      if (!isActive()) throw new Error("The renderer document is no longer active.");
+      if (!isPdfMagicBytes(buf)) {
+        throw new Error(`${name} doesn't look like a valid PDF file.`);
+      }
+      const encryption = detectPdfEncryption(buf);
+      if (encryption.requiresOpenPassword) {
+        throw new Error(`${name} is password-protected. Please attach an unlocked copy.`);
+      }
+      return {
+        attachment: {
+          id: newId(),
+          name,
+          mimeType: "application/pdf",
+          kind: "document",
+          size: stat.size,
+          data: buf.toString("base64"),
+        },
+        bytesRead: buf.length,
+      };
+    };
+
+    if (ext === "pdf") {
+      return await readPdfAttachment();
+    }
+
     const textReadLimit = Math.min(MAX_TEXT_READ_BYTES, remainingBatchBytes);
     if (textReadLimit <= 0) {
       throw new Error(
@@ -484,6 +548,9 @@ async function readOne(
     const buf = await readBounded(handle, textReadLimit, stat.size);
     if (buf.length !== Math.min(stat.size, textReadLimit)) {
       throw new Error(`${name} changed while it was being attached. Please select it again.`);
+    }
+    if (isPdfMagicBytes(buf)) {
+      return await readPdfAttachment(buf);
     }
     if (!isActive()) throw new Error("The renderer document is no longer active.");
     await beforeConsistencyCheck?.(filePath);
