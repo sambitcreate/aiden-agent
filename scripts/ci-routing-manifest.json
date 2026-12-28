@@ -295,6 +295,7 @@
     "main/services/devices/mjpeg-still-frame.ts",
     "main/services/diagnostic-health.ts",
     "main/services/diagnostic-journal.ts",
+    "main/services/event-loop-monitor.ts",
     "main/services/first-message-worktree-main.ts",
     "main/services/first-message-worktree.ts",
     "main/services/follow-through/follow-through-main.ts",
