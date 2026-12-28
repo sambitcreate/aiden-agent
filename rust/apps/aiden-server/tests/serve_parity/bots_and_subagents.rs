@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use aiden_agent_core::{AgentToolResult, StreamFn};
 use aiden_bots::avatar_store::BotAvatarSourceMimeType;
+use aiden_bots::messages::courier::{BotMessagePost, BotMessageRefusal};
 use aiden_bots::pause_store::BotPauseOrigin;
 use aiden_chats::store::{AppendMeta, NewChat};
 use aiden_core::EnvSnapshot;
@@ -39,7 +40,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use crate::serve_parity::bot::routine_turns::{Host, Reply};
+use crate::serve_parity::bot::routine_turns::{Host, Reply, messages};
 use crate::serve_parity::bot::setup::{
     Ticked, accept_notice, bot_folder, create_bot, create_bot_chat, create_custom_bot, create_full_bot, full_access,
     managed_home, withdraw_notice,
@@ -1340,15 +1341,27 @@ async fn durable_cli_bots_can_message_each_other() {
     let first_turn_at = aiden_server::serve_parity::now_ms();
     let turn = bots.send_durable(&alice_id, "Ask Beta for Ping", Some("ask-beta"), None).await.unwrap();
     assert_eq!(turn["kind"].as_str(), Some("completed"));
-    assert_eq!(turn["reply"].as_str(), Some("Beta says Pong"));
+    assert_eq!(turn["reply"].as_str(), Some("Sent"));
+    // Beta answers in its own time, and its answer starts Alpha's next turn (parity.test.mjs:7383-7413).
+    let text_of = |snap: &Value, text: &str| {
+        snap["entries"].as_array().unwrap().iter().any(|entry| entry["content"].as_str() == Some(text))
+    };
+    let answered = async {
+        while !text_of(&bots.durable_session_snapshot(&alice_id).await.unwrap(), "Beta says Pong") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), answered).await.expect("Beta's answer arrives");
     #[cfg(unix)]
     {
         let p = dir.join("bots").join("bot-messages.json");
         assert!(p.exists());
         assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
     }
-    let bob_msgs = bots.list_bot_messages(Some(&bob_id)).unwrap();
-    let incoming = bob_msgs.iter().find(|m| m["text"] == "Ping").expect("Beta incoming message");
+    let incoming = messages(&dir).into_iter().next().expect("the message is saved");
+    let reply = incoming["effects"].as_array().unwrap().iter().find(|effect| effect["kind"] == "reply").unwrap();
+    assert_eq!(incoming["message"], "Ping");
+    assert!(reply["text"].as_str().unwrap().contains("Pong"), "{incoming}");
     assert_eq!(incoming["fromBotId"].as_str(), Some(alice_id.as_str()));
     assert_eq!(incoming["toBotId"].as_str(), Some(bob_id.as_str()));
 
@@ -1357,12 +1370,6 @@ async fn durable_cli_bots_can_message_each_other() {
         bob_snap["entries"].as_array().unwrap().iter().any(|e| e["content"].as_str() == Some("Pong")),
         "Beta must have received and replied Pong: {bob_snap}"
     );
-    let alice_snap = bots.durable_session_snapshot(&alice_id).await.unwrap();
-    assert!(
-        alice_snap["entries"].as_array().unwrap().iter().any(|e| e["content"].as_str() == Some("Beta says Pong")),
-        "Alpha must record Beta says Pong: {alice_snap}"
-    );
-
     // Tool declaration invariants (TS parity.test.mjs:2938-2945):
     let reqs_snap = requests.lock().unwrap().clone();
     assert!(reqs_snap.len() >= 3, "expected Alpha call, Beta reply, Alpha follow-up: {}", reqs_snap.len());
@@ -1447,23 +1454,15 @@ async fn durable_cli_bots_can_message_each_other() {
     )
     .await;
     assert_eq!(ny_st, 200);
-    bots.signals().set_needs_you(&alice_id, true).await;
+    // A Bot that does wait: `bot::phone::sessions::a_phone_is_asked_and_answers`.
     let (w_st, w_body, _) = https_remote_request(port, &ca, "/bots", "GET", Some(&modern_cred), None, &[]).await;
     assert_eq!(w_st, 200);
-    let waiting_ids: Vec<&str> = w_body["bots"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["needsYou"].as_bool() == Some(true))
-        .filter_map(|r| r["id"].as_str())
-        .collect();
-    assert_eq!(waiting_ids, vec![alice_id.as_str()]);
+    assert!(w_body["bots"].as_array().unwrap().iter().all(|row| row["needsYou"].is_null()), "{w_body}");
     let (_, older_bots_body, _) = https_remote_request(port, &ca, "/bots", "GET", Some(&older_cred), None, &[]).await;
     assert!(
         !older_bots_body["bots"].as_array().unwrap().iter().any(|r| r.get("needsYou").is_some()),
         "device that didn't ask never sees needsYou"
     );
-    bots.signals().set_needs_you(&alice_id, false).await;
 
     // Opt-in `bot:last-active` (rev 71):
     let (la_st, _, _) = https_remote_request(
@@ -1571,8 +1570,14 @@ async fn durable_cli_bots_can_message_each_other() {
     assert_eq!(off_body, json!({ "enabled": false }));
     let aiden_cfg: Value = serde_json::from_str(&fs::read_to_string(dir.join("aiden.json")).unwrap()).unwrap();
     assert_eq!(aiden_cfg["botMessaging"], json!(false));
-    let off_err = bots.send_bot_message(&alice_id, &bob_id, "Off", 0, true).await.unwrap_err();
-    assert!(off_err.contains("switched_off"), "{off_err}");
+    // `durable.messages.post` in parity.test.mjs:7662-7780.
+    let post = |target: &str, sent_in: Option<String>| {
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut message = BotMessagePost::new(&alice_id, target, "Ping", id);
+        message.run_request_ids = vec![sent_in];
+        bots.post_bot_message(message).code()
+    };
+    assert_eq!(post(&bob_id, None), Some(BotMessageRefusal::SwitchedOff));
 
     let (on_st, on_body, _) = https_remote_request(
         port,
@@ -1603,7 +1608,7 @@ async fn durable_cli_bots_can_message_each_other() {
     .await;
     assert_eq!(pa_st, 200, "{pa_body}");
     assert_eq!(pa_body["botMessaging"], json!({ "receive": true, "send": false }));
-    assert!(bots.send_bot_message(&alice_id, &bob_id, "Send off", 0, true).await.unwrap_err().contains("switched_off"));
+    assert_eq!(post(&bob_id, None), Some(BotMessageRefusal::SwitchedOff));
     let rev_a2 = pa_body["revision"].as_str().unwrap().to_owned();
     let (ra_st, _, _) = https_remote_request(
         port,
@@ -1632,7 +1637,7 @@ async fn durable_cli_bots_can_message_each_other() {
     .await;
     assert_eq!(pb_st, 200, "{pb_body}");
     assert_eq!(pb_body["botMessaging"], json!({ "receive": false, "send": true }));
-    assert!(bots.send_bot_message(&alice_id, &bob_id, "Recv off", 0, true).await.unwrap_err().contains("switched_off"));
+    assert_eq!(post(&bob_id, None), Some(BotMessageRefusal::SwitchedOff));
     let rev_b2 = pb_body["revision"].as_str().unwrap().to_owned();
     let (rb_st, _, _) = https_remote_request(
         port,
@@ -1648,25 +1653,22 @@ async fn durable_cli_bots_can_message_each_other() {
 
     // 5. Paused recipient is refused (`bot_paused`):
     bots.command(&["pause".into(), bob_id.clone()]).await.unwrap();
-    let paused_err = bots.send_bot_message(&alice_id, &bob_id, "Paused", 0, true).await.unwrap_err();
-    assert!(paused_err.contains("bot_paused"), "{paused_err}");
+    assert_eq!(post(&bob_id, None), Some(BotMessageRefusal::BotPaused));
     bots.command(&["unpause".into(), bob_id.clone()]).await.unwrap();
 
     // 6. Spending limit (`spending_limit`) & corrupt spending.json (`unavailable`) fail closed:
     atomic_json(&dir.join("aiden.json"), &json!({ "spendingLimits": { "botMonthUsd": 1.0 } })).unwrap();
     bots.spending().record_request(&bob_id, None, 1.25, false, Some("api_key")).unwrap();
-    let spend_err = bots.send_bot_message(&alice_id, &bob_id, "Over budget", 0, true).await.unwrap_err();
-    assert!(spend_err.contains("spending_limit"), "{spend_err}");
+    assert_eq!(post(&bob_id, None), Some(BotMessageRefusal::SpendingLimit));
     fs::write(bots.spending().spending_file(), "broken").unwrap();
-    let unavail_err = bots.send_bot_message(&alice_id, &bob_id, "Broken spend", 0, true).await.unwrap_err();
-    assert!(unavail_err.contains("unavailable"), "{unavail_err}");
+    assert_eq!(post(&bob_id, None), Some(BotMessageRefusal::Unavailable));
     assert_eq!(fs::read_to_string(bots.spending().spending_file()).unwrap(), "broken");
     fs::remove_file(bots.spending().spending_file()).unwrap();
 
-    // 7. Self-messaging, chain hop limit (>= 3 -> `chain_too_deep`), and 0 provider calls across all checks:
-    assert!(bots.send_bot_message(&alice_id, &alice_id, "Self", 0, true).await.unwrap_err().contains("switched_off"));
-    let deep_err = bots.send_bot_message(&alice_id, &bob_id, "Loop", 3, true).await.unwrap_err();
-    assert!(deep_err.contains("chain_too_deep"), "{deep_err}");
+    // 7. A message to itself, one sent while it reads an answer (`chain_too_deep`), and 0 provider calls across all checks:
+    assert_eq!(post(&alice_id, None), Some(BotMessageRefusal::SelfTarget));
+    let reading = format!("botreply:{}", incoming["id"].as_str().unwrap());
+    assert_eq!(post(&bob_id, Some(reading)), Some(BotMessageRefusal::ChainTooDeep));
     assert_eq!(
         requests.lock().unwrap().len(),
         before_checks,
@@ -1680,8 +1682,10 @@ async fn durable_cli_bots_can_message_each_other() {
     // 8. Deleting recipient removes its definition & messages and refuses future sends (`unknown_bot`):
     bots.delete_bot(&bob_id).await.unwrap();
     assert!(bots.get_bot(&bob_id).unwrap().is_none());
-    let gone_err = bots.send_bot_message(&alice_id, &bob_id, "Gone", 0, true).await.unwrap_err();
-    assert!(gone_err.contains("unknown_bot"), "{gone_err}");
+    assert_eq!(post(&bob_id, None), Some(BotMessageRefusal::UnknownBot));
+    assert_eq!(messages(&dir), Vec::<Value>::new(), "its messages are gone");
+    let purges = dir.join("bots").join(".bot-messages.json.pending-purges");
+    assert!(fs::read_dir(purges).unwrap().next().is_some());
 
     remote.stop().await;
     bots.stop().await;
@@ -1823,16 +1827,7 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
             .contains("fields")
     );
 
-    // 3. Remote Bot session capabilities contract:
-    let caps = CliBots::remote_session_capabilities();
-    assert!(caps.supports_routines);
-    assert!(caps.supports_presets);
-    assert!(caps.supports_memory);
-    assert!(!caps.supports_proactive);
-    assert!(!caps.supports_attachments);
-    assert!(!caps.supports_activity);
-
-    // 3b. Routine execution + duplicate routine run deduplication:
+    // 3. Routine (what a phone is offered: `bot::phone::sessions`) execution + duplicate routine run deduplication:
     let routine_first = bots
         .send_durable(&bot_id, "Give a brief update", Some("routine:task-1:stable-routine-fire"), None)
         .await
@@ -1845,24 +1840,13 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
         .unwrap();
     assert_eq!(routine_dup["deduped"].as_bool(), Some(true));
 
-    // 4. Image attachment preserved + signals onChange:
+    // 4. Image attachment preserved:
     let image_data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=";
     let img_att = json!({ "type": "image", "mimeType": "image/png", "data": image_data });
     let hello =
         bots.send_durable(&bot_id, "Hello", Some("migration-first"), Some(vec![img_att.clone()])).await.unwrap();
     assert_eq!(hello["kind"].as_str(), Some("completed"));
     assert_eq!(hello["reply"].as_str(), Some("Durable answer"));
-
-    let signal_changes = Arc::new(AtomicUsize::new(0));
-    let sc_c = Arc::clone(&signal_changes);
-    bots.signals().on_change(move || {
-        sc_c.fetch_add(1, Ordering::SeqCst);
-    });
-    assert!(bots.signals().bot_needs_you(std::slice::from_ref(&bot_id)).await.is_empty());
-    assert!(bots.signals().bot_recency(std::slice::from_ref(&bot_id)).await.contains_key(&bot_id));
-    bots.command(&["pause".into(), bot_id.clone()]).await.unwrap();
-    bots.command(&["unpause".into(), bot_id.clone()]).await.unwrap();
-    assert!(signal_changes.load(Ordering::SeqCst) > 0, "pause/unpause reaches host feed signals");
 
     let snap = bots.durable_session_snapshot(&bot_id).await.unwrap();
     let entries = snap["entries"].as_array().unwrap();
