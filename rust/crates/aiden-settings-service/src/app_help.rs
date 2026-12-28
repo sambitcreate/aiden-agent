@@ -6,7 +6,9 @@ use std::sync::LazyLock;
 
 use aiden_json::{Object, Value, json};
 
-const MANIFEST: &str = include_str!("../../../../resources/aiden-help/manifest.json");
+/// main's v0.74 `resources/aiden-help/manifest.json`, changed only where this app differs: it has no
+/// window zoom, and Bot messaging sits under Messaging.
+const MANIFEST: &str = include_str!("../resources/aiden-help.json");
 
 /// Words that say nothing about which topic is meant ("how do I change my ...").
 const STOP_WORDS: &str = "a about am an and are aiden be can could current currently do does get has have now using for from how i in is it me my of on or please set should so that the this to turn use want what when where which why will with you your";
@@ -21,6 +23,21 @@ struct Topic {
 struct Manifest {
     version: Value,
     topics: Vec<Topic>,
+    skill: HelpSkill,
+}
+
+/// `AIDEN_APP_SKILL`: the built-in skill that points an agent at the app's own tools.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HelpSkill {
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
+}
+
+/// The built-in `aiden-app` skill, from the same manifest as the help.
+#[must_use]
+pub fn aiden_app_skill() -> &'static HelpSkill {
+    &HELP.skill
 }
 
 static HELP: LazyLock<Manifest> = LazyLock::new(|| {
@@ -28,7 +45,15 @@ static HELP: LazyLock<Manifest> = LazyLock::new(|| {
     let empty = Object::new();
     let topics = manifest.get("topics").and_then(Value::as_object).unwrap_or(&empty);
     let keywords = manifest.get("keywords");
+    let skill = |key: &str| {
+        manifest.get("skill").and_then(|skill| skill.get(key)).and_then(Value::as_str).unwrap_or_default().to_owned()
+    };
     Manifest {
+        skill: HelpSkill {
+            name: skill("name"),
+            description: skill("description"),
+            instructions: skill("instructions"),
+        },
         version: manifest.get("version").cloned().unwrap_or(Value::Null),
         topics: topics
             .iter()

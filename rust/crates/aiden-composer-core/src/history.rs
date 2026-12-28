@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use aiden_json::Value;
 use aiden_protocol::{ChatMessage, ChatRole, GenerationTimelineStatus};
+use aiden_shared::app_controls::parse_app_control_panels;
 use aiden_shared::provider_failure::{parse_provider_failure_v1, provider_failure_presentation};
 use regex::Regex;
 
@@ -137,7 +138,7 @@ fn non_text_assistant_preview(message: &ChatMessage) -> Option<&'static str> {
     if message.attachments.as_ref().is_some_and(|a| !a.is_empty()) {
         return Some("Attachment reply");
     }
-    if extra_len(message, "appPanels") > 0 || extra_len(message, "appProposals") > 0 {
+    if parse_app_control_panels(message.extra.get("appPanels")).is_some() || extra_len(message, "appProposals") > 0 {
         return Some("Interactive reply");
     }
     None

@@ -20,6 +20,7 @@ aiden-computer-use.workspace = true
 tokio-util.workspace = true
 # The Gemini Live socket: TLS with the app's roots, RFC 6455 accept keys, and random ids and masks.
 aiden-net-trust.workspace = true
+aiden-shared.workspace = true
 getrandom.workspace = true
 rustls-pki-types.workspace = true
 sha1.workspace = true

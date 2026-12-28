@@ -144,8 +144,6 @@ pub enum AppEvent {
     BrowsingDataErased { deletes_profile: bool, result: Result<(), String> },
     /// The Changes card's background line totals for `folder` (`environment_ui::workspace_line_counts`).
     WorkspaceLineCounts { folder: String, additions: usize, deletions: usize },
-    /// `aiden_show_controls` presented an inert settings card in `chat_id`.
-    AppControlPanelShown { chat_id: String, panel: crate::app_controls::AppControlPanel },
     /// An app tool's or approved card's work on the window (`crate::app_proposals`).
     WindowTask(crate::app_proposals::WindowTask),
     /// `aiden_set_preference` applied a setting change on disk; mirror live in the window.
@@ -1686,7 +1684,7 @@ impl App {
                 env.ids.uuid(),
             ),
             git: crate::git_review_ui::GitPanel::default(),
-            app_controls: crate::app_controls::AppControlsUi::with_saved_panels(&paths.user_data),
+            app_controls: crate::app_controls::AppControlsUi::default(),
             read_marks: crate::read_marks::ReadMarks::open(
                 &paths.user_data,
                 env.clock.clone(),
@@ -1935,6 +1933,7 @@ impl App {
         workspace_tools.app_controls = Some(self.app_controls_service());
         workspace_tools.app_proposals = Some(self.app_proposals_service());
         s.remote.configure_app_cards(self.remote_cards());
+        crate::app_controls::move_old_cards(self);
         workspace_tools.design = Some(Arc::clone(&s.design));
         workspace_tools.design_on_mode_change = Some(self.make_design_mode_change_fn());
         let skills = workspace_tools.skills.clone();
@@ -1970,6 +1969,7 @@ impl App {
             Arc::new(crate::remote_api::DesktopRemoteRuntime::new(crate::remote_api::DesktopRemoteDeps {
                 workspaces: Arc::clone(&self.workspace_changes.service),
                 unsaved_files: Arc::clone(&self.workspace_changes.unsaved),
+                shown_cards: self.shown_cards(),
                 workspace_mutations: Arc::clone(&self.workspace_changes.mutations),
                 chat_delete_guard: Arc::new(|_chat_id: &str| Ok(())),
                 chat_bots: s.bots.capabilities.bots.then(|| crate::bots::remote::build_chat_bots(&s.bots.runtime)),
@@ -3560,7 +3560,7 @@ impl App {
         crate::profile_page::sync_route(self);
         crate::remote_chat::hold::follow_route(self);
         let chat = matches!(self.route(), Route::Home | Route::Chat { .. }).then(|| self.composer_chat_id());
-        self.app_controls.proposals.follow_chat(chat);
+        self.cards_follow_chat(chat);
         crate::turns::queue::follow_route(self);
         self.sync();
     }
@@ -3859,7 +3859,6 @@ impl App {
                     self.external_editors.discovered = true;
                     self.external_editors.discovering = false;
                 }
-                AppEvent::AppControlPanelShown { chat_id, panel } => self.app_controls.show(chat_id, panel),
                 AppEvent::WindowTask(task) => self.run_window_task(task, tx),
                 AppEvent::AppControlChanged { control, value } => {
                     self.apply_app_control_change(&control, &value);
@@ -4247,6 +4246,7 @@ impl App {
             self.approvals_owner.clear();
         }
         self.composer_drafts.remove(chat_id);
+        self.forget_chat_cards(chat_id);
         self.detached_sends.remove(chat_id);
         self.draft_workspaces.remove(chat_id);
         // `forgetChatContextProfile`: the deleted chat's cached ambient profile goes with it.

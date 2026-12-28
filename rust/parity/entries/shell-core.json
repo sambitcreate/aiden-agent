@@ -45,7 +45,7 @@
       "commit": "bdb4b26c6",
       "sha256": "3793b52457d40029a4cf191f7a2fe3ce782adc497f45bde372587cb69b475ed2"
     },
-    "reason": "Wired: App::request_app_navigation runs AidenAppNavigation open/acknowledge against the window's document owner and opens the destination through App::navigate (Blocked while a modal is open); poll ticks its request deadlines and close/reload invalidate the owner. Its only Electron producers are the aiden_open agent tool (aiden-app-tools.ts) and Live app control, neither of which ships in v0.1 (Live and app controls are 8.2/later). Covered by tests/e2e/desktop_flows.rs e2e_app_navigation_routes_through_aiden_app_navigation."
+    "reason": "Wired: App::request_app_navigation runs AidenAppNavigation open/acknowledge against the window document owner and opens the destination through App::navigate (blocked while a modal is open); poll ticks its request deadlines and close/reload invalidate the owner. Its callers are the aiden_open tool and Live app control, which share the 31 destinations of aiden_shared::app_destinations. Covered by tests/e2e/desktop_flows.rs e2e_app_navigation_routes_through_aiden_app_navigation."
   },
   {
     "ts": "main/services/application-menu-core.test.ts",

@@ -18,6 +18,8 @@ use aiden_browser::types::{BrowserAppearance, BrowserState, BrowserViewport, cha
 use async_trait::async_trait;
 use serde_json::Value;
 
+use crate::app_proposals::pins::{Pinned, Pins};
+
 /// [`BrowserToolPort`] over the app's [`BrowserService`].
 pub struct DesktopBrowserToolPort {
     service: Arc<BrowserService>,
@@ -26,6 +28,7 @@ pub struct DesktopBrowserToolPort {
     chat_id: String,
     credential_boundary: bool,
     source: BrowserActionSource,
+    approvals: Arc<BrowserApprovals>,
 }
 
 impl DesktopBrowserToolPort {
@@ -36,7 +39,25 @@ impl DesktopBrowserToolPort {
         workspace_id: String,
         chat_id: String,
     ) -> Self {
-        Self { service, files, workspace_id, chat_id, credential_boundary: false, source: BrowserActionSource::Agent }
+        Self {
+            service,
+            files,
+            workspace_id,
+            chat_id,
+            credential_boundary: false,
+            source: BrowserActionSource::Agent,
+            approvals: Arc::default(),
+        }
+    }
+
+    /// The port of the turn its chat now runs: what the person allows on this chat's cards is held
+    /// here, for as long as the turn's tools live, in place of the turn before it.
+    pub fn for_running_turn(self) -> Self {
+        let mut turns = BROWSER_TURNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        turns.retain(|_, approvals| approvals.strong_count() > 0);
+        turns.insert((service_key(&self.service), self.chat_id.clone()), Arc::downgrade(&self.approvals));
+        drop(turns);
+        self
     }
 
     /// `credentialBoundary: true`: the port a Bot's own agent drives its browser through.
@@ -92,6 +113,25 @@ const ACTIONS_AGENT: [&str; 16] = [
 const BROWSER_LOAD_TIMEOUT_MS: u64 = 15_000;
 
 impl DesktopBrowserToolPort {
+    /// `assertBrowserToolApproval` right before an approved call's effect: the page must still be
+    /// the one approved (same tab, URL, document revision, no person took control) and the call
+    /// must act on the approved tab. Calls that were never asked about pass.
+    fn check_action_approval(&self, call_id: &str, command_tab: Option<&str>) -> Result<(), String> {
+        let Some((approval, args)) = self.approvals.action.get(call_id) else { return Ok(()) };
+        let expired = |reason: &str| {
+            aiden_browser::policies::BrowserApprovalExpiredError { reason: reason.to_owned() }.to_string()
+        };
+        if command_tab.is_some_and(|tab| tab != approval.target.tab_id) {
+            return Err(expired("tab changed"));
+        }
+        let current = self
+            .service
+            .approval_target(&approval.target.workspace_id, Some(&approval.target.tab_id), Some(&self.chat_id))
+            .map_err(|_| expired("invalid target"))?;
+        aiden_browser::policies::assert_browser_tool_approval(&approval, &approval.tool_name, &args, &current)
+            .map_err(|e| e.to_string())
+    }
+
     /// `{ type: "show", presentationChatId: resolveBrowserShowChatId(chat, tab owner) }`.
     fn emit_show(&self, tab_id: &str) {
         let owner = self.state().tabs.into_iter().find(|t| t.id == tab_id).and_then(|t| t.presentation_chat_id);
@@ -270,7 +310,7 @@ impl DesktopBrowserToolPort {
             self.service.check_bot_command(&self.workspace_id, &command, self.source, self.credential_boundary)?;
         }
         // `beforeEffect`: an approved page action runs only on the page the person approved.
-        check_browser_action_approval(&self.service, &self.chat_id, call_id, str_of(&command, "tabId"))?;
+        self.check_action_approval(call_id, str_of(&command, "tabId"))?;
         let ws = self.workspace_id.clone();
         let chat = self.chat_id.clone();
         let tab_id = str_of(&command, "tabId").map(str::to_owned);
@@ -336,7 +376,10 @@ impl DesktopBrowserToolPort {
                     .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect());
                 // `preparedFile` (llm-client.ts `browserFileApprovals`): the exact grant prepared
                 // when the call was reviewed, approved now if the person had to allow it.
-                let prepared = take_browser_file_approval(files, call_id);
+                let prepared = match self.approvals.file.take(call_id) {
+                    Pinned::Work(prepared) => Some(prepared),
+                    Pinned::NotAsked | Pinned::Spent => None,
+                };
                 if let Some(prepared) = prepared.as_ref().filter(|p| p.requires_approval) {
                     files.approve(prepared)?;
                 }
@@ -515,14 +558,38 @@ fn service_key(service: &BrowserService) -> usize {
     std::ptr::from_ref(service) as usize
 }
 
-/// Approved browser page actions by tool call id (`browserActionApprovals` in llm-client.ts): the
-/// pinned page identity and the arguments the person saw, per browser service.
-#[allow(clippy::type_complexity)]
-static ACTION_APPROVALS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::VecDeque<(usize, String, aiden_browser::policies::BrowserToolApproval, Value)>>,
+/// What the cards of one turn's browser calls allowed (`browserActionApprovals` and
+/// `browserFileApprovals`, which main keeps per generation): some providers use the same call ids
+/// in every chat and reply.
+#[derive(Default)]
+struct BrowserApprovals {
+    /// The pinned page, and the arguments the person saw.
+    action: Pins<(aiden_browser::policies::BrowserToolApproval, Value)>,
+    /// The exact document and assets.
+    file: Pins<aiden_browser::files::PreparedBrowserFile>,
+}
+
+/// A browser service's address and a chat.
+type BrowserTurnKey = (usize, String);
+
+/// Each chat's running turn, for as long as its browser tools live.
+static BROWSER_TURNS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<BrowserTurnKey, std::sync::Weak<BrowserApprovals>>>,
 > = std::sync::LazyLock::new(Default::default);
-/// Bound on remembered approvals (a turn's calls finish long before this many more are asked).
-const MAX_ACTION_APPROVALS: usize = 256;
+
+fn running_turn(service: &BrowserService, chat_id: &str) -> Option<Arc<BrowserApprovals>> {
+    let turns = BROWSER_TURNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    turns.get(&(service_key(service), chat_id.to_owned()))?.upgrade()
+}
+
+/// A call of `chat_id`'s turn is about to be reviewed: what an earlier call with the same id was
+/// allowed to do is no longer approved.
+pub fn start_browser_review(workspaces: &ChatWorkspaces, chat_id: &str, call_id: &str) {
+    if let Some(turn) = approval_browser(workspaces).and_then(|service| running_turn(&service, chat_id)) {
+        turn.action.forget(call_id);
+        turn.file.forget(call_id);
+    }
+}
 
 /// `prepareBrowserToolApproval` at Ask time: pins the action's page (the explicit tab, else the
 /// chat workspace's active tab) so a reload, navigation or a person's input before Allow refuses
@@ -535,6 +602,7 @@ pub fn prepare_browser_action_approval(
     args: &aiden_json::Object,
 ) -> Result<String, String> {
     let service = approval_browser(workspaces).ok_or("Browser approval target is unavailable.")?;
+    let turn = running_turn(&service, chat_id).ok_or("Browser approval target is unavailable.")?;
     let workspace_id = workspaces
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -561,13 +629,7 @@ pub fn prepare_browser_action_approval(
     if let Some(obj) = pinned.as_object_mut() {
         obj.insert("tabId".to_owned(), Value::String(approval.target.tab_id.clone()));
     }
-    let mut pending = ACTION_APPROVALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let key = service_key(&service);
-    pending.retain(|(owner, id, _, _)| *owner != key || id != tool_call_id);
-    pending.push_back((key, tool_call_id.to_owned(), approval, pinned));
-    while pending.len() > MAX_ACTION_APPROVALS {
-        pending.pop_front();
-    }
+    turn.action.hold(tool_call_id, (approval, pinned));
     Ok(summary)
 }
 
@@ -584,23 +646,6 @@ pub fn register_approval_files(workspaces: &Arc<ChatWorkspaces>, files: &Arc<Bro
     let mut all = APPROVAL_FILES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     all.retain(|(other, weak)| *other != key && weak.strong_count() > 0);
     all.push((key, Arc::downgrade(files)));
-}
-
-/// Prepared local-file grants by tool call id (`browserFileApprovals` in llm-client.ts), per file
-/// service. Each is taken once, by the call it was prepared for.
-#[allow(clippy::type_complexity)]
-static FILE_APPROVALS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::VecDeque<(usize, String, aiden_browser::files::PreparedBrowserFile)>>,
-> = std::sync::LazyLock::new(Default::default);
-
-fn take_browser_file_approval(
-    files: &BrowserFileService,
-    call_id: &str,
-) -> Option<aiden_browser::files::PreparedBrowserFile> {
-    let key = std::ptr::from_ref(files) as usize;
-    let mut pending = FILE_APPROVALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let at = pending.iter().position(|(owner, id, _)| *owner == key && id == call_id)?;
-    pending.remove(at).map(|(_, _, prepared)| prepared)
 }
 
 /// `browserFileService.prepare` when a `browser_open` / `browser_navigate` call names a local
@@ -636,42 +681,10 @@ pub fn prepare_browser_file_approval(
             prepared.display_paths.join("\n")
         )
     });
-    let owner = std::ptr::from_ref(files.as_ref()) as usize;
-    let mut pending = FILE_APPROVALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    pending.retain(|(o, id, _)| *o != owner || id != tool_call_id);
-    pending.push_back((owner, tool_call_id.to_owned(), prepared));
-    while pending.len() > MAX_ACTION_APPROVALS {
-        pending.pop_front();
+    if let Some(turn) = approval_browser(workspaces).and_then(|service| running_turn(&service, chat_id)) {
+        turn.file.hold(tool_call_id, prepared);
     }
     Ok(summary)
-}
-
-/// `assertBrowserToolApproval` right before an approved call's effect: the page must still be the
-/// one approved (same tab, URL, document revision, no person took control) and the call must act
-/// on the approved tab. Calls that were never asked about pass.
-fn check_browser_action_approval(
-    service: &BrowserService,
-    chat_id: &str,
-    call_id: &str,
-    command_tab: Option<&str>,
-) -> Result<(), String> {
-    let approved = ACTION_APPROVALS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .find(|(owner, id, _, _)| *owner == service_key(service) && id == call_id)
-        .map(|(_, _, approval, args)| (approval.clone(), args.clone()));
-    let Some((approval, args)) = approved else { return Ok(()) };
-    let expired =
-        |reason: &str| aiden_browser::policies::BrowserApprovalExpiredError { reason: reason.to_owned() }.to_string();
-    if command_tab.is_some_and(|tab| tab != approval.target.tab_id) {
-        return Err(expired("tab changed"));
-    }
-    let current = service
-        .approval_target(&approval.target.workspace_id, Some(&approval.target.tab_id), Some(chat_id))
-        .map_err(|_| expired("invalid target"))?;
-    aiden_browser::policies::assert_browser_tool_approval(&approval, &approval.tool_name, &args, &current)
-        .map_err(|e| e.to_string())
 }
 
 /// The URL a browser approval card names: the explicit tab, else the chat workspace's active tab
@@ -683,6 +696,21 @@ pub fn approval_target_url(workspaces: &ChatWorkspaces, chat_id: &str, tab_id: O
     let state = chat_browser_state(&service.get_state(&workspace_id), Some(chat_id));
     let tab_id = tab_id.map(str::to_owned).or(state.active_tab_id.clone())?;
     state.tabs.into_iter().find(|t| t.id == tab_id).map(|t| t.url)
+}
+
+/// `prepareBrowserToolApproval(...).summary`: the action and the page it acts on
+/// (`browserToolApprovalSummary(name)` + `\n` + the target tab's URL).
+pub fn browser_approval_summary(
+    workspaces: &ChatWorkspaces,
+    chat_id: &str,
+    tool_name: &str,
+    args: &aiden_json::Object,
+) -> String {
+    let action = aiden_browser::tools::browser_tool_approval_summary(tool_name);
+    match approval_target_url(workspaces, chat_id, args.get("tabId").and_then(aiden_json::Value::as_str)) {
+        Some(url) => format!("{action}\n{url}"),
+        None => action.to_owned(),
+    }
 }
 
 /// Each turn's browser discovery gateway by browser service and chat (`browserDiscovery`).
