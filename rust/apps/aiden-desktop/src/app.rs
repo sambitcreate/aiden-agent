@@ -119,6 +119,8 @@ pub enum AppEvent {
         chat_id: String,
         result: Result<aiden_chat_orchestration::title::ChatTitleRenameResult, String>,
     },
+    /// `/logout`'s provider was signed out, or was not (`crate::composer::session_dialogs`).
+    ProviderSignedOut { provider_id: String, result: Result<bool, String> },
     /// Background external editor discovery finished (`workspaces:externalEditors`).
     ExternalEditorsLoaded { editors: Vec<ResolvedExternalEditor> },
     /// NOTE V7-6: a folder could not be opened in an editor (`workspaces:openInEditor` rejected).
@@ -144,8 +146,6 @@ pub enum AppEvent {
     BrowsingDataErased { deletes_profile: bool, result: Result<(), String> },
     /// The Changes card's background line totals for `folder` (`environment_ui::workspace_line_counts`).
     WorkspaceLineCounts { folder: String, additions: usize, deletions: usize },
-    /// `aiden_show_controls` presented an inert settings card in `chat_id`.
-    AppControlPanelShown { chat_id: String, panel: crate::app_controls::AppControlPanel },
     /// An app tool's or approved card's work on the window (`crate::app_proposals`).
     WindowTask(crate::app_proposals::WindowTask),
     /// `aiden_set_preference` applied a setting change on disk; mirror live in the window.
@@ -293,7 +293,8 @@ pub struct Background {
     pub computer_use: Arc<crate::computer_use::DesktopComputerUse>,
     pub antigravity: Arc<aiden_acp::antigravity::AntigravityService>,
     pub mcp: Arc<aiden_chat_orchestration::mcp::McpManager>,
-    pub codex: Option<Arc<crate::providers::codex::DesktopCodex>>,
+    pub sign_in: Arc<aiden_providers::sign_ins::SignIns>,
+    pub pi_credentials: aiden_secrets::pi_store::EncryptedPiCredentialStore,
     pub foundation_models: Arc<crate::foundation_models::DesktopFoundationModels>,
     pub suppress_graceful_shutdown: Arc<std::sync::atomic::AtomicBool>,
     /// Aborts any still-open provider HTTP/SSE streams during quit so `tokio::runtime::Runtime`
@@ -315,9 +316,7 @@ impl Drop for Background {
     /// it finds nothing. After a simulated crash it only lets go of what would outlive the app.
     fn drop(&mut self) {
         self.foundation_models.dispose();
-        if let Some(codex) = &self.codex {
-            codex.shutdown();
-        }
+        self.sign_in.shutdown();
         self.service.shut_down_owed_turns();
         // Abort any remaining stalled provider HTTP/SSE streams (side calls, watchdogs, timed-out
         // turns, or simulated hard-crash teardown) before dropping the tokio runtime.
@@ -328,6 +327,7 @@ impl Drop for Background {
             self.foundation_models.settle_stops();
         }
         crate::quit::end_runtime(&mut self.runtime);
+        crate::providers::sign_in::finish_credential_writes(&self.pi_credentials);
     }
 }
 
@@ -590,12 +590,12 @@ pub struct App {
     /// Held-key navigation coalescing, deferred route side effects, and O(1) workspace index (W2-3).
     pub navigation: crate::navigation_queue::NavigationState,
     /// The chat the composer's text and attachments belong to (the composer is keyed by chat).
-    composer_owner: String,
+    pub(crate) composer_owner: String,
     /// Unsent text and attachments of the chats the person left.
-    composer_drafts: HashMap<String, (rune::TextEdit, Vec<aiden_protocol::Attachment>)>,
+    pub(crate) composer_drafts: HashMap<String, (rune::TextEdit, Vec<aiden_protocol::Attachment>)>,
     /// Guidance still waiting for its answer in a chat the person has left.
     pub(crate) detached_sends: HashMap<String, aiden_feature_composer::DetachedSubmission>,
-    /// Drafts the person left with unsent text, by id → workspace (session only, never on disk).
+    /// Drafts the person left with unsent text, by id → workspace.
     pub(crate) draft_workspaces: HashMap<String, String>,
     /// NOTE R-git2: `createFirstMessageCommitter` for this window (`turns::first_message`).
     pub(crate) first_message_committer: Option<Arc<crate::turns::first_message::DesktopFirstMessageCommitter>>,
@@ -810,6 +810,7 @@ impl Services {
             stores.clone(),
             provider_book.clone(),
             ui.clone(),
+            &remote_changes.bot_inventory,
         );
         // `createConfigStore(...).ensureSeeded()` over the real key store: a deferred migration
         // leaves the profile read-only, and a keychain failure defers only key migration.
@@ -1137,13 +1138,13 @@ impl Services {
         let late_ui = ui.clone();
         env.opener
             .on_late_failure(Box::new(move |message| late_ui.send(UiEvent::App(AppEvent::OpenFailed { message }))));
+        bots.runtime.follow_inventory_changes(&remote_changes.bot_inventory, &mcp);
         bots.runtime.set_mcp_manager(Arc::clone(&mcp));
-        let design_mode_enabled = env.env_snapshot.get("AIDEN_DESIGN_MODE").map(str::trim) != Some("0");
-        let design_live_enabled = design_mode_enabled
-            && env.env_snapshot.get("AIDEN_DESIGN_LIVE").map(str::trim) != Some("0")
-            && env.env_snapshot.get("AIDEN_E2E_DESIGN_LIVE_OFF_ALL").map(str::trim) != Some("1");
-        let create_images_enabled =
-            env.env_snapshot.get("AIDEN_EXPERIMENTAL_CREATE_IMAGES").map(str::trim) == Some("1");
+        let studio = aiden_design_core::feature_flags::studio_capabilities(&env.env_snapshot);
+        let design_mode_enabled = studio.design_mode;
+        let design_live_enabled =
+            studio.design_live && env.env_snapshot.get("AIDEN_E2E_DESIGN_LIVE_OFF_ALL").map(str::trim) != Some("1");
+        let create_images_enabled = studio.create_images;
         let (design, design_runtime_owner) = crate::design::DesktopDesignRuntime::new_for_desktop_with_env(
             &paths.user_data,
             &paths.home,
@@ -1685,7 +1686,7 @@ impl App {
                 env.ids.uuid(),
             ),
             git: crate::git_review_ui::GitPanel::default(),
-            app_controls: crate::app_controls::AppControlsUi::with_saved_panels(&paths.user_data),
+            app_controls: crate::app_controls::AppControlsUi::default(),
             read_marks: crate::read_marks::ReadMarks::open(
                 &paths.user_data,
                 env.clock.clone(),
@@ -1764,8 +1765,6 @@ impl App {
         }
         app.terminal.restore_height(&app.paths.user_data, app.viewport().1);
         app.reload_settings();
-        crate::hosts::approval_rules::refresh_cache(&mut app);
-        crate::hosts::approval_rules::follow(&app);
         {
             let pref = match app.appearance.linux_title_bar {
                 aiden_theme::LinuxTitleBar::Auto => aiden_shared::window_chrome::LinuxTitleBarPreference::Auto,
@@ -1782,6 +1781,8 @@ impl App {
             ));
         }
         app.reload_providers();
+        crate::hosts::approval_rules::refresh_cache(&mut app);
+        crate::hosts::approval_rules::follow(&app);
         app.reconcile_mcp_credential_cleanup();
         app.workspace_changes.runtime.chat_application.set(app.chat_application());
         crate::workspaces::prepare_no_workspace_chats(&app);
@@ -1800,7 +1801,9 @@ impl App {
         }
         // `void interruptedWaits.prune()`: waits too old to offer leave the disk.
         app.services.interrupted_waits.prune();
+        crate::composer::drafts::restore(&mut app);
         app.open_latest_chat_on_launch();
+        crate::composer::drafts::resume_new_chat(&mut app);
         app.sync_current_draft(None);
         app.open_onboarding_if_needed();
         crate::updates_ui::maybe_open_whats_new(&mut app);
@@ -1903,6 +1906,7 @@ impl App {
         self.services
             .subagents
             .install_background_controls(Arc::clone(&self.services.subagents_core.control), runtime.handle());
+        crate::subagent_panel_resume::resume_interrupted_workflows(self, runtime.handle());
         // NOTE G-subui: attach tokio runtime handle to child-chat completion notifications.
         self.services.child_chats.attach_runtime(runtime.handle().clone());
         // NOTE G-sched: attach tokio runtime handle to Storage/Schedule/MCP-server host.
@@ -1932,6 +1936,7 @@ impl App {
         workspace_tools.app_controls = Some(self.app_controls_service());
         workspace_tools.app_proposals = Some(self.app_proposals_service());
         s.remote.configure_app_cards(self.remote_cards());
+        crate::app_controls::move_old_cards(self);
         workspace_tools.design = Some(Arc::clone(&s.design));
         workspace_tools.design_on_mode_change = Some(self.make_design_mode_change_fn());
         let skills = workspace_tools.skills.clone();
@@ -1967,6 +1972,7 @@ impl App {
             Arc::new(crate::remote_api::DesktopRemoteRuntime::new(crate::remote_api::DesktopRemoteDeps {
                 workspaces: Arc::clone(&self.workspace_changes.service),
                 unsaved_files: Arc::clone(&self.workspace_changes.unsaved),
+                shown_cards: self.shown_cards(),
                 workspace_mutations: Arc::clone(&self.workspace_changes.mutations),
                 chat_delete_guard: Arc::new(|_chat_id: &str| Ok(())),
                 chat_bots: s.bots.capabilities.bots.then(|| crate::bots::remote::build_chat_bots(&s.bots.runtime)),
@@ -2120,6 +2126,7 @@ impl App {
                 workspaces: s.chat_workspaces.clone(),
                 home: self.paths.home.clone(),
                 extensions: Some(Arc::clone(&s.extensions)),
+                artifacts: Some(Arc::clone(&s.artifacts)),
             }),
             rules: Some(s.rules.clone()),
             limits: Arc::new(s.limits.clone()),
@@ -2235,7 +2242,8 @@ impl App {
             computer_use: Arc::clone(&self.services.computer_use),
             antigravity: Arc::clone(&self.services.provider_services.antigravity),
             mcp: Arc::clone(&self.services.mcp),
-            codex: self.services.provider_services.codex.clone(),
+            sign_in: Arc::clone(&self.services.provider_services.sign_in),
+            pi_credentials: self.services.provider_services.pi_credentials.clone(),
             foundation_models: Arc::clone(&self.services.foundation_models),
             suppress_graceful_shutdown: Arc::clone(&self.suppress_graceful_shutdown),
             stream_shutdown,
@@ -2507,6 +2515,7 @@ impl App {
             || self.shortcuts_dialog.is_some()
             || self.command_palette.is_some()
             || self.chat_copy_export.modal_open()
+            || crate::composer::session_dialogs::is_open(self)
             || crate::hosts::settings::visit::modal_open(self)
             || providers.key_dialog.is_some()
             || providers.local_dialog.is_some()
@@ -2537,9 +2546,6 @@ impl App {
         self.reload_onboarding_state(false);
     }
 
-    /// Rebuilds every snapshot the views read from the state above.
-    /// Each sidebar row's live state (`chatRowState`): a waiting approval outranks a waiting
-    /// question, which outranks a running turn.
     /// Every running turn, background run and waiting prompt, per chat.
     fn chat_activity_now(&self) -> aiden_chat_orchestration::chat_activity::ChatActivityNow {
         use aiden_chat_orchestration::chat_activity::{ChatActivityNow, ChatAttentionKind};
@@ -2563,12 +2569,15 @@ impl App {
                 .map(|(id, turn)| (turn.stream_id.clone().unwrap_or_else(|| format!("starting:{id}")), id.clone()))
                 .collect(),
             background_runs: self.subagents_ui.active_background_runs(),
-            prompts: approvals.chain(questions).collect(),
+            prompts: approvals.chain(questions).chain(self.subagents_ui.waiting_workflows()).collect(),
         }
     }
 
+    /// Each sidebar row's live state (`chatRowState`): a waiting approval outranks a waiting
+    /// question, which outranks a running turn.
     fn sync_chat_row_states(&mut self) {
         use aiden_shared::chat_activity::{ChatActivityState, apply_chat_activity_snapshot, chat_row_state_for};
+        self.subagents_ui.paused_workflows.retain(|_, chat| !self.turns.live.contains_key(chat));
         let now = self.chat_activity_now();
         self.chat_activity.reconcile(&now);
         let mut state = ChatActivityState::default();
@@ -2735,7 +2744,7 @@ impl App {
             crate::workspace_folder::refresh_for_open_chat(self);
         }
         crate::tts::sync_transcript(self);
-        crate::providers::codex_sign_in::track_surface(self);
+        crate::providers::sign_in::track_surface(self);
         crate::workspace_folder::refresh_composer_branch(self);
         let image_recovery = crate::turns::recovery::image_recovery_state(self, &chat_id);
         let reconciliation_required = crate::turns::recovery::is_append_reconciliation_required(self, &chat_id);
@@ -2921,6 +2930,10 @@ impl App {
         self.composer_snap.compacting = compacting;
         self.composer_snap.session_command_status =
             self.chat_copy_export.export_active.then(|| crate::chat_copy_export::EXPORTING_CHAT_STATUS.to_owned());
+        if crate::composer::session_dialogs::signing_out(self) {
+            self.composer_snap.session_command_status =
+                Some(crate::composer::session_dialogs::SIGNING_OUT_STATUS.to_owned());
+        }
         let compaction_run = self.turns.compaction_runs.get(&chat_id);
         if let Some(engine) = compaction_run.and_then(|run| run.engine) {
             let label = aiden_generation_core::compaction::compaction_engine_label(engine);
@@ -3002,7 +3015,7 @@ impl App {
         self.services.design.design_live_enabled()
     }
 
-    /// Whether Create Images Studio is enabled (`AIDEN_EXPERIMENTAL_CREATE_IMAGES == "1"`).
+    /// Whether Create Images Studio is enabled (`AIDEN_EXPERIMENTAL_CREATE_IMAGES`).
     pub fn create_images_enabled(&self) -> bool {
         self.services.design.create_images_enabled()
     }
@@ -3555,7 +3568,7 @@ impl App {
         crate::profile_page::sync_route(self);
         crate::remote_chat::hold::follow_route(self);
         let chat = matches!(self.route(), Route::Home | Route::Chat { .. }).then(|| self.composer_chat_id());
-        self.app_controls.proposals.follow_chat(chat);
+        self.cards_follow_chat(chat);
         crate::turns::queue::follow_route(self);
         self.sync();
     }
@@ -3583,84 +3596,6 @@ impl App {
         let mut restored = self.approvals_by_chat.remove(&owner).unwrap_or_default();
         restored.clear_answered();
         self.approvals = restored;
-    }
-
-    /// Keeps `text` as `chat_id`'s unsent draft (`persistComposerDraft`): typing in a history
-    /// recall or a queued-edit close leaves the draft store in step with the composer.
-    pub(crate) fn remember_draft(&mut self, chat_id: &str, text: &str) {
-        let attachments = self.composer.attachments.clone();
-        if chat_id == self.composer_owner {
-            self.composer_drafts.insert(chat_id.to_owned(), (rune::TextEdit::new(text), attachments));
-        }
-    }
-
-    /// `<Composer key={chatId}>`: each chat keeps its own unsent text and attachments, so a
-    /// draft never follows the person into another chat and comes back when they return.
-    fn key_composer_to_chat(&mut self) {
-        let owner = self.composer_chat_id();
-        if owner == self.composer_owner {
-            return;
-        }
-        let focused = self.composer.edit.focused;
-        // Guidance on its way belongs to the chat it was sent from, so the next chat can send.
-        if let Some(sent) = aiden_feature_composer::detach_pending_send(self) {
-            self.detached_sends.insert(sent.chat_id.clone(), sent);
-        }
-        // A message that was only being looked at is nobody's draft, in this chat or the next.
-        aiden_feature_composer::close_history_for_external_update(self);
-        let edit = std::mem::take(&mut self.composer.edit);
-        let attachments = std::mem::take(&mut self.composer.attachments);
-        let previous = std::mem::replace(&mut self.composer_owner, owner.clone());
-        // NOTE O-browser5a: grabbed browser elements stay with their chat's draft, in memory only.
-        crate::browser_grab::key_grabbed_to_chat(self, &previous, &owner);
-        if !previous.is_empty() && (!edit.text.is_empty() || !attachments.is_empty()) {
-            self.composer_drafts.insert(previous, (edit, attachments));
-        }
-        if let Some((edit, attachments)) = self.composer_drafts.remove(&owner) {
-            self.composer.edit = edit;
-            self.composer.attachments = attachments;
-        }
-        self.composer.edit.focused = focused;
-        self.composer.send_error = None;
-        // Files still being picked were for the chat the person left.
-        self.composer.attach_op.cancel();
-    }
-
-    /// The answer to guidance sent from a chat the person has since left. Refused text returns to
-    /// that chat's composer, above anything typed there since.
-    pub(crate) fn settle_detached_send(&mut self, chat_id: &str, refused: bool) {
-        let Some(sent) = self.detached_sends.remove(chat_id) else { return };
-        if !refused {
-            return;
-        }
-        let edit = if self.composer_owner == chat_id {
-            aiden_feature_composer::close_history_for_external_update(self);
-            &mut self.composer.edit
-        } else {
-            &mut self.composer_drafts.entry(chat_id.to_owned()).or_default().0
-        };
-        let focused = edit.focused;
-        let text = aiden_slash::core::failed_send_draft(&sent.submitted_text, &edit.text);
-        *edit = rune::TextEdit::new(&text);
-        edit.set_caret(text.len());
-        edit.focused = focused;
-    }
-
-    /// `restoreUndeliveredGuidance(chatId, guidance)`: guidance the reply ended without reading
-    /// returns to its chat's composer, or to that chat's draft while another chat is open.
-    pub(crate) fn restore_undelivered_guidance(&mut self, chat_id: &str, guidance: &[String]) {
-        if guidance.is_empty() {
-            return;
-        }
-        if self.composer_owner == chat_id {
-            let delivery = aiden_composer_core::draft_store::DraftDelivery::Guidance(guidance.to_vec());
-            crate::turns::queue::deliver_draft(self, delivery);
-            return;
-        }
-        let edit = &mut self.composer_drafts.entry(chat_id.to_owned()).or_default().0;
-        let text = aiden_composer_core::draft_store::merge_restored_guidance(&edit.text, guidance);
-        *edit = rune::TextEdit::new(&text);
-        edit.set_caret(text.len());
     }
 
     /// New chat (`chat.new`): the draft on `/`, in `workspace_id` when given.
@@ -3759,6 +3694,8 @@ impl App {
         let mut rows = Vec::new();
         let on_draft = matches!(self.route(), Route::Home);
         if (on_draft || (composer_has_text && self.open_chat_id().is_none()))
+            // The words typed for a chat on another computer make no new chat here.
+            && !crate::remote_chat::background::is_remote_owner(&self.composer_owner)
             && let Some(workspace) = self.composer_snap.active_workspace_id.clone()
             && !saved.contains(&self.draft_id)
         {
@@ -3847,6 +3784,9 @@ impl App {
                 AppEvent::ExternalEditorOpenFailed { label, message } => {
                     self.toast_error_now(&format!("Couldn't open this workspace in {label}."), Some(&message));
                 }
+                AppEvent::ProviderSignedOut { provider_id, result } => {
+                    crate::composer::session_dialogs::signed_out(self, &provider_id, result, tx);
+                }
                 AppEvent::OpenFailed { message } => self.toast_error_now(&message, None),
                 AppEvent::ProfileSnapshotDrawn { result } => crate::profile_page::snapshot_drawn(self, result, tx),
                 AppEvent::ExternalEditorsLoaded { editors } => {
@@ -3854,7 +3794,6 @@ impl App {
                     self.external_editors.discovered = true;
                     self.external_editors.discovering = false;
                 }
-                AppEvent::AppControlPanelShown { chat_id, panel } => self.app_controls.show(chat_id, panel),
                 AppEvent::WindowTask(task) => self.run_window_task(task, tx),
                 AppEvent::AppControlChanged { control, value } => {
                     self.apply_app_control_change(&control, &value);
@@ -4242,6 +4181,7 @@ impl App {
             self.approvals_owner.clear();
         }
         self.composer_drafts.remove(chat_id);
+        self.forget_chat_cards(chat_id);
         self.detached_sends.remove(chat_id);
         self.draft_workspaces.remove(chat_id);
         // `forgetChatContextProfile`: the deleted chat's cached ambient profile goes with it.

@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 
+use super::launch_env::{base_process_env, home_dir_fallback, provider_keys};
 use crate::design::canvas_snapshot::report_app_frame_added;
 use crate::design::page_broker::{DesignPageBroker, PageBrokerDeps};
 use aiden_browser::engine::BrowserService;
@@ -187,18 +188,6 @@ fn current_platform_name() -> &'static str {
     {
         "other"
     }
-}
-
-fn base_process_env() -> BTreeMap<String, String> {
-    aiden_core::EnvSnapshot::capture_all().iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect()
-}
-
-fn home_dir_fallback(data_dir: &Path) -> PathBuf {
-    let env = aiden_core::EnvSnapshot::capture_all();
-    env.non_empty("HOME")
-        .or_else(|| env.non_empty("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| data_dir.to_path_buf())
 }
 
 fn locate_app_path() -> PathBuf {
@@ -1700,7 +1689,7 @@ impl DesktopDesignRuntime {
             },
             launch_env: {
                 let env = process_env.clone();
-                Arc::new(move || (env.clone(), Vec::new()))
+                Arc::new(move || (env.clone(), provider_keys(&env)))
             },
             report: Arc::new(|_| {}),
             enabled: Some({
@@ -1914,7 +1903,10 @@ impl DesktopDesignRuntime {
                     Box::pin(async move { ready })
                 })
             },
-            launch_env: Arc::new(move || BoardLaunchEnv { env: process_env.clone(), provider_keys: Vec::new() }),
+            launch_env: Arc::new(move || BoardLaunchEnv {
+                provider_keys: provider_keys(&process_env),
+                env: process_env.clone(),
+            }),
             user_data_dir: Arc::new(move || data_dir_for_board.clone()),
             runner_path: Arc::new(move || {
                 default_board_runner_path(&data_dir_for_runner).unwrap_or_else(|_| {

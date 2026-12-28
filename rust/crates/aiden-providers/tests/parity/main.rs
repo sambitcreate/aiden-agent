@@ -20,6 +20,7 @@ mod model_runtime_core;
 mod models;
 mod models_dev_cache_core;
 mod models_dev_live_app_policy;
+mod oauth;
 mod onboarding_provider_validation;
 mod opencode_session_attribution;
 mod pi_credential_store_oauth;

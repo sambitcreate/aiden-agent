@@ -328,8 +328,10 @@ fn read_aloud_is_set_up_in_settings_and_plays_the_latest_reply() {
     let usage = std::fs::read_to_string(app.paths().user_data.join("usage.json")).unwrap();
     assert!(usage.contains("text-to-speech"), "{usage}");
     assert!(!usage.contains("loopback-tts-key"));
-    // And counted as used, without what was read.
-    app.wait_until("both are counted", |a| reported(a, "voice_used").len() == 2);
+    // Reading the reply is counted once, without what was read; the sample and the replay are not
+    // (`tts/service.ts:675`).
+    app.wait_until("the reading is counted", |a| !reported(a, "voice_used").is_empty());
+    assert_eq!(reported(&app, "voice_used").len(), 1);
     for counted in reported(&app, "voice_used") {
         assert!(counted.contains("read_aloud") && counted.contains("cloud") && !counted.contains("Hello"), "{counted}");
     }
@@ -339,6 +341,8 @@ fn read_aloud_is_set_up_in_settings_and_plays_the_latest_reply() {
 /// silenced one is not. Voice settings change from the chat too, but never on.
 #[test]
 fn a_chat_has_its_own_reply_read_aloud_when_it_ends() {
+    // Its report would land in the log that the test above counts.
+    let _seams = aiden_e2e::hold_process_seams();
     use crate::self_tools::{ask, call};
     let (tts_origin, captured) = start_loopback_tts_server();
     let sources: Arc<Mutex<Vec<Arc<SilentSource>>>> = Arc::default();
@@ -444,7 +448,10 @@ fn remote_post(port: u32, path: &str, credential: &str, body: &Value) -> (u16, V
 /// rust-only: a paired phone reads the latest reply aloud through `/read-aloud*` on the desktop host
 #[test]
 fn a_paired_phone_reads_the_latest_reply_aloud_through_the_desktop_remote_host() {
+    // The ports first: a test that holds them launches, and a launch waits for the seams.
     let _remote_ports = aiden_e2e::hold_remote_port_range();
+    // Its report would land in the log that the test above counts.
+    let _seams = aiden_e2e::hold_process_seams();
     install_memory_keyring_for_test();
     let (tts_origin, captured) = start_loopback_tts_server();
     let mut app = AppHarness::launch(

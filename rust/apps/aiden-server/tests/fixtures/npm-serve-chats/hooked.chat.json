@@ -1,0 +1,32 @@
+{
+ "id": "hooked",
+ "title": "hooked",
+ "workspaceId": "w-cac7573f-0c6e-4c6e-a65d-b42ff515ca16",
+ "providerId": "cli-test",
+ "model": "test",
+ "createdAt": 1798223860456,
+ "updatedAt": 1798223860583,
+ "messages": [
+  {
+   "id": "my3c22vi-cubnm0",
+   "role": "user",
+   "content": "HOOKED prompt",
+   "createdAt": 1798223860494
+  },
+  {
+   "id": "my3c22wm-6ff71050ae",
+   "role": "assistant",
+   "content": "I see the ticket.",
+   "timeline": {
+    "version": 3,
+    "generationId": "stream-8",
+    "status": "completed",
+    "startedAt": 1798223860534,
+    "finishedAt": 1798223860583,
+    "steps": []
+   },
+   "createdAt": 1798223860583
+  }
+ ],
+ "summaryRevision": "rev_6xdp2SxSYOpoWZu_43nvnz5ZVOTaN2bvhx3HL4Mm6YA"
+}

@@ -17,6 +17,7 @@ pub mod google_generative_ai;
 pub mod openai_codex_responses;
 pub mod openai_completions;
 pub mod openai_responses;
+pub mod pi_messages;
 
 /// A request ready to send: `POST url` with `headers` and a JSON `body`.
 #[derive(Debug, Clone, PartialEq, Eq)]

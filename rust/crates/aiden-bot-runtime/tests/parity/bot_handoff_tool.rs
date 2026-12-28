@@ -418,7 +418,7 @@ fn hand_off_is_declared_as_main_declares_it_for_every_place_a_bot_has() {
     ] {
         let deps = BotHandoffDeps { targets: BotHandoffTargets { browser, computer } };
         let tool = bot_handoff_candidate("bot-a", &handoffs, deps).tool;
-        aiden_testkit::published::assert_published("hand_off", variant, tool.description(), tool.parameters());
+        aiden_testkit::assert_published("hand_off", variant, tool.description(), tool.parameters());
     }
 }
 

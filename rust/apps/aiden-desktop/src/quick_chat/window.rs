@@ -78,6 +78,8 @@ pub struct QuickChatSnapshot {
     pub slider_shortcuts: [Option<String>; 2],
     pub workspaces: Vec<QuickChatWorkspace>,
     pub look: Option<(Pal, Type, Motion)>,
+    /// `appearance.pointerCursors`, as the main window follows it.
+    pub pointer_cursors: bool,
     pub now: i64,
     pub live_turns: BTreeMap<String, LiveTurnMirror>,
     pub turn_errors: BTreeMap<String, String>,
@@ -326,6 +328,7 @@ impl QuickChatBridge {
             slider_shortcuts,
             workspaces,
             look,
+            pointer_cursors,
             now,
             live_turns,
             turn_errors,
@@ -344,10 +347,12 @@ impl QuickChatBridge {
                 || g.snapshot.live_turns != live_turns
                 || g.snapshot.turn_errors != turn_errors
                 || g.snapshot.pending_approvals != pending_approvals
+                || g.snapshot.pointer_cursors != pointer_cursors
                 || g.snapshot.main_held != main_held
                 || match (&g.snapshot.look, &look) {
                     (Some((p, t, m)), Some((np, nt, nm))) => {
                         p.window_base != np.window_base
+                            || p.accent != np.accent
                             || p.text != np.text
                             || t.regular.size != nt.regular.size
                             || m.reduced != nm.reduced
@@ -362,6 +367,7 @@ impl QuickChatBridge {
                 g.snapshot.slider_shortcuts = slider_shortcuts;
                 g.snapshot.workspaces = workspaces;
                 g.snapshot.look = look;
+                g.snapshot.pointer_cursors = pointer_cursors;
                 g.snapshot.live_turns = live_turns;
                 g.snapshot.turn_errors = turn_errors;
                 g.snapshot.pending_approvals = pending_approvals;
@@ -791,7 +797,8 @@ pub fn window_spec(bridge: Arc<QuickChatBridge>) -> WindowSpec<QuickChatWindow> 
 }
 
 /// `AppSpec::view` for [`QuickChatWindow`]: renders the transparent floating stage when visible.
-pub fn view(qc: &QuickChatWindow, _cx: &mut rune::Cx<QuickChatWindow>) -> El {
+pub fn view(qc: &QuickChatWindow, cx: &mut rune::Cx<QuickChatWindow>) -> El {
+    crate::view::use_pointer_cursors(cx, qc.bridge.lock().snapshot.pointer_cursors);
     if !qc.state.visible {
         return el().key("quick-chat-hidden").w_full().h_full();
     }
@@ -1440,6 +1447,7 @@ pub fn sync_main_bridge(s: &mut App) {
         ],
         workspaces: s.qc_workspaces(),
         look: Some(s.qc_look()),
+        pointer_cursors: s.appearance.pointer_cursors,
         now: s.now(),
         live_turns,
         turn_errors,

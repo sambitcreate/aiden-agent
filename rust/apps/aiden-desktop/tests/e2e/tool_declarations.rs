@@ -15,9 +15,6 @@ use crate::design_mode::{scripted, type_slash_command};
 /// provider-manage-tool.ts), so its limit never applies; here it does (ELECTRON-DEFECTS.md).
 const LIMITS_FIXED: [&str; 2] = ["aiden_manage_mcp", "aiden_manage_providers"];
 
-/// Still the older text: A2-APP-CONTROLS-FROM-CHAT changes these with what they do.
-const WAITING_FOR_APP_CONTROLS: [&str; 3] = ["aiden_open", "aiden_get_state", "aiden_show_controls"];
-
 /// The tools of the newest chat request: name, then description and parameters.
 fn declared(app: &AppHarness) -> BTreeMap<String, (String, Value)> {
     let requests = app.provider.requests();
@@ -108,9 +105,7 @@ fn a_workspace_chat_s_tools_are_declared_as_main_declares_them() {
         if LIMITS_FIXED.contains(&name.as_str()) && difference.lines().all(fixed_limit) {
             continue;
         }
-        if !WAITING_FOR_APP_CONTROLS.contains(&name.as_str()) {
-            wrong.push(difference);
-        }
+        wrong.push(difference);
     }
     assert!(wrong.is_empty(), "{} tools differ from main's:\n{}", wrong.len(), wrong.join("\n"));
 }

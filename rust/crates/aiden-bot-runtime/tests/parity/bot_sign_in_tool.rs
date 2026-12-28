@@ -984,6 +984,6 @@ fn sign_in_is_declared_as_main_declares_it_for_every_place_a_bot_has() {
     {
         let deps = BotSignInDeps { targets: BotSignInTargets { browser, computer }, ..BotSignInDeps::default() };
         let tool = sign_in_candidate("bot-a", &handoffs, deps).tool;
-        aiden_testkit::published::assert_published("sign_in", variant, tool.description(), tool.parameters());
+        aiden_testkit::assert_published("sign_in", variant, tool.description(), tool.parameters());
     }
 }

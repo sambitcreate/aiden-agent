@@ -27,8 +27,8 @@ use crate::capability::store_core::{
     AssertAuthorityBindingsCurrentInput, BotArchivedReadAuthoritySnapshot, BotCapabilityCoreDependencies,
     BotCapabilityIncarnationInput, BotCapabilityIncarnationNamespace, BotCapabilityRevisionKind, BotCapabilityState,
     BotCapabilityStateEditor, CreateBotPolicyInput, CreateChatPolicyInput, MigrateLegacyBotsInput,
-    StoredBotCapabilityPolicy, StoredBotModelAuthority, UpdateBotPolicyInput, UpdateChatPolicyInput,
-    bot_capability_state_to_value, bot_chat_transition_narrows, bot_policy_transition_narrows,
+    StoredBotCapabilityIncarnation, StoredBotCapabilityPolicy, StoredBotModelAuthority, UpdateBotPolicyInput,
+    UpdateChatPolicyInput, bot_capability_state_to_value, bot_chat_transition_narrows, bot_policy_transition_narrows,
     empty_bot_capability_state, is_safe_bot_capability_state, parse_bot_capability_state, project_bot_notice_status,
 };
 use crate::capability_lease::{BotCapabilityAuthorityLease, BotCapabilityLeaseIdentity, BotCapabilityLeaseRegistry};
@@ -622,6 +622,24 @@ impl BotCapabilityStore {
         let partition = partition.map(str::to_owned);
         self.mutate_state(None, move |editor| {
             editor.reconcile_incarnation_namespace(namespace, &resources, partition.as_deref())
+        })
+    }
+
+    /// A provider that was approved while signed `other` counts as approved while signed `signature`:
+    /// both stand for the same grant.
+    pub fn adopt_provider_signature(&self, provider_id: &str, other: &str, signature: &str) -> CapResult<()> {
+        self.require_initialized()?;
+        let is_other = |entry: &StoredBotCapabilityIncarnation| {
+            entry.source_id == provider_id && entry.credential_signature == other
+        };
+        if !self.persistence.load()?.incarnations.provider.iter().any(is_other) {
+            return Ok(());
+        }
+        self.mutate_state(None, |editor| {
+            for entry in editor.state.incarnations.provider.iter_mut().filter(|entry| is_other(entry)) {
+                signature.clone_into(&mut entry.credential_signature);
+            }
+            editor.issue_deletion_commit()
         })
     }
 

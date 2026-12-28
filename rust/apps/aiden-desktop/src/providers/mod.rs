@@ -3,12 +3,17 @@
 //! run on a worker thread on an explicit user action only (AGENTS.md: discovery and catalogs are
 //! manual).
 
+pub mod account_auth;
+pub mod account_sign_in;
 pub mod analytics;
 pub mod artwork;
+pub mod book;
 pub mod codex;
 pub mod codex_sign_in;
 pub mod onboarding;
 pub mod services;
+pub mod sign_in;
+pub mod sign_out;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -56,6 +61,8 @@ pub enum Event {
     BuiltinAuth(aiden_feature_providers::BuiltinAuthUiEvent),
     /// The ChatGPT / Codex sign-in.
     Codex(codex::CodexUiEvent),
+    /// Another built-in provider's sign-in.
+    Account(account_sign_in::AccountUiEvent),
 }
 
 /// `launch_snapshot`: the environment the app captured at launch, as the provider services need
@@ -88,6 +95,8 @@ pub struct ProvidersState {
     pub scene_models: Option<(Provider, Vec<String>)>,
     /// The ChatGPT sign-in in this window.
     pub codex: codex_sign_in::CodexSignIn,
+    /// The other providers' sign-ins in this window.
+    pub accounts: account_sign_in::AccountSignIns,
 }
 
 impl ProvidersState {
@@ -514,9 +523,7 @@ pub(crate) fn answer_request_with_ui(
             if provider_id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID {
                 ProvidersReply::Provider(run_antigravity_sign_in(services, ui))
             } else {
-                ProvidersReply::Provider(Err(
-                    "Signing in to this provider isn't available in this build yet.".to_owned()
-                ))
+                ProvidersReply::Provider(Err("This Pi provider is no longer available.".to_owned()))
             }
         }
         ProvidersRequest::RespondBuiltinAuth { provider_id, value } => {
@@ -635,13 +642,14 @@ impl aiden_acp::antigravity_auth::AntigravityAuthInteraction for DesktopAntigrav
         let (tx, rx) = tokio::sync::oneshot::channel();
         *self.session.manual_code_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
         if let Some(ui) = &self.ui {
-            ui.send(UiEvent::Providers(Event::BuiltinAuth(
-                aiden_feature_providers::BuiltinAuthUiEvent::ManualCodePrompt {
-                    provider_id: aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID.to_owned(),
+            ui.send(UiEvent::Providers(Event::BuiltinAuth(aiden_feature_providers::BuiltinAuthUiEvent::Prompt {
+                provider_id: aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID.to_owned(),
+                prompt: aiden_feature_providers::BuiltinAuthPrompt {
+                    question: aiden_feature_providers::BuiltinAuthQuestion::ManualCode,
                     message: prompt.message,
-                    placeholder: prompt.placeholder,
+                    placeholder: Some(prompt.placeholder),
                 },
-            )));
+            })));
         }
         tokio::select! {
             res = rx => res.map_err(|_| "Sign-in prompt closed.".to_owned()),
@@ -939,17 +947,16 @@ impl App {
     pub fn reload_providers(&mut self) {
         let provider_services = &self.services.provider_services;
         // Pi's stored credential ids and types, read once (metadata only, no decryption).
-        let stored: std::collections::BTreeMap<String, String> = provider_services
-            .pi_credentials
-            .list(None)
-            .map(|infos| infos.into_iter().map(|info| (info.provider_id, info.credential_type)).collect())
-            .unwrap_or_default();
+        let listed = provider_services.pi_credentials.list(None);
+        // An unreadable store is no credential, and leaves the environment's keys unused.
+        let readable = listed.is_ok();
+        let stored: BTreeMap<_, _> =
+            listed.unwrap_or_default().into_iter().map(|info| (info.provider_id, info.credential_type)).collect();
         let key_store = |provider: &Provider| {
-            if services::is_builtin(&provider.id) {
-                stored.contains_key(&provider.id) || provider_services.env_api_key(&provider.id).is_some()
-            } else {
-                provider_services.has_stored_key(provider)
+            if !services::is_builtin(&provider.id) {
+                return provider_services.has_stored_key(provider);
             }
+            readable && (stored.contains_key(&provider.id) || provider_services.env_api_key(&provider.id).is_some())
         };
         let can_logout = |id: &str| {
             stored.contains_key(id)
@@ -983,8 +990,7 @@ impl App {
                             provider.models = live;
                         }
                     } else {
-                        // `provider.getModels()`: the pi.dev overlay or the provider's own catalog.
-                        let live = provider_services.pi_models.get_models(&provider.id);
+                        let live = provider_services.account_auth.models(&provider.id);
                         *provider = with_registry_models(std::mem::take(provider), &live);
                     }
                     if provider.has_key
@@ -1316,8 +1322,8 @@ pub fn model_info(services: &ProviderServices, providers: &[Provider]) -> InfoBy
 /// key from the launch snapshot; a custom connection's key only for its exact connection.
 pub fn credential_source(services: ProviderServices) -> crate::turns::generation::KeySource {
     Arc::new(move |provider_id: &str| {
-        let provider = services.providers.get(provider_id)?;
-        services.stored_key(&provider).map(|key| key.to_string())
+        let Some(provider) = services.providers.get(provider_id) else { return Ok(None) };
+        Ok(services.stored_key(&provider)?.map(|key| key.to_string()))
     })
 }
 /// Registers the two Agent Slider step commands (`agentSlider.previous` / `agentSlider.next`) on
@@ -1342,6 +1348,10 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
             codex_sign_in::apply(s, event, tx);
             return;
         }
+        Event::Account(event) => {
+            account_sign_in::apply(s, event, tx);
+            return;
+        }
         Event::HarnessChanged(status) => {
             aiden_feature_providers::harness_runtime::deliver_harness_status(s, *status, tx);
             return;
@@ -1354,7 +1364,7 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
                 }
                 _ => None,
             };
-            crate::hosts::onboarding::deliver_builtin_auth_event_both(s, auth_ev, open_failed);
+            crate::hosts::onboarding::deliver_builtin_auth_event_both(s, auth_ev, open_failed, tx);
             return;
         }
     };
@@ -1375,11 +1385,9 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
     if matches!(request, Some(ProvidersRequest::SetVisibility { .. })) {
         s.reload_settings();
     }
-    if let (Some(ProvidersRequest::CodexLogout), ProvidersReply::CodexLogout(Ok(()))) = (&request, reply.as_ref())
-        && let Some(auth) = s.services.mcp.provider_auth()
-    {
-        // The opt-in belongs to the removed sign-in. Failing to clear it undoes nothing.
-        auth.set_sharing(aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID, false).ok();
+    if let (Some(ProvidersRequest::CodexLogout), ProvidersReply::CodexLogout(Ok(()))) = (&request, reply.as_ref()) {
+        let sharing = s.services.mcp.provider_auth();
+        sign_out::stop_sharing(sharing.as_ref(), aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID);
     }
     let saved = match (&request, reply.as_ref()) {
         (Some(ProvidersRequest::Save { .. }), aiden_feature_providers::ProvidersReply::Provider(Ok(provider)))
@@ -1393,7 +1401,8 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
         )
         | (
             Some(ProvidersRequest::StartBuiltinAuth { .. }),
-            aiden_feature_providers::ProvidersReply::Provider(Ok(provider)),
+            aiden_feature_providers::ProvidersReply::Provider(Ok(provider))
+            | aiden_feature_providers::ProvidersReply::KeyStored { provider, .. },
         ) => Some(provider.id.clone()),
         _ => None,
     };
@@ -1464,7 +1473,7 @@ mod tests {
             transcript_image_allow_address: None,
         };
         let (ui, _rx) = UiSender::channel(WakeSlot::default());
-        let services = ProviderServices::new(&paths, &env, stores, ProviderBook::default(), ui);
+        let services = ProviderServices::new(&paths, &env, stores, ProviderBook::default(), ui, &Default::default());
         (temp, services)
     }
 
@@ -1493,13 +1502,13 @@ mod tests {
         let reloaded = load_providers(&services.stores, &|p| services.has_stored_key(p)).unwrap();
         let row = reloaded.iter().find(|p| p.id == "custom:box").expect("saved custom provider");
         assert!(row.has_key, "reloaded custom provider with stored key must report has_key = true");
-        assert_eq!(services.stored_key(row).map(|k| k.to_string()).as_deref(), Some("sk-first-secret"));
+        assert_eq!(services.stored_key(row).unwrap().map(|k| k.to_string()).as_deref(), Some("sk-first-secret"));
 
         // Rotating base_url without a replacement key must drop the prior key.
         let rotated = custom_provider("custom:box", "http://127.0.0.1:9090/v1", true);
         let saved_rotated = save_with_key(&services, rotated.clone(), None).unwrap();
         assert!(!saved_rotated.has_key);
-        assert!(services.stored_key(&rotated).is_none(), "rotated endpoint must not inherit old key");
+        assert!(services.stored_key(&rotated).unwrap().is_none(), "rotated endpoint must not inherit old key");
     }
 
     // NOTE S-final3: the analytics-save-events port lives in its own file for its port-of header.

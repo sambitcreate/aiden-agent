@@ -645,6 +645,33 @@ fn parse_subagent_model_settings_strict_validates_c3_schema() {
     );
 }
 
+/// rust-only: what the lenient reader drops is refused on saving
+/// (main/services/subagents/subagent-model-selection.ts:205-246, 389-478)
+#[test]
+fn saving_refuses_each_invalid_model_setting() {
+    for (settings, reason) in [
+        (json!({ "defaultModel": "haiku" }), "Invalid defaultModel key."),
+        (json!({ "defaultEffort": "huge" }), "Invalid defaultEffort level."),
+        (json!({ "maxEffort": null }), "Invalid maxEffort level."),
+        (json!({ "allowCostlierModels": 1 }), "allowCostlierModels must be a boolean."),
+        (json!({ "verifyResponseModel": "no" }), "verifyResponseModel must be a boolean."),
+        (json!({ "autoResumeOnReopen": "no" }), "autoResumeOnReopen must be a boolean."),
+        (json!({ "allowedModels": ["a/b", "b"] }), "allowedModels contains an invalid provider/model key."),
+        (json!({ "allowedModels": vec!["a/b"; 129] }), "allowedModels must contain at most 128 keys."),
+        (json!({ "roles": [] }), "subagentModels.roles must be a plain object."),
+        (json!({ "roles": { "boss": {} } }), "Unknown subagent role \"boss\"."),
+        (json!({ "roles": { "scout": { "model": "b" } } }), "Invalid model key for role \"scout\"."),
+        (json!({ "roles": { "scout": { "effort": 3 } } }), "Invalid effort level for role \"scout\"."),
+        (json!({ "roles": { "scout": { "locked": 1 } } }), "Invalid locked flag for role \"scout\"."),
+        (
+            json!({ "customAgents": { "tester": { "tools": [] } } }),
+            "Subagent model setting for custom agent \"tester\" contains unknown keys.",
+        ),
+    ] {
+        assert_eq!(parse_subagent_model_settings_strict(&settings).unwrap_err(), reason);
+    }
+}
+
 /// ts: SubagentRunUsageSummaryV2 rejects malformed numbers/extra keys, progresses monotonically, and strips on V1 adaptation
 #[test]
 fn usage_summary_v2_rejects_malformed_progresses_monotonically_and_strips_on_v1() {

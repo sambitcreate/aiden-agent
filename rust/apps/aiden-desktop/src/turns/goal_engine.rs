@@ -38,6 +38,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::{App, UiEvent, UiSender};
 use crate::turns::{DesktopGenerationStart, Event, LeaseGuard, LiveTurn, block_on_ready};
+use aiden_shell_core::route::Route;
 
 /// The window's renderer document (`chatGenerationOwner(event.sender).documentId`).
 pub const GOAL_WINDOW_DOCUMENT_ID: &str = crate::app::DOCUMENT_ID;
@@ -67,8 +68,9 @@ pub enum GoalEvent {
     },
     /// The round starter appended its notice: reload the open transcript.
     TranscriptChanged { chat_id: String },
-    /// Clicking a settled-goal desktop notification opens that chat (`#1080`).
-    OpenChat { chat_id: String },
+    /// Clicking a desktop notification opens what it is about: a settled goal's chat (`#1080`), or the
+    /// chat or Bot whose reply stopped waiting for a usage limit.
+    Open(Route),
     /// A window round could not start (`declineGoalWindowRound`) or failed: a toast.
     Error { message: String },
 }
@@ -81,7 +83,7 @@ impl std::fmt::Debug for GoalEvent {
             Self::WindowRound { .. } => "WindowRound",
             Self::StartRound { .. } => "StartRound",
             Self::TranscriptChanged { .. } => "TranscriptChanged",
-            Self::OpenChat { .. } => "OpenChat",
+            Self::Open(_) => "Open",
             Self::Error { .. } => "Error",
         };
         f.debug_tuple("GoalEvent").field(&name).finish()
@@ -181,6 +183,8 @@ struct Shared {
     kept_checks: Vec<serde_json::Value>,
     /// The round starter's appended notice, by chat, for its `start` (one lease per chat).
     appended: Mutex<HashMap<String, String>>,
+    /// Leases handed out by `begin_chat_turn`, by stream, so `start` can hand the live one over.
+    leases: Mutex<HashMap<String, Weak<RoundLease>>>,
     /// Settle notifications shown, newest last.
     notices: Mutex<Vec<GoalNotification>>,
     /// Whether they reach the desktop: test runs only record them.
@@ -205,13 +209,13 @@ impl Shared {
         lock(&self.goal_loop).upgrade()
     }
 
-    fn show_notice(&self, chat_id: &str, notice: GoalNotification) {
+    fn show_notice(&self, opens: Route, notice: GoalNotification) {
         use aiden_remote_host::pairing_requests::{PairingRequestNotificationContent, PairingRequestNotifierSystem};
         let system = crate::notifications::SystemNotifications::new();
         if self.post_notices && system.is_supported() {
             let content = PairingRequestNotificationContent { title: notice.title.clone(), body: notice.body.clone() };
-            let (ui, chat_id) = (self.ui.clone(), chat_id.to_owned());
-            system.notify(&content, Arc::new(move || send(&ui, GoalEvent::OpenChat { chat_id: chat_id.clone() }))).ok();
+            let ui = self.ui.clone();
+            system.notify(&content, Arc::new(move || send(&ui, GoalEvent::Open(opens.clone())))).ok();
         }
         lock(&self.notices).push(notice);
     }
@@ -283,7 +287,7 @@ impl GoalLoopDeps for LoopDeps {
             return;
         }
         if let Some(notice) = settled_goal_notification(&goal_view(goal)) {
-            self.0.show_notice(&goal.chat_id, notice);
+            self.0.show_notice(Route::Chat { chat_id: goal.chat_id.clone() }, notice);
         }
     }
 
@@ -646,9 +650,6 @@ impl GoalRoundLease for RoundLease {
     }
 }
 
-/// Leases handed out by `begin_chat_turn`, by stream, so `start` can hand the live one over.
-static LEASES: std::sync::LazyLock<Mutex<HashMap<String, Weak<RoundLease>>>> = std::sync::LazyLock::new(Mutex::default);
-
 #[async_trait]
 impl GoalRoundStarterDeps for StarterDeps {
     async fn offer(&self, chat_id: &str, payload: WindowRoundPayload) -> GoalWindowRoundResult {
@@ -671,7 +672,7 @@ impl GoalRoundStarterDeps for StarterDeps {
         let (service, admission, _) = guard.as_ref()?;
         let lease = admission.try_begin(chat_id, stream_id, owner_id, service.is_busy(chat_id))?;
         let lease = Arc::new(RoundLease(Mutex::new(Some(lease))));
-        lock(&LEASES).insert(stream_id.to_owned(), Arc::downgrade(&lease));
+        lock(&self.0.leases).insert(stream_id.to_owned(), Arc::downgrade(&lease));
         Some(lease)
     }
 
@@ -723,7 +724,8 @@ impl GoalRoundStarterDeps for StarterDeps {
         _owner: ChatGenerationOwner,
         _options: OwedTurnStartOptions,
     ) -> Result<bool, String> {
-        let lease = lock(&LEASES).remove(stream_id).and_then(|weak| weak.upgrade()).and_then(|l| lock(&l.0).take());
+        let lease =
+            lock(&self.0.leases).remove(stream_id).and_then(|weak| weak.upgrade()).and_then(|l| lock(&l.0).take());
         let prompt_id = lock(&self.0.appended).remove(&params.chat_id);
         let (reply, rx) = oneshot::channel();
         send(
@@ -960,6 +962,7 @@ impl GoalEngine {
             checks: Arc::clone(&checks),
             kept_checks,
             appended: Mutex::default(),
+            leases: Mutex::default(),
             notices: Mutex::default(),
             post_notices,
         });
@@ -1054,8 +1057,7 @@ impl GoalEngine {
     /// `useReportGoalView`: a chat reports itself (focused); a new-chat view reports no chat;
     /// leaving a chat for Settings or another page that is not a conversation keeps the chat
     /// but unfocused, so its round keeps running and no new round is offered.
-    pub fn report_view(&self, route: &aiden_shell_core::route::Route, window_focused: bool) {
-        use aiden_shell_core::route::Route;
+    pub fn report_view(&self, route: &Route, window_focused: bool) {
         let view = {
             let mut reported = lock(&self.reported_view);
             let view = match route {
@@ -1075,7 +1077,12 @@ impl GoalEngine {
         drop(self.invoke(aiden_goals::GOAL_VIEW_CHANNEL, serde_json::Value::Object(arg)));
     }
 
-    /// The settle notifications shown, newest last.
+    /// Shows a system notification; a click on it goes to `opens`.
+    pub fn show_notice(&self, opens: Route, notice: GoalNotification) {
+        self.shared.show_notice(opens, notice);
+    }
+
+    /// The notifications shown, newest last.
     #[must_use]
     pub fn notifications(&self) -> Vec<GoalNotification> {
         lock(&self.shared.notices).clone()
@@ -1179,8 +1186,8 @@ pub fn handle(s: &mut App, event: GoalEvent) {
             s.reload_chats();
             s.sync();
         }
-        GoalEvent::OpenChat { chat_id } => {
-            s.go_to(aiden_shell_core::route::Route::Chat { chat_id });
+        GoalEvent::Open(route) => {
+            s.go_to(route);
             s.sync();
         }
         GoalEvent::Error { message } => s.toast_error_now(&message, None),
@@ -1212,7 +1219,7 @@ impl App {
     /// Tells the goal loop which chat the window shows. A closed window shows none.
     pub(crate) fn report_goal_view(&self) {
         if self.shell_cores.window.destroyed {
-            self.goals.engine.report_view(&aiden_shell_core::route::Route::Home, false);
+            self.goals.engine.report_view(&Route::Home, false);
         } else {
             self.goals.engine.report_view(self.route(), self.terminal.window_active);
         }
@@ -1292,16 +1299,7 @@ impl App {
             _ => params.workspace_id.clone(),
         };
         self.services.sessions.record_visible_history(chat_id, &prior);
-        if let Some(workspace) = self.workspace_of(workspace_id.as_deref()).cloned()
-            && let Some(folder) = workspace.folder_path.as_deref().filter(|s| !s.is_empty())
-        {
-            super::lock(&self.services.tool_folders).insert(chat_id.to_owned(), PathBuf::from(folder));
-            super::lock(&self.services.chat_workspaces)
-                .insert(chat_id.to_owned(), (workspace.id.clone(), PathBuf::from(folder)));
-        } else {
-            super::lock(&self.services.tool_folders).remove(chat_id);
-            super::lock(&self.services.chat_workspaces).remove(chat_id);
-        }
+        self.bind_turn_folder(chat_id, workspace_id.as_deref());
         self.turns.turn_errors.remove(chat_id);
         // NOTE Fix-sub: the turn's helpers bind to this generation (TS `subagentSupervisor` per
         // start): a round or follow-up turn's `subagent` tool (status, or a resume turn's

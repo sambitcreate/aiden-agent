@@ -33,6 +33,7 @@
 pub mod app;
 pub mod cleanup;
 pub mod client;
+pub mod grant_fence;
 pub mod handlers;
 pub mod hook;
 pub mod http;

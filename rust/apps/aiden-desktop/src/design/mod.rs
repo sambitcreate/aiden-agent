@@ -14,6 +14,7 @@ pub mod hidden_pages;
 pub mod inspect_app;
 mod inspect_page;
 pub mod ipc;
+mod launch_env;
 pub mod layout;
 pub mod page_broker;
 pub mod page_host;

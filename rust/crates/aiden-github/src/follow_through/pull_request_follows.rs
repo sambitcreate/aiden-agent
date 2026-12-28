@@ -309,6 +309,19 @@ impl PullRequestFollows {
         self.nudge_where(|rec| rec.chat_id == chat_id && which(rec), kind)
     }
 
+    /// `pullRequestBranchPushed`: a push Aiden made (the Push dialog or a paired device) landed in
+    /// `repository`, the credential-free `host/owner/name` the push captured, so every chat's
+    /// follows there look again soon. Without one the timed read still catches the change.
+    pub fn nudge_after_push(&self, repository: Option<&str>) -> usize {
+        let Some(selector) = repository.map(str::to_lowercase).filter(|selector| !selector.is_empty()) else {
+            return 0;
+        };
+        self.nudge_where(
+            |rec| format!("{}/{}", rec.host, rec.repository).to_lowercase() == selector,
+            FollowNudgeKind::Action,
+        )
+    }
+
     pub fn nudge_all(&self, kind: FollowNudgeKind) -> usize {
         self.nudge_where(|_| true, kind)
     }

@@ -299,6 +299,8 @@ reads files only and imports no npm package, so it needs no `npm ci`).
 | `aiden_shared::skill_provenance` | `parseSkillProvenanceV1` and `SkillInvocationError` of `renderer/shared/slash-commands.ts` |
 | `aiden_shared::model_visibility` | `renderer/shared/model-visibility.ts` (normalize, hide/show, Hide all, reveal future models, remap); exceptions sort with `js::locale_compare` (ICU4X root collation, as Node's `localeCompare`) |
 | `aiden_shared::bot_routine_thinking` | the thinking levels, labels and clamp of `renderer/shared/bot-routine-models.ts` |
+| `aiden_shared::app_controls` | the card topics and panel parsing of `renderer/shared/app-controls.ts`; phones know fewer topics (`REMOTE_APP_CONTROL_TOPICS`), and a card of an unknown topic stays in the chat file. A reply keeps its own cards (`appPanels`) |
+| `aiden_shared::app_destinations` | the places of `main/services/aiden-app-navigation.ts`, one list for `aiden_open`, Aiden Live and the window |
 | `aiden_shared::js` | JavaScript helpers the ports share: UTF-16 length and slicing, `trim`, safe integers, truthiness, `locale_compare` |
 
 ### Deferred to their owners

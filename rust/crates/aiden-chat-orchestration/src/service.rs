@@ -75,6 +75,7 @@ mod command_run;
 mod run_input_store;
 mod settling;
 mod stop;
+mod tool_review;
 
 /// The visible text when a turn cannot be built.
 pub const START_FAILED: &str = "The response could not start. Try again.";
@@ -177,23 +178,7 @@ pub trait ToolCatalog: Send + Sync {
     }
 }
 
-/// What a [`ToolCatalog`] knows about the turn it builds tools for.
-#[derive(Debug, Clone, Copy)]
-pub struct TurnToolContext<'a> {
-    /// The durable turn id the start carried (`options.turnId`), if any.
-    pub turn_id: Option<&'a str>,
-    /// The generation's owner.
-    pub owner: &'a GenerationOwner,
-    /// `runtimeSupportsImages(model)` for the turn's model (`None` when unknown).
-    pub supports_images: Option<bool>,
-}
-
-impl TurnToolContext<'_> {
-    /// `owner.id !== 0`: a desktop window attends the turn (remote and headless owners do not).
-    pub fn renderer_attended(&self) -> bool {
-        self.owner.kind == aiden_generation_core::contracts::GenerationOwnerKind::Renderer
-    }
-}
+pub use crate::tool_context::TurnToolContext;
 
 /// An Assistant-mode turn, as its prompt states it.
 pub struct AssistantModeTurn<'a> {
@@ -1543,6 +1528,7 @@ impl GenerationService {
         if let Some(notice) = deps.limits.check_admission(&usage_owner, &params.provider_id, &params.model) {
             return Err(AgentCommandError::Limited(notice));
         }
+        deps.models.assert_available(&params.provider_id, &params.model).map_err(AgentCommandError::Failed)?;
         let Some((model, deployment)) = deps.models.resolve(&params.provider_id, &params.model) else {
             return Err(AgentCommandError::Failed(START_FAILED.to_owned()));
         };
@@ -1635,6 +1621,7 @@ impl GenerationService {
             turn_id: params.turn_id.as_deref(),
             owner: &owner,
             supports_images: Some(model.accepts_images()),
+            model: Some((&params.provider_id, &params.model)),
         };
         // `options.unattended` / `options.allowMcpTools` (an unattended follow-up's
         // `UNATTENDED_FOLLOW_UP_GENERATION`): see [`crate::unattended_turn`].
@@ -1961,6 +1948,7 @@ impl GenerationService {
                 &mcp_turn,
             ),
             chat_hooks: chat_hooks.clone(),
+            projector: compaction_projector.clone(),
             unattended: unattended_turn.unattended,
             unattended_refusal: unattended_turn
                 .refusal(deps.tools.window_only_tool_names(&params.chat_id, &all_turn_tools)),
@@ -2692,56 +2680,13 @@ struct ServiceHooks {
     run_approval: Arc<crate::run_approval::RunApproval>,
     /// The person's hooks: `PreToolUse` before each call, `Notification` when a card waits.
     chat_hooks: Option<aiden_hooks::WorkspaceChatHooks>,
+    /// The run's projector, once it exists: a refused call's step is "blocked", not "failed".
+    projector: Arc<Mutex<Option<Weak<Projector>>>>,
     /// `options.unattended`: nobody attends this turn, so every approval settles at once as
     /// unavailable (`approvals.detachStream(streamId)`) and no card is shown or kept.
     unattended: bool,
     /// The unattended turn's refusal (`chatTurnToolRefusal` + `chatTurnArgsToolRefusal`).
     unattended_refusal: Option<aiden_extensions::chat_turn_tool_policy::TurnToolRefusal>,
-}
-
-impl ServiceHooks {
-    /// `deps.approvals.review_in_run(…)` off the async runtime: Auto's judge call blocks for up to
-    /// its timeout. Stopping the run aborts the judge, which then defers. A policy that panics
-    /// fails closed to a plain card.
-    async fn review_in_run(
-        &self,
-        approvals: Arc<dyn ApprovalPolicy>,
-        call: &BeforeToolCallContext<'_>,
-        signal: &CancelSignal,
-        hook: Option<aiden_approvals::workspace_tool_approval::WorkspaceHook>,
-    ) -> ApprovalNeed {
-        let abort = aiden_approvals::coordinator::AbortSignal::new();
-        if signal.is_cancelled() {
-            abort.abort();
-        }
-        let port = self.run_approval.for_call(abort.clone()).with_hook(hook);
-        let chat_id = self.chat_id.clone();
-        let tool_name = call.tool_call.name.clone();
-        let tool_call_id = call.tool_call.id.clone();
-        let args = call.args.clone();
-        let fail_closed = || {
-            ApprovalNeed::Ask(Box::new(ApprovalAsk {
-                summary: call.tool_call.name.clone(),
-                details: None,
-                scopes: None,
-                rule_target: None,
-            }))
-        };
-        if tokio::runtime::Handle::try_current().is_err() {
-            return approvals.review_in_run(&chat_id, &tool_name, &tool_call_id, &args, &port);
-        }
-        let mut review = tokio::task::spawn_blocking(move || {
-            approvals.review_in_run(&chat_id, &tool_name, &tool_call_id, &args, &port)
-        });
-        let joined = tokio::select! {
-            joined = &mut review => joined,
-            () = signal.cancelled() => {
-                abort.abort();
-                review.await
-            }
-        };
-        joined.unwrap_or_else(|_| fail_closed())
-    }
 }
 
 #[async_trait]
@@ -2801,6 +2746,22 @@ impl AgentHooks for ServiceHooks {
     }
 
     async fn before_tool_call(
+        &self,
+        call: BeforeToolCallContext<'_>,
+        signal: &CancelSignal,
+    ) -> Result<Option<BeforeToolCallResult>, AgentError> {
+        let tool_call_id = call.tool_call.id.clone();
+        let verdict = self.gate_tool_call(call, signal).await?;
+        if verdict.as_ref().is_some_and(|verdict| verdict.block) && !signal.is_cancelled() {
+            self.step_blocked(&tool_call_id);
+        }
+        Ok(verdict)
+    }
+}
+
+impl ServiceHooks {
+    /// Whether the call may run: refusals, the person's hooks, then the approval rules and card.
+    async fn gate_tool_call(
         &self,
         call: BeforeToolCallContext<'_>,
         signal: &CancelSignal,

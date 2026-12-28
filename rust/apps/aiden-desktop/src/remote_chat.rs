@@ -50,6 +50,7 @@ use aiden_ui::toast::ToastKind;
 use aiden_ui::{Pal, Type};
 use rune::{El, Tx, col};
 
+pub mod background;
 mod empty;
 pub mod hold;
 mod lineage;
@@ -1299,7 +1300,9 @@ fn commit_remove(app: &mut App, tx: &mut Tx) {
             close_dialog(app, tx);
             app.peers.refresh_sync();
             app.navigate(Route::Home);
-            crate::turns::queue::forget_chat(app, &chat_key(&host_id, &chat_id));
+            let key = chat_key(&host_id, &chat_id);
+            crate::turns::queue::forget_chat(app, &key);
+            background::forget_drafts(app, &key);
         }
         Err(error) => report_control_error(app, &error, "Aiden could not delete that chat."),
     }

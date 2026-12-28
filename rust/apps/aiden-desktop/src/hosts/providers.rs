@@ -73,7 +73,9 @@ impl ProvidersHost for App {
     }
     fn request(&mut self, request: ProvidersRequest) -> RequestId {
         let id = self.next_request_id();
-        if crate::providers::codex_sign_in::handle_request(self, &request) {
+        if crate::providers::codex_sign_in::handle_request(self, &request)
+            || crate::providers::account_sign_in::handle_request(self, id, &request)
+        {
             return id;
         }
         self.providers.requests.insert(id, request.clone());
@@ -154,6 +156,6 @@ impl ProvidersHost for App {
         crate::links::open_external(self, url)
     }
     fn codex_surface_left(&mut self) {
-        crate::providers::codex_sign_in::track_surface(self);
+        crate::providers::sign_in::track_surface(self);
     }
 }

@@ -105,53 +105,55 @@ pub(crate) fn deliver_builtin_auth_event_both(
     s: &mut App,
     auth_ev: aiden_feature_providers::BuiltinAuthUiEvent,
     open_failed: Option<String>,
+    tx: &mut Tx,
 ) {
-    deliver_inline_builtin_auth_event(s, &auth_ev);
-    aiden_feature_providers::dialogs::deliver_builtin_auth_event(s, auth_ev);
+    deliver_inline_builtin_auth_event(s, &auth_ev, tx);
+    aiden_feature_providers::dialogs::deliver_builtin_auth_event(s, auth_ev, tx);
     if let Some(provider_id) = open_failed {
         let info = aiden_feature_providers::BuiltinAuthUiEvent::Info {
             provider_id,
             message: "Aiden couldn't open the browser automatically. Use the sign-in link below.".to_owned(),
         };
-        deliver_inline_builtin_auth_event(s, &info);
-        aiden_feature_providers::dialogs::deliver_builtin_auth_event(s, info);
+        deliver_inline_builtin_auth_event(s, &info, tx);
+        aiden_feature_providers::dialogs::deliver_builtin_auth_event(s, info, tx);
     }
 }
 
 /// Forwards live built-in OAuth progress/URL/prompt events into Step 2's inline auth card.
-pub(crate) fn deliver_inline_builtin_auth_event(s: &mut App, auth_ev: &aiden_feature_providers::BuiltinAuthUiEvent) {
+fn deliver_inline_builtin_auth_event(s: &mut App, auth_ev: &aiden_feature_providers::BuiltinAuthUiEvent, tx: &mut Tx) {
+    use aiden_feature_onboarding::{InlineAuthEvent, InlineAuthOption, InlineAuthQuestion};
+    use aiden_feature_providers::{BuiltinAuthQuestion, BuiltinAuthUiEvent};
     if !s.onboarding_ui.open {
         return;
     }
-    let onboarding_ev = match auth_ev {
-        aiden_feature_providers::BuiltinAuthUiEvent::Progress { provider_id, message } => {
-            aiden_feature_onboarding::InlineAuthEvent::Progress {
-                provider_id: provider_id.clone(),
-                message: message.clone(),
-            }
+    let event = match auth_ev.clone() {
+        BuiltinAuthUiEvent::Progress { provider_id, message } => InlineAuthEvent::Progress { provider_id, message },
+        BuiltinAuthUiEvent::Info { provider_id, message } => InlineAuthEvent::Info { provider_id, message },
+        BuiltinAuthUiEvent::AuthUrl { provider_id, url, instructions } => {
+            InlineAuthEvent::AuthUrl { provider_id, url, instructions }
         }
-        aiden_feature_providers::BuiltinAuthUiEvent::AuthUrl { provider_id, url, instructions } => {
-            aiden_feature_onboarding::InlineAuthEvent::AuthUrl {
-                provider_id: provider_id.clone(),
-                url: url.clone(),
-                instructions: instructions.clone(),
-            }
-        }
-        aiden_feature_providers::BuiltinAuthUiEvent::ManualCodePrompt { provider_id, message, placeholder } => {
-            aiden_feature_onboarding::InlineAuthEvent::ManualCodePrompt {
-                provider_id: provider_id.clone(),
-                message: message.clone(),
-                placeholder: placeholder.clone(),
-            }
-        }
-        aiden_feature_providers::BuiltinAuthUiEvent::Info { provider_id, message } => {
-            aiden_feature_onboarding::InlineAuthEvent::Info {
-                provider_id: provider_id.clone(),
-                message: message.clone(),
-            }
-        }
+        BuiltinAuthUiEvent::Prompt { provider_id, prompt } => InlineAuthEvent::Prompt {
+            provider_id,
+            question: match prompt.question {
+                BuiltinAuthQuestion::Text => InlineAuthQuestion::Text,
+                BuiltinAuthQuestion::Secret => InlineAuthQuestion::Secret,
+                BuiltinAuthQuestion::ManualCode => InlineAuthQuestion::ManualCode,
+                BuiltinAuthQuestion::Select(options) => InlineAuthQuestion::Select(
+                    options
+                        .into_iter()
+                        .map(|option| InlineAuthOption {
+                            id: option.id,
+                            label: option.label,
+                            description: option.description,
+                        })
+                        .collect(),
+                ),
+            },
+            message: prompt.message,
+            placeholder: prompt.placeholder,
+        },
     };
-    aiden_feature_onboarding::machine::on_builtin_auth_event(s, onboarding_ev);
+    aiden_feature_onboarding::machine::on_builtin_auth_event(s, event, tx);
 }
 
 /// Handles inline Step 2 provider request completions (`ValidateKey`, `Discover`, `Save`,
@@ -187,6 +189,17 @@ pub(crate) fn deliver_inline_provider_reply(
             let latest = result
                 .map(|provider| s.providers.list.iter().find(|p| p.id == provider.id).cloned().unwrap_or(provider));
             aiden_feature_onboarding::machine::on_endpoint_saved(s, id, latest, tx);
+        }
+        (
+            Some(ProvidersRequest::StartBuiltinAuth { provider_id, .. }),
+            ProvidersReply::KeyStored { provider, catalog_warning },
+        ) => {
+            match catalog_warning {
+                Some(warning) => s.toast_error_now(&warning, None),
+                None => s.toast_now(crate::app::ToastKind::Success, &format!("{} connected.", provider.label), None),
+            }
+            let latest = s.providers.list.iter().find(|p| p.id == provider.id).cloned().unwrap_or(provider);
+            aiden_feature_onboarding::machine::on_builtin_auth_finished(s, id, provider_id, Ok(latest));
         }
         (
             Some(
@@ -549,7 +562,7 @@ impl OnboardingHost for App {
     }
     fn select_onboarding_chatgpt(&mut self) {
         self.providers_ui.codex.chosen = true;
-        crate::providers::codex_sign_in::track_surface(self);
+        crate::providers::sign_in::track_surface(self);
     }
     fn validate_onboarding_api_key(&mut self, provider_id: &str, key: &str) -> u64 {
         let id = aiden_feature_providers::ProvidersHost::request(
@@ -766,7 +779,7 @@ impl OnboardingHost for App {
             self.providers_ui.codex.chosen = false;
             self.onboarding_ui.provider_choice = None;
         }
-        crate::providers::codex_sign_in::track_surface(self);
+        crate::providers::sign_in::track_surface(self);
     }
 
     fn onboarding_appearance(&self) -> AppearanceConfig {

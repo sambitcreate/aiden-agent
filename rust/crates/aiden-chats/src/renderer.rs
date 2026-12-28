@@ -177,7 +177,7 @@ fn is_visible_assistant_message(message: &Object) -> bool {
         || has_non_empty_array(message, "attachments")
         || has_non_empty_array(message, "htmlArtifacts")
         || has_non_empty_array(message, "uiVisuals")
-        || has_non_empty_array(message, "appPanels")
+        || aiden_shared::app_controls::parse_app_control_panels(message.get("appPanels")).is_some()
         || message.get("subagents").is_some_and(|v| !matches!(v, Value::Null))
         || message.get("timeline").is_some_and(|v| !matches!(v, Value::Null))
 }
