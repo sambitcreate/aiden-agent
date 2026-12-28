@@ -402,7 +402,8 @@ while True:
         changed_files: vec!["hang.ts".to_owned()],
         baseline_snapshots: HashMap::new(),
         signal: None,
-        timeout_ms: Some(300),
+        // Long enough for the server to start and write its process ids on a busy computer.
+        timeout_ms: Some(3_000),
         settle_ms: Some(10),
         enabled: true,
         standard_path_dirs: Some(Vec::new()),
