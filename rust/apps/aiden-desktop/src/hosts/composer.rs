@@ -364,239 +364,38 @@ impl ComposerHost for App {
         self.cancel_manual_compaction(&chat_id);
     }
     fn run_slash_command(&mut self, name: &str, argument: &str) {
-        match name {
-            "new" => {
-                if !self.held_by_open_work() {
-                    App::new_chat(self, None);
-                }
-            }
-            "settings" => self.go_to(Route::Settings { section: None }),
-            "compact" | "compact-LLM" | "compact-VCC" => {
-                use aiden_generation_core::compaction::CompactionEngine;
-                let engine = match name {
-                    "compact-LLM" => Some(CompactionEngine::Llm),
-                    "compact-VCC" => Some(CompactionEngine::Vcc),
-                    _ => None,
-                };
-                let chat_id = self.composer_chat_id();
-                if self.turns.manual_compacting.contains_key(&chat_id) {
-                    // `claimCompactionCommand`: the running compaction keeps its hold.
-                    return;
-                }
-                if let Err(error) = self.compact_chat(&chat_id, engine) {
-                    self.toast_error_now(&error, None);
-                }
-            }
-            "btw" => crate::turns::btw::start_btw_from_slash(self, argument),
-            // `/worktree [branch]` (`createWorktreeFromSlash`): a draft opens New worktree; a
-            // started chat opens the branch menu ready to name an isolated worktree.
-            "worktree" => {
-                let branch = argument.trim();
-                if self.open_chat_id().is_some() {
-                    if self.environment_ui.git_probe.unborn {
-                        // `openManagedWorktree` needs a commit to branch from.
-                    } else if branch.is_empty() {
-                        // No name: the composer picker opens on its worktree form, empty.
-                        self.environment_ui.branch_picker_open = true;
-                        self.environment_ui.create_worktree_open = true;
-                        self.environment_ui.create_branch_open = false;
-                        self.environment_ui.branch_picker_programmatic = true;
-                        self.environment_ui.branch_picker_from_composer = true;
-                        self.environment_ui.new_branch_name = rune::TextEdit::new("");
-                    } else {
-                        // A named branch is created at once (`createWorktreeFromSlash`).
-                        self.create_worktree_from_branch(branch, |s| {
-                            s.toast_now(aiden_ui::toast::ToastKind::Success, "Isolated worktree created", None);
-                        });
-                    }
-                } else {
-                    crate::worktree_send::select_new_worktree(self);
-                    if !branch.is_empty() {
-                        crate::worktree_send::update_worktree(self, None, None, Some(Some(branch)));
-                    }
-                    self.workspace_folder.branch_menu_open = true;
-                    self.workspace_folder.branch_menu_programmatic = true;
-                }
-                self.sync();
-            }
-            // `copyLatestResponse` (`/copy`, action `copy-latest`): needs this frame's clipboard.
-            "copy" => {
-                if let Some(id) = self.open_chat_id().map(str::to_owned) {
-                    self.chat_copy_export.pending = Some(crate::chat_copy_export::PendingChatAction::CopyLatest(id));
-                }
-            }
-            // `cloneChat` (`/clone`, `chat.duplicate`): the visible conversation into a new chat.
-            "clone" => {
-                if let Some(id) = self.open_chat_id().map(str::to_owned)
-                    && let Err(err) = crate::turns::fork::fork_or_duplicate(self, &id, None)
-                {
-                    self.toast_error_now(&err, None);
-                }
-            }
-            // `exportChat` (`/export`, `chat.export`): the save dialog needs this frame's `Tx`.
-            "export" => match self.open_chat_id().map(str::to_owned) {
-                Some(id) => {
-                    self.chat_copy_export.pending = Some(crate::chat_copy_export::PendingChatAction::Export(id))
-                }
-                None => self.toast_error_now(crate::chat_copy_export::EXPORT_DRAFT_ERROR, None),
-            },
-            // `/fork` (`chat.fork`): open the completed-turn fork picker on the next frame's `Tx`.
-            "fork" => {
-                if let Some(id) = self.open_chat_id().map(str::to_owned) {
-                    self.chat_copy_export.pending = Some(crate::chat_copy_export::PendingChatAction::ForkPicker(id));
-                }
-            }
-            // `/goal [objective|pause|resume|clear]` (`composer.tsx` `goal:`): bare `/goal` shows
-            // the current goal; `pause`/`resume`/`clear` act on it; an objective queues the goal
-            // for send through `turns/mod.rs` (`queue_goal_for_send`).
-            "goal" => {
-                let arg = argument.trim();
-                let raw = if arg.is_empty() { "/goal".to_owned() } else { format!("/goal {arg}") };
-                let Some(cmd) = aiden_goals::parse_goal_command(&raw) else { return };
-                let chat_id = self.composer_chat_id();
-                match cmd {
-                    aiden_goals::GoalCommand::Set { .. } => {
-                        if self.open_chat_busy() || queue::queued_count(self, &chat_id) > 0 {
-                            self.toast_now(
-                                aiden_ui::toast::ToastKind::Info,
-                                "Finish the current answer first, then set the goal.",
-                                None,
-                            );
-                            return;
-                        }
-                        let prepared = match crate::workspaces::prepare_no_workspace_send(self) {
-                            Ok(p) => p,
-                            Err(err) => {
-                                self.toast_error_now(&err, None);
-                                return;
-                            }
-                        };
-                        let attachments = std::mem::take(&mut self.composer.attachments);
-                        let skill = self.composer.skill_selection.selected.take();
-                        let chat_id = self.composer_chat_id();
-                        if let Err(err) = self.send_message_with_skill(&raw, attachments, skill) {
-                            crate::workspaces::rollback_no_workspace_send(self, &chat_id, prepared);
-                            self.toast_error_now(&err, None);
-                        }
-                    }
-                    other => {
-                        // `goal_command` already surfaces `GoalCommand::Invalid` as an info toast.
-                        drop(self.goal_command(&chat_id, other));
-                    }
-                }
-            }
-            // `/until <check>` (`composer.tsx` `followThrough: "until"`).
-            "until" => {
-                let check = argument.trim();
-                if check.is_empty() {
-                    self.toast_now(
-                        aiden_ui::toast::ToastKind::Info,
-                        "Add the check after /until, for example /until npm test.",
-                        None,
-                    );
-                    return;
-                }
-                let chat_id = self.composer_chat_id();
-                if let Err(err) = self.set_goal_check(&chat_id, check) {
-                    self.toast_error_now(&err, None);
-                }
-            }
-            // `/follow` (`composer.tsx` `followThrough: "follow"`): follow this chat's current PR.
-            "follow" => {
-                let Some(chat_id) = self.open_chat_id().map(str::to_owned) else { return };
-                match crate::github_pr::follow_current_pull_request(self, &chat_id) {
-                    Ok(()) => {
-                        self.toast_now(
-                            aiden_ui::toast::ToastKind::Success,
-                            "Following this pull request. The chat hears about failed checks, conflicts and reviews.",
-                            None,
-                        );
-                        self.sync();
-                    }
-                    Err(err) => {
-                        self.toast_error_now(&err, None);
-                    }
-                }
-            }
-            // `/design [off]`: enter or leave Design Mode for the open chat.
-            "design" => {
-                if !self.design_mode_enabled() {
-                    return;
-                }
-                let arg = argument.trim().to_ascii_lowercase();
-                let enable = arg != "off";
-                if let Some(chat_id) = self.open_chat_id().map(str::to_owned) {
-                    let _ = self.set_chat_design_mode(
-                        &chat_id,
-                        enable,
-                        aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Slash,
-                    );
-                }
-            }
-            _ => {}
-        }
+        super::slash_commands::run_in_composer(self, name, argument);
     }
     fn supports_argument_slash_commands(&self) -> bool {
         true
     }
-    /// `slashCommandAvailability(command, paletteSlashContext)`: what this chat and composer can
-    /// run right now (the palette's context never has a payload after the token).
+    fn run_command_action(
+        &mut self,
+        command: &aiden_slash::catalog::SlashCommandDefinition,
+        argument: &str,
+        tx: &mut Tx,
+    ) -> bool {
+        super::slash_commands::run(self, command, argument, tx)
+    }
+    /// The file whose edits hold the person here comes on screen, with its Save.
+    fn command_refused(&mut self, reason: &str) {
+        if aiden_feature_models::ModelsHost::settings_blocked_reason(self).as_deref() == Some(reason) {
+            self.held_reason();
+        }
+    }
+    /// `slashCommandAvailability(command, slashActionContext)`.
     fn slash_command_availability(
         &self,
         command: &aiden_slash::catalog::SlashCommandDefinition,
     ) -> aiden_slash::actions::SlashCommandAvailabilityResult {
-        let has_chat = self.open_chat_id().is_some();
-        let messages = if has_chat { self.transcript.messages.as_slice() } else { &[] };
-        let fork_eligibility = aiden_transcript_core::chat_copy_view::fork_turn_eligibility(
-            messages,
-            aiden_transcript_core::chat_copy_view::ForkTurnOptions { edit_in_fork: true },
-        );
-        let context = aiden_slash::actions::SlashCommandActionContext {
-            can_execute_command: Box::new(|id| {
-                aiden_keymap::CommandId::parse(id).is_some_and(|id| self.kernel.commands.can_run(id, self))
-            }),
-            has_chat,
-            has_completed_turn: !fork_eligibility.turns.is_empty(),
-            has_latest_assistant_response: messages
-                .iter()
-                .rev()
-                .any(|m| m.role == aiden_protocol::ChatRole::Assistant && !m.content.trim().is_empty()),
-            has_authenticated_provider: self.providers.list.iter().any(|p| p.needs_key && p.has_key),
-            has_workspace: crate::workspaces::effective_composer_workspace_id(self).is_some(),
-            // A running `/compact` holds the queue, not the palette: a second one is taken and
-            // does nothing, rather than being queued as a message (`chat-message-queue.spec.ts`).
-            idle: !self.open_chat_busy() || self.turns.manual_compacting.contains_key(&self.composer_chat_id()),
-            // `/worktree`: a draft in a repository can make one; the composer's own branch state
-            // says why not when it cannot (`slashCommandAvailability`'s worktree context).
-            // React: `workspace?.folderPath && gitBranch && onCreateGitWorktree && !gitUnborn`, on
-            // a started chat as on a draft (a started chat reads the chat workspace's Git probe).
-            has_managed_worktree_flow: if self.open_chat_id().is_some() {
-                let probe = &self.environment_ui.git_probe;
-                self.top_bar_workspace_entry()
-                    .is_some_and(|w| w.folder_path.as_deref().is_some_and(|p| !p.is_empty()) && !w.no_workspace)
-                    && probe.is_repo
-                    && probe.branch.is_some()
-                    && !probe.unborn
-            } else {
-                crate::workspaces::effective_composer_workspace_id(self).is_some()
-            },
-            has_attachments_or_selected_skill: !self.composer.attachments.is_empty()
-                || self.composer.skill_selection.selected.is_some(),
-            worktree_blocked_reason: crate::worktree_send::worktree_blocked_reason(self),
-            // React `composer.tsx:1378-1385`: `/until` and `/follow` require a workspace folder
-            // with folder access on this computer; `/goal` works on any local chat (drafts too).
-            follow_through_blocked_reason: match self.active_workspace() {
-                Some(ws) if !ws.no_workspace && ws.folder_path.as_deref().is_some_and(|p| !p.is_empty()) => {
-                    (ws.permission.as_deref() == Some("none"))
-                        .then(|| "Turn on folder access for this chat first.".to_owned())
-                }
-                _ => Some("This chat has no folder.".to_owned()),
-            },
-            goal_blocked_reason: None,
-            design_mode_available: ComposerHost::design_mode_controls(self).is_some(),
-            ..aiden_slash::actions::SlashCommandActionContext::default()
-        };
-        aiden_slash::actions::slash_command_availability(command, &context)
+        super::slash_commands::availability(command, &super::slash_commands::composer_context(self))
+    }
+    fn slash_command_availabilities(
+        &self,
+        commands: &[aiden_slash::catalog::SlashCommandDefinition],
+    ) -> Vec<aiden_slash::actions::SlashCommandAvailabilityResult> {
+        let context = super::slash_commands::composer_context(self);
+        commands.iter().map(|command| super::slash_commands::availability(command, &context)).collect()
     }
     fn skill_workspace_id(&self) -> Option<String> {
         if let Some(chat_id) = self.open_chat_id()
@@ -981,8 +780,35 @@ impl ComposerHost for App {
     // Draft, history, mentions and overlays.
 
     fn history_entries(&self) -> Vec<HistoryEntry> {
-        // Fork is plan 8.2: no entry carries an editable fork message yet.
-        composer_history_from_messages(&self.transcript.messages, None)
+        let forkable = crate::chat_copy_export::editable_in_fork(self);
+        composer_history_from_messages(&self.transcript.messages, forkable.as_ref())
+    }
+
+    fn supports_history_fork(&self) -> bool {
+        self.open_chat_id().is_some()
+            && self.transcript.fork_busy_reason.is_none()
+            && !self.composer.sending
+            && !self.composer.attach_op.is_busy()
+            && !super::slash_commands::session_command_busy(self)
+            && !crate::chat_copy_export::is_clone_blocked(self)
+    }
+
+    fn slash_session_blocked_reason(&self) -> Option<String> {
+        super::slash_commands::session_blocked_reason(self).map(str::to_owned)
+    }
+
+    /// `forkFromHistory`: a prompt from the history opens in a fork, ready to change.
+    fn fork_chat_at(&mut self, message_id: &str, position: &str) {
+        let Some(chat_id) = self.open_chat_id().map(str::to_owned) else { return };
+        let (position, done) = if position == "before" {
+            (aiden_transcript_core::effects::ForkPosition::Before, crate::chat_copy_export::EDIT_IN_FORK_TOAST)
+        } else {
+            (aiden_transcript_core::effects::ForkPosition::At, "Chat forked")
+        };
+        match crate::turns::fork::fork_or_duplicate(self, &chat_id, Some((message_id, position))) {
+            Ok(_) => self.toast_now(aiden_ui::toast::ToastKind::Success, done, None),
+            Err(error) => self.toast_error_now(&error, None),
+        }
     }
 
     fn persist_draft(&mut self, text: &str) {
@@ -1204,7 +1030,7 @@ impl App {
     }
 
     /// The active workspace's folder and approval fields, for the composer host.
-    fn active_workspace(&self) -> Option<ActiveWorkspace> {
+    pub(super) fn active_workspace(&self) -> Option<ActiveWorkspace> {
         let id = crate::workspaces::effective_composer_workspace_id(self)?;
         let workspace = self.workspaces.iter().find(|w| w.id == id)?;
         let record = self.workspace_record(&id);
@@ -1216,10 +1042,10 @@ impl App {
     }
 }
 
-struct ActiveWorkspace {
-    folder_path: Option<String>,
-    no_workspace: bool,
-    permission: Option<String>,
+pub(super) struct ActiveWorkspace {
+    pub(super) folder_path: Option<String>,
+    pub(super) no_workspace: bool,
+    pub(super) permission: Option<String>,
 }
 
 impl aiden_feature_composer::StartedChatsChipHost for App {

@@ -2,7 +2,7 @@
 //! confirmations (Delete this chat? / Delete n chats?). A bulk delete runs one chat at a time
 //! and stops at the first failure, keeping the rest selected.
 
-use aiden_ui::components::field::{Focus, input};
+use aiden_ui::components::field::{Focus, input_submitting};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, alert_dialog_small_description, dialog,
     dialog_footer,
@@ -97,10 +97,9 @@ pub fn settle_remote_rename<H: ShellHost>(s: &mut H, row: &str, result: Result<(
     }
 }
 
-/// `submitOnEnter`: Enter in the name field, or Mod+Enter from anywhere in the dialog, saves.
-fn submit_rename<H: ShellHost>(s: &mut H, ev: &KeyEvent, target: DialogEnterTarget, tx: &mut Tx) -> bool {
-    let composing = target == DialogEnterTarget::TextField && s.ui().rename_edit.is_composing();
-    let submit = should_submit_dialog_on_enter(ev, composing, target);
+/// `submitOnEnter`: Mod+Enter from anywhere in the dialog saves, as Enter in the name field does.
+fn submit_rename<H: ShellHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let submit = should_submit_dialog_on_enter(ev, false, DialogEnterTarget::Other);
     if submit {
         commit_rename(s, tx);
     }
@@ -144,7 +143,8 @@ pub fn shell_dialog<H: ShellHost>(h: &H, look: &Look) -> Option<El> {
                 |r| format!("Choose the name shown for this conversation on {}.", r.host_label),
             );
             let edit = &ui.rename_edit;
-            let field = input::<H>(
+            // Enter in a one-line field is its submit; the field's keys never carry it.
+            let field = input_submitting::<H>(
                 RENAME_INPUT,
                 "Chat name",
                 edit,
@@ -152,10 +152,10 @@ pub fn shell_dialog<H: ShellHost>(h: &H, look: &Look) -> Option<El> {
                 "Chat name",
                 (false, false),
                 Focus { focused: ui.dialog_input_focused, set: |s: &mut H, on| s.ui_mut().dialog_input_focused = on },
+                Some(commit_rename),
                 &look.p,
                 &look.t,
-            )
-            .on_key(|s: &mut H, ev, tx| submit_rename(s, ev, DialogEnterTarget::TextField, tx));
+            );
             let footer = dialog_footer(
                 DialogActions::<H> {
                     key: RENAME_KEY,
@@ -189,7 +189,7 @@ pub fn shell_dialog<H: ShellHost>(h: &H, look: &Look) -> Option<El> {
                     &look.p,
                     &look.t,
                 )
-                .on_key(|s: &mut H, ev, tx| submit_rename(s, ev, DialogEnterTarget::Other, tx)),
+                .on_key(submit_rename::<H>),
             )
         }
         ShellDialog::Delete { chats, .. } => {

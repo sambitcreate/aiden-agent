@@ -157,6 +157,19 @@ fn resolve(host: &dyn ComposerHost) -> Option<ApprovalsResolved> {
     })
 }
 
+/// `/access` (`openAccessMenu`): opens the approvals menu from the keyboard. False when the chat
+/// shows no approvals chip, because its workspace follows Settings.
+pub fn open_approvals_menu(h: &mut dyn ComposerHost, tx: &mut Tx) -> bool {
+    if resolve(h).is_none() {
+        return false;
+    }
+    let state = h.composer_mut();
+    state.slash = SlashUi::default();
+    state.approvals_menu_open = true;
+    tx.focus(APPROVALS_TRIGGER_KEY, true);
+    true
+}
+
 fn close_approvals_menu(h: &mut dyn ComposerHost, tx: &mut Tx) {
     let state = h.composer_mut();
     state.approvals_menu_open = false;

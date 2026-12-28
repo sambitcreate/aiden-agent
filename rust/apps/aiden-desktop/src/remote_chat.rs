@@ -47,7 +47,7 @@ use aiden_ui::toast::ToastKind;
 use aiden_ui::{Pal, Type};
 use rune::{El, Tx, col};
 
-pub(crate) mod background;
+pub mod background;
 mod empty;
 pub mod hold;
 mod lineage;

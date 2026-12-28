@@ -46,23 +46,12 @@ pub const COPY_LINK_TOAST: &str = "Chat link copied";
 pub const FORK_SUMMARY_TOAST: &str = "Forked — Aiden is summarizing the original chat";
 /// Toast after "Edit in fork with summary…" (`chat-pane.tsx` `forkWithSummary`).
 pub const FORK_SUMMARY_EDIT_TOAST: &str = "Forked — Aiden is summarizing the original chat. Edit your message and send";
+/// Toast after a prompt opened in a fork to be changed.
+pub const EDIT_IN_FORK_TOAST: &str = "Forked — edit your message and send";
 /// Key for the `/fork` turn picker's search input.
 pub const FORK_PICKER_SEARCH_KEY: &str = "fork-picker-search-input";
 /// Key for the "Fork with summary…" dialog's instructions textarea.
 pub const FORK_SUMMARY_INSTRUCTIONS_KEY: &str = "fork-summary-instructions-input";
-
-/// A session slash command (`/copy`, `/export`, `/fork`) waiting for the next frame's `Tx`: the
-/// composer's `run_slash_command` has none, and the clipboard, save dialog, and focus management
-/// need one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PendingChatAction {
-    /// `/copy`: the newest assistant reply with text.
-    CopyLatest(String),
-    /// `/export` (and the palette's / app menu's Export chat) for this chat.
-    Export(String),
-    /// `/fork` (and the palette's / app menu's Fork from a turn) for this chat.
-    ForkPicker(String),
-}
 
 /// Open state for the `/fork` completed-turn picker dialog (`composer.tsx:4026-4120`).
 #[derive(Debug, Clone, Default)]
@@ -89,7 +78,6 @@ pub struct ForkSummaryDialogState {
 /// Desktop copy/export/fork-dialog state.
 #[derive(Debug, Default)]
 pub struct ChatCopyExportState {
-    pub pending: Option<PendingChatAction>,
     /// `chatExportActive`: a save dialog or write is in flight.
     pub export_active: bool,
     /// Open `/fork` turn picker dialog, if any.
@@ -106,23 +94,13 @@ impl ChatCopyExportState {
     }
 }
 
-/// Runs a queued `/copy`, `/export`, `/fork`, or pending Find-in-chat scroll with this frame's
-/// `Tx` (called from `app::poll`).
+/// Runs a pending Find-in-chat scroll with this frame's `Tx` (called from `app::poll`).
 pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
-    let mut changed = false;
-    if app.transcript_ui.find.pending_scroll {
+    let scrolls = app.transcript_ui.find.pending_scroll;
+    if scrolls {
         app.transcript_ui.find.scroll_to_current(tx);
-        changed = true;
     }
-    if let Some(action) = app.chat_copy_export.pending.take() {
-        match action {
-            PendingChatAction::CopyLatest(chat_id) => copy_latest_response(app, &chat_id, tx),
-            PendingChatAction::Export(chat_id) => export_chat(app, &chat_id, tx),
-            PendingChatAction::ForkPicker(chat_id) => open_fork_picker_for(app, &chat_id, tx),
-        }
-        changed = true;
-    }
-    changed
+    scrolls
 }
 
 /// Whether the open chat has at least one completed turn eligible for `/fork`.
@@ -144,16 +122,19 @@ pub fn is_clone_blocked(app: &App) -> bool {
     fork_turn_eligibility(&app.transcript.messages, ForkTurnOptions { edit_in_fork: true }).clone_blocked
 }
 
+/// The open chat's prompts that can be changed in a fork (`forkableUserIds`): those of its completed
+/// turns, and none in a Bot's one chat. `None` without a saved chat.
+#[must_use]
+pub fn editable_in_fork(app: &App) -> Option<std::collections::BTreeSet<String>> {
+    app.open_chat_id()?;
+    let options = ForkTurnOptions { edit_in_fork: !open_chat_is_bot(app) };
+    let turns = fork_turn_eligibility(&app.transcript.messages, options).turns;
+    Some(turns.into_iter().filter_map(|turn| turn.user_message_id).collect())
+}
+
 /// Opens the `/fork` turn picker for the open chat.
 pub fn open_fork_picker(app: &mut App, tx: &mut Tx) {
     let Some(chat_id) = app.open_chat_id().map(str::to_owned) else { return };
-    open_fork_picker_for(app, &chat_id, tx);
-}
-
-fn open_fork_picker_for(app: &mut App, chat_id: &str, tx: &mut Tx) {
-    if app.open_chat_id() != Some(chat_id) {
-        return;
-    }
     if let Some(reason) = app.transcript.fork_busy_reason.clone() {
         app.toast_error_now(&format!("{reason}."), None);
         return;
@@ -161,13 +142,8 @@ fn open_fork_picker_for(app: &mut App, chat_id: &str, tx: &mut Tx) {
     let mut dialog_state = DialogState::new();
     dialog_state.open = true;
     dialog_state.sync(&mut app.shell.layers);
-    app.chat_copy_export.fork_picker = Some(ForkPickerState {
-        chat_id: chat_id.to_owned(),
-        query: TextEdit::default(),
-        query_focused: true,
-        busy: false,
-        dialog_state,
-    });
+    app.chat_copy_export.fork_picker =
+        Some(ForkPickerState { chat_id, query: TextEdit::default(), query_focused: true, busy: false, dialog_state });
     tx.focus(FORK_PICKER_SEARCH_KEY, false);
 }
 
@@ -260,7 +236,7 @@ fn fork_summary_made(app: &mut App, tx: &mut Tx, position: ForkPosition, result:
 /// A Bot has one canonical chat, so its forks may only keep a reply (`editInFork: !botId`).
 fn open_chat_is_bot(app: &App) -> bool {
     app.open_chat_id()
-        .and_then(|id| app.services.chats.get(id).ok().flatten())
+        .and_then(|id| app.services.chats.get_meta(id).ok().flatten())
         .is_some_and(|chat| chat.get("botId").and_then(Value::as_str).is_some_and(|id| !id.is_empty()))
 }
 
@@ -431,7 +407,7 @@ pub fn fork_picker_dialog(s: &App) -> Option<El> {
                         ) {
                             Ok(_) => {
                                 close_fork_picker(app, tx);
-                                app.toast_now(ToastKind::Success, "Forked — edit your message and send", None);
+                                app.toast_now(ToastKind::Success, EDIT_IN_FORK_TOAST, None);
                             }
                             Err(err) => app.toast_error_now(&err, None),
                         }

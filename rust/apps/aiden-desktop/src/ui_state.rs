@@ -27,6 +27,14 @@ pub fn load_from(user_data: &std::path::Path) -> Object {
         .unwrap_or_default()
 }
 
+/// Writes the UI state file at `path`. Only this account may read it: a Bot's unsent words can be in
+/// it. A file an earlier version left open to others is closed by the same write.
+pub(crate) fn write_at(path: &std::path::Path, state: Object) -> Result<(), String> {
+    let write = WriteAtomic { mode: Some(0o600), ..WriteAtomic::default() };
+    let options = WriteJson { space: Some(2), trailing_newline: true, write };
+    write_json_atomic(path, &Value::Object(state), options).map_err(|error| error.to_string())
+}
+
 /// Restores the sidebar preferences the shell persisted (`aiden-agent.sidebar.v1:*`); unknown
 /// spellings keep the defaults.
 pub fn restore_sidebar(shell: &mut aiden_shell::host::ShellUi, saved: &Object) {
@@ -82,8 +90,7 @@ pub(crate) fn try_persist(s: &App, key: &str, value: &str) -> bool {
 pub(crate) fn persist_to(user_data: &std::path::Path, key: &str, value: &str) {
     let mut state = load_from(user_data);
     state.insert(key.to_owned(), Value::from(value));
-    let options = WriteJson { space: Some(2), trailing_newline: true, write: WriteAtomic::default() };
-    if let Err(error) = write_json_atomic(&user_data.join(RUST_UI_STATE_FILE), &Value::Object(state), options) {
+    if let Err(error) = write_at(&user_data.join(RUST_UI_STATE_FILE), state) {
         eprintln!("aiden: {key} could not be saved ({error})");
     }
 }
@@ -99,11 +106,10 @@ pub fn remove(s: &mut App, key: &str) {
 /// Forgets one value under `user_data` from code that does not hold the window's state.
 pub(crate) fn remove_from(user_data: &std::path::Path, key: &str) {
     let mut state = load_from(user_data);
-    if state.remove(key).is_some() {
-        let options = WriteJson { space: Some(2), trailing_newline: true, write: WriteAtomic::default() };
-        if let Err(error) = write_json_atomic(&user_data.join(RUST_UI_STATE_FILE), &Value::Object(state), options) {
-            eprintln!("aiden: {key} could not be removed ({error})");
-        }
+    if state.remove(key).is_some()
+        && let Err(error) = write_at(&user_data.join(RUST_UI_STATE_FILE), state)
+    {
+        eprintln!("aiden: {key} could not be removed ({error})");
     }
 }
 
@@ -130,8 +136,7 @@ fn write(s: &mut App, state: Object) {
 fn write_state(s: &App, state: Object) -> bool {
     let path = s.paths.user_data.join(RUST_UI_STATE_FILE);
     crate::write_guard::check(&path, &s.paths);
-    let options = WriteJson { space: Some(2), trailing_newline: true, write: WriteAtomic::default() };
-    write_json_atomic(&path, &Value::Object(state), options).is_ok()
+    write_at(&path, state).is_ok()
 }
 
 /// Saves the window's bounds (`main-window-state.json`).

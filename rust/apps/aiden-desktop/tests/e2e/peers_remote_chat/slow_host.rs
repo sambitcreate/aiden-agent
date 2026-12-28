@@ -183,6 +183,9 @@ fn a_new_chat_on_a_slow_mac_stays_as_it_was_sent() {
     mac_a.h.rt.pointer_up(picker.0, picker.1);
     mac_a.pump();
     assert!(mac_a.all("menuitemradio").is_empty(), "nor choose another model for it");
+    let words = mac_a.paths().user_data.join(aiden_desktop::composer::drafts::DRAFTS_FILE);
+    let on_disk = move || std::fs::read_to_string(&words).unwrap_or_default().contains("the release notes");
+    mac_a.wait_until("a quit now would not lose the message", |_| on_disk());
     drop(stalled);
     wait_both(&mut mac_a, &mut mac_b, "the chat on Mac B", |a, _| {
         a.h.by_key("remote-chat-view").is_some() && a.has_text("Start with the release notes")
@@ -190,6 +193,7 @@ fn a_new_chat_on_a_slow_mac_stays_as_it_was_sent() {
     let chat_id = remote_chat_id(&mac_a);
     assert!(!saved_on(&mac_b, &chat_id).contains("one more thing"));
     assert!(!inert(&mac_a, input) && draft(&mac_a).is_empty(), "the next message can be written");
+    wait_both(&mut mac_a, &mut mac_b, "a message that arrived is no draft", |_, _| !on_disk());
 }
 
 /// Each chat waits for its own fork: `useState(forking)` lives in the pane of one chat

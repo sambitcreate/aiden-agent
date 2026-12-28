@@ -1424,19 +1424,19 @@ impl App {
     /// managed-worktree application service, so it is registered, provisioned and owned like the
     /// composer's New worktree.
     /// Git and the copied files take their time off the window; `created` runs once the worktree
-    /// exists (failures toast, as `GitBranchPicker`).
-    pub fn create_worktree_from_branch(&mut self, name: &str, created: impl FnOnce(&mut App) + Send + 'static) {
+    /// exists (failures toast, as `GitBranchPicker`). False when nothing was asked of Git.
+    pub fn create_worktree_from_branch(&mut self, name: &str, created: impl FnOnce(&mut App) + Send + 'static) -> bool {
         if self.environment_ui.git_busy || self.environment_ui.git_probe.unborn {
-            return;
+            return false;
         }
         let Some(workspace_id) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) else {
-            return;
+            return false;
         };
         let parsed = match aiden_worktrees::parse_worktree_create_params(Some(&workspace_id), Some(name)) {
             Ok(parsed) => parsed,
             Err(error) => {
                 self.toast_error_now(&error, None);
-                return;
+                return false;
             }
         };
         // `createGitWorktree`'s refusals: work that leaving this checkout would interrupt or lose.
@@ -1450,7 +1450,7 @@ impl App {
         };
         if let Some(reason) = blocked {
             self.toast_error_now(reason, None);
-            return;
+            return false;
         }
         let worktrees = crate::worktree_delete::ManagedWorktrees::of(self);
         let asked = WorktreeAsk {
@@ -1467,11 +1467,13 @@ impl App {
                 }
             },
         );
+        let begun = spawned.is_ok();
         match spawned {
             Ok(()) => self.environment_ui.git_busy = true,
             Err(error) => self.toast_error_now(&error, None),
         }
         self.sync();
+        begun
     }
 
     /// The worktree [`Self::create_worktree_from_branch`] asked for exists, or not (`false`).
