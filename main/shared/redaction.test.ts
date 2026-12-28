@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  createSecretRedactor,
   redactCredentialTokens,
   redactModelText,
   redactText,
@@ -178,4 +179,75 @@ test("unterminated PEM blocks are redacted through the last line", () => {
   assert.equal(output.includes("BEGIN PRIVATE KEY"), false);
   assert.equal(output.includes("MIIEprivatekeybody"), false);
   assert.ok(output.includes(MARK));
+});
+
+test("createSecretRedactor is isolated from the global secret registry", (t) => {
+  const group = "test:redaction-isolated-factory";
+  const isolatedSecret = 'isolated/secret"value+42';
+  const globalSecret = "global-registered-secret-8899";
+  t.after(() => {
+    replaceSecretGroup(group, []);
+  });
+  replaceSecretGroup(group, [globalSecret]);
+
+  const redact = createSecretRedactor([isolatedSecret], { placeholder: "[ISOLATED]" });
+  const uriForm = encodeURIComponent(isolatedSecret);
+  const lowerUriForm = uriForm.replace(/%[0-9A-F]{2}/gu, (escape) => escape.toLowerCase());
+  const sample = `raw=${isolatedSecret} uri=${uriForm} lower=${lowerUriForm} global=${globalSecret}`;
+  const redacted = redact(sample);
+
+  assert.equal(redacted.includes(isolatedSecret), false);
+  assert.equal(redacted.includes(uriForm), false);
+  assert.equal(redacted.includes(lowerUriForm), false);
+  assert.ok(redacted.includes("[ISOLATED]"));
+  // Isolated redactor does not read module-level secretGroups.
+  assert.ok(redacted.includes(globalSecret));
+
+  // Global redaction helpers are unaffected by the isolated closure's secrets.
+  assert.equal(
+    redactText(`keep ${isolatedSecret}`, { redactUrls: false }),
+    `keep ${isolatedSecret}`,
+  );
+  assert.equal(redactModelText(`keep ${isolatedSecret}`), `keep ${isolatedSecret}`);
+});
+
+test("createSecretRedactor honors custom minFormLength for short secrets and derived forms", () => {
+  const shortSecret = 'a/b"c';
+  const jsonForm = JSON.stringify(shortSecret).slice(1, -1);
+  const uriForm = encodeURIComponent(shortSecret);
+  const queryForm = new URLSearchParams([["v", shortSecret]]).toString().slice(2);
+  const base64 = Buffer.from(shortSecret, "utf8").toString("base64");
+  const base64url = base64.replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/gu, "");
+
+  // Default minFormLength (8) skips 5-character secrets.
+  const defaultRedactor = createSecretRedactor([shortSecret], { placeholder: MARK });
+  assert.equal(
+    defaultRedactor(`echo=${shortSecret} b64=${base64}`),
+    `echo=${shortSecret} b64=${base64}`,
+  );
+
+  // Custom minFormLength (4) retains all six forms for 4-to-7-character secrets while skipping < 4.
+  const shortRedactor = createSecretRedactor([shortSecret, "abc"], {
+    placeholder: MARK,
+    minFormLength: 4,
+  });
+  for (const form of [shortSecret, jsonForm, uriForm, queryForm, base64, base64url]) {
+    assert.equal(shortRedactor(`echo=${form}`), `echo=${MARK}`);
+  }
+  assert.equal(shortRedactor("keep abc"), "keep abc");
+});
+
+test("createSecretRedactor handles lone surrogates without throwing URIError", () => {
+  const secret = 'surrogate-\uD800-"secret"';
+  const jsonForm = JSON.stringify(secret).slice(1, -1);
+  const base64 = Buffer.from(secret, "utf8").toString("base64");
+  let redact!: (text: string) => string;
+  assert.doesNotThrow(() => {
+    redact = createSecretRedactor([secret], { placeholder: MARK, minFormLength: 4 });
+  });
+  for (const form of [secret, jsonForm, base64]) {
+    const output = redact(`echo=${form}`);
+    assert.equal(output.includes(form), false);
+    assert.ok(output.includes(MARK));
+  }
 });
