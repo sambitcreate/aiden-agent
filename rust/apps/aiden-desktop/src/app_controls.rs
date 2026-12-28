@@ -1190,7 +1190,7 @@ mod tests {
     fn a_color_the_theme_refuses_is_not_written_down() {
         let temp = TempDir::new().unwrap();
         let mut s = test_app(&temp);
-        let (_, card) = open_chat_with_card(&mut s, "appearance-details");
+        let (_, card) = open_chat_with_card(&mut s, "appearance");
         let rows = s.card_snapshot(&card).unwrap().rows;
         let background = rows.iter().find(|row| row.id == "appearance.light.background").expect("the background");
         let background = background.value.clone();

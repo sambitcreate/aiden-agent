@@ -80,7 +80,7 @@ fn owned_help_and_inert_settings_cards_work_with_no_workspace_file_access_clicks
     assert!(app.has_state("switch", &mem_switch_name, "checked"));
 
     let model_requests = app.provider.requests().len();
-    app.click_role("switch", &mem_switch_name);
+    click_on_card(&mut app, "switch", &mem_switch_name);
     app.pump();
     assert!(!app.has_state("switch", &mem_switch_name, "checked"));
     assert!(app.has_text_containing("Saved"));
@@ -91,7 +91,7 @@ fn owned_help_and_inert_settings_cards_work_with_no_workspace_file_access_clicks
     );
 
     // Turning Memory back ON requires confirmation dialog.
-    app.click_role("switch", &mem_switch_name);
+    click_on_card(&mut app, "switch", &mem_switch_name);
     app.pump();
     assert!(app.role("dialog", "Change Memory?").is_some());
     app.click_button("Apply change");
@@ -105,7 +105,7 @@ fn owned_help_and_inert_settings_cards_work_with_no_workspace_file_access_clicks
         .into_iter()
         .find_map(|c| c.name().filter(|n| n.starts_with("Color mode \u{2014} This ")).map(str::to_owned))
         .expect("Color mode combobox");
-    app.click_role("combobox", &mode_combo);
+    click_on_card(&mut app, "combobox", &mode_combo);
     app.pump();
     app.click_role("option", "Dark");
     app.pump();
@@ -113,7 +113,7 @@ fn owned_help_and_inert_settings_cards_work_with_no_workspace_file_access_clicks
     assert_eq!(app.provider.requests().len(), model_requests);
 
     // Turn Memory off again and relaunch.
-    app.click_role("switch", &mem_switch_name);
+    click_on_card(&mut app, "switch", &mem_switch_name);
     app.pump();
     assert!(!app.has_state("switch", &mem_switch_name, "checked"));
     assert_eq!(app.provider.requests().len(), model_requests);
@@ -311,12 +311,31 @@ fn aiden_changes_the_color_theme_and_the_model_for_new_chats_from_chat_and_the_a
     );
 }
 
+/// Scrolls the transcript to a control of a card, as a person does, until it rests there.
+fn show_on_card(app: &mut AppHarness, role: &str, name: &str) {
+    let key = app.role(role, name).unwrap_or_else(|| panic!("no {role} {name}")).key().to_owned();
+    app.h.update(|_, tx| tx.scroll_center(key));
+    let seen = std::cell::Cell::new([f32::NAN; 4]);
+    app.wait_until(name, |a| {
+        a.role(role, name).is_some_and(|node| seen.replace(node.info.rect) == node.info.rect && a.hittable(&node))
+    });
+}
+
+/// Clicks a control of a card. `click_role` alone scrolls it to the nearest edge, which is under the
+/// chat's toolbar.
+fn click_on_card(app: &mut AppHarness, role: &str, name: &str) {
+    show_on_card(app, role, name);
+    app.click_role(role, name);
+}
+
 /// Sends `prompt`, plays `calls` and waits for the reply; what each call was answered.
 fn play(app: &mut AppHarness, prompt: &str, calls: Vec<ScriptedCall>, reply: &str) -> Vec<String> {
     let scenario = app
         .provider
         .enqueue_tool_scenario(ToolScenario { prompt: prompt.to_owned(), calls, final_text: reply.to_owned() })
         .expect("enqueue the scenario");
+    // Someone who read further up stays there (`chat-pane.tsx:5625` at main).
+    app.h.update(|_, tx| tx.scroll_to_bottom_instant(aiden_feature_transcript::list::SCROLL_KEY));
     app.fill(COMPOSER_INPUT_KEY, prompt);
     app.click_button("Send message");
     app.wait_until(reply, |a| {
@@ -359,17 +378,18 @@ fn every_appearance_control_works_from_a_chats_cards() {
 
     // Pointer cursors: the hand over a control, in this window, at once.
     let cursors = control(&app, "switch", "Pointer cursors");
-    app.click_role("switch", &cursors);
+    click_on_card(&mut app, "switch", &cursors);
     app.pump();
     assert!(app.has_state("switch", &cursors, "checked"));
     assert!(app.state().appearance.pointer_cursors, "the window follows the card");
+    show_on_card(&mut app, "switch", &cursors);
     let (x, y) = app.role("switch", &cursors).expect("the switch").center();
     app.h.rt.pointer_move(x, y);
     app.pump();
     assert_eq!(app.h.rt.cursor(), rune::Cursor::Pointer);
 
     let markers = control(&app, "combobox", "Diff markers");
-    app.click_role("combobox", &markers);
+    click_on_card(&mut app, "combobox", &markers);
     app.pump();
     app.click_role("option", "Color");
     app.pump();
@@ -473,7 +493,7 @@ fn a_card_asked_for_again_after_the_chat_moved_changes_only_the_new_workspace() 
         .collect();
     assert_eq!(workspace_memory.len(), 1, "{workspace_memory:?}");
     let on = app.has_state("switch", &workspace_memory[0], "checked");
-    app.click_role("switch", &workspace_memory[0]);
+    click_on_card(&mut app, "switch", &workspace_memory[0]);
     app.pump();
     if app.button("Apply change").is_some() {
         app.click_button("Apply change");

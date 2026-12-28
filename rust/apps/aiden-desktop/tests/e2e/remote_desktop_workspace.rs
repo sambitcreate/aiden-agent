@@ -787,6 +787,9 @@ fn a_phone_gets_the_settings_card_its_turn_showed_and_changes_the_setting_on_it(
     let _remote_ports = aiden_e2e::hold_remote_port_range();
     let (mut app, port, credential, _device) =
         launch_and_pair_with(true, json!({ "appControlPolicy": "safe", "remoteAppControlsEnabled": true }));
+    let accepts = json!({ "accepts": ["app-controls:read", "app-controls:respond"] });
+    let (status, negotiated) = post(port, "/device/capabilities", &credential, "negotiate-key-panels01", &accepts);
+    assert_eq!(status, 200, "negotiate: {negotiated:?}");
     let chat_id = create_chat(port, &credential);
     let call = |name: &str, args: Value| ScriptedCall {
         name: name.to_owned(),
