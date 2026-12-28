@@ -8,6 +8,9 @@ on:
       - "**/*.md"
       - "docs/**"
       - "marketing/**"
+      - "website/**"
+      - ".github/workflows/website.yml"
+      - ".github/workflows/website-preview-cleanup.yml"
   workflow_dispatch:
 
 permissions:

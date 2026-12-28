@@ -1,0 +1,55 @@
+# Aiden
+
+> Aiden is a private AI workspace for Mac and Linux. You chat with the models you choose, let an agent work inside folders you pick, and run Bots that handle recurring jobs. It is built on the open Pi agent runtime.
+
+Official site: https://chatwithaiden.com/
+Last updated: 2026-12-08
+Availability: Beta download for Apple silicon Macs and Linux (x64 and arm64)
+Pricing: Final pricing has not been announced
+
+## Product Facts
+
+- Category: desktop AI workspace and coding agent (Electron app for macOS and Linux)
+- Downloads: signed arm64 DMG for Macs; AppImage, .deb and .rpm for Linux x64 and arm64; in-app updates on Mac and AppImage, package-manager updates for .deb and .rpm
+- Also available: a headless Aiden server (`aiden serve`, built from source, for macOS and Linux machines you reach over SSH; there is no interactive terminal app), and Aiden On The Go for iPhone, iPad and Android in private beta, which pairs with your own computer
+- Supported providers and runtimes: OpenAI (API key or ChatGPT sign-in), Anthropic, Google Gemini, Google Antigravity (Google's coding agent over the Agent Client Protocol, beta, billed to the user's Antigravity plan), xAI, DeepSeek, OpenRouter, Ollama, LM Studio, Apple Foundation Models on the Mac, and OpenAI-compatible endpoints
+- Agent: works inside workspace folders with three access levels (Ask first, Full access, No access); Changes, Files, Terminal and Browser panels; Git commit and push; up to four subagents; background jobs, /follow for pull requests and /until for checks
+- Bots: helpers with their own memory, instructions, permissions, routines (schedule, file change, or link), self-set wake-ups, browser sign-in without sharing passwords with the model, and monthly spending limits
+- Spending (desktop app): dollar limits per chat, per Bot per month and per routine run; usage limits make replies wait instead of switching models
+- Keyboard: Command K palette, Command / key list, sidebar arrow keys, F6 between areas, customizable shortcuts
+- Privacy posture: chats, settings and memory stay on the computer; provider keys use the operating system's encrypted credential store; no Aiden cloud account; cookie-free website analytics
+
+## Canonical Pages
+
+- Home: https://chatwithaiden.com/
+- Interactive tour (a clickable copy of the app through one working day): https://chatwithaiden.com/a-day-with-aiden
+- Bots: https://chatwithaiden.com/bots
+- Coding agent: https://chatwithaiden.com/agent-mode
+- Web research: https://chatwithaiden.com/deep-research
+- Providers: https://chatwithaiden.com/providers
+- Local AI: https://chatwithaiden.com/local-ai
+- Keyboard: https://chatwithaiden.com/shortcuts
+- Raycast AI alternative: https://chatwithaiden.com/raycast-ai-alternative
+- ChatGPT for Mac alternative: https://chatwithaiden.com/chatgpt-for-mac-alternative
+- Ollama client: https://chatwithaiden.com/ollama-mac-client
+- Privacy Policy: https://chatwithaiden.com/privacy
+- Terms of Use: https://chatwithaiden.com/terms
+- Machine-readable pricing and availability: https://chatwithaiden.com/pricing.md
+
+## Common Questions
+
+### What is Aiden?
+
+Aiden is a desktop AI workspace for Mac and Linux. You chat with the models you choose, let an agent work inside folders you pick, and run Bots that handle recurring jobs.
+
+### Where does Aiden store chats and keys?
+
+Chats, settings and memory stay on the user's computer. Provider keys use the encrypted credential store of macOS or Linux. Requests go only to the provider or local model chosen for a chat.
+
+### Is Aiden available now?
+
+Yes, as a beta. Download it for Apple silicon Macs or Linux from https://github.com/sambitcreate/aiden-agent/releases/latest.
+
+### Can Aiden change files?
+
+Only inside a workspace folder the user adds, and only with the access level the user sets. In Ask first mode every edit and command waits for approval.
