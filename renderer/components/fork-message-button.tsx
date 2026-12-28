@@ -6,7 +6,6 @@
 import * as React from "react";
 import { Copy, GitFork, ListCollapse, SquarePen } from "lucide-react";
 import { cn } from "../lib/ui-utils";
-import { openContextMenuFromKeyboard } from "../lib/keyboard-context-menu";
 import type { ChatForkPosition } from "../shared/chat-copy-contract";
 import {
   ContextMenu,
@@ -112,47 +111,6 @@ function ForkMenuContent({
         </ContextMenuItem>
       ) : null}
     </ContextMenuContent>
-  );
-}
-
-interface MessageForkContextMenuProps {
-  /** Absent while the message cannot fork yet; the wrapper stays so the row keeps its elements. */
-  action?: MessageForkAction;
-  kind: "fork" | "edit";
-  children: React.ReactElement;
-}
-
-/** Wraps one settled message so a right-click offers its fork actions. */
-export function MessageForkContextMenu({ action, kind, children }: MessageForkContextMenuProps) {
-  const [selectedText, setSelectedText] = React.useState("");
-  const disabled = Boolean(React.useContext(ForkDisabledReasonContext));
-  if (!action) {
-    return (
-      <ContextMenu>
-        <ContextMenuTrigger asChild disabled>
-          {children}
-        </ContextMenuTrigger>
-        {null}
-      </ContextMenu>
-    );
-  }
-  return (
-    <ContextMenu>
-      <ContextMenuTrigger
-        asChild
-        onContextMenu={(event) => setSelectedText(selectedTextWithin(event.currentTarget))}
-        onKeyDown={openContextMenuFromKeyboard}
-      >
-        {children}
-      </ContextMenuTrigger>
-      <ForkMenuContent
-        selectedText={selectedText}
-        kind={kind}
-        disabled={disabled}
-        onFork={action.onFork}
-        onForkWithSummary={action.onForkWithSummary}
-      />
-    </ContextMenu>
   );
 }
 

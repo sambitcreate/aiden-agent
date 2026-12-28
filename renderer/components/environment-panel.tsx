@@ -134,7 +134,7 @@ export const EnvironmentPanelLazyViewsContext = React.createContext<EnvironmentP
 });
 
 export type { EnvironmentPanelTab } from "../lib/environment-panel-state";
-export type EnvironmentReviewMode = "changes" | "compare";
+export type EnvironmentReviewMode = "changes" | "compare" | "turn";
 
 interface EnvironmentSubagentContext {
   chatId: string | null;
@@ -155,6 +155,7 @@ interface EnvironmentFileRequest {
 export interface OpenReviewOptions {
   focusPath?: string;
   highlightPaths?: readonly string[];
+  turnId?: string;
 }
 
 export interface EnvironmentReviewRequest {
@@ -162,6 +163,7 @@ export interface EnvironmentReviewRequest {
   mode: EnvironmentReviewMode;
   focusPath?: string;
   highlightPaths?: readonly string[];
+  turnId?: string;
   workspaceId: string;
 }
 
@@ -189,12 +191,12 @@ export interface EnvironmentPanelContextValue {
   subagentsEnabled: boolean;
   devicesEnabled: boolean;
   /**
-   * The active workspace's artifacts. The launcher offers the tab once the list
-   * has loaded; with no pages it shows how to start one, and it closes when the
+   * The active workspace's artifacts. The launcher offers the tab for any active
+   * workspace; with no pages it shows how to start one, and it closes when the
    * last page is deleted or the workspace changes.
    */
   artifacts: WorkspaceArtifactsState;
-  /** The Artifacts tab is offered (launcher, ⌘K): the active workspace's list has loaded. */
+  /** The Artifacts tab is offered (launcher, ⌘K): a workspace is active. */
   artifactsOffered: boolean;
   selectedArtifactId: string | null;
   selectArtifact: (artifactId: string | null) => void;
@@ -464,11 +466,30 @@ function EnvironmentArtifactsProvider({
     setSelectedArtifactId(event.artifactId);
     showToolsRef.current("artifacts");
   }, []);
-  const artifacts = useWorkspaceArtifacts(activeId ?? null, onArtifactsChanged);
-  // The launcher and ⌘K offer the tab once this workspace's list has loaded, pages or not.
-  const artifactsOffered =
-    artifacts.loaded && artifacts.workspaceId !== null && artifacts.workspaceId === activeId;
+  const artifacts = useWorkspaceArtifacts(activeId ?? null, onArtifactsChanged, artifactsTabOpen);
+  // The launcher and ⌘K offer Artifacts for any active workspace without
+  // eagerly fetching its list while the tab is closed.
+  const artifactsOffered = activeId !== undefined;
   const artifactsSeenRef = React.useRef<{ workspaceId: string | null; count: number } | null>(null);
+  const prevTabStateRef = React.useRef<{ activeId: string | undefined; open: boolean }>({
+    activeId,
+    open: artifactsTabOpen,
+  });
+  const openedOnActiveWorkspaceRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    const previous = prevTabStateRef.current;
+    prevTabStateRef.current = { activeId, open: artifactsTabOpen };
+    if (
+      activeId !== undefined &&
+      previous.activeId === activeId &&
+      !previous.open &&
+      artifactsTabOpen
+    ) {
+      openedOnActiveWorkspaceRef.current = activeId;
+    } else if (!artifactsTabOpen || previous.activeId !== activeId) {
+      openedOnActiveWorkspaceRef.current = null;
+    }
+  }, [activeId, artifactsTabOpen]);
   React.useEffect(() => {
     // Wait for a workspace and a list that actually loaded: a restored tab must
     // survive startup, and a failed read is not an empty workspace.
@@ -487,9 +508,14 @@ function EnvironmentArtifactsProvider({
     }
     const count = artifacts.views.length;
     artifactsSeenRef.current = { workspaceId: artifacts.workspaceId, count };
-    // The tab closes when the last page is deleted, or on a workspace that has
-    // none. Opened from the launcher on an empty workspace, it stays to show
+    // Opened from the launcher on an empty workspace, the tab stays to show
     // how to start a page.
+    if (openedOnActiveWorkspaceRef.current === artifacts.workspaceId) {
+      openedOnActiveWorkspaceRef.current = null;
+      return;
+    }
+    // The tab closes when the last page is deleted, or on a workspace that has
+    // none.
     const emptied = previous?.workspaceId !== artifacts.workspaceId || previous.count > 0;
     if (count === 0 && emptied && artifactsTabOpen) closeArtifactsTab();
   }, [
@@ -1045,19 +1071,23 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       const highlightPaths = normalizedHighlights.length
         ? [...new Set(normalizedHighlights)]
         : undefined;
-      if (ownerId && (focusPath || highlightPaths)) {
+      const turnId = options?.turnId;
+      if (ownerId && (focusPath || highlightPaths || turnId)) {
         setReviewRequest({
           id: ++reviewRequestIdRef.current,
           mode,
           focusPath,
           highlightPaths,
+          turnId,
           workspaceId: ownerId,
         });
       } else {
         setReviewRequest(null);
       }
       const owner = navigationOwnerRef.current;
-      if (owner) localStorage.setItem(`${REVIEW_MODE_STORAGE_KEY}.${owner}`, mode);
+      if (owner && (mode === "changes" || mode === "compare")) {
+        localStorage.setItem(`${REVIEW_MODE_STORAGE_KEY}.${owner}`, mode);
+      }
       showTools("review");
     },
     [showTools],

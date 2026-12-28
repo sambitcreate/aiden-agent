@@ -219,7 +219,7 @@ export class SqliteScheduleRunLedger implements ScheduleRunLedger {
       initializeSqliteReclamation(db);
       db.exec("PRAGMA foreign_keys=ON;");
       db.exec("PRAGMA journal_mode=WAL;");
-      db.exec("PRAGMA synchronous=FULL;");
+      db.exec("PRAGMA synchronous=NORMAL;");
       applyScheduleRunsMigrations(db);
       const quickCheck = db.prepare("PRAGMA quick_check(1)").get() as
         | { quick_check?: string }

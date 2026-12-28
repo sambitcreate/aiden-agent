@@ -828,7 +828,7 @@ function openDatabase(file: string): { db: DatabaseSync; recovering: boolean } {
   try {
     db.exec("PRAGMA busy_timeout=100;");
     initializeSqliteReclamation(db);
-    db.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
+    db.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
     const { user_version: version } = db.prepare("PRAGMA user_version").get() as {
       user_version: number;
     };
