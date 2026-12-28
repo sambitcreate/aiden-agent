@@ -1,7 +1,8 @@
 import { Buffer } from "node:buffer";
 import { spawnSync as defaultSpawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL } from "node:url";
 import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { appendGithubOutput, appendGithubSummary } from "./ci-github-output.mjs";
@@ -13,8 +14,9 @@ import { appendGithubOutput, appendGithubSummary } from "./ci-github-output.mjs"
 // - cli: the headless CLI container
 // - linux: Linux packaging, Fedora RPM, and the Linux E2E gate (not required)
 // - catalog: model catalog contracts plus the desktop unit lanes (the runtime
-//   reads model limits from the catalog). Implied by desktop, and the only area
-//   a bundled models.dev catalog refresh selects.
+//   reads model limits from the catalog). Implied by desktop; a bundled
+//   models.dev catalog PR selects desktop, cli, linux, and catalog because the
+//   CLI and desktop packaging bundle it.
 export const AREA_NAMES = Object.freeze([
   "desktop",
   "apple",
@@ -26,6 +28,15 @@ export const AREA_NAMES = Object.freeze([
 ]);
 
 export const MODEL_CATALOG_PATHS = Object.freeze(["resources/model-capabilities.json"]);
+export const CI_ROUTING_MANIFEST_PATH = "scripts/ci-routing-manifest.json";
+
+const ROUTING_MANIFEST_URL = new URL("./ci-routing-manifest.json", import.meta.url);
+
+export function readRoutingManifest(manifestUrl = ROUTING_MANIFEST_URL) {
+  return JSON.parse(readFileSync(manifestUrl, "utf8"));
+}
+
+const ROUTING_MANIFEST = readRoutingManifest();
 
 const SAFE_ROOT_DOCUMENT =
   /^(?:README|CHANGELOG|CONTRIBUTING|SECURITY|CODE_OF_CONDUCT|AGENTS|CLAUDE|PRODUCT|LICENSE|THIRD_PARTY_NOTICES)\.(?:md|markdown)$/u;
@@ -34,78 +45,24 @@ const SAFE_GITHUB_TEMPLATE =
 const SAFE_PAPERCUT_DOCUMENT = /^\.papercuts\/.+\.md$/u;
 const SAFE_MEMORY_DOCUMENT = /^\.memory\/.+\.md$/u;
 // Documents that tests or packaging read. Editing them must run their readers.
-const DESKTOP_CONSUMED_DOCUMENTS = new Set(["AGENTS.md", "docs/design-guide.md"]);
+const DESKTOP_CONSUMED_DOCUMENTS = new Set(ROUTING_MANIFEST.desktopConsumedDocuments);
 const PACKAGED_DOCUMENTS = new Set(["THIRD_PARTY_NOTICES.md"]);
 const LINUX_SPECIFIC = /(?:^|[/._-])linux(?:$|[/._-])/iu;
-// The Remote server is the only main/ code whose behavior native clients
-// consume. Its wire contract is also pinned by protocol/ fixtures.
+// The Remote server is the main/ and CLI code whose behavior native clients
+// consume. Its wire contract is also pinned by protocol/ fixtures, and its
+// transitive dependencies are verified against scripts/ci-routing-manifest.json.
 const REMOTE_SERVER_PATH = /^main\/(?:services|handlers)\/(?:[^/]+\/)*aiden-remote[^/]*(?:\/.*)?$/u;
+const CLI_REMOTE_PATH = /^packages\/cli\/src\/remote[^/]*\.ts$/u;
+const PROVIDER_LOGO_PATH = /^renderer\/assets\/provider-logos\/[^/]+\.svg$/u;
+const MOBILE_NAV_ICONS_PREFIX = "assets/mobile-nav-icons/";
 const LOCK_FILE =
   /(?:^|\/)(?:[^/]+\.(?:lock|lockfile)|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock(?:b)?)$/u;
 const CONFIG_FILE =
   /(?:^|\/)(?:[^/]*\.config\.[^/]+|(?:config|tsconfig)(?:\.[^/]+)?|\.eslintrc(?:\.[^/]+)?|\.prettierrc(?:\.[^/]+)?|\.oxfmtrc(?:\.[^/]+)?)$/u;
-// Shared renderer files whose contract a native client mirrors by hand. Add a
-// file here when a native client starts mirroring it. No mobile build or test
-// reads renderer/shared/, and the wire contract is pinned by protocol/ fixtures,
-// so this only keeps those jobs running beside a change to a mirrored contract.
-const MOBILE_MIRRORED_SHARED_PATHS = new Set([
-  "renderer/shared/background-jobs.ts",
-  "renderer/shared/subagent-runs.ts",
-  // Public Remote DTOs, parsers and limits are mirrored even when native
-  // sources do not name their TypeScript paths in comments.
-  "renderer/shared/aiden-remote.ts",
-  "renderer/shared/app-controls.ts",
-  "renderer/shared/app-proposals.ts",
-  "renderer/shared/attachment-contract.ts",
-  "renderer/shared/assistant.ts",
-  "renderer/shared/bot-access-requests.ts",
-  "renderer/shared/bot-capabilities.ts",
-  "renderer/shared/bot-connector-watches.ts",
-  "renderer/shared/bot-connections.ts",
-  "renderer/shared/bot-execution-resume.ts",
-  "renderer/shared/bot-handoffs.ts",
-  "renderer/shared/bot-issues.ts",
-  "renderer/shared/bot-live.ts",
-  "renderer/shared/bot-memory.ts",
-  "renderer/shared/bot-messages.ts",
-  "renderer/shared/bot-open-work.ts",
-  "renderer/shared/bot-peers.ts",
-  "renderer/shared/bot-plans.ts",
-  "renderer/shared/bot-presets.ts",
-  "renderer/shared/bot-routine-model-directory.ts",
-  "renderer/shared/bot-routine-models.ts",
-  "renderer/shared/bot-routine-proposals.ts",
-  "renderer/shared/bot-routine-schedule.ts",
-  "renderer/shared/chat-activity.ts",
-  "renderer/shared/chat-artifacts.ts",
-  "renderer/shared/chat-copy-contract.ts",
-  "renderer/shared/chat-pending-attention.ts",
-  "renderer/shared/chat-row-state.ts",
-  "renderer/shared/chat-run-input.ts",
-  "renderer/shared/chat-triage.ts",
-  "renderer/shared/custom-model-options.ts",
-  "renderer/shared/devices.ts",
-  "renderer/shared/spending.ts",
-  "renderer/shared/todo.ts",
-  "renderer/shared/tool-approval-scope.ts",
-  "renderer/shared/tts.ts",
-  "renderer/shared/activity-marks.ts",
-  "renderer/shared/aiden-ui/visual.ts",
-  "renderer/shared/appearance.ts",
-  "renderer/shared/ask-user-question.ts",
-  "renderer/shared/bot-activity.ts",
-  "renderer/shared/bots.ts",
-  "renderer/shared/browser-recording.ts",
-  "renderer/shared/generation-timeline.ts",
-  "renderer/shared/image-generation/aspect-ratio.ts",
-  "renderer/shared/image-generation/placeholder-spec.ts",
-  "renderer/shared/inbox-state.ts",
-  "renderer/shared/produced-file.ts",
-  "renderer/shared/provider-failure.ts",
-  "renderer/shared/visual-snapshots.ts",
-  "renderer/shared/visual-viewer.ts",
-  "renderer/shared/web-extract.ts",
-]);
+// Policy-verified manifest sets (validated in scripts/check-ci-policy.test.mjs).
+const MOBILE_MIRRORED_SHARED_PATHS = new Set(ROUTING_MANIFEST.mobileSharedContracts);
+const REMOTE_SERVER_MODULES = new Set(ROUTING_MANIFEST.remoteServerModules);
+const CLI_RENDERER_MODULES = new Set(ROUTING_MANIFEST.cliRendererModules);
 const HOST_AREAS = Object.freeze(["desktop", "cli", "linux"]);
 // Only the unit lanes read the lane registry.
 const TEST_REGISTRY_PATH = "scripts/ci-test-registry.json";
@@ -200,9 +157,9 @@ function isInfrastructurePath(path) {
   );
 }
 
-function scoped(kind, selected, path) {
+function scoped(kind, selected, path, { promoteLinux = true } = {}) {
   const areas = selectAreas(selected);
-  if (LINUX_SPECIFIC.test(path)) {
+  if (promoteLinux && LINUX_SPECIFIC.test(path)) {
     areas.linux = true;
   }
   return { areas: withImpliedAreas(areas), kind };
@@ -227,7 +184,7 @@ function classifyPath(path, { hostOnlyManifest = false } = {}) {
     return scoped("packaging", ["desktop", "cli", "linux"], path);
   }
   if (MODEL_CATALOG_PATHS.includes(path)) {
-    return { areas: selectAreas(["catalog"]), kind: "catalog" };
+    return { areas: selectAreas(["desktop", "cli", "linux", "catalog"]), kind: "catalog" };
   }
   if (path.startsWith("docs/")) {
     // Non-markdown docs are linted (scripts) or read by desktop tests (HTML
@@ -236,35 +193,51 @@ function classifyPath(path, { hostOnlyManifest = false } = {}) {
   }
 
   // Shared renderer code must exercise every consumer, including the CLI
-  // bundle and the files native clients mirror. Check this before the rest of
-  // renderer/, which is desktop-only.
+  // bundle and the files native clients mirror or Remote imports. Check this
+  // before the rest of renderer/, which is desktop-only unless listed in the
+  // CLI or provider-logo rules below.
   if (MOBILE_MIRRORED_SHARED_PATHS.has(path)) {
     return { areas: fullAreas(), kind: "shared" };
   }
   if (path.startsWith("renderer/shared/")) {
     return scoped("shared", HOST_AREAS, path);
   }
+  if (PROVIDER_LOGO_PATH.test(path)) {
+    return scoped("desktop", ["desktop", "ios", "android"], path, { promoteLinux: false });
+  }
+  if (CLI_RENDERER_MODULES.has(path)) {
+    return scoped("desktop", ["desktop", "cli"], path);
+  }
   if (path.startsWith("renderer/") || path.startsWith("tests/e2e/")) {
     return scoped("desktop", ["desktop"], path);
   }
+  if (path.startsWith(MOBILE_NAV_ICONS_PREFIX)) {
+    return scoped("mobile-icons", ["ios", "android"], path, { promoteLinux: false });
+  }
   if (path.startsWith("android/")) {
-    return scoped("android", ["android"], path);
+    return scoped("android", ["android"], path, { promoteLinux: false });
   }
   if (path.startsWith("ios/")) {
-    return scoped("ios", ["ios"], path);
+    return scoped("ios", ["ios"], path, { promoteLinux: false });
   }
   // Protocol fixtures are pinned by the desktop server, the CLI Remote code,
   // and both native clients' contract tests.
   if (path.startsWith("protocol/")) {
-    return scoped("protocol", ["desktop", "cli", "ios", "android"], path);
+    return scoped("protocol", ["desktop", "cli", "ios", "android"], path, {
+      promoteLinux: false,
+    });
   }
   // The desktop unit lanes also run the CLI package tests on macOS.
   if (path.startsWith("packages/cli/")) {
-    return scoped("cli", ["desktop", "cli"], path);
+    const selected = ["desktop", "cli"];
+    if (CLI_REMOTE_PATH.test(path)) {
+      selected.push("ios", "android");
+    }
+    return scoped("cli", selected, path, { promoteLinux: false });
   }
   if (path.startsWith("main/")) {
     const selected = ["desktop", "cli", "linux"];
-    if (REMOTE_SERVER_PATH.test(path)) {
+    if (REMOTE_SERVER_PATH.test(path) || REMOTE_SERVER_MODULES.has(path)) {
       selected.push("ios", "android");
     }
     return scoped("main", selected, path);
@@ -273,10 +246,13 @@ function classifyPath(path, { hostOnlyManifest = false } = {}) {
     path.startsWith("native/apple-foundation-models/") ||
     path.startsWith("native/cua-s1-forms/")
   ) {
-    return scoped("native", ["desktop", "apple"], path);
+    return scoped("native", ["desktop", "apple"], path, { promoteLinux: false });
   }
   if (path.startsWith("native/")) {
     return scoped("native", HOST_AREAS, path);
+  }
+  if (path.startsWith("packaging/aur/")) {
+    return scoped("packaging", ["desktop", "linux"], path);
   }
   if (path === TEST_REGISTRY_PATH) {
     return scoped("infrastructure", ["desktop"], path);

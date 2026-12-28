@@ -87,6 +87,35 @@ export function runtimeSupportsImages(model: Pick<Model<Api>, "input">): boolean
   return model.input.includes("image");
 }
 
+/** Pi API transports that accept native PDF document payloads. */
+export const NATIVE_PDF_APIS = new Set<string>([
+  "anthropic-messages",
+  "google-generative-ai",
+  "google-vertex",
+  "openai-responses",
+  "openai-codex-responses",
+  "azure-openai-responses",
+]);
+
+/**
+ * Whether this runtime model can receive native PDF document blocks.
+ * Requires both a native-PDF API transport and `"pdf"` in the model's or
+ * catalog's input modalities.
+ */
+export function runtimeSupportsPdf(
+  model: Pick<Model<Api>, "api" | "input">,
+  catalogInput?: readonly string[],
+): boolean {
+  if (!NATIVE_PDF_APIS.has(model.api)) return false;
+  // Native PDFs travel through Pi's message pipeline as image blocks until
+  // provider payload rewriting; Pi replaces all user image blocks when the
+  // model lacks `"image"`, so non-vision models must use text extraction.
+  if (!model.input.includes("image")) return false;
+  return (
+    (model.input as readonly string[]).includes("pdf") || Boolean(catalogInput?.includes("pdf"))
+  );
+}
+
 /**
  * The Anthropic SDK owns its `/v1/messages` route. Aiden stores provider URLs
  * in the same `/v1` form as OpenAI-compatible endpoints, so remove that

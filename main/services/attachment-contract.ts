@@ -3,9 +3,12 @@ import { hasExactKeys } from "../shared/guards.js";
 import { isImageSha256 } from "./chat-image-store.js";
 import {
   imageBytesMatchMime,
+  isCanonicalDocumentMimeType,
   isCanonicalRasterImageMimeType,
   MAX_IMAGE_BYTES,
+  MAX_PDF_BYTES,
   MAX_TEXT_CHARS,
+  pdfBytesValid,
 } from "./attachments.js";
 import {
   MAX_ATTACHMENT_INLINE_BYTES,
@@ -17,9 +20,11 @@ const MAX_ATTACHMENT_NAME_CHARS = 512;
 const MAX_MIME_TYPE_CHARS = 128;
 const MAX_LEGACY_TEXT_CHARS = MAX_TEXT_CHARS + "\n… [truncated]".length;
 const MAX_IMAGE_BASE64_CHARS = Math.ceil(MAX_IMAGE_BYTES / 3) * 4;
+const MAX_PDF_BASE64_CHARS = Math.ceil(MAX_PDF_BYTES / 3) * 4;
 const MAX_LEGACY_ATTACHMENT_INLINE_BYTES = MAX_ATTACHMENTS_PER_MESSAGE * MAX_IMAGE_BYTES;
 const MAX_IMAGE_SIGNATURE_BYTES = 4096;
 const IMAGE_ATTACHMENT_KEYS = new Set(["id", "name", "mimeType", "kind", "size", "data"]);
+const DOCUMENT_ATTACHMENT_KEYS = new Set(["id", "name", "mimeType", "kind", "size", "data"]);
 const TEXT_ATTACHMENT_KEYS = new Set(["id", "name", "mimeType", "kind", "size", "text"]);
 
 type AttachmentParseMode = "append" | "stored";
@@ -102,7 +107,8 @@ function parseAttachment(value: unknown, index: number, mode: AttachmentParseMod
   if (
     mode === "append" &&
     ((attachment.kind === "text" && !hasExactKeys(attachment, TEXT_ATTACHMENT_KEYS)) ||
-      (attachment.kind === "image" && !hasExactKeys(attachment, IMAGE_ATTACHMENT_KEYS)))
+      (attachment.kind === "image" && !hasExactKeys(attachment, IMAGE_ATTACHMENT_KEYS)) ||
+      (attachment.kind === "document" && !hasExactKeys(attachment, DOCUMENT_ATTACHMENT_KEYS)))
   ) {
     throw new Error(`Invalid attachment fields at index ${index}.`);
   }
@@ -157,6 +163,36 @@ function parseAttachment(value: unknown, index: number, mode: AttachmentParseMod
     }
     return { id, name, mimeType, kind: "image", size, data: data as string };
   }
+  if (attachment.kind === "document") {
+    const data = attachment.data;
+    if (mode === "stored") {
+      const stored = storedImageReference(attachment, size);
+      if (stored && data === undefined) {
+        if (!isCanonicalDocumentMimeType(mimeType) || size > MAX_PDF_BYTES) {
+          throw new Error("Invalid document attachment data.");
+        }
+        return { id, name, mimeType, kind: "document", size, sha256: stored.sha256 };
+      }
+      if (stored) {
+        const parsed = parseAttachment({ ...attachment, sha256: undefined }, index, mode);
+        return { ...parsed, sha256: stored.sha256 };
+      }
+    }
+    const decodedBytes =
+      typeof data === "string" && data.length <= MAX_PDF_BASE64_CHARS
+        ? base64DecodedBytes(data)
+        : undefined;
+    if (!isCanonicalDocumentMimeType(mimeType) || decodedBytes === undefined) {
+      throw new Error("Invalid document attachment data.");
+    }
+    if (decodedBytes === 0 || decodedBytes > MAX_PDF_BYTES || decodedBytes !== size) {
+      throw new Error("Invalid document attachment size.");
+    }
+    if (mode === "append" && !pdfBytesValid(decodedBase64Prefix(data as string))) {
+      throw new Error("Document attachment bytes are not a valid PDF.");
+    }
+    return { id, name, mimeType, kind: "document", size, data: data as string };
+  }
   throw new Error("Invalid attachment kind.");
 }
 
@@ -169,13 +205,18 @@ function parseAttachmentsWithLimit(
   if (!Array.isArray(value) || value.length > MAX_ATTACHMENTS_PER_MESSAGE) {
     throw new Error("Invalid message attachments.");
   }
-  let declaredImageBytes = 0;
+  let declaredBinaryBytes = 0;
   for (const candidate of value) {
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) continue;
     const record = candidate as Record<string, unknown>;
-    if (record.kind !== "image" || !Number.isSafeInteger(record.size)) continue;
-    declaredImageBytes += Math.max(0, record.size as number);
-    if (declaredImageBytes > aggregateLimit) {
+    if (
+      (record.kind !== "image" && record.kind !== "document") ||
+      !Number.isSafeInteger(record.size)
+    ) {
+      continue;
+    }
+    declaredBinaryBytes += Math.max(0, record.size as number);
+    if (declaredBinaryBytes > aggregateLimit) {
       throw new Error("Message attachments exceed the aggregate inline-data limit.");
     }
   }
@@ -184,7 +225,7 @@ function parseAttachmentsWithLimit(
   for (let index = 0; index < value.length; index += 1) {
     const attachment = parseAttachment(value[index], index, mode);
     inlineBytes +=
-      attachment.kind === "image"
+      attachment.kind === "image" || attachment.kind === "document"
         ? attachment.size
         : Buffer.byteLength(attachment.text ?? "", "utf8");
     if (inlineBytes > aggregateLimit) {
@@ -196,13 +237,13 @@ function parseAttachmentsWithLimit(
 }
 
 /**
- * Stored attachments in the exact shape a new message carries: an image whose
- * file could not be read back (a reference with no bytes) is left out, so the
- * rest of the message still goes through `parseAttachments`.
+ * Stored attachments in the exact shape a new message carries: an image or
+ * document whose file could not be read back (a reference with no bytes) is
+ * left out, so the rest of the message still goes through `parseAttachments`.
  */
 export function withReadableImages(attachments: readonly Attachment[] | undefined): Attachment[] {
   return (attachments ?? []).flatMap((attachment) => {
-    if (attachment.kind !== "image") return [attachment];
+    if (attachment.kind !== "image" && attachment.kind !== "document") return [attachment];
     if (attachment.data === undefined) return [];
     const { id, name, mimeType, kind, size, data } = attachment;
     return [{ id, name, mimeType, kind, size, data }];
@@ -229,7 +270,7 @@ export function attachmentInlineBytes(attachments: readonly Attachment[] | undef
   let bytes = 0;
   for (const attachment of attachments ?? []) {
     bytes +=
-      attachment.kind === "image"
+      attachment.kind === "image" || attachment.kind === "document"
         ? attachment.size
         : Buffer.byteLength(attachment.text ?? "", "utf8");
   }
@@ -238,8 +279,8 @@ export function attachmentInlineBytes(attachments: readonly Attachment[] | undef
 
 /**
  * Conservative size of the parsed attachment representation retained across
- * asynchronous persistence. Images are charged by their encoded Base64 text,
- * not only their smaller decoded byte count.
+ * asynchronous persistence. Images and documents are charged by their encoded
+ * Base64 text, not only their smaller decoded byte count.
  */
 export function attachmentRepresentationBytes(
   attachments: readonly Attachment[] | undefined,
@@ -250,7 +291,7 @@ export function attachmentRepresentationBytes(
     bytes += Buffer.byteLength(attachment.name, "utf8");
     bytes += Buffer.byteLength(attachment.mimeType, "utf8");
     bytes +=
-      attachment.kind === "image"
+      attachment.kind === "image" || attachment.kind === "document"
         ? (attachment.data ?? "").length
         : Buffer.byteLength(attachment.text ?? "", "utf8");
     // Account for fixed object keys, kind, size, JSON punctuation, and a small
