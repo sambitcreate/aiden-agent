@@ -232,8 +232,8 @@ const ORDINARY_TOKENS: &[&str] = &[
     "total",
     "unk",
 ];
-/// A first word that asks or tells something about a credential: `hasCredentials`, `--no-password`.
-const QUESTIONS: &[&str] = &["generate", "has", "is", "needs", "no", "requires", "show"];
+/// A first word that asks or tells something about a credential: `hasCredentials`, `--no-password`, `hashPassword`.
+const QUESTIONS: &[&str] = &["generate", "has", "hash", "is", "needs", "no", "requires", "show"];
 
 /// The words of a name without its suffixes, and whether it is written like an environment name.
 fn credential_words(name: &str) -> (Vec<String>, bool) {
@@ -265,8 +265,15 @@ pub(crate) fn is_listed_name(item: &str) -> bool {
         && item.starts_with(|ch: char| ch.is_ascii_alphabetic())
         && item.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-./".contains(&byte));
     let constant = item.contains('_') && !item.bytes().any(|byte| byte.is_ascii_lowercase());
+    // `db2creds4x` has a word in it.
+    let holds_word = |part: &str| {
+        part.len() < 16
+            && !part.bytes().any(|byte| byte.is_ascii_uppercase())
+            && part.split(|ch: char| ch.is_ascii_digit()).any(|letters| letters.len() >= 4)
+    };
     let is_part = |part: &str| {
-        part.bytes().filter(u8::is_ascii_digit).count() <= 2 && (!mixes_digits(part) || (constant && part.len() <= 5))
+        part.bytes().filter(u8::is_ascii_digit).count() <= 2
+            && (!mixes_digits(part) || (constant && part.len() <= 5) || holds_word(part))
     };
     named && item.split(['_', '-', '.', '/']).all(is_part)
 }
@@ -318,7 +325,11 @@ pub(crate) fn owner(name: &str) -> Option<Owner> {
         "string" => certain(is(&["connection", "secret"])),
         "url" => certain(is(&["database", "db"])),
         "id" => certain(is(&["session"]) || words.ends_with(&["access".into(), "key".into(), "id".into()])),
-        "token" if is(&["public"]) => None,
+        // `PublicKeyToken` is a part of the name of a .NET assembly.
+        "token" if is(&["public"]) || words.ends_with(&["public".into(), "key".into(), "token".into()]) => None,
+        "publickeytoken" => None,
+        // The `existingSecret` of a Helm chart is a name.
+        "secret" if is(&["existing"]) => None,
         "token" if is(ORDINARY_TOKENS) => Some(Owner::Doubtful),
         last => certain(WORDS.contains(&last) || WORD_ENDINGS.iter().any(|ending| last.ends_with(ending))),
     };

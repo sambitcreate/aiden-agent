@@ -153,6 +153,55 @@ fn a_putty_key_ends_with_its_file() {
 }
 
 // rust-only: main has the limit (command-output-redaction.ts, MAX_OPEN_LINE_CHARS) and no test.
+/// The key files of `head -5 a.ppk; cat b.pem` from a program that writes a line and its end separately: only a
+/// line that is really empty ends the first one.
+#[test]
+fn a_line_end_alone_does_not_end_a_putty_key() {
+    let start = "PuTTY-User-Key-File-2: ssh-rsa\nEncryption: none\n";
+    let pem = "-----BEGIN PRIVATE KEY-----";
+    for begin in [pem, "PuTTY-User-Key-File-2: ssh-rsa", &"q7Zp0xW3".repeat(40), "Comment: bob"] {
+        for end in ["\n", "\r\n"] {
+            let shown = run_stream(&[start, begin, end, "MIIEq7Zp0xW3\n", "-----END PRIVATE KEY-----\n"]);
+            assert_eq!(shown, "[REDACTED PRIVATE KEY]\n", "{begin}");
+        }
+    }
+    // The end of a long line is not the last line of the file.
+    let long = format!("{}Private-MAC: ", "a".repeat(200));
+    let shown = run_stream(&[start, &long, &"0".repeat(115), "\n", "MIIEq7Zp0xW3\n"]);
+    assert_eq!(shown, "[REDACTED PRIVATE KEY]\n");
+    assert_eq!(run_stream(&[start, "Comment: bob", "\n", "\n", "done\n"]), "[REDACTED PRIVATE KEY]\n\ndone\n");
+}
+
+/// A new key behind the end of another one on a line that is too long to be kept.
+#[test]
+fn a_key_that_begins_on_a_long_line_stays_open() {
+    let (begin, end) = ("-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----");
+    let long = format!("{}{end} {begin}", "word ".repeat(14_000));
+    let shown = run_stream(&[&format!("{begin}\nMIIE\n"), &long, "q7Zp0", "\nq7Zp0xW3\n", end, "\ndone\n"]);
+    assert!(!shown.contains("q7Zp0") && shown.ends_with("done\n"), "{}", &shown[shown.len() - 200..]);
+}
+
+/// The first characters behind a name that main does not know look like a word.
+#[test]
+fn the_start_of_a_value_is_not_shown_while_its_line_arrives() {
+    let mut redactor = CommandOutputRedactor::new();
+    for piece in ["error: botToken: ", "sommer", "7Zp0xW3"] {
+        assert_eq!(redactor.push(piece), "");
+        assert!(!redactor.open_line().contains("sommer"), "{}", redactor.open_line());
+    }
+    assert_eq!(redactor.push("\n"), "error: botToken: [REDACTED]\n");
+}
+
+/// A registered secret may have blanks in it and be so long that a line is cut before its end has arrived.
+#[test]
+fn a_long_line_is_not_cut_inside_a_registered_secret() {
+    let secret = "regen und sommer und wind und ".repeat(150);
+    aiden_shared::redaction::register_secret_values("test-long-secret", [secret.trim_end()]);
+    let line = format!("{}{}", "word ".repeat(12_600), &secret[..3000]);
+    let shown = run_stream(&[&line, &secret[3000..], "end\n"]);
+    assert!(!shown.contains("regen und"), "{}", &shown[62_900..63_100.min(shown.len())]);
+}
+
 #[test]
 fn a_line_without_an_end_is_redacted_whole_up_to_the_limit() {
     let mut redactor = CommandOutputRedactor::new();

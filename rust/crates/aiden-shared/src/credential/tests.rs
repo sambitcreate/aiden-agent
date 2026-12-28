@@ -11,8 +11,11 @@ use regex::Regex;
 
 use super::floor;
 use super::marks::Tracked;
+use super::value::Reader;
 use crate::command_output::redact_command_output_line;
-use crate::credential_text::{redact_multiline_credential_blocks, sanitize_credential_text};
+use crate::credential_text::{
+    redact_multiline_credential_blocks, sanitize_credential_text, sanitize_helper_credential_text,
+};
 use crate::redaction::{RedactOptions, redact_diagnostic_text};
 
 type Redactor = fn(&str) -> String;
@@ -100,6 +103,46 @@ fn no_redactor_shows_what_main_hides() {
         }
     }
     assert!(failures.is_empty(), "{}\n{}", failures.len(), failures.join("\n"));
+}
+
+/// The filter for a saved run hides the rest of such a line, and both must agree.
+#[test]
+fn helper_text_hides_the_rest_of_an_environment_line() {
+    assert_eq!(sanitize_credential_text("export DB_PASS=ab cd sommer\nhost: a"), "export DB_PASS=[REDACTED]\nhost: a");
+    assert_eq!(sanitize_credential_text("DB_PASS=q7Zp0xW3 cd ef GH_PAT=q7Zp0xW3 x"), "DB_PASS=[REDACTED]");
+}
+
+/// Only what a helper wrote is read as Markdown: in other text a backslash is one.
+#[test]
+fn helper_text_is_read_without_the_backslashes_of_markdown() {
+    for (text, expected) in [
+        // Main hides the rest of the line too.
+        (
+            "{\\\"a\\\": 1, \\\"page_token\\\": \\\"sommer\\\"}\nhost: a",
+            "{\\\"a\\\": 1, \\\"page_token\\\": [REDACTED]\nhost: a",
+        ),
+        ("page_token\\\": \\\"sommer", "page_token\\\": [REDACTED]"),
+        ("api\\_key\\=sommer\nhost: a", "api\\_key\\=[REDACTED]\nhost: a"),
+        ("{\\\\\\\"secret\\\\\\\":\\\\\\\"sommer\nhost: a", "{\\\\\\\"secret\\\\\\\":[REDACTED]\nhost: a"),
+        ("C:\\Users\\bob and \\*a\\*", "C:\\Users\\bob and \\*a\\*"),
+    ] {
+        assert_eq!(sanitize_helper_credential_text(text), expected);
+        assert_eq!(sanitize_helper_credential_text(expected), expected);
+    }
+    assert_eq!(sanitize_credential_text("page_token\\\": \\\"sommer"), "page_token\\\": \\\"sommer");
+}
+
+/// Every bracket and quote of this text is searched to its end, until the budget of the line is spent.
+#[test]
+fn a_reader_stops_when_its_budget_is_spent() {
+    let text = "token:[\"".repeat(20_000);
+    let mut reader = Reader::new(&text, false);
+    let starts: Vec<usize> = text.match_indices('[').map(|(at, _)| at).collect();
+    assert!(reader.bracket_end(starts[0]).is_none() && reader.is_rich());
+    for start in &starts[1..200] {
+        reader.bracket_end(*start);
+    }
+    assert!(!reader.is_rich());
 }
 
 /// Two lines of the documents hold a setting and a header, and a rule of this app hides all of their value.

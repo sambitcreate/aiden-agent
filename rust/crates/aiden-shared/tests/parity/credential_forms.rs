@@ -8,13 +8,13 @@ use std::time::Duration;
 use aiden_core::{Clock as _, SystemClock};
 use aiden_json::Value;
 use aiden_shared::command_output::CommandOutputRedactor;
-use aiden_shared::credential_text::sanitize_credential_text;
+use aiden_shared::credential_text::{sanitize_credential_text, sanitize_helper_credential_text};
 use aiden_shared::redaction::{
     redact_credential_tokens, redact_diagnostic_text, redact_model_text, redact_untrusted_error, replace_secret_group,
 };
 use aiden_shared::stderr_diagnostics::StderrDiagnosticFramer;
 
-use super::credential_table::{CREDENTIALS, Case, MASKED, MASKS, NEIGHBOURS, ORDINARY};
+use super::credential_table::{CREDENTIALS, Case, ESCAPED, MASKED, MASKS, NEIGHBOURS, ORDINARY};
 
 /// What the stderr reader hands out, when the text arrives in small pieces.
 fn framed(input: &str, max: usize) -> String {
@@ -318,8 +318,30 @@ fn command_output_in_pieces_shows_the_same_as_in_one() {
                 break;
             }
         }
+        // A program may write a line and its end separately.
+        let mut redactor = CommandOutputRedactor::new();
+        let mut shown = String::new();
+        for line in input.split_inclusive('\n') {
+            let text = line.trim_end_matches(['\r', '\n']);
+            shown += &(redactor.push(text) + &redactor.push(&line[text.len()..]));
+        }
+        shown += redactor.open_line();
+        if shown != whole {
+            failures.push(format!("{id} in lines: {shown:?} for {whole:?}"));
+        }
     }
     assert!(failures.is_empty(), "{}\n{}", failures.len(), failures.join("\n"));
+}
+
+/// JSON inside a string of a helper's report, also when it was cut.
+#[test]
+fn no_escaped_credential_survives_in_the_text_of_a_helper() {
+    for (id, input, secrets, kept) in ESCAPED {
+        let shown = sanitize_helper_credential_text(input);
+        assert!(!secrets.iter().any(|secret| shown.contains(secret)), "{id}: {shown}");
+        assert!(kept.iter().all(|kept| shown.contains(kept)), "{id}: {shown}");
+        assert_eq!(sanitize_helper_credential_text(&shown), shown, "{id}");
+    }
 }
 
 /// A filter that reads its own output changes nothing more.
@@ -440,6 +462,14 @@ const HOSTILE: &[&str] = &[
     "password: b'a",
     "password=$(",
     "token:|\n a\n",
+    "PuTTY-User-Key-File-2: a ",
+    "PuTTY-User-Key-File-3: is not supported, ",
+    "ssh://a:b@c.d/e@",
+    "a:b@c/d@",
+    "docker login -p a; ",
+    "curl -u a:b | ",
+    "{\\\"token\\\": \\\"",
+    "{\\\\\\\"token\\\\\\\": \\\\\\\"",
 ];
 
 /// The starts of tokens, addresses and names, which are read again at every place where one may start.
@@ -491,7 +521,18 @@ fn growth(text: &dyn Fn(usize) -> String, run: fn(&str) -> usize) -> (bool, [Dur
         assert!(run(&text) > 0);
         clock.monotonic().saturating_sub(started)
     };
-    let mut times = [time(100), time(200), time(400)];
+    let mut times = [Duration::ZERO; 3];
+    for (index, kilobytes) in [100u32, 200, 400].into_iter().enumerate() {
+        // The slowest text takes less than half of it, and one that is far slower would take hours at the end.
+        let limit = Duration::from_millis(100) * kilobytes;
+        times[index] = time(kilobytes as usize);
+        if times[index] > limit {
+            times[index] = times[index].min(time(kilobytes as usize));
+        }
+        if times[index] > limit {
+            return (false, times);
+        }
+    }
     // A busy computer slows one of them down, so a bad result is measured again.
     for _ in 0..3 {
         // A very short time says nothing.
@@ -510,7 +551,8 @@ fn hostile_texts_are_redacted_in_linear_time() {
         // A line that ends is not cut: every place to cut it is another reading.
         ("command", |text| commanded(&format!("{text}\n")).len()),
         ("shared", |text| redact_diagnostic_text(text).len()),
-        ("credential_text", |text| sanitize_credential_text(text).len()),
+        // It reads what the text of helpers has more, and then the same as `sanitize_credential_text`.
+        ("credential_text", |text| sanitize_helper_credential_text(text).len()),
         ("stderr", |text| framed(text, 1 << 24).len()),
         ("cut", |text| redact_untrusted_error(text, text.len() - 1).len()),
     ];

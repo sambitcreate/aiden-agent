@@ -10,7 +10,6 @@ use regex::Regex;
 use crate::credential::extra::{Extra, Hidden, Masks, read_blocks, read_text};
 use crate::credential::floor::{self, js_regex};
 use crate::credential::marks::Tracked;
-use crate::credential::value::mask_end;
 use crate::credential_names::owner;
 use crate::js::is_safe_integer;
 use crate::redaction::redact_bare_credential_tokens;
@@ -26,9 +25,18 @@ pub fn redact_multiline_credential_blocks(value: &str) -> String {
 /// Redact credential patterns from `value` (assigned secrets, PEM/PuTTY blocks, Bearer/Basic,
 /// credential URIs, and bare credential tokens).
 pub fn sanitize_credential_text(value: &str) -> String {
-    let mut extra = read_text(value, false);
-    environment_lines(value, &mut extra);
-    extra.extend(escaped_properties(value));
+    sanitize(value, Vec::new())
+}
+
+/// The same for the text of a helper, where a name in JSON may stand behind backslashes.
+pub fn sanitize_helper_credential_text(value: &str) -> String {
+    sanitize(value, hidden_below_escapes(value))
+}
+
+fn sanitize(value: &str, mut extra: Vec<Extra>) -> String {
+    let own = extra.len();
+    extra.extend(read_text(value, false));
+    environment_lines(value, &mut extra[own..]);
     let shown = redact(value, floor::sanitize_credential_text, extra);
     // Main does this last. It refuses a saved text that it would change.
     floor::bracket_trails(&shown)
@@ -49,14 +57,64 @@ fn environment_lines(value: &str, extra: &mut [Extra]) {
     }
 }
 
-/// `\"next_page_token\":\"x\"`: the strings behind main's own names in JSON inside a JSON string. Main masks them
-/// in a report, which it reads as Markdown first.
-fn escaped_properties(value: &str) -> Vec<Extra> {
-    static PROPERTY: LazyLock<Regex> =
-        LazyLock::new(|| js_regex(r#"\\"([A-Za-z][A-Za-z0-9_.-]{0,127})\\"[ \t]*:[ \t]*(\\"[^\r\n\\]+\\")"#));
-    let found = PROPERTY.captures_iter(value).filter(|found| floor::is_helper_name(&found[1]));
-    let strings = found.filter_map(|found| found.get(2)).filter(|string| mask_end(&string.as_str()[2..]).is_none());
-    strings.map(|string| (string.range(), Hidden::Value)).collect()
+/// What main hides in a report, which it reads as Markdown first: `{\"DB_PASSWORD\": \"x` is JSON there.
+fn hidden_below_escapes(value: &str) -> Vec<Extra> {
+    let mut extra = Vec::new();
+    // Main removes one backslash, and refuses a text that hides a credential below more of them.
+    for whole_run in [false, true] {
+        let Some(read) = Unescaped::new(value, whole_run) else { continue };
+        let mut tracked = Tracked::new(&read.text);
+        floor::sanitize_credential_text(&mut tracked);
+        extra.extend(tracked.hidden().map(|(range, mask)| {
+            let hidden = match mask {
+                mask if mask == MASKS.key => Hidden::Key,
+                mask if mask == MASKS.token => Hidden::Token,
+                _ => Hidden::Value,
+            };
+            (read.origin(range.start)..read.origin(range.end), hidden)
+        }));
+    }
+    extra
+}
+
+/// `normalizeMarkdownEscapes`: a text without the backslashes in front of punctuation.
+struct Unescaped {
+    text: String,
+    /// Where a character stands that lost its backslashes: in this text, and they and it in the original.
+    marks: Vec<(usize, usize, usize)>,
+}
+
+impl Unescaped {
+    /// `None` when that is the text itself, or for a `whole_run` when no two backslashes stand together.
+    fn new(value: &str, whole_run: bool) -> Option<Self> {
+        let bytes = value.as_bytes();
+        let mut read = Self { text: String::with_capacity(value.len()), marks: Vec::new() };
+        let (mut copied, mut longest) = (0usize, 0usize);
+        let mut search = 0usize;
+        while let Some(found) = value[search..].find('\\') {
+            let start = search + found;
+            let end = start + bytes[start..].iter().take_while(|byte| **byte == b'\\').count();
+            search = end;
+            if bytes.get(end).is_some_and(u8::is_ascii_punctuation) {
+                let first = if whole_run { start } else { end - 1 };
+                read.text.push_str(&value[copied..first]);
+                read.marks.push((read.text.len(), first, end));
+                copied = end;
+                longest = longest.max(end - start);
+            }
+        }
+        read.text.push_str(&value[copied..]);
+        (longest > usize::from(whole_run)).then_some(read)
+    }
+
+    /// Where the character at `at` starts in the original, with its backslashes.
+    fn origin(&self, at: usize) -> usize {
+        match self.marks.partition_point(|(mark, ..)| *mark <= at).checked_sub(1).map(|index| self.marks[index]) {
+            Some((mark, first, _)) if mark == at => first,
+            Some((mark, _, character)) => character + (at - mark),
+            None => at,
+        }
+    }
 }
 
 /// Main writes the masks behind its own names anew, so a mask of another form does not stay.

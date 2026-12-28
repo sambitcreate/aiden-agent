@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use aiden_shared::credential_text::{
     is_json_property_prefix, redact_multiline_credential_blocks, redacted_json_value_end,
-    sanitize_credential_text as redact_credential_shapes, strip_redacted_json_assignments,
+    sanitize_helper_credential_text as redact_credential_shapes, strip_redacted_json_assignments,
 };
 use base64::Engine as _;
 use icu_normalizer::ComposingNormalizerBorrowed;

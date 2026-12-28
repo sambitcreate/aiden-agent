@@ -329,6 +329,7 @@ impl Open {
             || placeholder_end(value).is_some()
             || (is_quantity(value) && self.kind != Kind::Passwords)
             || is_path(value)
+            || (is_file_path(value) && self.kind != Kind::Passwords)
             || describes_credential(name)
         {
             return false;
@@ -376,9 +377,28 @@ fn is_path(value: &str) -> bool {
         || (value.starts_with('/') && value[1..].contains(['/', '.']))
 }
 
-/// The path of a key's file: `./ads-key.pem`, `/etc/app/key.json`.
+/// The path of a key's file: `./ads-key.pem`, `/etc/app/key.json`. In a folder whose name is a word, a file with
+/// an ending may have any name: `uploads/2026/a1b2c3d4.png`.
 pub(crate) fn is_file_path(value: &str) -> bool {
-    !value.contains("://") && is_path(value) && !value.split(['/', '.', '-', '_']).any(is_opaque)
+    let is_ending = |ending: &str| {
+        (2..=5).contains(&ending.len())
+            && ending.starts_with(|ch: char| ch.is_ascii_lowercase())
+            && ending.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+    };
+    // `src/{token => secret}/v1beta1.ts` in a list of renamed files.
+    let is_word = |folder: &str| {
+        let folder = folder.trim_end_matches('}');
+        folder.len() >= 3 && folder.bytes().all(|byte| byte.is_ascii_alphabetic())
+    };
+    let named = || {
+        let Some((folders, (_, ending))) =
+            value.rsplit_once('/').and_then(|(folders, file)| Some((folders, file.rsplit_once('.')?)))
+        else {
+            return false;
+        };
+        is_ending(ending) && folders.split('/').any(is_word)
+    };
+    !value.contains("://") && (named() || (is_path(value) && !value.split(['/', '.', '-', '_']).any(is_opaque)))
 }
 
 /// One long word that no person wrote: digits between letters, or letters of both cases with digits.

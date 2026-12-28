@@ -251,6 +251,39 @@ pub(crate) fn is_mixed(value: &str) -> bool {
     })
 }
 
+/// `parseX509Token`, `Aes256Gcm`, `v1beta1`, `min8chars1digit`: a name of source code with numbers in it. Every
+/// part between them is a word, and only in front of a number may stand one or two letters.
+pub(crate) fn is_identifier(word: &str) -> bool {
+    const MAX_IDENTIFIER: usize = 40;
+    let bytes = word.as_bytes();
+    if bytes.len() > MAX_IDENTIFIER || !bytes.iter().all(u8::is_ascii_alphanumeric) {
+        return false;
+    }
+    let mut words = 0;
+    let mut start = 0;
+    for at in 1..=bytes.len() {
+        let next = bytes.get(at);
+        let ends = next.is_none_or(|next| {
+            next.is_ascii_digit()
+                || (next.is_ascii_uppercase()
+                    && (!bytes[at - 1].is_ascii_uppercase() || bytes.get(at + 1).is_some_and(u8::is_ascii_lowercase)))
+        });
+        if bytes[at - 1].is_ascii_digit() {
+            start = at;
+        } else if ends {
+            let short = at - start < 3;
+            // The `O` of `OAuth2Token`.
+            let capital = at - start == 1 && bytes[start].is_ascii_uppercase() && next.is_some();
+            if short && !capital && !next.is_some_and(u8::is_ascii_digit) {
+                return false;
+            }
+            words += usize::from(!short);
+            start = at;
+        }
+    }
+    words > 0
+}
+
 /// Whether a word looks like a key and like nothing that a person wrote: digits and letters alternate, or stand
 /// beside letters of both cases.
 pub(crate) fn is_opaque(word: &str) -> bool {
@@ -258,7 +291,10 @@ pub(crate) fn is_opaque(word: &str) -> bool {
     let first = next_mixed(bytes, 0);
     let cases =
         || bytes.len() >= 6 && bytes.iter().any(u8::is_ascii_uppercase) && bytes.iter().any(u8::is_ascii_lowercase);
-    first < bytes.len() && (next_mixed(bytes, first + 1) < bytes.len() || cases())
+    first < bytes.len()
+        && (next_mixed(bytes, first + 1) < bytes.len() || cases())
+        // `test_rfc6265bis_x509Name`
+        && word.split(|ch: char| !ch.is_ascii_alphanumeric()).any(|part| mixes_digits(part) && !is_identifier(part))
 }
 
 /// `exports.findX509OAuthError`: names of source code with dots between them. A key with a dot has a digit in
@@ -374,6 +410,12 @@ impl<'t> Reader<'t> {
     pub fn new(text: &'t str, cut: bool) -> Self {
         let budget = 8 * text.len() + 4 * MAX_BRACKET_BYTES;
         Self { text, cut, budget, line: 0..0, word: 0..0, escaped: (0, 0..0) }
+    }
+
+    /// Whether something is left of the budget.
+    #[cfg(test)]
+    pub fn is_rich(&self) -> bool {
+        self.budget > 0
     }
 
     /// Pay for `bytes` that were read. `false` when nothing is left.

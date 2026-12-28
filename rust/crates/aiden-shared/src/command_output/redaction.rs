@@ -102,7 +102,7 @@ pub struct CommandOutputRedactor {
     open_raw: String,
     open_chars: usize,
     open: String,
-    /// The start of the open line was handed out already.
+    /// The start of the open line was handed out already, or dropped inside a key.
     continued: bool,
     /// The open line was cut inside a masked value: nothing more of it is shown.
     hidden: bool,
@@ -155,10 +155,10 @@ impl CommandOutputRedactor {
 
     /// Keep only what may be the start of the marker that begins or ends a key.
     fn keep_marker(&mut self, block: Block) {
-        // The END of an earlier key on this line must not end the one that is open.
-        let begun = patterns().key_begin.find_iter(&self.open_raw).last().filter(|_| block != Block::None);
-        let raw = &self.open_raw[begun.map_or(0, |begun| begun.end())..];
-        self.open_raw = trim_command_output_tail(raw, MAX_PEM_END_CARRY_BYTES).text;
+        let kept = trim_command_output_tail(&self.open_raw, MAX_PEM_END_CARRY_BYTES).text;
+        // Only a line that is really empty ends a PuTTY key.
+        self.continued |= kept.len() < self.open_raw.len();
+        self.open_raw = kept;
         self.open_chars = self.open_raw.len();
         self.block = block;
         self.open.clear();
@@ -259,8 +259,8 @@ fn redact_line(rules: &mut LineRules, block: Block, line: &str, complete: bool, 
             Some(after) => redact_outside_block(rules, after, Place { continued: true, ..place }),
         },
         // An empty line ends a PuTTY key, and so does the last line of its file.
-        Block::Putty if complete && matches!(line, "\n" | "\r\n") => (line.to_owned(), Block::None),
-        Block::Putty if complete && patterns.putty_end.is_match(line) => (String::new(), Block::None),
+        Block::Putty if complete && !continued && matches!(line, "\n" | "\r\n") => (line.to_owned(), Block::None),
+        Block::Putty if complete && !continued && patterns.putty_end.is_match(line) => (String::new(), Block::None),
         Block::Putty => (String::new(), Block::Putty),
     }
 }

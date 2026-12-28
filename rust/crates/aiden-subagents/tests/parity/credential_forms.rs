@@ -9,12 +9,12 @@ use aiden_subagents::safe_text::{
     sanitize_subagent_text_and_paths,
 };
 
-use super::credential_table::{CREDENTIALS, MASKED, MASKS, NEIGHBOURS, ORDINARY};
+use super::credential_table::{CREDENTIALS, ESCAPED, MASKED, MASKS, NEIGHBOURS, ORDINARY};
 
 #[test]
 fn no_credential_survives_in_helper_text() {
     let mut leaks = Vec::new();
-    for (id, input, secrets, _) in CREDENTIALS.iter().chain(NEIGHBOURS) {
+    for (id, input, secrets, _) in CREDENTIALS.iter().chain(NEIGHBOURS).chain(ESCAPED) {
         for (surface, shown) in [
             ("helper", sanitize_subagent_text(input)),
             ("other model", redact_credential_tokens(&sanitize_subagent_text_and_paths(input), "[x]")),
@@ -48,7 +48,8 @@ fn shown_by_main() -> Vec<(String, String)> {
 /// the backslashes of an address are written anew.
 #[test]
 fn ordinary_text_is_not_hidden_where_main_shows_it() {
-    let mask = regex::Regex::new(r"\[REDACTED[A-Z ]*\]").unwrap();
+    // Of a path below the home folder main leaves the `~`.
+    let mask = regex::Regex::new(r"~?\[REDACTED[A-Z ]*\]").unwrap();
     let plain = |text: &str| text.replace([' ', '\t', '\n', '\\'], "");
     let rows = shown_by_main();
     let mut changed = Vec::new();

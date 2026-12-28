@@ -19,8 +19,9 @@ use crate::credential::blocks::is_file_path;
 use crate::credential::carried::CarriedCredential;
 use crate::credential::pairs::{Command, pairs};
 use crate::credential::value::{
-    MAX_ESCAPES, Reader, behind_yaml_marks, escape_rest, head, is_already_masked, is_dotted_name, is_long_number,
-    is_mixed, is_opaque, is_quantity, mask_end, mixes_digits, placeholder_end, scheme_end, skip_blanks, skip_marks,
+    MAX_ESCAPES, Reader, behind_yaml_marks, escape_rest, head, is_already_masked, is_dotted_name, is_identifier,
+    is_long_number, is_mixed, is_opaque, is_quantity, mask_end, mixes_digits, placeholder_end, scheme_end, skip_blanks,
+    skip_marks,
 };
 use crate::credential_names::{Owner, flag_values, is_constant, is_plain_word, owner};
 use crate::redaction;
@@ -155,32 +156,35 @@ fn moved(range: Range<usize>, by: usize) -> Range<usize> {
 
 /// The private keys whose format main does not know: PGP, ssh.com and PuTTY.
 pub(crate) fn key_blocks(text: &str) -> Vec<Extra> {
-    static KEY: LazyLock<Option<[Regex; 2]>> = LazyLock::new(|| {
+    static KEY: LazyLock<Option<[Regex; 3]>> = LazyLock::new(|| {
         let name = r"(?:[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)";
         // ssh.com writes four dashes and a blank.
         let pem = format!(r"(?is)----[- ]BEGIN {name}[- ]----.*?(?:----[- ]END {name}[- ]----|\z)");
-        let putty = r"(?is)PuTTY-User-Key-File-[123]:(.*?)(?:Private-MAC:[^\r\n]*|\z)";
-        Some([Regex::new(&pem).ok()?, Regex::new(putty).ok()?])
+        let putty = r"(?i)PuTTY-User-Key-File-[123]:";
+        Some([Regex::new(&pem).ok()?, Regex::new(putty).ok()?, Regex::new(r"(?i)Private-MAC:[^\r\n]*").ok()?])
     });
-    let Some([pem, putty]) = KEY.as_ref().filter(|_| text.contains("----") || text.contains("-Key-File-")) else {
+    let Some([pem, putty, putty_end]) = KEY.as_ref().filter(|_| text.contains("----") || text.contains("-Key-File-"))
+    else {
         return Vec::new();
     };
-    let keys = pem.find_iter(text).map(|key| key.range());
-    let keys = keys.chain(
-        putty
-            .captures_iter(text)
-            .filter(|key| !is_putty_sentence(&key[1]))
-            .filter_map(|key| key.get(0).map(|key| key.range())),
-    );
-    keys.map(|key| (key, Hidden::Key)).collect()
+    let mut keys: Vec<Range<usize>> = pem.find_iter(text).map(|key| key.range()).collect();
+    let mut end = 0;
+    for header in putty.find_iter(text) {
+        if header.start() >= end && !is_putty_sentence(&text[header.end()..]) {
+            end = putty_end.find_at(text, header.end()).map_or(text.len(), |found| found.end());
+            keys.push(header.start()..end);
+        }
+    }
+    keys.into_iter().map(|key| (key, Hidden::Key)).collect()
 }
 
 /// Whether what follows `PuTTY-User-Key-File-3:` is a message about the format (`is not supported`): a key
 /// has one word there, its algorithm (`ssh-ed25519`).
 pub(crate) fn is_putty_sentence(after: &str) -> bool {
-    let line = after.split(['\r', '\n', '\\']).next().unwrap_or_default();
+    // The longest name of an algorithm has 19 characters. A hostile line has this header many times.
+    let line = after[..after.floor_char_boundary(64)].split(['\r', '\n', '\\']).next().unwrap_or_default();
     let mut words = line.split_whitespace();
-    words.next().is_some_and(|first| !first.contains('-')) && words.next().is_some()
+    words.next().is_some_and(|first| first.bytes().all(|byte| byte.is_ascii_lowercase())) && words.next().is_some()
 }
 
 /// A name with a separator behind it.
@@ -334,6 +338,14 @@ impl<'t> Rules<'t> {
     /// The value of a name, and whether it is hidden. `None` when the name has none.
     fn value(&mut self, named: &Named) -> Option<(Range<usize>, bool)> {
         let line = self.line;
+        if &line[named.separator.clone()] == "::" {
+            // `TestPassword::test_2fa`, `Secrets::Aes256Gcm`: a path of source code, unless a key follows a name
+            // that has its line for itself.
+            let word = head(&line[named.value..self.reader.word_end(named.value)]);
+            if named.name.start > self.lead || !is_opaque(word) {
+                return None;
+            }
+        }
         if let Some(header) = self.header(named) {
             return Some((header, true));
         }
@@ -356,6 +368,11 @@ impl<'t> Rules<'t> {
         };
         let separator = &line[named.separator.clone()];
         let name = &line[named.name.clone()];
+        let word = head(&line[start..self.reader.word_end(start)]);
+        // `KMS_KEY=arn:aws:…` names a key.
+        if is_file_path(word) || word.starts_with("arn:") {
+            return None;
+        }
         let environment = !name.bytes().any(|byte| byte.is_ascii_lowercase());
         let certain = named.owner == Owner::Certain;
         let tight = separator == "=" && named.separator.end == named.value;
@@ -492,7 +509,8 @@ impl<'t> Rules<'t> {
             return false;
         }
         if named.owner == Owner::Doubtful {
-            return is_opaque(part);
+            // `S3_KEY=s3://bucket/a1b2c3`
+            return is_opaque(part) && !part.contains("://");
         }
         let map = line[named.separator.clone()].ends_with("=>");
         let leads = named.name.start <= self.lead;
@@ -512,7 +530,7 @@ impl<'t> Rules<'t> {
         let name = self.line[named.name.clone()].to_ascii_lowercase();
         let holds_words = ["password", "passphrase", "passwd"].iter().any(|kind| name.ends_with(kind));
         let rest = &self.line[start..];
-        if !holds_words || named.name.start > self.lead || rest.len() > MAX_PHRASE {
+        if !holds_words || named.owner == Owner::Doubtful || named.name.start > self.lead || rest.len() > MAX_PHRASE {
             return None;
         }
         let rest = rest.find(" #").map_or(rest, |comment| &rest[..comment]).trim_end();
@@ -650,6 +668,9 @@ fn without_sentence(value: &str) -> usize {
 /// it is a name of source code.
 pub(crate) fn is_key_word(word: &str) -> bool {
     if word.len() < 4 || is_quantity(word) || !mixes_digits(word) || is_dotted_name(word) {
+        return false;
+    }
+    if is_identifier(word.trim_end_matches([',', ';', ')', ':'])) {
         return false;
     }
     let head = word.bytes().take_while(|byte| byte.is_ascii_alphanumeric() || b"_$!".contains(byte)).count();

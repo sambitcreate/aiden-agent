@@ -560,9 +560,28 @@ fn holds_open_password(host: &str) -> bool {
     })
 }
 
+/// Whether a host stands at `at`, behind the `@` of an address, and a path behind it. When the text in front of
+/// the `@` holds a password, that may go on (`ss/w0rd@`), so a host needs more than one label there.
+fn starts_host(text: &str, at: usize, password: bool) -> bool {
+    let rest = &text[at..text.floor_char_boundary(at + 256)];
+    let end = rest.find(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-'))).unwrap_or(rest.len());
+    let (host, behind) = rest.split_at(end);
+    let port = behind.strip_prefix(':').unwrap_or_default();
+    let digits = port.bytes().take_while(u8::is_ascii_digit).count();
+    let has_port = (2..=5).contains(&digits) && port[digits..].starts_with('/');
+    let labels = host.split('.').count();
+    let number = labels == 4 && host.split('.').all(|part| part.parse::<u8>().is_ok());
+    let last = host.rsplit('.').next().unwrap_or_default();
+    let name = labels > 1 && last.len() >= 2 && last.bytes().all(|byte| byte.is_ascii_alphabetic());
+    behind.starts_with(['/', ':'])
+        && !host.split('.').any(str::is_empty)
+        && (!password || number || name || host == "localhost" || has_port)
+}
+
 /// What stands before the host of an address and what signs it, where main shows it. The password may hold `@`
-/// and `/`, so it runs to the last `@` before white space, a quote, `<`, `>`, `?` or `#`. A `cut` text, or a
-/// line that is still arriving (`live`), may end in a password.
+/// and `/`, so it runs to the first `@` with a host and its path behind it (`git@github.com/a/b.git@v1`), or
+/// else to the last one before white space, a quote, `<`, `>`, `?` or `#`. A `cut` text, or a line that is
+/// still arriving (`live`), may end in a password.
 pub(crate) fn extra_addresses(text: &str, cut: bool, live: bool, extra: &mut Vec<Extra>) {
     static SIGNED: LazyLock<Regex> = LazyLock::new(|| {
         js_regex(concat!(
@@ -574,10 +593,12 @@ pub(crate) fn extra_addresses(text: &str, cut: bool, live: bool, extra: &mut Vec
         let values = SIGNED.captures_iter(text).filter_map(|found| found.get(1));
         extra.extend(values.map(|value| (value.range(), Hidden::Address)));
     }
+    /// The most `@` of one address that are asked for a host. Hostile text has any number of them.
+    const MAX_HOSTS: usize = 8;
     let bytes = text.as_bytes();
     let mut search = 0usize;
-    // Where the current URL's text ends, and the last `@` in it.
-    let (mut span_end, mut last_at) = (0usize, None);
+    // Where the current URL's text ends, and every `@` in it.
+    let (mut span_end, mut ats) = (0usize, Vec::new());
     while let Some(found) = text[search..].find(':') {
         let colon = search + found;
         let from = search;
@@ -596,7 +617,7 @@ pub(crate) fn extra_addresses(text: &str, cut: bool, live: bool, extra: &mut Vec
         let web = ["http", "https", "ws", "wss"].iter().any(|name| scheme.eq_ignore_ascii_case(name));
         if start > span_end {
             span_end = start;
-            last_at = None;
+            ats.clear();
             for (offset, ch) in text[start..].char_indices() {
                 if is_js_whitespace(ch) || matches!(ch, '"' | '\'' | '`' | '<' | '>' | '?' | '#') {
                     break;
@@ -607,7 +628,7 @@ pub(crate) fn extra_addresses(text: &str, cut: bool, live: bool, extra: &mut Vec
                 }
                 span_end = start + offset + ch.len_utf8();
                 if ch == '@' {
-                    last_at = Some(start + offset);
+                    ats.push(start + offset);
                 }
             }
         }
@@ -615,15 +636,21 @@ pub(crate) fn extra_addresses(text: &str, cut: bool, live: bool, extra: &mut Vec
             .char_indices()
             .find(|(_, ch)| matches!(ch, '/' | '@') || is_js_whitespace(*ch))
             .map(|(offset, ch)| (start + offset, ch));
-        let last = last_at.filter(|at| *at > start);
+        // The `@` in front of the host. `from` is the first one that may be it.
+        let host_at = |from: usize| {
+            let password = text[start..from].contains(':');
+            let first = ats.partition_point(|at| *at < from);
+            let hosts = ats[first..].iter().take(MAX_HOSTS).find(|at| starts_host(text, **at + 1, password));
+            hosts.or(ats.last()).copied().filter(|at| *at >= from)
+        };
         let end = match authority {
-            Some((at, '@')) if at > start => Some(last.unwrap_or(at).max(at)),
+            Some((at, '@')) if at > start => Some(host_at(at).unwrap_or(at)),
             // `user:pa/ss@host`: what follows the colon is not a port. Only a web address has a
             // path with an `@` in it, such as a package's.
             Some((at, '/')) if at > start => {
                 let port = text[start..at].trim_end_matches('\\').rsplit_once(':').map(|(_, port)| port);
                 let is_port = port.is_none_or(|port| web && port.bytes().all(|byte| byte.is_ascii_digit()));
-                last.filter(|_| !is_port && bytes[start] != b'[')
+                if is_port || bytes[start] == b'[' { None } else { host_at(at) }
             }
             _ => None,
         };

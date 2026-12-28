@@ -10,9 +10,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::credential::blocks::{CredentialBlocks, Indent, is_bare_key, without_comment};
+use crate::credential::blocks::{CredentialBlocks, Indent, is_bare_key, is_file_path, without_comment};
 use crate::credential::extra::{Place, is_key_word};
-use crate::credential::value::{Reader, is_already_masked, is_mixed, starts_setting};
+use crate::credential::value::{Reader, is_already_masked, is_mixed, is_opaque, starts_setting};
 use crate::credential_names::{
     is_constant, is_credential_flag, is_credential_name, is_listed_name, is_readable_argument,
 };
@@ -92,6 +92,8 @@ struct Named {
     indent: Indent,
     /// The line is a name and nothing more, not a line of source code.
     bare: bool,
+    /// There are other words in front of the name.
+    labelled: bool,
     /// The lines that were read since.
     lines: usize,
 }
@@ -149,8 +151,17 @@ impl Named {
     fn of(line: &str, open: Option<String>) -> Option<Self> {
         let awaited = awaits_value(line).or(open.map(Awaited::String))?;
         let header = line.trim_end();
-        let bare = is_bare_key(line) || header.to_ascii_lowercase().ends_with("bearer");
-        Some(Self { awaited, indent: Indent::of(line), bare, lines: 0 })
+        let mut bare = is_bare_key(line) || header.to_ascii_lowercase().ends_with("bearer");
+        if matches!(awaited, Awaited::Block(_)) {
+            // `To print the token: |` starts an example.
+            let name = without_comment(line).rfind([':', '=']).map_or(line, |at| &line[..=at]);
+            bare = is_bare_key(name);
+            if !bare {
+                return None;
+            }
+        }
+        let indent = Indent::of(line);
+        Some(Self { awaited, indent, bare, labelled: line[indent.text..].trim().contains(' '), lines: 0 })
     }
 
     /// Whether `value`, alone on its line, is the credential.
@@ -162,6 +173,15 @@ impl Named {
             return whole && is_mixed(word) && (self.bare || is_key_word(word.trim_matches(['"', '\''])));
         }
         let ends = word.len() == value.len() && self.bare;
+        // `Commits that touch the token:`, `Files with token:`: what follows may be a hash or a path.
+        let is_hash = word.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f' | b'-'));
+        if is_file_path(word) || (self.labelled && is_hash && (!self.bare || word.len() <= 12)) {
+            return false;
+        }
+        // `Enter your api key:` is a sentence, and so are the ones above.
+        if !self.bare && (word.len() < 12 || word.contains('/') || !is_opaque(word)) {
+            return false;
+        }
         !word.contains([' ', '(', '[', '{']) && is_key_word(word) && (ends || word.len() >= 8) && !is_listed_name(word)
     }
 
@@ -202,6 +222,8 @@ impl Named {
             Awaited::Value | Awaited::List if is_setting || below => None,
             // A dash whose item has not come yet.
             Awaited::Value | Awaited::List if indent.text >= end => Some(self),
+            // `Images that need a token:`
+            Awaited::Value | Awaited::List if is_item && !self.bare => None,
             Awaited::Value | Awaited::List => {
                 let value = without_comment(&line[indent.text..end]).trim_end();
                 if self.owns(value) {
@@ -228,7 +250,7 @@ impl Named {
                 }
                 if value.starts_with(['|', '>']) || from >= end {
                     let awaited = if from >= end { Awaited::Value } else { Awaited::Block(end - from) };
-                    return Some(Self { awaited, indent, bare: true, lines: 0 });
+                    return Some(Self { awaited, indent, bare: true, labelled: false, lines: 0 });
                 }
                 let string = reader.string_end(from);
                 let to = string.unwrap_or_else(|| line[..end].trim_end_matches([',', '}', ']', ' ']).len()).max(from);

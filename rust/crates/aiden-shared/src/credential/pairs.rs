@@ -7,10 +7,9 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
+use crate::credential::extra::is_key_word;
 use crate::credential::value::{Reader, head, is_already_masked, is_mixed, is_opaque};
-use crate::credential_names::{
-    holds_digit, is_credential_flag, is_credential_name, is_plain_word, is_readable_argument, owner,
-};
+use crate::credential_names::{is_credential_flag, is_credential_name, is_plain_word, is_readable_argument, owner};
 
 /// One form. Group 1 is the name, and group 2 the value, or nothing where a value of any kind starts.
 /// Where the value comes first, its group is called `value`.
@@ -41,17 +40,19 @@ fn is_argument(found: &Captures<'_>) -> bool {
     if name.len() < found[1].len() {
         return is_credential_flag(name) && !is_readable_argument(value);
     }
-    is_credential_name(name) && holds_digit(value) && value.len() >= 6
+    is_credential_name(name) && is_opaque(value) && value.len() >= 6
 }
 
+/// The value of a row `| password | q7Zp0xW3 |`. `varchar(64char)` is the type of a column.
 fn is_table_cell(found: &Captures<'_>) -> bool {
-    is_credential_name(&found[1]) && holds_digit(&found[2]) && found[2].bytes().any(|byte| byte.is_ascii_alphabetic())
+    let is_type = found[2].split_once('(').is_some_and(|(name, _)| !is_opaque(name));
+    is_credential_name(&found[1]) && is_key_word(&found[2]) && !is_type
 }
 
 /// A word that looks like a value, not like the next word of a sentence (`set password policy`).
 fn is_set_value(found: &Captures<'_>) -> bool {
     let value = &found[2];
-    is_credential_name(&found[1]) && value.len() >= 6 && is_mixed(value) && !is_readable_argument(value)
+    is_credential_name(&found[1]) && value.len() >= 6 && is_key_word(value) && !is_readable_argument(value)
 }
 
 /// `value: 12 name: token usage` counts tokens.
@@ -133,6 +134,27 @@ fn forms() -> &'static [Form] {
     &FORMS
 }
 
+/// Where the shell's command ends that starts at `start`: at a `|`, `;` or `&&` outside of quotes, or at the quote
+/// that closes a string around it (`"scripts": {"login": "docker login h", …`).
+fn command_end(line: &str, start: usize) -> usize {
+    let bytes = line.as_bytes();
+    let mut quote = None;
+    for (at, &byte) in bytes.iter().enumerate().skip(start) {
+        let next = bytes.get(at + 1);
+        match (quote, byte) {
+            (Some(open), _) if open == byte => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') if next.is_none_or(|next| b",}])".contains(next)) => return at,
+            (None, b'"' | b'\'') => quote = Some(byte),
+            (None, b'|' | b';') => return at,
+            // An `&` alone stands in the address of a request.
+            (None, b'&') if next == Some(&b'&') => return at,
+            _ => {}
+        }
+    }
+    line.len()
+}
+
 /// A command whose options hold a password. It may go on in the next line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Command {
@@ -141,21 +163,34 @@ pub(crate) enum Command {
 }
 
 impl Command {
-    /// The parts of the line that belong to such a command. `before` is one that goes on in this line.
-    fn parts(line: &str, before: Option<Self>) -> Vec<(Self, Range<usize>)> {
-        static COMMAND: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\b(?:(curl)|login)\b").ok());
-        let mut parts: Vec<(Self, Range<usize>)> = before.map(|command| (command, 0..line.len())).into_iter().collect();
-        if !line.contains("curl") && !line.contains("login") {
-            return parts;
+    /// The parts of the line that belong to such a command. `before` is one that goes on in this line, and the
+    /// one that this line does not end is returned.
+    fn parts(line: &str, before: Option<Self>) -> (Vec<(Self, Range<usize>)>, Option<Self>) {
+        // `login` alone is a word of a path or an argument: `cd apps/login`, `pytest login -p no:cacheprovider`.
+        static COMMAND: LazyLock<Option<Regex>> = LazyLock::new(|| {
+            Regex::new(concat!(
+                r"\b(?:(curl)|(?:docker|podman|nerdctl|buildah|skopeo|helm|oras|crane|regctl|az|oc|cf)",
+                r"(?:[ \t]+(?:registry|auth|acr))?[ \t]+login)\b",
+            ))
+            .ok()
+        });
+        let mut parts: Vec<(Self, Range<usize>)> = Vec::new();
+        if let Some(command) = before {
+            parts.push((command, 0..command_end(line, 0)));
         }
-        for found in COMMAND.as_ref().into_iter().flat_map(|command| command.captures_iter(line)) {
-            let command = if found.get(1).is_some() { Self::Curl } else { Self::Login };
-            // One word starts the command, however often it stands there.
-            if let Some(whole) = found.get(0).filter(|_| !parts.iter().any(|(known, _)| *known == command)) {
-                parts.push((command, whole.start()..line.len()));
+        if let Some(command) = COMMAND.as_ref().filter(|_| line.contains("curl") || line.contains("login")) {
+            let mut search = parts.last().map_or(0, |(_, part)| part.end);
+            while let Some(found) = command.captures_at(line, search)
+                && let Some(whole) = found.get(0)
+            {
+                search = command_end(line, whole.end());
+                let command = if found.get(1).is_some() { Self::Curl } else { Self::Login };
+                parts.push((command, whole.start()..search));
             }
         }
-        parts
+        let open = parts.last().filter(|(_, part)| part.end == line.len() && line.trim_end().ends_with('\\'));
+        let open = open.map(|(command, _)| *command);
+        (parts, open)
     }
 
     /// `curl -u user:password` and `curl -b 'sid=…'`; `docker login -u bob -p x`: the option of a login is a
@@ -177,8 +212,13 @@ impl Command {
             // `curl -u user:password`
             let named = owner(word).is_some();
             let number = word.bytes().all(|byte| byte.is_ascii_digit());
-            // `$PASSWORD` is a variable.
-            if !named && !number && !word.starts_with(['$', '<', '-']) && !is_already_masked(word) {
+            // `$PASSWORD` is a variable, and `-Lu https://h` has no password.
+            if !named
+                && !number
+                && !word.starts_with("//")
+                && !word.starts_with(['$', '<', '-'])
+                && !is_already_masked(word)
+            {
                 values.push(part.start + value.start()..part.start + value.end());
             }
         }
@@ -224,14 +264,14 @@ pub(crate) fn pairs(reader: &mut Reader<'_>, before: Option<Command>) -> (Vec<Ra
             form.values(reader, &mut values);
         }
     }
-    let parts = Command::parts(line, before);
-    for (command, part) in &parts {
-        command.values(line, part.clone(), &mut values);
+    let (parts, command) = Command::parts(line, before);
+    for (command, part) in parts {
+        command.values(line, part, &mut values);
     }
     if line.contains("%3") {
         encoded_queries(line, &mut values);
     }
-    (values, parts.last().map(|(command, _)| *command).filter(|_| line.trim_end().ends_with('\\')))
+    (values, command)
 }
 
 impl Form {

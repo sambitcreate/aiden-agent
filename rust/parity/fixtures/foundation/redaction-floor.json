@@ -2117,6 +2117,27 @@
       "text": "-u bob"
     },
     {
+      "text": "PuTTY-User-Key-File-3:Encryption: none\nPrivate-Lines: 1\nq7Zp0xW3\nPrivate-MAC: 1\nhost: a",
+      "helper": "[REDACTED PRIVATE KEY]",
+      "report": "[REDACTED PRIVATE KEY]",
+      "blocks": "[REDACTED PRIVATE KEY]"
+    },
+    {
+      "text": "\"in\": \"cd a && docker login -u bob -p 'q7Zp0;xW3 vN8' h\""
+    },
+    {
+      "text": "cd a"
+    },
+    {
+      "text": "docker login h; helm registry login h -u bob -p sommer"
+    },
+    {
+      "text": "curl https://h/a | jq . | curl -su bob:sommer https://h/b"
+    },
+    {
+      "text": "https://h/b"
+    },
+    {
       "text": "docker login -u bob -p sommer r.example"
     },
     {
@@ -4179,6 +4200,533 @@
     {
       "text": "tool --credentials ./keys/sa-9Ab.json --port 8080",
       "report": "tool --credentials .[REDACTED ABSOLUTE PATH]"
+    },
+    {
+      "text": "pip install git+ssh://git@github.com/acme/widgets.git@v1.2.3",
+      "diagnostic": "pip install git+ssh://[redacted]@github.com/acme/widgets.git@v1.2.3",
+      "command": "pip install git+ssh://***@github.com/acme/widgets.git@v1.2.3",
+      "stderr": "pip install git+ssh://[redacted]@github.com/acme/widgets.git@v1.2.3",
+      "helper": "pip install git+ssh://[REDACTED]@github.com/acme/widgets.git@v1.2.3",
+      "report": "pip install git+ssh://[REDACTED]@github.com/acme/widgets.git@v1.2.3"
+    },
+    {
+      "text": "pip install git+https://git@github.com/acme/widgets.git@main",
+      "diagnostic": "pip install git+https://[redacted]@github.com/acme/widgets.git@main",
+      "command": "pip install git+https://***@github.com/acme/widgets.git@main",
+      "stderr": "pip install git+https://[redacted]@github.com/acme/widgets.git@main",
+      "helper": "pip install git+https://[REDACTED]@github.com/acme/widgets.git@main",
+      "report": "pip install git+https://[REDACTED]@github.com/acme/widgets.git@main"
+    },
+    {
+      "text": "ssh://git@github.com:22/acme/w.git@v2",
+      "diagnostic": "ssh://[redacted]@github.com:22/acme/w.git@v2",
+      "command": "ssh://***@github.com:22/acme/w.git@v2",
+      "stderr": "ssh://[redacted]@github.com:22/acme/w.git@v2",
+      "helper": "ssh://[REDACTED]@github.com:22/acme/w.git@v2",
+      "report": "ssh://[REDACTED]@github.com:22/acme/w.git@v2"
+    },
+    {
+      "text": "git+ssh://git@github.com:acme/w.git@v2",
+      "diagnostic": "git+ssh://[redacted]@github.com:acme/w.git@v2",
+      "command": "git+ssh://***@github.com:acme/w.git@v2",
+      "stderr": "git+ssh://[redacted]@github.com:acme/w.git@v2",
+      "helper": "git+ssh://[REDACTED]@github.com:acme/w.git@v2",
+      "report": "git+ssh://[REDACTED]@github.com:acme/w.git@v2"
+    },
+    {
+      "text": "https://bob@npm.example/@acme/pkg/-/pkg-1.0.0.tgz",
+      "diagnostic": "https://[redacted]@npm.example/@acme/pkg/-/pkg-1.0.0.tgz",
+      "command": "https://***@npm.example/@acme/pkg/-/pkg-1.0.0.tgz",
+      "stderr": "https://[redacted]@npm.example/@acme/pkg/-/pkg-1.0.0.tgz",
+      "helper": "https://[REDACTED]@npm.example/@acme/pkg/-/pkg-1.0.0.tgz",
+      "report": "https://[REDACTED]@npm.example/@acme/pkg/-/pkg-1.0.0.tgz"
+    },
+    {
+      "text": "https://bob:pw@npm.example/@acme/pkg/-/pkg-1.0.0.tgz",
+      "diagnostic": "https://[redacted]@npm.example/@acme/pkg/-/pkg-1.0.0.tgz",
+      "command": "https://***@npm.example/@acme/pkg/-/pkg-1.0.0.tgz",
+      "stderr": "https://[redacted]@npm.example/@acme/pkg/-/pkg-1.0.0.tgz",
+      "helper": "https://[REDACTED]@npm.example/@acme/pkg/-/pkg-1.0.0.tgz",
+      "report": "https://[REDACTED]@npm.example/@acme/pkg/-/pkg-1.0.0.tgz"
+    },
+    {
+      "text": "https://bob:pw@localhost:4873/@acme/pkg",
+      "diagnostic": "https://[redacted]@localhost:4873/@acme/pkg",
+      "command": "https://***@localhost:4873/@acme/pkg",
+      "stderr": "https://[redacted]@localhost:4873/@acme/pkg",
+      "helper": "https://[REDACTED]@localhost:4873/@acme/pkg",
+      "report": "https://[REDACTED]@localhost:4873/@acme/pkg"
+    },
+    {
+      "text": "git+ssh://git@gitlab/acme/x.git@v1",
+      "diagnostic": "git+ssh://[redacted]@gitlab/acme/x.git@v1",
+      "command": "git+ssh://***@gitlab/acme/x.git@v1",
+      "stderr": "git+ssh://[redacted]@gitlab/acme/x.git@v1",
+      "helper": "git+ssh://[REDACTED]@gitlab/acme/x.git@v1",
+      "report": "git+ssh://[REDACTED]@gitlab/acme/x.git@v1"
+    },
+    {
+      "text": "| password | varchar(255) | NO |"
+    },
+    {
+      "text": "| password | varchar(80) | NO |"
+    },
+    {
+      "text": "| token | char(64) | YES | MUL | NULL |"
+    },
+    {
+      "text": "| secret | bigint(20) | YES |"
+    },
+    {
+      "text": "| password | string(64) |"
+    },
+    {
+      "text": "| api_token | varbinary(255) | YES |"
+    },
+    {
+      "text": "| password | nvarchar2(255) | YES |"
+    },
+    {
+      "text": "tests/test_auth.py::TestPassword::test_2fa_required PASSED"
+    },
+    {
+      "text": "tests/test_auth.py::TestToken::test_24h_expiry FAILED"
+    },
+    {
+      "text": "t.py::TestRefreshToken::test_v2beta_header PASSED"
+    },
+    {
+      "text": "t.py::TestCredentials::test_s3client_uses_env PASSED"
+    },
+    {
+      "text": "t.py::TestAWSCredentials::test_ec2metadata_fallback PASSED"
+    },
+    {
+      "text": "t.py::TestHashPassword::test_argon2id PASSED"
+    },
+    {
+      "text": "t.py::TestSecrets::test_k8s_mount PASSED"
+    },
+    {
+      "text": "        ConnectionTrafficSecrets::Aes256Gcm {"
+    },
+    {
+      "text": "ConnectionTrafficSecrets::Aes256Gcm { key, iv }"
+    },
+    {
+      "text": "TestPassword::test_2fa_required PASSED"
+    },
+    {
+      "text": "cd apps/login && mkdir -p src/components"
+    },
+    {
+      "text": "docker login ghcr.io && mkdir -p ~/.docker/cache",
+      "report": "docker login ghcr.io && mkdir -p ~[REDACTED ABSOLUTE PATH]"
+    },
+    {
+      "text": "cd packages/login && tsc -p tsconfig.build.json"
+    },
+    {
+      "text": "npx playwright test login -p chromium-mobile"
+    },
+    {
+      "text": "pytest tests/login -p no:cacheprovider"
+    },
+    {
+      "text": "cargo test login -p aiden-auth"
+    },
+    {
+      "text": "gh auth login -p https"
+    },
+    {
+      "text": "docker login ghcr.io; docker run -p 8080:80 nginx"
+    },
+    {
+      "text": "Could not load file or assembly 'X, Version=1.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e'"
+    },
+    {
+      "text": "<assemblyIdentity name=\"X\" publicKeyToken=\"cc7b13ffcd2ddd51\" culture=\"neutral\" />",
+      "report": "<assemblyIdentity name=\"X\" publicKeyToken=\"cc7b13ffcd2ddd51\" culture=\"neutral\" [REDACTED ABSOLUTE PATH]>"
+    },
+    {
+      "text": "<PublicKeyToken>cc7b13ffcd2ddd51</PublicKeyToken>"
+    },
+    {
+      "text": "[\"token\", \"oauth2client\", \"apiKey\"]"
+    },
+    {
+      "text": "[\"password\", \"min8chars\", \"max64chars\"]"
+    },
+    {
+      "text": "[\"access_token\",\"id_token\",\"oauth2state\"]"
+    },
+    {
+      "text": "t.Run(\"token\", \"v1beta1\")"
+    },
+    {
+      "text": "describe('token', 'v2beta1')"
+    },
+    {
+      "text": "[\"db-secret-1\", \"db-secret-2\"]"
+    },
+    {
+      "text": "argon2idAsync('password', 'salt1234', 16)"
+    },
+    {
+      "text": "Modules that import token:\n- src/oauth2client.ts\n- src/v1beta1/api.ts\n- src/s3client.ts",
+      "diagnostic": "Modules that import token:\n[redacted] src/oauth2client.ts\n- src/v1beta1/api.ts\n- src/s3client.ts",
+      "helper": "Modules that import token:\n[REDACTED]\n- src/v1beta1/api.ts\n- src/s3client.ts",
+      "report": "Modules that import token:\n[REDACTED]\n- src/v1beta1/api.ts\n- src/s3client.ts"
+    },
+    {
+      "text": "Files that use the api key:\n- src/oauth2client.ts\n- src/s3client.ts",
+      "diagnostic": "Files that use the api key:\n[redacted] src/oauth2client.ts\n- src/s3client.ts",
+      "helper": "Files that use the api key:\n[REDACTED]\n- src/s3client.ts",
+      "report": "Files that use the api key:\n[REDACTED]\n- src/s3client.ts"
+    },
+    {
+      "text": "Failing tests with a token:\n  tests/test_v1beta.py",
+      "diagnostic": "Failing tests with a token:\n  [redacted]",
+      "helper": "Failing tests with a token:\n  [REDACTED]",
+      "report": "Failing tests with a token:\n  [REDACTED]"
+    },
+    {
+      "text": "Commits that touch the token:\n3f2a1b9c0d\n9d8e7f6a5b",
+      "diagnostic": "Commits that touch the token:\n[redacted]\n9d8e7f6a5b",
+      "helper": "Commits that touch the token:\n[REDACTED]\n9d8e7f6a5b",
+      "report": "Commits that touch the token:\n[REDACTED]\n9d8e7f6a5b"
+    },
+    {
+      "text": "Commits touching token:\n3f2a1b9c0d",
+      "diagnostic": "Commits touching token:\n[redacted]",
+      "helper": "Commits touching token:\n[REDACTED]",
+      "report": "Commits touching token:\n[REDACTED]"
+    },
+    {
+      "text": "Files with token:\n- src/oauth2client.ts",
+      "diagnostic": "Files with token:\n[redacted] src/oauth2client.ts",
+      "helper": "Files with token:\n[REDACTED]",
+      "report": "Files with token:\n[REDACTED]"
+    },
+    {
+      "text": "secrets:\n  - db2creds4x",
+      "report": "secrets:\n  [REDACTED]"
+    },
+    {
+      "text": "secrets:\n  - db2creds4x\n  - s3creds2y",
+      "report": "secrets:\n  [REDACTED]"
+    },
+    {
+      "text": "const X509_TOKEN = parseX509Token;",
+      "command": "const X509_TOKEN = [REDACTED];",
+      "helper": "const X509_TOKEN = [REDACTED]",
+      "report": "const X509_TOKEN = [REDACTED]"
+    },
+    {
+      "text": "pub const XCN_CRYPT_KEY: X509HardwareKeyUsageFlags = 3i32;"
+    },
+    {
+      "text": "config token v1beta1"
+    },
+    {
+      "text": "git config core.token v2beta1"
+    },
+    {
+      "text": "kubectl config set-credentials oidc2user"
+    },
+    {
+      "text": "existingSecret: db2creds4x"
+    },
+    {
+      "text": "private_key: ~/.ssh/id_ed25519x",
+      "command": "private_key: [REDACTED]",
+      "report": "private_key: ~[REDACTED ABSOLUTE PATH]"
+    },
+    {
+      "text": "IMAGE_KEY=uploads/2026/12/a1b2c3d4.png"
+    },
+    {
+      "text": "KMS_KEY=arn:aws:kms:us-east-1:123456789012:key/1a2b3c4d-5e6f-7a8b"
+    },
+    {
+      "text": "KMS_KEY_ARN=arn:aws:kms:us-east-1:123456789012:key/1a2b3c4d-5e6f-7a8b"
+    },
+    {
+      "text": "hashPassword: pbkdf2sha256"
+    },
+    {
+      "text": "curl -fsSL https://x.example/a.sh | sudo -u postgres:postgres sh"
+    },
+    {
+      "text": "curl -Lu https://x.example/a"
+    },
+    {
+      "text": "token: TokenType2Schema,",
+      "diagnostic": "token: [redacted],",
+      "command": "token: [REDACTED],",
+      "stderr": "token: [redacted],",
+      "helper": "token: [REDACTED]",
+      "report": "token: [REDACTED]"
+    },
+    {
+      "text": "type: oauth2Token"
+    },
+    {
+      "text": "session: s3session,",
+      "helper": "session: [REDACTED]",
+      "report": "session: [REDACTED]"
+    },
+    {
+      "text": "secret = load_secret(v1beta1)",
+      "diagnostic": "secret = [redacted]",
+      "command": "secret = [REDACTED]",
+      "stderr": "secret = [redacted]",
+      "helper": "secret = [REDACTED]",
+      "report": "secret = [REDACTED]"
+    },
+    {
+      "text": "| token | Uint8Array | the token |"
+    },
+    {
+      "text": "| `apiKey` | `OpenAI2Key` | x |"
+    },
+    {
+      "text": "S3_KEY=s3://bucket/a1b2c3d4e5"
+    },
+    {
+      "text": "PUBLIC_SSH_KEY=\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIO9xW bob@h\""
+    },
+    {
+      "text": "docker login ghcr.io | tee -p log1x"
+    },
+    {
+      "text": "tests/test_cookies.py::TestSetCookie::test_rfc6265bis_dates PASSED"
+    },
+    {
+      "text": "AuthToken::V1beta1Controller#create",
+      "command": "AuthToken:[REDACTED]",
+      "helper": "AuthToken:[REDACTED]",
+      "report": "AuthToken:[REDACTED]"
+    },
+    {
+      "text": "| `password` | min8chars1digit | yes |"
+    },
+    {
+      "text": "PuTTY-User-Key-File-2: files are old\nPuTTY-User-Key-File-3: files are new\nexit 1",
+      "helper": "[REDACTED PRIVATE KEY]",
+      "report": "[REDACTED PRIVATE KEY]",
+      "blocks": "[REDACTED PRIVATE KEY]"
+    },
+    {
+      "text": "\"in\": \"docker login h.example && mkdir -p src/dist1\", \"dev\": \"mkdir -p src/dist1\""
+    },
+    {
+      "text": "\"in\": \"docker login h.example\", \"dev\": \"mkdir -p src/dist1\""
+    },
+    {
+      "text": "<assemblyIdentity name=\"App\" publickeytoken=\"b77a5c561934e089\" />",
+      "report": "<assemblyIdentity name=\"App\" publickeytoken=\"b77a5c561934e089\" [REDACTED ABSOLUTE PATH]>"
+    },
+    {
+      "text": "token:\n  uploads/2026/a1b2c3d4e5.png\nhost: a",
+      "diagnostic": "token:\n  [redacted]\nhost: a",
+      "helper": "token:\n  [REDACTED]\nhost: a",
+      "report": "token:\n  [REDACTED]\nhost: a"
+    },
+    {
+      "text": "The step that needs a token:\nstep1a2b\nhost: a",
+      "diagnostic": "The step that needs a token:\n[redacted]\nhost: a",
+      "helper": "The step that needs a token:\n[REDACTED]\nhost: a",
+      "report": "The step that needs a token:\n[REDACTED]\nhost: a"
+    },
+    {
+      "text": "Images that need a token:\n- web1a2b3c4d5e6f\n- api7a8b9c0d1e2f",
+      "diagnostic": "Images that need a token:\n[redacted] web1a2b3c4d5e6f\n- api7a8b9c0d1e2f",
+      "helper": "Images that need a token:\n[REDACTED]\n- api7a8b9c0d1e2f",
+      "report": "Images that need a token:\n[REDACTED]\n- api7a8b9c0d1e2f"
+    },
+    {
+      "text": "| api_key | varchar(64char) |"
+    },
+    {
+      "text": " rename src/{token => secret}/v1beta1.ts (100%)",
+      "command": " rename src/{token =[REDACTED] secret}/v1beta1.ts (100%)",
+      "helper": " rename src/{token =[REDACTED]",
+      "report": " rename src/{token =[REDACTED]"
+    },
+    {
+      "text": "How it ends for this token: |\n    cat a1b2.txt\n    echo done",
+      "diagnostic": "How it ends for this token: [redacted]\n    cat a1b2.txt\n    echo done",
+      "command": "How it ends for this token: [REDACTED]\n    cat a1b2.txt\n    echo done",
+      "stderr": "How it ends for this token: [redacted]\n    cat a1b2.txt\n    echo done",
+      "helper": "How it ends for this token: [REDACTED]",
+      "report": "How it ends for this token: [REDACTED]",
+      "blocks": "How it ends for this token: [REDACTED]"
+    },
+    {
+      "text": "| credential | OAuth2Bearer |"
+    },
+    {
+      "text": "Commits that use the token:\n9f86d081884c7d659a2feaa0c55ad015a3bf4f1b",
+      "diagnostic": "Commits that use the token:\n[redacted]",
+      "helper": "Commits that use the token:\n[REDACTED]",
+      "report": "Commits that use the token:\n[REDACTED]"
+    },
+    {
+      "text": "Which tests need a token:\n- tests/test_v1beta1x2.py\n- tests/a1b2c3d4e5f6g7.ts",
+      "diagnostic": "Which tests need a token:\n[redacted] tests/test_v1beta1x2.py\n- tests/a1b2c3d4e5f6g7.ts",
+      "helper": "Which tests need a token:\n[REDACTED]\n- tests/a1b2c3d4e5f6g7.ts",
+      "report": "Which tests need a token:\n[REDACTED]\n- tests/a1b2c3d4e5f6g7.ts"
+    },
+    {
+      "text": "The tool answered {\\\"POSTGRES_PASSWORD\\\": \\\"q7Zp0xW3vN8mT2",
+      "report": "The tool answered {\"POSTGRES_PASSWORD\": [REDACTED]"
+    },
+    {
+      "text": "escaped-cut-tight-POSTGRES_PASSWORD"
+    },
+    {
+      "text": "docker inspect gave \"Env\": \"{\\\"POSTGRES_PASSWORD\\\":\\\"q7Zp0xW3vN8mT2",
+      "report": "docker inspect gave \"Env\": \"{\"POSTGRES_PASSWORD\":[REDACTED]"
+    },
+    {
+      "text": "escaped-cut-more-POSTGRES_PASSWORD"
+    },
+    {
+      "text": "I ran `cat config`.\n\n{\\\"user\\\": \\\"app\\\", \\\"POSTGRES_PASSWORD\\\": \\\"q7Zp0xW3vN8mT2\n\nThe rest was cut.",
+      "stderr": "I ran `cat config`.\n{\\\"user\\\": \\\"app\\\", \\\"POSTGRES_PASSWORD\\\": \\\"q7Zp0xW3vN8mT2\n\nThe rest was cut.",
+      "report": "I ran `cat config`.\n\n{\"user\": \"app\", \"POSTGRES_PASSWORD\": [REDACTED]\n\nThe rest was cut."
+    },
+    {
+      "text": "escaped-truncated-POSTGRES_PASSWORD"
+    },
+    {
+      "text": "body: \"{\\\"POSTGRES_PASSWORD\\\":\\\"q7Zp0xW3vN8mT2 (truncated)",
+      "report": "body: \"{\"POSTGRES_PASSWORD\":[REDACTED]"
+    },
+    {
+      "text": "\\\"POSTGRES_PASSWORD\\\"=\\\"q7Zp0xW3vN8mT2",
+      "report": "\"POSTGRES_PASSWORD\"=[REDACTED]"
+    },
+    {
+      "text": "{\\\\\\\"POSTGRES_PASSWORD\\\\\\\":\\\\\\\"q7Zp0xW3vN8mT2",
+      "report": "{\\\\\"POSTGRES_PASSWORD\\\\\":\\\\\"q7Zp0xW3vN8mT2"
+    },
+    {
+      "text": "The tool answered {\\\"OPENAI_API_KEY\\\": \\\"q7Zp0xW3vN8mT2",
+      "report": "The tool answered {\"OPENAI_API_KEY\": [REDACTED]"
+    },
+    {
+      "text": "docker inspect gave \"Env\": \"{\\\"OPENAI_API_KEY\\\":\\\"q7Zp0xW3vN8mT2",
+      "report": "docker inspect gave \"Env\": \"{\"OPENAI_API_KEY\":[REDACTED]"
+    },
+    {
+      "text": "I ran `cat config`.\n\n{\\\"user\\\": \\\"app\\\", \\\"OPENAI_API_KEY\\\": \\\"q7Zp0xW3vN8mT2\n\nThe rest was cut.",
+      "stderr": "I ran `cat config`.\n{\\\"user\\\": \\\"app\\\", \\\"OPENAI_API_KEY\\\": \\\"q7Zp0xW3vN8mT2\n\nThe rest was cut.",
+      "report": "I ran `cat config`.\n\n{\"user\": \"app\", \"OPENAI_API_KEY\": [REDACTED]\n\nThe rest was cut."
+    },
+    {
+      "text": "body: \"{\\\"OPENAI_API_KEY\\\":\\\"q7Zp0xW3vN8mT2 (truncated)",
+      "report": "body: \"{\"OPENAI_API_KEY\":[REDACTED]"
+    },
+    {
+      "text": "\\\"OPENAI_API_KEY\\\"=\\\"q7Zp0xW3vN8mT2",
+      "report": "\"OPENAI_API_KEY\"=[REDACTED]"
+    },
+    {
+      "text": "{\\\\\\\"OPENAI_API_KEY\\\\\\\":\\\\\\\"q7Zp0xW3vN8mT2",
+      "report": "{\\\\\"OPENAI_API_KEY\\\\\":\\\\\"q7Zp0xW3vN8mT2"
+    },
+    {
+      "text": "The tool answered {\\\"x-api-key\\\": \\\"q7Zp0xW3vN8mT2",
+      "report": "The tool answered {\"x-api-key\": [REDACTED]"
+    },
+    {
+      "text": "docker inspect gave \"Env\": \"{\\\"x-api-key\\\":\\\"q7Zp0xW3vN8mT2",
+      "report": "docker inspect gave \"Env\": \"{\"x-api-key\":[REDACTED]"
+    },
+    {
+      "text": "I ran `cat config`.\n\n{\\\"user\\\": \\\"app\\\", \\\"x-api-key\\\": \\\"q7Zp0xW3vN8mT2\n\nThe rest was cut.",
+      "stderr": "I ran `cat config`.\n{\\\"user\\\": \\\"app\\\", \\\"x-api-key\\\": \\\"q7Zp0xW3vN8mT2\n\nThe rest was cut.",
+      "report": "I ran `cat config`.\n\n{\"user\": \"app\", \"x-api-key\": [REDACTED]\n\nThe rest was cut."
+    },
+    {
+      "text": "body: \"{\\\"x-api-key\\\":\\\"q7Zp0xW3vN8mT2 (truncated)",
+      "report": "body: \"{\"x-api-key\":[REDACTED]"
+    },
+    {
+      "text": "\\\"x-api-key\\\"=\\\"q7Zp0xW3vN8mT2",
+      "report": "\"x-api-key\"=[REDACTED]"
+    },
+    {
+      "text": "{\\\\\\\"x-api-key\\\\\\\":\\\\\\\"q7Zp0xW3vN8mT2",
+      "report": "{\\\\\"x-api-key\\\\\":\\\\\"q7Zp0xW3vN8mT2"
+    },
+    {
+      "text": "The tool answered {\\\"user_password\\\": \\\"q7Zp0xW3vN8mT2",
+      "report": "The tool answered {\"user_password\": [REDACTED]"
+    },
+    {
+      "text": "docker inspect gave \"Env\": \"{\\\"user_password\\\":\\\"q7Zp0xW3vN8mT2",
+      "report": "docker inspect gave \"Env\": \"{\"user_password\":[REDACTED]"
+    },
+    {
+      "text": "I ran `cat config`.\n\n{\\\"user\\\": \\\"app\\\", \\\"user_password\\\": \\\"q7Zp0xW3vN8mT2\n\nThe rest was cut.",
+      "stderr": "I ran `cat config`.\n{\\\"user\\\": \\\"app\\\", \\\"user_password\\\": \\\"q7Zp0xW3vN8mT2\n\nThe rest was cut.",
+      "report": "I ran `cat config`.\n\n{\"user\": \"app\", \"user_password\": [REDACTED]\n\nThe rest was cut."
+    },
+    {
+      "text": "body: \"{\\\"user_password\\\":\\\"q7Zp0xW3vN8mT2 (truncated)",
+      "report": "body: \"{\"user_password\":[REDACTED]"
+    },
+    {
+      "text": "\\\"user_password\\\"=\\\"q7Zp0xW3vN8mT2",
+      "report": "\"user_password\"=[REDACTED]"
+    },
+    {
+      "text": "{\\\\\\\"user_password\\\\\\\":\\\\\\\"q7Zp0xW3vN8mT2",
+      "report": "{\\\\\"user_password\\\\\":\\\\\"q7Zp0xW3vN8mT2"
+    },
+    {
+      "text": "The tool answered {\\\"GITHUB_TOKEN\\\": \\\"q7Zp0xW3vN8mT2",
+      "report": "The tool answered {\"GITHUB_TOKEN\": [REDACTED]"
+    },
+    {
+      "text": "docker inspect gave \"Env\": \"{\\\"GITHUB_TOKEN\\\":\\\"q7Zp0xW3vN8mT2",
+      "report": "docker inspect gave \"Env\": \"{\"GITHUB_TOKEN\":[REDACTED]"
+    },
+    {
+      "text": "I ran `cat config`.\n\n{\\\"user\\\": \\\"app\\\", \\\"GITHUB_TOKEN\\\": \\\"q7Zp0xW3vN8mT2\n\nThe rest was cut.",
+      "stderr": "I ran `cat config`.\n{\\\"user\\\": \\\"app\\\", \\\"GITHUB_TOKEN\\\": \\\"q7Zp0xW3vN8mT2\n\nThe rest was cut.",
+      "report": "I ran `cat config`.\n\n{\"user\": \"app\", \"GITHUB_TOKEN\": [REDACTED]\n\nThe rest was cut."
+    },
+    {
+      "text": "body: \"{\\\"GITHUB_TOKEN\\\":\\\"q7Zp0xW3vN8mT2 (truncated)",
+      "report": "body: \"{\"GITHUB_TOKEN\":[REDACTED]"
+    },
+    {
+      "text": "\\\"GITHUB_TOKEN\\\"=\\\"q7Zp0xW3vN8mT2",
+      "report": "\"GITHUB_TOKEN\"=[REDACTED]"
+    },
+    {
+      "text": "{\\\\\\\"GITHUB_TOKEN\\\\\\\":\\\\\\\"q7Zp0xW3vN8mT2",
+      "report": "[REDACTED ENCODED TEXT]"
+    },
+    {
+      "text": "page_token\\\": \\\"sommer\\\"",
+      "report": "page_token\": [REDACTED]"
+    },
+    {
+      "text": "{\\\"page_token\\\": \\\"C:\\\\sommer\\\"}",
+      "report": "{\"page_token\": [REDACTED]"
+    },
+    {
+      "text": "{\\\"user\\\": \\\"bob\\\", \\\"next_page_token\\\": \\\"sommer regen\\\", \\\"port\\\": 1}",
+      "report": "{\"user\": \"bob\", \"next_page_token\": [REDACTED]"
+    },
+    {
+      "text": "{\\\"password\\\": \\\"a\\\\\\\"sommer\\\", \\\"port\\\": 1}",
+      "report": "{\"password\": [REDACTED]"
     },
     {
       "text": "db:\n  password: |\n    q7Zp0xW3\n  host: db.example\n  port: 5432\nend: 1",
