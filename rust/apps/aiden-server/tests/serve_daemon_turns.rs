@@ -7,6 +7,7 @@
 mod serve_daemon_turns {
     pub mod advisor;
     pub mod bot_chat_hooks;
+    pub mod bot_fixtures;
     pub mod compaction;
     pub mod connector_changes;
     pub mod connector_sign_ins;
@@ -16,6 +17,7 @@ mod serve_daemon_turns {
     pub mod extensions;
     pub mod http_mcp;
     pub mod memory_approvals;
+    pub mod npm_chats;
     pub mod own_tools;
     pub mod provider_billing;
     pub mod recovery;

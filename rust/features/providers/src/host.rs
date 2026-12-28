@@ -155,8 +155,56 @@ pub struct FoundationModelsConnectionStatus {
 pub enum BuiltinAuthUiEvent {
     Progress { provider_id: String, message: String },
     AuthUrl { provider_id: String, url: String, instructions: String },
-    ManualCodePrompt { provider_id: String, message: String, placeholder: String },
+    Prompt { provider_id: String, prompt: BuiltinAuthPrompt },
     Info { provider_id: String, message: String },
+}
+
+impl BuiltinAuthUiEvent {
+    /// The provider being signed in to.
+    pub fn provider_id(&self) -> &str {
+        match self {
+            Self::Progress { provider_id, .. }
+            | Self::AuthUrl { provider_id, .. }
+            | Self::Prompt { provider_id, .. }
+            | Self::Info { provider_id, .. } => provider_id,
+        }
+    }
+}
+
+/// What a sign-in asks for (`ProviderAuthPrompt.type`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BuiltinAuthQuestion {
+    Text,
+    Secret,
+    /// The redirect address or code, when the browser cannot come back to Aiden by itself.
+    ManualCode,
+    Select(Vec<crate::codex::CodexChoice>),
+}
+
+/// `ProviderAuthPrompt`, as the setup asks it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinAuthPrompt {
+    pub question: BuiltinAuthQuestion,
+    pub message: String,
+    pub placeholder: Option<String>,
+}
+
+impl BuiltinAuthPrompt {
+    /// Whether `answer` can be sent. A plain question may have an empty answer: GitHub Copilot's
+    /// "blank for github.com".
+    pub fn accepts(&self, answer: &str) -> bool {
+        match self.question {
+            BuiltinAuthQuestion::Text => true,
+            BuiltinAuthQuestion::Secret | BuiltinAuthQuestion::ManualCode => !answer.is_empty(),
+            BuiltinAuthQuestion::Select(_) => false,
+        }
+    }
+
+    /// An empty field for the answer; only a secret is hidden while it is typed.
+    pub fn answer_edit(&self) -> TextEdit {
+        let edit = TextEdit::default();
+        if self.question == BuiltinAuthQuestion::Secret { edit.secure() } else { edit }
+    }
 }
 
 /// `useModelCatalogStatus`.
@@ -240,6 +288,8 @@ pub struct BuiltinSetupUi {
     pub provider: Provider,
     /// `"api_key"` or `"oauth"`.
     pub method: String,
+    /// `method` of the editor: the only way to set up offered here, else every one is.
+    pub chosen_method: Option<String>,
     pub started: bool,
     pub advanced_open: bool,
     pub key: TextEdit,
@@ -254,13 +304,13 @@ pub struct BuiltinSetupUi {
     pub harness: crate::harness_runtime::HarnessRuntimeUi,
     /// Live sign-in status message pushed during interactive OAuth (`message`).
     pub auth_status: Option<String>,
-    /// Validated authorization URL; opened only on explicit button press (`authLink`).
+    /// The checked sign-in or verification page (`authLink`).
     pub auth_url: Option<String>,
-    /// Optional manual callback fallback prompt `(message, placeholder)`.
-    pub manual_code_prompt: Option<(String, String)>,
-    /// Manual callback redirect URL input.
-    pub manual_code: TextEdit,
-    pub manual_code_focused: bool,
+    /// The question on screen (`prompt`).
+    pub auth_prompt: Option<BuiltinAuthPrompt>,
+    /// The answer being typed (`value`).
+    pub auth_answer: TextEdit,
+    pub auth_answer_focused: bool,
     pub dialog: DialogState,
 }
 

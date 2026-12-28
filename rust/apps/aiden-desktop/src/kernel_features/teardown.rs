@@ -145,8 +145,8 @@ fn steps() -> Vec<TeardownStep<App>> {
         })
         .in_group(SUBSYSTEMS),
         Step::on_worker("provider sign-in", order::SUBSYSTEMS, ms(2_000), |s| {
-            let codex = s.services.background.as_ref()?.codex.clone()?;
-            work(move || codex.shutdown())
+            let sign_in = Arc::clone(&s.services.background.as_ref()?.sign_in);
+            work(move || sign_in.shutdown())
         })
         .in_group(SUBSYSTEMS),
         Step::on_worker("Computer Use", order::SUBSYSTEMS, ms(5_500), |s| {

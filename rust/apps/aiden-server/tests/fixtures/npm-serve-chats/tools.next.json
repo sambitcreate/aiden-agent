@@ -1,0 +1,99 @@
+{
+ "text": "What did we decide?",
+ "model": "test",
+ "reasoningEffort": "high",
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "When do we water?"
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": null,
+   "tool_calls": [
+    {
+     "id": "call_1",
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "arguments": "{\"path\":\"notes.txt\"}"
+     }
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "content": "Water the beds on Mondays.\n",
+   "tool_call_id": "call_1"
+  },
+  {
+   "role": "assistant",
+   "content": "On Mondays."
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "Compare this with dot.png"
+    },
+    {
+     "type": "image_url",
+     "image_url": {
+      "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+     }
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": null,
+   "tool_calls": [
+    {
+     "id": "call_1",
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "arguments": "{\"path\":\"dot.png\"}"
+     }
+    },
+    {
+     "id": "call_2",
+     "type": "function",
+     "function": {
+      "name": "list_files",
+      "arguments": "{\"path\":\".\"}"
+     }
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "content": "�PNG\r\n\u001a\n\u0000\u0000\u0000\rIHDR\u0000\u0000\u0000\u0001\u0000\u0000\u0000\u0001\b\u0006\u0000\u0000\u0000\u001f\u0015ĉ\u0000\u0000\u0000\rIDATx�cd��P\u000f\u0000\u0003�\u0001�Z4}k\u0000\u0000\u0000\u0000IEND�B`�",
+   "tool_call_id": "call_1"
+  },
+  {
+   "role": "tool",
+   "content": "Tool list_files not found",
+   "tool_call_id": "call_2"
+  },
+  {
+   "role": "assistant",
+   "content": "Two dots."
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "What did we decide?"
+    }
+   ]
+  }
+ ]
+}

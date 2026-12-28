@@ -168,6 +168,7 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 
 type Login = dyn Fn(&AuthInteraction) -> Result<Value, AuthFailure> + Send + Sync;
 type Commit = dyn Fn() -> Result<Option<String>, AuthFailure> + Send + Sync;
+type AfterCommit = dyn Fn(&CancelToken) -> Option<String> + Send + Sync;
 type Logout = dyn Fn() -> Result<(), AuthFailure> + Send + Sync;
 type Snapshot = dyn Fn(bool) -> Result<Value, AuthFailure> + Send + Sync;
 
@@ -177,6 +178,7 @@ struct FakeBackend {
     commits: AtomicUsize,
     login: Box<Login>,
     commit: Box<Commit>,
+    after_commit: Box<AfterCommit>,
     logout: Box<Logout>,
     snapshot: Box<Snapshot>,
     fallback: Option<Value>,
@@ -188,6 +190,7 @@ fn fake(login: impl Fn(&AuthInteraction) -> Result<Value, AuthFailure> + Send + 
         commits: AtomicUsize::new(0),
         login: Box::new(login),
         commit: Box::new(|| Ok(None)),
+        after_commit: Box::new(|_| None),
         logout: Box::new(|| Ok(())),
         snapshot: Box::new(|configured| {
             Ok(json!({
@@ -228,6 +231,9 @@ impl AuthBackend for FakeBackend {
         let warning = (self.commit)()?;
         self.configured.store(true, SeqCst);
         Ok(warning)
+    }
+    fn after_commit(&self, signal: &CancelToken) -> Option<String> {
+        (self.after_commit)(signal)
     }
 }
 
@@ -996,6 +1002,47 @@ fn shutdown_waits_for_an_in_flight_credential_commit_before_resolving() {
     shutdown.join().unwrap();
     assert!(made.backend.configured.load(SeqCst));
     assert!(owner.messages(AUTH_DONE_CHANNEL).is_empty());
+}
+
+/// Main's quit waits for the provider's model list here, up to its own limit; the credential is
+/// stored already, so nothing is lost by leaving at once.
+#[test]
+fn shutdown_ends_what_follows_a_stored_credential_without_waiting_for_it() {
+    let (started, list_asked) = gate();
+    let (finish, finished) = gate();
+    let started = Mutex::new(started);
+    let signal = Arc::new(Mutex::new(None::<CancelToken>));
+    let given = Arc::clone(&signal);
+    let mut backend = fake(|_| Ok(json!({ "token": "main-process-only" })));
+    backend.after_commit = Box::new(move |signal| {
+        *given.lock().unwrap() = Some(signal.clone());
+        started.lock().unwrap().send(()).unwrap();
+        pass(&finished);
+        None
+    });
+    let made = make(backend, |_| {});
+    let owner = FakeOwner::new(1);
+    made.coordinator.start(owner.clone(), &request()).unwrap();
+    pass(&list_asked);
+    let ended = || signal.lock().unwrap().as_ref().unwrap().is_aborted();
+    assert!(made.backend.configured.load(SeqCst) && !ended());
+    // Returns although the list is still held.
+    made.coordinator.shutdown();
+    assert!(ended());
+    drop(finish);
+    assert!(owner.messages(AUTH_DONE_CHANNEL).is_empty());
+}
+
+/// The provider's model list may fail after the sign-in: that is its warning, not its failure.
+#[test]
+fn what_follows_a_stored_credential_can_only_warn() {
+    let mut backend = fake(|_| Ok(json!({ "token": "main-process-only" })));
+    backend.after_commit = Box::new(|_| Some("The models could not be read.".to_owned()));
+    let made = make(backend, |_| {});
+    let owner = FakeOwner::new(1);
+    made.coordinator.start(owner.clone(), &request()).unwrap();
+    let done = owner.wait(AUTH_DONE_CHANNEL, 1);
+    assert_eq!(text(&done[0], "warning"), "The models could not be read.");
 }
 
 /// ts: shutdown waits for an aborted authentication backend to finish cleanup

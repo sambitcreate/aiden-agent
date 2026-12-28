@@ -176,7 +176,7 @@ pub fn builtin_provider_record(provider: &aiden_pi_ai::catalog_generated::Builti
     if provider.oauth_login {
         auth_methods.push(aiden_json::json!({
             "type": "oauth",
-            "label": provider.oauth_name.unwrap_or("Sign in"),
+            "label": crate::oauth::login_label(id).or(provider.oauth_name).unwrap_or("Sign in"),
             "canLogin": true,
         }));
     }

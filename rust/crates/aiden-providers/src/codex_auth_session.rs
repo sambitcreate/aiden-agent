@@ -1,4 +1,5 @@
-//! `codex-auth-session.ts`: one ChatGPT sign-in as its settings surface sees it.
+//! `codex-auth-session.ts` and `provider-auth-session.ts`: one sign-in as its settings surface sees
+//! it. The two sessions follow the same rules; only the provider differs.
 //!
 //! The session subscribes to every notification before it can start, keeps only its own flow's, and
 //! lets go of its listeners on either terminal notification, a failed start or disposal. Once
@@ -15,8 +16,6 @@ use crate::auth_flow::{AuthOption, AuthPromptKind, AuthResponseRequest, CancelOu
 use crate::codex_auth_view_state::{CodexAuthEvent, CodexAuthNotice, CodexAuthPrompt};
 
 const PROVIDER_ID: &str = "openai-codex";
-const SESSION_UNAVAILABLE: &str = "ChatGPT sign-in session is unavailable.";
-const PROMPT_UNAVAILABLE: &str = "ChatGPT sign-in prompt is unavailable.";
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -98,6 +97,7 @@ struct State {
 
 struct Inner {
     flow_id: String,
+    provider_id: String,
     api: Arc<dyn CodexAuthSessionApi>,
     handlers: Arc<dyn CodexAuthSessionHandlers>,
     state: Mutex<State>,
@@ -123,7 +123,21 @@ impl CodexAuthSession {
         handlers: Arc<dyn CodexAuthSessionHandlers>,
         flow_id: String,
     ) -> Result<Self, String> {
-        let session = Self(Arc::new(Inner { flow_id, api, handlers, state: Mutex::default() }));
+        Self::for_provider(api, handlers, flow_id, PROVIDER_ID)
+    }
+
+    /// `createProviderAuthSession`: the same session for `provider_id`.
+    ///
+    /// # Errors
+    /// When a notification cannot be listened to; nothing stays subscribed then.
+    pub fn for_provider(
+        api: Arc<dyn CodexAuthSessionApi>,
+        handlers: Arc<dyn CodexAuthSessionHandlers>,
+        flow_id: String,
+        provider_id: &str,
+    ) -> Result<Self, String> {
+        let provider_id = provider_id.to_owned();
+        let session = Self(Arc::new(Inner { flow_id, provider_id, api, handlers, state: Mutex::default() }));
         for (channel, deliver) in [
             (AUTH_PROMPT_CHANNEL, Inner::prompt as fn(&Inner, &Object)),
             (AUTH_EVENT_CHANNEL, Inner::event),
@@ -174,7 +188,7 @@ impl CodexAuthSession {
             state.disposed || std::mem::replace(&mut state.started, true)
         };
         if refused {
-            return answer(Err(SESSION_UNAVAILABLE.to_owned()));
+            return answer(Err(self.0.unavailable("session")));
         }
         let session = self.clone();
         self.0.api.start(
@@ -193,24 +207,24 @@ impl CodexAuthSession {
         let refusal = {
             let mut state = lock(&self.0.state);
             if state.disposed {
-                Some(SESSION_UNAVAILABLE)
+                Some("session")
             } else if state.cancel_requested
                 || state.current_prompt.as_deref() != Some(prompt_id)
                 || !state.pending_responses.insert(prompt_id.to_owned())
             {
-                Some(PROMPT_UNAVAILABLE)
+                Some("prompt")
             } else {
                 None
             }
         };
         if let Some(refusal) = refusal {
-            return answer(Err(refusal.to_owned()));
+            return answer(Err(self.0.unavailable(refusal)));
         }
         let (inner, prompt) = (self.0.clone(), prompt_id.to_owned());
         self.0.api.respond(
             AuthResponseRequest {
                 flow_id: self.0.flow_id.clone(),
-                provider_id: PROVIDER_ID.to_owned(),
+                provider_id: self.0.provider_id.clone(),
                 prompt_id: prompt_id.to_owned(),
                 value: value.to_owned(),
             },
@@ -228,7 +242,7 @@ impl CodexAuthSession {
             let mut state = lock(&self.0.state);
             if state.disposed {
                 drop(state);
-                return answer(Err(SESSION_UNAVAILABLE.to_owned()));
+                return answer(Err(self.0.unavailable("session")));
             }
             state.cancel_requested = true;
             state.current_prompt = None;
@@ -265,7 +279,7 @@ impl CodexAuthSession {
     }
 
     fn request(&self) -> CodexAuthRequest {
-        CodexAuthRequest { flow_id: self.0.flow_id.clone(), provider_id: PROVIDER_ID.to_owned() }
+        CodexAuthRequest { flow_id: self.0.flow_id.clone(), provider_id: self.0.provider_id.clone() }
     }
 }
 
@@ -290,10 +304,16 @@ fn select_options(payload: &Object) -> Vec<AuthOption> {
 }
 
 impl Inner {
+    /// What a request gets once `what` (the session or its prompt) is gone.
+    fn unavailable(&self, what: &str) -> String {
+        let setup = if self.provider_id == PROVIDER_ID { "ChatGPT sign-in" } else { "Provider setup" };
+        format!("{setup} {what} is unavailable.")
+    }
+
     fn matches(&self, payload: &Object) -> bool {
         !lock(&self.state).disposed
             && payload.get("flowId").and_then(Value::as_str) == Some(self.flow_id.as_str())
-            && payload.get("providerId").and_then(Value::as_str) == Some(PROVIDER_ID)
+            && payload.get("providerId").and_then(Value::as_str) == Some(self.provider_id.as_str())
     }
 
     fn dispose(&self) {
@@ -329,7 +349,7 @@ impl Inner {
         }
         self.handlers.on_prompt(CodexAuthPrompt {
             flow_id: self.flow_id.clone(),
-            provider_id: PROVIDER_ID.to_owned(),
+            provider_id: self.provider_id.clone(),
             prompt_id,
             kind,
             message: text(payload, "message").unwrap_or_default(),
@@ -359,7 +379,7 @@ impl Inner {
         };
         self.handlers.on_event(CodexAuthEvent {
             flow_id: self.flow_id.clone(),
-            provider_id: PROVIDER_ID.to_owned(),
+            provider_id: self.provider_id.clone(),
             notice,
         });
     }

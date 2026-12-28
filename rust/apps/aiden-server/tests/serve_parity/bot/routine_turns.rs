@@ -12,7 +12,7 @@ use aiden_schedule::types::{
     BotRoutineSchedule, ScheduledRunResult, ScheduledTask, ScheduledTaskInput, ScheduledTaskMode,
 };
 use aiden_server::daemon_turns::DaemonChats;
-use aiden_server::serve_parity::state::atomic_json;
+use aiden_server::serve_parity::state::{atomic_json, read_json_value};
 use aiden_server::serve_startup::{CliBots, CliScheduler, LegacyBotChatFence, enable_cli_durable_bots};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -73,6 +73,15 @@ pub struct Host {
 
 impl Host {
     pub async fn open(dir: &Path) -> Self {
+        Self::open_with(dir, true).await
+    }
+
+    /// A server whose Bots still answer in chats, before `aiden bots enable-durable`.
+    pub async fn open_with_chats(dir: &Path) -> Self {
+        Self::open_with(dir, false).await
+    }
+
+    async fn open_with(dir: &Path, durable: bool) -> Self {
         let replies: Arc<Mutex<VecDeque<Reply>>> = Arc::default();
         let asked: Arc<Mutex<Vec<String>>> = Arc::default();
         let (script, seen) = (Arc::clone(&replies), Arc::clone(&asked));
@@ -99,8 +108,11 @@ impl Host {
         .await;
         write_models_json_for(dir, "cli-test", "openai-completions", &model.base_url(), "test");
         let daemon = DaemonChats::new(dir);
-        let _ = enable_cli_durable_bots(dir, &daemon, &LegacyBotChatFence::new(), 500).await.unwrap();
+        if durable {
+            let _ = enable_cli_durable_bots(dir, &daemon, &LegacyBotChatFence::new(), 500).await.unwrap();
+        }
         let bots = open_live_bots(dir, Arc::clone(&daemon)).await;
+        daemon.set_bots(bots.old_chat_admission());
         accept_notice(&bots);
         let mut host = Self { dir: dir.to_owned(), bots, daemon, bot_id: String::new(), replies, asked, model };
         host.bot_id = host.add_bot("Ada").await;
@@ -142,6 +154,19 @@ impl Host {
             approved_read_actions: Some(vec!["srv-cal:list_events".to_owned()]),
             ..ScheduledTask::default()
         }
+    }
+
+    /// Leaves its model without eyes, and adds "Eyes" for pictures.
+    pub fn add_picture_model(&self) {
+        let models = self.dir.join("models.json");
+        let mut saved = read_json_value(&models, json!(null)).unwrap();
+        let offered = saved["providers"]["cli-test"]["models"].as_array_mut().unwrap();
+        let mut eyes = offered[0].clone();
+        offered[0]["input"] = json!(["text"]);
+        eyes["id"] = json!("eyes");
+        eyes["name"] = json!("Eyes");
+        offered.push(eyes);
+        atomic_json(&models, &saved).unwrap();
     }
 
     /// The daemon's scheduler over this Bot's one routine.

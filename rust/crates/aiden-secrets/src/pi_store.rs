@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use aiden_core::{IdSource, RandomIds};
@@ -46,6 +46,12 @@ pub const PI_CREDENTIAL_INTERNAL_PREFIX: &str = "aiden-internal:";
 
 const AIDEN_GRANT_ID_FIELD: &str = "aidenGrantId";
 const VOLATILE_OAUTH_FIELDS: [&str; 4] = ["access", "refresh", "expires", "availableModelIds"];
+
+/// Copilot's second list of the account's models. Main leaves it out of the volatile fields, so a
+/// refresh that changes it looks like another account there (`pi-credential-store-core.ts:70`).
+/// Here it never makes a grant; only [`pi_credential_grant_identity`] still has it, because that is
+/// also what Electron signs for a Bot.
+pub const CLASSIFIER_MODELS_FIELD: &str = "availableClassifierModelIds";
 
 /// `PiCredentialWriteChange`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,11 +110,15 @@ fn carry_pi_credential_grant(current: Option<&Credential>, next: Credential) -> 
 }
 
 fn same_pi_credential_grant(left: Option<&Credential>, right: Option<&Credential>) -> bool {
-    match (left, right) {
-        (Some(l), Some(r)) => {
-            aiden_json::to_string(&pi_credential_grant_identity(l))
-                == aiden_json::to_string(&pi_credential_grant_identity(r))
+    let grant = |credential: &Credential| {
+        let mut credential = credential.clone();
+        if credential_type(&credential) == Some("oauth") {
+            credential.remove(CLASSIFIER_MODELS_FIELD);
         }
+        aiden_json::to_string(&pi_credential_grant_identity(&credential))
+    };
+    match (left, right) {
+        (Some(l), Some(r)) => grant(l) == grant(r),
         (None, None) => true,
         _ => false,
     }
@@ -341,6 +351,31 @@ pub type Modifier = Box<dyn FnOnce(Option<Credential>) -> Result<Option<Credenti
 #[derive(Clone)]
 pub struct EncryptedPiCredentialStore {
     options: Arc<PiStoreOptions>,
+    writes: Arc<Writes>,
+}
+
+/// The changed credentials that are on their way to the file.
+#[derive(Default)]
+struct Writes {
+    count: Mutex<usize>,
+    settled: Condvar,
+}
+
+impl Writes {
+    fn begin(self: &Arc<Self>) -> Write {
+        *self.count.lock().unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+        Write(Arc::clone(self))
+    }
+}
+
+/// One of them, until it is written or failed.
+struct Write(Arc<Writes>);
+
+impl Drop for Write {
+    fn drop(&mut self) {
+        *self.0.count.lock().unwrap_or_else(std::sync::PoisonError::into_inner) -= 1;
+        self.0.settled.notify_all();
+    }
 }
 
 /// Run `op` under `signal` (`credentialOperation`): an abort rejects the caller at once while
@@ -389,7 +424,15 @@ fn credential_operation<T: Send + 'static>(
 impl EncryptedPiCredentialStore {
     /// A store with `options`.
     pub fn new(options: PiStoreOptions) -> Self {
-        Self { options: Arc::new(options) }
+        Self { options: Arc::new(options), writes: Arc::default() }
+    }
+
+    /// Waits until every credential that was changed is written, for at most `limit`: a rotated
+    /// refresh token that never reached the file is lost. False when one still is not.
+    pub fn finish_writes(&self, limit: Duration) -> bool {
+        let writes = self.writes.count.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let waited = self.writes.settled.wait_timeout_while(writes, limit, |count| *count > 0);
+        *waited.unwrap_or_else(std::sync::PoisonError::into_inner).0 == 0
     }
 
     fn resolved_file_path(&self) -> Result<PathBuf, SecretsError> {
@@ -599,6 +642,7 @@ impl EncryptedPiCredentialStore {
             let modified = modifier(current.clone())?;
             check()?;
             let Some(modified) = modified else { return Ok(current) };
+            let _write = this.writes.begin();
             let next = carry_pi_credential_grant(current.as_ref(), modified);
             let encrypted = this.encrypt(&next)?;
             check()?;

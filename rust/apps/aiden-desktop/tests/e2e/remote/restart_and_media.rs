@@ -23,7 +23,7 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 }
 
 /// A paired phone: its port on this computer and its credential.
-struct Phone {
+pub(crate) struct Phone {
     port: u32,
     credential: String,
     device_id: String,
@@ -56,7 +56,7 @@ impl Phone {
         (status, aiden_json::parse_bytes(&body).unwrap_or(Value::Null))
     }
 
-    fn post(&self, path: &str, key: &str, body: &Value) -> (u16, Value) {
+    pub(crate) fn post(&self, path: &str, key: &str, body: &Value) -> (u16, Value) {
         let (status, body) = self.send("POST", path, &[("idempotency-key", key)], Some(body));
         (status, aiden_json::parse_bytes(&body).unwrap_or(Value::Null))
     }
@@ -86,6 +86,12 @@ fn launch_and_pair() -> (AppHarness, Phone) {
             .with_env("AIDEN_REMOTE_LOOPBACK_ONLY", "1"),
     );
     app.finish_lm_studio_onboarding();
+    let phone = pair(&mut app);
+    (app, phone)
+}
+
+/// Turns Remote Access on for a loopback-only app and pairs a phone that can answer Bots.
+pub(crate) fn pair(app: &mut AppHarness) -> Phone {
     let mut phone = Phone { port: 0, credential: String::new(), device_id: String::new() };
     let mut secret = String::new();
     app.h.update(|state, _| {
@@ -108,7 +114,7 @@ fn launch_and_pair() -> (AppHarness, Phone) {
     assert_eq!(status, 200, "pairing exchange: {paired:?}");
     phone.credential = text(&paired, "credential").to_owned();
     phone.device_id = text(&paired, "deviceId").to_owned();
-    (app, phone)
+    phone
 }
 
 /// The desktop serving again after a relaunch; the phone reaches it on its saved port.

@@ -22,9 +22,10 @@ pub mod view;
 mod view_provider;
 
 pub use host::{
-    BotAccessDisclosure, ChooserView, Connected, InlineAuthEvent, InlineBuiltinAuth, LocalServerModels,
-    OnboardingEndpointDiscovery, OnboardingHost, OnboardingUi, OnboardingWorkspaceSummary, PendingOnboardingRequest,
-    ProvidersState, StarterWorkspaceApprovalPatch, StarterWorkspaceSafetyChoice, UsageDataView, ValidatedHostedKey,
+    BotAccessDisclosure, ChooserView, Connected, InlineAuthEvent, InlineAuthOption, InlineAuthQuestion,
+    InlineBuiltinAuth, LocalServerModels, OnboardingEndpointDiscovery, OnboardingHost, OnboardingUi,
+    OnboardingWorkspaceSummary, PendingOnboardingRequest, ProvidersState, StarterWorkspaceApprovalPatch,
+    StarterWorkspaceSafetyChoice, UsageDataView, ValidatedHostedKey,
 };
 pub use machine::Step;
 pub use provider::OnboardingProviderChoice;

@@ -289,6 +289,7 @@ struct State {
 #[derive(Clone)]
 pub struct BotAccessRequests {
     state: Arc<Mutex<State>>,
+    now: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
 impl Default for BotAccessRequests {
@@ -313,7 +314,15 @@ impl BotAccessRequests {
                 saved: HashMap::new(),
                 saved_order: VecDeque::new(),
             })),
+            now: Arc::new(now_ms),
         }
+    }
+
+    /// Reads the time a card has left from the clock its deadline was set with.
+    #[must_use]
+    pub fn with_now(mut self, now: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        self.now = now;
+        self
     }
 
     fn notify(&self, bot_id: &str) {
@@ -494,7 +503,7 @@ impl BotAccessRequests {
         self.notify(&prompt.bot_id);
         if let Some(owner) = &prompt.owner {
             // The card closes at its deadline even when nobody polls the caller.
-            let remaining = std::time::Duration::from_millis((owner.deadline - now_ms()).max(0).unsigned_abs());
+            let remaining = std::time::Duration::from_millis((owner.deadline - (self.now)()).max(0).unsigned_abs());
             let this = self.clone();
             let target = Arc::clone(&entry);
             let expiry = async move {

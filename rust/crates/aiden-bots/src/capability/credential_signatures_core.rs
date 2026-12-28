@@ -55,6 +55,26 @@ pub trait BotProviderCredentialSignatureDependencies: Send + Sync {
     fn read_custom_credential(&self, provider: &ProviderConfig) -> CapResult<Option<Value>>;
 }
 
+/// The same credentials as a Pi that did not yet list Copilot's decision models stored them. Main
+/// signs that list, so an approval from before it carries another signature for the same account.
+pub struct WithoutClassifierModels(pub Arc<dyn BotProviderCredentialSignatureDependencies>);
+
+impl BotProviderCredentialSignatureDependencies for WithoutClassifierModels {
+    fn read_builtin_credential(&self, provider_id: &str) -> CapResult<Option<Value>> {
+        let mut credential = self.0.read_builtin_credential(provider_id)?;
+        if let Some(fields) = credential.as_mut().and_then(Value::as_object_mut)
+            && fields.get("type").and_then(Value::as_str) == Some("oauth")
+        {
+            fields.remove(aiden_secrets::pi_store::CLASSIFIER_MODELS_FIELD);
+        }
+        Ok(credential)
+    }
+
+    fn read_custom_credential(&self, provider: &ProviderConfig) -> CapResult<Option<Value>> {
+        self.0.read_custom_credential(provider)
+    }
+}
+
 /// `createBotProviderCredentialSignatureCore`.
 pub fn create_bot_provider_credential_signature_core(
     dependencies: Arc<dyn BotProviderCredentialSignatureDependencies>,

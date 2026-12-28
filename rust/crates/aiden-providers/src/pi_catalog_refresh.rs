@@ -215,7 +215,8 @@ fn deep_equal(left: &Option<Credential>, right: &Option<Credential>) -> bool {
 
 /// Pi's `ModelsError("auth", "Credential store read failed for <id>", { cause })`.
 fn credential_read_error(provider_id: &str, cause: PiError) -> PiError {
-    PiError::with_cause(format!("Credential store read failed for {provider_id}"), cause)
+    let message = format!("Credential store read failed for {provider_id}");
+    PiError::with_cause(crate::pi_auth::with_cause_detail(message, &cause), cause)
 }
 
 /// One in-flight refresh per provider: beginning a new one aborts the previous one.

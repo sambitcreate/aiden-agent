@@ -288,7 +288,7 @@ async fn continued_queued_requests_still_pass_the_bot_spending_gate_before_any_p
         now: None,
     };
     let hooks = BotSessionServiceHooks {
-        spending_refusal: Some(Arc::new(move |_| {
+        spending_refusal: Some(Arc::new(move |_, _| {
             let refused = gate.load(Ordering::SeqCst).then(|| "Bot budget exhausted".to_owned());
             Box::pin(async move { Ok(refused) })
         })),

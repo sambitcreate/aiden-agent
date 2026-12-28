@@ -3,11 +3,13 @@
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use aiden_json::{Object, Value, json};
 use aiden_secrets::pi_store::{
-    Credential, CredentialInfo, EncryptedPiCredentialStore, Modifier, PiCredentialWriteChange, PiStoreOptions,
-    pi_credential_change_fences_bot_authority, pi_credential_grant_identity, pi_credential_with_fresh_grant,
+    CLASSIFIER_MODELS_FIELD, Credential, CredentialInfo, EncryptedPiCredentialStore, Modifier, PiCredentialWriteChange,
+    PiStoreOptions, pi_credential_change_fences_bot_authority, pi_credential_grant_identity,
+    pi_credential_with_fresh_grant,
 };
 use aiden_secrets::{AbortSignal, SecretsError};
 use aiden_testkit::{TempRoot, assert_json_eq};
@@ -539,6 +541,63 @@ fn an_explicit_sign_in_to_a_token_only_oauth_account_is_a_new_grant_and_refreshe
     f.store.modify("anthropic", returns(pi_credential_with_fresh_grant(&oauth("account-b"), &ids)), None).unwrap();
     assert_ne!(signature(), account_a);
     assert_eq!(*changes.lock().unwrap(), [true, false, true]);
+}
+
+/// A refresh by Electron replaces Copilot's list of decision models. Main takes that for another
+/// account (`pi-credential-store-core.ts:70`); the account is the same.
+#[test]
+fn a_new_list_of_copilots_decision_models_is_not_another_account() {
+    let changes = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let sink = changes.clone();
+    let f = fixture_with(
+        move |o| {
+            o.before_write_publish =
+                Some(Arc::new(move |c: &PiCredentialWriteChange| sink.lock().unwrap().push(c.grant_changed)))
+        },
+        PrefixCipher::new(),
+    );
+    let ids = aiden_testkit::ids(7);
+    let listing = |access: &str, models: &[&str]| {
+        let mut credential = oauth(access);
+        let models = models.iter().map(|id| Value::from(*id)).collect();
+        credential.insert(CLASSIFIER_MODELS_FIELD, Value::Array(models));
+        credential
+    };
+    f.store
+        .modify("github-copilot", returns(pi_credential_with_fresh_grant(&listing("a", &["one"]), &ids)), None)
+        .unwrap();
+    f.store.modify("github-copilot", returns(listing("b", &["two"])), None).unwrap();
+    f.store.modify("github-copilot", returns(oauth("c")), None).unwrap();
+    f.store
+        .modify("github-copilot", returns(pi_credential_with_fresh_grant(&listing("d", &["two"]), &ids)), None)
+        .unwrap();
+    assert_eq!(*changes.lock().unwrap(), [true, false, false, true]);
+}
+
+/// Quitting waits for a changed credential that is on its way to the file, and for nothing else.
+#[test]
+fn a_credential_on_its_way_to_the_file_is_waited_for() {
+    let (writing, write_began) = mpsc::channel();
+    let (go_on, may_go_on) = mpsc::channel::<()>();
+    let may_go_on = Mutex::new(may_go_on);
+    let f = fixture_with(
+        move |o| {
+            o.before_write_publish = Some(Arc::new(move |_| {
+                writing.send(()).unwrap();
+                may_go_on.lock().unwrap().recv().unwrap();
+            }))
+        },
+        PrefixCipher::new(),
+    );
+    assert!(f.store.finish_writes(Duration::ZERO), "nothing is being written");
+    let store = f.store.clone();
+    let writer = std::thread::spawn(move || store.modify("anthropic", returns(oauth("rotated")), None).unwrap());
+    write_began.recv().unwrap();
+    assert!(!f.store.finish_writes(Duration::from_millis(1)), "the write is held");
+    go_on.send(()).unwrap();
+    assert!(f.store.finish_writes(Duration::from_secs(30)));
+    assert_eq!(read(&f.make_store(), "anthropic"), Some(Value::Object(oauth("rotated"))));
+    writer.join().unwrap();
 }
 
 /// ts: writing an aiden-internal slot keeps running Bot turns, while a provider key change fences them

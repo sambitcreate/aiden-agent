@@ -41,6 +41,7 @@ struct ActiveLease {
 
 struct RegistryState {
     generation: u64,
+    configured: u64,
     next_id: u64,
     active: Vec<Arc<ActiveLease>>,
     fingerprints: HashMap<String, String>,
@@ -64,6 +65,7 @@ impl BotRuntimeInventoryLeaseRegistry {
         Self {
             state: Arc::new(Mutex::new(RegistryState {
                 generation: 1,
+                configured: 0,
                 next_id: 1,
                 active: Vec::new(),
                 fingerprints: HashMap::new(),
@@ -82,10 +84,13 @@ impl BotRuntimeInventoryLeaseRegistry {
     }
 
     /// Advance the generation, clear fingerprints, and abort all active leases.
-    pub fn invalidate(&self, _reason: BotRuntimeInventoryMutation) {
+    pub fn invalidate(&self, reason: BotRuntimeInventoryMutation) {
         let to_abort = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.generation = st.generation.saturating_add(1);
+            if reason != BotRuntimeInventoryMutation::InventoryChanged {
+                st.configured = st.configured.saturating_add(1);
+            }
             st.fingerprints.clear();
             std::mem::take(&mut st.active)
         };
@@ -109,6 +114,12 @@ impl BotRuntimeInventoryLeaseRegistry {
     /// Number of currently held leases.
     pub fn active_count(&self) -> usize {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).active.len()
+    }
+
+    /// How often a provider, key, connector, setting or skill changed. Drift that was only observed (more
+    /// folders, for one) doesn't count.
+    pub fn configuration_revision(&self) -> u64 {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).configured
     }
 
     /// Current monotonic revision number.
