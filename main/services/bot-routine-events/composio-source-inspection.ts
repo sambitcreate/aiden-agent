@@ -10,6 +10,7 @@ import type { BotConnectorMcpClientPort } from "../mcp.js";
 import type { McpServer } from "../types.js";
 import { COMPOSIO_WATCH_INVENTORY_LIMITS } from "../mcp-tool-inventory.js";
 import { withBotConnectorForegroundLifetime } from "../bot-connector-inventory-scope.js";
+import { raceWithAbort } from "./connector-host-lifecycle.js";
 import { BotConnectorWatchError } from "./connector-service.js";
 import {
   inspectComposioWatchSchemas,
@@ -159,17 +160,10 @@ export function createComposioSourceInspection(ports: ComposioSourceInspectionPo
         }
       },
     );
-    let onAbort!: () => void;
-    const cancelled = new Promise<never>((_resolve, reject) => {
-      onAbort = () => reject(operationSignal.reason);
-      operationSignal.addEventListener("abort", onAbort, { once: true });
-      if (operationSignal.aborted) onAbort();
-    });
     try {
-      return await Promise.race([work, cancelled]);
+      return await raceWithAbort(work, operationSignal);
     } finally {
       clearTimeout(timeout);
-      operationSignal.removeEventListener("abort", onAbort);
       deadline.abort();
       release();
     }

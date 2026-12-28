@@ -338,7 +338,7 @@ test("typed IPC sender policies across all groups and inline handlers match all 
     "Pill-reachable channels in typed IPC policies must match PILL_INVOKE_CHANNELS + Pill native preload channels exactly",
   );
 
-  assert.equal(botGroups.BOT_ROUTINE_IPC_GROUP.channels.length, 6);
+  assert.equal(botGroups.BOT_ROUTINE_IPC_GROUP.channels.length, 7);
   assert.equal(botGroups.BOT_READ_IPC_GROUP.channels.length, 1);
   assert.equal(botGroups.BOT_IPC_GROUP.channels.length, 87);
   assert.equal(botGroups.BOT_BUBBLE_IPC_GROUP.channels.length, 11);

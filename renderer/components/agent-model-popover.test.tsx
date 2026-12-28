@@ -349,6 +349,25 @@ test("Back from the list returns to the slider", async () => {
   assert.ok(await screen.findByRole("slider"));
 });
 
+test("reopening the popover resets to the slider and clears the list filter", async () => {
+  await openPopover({ agentSlider: slider });
+  fireEvent.click(await screen.findByRole("button", { name: /Other models/u }));
+  const filter = (await screen.findByLabelText("Filter chat models")) as HTMLInputElement;
+  fireEvent.change(filter, { target: { value: "other" } });
+  assert.equal(filter.value, "other");
+
+  // Close directly from the list view via the trigger, then reopen.
+  const trigger = screen.getByRole("button", { name: /Choose a model/u });
+  fireEvent.click(trigger);
+  await waitFor(() => assert.equal(screen.queryByLabelText("Filter chat models"), null));
+  fireEvent.click(trigger);
+
+  assert.ok(await screen.findByRole("slider"));
+  fireEvent.click(await screen.findByRole("button", { name: /Other models/u }));
+  const reopened = (await screen.findByLabelText("Filter chat models")) as HTMLInputElement;
+  assert.equal(reopened.value, "");
+});
+
 test("Customize slider… opens the slider's Settings section", async () => {
   const { sections } = await openPopover({ agentSlider: slider });
   fireEvent.click(await screen.findByRole("button", { name: /Customize slider/u }));
