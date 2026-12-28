@@ -1,5 +1,5 @@
 import type { IpcMainInvokeEvent } from "electron";
-import { assertTrustedIpcEvent, captureIpcHandlers, handleIpc } from "../platform.js";
+import { createLazyIpcPorts } from "../platform.js";
 import {
   closeLazyIpcGroups,
   createLazyIpcGroup,
@@ -25,10 +25,5 @@ export type LazyIpcGroup = CoreLazyIpcGroup<IpcMainInvokeEvent>;
  * first invoke of any channel in the group.
  */
 export function registerLazyIpcGroup(...args: LazyIpcGroupArgs): LazyIpcGroup {
-  const ports = {
-    handle: handleIpc,
-    capture: captureIpcHandlers,
-    beforeLoad: assertTrustedIpcEvent,
-  };
-  return createLazyIpcGroup<IpcMainInvokeEvent>(ports, ...args);
+  return createLazyIpcGroup<IpcMainInvokeEvent>(createLazyIpcPorts(), ...args);
 }

@@ -31,7 +31,7 @@ test("Web Search IPC has one fenced, registry-backed channel surface", async () 
     "webSearch:setCredential",
     "webSearch:removeCredential",
   ]) {
-    assert.match(webSearch, new RegExp(`ipcMain\\.handle\\(\\s*"${channel}"`, "u"));
+    assert.match(webSearch, new RegExp(`"${channel}":\\s*\\{`, "u"));
   }
   assert.match(phase2, /function webSearchMutationOwner\(/u);
   assert.match(webSearch, /webSearchMutationOwner\(event\)/gu);
