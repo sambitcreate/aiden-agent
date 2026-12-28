@@ -118,3 +118,46 @@ fn a_helper_task_without_a_model_runs_on_the_parent_model() {
     let model = run_scout(&mut app, "inherited", "E2E model selection child (inherited)", None);
     assert_eq!(model, aiden_fake_provider::E2E_MODEL_ID);
 }
+
+/// rust-only: a strict scope saved in Settings keeps a helper off every model outside it (TS
+/// `parseSubagentModelSettings` keeps `modelScope`, subagent-model-selection.ts:313).
+#[test]
+fn a_saved_strict_scope_refuses_a_model_outside_it() {
+    let mut app = launch_with_two_models();
+    let provider_id = app
+        .state()
+        .providers
+        .list
+        .iter()
+        .find(|p| p.models.iter().any(|m| m == "aiden-e2e-second"))
+        .map(|p| p.id.clone())
+        .expect("LM Studio lists the second model");
+    let scope = aiden_json::json!({ "mode": "selected", "patterns": ["inherit"], "strict": true });
+    app.h.update(|s, _| {
+        let models = aiden_json::json!({ "modelScope": scope });
+        aiden_feature_settings::SettingsHost::set_subagent_models(s, Some(models)).expect("saved");
+    });
+    let marker = "E2E model selection child (out of scope)";
+    let scenario = app
+        .provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: "Model selection: send a helper (out of scope).".to_owned(),
+            calls: vec![ScriptedCall {
+                name: "subagent".to_owned(),
+                arguments: object(aiden_json::json!({
+                    "execution": "foreground",
+                    "tasks": [{
+                        "role": "scout",
+                        "label": "Look around",
+                        "task": marker,
+                        "model": format!("{provider_id}/aiden-e2e-second"),
+                    }],
+                })),
+            }],
+            final_text: "The helper stayed home.".to_owned(),
+        })
+        .expect("enqueue scenario");
+    app.send_with_button("Model selection: send a helper (out of scope).");
+    app.wait_for_reply("The helper stayed home.");
+    assert_ne!(requested_model(&app, marker).as_deref(), Some("aiden-e2e-second"), "{:?}", scenario.state().results);
+}

@@ -4,7 +4,7 @@
 //! budget) with the desktop child runner and snapshot publishing as its hooks.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use aiden_subagent_tools::file_mutation::workspace_write::{WorkspacePermission, WorkspaceRecord};
@@ -322,86 +322,94 @@ pub(super) async fn resume_workflow(
     supervisor.resume_workflow(&workflow_id, signal).await.map_err(|e| e.to_string())
 }
 
-/// Main's `installWorkflowResumeHandler` prepare step for the panel's Resume:
-/// `prepareWorkflowResumeV2({ mode: "explicit_resume", ownerId: "chat-<chatId>" })` against
-/// `resolveDesktopLiveWorkflowAuthority` (the chat, its workspace and that workspace's access).
-pub(super) async fn prepare_panel_resume(
+/// `resolveDesktopLiveWorkflowAuthority`: what a workflow may do now, from its chat, the chat's
+/// workspace and that workspace's access. Nothing is taken from the saved record.
+fn live_authority(
     runtime: &Arc<DesktopSubagentRuntime>,
-    chat_id: &str,
-    workspace_id: &str,
-    workspace_root: Option<PathBuf>,
-    workflow_id: &str,
-) -> Result<aiden_subagent_tools::workflow::resume_service::PreparedWorkflowResumeV2, String> {
-    use aiden_subagent_tools::workflow::resume_service::{
-        PrepareWorkflowResumeInput, WorkflowResumeLiveAuthorityVerdict, WorkflowResumeMode, prepare_workflow_resume_v2,
-    };
+) -> aiden_subagent_tools::workflow::resume_service::ResolveLiveAuthorityFn {
+    use aiden_subagent_tools::workflow::resume_service::WorkflowResumeLiveAuthorityVerdict;
     use aiden_subagent_tools::workflow::reuse_core::{
         WorkflowStepCapabilitiesV2, workflow_has_uncompleted_mutating_steps,
     };
     use aiden_subagents::feature_flag::{
         subagent_child_shell_enabled, subagent_child_web_enabled, subagent_child_write_enabled,
     };
-    let tools = Arc::clone(&runtime.subagent_tools);
-    let expected_base_git_head_sha = match workspace_root.as_deref() {
-        Some(root) => read_git_head_sha(root).await,
-        None => None,
-    };
-    let authority_runtime = Arc::clone(runtime);
-    let authority_root = workspace_root.clone();
-    let resolve_live_authority: aiden_subagent_tools::workflow::resume_service::ResolveLiveAuthorityFn =
-        Arc::new(move |workflow, chat_id: String, workspace_id: String, _mode| {
-            let runtime = Arc::clone(&authority_runtime);
-            let root = authority_root.clone();
-            Box::pin(async move {
-                let denied =
-                    |reason: &str| Ok(WorkflowResumeLiveAuthorityVerdict::Denied { reason: reason.to_owned() });
-                let meta = runtime.chats.get_meta(&chat_id).ok().flatten();
-                let Some(meta) = meta.filter(|m| {
-                    let text = |k: &str| m.get(k).and_then(aiden_json::Value::as_str).filter(|s| !s.is_empty());
-                    text("botId").is_none()
-                        && m.get("ephemeral").and_then(aiden_json::Value::as_bool) != Some(true)
-                        && m.get("owner").is_none_or(|o| matches!(o, aiden_json::Value::Null))
-                }) else {
-                    return denied("Chat is unavailable or does not permit workflow resume.");
-                };
-                let chat_workspace = aiden_subagents::control_ipc::persisted_chat_workspace_id(
-                    meta.get("workspaceId").and_then(aiden_json::Value::as_str),
-                );
-                if chat_workspace != workspace_id {
-                    return denied("Chat moved to a different workspace; workflow cannot resume across workspaces.");
-                }
-                let workspace = runtime.subagent_tools.resolve_workspace_record(&workspace_id, root.as_deref());
-                // A started chat resumes within the limit its lead gave it.
-                let permission = runtime.chat_permission(&chat_id, &workspace_id);
-                let Some(workspace) =
-                    workspace.filter(|w| lower(w.permission, permission) != WorkspacePermission::Read)
-                else {
-                    return denied("Workspace access is unavailable or set to \"none\".");
-                };
-                // TS `assertManagedWorktreeAdmission(workspace)`: an Aiden-owned checkout is
-                // revalidated before any persisted capability is granted again.
-                if let Some(record) = runtime.subagent_tools.workspace_object(&workspace_id)
-                    && let Err(reason) = crate::worktree_send::assert_workspace_admission(&record)
-                {
-                    return denied(&reason);
-                }
-                let env = runtime.subagent_tools.env_map();
-                let needs_ask = lower(workspace.permission, permission) == WorkspacePermission::Ask
-                    && workflow_has_uncompleted_mutating_steps(&workflow, None);
-                Ok(WorkflowResumeLiveAuthorityVerdict::Allowed {
-                    permitted_capabilities: WorkflowStepCapabilitiesV2 {
-                        workspace_read: true,
-                        workspace_write: subagent_child_write_enabled(env),
-                        shell: subagent_child_shell_enabled(env),
-                        web: subagent_child_web_enabled(env),
-                        delegation: false,
-                    },
-                    requires_ask_approval_for_remaining_steps: needs_ask,
-                    pending_approval_reason: needs_ask
-                        .then(|| "Remaining workflow steps require fresh human approval before resuming.".to_owned()),
-                })
+    let runtime = Arc::clone(runtime);
+    Arc::new(move |workflow, chat_id: String, workspace_id: String, _mode| {
+        let runtime = Arc::clone(&runtime);
+        Box::pin(async move {
+            let denied = |reason: &str| Ok(WorkflowResumeLiveAuthorityVerdict::Denied { reason: reason.to_owned() });
+            let meta = runtime.chats.get_meta(&chat_id).ok().flatten();
+            let Some(meta) = meta.filter(|m| {
+                let text = |k: &str| m.get(k).and_then(aiden_json::Value::as_str).filter(|s| !s.is_empty());
+                text("botId").is_none()
+                    && m.get("ephemeral").and_then(aiden_json::Value::as_bool) != Some(true)
+                    && m.get("owner").is_none_or(|o| matches!(o, aiden_json::Value::Null))
+            }) else {
+                return denied("Chat is unavailable or does not permit workflow resume.");
+            };
+            let chat_workspace = aiden_subagents::control_ipc::persisted_chat_workspace_id(
+                meta.get("workspaceId").and_then(aiden_json::Value::as_str),
+            );
+            if chat_workspace != workspace_id {
+                return denied("Chat moved to a different workspace; workflow cannot resume across workspaces.");
+            }
+            let workspace = runtime.subagent_tools.resolve_workspace_record(&workspace_id, None);
+            // A started chat resumes within the limit its lead gave it.
+            let permission = runtime.chat_permission(&chat_id, &workspace_id);
+            let Some(workspace) = workspace.filter(|w| lower(w.permission, permission) != WorkspacePermission::Read)
+            else {
+                return denied("Workspace access is unavailable or set to \"none\".");
+            };
+            // TS `assertManagedWorktreeAdmission(workspace)`: an Aiden-owned checkout is
+            // revalidated before any persisted capability is granted again.
+            if let Some(record) = runtime.subagent_tools.workspace_object(&workspace_id)
+                && let Err(reason) = crate::worktree_send::assert_workspace_admission(&record)
+            {
+                return denied(&reason);
+            }
+            let env = runtime.subagent_tools.env_map();
+            let needs_ask = lower(workspace.permission, permission) == WorkspacePermission::Ask
+                && workflow_has_uncompleted_mutating_steps(&workflow, None);
+            Ok(WorkflowResumeLiveAuthorityVerdict::Allowed {
+                permitted_capabilities: WorkflowStepCapabilitiesV2 {
+                    workspace_read: true,
+                    workspace_write: subagent_child_write_enabled(env),
+                    shell: subagent_child_shell_enabled(env),
+                    web: subagent_child_web_enabled(env),
+                    delegation: false,
+                },
+                requires_ask_approval_for_remaining_steps: needs_ask,
+                pending_approval_reason: needs_ask
+                    .then(|| "Remaining workflow steps require fresh human approval before resuming.".to_owned()),
             })
-        });
+        })
+    })
+}
+
+/// The head commit of the workspace's folder while its access is on (`readGitHeadSha`).
+async fn workspace_head(runtime: &DesktopSubagentRuntime, workspace_id: &str) -> Option<String> {
+    let record = runtime.subagent_tools.workspace_object(workspace_id)?;
+    let text = |key: &str| record.get(key).and_then(aiden_json::Value::as_str);
+    if text("permission") == Some("none") {
+        return None;
+    }
+    read_git_head_sha(Path::new(text("folderPath").filter(|path| !path.is_empty())?)).await
+}
+
+/// Main's `installWorkflowResumeHandler` prepare step for the panel's Resume:
+/// `prepareWorkflowResumeV2({ mode: "explicit_resume", ownerId: "chat-<chatId>" })` against
+/// [`live_authority`].
+pub(crate) async fn prepare_panel_resume(
+    runtime: &Arc<DesktopSubagentRuntime>,
+    chat_id: &str,
+    workspace_id: &str,
+    workflow_id: &str,
+) -> Result<aiden_subagent_tools::workflow::resume_service::PreparedWorkflowResumeV2, String> {
+    use aiden_subagent_tools::workflow::resume_service::{
+        PrepareWorkflowResumeInput, WorkflowResumeMode, prepare_workflow_resume_v2,
+    };
+    let tools = &runtime.subagent_tools;
     prepare_workflow_resume_v2(PrepareWorkflowResumeInput {
         store: Arc::clone(&tools.workflow_resume_store),
         workflow_id: workflow_id.to_owned(),
@@ -413,13 +421,44 @@ pub(super) async fn prepare_panel_resume(
         now: tools.now_ms(),
         claim_ttl_ms: None,
         process_registry: Some(Arc::clone(&tools.workflow_processes)),
-        resolve_live_authority,
+        resolve_live_authority: live_authority(runtime),
         expected_steps: None,
-        expected_base_git_head_sha,
+        expected_base_git_head_sha: workspace_head(runtime, workspace_id).await,
         inspect_worktree: tools.worktree_manager().map(workflow_worktree_inspector),
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// What `runDesktopStartupWorkflowAutoResume` hands `runStartupWorkflowAutoResume`: the same
+/// checks as the panel's Resume, under the owner of this start.
+pub(crate) fn startup_resume_options(
+    runtime: &Arc<DesktopSubagentRuntime>,
+    auto_resume_on_reopen: bool,
+    execute_resumed_workflow: aiden_subagent_tools::workflow::resume_service::ExecuteResumedWorkflowFn,
+    on_needs_attention: aiden_subagent_tools::workflow::resume_service::OnNeedsAttentionFn,
+) -> aiden_subagent_tools::workflow::resume_service::StartupWorkflowAutoResumeOptions {
+    let tools = &runtime.subagent_tools;
+    let (clock, head) = (Arc::clone(tools), Arc::clone(runtime));
+    aiden_subagent_tools::workflow::resume_service::StartupWorkflowAutoResumeOptions {
+        store: Arc::clone(&tools.workflow_resume_store),
+        auto_resume_on_reopen,
+        is_headless: false,
+        allow_auto_resume_in_tests: false,
+        owner_id: format!("desktop-startup-{}", std::process::id()),
+        env: tools.env_map().clone(),
+        now: Arc::new(move || clock.now_ms()),
+        scan_limit: None,
+        process_registry: Some(Arc::clone(&tools.workflow_processes)),
+        resolve_live_authority: live_authority(runtime),
+        resolve_expected_base_git_head_sha: Some(Arc::new(move |workflow| {
+            let runtime = Arc::clone(&head);
+            Box::pin(async move { workspace_head(&runtime, &workflow.workspace_id).await })
+        })),
+        inspect_worktree: tools.worktree_manager().map(workflow_worktree_inspector),
+        execute_resumed_workflow,
+        on_needs_attention: Some(on_needs_attention),
+    }
 }
 
 /// TS `createWorkflowWorktreeInspector(subagentWorktreeManagerMain)`: a scoped, fail-closed

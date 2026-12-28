@@ -1259,7 +1259,7 @@ impl DesktopBackgroundHost {
 
     /// TS runtime start: crash-left background runs become `interrupted` once, before any launch
     /// is accepted (the V2 store finishes its own startup initialization first).
-    async fn ensure_reconciled(&self) {
+    pub(crate) async fn ensure_reconciled(&self) {
         self.reconciled
             .get_or_init(|| async {
                 // TS `reconcileStartup`: then `worktreeManager.reconcileStartup().catch(() => undefined)`.

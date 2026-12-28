@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -77,13 +77,11 @@ pub trait WorkflowResumeStorePort: Send + Sync {
 /// Production `WorkflowResumeStorePort` backed by the durable CAS `SubagentRunStoreV2`.
 pub struct RunStoreV2WorkflowResumeAdapter {
     store: Arc<SubagentRunStoreV2>,
-    directory: Option<PathBuf>,
-    known_ids: Mutex<HashSet<String>>,
 }
 
 impl RunStoreV2WorkflowResumeAdapter {
-    pub fn new(store: Arc<SubagentRunStoreV2>, directory: Option<PathBuf>) -> Self {
-        Self { store, directory, known_ids: Mutex::new(HashSet::new()) }
+    pub fn new(store: Arc<SubagentRunStoreV2>) -> Self {
+        Self { store }
     }
 
     pub fn store(&self) -> &Arc<SubagentRunStoreV2> {
@@ -99,25 +97,6 @@ impl RunStoreV2WorkflowResumeAdapter {
         let value = serde_json::to_value(record).ok()?;
         serde_json::from_value(value).ok()
     }
-
-    fn discover_persisted_ids(&self) -> Vec<String> {
-        let mut ids: HashSet<String> =
-            self.known_ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().cloned().collect();
-        if let Some(ref dir) = self.directory {
-            let db_path = dir.join("subagent-runs-v2.json");
-            if let Ok(raw) = std::fs::read_to_string(db_path)
-                && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw)
-                && let Some(workflows) = parsed.get("workflows").and_then(serde_json::Value::as_array)
-            {
-                for entry in workflows {
-                    if let Some(id) = entry.get("workflowId").and_then(serde_json::Value::as_str) {
-                        ids.insert(id.to_owned());
-                    }
-                }
-            }
-        }
-        ids.into_iter().collect()
-    }
 }
 
 #[async_trait]
@@ -127,11 +106,8 @@ impl WorkflowResumeStorePort for RunStoreV2WorkflowResumeAdapter {
     }
 
     async fn upsert_workflow_run(&self, record: WorkflowRunRecordV2) -> Result<(), String> {
-        let workflow_id = record.workflow_id.clone();
         let store_rec = Self::to_store_record(&record)?;
-        self.store.upsert_workflow_run(store_rec).await.map_err(|e| e.to_string())?;
-        self.known_ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(workflow_id);
-        Ok(())
+        self.store.upsert_workflow_run(store_rec).await.map(drop).map_err(|e| e.to_string())
     }
 
     async fn list_workflow_runs_by_chat(&self, chat_id: &str) -> Vec<WorkflowRunRecordV2> {
@@ -145,18 +121,8 @@ impl WorkflowResumeStorePort for RunStoreV2WorkflowResumeAdapter {
     }
 
     async fn list_interrupted_workflow_runs(&self, limit: usize) -> Vec<WorkflowRunRecordV2> {
-        let ids = self.discover_persisted_ids();
-        let mut list = Vec::new();
-        for id in ids {
-            if let Some(rec) = self.get_workflow_run(&id).await
-                && rec.state == WorkflowRunStateV2::Interrupted
-            {
-                list.push(rec);
-            }
-        }
-        list.sort_by_key(|w| std::cmp::Reverse(w.updated_at));
-        list.truncate(limit);
-        list
+        let runs = self.store.list_interrupted_workflow_runs(limit).await.unwrap_or_default();
+        runs.into_iter().filter_map(Self::from_store_record).collect()
     }
 
     async fn claim_workflow_resume(
@@ -862,6 +828,10 @@ pub type ExecuteResumedWorkflowFn = Arc<
 pub type OnNeedsAttentionFn =
     Arc<dyn Fn(PreparedWorkflowResumeV2) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
+/// Reads the head commit the steps of a workflow must still match (`resolveExpectedBaseGitHeadSha`).
+pub type ResolveBaseGitHeadFn =
+    Arc<dyn Fn(WorkflowRunRecordV2) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync>;
+
 pub struct StartupWorkflowAutoResumeOptions {
     pub store: Arc<dyn WorkflowResumeStorePort>,
     pub auto_resume_on_reopen: bool,
@@ -869,10 +839,12 @@ pub struct StartupWorkflowAutoResumeOptions {
     pub allow_auto_resume_in_tests: bool,
     pub owner_id: String,
     pub env: HashMap<String, String>,
-    pub now: i64,
+    /// Read again for each workflow: a handoff may take minutes.
+    pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
     pub scan_limit: Option<usize>,
     pub process_registry: Option<Arc<WorkflowProcessRegistry>>,
     pub resolve_live_authority: ResolveLiveAuthorityFn,
+    pub resolve_expected_base_git_head_sha: Option<ResolveBaseGitHeadFn>,
     pub inspect_worktree: Option<InspectWorktreeFn>,
     pub execute_resumed_workflow: ExecuteResumedWorkflowFn,
     pub on_needs_attention: Option<OnNeedsAttentionFn>,
@@ -918,9 +890,13 @@ pub async fn run_startup_workflow_auto_resume(
     let mut rejected = Vec::new();
 
     for wf in candidates {
-        if !is_workflow_eligible_for_auto_resume(&wf, options.now) {
+        if !is_workflow_eligible_for_auto_resume(&wf, (options.now)()) {
             continue;
         }
+        let expected_base_git_head_sha = match &options.resolve_expected_base_git_head_sha {
+            Some(resolve) => resolve(wf.clone()).await,
+            None => None,
+        };
         let prep_res = prepare_workflow_resume_v2(PrepareWorkflowResumeInput {
             store: Arc::clone(&options.store),
             workflow_id: wf.workflow_id.clone(),
@@ -929,12 +905,12 @@ pub async fn run_startup_workflow_auto_resume(
             mode: WorkflowResumeMode::AutoResume,
             owner_id: options.owner_id.clone(),
             env: options.env.clone(),
-            now: options.now,
+            now: (options.now)(),
             claim_ttl_ms: None,
             process_registry: options.process_registry.clone(),
             resolve_live_authority: Arc::clone(&options.resolve_live_authority),
             expected_steps: None,
-            expected_base_git_head_sha: None,
+            expected_base_git_head_sha,
             inspect_worktree: options.inspect_worktree.clone(),
         })
         .await;

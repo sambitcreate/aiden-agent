@@ -55,12 +55,14 @@ use crate::turns::generation::PiRuntime;
 
 // NOTE O-subcore3: the `subagent` task path is routed through SubagentSupervisor here.
 mod chat_removal;
+mod child_usage;
 #[path = "subagent_supervisor_bridge.rs"]
 mod supervisor_bridge;
 // NOTE O-subcore5: run_pipeline / run_workflow / resume_workflow run through WorkflowSupervisor.
 pub(crate) mod turn_permission;
 #[path = "subagent_workflow_bridge.rs"]
 mod workflow_bridge;
+pub(crate) use workflow_bridge::{prepare_panel_resume, startup_resume_options};
 // NOTE Gate-sub-d: `subagents:manage` and foreground control bindings (SubagentControlMainV2).
 #[path = "subagent_control_plane.rs"]
 pub(crate) mod control_plane;
@@ -213,6 +215,8 @@ pub struct SubagentsUi {
     pub copy_buttons: aiden_feature_subagents::copy::CopyButtons,
     /// Workflows whose panel Resume is in flight (`resumingWorkflowIds`).
     pub resuming_workflows: BTreeSet<String>,
+    /// Workflows waiting for the person's approval to resume (`wf-resume-<id>`), with their chat.
+    pub paused_workflows: BTreeMap<String, String>,
     /// The selected saved run's detail read (`loadedSnapshots`, effects, loading, error).
     pub detail_reads: crate::subagent_detail_reads::SavedDetailReads,
     /// `subagentEscalationsState`: the panel owner's pending helper questions.
@@ -336,6 +340,15 @@ impl SubagentsUi {
             .filter(|(_, fields)| fields.state.is_active())
             .map(|(chat_id, fields)| (fields.run_id.to_string(), chat_id.clone()))
             .collect()
+    }
+
+    /// The workflows waiting for approval to resume, as the chat list's waiting prompts. A turn in
+    /// the chat ends the wait: it resumes the workflow, or the person is there and has the notice.
+    pub fn waiting_workflows(
+        &self,
+    ) -> impl Iterator<Item = (String, String, aiden_chat_orchestration::chat_activity::ChatAttentionKind)> {
+        let approval = aiden_chat_orchestration::chat_activity::ChatAttentionKind::Approval;
+        self.paused_workflows.iter().map(move |(id, chat)| (format!("wf-resume-{id}"), chat.clone(), approval))
     }
 
     /// Returns live snapshots for `chat_id` (empty slice if none).
@@ -692,6 +705,11 @@ impl DesktopSubagentRuntime {
         control_plane::install(self, Arc::clone(&control), handle);
         let host = supervisor_bridge::background_host::host_for(self);
         handle.spawn(async move { host.install_controls(&control).await });
+    }
+
+    /// Waits until the run store marked what the last start left running (TS startup recovery).
+    pub(crate) async fn runs_reconciled(self: &Arc<Self>) {
+        supervisor_bridge::background_host::host_for(self).ensure_reconciled().await;
     }
 
     /// `workflowResumeHandoffs`, made once over the V2 workflow store.
@@ -2518,18 +2536,6 @@ impl aiden_feature_subagents::SubagentsPanelHost for App {
     ) {
         self.subagents_ui.panel_focus_surface = surface;
     }
-}
-
-/// The panel Resume's `prepareWorkflowResumeV2({ mode: "explicit_resume" })` through the
-/// workflow bridge (the chat's live authority, as its tool path resolves it).
-pub async fn prepare_panel_resume(
-    runtime: &Arc<DesktopSubagentRuntime>,
-    chat_id: &str,
-    workspace_id: &str,
-    workspace_root: Option<PathBuf>,
-    workflow_id: &str,
-) -> Result<aiden_subagent_tools::workflow::resume_service::PreparedWorkflowResumeV2, String> {
-    workflow_bridge::prepare_panel_resume(runtime, chat_id, workspace_id, workspace_root, workflow_id).await
 }
 
 impl aiden_feature_subagents::copy::CopyButtonHost for App {

@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 
+use super::launch_env::{base_process_env, home_dir_fallback, provider_keys};
 use crate::design::page_broker::{DesignPageBroker, PageBrokerDeps};
 use aiden_browser::engine::BrowserService;
 use aiden_chats::ChatStore;
@@ -181,18 +182,6 @@ fn current_platform_name() -> &'static str {
     {
         "other"
     }
-}
-
-fn base_process_env() -> BTreeMap<String, String> {
-    aiden_core::EnvSnapshot::capture_all().iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect()
-}
-
-fn home_dir_fallback(data_dir: &Path) -> PathBuf {
-    let env = aiden_core::EnvSnapshot::capture_all();
-    env.non_empty("HOME")
-        .or_else(|| env.non_empty("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| data_dir.to_path_buf())
 }
 
 fn locate_app_path() -> PathBuf {
@@ -1238,9 +1227,8 @@ pub struct DesktopDesignRuntime {
     pub app_consent: Arc<DesignAppConsent>,
     pub board_consent: Arc<BoardAppConsent>,
     pub mode_consent: DesignModeConsent,
-    /// `heldCanvasTools`: what a turn started with design mode off needs to declare the canvas
-    /// tools once design mode comes on during it, by chat.
-    pub(super) held_canvas_tools: Mutex<HashMap<String, crate::design::DesignTurnToolsInput>>,
+    /// The turns under way that may hold the canvas.
+    pub(crate) canvas_turns: super::turn_notes::CanvasTurns,
     /// The DESIGN.md glue of the turns under way.
     pub(crate) design_md_turns: super::design_md_turn::ChatDesignMdTurns,
     /// What the open canvas shows, with the chat it belongs to.
@@ -1281,15 +1269,6 @@ pub struct DesktopDesignRuntime {
 }
 
 impl DesktopDesignRuntime {
-    /// Remembers (or, with `None`, forgets) the canvas tools `chat_id`'s turn holds back.
-    pub(crate) fn hold_canvas_tools(&self, chat_id: &str, input: Option<crate::design::DesignTurnToolsInput>) {
-        let mut held = lock_unpoisoned(&self.held_canvas_tools);
-        match input {
-            Some(input) => held.insert(chat_id.to_owned(), input),
-            None => held.remove(chat_id),
-        };
-    }
-
     /// `settleDesignSystemOffer`: the chat's turn ended, normally when `delivered`. A DESIGN.md it
     /// drafted and wrote gets its Styles frame, and `on_drafted` runs for each.
     pub(crate) fn settle_design_md_turn(
@@ -1298,13 +1277,14 @@ impl DesktopDesignRuntime {
         delivered: bool,
         on_drafted: impl Fn() + Send + Sync + 'static,
     ) {
+        self.canvas_turns.end(chat_id);
         let Some(turn) = self.design_md_turns.take(chat_id) else { return };
         self.spawn(async move { (0..turn.settle(delivered).await).for_each(|_| on_drafted()) });
     }
 
     /// The held canvas tools once design mode is on in the chat (`canvasToolsEnteredNow`).
     pub(crate) fn entered_canvas_tools(&self, chat_id: &str) -> Option<crate::design::DesignTurnToolsInput> {
-        let input = lock_unpoisoned(&self.held_canvas_tools).get(chat_id).cloned()?;
+        let input = self.canvas_turns.held(chat_id)?;
         (self.design_mode_enabled() && self.is_chat_design_mode_on(chat_id)).then_some(input)
     }
 
@@ -1645,7 +1625,7 @@ impl DesktopDesignRuntime {
             },
             launch_env: {
                 let env = process_env.clone();
-                Arc::new(move || (env.clone(), Vec::new()))
+                Arc::new(move || (env.clone(), provider_keys(&env)))
             },
             report: Arc::new(|_| {}),
             enabled: Some({
@@ -1859,7 +1839,10 @@ impl DesktopDesignRuntime {
                     Box::pin(async move { ready })
                 })
             },
-            launch_env: Arc::new(move || BoardLaunchEnv { env: process_env.clone(), provider_keys: Vec::new() }),
+            launch_env: Arc::new(move || BoardLaunchEnv {
+                provider_keys: provider_keys(&process_env),
+                env: process_env.clone(),
+            }),
             user_data_dir: Arc::new(move || data_dir_for_board.clone()),
             runner_path: Arc::new(move || {
                 default_board_runner_path(&data_dir_for_runner).unwrap_or_else(|_| {
@@ -2540,7 +2523,7 @@ impl DesktopDesignRuntime {
         );
 
         Arc::new(Self {
-            held_canvas_tools: Mutex::default(),
+            canvas_turns: Default::default(),
             design_md_turns: Default::default(),
             open_view_state: Mutex::default(),
             data_dir: data_dir_buf,

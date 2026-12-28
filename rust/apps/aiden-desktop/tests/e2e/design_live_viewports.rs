@@ -355,8 +355,8 @@ fn trash_page() {
     poll_until(&mut app, 15, "the same frame back", |a| {
         app_frames(a, "/about").iter().map(id_of).collect::<Vec<_>>() == [frame.as_str()]
     });
-    poll_until(&mut app, 15, "the file back", |_| about.is_file());
-    assert_eq!(std::fs::read_to_string(&about).expect("about.tsx"), ABOUT);
+    // The file is there a moment before its text is.
+    poll_until(&mut app, 15, "the file back", |_| std::fs::read_to_string(&about).is_ok_and(|text| text == ABOUT));
     shows_heading(&mut app, &frame, "About");
 }
 
