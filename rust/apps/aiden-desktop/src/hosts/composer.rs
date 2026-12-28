@@ -372,15 +372,25 @@ impl ComposerHost for App {
     ) -> bool {
         super::slash_commands::run(self, command, argument, tx)
     }
-    fn inline_visuals_off(&self) -> bool {
-        self.appearance.inline_visuals == aiden_theme::InlineVisuals::Off
+    /// The file whose edits hold the person here comes on screen, with its Save.
+    fn command_refused(&mut self, reason: &str) {
+        if aiden_feature_models::ModelsHost::settings_blocked_reason(self).as_deref() == Some(reason) {
+            self.held_reason();
+        }
     }
     /// `slashCommandAvailability(command, slashActionContext)`.
     fn slash_command_availability(
         &self,
         command: &aiden_slash::catalog::SlashCommandDefinition,
     ) -> aiden_slash::actions::SlashCommandAvailabilityResult {
-        super::slash_commands::availability(self, command)
+        super::slash_commands::availability(command, &super::slash_commands::composer_context(self))
+    }
+    fn slash_command_availabilities(
+        &self,
+        commands: &[aiden_slash::catalog::SlashCommandDefinition],
+    ) -> Vec<aiden_slash::actions::SlashCommandAvailabilityResult> {
+        let context = super::slash_commands::composer_context(self);
+        commands.iter().map(|command| super::slash_commands::availability(command, &context)).collect()
     }
     fn skill_workspace_id(&self) -> Option<String> {
         if let Some(chat_id) = self.open_chat_id()
@@ -833,8 +843,8 @@ impl ComposerHost for App {
     }
 
     fn persist_draft(&mut self, text: &str) {
-        let chat_id = self.composer_chat_id();
-        self.remember_draft(&chat_id, text);
+        let owner = crate::remote_chat::background::draft_owner(self);
+        self.remember_draft(&owner, text);
     }
 
     fn overlay_open(&self) -> bool {

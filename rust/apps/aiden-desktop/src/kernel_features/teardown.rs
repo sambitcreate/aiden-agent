@@ -92,7 +92,7 @@ fn steps() -> Vec<TeardownStep<App>> {
         Step::on_host("replies cut short", order::GENERATIONS, ms(6_000), save_replies_cut_short),
         Step::on_worker("finished replies", order::GENERATIONS, ms(2_000), save_finished_replies),
         // After the replies: guidance a stopped one never read is back in its chat's box by now.
-        Step::on_host("unsent text", order::GENERATIONS, ms(1_000), crate::composer::drafts::save_now),
+        Step::on_worker("unsent text", order::GENERATIONS, ms(2_000), crate::composer::drafts::save_on_quit),
         // The checks and jobs bound their own stops.
         Step::on_host("background jobs", order::BACKGROUND_WORK, ms(6_000), |s| s.goals.shutdown_checks()),
         Step::on_host("follow-through", order::BACKGROUND_WORK, ms(1_000), |s| s.services.github.shutdown()),

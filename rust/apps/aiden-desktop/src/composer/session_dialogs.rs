@@ -326,9 +326,10 @@ fn sign_out(s: &mut App) {
     let provider_id = open.id.clone();
     let services = s.services.provider_services.clone();
     let config = s.services.config.clone();
+    let sharing = s.services.mcp.provider_auth();
     let ui = s.services.ui.clone();
     std::thread::spawn(move || {
-        let result = crate::providers::sign_out::sign_out(&services, &config, &provider_id);
+        let result = crate::providers::sign_out::sign_out(&services, &config, sharing, &provider_id);
         ui.send(UiEvent::App(AppEvent::ProviderSignedOut { provider_id, result }));
     });
     s.sync();
@@ -341,10 +342,6 @@ pub(crate) fn signed_out(s: &mut App, provider_id: &str, result: Result<bool, St
     match result {
         Ok(still_works) => {
             drop(kernel_features::close(s, SIGN_OUT_CONFIRM_KEY, &SIGN_OUT));
-            if let Some(auth) = s.services.mcp.provider_auth() {
-                // The connector opt-in belongs to the removed key. Failing to clear it undoes nothing.
-                auth.set_sharing(provider_id, false).ok();
-            }
             s.reload_providers();
             s.save_selection();
             let words = if still_works {
@@ -360,8 +357,7 @@ pub(crate) fn signed_out(s: &mut App, provider_id: &str, result: Result<bool, St
             if let Some(Some(open)) = s.kernel.slots.get_mut(&SIGN_OUT) {
                 open.busy = false;
             }
-            let words = if error.is_empty() { "Provider sign-out did not complete. Try again." } else { &error };
-            s.toast_error_now(words, None);
+            s.toast_error_now(&error, None);
             s.sync();
         }
     }

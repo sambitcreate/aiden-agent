@@ -572,10 +572,9 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
         self.run_slash_command(command.name, argument);
         true
     }
-    /// Whether inline visuals are turned off in Settings, which `/visualize` needs.
-    fn inline_visuals_off(&self) -> bool {
-        false
-    }
+    /// A command the person sent cannot run, and the composer says why with `reason`. The app may
+    /// show what the reason speaks of.
+    fn command_refused(&mut self, _reason: &str) {}
     /// Whether the slash palette overlay is temporarily blocked (closes the palette while keeping the draft).
     fn slash_palette_blocked(&self) -> bool {
         false
@@ -586,6 +585,14 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
         _command: &aiden_slash::catalog::SlashCommandDefinition,
     ) -> aiden_slash::actions::SlashCommandAvailabilityResult {
         aiden_slash::actions::SlashCommandAvailabilityResult::ok()
+    }
+    /// [`Self::slash_command_availability`] of each of `commands`: the palette asks for its whole
+    /// list at once, so a host reads its chat, its workspace and its Git state one time.
+    fn slash_command_availabilities(
+        &self,
+        commands: &[aiden_slash::catalog::SlashCommandDefinition],
+    ) -> Vec<aiden_slash::actions::SlashCommandAvailabilityResult> {
+        commands.iter().map(|command| self.slash_command_availability(command)).collect()
     }
     /// Skill catalog for the composer's active workspace (`skills:catalog`).
     /// Empty when Skills are disabled or no skills are available.

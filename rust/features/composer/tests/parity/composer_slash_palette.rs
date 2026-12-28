@@ -404,3 +404,103 @@ fn a_command_the_app_could_not_run_keeps_the_words() {
     assert_eq!(h.state().draft(), "/rename Trip");
     assert!(h.state().toasts.iter().any(|toast| toast == "That app action is unavailable right now."));
 }
+
+/// Tab leaves a list of several commands, and takes the only one left
+/// (`slashTabAcceptsSelection`, `composer.tsx`).
+#[test]
+fn tab_takes_a_command_only_when_no_other_could_be_meant() {
+    let mut h = mount(FakeComposerHost { supports_argument_slash_commands: true, ..FakeComposerHost::new() });
+    h.focus(COMPOSER_INPUT_KEY);
+    h.type_text("/co");
+    h.settle();
+    assert!(selectable_option_keys(&h).len() > 1);
+    h.press("Tab");
+    h.settle();
+    assert!(h.state().slash_runs.is_empty(), "nothing ran");
+    assert_eq!(h.state().draft(), "/co");
+    assert_ne!(h.focused().as_deref(), Some(COMPOSER_INPUT_KEY), "the keyboard moves on");
+
+    // Rows that cannot run do not count.
+    let mut host = FakeComposerHost { supports_argument_slash_commands: true, ..FakeComposerHost::new() };
+    for command in aiden_slash::catalog::SLASH_COMMANDS.iter().filter(|command| command.name != "name") {
+        host.unavailable_slash_commands.insert(command.name.to_owned(), "Not now.".to_owned());
+    }
+    let mut h = mount(host);
+    h.focus(COMPOSER_INPUT_KEY);
+    h.type_text("/renam");
+    h.settle();
+    assert_eq!(selectable_option_keys(&h).len(), 1);
+    h.press("Tab");
+    h.settle();
+    assert_eq!(h.state().draft(), "/name ");
+}
+
+/// Twelve skills whose names all match the query `sk`.
+fn mount_with_skills() -> Harness<FakeComposerHost> {
+    let skill = |index: usize| aiden_slash::catalog::SkillCatalogEntry {
+        invocation_id: format!("sk1_{index:043}"),
+        name: format!("Skill {index:02}"),
+        description: "Does one thing.".to_owned(),
+        source: "workspace",
+        available: true,
+        unavailable_reason: None,
+    };
+    let mut host = FakeComposerHost { skills: (0..12).map(skill).collect(), ..FakeComposerHost::new() };
+    // Local skills are read for the composer's workspace.
+    host.snap.active_workspace_id = Some("workspace-1".to_owned());
+    let mut h = mount(host);
+    h.focus(COMPOSER_INPUT_KEY);
+    h.type_text("$sk");
+    h.settle();
+    h
+}
+
+#[test]
+fn tab_takes_a_skill_only_when_no_other_could_be_meant() {
+    let mut h = mount_with_skills();
+    assert!(selectable_option_keys(&h).len() > 1);
+    h.press("Tab");
+    h.settle();
+    assert!(h.state().state.skill_selection.selected.is_none());
+    assert_ne!(h.focused().as_deref(), Some(COMPOSER_INPUT_KEY));
+
+    let mut h = mount_with_skills();
+    h.update(|s, _| s.skills.truncate(1));
+    h.settle();
+    assert_eq!(selectable_option_keys(&h).len(), 1);
+    h.press("Tab");
+    h.settle();
+    assert!(h.state().state.skill_selection.selected.is_some());
+}
+
+/// `pageSlashSelectionId`: Page Down and Page Up move by a page and stop at the ends.
+#[test]
+fn page_keys_move_by_a_page_in_both_lists() {
+    let commands = {
+        let mut h = mount(FakeComposerHost { supports_argument_slash_commands: true, ..FakeComposerHost::new() });
+        h.focus(COMPOSER_INPUT_KEY);
+        h.type_text("/");
+        h.settle();
+        h
+    };
+    for mut h in [commands, mount_with_skills()] {
+        let rows = selectable_option_keys(&h);
+        assert!(rows.len() > 8, "more than a page");
+        h.press("PageDown");
+        h.settle();
+        assert_eq!(selected_option_keys(&h), [rows[8].clone()]);
+        let list = palette(&h).or_else(|| h.by_role("listbox", "Skills")).expect("the list").info.rect;
+        let row = h.by_key(&rows[8]).expect("the row").info.rect;
+        assert!(row[1] >= list[1] && row[1] + row[3] <= list[1] + list[3], "the row is in view: {row:?} in {list:?}");
+        for _ in 0..rows.len() {
+            h.press("PageDown");
+        }
+        h.settle();
+        assert_eq!(selected_option_keys(&h), [rows[rows.len() - 1].clone()]);
+        for _ in 0..rows.len() {
+            h.press("PageUp");
+        }
+        h.settle();
+        assert_eq!(selected_option_keys(&h), [rows[0].clone()]);
+    }
+}

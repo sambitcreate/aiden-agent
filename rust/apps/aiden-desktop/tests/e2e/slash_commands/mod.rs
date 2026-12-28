@@ -205,8 +205,9 @@ fn access_opens_the_approvals_menu_from_the_composer() {
     let mut app = started();
     submit(&mut app, "/access");
     let state = app.state();
-    let settings_shown = state.route().path().contains("section=") || state.modal_open();
-    assert!(state.composer.approvals_menu_open || settings_shown, "the approvals menu, or workspace settings");
+    assert!(state.composer.approvals_menu_open, "the approvals menu");
+    assert!(!state.modal_open());
+    assert_eq!(settings_section(&app), None);
     assert_eq!(draft(&app), "");
 }
 
@@ -220,6 +221,65 @@ fn a_side_question_by_its_alias_is_not_a_message() {
     app.wait_until("the side question is answered beside the chat", |a| {
         a.h.by_key(aiden_feature_composer::BTW_CARD_KEY).is_some()
     });
+}
+
+/// `sendComposerPayload`: a question that was refused comes back to the box it was typed in.
+#[test]
+fn a_refused_side_question_returns_to_its_chats_box() {
+    let mut app = started();
+    let chat = app.state().open_chat_id().map(str::to_owned).expect("the chat is open");
+    let refused = "The side question could not start.";
+    app.with_app(|s| s.turns.btw.test_seams.refuse_start = Some(refused.to_owned()));
+    submit(&mut app, "/btw What did I ask?");
+    assert_eq!(draft(&app), "/btw What did I ask?");
+    assert_eq!(app.state().live_toasts(), [refused]);
+
+    // A refusal that comes once another chat is open: that chat's box is left alone.
+    app.with_app(|s| {
+        s.turns.btw.test_seams.refuse_start = None;
+        s.turns.btw.test_seams.hold_starts = true;
+    });
+    app.press("Enter");
+    app.pump();
+    assert_eq!(draft(&app), "");
+    app.with_app(|s| s.navigate(aiden_shell_core::route::Route::Home));
+    app.pump();
+    app.h.focus(COMPOSER_INPUT_KEY);
+    app.type_text("Another matter");
+    app.with_app(|s| s.settle_held_btw_start_for_tests(&chat, Err(refused.to_owned())));
+    app.pump();
+    assert_eq!(draft(&app), "Another matter");
+    app.with_app(|s| s.navigate(aiden_shell_core::route::Route::Chat { chat_id: chat }));
+    app.pump();
+    assert_eq!(draft(&app), "/btw What did I ask?");
+    let card = &app.state().turns.btw;
+    assert!(card.views.is_empty(), "the refused question has no card");
+}
+
+/// The list and Send agree about `/visualize`: it starts a chat, and only the setting stops it.
+#[test]
+fn visualize_is_offered_wherever_it_can_be_sent() {
+    let offered = |app: &AppHarness| {
+        let row = app.h.by_key("slash-option-visualize").expect("the row");
+        !row.name().unwrap_or_default().contains("Unavailable")
+    };
+    let mut app = AppHarness::launch(Options::default().with_workspace("Slash Commands"));
+    app.finish_lm_studio_onboarding();
+    app.h.focus(COMPOSER_INPUT_KEY);
+    app.type_text("/visualize");
+    app.pump();
+    assert!(offered(&app), "a new chat");
+    let drawn = app.with_app(|s| std::mem::replace(&mut s.appearance.inline_visuals, aiden_theme::InlineVisuals::Off));
+    app.pump();
+    assert!(!offered(&app), "visuals turned off");
+    app.type_text(" a chart of rainfall");
+    app.press("Enter");
+    app.pump();
+    assert_eq!(draft(&app), "/visualize a chart of rainfall");
+    app.with_app(|s| s.appearance.inline_visuals = drawn);
+    app.press("Enter");
+    app.wait_for_reply(aiden_e2e::E2E_ASSISTANT_RESPONSE);
+    assert_eq!(draft(&app), "");
 }
 
 /// A command that cannot run says why and keeps the words.

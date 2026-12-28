@@ -2,7 +2,7 @@
 //! `composer.tsx`), and what each of them can do right now (`slashActionContext`).
 
 use aiden_feature_composer::ComposerHost;
-use aiden_feature_models::ModelsHost as _;
+use aiden_feature_models::ModelsHost;
 use aiden_feature_voice::composer_dictation::ComposerDictationPhase;
 use aiden_generation_core::compaction::CompactionEngine;
 use aiden_kernel::KernelHost as _;
@@ -11,7 +11,7 @@ use aiden_shell::host::TopBarToolTab;
 use aiden_shell_core::route::Route;
 use aiden_slash::actions::{
     HandlerOutcome, SlashCommandActionAttempt, SlashCommandActionContext, SlashCommandActionHandlers,
-    attempt_slash_command_action,
+    SlashCommandAvailabilityResult, attempt_slash_command_action,
 };
 use aiden_slash::catalog::{FollowThroughAction, SlashCommandDefinition};
 use aiden_ui::toast::ToastKind;
@@ -182,7 +182,7 @@ fn context(app: &App, payload: bool) -> SlashCommandActionContext<'_> {
             .any(|m| m.role == aiden_protocol::ChatRole::Assistant && !m.content.trim().is_empty()),
         has_authenticated_provider: crate::composer::session_dialogs::can_sign_out(app),
         has_workspace: crate::workspaces::effective_composer_workspace_id(app).is_some(),
-        inline_visuals_off: ComposerHost::inline_visuals_off(app),
+        inline_visuals_off: app.appearance.inline_visuals == aiden_theme::InlineVisuals::Off,
         idle,
         idle_blocked_reason: if attaching {
             Some("Wait for the selected attachments to finish loading.".to_owned())
@@ -205,7 +205,7 @@ fn context(app: &App, payload: bool) -> SlashCommandActionContext<'_> {
         },
         payload_after_token: payload && aiden_feature_composer::payload_after_command(app),
         has_attachments_or_selected_skill: aiden_feature_composer::has_attachments_or_skill(app),
-        navigation_blocked_reason: app.settings_blocked_reason(),
+        navigation_blocked_reason: ModelsHost::settings_blocked_reason(app),
         session_action_blocked_reason: owned(session_blocked_reason(app)),
         side_question_blocked_reason: owned(side_question_blocked_reason(app)),
         composer_control_blocked_reason: approvals_blocked_reason(app, answering || app.composer.sending),
@@ -231,20 +231,31 @@ fn context(app: &App, payload: bool) -> SlashCommandActionContext<'_> {
     }
 }
 
-/// `slashCommandAvailability(command, slashActionContext)` for the draft in the composer.
+/// `slashActionContext` for the draft in the composer.
+pub(super) fn composer_context(app: &App) -> SlashCommandActionContext<'_> {
+    context(app, true)
+}
+
+/// `slashCommandAvailability(command, context)`, except that `/visualize` is only stopped by the
+/// setting that turns visuals off. Its words are a message: they also start a chat, and wait their
+/// turn in a busy one, where Electron refuses them.
 pub(super) fn availability(
-    app: &App,
     command: &SlashCommandDefinition,
-) -> aiden_slash::actions::SlashCommandAvailabilityResult {
-    aiden_slash::actions::slash_command_availability(command, &context(app, true))
+    context: &SlashCommandActionContext<'_>,
+) -> SlashCommandAvailabilityResult {
+    if command.name != "visualize" {
+        aiden_slash::actions::slash_command_availability(command, context)
+    } else if context.inline_visuals_off {
+        SlashCommandAvailabilityResult::unavailable(aiden_slash::actions::INLINE_VISUALS_OFF)
+    } else {
+        SlashCommandAvailabilityResult::ok()
+    }
 }
 
 /// Whether the command palette, the menus and the shortcuts can run `name` now. The words in the
 /// message box are not theirs, so they do not count.
 pub(crate) fn available_without_draft(app: &App, name: &str) -> bool {
-    slash_command(name).is_some_and(|command| {
-        aiden_slash::actions::slash_command_availability(command, &context(app, false)).available
-    })
+    slash_command(name).is_some_and(|command| availability(command, &context(app, false)).available)
 }
 
 /// Runs `name` for them, and leaves the message box as it is.

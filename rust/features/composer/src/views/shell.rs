@@ -31,8 +31,8 @@ use rune::{Align, Cx, El, Key, KeyEvent, LiveRegion, Side, TextHighlight, Tx, co
 
 use super::approvals::approvals_chip;
 use super::commands::{
-    CommandRun, SendCommand, active_commands_for, pick_command, pick_skill, run_command, selected_command,
-    slash_session, submitted_command,
+    CommandRun, SendCommand, active_commands_for, palette_key, pick_command, pick_skill, row_availabilities,
+    run_command, selected_command, slash_session, submitted_command,
 };
 use super::headline::new_chat_headline;
 use super::history::{
@@ -61,7 +61,7 @@ use crate::{ComposerHost, ComposerSlot, SendMode, SubmittedDraft};
 pub const COMPOSER_INPUT_KEY: &str = "composer-input";
 /// The shell's key.
 pub const COMPOSER_KEY: &str = "composer";
-const SLASH_KEY: &str = "slash-palette";
+pub(super) const SLASH_KEY: &str = "slash-palette";
 
 /// Whether an async `mark_design_comments_sent` save is pending for the currently open chat.
 pub(crate) fn comment_send_pending_for_open_chat(h: &dyn ComposerHost) -> bool {
@@ -111,7 +111,7 @@ pub(crate) fn has_active_design_element_chips(h: &dyn ComposerHost) -> bool {
         && h.design_element_chip_store().is_some_and(|store| !store.borrow().chips(&h.snapshot().chat_id).is_empty())
 }
 
-fn active_skill_catalog(h: &dyn ComposerHost) -> (Option<String>, Vec<SkillCatalogEntry>) {
+pub(super) fn active_skill_catalog(h: &dyn ComposerHost) -> (Option<String>, Vec<SkillCatalogEntry>) {
     if let Some(host_skills) = h.host_skills() {
         let _ = h.read_local_skills(None);
         (Some(host_skills.scope_id), host_skills.skills)
@@ -131,7 +131,10 @@ fn skill_source_label(source: &str) -> &'static str {
 }
 
 /// The palette's rows for command mode: `(option id, command)`.
-fn slash_rows(session: &SlashSession, commands: &[SlashCommandDefinition]) -> Vec<(String, SlashCommandDefinition)> {
+pub(super) fn slash_rows(
+    session: &SlashSession,
+    commands: &[SlashCommandDefinition],
+) -> Vec<(String, SlashCommandDefinition)> {
     rank_slash_results(&session.query, &[], SlashSessionKind::Command, commands)
         .map(|ranked| {
             ranked
@@ -147,7 +150,7 @@ fn slash_rows(session: &SlashSession, commands: &[SlashCommandDefinition]) -> Ve
 }
 
 /// The palette's rows for `$` skill mode: `(option id, skill entry)`.
-fn skill_rows(session: &SlashSession, skills: &[SkillCatalogEntry]) -> Vec<(String, SkillCatalogEntry)> {
+pub(super) fn skill_rows(session: &SlashSession, skills: &[SkillCatalogEntry]) -> Vec<(String, SkillCatalogEntry)> {
     rank_slash_results(&session.query, skills, SlashSessionKind::Skill, &[])
         .map(|ranked| {
             ranked
@@ -997,107 +1000,11 @@ fn shell_keys(h: &mut dyn ComposerHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
 
-    if !composing && let Some(session) = slash_session(h) {
-        match session.kind {
-            SlashSessionKind::Command => {
-                let rows = slash_rows(&session, &active_commands_for(h));
-                let selectable: Vec<usize> = rows
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (_, cmd))| h.slash_command_availability(cmd).available)
-                    .map(|(i, _)| i)
-                    .collect();
-                if !rows.is_empty() {
-                    let current = selected_command(h, &session, &rows);
-                    let current_pos = current.and_then(|row| selectable.iter().position(|&idx| idx == row));
-                    match ev.key {
-                        Key::Down | Key::Up | Key::Home | Key::End if !selectable.is_empty() => {
-                            let last = selectable.len() - 1;
-                            let next_pos = match (&ev.key, current_pos) {
-                                (Key::Up, Some(0) | None) | (Key::End, _) => last,
-                                (Key::Up, Some(pos)) => pos - 1,
-                                (Key::Down, Some(pos)) if pos < last => pos + 1,
-                                _ => 0,
-                            };
-                            let idx = selectable[next_pos];
-                            h.composer_mut().slash.selected = Some(rows[idx].0.clone());
-                            // The listbox scrolls; keep the keyboard's row in view.
-                            tx.scroll_into_view_in(SLASH_KEY, slash_option_key(&rows[idx].1));
-                            return true;
-                        }
-                        Key::Enter | Key::Tab if !ev.mods.shift => {
-                            if let Some(row) = current {
-                                pick_command(h, &session, &rows[row].1, tx);
-                                return true;
-                            }
-                        }
-                        Key::Escape => {
-                            h.composer_mut().slash.dismissed = Some(session.token.clone());
-                            return true;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            SlashSessionKind::Skill => {
-                let (_, skills) = active_skill_catalog(h);
-                let rows = skill_rows(&session, &skills);
-                let selectable: Vec<usize> =
-                    rows.iter().enumerate().filter(|(_, (_, skill))| skill.available).map(|(i, _)| i).collect();
-                match ev.key {
-                    Key::Escape => {
-                        h.composer_mut().slash.dismissed = Some(session.token.clone());
-                        return true;
-                    }
-                    Key::Down | Key::Up | Key::Home | Key::End if !selectable.is_empty() => {
-                        let current_pos = h
-                            .composer()
-                            .slash
-                            .selected
-                            .as_ref()
-                            .and_then(|id| selectable.iter().position(|&idx| rows[idx].0 == *id))
-                            .unwrap_or(0);
-                        let last = selectable.len() - 1;
-                        let next_pos = match ev.key {
-                            Key::Down => {
-                                if current_pos >= last {
-                                    0
-                                } else {
-                                    current_pos + 1
-                                }
-                            }
-                            Key::Up => {
-                                if current_pos == 0 {
-                                    last
-                                } else {
-                                    current_pos - 1
-                                }
-                            }
-                            Key::Home => 0,
-                            Key::End => last,
-                            _ => current_pos,
-                        };
-                        let idx = selectable[next_pos];
-                        h.composer_mut().slash.selected = Some(rows[idx].0.clone());
-                        tx.scroll_into_view_in(SLASH_KEY, skill_option_key(&rows[idx].1));
-                        return true;
-                    }
-                    Key::Enter | Key::Tab if !ev.mods.shift && !selectable.is_empty() => {
-                        let current_pos = h
-                            .composer()
-                            .slash
-                            .selected
-                            .as_ref()
-                            .and_then(|id| selectable.iter().position(|&idx| rows[idx].0 == *id))
-                            .unwrap_or(0);
-                        let idx = selectable[current_pos];
-                        pick_skill(h, &session, &rows[idx].1, tx);
-                        return true;
-                    }
-                    _ => {}
-                }
-            }
-        }
+    if !composing
+        && let Some(session) = slash_session(h)
+        && palette_key(h, &session, ev, tx)
+    {
+        return true;
     }
 
     if ev.key == Key::Enter
@@ -1217,11 +1124,11 @@ pub fn slash_list_max_height(viewport_h: f32) -> f32 {
     if viewport_h > 0.0 { SLASH_LIST_MAX_H.min(viewport_h * SLASH_LIST_MAX_VH) } else { SLASH_LIST_MAX_H }
 }
 
-fn slash_option_key(command: &SlashCommandDefinition) -> String {
+pub(super) fn slash_option_key(command: &SlashCommandDefinition) -> String {
     format!("slash-option-{}", command.name)
 }
 
-fn skill_option_key(skill: &SkillCatalogEntry) -> String {
+pub(super) fn skill_option_key(skill: &SkillCatalogEntry) -> String {
     format!("slash-option-skill-{}", skill.invocation_id)
 }
 
@@ -1262,9 +1169,8 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, has_context_bar: bool, p: 
             if rows.is_empty() {
                 return el();
             }
-            let availabilities: Vec<aiden_slash::actions::SlashCommandAvailabilityResult> =
-                rows.iter().map(|(_, cmd)| host.slash_command_availability(cmd)).collect();
-            let selected = selected_command(host, &session, &rows);
+            let availabilities = row_availabilities(host, &rows);
+            let selected = selected_command(host, &session, &rows, &availabilities);
             let mut list = col()
                 .key(SLASH_KEY)
                 .role("listbox")

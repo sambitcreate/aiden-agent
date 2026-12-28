@@ -3698,6 +3698,8 @@ impl App {
         let mut rows = Vec::new();
         let on_draft = matches!(self.route(), Route::Home);
         if (on_draft || (composer_has_text && self.open_chat_id().is_none()))
+            // The words typed for a chat on another computer make no new chat here.
+            && !crate::remote_chat::background::is_remote_owner(&self.composer_owner)
             && let Some(workspace) = self.composer_snap.active_workspace_id.clone()
             && !saved.contains(&self.draft_id)
         {

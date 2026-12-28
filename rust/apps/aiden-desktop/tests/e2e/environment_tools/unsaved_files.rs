@@ -5,6 +5,7 @@
 
 use aiden_desktop::command_palette::PaletteMode;
 use aiden_desktop::environment_ui::{FILE_EDITOR_KEY, FILE_SAVE_KEY, TOOLS_SURFACE_KEY};
+use aiden_desktop::view::COMPOSER_INPUT_KEY;
 use aiden_e2e::{AppHarness, Options};
 use aiden_json::json;
 use aiden_shell_core::route::Route;
@@ -84,6 +85,26 @@ fn no_view_opens_over_an_unsaved_file() {
     app.wait_until("the save", |a| !a.state().environment_ui.file_dirty);
     click_primary(&mut app, "Scheduled");
     app.wait_until("Scheduled", |a| *a.state().route() != here);
+}
+
+/// A slash command that leaves the chat waits as well: the composer says why and keeps the words.
+#[test]
+fn a_slash_command_that_leaves_the_chat_waits_too() {
+    let mut app = editing(Options::default().with_workspace(WORKSPACE));
+    let here = app.state().route().clone();
+    for command in ["/settings", "/providers", "/new"] {
+        // Files is closed: the refusal brings the editor back, so that Save is there.
+        app.h.update(|s, _| s.environment_ui.tools_open = false);
+        app.pump();
+        app.wait_until("Files to close", |a| a.h.by_key(FILE_SAVE_KEY).is_none_or(|save| !a.hittable(&save)));
+        app.fill(COMPOSER_INPUT_KEY, command);
+        app.press("Enter");
+        app.wait_until("the editor again", |a| a.h.by_key(FILE_SAVE_KEY).is_some_and(|save| a.hittable(&save)));
+        assert!(app.has_text_containing(HELD), "{command} says why");
+        assert_eq!(app.state().route(), &here, "{command} goes nowhere");
+        assert_eq!(app.state().composer.edit.text, command, "the words stay");
+        assert_eq!(editor_text(&app), "edited\n", "{command} keeps the edit");
+    }
 }
 
 /// Something other than the person (a deep link's target, a turn's own chat) can show another view:
