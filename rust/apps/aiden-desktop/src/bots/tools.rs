@@ -43,7 +43,7 @@ use aiden_bot_runtime::bot_browser_service::AidenBrowserBotService;
 use aiden_bot_runtime::bot_browser_tools::{BotBrowser, BotBrowserDeps, BotBrowserTurn, create_bot_browser};
 use aiden_bot_runtime::bot_browser_types::BotBrowserOwner;
 use aiden_bot_runtime::bot_computer_candidates::{BotComputerCandidateInput, bot_computer_candidates};
-use aiden_bot_runtime::bot_execution::bot_execution_runtime;
+use aiden_bot_runtime::bot_execution::{BotDispatchCoordinator, bot_execution_runtime};
 use aiden_bot_runtime::bot_execution_issues::{
     BotExecutionIssues, BotExecutionPendingDispatchPort, create_bot_execution_issues,
 };
@@ -294,6 +294,8 @@ pub struct DesktopBotToolContext {
     pub connection_dismissals: Arc<BotConnectionDismissalStore>,
     /// Told whenever a Bot session changes state.
     pub state_changes: BotStateChanges,
+    /// Whose turn it is to ask a model on a Bot's budget, shared with its replies.
+    pub dispatches: Arc<BotDispatchCoordinator>,
 }
 
 /// What Bot tools need from the app's launch environment.
@@ -750,6 +752,7 @@ pub(super) fn admit_memory_work(
     let model = aiden_bots::memory::transcript::MemoryReviewModel {
         model: Arc::new(super::learning::DesktopMemoryModel {
             pi_runtime: Arc::clone(&ctx.pi_runtime),
+            dispatches: Arc::clone(&ctx.dispatches),
             bot_id: bot_id.to_owned(),
             provider_id,
             model_id,
@@ -4841,6 +4844,7 @@ pub(super) mod tests {
             stores: Arc::clone(&app.services.stores),
             state_changes: BotStateChanges::default(),
             connection_dismissals: Arc::clone(&runtime.connection_dismissals),
+            dispatches: Arc::clone(&runtime.tool_ctx.dispatches),
         }
     }
 

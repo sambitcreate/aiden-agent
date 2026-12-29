@@ -378,6 +378,8 @@ pub struct DesktopBotExecutionDeps {
     pub peers: PeersOf,
     /// Reaches the watches whose work runs here, once routines have started.
     pub routine_host: Arc<dyn Fn() -> Option<Arc<DesktopBotEventRoutinesHost>> + Send + Sync>,
+    /// Whose turn it is to ask a model on a Bot's budget; its memory work takes turns with its replies.
+    pub dispatches: Arc<BotDispatchCoordinator>,
 }
 
 /// Longest a run waits for the saved providers to be read at launch.
@@ -488,7 +490,6 @@ fn connection_of<'a>(
 /// Production [`BotExecutionPort`] over the saved claims, runtime authority and spending ledger.
 pub struct DesktopBotExecutionPort {
     deps: Arc<DesktopBotExecutionDeps>,
-    coordinator: Arc<BotDispatchCoordinator>,
 }
 
 /// `signal` for the routine sources, which keep a signal type of their own.
@@ -717,12 +718,11 @@ pub fn canonical_chat_id(app_service: &BotApplicationService, bot_id: &str) -> R
 
 impl DesktopBotExecutionPort {
     pub fn new(deps: Arc<DesktopBotExecutionDeps>) -> Self {
-        Self { deps, coordinator: BotDispatchCoordinator::new() }
+        Self { deps }
     }
 
     async fn build_runtime(
         deps: Arc<DesktopBotExecutionDeps>,
-        coordinator: Arc<BotDispatchCoordinator>,
         claim: BotExecutionClaim,
         signal: BotSignal,
     ) -> Result<BotExecutionRuntimeV2, BotExecutionError> {
@@ -817,7 +817,7 @@ impl DesktopBotExecutionPort {
             };
             runtime.before_dispatch = {
                 let deps = Arc::clone(deps);
-                let coordinator = Arc::clone(&coordinator);
+                let coordinator = Arc::clone(&deps.dispatches);
                 let spending = Arc::clone(&spending);
                 let held = Arc::clone(&held);
                 let dispatch = Arc::clone(&dispatch);
@@ -991,7 +991,7 @@ impl BotExecutionPort for DesktopBotExecutionPort {
         claim: BotExecutionClaim,
         signal: BotSignal,
     ) -> BoxFuture<Result<BotExecutionRuntimeV2, BotExecutionError>> {
-        Box::pin(Self::build_runtime(Arc::clone(&self.deps), Arc::clone(&self.coordinator), claim, signal))
+        Box::pin(Self::build_runtime(Arc::clone(&self.deps), claim, signal))
     }
 
     fn select_fallback(

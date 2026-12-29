@@ -63,8 +63,8 @@ use aiden_bot_runtime::bot_browser_service::AidenBrowserBotService;
 use aiden_bot_runtime::bot_compaction::{DurableMemoryConversation, durable_to_memory_entry};
 use aiden_bot_runtime::bot_computer_handoff::BotComputerHandoffOpener;
 use aiden_bot_runtime::bot_execution::{
-    BotBeforeCompact, BotExecutionCompactionConfig, BotExecutionPort, BotExecutionService, BotExecutionServiceOptions,
-    BotSubagentReplyClocks, bot_execution_runtime, create_bot_execution_service,
+    BotBeforeCompact, BotDispatchCoordinator, BotExecutionCompactionConfig, BotExecutionPort, BotExecutionService,
+    BotExecutionServiceOptions, BotSubagentReplyClocks, bot_execution_runtime, create_bot_execution_service,
 };
 use aiden_bot_runtime::bot_execution_scope::bot_execution_scope;
 use aiden_bot_runtime::bot_extension::{
@@ -1154,6 +1154,7 @@ impl DesktopBotRuntime {
             clock: Arc::clone(&clock),
         })));
         let execution_peers: crate::bots::execution_port::PeersOf = Arc::default();
+        let dispatches = BotDispatchCoordinator::new();
         let base_exec_port: Arc<dyn BotExecutionPort> =
             Arc::new(DesktopBotExecutionPort::new(Arc::new(DesktopBotExecutionDeps {
                 routine_models: Arc::clone(&routine_models),
@@ -1166,6 +1167,7 @@ impl DesktopBotRuntime {
                     let profile = profile_dir.to_path_buf();
                     Arc::new(move || crate::bots::routine_events::host_for_profile(&profile))
                 },
+                dispatches: Arc::clone(&dispatches),
             })));
         let reply_clocks = BotSubagentReplyClocks::new();
         let exec_port = reply_clocks.releasing_with(base_exec_port);
@@ -1391,6 +1393,7 @@ impl DesktopBotRuntime {
             providers: providers.clone(),
             clock: Arc::clone(&clock),
             connection_dismissals: Arc::clone(&connection_dismissals),
+            dispatches,
         };
         let services = DesktopBotServices::new(&tool_ctx);
         tool_ctx_slot.set((tool_ctx.clone(), Arc::clone(&services)));
@@ -2377,6 +2380,7 @@ mod tests {
                 pi_runtime: Arc::clone(&runtime.pi_runtime),
                 peers,
                 routine_host: Arc::new(|| None),
+                dispatches: BotDispatchCoordinator::new(),
             }));
             port.dismissed(bot.id.clone(), claim.clone()).await.expect("dismiss");
             assert!(!card_shown(), "a dismissed run keeps no card");

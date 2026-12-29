@@ -309,3 +309,47 @@ fn a_bots_memory_work_pauses_it_with_a_key_and_never_with_an_account() {
         }
     }
 }
+
+/// The app works on by itself.
+fn a_second_passes(app: &mut AppHarness) {
+    let started = std::time::Instant::now();
+    app.wait_until("a second", |_| started.elapsed() > std::time::Duration::from_secs(1));
+}
+
+/// `beforeDispatch` of a Bot's requests (bot-session-main.ts:777-787): a reply that starts while the review
+/// runs only delays it. The review saves all it learned, with a change the person can undo.
+#[test]
+fn a_bots_memory_review_and_a_reply_take_turns() {
+    const REVIEW: &str = "Conversation to review";
+    const MESSAGE: &str = "I moved to Lisbon";
+    let mut app = with_a_bot(SignIn::Account, "nothing");
+    say_notes(&mut app, BOT);
+    let learned = app.provider.enqueue_streamed_reply(REVIEW).expect("the review's first answer");
+    let answer = app.provider.enqueue_streamed_reply(MESSAGE).expect("the Bot's answer");
+    let asked = |app: &AppHarness, text: &str| {
+        app.provider.requests().iter().filter(|request| aiden_json::to_string(&request.body).contains(text)).count()
+    };
+    let review = Arc::clone(&app.state().services.bots.runtime.services.memory_review);
+    let run = std::thread::spawn(move || review.run_now(BOT));
+    app.wait_until("the review asks its model", |a| asked(a, REVIEW) == 1);
+    app.fill("bcp-composer", MESSAGE);
+    app.press("Enter");
+    a_second_passes(&mut app);
+
+    let add = r#"{"target":"user","operations":[{"action":"add","content":"Likes short notes."}]}"#;
+    let save = json!({ "name": "bot_memory", "arguments": add });
+    learned.push_delta(json!({ "tool_calls": [{ "index": 0, "id": "call-1", "type": "function", "function": save }] }));
+    learned.finish(true);
+    app.wait_until("the reply asks its model", |a| asked(a, MESSAGE) == 1);
+    // Long enough for the review to save this and want its next answer.
+    a_second_passes(&mut app);
+    answer.push("Lisbon is lovely.");
+    answer.finish(false);
+    app.wait_until("the review ends", |_| run.is_finished());
+    let outcome = run.join().expect("the review");
+    assert!(matches!(outcome, BotMemoryReviewOutcome::Reviewed { added: 1, .. }), "{outcome:?}");
+    assert_eq!(asked(&app, REVIEW), 2);
+    let history = &app.state().services.bots.runtime.services.learning_history;
+    assert_eq!(history.list(BOT).expect("what it learned").len(), 1);
+    app.wait_until("the reply", |a| a.has_text_containing("Lisbon is lovely."));
+}
