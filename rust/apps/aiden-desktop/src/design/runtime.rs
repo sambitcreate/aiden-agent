@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 
 use super::launch_env::{base_process_env, home_dir_fallback, provider_keys};
+use crate::design::canvas_snapshot::report_app_frame_added;
 use crate::design::page_broker::{DesignPageBroker, PageBrokerDeps};
 use aiden_browser::engine::BrowserService;
 use aiden_chats::ChatStore;
@@ -44,7 +45,7 @@ use aiden_design_canvas::app_server_b::canvas_config::{
     SaveCanvasConfigChoice, read_canvas_config, save_canvas_config_app,
 };
 use aiden_design_canvas::app_server_b::launch_support::{
-    CancelToken as AppCancelToken, DesignAppsSnapshot, DesignWorkspace, JobSockets, RealDesignAppAttach,
+    ActionActor, CancelToken as AppCancelToken, DesignAppsSnapshot, DesignWorkspace, JobSockets, RealDesignAppAttach,
     TokioTimerDriver, WorkspaceMutationGate, WorkspacePermission,
 };
 use aiden_design_canvas::app_server_b::mock_app::{
@@ -66,6 +67,7 @@ use aiden_design_canvas::app_server_b::server_main::{
 use aiden_design_canvas::app_server_b::toolchain::{
     DesignToolchainRuntime, clear_app_toolchain_cache, default_app_toolchain_deps, resolve_design_toolchain,
 };
+use aiden_design_canvas::canvas_store::canvas_snapshots::DesignCanvasSnapshots;
 use aiden_design_canvas::canvas_store::carry::{DesignCanvasCarryDeps, DesignCanvasCarryService};
 use aiden_design_canvas::canvas_store::cleanup::{
     DesignChatCleanupDeps, DesignChatCleanupService, DesignDeletedChatCanvasRecovery, DesignWorkspaceCleanupDeps,
@@ -79,7 +81,9 @@ use aiden_design_canvas::canvas_store::lazy_main::{
     DESIGN_VIEWS_SHUTDOWN_DRAIN_BUDGET_MS, DesignCanvasFlushableModule, DesignCanvasFlushableViews, DesignCanvasLoader,
     DesignCanvasLoaderDeps, FlushViewsOptions,
 };
-use aiden_design_canvas::canvas_store::liveness::{ChatIndexLister, LiveChatMeta, create_design_live_chats};
+use aiden_design_canvas::canvas_store::liveness::{
+    ChatIndexLister, DesignLiveChats, LiveChatMeta, create_design_live_chats,
+};
 use aiden_design_canvas::canvas_store::offer_log::{OfferLog, OfferLogOptions};
 use aiden_design_canvas::canvas_store::protocol::{DesignProtocolDeps, design_protocol_handler};
 use aiden_design_canvas::canvas_store::retired_design_system_offers::{
@@ -314,8 +318,17 @@ pub enum DesignRuntimeNotification {
     PageFileOutcome(PageFileOutcome),
     AppConsentRequested(serde_json::Value),
     AppConsentClosed(String),
-    ModeConsentRequested { request_id: String, chat_id: String, reason: String },
+    ModeConsentRequested {
+        request_id: String,
+        chat_id: String,
+        reason: String,
+    },
     ModeConsentClosed(String),
+    /// `designCanvas:snapshot`: a turn asks for a picture of `chat_id`'s canvas.
+    SnapshotRequested {
+        request_id: String,
+        chat_id: String,
+    },
     HostRequest(DesignHostRequest),
 }
 
@@ -330,13 +343,13 @@ type ConsentInvalidatedListener = Box<dyn FnOnce() + Send>;
 /// Desktop window consent owner implementing [`DesignAppConsentOwner`], [`BoardConsentOwner`],
 /// and [`ChatGenerationOwner`] so app/board/design-mode consent cards route cleanly to the window.
 pub struct DesktopConsentOwner {
-    id: u64,
-    document_id: String,
-    destroyed: Arc<AtomicBool>,
+    pub(super) id: u64,
+    pub(super) document_id: String,
+    pub(super) destroyed: Arc<AtomicBool>,
     next_listener: AtomicU64,
     listeners: Arc<Mutex<Vec<(u64, ConsentInvalidatedListener)>>>,
-    notify: Arc<dyn Fn(DesignRuntimeNotification) + Send + Sync>,
-    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub(super) notify: Arc<dyn Fn(DesignRuntimeNotification) + Send + Sync>,
+    pub(super) wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl DesktopConsentOwner {
@@ -382,7 +395,7 @@ impl DesktopConsentOwner {
         }
     }
 
-    fn add_invalidation_listener(&self, listener: ConsentInvalidatedListener) -> Box<dyn FnOnce() + Send> {
+    pub(super) fn add_invalidation_listener(&self, listener: ConsentInvalidatedListener) -> Box<dyn FnOnce() + Send> {
         if self.destroyed.load(Ordering::SeqCst) {
             listener();
             return Box::new(|| {});
@@ -699,6 +712,7 @@ impl DesignAppScaffoldDeps for DesktopDesignAppScaffoldDeps {
         let dir = Arc::clone(&self.directory);
         let broadcast = Arc::clone(&self.broadcast);
         let notify = Arc::clone(&self.notify);
+        let by_person = input.by == ActionActor::Person;
         Box::pin(async move {
             let msg_view = match input.page {
                 DesignAppScaffoldPage::PageId(ref pid) if !pid.is_empty() => {
@@ -738,7 +752,8 @@ impl DesignAppScaffoldDeps for DesktopDesignAppScaffoldDeps {
                         own: Some(true),
                     }));
                 },
-                &|_| {},
+                // S115, call site 7: the design app's `/`, after the store commit.
+                &move |width| report_app_frame_added(if by_person { "person" } else { "aiden" }, width),
                 None,
             )
             .await;
@@ -1229,6 +1244,10 @@ pub struct DesktopDesignRuntime {
     pub mode_consent: DesignModeConsent,
     /// The turns under way that may hold the canvas.
     pub(crate) canvas_turns: super::turn_notes::CanvasTurns,
+    /// The pictures of the canvas asked of the window (`designCanvasSnapshots`).
+    pub snapshots: DesignCanvasSnapshots,
+    /// Which chats' frames count as somebody's own (`designLiveChats`).
+    pub live_chats: DesignLiveChats,
     /// The DESIGN.md glue of the turns under way.
     pub(crate) design_md_turns: super::design_md_turn::ChatDesignMdTurns,
     /// What the open canvas shows, with the chat it belongs to.
@@ -1961,9 +1980,9 @@ impl DesktopDesignRuntime {
             let notify = Arc::clone(&notify_fn);
             app_servers.on_status(move |snap| {
                 lock_unpoisoned(&errors).sync_status(&snap.workspace_id, &snap.apps);
+                let opening = saves.sync(&snap.workspace_id, &snap.apps);
                 if let Some(runtime) = &runtime {
-                    let (saves, ws, apps) = (saves.clone(), snap.workspace_id.clone(), snap.apps.clone());
-                    runtime.spawn(async move { saves.sync(&ws, &apps).await });
+                    runtime.spawn(opening);
                 }
                 notify(DesignRuntimeNotification::AppsSnapshot(snap));
             })
@@ -1975,9 +1994,9 @@ impl DesktopDesignRuntime {
             let notify = Arc::clone(&notify_fn);
             board_servers.on_status(Arc::new(move |snap: DesignBoardSnapshot| {
                 lock_unpoisoned(&errors).sync_board_status(&snap.workspace_id, &snap.boards);
+                let opening = saves.sync_boards(&snap.workspace_id, &snap.boards);
                 if let Some(runtime) = &runtime {
-                    let (saves, ws, boards) = (saves.clone(), snap.workspace_id.clone(), snap.boards.clone());
-                    runtime.spawn(async move { saves.sync_boards(&ws, &boards).await });
+                    runtime.spawn(opening);
                 }
                 snapshots.sync_board_status(&snap);
                 notify(DesignRuntimeNotification::BoardSnapshot(snap));
@@ -2084,7 +2103,7 @@ impl DesktopDesignRuntime {
                         tokio::task::spawn_blocking(move || read_canvas_config(&ws_root)).await.ok().flatten()
                     })
                 }),
-                on_app_frame_added: Arc::new(|_| {}),
+                on_app_frame_added: Arc::new(|width| report_app_frame_added("aiden", width)),
             }),
         });
         let entry = Arc::new(match rt_handle.clone() {
@@ -2484,7 +2503,7 @@ impl DesktopDesignRuntime {
                             })
                         })
                     }),
-                    on_app_frame_added: None,
+                    on_app_frame_added: Some(Arc::new(|width| report_app_frame_added("person", width))),
                     on_point_used: None,
                     on_drift_checked: None,
                     errors: Some(Arc::clone(&app_frame_errors)),
@@ -2549,6 +2568,8 @@ impl DesktopDesignRuntime {
             app_consent,
             board_consent,
             mode_consent,
+            snapshots: DesignCanvasSnapshots::default(),
+            live_chats: is_live,
             mutation_gate,
             app_servers,
             board_servers,
@@ -2964,26 +2985,33 @@ impl DesktopDesignRuntime {
         report
     }
 
-    /// Clean shutdown on app quit: drains `DesignCanvasLoader` & views, stops board servers and
-    /// background design jobs, clears native file/DESIGN.md watchers, revokes grants, and closes
-    /// the Studio asset store.
+    /// Clean shutdown on app quit: [`Self::close_canvas`], then [`Self::stop_apps`].
     pub fn shutdown(&self) {
-        self.close_pages();
+        self.close_canvas();
+        self.stop_apps();
+    }
 
-        let loader = Arc::clone(&self.loader);
-        let views = self.views.clone();
-        let boards = self.board_servers.clone();
-        let jobs = Arc::clone(&self.background_jobs);
+    /// Drains `DesignCanvasLoader` and the views, and closes the pages and the Studio asset store.
+    pub fn close_canvas(&self) {
+        self.close_pages();
+        let (loader, views) = (Arc::clone(&self.loader), self.views.clone());
         drop(self.block_on_runtime(async move {
             let drain_opts = FlushViewsOptions { drain_budget_ms: Some(DESIGN_VIEWS_SHUTDOWN_DRAIN_BUDGET_MS) };
             drop(loader.flush_for_shutdown(drain_opts).await);
             drop(views.flush(drain_opts).await);
+        }));
+        self.studio_assets.close();
+    }
+
+    /// Stops the board servers, the workspaces' dev servers and their other jobs. A dev server
+    /// takes its own time to go, so nothing that has to be saved waits behind this.
+    pub fn stop_apps(&self) {
+        let (boards, jobs) = (self.board_servers.clone(), Arc::clone(&self.background_jobs));
+        drop(self.block_on_runtime(async move {
             boards.stop_all().await;
             boards.dispose();
             jobs.shutdown().await;
         }));
-
-        self.studio_assets.close();
     }
 
     /// Builds the `aiden_chats::application::design` trait hooks (`cleanup`, `carry`, `entry`,

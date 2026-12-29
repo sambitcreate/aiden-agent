@@ -15,6 +15,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::let_underscore_must_use)]
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aiden_agent_core::signal::CancelSignal;
@@ -36,7 +37,9 @@ use aiden_browser::credential_boundary::{
     BROWSER_VALUE_SELECTOR_REFUSED, BROWSER_XPATH_SELECTOR_REFUSED, HELD_FIELDS_UNOBSERVED,
 };
 use aiden_browser::credential_fields::CdpDomNode;
-use aiden_browser::engine::{BrowserEngine, BrowserEngineError, EnginePageInfo, UserAction};
+use aiden_browser::engine::{
+    BrowserEngine, BrowserEngineError, EngineNavEvent, EnginePageInfo, EnginePageUpdate, UserAction,
+};
 use aiden_browser::policies::CssRect;
 use aiden_browser::types::{
     BrowserBounds, BrowserElement, BrowserHoldReason, BrowserImage, BrowserSnapshot, BrowserTab,
@@ -66,15 +69,77 @@ struct EnginePage {
 }
 
 #[derive(Default)]
-struct FixtureBrowserEngine {
+pub(crate) struct FixtureBrowserEngine {
     pages: Mutex<HashMap<String, EnginePage>>,
     /// `profile_id -> (cookie_name -> cookie_value)`.
     cookies: Mutex<HashMap<String, BTreeMap<String, String>>>,
     /// Whether the focused element is a password field (for press-x typing guards).
     focused_sensitive: Mutex<bool>,
+    /// The presses, keys and words that reached a page, in order.
+    effects: Mutex<Vec<String>>,
+    /// Tells of each page it opens only as the real engine does ([`Self::reporting`]).
+    reports: bool,
+    updates: Mutex<HashMap<String, EnginePageUpdate>>,
+    events: Mutex<HashMap<String, Vec<EngineNavEvent>>>,
+    /// The page hides its elements: an action waits for its target.
+    hides: AtomicBool,
+    /// How often an action looked for its target.
+    looks: AtomicUsize,
 }
 
 impl FixtureBrowserEngine {
+    /// Like the shipped engine: a page that moves shows up in the ordered navigation events and in the
+    /// latest update alone, and a navigation answers before it is over.
+    pub(crate) fn reporting() -> Self {
+        Self { reports: true, ..Self::default() }
+    }
+
+    /// The page goes somewhere by itself: a redirect, a link, a script.
+    pub(crate) fn page_goes_to(&self, tab_id: &str, url: &str) {
+        let profile_id = self.current_page(tab_id).profile_id;
+        self.visit(tab_id, &profile_id, url);
+    }
+
+    pub(crate) fn hide_elements(&self, hidden: bool) {
+        self.hides.store(hidden, Ordering::SeqCst);
+    }
+
+    pub(crate) fn looks(&self) -> usize {
+        self.looks.load(Ordering::SeqCst)
+    }
+
+    fn report(&self, tab_id: &str, info: &EnginePageInfo) {
+        let event = |kind: &str| {
+            let params = json!({ "tabId": tab_id, "kind": kind, "url": info.url });
+            EngineNavEvent::from_params(&params).expect("a navigation event").1
+        };
+        // The events last: whoever waits for the page to finish finds its update.
+        let mut updates = self.updates.lock().unwrap();
+        let count = updates.get(tab_id).map_or(1, |update| update.seq + 1);
+        let update = EnginePageUpdate {
+            info: info.clone(),
+            loading: false,
+            error: None,
+            crashed: false,
+            seq: count,
+            navigation_sequence: count,
+            committed_navigation: count,
+            crashes: 0,
+        };
+        updates.insert(tab_id.to_owned(), update);
+        let mut events = self.events.lock().unwrap();
+        events.entry(tab_id.to_owned()).or_default().extend(["start", "commit", "finish", "stop"].map(event));
+    }
+
+    /// What reached a page since the last look.
+    pub(crate) fn take_effects(&self) -> Vec<String> {
+        std::mem::take(&mut *self.effects.lock().unwrap())
+    }
+
+    fn effect(&self, what: String) {
+        self.effects.lock().unwrap().push(what);
+    }
+
     fn visit(&self, tab_id: &str, profile_id: &str, raw_url: &str) -> EnginePageInfo {
         let parsed = url::Url::parse(raw_url).ok();
         if let Some(url) = &parsed
@@ -92,7 +157,11 @@ impl FixtureBrowserEngine {
             tab_id.to_owned(),
             EnginePage { profile_id: profile_id.to_owned(), url: url.clone(), title: title.clone(), revealed: false },
         );
-        EnginePageInfo { url, title, can_go_back: false, can_go_forward: false }
+        let info = EnginePageInfo { url, title, can_go_back: false, can_go_forward: false };
+        if self.reports {
+            self.report(tab_id, &info);
+        }
+        info
     }
 
     fn cookie_names(&self, profile_id: &str) -> Vec<String> {
@@ -257,12 +326,19 @@ impl FixtureBrowserEngine {
                     "accessibleName": "Password",
                 }));
             }
+            if expression.contains("\"#note\"") {
+                return Ok(json!({ "tag": "input", "type": "text", "role": "textbox", "accessibleName": "Note" }));
+            }
             if expression.contains("Pay") {
                 return Ok(json!({ "tag": "button", "role": "button", "accessibleName": "Pay" }));
             }
             return Ok(Value::Null);
         }
         if expression.contains("expectHitTarget") {
+            self.looks.fetch_add(1, Ordering::SeqCst);
+            if self.hides.load(Ordering::SeqCst) {
+                return Err("Error: Element is hidden or disabled.".to_owned());
+            }
             if path == "/covered" {
                 return Err(format!("Error: {BROWSER_COVERED_TARGET}"));
             }
@@ -292,6 +368,10 @@ impl FixtureBrowserEngine {
                 return Err(format!("Error: {BROWSER_SENSITIVE_TYPING_REFUSED}"));
             }
             return Ok(Value::Bool(true));
+        }
+        if let Some(typed) = expression.strip_prefix("document.execCommand('insertText', false, ") {
+            self.effect(format!("type {}", typed.trim_end_matches(')')));
+            return Ok(Value::Null);
         }
         if expression.starts_with("(()=>{return ") {
             return Ok(Value::Bool(true));
@@ -334,6 +414,18 @@ impl FixtureBrowserEngine {
 impl BrowserEngine for FixtureBrowserEngine {
     fn is_running(&self) -> bool {
         true
+    }
+
+    fn reports_navigation_events(&self) -> bool {
+        self.reports
+    }
+
+    fn take_navigation_events(&self, tab_id: &str) -> Vec<EngineNavEvent> {
+        self.events.lock().unwrap().remove(tab_id).unwrap_or_default()
+    }
+
+    fn latest_page_update(&self, tab_id: &str) -> Option<EnginePageUpdate> {
+        self.updates.lock().unwrap().get(tab_id).cloned()
     }
 
     fn create_page(
@@ -502,6 +594,36 @@ impl BrowserEngine for FixtureBrowserEngine {
             }
             _ => Ok(json!({ "value": null })),
         }
+    }
+
+    fn send_mouse(
+        &self,
+        _tab_id: &str,
+        kind: &str,
+        x: f32,
+        y: f32,
+        _button: &str,
+        _modifiers: u32,
+        _click_count: i32,
+    ) -> Result<(), BrowserEngineError> {
+        if kind == "down" {
+            self.effect(format!("click {x},{y}"));
+        }
+        Ok(())
+    }
+
+    fn send_key(
+        &self,
+        _tab_id: &str,
+        kind: &str,
+        key: &str,
+        _text: Option<&str>,
+        _modifiers: u32,
+    ) -> Result<(), BrowserEngineError> {
+        if kind == "down" {
+            self.effect(format!("key {key}"));
+        }
+        Ok(())
     }
 
     fn screenshot(&self, tab_id: &str) -> Result<BrowserImage, BrowserEngineError> {

@@ -19,6 +19,7 @@ aiden-chat-orchestration.workspace = true
 aiden-composer-core.workspace = true
 aiden-computer-use.workspace = true
 aiden-chats.workspace = true
+aiden-compaction.workspace = true
 aiden-composio.workspace = true
 aiden-core.workspace = true
 aiden-fs.workspace = true
@@ -55,6 +56,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+aiden-testkit.workspace = true
 tempfile.workspace = true
 pretty_assertions.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

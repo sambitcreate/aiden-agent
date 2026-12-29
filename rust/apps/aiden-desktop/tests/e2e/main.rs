@@ -152,6 +152,7 @@ mod remote_schedules;
 mod remote_speech;
 mod remote_window_approval;
 mod remote_window_question;
+mod rounds_off_screen;
 #[path = "scheduled/checks.rs"]
 mod scheduled_checks;
 mod scheduled_storage_mcp;
@@ -166,6 +167,7 @@ mod session_end_on_delete;
 mod settings_connectors;
 mod settings_simulator_ssh_hosts;
 mod settings_unification;
+mod shared_databases;
 // NOTE H2F-desktop-settings-onboarding-wire: joined desktop ports for simulator-settings.test.tsx.
 mod simulator_settings;
 mod singleton;

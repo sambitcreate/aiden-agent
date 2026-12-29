@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+mod canvas_snapshot;
 pub mod design_md_turn;
 pub mod export_render;
 pub mod hidden_pages;
@@ -30,8 +31,8 @@ pub use runtime::{
     DesktopDesignRuntime, design_workspace_permission, launch_workspace_permission,
 };
 pub use tools::{
-    DesignModeChangeFn, DesignTurnToolsInput, build_design_turn_tools, design_mode_prompt_section_for_turn,
-    place_turn_artifacts, place_turn_images, place_turn_styles,
+    DESIGN_TURN_TOOL_NAMES, DesignModeChangeFn, DesignTurnToolsInput, build_design_turn_tools,
+    design_mode_prompt_section_for_turn, place_turn_artifacts, place_turn_images, place_turn_styles,
 };
 pub use turn_notes::written_file_extensions;
 pub use window::{DesignPaneHostEffect, DesktopDesignPane};
@@ -281,6 +282,9 @@ mod tests {
         let by_name: BTreeMap<String, Arc<dyn aiden_agent_core::AgentTool>> =
             tools.into_iter().map(|t| (t.name().to_owned(), t)).collect();
 
+        // A turn without the chat's window refuses these by name, so none may be missing.
+        let built: std::collections::BTreeSet<&str> = by_name.keys().map(String::as_str).collect();
+        assert_eq!(built, std::collections::BTreeSet::from(DESIGN_TURN_TOOL_NAMES));
         assert!(by_name.contains_key("canvas_read"), "canvas_read must be present");
         assert!(by_name.contains_key("canvas_place_frame"), "canvas_place_frame must be present");
         assert!(by_name.contains_key("design_system"), "design_system must be present");

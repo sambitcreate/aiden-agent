@@ -2789,7 +2789,7 @@ async fn hk6_a_precompact_hooks_messages_reach_the_person_through_the_bots_repor
     if let Some(deps) = config.hooks.as_mut() {
         deps.report = Some(Arc::new(move |_, lines| reported_c.lock().unwrap().extend(lines.iter().cloned())));
     }
-    config.before_compact = Some(Arc::new(|_, _, _, _| Box::pin(async { Ok(Some("Kept.".to_owned())) })));
+    config.before_compact = Some(Arc::new(|_| Box::pin(async { Ok(Some("Kept.".to_owned())) })));
     let (registry, handle) = install_runtime(config).await;
     let models =
         FauxModels::new(vec![faux_text(&format!("Noted. {}", "Planning detail. ".repeat(60))), faux_text("ok")]);

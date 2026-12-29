@@ -60,9 +60,10 @@ use aiden_bot_runtime::bot_app_adapters::{
 use aiden_bot_runtime::bot_approval_tallies::BotApprovalTallies;
 use aiden_bot_runtime::bot_approvals::{BotApprovals, BotApprovalsOptions, create_bot_approvals};
 use aiden_bot_runtime::bot_browser_service::AidenBrowserBotService;
+use aiden_bot_runtime::bot_compaction::{DurableMemoryConversation, durable_to_memory_entry};
 use aiden_bot_runtime::bot_computer_handoff::BotComputerHandoffOpener;
 use aiden_bot_runtime::bot_execution::{
-    BotExecutionCompactionConfig, BotExecutionPort, BotExecutionService, BotExecutionServiceOptions,
+    BotBeforeCompact, BotExecutionCompactionConfig, BotExecutionPort, BotExecutionService, BotExecutionServiceOptions,
     BotSubagentReplyClocks, bot_execution_runtime, create_bot_execution_service,
 };
 use aiden_bot_runtime::bot_execution_scope::bot_execution_scope;
@@ -79,7 +80,7 @@ use aiden_bot_runtime::bot_session_service::{
 };
 use aiden_bot_runtime::bot_tool_assembly::{BotToolAssembly, BotToolAssemblyPorts, create_bot_tool_assembly};
 use aiden_bot_runtime::durable_harness::{
-    DurableConversation, DurableModelRef, DurableModelRequest, DurablePartialSink, DurableRegistry, DurableSection,
+    DurableModelRef, DurableModelRequest, DurablePartialSink, DurableRegistry, DurableSection,
 };
 use aiden_bot_runtime::error::{BotError, BotSignal};
 use aiden_bot_runtime::harness_host::{BotModelSpec, BotModelStream, BotRuntimeModels, create_bot_runtime_models};
@@ -118,15 +119,13 @@ use aiden_bots::memory::service::BotMemoryAccess;
 use aiden_bots::memory::service::{BotMemoryRuntime, create_bot_memory_service};
 use aiden_bots::memory::store::FileBotMemoryStore;
 use aiden_bots::memory::tool::{BOT_MEMORY_TOOL_NAME, with_bot_memory_ingress_for};
-use aiden_bots::memory::transcript::{MemoryConversation, Message as MemoryMessage};
+use aiden_bots::memory::transcript::{CancelSignal, MemoryConversation};
 use aiden_bots::mutation_gate::BotMutationGate;
 use aiden_bots::open_work::prompt::bot_open_work_prompt_tail;
 use aiden_bots::open_work::service::{BotOpenWorkService, BotOpenWorkServiceOptions};
 use aiden_bots::open_work::store::{BotOpenWorkStore, BotOpenWorkStoreOptions};
 use aiden_bots::pause_store::BotPauseStore;
-use aiden_bots::plans::{
-    BotPlans, BotPlansOptions, BotSessionKind as PlanSessionKind, BotSessionState as PlanSessionState,
-};
+use aiden_bots::plans::{BotPlans, BotSessionKind as PlanSessionKind, BotSessionState as PlanSessionState};
 use aiden_bots::routine_models::{
     BotExecutionModelChoice, BotRoutineModelIdentity, BotRoutineModelService, BotRoutineModelServiceOptions,
 };
@@ -167,7 +166,7 @@ use super::lifecycle_effects::{
 use super::linked_work::DesktopLinkedWorkExecution;
 use super::tools::{
     BotHostEnv, BotStateChanges, DesktopBannerRecord, DesktopBannerSink, DesktopBotServices, DesktopBotToolContext,
-    DesktopBotToolSources,
+    DesktopBotToolSources, bot_plans,
 };
 use crate::bot_computers::{BotRuntimeHooks, DesktopBotComputers};
 use crate::quit::LateSlot;
@@ -846,13 +845,9 @@ impl DesktopBotRuntime {
                 bot_store_for_rules.get(bot_id).ok().flatten().is_some()
             })));
 
-        let bot_store_for_plans = Arc::clone(&bot_store);
-        let plans = Arc::new(BotPlans::new(BotPlansOptions::new(
-            profile_dir.to_path_buf(),
-            move |bot_id| Ok(bot_store_for_plans.get(bot_id).ok().flatten().is_some()),
-            |_bot_id, _proposal| Ok(()),
-            |_bot_id, _reason| {},
-        )));
+        let tool_ctx_slot: ServicesSlot = Arc::default();
+        let plans = bot_plans(profile_dir.to_path_buf(), Arc::clone(&bot_store), Arc::clone(&tool_ctx_slot));
+        let plans = Arc::new(plans);
 
         let memory_store = Arc::new(FileBotMemoryStore::new(profile_dir.to_path_buf()));
         let memory = create_bot_memory_service(memory_store);
@@ -1170,7 +1165,6 @@ impl DesktopBotRuntime {
         let exec_port = reply_clocks.releasing_with(base_exec_port);
         let registries: Arc<Mutex<HashMap<String, DurableRegistry>>> = Arc::default();
         let extension_handles: Arc<Mutex<HashMap<String, BotExtensionRuntimeHandle>>> = Arc::default();
-        let tool_ctx_slot: ServicesSlot = Arc::default();
         let compaction_slot: Arc<LateSlot<BotCompactionSteering>> = Arc::default();
 
         let build_registry = bot_registry_builder(
@@ -1292,31 +1286,21 @@ impl DesktopBotRuntime {
                 ),
             }),
             execution: exec_port,
-            compaction: BotExecutionCompactionConfig::default(),
+            compaction: BotExecutionCompactionConfig::pi(),
             retry: None,
             execution_blocked: Some(execution_blocked(&tool_ctx_slot)),
             provider_error: Some(provider_error(&tool_ctx_slot)),
             on_background_compaction_enter: None,
-            before_compact: Some(Arc::new(move |bot_id, reason, memory_offered, conversation| {
-                let handle = locked(&handles_for_compact).get(&bot_id).cloned();
+            before_compact: Some(Arc::new(move |compaction: BotBeforeCompact| {
+                let handle = locked(&handles_for_compact).get(&compaction.bot_id).cloned();
                 let steering = compaction_for_exec.get();
                 Box::pin(async move {
-                    if let Some(handle) = handle {
-                        let summary = handle.before_compact(&reason, conversation.as_ref()).await;
-                        if summary.is_some() {
-                            return Ok(summary);
-                        }
+                    match (handle, steering) {
+                        // The Bot's PreCompact hooks, then the same steering.
+                        (Some(handle), _) => Ok(handle.before_compact(compaction).await),
+                        (None, Some(steering)) => Ok(steer_compaction(steering, compaction).await),
+                        (None, None) => Ok(None),
                     }
-                    if let Some(steering) = steering {
-                        let summary = tokio::task::spawn_blocking(move || {
-                            run_compaction_steering(&steering, &bot_id, &reason, memory_offered, conversation)
-                        })
-                        .await
-                        .ok()
-                        .flatten();
-                        return Ok(summary);
-                    }
-                    Ok(None)
                 })
             })),
             per_turn_tools: Some(Arc::new(move || {
@@ -1841,23 +1825,49 @@ impl DesktopBotRuntime {
     }
 }
 
-fn run_compaction_steering(
-    steering: &BotCompactionSteering,
-    bot_id: &str,
-    reason: &str,
-    memory_offered: bool,
-    conversation: Option<DurableConversation>,
-) -> Option<String> {
-    let mem_conv: Option<Arc<dyn MemoryConversation>> = conversation.map(|c| {
-        Arc::new(aiden_bot_runtime::bot_compaction::DurableMemoryConversation(c)) as Arc<dyn MemoryConversation>
+/// Saves the person's facts from what a compaction summarizes. A Stop of the turn ends it too.
+async fn steer_compaction(steering: BotCompactionSteering, compaction: BotBeforeCompact) -> Option<String> {
+    let stop = CancelSignal::new();
+    let work = stop.clone();
+    let turn = compaction.signal.clone();
+    let steered = tokio::task::spawn_blocking(move || {
+        let entries: Vec<_> = compaction.entries.iter().map(durable_to_memory_entry).collect();
+        let messages = entries.iter().filter_map(|entry| entry.model.as_ref()).flatten().cloned().collect();
+        let conversation = compaction.conversation.map(DurableMemoryConversation);
+        let steered = BotCompaction {
+            reason: compaction.reason,
+            entries,
+            messages,
+            first_kept: compaction.first_kept.map(|id| id.to_string()),
+            instructions: None,
+        };
+        let offer = BotCompactionOffer {
+            memory_offered: compaction.memory_offered,
+            conversation: conversation.map(|conversation| Arc::new(conversation) as Arc<dyn MemoryConversation>),
+        };
+        let context = CompactionContext { abort_signal: Some(work) };
+        steering(&compaction.bot_id, &steered, &offer, &context).ok().flatten().map(|steered| steered.summary)
     });
-    let entries = mem_conv.as_ref().map(|c| c.entries()).unwrap_or_default();
-    let messages: Vec<MemoryMessage> = entries.iter().filter_map(|e| e.model.as_ref()).flatten().cloned().collect();
-    let compaction =
-        BotCompaction { reason: reason.to_owned(), entries, messages, first_kept: None, instructions: None };
-    let offer = BotCompactionOffer { memory_offered, conversation: mem_conv };
-    let context = CompactionContext::default();
-    steering(bot_id, &compaction, &offer, &context).ok().flatten().map(|s| s.summary)
+    let stopped = async {
+        match turn {
+            Some(turn) => turn.cancelled().await,
+            None => std::future::pending().await,
+        }
+    };
+    // A dropped turn (Stop, Pause, quit) must not leave the memory work running either.
+    let _stop = AbortOnDrop(stop);
+    tokio::select! {
+        steered = steered => steered.ok().flatten(),
+        () = stopped => None,
+    }
+}
+
+struct AbortOnDrop(CancelSignal);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// `bot_memory` writes only this Bot's own memory and `bot_recall` reads only its own conversation:
@@ -1958,17 +1968,9 @@ async fn prepare_bot_turn_runtime_inner(
         rules.bind_hooks(&mut config, &ctx.managed_workspace);
     }
     if let Some(steering) = compaction_steering {
-        config.before_compact = Some(Arc::new(move |bot_id, reason, memory_offered, conversation| {
+        config.before_compact = Some(Arc::new(move |compaction| {
             let steering = steering.clone();
-            Box::pin(async move {
-                let summary = tokio::task::spawn_blocking(move || {
-                    run_compaction_steering(&steering, &bot_id, &reason, memory_offered, conversation)
-                })
-                .await
-                .ok()
-                .flatten();
-                Ok(summary)
-            })
+            Box::pin(async move { Ok(steer_compaction(steering, compaction).await) })
         }));
     }
     offer_memory_and_recall(&mut config, ctx, bot_id);
@@ -2152,6 +2154,63 @@ mod tests {
     }
 
     #[test]
+    fn every_tool_of_a_bot_is_declared_as_main_declares_it() {
+        let (_tmp, app, bot) = test_app_with_bot();
+        let runtime = Arc::clone(&app.services.bots.runtime);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+        rt.block_on(async {
+            let registry = DurableRegistry::new();
+            let _assembly =
+                runtime.prepare_bot_turn_runtime(&bot.id, &bot.name, &registry).await.expect("the Bot's turn");
+            let mut wrong = Vec::new();
+            // Declared for the folders this Bot has: aiden-bots compares these with main's.
+            let of_folders = ["read_file", "list_dir", "glob", "grep", "edit_file", "write_file"];
+            for name in registry.tool_names().into_iter().filter(|name| !of_folders.contains(&name.as_str())) {
+                let tool = registry.tool(&name).expect("a named tool");
+                let parameters = aiden_json::parse(&tool.parameters.to_string()).expect("a schema");
+                let mut description = tool.description.clone();
+                if name == "load_tools" {
+                    // It ends with the list of what this turn holds back.
+                    let words = description.split("\n- ").next().expect("the words").to_owned();
+                    description = format!("{words}\n- example: An example.");
+                }
+                wrong.extend(aiden_testkit::published_nowhere(&name, &description, &parameters));
+            }
+            use aiden_bot_computers as bot_computers;
+            // What this Bot is not offered: a routine's own tools and the computer.
+            let declared = [
+                (
+                    bot_computers::computer_shell_tool::BOT_COMPUTER_SHELL_TOOL_DESCRIPTION.to_owned(),
+                    "computer_shell",
+                    bot_computers::computer_shell_tool::bot_computer_shell_parameters_schema(),
+                ),
+                (
+                    bot_computers::computer_tool::bot_computer_tool_description(true),
+                    "computer",
+                    bot_computers::computer_tool::bot_computer_parameters_schema(),
+                ),
+            ];
+            for (description, name, parameters) in declared {
+                let parameters = aiden_json::parse(&parameters.to_string()).expect("a schema");
+                wrong.extend(aiden_testkit::published_nowhere(name, &description, &parameters));
+            }
+            let wake_up = aiden_bots::wake_ups::wake_up_tool_declaration();
+            let follow_up = aiden_bots::commitments::note_follow_up_tool_declaration();
+            let notes = aiden_bots::routine_notes::routine_notes_tool_declaration();
+            let whole = |tool: &serde_json::Value| {
+                (tool["name"].clone(), tool["description"].clone(), tool["parameters"].clone())
+            };
+            let wake_up = (wake_up.name.into(), wake_up.description.into(), wake_up.parameters);
+            for (name, description, parameters) in [wake_up, whole(&follow_up), whole(&notes)] {
+                let parameters = aiden_json::parse(&parameters.to_string()).expect("a schema");
+                let (name, description) = (name.as_str().expect("a name"), description.as_str().expect("words"));
+                wrong.extend(aiden_testkit::published_nowhere(name, description, &parameters));
+            }
+            assert!(wrong.is_empty(), "{} {:?}\n{}", wrong.len(), registry.tool_names(), wrong.join("\n"));
+        });
+    }
+
+    #[test]
     fn bot_application_service_and_async_mutation_gate_mutually_exclude() {
         let (_tmp, app, bot) = test_app_with_bot();
         let runtime = Arc::clone(&app.services.bots.runtime);
@@ -2232,15 +2291,16 @@ mod tests {
             "{outcome:?}"
         );
         assert_eq!(deliveries.list(&bot.id).expect("deliveries").len(), 1);
-        aiden_bots::browser::register_bot_browser_workspace("space-of-deleted-bot", &bot.id).expect("registered");
+        aiden_browser::bot_workspaces::register_bot_browser_workspace("space-of-deleted-bot", &bot.id)
+            .expect("registered");
 
         let (sessions, id) = (runtime.sessions.clone(), bot.id.clone());
         crate::bots::peers::run_sync(async move { sessions.delete_bot(&id).await }).expect("the Bot is deleted");
 
         assert!(deliveries.list(&bot.id).expect("deliveries").is_empty());
-        aiden_bots::browser::register_bot_browser_workspace("space-of-deleted-bot", "another-bot")
+        aiden_browser::bot_workspaces::register_bot_browser_workspace("space-of-deleted-bot", "another-bot")
             .expect("the deleted Bot no longer holds the browser workspace");
-        aiden_bots::browser::forget_bot_browser_workspace("another-bot");
+        aiden_browser::bot_workspaces::forget_bot_browser_workspace("another-bot");
         assert!(runtime.app_service.bot_access(&bot.id).is_err(), "its access went with it");
     }
 
@@ -2291,7 +2351,7 @@ mod tests {
                 .await
                 .expect("prepare_bot_turn_runtime");
             let handle = locked(&runtime.extension_handles).get(&bot.id).cloned().expect("extension handle");
-            let _ = handle.before_compact("threshold", Some(&conv)).await;
+            let _ = handle.before_compact(BotBeforeCompact::of(&conv, &bot.id, "threshold")).await;
 
             // 3. Background memory review opens the real Bot conversation and admits (no stub error).
             let review_outcome = runtime.services.memory_review.run_now(&bot.id);

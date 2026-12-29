@@ -42,8 +42,13 @@ use aiden_web::search::{AdapterFor, ExaAdapter, WebSearchService};
 use aiden_web::transport::{AllowAddress, Lookup, WebFetchOptions, fetch_public_page};
 
 mod computer_use_access;
+mod device_declarations;
 
 pub use computer_use_access::{computer_use_access_need, computer_use_run_mode};
+use device_declarations::{
+    DEVICE_CLOSE_DESCRIPTION, DEVICE_LIST_DESCRIPTION, DEVICE_OPEN_DESCRIPTION, DEVICE_SCREENSHOT_DESCRIPTION,
+    device_tool_parameters,
+};
 
 /// Whether a window on this computer watches the turn. Nobody watches a scheduled run: main starts
 /// it with a background owner, so it gets no browser or simulator and proposes nothing to remember.
@@ -398,7 +403,12 @@ impl ToolCatalog for WorkspaceTools {
         _chat_id: &str,
         tools: &[Arc<dyn AgentTool>],
     ) -> std::collections::BTreeSet<String> {
-        tools.iter().map(|tool| tool.name()).filter(|name| window_only_tool_name(name)).map(str::to_owned).collect()
+        let declared = tools.iter().map(|tool| tool.name()).filter(|name| window_only_tool_name(name));
+        // The browser's own tools join once `browser` answered in the chat (`disclosedBrowserTools`),
+        // and the canvas tools a turn holds later (`heldCanvasTools`), so all of them count.
+        let browser = tools.iter().any(|tool| tool.name() == aiden_browser::discovery::BROWSER_DISCOVERY_TOOL_NAME);
+        let disclosed = aiden_browser::policies::BROWSER_TOOL_NAMES.into_iter().filter(|_| browser);
+        declared.chain(disclosed).chain(crate::design::DESIGN_TURN_TOOL_NAMES).map(str::to_owned).collect()
     }
 
     /// `workspaceCodemodeEnabled`: a workspace chat with its folder whose access is not No Access.
@@ -434,6 +444,7 @@ impl ToolCatalog for WorkspaceTools {
         let allow_provider_auth = turn.renderer_attended()
             && scheduled.is_none()
             && has_folder
+            && !self.turn_audiences.of(chat_id).windowless()
             && self.chat_workspace_access(chat_id, local_doc.as_ref(), workspace_id.as_deref()).as_deref()
                 != Some("none");
         let workspace = mcp_workspace(local_doc.as_ref(), workspace_id.as_deref());
@@ -708,9 +719,9 @@ impl WorkspaceTools {
         {
             let mut options = CodingToolsOptions::new(self.env.clone(), self.clock.clone());
             // PATH gets the pinned `agent-device` only when the device gate held as this turn
-            // started, and loses it on the next command once agent access is revoked. The view is
-            // read without the service lock: a simulator install never stalls a command.
-            let shim_view = device_gate.clone();
+            // started in the chat's window (`deviceShimDir`), and loses it on the next command once
+            // agent access is revoked. Read without the service lock: an install stalls no command.
+            let shim_view = device_gate.clone().filter(|_| !self.turn_audiences.of(chat_id).windowless());
             options.path_prefix =
                 Arc::new(move || shim_view.as_ref()?.agent_shim_dir().map(|dir| dir.to_string_lossy().into_owned()));
             // `attachWorkspaceToolOutputs`: ordinary workspace generations with access only.
@@ -902,7 +913,7 @@ impl WorkspaceTools {
                 .is_some()
                 || child_chats.links.get(chat_id).is_some();
             let enabled = aiden_shared::child_chats::child_chats_enabled(
-                settings_doc.as_ref().and_then(|s| s.get("childChats")).and_then(Value::as_bool),
+                settings_doc.as_ref().and_then(|s| s.get("settings")?.get("childChats")).and_then(Value::as_bool),
             );
             if is_started_chat {
                 if let Some(schema) = child_chats.links.get(chat_id).and_then(|l| l.result_schema) {
@@ -1111,9 +1122,11 @@ impl WorkspaceTools {
             design.canvas_turns.end(chat_id);
             drop(design.design_md_turns.take(chat_id));
         }
-        // Live Design Mode tools (`canvas_*`, `design_system`, `design_app`, `design_mode`).
+        // Live Design Mode tools (`canvas_*`, `design_system`, `design_app`, `design_mode`). A
+        // scheduled run gets none: no window declares them (`designTurn.localRenderer`).
         if let Some(design) = &self.design
             && design.design_mode_enabled()
+            && crate::schedule_runtime::turn_policy(chat_id).is_none()
             && let Some(ws_root) = save_folder.clone()
             && let Some(ws_id) = workspace_id.as_deref().filter(|id| !id.trim().is_empty())
         {
@@ -1256,82 +1269,6 @@ impl aiden_devices::device_tools::DeviceToolPort for DesktopDeviceToolPort {
                 device_id: device_id.to_string(),
             };
             service.reveal(chat_id, Some(&target));
-        }
-    }
-}
-
-const DEVICE_LIST_DESCRIPTION: &str = "List iOS Simulators and Android Emulators on this Mac and on SSH hosts the user connected, which platforms this Mac can run (with the reason when one cannot), whether each device is booted, and which are already open in this chat's Simulator tab. Call this before device_open when you do not know a device id.";
-const DEVICE_OPEN_DESCRIPTION: &str = "Open an iOS Simulator or Android Emulator for this chat: boots it if needed, starts its live stream, and shows it in the user's Simulator tab so they can watch. Returns the agent-device CLI invocation pinned to the device; drive the device with that CLI afterwards. A booted Android emulator's id becomes its serial.";
-const DEVICE_SCREENSHOT_DESCRIPTION: &str = "Capture the current screen of an open simulator or emulator as a PNG. Use it to see what the user sees; for taps and text use the agent-device CLI. Pass saveTo only when the user wants the screenshot kept as a file.";
-const DEVICE_CLOSE_DESCRIPTION: &str =
-    "Remove a simulator or emulator from this chat's Simulator tab. Pass shutdown=true to also power it off.";
-
-fn device_tool_parameters(name: &str) -> Value {
-    let id_prop = |description: &str| {
-        aiden_json::json!({
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": description,
-        })
-    };
-    match name {
-        "device_list" | "device_open" => {
-            let mut props = Object::new();
-            props.insert(
-                "hostId".to_string(),
-                id_prop("Device host from device_list. Defaults to this Mac (\"local\")."),
-            );
-            if name == "device_open" {
-                props.insert(
-                    "deviceId".to_string(),
-                    id_prop("Simulator UDID or emulator serial (or AVD name while it is off) from device_list."),
-                );
-                props.insert(
-                    "platform".to_string(),
-                    aiden_json::json!({
-                        "type": "string",
-                        "enum": ["ios", "android"],
-                        "description": "ios or android. Needed when deviceId is omitted and both platforms are available.",
-                    }),
-                );
-            }
-            aiden_json::json!({ "type": "object", "properties": Value::Object(props), "additionalProperties": false })
-        }
-        "device_screenshot" => {
-            let mut props = Object::new();
-            props.insert(
-                "hostId".to_string(),
-                id_prop("Device host from device_list. Defaults to this Mac (\"local\")."),
-            );
-            props.insert(
-                "deviceId".to_string(),
-                id_prop("Simulator UDID or emulator serial (or AVD name while it is off) from device_list."),
-            );
-            props.insert(
-                "saveTo".to_string(),
-                aiden_json::json!({
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 1024,
-                    "description": "Also save the PNG to this path: inside this chat's workspace (a relative path is relative to it) or the user's Downloads folder. A folder gets a dated file name.",
-                }),
-            );
-            aiden_json::json!({ "type": "object", "properties": Value::Object(props), "additionalProperties": false })
-        }
-        _ => {
-            let mut props = Object::new();
-            props.insert(
-                "hostId".to_string(),
-                id_prop("Device host from device_list. Defaults to this Mac (\"local\")."),
-            );
-            props.insert(
-                "deviceId".to_string(),
-                id_prop("Simulator UDID or emulator serial (or AVD name while it is off) from device_list."),
-            );
-            props.insert("shutdown".to_string(), aiden_json::json!({ "type": "boolean" }));
-            aiden_json::json!({ "type": "object", "properties": Value::Object(props), "additionalProperties": false })
         }
     }
 }
@@ -1723,12 +1660,11 @@ impl WorkspaceTools {
 const AIDEN_APP_TOOL_NAMES: [&str; 5] =
     ["aiden_help", "aiden_get_state", "aiden_show_controls", "aiden_open", "aiden_set_preference"];
 
-/// A tool that needs the chat's own window: the browser gateway and its disclosed tools, or one
-/// of Aiden's settings tools.
+/// A declared tool that needs the chat's own window (browser gateway, simulator, settings, window).
 fn window_only_tool_name(name: &str) -> bool {
     name == aiden_browser::discovery::BROWSER_DISCOVERY_TOOL_NAME
         || crate::app_proposals::DESKTOP_ONLY_TOOL_NAMES.contains(&name)
-        || name.starts_with("browser_")
+        || aiden_devices::device_tools::DEVICE_TOOL_NAMES.contains(&name)
         || AIDEN_APP_TOOL_NAMES.contains(&name)
 }
 

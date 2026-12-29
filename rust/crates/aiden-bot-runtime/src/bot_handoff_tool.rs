@@ -178,22 +178,20 @@ fn parameters(targets: BotHandoffTargets) -> Value {
                 }
             },
             "required": ["url"],
-            "additionalProperties": false,
         }),
     );
     if targets.browser || targets.computer {
-        let mut variants: Vec<&str> = Vec::new();
+        let mut variants: Vec<Value> = Vec::new();
         if targets.browser {
-            variants.push("browser");
+            variants.push(json!({ "type": "string", "const": "browser" }));
         }
         if targets.computer {
-            variants.push("computer");
+            variants.push(json!({ "type": "string", "const": "computer" }));
         }
         properties.insert(
             "where".into(),
             json!({
-                "type": "string",
-                "enum": variants,
+                "anyOf": variants,
                 "description": "Set when the step is in your own browser or on your own computer.",
             }),
         );
@@ -202,7 +200,6 @@ fn parameters(targets: BotHandoffTargets) -> Value {
         "type": "object",
         "properties": properties,
         "required": ["action"],
-        "additionalProperties": false,
     })
 }
 

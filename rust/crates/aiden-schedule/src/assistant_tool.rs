@@ -534,8 +534,12 @@ impl AssistantScheduleTool {
     pub fn parameters(&self) -> Value {
         let text = |description: &str| json!({ "type": "string", "description": description });
         let flag = |description: &str| json!({ "type": "boolean", "description": description });
-        let permission =
-            |description: &str| json!({ "type": "string", "enum": ["read-only", "full"], "description": description });
+        let permission = |description: &str| {
+            json!({
+                "anyOf": [{ "type": "string", "const": "read-only" }, { "type": "string", "const": "full" }],
+                "description": description
+            })
+        };
         let servers = |description: &str| {
             json!({
                 "type": "array",

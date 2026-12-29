@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
+use aiden_core::{Clock as _, SystemClock};
 use aiden_design_canvas::canvas_tools::handlers::DesignWorkspacePermission;
 use aiden_design_core::canvas_summary::DesignViewState;
 use aiden_design_core::comments::{design_comments_block, queued_comments};
@@ -176,6 +178,13 @@ impl DesktopDesignPane {
         }
     }
 
+    /// Whether the window shows `chat_id`'s canvas now.
+    fn shows_canvas_of(&self, chat_id: &str) -> bool {
+        let shell = &self.shell;
+        let (width, height) = shell.view_size;
+        self.canvas_active && shell.chat_id == chat_id && !shell.hidden && width >= 1.0 && height >= 1.0
+    }
+
     /// The view saw the canvas region laid out at `size`; returns true when a poll must apply it.
     pub fn observe_canvas_size(&self, size: (f64, f64)) -> bool {
         self.canvas_size_seen.replace(Some(size)) != Some(size) && size != self.shell.view_size
@@ -213,9 +222,12 @@ impl DesktopDesignPane {
         }
         self.sync_window_focus();
         let (toasts, answers) = (self.shell.toasts.stack().ids(), self.shell.answers_shown());
-        self.shell.poll(now_ms, tx);
+        changed |= self.shell.poll_frames(now_ms, tx);
         changed |= self.shell.toasts.stack().ids() != toasts || self.shell.answers_shown() != answers;
-        let due = [self.shell.view.report_due_ms(), self.shell.sync.next_timer_due_ms()].into_iter().flatten().min();
+        let due = [self.shell.view.report_due_ms(), self.shell.sync.next_timer_due_ms(), self.shell.late_save_due_ms()]
+            .into_iter()
+            .flatten()
+            .min();
         if let Some(due) = due {
             tx.wake_after(std::time::Duration::from_millis(due.saturating_sub(self.shell.sync.now_ms).max(1)));
         }
@@ -223,6 +235,28 @@ impl DesktopDesignPane {
             tx.wake_after(std::time::Duration::from_millis(250));
         }
         changed
+    }
+
+    /// Saves what the canvases still hold and waits at most `wait` for it. No frame is drawn any
+    /// more while Aiden quits, so this hears the answers a frame would have. False when edits are
+    /// left unsaved.
+    pub(crate) fn save_before_quit(&mut self, wait: Duration) -> bool {
+        self.shell.sync.flush_all_pending_saves();
+        let clock = SystemClock::new();
+        let deadline = clock.monotonic() + wait;
+        while self.shell.sync.design_saving() {
+            let left = deadline.saturating_sub(clock.monotonic());
+            if left.is_zero() {
+                break;
+            }
+            match self.event_rx.recv_timeout(left) {
+                Ok(DesignUiEvent::SaveReply { req_id, reply }) => self.shell.sync.deliver_save_reply(req_id, reply),
+                Ok(DesignUiEvent::GetReply { req_id, result }) => self.shell.sync.deliver_get_reply(req_id, result),
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        !self.shell.sync.design_dirty() && !self.shell.sync.design_saving()
     }
 
     /// `document.hasFocus()` for the canvas, also after the pane opens another chat.
@@ -725,6 +759,19 @@ impl DesktopDesignPane {
                 }
                 DesignUiEvent::ModeConsentAnswerSettled { request_id, result } => {
                     self.mode_consent_store.finish_answer(&request_id, result, &mut self.mode_store);
+                }
+                // `onDesignCanvasSnapshot`: a picture of the canvas, or none when it is not on screen.
+                DesignUiEvent::SnapshotRequested { request_id, chat_id } => {
+                    if self.shows_canvas_of(&chat_id) {
+                        let (epoch, size) = (self.shell.visible_epoch, self.shell.view_size);
+                        self.ipc.borrow().capture_snapshot(request_id, chat_id, epoch, size);
+                    } else {
+                        self.runtime.answer_snapshot(&request_id, None);
+                    }
+                }
+                DesignUiEvent::SnapshotCaptured { request_id, chat_id, epoch, data_url } => {
+                    let same = self.shows_canvas_of(&chat_id) && self.shell.visible_epoch == epoch;
+                    self.runtime.answer_snapshot(&request_id, data_url.filter(|_| same).as_deref());
                 }
                 DesignUiEvent::HostRequest(req) => {
                     effects.push(DesignPaneHostEffect::HostRequest(req));

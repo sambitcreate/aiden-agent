@@ -18,6 +18,7 @@ use aiden_subagents::approval_v2::{
     SubagentRunGrantV2,
 };
 use aiden_subagents::authority_v2::{SubagentAuthorityV2, subagent_authority_digest_v2};
+use aiden_subagents::child_tool_declarations::{self, ChildToolDeclaration};
 use aiden_subagents::outbound_approval_v2::same_subagent_authority_binding_v2;
 use aiden_subagents::wire::SubagentExecutionModeV2;
 use aiden_tools::coding::{PROTECTED_AGENT_CONFIG_WRITE_MESSAGE, is_protected_agent_config_path, line_change_counts};
@@ -43,7 +44,7 @@ pub const SUBAGENT_EDIT_FILE_TOOL_NAME: &str = "edit_file";
 pub const SUBAGENT_WORKSPACE_WRITE_APPROVAL_WINDOW_MS: i64 = 60_000;
 
 pub const SUBAGENT_WORKSPACE_WRITE_CHILD_LABEL_LIMIT: usize = 120;
-pub const SUBAGENT_WORKSPACE_WRITE_PATH_LIMIT: usize = 512;
+pub use aiden_subagents::child_tool_declarations::SUBAGENT_WORKSPACE_WRITE_PATH_LIMIT;
 pub const SUBAGENT_WORKSPACE_WRITE_WORKSPACE_LABEL_LIMIT: usize = 120;
 pub const SUBAGENT_WORKSPACE_WRITE_WORKTREE_LABEL_LIMIT: usize = 160;
 pub const SUBAGENT_WORKSPACE_WRITE_DIFF_PREVIEW_LIMIT: usize = 12 * 1024;
@@ -761,48 +762,15 @@ fn build_approval_details(
 pub fn create_subagent_workspace_write_tools(
     implementer: bool,
 ) -> (Vec<WorkspaceWriteToolDescriptor>, Vec<SubagentWorkspaceWriteToolBindingV2>) {
-    let write_params = aiden_json::json!({
-        "type": "object",
-        "properties": {
-            "path": { "type": "string", "maxLength": SUBAGENT_WORKSPACE_WRITE_PATH_LIMIT },
-            "content": { "type": "string" }
-        },
-        "required": ["path", "content"],
-        "additionalProperties": false
-    });
-    let edit_params = aiden_json::json!({
-        "type": "object",
-        "properties": {
-            "path": { "type": "string", "maxLength": SUBAGENT_WORKSPACE_WRITE_PATH_LIMIT },
-            "old_string": { "type": "string" },
-            "new_string": { "type": "string" }
-        },
-        "required": ["path", "old_string", "new_string"],
-        "additionalProperties": false
-    });
+    let tool = |name: &str, declared: ChildToolDeclaration| WorkspaceWriteToolDescriptor {
+        name: name.to_owned(),
+        label: declared.label.to_owned(),
+        description: declared.description.to_owned(),
+        parameters: declared.parameters,
+    };
     let tools = vec![
-        WorkspaceWriteToolDescriptor {
-            name: SUBAGENT_WRITE_FILE_TOOL_NAME.to_owned(),
-            label: "Write File".to_owned(),
-            description: if implementer {
-                "Create or replace one workspace-relative text file under this run's write grant. Every target is checked for drift."
-            } else {
-                "Create or replace one workspace-relative text file after exact attended approval. No command runs."
-            }
-            .to_owned(),
-            parameters: write_params,
-        },
-        WorkspaceWriteToolDescriptor {
-            name: SUBAGENT_EDIT_FILE_TOOL_NAME.to_owned(),
-            label: "Edit File".to_owned(),
-            description: if implementer {
-                "Replace exactly one occurrence in one workspace-relative text file under this run's write grant. Every target is checked for drift."
-            } else {
-                "Replace exactly one occurrence in one workspace-relative text file after exact attended approval. No command runs."
-            }
-            .to_owned(),
-            parameters: edit_params,
-        },
+        tool(SUBAGENT_WRITE_FILE_TOOL_NAME, child_tool_declarations::write_file(implementer)),
+        tool(SUBAGENT_EDIT_FILE_TOOL_NAME, child_tool_declarations::edit_file(implementer)),
     ];
     let bindings = vec![
         SubagentWorkspaceWriteToolBindingV2 {

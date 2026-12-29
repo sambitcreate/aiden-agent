@@ -112,6 +112,8 @@ pub struct Options {
     /// The origin of a fake that answers for every hosted provider: a request to
     /// `https://host/path` reaches it as `/host/path`.
     pub hosted_providers: Option<String>,
+    /// The first group of the ids this app makes ([`Options::with_own_ids`]).
+    pub id_prefix: u32,
 }
 
 impl Default for Options {
@@ -133,6 +135,7 @@ impl Default for Options {
             executable: None,
             programs: None,
             hosted_providers: None,
+            id_prefix: 0,
         }
     }
 }
@@ -196,6 +199,14 @@ impl Options {
     /// Runs the app as `executable`, so its terminals run in the helper beside it.
     pub fn with_executable(mut self, executable: PathBuf) -> Self {
         self.executable = Some(executable);
+        self
+    }
+
+    /// Every app of a test process makes the same ids in the same order. A test that relies on what
+    /// the process keeps per chat (goals, a scheduled run's limits) takes ids of its own, so a test
+    /// running beside it never answers for its chat.
+    pub fn with_own_ids(mut self, prefix: u32) -> Self {
+        self.id_prefix = prefix;
         self
     }
 
@@ -289,6 +300,42 @@ impl Stopwatch {
     /// Whether `limit` of real time has passed since [`Self::start`].
     pub fn passed(&self, limit: Duration) -> bool {
         self.elapsed() >= limit
+    }
+}
+
+/// A wait on work outside the app during which the app's clock keeps up with the real one, as wall
+/// time does under Playwright. Rounds of [`AppHarness::pump`] move it 16 ms each however long they
+/// take: on a busy computer ten real seconds were then half a second for the app, and what it does
+/// after a delay of its own (the canvas saves 800 ms after an edit) never came due.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RealWait {
+    watch: Stopwatch,
+    /// How far the app's clock moved in this wait.
+    app: Duration,
+}
+
+impl RealWait {
+    /// A wait that starts now.
+    pub fn start() -> Self {
+        Self { watch: Stopwatch::start(), app: Duration::ZERO }
+    }
+
+    /// Whether `limit` of real time has passed.
+    pub fn passed(&self, limit: Duration) -> bool {
+        self.watch.passed(limit)
+    }
+
+    /// One frame of `app`, a short rest for the work outside it, and the time it took.
+    pub fn round(&mut self, app: &mut AppHarness) {
+        app.pump();
+        self.app += Duration::from_millis(16);
+        pause(Duration::from_millis(20));
+        let behind = self.watch.elapsed().saturating_sub(self.app).as_millis() as u64;
+        if behind > 0 {
+            app.clock.advance(behind);
+            app.h.advance_in_steps(behind as f64, 1_000.0);
+            self.app += Duration::from_millis(behind);
+        }
     }
 }
 
@@ -574,7 +621,7 @@ impl AppHarness {
             platform: options.platform.unwrap_or_else(Platform::current),
             env_snapshot: aiden_core::EnvSnapshot::from_pairs(env_pairs),
             clock: clock.clone(),
-            ids: Arc::new(SequentialIds::new(0, 7)),
+            ids: Arc::new(SequentialIds::new(options.id_prefix, 7)),
             child_env: vec![("HOME".into(), home), ("PATH".into(), path), ("LANG".into(), "C".into())],
             dark: options.dark,
             viewport: options.viewport,
