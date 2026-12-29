@@ -114,7 +114,7 @@ fn a_silent_helper_keeps_every_workspace_in_use() {
     restart_with_an_installer_that_works(&mut app);
     let mut show: Option<Box<dyn FnOnce()>> = None;
     let mut app = app.relaunch_with(|profile| show = Some(Box::new(hide_helper(&profile.paths.user_data))));
-    let remove = |app: &mut AppHarness| app.with_app(|s| s.terminal.close_workspace_and_wait("another-workspace"));
+    let remove = |app: &mut AppHarness| crate::terminal::close_workspace_and_wait(app, "another-workspace");
     assert!(remove(&mut app).is_err(), "the helper may have a shell there");
     assert!(is_running(shell));
     show.take().expect("hidden")();

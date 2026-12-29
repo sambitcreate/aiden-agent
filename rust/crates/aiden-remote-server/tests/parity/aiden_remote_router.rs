@@ -21,7 +21,7 @@ use aiden_remote_server::sse::SseBody;
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use std::sync::Arc;
 
-use crate::support::{App, Auth, DEVICE, Options, calls_with, error_code, owner_document, text};
+use crate::support::{App, Auth, DEVICE, Options, calls_with, error_code, owner_document, strings, text};
 
 /// `expiresAt` of an approval published at `now` 10 000 with a 50 s lifetime (TS `new Date(60_000)`).
 const EXPECTED_EXPIRES_AT: &str = "1970-01-01T00:01:00.000Z";
@@ -1099,10 +1099,6 @@ fn publish_question(app: &App, stream: &str) {
         .unwrap();
 }
 
-fn strings(value: Option<&Value>) -> Vec<String> {
-    value.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
-}
-
 /// ts: question prompts negotiate, project, and respond under the device grant
 #[tokio::test]
 async fn question_prompts_negotiate_project_and_respond_under_the_device_grant() {
@@ -2168,12 +2164,9 @@ async fn revision_74_agents_questions_v1_advertises_negotiates_and_gates_questio
 /// ts: revision 80: agents:workflow-resume-v1 advertises on /server and gates POST /chats/{chatId}/workflows/{workflowId}/resume
 #[tokio::test]
 async fn revision_80_agents_workflow_resume_v1_advertises_and_gates_the_resume_route() {
-    let offered = App::new(Options {
-        v3: true,
-        accepts_progress: true,
-        ..Options::with(&["server:read", "chat:read", "chat:write", "agents:read", "agents:workflow-resume-v1"])
-    })
-    .await;
+    let held = "server:read chat:read chat:write agents:read agents:workflows-v1 agents:workflow-resume-v1";
+    let held: Vec<&str> = held.split(' ').collect();
+    let offered = App::new(Options { v3: true, accepts_progress: true, ..Options::with(&held) }).await;
     let server = offered.get("/server").await.json().unwrap();
     assert!(strings(server.get("serverCapabilities")).contains(&"agents:workflow-resume-v1".to_owned()));
     let resumed = offered.send(App::authed("POST", "/chats/chat-1/workflows/workflow-1/resume")).await;

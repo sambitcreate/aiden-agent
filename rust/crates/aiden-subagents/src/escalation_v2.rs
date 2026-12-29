@@ -10,7 +10,7 @@
 //! - Hard caps: max 3 blocking escalations/run, max 1 simultaneous pending per run, 30m default TTL.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -286,7 +286,11 @@ pub struct SubagentEscalationRegistryV2 {
     state: Mutex<RegistryState>,
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
     default_timeout_ms: i64,
+    on_change: OnceLock<PendingChangedFn>,
 }
+
+/// `onPendingOpened` / `onPendingSettled`: hears the chat whose waiting questions changed.
+pub type PendingChangedFn = Arc<dyn Fn(&str) + Send + Sync>;
 
 impl Default for SubagentEscalationRegistryV2 {
     fn default() -> Self {
@@ -306,6 +310,19 @@ impl SubagentEscalationRegistryV2 {
             }),
             now,
             default_timeout_ms: timeout_ms.filter(|&t| t > 0).unwrap_or(SUBAGENT_ESCALATION_WAIT_TIMEOUT_MS),
+            on_change: OnceLock::new(),
+        }
+    }
+
+    /// Reports every question that opens or settles. The first listener stays.
+    pub fn on_change(&self, listener: PendingChangedFn) {
+        drop(self.on_change.set(listener));
+    }
+
+    /// Called once the state is unlocked, so a listener may read it.
+    fn changed(&self, chat_id: &str) {
+        if let Some(listener) = self.on_change.get() {
+            listener(chat_id);
         }
     }
 
@@ -412,6 +429,8 @@ impl SubagentEscalationRegistryV2 {
         let (tx, rx) = oneshot::channel();
         st.pending_by_run.insert(input.run_id, escalation_id.clone());
         st.pending_by_id.insert(escalation_id, PendingEntry { view: view.clone(), sender: Some(tx) });
+        drop(st);
+        self.changed(&view.chat_id);
         Ok(Ok(OpenedBlockingEscalation { view, wait: rx }))
     }
 
@@ -443,6 +462,8 @@ impl SubagentEscalationRegistryV2 {
                 reply,
             }));
         }
+        drop(st);
+        self.changed(chat_id);
         Ok(entry.view)
     }
 
@@ -481,6 +502,8 @@ impl SubagentEscalationRegistryV2 {
                 reply,
             }));
         }
+        drop(st);
+        self.changed(chat_id);
         Ok(Some(entry.view))
     }
 
@@ -494,6 +517,8 @@ impl SubagentEscalationRegistryV2 {
             && let Some(tx) = entry.sender.take()
         {
             drop(tx.send(SubagentEscalationResolution::Cancelled { reason: reason.to_owned() }));
+            drop(st);
+            self.changed(&entry.view.chat_id);
             return true;
         }
         false
@@ -518,6 +543,10 @@ impl SubagentEscalationRegistryV2 {
                 count += 1;
             }
         }
+        drop(st);
+        if count > 0 {
+            self.changed(chat_id);
+        }
         count
     }
 
@@ -531,17 +560,21 @@ impl SubagentEscalationRegistryV2 {
             .filter(|e| e.view.expires_at <= now)
             .map(|e| e.view.escalation_id.clone())
             .collect();
-        let mut count = 0;
+        let mut settled = Vec::new();
         for id in expired_ids {
             if let Some(mut entry) = st.pending_by_id.remove(&id) {
                 st.pending_by_run.remove(&entry.view.run_id);
                 if let Some(tx) = entry.sender.take() {
                     drop(tx.send(SubagentEscalationResolution::TimedOut));
                 }
-                count += 1;
+                settled.push(entry.view.chat_id);
             }
         }
-        count
+        drop(st);
+        for chat_id in &settled {
+            self.changed(chat_id);
+        }
+        settled.len()
     }
 
     pub fn list_pending_for_chat(&self, chat_id: &str) -> Vec<SubagentPendingEscalationView> {
@@ -584,6 +617,8 @@ impl SubagentEscalationRegistryV2 {
         let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = st.pending_by_id.remove(escalation_id) {
             st.pending_by_run.remove(&entry.view.run_id);
+            drop(st);
+            self.changed(&entry.view.chat_id);
             true
         } else {
             false

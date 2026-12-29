@@ -44,7 +44,7 @@ fn field_value<S: 'static>(h: &aiden_rune_test::Harness<S>, key: &str) -> Option
     a11y_node(h, key).and_then(|n| n.get("value").and_then(Value::as_str).map(str::to_owned))
 }
 
-fn snap_if_requested(app: &mut AppHarness, name: &str) {
+pub(crate) fn snap_if_requested(app: &mut AppHarness, name: &str) {
     let Some(dir) = crate::snap_env("AIDEN_SNAP_DIR") else { return };
     let path = Path::new(&dir).join(format!("{name}.png"));
     if let Some(parent) = path.parent() {
@@ -231,25 +231,13 @@ fn open_work_keeps_source_evidence_readable_and_its_editor_usable_at_narrow_widt
             || a.role("tabpanel", "Settings").is_some()
     });
 
-    // The TS page opens Open work from a row in the Settings tabpanel; the desktop Bot settings
-    // panel also offers the Open work tab directly.
-    let mut opened = false;
-    if let Some(panel) = app.h.by_role("tabpanel", "Settings") {
-        let prefix = format!("{}/", panel.info.path);
-        let open_work_button = app.h.all_by_role("button").into_iter().find(|node| {
-            node.info.path.starts_with(&prefix) && node.name().is_some_and(|name| name.starts_with("Open work"))
-        });
-        if let Some(node) = open_work_button {
-            app.h.click_node(&node);
-            app.pump();
-            opened = true;
-        }
-    }
-    if !opened && app.h.by_key("bot-panel-tab-open_work").is_some() {
-        app.click_role("tab", "Open work");
-        opened = true;
-    }
-    assert!(opened, "Open work is reachable from the Bot settings panel");
+    // The page opens from its row in Settings.
+    let panel = app.h.by_role("tabpanel", "Settings").expect("the Settings view");
+    let row = app
+        .within(&panel.info.path, "button")
+        .into_iter()
+        .find(|node| node.name().is_some_and(|name| name.starts_with("Open work")));
+    app.click_key(row.expect("Open work in Settings").info.key.as_deref().expect("its key"));
     app.wait_until("the real open work snapshot shows", |a| a.has_text("Waiting · Waiting for the receipt"));
     assert_eq!(app.state().bots_ui.open_work_page.snapshot.bot_id, bot_id);
     assert_eq!(app.state().bots_ui.open_work_page.snapshot.revision, persisted.revision);

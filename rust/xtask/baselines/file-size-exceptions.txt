@@ -9,7 +9,7 @@ rust/apps/aiden-desktop/src/bots/remote.rs 3164
 rust/apps/aiden-desktop/src/bots/routine_events.rs 4829
 rust/apps/aiden-desktop/src/bots/runtime.rs 3094
 rust/apps/aiden-desktop/src/bots/tools.rs 6153
-rust/apps/aiden-desktop/src/bots/ui.rs 8417
+rust/apps/aiden-desktop/src/bots/ui.rs 7604
 rust/apps/aiden-desktop/src/design/ipc.rs 2869
 rust/apps/aiden-desktop/src/design/runtime.rs 3153
 rust/apps/aiden-desktop/src/devices.rs 4930
@@ -91,7 +91,7 @@ rust/crates/aiden-bot-runtime/tests/parity/bot_plan_tools.rs 2557
 rust/crates/aiden-bot-runtime/tests/parity/bot_session_service.rs 3100
 rust/crates/aiden-bot-runtime/tests/parity/bot_tool_assembly.rs 8498
 rust/crates/aiden-bot-runtime/tests/parity/live_projection.rs 6754
-rust/crates/aiden-bots/src/application_service.rs 3779
+rust/crates/aiden-bots/src/application_service.rs 3777
 rust/crates/aiden-bots/src/capability/bindings.rs 1895
 rust/crates/aiden-bots/src/capability/store_core.rs 2574
 rust/crates/aiden-bots/src/messages/courier.rs 2473
@@ -99,7 +99,7 @@ rust/crates/aiden-bots/src/peers/service.rs 3595
 rust/crates/aiden-bots/src/plans/plans.rs 1716
 rust/crates/aiden-bots/src/routine_models.rs 2655
 rust/crates/aiden-bots/src/scheduled_routines.rs 3021
-rust/crates/aiden-bots/tests/parity/bot_application_service.rs 4905
+rust/crates/aiden-bots/tests/parity/bot_application_service.rs 4900
 rust/crates/aiden-bots/tests/parity/bot_capability_store.rs 1612
 rust/crates/aiden-bots/tests/parity/bot_delivery_funnel.rs 1590
 rust/crates/aiden-bots/tests/parity/bot_issues_service.rs 1522
@@ -263,9 +263,7 @@ rust/features/bots-pages/src/chat_pane_view.rs 2886
 rust/features/bots-pages/src/remote_bot_chat_view.rs 3900
 rust/features/bots-pages/tests/parity/bot_chat_pane.rs 4324
 rust/features/bots/src/bot_create_flow.rs 1900
-rust/features/bots/src/bot_panel.rs 4630
 rust/features/bots/src/bot_sidebar.rs 3198
-rust/features/bots/tests/parity/bot_panel.rs 1938
 rust/features/bots/tests/parity/bot_sidebar.rs 1667
 rust/features/composer/src/views/shell.rs 3291
 rust/features/composer/tests/parity/composer_attachments_mounted.rs 1645

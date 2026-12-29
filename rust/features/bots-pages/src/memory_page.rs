@@ -2,6 +2,7 @@
 
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Tone;
+use aiden_ui::toast::ToastId;
 use aiden_ui::{Pal, Type};
 use rune::{El, TextEdit, col, el, row, text, text_input};
 use serde::{Deserialize, Serialize};
@@ -62,11 +63,13 @@ pub enum BotMemoryEdit {
     Clear,
 }
 
-/// Pending undoable deletion (stays hidden locally until flushed on leave or undone).
+/// A deleted memory the list hides: its Undo is still offered, or its delete is on its way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingMemoryDelete {
     pub target: BotMemoryTarget,
-    pub entry: BotMemoryEntry,
+    pub entry_id: String,
+    /// The toast that offers Undo; none once the delete was sent.
+    pub undo: Option<ToastId>,
 }
 
 /// Active edit dialog state.
@@ -86,7 +89,6 @@ pub enum BotMemoryAction {
     SaveEdit,
     CloseEdit,
     StageDelete { target: BotMemoryTarget, entry: BotMemoryEntry },
-    UndoDelete,
     OpenForgetAll,
     CancelForgetAll,
     ConfirmForgetAll,
@@ -98,7 +100,8 @@ pub struct BotMemoryPageState {
     pub bot_id: String,
     pub bot_name: String,
     pub view: BotMemoryView,
-    pub pending_delete: Option<PendingMemoryDelete>,
+    /// Every delete that waits or is on its way, oldest first (`useDeferredRemovals`).
+    pub pending_deletes: Vec<PendingMemoryDelete>,
     pub edit_dialog: Option<MemoryEditDialog>,
     pub confirm_forget_all: bool,
 }
@@ -122,21 +125,31 @@ impl BotMemoryPageState {
         bot_id == self.bot_id && revision != self.view.revision
     }
 
-    /// Visible entries in a bucket (hiding any locally staged delete).
+    /// Visible entries in a bucket (hiding every deleted one).
     pub fn visible_entries(&self, target: BotMemoryTarget) -> Vec<&BotMemoryEntry> {
         let list = match target {
             BotMemoryTarget::User => &self.view.user.entries,
             BotMemoryTarget::Memory => &self.view.memory.entries,
         };
-        list.iter()
-            .filter(|e| !self.pending_delete.as_ref().is_some_and(|d| d.target == target && d.entry.id == e.id))
-            .collect()
+        list.iter().filter(|e| !self.pending_deletes.iter().any(|d| d.target == target && d.entry_id == e.id)).collect()
     }
 
-    /// Flushes a staged delete on leaving the page, returning the `Remove` edit if any.
-    pub fn flush_pending_delete(&mut self) -> Option<BotMemoryEdit> {
-        let pending = self.pending_delete.take()?;
-        Some(BotMemoryEdit::Remove { target: pending.target, entry_id: pending.entry.id })
+    /// Shows an entry again: its delete was undone, or was answered.
+    pub fn unhide(&mut self, target: BotMemoryTarget, entry_id: &str) {
+        self.pending_deletes.retain(|delete| delete.target != target || delete.entry_id != entry_id);
+    }
+
+    /// The deletes to send now: each that `due` picks from the ones still offering Undo, with the
+    /// toast that offered it. They stay hidden until they are answered.
+    pub fn take_due_deletes(&mut self, due: impl Fn(ToastId) -> bool) -> Vec<(ToastId, BotMemoryEdit)> {
+        let mut sent = Vec::new();
+        for delete in &mut self.pending_deletes {
+            if let Some(toast) = delete.undo.filter(|toast| due(*toast)) {
+                delete.undo = None;
+                sent.push((toast, BotMemoryEdit::Remove { target: delete.target, entry_id: delete.entry_id.clone() }));
+            }
+        }
+        sent
     }
 }
 
@@ -279,22 +292,6 @@ fn bot_memory_page_impl<S: 'static>(
                     .build(p, t),
             );
         }
-    }
-
-    if state.pending_delete.is_some() {
-        let cb_undo = on_action.clone();
-        root = root.child(
-            row()
-                .key("bot-memory-undo-toast")
-                .gap(8.0)
-                .child(text("Memory deleted.").font(t.small).color(p.text2))
-                .child(
-                    Button::new("bot-memory-undo", "Undo")
-                        .size(Size::Small)
-                        .on_press(move |s: &mut S, _tx| cb_undo(s, BotMemoryAction::UndoDelete))
-                        .build(p, t),
-                ),
-        );
     }
 
     if let Some(dialog) = &state.edit_dialog {

@@ -199,8 +199,9 @@ fn open_planner_peers_panel(app: &mut AppHarness) {
         a.state().bots_ui.active_bot_id.as_deref() == Some(BOT_PLANNER) && a.state().bots_ui.chat_pane.bot_found
     });
     app.click_role("button", "Planner settings");
-    app.wait_until("Bot side panel opens", |a| a.h.by_key("bot-panel-tab-peers").is_some());
-    app.click_role("tab", "Peers");
+    app.wait_until("the row in Settings", |a| a.h.by_key("ba-peers").is_some());
+    app.h.update(|_, tx| tx.scroll_into_view("ba-peers".to_owned()));
+    app.click_key("ba-peers");
     app.wait_until("Peers settings and catalog load from DesktopBotPeersService", |a| {
         a.state().bots_ui.peers_manager.settings.is_some()
             && a.state().bots_ui.peers_manager.catalog.is_some()
@@ -331,9 +332,10 @@ fn bot_pairs_review_both_names_preserve_lost_requests_and_inspect_stop_outcomes_
     // 2) The app saved the original Approve request before sending it, and its reply was lost.
     //    The change stays saved, so closing and reopening the Peers tab offers it again.
     //    (The page first catches up with the later edit, so no older read is still on its way.)
-    app.click_role("tab", "Settings");
+    app.click_button("Back to Planner");
     app.wait_until("Peers dialog closes", |a| a.h.by_key("bot-peer-manager-dialog").is_none());
-    app.click_role("tab", "Peers");
+    app.h.update(|_, tx| tx.scroll_into_view("ba-peers".to_owned()));
+    app.click_key("ba-peers");
     app.wait_until("the page shows the later edit", |a| {
         a.state().bots_ui.peers_manager.settings.as_ref().is_some_and(|s| s.revision == later_revision)
     });
@@ -352,9 +354,10 @@ fn bot_pairs_review_both_names_preserve_lost_requests_and_inspect_stop_outcomes_
         .expect("the change is saved before it is sent");
     saved.settle(&sent, ChangeOutcome::Unknown).expect("a lost reply keeps it");
 
-    app.click_role("tab", "Settings");
+    app.click_button("Back to Planner");
     app.wait_until("Peers dialog closes", |a| a.h.by_key("bot-peer-manager-dialog").is_none());
-    app.click_role("tab", "Peers");
+    app.h.update(|_, tx| tx.scroll_into_view("ba-peers".to_owned()));
+    app.click_key("ba-peers");
     app.wait_until("Peers dialog reopens with Retry saved change", |a| {
         a.h.by_key("bot-peer-manager-dialog").is_some() && has_role_name(&a.h, "button", "Retry saved change")
     });

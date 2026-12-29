@@ -962,7 +962,7 @@ fn no_workspace(
     release: impl Fn(&str) -> HostResult<()> + Send + Sync + 'static,
 ) -> Box<dyn FnOnce(Arc<ChatStore>) -> aiden_remote_server::chats::NoWorkspace> {
     Box::new(move |store| aiden_remote_server::chats::NoWorkspace {
-        target: Arc::new(move |workspace_id: &str| target(&store, workspace_id)),
+        target: Arc::new(move |workspace_id: &str| target(&store, workspace_id).map(Into::into)),
         release: Arc::new(release),
     })
 }
@@ -1135,7 +1135,7 @@ impl aiden_remote_host::ports::ModelsPort for SliderCatalog {
 
 fn slider(host_has: Option<bool>) -> aiden_remote_server::chats::AgentSlider {
     aiden_remote_server::chats::AgentSlider {
-        device_supports: Arc::new(|device_id: &str| device_id == "slider-phone"),
+        device_supports: Arc::new(|device_id: &str| Box::pin(std::future::ready(device_id == "slider-phone"))),
         host_has: host_has.map(|has| Arc::new(move || has) as Arc<dyn Fn() -> bool + Send + Sync>),
     }
 }

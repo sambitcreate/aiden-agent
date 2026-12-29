@@ -230,6 +230,11 @@ impl std::fmt::Debug for OwnedWorkspaceOperation {
 }
 
 impl OwnedWorkspaceOperation {
+    /// The admission itself, for [`WorkspaceOperationRegistry::cancel_and_settle`] to leave out.
+    pub fn admission(&self) -> &WorkspaceOperationAdmission {
+        &self.admission
+    }
+
     /// `signal.aborted`.
     pub fn aborted(&self) -> bool {
         self.admission.aborted()
