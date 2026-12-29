@@ -322,6 +322,7 @@ fn the_context_meter_shows_in_a_chat_and_hides_while_that_chat_is_in_design_mode
         percent_of_window: 31.25,
         percent_of_usable_input: 40.0,
         should_compact: false,
+        compacted: None,
         message_tokens: 30_000.0,
         static_tokens: 10_000.0,
         provider_usage_tokens: None,
