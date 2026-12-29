@@ -528,7 +528,7 @@ fn a_phone_reads_a_bot_chats_skills_and_progress_only_where_it_may_see_bots() {
 #[test]
 fn a_phone_lists_a_chats_skills_without_the_windows_own() {
     let _remote_ports = aiden_e2e::hold_remote_port_range();
-    let (app, phone) = launch_and_pair();
+    let (_app, phone) = launch_and_pair();
     let workspace = phone.workspace();
     let (status, chat) = phone.post("/chats", "create-chat-key-000051", &json!({ "workspaceId": workspace }));
     assert_eq!(status, 201, "{chat:?}");

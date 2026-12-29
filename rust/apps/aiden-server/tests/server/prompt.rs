@@ -2,7 +2,7 @@
 //! (`assembleWorkspacePromptWithMemory`): it names the chat's workspace folder and the ask
 //! approval mode, and never the fixed placeholder sentence.
 
-use aiden_fake_provider::{E2E_MODEL_ID, FakeProvider};
+use aiden_fake_provider::{E2E_MODEL_ID, FakeProvider, LM_STUDIO_PROVIDER_ID};
 use aiden_json::{Value, json};
 
 use crate::revocation::pair_device;
@@ -204,19 +204,18 @@ async fn a_model_with_tool_calling_off_gets_no_tools() {
     let chat_id = text(&created.json(), "id");
     run_turn(&mut served, &credential, &chat_id, "With tools", "tools-turn-start-00001").await;
     let with = completion_for(&served, "With tools");
-    let tools = |body: &Value| body.get("tools").and_then(Value::as_array).map_or(0, <[Value]>::len);
+    let tools = |body: &Value| body.get("tools").and_then(Value::as_array).map_or(0, Vec::len);
     assert!(tools(&with) > 0, "{with:?}");
     served.stop().await;
 
     let provider = FakeProvider::start().unwrap();
     let profile = Profile::new(&provider.base_url());
-    let path = profile.config_dir.join("config.json");
-    let mut config = aiden_json::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    config.as_object_mut().unwrap().get_mut("providers").unwrap().as_array_mut().unwrap()[0]
-        .as_object_mut()
-        .unwrap()
-        .insert("modelMetadata", json!({ E2E_MODEL_ID: { "overrides": { "toolCall": false } } }));
-    std::fs::write(&path, aiden_json::to_string(&config)).unwrap();
+    // Where the app saves a model's options.
+    let saved = json!({ "byProvider": { LM_STUDIO_PROVIDER_ID: {
+        "models": [E2E_MODEL_ID],
+        "modelMetadata": { E2E_MODEL_ID: { "source": "provider", "overrides": { "toolCall": false } } },
+    } } });
+    std::fs::write(profile.user_data.join("provider-model-cache.json"), aiden_json::to_string(&saved)).unwrap();
     let mut served = Served::start_with(provider, profile, true).await;
     let (_device, credential) = pair_device(&served, "No tools iPhone").await;
     let created = served

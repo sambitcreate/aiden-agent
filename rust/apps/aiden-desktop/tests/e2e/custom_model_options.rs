@@ -259,7 +259,7 @@ fn sent(app: &AppHarness, prompt: &str) -> (String, usize) {
     let requests = app.provider.requests();
     // The title request repeats the prompt too, after the chat's own.
     let request = requests.iter().find(|r| last_user_text(r).as_deref() == Some(prompt)).expect("the chat's request");
-    let tools = request.body.get("tools").and_then(Value::as_array).map_or(0, <[Value]>::len);
+    let tools = request.body.get("tools").and_then(Value::as_array).map_or(0, Vec::len);
     (aiden_json::to_string(&request.body), tools)
 }
 

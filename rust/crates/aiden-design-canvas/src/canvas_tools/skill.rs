@@ -39,8 +39,9 @@ pub struct AidenDesignSkillEntry {
     pub enabled: bool,
 }
 
-/// Built-in `aiden-design` skill description.
-pub const AIDEN_DESIGN_SKILL_DESCRIPTION: &str = "Design screens on the design canvas beside a design-mode chat: in the workspace's own web app when it has one, as routes shown live, or in a design app Aiden adds when it has none; build on the person's tokens, check once and fix what is wrong, and edit from the person's comments.";
+/// Built-in `aiden-design` skill description: main's, cut to the 240 characters a skill's description may have. The
+/// longer one makes main's registry refuse the skill as invalid.
+pub const AIDEN_DESIGN_SKILL_DESCRIPTION: &str = "Design screens on the design canvas beside a design-mode chat: in the workspace's own web app when it has one, as routes shown live, or in a design app Aiden adds when it has none. Check once, fix what is wrong and edit from comments.";
 
 /// Full instructions text for `AIDEN_DESIGN_SKILL`.
 pub static AIDEN_DESIGN_SKILL_INSTRUCTIONS: LazyLock<String> = LazyLock::new(|| {

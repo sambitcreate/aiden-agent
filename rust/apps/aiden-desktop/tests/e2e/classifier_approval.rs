@@ -55,7 +55,9 @@ fn classification(text: &str, extra: &Value) -> Value {
         } },
     });
     let Value::Object(fields) = &mut call else { panic!("an object") };
-    fields.extend(extra.as_object().into_iter().flatten().map(|(key, value)| (key.clone(), value.clone())));
+    for (key, value) in extra.as_object().into_iter().flatten() {
+        fields.insert(key.clone(), value.clone());
+    }
     call
 }
 
@@ -93,7 +95,8 @@ fn review(app: &mut AppHarness) -> (String, String, String) {
         }
     }
     let text = |key: &str| app.h.by_key(key).and_then(|node| node.info.text.clone()).unwrap_or_default();
-    (text("approval-summary"), text("approval-classifier-state"), text("approval-classifier-questions"))
+    let summary = app.state().approvals.pending.as_ref().map(|card| card.summary.clone()).unwrap_or_default();
+    (summary, text("approval-classifier-state"), text("approval-classifier-questions"))
 }
 
 /// `llm-client.ts` (the `classify` branch of `reviewToolCall`): the card shows the whole payload of the call, only
@@ -129,13 +132,10 @@ fn a_classification_sends_only_what_its_card_showed() {
     let changed = [classification("FIRST-TEXT", &plain), classification("SECOND-TEXT", &plain)];
     ask_to_classify(&mut app, "Sort both", &changed, "Only the first.");
     assert!(review(&mut app).1.contains("FIRST-TEXT"));
+    let card = |a: &AppHarness| a.state().approvals.pending.as_ref().map(|card| card.approval_id.clone());
+    let first = card(&app);
     app.click_button("Allow once");
-    app.wait_until("the changed call's card", |a| {
-        let shown = a.h.by_key("approval-classifier-state").and_then(|node| node.info.text.clone());
-        shown.is_some_and(|text| text.contains("SECOND-TEXT")) || {
-            a.h.by_key("approval-classifier").is_some() && classified(a, "FIRST-TEXT").1 && shown.is_none()
-        }
-    });
+    app.wait_until("the changed call's card", |a| card(a).is_some_and(|next| Some(next) != first));
     assert!(review(&mut app).1.contains("SECOND-TEXT"));
     app.click_button("Deny");
     app.wait_for_reply("Only the first.");

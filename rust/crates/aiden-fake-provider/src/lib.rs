@@ -629,7 +629,7 @@ fn route(shared: &Shared, stream: &mut TcpStream, request: http::Request) -> io:
         let body = aiden_json::parse_bytes(&request.body).unwrap_or(Value::Null);
         let content = body.get("content").and_then(Value::as_str).unwrap_or_default();
         let answer = match url {
-            "/tokenize" => json!({ "tokens": content.chars().map(|c| u32::from(c)).collect::<Vec<_>>() }),
+            "/tokenize" => json!({ "tokens": content.chars().map(u32::from).collect::<Vec<_>>() }),
             "/apply-template" => json!({ "prompt": "Classify" }),
             _ => json!({ "completion_probabilities": [{ "top_logprobs": [
                 { "id": 65, "logprob": -0.1 }, { "id": 66, "logprob": -2.5 },

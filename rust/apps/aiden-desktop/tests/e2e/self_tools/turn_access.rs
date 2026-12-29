@@ -112,6 +112,7 @@ fn a_chat_has_the_built_in_skills_of_its_tools() {
     assert!(answers[2].contains("Pages are routes:"), "{answers:?}");
 
     // There is no canvas without a folder, so its skill is neither listed nor loaded.
+    app.click_button("New Agent");
     app.choose_folderless_workspace("Ideas");
     let prompt = "Skills: design without a folder.";
     let (answers, _) = ask(&mut app, prompt, vec![load("aiden-design")]);
