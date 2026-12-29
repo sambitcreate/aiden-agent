@@ -274,6 +274,22 @@ for (const [variant, implementer] of [["helper", false], ["implementer", true]])
   await add(variant, createSubagentShellTool(implementer));
   await add(variant, createSubagentWorkspaceWriteTools(implementer));
 }
+const { SubagentWebProxyHost } = await load("subagents/subagent-web-proxy.ts");
+// The proxy only hands its tool to an exact foreground grant with web access.
+const webGrant = {
+  version: 2,
+  ...{ grantId: "grant", treeRootId: "tree", runId: "run", depth: 1, authorityRevision: 1 },
+  ...{ generationId: "generation", chatId: "chat", workspaceId: "workspace", workspaceRevision: "revision" },
+  ...{ ownerDocumentId: "document", providerFingerprint: "provider", modelFingerprint: "model" },
+  ...{ contextRevision: "context", execution: "foreground", context: "fresh", thinkingLevel: "off" },
+  capabilities: { workspaceRead: false, workspaceWrite: false, shell: false, web: true, mcp: [], delegation: false },
+  budgets: {
+    ...{ deadlineMs: 60_000, maxTurns: 4, maxToolCalls: 4, maxOutputChars: 4_000, maxTokens: 4_000, maxLaunches: 1 },
+    ...{ maxDepth: 1, maxActive: 1, maxQueued: 1, maxNetworkOperations: 1 },
+  },
+  expiresAt: 2,
+};
+await add("helper", new SubagentWebProxyHost({ now: () => 1 }).toolForAuthority(webGrant, everything, everything));
 
 // File tools, over a new empty folder: the declarations name no path of it.
 const home = realpathSync(mkdtempSync(join(tmpdir(), "aiden-tool-declarations-")));

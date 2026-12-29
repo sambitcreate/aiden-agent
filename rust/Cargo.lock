@@ -2743,6 +2743,7 @@ dependencies = [
  "aiden-fs",
  "aiden-generation-core",
  "aiden-json",
+ "aiden-mcp",
  "aiden-pi-ai",
  "aiden-provider-prefs",
  "aiden-providers",

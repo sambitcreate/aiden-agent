@@ -5,10 +5,15 @@ use std::sync::{Arc, Mutex};
 
 use aiden_json::{Value, parse};
 use aiden_subagents::agent_memory::{AgentMemoryStore, CreateSubagentMemoryToolOptions, create_subagent_memory_tool};
-use aiden_subagents::child_runtime::{AssembledChildTool, create_subagent_submit_result_tool};
+use aiden_subagents::authority_v2::SubagentAuthorityV2;
+use aiden_subagents::child_runtime::{
+    AssembledChildTool, BuildProductionChildToolsInput, build_production_subagent_child_tools,
+    create_subagent_submit_result_tool,
+};
 use aiden_subagents::escalation_v2::{CONTACT_SUPERVISOR_TOOL_DESCRIPTION, contact_supervisor_parameters};
 use aiden_subagents::structured_output::SubagentStructuredOutputCollector;
 use aiden_subagents::subagent_tool::{SubagentToolDeclarationOptions, create_subagent_tool};
+use aiden_subagents::wire::SubagentRole;
 use aiden_testkit::{assert_published, published_tools};
 
 fn json(value: &serde_json::Value) -> Value {
@@ -98,4 +103,40 @@ fn a_helper_s_own_tools_are_main_s() {
     assert_eq!(serde_json::from_str::<serde_json::Value>(&told).unwrap(), schema);
     submit.description = format!("{words}\nundefined");
     assert_child_tool("helper", &submit);
+}
+
+/// `subagent-tool-assembly.ts:77-81, 278-300`: the web, file and command tools of a helper, and of
+/// an implementer, which works under its run's own grants.
+#[test]
+fn a_helper_s_granted_tools_are_main_s() {
+    let authority: SubagentAuthorityV2 = serde_json::from_value(serde_json::json!({
+        "version": 2, "grantId": "grant-1", "treeRootId": "tree-1", "runId": "run-1", "depth": 1,
+        "authorityRevision": 1, "generationId": "gen-1", "chatId": "chat-1", "workspaceId": "ws-1",
+        "workspaceRevision": "rev-1", "ownerDocumentId": "doc-1", "providerFingerprint": "p-1",
+        "modelFingerprint": "m-1", "contextRevision": "ctx-1", "execution": "foreground",
+        "context": "fresh", "thinkingLevel": "off",
+        "capabilities": {
+            "workspaceRead": false, "workspaceWrite": true, "shell": true, "web": true, "delegation": false, "mcp": []
+        },
+        "budgets": {
+            "maxLaunches": 1, "maxDepth": 1, "maxActive": 1, "maxQueued": 1, "maxTurns": 8, "maxToolCalls": 24,
+            "maxOutputChars": 32_000, "maxTokens": 100_000, "maxNetworkOperations": 1, "deadlineMs": 60_000
+        },
+        "expiresAt": i64::from(u32::MAX) * 1_000
+    }))
+    .unwrap();
+    for (variant, role) in [("helper", SubagentRole::Scout), ("implementer", SubagentRole::Implementer)] {
+        let assembly = build_production_subagent_child_tools(BuildProductionChildToolsInput {
+            authority: Some(authority.clone()),
+            shell_enabled: true,
+            role: Some(role),
+            ..BuildProductionChildToolsInput::default()
+        })
+        .unwrap();
+        let names: Vec<&str> = assembly.tools.iter().map(|tool| tool.name.as_str()).collect();
+        assert_eq!(names, ["web_search", "write_file", "edit_file", "run_command"]);
+        for tool in &assembly.tools {
+            assert_child_tool(if tool.name == "web_search" { "default" } else { variant }, tool);
+        }
+    }
 }

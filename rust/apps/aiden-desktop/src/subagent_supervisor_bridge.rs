@@ -59,7 +59,7 @@ use tokio_util::sync::CancellationToken;
 use super::DesktopSubagentRuntime;
 use super::turn_permission::lower;
 use crate::subagent_tools::child_grant::ChildGrant;
-use crate::subagent_tools::child_mcp_read::ChildMcpReadTools;
+use crate::subagent_tools::child_mcp::{ChildMcpTools, child_mcp_tool_name};
 use crate::subagents_ui::child_usage::{self, AnswerRecorder};
 
 // NOTE O-subcore6: desktop background runtime host (coordinator, lifecycle records, re-run/detach).
@@ -605,7 +605,8 @@ impl DesktopSupervisorHooks {
         input: &SupervisorChildInput,
         auth: &SubagentAuthorityV2,
         signal: &CancellationToken,
-    ) -> (ProductionChildToolExecutors, Option<Arc<dyn SubagentWorkspaceWriteHook>>, Vec<BrokerShutdown>) {
+    ) -> ChildExecutors {
+        let mut connector_tools = None;
         let tools = &self.runtime.subagent_tools;
         let mut execs = ProductionChildToolExecutors::default();
         let mut shutdowns: Vec<BrokerShutdown> = Vec::new();
@@ -777,17 +778,6 @@ impl DesktopSupervisorHooks {
         }
 
         if !auth.capabilities.mcp.is_empty() {
-            let read_scopes: Vec<_> = auth
-                .capabilities
-                .mcp
-                .iter()
-                .map(|s| {
-                    let mut s = s.clone();
-                    s.tools.retain(|t| matches!(t, SubagentMcpToolScopeV2::Read { .. }));
-                    s
-                })
-                .filter(|s| !s.tools.is_empty())
-                .collect();
             let has_mutations = auth
                 .capabilities
                 .mcp
@@ -803,7 +793,7 @@ impl DesktopSupervisorHooks {
                             child_id.clone(),
                             label.clone(),
                             subagent_mcp_mutation_bindings_v2(&auth.capabilities.mcp, |server, tool| {
-                                format!("mcp__{server}__{tool}")
+                                child_mcp_tool_name(auth, server, tool)
                             }),
                             approval,
                             Some(signal.clone()),
@@ -816,20 +806,23 @@ impl DesktopSupervisorHooks {
                 shutdowns.push(BrokerShutdown::Mcp(Arc::clone(b)));
             }
             let sig = signal.clone();
-            let read_tools = Arc::new(ChildMcpReadTools::new(Arc::clone(tools), grant, read_scopes, signal.clone()));
+            let mcp_tools = Arc::new(ChildMcpTools::new(Arc::clone(tools), grant, signal.clone()));
+            connector_tools = Some(Arc::clone(&mcp_tools));
+            let authority = auth.clone();
             let outbound = outbound.clone();
             execs.mcp_tool = Some(Arc::new(move |server_id, remote_name, call_id, args| {
                 let sig = sig.clone();
-                let read_tools = Arc::clone(&read_tools);
+                let mcp_tools = Arc::clone(&mcp_tools);
                 let mutation_broker = mutation_broker.clone();
                 // TS: the outbound one-shot approval is consumed as the read tool executes.
-                let consumed = read_tools
-                    .grants(&server_id, &remote_name)
-                    .then(|| consume_outbound(&outbound, &call_id, &format!("mcp__{server_id}__{remote_name}"), &args));
+                let tool_name = child_mcp_tool_name(&authority, &server_id, &remote_name);
+                let consumed = mcp_tools
+                    .reads(&server_id, &remote_name)
+                    .then(|| consume_outbound(&outbound, &call_id, &tool_name, &args));
                 Box::pin(async move {
                     if let Some(consumed) = consumed {
                         consumed?;
-                        let tool = read_tools.tool(&server_id, &remote_name).await?;
+                        let tool = mcp_tools.read_tool(&server_id, &remote_name).await?;
                         return tool
                             .execute(&to_aj(&args), Some(&sig))
                             .await
@@ -839,7 +832,6 @@ impl DesktopSupervisorHooks {
                     let Some(broker) = mutation_broker else {
                         return Err("Subagent MCP mutation broker is unavailable.".to_owned());
                     };
-                    let tool_name = format!("mcp__{server_id}__{remote_name}");
                     if let Some(blocked) = broker
                         .before_tool_call(
                             McpMutationBeforeToolCallContext {
@@ -867,12 +859,12 @@ impl DesktopSupervisorHooks {
         }
         let write_hook: Option<Arc<dyn SubagentWorkspaceWriteHook>> = (write_broker.is_some() || outbound.is_some())
             .then(|| Arc::new(BrokerWriteHook { broker: write_broker, outbound, signal: signal.clone() }) as _);
-        (execs, write_hook, shutdowns)
+        ChildExecutors { executors: execs, write_hook, connector_tools, shutdowns }
     }
 }
 
 /// TS `assembleSubagentTools` `outboundApprovalBindings`: `web_search` when web is granted, and
-/// one binding per read-only MCP tool (`mcp__<server>__<tool>`, the child tool name).
+/// one binding per read-only MCP tool, under the child's own tool name.
 fn subagent_outbound_bindings(auth: &SubagentAuthorityV2) -> Vec<SubagentOutboundToolBindingV2> {
     let mut bindings = Vec::new();
     if auth.capabilities.web {
@@ -885,7 +877,7 @@ fn subagent_outbound_bindings(auth: &SubagentAuthorityV2) -> Vec<SubagentOutboun
     for scope in &auth.capabilities.mcp {
         for tool in scope.tools.iter().filter(|t| matches!(t, SubagentMcpToolScopeV2::Read { .. })) {
             bindings.push(SubagentOutboundToolBindingV2 {
-                tool_name: format!("mcp__{}__{}", scope.server_id, tool.tool_name()),
+                tool_name: child_mcp_tool_name(auth, &scope.server_id, tool.tool_name()),
                 kind: SubagentOutboundToolKindV2::Mcp,
                 mcp: Some(SubagentOutboundMcpBindingV2 {
                     server_id: scope.server_id.clone(),
@@ -896,6 +888,15 @@ fn subagent_outbound_bindings(auth: &SubagentAuthorityV2) -> Vec<SubagentOutboun
         }
     }
     bindings
+}
+
+/// What runs one helper's tools.
+#[derive(Default)]
+struct ChildExecutors {
+    executors: ProductionChildToolExecutors,
+    write_hook: Option<Arc<dyn SubagentWorkspaceWriteHook>>,
+    connector_tools: Option<Arc<ChildMcpTools>>,
+    shutdowns: Vec<BrokerShutdown>,
 }
 
 enum BrokerShutdown {
@@ -1447,10 +1448,8 @@ impl SupervisorHooks for DesktopSupervisorHooks {
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(input.identity.run_id.clone(), signal.clone());
             let auth = input.authority.clone();
-            let (executors, write_hook, shutdowns) = match auth.as_ref() {
-                Some(a) => self.build_executors(&input, a, &run_signal),
-                None => (ProductionChildToolExecutors::default(), None, Vec::new()),
-            };
+            let ChildExecutors { executors, write_hook, connector_tools, shutdowns } =
+                auth.as_ref().map(|a| self.build_executors(&input, a, &run_signal)).unwrap_or_default();
             let auth_for_tools = auth.clone();
             let root = self.run_root(&input.identity.run_id);
             // TS `inheritedCeiling` (a custom agent's narrowed read tools, else every read tool).
@@ -1511,7 +1510,8 @@ impl SupervisorHooks for DesktopSupervisorHooks {
             let app_clock = tools_for_profile.clock();
             let tools_clock = Arc::clone(&app_clock);
             let build_tools: aiden_subagents::child_runtime::BuildChildToolsFn = Arc::new(move || {
-                let input = BuildProductionChildToolsInput {
+                let connector_tools = connector_tools.clone();
+                let mut input = BuildProductionChildToolsInput {
                     authority: auth_for_tools.clone(),
                     current_authority: Some({
                         let cur = Arc::clone(&cur);
@@ -1525,6 +1525,7 @@ impl SupervisorHooks for DesktopSupervisorHooks {
                     network_budget: None,
                     executors_spend_network: true,
                     mcp_mutations_enabled: mcp_mutations,
+                    mcp_tools: Vec::new(),
                     shell_enabled,
                     executors: executors.clone(),
                     contact_supervisor: None,
@@ -1532,7 +1533,12 @@ impl SupervisorHooks for DesktopSupervisorHooks {
                     permission: Some(tool_permission.clone()),
                     role: Some(child_role),
                 };
-                Box::pin(async move { build_production_subagent_child_tools(input) })
+                Box::pin(async move {
+                    if let Some(connector_tools) = connector_tools {
+                        input.mcp_tools = connector_tools.declarations().await?;
+                    }
+                    build_production_subagent_child_tools(input)
+                })
             });
 
             let runtime = Arc::clone(&self.runtime);

@@ -48,7 +48,7 @@ use crate::shell::runner_io::{
 };
 
 pub const SUBAGENT_RUN_COMMAND_TOOL_NAME: &str = "run_command";
-pub const SUBAGENT_SHELL_MODEL_COMMAND_CHARS: usize = 16_384;
+pub use aiden_subagents::child_tool_declarations::SUBAGENT_SHELL_MODEL_COMMAND_CHARS;
 pub const SUBAGENT_SHELL_RUNTIME_COMMAND_BYTES: usize = 32 * 1024;
 pub const SUBAGENT_SHELL_TIMEOUT_MS: u32 = 120_000;
 pub const SUBAGENT_SHELL_APPROVAL_WINDOW_MS: i64 = 60_000;
@@ -166,28 +166,12 @@ pub struct ShellToolDescriptor {
 
 /// `createSubagentShellTool`.
 pub fn create_subagent_shell_tool(implementer: bool) -> ShellToolDescriptor {
+    let declared = aiden_subagents::child_tool_declarations::run_command(implementer);
     ShellToolDescriptor {
         name: SUBAGENT_RUN_COMMAND_TOOL_NAME.to_owned(),
-        label: "Run approved host command".to_owned(),
-        description: if implementer {
-            "Run a command with full host-user authority under this run's shell grant. Minimal environment only; no OS sandbox or rollback."
-        } else {
-            "Run one exact command with full host-user authority after attended Allow once approval. Minimal environment only; no OS sandbox or rollback."
-        }
-        .to_owned(),
-        parameters: aiden_json::json!({
-            "type": "object",
-            "properties": {
-                "command": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": SUBAGENT_SHELL_MODEL_COMMAND_CHARS,
-                    "description": "Exact command bytes. Multiline is allowed; controls and ambiguous text are rejected."
-                }
-            },
-            "required": ["command"],
-            "additionalProperties": false
-        }),
+        label: declared.label.to_owned(),
+        description: declared.description.to_owned(),
+        parameters: declared.parameters,
     }
 }
 
