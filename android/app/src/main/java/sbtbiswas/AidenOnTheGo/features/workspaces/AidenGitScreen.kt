@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -18,12 +19,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.models.*
@@ -47,7 +48,6 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.platform.LocalResources
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenButtonDefaults
-import sbtbiswas.AidenOnTheGo.ui.theme.aidenCheckboxColors
 
 /**
  * The text shown for one unified-diff line. "Symbols and color" keeps the line as sent,
@@ -78,10 +78,11 @@ fun AidenGitScreen(
     coordinator: AidenRemoteCoordinator,
     onNavigateBack: () -> Unit,
     /** Opens the commit sheet once, when a fresh review allows a commit (a run card's Commit). */
-    opensCommitWhenReady: Boolean = false
+    opensCommitWhenReady: Boolean = false,
+    /** Loads the branch comparison; null falls back to the coordinator's client for the summary. */
+    comparisonTransport: AidenGitComparisonTransport? = null
 ) {
     val palette = AidenTheme.palette
-    val diffMarkersSymbols = AidenTheme.config.diffMarkersSymbols
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val client = coordinator.client.collectAsStateWithLifecycle().value
@@ -114,7 +115,10 @@ fun AidenGitScreen(
     var showBranchSheet by remember { mutableStateOf(false) }
     var showPushDialog by remember { mutableStateOf(false) }
     var showCompareDialog by remember { mutableStateOf(false) }
+    var comparisonBase by remember { mutableStateOf<String?>(null) }
     var showWorktreesSheet by remember { mutableStateOf(false) }
+    var commitScope by remember(workspaceId, instanceId) { mutableStateOf(AidenGitCommitScope.ALL_CHANGES) }
+    var selectedFileIds by remember(workspaceId, instanceId) { mutableStateOf(emptySet<String>()) }
     var pushCapability by remember { mutableStateOf<AidenGitPushCapability?>(null) }
     var pushRemote by remember { mutableStateOf("origin") }
     var pushBranch by remember { mutableStateOf("") }
@@ -174,6 +178,18 @@ fun AidenGitScreen(
     }
 
     val review = gitReviewResult?.review
+    val reviewFiles = review?.files.orEmpty()
+    val selection = AidenGitCommitSelection(commitScope, selectedFileIds).resolved(reviewFiles)
+    val includedIds = selection.includedIds(reviewFiles)
+    val scopeNotice = aidenGitCommitScopeNoticeText(selection.scope, reviewFiles, selection.selectedIds)
+    val effectiveComparisonTransport = comparisonTransport ?: remember(client) {
+        client?.let { AidenRemoteGitComparisonTransport(it) }
+    }
+    LaunchedEffect(reviewFiles) {
+        val resolved = AidenGitCommitSelection(commitScope, selectedFileIds).resolved(reviewFiles)
+        commitScope = resolved.scope
+        selectedFileIds = resolved.selectedIds
+    }
     val canCommit = gitReviewResult?.canCommitReviewedChanges == true && reviewIsFresh && !isOperating && pendingOperation == null
     val commitUnavailableReason = if (review != null && gitReviewResult?.capability?.allowed != true) {
         gitReviewResult?.capability?.reason ?: stringResource(R.string.git_commit_unavailable)
@@ -244,39 +260,11 @@ fun AidenGitScreen(
                     }
                 }
 
-                // Split once per diff; the lazy list composes only the lines on screen.
-                val diffLines = remember(diff.diff) { diff.diff.lines() }
-                Card(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = palette.raised),
-                    shape = MaterialTheme.shapes.medium
-                ) {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(vertical = 12.dp)
-                    ) {
-                        // Lines repeat (blank lines, braces), so the index is the stable key.
-                        items(diffLines.size) { index ->
-                            val line = diffLines[index]
-                            val kind = aidenDiffLineKind(line)
-                            val displayLine = aidenDiffDisplayLine(line, kind, diffMarkersSymbols)
-                            Text(
-                                text = displayLine.ifEmpty { " " },
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = diffColors.ink(kind),
-                                fontSize = 12.sp,
-                                lineHeight = 18.sp,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(diffColors.fill(kind))
-                                    .padding(horizontal = 12.dp)
-                            )
-                        }
-                    }
-                }
+                AidenGitDiffText(
+                    diff = diff,
+                    showTruncatedNotice = false,
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                )
             }
         } else {
             // Main Review & Tools view
@@ -427,6 +415,7 @@ fun AidenGitScreen(
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
                         ) {
                             items(review.files, key = { it.id }) { file ->
+                                val fileIncluded = file.id in includedIds
                                 Card(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -452,34 +441,48 @@ fun AidenGitScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
                                     ) {
-                                        val statusTint = aidenGitStatusTint(file.status, palette)
-                                        Surface(
-                                            color = statusTint.copy(alpha = 0.15f),
-                                            shape = MaterialTheme.shapes.small
-                                        ) {
-                                            Text(
-                                                text = file.status.symbol,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = statusTint,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(10.dp))
-                                        Text(
-                                            text = file.displayPath,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = palette.foreground,
-                                            modifier = Modifier.weight(1f)
+                                        Icon(
+                                            imageVector = if (fileIncluded) Icons.Default.Check else Icons.Default.Remove,
+                                            contentDescription = stringResource(
+                                                if (fileIncluded) R.string.git_file_included else R.string.git_file_not_included
+                                            ),
+                                            tint = if (fileIncluded) palette.foreground else palette.secondary,
+                                            modifier = Modifier.size(18.dp)
                                         )
-                                        if (file.additions != null || file.deletions != null) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                file.additions?.let { adds ->
-                                                    Text("+$adds", color = diffColors.additionInk, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                                                    Spacer(modifier = Modifier.width(4.dp))
-                                                }
-                                                file.deletions?.let { dels ->
-                                                    Text("-$dels", color = diffColors.deletionInk, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.weight(1f).alpha(if (fileIncluded) 1f else 0.55f)
+                                        ) {
+                                            val statusTint = aidenGitStatusTint(file.status, palette)
+                                            Surface(
+                                                color = statusTint.copy(alpha = 0.15f),
+                                                shape = MaterialTheme.shapes.small
+                                            ) {
+                                                Text(
+                                                    text = file.status.symbol,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = statusTint,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Text(
+                                                text = file.displayPath,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = palette.foreground,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (file.additions != null || file.deletions != null) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    file.additions?.let { adds ->
+                                                        Text("+$adds", color = diffColors.additionInk, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                    }
+                                                    file.deletions?.let { dels ->
+                                                        Text("-$dels", color = diffColors.deletionInk, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                                    }
                                                 }
                                             }
                                         }
@@ -499,7 +502,10 @@ fun AidenGitScreen(
                                 isFresh = reviewIsFresh,
                                 isOperating = isOperating,
                                 pendingOperation = pendingOperation,
-                                onClick = { showCommitSheet = true }
+                                onClick = { showCommitSheet = true },
+                                includedFileCount = includedIds.size,
+                                canCommitScope = includedIds.isNotEmpty(),
+                                notice = scopeNotice
                             )
                         }
                     }
@@ -511,8 +517,12 @@ fun AidenGitScreen(
     // --- Commit Sheet ---
     if (showCommitSheet && gitReviewResult != null) {
         var commitMessage by remember { mutableStateOf("") }
-        var stagedOnly by remember { mutableStateOf(false) }
         var showConfirmDialog by remember { mutableStateOf(false) }
+        val sheetFiles = review?.files.orEmpty()
+        val sheetSelection = AidenGitCommitSelection(commitScope, selectedFileIds).resolved(sheetFiles)
+        val sheetIncludedIds = sheetSelection.includedIds(sheetFiles)
+        val sheetNotice = aidenGitCommitScopeNoticeText(sheetSelection.scope, sheetFiles, sheetSelection.selectedIds)
+        val canSubmit = canCommit && AidenGitReviewRules.canCommitFiles(commitMessage, sheetIncludedIds, sheetFiles)
 
         ModalBottomSheet(
             onDismissRequest = { showCommitSheet = false },
@@ -532,7 +542,6 @@ fun AidenGitScreen(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 TextField(
-
                     colors = sbtbiswas.AidenOnTheGo.ui.theme.aidenTextFieldColors(),
                     value = commitMessage,
                     onValueChange = { commitMessage = it },
@@ -546,27 +555,42 @@ fun AidenGitScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { stagedOnly = !stagedOnly }
-                        .padding(vertical = 4.dp)
-                ) {
-                    Checkbox(
-                        checked = stagedOnly,
-                        onCheckedChange = { stagedOnly = it },
-                        colors = aidenCheckboxColors()
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
+                if (AidenGitCommitScope.hasStagedFiles(sheetFiles)) {
                     Text(
-                        text = stringResource(R.string.git_stage_reviewed_only),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.foreground
+                        text = stringResource(R.string.git_scope_section),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.secondary
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AidenGitCommitScopeOption(
+                            title = stringResource(R.string.git_scope_all),
+                            selected = sheetSelection.scope == AidenGitCommitScope.ALL_CHANGES,
+                            onClick = {
+                                commitScope = AidenGitCommitScope.ALL_CHANGES
+                                selectedFileIds = emptySet()
+                            }
+                        )
+                        AidenGitCommitScopeOption(
+                            title = stringResource(R.string.git_scope_staged),
+                            subtitle = stringResource(R.string.git_stage_reviewed_only),
+                            selected = sheetSelection.scope == AidenGitCommitScope.STAGED_ONLY,
+                            onClick = { commitScope = AidenGitCommitScope.STAGED_ONLY }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                sheetNotice?.let { notice ->
+                    Text(
+                        text = notice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+
                 commitUnavailableReason?.let { reason ->
                     Text(reason, style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                     Spacer(modifier = Modifier.height(8.dp))
@@ -574,13 +598,9 @@ fun AidenGitScreen(
 
                 AidenPrimaryButton(
                     text = stringResource(R.string.git_review_and_commit),
-                    onClick = {
-                        if (canCommit && commitMessage.trim().isNotEmpty()) {
-                            showConfirmDialog = true
-                        }
-                    },
+                    onClick = { if (canSubmit) showConfirmDialog = true },
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = canCommit && commitMessage.trim().isNotEmpty()
+                    enabled = canSubmit
                 )
             }
 
@@ -588,9 +608,9 @@ fun AidenGitScreen(
                 AidenWorkspaceAlertDialog(
                     title = stringResource(R.string.git_confirm_commit),
                     onDismissRequest = { showConfirmDialog = false },
-                    confirmText = if (canCommit) stringResource(R.string.git_commit) else null,
+                    confirmText = if (canSubmit) stringResource(R.string.git_commit) else null,
                     onConfirm = confirm@{
-                        if (!canCommit) {
+                        if (!canSubmit) {
                             return@confirm
                         }
                         showConfirmDialog = false
@@ -599,6 +619,7 @@ fun AidenGitScreen(
                         val key = UUID.randomUUID()
                         lastIdempotencyKey = key
                         val message = commitMessage.trim()
+                        val stagedOnly = sheetSelection.scope.stagedOnly
                         var op: (() -> Unit)? = null
                         op = {
                             if (client != null) {
@@ -616,6 +637,8 @@ fun AidenGitScreen(
                                             idempotencyKey = key
                                         )
                                         lastFailedOperation = null
+                                        commitScope = AidenGitCommitScope.ALL_CHANGES
+                                        selectedFileIds = emptySet()
                                     } finally {
                                         isOperating = false
                                     }
@@ -849,11 +872,9 @@ fun AidenGitScreen(
         }
     }
 
-    // --- Compare Dialog ---
+    // --- Compare Branch (base entry, then the comparison sheet) ---
     if (showCompareDialog) {
         var baseRef by remember { mutableStateOf("main") }
-        var comparisonResult by remember { mutableStateOf<AidenGitComparison?>(null) }
-        var isComparing by remember { mutableStateOf(false) }
 
         ModalBottomSheet(
             onDismissRequest = { showCompareDialog = false },
@@ -867,94 +888,61 @@ fun AidenGitScreen(
                     .fillMaxWidth()
                     .padding(20.dp)
             ) {
-                Text(stringResource(R.string.git_compare_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = palette.foreground)
+                Text(
+                    text = stringResource(R.string.git_compare_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.foreground
+                )
                 Spacer(modifier = Modifier.height(12.dp))
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextField(
-                        colors = sbtbiswas.AidenOnTheGo.ui.theme.aidenTextFieldColors(),
-                        value = baseRef,
-                        onValueChange = { baseRef = it },
-                        label = { Text(stringResource(R.string.git_base_branch)) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
+                TextField(
+                    colors = sbtbiswas.AidenOnTheGo.ui.theme.aidenTextFieldColors(),
+                    value = baseRef,
+                    onValueChange = { baseRef = it },
+                    label = { Text(stringResource(R.string.git_base_branch)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    AidenTonalButton(
+                        text = stringResource(R.string.action_cancel),
+                        onClick = { showCompareDialog = false },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        enabled = !isComparing,
+                    AidenPrimaryButton(
+                        text = stringResource(R.string.git_compare),
                         onClick = {
-                            if (client != null && baseRef.trim().isNotEmpty() && !isComparing) {
-                                isComparing = true
-                                scope.launch {
-                                    try {
-                                        val res = client.compareGit(workspaceId, baseRef.trim())
-                                        comparisonResult = res.comparison
-                                    } catch (e: Exception) {
-                                        lastError = e.localizedMessage
-                                    } finally {
-                                        isComparing = false
-                                    }
-                                }
+                            val base = baseRef.trim()
+                            if (base.isEmpty()) return@AidenPrimaryButton
+                            if (effectiveComparisonTransport == null) {
+                                lastError = resources.getString(R.string.git_changes_connect)
+                                return@AidenPrimaryButton
                             }
+                            showCompareDialog = false
+                            comparisonBase = base
                         },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.accentFill.fill,
-                            contentColor = palette.accentFill.content,
-                            disabledContainerColor = palette.accentFill.fill.copy(alpha = 0.6f),
-                            disabledContentColor = palette.accentFill.content
-                        ),
-                        shape = AidenShape.Button
-                    ) {
-                        Text(if (isComparing) stringResource(R.string.git_comparing) else stringResource(R.string.git_compare))
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // A comparison is a read: its result previews as rows, not a spinner.
-                if (isComparing && comparisonResult == null) {
-                    AidenSkeletonList(count = 4, leading = false, loadingDescription = stringResource(R.string.git_comparing_branches))
-                }
-                comparisonResult?.let { comp ->
-                    Text(
-                        text = pluralStringResource(R.plurals.git_compare_summary, comp.files.size, comp.files.size, comp.base, comp.head),
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.secondary
+                        enabled = baseRef.trim().isNotEmpty(),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
-                        items(comp.files, key = { it.id }) { file ->
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 2.dp),
-                                colors = CardDefaults.cardColors(containerColor = palette.raised),
-                                shape = MaterialTheme.shapes.small
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(10.dp)
-                                ) {
-                                    Text(
-                                        text = file.status.symbol,
-                                        color = aidenGitStatusTint(file.status, palette),
-                                        fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = file.displayPath,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = palette.foreground
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
+    }
+
+    val activeComparisonBase = comparisonBase
+    val activeComparisonTransport = effectiveComparisonTransport
+    if (activeComparisonBase != null && activeComparisonTransport != null) {
+        AidenGitComparisonSheet(
+            workspaceId = workspaceId,
+            baseRef = activeComparisonBase,
+            headRef = review?.branch.orEmpty(),
+            transport = activeComparisonTransport,
+            onDismissRequest = { comparisonBase = null }
+        )
     }
 
     // --- Worktrees Sheet ---
@@ -1190,16 +1178,81 @@ internal fun AidenGitEmptyReview(review: AidenGitReview, capability: AidenGitCap
     }
 }
 
+/** The localized footnote under the files when the chosen commit scope leaves some out. */
+@Composable
+internal fun aidenGitCommitScopeNoticeText(
+    scope: AidenGitCommitScope,
+    files: List<AidenGitFile>,
+    selectedIds: Set<String> = emptySet()
+): String? {
+    val resolved = AidenGitCommitScope.resolved(scope, files, selectedIds)
+    val included = resolved.includedIds(files, selectedIds).size
+    if (included >= files.size) return null
+    val left = files.size - included
+    return when (resolved) {
+        AidenGitCommitScope.STAGED_ONLY -> pluralStringResource(R.plurals.git_scope_leave_out_staged, left, left)
+        AidenGitCommitScope.SELECTED_FILES -> pluralStringResource(R.plurals.git_scope_leave_out_selected, left, left)
+        AidenGitCommitScope.ALL_CHANGES -> null
+    }
+}
+
+/** A radio-style commit scope choice with a full 48dp target and a soft selected fill. */
+@Composable
+private fun AidenGitCommitScopeOption(
+    title: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    subtitle: String? = null
+) {
+    val palette = AidenTheme.palette
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(MaterialTheme.shapes.small)
+            .background(if (selected) palette.accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh)
+            .selectable(selected = selected, onClick = onClick, role = Role.RadioButton)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Icon(
+            imageVector = if (selected) Icons.Default.RadioButtonChecked else Icons.Default.RadioButtonUnchecked,
+            contentDescription = null,
+            tint = if (selected) palette.accent else palette.secondary,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = palette.foreground
+            )
+            subtitle?.let { text ->
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondary
+                )
+            }
+        }
+    }
+}
+
 @Composable
 internal fun AidenGitCommitAction(
     result: AidenGitResult?,
     isFresh: Boolean,
     isOperating: Boolean,
     pendingOperation: String?,
+    includedFileCount: Int? = null,
+    canCommitScope: Boolean = true,
+    notice: String? = null,
     onClick: () -> Unit
 ) {
     val palette = AidenTheme.palette
-    val fileCount = result?.review?.files?.size ?: 0
+    val fileCount = includedFileCount ?: result?.review?.files?.size ?: 0
     Column(modifier = Modifier.padding(16.dp)) {
         if (result?.capability?.allowed != true) {
             Text(
@@ -1209,10 +1262,18 @@ internal fun AidenGitCommitAction(
             )
             Spacer(modifier = Modifier.height(8.dp))
         }
+        if (notice != null) {
+            Text(
+                text = notice,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.secondary
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+        }
         AidenPrimaryButton(
             text = pendingOperation ?: pluralStringResource(R.plurals.git_commit_changes_count, fileCount, fileCount),
             onClick = onClick,
-            enabled = result?.canCommitReviewedChanges == true && isFresh && !isOperating && pendingOperation == null,
+            enabled = result?.canCommitReviewedChanges == true && isFresh && !isOperating && pendingOperation == null && canCommitScope,
             leadingIcon = Icons.Default.Check,
             modifier = Modifier.fillMaxWidth()
         )
