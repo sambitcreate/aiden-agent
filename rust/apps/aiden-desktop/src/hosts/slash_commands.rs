@@ -122,7 +122,7 @@ pub(super) fn session_blocked_reason(app: &App) -> Option<&'static str> {
 }
 
 /// Whether a command is still working on the chat (`sessionCommandBusy`).
-pub(super) fn session_command_busy(app: &App) -> bool {
+pub(crate) fn session_command_busy(app: &App) -> bool {
     app.chat_copy_export.export_active || crate::composer::session_dialogs::signing_out(app)
 }
 
@@ -248,6 +248,23 @@ pub(super) fn availability(
     } else {
         SlashCommandAvailabilityResult::ok()
     }
+}
+
+/// Whether the command palette, the menus and the shortcuts can run `name` now. The words in the
+/// message box are not theirs, so they do not count.
+pub(crate) fn available_without_draft(app: &App, name: &str) -> bool {
+    slash_command(name).is_some_and(|command| availability(command, &context(app, false)).available)
+}
+
+/// Runs `name` for them, and leaves the message box as it is.
+pub(crate) fn run_without_draft(app: &mut App, name: &str, tx: &mut Tx) {
+    if let Some(command) = slash_command(name) {
+        run(app, command, "", tx);
+    }
+}
+
+fn slash_command(name: &str) -> Option<&'static SlashCommandDefinition> {
+    aiden_slash::catalog::SLASH_COMMANDS.iter().find(|command| command.name == name)
 }
 
 /// One command's handlers, with this event's `Tx`.

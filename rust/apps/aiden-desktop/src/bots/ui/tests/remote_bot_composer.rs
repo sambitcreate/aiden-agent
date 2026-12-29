@@ -26,7 +26,7 @@ fn session(state: &str, seq: u64, kept: usize) -> RemoteBotSessionWire {
 }
 
 /// A paired computer's Bot chat, open, with two messages already sent to the Bot.
-fn opened(state: &str) -> (tempfile::TempDir, Harness<App>) {
+pub(super) fn opened(state: &str) -> (tempfile::TempDir, Harness<App>) {
     use aiden_feature_bots::bot_sidebar::PeerStatusKind;
 
     let (dir, mut app) = test_app();
