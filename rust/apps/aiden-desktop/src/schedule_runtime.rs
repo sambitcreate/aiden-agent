@@ -265,6 +265,7 @@ async fn ask<T>(ui: &UiSender, build: impl FnOnce(oneshot::Sender<T>) -> Schedul
 }
 
 mod pending_turns;
+mod task_model;
 use pending_turns::PendingTurn;
 pub(crate) use pending_turns::{poll, turn_settled};
 
@@ -970,7 +971,7 @@ fn append(app: &mut App, chat_id: &str, role: &str, content: &str, notice: Optio
     Ok(())
 }
 
-/// The model the next turn in `chat_id` runs on, when a scheduled task pinned one.
+/// The model the next turn in `chat_id` runs on, when a scheduled task starts it.
 pub(crate) fn take_model_override(app: &mut App, chat_id: &str) -> Option<aiden_feature_models::ModelSelection> {
     match app.scheduled.runtime.model_override.take() {
         Some((id, selection)) if id == chat_id => Some(selection),
@@ -1034,12 +1035,8 @@ fn start_turn(
     {
         assert_mcp_bindings(&scheduler.mcp, bindings)?;
     }
-    if let (Some(provider_id), Some(model)) = (task.provider_id.clone(), task.model.clone()) {
-        app.scheduled.runtime.model_override = Some((
-            chat_id.to_owned(),
-            aiden_feature_models::ModelSelection { provider_id, model, thinking_level: None },
-        ));
-    }
+    let model = task_model::resolve(app, task, chat_id, notice.is_some())?;
+    app.scheduled.runtime.model_override = model.map(|model| (chat_id.to_owned(), model));
     lock(&TURN_POLICIES).insert(chat_id.to_owned(), policy);
     let started = match notice.and_then(|n| aiden_json::parse(&n.to_string()).ok()) {
         Some(notice) => app.start_turn_with_notice(chat_id, text, notice),

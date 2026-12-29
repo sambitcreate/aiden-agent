@@ -2,18 +2,21 @@
 //! `aiden catalog refresh` saved, and what `<agentDir>/models.json` adds or changes
 //! (Pi's `provider-composer.ts`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use aiden_core::EnvSnapshot;
 use aiden_json::{Object, Value};
 use aiden_pi_ai::catalog::{builtin_provider_ids, model_not_supported, pinned_models, provider_not_supported};
 use aiden_pi_ai::prompt_cache_lifetimes::PromptCacheConfig;
 use aiden_pi_ai::transport::{can_reach, speaks};
 use aiden_pi_ai::types::{API_ANTHROPIC_MESSAGES, API_GOOGLE_GENERATIVE_AI, API_OPENAI_COMPLETIONS, Model, ModelCost};
 use aiden_providers::generation_runtime::without_message_threads;
+use aiden_remote_server::catalog::RemoteModels;
 
 use super::model_lists::saved_lists;
 use super::request_headers::ProviderHeaders;
-use super::{CliModelRuntime, CliRegisteredProvider, lock};
+use super::{CliModelRuntime, CliRegisteredProvider, lock, read_json_optional};
 
 /// Pi's built-in providers.
 pub(super) fn builtin(agent_dir: &Path) -> Vec<CliRegisteredProvider> {
@@ -256,8 +259,32 @@ pub(super) fn take_unreachable(providers: &mut Vec<CliRegisteredProvider>) -> Un
 impl CliModelRuntime {
     /// Why [`Self::get_model`] has no such model: this app can't send to it, or what `otherwise` says.
     pub(crate) fn unavailable(&self, provider_id: &str, model_id: &str, otherwise: impl FnOnce() -> String) -> String {
-        lock(&self.inner).unreachable.reason(provider_id, model_id).unwrap_or_else(otherwise)
+        self.unsupported(provider_id, model_id).unwrap_or_else(otherwise)
     }
+
+    /// Why this app can't send to a model that [`Self::get_model`] doesn't have, if that is why.
+    fn unsupported(&self, provider_id: &str, model_id: &str) -> Option<String> {
+        lock(&self.inner).unreachable.reason(provider_id, model_id)
+    }
+}
+
+/// Builds a live [`RemoteModels`] (`impl ModelsPort`) backed by [`CliModelRuntime`] and
+/// `<agentDir>/settings.json`, returning `{ providers, defaults }` matching
+/// `aiden-remote-server`'s `catalog::models(&providers)`.
+///
+/// Re-reads `auth.json`, `models.json`, and `settings.json` on each request so credential and
+/// model changes take effect immediately without restarting `aiden serve`.
+pub fn cli_remote_models(agent_dir: PathBuf, env: EnvSnapshot) -> RemoteModels {
+    let settings = agent_dir.join("settings.json");
+    let open = Arc::new(move || CliModelRuntime::open_with_env(&agent_dir, env.clone()));
+    let runtime = Arc::clone(&open);
+    RemoteModels::new(
+        Arc::new(move || runtime().map(|runtime| runtime.list_available_providers()).unwrap_or_default()),
+        Arc::new(move || read_json_optional(&settings).ok().flatten().unwrap_or_else(|| Value::Object(Object::new()))),
+    )
+    .with_unsupported(Arc::new(move |provider_id, model_id| {
+        open().ok()?.unsupported(provider_id, model_id.unwrap_or_default())
+    }))
 }
 
 #[cfg(test)]

@@ -104,6 +104,7 @@ mod bot_turn;
 mod compaction;
 mod config_value;
 mod configured_models;
+pub use configured_models::cli_remote_models;
 mod connectors;
 mod instructions;
 mod model_lists;
@@ -2679,30 +2680,6 @@ impl StreamFn for CliModelStreamFn {
             Ok(Box::pin(stream) as AssistantEventStream)
         })
     }
-}
-
-/// Builds a live [`RemoteModels`] (`impl ModelsPort`) backed by [`CliModelRuntime`] and
-/// `<agentDir>/settings.json`, returning `{ providers, defaults }` matching
-/// `aiden-remote-server`'s `catalog::models(&providers)`.
-///
-/// Re-reads `auth.json`, `models.json`, and `settings.json` on each request so credential and
-/// model changes take effect immediately without restarting `aiden serve`.
-pub fn cli_remote_models(agent_dir: PathBuf, env: EnvSnapshot) -> RemoteModels {
-    let dir_for_providers = agent_dir.clone();
-    let dir_for_settings = agent_dir;
-    RemoteModels::new(
-        Arc::new(move || {
-            CliModelRuntime::open_with_env(&dir_for_providers, env.clone())
-                .map(|rt| rt.list_available_providers())
-                .unwrap_or_default()
-        }),
-        Arc::new(move || {
-            read_json_optional(&dir_for_settings.join("settings.json"))
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| Value::Object(Object::new()))
-        }),
-    )
 }
 
 pub(crate) fn assistant_text(msg: &AssistantMessage) -> String {
