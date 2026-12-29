@@ -168,11 +168,13 @@ pub(crate) fn key_blocks(text: &str) -> Vec<Extra> {
         return Vec::new();
     };
     let mut keys: Vec<Range<usize>> = pem.find_iter(text).map(|key| key.range()).collect();
-    let mut end = 0;
+    let mut read = 0;
     for header in putty.find_iter(text) {
-        if header.start() >= end && !is_putty_sentence(&text[header.end()..]) {
-            end = putty_end.find_at(text, header.end()).map_or(text.len(), |found| found.end());
-            keys.push(header.start()..end);
+        if header.start() >= read && !is_putty_sentence(&text[header.end()..]) {
+            let last = putty_end.find_at(text, header.end()).map_or(text.len()..text.len(), |found| found.range());
+            // The next file may begin on the last line, when this one has no line end.
+            read = last.start;
+            keys.push(header.start()..last.end);
         }
     }
     keys.into_iter().map(|key| (key, Hidden::Key)).collect()

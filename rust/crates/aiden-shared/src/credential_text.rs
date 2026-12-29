@@ -77,6 +77,12 @@ fn hidden_below_escapes(value: &str) -> Vec<Extra> {
     extra
 }
 
+/// The text as main reads it: without a backslash in front of punctuation, or for a `whole_run` without all of
+/// them. `None` when that is the text itself.
+pub fn without_markdown_escapes(value: &str, whole_run: bool) -> Option<String> {
+    Unescaped::new(value, whole_run).map(|read| read.text)
+}
+
 /// `normalizeMarkdownEscapes`: a text without the backslashes in front of punctuation.
 struct Unescaped {
     text: String,

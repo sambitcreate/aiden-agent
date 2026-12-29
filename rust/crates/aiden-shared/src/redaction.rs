@@ -972,6 +972,11 @@ mod tests {
             ("db:\n  password: |\n    q7Zp\n    0xW3\nhost: a", "db:\n  password: [x]\nhost: a"),
             ("password: >-\n  q7Zp0xW3\nhost: a", "password: [x]\nhost: a"),
             ("PuTTY-User-Key-File-2: ssh-rsa\nPrivate-Lines: 1\nq7Zp\nPrivate-MAC: 12ab\nhost: a", "[x]\nhost: a"),
+            // The first file has no line end: the second one begins behind its last number.
+            (
+                "PuTTY-User-Key-File-2: ssh-rsa\nPrivate-MAC: 12abPuTTY-User-Key-File-3: ssh-rsa\nq7Zp\nPrivate-MAC: 1\nhost: a",
+                "[x]\nhost: a",
+            ),
             (
                 "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nq7Zp\n-----END PGP PRIVATE KEY BLOCK-----\nhost: a",
                 "[x]\nhost: a",

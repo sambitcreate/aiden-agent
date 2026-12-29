@@ -152,6 +152,39 @@ fn a_putty_key_ends_with_its_file() {
     assert_eq!(run_stream(&["PuTTY-User-Key-File-2: ssh-rsa\nAAAA\n", "\ndone\n"]), "[REDACTED PRIVATE KEY]\n\ndone\n");
 }
 
+/// `cat a.ppk b.pem`, where the first file has no line end: the next key begins behind the number of the first.
+#[test]
+fn a_key_behind_a_putty_key_without_a_line_end_is_hidden() {
+    let first = "PuTTY-User-Key-File-2: ssh-rsa\nEncryption: none\nPrivate-Lines: 1\nabcd\nPrivate-MAC: 3f2a1b9c";
+    let body = "MIIEvQIBADANBgkq7Zp0xW3";
+    let pem = format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\ndone\n");
+    let ppk = format!("PuTTY-User-Key-File-3: ssh-rsa\nPrivate-Lines: 1\n{body}\nPrivate-MAC: 00ff\ndone\n");
+    // No key that is known: main hides everything up to an empty line.
+    let block = format!("private_key: |\n  {body}\n\ndone\n");
+    let mask = "[REDACTED PRIVATE KEY]\n";
+    for (second, shown) in
+        [(pem, format!("{mask}{mask}done\n")), (ppk, format!("{mask}{mask}done\n")), (block, format!("{mask}\ndone\n"))]
+    {
+        for between in ["", " "] {
+            for text in [format!("{first}{between}{second}"), format!("{first}{between}{second}").replace('\n', "\r\n")]
+            {
+                let shown = if text.contains('\r') {
+                    shown.replace("done\n", "done\r\n").replace("\n\n", "\n\r\n")
+                } else {
+                    shown.clone()
+                };
+                assert_eq!(run_stream(&[&text]), shown, "{text:?}");
+                for size in [1, 7, 40] {
+                    let chars: Vec<char> = text.chars().collect();
+                    let pieces: Vec<String> = chars.chunks(size).map(|piece| piece.iter().collect()).collect();
+                    let pieces: Vec<&str> = pieces.iter().map(String::as_str).collect();
+                    assert_eq!(run_stream(&pieces), shown, "{text:?} in pieces of {size}");
+                }
+            }
+        }
+    }
+}
+
 // rust-only: main has the limit (command-output-redaction.ts, MAX_OPEN_LINE_CHARS) and no test.
 /// The key files of `head -5 a.ppk; cat b.pem` from a program that writes a line and its end separately: only a
 /// line that is really empty ends the first one.

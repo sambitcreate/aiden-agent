@@ -98,9 +98,14 @@ fn key_marker(kind: &'static str, putty: &'static str) -> Option<Regex> {
     Regex::new(&format!(r"(?i)----[- ]{kind} (?:[^-\n]+ )?PRIVATE KEY(?: BLOCK)?[- ]----|{putty}")).ok()
 }
 
-fn ends_private_key(line: &str) -> bool {
+fn has_key_end(text: &str) -> bool {
     static END: LazyLock<Option<Regex>> = LazyLock::new(|| key_marker("END", r"\bPrivate-MAC:"));
-    END.as_ref().is_some_and(|end| end.is_match(line))
+    END.as_ref().is_some_and(|end| end.is_match(text))
+}
+
+/// Whether a private key ends in this line and no other one begins behind it: a key file may have no line end.
+fn ends_private_key(line: &str) -> bool {
+    has_key_end(line) && open_private_key(line).is_none()
 }
 
 /// The text around the last private key that starts in `text` and does not end in it.
@@ -110,7 +115,7 @@ fn open_private_key(text: &str) -> Option<(&str, &str)> {
         |begin: &regex::Match<'_>| !begin.as_str().split_once(':').is_some_and(|(_, after)| is_putty_sentence(after));
     let begin = BEGIN.as_ref()?.find_iter(text).filter(is_key).last()?;
     let (before, after) = (&text[..begin.start()], &text[begin.end()..]);
-    (!ends_private_key(after)).then_some((before, after))
+    (!has_key_end(after)).then_some((before, after))
 }
 
 /// Whether the line after this first line of a key has to show that it is one: a log line may name the
@@ -459,6 +464,20 @@ mod tests {
             let shown = records(&text, DEFAULT_STDERR_MAX_BUFFER_BYTES).join("\n");
             assert!(!shown.contains(secret), "{text}: {shown}");
             assert!(shown.ends_with("host: a"), "{text}: {shown}");
+        }
+        // Key files without a line end: the next key begins on the last line of the one before.
+        let (pem, ppk) = ("-----BEGIN PRIVATE KEY-----\n", "PuTTY-User-Key-File-3: ssh-rsa\nPrivate-Lines: 1\n");
+        let (pem_end, ppk_end) = ("\n-----END PRIVATE KEY-----", "\nPrivate-MAC: 3f2a1b9c");
+        for text in [
+            format!("{ppk}abcd{ppk_end}{pem}{secret}{pem_end}\nhost: a"),
+            format!("{ppk}abcd{ppk_end}{ppk}{secret}{ppk_end}\nhost: a"),
+            format!("{pem}abcd{pem_end}{ppk}{secret}{ppk_end}\nhost: a"),
+            format!("{pem}abcd\n{ppk}abcd{ppk_end}{pem}{secret}{pem_end}\nhost: a"),
+        ] {
+            for max in [DEFAULT_STDERR_MAX_BUFFER_BYTES, 256] {
+                let shown = records(&text, max).join("\n");
+                assert!(!shown.contains(secret) && shown.ends_with("host: a"), "{text}: {shown}");
+            }
         }
         // A value longer than the buffer is dropped, and what follows is still read.
         for text in [
