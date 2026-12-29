@@ -1,6 +1,7 @@
 //! A Bot's `session.sqlite` shared with the Electron app: Pi Durable's own format, read and written by
-//! both (`tests/fixtures/electron-session.sql` with Pi Durable 1.6.0 and schema 2, and
-//! `electron-session-v3.sql` with 1.8.0 and schema 3, both dumped from real ones).
+//! both (`tests/fixtures/electron-session.sql` with Pi Durable 1.6.0 and schema 2,
+//! `electron-session-v3.sql` with 1.8.0 and schema 3, and `electron-session-pi110*.sql` with 1.10.0, all
+//! dumped from real ones).
 //!
 //! `pi_durable_reads_and_continues_what_this_app_wrote` runs the other direction with the real library.
 
@@ -24,8 +25,11 @@ use serde_json::{Value, json};
 
 use crate::support::{FauxModels, faux_call, faux_config, faux_text, faux_tool_use, wait_until};
 
+mod pi_1_10;
+
 const ELECTRON: &str = include_str!("../fixtures/electron-session.sql");
 const ELECTRON_V3: &str = include_str!("../fixtures/electron-session-v3.sql");
+const ELECTRON_PI_1_10: &str = include_str!("../fixtures/electron-session-pi110.sql");
 /// Pi Durable's own file, left while an answer was being written.
 const ANSWERING: &str = include_str!("../fixtures/electron-session-answering.sql");
 
@@ -36,6 +40,9 @@ const PLAIN_INDEXED_STRINGS: &str = "UPDATE tasks SET kind = json_extract(kind, 
     UPDATE durable_schema SET version = 3;";
 /// Schema 1 has no `sleeping` status; its rows are otherwise schema 2's.
 const AS_SCHEMA_1: &str = "UPDATE durable_schema SET version = 1;";
+
+const LIVE_VERSIONS: &str = "SELECT DISTINCT CAST(version AS TEXT) FROM document_revisions WHERE document_id =
+    (SELECT id FROM documents WHERE kind = 'pi.live') ORDER BY 1";
 
 /// The session as a killed Electron app leaves it: everything is still in the write-ahead log.
 fn killed_session(session: &str, folder: &Path, changes: &str) -> PathBuf {
@@ -246,7 +253,7 @@ fn an_electron_session_opens_in_place_and_keeps_every_record() {
 /// the file stays one Pi Durable can open
 #[tokio::test]
 async fn a_resumed_turn_never_repeats_an_unsafe_call_the_electron_app_started() {
-    for session in [ELECTRON_V3, ELECTRON] {
+    for session in [ELECTRON_PI_1_10, ELECTRON_V3, ELECTRON] {
         let folder = tempfile::tempdir().unwrap();
         // Records of a kind this app does not know, and a field it does not know on one it does.
         let unknown = "UPDATE submissions SET record = json_set(record, '$.later', json('{\"kept\":[1]}')) WHERE id = 8;
@@ -290,6 +297,9 @@ async fn a_resumed_turn_never_repeats_an_unsafe_call_the_electron_app_started() 
         );
         let live = "SELECT content FROM document_revisions r JOIN documents d ON d.id = r.document_id WHERE d.kind = 'pi.live' ORDER BY seq DESC LIMIT 1";
         assert_eq!(strings(&path, live), ["{}"]);
+        // In the version the app that wrote the file still reads.
+        let version = if session == ELECTRON_PI_1_10 { "4" } else { "3" };
+        assert_eq!(strings(&path, LIVE_VERSIONS), [version]);
     }
 }
 
@@ -439,13 +449,16 @@ fn a_session_this_version_cannot_read_whole_is_not_touched() {
         // Pi's `StoreStorage` layout, which Aiden never writes for a Bot.
         "DROP TABLE durable_schema; DROP TABLE durable_metadata; CREATE TABLE chord_documents (id INTEGER);",
         // A newer document, task or kind of task.
-        "UPDATE document_revisions SET version = 4 WHERE document_id = 2;",
+        "UPDATE document_revisions SET version = 5 WHERE document_id = 2;",
         "UPDATE document_revisions SET version = 2 WHERE document_id = 3;",
         "UPDATE document_revisions SET version = 2 WHERE document_id = 19;",
         "UPDATE tasks SET record = json_set(record, '$.version', 4) WHERE id = 16;",
+        "UPDATE tasks SET record = json_set(record, '$.version', 6) WHERE id = 18;",
         "UPDATE tasks SET kind = 'pi.later', record = json_set(record, '$.kind', 'pi.later') WHERE id = 18;",
         // An entry that rewrites earlier ones.
         "UPDATE entries SET record = json_set(record, '$.edits', json('[{\"entry\":7}]')) WHERE id = 14;",
+        "UPDATE entries SET record = json_set(record, '$.edits', json('[{\"target\":7,\"action\":\"omit\"}]')) WHERE id = 10;",
+        "UPDATE entries SET record = json_set(record, '$.edits', json('[{\"target\":10,\"action\":\"replace\",\"messages\":[]}]')) WHERE id = 10;",
     ] {
         let folder = tempfile::tempdir().unwrap();
         let path = killed_session(ELECTRON_V3, folder.path(), changes);
@@ -614,7 +627,7 @@ fn texts(answer: &Value) -> Vec<&str> {
 }
 
 /// rust-only: the real library continues what this app wrote, and this app continues that. Run with
-/// `AIDEN_PI_NODE_MODULES=<node_modules with pi-durable 1.8.0> cargo test -p aiden-bot-runtime -- --ignored pi_durable`.
+/// `AIDEN_PI_NODE_MODULES=<node_modules with pi-durable 1.8.0 or 1.10.0> cargo test -p aiden-bot-runtime -- --ignored pi_durable`.
 #[tokio::test]
 #[ignore = "needs node and an installed @earendil-works/pi-durable"]
 async fn pi_durable_reads_and_continues_what_this_app_wrote() {

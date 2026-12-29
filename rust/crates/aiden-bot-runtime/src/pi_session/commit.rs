@@ -359,7 +359,6 @@ impl<'c> Commit<'c> {
         key: Option<&str>,
         value: &Value,
     ) -> Result<(), DurableError> {
-        let version = docs::known_version(kind);
         let (id, current_only) = match docs::find(&self.tx, kind, scope, key)? {
             Some((id, record)) => {
                 let rewindable =
@@ -368,6 +367,7 @@ impl<'c> Commit<'c> {
             }
             None => self.create_doc(kind, scope, key)?,
         };
+        let version = docs::written_version(&self.tx, kind, id)?;
         if current_only {
             self.tx
                 .execute("DELETE FROM document_revisions WHERE document_id = ?1", params![id])

@@ -24,6 +24,8 @@ pub enum AttachmentKind {
     Image,
     /// A text file with inlined `text`.
     Text,
+    /// A PDF (a stored `sha256`, base64 `data`, or both).
+    Document,
 }
 
 /// `Attachment`: a durable file attached to a chat message.
@@ -36,14 +38,14 @@ pub struct Attachment {
     pub name: JsString,
     /// MIME type.
     pub mime_type: String,
-    /// Image or text.
+    /// Image, text or PDF.
     pub kind: AttachmentKind,
     /// Size in bytes.
     pub size: f64,
-    /// Base64 bytes (no `data:` prefix) for images.
+    /// Base64 bytes (no `data:` prefix) for images and PDFs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<String>,
-    /// Lowercase hex SHA-256 of a stored image.
+    /// Lowercase hex SHA-256 of a stored image or PDF.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
     /// Pixel width of a stored image.
