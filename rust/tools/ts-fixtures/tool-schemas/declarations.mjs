@@ -247,7 +247,7 @@ await add("background", subagent(true, true, true, { listHelpers, backgroundDecl
 await add("pipelines", subagent(true, false, false, { pipelinesDeclared: true }));
 await add("background-pipelines", subagent(true, true, false, { backgroundDeclared: true, pipelinesDeclared: true }));
 await add("pipelines-scripts", subagent(true, true, false, { listHelpers, pipelinesDeclared: true, workflowScriptsDeclared: true }));
-await add("everything", subagent(true, true, true, {
+const everySwitch = {
   listHelpers,
   mcpMutationsDeclared: true,
   modelChoiceDeclared: true,
@@ -260,7 +260,12 @@ await add("everything", subagent(true, true, true, {
   pipelinesDeclared: true,
   workflowScriptsDeclared: true,
   workflowResumeDeclared: true,
-}));
+};
+await add("everything", subagent(true, true, true, everySwitch));
+// AIDEN_SUBAGENT_FORK_MODE_V2_ENABLED=0, and the worktree switch off as well.
+const noForkMode = { ...everySwitch, forkModeDeclared: false };
+await add("no-fork-mode", subagent(true, true, true, noForkMode));
+await add("no-fork-mode-or-worktree", subagent(true, true, true, { ...noForkMode, worktreeDeclared: false }));
 const { createSubagentSubmitResultTool } = await load("subagents/subagent-structured-output.ts");
 await add("helper", createSubagentSubmitResultTool(...stubs(nothing)));
 const { createSubagentShellTool } = await load("subagents/subagent-shell.ts");

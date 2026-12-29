@@ -7,7 +7,7 @@ use aiden_computer_use::fake_driver::FakeCuaDriver;
 use aiden_core::Platform;
 use aiden_e2e::{AppHarness, Options};
 use aiden_json::{Object, Value};
-use aiden_testkit::published_nowhere;
+use aiden_testkit::{published_nowhere, published_tools};
 
 use crate::design_mode::{scripted, type_slash_command};
 
@@ -38,12 +38,21 @@ fn ask(app: &mut AppHarness, prompt: &str, calls: Vec<(&str, Object)>) {
     assert_eq!(scenario.state().error, None);
 }
 
+/// Sends `prompt`, which the test model answers with its usual words.
+fn say(app: &mut AppHarness, prompt: &str) {
+    app.send(prompt);
+    app.wait_until("the reply to end", |a| {
+        let asked = a.provider.requests().iter().any(|request| aiden_json::to_string(&request.body).contains(prompt));
+        asked && a.state().turns.live.is_empty()
+    });
+}
+
 /// Starts a chat and turns its design canvas on; the last request then declares the tools.
 fn open_design_chat(app: &mut AppHarness, number: usize) {
-    ask(app, &format!("Tools test: hello {number}."), Vec::new());
+    say(app, &format!("Tools test: hello {number}."));
     app.wait_until("the saved chat", |a| a.state().top.persisted);
     type_slash_command(app, "/design");
-    ask(app, &format!("Tools test: what can you load {number}?"), Vec::new());
+    say(app, &format!("Tools test: what can you load {number}?"));
 }
 
 #[test]
@@ -77,17 +86,25 @@ fn a_workspace_chat_s_tools_are_declared_as_main_declares_them() {
     let mut tools = declared(&app);
 
     // The rarely used tools are declared once the model loads them. All of them at once do not fit
-    // the test model's context, so each chat loads a few.
-    let held: Vec<Value> = tools["load_tools"]
-        .0
-        .lines()
-        .filter_map(|line| line.strip_prefix("- ")?.split_once(": ").map(|(name, _)| Value::from(name)))
-        .collect();
-    for (index, names) in held.chunks(8).enumerate() {
+    // the test model's context, so each chat loads a part.
+    let main = published_tools();
+    let mut parts: Vec<(usize, Vec<Value>)> = Vec::new();
+    for line in tools["load_tools"].0.lines() {
+        let Some((name, _)) = line.strip_prefix("- ").and_then(|line| line.split_once(": ")) else { continue };
+        let size = main.get(name).map_or(0, |tool| aiden_json::to_string(tool).len());
+        match parts.last_mut() {
+            Some((sum, names)) if *sum + size <= 20_000 && names.len() < 20 => {
+                *sum += size;
+                names.push(Value::from(name));
+            }
+            _ => parts.push((size, vec![Value::from(name)])),
+        }
+    }
+    for (index, (_, names)) in parts.into_iter().enumerate() {
         app.click_button("New Agent");
         open_design_chat(&mut app, index + 1);
         let mut arguments = Object::new();
-        arguments.insert("names", Value::Array(names.to_vec()));
+        arguments.insert("names", Value::Array(names));
         ask(&mut app, &format!("Tools test: load part {index}."), vec![("load_tools", arguments)]);
         tools.extend(declared(&app));
     }

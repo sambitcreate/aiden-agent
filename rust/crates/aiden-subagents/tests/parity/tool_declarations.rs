@@ -56,7 +56,11 @@ fn the_subagent_tool_is_main_s_with_every_set_of_switches() {
         workflow_resume_declared: true,
         ..background
     };
-    assert_subagent("everything", (true, true, true), everything);
+    assert_subagent("everything", (true, true, true), everything.clone());
+    let no_fork_mode = SubagentToolDeclarationOptions { fork_mode_declared: false, ..everything };
+    assert_subagent("no-fork-mode", (true, true, true), no_fork_mode.clone());
+    let neither = SubagentToolDeclarationOptions { worktree_declared: false, ..no_fork_mode };
+    assert_subagent("no-fork-mode-or-worktree", (true, true, true), neither);
 }
 
 #[track_caller]
