@@ -12,6 +12,7 @@ use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, ToolFailure, ToolUpdates};
 use aiden_bots::ingress::bot_history_tool_taints;
 use aiden_bots::mcp_inventory::bot_composio_service_descriptor;
+use aiden_bots::memory::transcript::PI_COMPACTION_KIND;
 use aiden_bots::open_work::provenance::{input_from_answer_hook, input_holds_others_words};
 use aiden_bots::proactive::{
     BOT_AWAIT_EVENT_TOOL_NAME, BOT_OPEN_WAITS_HEADER, BOT_ROUTINE_NO_UPDATE_CONSUMED_ENTRY_KIND,
@@ -88,10 +89,18 @@ pub fn extract_user_text(model: &[Value]) -> String {
     parts.join("\n")
 }
 
+/// Set on a compaction entry: `false` when nothing it summarizes came from outside.
+pub const COMPACTED_OUTSIDE_CONTENT_KEY: &str = "outsideContent";
+
 /// `entryBringsOutsideContent`: a tainting tool result, or an input the person alone did not write.
 /// Unlike main, text a desktop chat sent the Bot counts too: that chat may have read a page. An answer
-/// of `routines` counts only when it can repeat a suggestion written after such a read.
+/// of `routines` counts only when it can repeat a suggestion written after such a read, and a summary
+/// only when what it summarizes did: main counts each one, so every Bot with a long chat would ask.
 pub fn entry_brings_outside_content(entry: &EntryRecord) -> bool {
+    if entry.kind == PI_COMPACTION_KIND {
+        let outside = entry.data.as_ref().and_then(|data| data.get(COMPACTED_OUTSIDE_CONTENT_KEY));
+        return outside.and_then(Value::as_bool) != Some(false);
+    }
     for message in &entry.model {
         if message.get("role").and_then(Value::as_str) == Some("toolResult")
             && let Some(name) = message.get("toolName").and_then(Value::as_str)

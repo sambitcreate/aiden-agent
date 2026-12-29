@@ -39,6 +39,10 @@ mod order {
 /// The subsystems that end side by side.
 const SUBSYSTEMS: &str = "subsystems";
 
+/// What is saved once the replies ended. Each takes what it saves from the app before either
+/// starts to write, and they write different files.
+const LAST_WORDS: &str = "last words";
+
 /// `SHUTDOWN_CEILING_SLACK_MS`: what the hard ceiling allows beyond the whole budget of every step
 /// and of [`crate::quit`]'s release after them.
 const CEILING_SLACK: Duration = Duration::from_secs(5);
@@ -93,9 +97,10 @@ fn steps() -> Vec<TeardownStep<App>> {
         Step::on_host("Aiden Live", order::STORAGE_AND_VOICE, ms(3_000), |s| s.live.shutdown()),
         Step::on_worker("replies", order::GENERATIONS, ms(SHUTDOWN_GENERATION_GRACE_MS + 1_000), settle_replies),
         Step::on_host("replies cut short", order::GENERATIONS, ms(6_000), save_replies_cut_short),
-        Step::on_worker("finished replies", order::GENERATIONS, ms(2_000), save_finished_replies),
+        Step::on_worker("finished replies", order::GENERATIONS, ms(2_000), save_finished_replies).in_group(LAST_WORDS),
         // After the replies: guidance a stopped one never read is back in its chat's box by now.
-        Step::on_worker("unsent text", order::GENERATIONS, ms(2_000), crate::composer::drafts::save_on_quit),
+        Step::on_worker("unsent text", order::GENERATIONS, ms(2_000), crate::composer::drafts::save_on_quit)
+            .in_group(LAST_WORDS),
         // The checks and jobs bound their own stops.
         Step::on_host("background jobs", order::BACKGROUND_WORK, ms(6_000), |s| s.goals.shutdown_checks()),
         Step::on_host("follow-through", order::BACKGROUND_WORK, ms(1_000), |s| s.services.github.shutdown()),
@@ -142,9 +147,15 @@ fn steps() -> Vec<TeardownStep<App>> {
         // Before the studio asset store closes: the last Images edit, then the runs and their ledger.
         Step::on_host("the last image edit", order::SUBSYSTEMS, ms(1_000), crate::create_images::save_before_quit),
         Step::on_worker("image runs", order::SUBSYSTEMS, ms(5_000), crate::create_images::stop_runs),
+        Step::on_host(
+            "the last canvas edit",
+            order::SUBSYSTEMS,
+            ms(1_500),
+            crate::create_images::save_canvas_before_quit,
+        ),
         Step::on_worker("design canvas", order::SUBSYSTEMS, ms(3_000), |s| {
             let design = Arc::clone(&s.services.design);
-            work(move || design.shutdown())
+            work(move || design.close_canvas())
         }),
         // `stopBackgroundHooks()` (`hook-service-main.ts:64-71`), after the replies and helpers whose end
         // starts them. A Bot that ends beside it starts none either.
@@ -157,6 +168,11 @@ fn steps() -> Vec<TeardownStep<App>> {
                     eprintln!("aiden: a hook did not end before Aiden quit");
                 }
             })
+        })
+        .in_group(SUBSYSTEMS),
+        Step::on_worker("the design's app servers", order::SUBSYSTEMS, ms(3_000), |s| {
+            let design = Arc::clone(&s.services.design);
+            work(move || design.stop_apps())
         })
         .in_group(SUBSYSTEMS),
         Step::on_worker("Bots", order::SUBSYSTEMS, ms(5_000), |s| {
@@ -530,6 +546,9 @@ mod tests {
             ("replies", "replies cut short"),
             ("replies cut short", "finished replies"),
             ("finished replies", "background jobs"),
+            // Guidance a stopped reply never read is back in its chat's box by then.
+            ("replies cut short", "unsent text"),
+            ("unsent text", "background jobs"),
             ("work that starts work", "background subagents"),
             // A reply waits for its helpers.
             ("background subagents", "replies"),
@@ -544,6 +563,9 @@ mod tests {
             ("the last image edit", "image runs"),
             // The runs write into the asset store the design canvas closes.
             ("image runs", "design canvas"),
+            ("the last canvas edit", "design canvas"),
+            // A dev server takes its time to stop. Nothing that is saved waits for it.
+            ("design canvas", "the design's app servers"),
             // The canvas saves its views through the browser engine.
             ("design canvas", "the browser"),
         ] {

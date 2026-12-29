@@ -9,6 +9,7 @@ mod key_change;
 mod keyring;
 mod limits;
 mod limits_of_tools;
+mod long_chats;
 pub(crate) mod outside_content;
 pub(crate) mod pause_and_stop;
 mod peer_dismiss;

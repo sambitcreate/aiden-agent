@@ -138,7 +138,7 @@ pub fn recall_candidate(bot_id: &str, sessions: &BotSessionService) -> BotToolCa
             async move {
                 let conversation = conversation(&sessions, &bot_id, &call).await?;
                 let params = arguments_to_serde(&arguments);
-                let output = off_thread(move || recall(&conversation, &id, &params)).await?;
+                let output = off_thread(move || recall(&conversation, &call, &id, &params)).await?;
                 Ok(output)
             }
         })
@@ -202,9 +202,14 @@ pub fn message_bot_offer_candidate(
     })))
 }
 
-fn recall(conversation: &DurableConversation, id: &str, params: &Value) -> Result<AgentToolResult, String> {
-    let entries: Vec<_> =
-        conversation.all_entries().map_err(|e| e.to_string())?.iter().map(durable_to_memory_entry).collect();
+fn recall(
+    conversation: &DurableConversation,
+    call: &BotToolCall,
+    id: &str,
+    params: &Value,
+) -> Result<AgentToolResult, String> {
+    let history = call.history().map_err(|e| e.message().to_owned())?;
+    let entries: Vec<_> = history.iter().rev().map(durable_to_memory_entry).collect();
     let records = conversation.clone();
     let tool: Arc<dyn MemoryTool> = create_bot_recall_tool(
         Arc::new(move || Ok(entries.clone())),

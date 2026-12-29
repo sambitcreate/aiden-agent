@@ -32,6 +32,8 @@ use aiden_testkit::TempRoot;
 use async_trait::async_trait;
 use tokio::sync::Notify;
 
+mod unusable_summaries;
+
 fn structured_summary(label: &str) -> String {
     format!(
         "## Goal\n{label}\n\n## Constraints & Preferences\n- none\n\n## Progress\n### Done\n- [x] preserved state\n\n### In Progress\n- [ ] continue\n\n### Blocked\n- none\n\n## Key Decisions\n- preserve continuity\n\n## Next Steps\n1. Continue\n\n## Critical Context\n- {label}"
@@ -1253,27 +1255,6 @@ async fn split_summary_calls_receive_separate_current_upstream_request_identitie
     assert_ne!(metas[0].session_id, metas[1].session_id);
 }
 
-/// ts: an empty successful summary follows current upstream checkpoint semantics
-#[tokio::test(start_paused = true)]
-async fn an_empty_successful_summary_follows_current_upstream_checkpoint_semantics() {
-    let model = fixture_model();
-    let faux = FauxModel::with_model(model.clone(), Vec::new());
-    faux.set_summaries(vec![reply("", StopReason::Stop)]);
-    let session = memory_session("empty-summary");
-    let last = append_compressible_history(&session, &model, "one", 10.0).await;
-    let built = coordinator(&session, &faux, &model, TIGHT, ProviderRetry::default()).unwrap();
-
-    let result = built.coordinator.check(&last, &[]).await.unwrap();
-    assert!(result.compacted);
-    let entries = session.entries().await.unwrap();
-    let EntryKind::Compaction { summary, .. } =
-        &entries.iter().rev().find(|e| matches!(e.kind, EntryKind::Compaction { .. })).unwrap().kind
-    else {
-        unreachable!();
-    };
-    assert_eq!(summary, "");
-}
-
 /// ts: compaction preserves closed isolated host-failure provenance
 #[tokio::test(start_paused = true)]
 async fn compaction_preserves_closed_isolated_host_failure_provenance() {
@@ -1320,21 +1301,6 @@ async fn an_ordinary_nonempty_summary_follows_current_upstream_checkpoint_semant
         unreachable!();
     };
     assert_eq!(summary, "A vague paragraph with no continuity structure.");
-}
-
-/// ts: a length-stopped summary follows current upstream checkpoint semantics
-#[tokio::test(start_paused = true)]
-async fn a_length_stopped_summary_follows_current_upstream_checkpoint_semantics() {
-    let model = fixture_model();
-    let faux = FauxModel::with_model(model.clone(), Vec::new());
-    faux.set_summaries(vec![reply(&structured_summary("truncated"), StopReason::Length)]);
-    let session = memory_session("length-stopped-summary");
-    let last = append_compressible_history(&session, &model, "one", 10.0).await;
-    let built = coordinator(&session, &faux, &model, TIGHT, ProviderRetry::default()).unwrap();
-
-    let result = built.coordinator.check(&last, &[]).await.unwrap();
-    assert!(result.compacted);
-    assert_eq!(compaction_count(&session).await, 1);
 }
 
 /// ts: split-turn output follows current upstream checkpoint semantics

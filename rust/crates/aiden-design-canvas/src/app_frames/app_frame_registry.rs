@@ -266,6 +266,12 @@ impl AppFrameRegistry {
         ExpectPlacementOutcome::Ok
     }
 
+    /// Whether the iframe named `name` would still be admitted.
+    pub fn awaits(&self, name: &str) -> bool {
+        let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.waiting.get(name).is_some_and(|record| record.expires_at > self.clock.now_ms())
+    }
+
     /// Evaluate admission for a main-window subframe navigation.
     pub fn admit(&self, navigation: &AdmitNavigation<'_>) -> AdmitOutcome {
         let (Ok(name), Ok(id), Ok(current_url)) =

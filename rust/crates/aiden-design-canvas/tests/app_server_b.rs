@@ -18,4 +18,5 @@ mod app_server_b {
     pub mod mock_route_path;
     pub mod mutation_gate;
     pub mod server_idle;
+    pub mod statuses;
 }

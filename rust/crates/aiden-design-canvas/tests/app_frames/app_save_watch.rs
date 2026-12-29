@@ -341,8 +341,7 @@ async fn linux_new_folder_watched_and_past_2000_closes_root() {
     fs::create_dir_all(lin.ws.path().join("web/src/newdir")).unwrap();
     let src_handle = lin.open_handles().into_iter().find(|h| h.path.ends_with("src")).unwrap();
     src_handle.fire("rename", Some("newdir"));
-    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    assert!(lin.open_handles().len() > before);
+    crate::until("the new folder's watch", || lin.open_handles().len() > before).await;
 
     // Over 2000 folders cap: synthetic directory listing returns 2005 folders
     let fake_list = Arc::new(|dir: &Path| {
@@ -559,14 +558,12 @@ async fn linux_nested_mkdir_watches_all_and_delete_releases_slot() {
     fs::create_dir_all(lin.ws.path().join("web/a/b/c")).unwrap();
     let root_h = lin.open_handles().into_iter().find(|x| x.path.ends_with("web")).unwrap();
     root_h.fire("rename", Some("a"));
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-    assert_eq!(lin.open_handles().len(), initial + 3);
+    crate::until("a watch on all three", || lin.open_handles().len() == initial + 3).await;
 
     fs::remove_dir_all(lin.ws.path().join("web/a/b/c")).unwrap();
     let b_h = lin.open_handles().into_iter().find(|x| x.path.ends_with("b")).unwrap();
     b_h.fire("rename", Some("c"));
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-    assert_eq!(lin.open_handles().len(), initial + 2);
+    crate::until("the deleted folder's slot", || lin.open_handles().len() == initial + 2).await;
 }
 
 /// ts: a broadcast about another app of the workspace doesn't re-open this app's watch
@@ -935,4 +932,21 @@ async fn read_mock_aliases_decodes_invalid_utf8_lossily() {
     let real_dir = fs::canonicalize(dir.path()).unwrap();
     let aliases = read_mock_aliases(&real_dir).await;
     assert_eq!(aliases, vec!["src/ui".to_owned()]);
+}
+
+/// The folders open on a worker, whenever it gets to it. Which run is up must not depend on that.
+#[tokio::test]
+async fn the_last_snapshot_fed_counts_whichever_opens_first() {
+    let h = WatchHarness::new("darwin");
+    let stopped = [app_status("web", DesignAppPhase::Stopped, 1, "vite")];
+    let running = [app_status("web", DesignAppPhase::Running, 2, "vite")];
+    let older = h.watcher.sync("ws-1", &stopped);
+    let newer = h.watcher.sync("ws-1", &running);
+    newer.await;
+    older.await;
+
+    assert_eq!(h.open_handles().len(), 1, "the running app is watched");
+    h.open_handles()[0].fire("change", Some("src/App.tsx"));
+    h.sched.advance(300);
+    assert_eq!(h.saved.lock().unwrap().len(), 1);
 }
