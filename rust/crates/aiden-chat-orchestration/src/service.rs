@@ -2121,6 +2121,7 @@ impl GenerationService {
             approvals: self.0.deps.approvals.clone(),
             continuation: lock(&self.0.turn_continuation).clone(),
         });
+        let checkpoint = self.checkpoint_before(&params, &stream_id, &starting.signal);
         self.register_live(starting, &live_entry);
         // A quit that began while this reply was being set up may not have seen it to stop it.
         if self.is_quitting() {
@@ -2210,7 +2211,6 @@ impl GenerationService {
         let service = self.clone();
         let receipt_stream = stream_id.clone();
         let chat_for_lease = params.chat_id.clone();
-        let checkpoint_turn = params.turn_id.clone().unwrap_or_else(|| stream_id.clone());
         let stop_hooks = chat_hooks.clone();
         let signal = starting.signal.clone();
         let mcp_metadata = mcp_turn.metadata.clone();
@@ -2222,8 +2222,6 @@ impl GenerationService {
                 let store = lock(&service.0.chat_store).clone();
                 crate::generation::pi_turn::rollback_quietly(stale, store).await;
             }
-            // Before anything of the turn can write a file: its hooks, its tools, an agent harness.
-            let checkpoint = service.checkpoint_before(&chat_for_lease, &checkpoint_turn, &signal).await;
             // SessionStart, then UserPromptSubmit, before the model sees the turn. Their context is
             // journaled right after the prompt as a hidden host message, so later requests repeat
             // it, and is never saved as the person's words. A SessionStart `continue: false` or a

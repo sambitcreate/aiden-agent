@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aiden_agent_core::CancelSignal;
+use aiden_generation_core::contracts::StartTurnParams;
 use aiden_json::Value;
 use aiden_protocol::GenerationCancellationOrigin;
 use async_trait::async_trait;
@@ -41,18 +42,24 @@ impl GenerationService {
         self
     }
 
-    pub(super) async fn checkpoint_before(
+    /// The last step of a turn's preparation, on its blocking thread: before its hooks, its tools or
+    /// an agent harness can write, and before the turn is live, because a live turn that does not
+    /// run yet refuses what the person sends.
+    pub(super) fn checkpoint_before(
         &self,
-        chat_id: &str,
-        turn_id: &str,
+        params: &StartTurnParams,
+        stream_id: &str,
         stop: &CancelSignal,
     ) -> Option<Box<dyn OpenTurnCheckpoint>> {
         let checkpoints = lock(&self.0.turn_checkpoints).clone()?;
-        tokio::select! {
-            biased;
-            () = stop.cancelled() => None,
-            open = checkpoints.before_turn(chat_id, turn_id) => open,
-        }
+        let turn_id = params.turn_id.as_deref().unwrap_or(stream_id);
+        tokio::runtime::Handle::current().block_on(async {
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => None,
+                open = checkpoints.before_turn(&params.chat_id, turn_id) => open,
+            }
+        })
     }
 
     /// The turn is still live meanwhile: its chat takes no new turn, and what the person sends

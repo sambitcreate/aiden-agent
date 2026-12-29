@@ -13,7 +13,8 @@ use super::*;
 /// What happened, in order.
 type Log = Arc<Mutex<Vec<String>>>;
 
-/// Records turns by name only; `stuck` never finishes the state after one.
+/// Records turns by name only; `stuck` never finishes the state after one, and the chat `slow`
+/// never finishes the one before.
 struct Recorder {
     log: Log,
     stuck: bool,
@@ -25,6 +26,9 @@ struct Open(Log, String, bool);
 impl TurnCheckpoints for Recorder {
     async fn before_turn(&self, chat_id: &str, turn_id: &str) -> Option<Box<dyn OpenTurnCheckpoint>> {
         self.log.lock().unwrap().push(format!("before {chat_id} {turn_id}"));
+        if chat_id == "slow" {
+            std::future::pending::<()>().await;
+        }
         Some(Box::new(Open(self.log.clone(), turn_id.to_owned(), self.stuck)))
     }
 }
@@ -63,6 +67,8 @@ fn write(id: &str) -> FauxStep {
 async fn a_turn_is_recorded_once_before_its_first_tool_and_once_after_its_last() {
     let (mut rig, log) = recording(vec![write("a"), write("b"), text("Done."), text("Again.")], false);
     rig.start("s1", "chat-1", "go").await.unwrap();
+    // A turn that already shows takes what the person sends, so nothing is left to wait for.
+    assert_eq!(log.lock().unwrap().first().map(String::as_str), Some("before chat-1 s1"));
     let (_, end) = rig.until_end().await;
     assert_eq!(*log.lock().unwrap(), ["before chat-1 s1", "write_file", "write_file", "after s1"]);
     assert_eq!(end.turn_checkpoint, Some(json!({ "turnId": "s1" })));
@@ -83,6 +89,24 @@ async fn a_stopped_turn_is_recorded_too() {
     assert!(end.cancelled);
     assert_eq!(end.turn_checkpoint, Some(json!({ "turnId": "s1" })));
     assert_eq!(*log.lock().unwrap(), ["before chat-1 s1", "write_file", "after s1"]);
+}
+
+/// A folder that takes long holds up its own chat only, and a Stop does not wait for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_the_recording_before_the_turn() {
+    let (mut rig, log) = recording(vec![text("From the other chat.")], false);
+    let slow = rig.send_start("s-slow", "slow", Object::new());
+    while log.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    rig.start("s-other", "chat-1", "go").await.unwrap();
+    assert_eq!(content(&rig.until_end().await.1), "From the other chat.");
+
+    rig.stop("s-slow", "doc-1", CancelOrigin::UserStop);
+    tokio::time::timeout(SOON, slow).await.expect("the start is answered").unwrap().unwrap();
+    let (_, end) = tokio::time::timeout(SOON, rig.until_end()).await.expect("the turn ends");
+    assert!(end.cancelled);
+    assert_eq!((end.turn_checkpoint, rig.model.call_count()), (None, 1));
 }
 
 /// The end of a reply is saved within the quit's own grace, however long Git takes.
