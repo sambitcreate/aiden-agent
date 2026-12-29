@@ -7,12 +7,11 @@ use aiden_json::Value;
 use aiden_protocol::{ChatMessage, ChatRole, GenerationTimelineStatus};
 use aiden_shared::app_controls::parse_app_control_panels;
 use aiden_shared::provider_failure::{parse_provider_failure_v1, provider_failure_presentation};
+use aiden_shared::silent_reply::is_silent_reply;
 use regex::Regex;
 
 use crate::text::{bounded_unicode_prefix, clipped_unicode, collapse_whitespace, is_blank, trim};
 
-/// `BOT_SILENT_REPLY`.
-pub const BOT_SILENT_REPLY: &str = "[SILENT]";
 /// `BOT_FAILED_TURN_TEXT`.
 pub const BOT_FAILED_TURN_TEXT: &str = "I couldn't finish that reply.";
 
@@ -388,7 +387,7 @@ pub fn composer_history_from_bot_entries(entries: &[BotEntry]) -> Vec<HistoryEnt
                     last_assistant = Some((stop_reason, error_message));
                     stopped = stop_reason.as_deref() == Some("aborted");
                     let trimmed = trim(text);
-                    if !trimmed.is_empty() && trimmed != BOT_SILENT_REPLY {
+                    if !trimmed.is_empty() && !is_silent_reply(trimmed) {
                         last_text = text;
                     }
                 }

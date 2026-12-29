@@ -1,6 +1,7 @@
 //! port-of: main/services/aiden-remote-bot-session.test.ts
 
 mod routine_change_cards;
+mod silent_replies;
 
 use std::collections::HashMap;
 

@@ -21,19 +21,21 @@ use aiden_bots::routine_models::{
 use aiden_bots::scheduled_routines::{
     BOT_ROUTINE_CATCH_UP_WINDOW_MS, BotRoutineAnalyticsEvent, BotRoutineCatchUp, BotRoutineCatchUpTrigger,
     BotRoutineCreateInput, BotRoutineDeliveryInput, BotRoutineExecutionClaimInput, BotRoutineExecutor,
-    BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineHookEvent, BotRoutineRunNowInput, BotRoutineRunOptions,
-    BotRoutineSchedule, BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult, BotRoutineSent,
-    BotRoutineService, BotRoutineServiceDeps, BotRoutineSubmissionOutcome, BotRoutineTiming, BotRoutineUpdateInput,
-    BotSessionState, ScheduleServiceCore, ScheduleServiceCoreDeps, ScheduleStore, ScheduledRun, ScheduledRunTrigger,
-    ScheduledTask, ScheduledTaskSaveInput, ScheduledWakeUp, SkippedWhilePausedCount, bot_routine_execution_input,
-    bot_routine_request_id, count_skipped_while_paused, parse_bot_routine_create, parse_bot_routine_run_now,
-    parse_bot_routine_update,
+    BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineFiled, BotRoutineHookEvent, BotRoutineRunNowInput,
+    BotRoutineRunOptions, BotRoutineSchedule, BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult,
+    BotRoutineSent, BotRoutineService, BotRoutineServiceDeps, BotRoutineSubmissionOutcome, BotRoutineTiming,
+    BotRoutineUpdateInput, BotSessionState, ScheduleServiceCore, ScheduleServiceCoreDeps, ScheduleStore, ScheduledRun,
+    ScheduledRunTrigger, ScheduledTask, ScheduledTaskSaveInput, ScheduledWakeUp, SkippedWhilePausedCount,
+    bot_routine_execution_input, bot_routine_request_id, count_skipped_while_paused, parse_bot_routine_create,
+    parse_bot_routine_run_now, parse_bot_routine_update,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
+mod filed_requests;
 mod run_ledger;
+mod silent_replies;
 
 fn fp(text: &str) -> String {
     let mut h = Sha256::new();
@@ -92,6 +94,8 @@ struct FakeSessionState {
     sends: Vec<(String, BotRoutineSendRequest)>,
     silenced: Vec<(String, String)>,
     submissions: HashMap<String, String>,
+    /// What the routines' own files say about a request.
+    filed: HashMap<String, Result<BotRoutineFiled, String>>,
     deliveries: Vec<BotRoutineDeliveryInput>,
     fail_after_next_admission: bool,
     fail_before_next_admission: bool,
@@ -124,6 +128,7 @@ impl FakeSession {
                 sends: Vec::new(),
                 silenced: Vec::new(),
                 submissions: HashMap::new(),
+                filed: HashMap::new(),
                 deliveries: Vec::new(),
                 fail_after_next_admission: false,
                 fail_before_next_admission: false,
@@ -187,6 +192,10 @@ impl BotRoutineExecutorPorts for FakeSession {
 
     fn submission_for_request(&self, _bot_id: &str, request_id: &str) -> Result<Option<String>, String> {
         Ok(self.st.lock().unwrap().submissions.get(request_id).cloned())
+    }
+
+    fn filed_request(&self, _: &str, request_id: &str) -> Result<BotRoutineFiled, String> {
+        self.st.lock().unwrap().filed.get(request_id).cloned().unwrap_or(Ok(BotRoutineFiled::Nowhere))
     }
 
     fn send(&self, bot_id: &str, req: BotRoutineSendRequest, _: &BotAbortSignal) -> BotRoutineSent {

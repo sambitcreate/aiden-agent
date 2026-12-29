@@ -5,6 +5,7 @@ use aiden_bot_runtime::bot_session_service::{
     BotSessionState as RuntimeSessionState,
 };
 use aiden_bot_runtime::error::BotSignal;
+use aiden_bots::scheduled_routines::BotRoutineFiled;
 use async_trait::async_trait;
 
 /// Async session boundary the Bot routine executor talks to. Production wraps the real
@@ -30,6 +31,7 @@ pub trait DesktopRoutineSessionPort: Send + Sync {
     ) -> Result<BotReplyOutcome, String>;
     async fn mark_silent(&self, bot_id: &str, submission_id: &str) -> Result<(), String>;
     async fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String>;
+    async fn filed_routine_request(&self, bot_id: &str, request_id: &str) -> Result<BotRoutineFiled, String>;
     async fn can_retry_routine_request(&self, bot_id: &str, request_id: &str) -> bool;
     async fn consume_routine_no_update(&self, _bot_id: &str, _request_id: &str) -> Result<bool, String> {
         Ok(false)
@@ -75,6 +77,10 @@ impl DesktopRoutineSessionPort for DesktopBotSessionPort {
 
     async fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String> {
         self.sessions.submission_for_request(bot_id, request_id).await
+    }
+
+    async fn filed_routine_request(&self, bot_id: &str, request_id: &str) -> Result<BotRoutineFiled, String> {
+        self.sessions.filed_routine_request(bot_id, request_id).await
     }
 
     async fn can_retry_routine_request(&self, bot_id: &str, request_id: &str) -> bool {
