@@ -440,9 +440,9 @@ impl ToolCatalog for WorkspaceTools {
         if codemode {
             // `collectMcpAgentTools(..., { deferral })`: a slow server joins the turn late through
             // codemode / tool_search instead of holding its start.
-            return mcp.turn_tools_deferring(scope.as_deref(), Some(&workspace), allow_provider_auth);
+            return mcp.turn_tools_deferring(scope.as_deref(), Some(&workspace), allow_provider_auth, turn.stop);
         }
-        mcp.turn_tools_admitting(scope.as_deref(), Some(&workspace), codemode, allow_provider_auth)
+        mcp.turn_tools_admitting(scope.as_deref(), Some(&workspace), codemode, allow_provider_auth, turn.stop)
     }
 }
 
@@ -2388,12 +2388,13 @@ mod tests {
 
         // No live turn, an unattended owner, or no durable turn id: recall only.
         assert_eq!(names(&catalog.tools("c1")), vec!["recall_memory"]);
-        let no_turn = TurnToolContext { turn_id: None, owner: &window, supports_images: None, model: None };
+        let no_turn = TurnToolContext { turn_id: None, owner: &window, supports_images: None, model: None, stop: None };
         let unattended = TurnToolContext { turn_id: Some("turn-1"), owner: &remote, ..no_turn };
         assert_eq!(names(&catalog.tools_for_turn("c1", &unattended)), vec!["recall_memory"]);
         assert_eq!(names(&catalog.tools_for_turn("c1", &no_turn)), vec!["recall_memory"]);
 
-        let attended = TurnToolContext { turn_id: Some("turn-1"), owner: &window, supports_images: None, model: None };
+        let attended =
+            TurnToolContext { turn_id: Some("turn-1"), owner: &window, supports_images: None, model: None, stop: None };
         let tools = catalog.tools_for_turn("c1", &attended);
         assert_eq!(names(&tools), vec!["recall_memory", "remember_fact", "forget_fact"]);
         let remember = tools.iter().find(|tool| tool.name() == "remember_fact").unwrap();

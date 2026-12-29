@@ -407,12 +407,30 @@ fn signal(pid: u32, signal: Signal) {
 
 /// `verifyDaemonProcess`: the process with this number was started as the helper of `directory`.
 fn runs_in(pid: u32, directory: &Path) -> bool {
+    command_of(pid).is_some_and(|command| names_helper(&command, directory))
+}
+
+/// The helper registered in `directory` has ended. `false` when that is not certain.
+fn has_ended(directory: &Path, instance_id: &str) -> bool {
+    let Ok(registration) = read_registration(directory) else { return false };
+    registration.instance_id == instance_id
+        && (!is_alive(registration.pid)
+            || command_of(registration.pid).is_some_and(|command| !names_helper(&command, directory)))
+}
+
+fn names_helper(command: &str, directory: &Path) -> bool {
     let Some(name) = directory.file_name().and_then(|name| name.to_str()) else { return false };
+    command.contains(HELPER_BINARY) && command.contains("--runtime-dir") && command.contains(name)
+}
+
+/// The command line a process runs as, if it could be read.
+fn command_of(pid: u32) -> Option<String> {
     let mut command = Command::new("/bin/ps");
     command.args(["-ww", "-p", &pid.to_string(), "-o", "command="]).stdin(Stdio::null()).stderr(Stdio::null());
-    let output = aiden_core::spawn_lock::spawn(command.stdout(Stdio::piped())).and_then(Child::wait_with_output);
-    let command = output.map(|output| String::from_utf8_lossy(&output.stdout).into_owned()).unwrap_or_default();
-    command.contains(HELPER_BINARY) && command.contains("--runtime-dir") && command.contains(name)
+    let output =
+        aiden_core::spawn_lock::spawn(command.stdout(Stdio::piped())).and_then(Child::wait_with_output).ok()?;
+    let line = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!line.is_empty()).then_some(line)
 }
 
 /// Checks that `binary` is a helper this app may start (`verifyOpencodePtyBinary`).
@@ -561,7 +579,8 @@ impl PtyHelper {
                     self.reap_leftovers(Some(&directory));
                     return Adoption::Adopted(sessions);
                 }
-                Err(error) if error.may_pass() => waited = true,
+                // One that died takes its shells with it, and never answers.
+                Err(error) if error.may_pass() && !has_ended(&directory, &instance_id) => waited = true,
                 Err(_) => {
                     waited = false;
                     break;

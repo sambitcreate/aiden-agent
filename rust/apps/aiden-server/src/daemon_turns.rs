@@ -127,7 +127,7 @@ pub use compaction::CompactionReason;
 use compaction::{TurnCompaction, last_prompt_tokens, message_to_agent, prompt_tokens};
 use config_value::resolve_config_value;
 pub use connectors::shared_cli_mcp_manager;
-use connectors::{ClosingConnectors, OpenConnectors, load_cli_mcp_manager};
+use connectors::{ClosingConnectors, OpenConnectors, discovered_tools, load_cli_mcp_manager};
 pub use instructions::read_cli_agents_instructions;
 use instructions::read_limited_agents_instructions;
 pub use one_shot_turn::{OneShotTurn, TurnEvent, TurnEventListener, WrittenCompaction};
@@ -6394,12 +6394,9 @@ where
         // Gone, off, hidden from the model or kept for some workspaces: the run stops here.
         aiden_mcp::selection::selected_mcp_servers(&mcp_mgr.configured_servers(), Some(&task.mcp_server_ids), None)
             .map_err(|_| "An approved scheduled MCP connection is unavailable.".to_owned())?;
-        let ids_c = task.mcp_server_ids.clone();
-        let mgr_c = Arc::clone(&mcp_mgr);
-        let mcp_tools = tokio::task::spawn_blocking(move || mgr_c.turn_tools(Some(&ids_c), None, false).tools)
-            .await
-            .map_err(|e| e.to_string())?;
-        for tool in mcp_tools {
+        let ids = Some(task.mcp_server_ids.clone());
+        let discovered = discovered_tools(Arc::clone(&mcp_mgr), ids, &external_cancel).await?;
+        for tool in discovered.ok_or_else(|| "Scheduled inference cancelled.".to_owned())?.tools {
             declared_tools.push(tool_declaration(tool.as_ref()));
             extra_tools.push(tool);
         }

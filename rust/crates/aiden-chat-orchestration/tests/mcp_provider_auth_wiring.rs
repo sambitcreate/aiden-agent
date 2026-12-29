@@ -235,7 +235,7 @@ fn only_an_admitted_turn_discovers_a_provider_key_connector() {
     assert!(unattended.tools.is_empty(), "a turn without admission gets no provider-key tools");
     assert!(fixture.fake.authorizations().is_empty(), "the connector was never contacted");
 
-    let attended = fixture.manager.turn_tools_admitting(None, None, false, true);
+    let attended = fixture.manager.turn_tools_admitting(None, None, false, true, None);
     assert_eq!(attended.tools.len(), 1, "the attended workspace turn discovers it");
     assert!(
         fixture.fake.authorizations().iter().any(|header| header.as_deref() == Some("Bearer sk-test")),

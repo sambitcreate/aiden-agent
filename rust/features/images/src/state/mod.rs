@@ -147,6 +147,16 @@ impl ImagesUi {
         self.poll_leaving(cx.now);
     }
 
+    /// The window closes and the person gave the unsaved edits up: nothing saves them any more, and
+    /// nothing asks about them again.
+    pub fn discard_unsaved(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            editor.discard(&mut self.out);
+        }
+        self.leaving.clear();
+        self.out.effect(ImagesEffect::Guard { dirty: false, saving: false, title: None });
+    }
+
     fn poll_leaving(&mut self, now: i64) {
         let Self { leaving, out, .. } = self;
         leaving.retain_mut(|left| {

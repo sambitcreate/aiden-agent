@@ -2173,6 +2173,7 @@ impl App {
         }))
         // NOTE R-hooksgoals: the person's Aiden hooks run on every ordinary chat turn.
         .with_chat_hooks(crate::chat_hooks::factory(self));
+        let service = crate::turns::person_turns::connect(service, self, runtime.handle());
         // NOTE R-hooksgoals: `initializeHookService`: load `<userData>/hooks/` before any turn.
         crate::chat_hooks::load(self, &runtime);
         let commands = {
