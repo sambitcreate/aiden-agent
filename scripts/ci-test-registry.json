@@ -2088,9 +2088,9 @@
     },
     {
       "script": "test:model-catalog",
-      "platforms": ["darwin", "linux"],
+      "platforms": ["linux"],
       "areas": ["catalog", "release"],
-      "reason": "ci.yml catalog job, implied by every desktop change, runs the model catalog contracts."
+      "reason": "ci.yml catalog job and release.yml release-static job run the model catalog contracts on Ubuntu."
     },
     {
       "script": "test:linux-contracts",
@@ -2147,16 +2147,10 @@
       "reason": "ci.yml apple job and release.yml run the CUA-S1 form-fill Swift package tests."
     },
     {
-      "script": "test:e2e:diagnostics:production",
-      "platforms": ["darwin"],
-      "areas": ["release"],
-      "reason": "release.yml macos-e2e-diagnostics job verifies the production-profile diagnostics support workflow."
-    },
-    {
       "script": "test:e2e:diagnostics:production:run",
       "platforms": ["darwin"],
-      "areas": ["desktop"],
-      "reason": "ci.yml verify job runs production-profile diagnostics against the restored build."
+      "areas": ["desktop", "release"],
+      "reason": "ci.yml verify job and release.yml macos-e2e-diagnostics job run production-profile diagnostics against the restored production build."
     },
     {
       "script": "test:e2e:diagnostics:packaged",
@@ -2342,6 +2336,10 @@
     {
       "script": "test:e2e",
       "reason": "Local full-suite Electron E2E command; both ci.yml and release.yml shard the deterministic E2E gate via scripts/ci-e2e-shards.mjs."
+    },
+    {
+      "script": "test:e2e:diagnostics:production",
+      "reason": "Local wrapper that type-checks, builds, and runs production-profile diagnostics; both ci.yml and release.yml invoke test:e2e:diagnostics:production:run against the restored production build."
     },
     {
       "script": "test:related",

@@ -57,13 +57,21 @@ goes through its own pull request and replay evaluation. It contacts only pi.dev
 - If the exact declared tag already exists, an enabled push to `main` completes the release job as
   a green no-op. Publishing another build requires an explicit reviewed version change in both
   `package.json` and `package-lock.json`.
-- The release job runs the full TypeScript, lint, JavaScript/TypeScript, Rust, Swift, and build
-  gates before preparing signing material.
+- The release workflow runs the full TypeScript, E2E TypeScript, formatting, lint, diagnostics,
+  release-consumer, and model-catalog checks once on `ubuntu-24.04` (`release-static`, with
+  cached `.tsbuildinfo` and `.eslintcache`) in parallel with `macos-build`, unit tests, Swift
+  tests, and `linux-release`, while keeping macOS-only `test:branding` on `macos-26`
+  (`macos-e2e-diagnostics`). All of those gates must pass before `release` prepares signing
+  material.
 - GitHub-hosted macOS VMs do not enforce Aiden's live kernel launch constraint. CI still verifies
   its exact pinned requirement bytes and the other 39 broker tests; the two live enforcement
   checks remain mandatory on a physical Mac during packaged acceptance.
-- `npm run dist` packages the committed model catalog snapshot offline, builds the app and
-  native helpers, signs with Developer ID, notarizes, staples, and verifies the app, DMG, and ZIP.
+- `npm run dist` vendors pinned helpers and Generative UI libraries concurrently, packages the
+  committed model catalog snapshot offline, builds the app and native helpers (or reuses the
+  verified `macos-build` renderer and native outputs when invoked with `--reuse-build` /
+  `AIDEN_REUSE_DESKTOP_BUILD=1`, always rebuilding the keyed Electron main/preload production
+  bundles), signs with Developer ID, notarizes, staples, and verifies the app, DMG, and ZIP
+  concurrently.
 - Before publication, the signed app must launch from a disposable profile whose committed
   V1-to-V2 subagent migration has identical source bytes but a deliberately stale native file
   generation. This covers the APFS device-identifier churn observed after a reboot.

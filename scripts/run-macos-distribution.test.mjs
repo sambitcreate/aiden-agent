@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { URL } from "node:url";
 import {
   AIDEN_UPDATE_FEED_URL,
+  MAC_DISTRIBUTION_REUSED_BUILD_PATHS,
+  MAC_DISTRIBUTION_VENDOR_STEPS,
+  assertReusedMacBuildPresent,
   buildMacDistribution,
   discoverMacDistributionArchives,
   distributionElectronBuilderArguments,
@@ -386,3 +389,103 @@ test(
     }
   },
 );
+
+test("independent vendor steps overlap concurrently after release:preflight", async () => {
+  let activeVendors = 0;
+  let maxConcurrentVendors = 0;
+  const vendorResolvers = [];
+
+  const done = buildMacDistribution("/stage", {
+    npm: async (script) => {
+      if (!MAC_DISTRIBUTION_VENDOR_STEPS.includes(script)) return;
+      activeVendors += 1;
+      maxConcurrentVendors = Math.max(maxConcurrentVendors, activeVendors);
+      await new Promise((resolve) => {
+        vendorResolvers.push(resolve);
+        if (vendorResolvers.length === MAC_DISTRIBUTION_VENDOR_STEPS.length) {
+          for (const release of vendorResolvers) release();
+        }
+      });
+      activeVendors -= 1;
+    },
+    run: async () => {},
+  });
+
+  await done;
+  assert.equal(
+    maxConcurrentVendors,
+    MAC_DISTRIBUTION_VENDOR_STEPS.length,
+    "all four vendor steps should run concurrently",
+  );
+});
+
+test("distribution verification overlaps DMG and ZIP verification concurrently", async () => {
+  const staging = await mkdtemp(path.join(os.tmpdir(), "aiden-distribution-parallel-verify-"));
+  let active = 0;
+  let maxActive = 0;
+  const resolvers = [];
+  const barrier = async () => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((resolve) => {
+      resolvers.push(resolve);
+      if (resolvers.length === 2) {
+        for (const release of resolvers) release();
+      }
+    });
+    active -= 1;
+  };
+  try {
+    await Promise.all([
+      writeFile(path.join(staging, "Aiden Agent.dmg"), "fixture", "utf8"),
+      writeFile(path.join(staging, "Aiden Agent.zip"), "fixture", "utf8"),
+    ]);
+    await verifyMacDistributionArchives(
+      staging,
+      { cdHash: "verified" },
+      {
+        verifyDmg: barrier,
+        verifyZip: barrier,
+      },
+    );
+    assert.equal(maxActive, 2, "DMG and ZIP verifiers should run concurrently");
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+});
+
+test("reuseBuild mode skips build:native and vite build while rebuilding keyed Electron production bundles", async () => {
+  const events = [];
+  await buildMacDistribution("/stage", {
+    reuseBuild: true,
+    assertReusedBuild: async () => events.push("assert-reused-build"),
+    npm: async (script) => events.push(`npm ${script}`),
+    run: async (command, args) => events.push(`${path.basename(command)} ${args.join(" ")}`),
+  });
+  assert.equal(events.includes("npm build:native"), false);
+  assert.equal(events.includes("npm build"), false);
+  assert.ok(events.includes("assert-reused-build"));
+  assert.ok(events.includes("npm build:electron:production"));
+  assert.ok(
+    events.indexOf("assert-reused-build") < events.indexOf("npm build:electron:production"),
+  );
+  assert.ok(
+    events.indexOf("npm build:electron:production") < events.indexOf("npm package:model-catalog"),
+  );
+  assert.equal(events.at(-1), "electron-builder --mac --config.directories.output=/stage");
+});
+
+test("assertReusedMacBuildPresent fails closed when any required prebuilt path is missing", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "aiden-reused-build-"));
+  try {
+    await assert.rejects(assertReusedMacBuildPresent(root), /missing required build path\(s\):/u);
+    for (const relativePath of MAC_DISTRIBUTION_REUSED_BUILD_PATHS) {
+      const target = path.join(root, relativePath);
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, "ok", "utf8");
+    }
+    await assert.doesNotReject(() => assertReusedMacBuildPresent(root));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

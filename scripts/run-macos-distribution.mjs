@@ -208,8 +208,10 @@ export async function verifyMacDistributionArchives(
   { verifyDmg = verifyDmgContainsStagingApp, verifyZip = verifyZipContainsStagingApp } = {},
 ) {
   const archives = await discoverMacDistributionArchives(staging);
-  await verifyDmg(archives.dmg, expectedIdentity);
-  await verifyZip(archives.zip, expectedIdentity);
+  await Promise.all([
+    verifyDmg(archives.dmg, expectedIdentity),
+    verifyZip(archives.zip, expectedIdentity),
+  ]);
   return archives;
 }
 
@@ -237,16 +239,63 @@ export async function runDistributionTransaction({ prepare, build, verify, promo
 }
 
 /**
- * The npm steps of a release build, in order. Helpers are vendored and
- * verified against their pins (cua-driver, then Lume for Bot computers)
- * before anything is compiled or packaged.
+ * Independent pinned helper/library vendor steps that write to disjoint paths
+ * and run concurrently after preflight succeeds.
  */
-export const MAC_DISTRIBUTION_NPM_STEPS = Object.freeze([
-  "release:preflight",
+export const MAC_DISTRIBUTION_VENDOR_STEPS = Object.freeze([
   "computer-use:vendor",
   "bot-computers:vendor",
   "terminal:vendor",
   "generative-ui:vendor",
+]);
+
+/**
+ * Prebuilt renderer and macOS native helper outputs required when packaging
+ * with `--reuse-build` (`AIDEN_REUSE_DESKTOP_BUILD=1`).
+ */
+export const MAC_DISTRIBUTION_REUSED_BUILD_PATHS = Object.freeze([
+  "build/renderer/main-window.html",
+  "build/renderer/visual-viewer/viewer.js",
+  "build/native/Aiden Foundation Models Helper.app",
+  "build/native/Aiden CUA-S1 Forms Helper.app",
+  "build/native/aiden-worktree-remover",
+  "build/native/aiden-imcp-launcher",
+  "build/native/aiden-worktree-file-io",
+  "build/native/aiden-lease-flock",
+  "build/native/aiden-subagent-run-store",
+  "build/native/aiden-subagent-file-mutator",
+  "build/native/aiden-subagent-shell-runner",
+]);
+
+export async function assertReusedMacBuildPresent(
+  root = repositoryRoot,
+  requiredPaths = MAC_DISTRIBUTION_REUSED_BUILD_PATHS,
+) {
+  const missing = [];
+  await Promise.all(
+    requiredPaths.map(async (relativePath) => {
+      try {
+        await lstat(path.join(root, relativePath));
+      } catch {
+        missing.push(relativePath);
+      }
+    }),
+  );
+  if (missing.length > 0) {
+    throw new Error(
+      `Cannot reuse prebuilt desktop output; missing required build path(s): ${missing.toSorted().join(", ")}`,
+    );
+  }
+}
+
+/**
+ * The npm steps of a full release build, in order. Helpers are vendored and
+ * verified against their pins (cua-driver, Lume, opencode-pty, Generative UI)
+ * before anything is compiled or packaged.
+ */
+export const MAC_DISTRIBUTION_NPM_STEPS = Object.freeze([
+  "release:preflight",
+  ...MAC_DISTRIBUTION_VENDOR_STEPS,
   "build:native",
   "build",
   "package:model-catalog",
@@ -258,22 +307,34 @@ export async function buildMacDistribution(
     npm = (script) => runCommand("/usr/bin/env", ["npm", "run", script]),
     run = runCommand,
     enableAutoUpdates = false,
+    reuseBuild = false,
+    assertReusedBuild = assertReusedMacBuildPresent,
   } = {},
 ) {
-  for (const script of MAC_DISTRIBUTION_NPM_STEPS) await npm(script);
+  await npm("release:preflight");
+  await Promise.all(MAC_DISTRIBUTION_VENDOR_STEPS.map((script) => npm(script)));
+  if (reuseBuild) {
+    await assertReusedBuild();
+    await npm("build:electron:production");
+  } else {
+    await npm("build:native");
+    await npm("build");
+  }
+  await npm("package:model-catalog");
   await run(
     path.join(repositoryRoot, "node_modules", ".bin", "electron-builder"),
     distributionElectronBuilderArguments(staging, { enableAutoUpdates }),
   );
 }
 
-export async function runMacDistribution() {
-  const enableAutoUpdates = process.env.AIDEN_ENABLE_AUTO_UPDATES === "1";
+export async function runMacDistribution({ argv = process.argv.slice(2), env = process.env } = {}) {
+  const enableAutoUpdates = env.AIDEN_ENABLE_AUTO_UPDATES === "1";
+  const reuseBuild = argv.includes("--reuse-build") || env.AIDEN_REUSE_DESKTOP_BUILD === "1";
   // Lets the build embed the analytics project key (AIDEN_POSTHOG_PROJECT_KEY).
   process.env.AIDEN_DISTRIBUTION_BUILD = "1";
   return runDistributionTransaction({
     prepare: () => beginMacDistribution(repositoryRoot),
-    build: ({ staging }) => buildMacDistribution(staging, { enableAutoUpdates }),
+    build: ({ staging }) => buildMacDistribution(staging, { enableAutoUpdates, reuseBuild }),
     verify: async ({ staging }) => {
       const appPath = await discoverPackagedApp(staging);
       await verifyMacPackage(appPath);
