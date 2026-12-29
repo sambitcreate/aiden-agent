@@ -29,11 +29,9 @@ import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteContractException
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteProtocol
 import sbtbiswas.AidenOnTheGo.protocol.AidenRetryAfter
 import sbtbiswas.AidenOnTheGo.protocol.AidenSSEParserException
-import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
-import java.io.InputStreamReader
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -127,7 +125,8 @@ class AidenRemoteLiveVoiceTransport(private val client: AidenRemoteClient) : Aid
         val session = sessions[sessionId]
         val maxBytes = session?.maxBytesPerPost ?: DEFAULT_MAX_AUDIO_POST_BYTES
         val chunkBytes = session?.let(::liveVoiceChunkBytes) ?: DEFAULT_CHUNK_BYTES
-        if (pcmBytes.isEmpty() ||
+        if (chunkBytes <= 0 ||
+            pcmBytes.isEmpty() ||
             pcmBytes.size % 2 != 0 ||
             pcmBytes.size > maxBytes ||
             pcmBytes.size % chunkBytes != 0
@@ -183,8 +182,8 @@ class AidenRemoteLiveVoiceTransport(private val client: AidenRemoteClient) : Aid
         if (!isLiveSessionId(sessionId)) {
             return flow { throw AidenRemoteClientException.InvalidResponse() }
         }
-        val credential = client.credential
         return callbackFlow {
+            val credential = client.credential
             if (credential.isNullOrEmpty()) {
                 close(AidenRemoteClientException.MissingCredential)
                 return@callbackFlow
@@ -200,7 +199,7 @@ class AidenRemoteLiveVoiceTransport(private val client: AidenRemoteClient) : Aid
             val readerJob = launch(Dispatchers.IO) {
                 try {
                     call.execute().use { response ->
-                        if (!response.isSuccessful) {
+                        if (response.code != 200) {
                             val bytes = try {
                                 readBounded(response.body?.byteStream(), AidenRemoteProtocol.MAX_JSON_BODY_BYTES)
                             } catch (_: Exception) {
@@ -212,26 +211,39 @@ class AidenRemoteLiveVoiceTransport(private val client: AidenRemoteClient) : Aid
                                 AidenRetryAfter.parseHeader(response.header("Retry-After"))
                             )
                         }
-                        val stream = response.body?.byteStream()
-                            ?: throw AidenRemoteClientException.InvalidResponse()
+                        val body = response.body ?: throw AidenRemoteClientException.InvalidResponse()
+                        val mediaType = body.contentType()
+                        if (mediaType == null ||
+                            !mediaType.type.equals("text", ignoreCase = true) ||
+                            !mediaType.subtype.equals("event-stream", ignoreCase = true)
+                        ) {
+                            throw AidenRemoteClientException.InvalidResponse()
+                        }
+                        val reader = BoundedUtf8LineReader(
+                            body.byteStream(),
+                            MAX_LIVE_VOICE_SSE_FRAME_BYTES
+                        )
                         val parser = LiveVoiceSseParser()
-                        val reader = BufferedReader(InputStreamReader(stream, Charsets.UTF_8))
                         while (isActive) {
                             val line = reader.readLine() ?: break
                             val event = parser.consume(line) ?: continue
                             send(event)
                         }
+                        sessions.remove(sessionId)
                         close()
                     }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
                     if (isActive) close(error)
+                } finally {
+                    sessions.remove(sessionId)
                 }
             }
             awaitClose {
                 call.cancel()
                 readerJob.cancel()
+                sessions.remove(sessionId)
             }
         }
     }
@@ -267,7 +279,7 @@ class AidenRemoteLiveVoiceTransport(private val client: AidenRemoteClient) : Aid
             else -> throw AidenRemoteClientException.InvalidResponse()
         }
         val response = try {
-            requestClient.awaitResponse(builder.build(), maximumResponseBytes)
+            requestClient.awaitResponse(builder.build(), acceptedStatus, maximumResponseBytes)
         } catch (error: CancellationException) {
             throw error
         } catch (error: IOException) {
@@ -293,8 +305,11 @@ private val LIVE_SESSION_ID = Regex("^live_[A-Za-z0-9_-]{16,64}$")
 
 private fun isLiveSessionId(value: String): Boolean = LIVE_SESSION_ID.matches(value)
 
-private fun liveVoiceChunkBytes(session: AidenLiveVoiceSession): Int =
-    session.chunkMs * AidenLiveVoiceWire.INPUT_SAMPLE_RATE / 1_000 * 2
+private fun liveVoiceChunkBytes(session: AidenLiveVoiceSession): Int {
+    val chunkBytes = session.chunkMs.toLong() * AidenLiveVoiceWire.INPUT_SAMPLE_RATE.toLong() / 1_000L * 2L
+    if (chunkBytes !in 1L..session.maxBytesPerPost.toLong()) return 0
+    return chunkBytes.toInt()
+}
 
 private fun decodeJsonObject(bytes: ByteArray, label: String): JsonObject {
     if (bytes.isEmpty()) throw AidenRemoteContractException.InvalidJson("Empty $label")
@@ -314,7 +329,11 @@ private data class LiveHttpResponse(
     val retryAfterHeaderSeconds: Int?
 )
 
-private suspend fun OkHttpClient.awaitResponse(request: Request, maximumBytes: Int): LiveHttpResponse =
+private suspend fun OkHttpClient.awaitResponse(
+    request: Request,
+    acceptedStatus: Set<Int>,
+    maximumBytes: Int
+): LiveHttpResponse =
     suspendCancellableCoroutine { continuation ->
         val call = newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
@@ -322,7 +341,12 @@ private suspend fun OkHttpClient.awaitResponse(request: Request, maximumBytes: I
             override fun onResponse(call: Call, response: Response) {
                 try {
                     val result = response.use { resultResponse ->
-                        val bytes = readBounded(resultResponse.body?.byteStream(), maximumBytes)
+                        val limit = if (resultResponse.code in acceptedStatus) {
+                            maximumBytes
+                        } else {
+                            AidenRemoteProtocol.MAX_JSON_BODY_BYTES
+                        }
+                        val bytes = readBounded(resultResponse.body?.byteStream(), limit)
                         LiveHttpResponse(
                             code = resultResponse.code,
                             bytes = bytes,
@@ -356,6 +380,63 @@ private fun readBounded(stream: InputStream?, maximumBytes: Int): ByteArray {
         }
     }
     return output.toByteArray()
+}
+
+/**
+ * Reads UTF-8 lines from an SSE body without ever buffering more than [maxLineBytes]
+ * for one line, so a host that never sends a newline cannot grow memory without bound.
+ */
+private class BoundedUtf8LineReader(
+    private val input: InputStream,
+    private val maxLineBytes: Int
+) {
+    private val readBuffer = ByteArray(8 * 1_024)
+    private var readStart = 0
+    private var readEnd = 0
+    private var skipLeadingLf = false
+    private val lineBytes = ByteArrayOutputStream(1_024)
+
+    fun readLine(): String? {
+        lineBytes.reset()
+        var sawAny = false
+        while (true) {
+            if (readStart >= readEnd) {
+                val count = input.read(readBuffer)
+                if (count < 0) {
+                    if (!sawAny) return null
+                    return decodeLine()
+                }
+                if (count == 0) continue
+                readStart = 0
+                readEnd = count
+            }
+            sawAny = true
+            while (readStart < readEnd) {
+                val byte = readBuffer[readStart++]
+                if (byte == '\n'.code.toByte()) {
+                    if (skipLeadingLf) {
+                        skipLeadingLf = false
+                        continue
+                    }
+                    return decodeLine()
+                }
+                if (byte == '\r'.code.toByte()) {
+                    skipLeadingLf = true
+                    return decodeLine()
+                }
+                skipLeadingLf = false
+                if (lineBytes.size() >= maxLineBytes) {
+                    throw AidenSSEParserException.FrameTooLarge
+                }
+                lineBytes.write(byte.toInt())
+            }
+        }
+    }
+
+    private fun decodeLine(): String {
+        val bytes = lineBytes.toByteArray()
+        return String(bytes, Charsets.UTF_8)
+    }
 }
 
 /**

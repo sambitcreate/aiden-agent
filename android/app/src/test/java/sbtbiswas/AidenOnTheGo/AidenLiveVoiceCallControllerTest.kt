@@ -10,11 +10,15 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -32,8 +36,12 @@ import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoLiveVoiceTransport
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceAudioError
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceAudioIO
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceCallController
+import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceCallState
+import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceFailureKind
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoicePhase
+import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoicePlaybackQueue
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceSpeaker
+import sbtbiswas.AidenOnTheGo.features.livevoice.AndroidAidenLiveVoiceAudioEngine
 import sbtbiswas.AidenOnTheGo.networking.AidenLiveVoiceTransport
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteLiveVoiceTransport
@@ -45,6 +53,7 @@ import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteContractException
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteErrorCode
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteErrorEnvelope
+import sbtbiswas.AidenOnTheGo.protocol.AidenSSEParserException
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
@@ -134,6 +143,7 @@ class AidenLiveVoiceCallControllerTest {
         val played = CopyOnWriteArrayList<ByteArray>()
         val mutedCalls = CopyOnWriteArrayList<Boolean>()
         val speakerCalls = CopyOnWriteArrayList<Boolean>()
+        @Volatile private var focusLostListener: (() -> Unit)? = null
         @Volatile private var input: Channel<ByteArray> = Channel(Channel.UNLIMITED)
 
         override suspend fun start(): Flow<ByteArray> {
@@ -149,6 +159,18 @@ class AidenLiveVoiceCallControllerTest {
         fun hear(bytes: ByteArray, level: Float = 0.4f) {
             _micLevel.value = level
             input.trySend(bytes)
+        }
+
+        fun speak(level: Float) {
+            _speakerLevel.value = level
+        }
+
+        fun loseAudioFocus() {
+            focusLostListener?.invoke()
+        }
+
+        override fun setOnAudioFocusLost(listener: (() -> Unit)?) {
+            focusLostListener = listener
         }
 
         override fun stop() {
@@ -223,12 +245,14 @@ class AidenLiveVoiceCallControllerTest {
             transport.send(AidenLiveVoiceEvent.Audio(Base64.getEncoder().encodeToString(pcm)))
             eventually { call.state.value.phase == AidenLiveVoicePhase.SPEAKING && audio.played.size == 1 }
             assertArrayEquals(pcm, audio.played.first())
-            eventually { call.state.value.speakerLevel > 0f }
+            eventually { call.speakerLevel.value > 0f }
 
             transport.send(AidenLiveVoiceEvent.Ended("time_limit", null))
             eventually { call.state.value.phase == AidenLiveVoicePhase.ENDED }
             assertEquals("time_limit", call.state.value.endedReason)
-            assertEquals("The call reached its time limit.", call.state.value.errorMessage)
+            assertEquals(AidenLiveVoiceFailureKind.TIME_LIMIT, call.state.value.failureKind)
+            assertNull(call.state.value.errorMessage)
+            assertFalse(call.state.value.endedByUser)
             assertTrue(call.state.value.canRetry)
             assertTrue(audio.stops.get() > 0)
             assertTrue(transport.endedSessions.isEmpty())
@@ -288,7 +312,8 @@ class AidenLiveVoiceCallControllerTest {
             call.toggleMute()
             assertTrue(call.state.value.isMuted)
             assertEquals(true, audio.mutedCalls.last())
-            assertEquals(0f, call.state.value.micLevel)
+            assertEquals(0f, call.micLevel.value)
+            assertEquals(0f, call.activeLevel())
 
             val chunk = ByteArray(1_280) { 7 }
             repeat(4) { audio.hear(chunk) }
@@ -354,7 +379,7 @@ class AidenLiveVoiceCallControllerTest {
             call.interrupt()
             assertEquals(AidenLiveVoicePhase.LISTENING, call.state.value.phase)
             assertEquals(1, audio.flushes.get())
-            assertEquals(0f, call.state.value.speakerLevel)
+            assertEquals(0f, call.speakerLevel.value)
             eventually { transport.interrupts.get() == 1 }
 
             transport.send(AidenLiveVoiceEvent.Audio(Base64.getEncoder().encodeToString(pcm)))
@@ -428,6 +453,8 @@ class AidenLiveVoiceCallControllerTest {
                 "Add a Google API key on your computer to make Live calls.",
                 call.state.value.errorMessage
             )
+            assertEquals(AidenLiveVoiceFailureKind.START_FAILED, call.state.value.failureKind)
+            assertFalse(call.state.value.endedByUser)
             assertTrue(call.state.value.canRetry)
             assertTrue(audio.stops.get() > 0)
             assertTrue(transport.endedSessions.isEmpty())
@@ -441,7 +468,8 @@ class AidenLiveVoiceCallControllerTest {
 
             transport.endStream()
             eventually { call.state.value.phase == AidenLiveVoicePhase.ERROR }
-            assertEquals("The connection to your computer was lost.", call.state.value.errorMessage)
+            assertNull(call.state.value.errorMessage)
+            assertEquals(AidenLiveVoiceFailureKind.CONNECTION_LOST, call.state.value.failureKind)
             assertTrue(call.state.value.canRetry)
             eventually { transport.endedSessions.contains(transport.session.sessionId) }
         } finally {
@@ -460,7 +488,9 @@ class AidenLiveVoiceCallControllerTest {
         try {
             call.startCall(machineName = "Studio Mac")
             eventually { call.state.value.phase == AidenLiveVoicePhase.ERROR }
-            assertEquals("Allow microphone access in Settings to talk to Aiden.", call.state.value.errorMessage)
+            assertNull(call.state.value.errorMessage)
+            assertEquals(AidenLiveVoiceFailureKind.PERMISSION_DENIED, call.state.value.failureKind)
+            assertFalse(call.state.value.endedByUser)
             assertTrue(call.state.value.canRetry)
             assertEquals(0, transport.starts.get())
         } finally {
@@ -479,6 +509,8 @@ class AidenLiveVoiceCallControllerTest {
             call.close()
             assertEquals(AidenLiveVoicePhase.ENDED, call.state.value.phase)
             assertEquals("user", call.state.value.endedReason)
+            assertTrue(call.state.value.endedByUser)
+            assertEquals(AidenLiveVoiceFailureKind.NONE, call.state.value.failureKind)
             assertTrue(audio.stops.get() > 0)
             eventually { transport.endedSessions == listOf(transport.session.sessionId) }
 
@@ -509,11 +541,12 @@ class AidenLiveVoiceCallControllerTest {
             assertEquals(AidenLiveVoiceSpeaker.USER, call.state.value.captions.first { it.id == 1 }.speaker)
             assertEquals(AidenLiveVoiceSpeaker.ASSISTANT, call.state.value.captions.first { it.id == 2 }.speaker)
             eventually(6_000) { call.state.value.phase == AidenLiveVoicePhase.SPEAKING }
-            eventually(6_000) { call.state.value.speakerLevel > 0f }
+            eventually(6_000) { call.speakerLevel.value > 0f }
 
             call.toggleMute()
             assertTrue(call.state.value.isMuted)
-            eventually { call.state.value.micLevel == 0f }
+            eventually { call.micLevel.value == 0f }
+            assertEquals(0f, call.activeLevel())
             call.toggleMute()
             call.toggleSpeakerphone()
             assertFalse(call.state.value.isSpeakerphoneOn)
@@ -521,11 +554,13 @@ class AidenLiveVoiceCallControllerTest {
             eventually(6_000) { call.state.value.phase == AidenLiveVoicePhase.LISTENING }
             call.interrupt()
             assertEquals(AidenLiveVoicePhase.LISTENING, call.state.value.phase)
-            assertEquals(0f, call.state.value.speakerLevel)
+            assertEquals(0f, call.speakerLevel.value)
 
             call.endCall()
             assertEquals(AidenLiveVoicePhase.ENDED, call.state.value.phase)
             assertEquals("user", call.state.value.endedReason)
+            assertTrue(call.state.value.endedByUser)
+            assertEquals(AidenLiveVoiceFailureKind.NONE, call.state.value.failureKind)
             assertTrue(call.state.value.canRetry)
         } finally {
             call.close()
@@ -543,7 +578,9 @@ class AidenLiveVoiceCallControllerTest {
             call.startCall(machineName = "Studio Mac")
             eventually(6_000) { call.state.value.phase == AidenLiveVoicePhase.ENDED }
             assertEquals("time_limit", call.state.value.endedReason)
-            assertEquals("The call reached its time limit.", call.state.value.errorMessage)
+            assertEquals(AidenLiveVoiceFailureKind.TIME_LIMIT, call.state.value.failureKind)
+            assertNull(call.state.value.errorMessage)
+            assertFalse(call.state.value.endedByUser)
             assertTrue(call.state.value.canRetry)
         } finally {
             call.close()
@@ -737,6 +774,233 @@ class AidenLiveVoiceCallControllerTest {
             assertNotNull(server.takeRequest(2, TimeUnit.SECONDS))
         } finally {
             server.shutdown()
+        }
+    }
+
+    @Test
+    fun liveVoiceStartRejectsChunkSizesThatWouldOverflowOrDivideByZero() {
+        for (chunkMs in listOf(67_108_864, 134_217_728, Int.MAX_VALUE)) {
+            val body = Json.parseToJsonElement(
+                """{"sessionId":"live_fixture_session_000001","input":{"encoding":"pcm_s16le","sampleRate":16000,"channels":1,"chunkMs":$chunkMs,"maxBytesPerPost":12800},"output":{"encoding":"pcm_s16le","sampleRate":24000,"channels":1},"camera":true,"maxDurationSeconds":900}"""
+            ).jsonObject
+            val failure = runCatching { AidenLiveVoiceWire.start(body) }.exceptionOrNull()
+            assertTrue(
+                "expected a contract refusal for chunkMs=$chunkMs, got $failure",
+                failure is AidenRemoteContractException.ProtocolViolation
+            )
+        }
+    }
+
+    @Test
+    fun liveVoiceEventStreamBoundsLinesAndRequires200EventStream() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        val client = AidenRemoteClient(
+            endpoint = server.url("/api/aiden/v1").toString().trimEnd('/'),
+            credential = "credential",
+            customOkHttpClient = OkHttpClient.Builder().build()
+        )
+        val transport = AidenRemoteLiveVoiceTransport(client)
+        val sessionId = "live_fixture_session_000001"
+        try {
+            server.enqueue(
+                MockResponse().setResponseCode(200)
+                    .setHeader("Content-Type", "text/event-stream")
+                    .setBody("x".repeat(200 * 1024))
+            )
+            val oversized = runCatching {
+                withTimeout(3_000) { transport.openEventStream(sessionId).toList() }
+            }.exceptionOrNull()
+            assertTrue(
+                "expected an SSE frame refusal, got $oversized",
+                oversized is AidenSSEParserException.FrameTooLarge
+            )
+            server.takeRequest(2, TimeUnit.SECONDS)!!
+
+            server.enqueue(
+                MockResponse().setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"ok":true}""")
+            )
+            val wrongType = runCatching {
+                withTimeout(3_000) { transport.openEventStream(sessionId).toList() }
+            }.exceptionOrNull()
+            assertTrue(
+                "expected an invalid response, got $wrongType",
+                wrongType is AidenRemoteClientException.InvalidResponse
+            )
+            server.takeRequest(2, TimeUnit.SECONDS)!!
+
+            server.enqueue(
+                MockResponse().setResponseCode(204)
+                    .setHeader("Content-Type", "text/event-stream")
+            )
+            val wrongCode = runCatching {
+                withTimeout(3_000) { transport.openEventStream(sessionId).toList() }
+            }.exceptionOrNull()
+            assertTrue(wrongCode is AidenRemoteClientException.Server)
+            assertEquals(204, (wrongCode as AidenRemoteClientException.Server).statusCode)
+            server.takeRequest(2, TimeUnit.SECONDS)!!
+
+            server.enqueue(
+                MockResponse().setResponseCode(200)
+                    .setHeader("Content-Type", "Text/Event-Stream; charset=utf-8")
+                    .setBody("data: {\"type\":\"ready\"}\n\n")
+            )
+            val events = withTimeout(3_000) { transport.openEventStream(sessionId).toList() }
+            assertEquals(listOf(AidenLiveVoiceEvent.Ready), events)
+            assertNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun liveVoiceAudioPostDecodesLargeErrorEnvelopesAndStreamEndForgetsSession() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        val startBody =
+            """{"sessionId":"live_fixture_session_000001","input":{"encoding":"pcm_s16le","sampleRate":16000,"channels":1,"chunkMs":20,"maxBytesPerPost":6400},"output":{"encoding":"pcm_s16le","sampleRate":24000,"channels":1},"camera":true,"maxDurationSeconds":900}"""
+        val client = AidenRemoteClient(
+            endpoint = server.url("/api/aiden/v1").toString().trimEnd('/'),
+            credential = "credential",
+            customOkHttpClient = OkHttpClient.Builder().build()
+        )
+        val transport = AidenRemoteLiveVoiceTransport(client)
+        try {
+            server.enqueue(
+                MockResponse().setResponseCode(201)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(startBody)
+            )
+            val session = transport.startSession()
+            server.takeRequest(2, TimeUnit.SECONDS)!!
+
+            val longMessage = "Gone: " + "x".repeat(1_500)
+            server.enqueue(
+                MockResponse().setResponseCode(410)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"error":{"code":"stream_gone","message":"$longMessage","requestId":"req-410","retryable":false}}""")
+            )
+            val gone = runCatching {
+                transport.sendAudioChunk(session.sessionId, ByteArray(640))
+            }.exceptionOrNull()
+            assertTrue(gone is AidenRemoteClientException.Server)
+            gone as AidenRemoteClientException.Server
+            assertEquals(410, gone.statusCode)
+            assertTrue(gone.isDecodedEnvelope)
+            assertEquals(longMessage, gone.body.message)
+            server.takeRequest(2, TimeUnit.SECONDS)!!
+
+            server.enqueue(
+                MockResponse().setResponseCode(200)
+                    .setHeader("Content-Type", "text/event-stream")
+                    .setBody("data: {\"type\":\"ended\",\"reason\":\"time_limit\"}\n\n")
+            )
+            val events = withTimeout(3_000) { transport.openEventStream(session.sessionId).toList() }
+            assertEquals(listOf(AidenLiveVoiceEvent.Ended("time_limit", null)), events)
+            server.takeRequest(2, TimeUnit.SECONDS)!!
+
+            // The server-ended stream removed the session, so the old 640-byte chunk
+            // shape no longer matches the default 1,280-byte chunk check.
+            val afterEnd = runCatching {
+                transport.sendAudioChunk(session.sessionId, ByteArray(640))
+            }.exceptionOrNull()
+            assertTrue(afterEnd is AidenRemoteClientException.InvalidResponse)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun liveVoicePlaybackQueueBoundsBytesAndEvictsOldestChunks() {
+        val queue = AidenLiveVoicePlaybackQueue(AndroidAidenLiveVoiceAudioEngine.MAX_PLAYBACK_QUEUE_BYTES)
+        val chunkSize = 64 * 1024
+        for (index in 0 until 4) {
+            queue.enqueue(ByteArray(chunkSize) { index.toByte() }, generation = 1L)
+        }
+        assertEquals(AndroidAidenLiveVoiceAudioEngine.MAX_PLAYBACK_QUEUE_BYTES.toLong(), queue.totalBytes)
+        val first = queue.poll()
+        assertNotNull(first)
+        assertEquals(1, first!!.data[0].toInt())
+        val second = queue.poll()
+        assertNotNull(second)
+        assertEquals(2, second!!.data[0].toInt())
+        val third = queue.poll()
+        assertNotNull(third)
+        assertEquals(3, third!!.data[0].toInt())
+        assertNull(queue.poll())
+        assertEquals(0L, queue.totalBytes)
+
+        queue.enqueue(
+            ByteArray(AndroidAidenLiveVoiceAudioEngine.MAX_PLAYBACK_QUEUE_BYTES + 2),
+            generation = 2L
+        )
+        assertEquals(0L, queue.totalBytes)
+        assertNull(queue.poll())
+    }
+
+    @Test
+    fun audioLevelTicksUpdateDedicatedFlowsWithoutEmittingCallState() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val transport = TestTransport()
+        val audio = TestAudio()
+        val call = readyCall(scope, transport, audio)
+        try {
+            val emissions = CopyOnWriteArrayList<AidenLiveVoiceCallState>()
+            val collector = scope.launch(Dispatchers.Unconfined) {
+                call.state.collect { emissions.add(it) }
+            }
+            eventually { emissions.isNotEmpty() }
+            val baseline = emissions.size
+
+            audio.hear(ByteArray(1_280) { 3 }, level = 0.5f)
+            eventually { call.micLevel.value == 0.5f }
+            assertEquals(0.5f, call.activeLevel(), 0f)
+            assertEquals(baseline, emissions.size)
+            assertEquals(0f, call.state.value.micLevel)
+            assertEquals(0f, call.state.value.speakerLevel)
+
+            val pcm = AidenDemoLiveVoice.tone(frames = 240, amplitude = 0.2f)
+            transport.send(AidenLiveVoiceEvent.Audio(Base64.getEncoder().encodeToString(pcm)))
+            eventually { call.state.value.phase == AidenLiveVoicePhase.SPEAKING }
+            eventually { call.speakerLevel.value > 0f }
+            val speakingBaseline = emissions.size
+            repeat(5) { index -> audio.speak(0.2f + index * 0.05f) }
+            eventually { call.speakerLevel.value >= 0.4f }
+            assertEquals(call.speakerLevel.value, call.activeLevel(), 0f)
+            assertEquals(speakingBaseline, emissions.size)
+            assertEquals(0f, call.state.value.speakerLevel)
+
+            call.toggleMute()
+            assertEquals(0f, call.activeLevel())
+            collector.cancel()
+            call.endCall()
+        } finally {
+            call.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun permanentAudioFocusLossEndsTheCallWithTypedFailure() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val transport = TestTransport()
+        val audio = TestAudio()
+        val call = readyCall(scope, transport, audio)
+        try {
+            audio.loseAudioFocus()
+            eventually { call.state.value.phase == AidenLiveVoicePhase.ERROR }
+            assertEquals(AidenLiveVoiceFailureKind.AUDIO_INTERRUPTED, call.state.value.failureKind)
+            assertNull(call.state.value.errorMessage)
+            assertNull(call.state.value.endedReason)
+            assertFalse(call.state.value.endedByUser)
+            assertTrue(call.state.value.canRetry)
+            assertTrue(audio.stops.get() > 0)
+            eventually { transport.endedSessions.contains(transport.session.sessionId) }
+        } finally {
+            call.close()
+            scope.cancel()
         }
     }
 }

@@ -21,6 +21,7 @@ import sbtbiswas.AidenOnTheGo.protocol.AidenLiveVoiceEvent
 import sbtbiswas.AidenOnTheGo.protocol.AidenLiveVoiceSession
 import sbtbiswas.AidenOnTheGo.protocol.AidenLiveVoiceWire
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
+import java.io.IOException
 import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
@@ -48,6 +49,22 @@ enum class AidenLiveVoicePhase {
 
 enum class AidenLiveVoiceSpeaker { USER, ASSISTANT }
 
+/** A typed reason a Live call ended or failed, used for localized copy outside the controller. */
+enum class AidenLiveVoiceFailureKind {
+    NONE,
+    PERMISSION_DENIED,
+    MICROPHONE_UNAVAILABLE,
+    CONNECTION_LOST,
+    MICROPHONE_STOPPED,
+    NOT_CONNECTED,
+    UNAVAILABLE,
+    REVOKED,
+    START_FAILED,
+    TIME_LIMIT,
+    HOST_ENDED,
+    AUDIO_INTERRUPTED
+}
+
 data class AidenLiveVoiceCaption(
     val id: Int,
     val speaker: AidenLiveVoiceSpeaker,
@@ -70,7 +87,9 @@ data class AidenLiveVoiceCallState(
     val elapsedSeconds: Int = 0,
     val errorMessage: String? = null,
     val canRetry: Boolean = false,
-    val endedReason: String? = null
+    val endedReason: String? = null,
+    val failureKind: AidenLiveVoiceFailureKind = AidenLiveVoiceFailureKind.NONE,
+    val endedByUser: Boolean = false
 )
 
 /**
@@ -89,6 +108,14 @@ class AidenLiveVoiceCallController(
 
     private val _state = MutableStateFlow(AidenLiveVoiceCallState())
     val state: StateFlow<AidenLiveVoiceCallState> = _state.asStateFlow()
+
+    /** Smoothed microphone loudness, read outside Compose state so ticks never recompose the screen. */
+    private val _micLevel = MutableStateFlow(0f)
+    val micLevel: StateFlow<Float> = _micLevel.asStateFlow()
+
+    /** Smoothed reply playback loudness, read outside Compose state so ticks never recompose the screen. */
+    private val _speakerLevel = MutableStateFlow(0f)
+    val speakerLevel: StateFlow<Float> = _speakerLevel.asStateFlow()
 
     private val lock = Any()
     private val sendLock = Any()
@@ -122,6 +149,9 @@ class AidenLiveVoiceCallController(
             pushToTalkActive = false
         }
         synchronized(sendLock) { pending = ByteArray(0) }
+        audio.setOnAudioFocusLost { handleAudioFocusLost() }
+        _micLevel.value = 0f
+        _speakerLevel.value = 0f
         val keepPushToTalk = _state.value.isPushToTalk
         _state.value = AidenLiveVoiceCallState(
             phase = AidenLiveVoicePhase.CONNECTING,
@@ -142,17 +172,32 @@ class AidenLiveVoiceCallController(
         finish(
             gen = generation.get(),
             phase = AidenLiveVoicePhase.ENDED,
+            failureKind = AidenLiveVoiceFailureKind.NONE,
             message = null,
             endedReason = "user",
+            endedByUser = true,
             hangUp = true
         )
+    }
+
+    /**
+     * The live level the orb should draw right now. Read strictly inside the Canvas
+     * draw phase so level ticks never cause Compose recomposition.
+     */
+    fun activeLevel(): Float {
+        val current = _state.value
+        if (!current.phase.isLive || current.isMuted) return 0f
+        if (current.phase == AidenLiveVoicePhase.SPEAKING) return _speakerLevel.value
+        if (current.isPushToTalk && !pushToTalkActive) return 0f
+        return _micLevel.value
     }
 
     fun toggleMute() {
         if (!_state.value.phase.isLive) return
         val muted = !_state.value.isMuted
         audio.setMuted(muted)
-        _state.update { it.copy(isMuted = muted, micLevel = if (muted) 0f else it.micLevel) }
+        if (muted) _micLevel.value = 0f
+        _state.update { it.copy(isMuted = muted) }
     }
 
     fun toggleSpeakerphone() {
@@ -164,12 +209,8 @@ class AidenLiveVoiceCallController(
 
     fun setPushToTalk(enabled: Boolean) {
         if (!enabled) pushToTalkActive = false
-        _state.update { current ->
-            current.copy(
-                isPushToTalk = enabled,
-                micLevel = if (!enabled || pushToTalkActive) current.micLevel else 0f
-            )
-        }
+        if (enabled && !pushToTalkActive) _micLevel.value = 0f
+        _state.update { current -> current.copy(isPushToTalk = enabled) }
     }
 
     fun beginPushToTalk() {
@@ -179,9 +220,8 @@ class AidenLiveVoiceCallController(
 
     fun endPushToTalk() {
         pushToTalkActive = false
-        _state.update { current ->
-            if (current.isPushToTalk && !current.isMuted) current.copy(micLevel = 0f) else current
-        }
+        val current = _state.value
+        if (current.isPushToTalk && !current.isMuted) _micLevel.value = 0f
     }
 
     /** Clears queued playback at once and asks the call to stop the current reply. */
@@ -189,6 +229,7 @@ class AidenLiveVoiceCallController(
         if (!_state.value.phase.isLive) return
         val gen = generation.get()
         audio.clearPlaybackBuffer()
+        _speakerLevel.value = 0f
         _state.update { current ->
             if (!current.phase.isLive) current else current.copy(
                 phase = if (current.phase == AidenLiveVoicePhase.SPEAKING ||
@@ -197,8 +238,7 @@ class AidenLiveVoiceCallController(
                     AidenLiveVoicePhase.LISTENING
                 } else {
                     current.phase
-                },
-                speakerLevel = 0f
+                }
             )
         }
         val sessionId = activeSession?.sessionId ?: _state.value.sessionId ?: return
@@ -252,8 +292,10 @@ class AidenLiveVoiceCallController(
             }
             jobsToCancel.forEach { it.cancel() }
             audio.stop()
-            _state.update { it.copy(micLevel = 0f, speakerLevel = 0f) }
+            _micLevel.value = 0f
+            _speakerLevel.value = 0f
         }
+        audio.setOnAudioFocusLost(null)
         closed = true
         if (ownsScope) scope.cancel()
     }
@@ -270,7 +312,8 @@ class AidenLiveVoiceCallController(
                 finish(
                     gen = gen,
                     phase = AidenLiveVoicePhase.ERROR,
-                    message = messageForAudioError(error),
+                    failureKind = failureKindForAudioError(error),
+                    message = null,
                     endedReason = null,
                     hangUp = false
                 )
@@ -296,7 +339,8 @@ class AidenLiveVoiceCallController(
                 finish(
                     gen = gen,
                     phase = AidenLiveVoicePhase.ERROR,
-                    message = messageForStartError(error),
+                    failureKind = failureKindForStartError(error),
+                    message = serverStartMessage(error),
                     endedReason = null,
                     hangUp = false
                 )
@@ -316,20 +360,12 @@ class AidenLiveVoiceCallController(
 
         trackJob(scope.launch {
             audio.micLevel.collect { level ->
-                if (generation.get() != gen) return@collect
-                val transmitting = isTransmitting()
-                _state.update { current ->
-                    if (!current.phase.isLive) current
-                    else current.copy(micLevel = if (transmitting) level else 0f)
-                }
+                publishMicLevel(level, gen)
             }
         }, gen)
         trackJob(scope.launch {
             audio.speakerLevel.collect { level ->
-                if (generation.get() != gen) return@collect
-                _state.update { current ->
-                    if (!current.phase.isLive) current else current.copy(speakerLevel = level)
-                }
+                publishSpeakerLevel(level, gen)
             }
         }, gen)
         trackJob(scope.launch { collectInput(inputFlow, gen) }, gen)
@@ -342,11 +378,6 @@ class AidenLiveVoiceCallController(
                 if (generation.get() != gen) return@collect
                 val transmitting = isTransmitting()
                 val outgoing = if (transmitting) chunk else ByteArray(chunk.size)
-                val level = if (transmitting) audio.micLevel.value else 0f
-                _state.update { current ->
-                    if (!current.phase.isLive) current
-                    else current.copy(micLevel = if (transmitting) level else 0f)
-                }
                 enqueue(outgoing, gen)
             }
         } catch (error: CancellationException) {
@@ -356,7 +387,8 @@ class AidenLiveVoiceCallController(
                 finish(
                     gen = gen,
                     phase = AidenLiveVoicePhase.ERROR,
-                    message = messageForAudioError(error),
+                    failureKind = failureKindForAudioError(error),
+                    message = null,
                     endedReason = null,
                     hangUp = true
                 )
@@ -367,7 +399,8 @@ class AidenLiveVoiceCallController(
             finish(
                 gen = gen,
                 phase = AidenLiveVoicePhase.ERROR,
-                message = MICROPHONE_STOPPED_MESSAGE,
+                failureKind = AidenLiveVoiceFailureKind.MICROPHONE_STOPPED,
+                message = null,
                 endedReason = null,
                 hangUp = true
             )
@@ -387,7 +420,8 @@ class AidenLiveVoiceCallController(
                 finish(
                     gen = gen,
                     phase = AidenLiveVoicePhase.ERROR,
-                    message = CONNECTION_LOST_MESSAGE,
+                    failureKind = AidenLiveVoiceFailureKind.CONNECTION_LOST,
+                    message = null,
                     endedReason = null,
                     hangUp = true
                 )
@@ -398,11 +432,24 @@ class AidenLiveVoiceCallController(
             finish(
                 gen = gen,
                 phase = AidenLiveVoicePhase.ERROR,
-                message = CONNECTION_LOST_MESSAGE,
+                failureKind = AidenLiveVoiceFailureKind.CONNECTION_LOST,
+                message = null,
                 endedReason = null,
                 hangUp = true
             )
         }
+    }
+
+    private fun publishMicLevel(level: Float, gen: Long) {
+        if (generation.get() != gen) return
+        _micLevel.value = if (isTransmitting()) level else 0f
+        if (generation.get() != gen || !isTransmitting()) _micLevel.value = 0f
+    }
+
+    private fun publishSpeakerLevel(level: Float, gen: Long) {
+        if (generation.get() != gen) return
+        _speakerLevel.value = if (_state.value.phase.isLive) level else 0f
+        if (generation.get() != gen || !_state.value.phase.isLive) _speakerLevel.value = 0f
     }
 
     private fun handleEvent(gen: Long, event: AidenLiveVoiceEvent) {
@@ -468,9 +515,10 @@ class AidenLiveVoiceCallController(
             }
             AidenLiveVoiceEvent.Interrupted -> {
                 audio.clearPlaybackBuffer()
+                _speakerLevel.value = 0f
                 _state.update { current ->
                     if (!current.phase.isLive) current
-                    else current.copy(phase = AidenLiveVoicePhase.LISTENING, speakerLevel = 0f)
+                    else current.copy(phase = AidenLiveVoicePhase.LISTENING)
                 }
             }
             AidenLiveVoiceEvent.TurnComplete -> {
@@ -480,12 +528,13 @@ class AidenLiveVoiceCallController(
                 }
             }
             is AidenLiveVoiceEvent.Ended -> {
-                val message = event.message ?: messageForEndReason(event.reason)
                 finish(
                     gen = gen,
                     phase = AidenLiveVoicePhase.ENDED,
-                    message = message,
+                    failureKind = failureKindForEndReason(event.reason),
+                    message = event.message,
                     endedReason = event.reason,
+                    endedByUser = event.reason == "user",
                     hangUp = false
                 )
             }
@@ -513,7 +562,7 @@ class AidenLiveVoiceCallController(
             val session = activeSession ?: return
             val chunkBytes = liveVoiceChunkBytes(session)
             if (chunkBytes <= 0) return
-            val threshold = min(chunkBytes * CHUNKS_PER_POST, session.maxBytesPerPost)
+            val threshold = minOf(chunkBytes.toLong() * CHUNKS_PER_POST, session.maxBytesPerPost.toLong()).toInt()
             if (pending.size < threshold) return
             val size = min((pending.size / chunkBytes) * chunkBytes, session.maxBytesPerPost)
             if (size <= 0) return
@@ -539,7 +588,8 @@ class AidenLiveVoiceCallController(
                 finish(
                     gen = gen,
                     phase = AidenLiveVoicePhase.ERROR,
-                    message = CONNECTION_LOST_MESSAGE,
+                    failureKind = AidenLiveVoiceFailureKind.CONNECTION_LOST,
+                    message = null,
                     endedReason = null,
                     hangUp = false
                 )
@@ -562,7 +612,8 @@ class AidenLiveVoiceCallController(
         if (chunkBytes <= 0) return
         synchronized(sendLock) {
             if (generation.get() != gen || closed) return
-            pending += ByteArray(chunkBytes * CHUNKS_PER_POST)
+            val keepAliveBytes = minOf(chunkBytes.toLong() * CHUNKS_PER_POST, PENDING_LIMIT.toLong()).toInt()
+            pending += ByteArray(keepAliveBytes)
             val limit = if (isReady) PENDING_LIMIT else PRE_READY_LIMIT
             if (pending.size > limit) pending = pending.copyOfRange(pending.size - limit, pending.size)
         }
@@ -590,9 +641,11 @@ class AidenLiveVoiceCallController(
     private fun finish(
         gen: Long,
         phase: AidenLiveVoicePhase,
+        failureKind: AidenLiveVoiceFailureKind,
         message: String?,
         endedReason: String?,
-        hangUp: Boolean
+        hangUp: Boolean,
+        endedByUser: Boolean = false
     ) {
         val sessionId: String?
         val jobsToCancel: List<Job>
@@ -613,17 +666,59 @@ class AidenLiveVoiceCallController(
         }
         jobsToCancel.forEach { it.cancel() }
         audio.stop()
+        _micLevel.value = 0f
+        _speakerLevel.value = 0f
         _state.update { current ->
             current.copy(
                 phase = phase,
-                micLevel = 0f,
-                speakerLevel = 0f,
                 errorMessage = message,
+                failureKind = failureKind,
                 endedReason = endedReason,
+                endedByUser = endedByUser,
                 canRetry = true
             )
         }
         if (hangUp && sessionId != null) launchHangUp(sessionId)
+    }
+
+    private fun handleAudioFocusLost() {
+        if (closed) return
+        val gen = generation.get()
+        if (!_state.value.phase.isLive) return
+        finish(
+            gen = gen,
+            phase = AidenLiveVoicePhase.ERROR,
+            failureKind = AidenLiveVoiceFailureKind.AUDIO_INTERRUPTED,
+            message = null,
+            endedReason = null,
+            hangUp = true
+        )
+    }
+
+    private fun failureKindForAudioError(error: Throwable): AidenLiveVoiceFailureKind = when (error) {
+        AidenLiveVoiceAudioError.PermissionDenied -> AidenLiveVoiceFailureKind.PERMISSION_DENIED
+        else -> AidenLiveVoiceFailureKind.MICROPHONE_UNAVAILABLE
+    }
+
+    private fun failureKindForStartError(error: Throwable): AidenLiveVoiceFailureKind = when {
+        error is AidenRemoteClientException.Server && error.isCredentialRevoked -> AidenLiveVoiceFailureKind.REVOKED
+        error is IOException -> AidenLiveVoiceFailureKind.NOT_CONNECTED
+        else -> AidenLiveVoiceFailureKind.START_FAILED
+    }
+
+    private fun serverStartMessage(error: Throwable): String? {
+        val server = error as? AidenRemoteClientException.Server ?: return null
+        if (!server.isDecodedEnvelope) return null
+        val message = server.body.message
+        return message.takeIf { it.isNotBlank() }?.take(MAX_MESSAGE_LENGTH)
+    }
+
+    private fun failureKindForEndReason(reason: String): AidenLiveVoiceFailureKind = when (reason) {
+        "user" -> AidenLiveVoiceFailureKind.NONE
+        "time_limit" -> AidenLiveVoiceFailureKind.TIME_LIMIT
+        "revoked" -> AidenLiveVoiceFailureKind.REVOKED
+        "failed" -> AidenLiveVoiceFailureKind.UNAVAILABLE
+        else -> AidenLiveVoiceFailureKind.HOST_ENDED
     }
 
     private fun trackJob(job: Job, gen: Long) {
@@ -658,8 +753,11 @@ class AidenLiveVoiceCallController(
         return true
     }
 
-    private fun liveVoiceChunkBytes(session: AidenLiveVoiceSession): Int =
-        session.chunkMs * AidenLiveVoiceWire.INPUT_SAMPLE_RATE / 1_000 * 2
+    private fun liveVoiceChunkBytes(session: AidenLiveVoiceSession): Int {
+        val chunkBytes = session.chunkMs.toLong() * AidenLiveVoiceWire.INPUT_SAMPLE_RATE.toLong() / 1_000L * 2L
+        if (chunkBytes !in 1L..session.maxBytesPerPost.toLong()) return 0
+        return chunkBytes.toInt()
+    }
 
     companion object {
         const val CAPTION_LIMIT = 4
