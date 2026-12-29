@@ -335,3 +335,26 @@ fn repeated_separator_segments_still_enforce_the_slice_cap_while_keeping_small_r
     assert!(repeated.len() <= 160);
     assert!(!is_safe_subagent_identifier(&repeated));
 }
+
+/// Random ids whose first half reads as hidden text by chance (`c5 d0 2f bc ...` decodes to a path),
+/// each followed by a safe one.
+#[derive(Default)]
+struct EveryOtherUnsafe(std::sync::atomic::AtomicU64);
+
+impl aiden_core::IdSource for EveryOtherUnsafe {
+    fn uuid(&self) -> String {
+        let n = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let head = if n.is_multiple_of(2) { "c5d02fbc-9895-4b00" } else { "00000000-0000-4000" };
+        format!("{head}-8411-{n:012x}")
+    }
+}
+
+/// `newChatUuid` (renderer/shared/chat-identity.ts:18): a random UUID can read as hidden text, and
+/// everything a helper saves under it would be refused, so another one is drawn.
+#[test]
+fn a_new_id_is_drawn_until_it_is_safe() {
+    let ids = EveryOtherUnsafe::default();
+    assert!(!is_safe_subagent_identifier(&aiden_core::IdSource::uuid(&ids)));
+    assert_eq!(aiden_core::IdSource::uuid(&ids), "00000000-0000-4000-8411-000000000001");
+    assert_eq!(aiden_subagents::safe_text::new_safe_uuid(&ids), "00000000-0000-4000-8411-000000000003");
+}

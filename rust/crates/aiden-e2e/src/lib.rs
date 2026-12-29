@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::Duration;
 
-use aiden_core::{FakeClock, Platform, RecordingOpener, SequentialIds};
+use aiden_core::{FakeClock, IdSource, Platform, RecordingOpener, SequentialIds};
 use aiden_desktop::generation::OriginRedirect;
 use aiden_desktop::launch::ProfileLease;
 use aiden_desktop::launch::run::AppRun;
@@ -109,6 +109,8 @@ pub struct Options {
     /// The origin of a fake that answers for every hosted provider: a request to
     /// `https://host/path` reaches it as `/host/path`.
     pub hosted_providers: Option<String>,
+    /// The app's ids, instead of the readable sequence.
+    pub ids: Option<fn() -> Arc<dyn IdSource>>,
 }
 
 impl Default for Options {
@@ -129,6 +131,7 @@ impl Default for Options {
             executable: None,
             programs: None,
             hosted_providers: None,
+            ids: None,
         }
     }
 }
@@ -564,7 +567,7 @@ impl AppHarness {
             platform: options.platform.unwrap_or_else(Platform::current),
             env_snapshot: aiden_core::EnvSnapshot::from_pairs(env_pairs),
             clock: clock.clone(),
-            ids: Arc::new(SequentialIds::new(0, 7)),
+            ids: options.ids.map_or_else(|| Arc::new(SequentialIds::new(0, 7)) as Arc<dyn IdSource>, |ids| ids()),
             child_env: vec![("HOME".into(), home), ("PATH".into(), path), ("LANG".into(), "C".into())],
             dark: options.dark,
             viewport: options.viewport,

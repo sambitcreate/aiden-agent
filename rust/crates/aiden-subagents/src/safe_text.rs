@@ -2361,6 +2361,23 @@ fn identifier_encoding_slices_are_safe(value: &str) -> bool {
     !(compact.len() >= 8 && seen.insert(compact.clone()) && sanitize_subagent_snapshot_text(&compact) != compact)
 }
 
+/// `newChatUuid`: draws ids until [`is_safe_subagent_identifier`] accepts one. About 1 random UUID in
+/// 450 reads as hidden text by chance, and every helper of the chat, turn or workspace with that id
+/// would be refused.
+pub fn draw_safe_id(mut draw: impl FnMut() -> String) -> String {
+    loop {
+        let id = draw();
+        if is_safe_subagent_identifier(&id) {
+            return id;
+        }
+    }
+}
+
+/// [`draw_safe_id`] over random UUIDs.
+pub fn new_safe_uuid(ids: &dyn aiden_core::IdSource) -> String {
+    draw_safe_id(|| ids.uuid())
+}
+
 /// `isSafeSubagentIdentifier`: strict privacy & syntax boundary for persisted/reflected IDs.
 pub fn is_safe_subagent_identifier(value: &str) -> bool {
     if value.is_empty() || value.len() > 160 {

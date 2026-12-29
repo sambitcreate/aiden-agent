@@ -303,7 +303,7 @@ pub fn workspace_command(agent_dir: &Path, args: &[&str]) -> Result<CliWorkspace
                 return Ok(existing.clone());
             }
             let ws = CliWorkspace {
-                id: format!("ws_{}", uuid::Uuid::new_v4().simple()),
+                id: aiden_subagents::safe_text::draw_safe_id(|| format!("ws_{}", uuid::Uuid::new_v4().simple())),
                 folder_path: lexical.clone(),
                 canonical_path: lexical,
                 access: WorkspaceAccess::Ask,
@@ -3928,7 +3928,13 @@ impl DaemonChats {
         let root = state_dir.join("daemon-chats");
         fs::create_dir_all(&root).ok();
         crate::step_recaps::install();
-        let chat_store = Arc::new(ChatStore::new(root.clone(), ChatStoreOptions::default()));
+        let chat_store = Arc::new(ChatStore::new(
+            root.clone(),
+            ChatStoreOptions {
+                is_safe_chat_id: Some(aiden_subagents::safe_text::is_safe_subagent_identifier),
+                ..ChatStoreOptions::default()
+            },
+        ));
         let activity = Arc::new(ChatActivityRegistry::new());
         let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
         let clock_runs = Arc::clone(&clock);

@@ -241,6 +241,7 @@ impl Host {
             ChatStoreOptions {
                 clock: Some(clock.clone()),
                 ids: Some(ids.clone()),
+                is_safe_chat_id: Some(aiden_subagents::safe_text::is_safe_subagent_identifier),
                 // Deletes and clears remove unused picture files after two minutes
                 // (main/services/chat-store.ts); one sweep also runs after startup.
                 image_sweep_delay_ms: Some(aiden_chats::sweeper::APP_IMAGE_SWEEP_DELAY_MS),

@@ -358,7 +358,7 @@ impl ShellCores {
             Some(storage),
             Arc::clone(&env.clock),
             Arc::clone(&env.ids),
-            |id| !id.is_empty(),
+            aiden_subagents::safe_text::is_safe_subagent_identifier,
         );
         let mut broadcasts = BroadcastReceivers::new();
         let main_receiver = AppBroadcastReceiver::new();

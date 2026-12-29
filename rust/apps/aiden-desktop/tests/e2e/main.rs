@@ -369,6 +369,7 @@ mod subagent_escalation;
 mod subagent_model_selection;
 mod subagent_nested_delegation;
 mod subagent_outbound_approval;
+mod subagent_safe_ids;
 mod subagent_turn_audience;
 mod subagent_usage_limits;
 mod switch_to_auto;

@@ -1490,7 +1490,7 @@ impl App {
         self.bind_turn_folder(&chat_id, workspace_id.as_deref());
         // `memoryStore.replaceChatMetadata(...)` before the prompt's memory block is read.
         self.index_chat_memory(&chat_id, workspace_id.as_deref());
-        let stream_id = self.env.ids.uuid();
+        let stream_id = aiden_subagents::safe_text::new_safe_uuid(self.env.ids.as_ref());
         self.services.subagents.register_turn(&chat_id, &stream_id, &provider_id, &model);
         self.begin_host_run(&chat_id, &stream_id);
         self.turns.live.insert(
@@ -1825,7 +1825,7 @@ impl App {
         }
         let commands = background.commands.clone();
         let generation_busy = background.service.is_busy(&chat_id);
-        let stream_id = self.env.ids.uuid();
+        let stream_id = aiden_subagents::safe_text::new_safe_uuid(self.env.ids.as_ref());
         let request = owed_turn_start_request(&plan, &stream_id);
         let Ok(history) = self.read_chat_messages(&chat_id) else { return };
         let prompt_id = &request.options.screened_prompt.message_id;

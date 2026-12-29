@@ -222,6 +222,9 @@ pub struct ChatStoreOptions {
     pub clock: Option<Arc<dyn Clock>>,
     /// Ids for new chats, messages, staging and quarantine names.
     pub ids: Option<Arc<dyn IdSource>>,
+    /// `isSafeSubagentIdentifier`: the id of a new chat is drawn until this accepts it, because the
+    /// chat's helpers are refused under any other (`newChatUuid`, renderer/shared/chat-identity.ts).
+    pub is_safe_chat_id: Option<fn(&str) -> bool>,
 }
 
 /// `MAX_VISIBLE_COPY_MESSAGES` (`renderer/shared/chat-copy-contract.ts`).
@@ -639,6 +642,7 @@ pub struct ChatStore {
     sweeper: Arc<crate::sweeper::ImageSweeper>,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdSource>,
+    is_safe_chat_id: Option<fn(&str) -> bool>,
     inner: Arc<Mutex<Inner>>,
     /// Signalled when the last shared operation leaves, so maintenance can run alone.
     drained: Condvar,
@@ -989,6 +993,7 @@ impl ChatStore {
             sweeper,
             clock,
             ids,
+            is_safe_chat_id: options.is_safe_chat_id,
             inner,
             drained: Condvar::new(),
             lanes: Lanes::default(),
@@ -1967,9 +1972,18 @@ impl ChatStore {
         Ok(installed)
     }
 
+    /// `newChatUuid(randomUUID)`: an id for a new chat.
+    pub fn new_chat_id(&self) -> String {
+        let mut id = self.ids.uuid();
+        while self.is_safe_chat_id.is_some_and(|is_safe| !is_safe(&id)) {
+            id = self.ids.uuid();
+        }
+        id
+    }
+
     /// `create(input)`.
     pub fn create(&self, input: NewChat<'_>) -> Result<Object> {
-        let id = input.id.clone().unwrap_or_else(|| self.ids.uuid());
+        let id = input.id.clone().unwrap_or_else(|| self.new_chat_id());
         let no_fence = || Ok(());
         let assert_current: &dyn Fn() -> Result<()> = match input.assert_current {
             Some(f) => f,
@@ -2502,7 +2516,7 @@ impl ChatStore {
     /// message id, so dependent durable records (the model journal, visual artifacts) are
     /// prepared before the chat becomes visible. `assert_source` runs under the copy lock.
     pub fn copy_visible_history_with(&self, input: CopyVisibleHistory<'_>) -> Result<Object> {
-        let new_chat_id = input.target_chat_id.map(str::to_owned).unwrap_or_else(|| self.ids.uuid());
+        let new_chat_id = input.target_chat_id.map(str::to_owned).unwrap_or_else(|| self.new_chat_id());
         self.shared(&[input.source_chat_id, new_chat_id.as_str()], true, |inner| {
             if let Some(assert_current) = input.assert_current {
                 assert_current()?;
