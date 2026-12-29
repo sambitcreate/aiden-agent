@@ -7,8 +7,11 @@
 //! The race of typing while `chats:takeBackUserMessage` is on its way has no Rust shape: the
 //! window takes the prompt out and fills the composer in one step.
 
+use std::time::Duration;
+
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
+use aiden_generation_core::contracts::{AgentCommand, GenerationOwner, GenerationOwnerKind};
 use aiden_json::Value;
 use aiden_protocol::{Attachment, AttachmentKind};
 use aiden_shared::browser_element_grab::{GrabbedElementContextV1, GrabbedElementsParseMode, parse_grabbed_elements};
@@ -299,6 +302,27 @@ fn a_failed_start_shows_its_error_under_an_early_stop() {
     app.h.update(|s, _| {
         s.providers.selection.provider_id = "removed-provider".to_owned();
         s.send_message("Explain quantum tunneling").expect("sent");
+        // A Stop that comes before the failure is a stopped turn (llm-client.ts:6992-7009), so wait
+        // until the start was read, and then until it has ended.
+        let background = s.services.background.as_ref().expect("the reply service");
+        let (read, is_read) = std::sync::mpsc::channel();
+        background.commands.send(AgentCommand::SetThinkingLevel {
+            chat_id: "another-chat".to_owned(),
+            level: None,
+            owner: GenerationOwner { kind: GenerationOwnerKind::Renderer, id: "test".to_owned() },
+            reply: Box::new(move |_| {
+                read.send(()).ok();
+            }),
+        });
+        is_read.recv_timeout(Duration::from_secs(10)).expect("the start is read");
+        let service = background.service.clone();
+        let ended = async move {
+            while service.has_unsettled_runs() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let ended = background.runtime.block_on(async { tokio::time::timeout(Duration::from_secs(10), ended).await });
+        ended.expect("the start ends");
         s.stop();
         // Asked here: the frame that ends this update may already read the failure.
         assert!(s.turns.live.contains_key(&s.composer_chat_id()), "the failure was read before the Stop");
