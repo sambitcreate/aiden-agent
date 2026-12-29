@@ -16,11 +16,13 @@ use crate::bot_browser::FixtureBrowserEngine;
 
 const BOT: &str = "bot-browses";
 const LOGIN: &str = "http://127.0.0.1:40127/login";
+/// Another site with the same fields and buttons.
+const SHOP: &str = "https://shop.example/login";
 
 /// The Bot on an open page with a note, a password and a Pay button, in `mode`.
 pub(super) fn browsing_bot(mode: &str) -> (AppHarness, Arc<FixtureBrowserEngine>) {
     let mut app = launch(Options::default().empty());
-    let engine = Arc::new(FixtureBrowserEngine::default());
+    let engine = Arc::new(FixtureBrowserEngine::reporting());
     app.h.update({
         let engine = Arc::clone(&engine);
         move |s, _| s.services.browser.set_engine_for_tests(engine)
@@ -175,6 +177,106 @@ fn allow_runs_nothing_once_the_page_changed_or_the_person_has_the_tab() {
     let held = ask(&mut app, "Click while it is taken.", vec![browser(), click("#note")]);
     assert!(held[1].1.contains("person"), "{held:?}");
     assert_eq!(engine.take_effects(), Vec::<String>::new());
+}
+
+/// The tab of its browser, which no window shows.
+fn tab(app: &AppHarness) -> String {
+    let workspace = workspace(app);
+    assert_ne!(workspace, app.state().active_browser_workspace_id(), "the window reads another workspace");
+    app.state().services.browser.get_state(&workspace).tabs[0].id.clone()
+}
+
+fn block_shop(app: &AppHarness) {
+    rule(app, ApprovalRuleTarget::Site { host: "shop.example".to_owned() }, ApprovalRuleDecision::Block);
+}
+
+/// rust-only: a card, and the person's rules, are about the page the tab shows now, whether the Bot went
+/// there or the page did by itself (`getApprovalTarget` in `main/services/browser/service.ts`)
+#[test]
+fn a_card_and_a_rule_are_about_the_page_the_tab_shows_now() {
+    let (mut app, engine) = browsing_bot("ask");
+    let tab = tab(&app);
+    let there = call("browser_navigate", json!({ "tabId": tab.as_str(), "url": SHOP }));
+    let scenario = send(&mut app, "Go there and click.", vec![browser(), there.clone(), click("#note")]);
+    wait_for_card(&mut app, &scenario);
+    assert!(app.has_text_containing(SHOP), "the card names the page the Bot went to");
+    app.click_button("Deny");
+    finished(&mut app, "Go there and click.");
+
+    engine.page_goes_to(&tab, LOGIN);
+    let scenario = send(&mut app, "Click where it went.", vec![browser(), click("#note")]);
+    wait_for_card(&mut app, &scenario);
+    assert!(app.has_text_containing(&format!("in its browser\n{LOGIN}")), "the card names the page as it is");
+    app.click_button("Deny");
+    finished(&mut app, "Click where it went.");
+    assert_eq!(engine.take_effects(), Vec::<String>::new());
+
+    set_mode(&app, "never");
+    ask(&mut app, "Only go there.", vec![browser(), there]);
+    block_shop(&app);
+    let answers = ask(&mut app, "Click there.", vec![browser(), click("#note")]);
+    assert!(answers[1].1.contains("rule"), "{answers:?}");
+    engine.page_goes_to(&tab, LOGIN);
+    ask(&mut app, "Click here.", vec![browser(), click("#note")]);
+    assert_eq!(engine.take_effects(), ["click 440,42"], "the first site has no rule");
+    engine.page_goes_to(&tab, SHOP);
+    let answers = ask(&mut app, "Click after a redirect.", vec![browser(), click("#note")]);
+    assert!(answers[1].1.contains("rule"), "{answers:?}");
+    assert_eq!(engine.take_effects(), Vec::<String>::new());
+}
+
+/// rust-only: a page that moves by itself while the card waits takes the answer with it
+#[test]
+fn allow_runs_nothing_on_a_page_that_moved_by_itself() {
+    let (mut app, engine) = browsing_bot("ask");
+    let tab = tab(&app);
+    for (at, (action, _)) in actions().into_iter().enumerate() {
+        engine.page_goes_to(&tab, LOGIN);
+        let prompt = format!("Step {at}.");
+        let scenario = send(&mut app, &prompt, vec![browser(), action]);
+        wait_for_card(&mut app, &scenario);
+        engine.page_goes_to(&tab, SHOP);
+        app.click_button("Allow once");
+        app.wait_until("a card for the new page", |a| a.has_text_containing(SHOP) || scenario.state().completed);
+        assert!(!scenario.state().completed, "the old answer counted: {:?}", scenario.state());
+        app.wait_until("its Deny", |a| a.button("Deny").is_some());
+        app.click_button("Deny");
+        finished(&mut app, &prompt);
+        assert_eq!(engine.take_effects(), Vec::<String>::new(), "{:?}", scenario.state());
+    }
+}
+
+/// rust-only: an allowed action waits until its target can be used, up to a minute. When the page moves
+/// meanwhile, the same target on the next page is never pressed or typed into (`context.beforeEffect`,
+/// `main/services/browser/service.ts:3991,4042,4052`)
+#[test]
+fn an_action_that_waits_for_its_target_never_lands_on_another_page() {
+    for mode in ["ask", "never"] {
+        let (mut app, engine) = browsing_bot(mode);
+        let tab = tab(&app);
+        block_shop(&app);
+        for (at, (action, _)) in actions().into_iter().take(2).enumerate() {
+            engine.page_goes_to(&tab, LOGIN);
+            engine.hide_elements(true);
+            let looks = engine.looks();
+            let prompt = format!("Step {at}, {mode}.");
+            let scenario = send(&mut app, &prompt, vec![browser(), action.clone()]);
+            if mode == "ask" {
+                wait_for_card(&mut app, &scenario);
+                app.click_button("Allow once");
+            }
+            app.wait_until("it waits for its target", |_| engine.looks() > looks);
+            engine.page_goes_to(&tab, SHOP);
+            engine.hide_elements(false);
+            finished(&mut app, &prompt);
+            assert_eq!(engine.take_effects(), Vec::<String>::new(), "{:?}", scenario.state());
+            assert!(results(&scenario).contains("page navigated"), "{:?}", scenario.state());
+
+            let answers = ask(&mut app, &format!("Again {at}, {mode}."), vec![browser(), action]);
+            assert!(answers[1].1.contains("rule"), "the next try is about the new page: {answers:?}");
+            assert_eq!(engine.take_effects(), Vec::<String>::new());
+        }
+    }
 }
 
 /// rust-only: what a page says is outside content, so in Auto the next action on it waits for the person,

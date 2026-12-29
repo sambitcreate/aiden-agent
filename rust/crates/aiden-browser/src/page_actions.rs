@@ -18,6 +18,38 @@ use crate::credential_boundary::{
 use crate::engine::BrowserEngine;
 use crate::playwright_source::PLAYWRIGHT_INJECTED_SOURCE;
 
+/// What a page action asks while it runs.
+#[derive(Clone)]
+pub struct PageActionChecks {
+    going: BrowserActionCheck,
+    before_effect: Option<BrowserActionCheck>,
+}
+
+impl PageActionChecks {
+    /// `check()`: the call was not aborted, and nobody took the tab.
+    pub fn going(&self) -> Result<(), String> {
+        (self.going)()
+    }
+
+    /// `check(); context.beforeEffect?.()`: also, the page is still the one the action was allowed
+    /// for. Asked right before what changes the page, never after: a click may open another page.
+    pub fn before_effect(&self) -> Result<(), String> {
+        self.going()?;
+        self.before_effect.as_ref().map_or(Ok(()), |check| check())
+    }
+
+    /// With the approval of the call, asked again right before each effect.
+    pub fn with_before_effect(going: BrowserActionCheck, before_effect: BrowserActionCheck) -> Self {
+        Self { going, before_effect: Some(before_effect) }
+    }
+}
+
+impl From<&BrowserActionCheck> for PageActionChecks {
+    fn from(going: &BrowserActionCheck) -> Self {
+        Self { going: BrowserActionCheck::clone(going), before_effect: None }
+    }
+}
+
 /// Aiden's isolated world (`worldName: "aiden-browser"`).
 pub const BROWSER_ISOLATED_WORLD: &str = "aiden-browser";
 
@@ -124,7 +156,7 @@ pub fn element_point(
     check: &BrowserActionCheck,
     pin_click_target: bool,
 ) -> Result<(f64, f64), String> {
-    element_point_with_boundary(engine, tab_id, command, check, pin_click_target, false)
+    element_point_with_boundary(engine, tab_id, command, &check.into(), pin_click_target, false)
 }
 
 /// [`element_point`] with a Bot's locator boundary: the locator runs through
@@ -134,7 +166,7 @@ pub fn element_point_with_boundary(
     engine: &dyn BrowserEngine,
     tab_id: &str,
     command: &Value,
-    check: &BrowserActionCheck,
+    check: &PageActionChecks,
     pin_click_target: bool,
     boundary: bool,
 ) -> Result<(f64, f64), String> {
@@ -157,7 +189,7 @@ pub fn element_point_with_boundary(
     let end = monotonic() + std::time::Duration::from_millis(timeout as u64);
     let mut failure: Option<String> = None;
     while monotonic() < end {
-        check()?;
+        check.before_effect()?;
         match isolated_evaluate(engine, tab_id, &expression) {
             Ok(point) => {
                 let x = point.get("x").and_then(Value::as_f64);
@@ -168,7 +200,7 @@ pub fn element_point_with_boundary(
                 failure = Some("Browser target did not become actionable before timeout.".to_owned());
             }
             Err(error) => {
-                check()?;
+                check.going()?;
                 let refused = boundary_refusal_of(&error);
                 if refused != error {
                     return Err(refused);
@@ -194,10 +226,10 @@ pub fn element_point_with_boundary(
 /// on its way to the page; the caller's `finally` still sends the matching up event.
 fn dispatch_down(
     engine: &std::sync::Arc<dyn BrowserEngine>,
-    check: &BrowserActionCheck,
+    check: &PageActionChecks,
     send: impl FnOnce(&dyn BrowserEngine) -> Result<(), crate::engine::BrowserEngineError> + Send + 'static,
 ) -> Result<(), String> {
-    check()?;
+    check.going()?;
     let engine = std::sync::Arc::clone(engine);
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || drop(tx.send(send(engine.as_ref()).map_err(engine_err))));
@@ -207,7 +239,7 @@ fn dispatch_down(
             Ok(result) => return result,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err("Browser action failed.".to_owned()),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                check()?;
+                check.going()?;
                 if monotonic() >= end {
                     return Err("Browser action timed out.".to_owned());
                 }
@@ -227,7 +259,7 @@ pub fn show_agent_cursor(
     engine: &dyn BrowserEngine,
     tab_id: &str,
     point: (f64, f64),
-    check: &BrowserActionCheck,
+    check: &PageActionChecks,
 ) -> Result<(), String> {
     let x = browser_bounded_number(Some(point.0), 0.0, 8192.0, "Cursor X")?;
     let y = browser_bounded_number(Some(point.1), 0.0, 8192.0, "Cursor Y")?;
@@ -247,7 +279,7 @@ pub fn show_agent_cursor(
     if animate.as_bool() == Some(true) {
         let end = monotonic() + std::time::Duration::from_millis(120);
         while monotonic() < end {
-            check()?;
+            check.going()?;
             sleep_ms(10);
         }
     }
@@ -273,7 +305,7 @@ pub fn click(
     check: &BrowserActionCheck,
     agent: bool,
 ) -> Result<(), String> {
-    click_with_boundary(engine, tab_id, command, check, agent, false)
+    click_with_boundary(engine, tab_id, command, &check.into(), agent, false)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -281,7 +313,7 @@ fn click_with_boundary(
     engine: &std::sync::Arc<dyn BrowserEngine>,
     tab_id: &str,
     command: &Value,
-    check: &BrowserActionCheck,
+    check: &PageActionChecks,
     agent: bool,
     boundary: bool,
 ) -> Result<(), String> {
@@ -297,7 +329,7 @@ fn click_with_boundary(
             browser_bounded_number(command.get("y").and_then(Value::as_f64), 0.0, 8192.0, "Click Y")?,
         )
     };
-    check()?;
+    check.going()?;
     let button = command.get("button").and_then(Value::as_str).unwrap_or("left").to_owned();
     if !["left", "right", "middle"].contains(&button.as_str()) {
         return Err("Invalid mouse button.".to_owned());
@@ -312,10 +344,10 @@ fn click_with_boundary(
     let result = (|| {
         if agent {
             show_agent_cursor(engine.as_ref(), tab_id, (x, y), check)?;
-            check()?;
         }
+        check.before_effect()?;
         engine.send_mouse(tab_id, "move", x as f32, y as f32, &button, 0, 0).map_err(engine_err)?;
-        check()?;
+        check.going()?;
         if targeted {
             // Hover can move the target or open an overlay. Recheck the pinned element after the
             // move, then guard the actual trusted input events.
@@ -338,13 +370,13 @@ fn click_with_boundary(
                 let refused = boundary_refusal_of(&error);
                 return Err(if refused != error { refused } else { error });
             }
-            check()?;
         }
+        check.before_effect()?;
         let (down_tab, down_button) = (tab_id.to_owned(), button.clone());
         let pressed = dispatch_down(engine, check, move |engine| {
             engine.send_mouse(&down_tab, "down", x as f32, y as f32, &down_button, 0, click_count)
         })
-        .and_then(|()| check());
+        .and_then(|()| check.going());
         // `finally`: the release is cleanup and is sent even after an interruption.
         let released = engine.send_mouse(tab_id, "up", x as f32, y as f32, &button, 0, click_count).map_err(engine_err);
         pressed?;
@@ -380,14 +412,14 @@ pub fn press(
     command: &Value,
     check: &BrowserActionCheck,
 ) -> Result<(), String> {
-    press_with_boundary(engine, tab_id, command, check, false)
+    press_with_boundary(engine, tab_id, command, &check.into(), false)
 }
 
 fn press_with_boundary(
     engine: &std::sync::Arc<dyn BrowserEngine>,
     tab_id: &str,
     command: &Value,
-    check: &BrowserActionCheck,
+    check: &PageActionChecks,
     boundary: bool,
 ) -> Result<(), String> {
     if boundary {
@@ -457,11 +489,12 @@ fn press_with_boundary(
     } else {
         None
     };
+    check.before_effect()?;
     let (down_tab, down_key) = (tab_id.to_owned(), key.clone());
     let pressed = dispatch_down(engine, check, move |engine| {
         engine.send_key(&down_tab, "down", &down_key, text.as_deref(), modifiers)
     })
-    .and_then(|()| check());
+    .and_then(|()| check.going());
     let released = engine.send_key(tab_id, "up", &key, None, modifiers).map_err(engine_err);
     pressed?;
     released
@@ -476,7 +509,7 @@ pub fn run_page_action(
     tab_id: &str,
     action: &str,
     params: Value,
-    check: &BrowserActionCheck,
+    check: &PageActionChecks,
     agent: bool,
 ) -> Result<Value, String> {
     run_page_action_with_boundary(engine, tab_id, action, params, check, agent, false)
@@ -490,7 +523,7 @@ pub fn run_page_action_with_boundary(
     tab_id: &str,
     action: &str,
     params: Value,
-    check: &BrowserActionCheck,
+    check: &PageActionChecks,
     agent: bool,
     boundary: bool,
 ) -> Result<Value, String> {
@@ -524,14 +557,14 @@ pub fn type_text(
     check: &BrowserActionCheck,
     agent: bool,
 ) -> Result<(), String> {
-    type_text_with_boundary(engine, tab_id, command, check, agent, false)
+    type_text_with_boundary(engine, tab_id, command, &check.into(), agent, false)
 }
 
 fn type_text_with_boundary(
     engine: &dyn BrowserEngine,
     tab_id: &str,
     command: &Value,
-    check: &BrowserActionCheck,
+    check: &PageActionChecks,
     agent: bool,
     boundary: bool,
 ) -> Result<(), String> {
@@ -545,7 +578,7 @@ fn type_text_with_boundary(
             show_agent_cursor(engine, tab_id, point, check)?;
         }
     }
-    check()?;
+    check.going()?;
     let target = target_expression_with_boundary(command, boundary)?;
     let clear = command.get("clear").and_then(Value::as_bool) == Some(true);
     let guard = if boundary {
@@ -566,33 +599,35 @@ fn type_text_with_boundary(
             ""
         }
     );
+    check.before_effect()?;
     if let Err(error) = isolated_evaluate(engine, tab_id, &expression) {
         return Err(if boundary { boundary_refusal_of(&error) } else { error });
     }
-    check()?;
+    check.before_effect()?;
     if clear && text.is_empty() {
         engine.interact(tab_id, "press", json!({ "key": "Backspace" })).map_err(engine_err)?;
     } else {
-        // `Input.insertText`: the focused editable gets the text as one trusted insertion.
-        isolated_evaluate(
-            engine,
-            tab_id,
-            &format!("document.execCommand('insertText', false, {})", serde_json::to_string(&text).unwrap_or_default()),
-        )?;
+        // `Input.insertText`: the focused editable gets the text as one trusted insertion. The world is
+        // there since the step above, so this is one message: nothing comes between it and the check.
+        let insert =
+            format!("document.execCommand('insertText', false, {})", serde_json::to_string(&text).unwrap_or_default());
+        engine
+            .interact(tab_id, "evaluate", json!({ "expression": insert, "world": BROWSER_ISOLATED_WORLD }))
+            .map_err(engine_err)?;
     }
     Ok(())
 }
 
 /// `wait(tab, input)`: poll every 100 ms until every given condition holds.
 pub fn wait(engine: &dyn BrowserEngine, tab_id: &str, input: &Value, check: &BrowserActionCheck) -> Result<(), String> {
-    wait_with_boundary(engine, tab_id, input, check, false)
+    wait_with_boundary(engine, tab_id, input, &check.into(), false)
 }
 
 fn wait_with_boundary(
     engine: &dyn BrowserEngine,
     tab_id: &str,
     input: &Value,
-    check: &BrowserActionCheck,
+    check: &PageActionChecks,
     boundary: bool,
 ) -> Result<(), String> {
     let timeout = browser_bounded_number(
@@ -632,12 +667,12 @@ fn wait_with_boundary(
     );
     let end = monotonic() + std::time::Duration::from_millis(timeout as u64);
     while monotonic() < end {
-        check()?;
+        check.going()?;
         match isolated_evaluate(engine, tab_id, &expression) {
             Ok(ready) if ready.as_bool() == Some(true) => return Ok(()),
             Ok(_) => {}
             Err(error) => {
-                check()?;
+                check.going()?;
                 if boundary {
                     let refused = boundary_refusal_of(&error);
                     if refused != error {
@@ -662,14 +697,14 @@ pub fn scroll(
     check: &BrowserActionCheck,
     agent: bool,
 ) -> Result<(), String> {
-    scroll_with_boundary(engine, tab_id, command, check, agent, false)
+    scroll_with_boundary(engine, tab_id, command, &check.into(), agent, false)
 }
 
 fn scroll_with_boundary(
     engine: &dyn BrowserEngine,
     tab_id: &str,
     command: &Value,
-    check: &BrowserActionCheck,
+    check: &PageActionChecks,
     agent: bool,
     boundary: bool,
 ) -> Result<(), String> {
@@ -681,7 +716,7 @@ fn scroll_with_boundary(
             command.get("y").and_then(Value::as_f64).unwrap_or(200.0),
         )
     };
-    check()?;
+    check.going()?;
     let x = browser_bounded_number(Some(x), 0.0, 8192.0, "Scroll X")?;
     let y = browser_bounded_number(Some(y), 0.0, 8192.0, "Scroll Y")?;
     let dx = browser_bounded_number(
@@ -698,7 +733,7 @@ fn scroll_with_boundary(
     )?;
     if agent {
         show_agent_cursor(engine, tab_id, (x, y), check)?;
-        check()?;
     }
+    check.before_effect()?;
     engine.send_wheel(tab_id, x as f32, y as f32, dx as i32, dy as i32, 0).map_err(engine_err)
 }

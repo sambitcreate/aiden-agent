@@ -74,6 +74,19 @@ pub trait BrowserToolPort: Send + Sync {
         signal: &BrowserAbortSignal,
         call_id: &str,
     ) -> Result<BrowserToolCommandResult, String>;
+    /// `command(command, { ..., beforeEffect })`: [`Self::command`] for a call that was allowed for one
+    /// page. `before_effect` fails once that is over; a port that waits before it acts asks it again
+    /// right before the page changes. The default is for a port that acts at once.
+    async fn allowed_command(
+        &self,
+        command: serde_json::Value,
+        signal: &BrowserAbortSignal,
+        call_id: &str,
+        before_effect: crate::core_helpers::BrowserActionCheck,
+    ) -> Result<BrowserToolCommandResult, String> {
+        before_effect()?;
+        self.command(command, signal, call_id).await
+    }
 }
 
 /// An `AbortSignal` with its `reason`: the generation's, or a call's combined with it.
