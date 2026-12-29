@@ -201,6 +201,7 @@ private val AIDEN_NEGOTIABLE_OPT_IN_GROUPS: List<List<AidenRemoteCapability>> = 
     AidenRemoteCapability.PHONE_APPROVAL_PLAIN_WORDS,
     listOf(AidenRemoteCapability.BOT_LAST_ACTIVE),
     listOf(AidenRemoteCapability.BOT_MEMORY_TEXT),
+    listOf(AidenRemoteCapability.LIVE_VOICE),
     AidenRemoteCapability.PHONE_AGENTS_WORKTREES,
     AidenRemoteCapability.PHONE_AGENTS_BACKGROUND_V1,
     AidenRemoteCapability.PHONE_AGENTS_CONTROL_V1,
@@ -221,8 +222,8 @@ private val AIDEN_NEGOTIABLE_OPT_IN_GROUPS: List<List<AidenRemoteCapability>> = 
  * `POST /device/capabilities` call: feature-gated progress grants from
  * [aidenProgressCapabilitiesToRequest] combined with missing advertised opt-in
  * grants from [AidenRemoteCapability.REQUESTABLE]. Android's platform
- * exclusions (`live:voice`, `push:alerts`) are accepted in the canonical
- * vocabulary but never requested here.
+ * exclusion (`push:alerts`) is accepted in the canonical vocabulary but never
+ * requested here.
  */
 internal fun aidenNegotiableCapabilityGroupsToRequest(
     server: AidenServer,

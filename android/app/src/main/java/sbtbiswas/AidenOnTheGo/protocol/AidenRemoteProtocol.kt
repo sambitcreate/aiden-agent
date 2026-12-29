@@ -759,9 +759,9 @@ data class AidenRemoteCapability(val rawValue: String) {
         /**
          * Revision 72: a phone holding it can ask the computer to hold a Live voice call with the
          * computer's own Google key (`/live`, `/live/sessions/...`). The Mac lists it in
-         * `serverCapabilities` only for phones, and only while Live is wired. This phone accepts it in
-         * its canonical negotiable vocabulary but decodes only the call shapes (no call screen
-         * yet), and its request builder doesn't ask for it.
+         * `serverCapabilities` only for phones, and only while Live is wired. Negotiated with the
+         * phone's other advertised opt-ins, falling back per-group when an older host refuses a
+         * name.
          */
         val LIVE_VOICE = AidenRemoteCapability("live:voice")
 
@@ -931,12 +931,11 @@ data class AidenRemoteCapability(val rawValue: String) {
 
         /**
          * Canonical phone capabilities Android deliberately does not request:
-         * `live:voice` has no Android call screen yet, and `push:alerts` awaits
-         * Firebase/FCM registration wiring. They stay in [NEGOTIABLE] so store
-         * validation and the shared vocabulary match iOS, but the batched request
-         * builder skips them.
+         * `push:alerts` awaits Firebase/FCM registration wiring. It stays in
+         * [NEGOTIABLE] so store validation and the shared vocabulary match iOS, but
+         * the batched request builder skips it.
          */
-        val ANDROID_REQUEST_EXCLUSIONS = setOf(LIVE_VOICE, PUSH_ALERTS)
+        val ANDROID_REQUEST_EXCLUSIONS = setOf(PUSH_ALERTS)
 
         /** Grants Android may ask for in `POST /device/capabilities`: [NEGOTIABLE] minus [ANDROID_REQUEST_EXCLUSIONS]. */
         val REQUESTABLE = NEGOTIABLE.filterNot { it in ANDROID_REQUEST_EXCLUSIONS }

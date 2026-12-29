@@ -763,7 +763,7 @@ class AidenPhase2ClientEndpointsTest {
     @Test
     fun capabilityNegotiationRequestsAgentSliderAndSeamlessSyncGrants() = runBlocking {
         assertEquals(
-            setOf(AidenRemoteCapability.LIVE_VOICE, AidenRemoteCapability.PUSH_ALERTS),
+            setOf(AidenRemoteCapability.PUSH_ALERTS),
             AidenRemoteCapability.ANDROID_REQUEST_EXCLUSIONS
         )
         val base = listOf(
@@ -778,7 +778,8 @@ class AidenPhase2ClientEndpointsTest {
         val optIns = listOf(
             AidenRemoteCapability.CHAT_AGENT_SLIDER,
             AidenRemoteCapability.INBOX_EVENTS,
-            AidenRemoteCapability.RUNS_PROMPT_SNAPSHOT
+            AidenRemoteCapability.RUNS_PROMPT_SNAPSHOT,
+            AidenRemoteCapability.LIVE_VOICE
         )
         for (capability in optIns) assertTrue(AidenRemoteCapability.REQUESTABLE.contains(capability))
         val offering = AidenServer(

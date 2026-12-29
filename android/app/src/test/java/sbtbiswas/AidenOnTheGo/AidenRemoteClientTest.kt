@@ -2020,9 +2020,10 @@ class AidenRemoteClientTest {
         assertTrue(aidenTestWouldRequest(offering, installation, AidenRemoteCapability.CHAT_AGENT_SLIDER))
         assertTrue(AidenRemoteCapability.REQUESTABLE.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
         assertEquals(
-            setOf(AidenRemoteCapability.LIVE_VOICE, AidenRemoteCapability.PUSH_ALERTS),
+            setOf(AidenRemoteCapability.PUSH_ALERTS),
             AidenRemoteCapability.ANDROID_REQUEST_EXCLUSIONS
         )
+        assertTrue(AidenRemoteCapability.REQUESTABLE.contains(AidenRemoteCapability.LIVE_VOICE))
     }
 
     @Test
