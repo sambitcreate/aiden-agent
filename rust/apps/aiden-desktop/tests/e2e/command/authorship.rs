@@ -716,7 +716,8 @@ fn a_side_question_that_was_not_asked_comes_back() {
     assert_eq!((asked, app.state().composer.edit.text.as_str()), (true, ""));
 }
 
-/// `/name` renames the chat, and the new name does not stay in the message box.
+/// `/name` with words opens the rename dialog with them (`requestRename`, composer.tsx:1831-1834), and the new
+/// name does not stay in the message box.
 #[test]
 fn a_typed_name_renames_the_chat() {
     let mut app = launched();
@@ -724,6 +725,10 @@ fn a_typed_name_renames_the_chat() {
     app.wait_until("idle", |a| a.state().turns.live.is_empty() && a.button("Stop generating").is_none());
     let chat = app.state().open_chat_id().expect("the chat").to_owned();
     app.send("/name Release plan");
+    app.wait_until("the name field has the keyboard", |a| {
+        a.h.focused().as_deref() == Some(aiden_shell::dialogs::RENAME_INPUT)
+    });
+    app.press("Enter");
     app.wait_until("the new name", |a| {
         let meta = a.state().services.chats.get_meta(&chat);
         meta.ok().flatten().is_some_and(|m| m.get("title").and_then(Value::as_str) == Some("Release plan"))
