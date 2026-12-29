@@ -15,7 +15,6 @@ use aiden_bot_runtime::bot_session_service::{
 use aiden_bot_runtime::harness_host::BotRuntimeModels;
 use aiden_bot_runtime::live_projection::{BotTurnIntent, BotTurnIntents, SessionBotLiveProjection};
 use aiden_bots::application_service::BotApplicationService;
-use aiden_bots::browser::forget_bot_browser_workspace;
 use aiden_bots::connection_dismissals::BotConnectionDismissalStore;
 use aiden_bots::delivery::BotDeliveryLog;
 use aiden_bots::issues::store::BotIssueStore;
@@ -73,8 +72,13 @@ pub(super) fn bot_delete_effects(deps: BotDeleteDeps) -> Vec<BotDeleteEffect> {
             // No memory write may follow; its review was cancelled before its files went.
             if let Some((_, services)) = deps.services.get() {
                 services.memory_review.cancel(&bot_id);
+                if let Some(computer_use) = services.computer_use.get() {
+                    computer_use.close_bot(&bot_id);
+                }
+                if let Err(error) = services.browser_tools.forget(&bot_id).await {
+                    eprintln!("aiden-desktop: Could not close Bot {bot_id}'s browser tabs. {}", error.message());
+                }
             }
-            forget_bot_browser_workspace(&bot_id);
             deps.memory.forget_bot(&bot_id);
             for routine in deps.event_routines.list(&bot_id).await? {
                 deps.event_routines.remove(&bot_id, &routine.id).await?;

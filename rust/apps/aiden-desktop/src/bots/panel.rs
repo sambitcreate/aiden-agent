@@ -375,6 +375,23 @@ impl DesktopBots {
         });
     }
 
+    /// Answers a plan the chat shows. Approving checks the Bot's access, rules and tools again, so the
+    /// window does not wait for it.
+    pub fn respond_plan_async(self: &Arc<Self>, bot_id: &str, plan_id: String, decision: String) {
+        let bot_id = bot_id.to_owned();
+        self.run(|bots| async move {
+            let input = json!({ "botId": bot_id, "planId": plan_id, "decision": decision });
+            let result = bots.call("bots:plans:respond", input).await.and_then(|reply| {
+                reply
+                    .get("result")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| UNCONFIRMED_ANSWER.to_owned())
+            });
+            bots.live.report(BotUiOutcome::Plan { bot_id, plan_id, decision, result });
+        });
+    }
+
     /// Opens a hand-off card's target from the desktop window.
     pub fn open_handoff_async(self: &Arc<Self>, bot_id: &str, wait_id: &str) {
         let bot_id = bot_id.to_owned();

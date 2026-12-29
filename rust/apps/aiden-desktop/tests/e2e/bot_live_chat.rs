@@ -1,6 +1,9 @@
 //! A Bot chat end to end through the real runtime: nothing here injects a snapshot.
 
+mod browser_actions;
 mod composer;
+#[cfg(target_os = "macos")]
+mod computer_use;
 mod connectors;
 mod folder_answer_ends;
 mod folder_answers;
@@ -15,6 +18,7 @@ mod pause_and_stop;
 mod peer_dismiss;
 mod peer_open_work;
 mod person_answers;
+mod plans;
 mod self_readout;
 mod settings_links;
 mod spent_once;

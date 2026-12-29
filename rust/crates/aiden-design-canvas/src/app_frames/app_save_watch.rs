@@ -448,6 +448,17 @@ struct AppWatch {
     logged: bool,
 }
 
+/// A placed watch whose folders are still to open.
+struct OpeningWatch {
+    key: String,
+    workspace_id: String,
+    app_root: String,
+    mock: bool,
+    canvas_setup: bool,
+    generation: u64,
+    watch: Arc<Mutex<AppWatch>>,
+}
+
 struct OwnWrite {
     workspace_id: String,
     path: String,
@@ -550,11 +561,12 @@ impl DesignAppSaveWatcher {
         }
     }
 
-    /// Feed an app status snapshot.
-    pub async fn sync(&self, workspace_id: &str, apps: &[DesignAppStatus]) {
+    /// Feed an app status snapshot. What it says holds when this returns, so snapshots count in the
+    /// order they were fed; the future only opens the folders, and may run whenever it gets to.
+    pub fn sync(&self, workspace_id: &str, apps: &[DesignAppStatus]) -> BoxFuture<'static, ()> {
         if !(self.deps.enabled)() {
             self.forget_workspace(workspace_id);
-            return;
+            return Box::pin(std::future::ready(()));
         }
         let reopened: HashSet<String> = {
             let mut st = match self.state.lock() {
@@ -586,14 +598,14 @@ impl DesignAppSaveWatcher {
             }
             reopened
         };
-        self.reconcile(workspace_id, &reopened).await;
+        self.reconcile(workspace_id, &reopened)
     }
 
-    /// Feed a component board status snapshot (6a).
-    pub async fn sync_boards(&self, workspace_id: &str, boards: &[DesignBoardStatus]) {
+    /// Feed a component board status snapshot (6a), in order like [`Self::sync`].
+    pub fn sync_boards(&self, workspace_id: &str, boards: &[DesignBoardStatus]) -> BoxFuture<'static, ()> {
         if !(self.deps.enabled)() {
             self.forget_workspace(workspace_id);
-            return;
+            return Box::pin(std::future::ready(()));
         }
         let reopened: HashSet<String> = {
             let mut st = match self.state.lock() {
@@ -623,15 +635,12 @@ impl DesignAppSaveWatcher {
             }
             reopened
         };
-        self.reconcile(workspace_id, &reopened).await;
+        self.reconcile(workspace_id, &reopened)
     }
 
-    async fn reconcile(&self, workspace_id: &str, reopened_keys: &HashSet<String>) {
-        if !(self.deps.enabled)() {
-            self.forget_workspace(workspace_id);
-            return;
-        }
-        let to_open: Vec<(String, bool, u64, bool)> = {
+    /// Closes the watches of what stopped and puts one in place for what runs without one.
+    fn reconcile(&self, workspace_id: &str, reopened_keys: &HashSet<String>) -> BoxFuture<'static, ()> {
+        let to_open: Vec<OpeningWatch> = {
             let mut st = match self.state.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
@@ -661,7 +670,8 @@ impl DesignAppSaveWatcher {
                     if let Some(old) = Self::close_locked(&mut st, key) {
                         close_apps.push(old);
                     }
-                    opens.push((app_root, mock, since, board_info.is_some()));
+                    let canvas_setup = board_info.is_some();
+                    opens.push(Self::place_locked(&mut st, workspace_id, app_root, mock, since, canvas_setup));
                 }
             }
             let stale_keys: Vec<String> =
@@ -678,13 +688,16 @@ impl DesignAppSaveWatcher {
             opens
         };
 
-        let mut futs = Vec::with_capacity(to_open.len());
-        for (app_root, mock, since, include_canvas_setup) in to_open {
-            futs.push(self.open(workspace_id.to_owned(), app_root, mock, since, include_canvas_setup));
-        }
-        for fut in futs {
-            fut.await;
-        }
+        let watcher = self.clone();
+        Box::pin(async move {
+            // A folder that is slow to open holds up no other app's.
+            let mut opened = tokio::task::JoinSet::new();
+            for opening in to_open {
+                let watcher = watcher.clone();
+                opened.spawn(async move { watcher.open(opening).await });
+            }
+            while opened.join_next().await.is_some() {}
+        })
     }
 
     /// Record an Aiden-initiated file write so matching bursts include `own: { name, count }`.
@@ -854,31 +867,35 @@ impl DesignAppSaveWatcher {
         Self::shut(app);
     }
 
-    async fn open(&self, workspace_id: String, app_root: String, mock: bool, since: u64, include_canvas_setup: bool) {
-        let key = key_of(&workspace_id, &app_root);
-        let (generation, app) = {
-            let mut st = match self.state.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            let generation = st.generations.get(&key).copied().unwrap_or(0);
-            let app = Arc::new(Mutex::new(AppWatch {
-                workspace_id: workspace_id.clone(),
-                app_root: app_root.clone(),
-                generation,
-                since,
-                roots: Vec::new(),
-                folders: HashMap::new(),
-                burst: None,
-                closed: false,
-                logged: false,
-            }));
-            st.apps.insert(key.clone(), Arc::clone(&app));
-            (generation, app)
-        };
+    /// The watch a run has from now on, without its folders yet.
+    fn place_locked(
+        st: &mut WatcherState,
+        workspace_id: &str,
+        app_root: String,
+        mock: bool,
+        since: u64,
+        canvas_setup: bool,
+    ) -> OpeningWatch {
+        let key = key_of(workspace_id, &app_root);
+        let generation = st.generations.get(&key).copied().unwrap_or(0);
+        let watch = Arc::new(Mutex::new(AppWatch {
+            workspace_id: workspace_id.to_owned(),
+            app_root: app_root.clone(),
+            generation,
+            since,
+            roots: Vec::new(),
+            folders: HashMap::new(),
+            burst: None,
+            closed: false,
+            logged: false,
+        }));
+        st.apps.insert(key.clone(), Arc::clone(&watch));
+        OpeningWatch { key, workspace_id: workspace_id.to_owned(), app_root, mock, canvas_setup, generation, watch }
+    }
 
-        let result =
-            self.open_inner(&key, &app, generation, &workspace_id, &app_root, mock, include_canvas_setup).await;
+    async fn open(&self, opening: OpeningWatch) {
+        let OpeningWatch { key, workspace_id, app_root, mock, canvas_setup, generation, watch: app } = opening;
+        let result = self.open_inner(&key, &app, generation, &workspace_id, &app_root, mock, canvas_setup).await;
         if let Err(code) = result
             && self.is_current(&key, &app, generation)
         {

@@ -12,7 +12,7 @@ pub(crate) mod helpers;
 
 use std::time::Duration;
 
-use aiden_e2e::{AppHarness, ScriptedCall, Stopwatch, ToolScenario};
+use aiden_e2e::{AppHarness, RealWait, ScriptedCall, ToolScenario};
 use serde_json::{Value, json};
 
 use crate::design_live_styles::helpers::{
@@ -32,10 +32,9 @@ const ABOUT: &str =
 const ABOUT_FILE: &str = "src/routes/about.tsx";
 
 fn settle_for_a_second(app: &mut AppHarness) {
-    let watch = Stopwatch::start();
+    let mut watch = RealWait::start();
     while !watch.passed(Duration::from_secs(1)) {
-        app.pump();
-        aiden_e2e::pause(Duration::from_millis(20));
+        watch.round(app);
     }
 }
 

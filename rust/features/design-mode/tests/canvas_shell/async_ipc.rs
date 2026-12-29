@@ -12,11 +12,15 @@ use aiden_feature_design_mode::canvas_shell::ipc::{
     CopyImageReply, DesignCanvasIpc, DesignCanvasSaveOptions, DesignCanvasSaveReply, DesignSystemPayload,
     FrameSourceReply, IpcDispatch, PlaceComponentsReply,
 };
+use aiden_feature_design_mode::canvas_shell::save_notice::LATE_SAVE_MS;
 use aiden_feature_design_mode::frame_helpers::styles_frame_data::StylesWatchAnswer;
 use aiden_feature_design_mode::panels::side_panel::{DesignPanelTab, FrameSourceState};
 
 struct LateIpc {
     stored: DesignCanvas,
+    /// Saves are answered when the test says so.
+    holds_saves: bool,
+    saves: Vec<(u64, u64)>,
     kept: Vec<u64>,
     systems: Vec<(u64, String)>,
     components: Vec<u64>,
@@ -30,6 +34,8 @@ impl LateIpc {
     fn new(stored: DesignCanvas) -> Self {
         Self {
             stored,
+            holds_saves: false,
+            saves: Vec::new(),
             kept: Vec::new(),
             systems: Vec::new(),
             components: Vec::new(),
@@ -52,12 +58,16 @@ impl DesignCanvasIpc for LateIpc {
     }
     fn save(
         &mut self,
-        _req_id: u64,
+        req_id: u64,
         _chat_id: &str,
         doc: &DesignCanvas,
         base_revision: u64,
         _options: &DesignCanvasSaveOptions,
     ) -> IpcDispatch<DesignCanvasSaveReply> {
+        if self.holds_saves {
+            self.saves.push((req_id, base_revision + 1));
+            return IpcDispatch::Pending;
+        }
         self.stored = doc.clone();
         self.stored.revision = base_revision + 1;
         IpcDispatch::Ready(DesignCanvasSaveReply::Ok { revision: base_revision + 1, chat_pages: None, named_for: None })
@@ -262,4 +272,31 @@ fn a_design_system_read_is_asked_once_until_it_answers_or_changes() {
     assert_eq!(first.iter().filter(|(_, root)| root == ".").count(), 1);
     shell.on_design_system_changed("ws-late", ".");
     assert_eq!(ipc.borrow().systems.len(), first.len() + 1, "a changed file is read again");
+}
+
+/// A save that does not end is said to be late, once, and the next one starts over.
+#[test]
+fn a_save_that_does_not_end_is_told() {
+    let (mut shell, ipc) = open(canvas(&[]));
+    ipc.borrow_mut().holds_saves = true;
+    let late = |shell: &DesignCanvasShell| {
+        shell.toasts.titles().iter().filter(|title| title.contains("still saving your latest changes")).count()
+    };
+    shell.add_note(None).expect("a note");
+    shell.sync.flush_all_pending_saves();
+    assert_eq!(ipc.borrow().saves.len(), 1, "the save is on its way");
+    shell.tick(LATE_SAVE_MS - 1);
+    assert_eq!(late(&shell), 0);
+    assert_eq!(shell.late_save_due_ms(), Some(shell.sync.now_ms + 1), "the window wakes for it");
+    shell.tick(1);
+    assert_eq!(late(&shell), 1);
+    assert_eq!(shell.late_save_due_ms(), None, "it is said once");
+
+    let (req_id, revision) = ipc.borrow().saves[0];
+    let saved = DesignCanvasSaveReply::Ok { revision, chat_pages: None, named_for: None };
+    shell.deliver_save_reply(req_id, saved);
+    shell.tick(1);
+    assert_eq!(late(&shell), 0, "what it said is over");
+    assert!(!shell.sync.design_dirty());
+    assert_eq!(shell.late_save_due_ms(), None);
 }
