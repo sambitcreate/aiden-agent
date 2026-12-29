@@ -9,9 +9,7 @@ pub use aiden_chat_orchestration::prompt::design_notes::{
     design_mode_prompt_section,
 };
 pub use aiden_chat_orchestration::prompt::on_demand::{LOAD_TOOLS_TOOL_NAME, ON_DEMAND_TOOL_NAMES};
-
-/// Shared visual routing skill line (`VISUAL_ROUTING_SKILL_LINE`).
-pub const VISUAL_ROUTING_SKILL_LINE: &str = "Where a visual goes: an answer to this message goes in your reply as an inline visual; a page the person will come back to (a dashboard they check daily, a status board, a checklist) is a workspace artifact (workspace_artifact), even in design mode; screens, pages and directions to design and iterate on go on the design canvas as live app routes or component cards (when design mode is off, design_mode asks to open it); a picture, photo or illustration comes from the image tools (generate_image), not from HTML. Use only the tools you have.";
+pub use aiden_shared::built_in_skills::VISUAL_ROUTING_SKILL_LINE;
 
 /// Design-mode prompt section for a turn that offers `design_app` (`LIVE_DESIGN_MODE_PROMPT_SECTION`).
 pub static LIVE_DESIGN_MODE_PROMPT_SECTION: LazyLock<String> =

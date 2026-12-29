@@ -30,7 +30,7 @@ pub const HOOKS_TOOL_NAME: &str = "hooks";
 pub const HOOKS_TOOL_MAX_LOG_RECORDS: usize = 10;
 pub const HOOKS_TOOL_LOG_EXCERPT_CHARS: usize = 1_000;
 
-fn local_computer_noun() -> &'static str {
+pub(crate) fn local_computer_noun() -> &'static str {
     if cfg!(target_os = "macos") { "Mac" } else { "computer" }
 }
 

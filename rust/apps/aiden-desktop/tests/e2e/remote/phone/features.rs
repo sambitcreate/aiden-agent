@@ -522,3 +522,22 @@ fn a_phone_reads_a_bot_chats_skills_and_progress_only_where_it_may_see_bots() {
     assert_eq!(phone.get(&format!("/chats/{}/agents", chat.id)).0, 200);
     assert_eq!(other.get(&format!("/chats/{}/tasks", chat.id)).0, 404, "this phone sees no Bots");
 }
+
+/// `aiden-remote-service-main.ts` (`chatSkills`): a phone lists a chat's skills without the ones of tools that only
+/// this computer's window has.
+#[test]
+fn a_phone_lists_a_chats_skills_without_the_windows_own() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let (app, phone) = launch_and_pair();
+    let workspace = phone.workspace();
+    let (status, chat) = phone.post("/chats", "create-chat-key-000051", &json!({ "workspaceId": workspace }));
+    assert_eq!(status, 201, "{chat:?}");
+    let (status, skills) = phone.get(&format!("/chats/{}/skills", text(&chat, "id")));
+    assert_eq!(status, 200, "{skills:?}");
+    let listed = skills.get("skills").and_then(Value::as_array).cloned().unwrap_or_default();
+    let names: Vec<&str> = listed.iter().map(|skill| text(skill, "name")).collect();
+    assert!(names.contains(&"aiden-app"), "{names:?}");
+    for name in ["aiden-artifacts", "aiden-hooks", "aiden-design"] {
+        assert!(!names.contains(&name), "{name} is listed: {names:?}");
+    }
+}

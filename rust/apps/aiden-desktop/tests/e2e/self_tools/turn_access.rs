@@ -85,3 +85,44 @@ fn a_chat_without_a_folder_can_read_the_guide_to_aiden() {
         ask(&mut app, "Skills: read about yourself.", vec![call("skill", json!({ "name": "aiden-app" }))]);
     assert!(answers[0].contains("aiden_show_controls"), "{answers:?}");
 }
+
+/// The names the last chat request for `prompt` offers as skills.
+fn listed_skills(app: &AppHarness, prompt: &str) -> Vec<String> {
+    let requests = app.provider.requests();
+    let bodies = requests.iter().filter(|one| one.body.get("tools").and_then(Value::as_array).is_some());
+    let body = bodies.map(|one| aiden_json::to_string(&one.body)).rfind(|body| body.contains(prompt));
+    let body = body.expect("the chat's request");
+    let skills = ["aiden-app", "aiden-artifacts", "aiden-hooks", "aiden-design"];
+    skills.iter().filter(|name| body.contains(&format!("<name>{name}</name>"))).map(|name| (*name).to_owned()).collect()
+}
+
+/// `skill-registry-main.ts` `listBuiltin` and `withoutSkills` (llm-client.ts): a chat lists and loads the skills of
+/// the tools it has, and no others.
+#[test]
+fn a_chat_has_the_built_in_skills_of_its_tools() {
+    let mut app = launch("ask");
+    let load = |name: &str| call("skill", json!({ "name": name }));
+    let prompt = "Skills: read the three.";
+    let (answers, cards) =
+        ask(&mut app, prompt, vec![load("aiden-artifacts"), load("aiden-hooks"), load("aiden-design")]);
+    assert_eq!(cards, Vec::<String>::new(), "reading a skill asks nobody");
+    assert_eq!(listed_skills(&app, prompt), ["aiden-app", "aiden-artifacts", "aiden-hooks", "aiden-design"]);
+    assert!(answers[0].contains("Build and check, in this order:"), "{answers:?}");
+    assert!(answers[1].contains("When a hook beats a reminder:"), "{answers:?}");
+    assert!(answers[2].contains("Pages are routes:"), "{answers:?}");
+
+    // There is no canvas without a folder, so its skill is neither listed nor loaded.
+    app.choose_folderless_workspace("Ideas");
+    let prompt = "Skills: design without a folder.";
+    let (answers, _) = ask(&mut app, prompt, vec![load("aiden-design")]);
+    assert!(!listed_skills(&app, prompt).contains(&"aiden-design".to_owned()));
+    assert!(!answers[0].contains("Pages are routes:"), "{answers:?}");
+}
+
+/// `designCanvasSkills({ designMode })`: `AIDEN_DESIGN_MODE=0` takes the design skill away.
+#[test]
+fn the_design_skill_goes_with_design_mode() {
+    let mut app = super::launch_with(super::options("ask").with_env("AIDEN_DESIGN_MODE", "0"));
+    ask(&mut app, "Skills: none to read.", Vec::new());
+    assert_eq!(listed_skills(&app, "Skills: none to read."), ["aiden-app", "aiden-artifacts", "aiden-hooks"]);
+}

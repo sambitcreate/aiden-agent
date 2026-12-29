@@ -2109,6 +2109,8 @@ impl App {
                     git_branch: Some(crate::turns::generation::git_branch_lookup(Arc::clone(&s.git))),
                     // NOTE O-subui6: a chat-only started-chat ceiling states No Access.
                     child_links: Some(Arc::clone(&s.child_chats.links)),
+                    models: Arc::new(s.providers.clone()),
+                    turn_audiences: s.subagents.turn_audiences(),
                 },
                 command_output: Arc::clone(&s.command_output),
                 design: Arc::clone(&s.design),
@@ -4884,7 +4886,9 @@ impl aiden_chat_orchestration::PromptSource for DesignPromptSource {
         chat_id: &str,
         turn: &aiden_chat_orchestration::service::TurnExtensionContext<'_>,
     ) -> Vec<Arc<dyn aiden_agent_runtime::RuntimeExtension>> {
-        self.with_design_extension(chat_id, self.inner.turn_extensions_for(chat_id, turn))
+        let extensions = self.inner.turn_extensions_for(chat_id, turn);
+        // A model with Tool calling off has no canvas tool, so it hears nothing of the canvas.
+        if turn.tools.is_empty() { extensions } else { self.with_design_extension(chat_id, extensions) }
     }
 
     fn turn_tool_refusal(&self, chat_id: &str) -> Option<aiden_chat_orchestration::service::TurnToolRefusalFn> {

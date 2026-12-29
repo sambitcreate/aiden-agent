@@ -24,7 +24,7 @@ fn last_user_text(request: &CapturedRequest) -> Option<String> {
     Some(parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join(""))
 }
 
-fn open_providers(app: &mut AppHarness) {
+pub(crate) fn open_providers(app: &mut AppHarness) {
     app.finish_lm_studio_onboarding();
     crate::open_settings_section(app, aiden_settings_core::SettingsSection::Providers);
 }
@@ -50,7 +50,7 @@ fn scroll_dialog_to(app: &mut AppHarness, key: &str) {
     }
 }
 
-fn click_in_dialog(app: &mut AppHarness, key: &str) {
+pub(crate) fn click_in_dialog(app: &mut AppHarness, key: &str) {
     scroll_dialog_to(app, key);
     app.click_key(key);
 }
@@ -60,7 +60,7 @@ fn fill_in_dialog(app: &mut AppHarness, key: &str, value: &str) {
     app.fill(key, value);
 }
 
-fn open_model_options(app: &mut AppHarness) {
+pub(crate) fn open_model_options(app: &mut AppHarness) {
     app.click_key(CONFIGURE_KEY);
     app.wait_until("editor dialog", |a| a.role("dialog", DIALOG).is_some());
     click_in_dialog(app, "provider-editor-advanced");
@@ -102,7 +102,7 @@ fn wait_discover_enabled(app: &mut AppHarness) {
     });
 }
 
-fn save_and_wait_hidden(app: &mut AppHarness) {
+pub(crate) fn save_and_wait_hidden(app: &mut AppHarness) {
     app.click_button("Save");
     app.wait_until("editor dialog hidden", |a| a.role("dialog", DIALOG).is_none());
 }
@@ -252,6 +252,58 @@ fn local_classifier_capability_is_off_by_default_and_survives_provider_save() {
 
     open_model_options(&mut app);
     assert!(!switch_checked(&app, cap), "classifier capability remains unchecked after save");
+}
+
+/// The request that `prompt` sent, as its whole text and its tools.
+fn sent(app: &AppHarness, prompt: &str) -> (String, usize) {
+    let requests = app.provider.requests();
+    // The title request repeats the prompt too, after the chat's own.
+    let request = requests.iter().find(|r| last_user_text(r).as_deref() == Some(prompt)).expect("the chat's request");
+    let tools = request.body.get("tools").and_then(Value::as_array).map_or(0, <[Value]>::len);
+    (aiden_json::to_string(&request.body), tools)
+}
+
+/// `applyCustomModelToolPolicy` (`main/services/custom-model-options.ts`): the switch reaches the provider, and a
+/// new chat's prompt speaks of no tool.
+#[test]
+fn a_model_with_tool_calling_off_gets_no_tools_and_hears_of_none() {
+    install_memory_keyring_for_test();
+    let mut app = AppHarness::launch(Options::default().with_workspace("aiden-e2e-workspace"));
+    app.finish_lm_studio_onboarding();
+    app.send("With tools");
+    app.wait_for_reply(aiden_e2e::E2E_ASSISTANT_RESPONSE);
+    let (body, tools) = sent(&app, "With tools");
+    assert!(tools > 5 && body.contains("<available_skills>") && body.contains("read_file"), "{tools} tools");
+
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Providers);
+    open_model_options(&mut app);
+    expand_model(&mut app, E2E_MODEL_ID);
+    let label = format!("{E2E_MODEL_ID}: Tool calling");
+    let key = format!("provider-model-opt-{E2E_MODEL_ID}-toolCall");
+    if !switch_checked(&app, &label) {
+        click_in_dialog(&mut app, &key);
+    }
+    click_in_dialog(&mut app, &key);
+    assert!(!switch_checked(&app, &label), "Tool calling is off");
+    save_and_wait_hidden(&mut app);
+    app.click_button("Back to app");
+
+    app.send("Same chat, no tools");
+    app.wait_until("the second request", |a| {
+        a.provider.requests().iter().any(|r| last_user_text(r).as_deref() == Some("Same chat, no tools"))
+    });
+    assert_eq!(sent(&app, "Same chat, no tools").1, 0, "a chat that had tools sends none now");
+
+    app.click_button("New Agent");
+    app.send("New chat, no tools");
+    app.wait_until("the third request", |a| {
+        a.provider.requests().iter().any(|r| last_user_text(r).as_deref() == Some("New chat, no tools"))
+    });
+    let (body, tools) = sent(&app, "New chat, no tools");
+    assert_eq!(tools, 0);
+    for name in ["<available_skills>", "read_file", "web_search", "ask_user_question", "workspace_artifact"] {
+        assert!(!body.contains(name), "the prompt still speaks of {name}: {body}");
+    }
 }
 
 /// ts: custom GLM effort selector persists and sends every supported thinking mode

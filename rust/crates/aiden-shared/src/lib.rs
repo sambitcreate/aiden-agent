@@ -15,6 +15,7 @@ pub mod bot_computer_target;
 pub mod bot_routine_thinking;
 pub mod bots;
 pub mod browser_element_grab;
+pub mod built_in_skills;
 pub mod chat_activity;
 pub mod chat_row_state;
 pub mod child_chats;

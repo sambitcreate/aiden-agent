@@ -15,8 +15,7 @@ use async_trait::async_trait;
 
 use super::sections::ToolDiscoveryMetadata;
 
-/// Tool name of the on-demand loader (`LOAD_TOOLS_TOOL_NAME`).
-pub const LOAD_TOOLS_TOOL_NAME: &str = "load_tools";
+pub use aiden_shared::built_in_skills::LOAD_TOOLS_TOOL_NAME;
 
 /// Journal entry recording the on-demand tools a run declared (`ON_DEMAND_DECLARED_ENTRY`).
 pub const ON_DEMAND_DECLARED_ENTRY: &str = "aiden.on-demand-declared.v1";

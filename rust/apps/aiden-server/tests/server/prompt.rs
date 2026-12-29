@@ -2,10 +2,11 @@
 //! (`assembleWorkspacePromptWithMemory`): it names the chat's workspace folder and the ask
 //! approval mode, and never the fixed placeholder sentence.
 
+use aiden_fake_provider::{E2E_MODEL_ID, FakeProvider};
 use aiden_json::{Value, json};
 
 use crate::revocation::pair_device;
-use crate::support::{Served, WORKSPACE_ID, text};
+use crate::support::{Profile, Served, WORKSPACE_ID, text};
 
 const API: &str = "/api/aiden/v1";
 
@@ -187,5 +188,48 @@ async fn a_memory_write_between_turns_keeps_the_head_and_sends_a_state_update() 
     assert!(update.contains("Added facts:"), "{update}");
     assert!(update.contains(FACT), "{update}");
 
+    served.stop().await;
+}
+
+/// `applyCustomModelToolPolicy` (`main/services/custom-model-options.ts`): a model whose Tool calling is off gets
+/// no tools from the server either, and its prompt speaks of none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_model_with_tool_calling_off_gets_no_tools() {
+    let mut served = Served::start().await;
+    let (_device, credential) = pair_device(&served, "Tools iPhone").await;
+    let created = served
+        .client
+        .post(&format!("{API}/chats"), &credential, "tools-chat-create-0001", &json!({"workspaceId": WORKSPACE_ID}))
+        .await;
+    let chat_id = text(&created.json(), "id");
+    run_turn(&mut served, &credential, &chat_id, "With tools", "tools-turn-start-00001").await;
+    let with = completion_for(&served, "With tools");
+    let tools = |body: &Value| body.get("tools").and_then(Value::as_array).map_or(0, <[Value]>::len);
+    assert!(tools(&with) > 0, "{with:?}");
+    served.stop().await;
+
+    let provider = FakeProvider::start().unwrap();
+    let profile = Profile::new(&provider.base_url());
+    let path = profile.config_dir.join("config.json");
+    let mut config = aiden_json::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config.as_object_mut().unwrap().get_mut("providers").unwrap().as_array_mut().unwrap()[0]
+        .as_object_mut()
+        .unwrap()
+        .insert("modelMetadata", json!({ E2E_MODEL_ID: { "overrides": { "toolCall": false } } }));
+    std::fs::write(&path, aiden_json::to_string(&config)).unwrap();
+    let mut served = Served::start_with(provider, profile, true).await;
+    let (_device, credential) = pair_device(&served, "No tools iPhone").await;
+    let created = served
+        .client
+        .post(&format!("{API}/chats"), &credential, "tools-chat-create-0002", &json!({"workspaceId": WORKSPACE_ID}))
+        .await;
+    let chat_id = text(&created.json(), "id");
+    run_turn(&mut served, &credential, &chat_id, "Without tools", "tools-turn-start-00002").await;
+    let without = completion_for(&served, "Without tools");
+    assert_eq!(tools(&without), 0, "{without:?}");
+    let head = head_of(&without);
+    for name in ["read_file", "run_command", "web_search", "<available_skills>"] {
+        assert!(!head.contains(name), "the prompt still speaks of {name}: {head}");
+    }
     served.stop().await;
 }

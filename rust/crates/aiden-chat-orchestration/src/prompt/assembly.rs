@@ -61,6 +61,18 @@ pub struct PromptModelOptions {
     pub tool_call: Option<bool>,
 }
 
+impl PromptModelOptions {
+    /// The options the person saved for the turn's `model`, where one of them changes the prompt.
+    pub fn saved(models: &dyn crate::model_catalog::ModelCatalog, model: &aiden_pi_ai::Model) -> Option<Self> {
+        models.tool_calling_off(&model.provider, &model.id).then_some(Self { tool_call: Some(false) })
+    }
+
+    /// Tool calling is off for the model.
+    pub fn tools_off(&self) -> bool {
+        self.tool_call == Some(false)
+    }
+}
+
 /// Input to [`build_workspace_chat_base_prompt`].
 #[derive(Debug, Clone, Default)]
 pub struct WorkspaceChatBasePromptInput {
@@ -300,7 +312,7 @@ pub fn assemble_chat_prompt(input: &ChatPromptAssemblyInput) -> Result<ChatPromp
         input.extension_revision,
     )?;
     let mut contributions = resolved.clone();
-    if input.model_options.as_ref().and_then(|o| o.tool_call) == Some(false) {
+    if input.model_options.as_ref().is_some_and(PromptModelOptions::tools_off) {
         contributions.tools.clear();
     }
 
@@ -376,6 +388,9 @@ pub fn assemble_workspace_prompt_with_memory(
         for t in &ext.tools {
             base_tool_names.push(t.name().to_owned());
         }
+    }
+    if model_options.as_ref().is_some_and(PromptModelOptions::tools_off) {
+        base_tool_names.clear();
     }
     let mut base_input_with_tools = base_input.clone();
     base_input_with_tools.tool_names = base_tool_names;

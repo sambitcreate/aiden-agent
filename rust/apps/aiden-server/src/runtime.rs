@@ -14,7 +14,8 @@ use aiden_agent_runtime::{CompletionRequest, ModelRuntimePort, SessionPort};
 use aiden_approvals::rules::{SCOPED_APPROVAL_OFFER, ToolApprovalRuleTarget, WorkspaceApprovalIdentity};
 use aiden_chat_orchestration::projection::Deployment;
 use aiden_chat_orchestration::prompt::{
-    AdmittedTool, ChatSystemPromptPermission, WorkspaceChatBasePromptInput, assemble_workspace_prompt_with_memory,
+    AdmittedTool, ChatSystemPromptPermission, PromptModelOptions, WorkspaceChatBasePromptInput,
+    assemble_workspace_prompt_with_memory,
 };
 use aiden_chat_orchestration::{
     ApprovalAsk, ApprovalNeed, ApprovalPolicy, ModelCatalog, PromptSource, ResponseCostStatus, ResponseUsage,
@@ -155,6 +156,12 @@ impl ModelCatalog for ProviderBook {
 
     fn max_images_override(&self, provider_id: &str, model: &str) -> Option<f64> {
         aiden_provider_prefs::custom_model_options::stored_max_images(&self.get(provider_id)?, model)
+    }
+
+    fn tool_calling_off(&self, provider_id: &str, model: &str) -> bool {
+        self.get(provider_id).is_some_and(|provider| {
+            aiden_provider_prefs::custom_model_options::stored_tool_calling_off(&provider, model)
+        })
     }
 }
 
@@ -335,7 +342,7 @@ impl ToolCatalog for WorkspaceTools {
         let Some((workspace_id, folder)) = bound else {
             // No folder, so no coding tools; the workspace's global and configured skills remain.
             return match (&self.skills, self.unbound_workspace(chat_id)) {
-                (Some(skills), Some(workspace_id)) => skills.tools(&workspace_id, true),
+                (Some(skills), Some(workspace_id)) => skills.tools(&workspace_id, true, &[]),
                 _ => Vec::new(),
             };
         };
@@ -366,7 +373,7 @@ impl ToolCatalog for WorkspaceTools {
             ))) as Arc<dyn AgentTool>);
         }
         if let Some(skills) = &self.skills {
-            tools.extend(skills.tools(&workspace_id, true));
+            tools.extend(skills.tools(&workspace_id, true, &[]));
         }
         // `createWebSearchInlineExtension`: `aiden serve` offers `web_search` to a workspace chat
         // from its own `<agentDir>/web-search.json`. It assembles neither `web_fetch` nor extract
@@ -475,6 +482,8 @@ pub struct Prompt {
     /// `generationGitContext(folderPath).branch`: the branch the workspace prompt states (and the
     /// chat head freezes). `None` states no branch.
     pub git_branch: Option<aiden_chat_orchestration::prompt::GitBranchLookup>,
+    /// The options the person saved for the chat's model.
+    pub models: Arc<dyn ModelCatalog>,
 }
 
 /// The prompt's git branch lookup (`generationGitContext` over `gitInfo`): any Git failure
@@ -531,10 +540,11 @@ impl Prompt {
         let tools: Vec<AdmittedTool> = self.tools.tools(chat_id).into_iter().map(AdmittedTool::new).collect();
         let no_workspace = folder.as_ref().is_some_and(|(workspace, _)| self.workspaces.is_no_workspace(workspace));
         let skill_snapshot = match (&self.skills, folder.as_ref()) {
-            (Some(skills), Some((workspace, _))) => skills.prompt_snapshot(workspace, true),
-            (Some(skills), None) => {
-                self.tools.unbound_workspace(chat_id).and_then(|workspace| skills.prompt_snapshot(&workspace, true))
-            }
+            (Some(skills), Some((workspace, _))) => skills.prompt_snapshot(workspace, true, &[]),
+            (Some(skills), None) => self
+                .tools
+                .unbound_workspace(chat_id)
+                .and_then(|workspace| skills.prompt_snapshot(&workspace, true, &[])),
             _ => None,
         };
         let scope = folder.as_ref().and_then(|(workspace, path)| self.memory_scope(workspace, path));
@@ -560,7 +570,7 @@ impl Prompt {
         }
     }
 
-    fn assemble(&self, chat_id: &str) -> (String, Option<Object>) {
+    fn assemble(&self, chat_id: &str, model: &Model) -> (String, Option<Object>) {
         let inputs = self.turn_inputs(chat_id);
         let tool_names: Vec<String> = inputs.tools.iter().map(|t| t.name().to_owned()).collect();
         let base = WorkspaceChatBasePromptInput {
@@ -578,7 +588,7 @@ impl Prompt {
             inputs.tools,
             inputs.memory.as_ref().map(|(port, scope)| (Arc::clone(port), scope)),
             Vec::new(),
-            None,
+            PromptModelOptions::saved(self.models.as_ref(), model),
             true,
         ) {
             Ok(assembly) => {
@@ -620,22 +630,22 @@ struct ServerTurnInputs {
 }
 
 impl PromptSource for Prompt {
-    fn system_prompt(&self, chat_id: &str, _model: &Model) -> String {
-        self.assemble(chat_id).0
+    fn system_prompt(&self, chat_id: &str, model: &Model) -> String {
+        self.assemble(chat_id, model).0
     }
 
-    fn context_prompt_sections(&self, chat_id: &str, _model: &Model) -> Option<Object> {
-        self.assemble(chat_id).1
+    fn context_prompt_sections(&self, chat_id: &str, model: &Model) -> Option<Object> {
+        self.assemble(chat_id, model).1
     }
 
     fn assemble_prompt_with_memory(
         &self,
         chat_id: &str,
-        _model: &Model,
+        model: &Model,
         _memory: Option<&dyn MemoryFactsPort>,
     ) -> (String, Option<Object>) {
         // The server's own `memory` port is used: an `Arc` the memory extension can keep.
-        self.assemble(chat_id)
+        self.assemble(chat_id, model)
     }
 
     /// `planChatTurnState` over the journal's branch, then assembly with the head's memory frozen
@@ -644,7 +654,7 @@ impl PromptSource for Prompt {
     fn plan_chat_turn_head(
         &self,
         chat_id: &str,
-        _model: &Model,
+        model: &Model,
         _memory: Option<&dyn MemoryFactsPort>,
         branch: &[aiden_agent_runtime::SessionEntry],
         prompt: bool,
@@ -660,7 +670,7 @@ impl PromptSource for Prompt {
                 tools: inputs.tools,
                 memory: inputs.memory,
                 extra_extensions: Vec::new(),
-                model_options: None,
+                model_options: PromptModelOptions::saved(self.models.as_ref(), model),
                 allow_on_demand_tools: true,
                 journal: branch,
                 journaled: inputs.journaled,
