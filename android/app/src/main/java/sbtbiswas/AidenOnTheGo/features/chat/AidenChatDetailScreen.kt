@@ -2664,9 +2664,9 @@ private fun AidenTimelineCollapsibleCard(
                                     modifier = Modifier.padding(start = 4.dp)
                                 ) {
                                     Row(modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
-                                        Text("+${lines.additions}", style = MaterialTheme.typography.labelSmall, color = palette.success)
+                                        Text("+${lines.additions}", style = MaterialTheme.typography.labelSmall, color = palette.successText)
                                         Spacer(modifier = Modifier.width(3.dp))
-                                        Text("-${lines.deletions}", style = MaterialTheme.typography.labelSmall, color = palette.danger)
+                                        Text("-${lines.deletions}", style = MaterialTheme.typography.labelSmall, color = palette.dangerText)
                                     }
                                 }
                             }
@@ -2787,9 +2787,9 @@ internal fun AidenChatErrorBanner(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(10.dp)
         ) {
-            Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = palette.danger, modifier = Modifier.size(16.dp))
+            Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = palette.dangerText, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(8.dp))
-            Text(text = message, style = MaterialTheme.typography.bodySmall, color = palette.danger)
+            Text(text = message, style = MaterialTheme.typography.bodySmall, color = palette.dangerText)
         }
         if (onContinueInNewChat != null) {
             // Lines up with the message, past the icon and its gap.

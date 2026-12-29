@@ -12,10 +12,23 @@ import sbtbiswas.AidenOnTheGo.diagnostics.AidenDiagnosticCode
 import sbtbiswas.AidenOnTheGo.diagnostics.AidenDiagnosticEvent
 import sbtbiswas.AidenOnTheGo.diagnostics.AidenDiagnosticOutcome
 import sbtbiswas.AidenOnTheGo.diagnostics.AidenDiagnostics
+import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoBootstrap
+import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoLaunch
 
 class AidenOnTheGoApp : Application() {
     /** Created on first Activity use so Application startup stays free of store I/O. */
     val container: AidenAppContainer by lazy { AidenAppContainer(this) }
+
+    private var cachedDemoContainer: Pair<AidenDemoLaunch, AidenAppContainer>? = null
+
+    @Synchronized
+    fun demoContainer(launch: AidenDemoLaunch): AidenAppContainer {
+        val existing = cachedDemoContainer
+        if (existing != null && existing.first == launch) return existing.second
+        val created = AidenAppContainer(this, AidenDemoBootstrap.start(launch))
+        cachedDemoContainer = launch to created
+        return created
+    }
 
     override fun onCreate() {
         super.onCreate()

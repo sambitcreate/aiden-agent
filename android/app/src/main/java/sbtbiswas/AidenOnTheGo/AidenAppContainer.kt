@@ -6,8 +6,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.auth.AndroidAidenSecureStore
+import sbtbiswas.AidenOnTheGo.config.AidenAppearanceMode
 import sbtbiswas.AidenOnTheGo.config.AidenAppearanceStore
 import sbtbiswas.AidenOnTheGo.config.AidenVoiceInputStore
+import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoSession
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.features.settings.AidenApprovalSettingsController
 import sbtbiswas.AidenOnTheGo.features.settings.AidenRemoteClientApprovalSettings
@@ -29,15 +31,27 @@ import java.io.File
  * Activity leaked a coordinator (with its never-cancelled scope, collectors,
  * and pinned OkHttp client) on every recreation.
  */
-class AidenAppContainer(context: Context) {
+class AidenAppContainer(
+    context: Context,
+    val demoSession: AidenDemoSession? = null
+) {
     private val appContext = context.applicationContext
-    private val filesDir = appContext.filesDir
+    private val filesDir = if (demoSession != null) {
+        File(appContext.filesDir, "aiden-demo-root-${demoSession.scenario.wireValue}").apply { mkdirs() }
+    } else {
+        appContext.filesDir
+    }
 
-    val installationStore = AidenInstallationStore(filesDir, AndroidAidenSecureStore(appContext))
+    val installationStore = demoSession?.ephemeralInstallationStore(appContext.filesDir)
+        ?: AidenInstallationStore(filesDir, AndroidAidenSecureStore(appContext))
     val chatCache = AidenChatCache(filesDir)
     val draftStore = AidenChatDraftStore(filesDir)
     val navigationStore = AidenProductNavigationStore(filesDir)
-    val appearanceStore = AidenAppearanceStore(filesDir)
+    val appearanceStore = AidenAppearanceStore(filesDir).apply {
+        demoSession?.theme?.let { theme ->
+            updateMode(if (theme.isDark) AidenAppearanceMode.DARK else AidenAppearanceMode.LIGHT)
+        }
+    }
     val voiceInputStore = AidenVoiceInputStore(appContext)
     val intentCatalogStore = AidenIntentCatalogStore(appContext)
     val liveNotificationManager = AidenRemoteLiveNotificationManager(appContext)
@@ -50,10 +64,11 @@ class AidenAppContainer(context: Context) {
         draftStore = draftStore,
         navigationStore = navigationStore,
         intentCatalogStore = intentCatalogStore,
+        httpClientProvider = demoSession?.let { session -> { session.httpClient } },
         scope = scope,
-        botOutboxDir = appContext.noBackupFilesDir,
-        visualDocumentDir = File(appContext.cacheDir, "visual_documents"),
-        browserRecordingDir = File(appContext.cacheDir, "browser_recordings")
+        botOutboxDir = if (demoSession != null) File(filesDir, "bot_outbox") else appContext.noBackupFilesDir,
+        visualDocumentDir = File(appContext.cacheDir, if (demoSession != null) "demo_visual_documents" else "visual_documents"),
+        browserRecordingDir = File(appContext.cacheDir, if (demoSession != null) "demo_browser_recordings" else "browser_recordings")
     )
     private val settingsCache = AidenSettingsCache(File(filesDir, "settings_cache"))
     val settingsStore = AidenSettingsStore(settingsCache, scope)

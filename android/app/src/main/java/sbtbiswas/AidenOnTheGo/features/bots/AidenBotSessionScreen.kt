@@ -1,5 +1,7 @@
 package sbtbiswas.AidenOnTheGo.features.bots
 
+import androidx.core.net.toUri
+
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -836,10 +838,23 @@ private fun AidenBotSessionMessageRow(message: AidenBotSessionEntry.Message) {
 @Composable
 private fun AidenBotAssistantBubble(text: String, streaming: Boolean) {
     val palette = AidenTheme.palette
-    Text(
-        text = if (streaming) "$text ▍" else text,
-        style = MaterialTheme.typography.bodyLarge,
-        color = palette.foreground,
+    val context = LocalContext.current
+    val content = if (streaming) "$text ▍" else text
+    sbtbiswas.AidenOnTheGo.features.chat.AidenMarkdownView(
+        content = content,
+        palette = palette,
+        onOpenUrl = { url ->
+            val uri = url.toUri()
+            if (uri.scheme.equals("https", ignoreCase = true) || uri.scheme.equals("http", ignoreCase = true)) {
+                runCatching {
+                    context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri))
+                }
+            }
+        },
+        onCopy = { copied ->
+            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Aiden", copied))
+        },
         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)
     )
 }

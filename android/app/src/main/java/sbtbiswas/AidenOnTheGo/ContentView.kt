@@ -122,7 +122,8 @@ fun ContentView(
                         firstRun = true,
                         onPaired = { coordinator.refreshClient() },
                         onNavigateBack = null,
-                        installationStore = installationStore
+                        installationStore = installationStore,
+                        onOpenSettings = onOpenSettings
                     )
                 }
                 AidenConnectionState.CONNECTING,

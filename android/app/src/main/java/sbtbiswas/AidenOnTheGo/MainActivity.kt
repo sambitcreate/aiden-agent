@@ -24,10 +24,15 @@ import sbtbiswas.AidenOnTheGo.features.bots.AidenBotsViewModel
 import sbtbiswas.AidenOnTheGo.features.bots.AidenRemoteBotDeleter
 import sbtbiswas.AidenOnTheGo.features.chat.AidenBotChatRoute
 import sbtbiswas.AidenOnTheGo.features.chat.AidenChatDetailScreen
+import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoBootstrap
+import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoRoute
+import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoSession
 import sbtbiswas.AidenOnTheGo.features.remote.AidenInstallationsScreen
 import sbtbiswas.AidenOnTheGo.features.remote.AidenPairDesktopScreen
 import sbtbiswas.AidenOnTheGo.features.settings.AidenSettingsDestination
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenGitScreen
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenUsageScreen
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenWorkspaceArtifactsScreen
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenWorkspaceEnvironmentScreen
 import sbtbiswas.AidenOnTheGo.models.AidenBotDeepLinkResolution
 import sbtbiswas.AidenOnTheGo.models.AidenNoWorkspace
@@ -69,7 +74,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val container = (application as AidenOnTheGoApp).container
+        val app = application as AidenOnTheGoApp
+        val demoLaunch = AidenDemoBootstrap.fromIntent(intent)
+        val container = if (demoLaunch != null) {
+            app.demoContainer(demoLaunch)
+        } else {
+            app.container
+        }
+        val demoSession: AidenDemoSession? = container.demoSession
         val installationStore = container.installationStore
         val chatCache = container.chatCache
         val draftStore = container.draftStore
@@ -97,6 +109,20 @@ class MainActivity : ComponentActivity() {
             val installations by installationStore.installations.collectAsStateWithLifecycle()
             val navigator = rememberAidenNavigator()
             fun push(screen: AidenScreen) = navigator.push(screen)
+            LaunchedEffect(demoSession?.launch) {
+                val route = demoSession?.route ?: return@LaunchedEffect
+                when (route) {
+                    is AidenDemoRoute.Chat -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.ChatDetail(route.chatId)))
+                    is AidenDemoRoute.Bot -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.BotChat(route.botId)))
+                    is AidenDemoRoute.Artifacts -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.WorkspaceArtifacts(route.workspaceId)))
+                    AidenDemoRoute.Usage -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.Usage))
+                    AidenDemoRoute.Settings -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.Settings()))
+                    AidenDemoRoute.Appearance -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.Settings(sbtbiswas.AidenOnTheGo.navigation.AidenSettingsPage.APPEARANCE)))
+                    AidenDemoRoute.Pairing -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.PairDesktop))
+                    AidenDemoRoute.Machines -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.Installations))
+                    else -> navigator.navigate(AidenNavigationStack.Root)
+                }
+            }
             val botsViewModel: AidenBotsViewModel = viewModel(
                 factory = AidenBotsViewModel.factory(coordinator)
             )
@@ -491,10 +517,23 @@ class MainActivity : ComponentActivity() {
                                     onNavigateBack = navigator::back
                                 )
                             }
+                            is AidenScreen.WorkspaceArtifacts -> {
+                                AidenWorkspaceArtifactsScreen(
+                                    workspaceId = screen.workspaceId,
+                                    coordinator = coordinator,
+                                    onNavigateBack = navigator::back
+                                )
+                            }
                             is AidenScreen.WorkspaceGit -> {
                                 AidenGitScreen(
                                     workspaceId = screen.workspaceId,
                                     opensCommitWhenReady = screen.opensCommit,
+                                    coordinator = coordinator,
+                                    onNavigateBack = navigator::back
+                                )
+                            }
+                            AidenScreen.Usage -> {
+                                AidenUsageScreen(
                                     coordinator = coordinator,
                                     onNavigateBack = navigator::back
                                 )
@@ -557,7 +596,14 @@ class MainActivity : ComponentActivity() {
             newChatConsent.invalidate()
             lastExternalNewChat = null
         }
-        val container = (application as AidenOnTheGoApp).container
+        val app = application as AidenOnTheGoApp
+        val demoLaunch = AidenDemoBootstrap.fromIntent(intent)
+        val container = if (demoLaunch != null) {
+            app.demoContainer(demoLaunch)
+        } else {
+            app.container
+        }
+        val demoSession: AidenDemoSession? = container.demoSession
         val targetInstance = request?.instanceId ?: container.coordinator.activeInstanceId
         externalNewChats.receive(request, container.coordinator.activePairing,
             container.installationStore.installations.value.firstOrNull { it.id == targetInstance }?.pairing)

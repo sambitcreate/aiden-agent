@@ -35,11 +35,13 @@ sealed class AidenScreen {
     data class BotRoutineModels(val botId: String) : AidenScreen()
     data class BotOpenWork(val botId: String) : AidenScreen()
     data class WorkspaceFiles(val workspaceId: String) : AidenScreen()
+    data class WorkspaceArtifacts(val workspaceId: String) : AidenScreen()
     /**
      * [opensCommit] comes from a run's changes card: the commit sheet opens once the
      * review is fresh. It is not saved, so a restored stack shows the review alone.
      */
     data class WorkspaceGit(val workspaceId: String, val opensCommit: Boolean = false) : AidenScreen()
+    data object Usage : AidenScreen()
     data class Settings(val page: AidenSettingsPage = AidenSettingsPage.ROOT) : AidenScreen()
     data object Installations : AidenScreen()
     data object PairDesktop : AidenScreen()
@@ -66,7 +68,9 @@ sealed class AidenScreen {
             is BotRoutineModels -> "bot-routine-models$SEPARATOR${screen.botId}"
             is BotOpenWork -> "bot-open-work$SEPARATOR${screen.botId}"
             is WorkspaceFiles -> "files$SEPARATOR${screen.workspaceId}"
+            is WorkspaceArtifacts -> "artifacts$SEPARATOR${screen.workspaceId}"
             is WorkspaceGit -> "git$SEPARATOR${screen.workspaceId}"
+            Usage -> "usage"
             is Settings -> if (screen.page == AidenSettingsPage.ROOT) "settings" else "settings$SEPARATOR${screen.page.token}"
             Installations -> "installations"
             PairDesktop -> "pair"
@@ -78,6 +82,7 @@ sealed class AidenScreen {
             return when {
                 kind == "shell" -> ProductShell
                 kind == "bot-new" -> BotEditor(null)
+                kind == "usage" && id.isEmpty() -> Usage
                 kind == "settings" && id.isEmpty() -> Settings()
                 kind == "installations" -> Installations
                 kind == "pair" -> PairDesktop
@@ -93,6 +98,7 @@ sealed class AidenScreen {
                 kind == "bot-routine-models" -> BotRoutineModels(id)
                 kind == "bot-open-work" -> BotOpenWork(id)
                 kind == "files" -> WorkspaceFiles(id)
+                kind == "artifacts" -> WorkspaceArtifacts(id)
                 kind == "git" -> WorkspaceGit(id)
                 kind == "settings" -> AidenSettingsPage.fromToken(id)?.let(::Settings)
                 else -> null
