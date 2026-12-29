@@ -4776,7 +4776,8 @@ struct DesignPromptSource {
 
 impl DesignPromptSource {
     fn design_section(&self, chat_id: &str) -> Option<String> {
-        if !self.design.design_mode_enabled() {
+        // A scheduled run has no canvas tools, so it is not told about them either.
+        if !self.design.design_mode_enabled() || crate::schedule_runtime::turn_policy(chat_id).is_some() {
             return None;
         }
         let design_on = self.design.is_chat_design_mode_on(chat_id)
