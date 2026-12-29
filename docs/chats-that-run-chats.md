@@ -183,8 +183,9 @@ other share one notice ("2 started chats ended").
   marked to stop on settle), or an unattended wake-up turn are still active
   stays `running` to `list`, `wait`, and completion delivery until a successful
   check confirms that work has settled (if checking background work fails, the
-  chat stays `running` and retries rather than announcing completion early);
-  non-`done` endings and writing in the chat release the hold immediately.
+  chat stays `running` and keeps retrying with backoff rather than announcing
+  completion early); non-`done` endings and writing in the chat release the
+  hold immediately.
 - A turn the lead already got back from `wait`, or stopped itself, isn't
   told again.
 - A woken lead can list, read, wait, send and stop, but not start more chats.
@@ -196,9 +197,9 @@ turn, active wake-up turn, and owned background subagents and background jobs
 of every chat it started, except chats you've written in. Until you next
 send in the lead, its started chats' endings are only recorded and don't wake
 it; a scheduled task's run in the lead doesn't count as you sending. Stop in a
-started chat stops only that chat. A stop that fails leaves the active turn and
-its completion tracking intact so its real ending is still reported to the lead,
-while a successful stop suppresses that notice.
+started chat stops only that chat. If a stop fails, Aiden keeps tracking the
+chat and still reports how its turn really ended, while a successful stop
+suppresses that notice.
 
 ## On the desktop
 

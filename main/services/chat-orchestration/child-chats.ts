@@ -99,8 +99,10 @@ export interface ChildChatsDependencies {
   workLedger?: ChildChatWorkLedger;
   /** Called when a background-work settlement lookup rejects. */
   onError?(error: unknown): void;
-  /** Bounded backoff delays (ms) for retrying failed settlement work checks. */
+  /** Backoff delays (ms) for retrying failed work checks; the last entry repeats while still held/waiting. */
   recheckRetryDelaysMs?: readonly number[];
+  setTimer?(run: () => void, ms: number): unknown;
+  clearTimer?(handle: unknown): void;
   now?(): number;
 }
 
@@ -181,8 +183,10 @@ export type ChildChatView = {
 };
 
 const ENDED: ReadonlySet<ChatRunSnapshot["state"]> = new Set(["done", "failed"]);
-/** Bounded backoff schedule (ms) when `hasBlockingWork` rejects during settlement. */
-const DEFAULT_SETTLEMENT_RETRY_DELAYS_MS: readonly number[] = [100, 250, 500];
+/** Backoff schedule (ms) when `hasBlockingWork` rejects; final interval repeats while held/waiting. */
+const DEFAULT_SETTLEMENT_RETRY_DELAYS_MS: readonly number[] = [100, 250, 500, 30_000];
+/** Maximum teardown passes in `stop` when wake-up turns keep starting mid-teardown. */
+const MAX_STOP_TEARDOWN_PASSES = 3;
 /** A tool name the lead may read as one. */
 const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/u;
 
@@ -234,30 +238,42 @@ interface HeldChildChat {
   waiting?: boolean;
   /** Terminal non-done ending captured while settlement was suspended (e.g. during stop/startTurn). */
   deferredEnd?: { runId: string; end: ChatLinkRunEnd };
-  /** Whether a done/work recheck was requested while settlement was suspended. */
-  deferredRecheck?: boolean;
   /** Pending terminal release waiting for `pendingLinkUpdate` to finish. */
   pendingRelease?: { runId: string; end: ChatLinkRunEnd; takeover?: true };
-  /** Pending bounded retry timer for a failed `hasBlockingWork` check. */
-  recheckTimer?: ReturnType<typeof setTimeout>;
-  /** Consecutive failed `hasBlockingWork` retry attempts since the last success or wake-up attach. */
+  /** Pending retry timer handle for a failed `hasBlockingWork` check. */
+  recheckTimer?: unknown;
+  /** Consecutive failed `hasBlockingWork` retry attempts since the last success, ledger event, or wake-up attach. */
   recheckAttempts?: number;
 }
 
 export class ChildChats {
   private readonly core: ChatRunCore;
   private readonly now: () => number;
+  private readonly setTimer: (run: () => void, ms: number) => unknown;
+  private readonly clearTimer: (handle: unknown) => void;
   private readonly followed = new Set<string>();
   private readonly followDetachers = new Map<string, () => void>();
   private readonly held = new Map<string, HeldChildChat>();
   private readonly settlementVersions = new Map<string, number>();
   private readonly settlementWaiters = new Map<string, Set<() => void>>();
   private readonly settlementSuspended = new Map<string, number>();
-  private readonly stopChains = new Map<string, Promise<void>>();
+  private readonly chatLocks = new Map<string, Promise<void>>();
   private ledgerUnsubscribe: (() => void) | undefined;
 
   constructor(private readonly dependencies: ChildChatsDependencies) {
     this.now = dependencies.now ?? Date.now;
+    this.setTimer =
+      dependencies.setTimer ??
+      ((run, ms) => {
+        const timer = setTimeout(run, ms);
+        timer.unref?.();
+        return timer;
+      });
+    this.clearTimer =
+      dependencies.clearTimer ??
+      ((handle) => {
+        clearTimeout(handle as ReturnType<typeof setTimeout>);
+      });
     this.core = new ChatRunCore({
       answerIn: () => dependencies.answerIn(),
       untrackedRun: () =>
@@ -273,28 +289,30 @@ export class ChildChats {
     const held = this.held.get(chatId);
     if (!held) return;
     this.clearRecheckTimer(held);
+    const end = this.resolveHeldTakeoverEnd(held);
     if (held.pendingLinkUpdates === 0) {
       this.releaseHoldAndEmit(chatId, {
         leadChatId: held.leadChatId,
         chatId,
         runId: held.runId,
-        end: "done",
+        end,
       });
       return;
     }
     const runId = held.runId;
-    held.pendingRelease = { runId, end: "done", takeover: true };
+    held.pendingRelease = { runId, end, takeover: true };
     this.bumpSettlementVersion(chatId);
     void held.pendingLinkUpdate
       .catch(() => undefined)
       .then(() => {
         if (this.held.get(chatId) !== held) return;
         if (!held.pendingRelease?.takeover) return;
+        const finalEnd = this.resolveHeldTakeoverEnd(held);
         this.releaseHoldAndEmit(chatId, {
           leadChatId: held.leadChatId,
           chatId,
           runId: held.runId,
-          end: "done",
+          end: finalEnd,
         });
       });
   }
@@ -623,26 +641,40 @@ export class ChildChats {
    * once the person has written in it.
    */
   async stop(leadChatId: string, chatId: string): Promise<{ chatId: string; stopped: boolean }> {
-    return this.withStopLock(chatId, () => this.stopSerialized(leadChatId, chatId));
+    return this.withChatLock(chatId, () => this.stopSerialized(leadChatId, chatId));
   }
 
-  private async withStopLock<T>(chatId: string, operation: () => Promise<T>): Promise<T> {
-    const previous = this.stopChains.get(chatId) ?? Promise.resolve();
+  private async withChatLock<T>(chatId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.chatLocks.get(chatId) ?? Promise.resolve();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
     const next = previous.then(() => gate);
-    this.stopChains.set(chatId, next);
+    this.chatLocks.set(chatId, next);
     await previous;
     try {
       return await operation();
     } finally {
       release();
-      if (this.stopChains.get(chatId) === next) {
-        this.stopChains.delete(chatId);
+      if (this.chatLocks.get(chatId) === next) {
+        this.chatLocks.delete(chatId);
       }
     }
+  }
+
+  private assertNotTakenOver(chatId: string, fallbackTitle: string, action: "stop" | "send"): void {
+    const fresh = this.dependencies.links.get(chatId);
+    if (!fresh || !personTookOver(fresh)) return;
+    const title = fresh.title || fallbackTitle;
+    if (action === "stop") {
+      throw new ChildChatRefusal(
+        `The person has written in “${title}” since your last message, so it is theirs now and only they can stop it. Read it, or ask the person.`,
+      );
+    }
+    throw new ChildChatRefusal(
+      `The person has written in “${title}” since your last message, so it is theirs now. Read it, or ask the person before sending more.`,
+    );
   }
 
   private async stopSerialized(
@@ -650,11 +682,7 @@ export class ChildChats {
     chatId: string,
   ): Promise<{ chatId: string; stopped: boolean }> {
     const link = await this.owned(leadChatId, chatId);
-    if (personTookOver(link)) {
-      throw new ChildChatRefusal(
-        `The person has written in “${link.title}” since your last message, so it is theirs now and only they can stop it. Read it, or ask the person.`,
-      );
-    }
+    this.assertNotTakenOver(chatId, link.title, "stop");
     const targetHold = this.held.get(chatId);
     // Keep the hold, wake-up watcher, and work-ledger subscription alive until
     // cancellation and teardown succeed; suspend held settlement emissions in
@@ -662,48 +690,77 @@ export class ChildChats {
     this.suspendSettlement(chatId);
     try {
       const services = await this.dependencies.services();
+      this.assertNotTakenOver(chatId, link.title, "stop");
       const audience = chatAudience(leadChatId);
       const workLedger = this.dependencies.workLedger;
-      const latestLink = this.dependencies.links.get(chatId) ?? link;
-      const currentHold = this.held.get(chatId);
-      const activeHostRun = workLedger?.activeRunForChat(chatId);
-      const currentRunId = currentHold?.runId ?? latestLink.runId;
       const runsToMarkTold = new Set<string>();
       if (link.runId) runsToMarkTold.add(link.runId);
-      if (latestLink.runId) runsToMarkTold.add(latestLink.runId);
       if (targetHold?.runId) runsToMarkTold.add(targetHold.runId);
-      if (currentHold?.runId) runsToMarkTold.add(currentHold.runId);
-      if (activeHostRun?.runId) runsToMarkTold.add(activeHostRun.runId);
 
       let stoppedTurn = false;
-      const remoteRunsToCancel = new Set<string>();
-      for (const runId of runsToMarkTold) {
-        if (this.live(services, audience, runId)) {
-          remoteRunsToCancel.add(runId);
+      let stoppedWork = false;
+      let currentRunId = targetHold?.runId ?? link.runId;
+
+      for (let pass = 0; pass < MAX_STOP_TEARDOWN_PASSES; pass += 1) {
+        this.assertNotTakenOver(chatId, link.title, "stop");
+        const latestLink = this.dependencies.links.get(chatId) ?? link;
+        const currentHold = this.held.get(chatId);
+        const activeHostRun = workLedger?.activeRunForChat(chatId);
+        currentRunId = currentHold?.runId ?? latestLink.runId;
+        if (latestLink.runId) runsToMarkTold.add(latestLink.runId);
+        if (currentHold?.runId) runsToMarkTold.add(currentHold.runId);
+        if (activeHostRun?.runId) runsToMarkTold.add(activeHostRun.runId);
+
+        const remoteRunsToCancel = new Set<string>();
+        for (const runId of runsToMarkTold) {
+          if (this.live(services, audience, runId)) {
+            remoteRunsToCancel.add(runId);
+          }
         }
-      }
-      if (remoteRunsToCancel.size > 0) {
-        const classification = await services.chats.classify(link.childChatId);
-        for (const runId of remoteRunsToCancel) {
-          await services.chats.runMutation(audience, link.childChatId, classification, () =>
-            Promise.resolve(services.streams.cancel(audience, runId, `agent-chat-stop:${runId}`)),
-          );
-          stoppedTurn = true;
+        if (remoteRunsToCancel.size > 0) {
+          const classification = await services.chats.classify(link.childChatId);
+          this.assertNotTakenOver(chatId, link.title, "stop");
+          for (const runId of remoteRunsToCancel) {
+            await services.chats.runMutation(audience, link.childChatId, classification, () =>
+              Promise.resolve(services.streams.cancel(audience, runId, `agent-chat-stop:${runId}`)),
+            );
+            stoppedTurn = true;
+          }
+        }
+
+        if (workLedger) {
+          this.assertNotTakenOver(chatId, link.title, "stop");
+          if (
+            await workLedger.stopChatWork(chatId, {
+              activeRunId: activeHostRun?.runId ?? currentRunId,
+            })
+          ) {
+            stoppedWork = true;
+          }
+        }
+
+        const postHold = this.held.get(chatId);
+        if (postHold && postHold.pendingLinkUpdates > 0) {
+          await postHold.pendingLinkUpdate.catch(() => undefined);
+        }
+        const postLink = this.dependencies.links.get(chatId);
+        const remainingHostRun = workLedger?.activeRunForChat(chatId);
+        const remainingHoldRunId = this.held.get(chatId)?.runId;
+        const stillLiveRemote =
+          (remainingHoldRunId !== undefined && this.live(services, audience, remainingHoldRunId)) ||
+          (postLink?.runId !== undefined && this.live(services, audience, postLink.runId)) ||
+          (remainingHostRun !== undefined && this.live(services, audience, remainingHostRun.runId));
+        if (!remainingHostRun && !stillLiveRemote) break;
+        if (pass + 1 >= MAX_STOP_TEARDOWN_PASSES) {
+          throw new Error("Could not stop the started chat because a new turn kept starting.");
         }
       }
 
-      const stoppedWork = workLedger
-        ? await workLedger.stopChatWork(chatId, {
-            activeRunId: activeHostRun?.runId ?? currentRunId,
-          })
-        : false;
+      this.assertNotTakenOver(chatId, link.title, "stop");
       const postHold = this.held.get(chatId);
       const hasOurHold =
         postHold !== undefined && (targetHold === undefined || postHold === targetHold);
       if (hasOurHold) {
-        if (postHold.pendingLinkUpdates > 0) {
-          await postHold.pendingLinkUpdate.catch(() => undefined);
-        }
         runsToMarkTold.add(postHold.runId);
       }
       const postLink = this.dependencies.links.get(chatId);
@@ -804,28 +861,32 @@ export class ChildChats {
     key: string,
     text: string,
   ): Promise<string> {
-    this.suspendSettlement(link.childChatId);
-    try {
-      const audience = chatAudience(link.leadChatId);
-      const classification = await services.chats.classify(link.childChatId);
-      const turn = await services.chats.runMutation(
-        audience,
-        link.childChatId,
-        classification,
-        () => services.chats.startTurn(audience, link.childChatId, key, { text }),
-      );
-      this.clearHold(link.childChatId);
-      this.core.track(audience, turn.streamId);
-      await this.dependencies.links.update(link.childChatId, (draft) => {
-        draft.runId = turn.streamId;
-        draft.leadSentAt = this.now();
-      });
-      this.follow(services, link, turn.streamId);
-      this.dependencies.onChanged?.(link.leadChatId);
-      return turn.streamId;
-    } finally {
-      this.resumeSettlement(link.childChatId);
-    }
+    return this.withChatLock(link.childChatId, async () => {
+      this.assertNotTakenOver(link.childChatId, link.title, "send");
+      this.suspendSettlement(link.childChatId);
+      try {
+        const audience = chatAudience(link.leadChatId);
+        const classification = await services.chats.classify(link.childChatId);
+        this.assertNotTakenOver(link.childChatId, link.title, "send");
+        const turn = await services.chats.runMutation(
+          audience,
+          link.childChatId,
+          classification,
+          () => services.chats.startTurn(audience, link.childChatId, key, { text }),
+        );
+        this.clearHold(link.childChatId);
+        this.core.track(audience, turn.streamId);
+        await this.dependencies.links.update(link.childChatId, (draft) => {
+          draft.runId = turn.streamId;
+          draft.leadSentAt = this.now();
+        });
+        this.follow(services, link, turn.streamId);
+        this.dependencies.onChanged?.(link.leadChatId);
+        return turn.streamId;
+      } finally {
+        this.resumeSettlement(link.childChatId);
+      }
+    });
   }
 
   private isSettlementSuspended(chatId: string): boolean {
@@ -839,9 +900,15 @@ export class ChildChats {
   }
 
   private clearRecheckTimer(held: HeldChildChat | undefined): void {
-    if (!held?.recheckTimer) return;
-    clearTimeout(held.recheckTimer);
+    if (held?.recheckTimer === undefined) return;
+    this.clearTimer(held.recheckTimer);
     held.recheckTimer = undefined;
+  }
+
+  private retryDelayMs(attempt: number): number | undefined {
+    const delays = this.dependencies.recheckRetryDelaysMs ?? DEFAULT_SETTLEMENT_RETRY_DELAYS_MS;
+    if (delays.length === 0) return undefined;
+    return Math.max(0, delays[Math.min(attempt, delays.length - 1)]!);
   }
 
   private async checkBlockingWork(chatId: string): Promise<"settled" | "blocked" | "unknown"> {
@@ -855,24 +922,20 @@ export class ChildChats {
   }
 
   private scheduleRetryRecheck(held: HeldChildChat, version: number): void {
-    const delays = this.dependencies.recheckRetryDelaysMs ?? DEFAULT_SETTLEMENT_RETRY_DELAYS_MS;
     const attempt = held.recheckAttempts ?? 0;
-    if (attempt >= delays.length) return;
+    const delay = this.retryDelayMs(attempt);
+    if (delay === undefined) return;
     held.recheckAttempts = attempt + 1;
     this.clearRecheckTimer(held);
-    const delay = Math.max(0, delays[attempt]!);
-    const timer = setTimeout(() => {
-      if (held.recheckTimer === timer) held.recheckTimer = undefined;
+    const timerRef: { handle: unknown } = { handle: undefined };
+    timerRef.handle = this.setTimer(() => {
+      if (held.recheckTimer === timerRef.handle) held.recheckTimer = undefined;
       if (this.settlementVersions.get(held.chatId) !== version) return;
       if (this.held.get(held.chatId) !== held) return;
-      if (this.isSettlementSuspended(held.chatId)) {
-        held.deferredRecheck = true;
-        return;
-      }
+      if (this.isSettlementSuspended(held.chatId)) return;
       void this.recheckSettlement(held.chatId, version);
     }, delay);
-    timer.unref?.();
-    held.recheckTimer = timer;
+    held.recheckTimer = timerRef.handle;
   }
 
   private nonDoneHostRunEnd(runId: string): ChatLinkRunEnd | undefined {
@@ -894,6 +957,20 @@ export class ChildChats {
     }
   }
 
+  private resolveHeldTakeoverEnd(held: HeldChildChat): ChatLinkRunEnd {
+    if (held.deferredEnd && held.deferredEnd.runId === held.runId) {
+      return held.deferredEnd.end;
+    }
+    if (held.pendingRelease && held.pendingRelease.runId === held.runId) {
+      return held.pendingRelease.end;
+    }
+    return (
+      this.nonDoneHostRunEnd(held.runId) ??
+      this.nonDoneStreamEnd(held.services, chatAudience(held.leadChatId), held.runId) ??
+      "done"
+    );
+  }
+
   private resumeSettlement(chatId: string): void {
     const next = (this.settlementSuspended.get(chatId) ?? 0) - 1;
     if (next > 0) {
@@ -908,13 +985,8 @@ export class ChildChats {
       this.clearHold(chatId);
       return;
     }
-    if (personTookOver(latestLink)) {
-      this.personTookOver(chatId);
-      return;
-    }
     const deferredEnd = held.deferredEnd;
     held.deferredEnd = undefined;
-    held.deferredRecheck = undefined;
     if (deferredEnd && deferredEnd.runId === held.runId) {
       this.finishHeldNonDone(held, deferredEnd.end);
       return;
@@ -931,6 +1003,10 @@ export class ChildChats {
     );
     if (streamEnd) {
       this.finishHeldNonDone(held, streamEnd);
+      return;
+    }
+    if (personTookOver(latestLink)) {
+      this.personTookOver(chatId);
       return;
     }
     this.scheduleRecheck(chatId);
@@ -1118,19 +1194,18 @@ export class ChildChats {
           return;
         }
       }
+      held.recheckAttempts = 0;
       this.scheduleRecheck(event.chatId);
       return;
     }
+    held.recheckAttempts = 0;
     this.scheduleRecheck(event.chatId);
   }
 
   private scheduleRecheck(chatId: string): void {
     const held = this.held.get(chatId);
     if (!held || held.pendingRelease) return;
-    if (this.isSettlementSuspended(chatId)) {
-      held.deferredRecheck = true;
-      return;
-    }
+    if (this.isSettlementSuspended(chatId)) return;
     this.clearRecheckTimer(held);
     const version = this.bumpSettlementVersion(chatId);
     queueMicrotask(() => {
@@ -1142,10 +1217,7 @@ export class ChildChats {
   private async recheckSettlement(chatId: string, expectedVersion?: number): Promise<void> {
     const held = this.held.get(chatId);
     if (!held || held.pendingRelease) return;
-    if (this.isSettlementSuspended(chatId)) {
-      held.deferredRecheck = true;
-      return;
-    }
+    if (this.isSettlementSuspended(chatId)) return;
     const version = expectedVersion ?? this.bumpSettlementVersion(chatId);
     if (this.settlementVersions.get(chatId) !== version) return;
     const link = this.dependencies.links.get(chatId);
@@ -1171,10 +1243,7 @@ export class ChildChats {
     if (this.settlementVersions.get(chatId) !== version) return;
     const currentHeld = this.held.get(chatId);
     if (!currentHeld || currentHeld.pendingRelease) return;
-    if (this.isSettlementSuspended(chatId)) {
-      currentHeld.deferredRecheck = true;
-      return;
-    }
+    if (this.isSettlementSuspended(chatId)) return;
     const latestLink = this.dependencies.links.get(chatId);
     if (!latestLink || latestLink.leadChatId !== currentHeld.leadChatId) {
       this.clearHold(chatId);
@@ -1288,13 +1357,14 @@ export class ChildChats {
     const readCurrent = async (): Promise<{
       snapshot: ChatRunSnapshot | undefined;
       holding: boolean;
+      unknown: boolean;
     }> => {
       const latestLink = this.dependencies.links.get(chatId) ?? link;
       const held = this.held.get(chatId);
       const runId = held?.runId ?? latestLink.runId;
-      if (!runId) return { snapshot: undefined, holding: false };
+      if (!runId) return { snapshot: undefined, holding: false, unknown: false };
       if (held && !personTookOver(latestLink)) {
-        return { snapshot: { chatId, runId, state: "running" }, holding: true };
+        return { snapshot: { chatId, runId, state: "running" }, holding: true, unknown: false };
       }
       const snapshot = await this.snapshotForRun(services, audience, chatId, runId);
       if (
@@ -1302,15 +1372,19 @@ export class ChildChats {
         snapshot.state === "done" &&
         snapshot.outcome === "completed" &&
         !personTookOver(latestLink) &&
-        this.dependencies.workLedger &&
-        !latestLink.delivered?.includes(runId)
+        this.dependencies.workLedger
       ) {
         const workState = await this.checkBlockingWork(chatId);
-        if (workState !== "settled") {
-          return { snapshot: { chatId, runId, state: "running" }, holding: true };
+        const delivered = latestLink.delivered?.includes(runId) === true;
+        if (workState === "blocked" || (workState === "unknown" && !delivered)) {
+          return {
+            snapshot: { chatId, runId, state: "running" },
+            holding: true,
+            unknown: workState === "unknown",
+          };
         }
       }
-      return { snapshot, holding: false };
+      return { snapshot, holding: false, unknown: false };
     };
 
     const first = await readCurrent();
@@ -1324,10 +1398,31 @@ export class ChildChats {
     return new Promise<ChatRunSnapshot | undefined>((resolve) => {
       let detachStream: (() => void) | undefined;
       let watchedRunId: string | undefined;
+      let retryTimer: unknown;
+      let retryAttempts = 0;
+      let lookSeq = 0;
       let settled = false;
+      const clearWaitRetryTimer = () => {
+        if (retryTimer === undefined) return;
+        this.clearTimer(retryTimer);
+        retryTimer = undefined;
+      };
+      const scheduleWaitRetry = () => {
+        const delay = this.retryDelayMs(retryAttempts);
+        if (delay === undefined) return;
+        retryAttempts += 1;
+        clearWaitRetryTimer();
+        const handleRef: { handle: unknown } = { handle: undefined };
+        handleRef.handle = this.setTimer(() => {
+          if (retryTimer === handleRef.handle) retryTimer = undefined;
+          look();
+        }, delay);
+        retryTimer = handleRef.handle;
+      };
       const finish = (snapshot: ChatRunSnapshot | undefined) => {
         if (settled) return;
         settled = true;
+        clearWaitRetryTimer();
         detachStream?.();
         detachLedger?.();
         detachSettlement();
@@ -1357,19 +1452,34 @@ export class ChildChats {
 
       const look = () => {
         if (settled) return;
+        clearWaitRetryTimer();
         ensureStreamWatch();
+        const seq = ++lookSeq;
         void readCurrent().then(
-          ({ snapshot, holding }) => {
-            if (settled) return;
-            if (!holding && (!snapshot || ENDED.has(snapshot.state))) finish(snapshot);
+          ({ snapshot, holding, unknown }) => {
+            if (settled || seq !== lookSeq) return;
+            if (!holding && (!snapshot || ENDED.has(snapshot.state))) {
+              finish(snapshot);
+              return;
+            }
+            if (unknown) {
+              scheduleWaitRetry();
+            } else {
+              retryAttempts = 0;
+            }
           },
-          () => finish(undefined),
+          () => {
+            if (seq === lookSeq) finish(undefined);
+          },
         );
       };
 
       const detachSettlement = this.addSettlementWaiter(chatId, look);
       const detachLedger = this.dependencies.workLedger?.subscribe((event) => {
-        if (event.chatId === chatId) look();
+        if (event.chatId === chatId) {
+          retryAttempts = 0;
+          look();
+        }
       });
       ensureStreamWatch();
       // The run may have changed before the watch attached.
@@ -1452,14 +1562,20 @@ export class ChildChats {
       withReply,
     });
     const tookOver = personTookOver(link);
-    const holding =
-      !tookOver &&
-      (held !== undefined ||
-        (snapshot?.state === "done" &&
-          snapshot.outcome === "completed" &&
-          this.dependencies.workLedger !== undefined &&
-          !link.delivered?.includes(currentRunId) &&
-          (await this.checkBlockingWork(link.childChatId)) !== "settled"));
+    let holding = false;
+    if (!tookOver) {
+      if (held !== undefined) {
+        holding = true;
+      } else if (
+        snapshot?.state === "done" &&
+        snapshot.outcome === "completed" &&
+        this.dependencies.workLedger !== undefined
+      ) {
+        const workState = await this.checkBlockingWork(link.childChatId);
+        const delivered = link.delivered?.includes(currentRunId) === true;
+        holding = workState === "blocked" || (workState === "unknown" && !delivered);
+      }
+    }
     if (!snapshot) {
       if (holding) {
         return {

@@ -2216,7 +2216,7 @@ test("completion while stop is pending emits zero times on success and once on f
   ]);
 });
 
-test("concurrent stop calls serialize cleanly so a failing first stop does not break a succeeding second stop", async () => {
+test("concurrent stop calls serialize so the second waits for the first before entering teardown", async () => {
   const env = setupWithWorkLedger();
   const [started] = (await env.childChats.start(LEAD, "call-concurrent-stop", [
     { title: "Concurrent stop", task: "run helper" },
@@ -2230,21 +2230,30 @@ test("concurrent stop calls serialize cleanly so a failing first stop does not b
   await flushMicrotasks();
 
   const origStopChatWork = env.workLedger.stopChatWork.bind(env.workLedger);
-  let failOnce = true;
+  let teardownCalls = 0;
+  let releaseFirst!: () => void;
   env.workLedger.stopChatWork = async (id, opts) => {
-    if (failOnce) {
-      failOnce = false;
+    teardownCalls += 1;
+    if (teardownCalls === 1) {
+      await new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
       throw new Error("transient stop failure");
     }
     return origStopChatWork(id, opts);
   };
 
-  const [firstResult, secondResult] = await Promise.allSettled([
-    env.childChats.stop(LEAD, chatId),
-    env.childChats.stop(LEAD, chatId),
-  ]);
+  const firstPromise = env.childChats.stop(LEAD, chatId);
+  const secondPromise = env.childChats.stop(LEAD, chatId);
   await flushMicrotasks();
 
+  assert.equal(teardownCalls, 1, "second stop must not enter teardown while first is in flight");
+  releaseFirst();
+
+  const [firstResult, secondResult] = await Promise.allSettled([firstPromise, secondPromise]);
+  await flushMicrotasks();
+
+  assert.equal(teardownCalls, 2);
   assert.equal(firstResult.status, "rejected");
   assert.equal(secondResult.status, "fulfilled");
   assert.deepEqual(secondResult.value, { chatId, stopped: true });
@@ -2252,58 +2261,375 @@ test("concurrent stop calls serialize cleanly so a failing first stop does not b
   assert.ok(env.links.get(chatId)?.delivered?.includes("followup-conc"));
 });
 
-test("failed send/startTurn during an active headless wake-up preserves the hold and reports completion once", async () => {
+test("send overlapping a pending stop serializes behind stop so the new run is never marked told", async () => {
   const env = setupWithWorkLedger();
-  const [started] = (await env.childChats.start(LEAD, "call-send-during-wake", [
-    { title: "Send during wake-up", task: "run helper" },
+  // Mirror production: startTurn registers the new stream in hostRuns.
+  const origStartTurn = env.remote.services.chats.startTurn;
+  env.remote.services.chats.startTurn = async (audience, chatId, key, input) => {
+    const turn = await origStartTurn(audience, chatId, key, input);
+    env.hostRuns.begin({ runId: turn.streamId, chatId, origin: "remote" });
+    return turn;
+  };
+
+  const [heldChat, unheldChat] = (await env.childChats.start(LEAD, "call-overlap-send-stop", [
+    { title: "Held overlap", task: "a" },
+    { title: "Unheld overlap", task: "b" },
+  ])) as Array<{ chatId: string; runId: string }>;
+
+  // Case 1: Held chat with pending stop overlapping send.
+  env.addSubagent(heldChat!.chatId, "sub-overlap-1", "running");
+  env.remote.finish(heldChat!.runId, "Helper running.");
+  env.finishHostRun(heldChat!.runId, undefined, "done");
+  await flushMicrotasks();
+
+  const origStopChatWork = env.workLedger.stopChatWork.bind(env.workLedger);
+  let releaseStop!: () => void;
+  let gateNextStop = true;
+  env.workLedger.stopChatWork = async (id, opts) => {
+    if (gateNextStop) {
+      gateNextStop = false;
+      await new Promise<void>((resolve) => {
+        releaseStop = resolve;
+      });
+    }
+    return origStopChatWork(id, opts);
+  };
+
+  const stopHeld = env.childChats.stop(LEAD, heldChat!.chatId);
+  await flushMicrotasks();
+  const sendHeld = env.childChats.send(LEAD, "call-send-overlap-1", {
+    chatId: heldChat!.chatId,
+    text: "Follow up after stop",
+    mode: "auto",
+  });
+  await flushMicrotasks();
+  releaseStop();
+
+  assert.deepEqual(await stopHeld, { chatId: heldChat!.chatId, stopped: true });
+  const sentHeld = await sendHeld;
+  assert.equal(sentHeld.delivered, "new_turn");
+  assert.equal(
+    env.links.get(heldChat!.chatId)?.delivered?.includes(sentHeld.runId),
+    false,
+    "new run admitted after stop must not be marked told",
+  );
+  env.remote.finish(sentHeld.runId, "Follow-up complete.");
+  env.finishHostRun(sentHeld.runId, undefined, "done");
+  await flushMicrotasks();
+  assert.deepEqual(env.ended, [
+    { leadChatId: LEAD, chatId: heldChat!.chatId, runId: sentHeld.runId, end: "done" },
+  ]);
+
+  // Case 2: Unheld active chat with pending stop overlapping send.
+  gateNextStop = true;
+  const stopUnheld = env.childChats.stop(LEAD, unheldChat!.chatId);
+  await flushMicrotasks();
+  // Unheld initial turn was already cancelled before stopChatWork gated, so send falls through to startTurn.
+  const sendUnheld = env.childChats.send(LEAD, "call-send-overlap-2", {
+    chatId: unheldChat!.chatId,
+    text: "Restart after stop",
+    mode: "auto",
+  });
+  await flushMicrotasks();
+  releaseStop();
+
+  assert.deepEqual(await stopUnheld, { chatId: unheldChat!.chatId, stopped: true });
+  const sentUnheld = await sendUnheld;
+  assert.equal(sentUnheld.delivered, "new_turn");
+  assert.equal(
+    env.links.get(unheldChat!.chatId)?.delivered?.includes(sentUnheld.runId),
+    false,
+    "restarted run must not be marked told by earlier stop",
+  );
+  env.remote.finish(sentUnheld.runId, "Restarted complete.");
+  env.finishHostRun(sentUnheld.runId, undefined, "done");
+  await flushMicrotasks();
+  assert.deepEqual(env.ended[env.ended.length - 1], {
+    leadChatId: LEAD,
+    chatId: unheldChat!.chatId,
+    runId: sentUnheld.runId,
+    end: "done",
+  });
+});
+
+test("startTurn suspends held settlement during admission and clears hold only on success", async () => {
+  const env = setupWithWorkLedger();
+  const [acceptedChat, rejectedChat] = (await env.childChats.start(LEAD, "call-send-admit-race", [
+    { title: "Accepted send", task: "a" },
+    { title: "Rejected send", task: "b" },
+  ])) as Array<{ chatId: string; runId: string }>;
+
+  const origStartTurn = env.remote.services.chats.startTurn;
+  let gate: { resolve(): void; reject(err: Error): void } | undefined;
+  env.remote.services.chats.startTurn = async (audience, chatId, key, input) => {
+    if (gate) {
+      const current = gate;
+      gate = undefined;
+      await new Promise<void>((resolve, reject) => {
+        current.resolve = resolve;
+        current.reject = reject;
+      });
+    }
+    return origStartTurn(audience, chatId, key, input);
+  };
+
+  // Case 1: Wake-up finishes while startTurn admission is pending, then admission succeeds ->
+  // old hold is cleared cleanly without emitting stale wake-up completion, and new turn reports once.
+  env.addSubagent(acceptedChat!.chatId, "sub-admit-1", "running");
+  env.remote.finish(acceptedChat!.runId, "Helper running.");
+  await flushMicrotasks();
+  env.hostRuns.begin({
+    runId: "followup-admit-1",
+    chatId: acceptedChat!.chatId,
+    origin: "headless",
+  });
+  await flushMicrotasks();
+
+  gate = { resolve: () => undefined, reject: () => undefined };
+  const admitGate1 = gate;
+  const send1 = env.childChats.send(LEAD, "call-admit-1", {
+    chatId: acceptedChat!.chatId,
+    text: "Next step",
+    mode: "auto",
+  });
+  await flushMicrotasks();
+
+  await env.finishSubagent("sub-admit-1", "completed");
+  await env.subagentNotices.markStoppedByCaller(
+    { chatId: acceptedChat!.chatId, workspaceId: "w1" },
+    "sub-admit-1",
+  );
+  env.finishHostRun("followup-admit-1", "Wake-up finished mid-admit.", "done");
+  await flushMicrotasks();
+  assert.equal(env.ended.length, 0, "held completion suspended while startTurn is admitting");
+
+  admitGate1.resolve();
+  const sent1 = await send1;
+  await flushMicrotasks();
+  assert.equal(sent1.delivered, "new_turn");
+  assert.equal(env.ended.length, 0, "accepted send cleared old hold without emitting old run");
+  const [viewAfterSend] = await env.childChats.list(LEAD);
+  assert.equal(viewAfterSend?.runId, sent1.runId);
+  assert.equal(viewAfterSend?.state, "running");
+
+  env.remote.finish(sent1.runId, "New turn done.");
+  await flushMicrotasks();
+  assert.deepEqual(env.ended, [
+    { leadChatId: LEAD, chatId: acceptedChat!.chatId, runId: sent1.runId, end: "done" },
+  ]);
+
+  // Case 2: Wake-up finishes while startTurn admission is pending, then admission rejects (409) ->
+  // hold resumes and emits the wake-up's completion once.
+  env.addSubagent(rejectedChat!.chatId, "sub-admit-2", "running");
+  env.remote.finish(rejectedChat!.runId, "Helper running.");
+  await flushMicrotasks();
+  env.hostRuns.begin({
+    runId: "followup-admit-2",
+    chatId: rejectedChat!.chatId,
+    origin: "headless",
+  });
+  await flushMicrotasks();
+
+  gate = { resolve: () => undefined, reject: () => undefined };
+  const admitGate2 = gate;
+  const send2 = env.childChats.send(LEAD, "call-admit-2", {
+    chatId: rejectedChat!.chatId,
+    text: "Check status",
+    mode: "auto",
+  });
+  await flushMicrotasks();
+
+  await env.finishSubagent("sub-admit-2", "completed");
+  await env.subagentNotices.markStoppedByCaller(
+    { chatId: rejectedChat!.chatId, workspaceId: "w1" },
+    "sub-admit-2",
+  );
+  env.finishHostRun("followup-admit-2", "Wake-up done mid-reject.", "done");
+  await flushMicrotasks();
+  assert.equal(env.ended.length, 1);
+
+  admitGate2.reject(
+    new AidenRemoteServiceError("turn_already_active", "A turn is already running.", 409),
+  );
+  await assert.rejects(send2, /already running/u);
+  await flushMicrotasks();
+
+  assert.deepEqual(env.ended[1], {
+    leadChatId: LEAD,
+    chatId: rejectedChat!.chatId,
+    runId: "followup-admit-2",
+    end: "done",
+  });
+});
+
+test("takeover during a failing stop preserves a deferred non-done ending instead of reporting done", async () => {
+  const clock = { now: 1_000 };
+  const env = setupWithWorkLedger(clock);
+  const [started] = (await env.childChats.start(LEAD, "call-takeover-deferred", [
+    { title: "Takeover mid-stop", task: "run helper" },
   ])) as Array<{ chatId: string; runId: string }>;
   const { chatId, runId } = started!;
 
-  env.addSubagent(chatId, "sub-send-wake", "running");
+  env.addSubagent(chatId, "sub-tk-def", "running");
   env.remote.finish(runId, "Helper running.");
   await flushMicrotasks();
-  env.hostRuns.begin({ runId: "followup-send-1", chatId, origin: "headless" });
-  await flushMicrotasks();
-  assert.equal(env.links.get(chatId)?.runId, "followup-send-1");
-
-  // Because headless wake-up runs are not in services.streams, send() falls through to startTurn(),
-  // which rejects with 409 turn_already_active in production.
-  env.remote.failStartTurnOnce(
-    new AidenRemoteServiceError("turn_already_active", "A turn is already running.", 409),
-  );
-  await assert.rejects(
-    env.childChats.send(LEAD, "call-send-1", { chatId, text: "Check status", mode: "auto" }),
-    /already running/u,
-  );
-  assert.equal(env.ended.length, 0);
-
-  // Hold and ledger subscription must still be intact; wake-up completion reports once.
-  await env.finishSubagent("sub-send-wake", "completed");
-  await env.subagentNotices.markStoppedByCaller({ chatId, workspaceId: "w1" }, "sub-send-wake");
-  env.finishHostRun("followup-send-1", "Wake-up done.", "done");
+  env.hostRuns.begin({ runId: "followup-tk-def", chatId, origin: "headless" });
   await flushMicrotasks();
 
+  env.workLedger.stopChatWork = async () => {
+    // Wake-up cancels (recording deferredEnd = "stopped"), then the person writes before teardown fails.
+    env.finishHostRun("followup-tk-def", undefined, "cancelled");
+    clock.now = 5_000;
+    await env.links.update(chatId, (draft) => {
+      draft.tookOverAt = clock.now;
+    });
+    env.childChats.personTookOver(chatId);
+    throw new Error("teardown failed after cancel");
+  };
+
+  await assert.rejects(env.childChats.stop(LEAD, chatId), /teardown failed after cancel/u);
+  await flushMicrotasks();
   assert.deepEqual(env.ended, [
-    { leadChatId: LEAD, chatId, runId: "followup-send-1", end: "done" },
+    { leadChatId: LEAD, chatId, runId: "followup-tk-def", end: "stopped" },
   ]);
 });
 
-test("failed background-work lookup during settlement keeps hold until helper actually finishes (#1248)", async () => {
-  const env = setupWithWorkLedger();
-  const lookupErrors: unknown[] = [];
-  const origList = env.workLedger.hasBlockingWork.bind(env.workLedger);
-  let failLookupCount = 1;
-  env.workLedger.hasBlockingWork = async (chatId) => {
-    if (failLookupCount > 0) {
-      failLookupCount -= 1;
-      throw new Error("subagent store read failed");
+test("stop cancels wake-ups that start mid-teardown and refuses if person takes over before teardown", async () => {
+  const clock = { now: 1_000 };
+  const env = setupWithWorkLedger(clock);
+  const [midWakeChat, stubbornChat, takeoverChat] = (await env.childChats.start(
+    LEAD,
+    "call-stop-midwake",
+    [
+      { title: "Mid-stop wake-up", task: "a" },
+      { title: "Stubborn wake-up", task: "b" },
+      { title: "Mid-stop takeover", task: "c" },
+    ],
+  )) as Array<{ chatId: string; runId: string }>;
+
+  const origStopChatWork = env.workLedger.stopChatWork.bind(env.workLedger);
+
+  // Case 1: A wake-up starts during the first stopChatWork pass -> second pass cancels it and marks it told.
+  env.addSubagent(midWakeChat!.chatId, "sub-mw-1", "running");
+  env.remote.finish(midWakeChat!.runId, "Helper running.");
+  await flushMicrotasks();
+  let spawnOnce = true;
+  env.workLedger.stopChatWork = async (id, opts) => {
+    const result = await origStopChatWork(id, opts);
+    if (id === midWakeChat!.chatId && spawnOnce) {
+      spawnOnce = false;
+      env.hostRuns.begin({ runId: "followup-midstop-1", chatId: id, origin: "headless" });
     }
-    return origList(chatId);
+    return result;
+  };
+  const stoppedMid = await env.childChats.stop(LEAD, midWakeChat!.chatId);
+  await flushMicrotasks();
+  assert.deepEqual(stoppedMid, { chatId: midWakeChat!.chatId, stopped: true });
+  assert.ok(env.cancelledHostRuns.includes("followup-midstop-1"));
+  assert.ok(env.links.get(midWakeChat!.chatId)?.delivered?.includes("followup-midstop-1"));
+  assert.equal(env.ended.length, 0);
+
+  // Case 2: Wake-up keeps starting on every pass -> stop rejects and never marks the running wake-up told.
+  env.addSubagent(stubbornChat!.chatId, "sub-mw-2", "running");
+  env.remote.finish(stubbornChat!.runId, "Helper running.");
+  await flushMicrotasks();
+  let stubbornSeq = 0;
+  env.workLedger.stopChatWork = async (id, opts) => {
+    const result = await origStopChatWork(id, opts);
+    if (id === stubbornChat!.chatId) {
+      env.hostRuns.begin({
+        runId: `followup-stubborn-${++stubbornSeq}`,
+        chatId: id,
+        origin: "headless",
+      });
+    }
+    return result;
+  };
+  await assert.rejects(env.childChats.stop(LEAD, stubbornChat!.chatId), /new turn kept starting/u);
+  const lastStubborn = `followup-stubborn-${stubbornSeq}`;
+  assert.equal(
+    env.links.get(stubbornChat!.chatId)?.delivered?.includes(lastStubborn),
+    undefined,
+    "still-running wake-up must not be marked told",
+  );
+  env.finishHostRun(lastStubborn, "Finally done.", "done");
+  await flushMicrotasks();
+  assert.deepEqual(env.ended, [
+    { leadChatId: LEAD, chatId: stubbornChat!.chatId, runId: lastStubborn, end: "done" },
+  ]);
+
+  // Case 3: Person takes over while stop is awaiting services() -> stop refuses without calling stopChatWork.
+  let teardownCalledForTakeover = false;
+  env.workLedger.stopChatWork = async (id, opts) => {
+    if (id === takeoverChat!.chatId) teardownCalledForTakeover = true;
+    return origStopChatWork(id, opts);
+  };
+  let releaseServices!: () => void;
+  const gatedChildChats = new ChildChats({
+    onRunEnded: (event) => env.ended.push(event),
+    services: async () => {
+      await new Promise<void>((resolve) => {
+        releaseServices = resolve;
+      });
+      return env.remote.services;
+    },
+    links: env.links,
+    workLedger: env.workLedger,
+    lead: async () => ({ workspaceId: "w1", title: "Release prep", ceiling: LEAD_CEILING }),
+    answerIn: async () => "Aiden on Studio",
+    now: () => clock.now,
+  });
+  const stopTakeover = gatedChildChats.stop(LEAD, takeoverChat!.chatId);
+  await flushMicrotasks();
+  clock.now = 9_000;
+  await env.links.update(takeoverChat!.chatId, (draft) => {
+    draft.tookOverAt = clock.now;
+  });
+  releaseServices();
+  await assert.rejects(stopTakeover, /theirs now and only they can stop it/u);
+  assert.equal(teardownCalledForTakeover, false, "must not cancel person's chat after takeover");
+});
+
+function fakeRetryTimers() {
+  const scheduled: Array<{ run: () => void; ms: number; cleared: boolean; fired: boolean }> = [];
+  return {
+    scheduled,
+    active: () => scheduled.filter((t) => !t.cleared && !t.fired),
+    setTimer: (run: () => void, ms: number) => {
+      const entry = { run, ms, cleared: false, fired: false };
+      scheduled.push(entry);
+      return entry;
+    },
+    clearTimer: (handle: unknown) => {
+      (handle as { cleared: boolean }).cleared = true;
+    },
+    fireNext: () => {
+      const next = scheduled.find((t) => !t.cleared && !t.fired);
+      assert.ok(next, "expected a pending retry timer");
+      next.fired = true;
+      next.run();
+      return next.ms;
+    },
+  };
+}
+
+test("failed background-work lookup during settlement retries and keeps hold until helper actually finishes (#1248)", async () => {
+  const env = setupWithWorkLedger();
+  const timers = fakeRetryTimers();
+  const lookupErrors: unknown[] = [];
+  const origHasBlocking = env.workLedger.hasBlockingWork.bind(env.workLedger);
+  let lookupCalls = 0;
+  env.workLedger.hasBlockingWork = async (chatId) => {
+    lookupCalls += 1;
+    if (lookupCalls === 1) throw new Error("subagent store read failed");
+    return origHasBlocking(chatId);
   };
   const childChats = new ChildChats({
     onRunEnded: (event) => env.ended.push(event),
     onError: (error) => lookupErrors.push(error),
-    recheckRetryDelaysMs: [5, 10],
+    recheckRetryDelaysMs: [100, 250, 30_000],
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
     services: async () => env.remote.services,
     links: env.links,
     workLedger: env.workLedger,
@@ -2321,15 +2647,19 @@ test("failed background-work lookup during settlement keeps hold until helper ac
   env.remote.finish(runId, "Helper still running.");
   await flushMicrotasks();
 
-  // First lookup rejected: hold must stay intact, no premature completion emitted.
+  // First lookup rejected: hold stays intact, retry scheduled, no premature completion emitted.
+  assert.equal(lookupCalls, 1);
   assert.equal(env.ended.length, 0, "failed lookup must not release hold or emit done");
   assert.equal(lookupErrors.length, 1);
+  assert.equal(timers.active().length, 1);
   const [midView] = await childChats.list(LEAD);
   assert.equal(midView?.state, "running");
 
-  // Wait past bounded retry delay: retry sees the active helper and still holds.
-  await new Promise((resolve) => setTimeout(resolve, 25));
+  // Fire the retry: retry succeeds, sees active helper, clears timers, and still holds.
+  assert.equal(timers.fireNext(), 100);
   await flushMicrotasks();
+  assert.equal(lookupCalls, 2, "retry must execute lookup");
+  assert.equal(timers.active().length, 0, "successful lookup stops retrying");
   assert.equal(env.ended.length, 0, "retry confirms helper is still running");
 
   // Finish helper and suppress wake-up notice so chat settles directly.
@@ -2340,18 +2670,22 @@ test("failed background-work lookup during settlement keeps hold until helper ac
   assert.deepEqual(env.ended, [{ leadChatId: LEAD, chatId, runId, end: "done" }]);
 });
 
-test("transient background-work lookup failure with no active work settles via bounded retry (#1248)", async () => {
+test("hold recovers via capped slow retries with no further ledger events, and ledger events reset fast backoff (#1248)", async () => {
   const env = setupWithWorkLedger();
-  let calls = 0;
+  const timers = fakeRetryTimers();
   const origHasBlocking = env.workLedger.hasBlockingWork.bind(env.workLedger);
+  let failLookups = true;
+  let lookupCalls = 0;
   env.workLedger.hasBlockingWork = async (chatId) => {
-    calls += 1;
-    if (calls <= 2) throw new Error("transient io error");
+    lookupCalls += 1;
+    if (failLookups) throw new Error("transient io error");
     return origHasBlocking(chatId);
   };
   const childChats = new ChildChats({
     onRunEnded: (event) => env.ended.push(event),
-    recheckRetryDelaysMs: [5, 10, 20],
+    recheckRetryDelaysMs: [100, 250, 30_000],
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
     services: async () => env.remote.services,
     links: env.links,
     workLedger: env.workLedger,
@@ -2360,36 +2694,61 @@ test("transient background-work lookup failure with no active work settles via b
     now: () => 1_000,
   });
 
-  const [started] = (await childChats.start(LEAD, "call-lookup-transient", [
-    { title: "Transient blip", task: "quick task" },
+  const [started] = (await childChats.start(LEAD, "call-lookup-slow-recover", [
+    { title: "Slow recovery", task: "quick task" },
   ])) as Array<{ chatId: string; runId: string }>;
   const { chatId, runId } = started!;
 
+  // No background work at all; store stays broken past fast delays [100, 250] and into capped 30_000ms.
   env.remote.finish(runId, "Quick answer.");
   await flushMicrotasks();
-  assert.equal(env.ended.length, 0, "not released while lookup is failing");
+  assert.equal(lookupCalls, 1);
+  assert.equal(env.ended.length, 0);
 
-  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(timers.fireNext(), 100);
   await flushMicrotasks();
-  assert.equal(calls, 3);
+  assert.equal(timers.fireNext(), 250);
+  await flushMicrotasks();
+  assert.equal(timers.fireNext(), 30_000);
+  await flushMicrotasks();
+  // Still failing -> continues scheduling at capped 30_000ms.
+  assert.equal(timers.active()[0]?.ms, 30_000);
+
+  // A new ledger event resets backoff back to fast 100ms.
+  env.addBackgroundJob(chatId, { id: "job_reset", command: "echo hi" });
+  env.finishBackgroundJob(chatId, "job_reset");
+  await flushMicrotasks();
+  assert.equal(timers.active().length, 1);
+  assert.equal(timers.active()[0]?.ms, 100, "ledger event resets backoff to fast retry");
+
+  // Exhaust fast retries again back to capped slow interval, then store recovers with NO further ledger event.
+  assert.equal(timers.fireNext(), 100);
+  await flushMicrotasks();
+  assert.equal(timers.fireNext(), 250);
+  await flushMicrotasks();
+  assert.equal(timers.active()[0]?.ms, 30_000);
+
+  failLookups = false;
+  assert.equal(timers.fireNext(), 30_000);
+  await flushMicrotasks();
+  assert.equal(timers.active().length, 0);
   assert.deepEqual(env.ended, [{ leadChatId: LEAD, chatId, runId, end: "done" }]);
 });
 
-test("persistent background-work lookup failure stays fail-closed across bounded retries, wait, and list (#1248)", async () => {
+test("delivered guard never hides active work, while unheld wait retries lookup failures and never marks unconfirmed runs told (#1248)", async () => {
   const env = setupWithWorkLedger();
+  const timers = fakeRetryTimers();
   const origHasBlocking = env.workLedger.hasBlockingWork.bind(env.workLedger);
-  let failAll = false;
-  let failedCalls = 0;
+  let failLookups = false;
   env.workLedger.hasBlockingWork = async (chatId) => {
-    if (failAll) {
-      failedCalls += 1;
-      throw new Error("persistent store error");
-    }
+    if (failLookups) throw new Error("persistent store error");
     return origHasBlocking(chatId);
   };
   const childChats = new ChildChats({
     onRunEnded: (event) => env.ended.push(event),
-    recheckRetryDelaysMs: [5, 5],
+    recheckRetryDelaysMs: [100, 250, 30_000],
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
     services: async () => env.remote.services,
     links: env.links,
     workLedger: env.workLedger,
@@ -2398,52 +2757,72 @@ test("persistent background-work lookup failure stays fail-closed across bounded
     now: () => 1_000,
   });
 
-  const [alreadyDone, blocked] = (await childChats.start(LEAD, "call-lookup-persistent", [
-    { title: "Already delivered", task: "a" },
+  const [deliveredChat, blockedChat] = (await childChats.start(LEAD, "call-lookup-delivered", [
+    { title: "Delivered then woken", task: "a" },
     { title: "Store broken", task: "b" },
   ])) as Array<{ chatId: string; runId: string }>;
 
-  // Settle and deliver the first chat before the store fails.
-  env.remote.finish(alreadyDone!.runId, "Done early.");
+  // Settle and deliver chat 1.
+  env.remote.finish(deliveredChat!.runId, "Done early.");
   await flushMicrotasks();
   const [doneView] = await childChats.wait(
     LEAD,
-    { chatIds: [alreadyDone!.chatId], timeoutMs: 100, until: "all" },
+    { chatIds: [deliveredChat!.chatId], timeoutMs: 100, until: "all" },
     never(),
   );
   assert.equal(doneView?.state, "done");
-  assert.ok(env.links.get(alreadyDone!.chatId)?.delivered?.includes(alreadyDone!.runId));
+  assert.ok(env.links.get(deliveredChat!.chatId)?.delivered?.includes(deliveredChat!.runId));
 
-  // Now fail all lookups and finish the second chat while a helper is active.
-  failAll = true;
-  env.addSubagent(blocked!.chatId, "sub-persist", "running");
-  env.remote.finish(blocked!.runId, "Still running helper.");
-  await new Promise((resolve) => setTimeout(resolve, 40));
-  await flushMicrotasks();
-
-  // Initial attempt + 2 retries = 3 calls, then stops spinning and remains held.
-  assert.equal(failedCalls, 3);
-  assert.equal(env.ended.length, 1, "second chat never falsely emitted done");
-
-  // wait() times out returning running and does NOT call markTold; list() keeps sibling healthy.
-  const [waited] = await childChats.wait(
+  // When a new headless wake-up starts in an already-delivered chat, list() and wait() MUST show running.
+  env.hostRuns.begin({
+    runId: "followup-after-delivered",
+    chatId: deliveredChat!.chatId,
+    origin: "headless",
+  });
+  const listedWithWake = await childChats.list(LEAD);
+  assert.equal(
+    listedWithWake.find((v) => v.chatId === deliveredChat!.chatId)?.state,
+    "running",
+    "delivered must never override known blocking work",
+  );
+  const [waitedWithWake] = await childChats.wait(
     LEAD,
-    { chatIds: [blocked!.chatId], timeoutMs: 15, until: "all" },
+    { chatIds: [deliveredChat!.chatId], timeoutMs: 15, until: "all" },
     never(),
   );
-  assert.equal(waited?.state, "running");
+  assert.equal(waitedWithWake?.state, "running");
+  env.finishHostRun("followup-after-delivered", "Done again.", "done");
+
+  // Now fail all lookups: delivered chat 1 stays done (unknown falls back to delivered),
+  // while undelivered chat 2 fails closed as running and is never marked told.
+  failLookups = true;
+  env.addSubagent(blockedChat!.chatId, "sub-persist", "running");
+  env.remote.finish(blockedChat!.runId, "Still running helper.");
+  await flushMicrotasks();
+
+  const listedFailed = await childChats.list(LEAD);
+  assert.equal(listedFailed.find((v) => v.chatId === deliveredChat!.chatId)?.state, "done");
+  assert.equal(listedFailed.find((v) => v.chatId === blockedChat!.chatId)?.state, "running");
+
+  const [waitedBlocked] = await childChats.wait(
+    LEAD,
+    { chatIds: [blockedChat!.chatId], timeoutMs: 15, until: "all" },
+    never(),
+  );
+  assert.equal(waitedBlocked?.state, "running");
   assert.equal(
-    env.links.get(blocked!.chatId)?.delivered,
+    env.links.get(blockedChat!.chatId)?.delivered,
     undefined,
     "must not mark unconfirmed run told",
   );
 
-  const listed = await childChats.list(LEAD);
-  assert.equal(listed.find((v) => v.chatId === alreadyDone!.chatId)?.state, "done");
-  assert.equal(listed.find((v) => v.chatId === blocked!.chatId)?.state, "running");
-
-  // Also test unheld wait/view (e.g. fresh ChildChats instance after restart with link.runId done and undelivered).
+  // Unheld wait() on a fresh ChildChats instance (e.g. during 10s notice window or after restart)
+  // retries lookup failures on backoff and settles as soon as the store recovers without waiting for timeoutMs.
+  const freshTimers = fakeRetryTimers();
   const freshChildChats = new ChildChats({
+    recheckRetryDelaysMs: [100, 250],
+    setTimer: freshTimers.setTimer,
+    clearTimer: freshTimers.clearTimer,
     services: async () => env.remote.services,
     links: env.links,
     workLedger: env.workLedger,
@@ -2451,32 +2830,137 @@ test("persistent background-work lookup failure stays fail-closed across bounded
     answerIn: async () => "Aiden on Studio",
     now: () => 1_000,
   });
-  const [freshWait] = await freshChildChats.wait(
+
+  // While store fails, unheld wait times out as running and does not mark told.
+  const [freshTimedOut] = await freshChildChats.wait(
     LEAD,
-    { chatIds: [blocked!.chatId], timeoutMs: 15, until: "all" },
+    { chatIds: [blockedChat!.chatId], timeoutMs: 15, until: "all" },
     never(),
   );
-  assert.equal(freshWait?.state, "running", "unheld wait must fail closed on lookup error");
-  assert.equal(
-    env.links.get(blocked!.chatId)?.delivered,
-    undefined,
-    "unheld wait must not mark told",
-  );
+  assert.equal(freshTimedOut?.state, "running");
+  assert.equal(env.links.get(blockedChat!.chatId)?.delivered, undefined);
+  assert.equal(freshTimers.active().length, 0, "wait cleans up its retry timer on timeout");
 
-  // Once the store recovers and the helper finishes, settlement completes normally.
-  failAll = false;
+  // With a long timeout, unheld wait resolves immediately when the retry sees recovery + settled work.
+  let freshResolved = false;
+  const longWait = freshChildChats
+    .wait(LEAD, { chatIds: [blockedChat!.chatId], timeoutMs: 60_000, until: "all" }, never())
+    .then((views) => {
+      freshResolved = true;
+      return views;
+    });
+  await flushMicrotasks();
+  assert.equal(freshResolved, false);
+  assert.equal(freshTimers.active().length, 1);
+
+  // Finish helper & recover store, then fire the wait retry timer.
+  failLookups = false;
   await env.finishSubagent("sub-persist", "completed");
   await env.subagentNotices.markStoppedByCaller(
-    { chatId: blocked!.chatId, workspaceId: "w1" },
+    { chatId: blockedChat!.chatId, workspaceId: "w1" },
     "sub-persist",
   );
-  await flushMicrotasks();
-  assert.deepEqual(env.ended[1], {
-    leadChatId: LEAD,
-    chatId: blocked!.chatId,
-    runId: blocked!.runId,
-    end: "done",
+  // Ensure freshTimers cleans up and resolves without waiting 60s.
+  if (freshTimers.active().length > 0) freshTimers.fireNext();
+  const [recoveredView] = await longWait;
+  assert.equal(freshResolved, true);
+  assert.equal(recoveredView?.state, "done");
+  assert.equal(freshTimers.active().length, 0);
+});
+
+test("pending settlement retry timers are cancelled cleanly on stop, send, takeover, and wake-up attach (#1248)", async () => {
+  const clock = { now: 1_000 };
+  const env = setupWithWorkLedger(clock);
+  const timers = fakeRetryTimers();
+  const origHasBlocking = env.workLedger.hasBlockingWork.bind(env.workLedger);
+  let failLookups = true;
+  env.workLedger.hasBlockingWork = async (chatId) => {
+    if (failLookups) throw new Error("store down");
+    return origHasBlocking(chatId);
+  };
+  const childChats = new ChildChats({
+    onRunEnded: (event) => env.ended.push(event),
+    recheckRetryDelaysMs: [100, 250],
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    services: async () => env.remote.services,
+    links: env.links,
+    workLedger: env.workLedger,
+    lead: async () => ({ workspaceId: "w1", title: "Release prep", ceiling: LEAD_CEILING }),
+    answerIn: async () => "Aiden on Studio",
+    now: () => clock.now,
   });
+
+  const [stopChat, sendChat, takeoverChat, wakeChat] = (await childChats.start(
+    LEAD,
+    "call-cancel-timers",
+    [
+      { title: "Stop cancels timer", task: "a" },
+      { title: "Send cancels timer", task: "b" },
+      { title: "Takeover cancels timer", task: "c" },
+      { title: "Wake cancels timer", task: "d" },
+    ],
+  )) as Array<{ chatId: string; runId: string }>;
+
+  // 1. Failed stop cancels pending timer during attempt, then resumes scheduling; successful stop clears it.
+  env.remote.finish(stopChat!.runId, "Done.");
+  await flushMicrotasks();
+  assert.equal(timers.active().length, 1);
+
+  const origStopChatWork = env.workLedger.stopChatWork.bind(env.workLedger);
+  let failStopOnce = true;
+  env.workLedger.stopChatWork = async (id, opts) => {
+    if (id === stopChat!.chatId && failStopOnce) {
+      failStopOnce = false;
+      throw new Error("stop failed");
+    }
+    return origStopChatWork(id, opts);
+  };
+  await assert.rejects(childChats.stop(LEAD, stopChat!.chatId), /stop failed/u);
+  await flushMicrotasks();
+  assert.equal(timers.active().length, 1, "failed stop resumes retry scheduling");
+
+  await childChats.stop(LEAD, stopChat!.chatId);
+  assert.equal(timers.active().length, 0, "successful stop clears retry timer");
+
+  // 2. Successful send clears pending retry timer.
+  env.remote.finish(sendChat!.runId, "Done.");
+  await flushMicrotasks();
+  assert.equal(timers.active().length, 1);
+  await childChats.send(LEAD, "call-send-clears", {
+    chatId: sendChat!.chatId,
+    text: "Next",
+    mode: "auto",
+  });
+  assert.equal(timers.active().length, 0, "send clears retry timer");
+
+  // 3. Person takeover clears pending retry timer.
+  env.remote.finish(takeoverChat!.runId, "Done.");
+  await flushMicrotasks();
+  assert.equal(timers.active().length, 1);
+  clock.now = 5_000;
+  await env.links.update(takeoverChat!.chatId, (draft) => {
+    draft.tookOverAt = clock.now;
+  });
+  childChats.personTookOver(takeoverChat!.chatId);
+  assert.equal(timers.active().length, 0, "takeover clears retry timer");
+
+  // 4. Wake-up attach clears pending retry timer.
+  env.remote.finish(wakeChat!.runId, "Done.");
+  await flushMicrotasks();
+  assert.equal(timers.active().length, 1);
+  env.hostRuns.begin({
+    runId: "followup-cancels-timer",
+    chatId: wakeChat!.chatId,
+    origin: "headless",
+  });
+  await flushMicrotasks();
+  assert.equal(timers.active().length, 0, "wake-up attach clears retry timer");
+
+  // Clean up wakeChat once store recovers.
+  failLookups = false;
+  env.finishHostRun("followup-cancels-timer", "Done.", "done");
+  await flushMicrotasks();
 });
 
 test("work ledger short-circuits active in-memory subagents without touching persisted run storage (#1248)", async () => {
