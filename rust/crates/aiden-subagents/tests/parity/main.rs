@@ -63,3 +63,4 @@ mod subagent_tool_schema;
 mod subagent_transcript_recorder;
 mod subagent_transcript_store;
 mod subagent_worktree_and_hybrid_approvals;
+mod tool_declarations;

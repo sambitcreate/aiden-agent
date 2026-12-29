@@ -34,7 +34,6 @@ fn parameters_schema() -> Value {
             "description": { "type": "string", "minLength": 1, "maxLength": 2000 },
         },
         "required": ["label", "description"],
-        "additionalProperties": false,
     });
     let question = json!({
         "type": "object",
@@ -45,7 +44,6 @@ fn parameters_schema() -> Value {
             "multiSelect": { "type": "boolean", "default": false },
         },
         "required": ["question", "header", "options"],
-        "additionalProperties": false,
     });
     json!({
         "type": "object",
@@ -53,7 +51,6 @@ fn parameters_schema() -> Value {
             "questions": { "type": "array", "items": question, "minItems": 1, "maxItems": 4 },
         },
         "required": ["questions"],
-        "additionalProperties": false,
     })
 }
 

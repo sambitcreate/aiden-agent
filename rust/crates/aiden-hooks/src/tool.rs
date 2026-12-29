@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use aiden_agent_core::{AgentTool, AgentToolResult, CancelSignal, ToolFailure, ToolUpdates};
+use aiden_json::schema::{described, literals};
 use aiden_json::{Object, Value as AidenValue};
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -358,26 +359,65 @@ impl HooksTool {
         ]
         .join(" ");
         let events_str = HOOK_EVENTS.iter().map(|e| e.as_str()).collect::<Vec<_>>().join(", ");
-        let parameters: AidenValue = serde_json::from_value(json!({
+        let parameters = aiden_json::json!({
             "type": "object",
             "additionalProperties": false,
             "required": ["action"],
             "properties": {
-                "action": { "type": "string", "enum": ["list", "propose", "disable", "test", "logs"] },
-                "change": { "type": "string", "enum": ["create", "update", "delete"] },
-                "hookId": { "type": "string", "maxLength": 300 },
-                "scope": { "type": "string", "enum": ["workspace", "chat"] },
-                "event": { "type": "string", "maxLength": 40, "description": format!("propose: one of {events_str}.") },
-                "matcher": { "type": "string", "maxLength": 500 },
-                "command": { "type": "string", "maxLength": MAX_HOOK_COMMAND_LENGTH },
-                "timeout": { "type": "number", "minimum": 1, "maximum": MAX_AGENT_HOOK_TIMEOUT_SECONDS },
-                "failClosed": { "type": "boolean" },
-                "async": { "type": "boolean" },
-                "envAllow": { "type": "array", "maxItems": 32, "items": { "type": "string", "maxLength": 128 } },
-                "name": { "type": "string", "maxLength": 80 }
+                "action": described(literals(&["list", "propose", "disable", "test", "logs"]), "What to do."),
+                "change": described(
+                    literals(&["create", "update", "delete"]),
+                    "propose only. Defaults to \"update\" with hookId, else \"create\".",
+                ),
+                "hookId": {
+                    "type": "string",
+                    "maxLength": 300,
+                    "description": "The hook's id from \"list\". Required for disable, test, logs, and to update or delete."
+                },
+                "scope": described(
+                    literals(&["workspace", "chat"]),
+                    "propose create: \"workspace\" runs in every chat of this folder, \"chat\" only in this chat.",
+                ),
+                "event": {
+                    "type": "string",
+                    "maxLength": 40,
+                    "description": format!(
+                        "propose: one of {events_str}. WorktreeSetup takes scope \"workspace\" only; RoutineRun and RoutineFailed run only for global and Bot hooks, which the owner adds in Settings → Hooks."
+                    )
+                },
+                "matcher": {
+                    "type": "string",
+                    "maxLength": 500,
+                    "description": "propose: tool names for PreToolUse/PostToolUse (for example \"run_command|Bash\" or \"write_file|edit_file\"); startup, resume or compact for SessionStart; manual or auto for PreCompact; permission_prompt or elicitation_dialog for Notification. Other events ignore it. Empty matches all."
+                },
+                "command": {
+                    "type": "string",
+                    "maxLength": MAX_HOOK_COMMAND_LENGTH,
+                    "description": "propose: the shell command. It receives the event as JSON on stdin and runs in the workspace folder."
+                },
+                "timeout": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": MAX_AGENT_HOOK_TIMEOUT_SECONDS,
+                    "description": format!("propose: seconds, at most {MAX_AGENT_HOOK_TIMEOUT_SECONDS}.")
+                },
+                "failClosed": {
+                    "type": "boolean",
+                    "description": "propose, PreToolUse only: block the tool when the hook crashes or times out."
+                },
+                "async": {
+                    "type": "boolean",
+                    "description": "propose: run it in the background. Aiden doesn't wait for it, so it can't block or add context; its systemMessage reaches the person when it finishes. Not with failClosed."
+                },
+                "envAllow": {
+                    "type": "array",
+                    "items": { "type": "string", "maxLength": 128 },
+                    "maxItems": 32,
+                    "description": "propose: extra environment variable names the command may read. Names only, never values."
+                },
+                "name": { "type": "string", "maxLength": 80, "description": "propose: a short name shown in Settings → Hooks." }
             }
-        }))
-        .unwrap_or(AidenValue::Null);
+        });
         Self { deps, scopes, own_scope_keys, all_scope_keys, description, parameters }
     }
 

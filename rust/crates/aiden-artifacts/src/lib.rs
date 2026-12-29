@@ -8,6 +8,7 @@ pub mod argv_runner;
 pub mod check;
 pub mod check_report;
 pub mod data_shape;
+mod declaration;
 pub mod file_policy;
 pub mod handlers;
 pub mod markup_edits;

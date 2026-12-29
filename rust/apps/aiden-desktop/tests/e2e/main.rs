@@ -377,6 +377,7 @@ mod switch_to_auto;
 mod terminal_close_request;
 mod terminal_drawer;
 mod terminal_sessions;
+mod tool_declarations;
 mod type_to_compose;
 mod updates_ui;
 mod workspace_remove;

@@ -47,8 +47,13 @@ use aiden_web::search::{AdapterFor, ExaAdapter, WebSearchService};
 use aiden_web::transport::{AllowAddress, Lookup, WebFetchOptions, fetch_public_page};
 
 mod computer_use_access;
+mod device_declarations;
 
 pub use computer_use_access::{computer_use_access_need, computer_use_run_mode};
+use device_declarations::{
+    DEVICE_CLOSE_DESCRIPTION, DEVICE_LIST_DESCRIPTION, DEVICE_OPEN_DESCRIPTION, DEVICE_SCREENSHOT_DESCRIPTION,
+    device_tool_parameters,
+};
 
 /// Whether a window on this computer watches the turn. Nobody watches a scheduled run: main starts
 /// it with a background owner, so it gets no browser or simulator and proposes nothing to remember.
@@ -1294,82 +1299,6 @@ impl aiden_devices::device_tools::DeviceToolPort for DesktopDeviceToolPort {
                 device_id: device_id.to_string(),
             };
             service.reveal(chat_id, Some(&target));
-        }
-    }
-}
-
-const DEVICE_LIST_DESCRIPTION: &str = "List iOS Simulators and Android Emulators on this Mac and on SSH hosts the user connected, which platforms this Mac can run (with the reason when one cannot), whether each device is booted, and which are already open in this chat's Simulator tab. Call this before device_open when you do not know a device id.";
-const DEVICE_OPEN_DESCRIPTION: &str = "Open an iOS Simulator or Android Emulator for this chat: boots it if needed, starts its live stream, and shows it in the user's Simulator tab so they can watch. Returns the agent-device CLI invocation pinned to the device; drive the device with that CLI afterwards. A booted Android emulator's id becomes its serial.";
-const DEVICE_SCREENSHOT_DESCRIPTION: &str = "Capture the current screen of an open simulator or emulator as a PNG. Use it to see what the user sees; for taps and text use the agent-device CLI. Pass saveTo only when the user wants the screenshot kept as a file.";
-const DEVICE_CLOSE_DESCRIPTION: &str =
-    "Remove a simulator or emulator from this chat's Simulator tab. Pass shutdown=true to also power it off.";
-
-fn device_tool_parameters(name: &str) -> Value {
-    let id_prop = |description: &str| {
-        aiden_json::json!({
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": description,
-        })
-    };
-    match name {
-        "device_list" | "device_open" => {
-            let mut props = Object::new();
-            props.insert(
-                "hostId".to_string(),
-                id_prop("Device host from device_list. Defaults to this Mac (\"local\")."),
-            );
-            if name == "device_open" {
-                props.insert(
-                    "deviceId".to_string(),
-                    id_prop("Simulator UDID or emulator serial (or AVD name while it is off) from device_list."),
-                );
-                props.insert(
-                    "platform".to_string(),
-                    aiden_json::json!({
-                        "type": "string",
-                        "enum": ["ios", "android"],
-                        "description": "ios or android. Needed when deviceId is omitted and both platforms are available.",
-                    }),
-                );
-            }
-            aiden_json::json!({ "type": "object", "properties": Value::Object(props), "additionalProperties": false })
-        }
-        "device_screenshot" => {
-            let mut props = Object::new();
-            props.insert(
-                "hostId".to_string(),
-                id_prop("Device host from device_list. Defaults to this Mac (\"local\")."),
-            );
-            props.insert(
-                "deviceId".to_string(),
-                id_prop("Simulator UDID or emulator serial (or AVD name while it is off) from device_list."),
-            );
-            props.insert(
-                "saveTo".to_string(),
-                aiden_json::json!({
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 1024,
-                    "description": "Also save the PNG to this path: inside this chat's workspace (a relative path is relative to it) or the user's Downloads folder. A folder gets a dated file name.",
-                }),
-            );
-            aiden_json::json!({ "type": "object", "properties": Value::Object(props), "additionalProperties": false })
-        }
-        _ => {
-            let mut props = Object::new();
-            props.insert(
-                "hostId".to_string(),
-                id_prop("Device host from device_list. Defaults to this Mac (\"local\")."),
-            );
-            props.insert(
-                "deviceId".to_string(),
-                id_prop("Simulator UDID or emulator serial (or AVD name while it is off) from device_list."),
-            );
-            props.insert("shutdown".to_string(), aiden_json::json!({ "type": "boolean" }));
-            aiden_json::json!({ "type": "object", "properties": Value::Object(props), "additionalProperties": false })
         }
     }
 }

@@ -10,7 +10,7 @@ use aiden_genui_core::aiden_ui::{
     AIDEN_UI_CATALOG_VERSION, AidenUiDiagnostic, AidenUiDiagnosticCode, ChatUiVisualV1, CompileAumOptions, compile_aum,
     parse_chat_ui_visual_v1,
 };
-use aiden_json::{Object, Value as AidenValue, json};
+use aiden_json::{Object, Value as AidenValue};
 use aiden_tools::seam::ReplayPolicy;
 use async_trait::async_trait;
 use indexmap::IndexMap;
@@ -19,8 +19,9 @@ use sha2::{Digest as _, Sha256};
 
 use crate::check::{check_workspace_artifact_page, describe_workspace_artifact_page_check};
 use crate::data_shape::{describe_source_data, escape_for_model, quote_for_model};
+use crate::declaration::workspace_artifact_parameters;
 use crate::file_policy::assert_artifact_file_path;
-use crate::markup_edits::{MAX_MARKUP_EDITS, apply_markup_edits, parse_markup_edits, safe_cut_byte_index, utf16_len};
+use crate::markup_edits::{apply_markup_edits, parse_markup_edits, safe_cut_byte_index, utf16_len};
 use crate::runner::WorkspaceArtifactActionResult;
 use crate::store::{
     WorkspaceArtifactContent, WorkspaceArtifactRevisionV1, WorkspaceArtifactStore, WorkspaceArtifactWriteOptions,
@@ -1617,48 +1618,6 @@ impl AgentTool for WorkspaceArtifactTool {
 
 /// `createWorkspaceArtifactTool(options)`.
 pub fn create_workspace_artifact_tool(options: WorkspaceArtifactToolOptions) -> Arc<dyn AgentTool> {
-    let parameters = json!({
-        "type": "object",
-        "properties": {
-            "operation": {
-                "type": "string",
-                "enum": ["create", "update", "list", "get", "check", "delete", "run", "restore"]
-            },
-            "id": { "type": "string", "description": "The artifact id from list; required for update, get, delete, run and restore." },
-            "offset": { "type": "integer", "minimum": 0 },
-            "length": { "type": "integer", "minimum": 1 },
-            "revision": { "type": "integer", "minimum": 1 },
-            "baseVersion": { "type": "integer", "minimum": 1 },
-            "action": { "type": "string" },
-            "args": { "type": "array", "maxItems": WORKSPACE_ARTIFACT_LIMITS.params },
-            "title": { "type": "string", "maxLength": WORKSPACE_ARTIFACT_LIMITS.title_chars },
-            "description": { "type": "string", "maxLength": WORKSPACE_ARTIFACT_LIMITS.description_chars },
-            "markup": { "type": "string" },
-            "edits": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": MAX_MARKUP_EDITS,
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "old": { "type": "string", "minLength": 1 },
-                        "new": { "type": "string" }
-                    },
-                    "required": ["old", "new"]
-                }
-            },
-            "layout": { "type": "string", "enum": ["column", "wide"] },
-            "sources": { "type": "array", "maxItems": WORKSPACE_ARTIFACT_LIMITS.sources },
-            "actions": { "type": "array", "maxItems": WORKSPACE_ARTIFACT_LIMITS.actions },
-            "refresh": {
-                "type": "object",
-                "properties": {
-                    "onOpen": { "type": "boolean" },
-                    "intervalSeconds": { "type": "number" }
-                }
-            }
-        },
-        "required": ["operation"]
-    });
+    let parameters = workspace_artifact_parameters();
     Arc::new(WorkspaceArtifactTool { options, parameters, turn_state: Mutex::new(ToolTurnState::default()) })
 }

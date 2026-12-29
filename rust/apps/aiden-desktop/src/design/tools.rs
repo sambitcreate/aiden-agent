@@ -57,12 +57,14 @@ use aiden_design_canvas::components::component_discovery::{
 use aiden_design_canvas::design_md::support::CancellationToken as MdCancelToken;
 use aiden_design_core::canvas_summary::DesignViewState;
 use aiden_design_core::design_app::DesignAppsSnapshot as CoreAppsSnapshot;
+use aiden_json::schema::literals;
 use aiden_json::{Object as AidenObject, Value as AidenValue, json as aiden_json};
 use aiden_pi_ai::{Content, ImageContent};
 use aiden_tools::seam::ReplayPolicy;
 use async_trait::async_trait;
 use serde_json::Value as SerdeValue;
 
+use crate::design::canvas_snapshot::{report_app_frame_added, snapshot_for};
 use crate::design::design_md_turn::{ChatDesignMdTurn, design_md_line};
 use crate::design::runtime::{DesignRuntimeNotification, DesktopDesignRuntime};
 
@@ -368,7 +370,8 @@ fn design_system_parameters() -> AidenValue {
             },
             "appRoot": {
                 "type": "string",
-                "description": "Workspace-relative app root, e.g. \".\" or \"apps/web\"."
+                "maxLength": 200,
+                "description": "The app's folder, workspace-relative (\".\" for the root). Defaults to the app the canvas note names first."
             },
             "format": {
                 "type": "string",
@@ -376,7 +379,8 @@ fn design_system_parameters() -> AidenValue {
             },
             "content": {
                 "type": "string",
-                "description": "Raw DESIGN.md text for lint action."
+                "maxLength": 65_536,
+                "description": "lint only: DESIGN.md text to check before you write it."
             }
         },
         "required": ["action"]
@@ -550,17 +554,19 @@ fn design_app_parameters() -> AidenValue {
     aiden_json!({
         "type": "object",
         "properties": {
-            "action": {
-                "type": "string",
-                "enum": [
-                    "status", "start", "stop", "restart", "logs", "choose", "routes",
-                    "scaffold", "components", "board_start", "board_stop", "board_restart", "board_logs"
-                ]
-            },
-            "root": { "type": "string" },
-            "script": { "type": "string" },
-            "install": { "type": "boolean" },
-            "lines": { "type": "integer" }
+            "action": literals(&[
+                "status", "start", "stop", "restart", "logs", "choose", "routes",
+                "scaffold", "components", "board_start", "board_stop", "board_restart", "board_logs",
+            ]),
+            "root": { "type": "string", "maxLength": 200, "description": "An app root from status, such as \".\" or \"apps/web\"." },
+            "script": { "type": "string", "maxLength": 200, "description": "choose: the package.json script that runs the app." },
+            "install": { "type": "boolean", "description": "restart: install the dependencies first." },
+            "lines": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "description": "logs: how many of the newest lines, default 50."
+            }
         },
         "required": ["action"]
     })
@@ -690,7 +696,7 @@ pub fn build_design_turn_tools(
                 let cid = still_chat.clone();
                 Box::pin(async move { rt.chat_record(&cid).is_some_and(|c| c.design_mode) })
             })),
-            is_live: None,
+            is_live: Some(Arc::clone(&runtime.live_chats)),
             pending_entry: Some(pending_entry),
             new_id: Some(Arc::new(|| RandomIds.uuid())),
             // `focusDesignCanvas`: the window showing the chat's canvas shows the page and fits the frames.
@@ -705,7 +711,7 @@ pub fn build_design_turn_tools(
                     },
                 ));
             })),
-            snapshot: None,
+            snapshot: Some(snapshot_for(runtime, &input)),
             sees_images: input.sees_images,
             inspect: Some(crate::design::inspect_page::inspect_for(runtime, &input)),
             now_iso: None,
@@ -751,9 +757,16 @@ pub fn build_design_turn_tools(
                     .unwrap_or_else(|e| ToolComponentDiscovery::Error { message: e.to_string() })
                 })
             })),
-            blocked_for: None,
+            // 3b (S85): what each live frame's guard blocked, summed over its mounts.
+            blocked_for: input.design_live.then(|| {
+                let broker = Arc::clone(&runtime.page_broker);
+                Arc::new(move |frame_id: &str| broker.registry().map_or(0, |r| r.blocked_for_frame(frame_id)))
+                    as Arc<dyn Fn(&str) -> i64 + Send + Sync>
+            }),
             frame_errors: Some(Arc::new(RuntimeFrameErrorsAdapter { errors: Arc::clone(&runtime.app_frame_errors) })),
-            on_app_frame_added: None,
+            on_app_frame_added: input
+                .design_live
+                .then(|| Arc::new(|width| report_app_frame_added("aiden", width)) as Arc<dyn Fn(i64) + Send + Sync>),
             inspect_app: input
                 .design_live
                 .then(|| crate::design::inspect_app::inspect_app_for(runtime, input.workspace_root.clone())),
@@ -1215,7 +1228,7 @@ async fn place_written_component(
         }),
         new_id: Arc::new(|| RandomIds.uuid()),
         pending_entry: Some(pending_entry_waiter(runtime, chat_id)),
-        is_live: None,
+        is_live: Some(Arc::clone(&runtime.live_chats)),
     })
     .await
     .map_err(|error| error.to_string())?;
@@ -1264,7 +1277,7 @@ async fn place_written_route(
             Box::pin(async move { allowed })
         })),
         pending_entry: Some(pending_entry_waiter(runtime, chat_id)),
-        is_live: None,
+        is_live: Some(Arc::clone(&runtime.live_chats)),
         routes: vec![route],
         fallback_route: None,
         workspace_id: Some(workspace_id.to_owned()),
@@ -1272,6 +1285,9 @@ async fn place_written_route(
     .await
     .map_err(|error| error.to_string())?;
     turn.placed(placed.added.len());
+    for width in &placed.added {
+        report_app_frame_added("aiden", *width);
+    }
     if let (false, Some(page_id)) = (placed.frame_ids.is_empty(), placed.page_id) {
         runtime.emit_notification(DesignRuntimeNotification::FocusRequested(
             aiden_design_canvas::canvas_tools::handlers::FocusRequest {
