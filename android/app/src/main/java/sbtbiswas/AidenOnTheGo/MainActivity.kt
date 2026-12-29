@@ -287,7 +287,9 @@ class MainActivity : ComponentActivity() {
                     AidenDemoRoute.Settings -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.Settings()))
                     AidenDemoRoute.Appearance -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.Settings(AidenSettingsPage.APPEARANCE)))
                     AidenDemoRoute.Pairing -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.PairDesktop))
-                    AidenDemoRoute.LiveVoice -> navigator.navigate(AidenNavigationStack.Root.push(AidenScreen.LiveVoice()))
+                    AidenDemoRoute.LiveVoice -> navigator.navigate(
+                        AidenNavigationStack.Root.push(AidenScreen.LiveVoice(autoStart = true))
+                    )
                 }
             }
             val botsViewModel: AidenBotsViewModel = viewModel(
@@ -296,7 +298,12 @@ class MainActivity : ComponentActivity() {
             // Revision 27: finished Bot routine runs are posted when the app comes to the
             // foreground (there is no push), and once a Mac that offers them connects.
             val serverInfo by coordinator.serverInfo.collectAsStateWithLifecycle()
-            val routineNotifier = remember { AidenScheduledRunNotifier(applicationContext) }
+            val routineNotifier = remember {
+                AidenScheduledRunNotifier(
+                    context = applicationContext,
+                    preferencesProvider = { container.notificationPreferencesStore.preferences.value }
+                )
+            }
             val foregroundScope = rememberCoroutineScope()
             val pendingNewChat by newChatConsent.pending.collectAsStateWithLifecycle()
             val approvedNewChat by newChatConsent.approved.collectAsStateWithLifecycle()
@@ -381,7 +388,8 @@ class MainActivity : ComponentActivity() {
             ) {
                 val request = pendingNavigationRequest.value ?: return@LaunchedEffect
                 val requestedInstance = request.instanceId
-                if (request.destination == AidenNavigationDestination.NewChat) {
+                val destination = request.destination
+                if (destination == AidenNavigationDestination.NewChat) {
                     // Keep the latest navigation pending through connection/workspace refresh.
                     // The request still owns no switch, creation or microphone authority.
                     val entry = externalNewChats.takeIfReady(
@@ -421,17 +429,26 @@ class MainActivity : ComponentActivity() {
                     }
                     return@LaunchedEffect
                 }
+                val needsPairedComputer = destination is AidenNavigationDestination.LiveVoice ||
+                    destination == AidenNavigationDestination.ScheduledTasks ||
+                    destination == AidenNavigationDestination.Search ||
+                    destination == AidenNavigationDestination.Machines
+                if (needsPairedComputer && installations.isEmpty()) {
+                    coordinator.presentError("Pair a computer in Aiden first.")
+                    clearPendingNavigation()
+                    return@LaunchedEffect
+                }
                 if (requestedInstance != null && installations.none { it.id == requestedInstance }) {
                     coordinator.presentError("This Aiden installation is no longer paired. Pair it again to continue.")
                     clearPendingNavigation()
                     return@LaunchedEffect
                 }
                 if (requestedInstance != null && activeInstallationId != requestedInstance) {
-                    installationStore.setActiveInstallation(requestedInstance)
+                    activateHost(requestedInstance)
                     navigator.navigate(AidenNavigationStack.Root)
                     return@LaunchedEffect
                 }
-                when (val destination = request.destination) {
+                when (destination) {
                     AidenNavigationDestination.Inbox -> {
                         selectChatsSegment(AidenChatsSegment.INBOX)
                         navigator.navigate(AidenNavigationStack.Root)
@@ -469,12 +486,22 @@ class MainActivity : ComponentActivity() {
                         return@LaunchedEffect
                     }
                     is AidenNavigationDestination.LiveVoice -> {
+                        val targetInstanceId = requestedInstance ?: activeInstallationId ?: installations.firstOrNull()?.id
+                        val targetInstallation = installations.firstOrNull { it.id == targetInstanceId }
+                        if (targetInstallation == null ||
+                            !targetInstallation.hasNegotiatedAccess(AidenRemoteCapability.LIVE_VOICE)
+                        ) {
+                            coordinator.presentError("Live Voice isn't available on this computer.")
+                            clearPendingNavigation()
+                            return@LaunchedEffect
+                        }
                         navigator.navigate(
                             navigator.stack.resetTo(
                                 AidenScreen.LiveVoice(
-                                    instanceId = requestedInstance ?: coordinator.activeInstanceId,
+                                    instanceId = targetInstallation.id,
                                     chatId = destination.chatId,
-                                    botId = destination.botId
+                                    botId = destination.botId,
+                                    autoStart = false
                                 )
                             )
                         )
@@ -742,7 +769,8 @@ class MainActivity : ComponentActivity() {
                                             AidenScreen.LiveVoice(
                                                 instanceId = instanceId ?: activeInstallationId,
                                                 chatId = chatId,
-                                                botId = botId
+                                                botId = botId,
+                                                autoStart = true
                                             )
                                         )
                                     },
@@ -809,7 +837,8 @@ class MainActivity : ComponentActivity() {
                                         push(
                                             AidenScreen.LiveVoice(
                                                 instanceId = activeInstallationId,
-                                                chatId = screen.chatId
+                                                chatId = screen.chatId,
+                                                autoStart = true
                                             )
                                         )
                                     }
@@ -874,7 +903,8 @@ class MainActivity : ComponentActivity() {
                                         push(
                                             AidenScreen.LiveVoice(
                                                 instanceId = activeInstallationId,
-                                                botId = screen.botId
+                                                botId = screen.botId,
+                                                autoStart = true
                                             )
                                         )
                                     }
@@ -976,6 +1006,7 @@ class MainActivity : ComponentActivity() {
                                     page = screen.page,
                                     settingsStore = settingsStore,
                                     approvalSettings = container.approvalSettings,
+                                    memorySettingsController = container.memorySettings,
                                     appearanceStore = appearanceStore,
                                     voiceInputStore = voiceInputStore,
                                     installationStore = installationStore,
@@ -1018,6 +1049,7 @@ class MainActivity : ComponentActivity() {
                                     instanceId = screen.instanceId,
                                     chatId = screen.chatId,
                                     botId = screen.botId,
+                                    autoStart = screen.autoStart,
                                     coordinator = coordinator,
                                     hostRegistry = hostRegistry,
                                     demoSession = demoSession,

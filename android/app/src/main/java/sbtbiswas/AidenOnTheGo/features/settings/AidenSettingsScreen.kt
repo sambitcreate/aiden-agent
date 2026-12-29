@@ -53,7 +53,8 @@ fun AidenSettingsDestination(
     onOpenInstallations: () -> Unit,
     onNavigateBack: () -> Unit,
     coordinator: AidenRemoteCoordinator? = null,
-    notificationPreferencesStore: AidenNotificationPreferencesStore? = null
+    notificationPreferencesStore: AidenNotificationPreferencesStore? = null,
+    memorySettingsController: AidenMemorySettingsController? = null
 ) {
     val installations by installationStore.installations.collectAsStateWithLifecycle()
     val activeId by installationStore.activeInstallationId.collectAsStateWithLifecycle()
@@ -131,6 +132,12 @@ fun AidenSettingsDestination(
                     state = AidenMemorySettingsUiState(failure = AidenMemorySettingsFailure.OFFLINE),
                     onToggle = {},
                     onRetry = {},
+                    onNavigateBack = onNavigateBack
+                )
+            } else if (memorySettingsController != null) {
+                AidenMemorySettingsScreen(
+                    coordinator = activeCoordinator,
+                    controller = memorySettingsController,
                     onNavigateBack = onNavigateBack
                 )
             } else {
@@ -229,16 +236,17 @@ fun AidenSettingsScreen(
         item(key = "memory") {
             AidenSettingsMemoryGroup(
                 state = state,
-                onToggle = store::setMemoryEnabled,
                 onOpen = { onNavigate(AidenSettingsPage.MEMORY) }
             )
         }
         item(key = "notifications") {
             AidenSettingsGroup(title = null) {
                 row {
+                    val alerts = stringResource(R.string.settings_parity_notifications_alerts_group)
+                    val privacy = stringResource(R.string.settings_parity_notifications_privacy_group)
                     AidenSettingsNavigationRow(
                         headline = stringResource(R.string.settings_parity_notifications_title),
-                        supporting = stringResource(R.string.settings_parity_notifications_privacy_footer),
+                        supporting = "$alerts · $privacy",
                         leadingIcon = Icons.Outlined.Notifications,
                         onClick = { onNavigate(AidenSettingsPage.NOTIFICATIONS) }
                     )
@@ -258,7 +266,7 @@ fun AidenSettingsScreen(
                 row {
                     AidenSettingsNavigationRow(
                         headline = stringResource(R.string.settings_parity_mac_transcription_title),
-                        supporting = stringResource(R.string.settings_parity_mac_transcription_privacy_footer),
+                        supporting = stringResource(R.string.voice_group_desktop_model),
                         leadingIcon = Icons.Outlined.GraphicEq,
                         onClick = { onNavigate(AidenSettingsPage.MAC_TRANSCRIPTION) }
                     )
@@ -315,49 +323,41 @@ fun AidenSettingsScreen(
 }
 
 /**
- * Memory on the paired desktop. Unknown state shows a placeholder rather than a fake On,
- * the whole row toggles, and a failed save rolls back with an inline error.
+ * Memory on the paired desktop as one navigation row with its current On/Off state.
+ * The Memory page owns the switch, so leaving it never cancels an in-flight save.
  */
 @Composable
 internal fun AidenSettingsMemoryGroup(
     state: AidenSettingsState,
-    onToggle: (Boolean) -> Unit,
     onOpen: () -> Unit = {}
 ) {
-    val headline = stringResource(R.string.settings_use_memory)
+    val memory = state.memory
+    val supporting = when {
+        state.memoryFailure == AidenSettingsFailure.SAVE_FAILED ->
+            stringResource(R.string.settings_memory_save_failed)
+        state.memoryFailure == AidenSettingsFailure.UNAVAILABLE && memory != null ->
+            stringResource(R.string.settings_memory_stale)
+        memory != null -> {
+            val status = stringResource(
+                if (memory.enabled) R.string.settings_parity_notifications_status_on
+                else R.string.settings_parity_notifications_status_off
+            )
+            "${stringResource(R.string.settings_use_memory)} · $status"
+        }
+        state.memoryFailure == AidenSettingsFailure.UNAVAILABLE ->
+            stringResource(R.string.settings_memory_unavailable)
+        !state.isConnected -> stringResource(R.string.settings_connect_to_manage)
+        else -> null
+    }
     AidenSettingsGroup(
         title = null,
-        footer = stringResource(R.string.settings_memory_footer),
-        error = when (state.memoryFailure) {
-            AidenSettingsFailure.SAVE_FAILED -> stringResource(R.string.settings_memory_save_failed)
-            AidenSettingsFailure.UNAVAILABLE -> if (state.memory != null) stringResource(R.string.settings_memory_stale) else null
-            null -> null
-        }
+        footer = stringResource(R.string.settings_memory_footer)
     ) {
-        row {
-            val memory = state.memory
-            if (memory != null || state.isLoadingMemory) {
-                AidenSettingsSwitchRow(
-                    headline = headline,
-                    checked = memory?.enabled,
-                    enabled = state.isConnected && !state.isSavingMemory,
-                    leadingIcon = Icons.Outlined.SdStorage,
-                    onCheckedChange = onToggle
-                )
-            } else {
-                AidenSettingsValueRow(
-                    headline = headline,
-                    supporting = stringResource(
-                        if (state.isConnected) R.string.settings_memory_unavailable else R.string.settings_connect_to_manage
-                    ),
-                    leadingIcon = Icons.Outlined.SdStorage
-                )
-            }
-        }
         row {
             AidenSettingsNavigationRow(
                 headline = stringResource(R.string.settings_group_memory),
-                supporting = stringResource(R.string.settings_parity_memory_remember_supporting),
+                supporting = supporting,
+                supportingLoading = state.isLoadingMemory,
                 leadingIcon = Icons.Outlined.SdStorage,
                 onClick = onOpen
             )

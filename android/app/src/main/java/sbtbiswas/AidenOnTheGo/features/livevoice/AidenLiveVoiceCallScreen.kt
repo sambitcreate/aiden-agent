@@ -164,8 +164,8 @@ object AidenLiveVoiceCallTags {
 fun AidenLiveVoiceCallScreen(
     state: AidenLiveVoiceScreenState,
     actions: AidenLiveVoiceScreenActions,
-    levelProvider: (() -> Float)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    levelProvider: (() -> Float)? = null
 ) {
     val palette = AidenTheme.palette
     val haptics = LocalAidenHaptics.current
@@ -364,7 +364,7 @@ fun AidenLiveVoiceCallScreen(
                         showsStartCard -> {
                             Spacer(Modifier.height(10.dp))
                             AidenLiveVoiceStartCard(
-                                onStart = { actions.onStartCall?.invoke() },
+                                onStart = { actions.onStartCall.invoke() },
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }

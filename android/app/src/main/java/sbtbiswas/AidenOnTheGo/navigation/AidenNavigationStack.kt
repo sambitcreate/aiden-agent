@@ -50,11 +50,16 @@ sealed class AidenScreen {
     data object Installations : AidenScreen()
     data object PairDesktop : AidenScreen()
     data object Search : AidenScreen()
-    /** Revision 72 (`live:voice`): a full-screen Live call, optionally scoped to a host, chat, or Bot. */
+    /**
+     * Revision 72 (`live:voice`): a full-screen Live call, optionally scoped to a host, chat, or Bot.
+     * [autoStart] is a one-shot launch request: only an explicit in-app tap or Demo opens the
+     * microphone immediately. It is never saved, so restoration always waits for the Start CTA.
+     */
     data class LiveVoice(
         val instanceId: String? = null,
         val chatId: String? = null,
-        val botId: String? = null
+        val botId: String? = null,
+        val autoStart: Boolean = false
     ) : AidenScreen()
     data object Machines : AidenScreen()
     data class MachineDetail(val instanceId: String) : AidenScreen()
@@ -208,9 +213,15 @@ class AidenNavigationStack private constructor(val entries: List<AidenScreen>) {
     fun push(screen: AidenScreen): AidenNavigationStack {
         if (screen == AidenScreen.ProductShell) return Root
         if (screen == current) return this
-        // Voice start is a one-shot launch request: returning to a chat later
-        // must not start dictation again.
-        val next = entries.map { if (it is AidenScreen.ChatDetail && it.startsVoice) it.copy(startsVoice = false) else it } + screen
+        // Voice start is a one-shot launch request: returning to a chat or Live
+        // Voice later must not start the microphone again.
+        val next = entries.map {
+            when {
+                it is AidenScreen.ChatDetail && it.startsVoice -> it.copy(startsVoice = false)
+                it is AidenScreen.LiveVoice && it.autoStart -> it.copy(autoStart = false)
+                else -> it
+            }
+        } + screen
         // Cap depth so a long chat-to-bot-to-chat chain cannot grow the saved
         // state without bound. The root is always kept.
         return AidenNavigationStack(

@@ -24,6 +24,7 @@ import sbtbiswas.AidenOnTheGo.features.remote.pairing
 import sbtbiswas.AidenOnTheGo.features.shell.AidenUnifiedInboxState
 import sbtbiswas.AidenOnTheGo.features.shell.AidenUnifiedInboxStore
 import sbtbiswas.AidenOnTheGo.features.settings.AidenApprovalSettingsController
+import sbtbiswas.AidenOnTheGo.features.settings.AidenMemorySettingsController
 import sbtbiswas.AidenOnTheGo.features.settings.AidenRemoteClientApprovalSettings
 import sbtbiswas.AidenOnTheGo.features.settings.AidenRemoteClientSettings
 import sbtbiswas.AidenOnTheGo.features.settings.AidenSettingsStore
@@ -33,6 +34,8 @@ import sbtbiswas.AidenOnTheGo.intents.AidenIntentCatalogStore
 import sbtbiswas.AidenOnTheGo.intents.AidenIntentChatRecord
 import sbtbiswas.AidenOnTheGo.intents.AidenIntentInstallationRecord
 import sbtbiswas.AidenOnTheGo.intents.AidenIntentWorkspaceRecord
+import sbtbiswas.AidenOnTheGo.intents.AidenLauncherShortcutPlanner
+import sbtbiswas.AidenOnTheGo.intents.AidenLauncherShortcutSpec
 import sbtbiswas.AidenOnTheGo.intents.AidenLauncherShortcuts
 import sbtbiswas.AidenOnTheGo.models.AidenAppNavigationV3Store
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalDecision
@@ -47,9 +50,11 @@ import sbtbiswas.AidenOnTheGo.models.AidenRecentSearchesStore
 import sbtbiswas.AidenOnTheGo.models.AidenUnifiedInboxHostInput
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.networking.AidenConnectivityNetworkAvailability
+import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.notifications.AidenActiveRunService
 import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationAction
 import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationActionDispatcher
+import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationActionResult
 import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationPreferences
 import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationPreferencesStore
 import sbtbiswas.AidenOnTheGo.notifications.AidenRemoteLiveNotificationManager
@@ -122,6 +127,10 @@ class AidenAppContainer(
     private val settingsCache = AidenSettingsCache(File(filesDir, "settings_cache"))
     val settingsStore = AidenSettingsStore(settingsCache, scope)
     val approvalSettings = AidenApprovalSettingsController(scope)
+    val memorySettings = AidenMemorySettingsController(
+        saveScope = scope,
+        onSaved = { settingsStore.refresh() }
+    )
     val machinePreferencesStore = AidenMachinePreferencesStore(filesDir)
     val navigationV3Store = AidenAppNavigationV3Store(filesDir)
     val recentSearchesStore = AidenRecentSearchesStore(filesDir)
@@ -136,7 +145,7 @@ class AidenAppContainer(
         inboxPromptCopy = AidenInboxPromptCopy.fromResources(appContext.resources),
         onPromptAnswered = { key -> hostRegistry.refresh(key.instanceId) }
     )
-    private var notificationActionHandler: AidenNotificationActionDispatcher.Handler? = null
+    private var notificationActionHandler: (suspend (AidenNotificationAction) -> AidenNotificationActionResult)? = null
 
     init {
         // Settings follows the active client; its cache is dropped with the pairing.
@@ -219,21 +228,16 @@ class AidenAppContainer(
     }
 
     private fun registerNotificationActionHandler() {
-        val handler = AidenNotificationActionDispatcher.Handler { action ->
-            scope.launch(Dispatchers.IO) {
-                performNotificationAction(action)
-            }
+        val handler: suspend (AidenNotificationAction) -> AidenNotificationActionResult = { action ->
+            performNotificationAction(action)
         }
-        AidenNotificationActionDispatcher.shared.registerHandler(handler)
+        AidenNotificationActionDispatcher.shared.registerSuspendHandler(handler)
         notificationActionHandler = handler
     }
 
-    private suspend fun performNotificationAction(action: AidenNotificationAction) {
-        val connection = hostRegistry.connection(action.instanceId) ?: return
-        val installation = installationStore.installations.value.firstOrNull { it.id == action.instanceId } ?: return
-        val pairing = connection.pairing
-        if (connection.isClosed || pairing.instanceId != action.instanceId || installation.pairing != pairing) return
-        val client = connection.client ?: return
+    private suspend fun performNotificationAction(action: AidenNotificationAction): AidenNotificationActionResult {
+        val installation = installationStore.installations.value.firstOrNull { it.id == action.instanceId }
+            ?: return AidenNotificationActionResult.REJECTED
         val mayAct = when (action) {
             is AidenNotificationAction.Approve,
             is AidenNotificationAction.Deny ->
@@ -241,30 +245,71 @@ class AidenAppContainer(
             is AidenNotificationAction.Reply ->
                 installation.hasNegotiatedAccess(AidenRemoteCapability.CHAT_WRITE)
         }
-        if (!mayAct) return
-        try {
-            when (action) {
-                is AidenNotificationAction.Approve ->
-                    client.respondToApproval(action.approvalId, AidenApprovalDecision.ALLOW)
-                is AidenNotificationAction.Deny ->
-                    client.respondToApproval(action.approvalId, AidenApprovalDecision.DENY)
-                is AidenNotificationAction.Reply ->
-                    client.respondToQuestion(
-                        action.promptId,
-                        AidenQuestionRespondRequest(
-                            cancelled = false,
-                            answers = listOf(
-                                AidenQuestionAnswer.Custom(questionIndex = 0, answer = action.text)
-                            )
-                        ),
-                        UUID.randomUUID()
-                    )
+        if (!mayAct) return AidenNotificationActionResult.REJECTED
+
+        val connection = hostRegistry.connection(action.instanceId)
+        val existingClient = connection?.takeIf {
+            !it.isClosed && it.pairing == installation.pairing && it.installation.pairing == installation.pairing
+        }?.client
+        if (existingClient != null) {
+            return try {
+                sendNotificationAction(existingClient, action)
+                hostRegistry.refresh(action.instanceId)
+                AidenNotificationActionResult.DISPATCHED
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                AidenNotificationActionResult.FAILED
             }
-            hostRegistry.refresh(action.instanceId)
+        }
+
+        // Cold start or process death before the host registry finishes connecting:
+        // use a short-lived pinned client so Approve, Deny and Reply still reach the Mac.
+        val credential = installationStore.getCredential(installation)
+            ?: return AidenNotificationActionResult.REJECTED
+        val httpClient = try {
+            AidenRemoteClient.createOkHttpClient(
+                serverSpkiSha256 = installation.serverSpkiSha256,
+                trust = installation.pairingTrust,
+                endpoint = installation.endpoint
+            )
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            // The notification action is best-effort and never crashes the receiver.
+            return AidenNotificationActionResult.FAILED
+        }
+        try {
+            val client = AidenRemoteClient(installation, credential, httpClient)
+            sendNotificationAction(client, action)
+            hostRegistry.refresh(action.instanceId)
+            return AidenNotificationActionResult.DISPATCHED
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return AidenNotificationActionResult.FAILED
+        } finally {
+            httpClient.connectionPool.evictAll()
+            httpClient.dispatcher.executorService.shutdown()
+        }
+    }
+
+    private suspend fun sendNotificationAction(client: AidenRemoteClient, action: AidenNotificationAction) {
+        when (action) {
+            is AidenNotificationAction.Approve ->
+                client.respondToApproval(action.approvalId, AidenApprovalDecision.ALLOW)
+            is AidenNotificationAction.Deny ->
+                client.respondToApproval(action.approvalId, AidenApprovalDecision.DENY)
+            is AidenNotificationAction.Reply ->
+                client.respondToQuestion(
+                    action.promptId,
+                    AidenQuestionRespondRequest(
+                        cancelled = false,
+                        answers = listOf(
+                            AidenQuestionAnswer.Custom(questionIndex = 0, answer = action.text)
+                        )
+                    ),
+                    UUID.randomUUID()
+                )
         }
     }
 
@@ -277,16 +322,21 @@ class AidenAppContainer(
                 notificationPreferencesStore.preferences
             ) { hostStates, inboxState, preferences ->
                 Triple(hostStates, inboxState, preferences)
-            }.collect { (hostStates, inboxState, preferences) ->
-                if (hostStates.isEmpty()) {
-                    store.clear()
-                    AidenLauncherShortcuts.clear(appContext)
-                    AidenWidgets.refreshAll(appContext)
-                    return@collect
-                }
-                store.save(buildAidenWidgetSnapshot(hostStates, inboxState, preferences))
-                AidenWidgets.refreshAll(appContext)
             }
+                .map { (hostStates, inboxState, preferences) ->
+                    aidenWidgetSnapshotForEquality(hostStates, inboxState, preferences)
+                }
+                .distinctUntilChanged()
+                .collect { projected ->
+                    if (projected.pairedComputerCount == 0) {
+                        store.clear()
+                        AidenLauncherShortcuts.clear(appContext)
+                        AidenWidgets.refreshAll(appContext)
+                        return@collect
+                    }
+                    store.save(projected.copy(updatedAtEpochMs = System.currentTimeMillis()))
+                    AidenWidgets.refreshAll(appContext)
+                }
         }
     }
 
@@ -300,59 +350,62 @@ class AidenAppContainer(
                 coordinator.archiveStore.workspaceIDsByInstance
             ) { hostStates, preferences, activeId, archived ->
                 AidenShortcutInput(hostStates, preferences, activeId, archived)
-            }.collect { input ->
-                val hostStates = input.hostStates
-                if (hostStates.isEmpty()) {
-                    AidenLauncherShortcuts.clear(appContext)
-                    return@collect
-                }
-                val installations = hostStates.map { host ->
-                    AidenIntentInstallationRecord(host.instanceId, host.installation.name)
-                }
-                val activeInstallationId = input.activeInstallationId
-                    ?.takeIf { id -> hostStates.any { it.instanceId == id } }
-                for (host in hostStates) {
-                    val workspaces = AidenNoWorkspace.grouped(host.workspaces).map { workspace ->
-                        AidenIntentWorkspaceRecord(workspace.id, host.instanceId, workspace.name)
+            }
+                .map { input ->
+                    val hostStates = input.hostStates
+                    if (hostStates.isEmpty()) return@map emptyList<AidenLauncherShortcutSpec>()
+                    val installations = hostStates.map { host ->
+                        AidenIntentInstallationRecord(host.instanceId, host.installation.name)
                     }
-                    val recentChats = host.chats
-                        .sortedByDescending { it.updatedAt }
-                        .map { chat ->
-                            AidenIntentChatRecord(
-                                id = chat.id,
+                    val activeInstallationId = input.activeInstallationId
+                        ?.takeIf { id -> hostStates.any { it.instanceId == id } }
+                    for (host in hostStates) {
+                        val workspaces = AidenNoWorkspace.grouped(host.workspaces).map { workspace ->
+                            AidenIntentWorkspaceRecord(workspace.id, host.instanceId, workspace.name)
+                        }
+                        val recentChats = host.chats
+                            .sortedByDescending { it.updatedAt }
+                            .map { chat ->
+                                AidenIntentChatRecord(
+                                    id = chat.id,
+                                    instanceId = host.instanceId,
+                                    title = chat.title,
+                                    workspaceId = chat.workspaceId,
+                                    updatedAtEpochMs = chat.updatedAt.toEpochMilli()
+                                )
+                            }
+                        val bots = host.bots.map { bot ->
+                            AidenIntentBotRecord(
+                                id = bot.id,
                                 instanceId = host.instanceId,
-                                title = chat.title,
-                                workspaceId = chat.workspaceId,
-                                updatedAtEpochMs = chat.updatedAt.toEpochMilli()
+                                name = bot.name,
+                                isFavorite = false,
+                                lastActiveAtEpochMs = (bot.lastActiveAt ?: bot.updatedAt).toEpochMilli()
                             )
                         }
-                    val bots = host.bots.map { bot ->
-                        AidenIntentBotRecord(
-                            id = bot.id,
-                            instanceId = host.instanceId,
-                            name = bot.name,
-                            isFavorite = false,
-                            lastActiveAtEpochMs = (bot.lastActiveAt ?: bot.updatedAt).toEpochMilli()
+                        catalogStore.update(
+                            installations = installations,
+                            activeInstallationId = activeInstallationId,
+                            workspaces = workspaces,
+                            forInstanceId = host.instanceId,
+                            recentChats = recentChats,
+                            bots = bots,
+                            archivedWorkspaceIdsByInstance = mapOf(
+                                host.instanceId to input.archivedWorkspaceIds[host.instanceId].orEmpty().toList()
+                            )
                         )
                     }
-                    catalogStore.update(
-                        installations = installations,
-                        activeInstallationId = activeInstallationId,
-                        workspaces = workspaces,
-                        forInstanceId = host.instanceId,
-                        recentChats = recentChats,
-                        bots = bots,
-                        archivedWorkspaceIdsByInstance = mapOf(
-                            host.instanceId to input.archivedWorkspaceIds[host.instanceId].orEmpty().toList()
-                        )
+                    AidenLauncherShortcutPlanner.plan(
+                        catalogStore.load(),
+                        redactSensitive = input.preferences.hideSensitiveOnLockScreen,
+                        chatFallbackLabel = appContext.getString(R.string.shortcut_fallback_chat),
+                        botFallbackLabel = appContext.getString(R.string.shortcut_fallback_bot)
                     )
                 }
-                AidenLauncherShortcuts.publish(
-                    appContext,
-                    catalogStore.load(),
-                    redactSensitive = input.preferences.hideSensitiveOnLockScreen
-                )
-            }
+                .distinctUntilChanged()
+                .collect { specs ->
+                    AidenLauncherShortcuts.publish(appContext, specs)
+                }
         }
     }
 
@@ -381,6 +434,7 @@ class AidenAppContainer(
             AidenNotificationActionDispatcher.shared.setHandler(null)
             notificationActionHandler = null
         }
+        memorySettings.close()
         notificationPreferencesStore.close()
         hostRegistry.close()
         machinePreferencesStore.close()
@@ -508,6 +562,21 @@ fun buildAidenWidgetSnapshot(
         updatedAtEpochMs = nowEpochMs
     )
 }
+
+/**
+ * The widget snapshot projected for change detection: identical content always compares equal,
+ * regardless of when it was observed, so observers refresh only when something changed.
+ */
+internal fun aidenWidgetSnapshotForEquality(
+    hostStates: List<AidenHostSummaryState>,
+    inboxState: AidenUnifiedInboxState? = null,
+    preferences: AidenNotificationPreferences = AidenNotificationPreferences()
+): AidenWidgetSnapshot = buildAidenWidgetSnapshot(
+    hostStates = hostStates,
+    inboxState = inboxState,
+    preferences = preferences,
+    nowEpochMs = 0L
+)
 
 /** Pairing-membership delta between two snapshots of the paired installations. */
 internal data class AidenPairingMembershipChange(

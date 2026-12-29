@@ -54,7 +54,7 @@ data class AidenLiveVoiceScreenState(
     val captions: List<AidenLiveVoiceUiCaption> = emptyList(),
     val elapsedSeconds: Long = 0L,
     val errorMessage: String? = null,
-    @StringRes val statusDetailRes: Int? = null,
+    @param:StringRes val statusDetailRes: Int? = null,
     val canRetry: Boolean = true,
     val micLevel: Float = 0f,
     val speakerLevel: Float = 0f

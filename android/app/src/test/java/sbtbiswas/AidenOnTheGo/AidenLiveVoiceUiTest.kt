@@ -130,7 +130,7 @@ class AidenLiveVoiceUiTest {
 
     @Test
     fun subtitleUsesVoiceAndMachineNameWithoutRepeatingTitle() {
-        val format = "Voice · %1$s"
+        val format = "Voice · %1\$s"
         val subtitle = aidenLiveVoiceSubtitle(
             subtitle = "",
             machineName = " Studio Mac ",

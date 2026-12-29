@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.outlined.Search
@@ -1143,6 +1144,7 @@ fun AidenAppShellV3Screen(
                                 selectedSegment = destination.chatsSegment,
                                 onSelectSegment = onChatsSegmentChange,
                                 onOpenDrawer = ::openDrawer,
+                                compact = compact,
                                 runOn = AidenShellHeaderRunOn(
                                     label = runOnPillLabel,
                                     hasOnline = machineSummaries.any { it.isConnected },
@@ -1540,7 +1542,8 @@ private fun AidenShellV3ChatsHeader(
     liveVoice: AidenShellHeaderLiveVoice? = null,
     needsYouCount: Int = 0,
     onOpenSearch: (() -> Unit)? = null,
-    onOpenInbox: (() -> Unit)? = null
+    onOpenInbox: (() -> Unit)? = null,
+    compact: Boolean = false
 ) {
     val resources = LocalResources.current
     val palette = AidenTheme.palette
@@ -1625,10 +1628,18 @@ private fun AidenShellV3ChatsHeader(
                 androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
             }
             if (liveVoice != null) {
-                AidenLiveVoiceEntryPill(
-                    onClick = liveVoice.onClick,
-                    machineName = liveVoice.machineName
-                )
+                if (compact) {
+                    AidenShellRoundIconButton(
+                        icon = Icons.Default.GraphicEq,
+                        contentDescription = stringResource(R.string.live_voice_start_call),
+                        onClick = liveVoice.onClick
+                    )
+                } else {
+                    AidenLiveVoiceEntryPill(
+                        onClick = liveVoice.onClick,
+                        machineName = liveVoice.machineName
+                    )
+                }
             }
             if (onOpenSearch != null) {
                 AidenShellRoundIconButton(

@@ -16,9 +16,11 @@ import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoLiveVoiceTransport
 import sbtbiswas.AidenOnTheGo.features.demo.AidenDemoScenario
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceCallState
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceCaption
+import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceFailureKind
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoicePhase
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceSpeaker
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceUiPhase
+import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceFailureStringRes
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceScreenState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenHostSummaryState
@@ -26,6 +28,8 @@ import sbtbiswas.AidenOnTheGo.features.remote.AidenPairingIdentity
 import sbtbiswas.AidenOnTheGo.models.AidenChatSummary
 import sbtbiswas.AidenOnTheGo.models.AidenChatSummaryActivity
 import sbtbiswas.AidenOnTheGo.models.AidenInstallation
+import sbtbiswas.AidenOnTheGo.navigation.AidenNavigationStack
+import sbtbiswas.AidenOnTheGo.navigation.AidenScreen
 import sbtbiswas.AidenOnTheGo.notifications.AidenNotificationPreferences
 import sbtbiswas.AidenOnTheGo.protocol.AidenLiveVoiceStatus
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
@@ -155,6 +159,107 @@ class AidenPhase4IntegrationTest {
             isPushToTalkPressed = true
         )
         assertFalse(notPushToTalk.isPushToTalkPressed)
+    }
+
+    @Test
+    fun liveVoiceAutoStartIsNeverPersistedInSavedState() {
+        val screen = AidenScreen.LiveVoice(
+            instanceId = "studio",
+            chatId = "chat-1",
+            botId = "bot-1",
+            autoStart = true
+        )
+        val token = screen.stateKey
+        assertEquals("live-voice|i=studio|c=chat-1|b=bot-1", token)
+        val restored = AidenNavigationStack.decode(listOf(token)).current as AidenScreen.LiveVoice
+        assertFalse(restored.autoStart)
+        assertEquals(screen.copy(autoStart = false), restored)
+
+        val stack = AidenNavigationStack.Root.push(screen).push(AidenScreen.Usage)
+        val liveVoice = stack.entries.first { it is AidenScreen.LiveVoice } as AidenScreen.LiveVoice
+        assertFalse("pushing another screen clears the one-shot Live Voice start", liveVoice.autoStart)
+    }
+
+    @Test
+    fun liveVoiceFailureKindsMapEveryKindToALocalizedStringResource() {
+        val expected = mapOf(
+            AidenLiveVoiceFailureKind.NONE to R.string.live_voice_ended_default,
+            AidenLiveVoiceFailureKind.PERMISSION_DENIED to R.string.live_voice_permission_blocked,
+            AidenLiveVoiceFailureKind.MICROPHONE_UNAVAILABLE to R.string.live_voice_error_mic_unavailable,
+            AidenLiveVoiceFailureKind.CONNECTION_LOST to R.string.live_voice_error_connection_lost,
+            AidenLiveVoiceFailureKind.MICROPHONE_STOPPED to R.string.live_voice_error_mic_stopped,
+            AidenLiveVoiceFailureKind.NOT_CONNECTED to R.string.live_voice_error_not_connected,
+            AidenLiveVoiceFailureKind.UNAVAILABLE to R.string.live_voice_error_unavailable,
+            AidenLiveVoiceFailureKind.REVOKED to R.string.live_voice_error_revoked,
+            AidenLiveVoiceFailureKind.START_FAILED to R.string.live_voice_error_start_failed,
+            AidenLiveVoiceFailureKind.TIME_LIMIT to R.string.live_voice_ended_time_limit,
+            AidenLiveVoiceFailureKind.HOST_ENDED to R.string.live_voice_ended_host,
+            AidenLiveVoiceFailureKind.AUDIO_INTERRUPTED to R.string.live_voice_error_audio_interrupted
+        )
+        assertEquals(AidenLiveVoiceFailureKind.entries.toSet(), expected.keys)
+        for (kind in AidenLiveVoiceFailureKind.entries) {
+            val resource = aidenLiveVoiceFailureStringRes(kind)
+            assertTrue("$kind must map to a valid resource", resource != 0)
+            assertEquals(expected[kind], resource)
+        }
+    }
+
+    @Test
+    fun liveVoiceScreenStateUsesTypedFailureCopyAndKeepsServerMessages() {
+        val typed = aidenLiveVoiceScreenState(
+            AidenLiveVoiceCallState(
+                phase = AidenLiveVoicePhase.ERROR,
+                failureKind = AidenLiveVoiceFailureKind.CONNECTION_LOST
+            ),
+            isDemoMode = false
+        )
+        assertEquals(R.string.live_voice_error_connection_lost, typed.statusDetailRes)
+        assertNull(typed.errorMessage)
+
+        val serverMessage = aidenLiveVoiceScreenState(
+            AidenLiveVoiceCallState(
+                phase = AidenLiveVoicePhase.ERROR,
+                failureKind = AidenLiveVoiceFailureKind.START_FAILED,
+                errorMessage = "Model is not ready."
+            ),
+            isDemoMode = false
+        )
+        assertNull(serverMessage.statusDetailRes)
+        assertEquals("Model is not ready.", serverMessage.errorMessage)
+    }
+
+    @Test
+    fun widgetSnapshotEqualityIgnoresUpdatedAtEpochMs() {
+        val hosts = listOf(
+            hostSummary(
+                instanceId = "studio",
+                name = "Studio Mac",
+                connectionState = AidenConnectionState.CONNECTED,
+                chats = listOf(chatSummary("studio", "Payroll", fixedNow))
+            )
+        )
+        val preferences = AidenNotificationPreferences(hideSensitiveOnLockScreen = false)
+        val first = buildAidenWidgetSnapshot(
+            hostStates = hosts,
+            preferences = preferences,
+            nowEpochMs = 1_760_000_000_000L
+        )
+        val second = buildAidenWidgetSnapshot(
+            hostStates = hosts,
+            preferences = preferences,
+            nowEpochMs = 1_760_000_999_000L
+        )
+        assertFalse("different observation times carry different timestamps", first == second)
+
+        val projected = aidenWidgetSnapshotForEquality(hosts, preferences = preferences)
+        assertEquals(0L, projected.updatedAtEpochMs)
+        assertEquals(projected, first.copy(updatedAtEpochMs = 0L))
+        assertEquals(projected, second.copy(updatedAtEpochMs = 0L))
+        assertEquals(
+            "identical content projects to equal snapshots",
+            aidenWidgetSnapshotForEquality(hosts, preferences = preferences),
+            projected
+        )
     }
 
     @Test

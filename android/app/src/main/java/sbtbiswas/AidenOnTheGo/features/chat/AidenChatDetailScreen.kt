@@ -971,7 +971,7 @@ fun AidenChatDetailScreen(
                                             enabled = canRenameChat
                                         )
                                     }
-                                    if (liveVoiceInCatchUpMenu && liveVoiceEntry != null) {
+                                    if (liveVoiceInCatchUpMenu) {
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.live_voice_start_call)) },
                                             leadingIcon = {
