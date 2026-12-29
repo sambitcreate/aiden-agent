@@ -135,6 +135,24 @@ test("CI assigns platform work conservatively and exposes one complete required 
   assert.equal(gate.env.CI_NEEDS_JSON, "${{ toJSON(needs) }}");
   assert.equal(gate.env.CI_CHANGES_JSON, "${{ toJSON(needs.changes.outputs) }}");
   assert.equal(gate.env.CI_EVENT_NAME, "${{ github.event_name }}");
+  assert.equal(jobs["stitchbot-gate"]?.environment, "stitchbot-ci");
+  assert.equal(
+    jobs["stitchbot-gate"]?.if,
+    "${{ github.event_name == 'pull_request' && (github.event.pull_request.user.login == 'google-labs-stitch[bot]' || startsWith(github.head_ref, 'stitch/')) }}",
+  );
+  // GitHub Actions treats implicit success() as false whenever any transitive
+  // ancestor job is skipped. Because stitchbot-gate is skipped on non-StitchBot
+  // runs, every job downstream of stitchbot-gate must declare an explicit
+  // status check function (always() or !failure() && !cancelled()).
+  const hasExplicitStatusCheck = (expr) =>
+    /\b(?:always|failure|cancelled)\(\)/u.test(String(expr ?? ""));
+  for (const [name, job] of Object.entries(jobs)) {
+    if (name === "stitchbot-gate") continue;
+    assert.ok(
+      hasExplicitStatusCheck(job.if),
+      `ci.yml job '${name}' must include an explicit status check function in 'if' so skipping stitchbot-gate does not skip downstream jobs`,
+    );
+  }
   for (const [name, rule] of Object.entries(REQUIRED_JOB_RULES)) {
     assert.ok(jobs[name], name);
     if (rule.areas) {
@@ -144,14 +162,29 @@ test("CI assigns platform work conservatively and exposes one complete required 
       const condition = rule.areas
         .map((area) => `needs.changes.outputs.${area} == 'true'`)
         .join(" || ");
-      assert.equal(jobs[name].if, `\${{ ${condition} }}`, name);
+      const wrappedCondition = rule.areas.length > 1 ? `(${condition})` : condition;
+      assert.equal(
+        jobs[name].if,
+        `\${{ !failure() && !cancelled() && ${wrappedCondition} }}`,
+        name,
+      );
     } else if (rule.events) {
+      assert.deepEqual([jobs[name].needs].flat(), ["stitchbot-gate"], name);
       const condition = rule.events
         .map((eventName) => `github.event_name == '${eventName}'`)
         .join(" || ");
-      assert.equal(jobs[name].if, `\${{ ${condition} }}`, name);
+      assert.equal(
+        jobs[name].if,
+        `\${{ always() && !cancelled() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') && ${condition} }}`,
+        name,
+      );
     } else {
-      assert.equal(jobs[name].if, undefined, name);
+      assert.deepEqual([jobs[name].needs].flat(), ["stitchbot-gate"], name);
+      assert.equal(
+        jobs[name].if,
+        "${{ always() && !cancelled() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') }}",
+        name,
+      );
     }
   }
   const filter = jobs.changes.steps.find((step) => step.id === "filter");
@@ -199,9 +232,9 @@ test("CI assigns platform work conservatively and exposes one complete required 
     assert.ok(String(step.if ?? "").includes(linuxGate), step.name);
   }
   assert.deepEqual(jobs["linux-rpm"].needs, ["changes", "linux"]);
-  assert.equal(jobs["linux-rpm"].if, `\${{ ${linuxGate} }}`);
+  assert.equal(jobs["linux-rpm"].if, `\${{ !failure() && !cancelled() && ${linuxGate} }}`);
   assert.deepEqual(jobs["linux-arch"].needs, ["changes", "linux"]);
-  assert.equal(jobs["linux-arch"].if, `\${{ ${linuxGate} }}`);
+  assert.equal(jobs["linux-arch"].if, `\${{ !failure() && !cancelled() && ${linuxGate} }}`);
   assert.ok(jobs.catalog.steps.some((step) => step.run === "npm run test:model-catalog"));
 });
 
@@ -1311,6 +1344,42 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
     releaseRunner?.run,
     "node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --parallel --summary",
   );
+  const nightlyDoc = parse(
+    await readFile(new URL("../.github/workflows/unit-macos-nightly.yml", import.meta.url), "utf8"),
+  );
+  assert.ok(
+    Array.isArray(nightlyDoc.on?.schedule) && nightlyDoc.on.schedule.length > 0,
+    "unit-macos-nightly.yml must run on a daily schedule",
+  );
+  assert.ok(
+    Object.prototype.hasOwnProperty.call(nightlyDoc.on ?? {}, "workflow_dispatch"),
+    "unit-macos-nightly.yml must allow manual workflow_dispatch",
+  );
+  const nightlyUnit = nightlyDoc.jobs.unit;
+  assert.equal(nightlyUnit["runs-on"], "macos-26");
+  assert.equal(
+    nightlyUnit["continue-on-error"],
+    undefined,
+    "unit-macos-nightly.yml must fail red on Mac-only unit regressions",
+  );
+  assert.equal(nightlyUnit.strategy["fail-fast"], false);
+  assert.deepEqual(
+    nightlyUnit.strategy.matrix.lane,
+    readRegistry().lanes.map((lane) => lane.name),
+  );
+  const nightlyCheckout = nightlyUnit.steps.find((step) =>
+    step.uses?.startsWith("actions/checkout@"),
+  );
+  assert.equal(nightlyCheckout?.with?.["fetch-depth"], 0);
+  assert.equal(nightlyCheckout?.with?.filter, "blob:none");
+  assert.equal(nightlyCheckout?.with?.["persist-credentials"], false);
+  const nightlyRunner = nightlyUnit.steps.find((step) =>
+    step.run?.includes("scripts/run-ci-tests.mjs"),
+  );
+  assert.equal(
+    nightlyRunner?.run,
+    "node scripts/run-ci-tests.mjs --lane ${{ matrix.lane }} --parallel --summary",
+  );
   const playwrightCache = jobs.unit.steps.find((step) => step.id === "playwright-cache");
   assert.equal(playwrightCache.if, "${{ matrix.chromium == true }}");
   assert.equal(playwrightCache.uses, "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9");
@@ -1534,7 +1603,10 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
     .filter(([, job]) => job.steps?.some((step) => step.run === "npm run build"))
     .map(([name]) => name);
   assert.deepEqual(builders, ["build", "linux-build"]);
-  assert.equal(jobs.build.if, "${{ needs.changes.outputs.mac-e2e == 'true' }}");
+  assert.equal(
+    jobs.build.if,
+    "${{ !failure() && !cancelled() && needs.changes.outputs.mac-e2e == 'true' }}",
+  );
   const jsBuildStep = jobs.build.steps.findIndex((step) => step.run === "npm run build");
   const nativeBuildStep = jobs.build.steps.findIndex((step) => step.run === "npm run build:native");
   const tarStep = jobs.build.steps.findIndex((step) => step.id === "bundle");
@@ -1561,7 +1633,7 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
   assert.equal(jobs["linux-build"]["runs-on"], "ubuntu-24.04");
   assert.equal(
     jobs["linux-build"].if,
-    "${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true' }}",
+    "${{ !failure() && !cancelled() && (needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true') }}",
   );
   const linuxBundle = jobs["linux-build"].steps.find((step) =>
     step.uses?.startsWith("actions/upload-artifact@"),
@@ -3421,6 +3493,7 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
     "lint",
     "check:aiden-rules",
     "check:frozen-migrations",
+    "check:knip",
   ]);
 
   const { STATIC_VERIFICATION_GATES } = await import("./run-verify-static.mjs");
@@ -4101,6 +4174,8 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
   // that runs electron/install.js without a preceding platform cache fails here.
   const { installerJobs, packagingJobs } = assertElectronCacheCoverage(workflowDocs);
   assert.deepEqual(installerJobs.toSorted(), [
+    "benchmarks.yml:macos-transcript-benchmark",
+    "benchmarks.yml:ubuntu-benchmarks",
     "ci.yml:build",
     "ci.yml:catalog",
     "ci.yml:e2e",
@@ -4114,6 +4189,7 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
     "ci.yml:static",
     "ci.yml:unit",
     "ci.yml:verify",
+    "ci.yml:wire-budget",
     "linux-installers.yml:build",
     "release.yml:linux-release",
     "release.yml:macos-build",
@@ -4121,6 +4197,7 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
     "release.yml:macos-e2e-diagnostics",
     "release.yml:release",
     "release.yml:unit",
+    "unit-macos-nightly.yml:unit",
   ]);
   assert.deepEqual(packagingJobs.toSorted(), [
     "ci.yml:linux",
@@ -4132,14 +4209,24 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
   const ciJobs = parsed.get("ci.yml").doc.jobs;
   const releaseJobs = parsed.get("release.yml").doc.jobs;
   const linuxInstallerJobs = parsed.get("linux-installers.yml").doc.jobs;
+  const nightlyUnitJobs = parsed.get("unit-macos-nightly.yml").doc.jobs;
 
-  // Playwright Chromium cache in release.yml unit as well as ci.yml unit.
-  const releasePlaywright = releaseJobs.unit.steps.find((step) => step.id === "playwright-cache");
-  assert.equal(releasePlaywright?.uses, CACHE_ACTION);
-  assert.ok(String(releasePlaywright?.with?.path ?? "").includes("~/Library/Caches/ms-playwright"));
+  // Playwright Chromium cache in release.yml unit and unit-macos-nightly.yml unit as well as ci.yml unit.
+  for (const [label, job] of [
+    ["release-unit", releaseJobs.unit],
+    ["unit-macos-nightly", nightlyUnitJobs.unit],
+  ]) {
+    const playwrightCache = job.steps.find((step) => step.id === "playwright-cache");
+    assert.equal(playwrightCache?.uses, CACHE_ACTION, label);
+    assert.ok(
+      String(playwrightCache?.with?.path ?? "").includes("~/Library/Caches/ms-playwright"),
+      label,
+    );
+  }
 
-  // Cargo caches across all 9 Rust job instances, isolating fedora:44 keys from ubuntu-24.04.
+  // Cargo caches across all Rust job instances, isolating fedora:44 keys from ubuntu-24.04.
   assert.ok(hasCachePath(ciJobs.unit, "build/computer-use-broker-test"));
+  assert.ok(hasCachePath(nightlyUnitJobs.unit, "build/computer-use-broker-test"));
   assert.ok(hasCachePath(ciJobs.linux, "native/linux-managed-payload/target"));
   assert.ok(hasCachePath(ciJobs["linux-rpm"], "native/linux-managed-payload/target"));
   assert.ok(hasCachePath(linuxInstallerJobs.build, "native/linux-managed-payload/target"));
@@ -4158,12 +4245,13 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
   assert.match(fedoraCargo.with.key, /fedora-44/u);
   assert.doesNotMatch(ubuntuCargo.with.key, /fedora-44/u);
 
-  // CLI npm lockfile caching across server-bundle.yml, ci.yml static, ci.yml unit, and release.yml unit.
+  // CLI npm lockfile caching across server-bundle.yml, ci.yml static, ci.yml unit, release.yml unit, and unit-macos-nightly.yml unit.
   for (const [label, job] of [
     ["server-bundle", parsed.get("server-bundle.yml").doc.jobs.bundle],
     ["ci-static", ciJobs.static],
     ["ci-unit", ciJobs.unit],
     ["release-unit", releaseJobs.unit],
+    ["unit-macos-nightly", nightlyUnitJobs.unit],
   ]) {
     const setupNode = job.steps.find((step) => step.uses?.startsWith("actions/setup-node@"));
     assert.match(
@@ -5128,6 +5216,41 @@ test("workflow failure receipts require explicit details argument and gate relea
   }
 });
 
+test("wire-budget-report.yml stays isolated to trusted default-branch .github/scripts and benchmarks.yml splits Ubuntu and macOS runs", async () => {
+  const wireReportWorkflow = parse(
+    await readFile(new URL("../.github/workflows/wire-budget-report.yml", import.meta.url), "utf8"),
+  );
+  assert.deepEqual(wireReportWorkflow.permissions, { contents: "read" });
+  assert.deepEqual(wireReportWorkflow.on?.workflow_run?.workflows, ["CI"]);
+  assert.deepEqual(wireReportWorkflow.on?.workflow_run?.types, ["completed"]);
+
+  const reportJobNames = Object.keys(wireReportWorkflow.jobs ?? {});
+  assert.deepEqual(reportJobNames, ["comment"]);
+  const commentJob = wireReportWorkflow.jobs.comment;
+  assert.equal(commentJob["runs-on"], "ubuntu-24.04");
+  assert.deepEqual(commentJob.permissions, {
+    contents: "read",
+    actions: "read",
+    "pull-requests": "write",
+  });
+  const checkoutStep = commentJob.steps.find((step) =>
+    String(step.uses ?? "").startsWith("actions/checkout@"),
+  );
+  assert.ok(checkoutStep, "wire-budget-report.yml must check out trusted scripts");
+  assert.equal(checkoutStep.with?.ref, "${{ github.event.repository.default_branch }}");
+  assert.equal(checkoutStep.with?.["sparse-checkout"], ".github/scripts");
+  assert.equal(checkoutStep.with?.["sparse-checkout-cone-mode"], false);
+  assert.equal(checkoutStep.with?.["persist-credentials"], false);
+
+  const benchmarksWorkflow = parse(
+    await readFile(new URL("../.github/workflows/benchmarks.yml", import.meta.url), "utf8"),
+  );
+  assert.deepEqual(benchmarksWorkflow.permissions, { contents: "read" });
+  assert.ok(Array.isArray(benchmarksWorkflow.on?.schedule));
+  assert.equal(benchmarksWorkflow.jobs["ubuntu-benchmarks"]?.["runs-on"], "ubuntu-24.04");
+  assert.equal(benchmarksWorkflow.jobs["macos-transcript-benchmark"]?.["runs-on"], "macos-26");
+});
+
 const REMOTE_SERVER_FILE_RE =
   /^main\/(?:services|handlers)\/(?:[^/]+\/)*aiden-remote[^/]*(?:\/.*)?$/u;
 const CLI_REMOTE_FILE_RE = /^packages\/cli\/src\/remote[^/]*\.ts$/u;
@@ -5684,7 +5807,11 @@ test("dependency review, scheduled OSV-Scanner, release preflight audits, and os
   assert.ok(depReview, "ci.yml must define dependency-review job");
   assert.equal(depReview["runs-on"], "ubuntu-24.04");
   assert.ok(depReview["timeout-minutes"] > 0, "dependency-review must declare timeout-minutes");
-  assert.equal(depReview.if, "${{ github.event_name == 'pull_request' }}");
+  assert.deepEqual([depReview.needs].flat(), ["stitchbot-gate"]);
+  assert.equal(
+    depReview.if,
+    "${{ always() && !cancelled() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') && github.event_name == 'pull_request' }}",
+  );
   assert.deepEqual(depReview.permissions, { contents: "read" });
   assert.equal(depReview["continue-on-error"], undefined);
   const depReviewCheckout = depReview.steps.find((s) => s.uses?.startsWith("actions/checkout@"));

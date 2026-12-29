@@ -323,14 +323,12 @@ export function useDesignNodeSelector<T>(
 ): T {
   const store = React.useContext(DesignNodeStoreContext);
   const legacy = React.useContext(DesignNodeContext);
-  if (!store && !legacy) {
-    throw new Error("Design nodes render inside the design canvas.");
-  }
   const cachedRef = React.useRef<{ hasValue: boolean; value: T }>({
     hasValue: false,
     value: undefined as T,
   });
   const getSnapshot = () => {
+    if (!store && !legacy) return undefined as T;
     const state: DesignNodeReactiveState = store ? store.getSnapshot() : legacy!;
     const next = selector(state);
     if (cachedRef.current.hasValue && isEqual(cachedRef.current.value, next)) {
@@ -339,11 +337,15 @@ export function useDesignNodeSelector<T>(
     cachedRef.current = { hasValue: true, value: next };
     return next;
   };
-  return React.useSyncExternalStore(
+  const selected = React.useSyncExternalStore(
     store ? store.subscribe : noopSubscribe,
     getSnapshot,
     getSnapshot,
   );
+  if (!store && !legacy) {
+    throw new Error("Design nodes render inside the design canvas.");
+  }
+  return selected;
 }
 
 function firstLiveAppEqual(

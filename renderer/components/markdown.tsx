@@ -49,8 +49,8 @@ interface MarkdownProps {
 
 interface MarkdownContentProps extends MarkdownProps {
   /**
-   * The text is a streamed prefix: a code fence it leaves open stays plain
-   * until it closes, instead of being highlighted again on every release.
+   * The text is a streamed prefix: an open code fence requests line-stable
+   * incremental highlighting instead of re-highlighting the full block.
    */
   streaming?: boolean;
 }
@@ -204,7 +204,7 @@ function renderMarkdownCode(
   const isBlock = !!match || text.includes("\n");
   if (isBlock) {
     const open = (props as { "data-open-fence"?: string })["data-open-fence"] === "true";
-    return <CodeBlock code={text} lang={match?.[1]} plain={open} previewable={previewable} />;
+    return <CodeBlock code={text} lang={match?.[1]} streaming={open} previewable={previewable} />;
   }
   return (
     <code className="rounded-md bg-well px-1.5 py-0.5 font-mono text-[0.9em]">{children}</code>

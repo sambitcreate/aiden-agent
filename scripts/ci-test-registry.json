@@ -606,7 +606,11 @@
         "scripts/model-catalog-check-core.test.ts",
         "main/services/design-canvas/design-md/watcher.test.ts",
         "main/services/design-canvas/app-server/app-page-files.test.ts",
-        "scripts/e2e-shutdown-diagnostics.test.mjs"
+        "scripts/e2e-shutdown-diagnostics.test.mjs",
+        "scripts/knip-check.test.mjs",
+        "scripts/wire-budget-report.test.mjs",
+        "main/services/notification-preview.test.ts",
+        "main/services/os-notification-main.test.ts"
       ],
       "preserved": ["browser"]
     },
@@ -880,7 +884,8 @@
         "main/services/subagents/subagent-bot-runtime.test.ts",
         "main/services/aiden-remote-approval-plain-words.test.ts",
         "main/services/subagents/subagent-worktree-and-hybrid-approvals.test.ts",
-        "main/services/subagents/subagent-worktree-include-linux.test.ts"
+        "main/services/subagents/subagent-worktree-include-linux.test.ts",
+        "main/services/aiden-remote-wire-budget.test.ts"
       ],
       "preserved": []
     },
@@ -1414,7 +1419,8 @@
         "renderer/lib/device-3d/phone-viewer.test.ts",
         "renderer/lib/device-ax.test.ts",
         "renderer/lib/device-clipboard.test.ts",
-        "renderer/lib/device-controls.test.ts"
+        "renderer/lib/device-controls.test.ts",
+        "renderer/components/composer-review-comments.test.tsx"
       ],
       "preserved": []
     },
@@ -1652,7 +1658,8 @@
         "renderer/lib/turn-deck.test.ts",
         "renderer/lib/turn-outcomes.test.ts",
         "renderer/lib/turn-thinking-level.test.ts",
-        "renderer/lib/usage-profile-data.test.ts"
+        "renderer/lib/usage-profile-data.test.ts",
+        "renderer/components/settings/notifications-settings.test.tsx"
       ],
       "preserved": []
     },
@@ -1889,7 +1896,8 @@
         "scripts/vendor-opencode-pty.test.mjs",
         "scripts/vendor-lume.test.mjs",
         "scripts/bot-computers-packaged-acceptance-core.test.mjs",
-        "scripts/verify-macos-package.test.mjs"
+        "scripts/verify-macos-package.test.mjs",
+        "renderer/lib/review-comment-context.test.ts"
       ],
       "preserved": ["ios-release-policy"]
     },

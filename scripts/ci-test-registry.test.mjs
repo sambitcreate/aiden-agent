@@ -432,7 +432,7 @@ test("workflow-owned scripts count only while a workflow still invokes them", ()
   ]) {
     const baseWorkflows = readWorkflows();
     const skippedJobWorkflows = baseWorkflows.replace(
-      "  verify:\n    name: Desktop build and diagnostics\n    needs: [changes, linux-build]\n    if: ${{ needs.changes.outputs.desktop == 'true' }}",
+      "  verify:\n    name: Desktop build and diagnostics\n    needs: [changes, linux-build]\n    if: ${{ !failure() && !cancelled() && needs.changes.outputs.desktop == 'true' }}",
       `  verify:\n    name: Desktop build and diagnostics\n    needs: [changes, linux-build]\n    ${nonBlockingJobGuard}`,
     );
     assert.notEqual(skippedJobWorkflows, baseWorkflows);

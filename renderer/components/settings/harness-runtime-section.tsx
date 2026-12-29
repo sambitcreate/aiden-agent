@@ -144,9 +144,14 @@ export function HarnessRuntimeSection({
   // A layout effect runs in the same task as the DOM commit, before the dialog's
   // focus scope reacts (Radix moves focus from a removed control to the dialog
   // container in a MutationObserver callback, which would otherwise win).
+  const statusRef = React.useRef(status);
+  React.useInsertionEffect(() => {
+    statusRef.current = status;
+  }, [status]);
   React.useLayoutEffect(() => {
     const section = sectionRef.current;
-    if (!status || !section) return;
+    const currentStatus = statusRef.current;
+    if (!currentStatus || !section) return;
     const active = section.ownerDocument.activeElement;
     const openedConfirm = confirmRemove && !wasConfirmingRef.current;
     wasConfirmingRef.current = confirmRemove;
@@ -157,7 +162,7 @@ export function HarnessRuntimeSection({
     const lost =
       focusedInsideRef.current && (!active || active === section || active.contains(section));
     if (!openedConfirm && !lost) return;
-    const target = runtimeFocusTarget(status.runtime, confirmRemove);
+    const target = runtimeFocusTarget(currentStatus.runtime, confirmRemove);
     const element = {
       keep: keepRef.current,
       cancel: cancelRef.current,

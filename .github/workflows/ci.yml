@@ -23,8 +23,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
+  # Hold StitchBot PRs at a manual-approval environment gate so autonomous bot
+  # PRs do not consume runner capacity during release windows. GitHub pauses at
+  # the environment boundary before provisioning any runner, and required checks
+  # stay pending rather than falsely passing or failing.
+  stitchbot-gate:
+    name: Approve StitchBot CI
+    if: ${{ github.event_name == 'pull_request' && (github.event.pull_request.user.login == 'google-labs-stitch[bot]' || startsWith(github.head_ref, 'stitch/')) }}
+    environment: stitchbot-ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: StitchBot CI approved
+        run: echo "StitchBot CI approved for ${{ github.head_ref }}"
+
   changes:
     name: Detect changed areas
+    needs: stitchbot-gate
+    if: ${{ always() && !cancelled() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -86,6 +102,8 @@ jobs:
 
   policy:
     name: CI policy and test inventory
+    needs: stitchbot-gate
+    if: ${{ always() && !cancelled() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -114,7 +132,8 @@ jobs:
 
   dependency-review:
     name: Dependency review
-    if: ${{ github.event_name == 'pull_request' }}
+    needs: stitchbot-gate
+    if: ${{ always() && !cancelled() && (needs.stitchbot-gate.result == 'success' || needs.stitchbot-gate.result == 'skipped') && github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -197,7 +216,7 @@ jobs:
     needs: changes
     outputs:
       artifact-name: ${{ steps.bundle.outputs.name }}
-    if: ${{ needs.changes.outputs.mac-e2e == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.mac-e2e == 'true' }}
     runs-on: macos-26
     timeout-minutes: 20
     steps:
@@ -245,7 +264,7 @@ jobs:
     needs: changes
     outputs:
       artifact-name: ${{ steps.bundle.outputs.name }}
-    if: ${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true' }}
+    if: ${{ !failure() && !cancelled() && (needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -293,7 +312,7 @@ jobs:
   e2e:
     name: Electron E2E (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, build]
-    if: ${{ needs.changes.outputs.mac-e2e == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.mac-e2e == 'true' }}
     runs-on: macos-26
     timeout-minutes: 20
     strategy:
@@ -385,7 +404,7 @@ jobs:
   static:
     name: Desktop TypeScript and lint
     needs: changes
-    if: ${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.cli == 'true' }}
+    if: ${{ !failure() && !cancelled() && (needs.changes.outputs.desktop == 'true' || needs.changes.outputs.cli == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -424,11 +443,57 @@ jobs:
         run: npm run check:aiden-rules
       - name: Verify frozen SQLite migrations
         run: npm run check:frozen-migrations
+      - name: Verify unused files, dependencies, and exports
+        run: npm run check:knip
+
+  wire-budget:
+    name: HTTP and SSE wire-transfer budget
+    needs: changes
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.desktop == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Use Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22.23.4
+          cache: npm
+      - name: Restore Electron binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Measure HTTP and SSE wire-transfer budgets
+        env:
+          AIDEN_WIRE_BUDGET_REPORT: test-results/wire-budget/wire-budget-report.json
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          mkdir -p test-results/wire-budget
+          npm run test:wire-budget
+          node -e 'const fs=require("node:fs"); const pr=Number(process.env.PR_NUMBER); fs.writeFileSync("test-results/wire-budget/wire-budget-meta.json", JSON.stringify({ prNumber: Number.isInteger(pr) && pr > 0 ? pr : null, headSha: process.env.HEAD_SHA || "", eventName: process.env.EVENT_NAME || "" }, null, 2) + "\n");'
+      - name: Upload wire-budget report
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wire-budget-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/wire-budget
+          if-no-files-found: error
+          retention-days: 14
 
   verify:
     name: Desktop build and diagnostics
     needs: [changes, linux-build]
-    if: ${{ needs.changes.outputs.desktop == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.desktop == 'true' }}
     runs-on: macos-26
     timeout-minutes: 20
     steps:
@@ -475,7 +540,7 @@ jobs:
   catalog:
     name: Model catalog contracts
     needs: changes
-    if: ${{ needs.changes.outputs.catalog == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.catalog == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -502,10 +567,11 @@ jobs:
     name: Desktop tests (${{ matrix.lane }})
     needs: changes
     # Catalog refreshes run these too: the runtime takes model limits from it.
-    if: ${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.catalog == 'true' }}
+    if: ${{ !failure() && !cancelled() && (needs.changes.outputs.desktop == 'true' || needs.changes.outputs.catalog == 'true') }}
     # macOS slots are the scarce runner. validateRegistry() enforces zero
     # Darwin-divergent unit tests outside the macos lane, so only macos runs on
-    # macos-26 (matching release.yml) while Linux-clean lanes stay on Ubuntu.
+    # macos-26 (matching release.yml) while Linux-clean lanes stay on Ubuntu;
+    # unit-macos-nightly.yml runs all eight lanes on macos-26 daily.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     strategy:
@@ -609,7 +675,7 @@ jobs:
   apple:
     name: Apple Foundation Models tests
     needs: changes
-    if: ${{ needs.changes.outputs.apple == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.apple == 'true' }}
     runs-on: macos-26
     timeout-minutes: 15
     steps:
@@ -637,7 +703,7 @@ jobs:
   ios:
     name: iOS build and simulator tests
     needs: changes
-    if: ${{ needs.changes.outputs.ios == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.ios == 'true' }}
     runs-on: macos-26
     timeout-minutes: 50
     env:
@@ -817,7 +883,7 @@ jobs:
   ios-27:
     name: iOS build and simulator tests (Xcode 27, non-blocking)
     needs: changes
-    if: ${{ needs.changes.outputs.ios == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.ios == 'true' }}
     runs-on: xcode-27
     timeout-minutes: 50
     # The xcode-27 image is a preview, so a failure here reports without
@@ -979,7 +1045,7 @@ jobs:
   android:
     name: Android build and APK
     needs: changes
-    if: ${{ needs.changes.outputs.android == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.android == 'true' }}
     permissions:
       contents: read
       id-token: write
@@ -1098,7 +1164,7 @@ jobs:
   cli-linux:
     name: Headless CLI on Linux
     needs: changes
-    if: ${{ needs.changes.outputs.cli == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.cli == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1145,6 +1211,7 @@ jobs:
         build,
         linux-build,
         verify,
+        wire-budget,
         catalog,
         unit,
         e2e,
@@ -1462,7 +1529,7 @@ jobs:
   linux-e2e:
     name: Linux E2E (${{ matrix.shard }}/4)
     needs: [changes, linux-build]
-    if: ${{ needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true' }}
+    if: ${{ !failure() && !cancelled() && (needs.changes.outputs.desktop == 'true' || needs.changes.outputs.linux == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -1624,7 +1691,7 @@ jobs:
   linux-rpm:
     name: Linux x64 · Fedora RPM
     needs: [changes, linux]
-    if: ${{ needs.changes.outputs.linux == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.linux == 'true' }}
     runs-on: ubuntu-24.04
     container: fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e
     timeout-minutes: 60
@@ -1725,7 +1792,7 @@ jobs:
   linux-arch:
     name: Linux x64 · Arch Linux
     needs: [changes, linux]
-    if: ${{ needs.changes.outputs.linux == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.linux == 'true' }}
     runs-on: ubuntu-24.04
     # Refresh this dated digest periodically when Arch Linux keyrings expire.
     container: archlinux:base-20261213.0.638843@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c

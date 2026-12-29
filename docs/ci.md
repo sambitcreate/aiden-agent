@@ -188,7 +188,11 @@ release. Runner capacity can still cause queueing.
   and `macos`. GitHub allows five concurrent macOS jobs on this plan, and macOS
   is where jobs queue, so both pull requests and `main` (matching `release.yml`)
   run the seven Linux-clean lanes on Ubuntu and keep only the `macos` lane on
-  `macos-26`. That lane holds every file that fails, skips or asserts less off
+  `macos-26`. To keep catching unexpected Mac-only regressions in the seven
+  Ubuntu lanes without saturating `macos-26` on every push to `main`,
+  `.github/workflows/unit-macos-nightly.yml` runs all eight lanes on `macos-26`
+  daily (`09:00 UTC`, plus `workflow_dispatch`) and fails red on any failure.
+  The `macos` lane holds every file that fails, skips or asserts less off
   macOS, plus the native helper suites, terminal coverage and Rust checks.
   When you add a test that only does its work on macOS, put its file in `macos`:
   `validateRegistry()` and `npm run test:ci-policy` fail closed if any file in

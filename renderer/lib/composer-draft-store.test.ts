@@ -348,3 +348,45 @@ test("restoreUnsentMessage flushes mounted drafts immediately and seeds skill an
   assert.equal(takeComposerInputSourceSeed(unmountedChat), undefined);
   discardComposerDraft(unmountedChat);
 });
+
+test("review comment drafts stay in memory per chat, clear on discard, and restore on failed send", async () => {
+  const { loadComposerDraftReviewComments, saveComposerDraftReviewComments } =
+    await import("./composer-draft-store");
+  const chatA = "chat-rc-a";
+  const chatB = "chat-rc-b";
+  const commentA = {
+    id: "rc-a",
+    source: "diff" as const,
+    filePath: "renderer/components/review-panel.tsx",
+    rangeLabel: "L10-L12",
+    comment: "Check truncation",
+    excerpt: "+const a = 1;",
+    fenceLanguage: "diff",
+  };
+  const commentB = {
+    id: "rc-b",
+    source: "file" as const,
+    filePath: "renderer/components/files-panel.tsx",
+    rangeLabel: "L40",
+    comment: "Simplify handler",
+    excerpt: "const b = 2;",
+    fenceLanguage: "tsx",
+  };
+
+  saveComposerDraftReviewComments(chatA, [commentA]);
+  saveComposerDraftReviewComments(chatB, [commentB]);
+
+  assert.deepEqual(loadComposerDraftReviewComments(chatA), [commentA]);
+  assert.deepEqual(loadComposerDraftReviewComments(chatB), [commentB]);
+  assert.equal(localStorage.getItem(`aiden:composer-draft:${chatA}`), null);
+  assert.equal(localStorage.getItem(`aiden:composer-draft:${chatB}`), null);
+
+  discardComposerDraft(chatA);
+  assert.deepEqual(loadComposerDraftReviewComments(chatA), []);
+  assert.deepEqual(loadComposerDraftReviewComments(chatB), [commentB]);
+
+  restoreUnsentMessage(chatA, "Retry comment", [], [], { reviewComments: [commentA] });
+  assert.deepEqual(loadComposerDraftReviewComments(chatA), [commentA]);
+  discardComposerDraft(chatA);
+  discardComposerDraft(chatB);
+});
