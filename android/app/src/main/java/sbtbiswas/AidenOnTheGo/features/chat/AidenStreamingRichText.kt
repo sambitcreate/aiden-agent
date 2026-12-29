@@ -78,7 +78,12 @@ internal fun AidenStreamingRichText(
                     if (previous != null && AidenStreamingSeams.joinsCode(previous.text, chunk.text)) trimmed.trimStart() else trimmed
                 }
                 Box(Modifier.graphicsLayer { this.alpha = alpha.value }) {
-                    RichFormattedMessage(body, palette, onCopy, onOpenUrl)
+                    AidenMarkdownView(
+                        content = body,
+                        palette = palette,
+                        onOpenUrl = onOpenUrl,
+                        onCopy = onCopy
+                    )
                 }
                 val next = chunks.getOrNull(index + 1)?.text ?: tail
                 Spacer(Modifier.height(AidenStreamingSeams.gap(chunk, next, blankLineGap)))
@@ -91,7 +96,13 @@ internal fun AidenStreamingRichText(
         if (shownTail.isNotEmpty() || showCursor) {
             Row(verticalAlignment = Alignment.Bottom) {
                 if (shownTail.isNotEmpty()) {
-                    RichFormattedMessage(shownTail, palette, onCopy, onOpenUrl, Modifier.weight(1f, fill = false))
+                    AidenMarkdownView(
+                        content = shownTail,
+                        palette = palette,
+                        onOpenUrl = onOpenUrl,
+                        onCopy = onCopy,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
                 }
                 if (showCursor) AidenStreamingCursor(palette = palette)
             }

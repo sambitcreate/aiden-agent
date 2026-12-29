@@ -58,10 +58,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -1049,11 +1046,11 @@ fun AidenChatDetailScreen(
                     onRetry = viewModel::retryForkSummary,
                     onSkip = viewModel::skipForkSummary,
                     body = { text ->
-                        RichFormattedMessage(
-                            text = text,
+                        AidenMarkdownView(
+                            content = text,
                             palette = palette,
-                            onCopy = onCopyMessage,
-                            onOpenUrl = onOpenMessageUrl
+                            onOpenUrl = onOpenMessageUrl,
+                            onCopy = onCopyMessage
                         )
                     }
                 )
@@ -1163,6 +1160,7 @@ fun AidenChatDetailScreen(
                                 palette = palette,
                                 loadAttachmentImage = loadAttachmentImage,
                                 onCopy = onCopyMessage,
+                                onOpenUrl = onOpenMessageUrl,
                                 onShare = onShareMessage,
                                 onSelectText = onSelectMessageText,
                                 onAskAbout = onAskAboutMessage,
@@ -1446,6 +1444,7 @@ private fun UserMessageRow(
     palette: sbtbiswas.AidenOnTheGo.config.AidenPalette,
     loadAttachmentImage: suspend (AidenMessageAttachment) -> ByteArray?,
     onCopy: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
     onShare: (String) -> Unit,
     onSelectText: (String) -> Unit,
     onAskAbout: ((String) -> Unit)?,
@@ -1484,10 +1483,12 @@ private fun UserMessageRow(
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                             if (message.text.isNotEmpty()) {
-                                Text(
-                                    text = message.text,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = palette.accentFill.content
+                                AidenMarkdownView(
+                                    content = message.text,
+                                    palette = palette,
+                                    onOpenUrl = onOpenUrl,
+                                    isUser = true,
+                                    onCopy = onCopy
                                 )
                             }
                             fallbackAttachments.forEach { att ->
@@ -1722,11 +1723,11 @@ private fun AssistantMessageRow(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 2.dp, vertical = 8.dp)) {
-                        RichFormattedMessage(
-                            text = displayText,
+                        AidenMarkdownView(
+                            content = displayText,
                             palette = palette,
-                            onCopy = onCopy,
-                            onOpenUrl = onOpenUrl
+                            onOpenUrl = onOpenUrl,
+                            onCopy = onCopy
                         )
                     }
                 }
@@ -2305,7 +2306,12 @@ private fun AidenChronologicalTranscript(
                                 onOpenUrl = onOpenUrl
                             )
                         } else {
-                            RichFormattedMessage(row.text, palette, onCopy, onOpenUrl)
+                            AidenMarkdownView(
+                                content = row.text,
+                                palette = palette,
+                                onOpenUrl = onOpenUrl,
+                                onCopy = onCopy
+                            )
                         }
                     }
                     AidenChronologicalRow.Kind.REASONING -> {
@@ -2510,7 +2516,8 @@ private fun AidenActivityShimmerLabel(
     color: Color,
     modifier: Modifier = Modifier
 ) {
-    if (active && !AidenTheme.config.reduceMotion) {
+    val reduceMotion = aidenReduceMotion()
+    if (active && !reduceMotion) {
         val transition = rememberInfiniteTransition(label = "ActivityLabelShimmer")
         val offset by transition.animateFloat(
             initialValue = -220f,
@@ -2544,6 +2551,7 @@ private fun AidenTimelineCollapsibleCard(
     isPinnedToStreamingEdge: () -> Boolean,
 ) {
     var isExpanded by rememberSaveable { mutableStateOf(false) }
+    val reduceMotion = aidenReduceMotion()
     val compactOnly = AidenAgentActivityPresentation.isCompactContextOnly(timeline.steps)
     val allowsDisclosure = !compactOnly || timeline.issueCount > 0
     val headline = if (compactOnly && !allowsDisclosure) {
@@ -2563,7 +2571,8 @@ private fun AidenTimelineCollapsibleCard(
             .then(
                 // A height animation under the pinned live edge would drag the
                 // streaming transcript with it, so the card resizes at once then.
-                if (isPinnedToStreamingEdge()) Modifier
+                // Reduced motion resizes at once too.
+                if (isPinnedToStreamingEdge() || reduceMotion) Modifier
                 else Modifier.animateContentSize(AidenMotion.spatialExpressiveSpring<IntSize>())
             )
     ) {
@@ -2679,72 +2688,6 @@ internal fun aidenMessageBodyStyle(palette: sbtbiswas.AidenOnTheGo.config.AidenP
 
 internal val CODE_BLOCK_REGEX = Regex("```([a-zA-Z0-9_-]*)\\n?([\\s\\S]*?)```")
 
-/** One piece of a reply: formatted prose, or a fenced code block. */
-private sealed interface RichMessageSegment {
-    data class Prose(val formatted: AnnotatedString) : RichMessageSegment
-    data class Code(val code: String, val language: String?) : RichMessageSegment
-}
-
-/** Splits [text] at fenced code blocks and formats the prose around them, dropping blank prose. */
-private fun richMessageSegments(
-    text: String,
-    palette: sbtbiswas.AidenOnTheGo.config.AidenPalette
-): List<RichMessageSegment> {
-    val segments = mutableListOf<RichMessageSegment>()
-    fun addProse(raw: String) {
-        val prose = raw.trim()
-        if (prose.isNotEmpty()) {
-            segments += RichMessageSegment.Prose(buildAidenFormattedMessage(text = prose, palette = palette, isUser = false))
-        }
-    }
-    var lastIndex = 0
-    for (match in CODE_BLOCK_REGEX.findAll(text)) {
-        val start = match.range.first
-        if (start > lastIndex) addProse(text.substring(lastIndex, start))
-        segments += RichMessageSegment.Code(
-            code = match.groupValues[2].trim(),
-            language = match.groupValues[1].trim().ifEmpty { null }
-        )
-        lastIndex = match.range.last + 1
-    }
-    if (lastIndex < text.length) addProse(text.substring(lastIndex))
-    return segments
-}
-
-@Composable
-private fun RichProseText(
-    formatted: AnnotatedString,
-    palette: sbtbiswas.AidenOnTheGo.config.AidenPalette,
-    onOpenUrl: (String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val linked = remember(formatted, onOpenUrl) {
-        val linkAnnotations = formatted.getStringAnnotations(tag = AidenAnnotationTag.LINK.name, start = 0, end = formatted.length)
-        if (linkAnnotations.isEmpty()) {
-            formatted
-        } else {
-            buildAnnotatedString {
-                append(formatted)
-                for (annotation in linkAnnotations) {
-                    addLink(
-                        clickable = LinkAnnotation.Clickable(
-                            tag = annotation.tag,
-                            linkInteractionListener = { onOpenUrl(annotation.item) }
-                        ),
-                        start = annotation.start,
-                        end = annotation.end
-                    )
-                }
-            }
-        }
-    }
-    Text(
-        text = linked,
-        style = aidenMessageBodyStyle(palette),
-        modifier = modifier
-    )
-}
-
 @Composable
 internal fun RichFormattedMessage(
     text: String,
@@ -2753,30 +2696,13 @@ internal fun RichFormattedMessage(
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // The formatted segments depend only on the text and the palette; the
-    // handlers are read at click time, and the body style is applied at draw.
-    val hasCodeBlock = remember(text) { CODE_BLOCK_REGEX.containsMatchIn(text) }
-    if (!hasCodeBlock) {
-        val formatted = remember(text, palette) {
-            buildAidenFormattedMessage(text = text, palette = palette, isUser = false)
-        }
-        RichProseText(formatted, palette, onOpenUrl, modifier)
-    } else {
-        val segments = remember(text, palette) { richMessageSegments(text, palette) }
-        Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (segment in segments) {
-                when (segment) {
-                    is RichMessageSegment.Prose -> RichProseText(segment.formatted, palette, onOpenUrl)
-                    is RichMessageSegment.Code -> AidenCodeBlock(
-                        code = segment.code,
-                        language = segment.language,
-                        palette = palette,
-                        onCopy = onCopy
-                    )
-                }
-            }
-        }
-    }
+    AidenMarkdownView(
+        content = text,
+        palette = palette,
+        onOpenUrl = onOpenUrl,
+        onCopy = onCopy,
+        modifier = modifier
+    )
 }
 
 private fun copyToClipboard(context: android.content.Context, text: String) {
