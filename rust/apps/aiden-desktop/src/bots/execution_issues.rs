@@ -11,6 +11,7 @@ use aiden_bot_runtime::bot_execution_issues::{
 };
 use aiden_bot_runtime::bot_session_service::{BotSessionService, BotSessionState};
 use aiden_bots::delivery::{BotDeliveryClass, BotDeliveryFunnel, BotDeliveryInput};
+use aiden_shared::provider_failure::provider_error_log_label;
 
 use crate::quit::LateSlot;
 
@@ -74,7 +75,7 @@ pub(super) fn execution_issue_options(
         })),
         bot_name: Some(Arc::new(move |bot_id| bots.get(bot_id).ok().flatten().map(|bot| bot.name))),
         on_error: Some(Arc::new(|bot_id, error| {
-            eprintln!("aiden-desktop: Bot {bot_id} quiet retry failed: {error}");
+            eprintln!("aiden-desktop: Bot {bot_id} quiet retry failed: {}", provider_error_log_label(error));
         })),
     }
 }

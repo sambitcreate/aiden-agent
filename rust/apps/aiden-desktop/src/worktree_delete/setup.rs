@@ -246,6 +246,7 @@ impl SetupRun {
         let ran = match ran {
             Ok(ran) => ran,
             Err(error) => {
+                let error = aiden_shared::redaction::redact_diagnostic_text(&error.to_string());
                 eprintln!("aiden: hooks: A WorktreeSetup hook could not finish; the worktree was kept. {error}");
                 return;
             }

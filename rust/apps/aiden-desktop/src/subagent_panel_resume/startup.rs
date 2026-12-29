@@ -45,7 +45,8 @@ pub fn resume_interrupted_workflows(app: &App, handle: &tokio::runtime::Handle) 
         ))
         .await;
         for rejected in result.rejected {
-            eprintln!("subagents: Workflow \"{}\" did not resume: {}", rejected.workflow_id, rejected.message);
+            let message = aiden_shared::redaction::redact_diagnostic_text(&rejected.message);
+            eprintln!("subagents: Workflow \"{}\" did not resume: {message}", rejected.workflow_id);
         }
     });
 }

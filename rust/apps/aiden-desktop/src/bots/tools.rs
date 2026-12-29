@@ -197,6 +197,7 @@ use aiden_generation_core::contracts::UsageOwner;
 use aiden_limits::spending_core::SpendingOwner;
 use aiden_mcp::identity::McpAgentTool;
 use aiden_schedule::tz::system_timezone;
+use aiden_shared::provider_failure::provider_error_log_label;
 use aiden_skills::WorkspacePermission;
 use aiden_skills::host::{HostSkills, SkillHostSources};
 use aiden_skills::registry::RegistryWorkspace;
@@ -1246,19 +1247,6 @@ fn bot_vision_matches_claim(authority: &BotRuntimeEffectiveAuthority) -> bool {
         && saved.model_exact_fingerprint == current.model_exact_fingerprint
 }
 
-fn mcp_tool_descriptor_remote(
-    descriptor: &aiden_mcp::identity::McpAgentToolDescriptor,
-) -> aiden_bots::mcp_inventory::BotMcpRemoteTool {
-    aiden_bots::mcp_inventory::BotMcpRemoteTool {
-        name: descriptor.name.clone(),
-        description: descriptor.description.clone(),
-        input_schema: descriptor.input_schema.clone(),
-        output_schema: descriptor.output_schema.clone(),
-        annotations: descriptor.annotations.clone(),
-        execution: descriptor.execution.clone(),
-    }
-}
-
 /// Whether the person lets Bots message each other.
 pub(super) fn bots_may_message(stores: &PortableConfigStores) -> bool {
     // Settings that cannot be read do not open a channel the person may have closed.
@@ -1351,6 +1339,7 @@ pub struct DesktopBotServices {
     pub no_update_tracker: RoutineNoUpdateTracker,
     clock: Arc<dyn Clock>,
     mcp_manager: Mutex<Arc<McpManager>>,
+    mcp_apps: LateSlot<Arc<crate::mcp_apps::ConnectorApps>>,
     mcp_metadata: Arc<Mutex<HashMap<String, Vec<McpAgentTool>>>>,
     pub(super) connectors: super::connectors::BotRunConnectors,
     banner_hub: Arc<BannerHub>,
@@ -2391,6 +2380,7 @@ impl DesktopBotServices {
             }),
             reserve_tokens: None,
             on_error: Some(Arc::new(|bot_id, error| {
+                let error = provider_error_log_label(&error.to_string());
                 eprintln!("aiden-desktop: Bot {bot_id} compaction memory step failed: {error}");
             })),
             flush_timeout_ms: None,
@@ -2425,6 +2415,7 @@ impl DesktopBotServices {
                 admit_memory_work(&admit_ctx_review, bot_id).map_err(|error| BotMemoryError::Store(error.to_string()))
             }),
             on_error: Some(Arc::new(|bot_id, error| {
+                let error = provider_error_log_label(&error.to_string());
                 eprintln!("aiden-desktop: Bot {bot_id} memory review failed: {error}");
             })),
             extras: Some({
@@ -2536,6 +2527,7 @@ impl DesktopBotServices {
             no_update_tracker: RoutineNoUpdateTracker::new(),
             clock: Arc::clone(&ctx.clock),
             mcp_manager,
+            mcp_apps: LateSlot::default(),
             mcp_metadata,
             connectors: super::connectors::BotRunConnectors::default(),
             banner_hub,
@@ -2842,6 +2834,21 @@ impl DesktopBotServices {
     /// The MCP manager the Bot tool sources read.
     pub fn mcp_manager(&self) -> Arc<McpManager> {
         locked(&self.mcp_manager).clone()
+    }
+
+    /// Install the apps connectors show in Bots' conversations.
+    pub fn set_mcp_apps(&self, apps: Arc<crate::mcp_apps::ConnectorApps>) {
+        self.mcp_apps.set(apps);
+    }
+
+    /// The apps connectors show, once attached.
+    pub fn mcp_apps(&self) -> Option<Arc<crate::mcp_apps::ConnectorApps>> {
+        self.mcp_apps.get()
+    }
+
+    /// The apps a deleted Bot's conversation showed, and what they told it.
+    pub fn delete_mcp_apps(&self, bot_id: &str) -> Result<(), String> {
+        self.mcp_apps.get().map_or(Ok(()), |apps| apps.delete_bot(bot_id))
     }
 
     /// The app's started chats. `false` when they were already attached.
@@ -3757,9 +3764,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                 .metadata
                 .iter()
                 .filter_map(|tool| {
-                    tool.descriptor
-                        .as_ref()
-                        .map(|descriptor| (tool.name.clone(), mcp_tool_descriptor_remote(descriptor)))
+                    tool.descriptor.as_ref().map(|descriptor| (tool.name.clone(), descriptor.clone().into()))
                 })
                 .collect();
             let grants = (facts.mcp_tools)().unwrap_or_default();
@@ -4608,7 +4613,7 @@ pub(super) mod tests {
             annotations: Some(aiden_json::json!({ "readOnlyHint": false })),
             execution: None,
         };
-        let remote = mcp_tool_descriptor_remote(&descriptor);
+        let remote = aiden_bots::mcp_inventory::BotMcpRemoteTool::from(descriptor);
         assert_eq!(remote.name, "send_email");
         assert!(remote.input_schema.is_some());
         assert!(remote.annotations.is_some());

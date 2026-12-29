@@ -94,7 +94,8 @@ fn refusal(error: &WorktreeServiceError) -> HostError {
         Some("not_repo") => git("This workspace is not a Git repository."),
         Some(_) => git("This Git operation is not available for the current workspace state."),
         None => {
-            eprintln!("aiden remote: a managed worktree change failed: {}", error.message);
+            let message = aiden_shared::redaction::redact_diagnostic_text(&error.message);
+            eprintln!("aiden remote: a managed worktree change failed: {message}");
             HostError::service(ErrorCode::InternalError, "Aiden could not complete this Git operation.", 500)
         }
     }

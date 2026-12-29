@@ -4,20 +4,21 @@
 //! Strips ANSI escapes, groups multiline JSON, Node `util.inspect` and private-key blocks into one
 //! record, bounds the buffer, and redacts credentials before anything is handed out.
 //!
-//! Three places are stricter than the TypeScript, where a secret could straddle a forced cut:
-//! the unread rest of an oversized line is dropped instead of becoming its own record, a
-//! registered secret cut by the bound is masked, and a private key may start anywhere in a line.
+//! It is stricter than the TypeScript where a secret could straddle two records: the unread rest of
+//! an oversized line is dropped instead of becoming its own record, a registered secret cut by the
+//! bound is masked, and a private key may start anywhere in a line and be a PuTTY or PGP key. What the
+//! rules of this app find in a line ([`LineRules`]) is kept with it until its record is handed out, so a
+//! value may be in another record than its name.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::redaction::{redact_cut_secret, redact_diagnostic_text};
+use crate::credential::extra::{Extra, LineRules, Place, is_putty_sentence, key_blocks};
+use crate::redaction::redact_diagnostic_record;
 
 pub const DEFAULT_STDERR_MAX_BUFFER_BYTES: usize = 64 * 1024;
 const MIN_BUFFER_BYTES: usize = 256;
-const PLACEHOLDER: &str = "[redacted]";
-
 /// `stripAnsi`: remove CSI, OSC and two-byte escape sequences.
 pub fn strip_ansi(text: &str) -> String {
     static ESCAPE: LazyLock<Option<Regex>> =
@@ -92,56 +93,86 @@ fn opens_multiline_block(line: &str) -> i64 {
     if trimmed.ends_with(['{', '[']) || trimmed.starts_with(['{', '[']) { delimiter_delta(trimmed).max(0) } else { 0 }
 }
 
-fn pem_marker(kind: &'static str) -> Option<Regex> {
-    Regex::new(&format!(r"(?i)-----{kind} (?:[^-\n]+ )?PRIVATE KEY-----")).ok()
+/// The first or last line of a private key: PEM, PGP or PuTTY's own format.
+fn key_marker(kind: &'static str, putty: &'static str) -> Option<Regex> {
+    Regex::new(&format!(r"(?i)----[- ]{kind} (?:[^-\n]+ )?PRIVATE KEY(?: BLOCK)?[- ]----|{putty}")).ok()
 }
 
+fn has_key_end(text: &str) -> bool {
+    static END: LazyLock<Option<Regex>> = LazyLock::new(|| key_marker("END", r"\bPrivate-MAC:"));
+    END.as_ref().is_some_and(|end| end.is_match(text))
+}
+
+/// Whether a private key ends in this line and no other one begins behind it: a key file may have no line end.
 fn ends_private_key(line: &str) -> bool {
-    static END: LazyLock<Option<Regex>> = LazyLock::new(|| pem_marker("END"));
-    END.as_ref().is_some_and(|end| end.is_match(line))
+    has_key_end(line) && open_private_key(line).is_none()
 }
 
 /// The text around the last private key that starts in `text` and does not end in it.
 fn open_private_key(text: &str) -> Option<(&str, &str)> {
-    static BEGIN: LazyLock<Option<Regex>> = LazyLock::new(|| pem_marker("BEGIN"));
-    let begin = BEGIN.as_ref()?.find_iter(text).last()?;
+    static BEGIN: LazyLock<Option<Regex>> = LazyLock::new(|| key_marker("BEGIN", r"PuTTY-User-Key-File-\d:[^\n]*"));
+    let is_key =
+        |begin: &regex::Match<'_>| !begin.as_str().split_once(':').is_some_and(|(_, after)| is_putty_sentence(after));
+    let begin = BEGIN.as_ref()?.find_iter(text).filter(is_key).last()?;
     let (before, after) = (&text[..begin.start()], &text[begin.end()..]);
-    (!ends_private_key(after)).then_some((before, after))
+    (!has_key_end(after)).then_some((before, after))
 }
+
+/// Whether the line after this first line of a key has to show that it is one: a log line may name the
+/// format of a PuTTY key without holding one.
+fn key_is_unsure(before: &str, line: &str) -> bool {
+    !before.trim().is_empty() || line.to_ascii_lowercase().contains("putty")
+}
+
+const KEY_HEADERS: [&str; 9] = [
+    "Proc-Type:",
+    "DEK-Info:",
+    "Version:",
+    "Comment:",
+    "Hash:",
+    "Charset:",
+    "Encryption:",
+    "Public-Lines:",
+    "Private-Lines:",
+];
 
 /// A line of a private-key body, bare or as a quoted string continuation.
 fn is_key_material(line: &str) -> bool {
     let line = line.trim();
     let body = line.trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | ',' | '|'));
     line.is_empty()
-        || ["Proc-Type:", "DEK-Info:"].iter().any(|header| body.starts_with(header))
+        || KEY_HEADERS.iter().any(|header| body.starts_with(header))
         || (body.len() >= 16 && body.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"+/=\\".contains(&byte)))
 }
 
-/// Lines of one unfinished record.
+/// A line, or the lines of one unfinished record, with what the rules of this app hide in them.
 #[derive(Default)]
-struct Block {
-    lines: Vec<String>,
-    bytes: usize,
+struct Record {
+    text: String,
+    extra: Vec<Extra>,
+    open: bool,
+    /// How many brackets are open.
     depth: i64,
 }
 
-impl Block {
-    fn push(&mut self, line: String) {
-        self.bytes += line.len() + 1;
-        self.lines.push(line);
+impl Record {
+    fn push(&mut self, line: Self) {
+        if self.open {
+            self.text.push('\n');
+        }
+        let start = self.text.len();
+        self.extra
+            .extend(line.extra.into_iter().map(|(range, hidden)| (range.start + start..range.end + start, hidden)));
+        self.text.push_str(&line.text);
+        self.open = true;
     }
 
     fn fits(&self, line: &str, max: usize) -> bool {
-        self.bytes + line.len() < max
+        self.bytes() + line.len() < max
     }
 
-    fn is_open(&self) -> bool {
-        !self.lines.is_empty()
-    }
-
-    fn take(&mut self) -> String {
-        std::mem::take(self).lines.join("\n")
+    fn bytes(&self) -> usize {
+        self.text.len() + usize::from(self.open)
     }
 }
 
@@ -151,12 +182,13 @@ pub struct StderrDiagnosticFramer {
     max_buffer_bytes: usize,
     decoder: Utf8Decoder,
     partial: String,
-    block: Block,
-    pem: Block,
+    block: Record,
+    pem: Record,
     /// The open private key began in the middle of a line, so its next line decides if it is one.
     pem_unsure: bool,
     discarding_pem: bool,
     discarding_line: bool,
+    rules: LineRules,
 }
 
 impl StderrDiagnosticFramer {
@@ -170,11 +202,12 @@ impl StderrDiagnosticFramer {
             max_buffer_bytes: max_buffer_bytes.max(MIN_BUFFER_BYTES),
             decoder: Utf8Decoder::default(),
             partial: String::new(),
-            block: Block::default(),
-            pem: Block::default(),
+            block: Record::default(),
+            pem: Record::default(),
             pem_unsure: false,
             discarding_pem: false,
             discarding_line: false,
+            rules: LineRules::default(),
         }
     }
 
@@ -224,14 +257,14 @@ impl StderrDiagnosticFramer {
         let line = strip_ansi(raw);
         if self.discarding_pem {
             self.discarding_pem = !ends_private_key(&line);
-        } else if self.pem.is_open() {
+        } else if self.pem.open {
             let ends = ends_private_key(&line);
             if std::mem::take(&mut self.pem_unsure) && !ends && !is_key_material(&line) {
                 // Prose that only mentioned the marker.
                 self.emit_pem();
                 self.start_record(line);
             } else if self.pem.fits(&line, self.max_buffer_bytes) {
-                self.pem.push(line);
+                self.pem.push(Record { text: line, ..Record::default() });
                 if ends {
                     self.emit_pem();
                 }
@@ -240,9 +273,10 @@ impl StderrDiagnosticFramer {
                 self.emit_pem();
                 self.discarding_pem = !ends;
             }
-        } else if self.block.is_open() {
+        } else if self.block.open {
             if self.block.fits(&line, self.max_buffer_bytes) {
                 self.block.depth += delimiter_delta(&line);
+                let line = self.read(line, Place::WHOLE);
                 self.block.push(line);
                 if self.block.depth <= 0 {
                     self.emit_block();
@@ -260,27 +294,34 @@ impl StderrDiagnosticFramer {
         }
     }
 
+    /// What the rules of this app hide in the next line.
+    fn read(&mut self, text: String, place: Place) -> Record {
+        let extra = self.rules.read(&text, place);
+        Record { text, extra, ..Record::default() }
+    }
+
     fn start_record(&mut self, line: String) {
-        if line.trim().is_empty() {
+        let line = self.read(line, Place::WHOLE);
+        if line.text.trim().is_empty() {
             return;
         }
-        let fits = line.len() < self.max_buffer_bytes;
-        let depth = opens_multiline_block(&line);
+        let fits = line.text.len() < self.max_buffer_bytes;
+        let depth = opens_multiline_block(&line.text);
         if depth > 0 && fits {
             self.block.depth = depth;
             self.block.push(line);
-        } else if let Some((before, after)) = open_private_key(&line)
+        } else if let Some((before, after)) = open_private_key(&line.text)
             && (before.trim().is_empty() || after.trim().is_empty())
         {
             if fits {
-                self.pem_unsure = !before.trim().is_empty();
+                self.pem_unsure = key_is_unsure(before, &line.text);
                 self.pem.push(line);
             } else {
-                self.emit(&line);
+                self.emit(line, true);
                 self.discarding_pem = true;
             }
         } else {
-            self.emit(&line);
+            self.emit(line, false);
         }
     }
 
@@ -302,10 +343,10 @@ impl StderrDiagnosticFramer {
     }
 
     fn enforce_buffer_bound(&mut self) {
-        if self.block.bytes + self.pem.bytes + self.partial.len() <= self.max_buffer_bytes {
+        if self.block.bytes() + self.pem.bytes() + self.partial.len() <= self.max_buffer_bytes {
             return;
         }
-        if self.pem.is_open() || self.discarding_pem {
+        if self.pem.open || self.discarding_pem {
             self.emit_pem();
             self.discarding_pem = true;
             self.keep_partial_tail();
@@ -320,35 +361,36 @@ impl StderrDiagnosticFramer {
                 return;
             }
             self.discarding_pem = open_private_key(&line).is_some();
-            self.emit(&redact_cut_secret(&line, PLACEHOLDER));
+            // The rest of the line is dropped, also when it holds the value of the last name.
+            let line = self.read(line, Place { complete: false, cut: true, ..Place::WHOLE });
+            self.emit(line, true);
         }
     }
 
     fn emit_pem(&mut self) {
-        if self.pem.is_open() {
-            let record = self.pem.take();
-            self.emit(&record);
-        }
+        let record = std::mem::take(&mut self.pem);
+        self.emit(record, false);
     }
 
     fn emit_block(&mut self) {
-        if self.block.is_open() {
-            let record = self.block.take();
-            self.emit(&record);
-        }
+        let record = std::mem::take(&mut self.block);
+        self.emit(record, false);
     }
 
     /// End a block that outgrew the bound. A private key open in it goes on in the next lines.
     fn cut_block(&mut self) {
-        self.discarding_pem |= open_private_key(&self.block.lines.join("\n")).is_some();
-        self.emit_block();
+        let record = std::mem::take(&mut self.block);
+        self.discarding_pem |= open_private_key(&record.text).is_some();
+        self.emit(record, true);
     }
 
-    /// Redact the whole record before bounding it, so the cut can never leave half a secret.
-    fn emit(&mut self, record: &str) {
-        if !record.trim().is_empty() {
-            let redacted = redact_diagnostic_text(record);
-            (self.on_record)(truncate_utf8(&redacted, self.max_buffer_bytes).to_owned());
+    /// Redact the whole record before bounding it, so that no cut can leave half a secret. The rest of a `cut`
+    /// record was dropped: it may end inside a credential.
+    fn emit(&mut self, Record { text, mut extra, .. }: Record, cut: bool) {
+        if !text.trim().is_empty() {
+            extra.extend(key_blocks(&text));
+            let shown = redact_diagnostic_record(&text, extra, cut);
+            (self.on_record)(truncate_utf8(&shown, self.max_buffer_bytes).to_owned());
         }
     }
 }
@@ -391,6 +433,109 @@ fn last_bytes(text: &str, max_bytes: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn records(text: &str, max: usize) -> Vec<String> {
+        let records = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&records);
+        let mut framer = StderrDiagnosticFramer::with_max_buffer_bytes(max, move |record| {
+            sink.lock().expect("records").push(record);
+        });
+        framer.push(text);
+        framer.flush();
+        records.lock().expect("records").clone()
+    }
+
+    // rust-only: main redacts line by line, which leaves the value (.orch/ELECTRON-DEFECTS.md).
+    #[test]
+    fn a_value_on_another_line_than_its_name_is_masked() {
+        let secret = "q7Zp0xW3vN8mT2";
+        for text in [
+            format!("db:\n  password: |\n    {secret}\n    {secret}\nhost: a"),
+            format!("botToken: >-\n  {secret}\nhost: a"),
+            format!("Password:\n{secret}\nhost: a"),
+            format!("Enter your api key:\n\n{secret}\nhost: a"),
+            format!("Authorization: Bearer\n{secret}\nhost: a"),
+            format!(
+                "PuTTY-User-Key-File-2: ssh-rsa\nComment: me\nPrivate-Lines: 1\n{secret}\nPrivate-MAC: 12\nhost: a"
+            ),
+            format!("loaded PuTTY-User-Key-File-3: ssh-rsa\nEncryption: none\n{secret}\nPrivate-MAC: 12\nhost: a"),
+            format!("-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n{secret}\n-----END PGP PRIVATE KEY BLOCK-----\nhost: a"),
+        ] {
+            let shown = records(&text, DEFAULT_STDERR_MAX_BUFFER_BYTES).join("\n");
+            assert!(!shown.contains(secret), "{text}: {shown}");
+            assert!(shown.ends_with("host: a"), "{text}: {shown}");
+        }
+        // Key files without a line end: the next key begins on the last line of the one before.
+        let (pem, ppk) = ("-----BEGIN PRIVATE KEY-----\n", "PuTTY-User-Key-File-3: ssh-rsa\nPrivate-Lines: 1\n");
+        let (pem_end, ppk_end) = ("\n-----END PRIVATE KEY-----", "\nPrivate-MAC: 3f2a1b9c");
+        for text in [
+            format!("{ppk}abcd{ppk_end}{pem}{secret}{pem_end}\nhost: a"),
+            format!("{ppk}abcd{ppk_end}{ppk}{secret}{ppk_end}\nhost: a"),
+            format!("{pem}abcd{pem_end}{ppk}{secret}{ppk_end}\nhost: a"),
+            format!("{pem}abcd\n{ppk}abcd{ppk_end}{pem}{secret}{pem_end}\nhost: a"),
+        ] {
+            for max in [DEFAULT_STDERR_MAX_BUFFER_BYTES, 256] {
+                let shown = records(&text, max).join("\n");
+                assert!(!shown.contains(secret) && shown.ends_with("host: a"), "{text}: {shown}");
+            }
+        }
+        // A value longer than the buffer is dropped, and what follows is still read.
+        for text in [
+            format!("token: |\n{}host: a", format!("  {secret} {}\n", "a".repeat(60)).repeat(40)),
+            format!("token: |\n  {}{secret}\n  {secret}\nhost: a", "a".repeat(600)),
+            format!("token:\n{}{secret}\nhost: a", "a".repeat(600)),
+        ] {
+            let shown = records(&text, 256).join("\n");
+            assert!(!shown.contains(secret) && shown.ends_with("host: a"), "{shown}");
+        }
+        // A private key on the lines after its name, also one that outgrows the buffer.
+        let body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7Zp0xW3vN8mT2";
+        for (name, kind) in [
+            ("Private key:", "PRIVATE KEY"),
+            ("Using private key:", "RSA PRIVATE KEY"),
+            ("SSH_PRIVATE_KEY=", "OPENSSH PRIVATE KEY"),
+            ("privateKey:\n", "PRIVATE KEY"),
+            ("ssh_key: |\n ", "PRIVATE KEY"),
+            ("private_key:\nloaded", "PRIVATE KEY"),
+        ] {
+            for lines in [1, 3, 40] {
+                let text = format!(
+                    "{name}\n-----BEGIN {kind}-----\n{}{secret}\n-----END {kind}-----\nhost: a",
+                    format!("{body}\n").repeat(lines)
+                );
+                for (text, max) in [(text.clone(), DEFAULT_STDERR_MAX_BUFFER_BYTES), (text, 256)] {
+                    let shown = records(&text, max).join("\n");
+                    assert!(!shown.contains(body) && !shown.contains(secret), "{text}: {shown}");
+                    assert!(shown.ends_with("host: a"), "{text}: {shown}");
+                }
+            }
+        }
+        assert_eq!(
+            records(
+                &format!("Private key:\n-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\ndone"),
+                4096
+            ),
+            // Every line outside a block or key is a record of its own (`main/shared/stderr-diagnostics.ts:206`).
+            ["Private key:", "[redacted]", "done"]
+        );
+        // The first line of the key alone is longer than the buffer.
+        for name in ["Private key:", "private_key: |"] {
+            let text = format!(
+                "{name}\n  -----BEGIN PRIVATE KEY-----{}\n  {body}\n{body}\n  -----END PRIVATE KEY-----\nhost: a",
+                "a".repeat(900)
+            );
+            let shown = records(&text, 256).join("\n");
+            assert!(!shown.contains(body) && shown.ends_with("host: a"), "{shown}");
+        }
+        // An object after a credential's name is a record of its own, as in main, and holds the value.
+        let shown = records(&format!("password:\n{{\n  \"value\": \"{secret}\"\n}}\nhost: a"), 4096);
+        assert_eq!(shown, ["password:", "{\n  \"value\": [redacted]\n}", "host: a"]);
+        // A sentence that names a key format, and a block nobody calls a credential.
+        assert_eq!(
+            records("PuTTY-User-Key-File-3: unsupported\nretrying\nnotes: |\n  one\nend", 4096),
+            ["[redacted]", "retrying", "notes: |", "  one", "end"]
+        );
+    }
 
     // rust-only: Node's StringDecoder does this for the TypeScript.
     #[test]

@@ -36,7 +36,7 @@
         "spec": { "type": "string", "pattern": "^docs/" },
         "kind": { "enum": ["unit", "integration", "contract", "view", "golden", "e2e", "source-contract", "policy"] },
         "milestone": { "$ref": "#/$defs/milestone" },
-        "status": { "enum": ["pending", "partial", "ported", "not-applicable", "ts-removed"] },
+        "status": { "enum": ["pending", "partial", "ported", "not-applicable", "ts-ahead", "ts-removed"] },
         "rust": {
           "type": "array",
           "minItems": 1,

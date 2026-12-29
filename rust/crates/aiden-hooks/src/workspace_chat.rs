@@ -9,6 +9,7 @@ use aiden_agent_core::{
 };
 use aiden_agent_runtime::{RuntimeExtension, StopEvent};
 use aiden_pi_ai::{Content, MessageContent};
+use aiden_shared::redaction::redact_untrusted_error;
 use async_trait::async_trait;
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Map, Value, json};
@@ -883,7 +884,13 @@ pub fn end_workspace_chat_session(
     let Some(target) = target else {
         return;
     };
-    let hooks = WorkspaceChatHooks::new(target.clone(), home_dir, dispatcher, options);
+    // No chat is left to show the lines, so every host logs them. A hook's stderr can hold a key.
+    let on_messages = options.on_messages.map(|show| {
+        Arc::new(move |lines: Vec<String>| {
+            show(lines.iter().map(|line| redact_untrusted_error(line, 4_096)).collect());
+        }) as Arc<dyn Fn(Vec<String>) + Send + Sync>
+    });
+    let hooks = WorkspaceChatHooks::new(target.clone(), home_dir, dispatcher, WorkspaceChatHookOptions { on_messages });
     tokio::spawn(async move {
         let mut payload = HookPayload::new(HookEvent::SessionEnd, &target.chat_id, &hooks.cwd);
         payload.extra.insert("reason".to_owned(), Value::String("other".to_owned()));

@@ -153,7 +153,12 @@ impl CliBots {
         // A pause or unpause from `aiden bots` changes only the state; open phone streams hear it here.
         .with_state_changes(Arc::new(move |changed| host.on_state(Arc::new(move |bot_id, _| changed(bot_id)))))
         .with_default_timezone(Arc::new(aiden_schedule::tz::system_timezone))
-        .with_on_report(Arc::new(|bot_id, error| eprintln!("aiden: Bot {bot_id} on a phone: {error}")))
+        .with_on_report(Arc::new(|bot_id, error| {
+            eprintln!(
+                "aiden: Bot {bot_id} on a phone: {}",
+                aiden_shared::redaction::redact_diagnostic_text(&error.to_string())
+            );
+        }))
         .with_now(Arc::new(move || clock.now_ms()));
         if let Some(routines) = self.routine_host() {
             options = options

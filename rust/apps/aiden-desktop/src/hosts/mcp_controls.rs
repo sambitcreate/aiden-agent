@@ -183,7 +183,7 @@ pub(crate) fn start_authorize(app: &App, server: &aiden_mcp::server::McpServer) 
 }
 
 /// `mcp:status` or `mcp:testDraft` off the UI thread: the result comes back as
-/// `AppEvent::McpProbeFinished`, for the control that asked.
+/// `AppEvent::McpCheckFinished`, for the control that asked.
 pub(crate) fn start_probe(
     app: &App,
     probe: &McpProbe,

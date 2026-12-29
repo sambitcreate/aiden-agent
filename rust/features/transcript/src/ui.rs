@@ -234,6 +234,8 @@ pub struct TranscriptUi {
     /// Every mounted `HtmlArtifactFrame` plus the preview cache and draft heights, which outlive
     /// a chat switch as the TS module-level maps do.
     pub html_frames: crate::html_frame::HtmlFrames,
+    /// The connector apps of every open chat (`mcp-app-frame.tsx`).
+    pub mcp_apps: crate::mcp_app_frame::McpAppFrames,
     /// Per-HTML-artifact error callout (`media_id -> (kind, message)`), e.g. previous-version
     /// load fallback or export failure.
     pub visual_html_errors: BTreeMap<String, (String, String)>,
@@ -394,6 +396,7 @@ impl Default for TranscriptUi {
             visual_pending_prompts: BTreeMap::new(),
             visual_expanded_html: None,
             html_frames: crate::html_frame::HtmlFrames::default(),
+            mcp_apps: crate::mcp_app_frame::McpAppFrames::default(),
             visual_html_errors: BTreeMap::new(),
             visual_menu_open: None,
             visual_keep_status: BTreeMap::new(),
@@ -448,6 +451,7 @@ impl TranscriptUi {
             let sticky_top = self.sticky_top.clone();
             let mut link_opener = self.link_opener.clone();
             let html_frames = std::mem::take(&mut self.html_frames);
+            let mcp_apps = std::mem::take(&mut self.mcp_apps);
             link_opener.cancel_prompt();
             link_opener.close_menu();
             *self = TranscriptUi {
@@ -460,6 +464,7 @@ impl TranscriptUi {
                 sticky_top,
                 link_opener,
                 html_frames,
+                mcp_apps,
                 ..TranscriptUi::default()
             };
             if let Some(port) = &mut self.port {

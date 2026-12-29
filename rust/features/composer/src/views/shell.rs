@@ -31,8 +31,8 @@ use rune::{Align, Cx, El, Key, KeyEvent, LiveRegion, Side, TextHighlight, Tx, co
 
 use super::approvals::approvals_chip;
 use super::commands::{
-    CommandRun, SendCommand, active_commands_for, palette_key, pick_command, pick_skill, row_availabilities,
-    run_command, selected_command, slash_session, submitted_command,
+    COMMAND_NEEDS_PERSON, CommandRun, active_commands_for, answers_palette, palette_key, pick_command, pick_skill,
+    row_availabilities, run_command, selected_command, slash_session, submitted_command,
 };
 use super::headline::new_chat_headline;
 use super::history::{
@@ -209,8 +209,10 @@ pub fn deliver_draft(h: &mut dyn ComposerHost, delivery: DraftDelivery) {
     };
     {
         let state = h.composer_mut();
-        state.edit = rune::TextEdit::new(&text);
-        state.edit.set_caret(text.len());
+        if state.edit.text != text {
+            // Text that came from elsewhere makes the whole draft words.
+            state.put_back(&text, false);
+        }
         state.history_palette_suppress = None;
         state.client_send_blocked_reason = None;
     }
@@ -328,6 +330,8 @@ pub fn deliver_composer_images(
 pub struct DetachedSubmission {
     pub chat_id: String,
     pub submitted_text: String,
+    /// It ran as a command, so it was the person's own text.
+    pub was_command: bool,
     pub current_text: String,
 }
 
@@ -372,18 +376,22 @@ pub fn detach_pending_send(h: &mut dyn ComposerHost) -> Option<DetachedSubmissio
         let detached = DetachedSubmission {
             chat_id: prepared.chat_id.clone(),
             submitted_text: prepared.raw_text.clone(),
+            was_command: prepared.command.is_some(),
             current_text: current_text.clone(),
         };
         state.detached_comment_saves.push_back(prepared);
-        return match pending_send {
-            Some(pending) => {
-                Some(DetachedSubmission { chat_id: pending.chat_id, submitted_text: pending.raw_text, current_text })
-            }
-            None => Some(detached),
-        };
+        return Some(pending_send.map_or(detached, |pending| detached_from(pending, current_text)));
     }
-    let pending = pending_send?;
-    Some(DetachedSubmission { chat_id: pending.chat_id, submitted_text: pending.raw_text, current_text })
+    pending_send.map(|pending| detached_from(pending, current_text))
+}
+
+fn detached_from(pending: crate::state::PendingSend, current_text: String) -> DetachedSubmission {
+    DetachedSubmission {
+        chat_id: pending.chat_id,
+        submitted_text: pending.raw_text,
+        was_command: pending.was_command,
+        current_text,
+    }
 }
 
 /// Settles an in-flight send started by [`submit`]. On `Err`, restores the draft text,
@@ -436,8 +444,8 @@ pub fn settle_send(h: &mut dyn ComposerHost, result: Result<(), String>, tx: &mu
             if let Some(pending) = pending {
                 let restored_text = aiden_slash::core::failed_send_draft(&pending.raw_text, &state.edit.text);
                 let caret = restored_text.len();
-                state.edit = rune::TextEdit::new(&restored_text);
-                state.edit.set_caret(caret);
+                let typed = pending.was_command && state.is_typed();
+                state.put_back(&restored_text, typed);
                 // The text comes back as it was left: an `@` in it doesn't open the picker.
                 state.mention_dismissed_trigger =
                     aiden_composer_core::mentions::find_mention_trigger(&restored_text, caret, false).map(|t| t.start);
@@ -611,7 +619,7 @@ fn finish_prepared_send(
         // The save was detached (or the open chat changed) while `mark_design_comments_sent` was
         // in flight: send directly to `prepared.chat_id` without touching or clearing the open
         // composer's draft (even if the user later returned to `prepared.chat_id` and typed more).
-        let outcome = h.send_to_chat(&prepared.chat_id, submitted, prepared.mode, prepared.visualize);
+        let outcome = h.send_to_chat(&prepared.chat_id, submitted, prepared.mode, prepared.command);
         match outcome {
             Ok(()) => {
                 let current_text = if prepared.chat_id == h.snapshot().chat_id {
@@ -658,6 +666,7 @@ fn finish_prepared_send(
             draft: submitted.clone(),
             draft_attachments: prepared.draft_attachments,
             raw_text: prepared.raw_text,
+            was_command: prepared.command.is_some(),
             mentions: prepared.mentions,
             optimistic_skill_revision,
             design_comment_send: comment_token,
@@ -674,8 +683,8 @@ fn finish_prepared_send(
         state.send_error = None;
     }
     h.persist_draft("");
-    if prepared.visualize {
-        let res = h.send_with_options(submitted, prepared.mode, true);
+    if let Some(command) = prepared.command {
+        let res = h.send_with_command(submitted, prepared.mode, command);
         settle_send(h, res, tx);
     } else if let Some(result) = h.send_deferred(submitted, prepared.mode) {
         settle_send(h, result, tx);
@@ -756,9 +765,14 @@ pub(super) fn submit_with_alternate(
     {
         return;
     }
+    let submitted = picked.or_else(|| submitted_command(h));
+    if submitted.is_some() && h.composer().driven {
+        h.composer_mut().client_send_blocked_reason = Some(COMMAND_NEEDS_PERSON.to_owned());
+        return;
+    }
     let mut send_command = None;
     let mut final_text = if mentions.is_empty() { text.clone() } else { message_with_mentions(text.trim(), &mentions) };
-    if let Some((command, session)) = picked.or_else(|| submitted_command(h)) {
+    if let Some((command, session)) = submitted {
         match run_command(h, &command, &session, tx) {
             CommandRun::Settled => return,
             CommandRun::Send(sent_as, words) => {
@@ -767,11 +781,6 @@ pub(super) fn submit_with_alternate(
             }
         }
     }
-    if send_command == Some(SendCommand::Goal) {
-        // The turn reads the goal from its message (`parse_goal_command`).
-        final_text = format!("/goal {final_text}");
-    }
-    let visualize = send_command == Some(SendCommand::Visualize);
     if let Some(selected) = &selected_skill {
         let (active_ws, catalog) = active_skill_catalog(h);
         match selected_skill_status(selected, active_ws.as_deref(), Some(&catalog), SkillCatalogState::Ready) {
@@ -904,7 +913,7 @@ pub(super) fn submit_with_alternate(
         mentions,
         submitted_skill_revision,
         mode,
-        visualize,
+        command: send_command,
         peeked_chip_ids,
     };
     if let Some(tray) = tray_comments {
@@ -1000,11 +1009,18 @@ fn shell_keys(h: &mut dyn ComposerHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
 
-    if !composing
-        && let Some(session) = slash_session(h)
-        && palette_key(h, &session, ev, tx)
-    {
-        return true;
+    if !composing && let Some(session) = slash_session(h) {
+        // Aiden Live does not pick for the person: its keys neither answer the open list nor move the
+        // row that the person's own Enter runs.
+        if h.composer().driven && answers_palette(&ev.key) {
+            if matches!(ev.key, Key::Enter | Key::Tab) {
+                h.composer_mut().client_send_blocked_reason = Some(COMMAND_NEEDS_PERSON.to_owned());
+            }
+            return true;
+        }
+        if palette_key(h, &session, ev, tx) {
+            return true;
+        }
     }
 
     if ev.key == Key::Enter
@@ -2342,9 +2358,10 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
                 detach_history(h);
             }
         })
-        .on_input_change(|h: &mut H, _tx: &mut Tx| {
+        .on_input_change(|h: &mut H, tx: &mut Tx| {
             let text_now = {
                 let state = h.composer_mut();
+                state.typed.changed(&state.edit, tx.input_cause(), !state.driven);
                 state.send_error = None;
                 state.client_send_blocked_reason = None;
                 if state.history_palette_suppress.as_deref() != Some(state.edit.text.as_str()) {

@@ -15,8 +15,8 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use crate::safe_text::{
-    collapse_subagent_text_to_single_line, is_safe_subagent_identifier, normalize_subagent_model_text,
-    sanitize_subagent_snapshot_text, sanitize_subagent_snapshot_text_with_facts,
+    SanitizedSnapshotText, collapse_subagent_text_to_single_line, is_safe_subagent_identifier,
+    normalize_subagent_model_text, sanitize_subagent_snapshot_text, sanitize_subagent_snapshot_text_with_facts,
 };
 use crate::wire::{
     MAX_SUBAGENT_ACTIVITY_CHARS, MAX_SUBAGENT_ERROR_CHARS, MAX_SUBAGENT_LABEL_CHARS, MAX_SUBAGENT_LATEST_TEXT_CHARS,
@@ -140,8 +140,16 @@ pub fn subagent_task_preview(task: &str) -> String {
     sanitize_task_preview(task).0
 }
 
+/// Main filters the text as the model wrote it and only then removes the colors and other control characters
+/// (`main/services/subagents/subagent-event-projector.ts:88`): one of them beside a value can hide the text.
+fn sanitize_model_text(value: &str) -> SanitizedSnapshotText {
+    let text = normalize_subagent_model_text(&sanitize_subagent_snapshot_text(value));
+    let redacted = text != normalize_subagent_model_text(value);
+    SanitizedSnapshotText { text, redacted }
+}
+
 fn sanitize_task_preview(value: &str) -> (String, bool, bool) {
-    let first = sanitize_subagent_snapshot_text_with_facts(&normalize_subagent_model_text(value));
+    let first = sanitize_model_text(value);
     let collapsed = collapse_subagent_text_to_single_line(&first.text);
     let sanitized = sanitize_subagent_snapshot_text_with_facts(&collapsed);
     let collapsed = collapse_subagent_text_to_single_line(&sanitized.text);
@@ -165,11 +173,10 @@ fn sanitize_task_preview(value: &str) -> (String, bool, bool) {
 }
 
 fn sanitize_latest_text(value: &str) -> (Option<String>, bool) {
-    let normalized = normalize_subagent_model_text(value);
-    if normalized.trim().is_empty() {
+    if normalize_subagent_model_text(value).trim().is_empty() {
         return (None, false);
     }
-    let first = sanitize_subagent_snapshot_text_with_facts(&normalized);
+    let first = sanitize_model_text(value);
     let (bounded, _) = truncate_chars(&first.text, MAX_SUBAGENT_LATEST_TEXT_CHARS);
     let resanitized = sanitize_subagent_snapshot_text(&bounded);
     let (final_safe, _) = truncate_chars(&resanitized, MAX_SUBAGENT_LATEST_TEXT_CHARS);
@@ -186,15 +193,15 @@ fn truncate_chars(value: &str, max_chars: usize) -> (String, bool) {
 }
 
 fn sanitize_single_line_bounded(value: &str, max_chars: usize, fallback: &str) -> (String, bool, bool) {
-    let normalized = collapse_subagent_text_to_single_line(&normalize_subagent_model_text(value));
-    let sanitized = sanitize_subagent_snapshot_text_with_facts(&normalized);
+    let first = sanitize_model_text(value);
+    let sanitized = sanitize_subagent_snapshot_text_with_facts(&collapse_subagent_text_to_single_line(&first.text));
     let collapsed = collapse_subagent_text_to_single_line(&sanitized.text);
     let (bounded, was_truncated) = truncate_chars(&collapsed, max_chars);
     // Re-sanitize after cutting in case a truncation boundary formed a new sensitive token.
     let resanitized = sanitize_subagent_snapshot_text(&bounded);
     let final_text = collapse_subagent_text_to_single_line(&resanitized);
     let (final_text, extra_cut) = truncate_chars(&final_text, max_chars);
-    let redacted = sanitized.redacted || resanitized != bounded;
+    let redacted = first.redacted || sanitized.redacted || resanitized != bounded;
     if final_text.is_empty() {
         (fallback.to_owned(), redacted, was_truncated || extra_cut)
     } else {
@@ -203,11 +210,10 @@ fn sanitize_single_line_bounded(value: &str, max_chars: usize, fallback: &str) -
 }
 
 fn sanitize_terminal_markdown(value: &str) -> (Option<String>, bool, bool) {
-    let normalized = normalize_subagent_model_text(value);
-    if normalized.trim().is_empty() {
+    if normalize_subagent_model_text(value).trim().is_empty() {
         return (None, false, false);
     }
-    let first = sanitize_subagent_snapshot_text_with_facts(&normalized);
+    let first = sanitize_model_text(value);
     let max_body =
         MAX_SUBAGENT_TERMINAL_MARKDOWN_CHARS.saturating_sub(SUBAGENT_REPORT_TRUNCATED_MARKER.chars().count());
     let (body, truncated) = if first.text.chars().count() > MAX_SUBAGENT_TERMINAL_MARKDOWN_CHARS {

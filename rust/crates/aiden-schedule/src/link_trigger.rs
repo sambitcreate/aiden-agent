@@ -165,7 +165,7 @@ pub fn link_event_text(payload: &str, max_chars: usize) -> String {
 }
 
 static SECRET_KEY: OnceLock<Regex> = OnceLock::new();
-fn secret_key_regex() -> &'static Regex {
+pub(crate) fn secret_key_regex() -> &'static Regex {
     SECRET_KEY.get_or_init(|| {
         #[allow(clippy::expect_used, reason = "compile-time constant regex")]
         Regex::new(r"(?i)^(?:authorization|cookie|set-cookie|password|passwd|secret|client_secret|token|access_token|refresh_token|id_token|api[-_]?key|x-api-key|private[-_]?key|signature)$")

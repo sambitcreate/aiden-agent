@@ -228,7 +228,7 @@ fn placing_an_order(config: &mut BotExtensionConfig, behavior: BotRuleBehavior, 
     });
 }
 
-fn one_call(id: &str, tool: &str) -> aiden_pi_ai::types::AssistantMessage {
+pub(crate) fn one_call(id: &str, tool: &str) -> aiden_pi_ai::types::AssistantMessage {
     faux_tool_use(vec![faux_call(id, tool, json!({ "text": "x" }))])
 }
 
@@ -238,7 +238,7 @@ fn installed(candidates: Vec<BotToolCandidate>, config: BotExtensionConfig) -> D
     registry
 }
 
-async fn finish(root: &DurableConversation, input: SubmitInput) -> SubmissionRecord {
+pub(crate) async fn finish(root: &DurableConversation, input: SubmitInput) -> SubmissionRecord {
     root.submit(input).await.unwrap().wait().await.unwrap()
 }
 
@@ -1482,7 +1482,7 @@ async fn reused_call_ids_have_their_own_cards_and_execution_ids() {
 // Rich runtime fixtures
 // ---------------------------------------------------------------------------
 
-struct RuntimeAsked {
+pub(crate) struct RuntimeAsked {
     policy: Mutex<Vec<String>>,
     approvals: Mutex<Vec<BotApprovalRequest>>,
     handoffs: Mutex<Vec<BotRuleHandoffRequest>>,
@@ -1578,7 +1578,7 @@ fn runtime_config(asked: &Arc<RuntimeAsked>, approval: Option<&str>) -> BotExten
     config
 }
 
-fn runtime_recording(
+pub(crate) fn runtime_recording(
     tools: Vec<BotToolCandidate>,
     approval: Option<&str>,
 ) -> (Arc<RuntimeAsked>, BotExtensionRuntimeConfig) {
@@ -1613,13 +1613,13 @@ fn runtime_handing_off(
     }));
 }
 
-async fn install_runtime(config: BotExtensionRuntimeConfig) -> (DurableRegistry, BotExtensionRuntimeHandle) {
+pub(crate) async fn install_runtime(config: BotExtensionRuntimeConfig) -> (DurableRegistry, BotExtensionRuntimeHandle) {
     let registry = DurableRegistry::new();
     let handle = install_bot_extension_runtime(&registry, config).await.unwrap();
     (registry, handle)
 }
 
-fn open_runtime_harness(
+pub(crate) fn open_runtime_harness(
     models: Arc<dyn DurableModelProvider>,
     registry: DurableRegistry,
 ) -> (DurableHarness, DurableConversation) {
@@ -1684,7 +1684,7 @@ impl DurableModelProvider for CaptureModels {
     }
 }
 
-fn tool_results_with_tool(root: &DurableConversation) -> Vec<Value> {
+pub(crate) fn tool_results_with_tool(root: &DurableConversation) -> Vec<Value> {
     root.all_entries()
         .unwrap()
         .into_iter()

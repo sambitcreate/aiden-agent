@@ -247,17 +247,18 @@ pub mod state {
         }
     }
 
-    /// Enforces HTTPS for all non-loopback outbound traffic.
+    /// Enforces HTTPS for all non-loopback outbound traffic. The errors leave the URL out: it can
+    /// hold a password or a key.
     ///
     /// # Errors
     /// Returns an error if the URL is invalid or uses plain `http:` for a non-loopback host.
     pub fn assert_outbound_url_allowed(raw_url: &str) -> Result<url::Url, String> {
-        let parsed = url::Url::parse(raw_url).map_err(|e| format!("Invalid URL {raw_url}: {e}"))?;
+        let parsed = url::Url::parse(raw_url).map_err(|e| format!("Invalid URL: {e}"))?;
         match parsed.scheme() {
             "https" => Ok(parsed),
             "http" if is_loopback_url(&parsed) => Ok(parsed),
-            "http" => Err(format!("Refusing unencrypted http:// request to non-loopback host: {raw_url}")),
-            other => Err(format!("Unsupported URL scheme {other}: {raw_url}")),
+            "http" => Err("Refusing unencrypted http:// request to a non-loopback host.".to_owned()),
+            other => Err(format!("Unsupported URL scheme {other}.")),
         }
     }
 
@@ -1740,12 +1741,12 @@ pub mod mcp_and_oauth {
     use aiden_mcp::server::{McpServer, is_mcp_loopback_service_url};
     use aiden_mcp::transport::{McpStdioTransportOptions, StdioTransport};
     use aiden_mcp_oauth::session::ClientInformation;
-    use aiden_shared::redaction::redact_diagnostic_text;
     use std::sync::PoisonError;
 
     mod command;
     mod migration;
     mod presets;
+    mod replies;
     mod sign_in;
     mod turn_sign_ins;
     pub use command::{mcp_command, mcp_command_with_warnings, prune_retired_mcp_servers};
@@ -1755,6 +1756,7 @@ pub mod mcp_and_oauth {
         validate_mcp_server,
     };
     pub use presets::{cli_mcp_presets, is_mac_app_connector};
+    use replies::{offered_to_model, server_error_text};
     pub use sign_in::{finish_renewals, mcp_credential_id, mcp_credential_signature, mcp_oauth_binding_for_server};
     pub use turn_sign_ins::mcp_turn_sign_ins;
 
@@ -2205,13 +2207,13 @@ pub mod mcp_and_oauth {
                             return Err(format!(
                                 "MCP HTTP {method} failed with status {}: {}",
                                 resp.status,
-                                redact_diagnostic_text(&resp.text())
+                                server_error_text(&resp.text())
                             ));
                         }
                         let parsed: Value =
                             serde_json::from_slice(&resp.body).map_err(|e| format!("Invalid MCP JSON-RPC: {e}"))?;
                         if let Some(err) = parsed.get("error") {
-                            return Err(redact_diagnostic_text(&format!("MCP protocol error: {err}")));
+                            return Err(server_error_text(&format!("MCP protocol error: {err}")));
                         }
                         return Ok(parsed.get("result").cloned().unwrap_or(Value::Null));
                     }
@@ -2583,7 +2585,7 @@ pub mod mcp_and_oauth {
                         .ok_or_else(|| "HTTP server missing url.".to_owned())?
                         .to_owned();
                     if !is_mcp_loopback_service_url(Some(&url)) && !url.starts_with("https://") {
-                        return Err(format!("MCP HTTP server must use HTTPS: {url}"));
+                        return Err("MCP HTTP server must use HTTPS.".to_owned());
                     }
                     let headers: BTreeMap<String, String> = server
                         .get("headers")
@@ -2723,7 +2725,8 @@ pub mod mcp_and_oauth {
                         Box::pin(async move {
                             Self::assert_server_config_unchanged(&ad_c, &sid_c, &fp_c)?;
                             let action = args.get("action").and_then(Value::as_str).unwrap_or("describe");
-                            let live_tools = conn_c.list_tools_uncached().await?;
+                            let mut live_tools = conn_c.list_tools_uncached().await?;
+                            live_tools.retain(offered_to_model);
                             if action == "describe" {
                                 return Ok(json!({ "tools": live_tools }));
                             }
@@ -2757,7 +2760,7 @@ pub mod mcp_and_oauth {
             let mut out = Vec::new();
             for tool in raw_tools {
                 let raw_name = tool.get("name").and_then(Value::as_str).unwrap_or("").to_owned();
-                if hidden.contains(&raw_name) {
+                if hidden.contains(&raw_name) || !offered_to_model(&tool) {
                     continue;
                 }
                 let raw_schema = tool.get("inputSchema").cloned().unwrap_or_else(|| json!({ "type": "object" }));

@@ -89,7 +89,10 @@ use aiden_feature_bots_pages::routine_models::{
 use aiden_feature_bots_pages::routines::{
     BotRoutinesAction, BotScheduledRoutine, RoutineEditorChange, RoutineEditorDraft, RoutineEditorEdits,
 };
+use aiden_feature_bots_pages::transcript_rows::BotTranscriptRow;
 use aiden_feature_bots_pages::wake_ups::BotWakeUpRoutine;
+use aiden_feature_transcript::mcp_app_frame::McpAppCalls;
+use aiden_feature_transcript::mcp_app_view;
 use aiden_generation_core::contracts::UsageOwner;
 use aiden_shell_core::route::Route;
 use aiden_ui::ShapeExt as _;
@@ -1260,14 +1263,32 @@ fn bots_home_index_view(s: &App, look: &aiden_feature_bots::Look) -> El {
     body
 }
 
+/// `McpBotAppSlot`: the apps of each turn in the open Bot's chat, by transcript row.
+fn connector_apps(s: &App) -> HashMap<String, Vec<El>> {
+    let Some(bot_id) = super::chat_sync::open_chat(s) else { return HashMap::new() };
+    let chat_id = aiden_shared::mcp_apps::mcp_app_bot_chat_id(&bot_id);
+    if !s.transcript_ui.mcp_apps.has_apps(&chat_id) {
+        return HashMap::new();
+    }
+    let theme = aiden_markdown::MarkdownTheme::new(&s.applied, s.applied.reduce_motion);
+    let rows = s.bots_ui.chat_pane.transcript_rows().into_iter().filter_map(|row| match row {
+        BotTranscriptRow::McpApps { id, calls } => {
+            Some((id, mcp_app_view::slot(s, &chat_id, &McpAppCalls::Bot(calls), &theme)))
+        }
+        _ => None,
+    });
+    rows.collect()
+}
+
 pub(super) fn bot_chat_pane_route_view(s: &App, collapsed_header_inset: Option<f32>) -> El {
     let (p, t, _) = kit(s);
     let hooks = BotChatPaneViewHooks::<App> {
         moves: !kit(s).2.reduced,
         over_transcript: Some(super::find::over_transcript(s, &p, &t)),
+        connector_apps: connector_apps(s),
         ..BotChatPaneViewHooks::default()
     };
-    let slash_options = bot_slash_options(&s.bots_ui.chat_pane.draft);
+    let slash_options = open_slash_options(s);
     let slash_open = !slash_options.is_empty()
         && s.bots_ui.composer_slash_dismissed.as_deref() != Some(s.bots_ui.chat_pane.draft.as_str());
     let slash_selected = s.bots_ui.composer_slash_selected.min(slash_options.len().saturating_sub(1));
@@ -1310,9 +1331,13 @@ pub(super) fn bot_chat_pane_route_view(s: &App, collapsed_header_inset: Option<f
     });
     let slash_keys = |app: &mut App, ev: &KeyEvent| {
         let draft = app.bots_ui.chat_pane.draft.clone();
-        let options = bot_slash_options(&draft);
+        let options = open_slash_options(app);
         if options.is_empty() || app.bots_ui.composer_slash_dismissed.as_deref() == Some(draft.as_str()) {
             return false;
+        }
+        // Aiden Live neither picks a command for the person nor moves the row their Enter runs.
+        if app.composer.driven && ev.key != Key::Escape {
+            return matches!(ev.key, Key::Up | Key::Left | Key::Down | Key::Right | Key::Enter | Key::Tab);
         }
         let len = options.len();
         let current = app.bots_ui.composer_slash_selected.min(len - 1);
@@ -3406,7 +3431,7 @@ fn question_answer(response: &BotQuestionResponse) -> aiden_json::Value {
 }
 
 /// Carries out what the chat asked for. Anything this build has no service for says so.
-pub(super) fn run_effects(app: &mut App, effects: Vec<BotChatEffect>) {
+pub(crate) fn run_effects(app: &mut App, effects: Vec<BotChatEffect>) {
     // One card can answer several identical waits; the chat hears about them together.
     let (mut answered_waits, mut answers) = (Vec::new(), Vec::new());
     for effect in effects {
@@ -3647,6 +3672,10 @@ fn handle_bot_pane_text(app: &mut App, text: BotPaneText) {
     match text {
         BotPaneText::Composer(val) => {
             super::composer_sync::detach(app);
+            if app.composer.driven {
+                let edits = &mut app.bots_ui.chat_edits;
+                edits.typed.changed(&edits.composer, None, false);
+            }
             app.bots_ui.composer_slash_selected = 0;
             if app.bots_ui.composer_slash_dismissed.as_deref() != Some(val.as_str()) {
                 app.bots_ui.composer_slash_dismissed = None;
@@ -3760,6 +3789,18 @@ const BOT_SLASH_COMMANDS: &[BotSlashCommand] = &[
     },
 ];
 
+/// The commands the open Bot's message box offers. Only words the person typed there offer any:
+/// dictated words and a message that came back are never a command.
+fn open_slash_options(s: &App) -> Vec<BotSlashCommand> {
+    let edits = &s.bots_ui.chat_edits;
+    let draft = &s.bots_ui.chat_pane.draft;
+    if edits.composer.text == *draft && edits.typed.is_typed(&edits.composer) {
+        bot_slash_options(draft)
+    } else {
+        Vec::new()
+    }
+}
+
 fn bot_slash_options(draft: &str) -> Vec<BotSlashCommand> {
     let Some(rest) = draft.strip_prefix('/') else {
         return Vec::new();
@@ -3849,6 +3890,12 @@ fn confirm_delete_bot(app: &mut App) {
 /// Window-level Bot overlays (create dialog, delete confirmation dialog, and floating bubble heads).
 pub fn overlays(s: &App, cx: &Cx<App>) -> Vec<El> {
     let mut out = Vec::new();
+    // The workspace transcript draws these for its own chat; it is not on screen under a Bot's.
+    if super::chat_sync::open_chat(s).is_some() {
+        let theme = aiden_markdown::MarkdownTheme::new(&s.applied, s.applied.reduce_motion);
+        out.extend(mcp_app_view::expanded_overlay(s, &theme, s.viewport()));
+        out.extend(aiden_feature_transcript::link_open::link_open_overlay(s, &theme, s.viewport()));
+    }
     let look = host_look(s, cx.system_dark());
     // `/bots/new` shows its own dialogs.
     let create_page = s.route().path() == "/bots/new";
@@ -5777,24 +5824,18 @@ mod tests {
 
         h.update(|s, _| {
             s.bots_ui.panel_tab = "memory".to_owned();
-            s.bots_ui.chat_pane.draft = "/".to_owned();
-            s.bots_ui.chat_edits.composer.replace_text("/");
-            s.bots_ui.composer_slash_selected = 0;
-            s.bots_ui.composer_slash_dismissed = None;
         });
         h.settle();
         h.focus("bcp-composer");
+        h.type_text("/");
+        h.settle();
         h.press("ArrowDown");
         h.press("Enter");
         h.settle();
         assert_eq!(h.state().bots_ui.panel_tab, "settings");
 
-        h.update(|s, _| {
-            s.bots_ui.chat_pane.draft = "/openwork".to_owned();
-            s.bots_ui.chat_edits.composer.replace_text("/openwork");
-            s.bots_ui.composer_slash_selected = 0;
-            s.bots_ui.composer_slash_dismissed = None;
-        });
+        h.focus("bcp-composer");
+        h.type_text("/openwork");
         h.settle();
         let option = h.by_key("bot-slash-opt-openwork").expect("openwork option");
         h.click_node(&option);
@@ -5802,13 +5843,22 @@ mod tests {
         assert_eq!(h.state().bots_ui.panel_tab, "open_work");
         assert_eq!(h.state().bots_ui.chat_pane.draft, "");
 
+        // Dictated words are words, whatever they read like.
         h.update(|s, _| {
-            s.bots_ui.chat_pane.draft = "/".to_owned();
-            s.bots_ui.chat_edits.composer.replace_text("/");
-            s.bots_ui.composer_slash_dismissed = None;
+            s.bots_ui.chat_pane.on_voice_transcript("/openwork");
+            s.bots_ui.chat_pane.sync_edits(&mut s.bots_ui.chat_edits);
+            s.sync();
         });
         h.settle();
+        assert_eq!(h.state().bots_ui.chat_edits.composer.text, "/openwork");
+        assert!(h.by_key("bot-composer-slash-palette").is_none(), "dictated words open no commands");
+
         h.focus("bcp-composer");
+        h.press("mod+a");
+        h.press("Backspace");
+        h.type_text("/");
+        h.settle();
+        assert!(h.by_key("bot-composer-slash-palette").is_some());
         h.press("Escape");
         h.settle();
         assert!(h.by_key("bot-composer-slash-palette").is_none(), "Escape dismisses the slash menu");

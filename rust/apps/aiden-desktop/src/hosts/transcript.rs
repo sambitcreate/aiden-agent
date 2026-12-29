@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use aiden_feature_bots_pages::transcript_rows::BotTranscriptRow;
+use aiden_feature_transcript::mcp_app_frame::{McpAppCalls, McpAppChat, McpAppEnvironment};
 use aiden_feature_transcript::{
     TranscriptActions, TranscriptClock, TranscriptHost, TranscriptSnapshot, TranscriptSource, TranscriptUi,
 };
@@ -251,13 +253,14 @@ impl TranscriptActions for App {
             .cloned()
     }
     /// `handleVisualPrompt`: while a reply runs the follow-up lands in the composer draft
-    /// (`stageComposerText`); otherwise it sends like typed input, and a failed send stages it.
+    /// (`stageComposerText`); otherwise it sends as a message, and a failed send stages it. The
+    /// text is a visual's or an app's, so it never runs one of Aiden's commands on either path.
     fn send_visual_prompt(&mut self, text: &str, _tx: &mut Tx) {
         let stage = |app: &mut App| {
             crate::turns::queue::deliver_draft(
                 app,
                 aiden_composer_core::draft_store::DraftDelivery::Staged {
-                    text: text.to_owned(),
+                    text: aiden_slash::core::quote_leading_command(text).into_owned(),
                     options: aiden_composer_core::draft_store::StageOptions::default(),
                 },
             );
@@ -291,6 +294,22 @@ impl TranscriptActions for App {
     }
     fn html_guest_surface(&self, frame: &aiden_feature_transcript::html_frame::HtmlGuestFrame) -> Option<rune::El> {
         crate::html_guests::surface_view(self, frame)
+    }
+    fn mcp_app_request(&mut self, chat_id: &str, request: aiden_feature_transcript::mcp_app_frame::McpAppRequest) {
+        crate::mcp_apps::request(self, chat_id, request);
+    }
+    /// `mcpAppPrompt` in the chat, `handleAppMessage` in a Bot's: the confirmed message goes to the
+    /// conversation whose app asked, or nowhere once the person has left it.
+    fn send_mcp_app_message(&mut self, chat_id: &str, text: &str, tx: &mut Tx) {
+        if let Some(bot_id) = crate::bots::chat_sync::open_chat(self) {
+            if chat_id == aiden_shared::mcp_apps::mcp_app_bot_chat_id(&bot_id) {
+                let send = self.bots_ui.chat_pane.send_app_message(text);
+                crate::bots::ui::run_effects(self, vec![send]);
+                self.sync();
+            }
+        } else if chat_id == self.transcript.chat_id {
+            self.send_visual_prompt(text, tx);
+        }
     }
     fn export_html_visual(&mut self, media_id: &str, _title: &str, tx: &mut Tx) {
         let chat_id = self.transcript.chat_id.clone();
@@ -519,6 +538,40 @@ impl TranscriptHost for App {
     /// transcript as well: see the composer's `ApprovalCard` slot.
     fn approval_slot(&self) -> Option<El> {
         None
+    }
+    /// The open Bot's conversation, or else the open chat. A chat on another Mac has no apps here.
+    fn mcp_app_chats(&self) -> Vec<McpAppChat> {
+        if let Some(bot_id) = crate::bots::chat_sync::open_chat(self) {
+            let calls = self.bots_ui.chat_pane.transcript_rows().into_iter().flat_map(|row| match row {
+                BotTranscriptRow::McpApps { calls, .. } => calls,
+                _ => Vec::new(),
+            });
+            return vec![McpAppChat {
+                chat_id: aiden_shared::mcp_apps::mcp_app_bot_chat_id(&bot_id),
+                accepts_messages: true,
+                follow_up_busy: false,
+                calls: Some(McpAppCalls::Bot(calls.collect())),
+            }];
+        }
+        if self.open_chat_id() != Some(self.transcript.chat_id.as_str()) || crate::remote_chat::active(self) {
+            return Vec::new();
+        }
+        vec![McpAppChat {
+            chat_id: self.transcript.chat_id.clone(),
+            accepts_messages: true,
+            follow_up_busy: self.transcript.visual_follow_up_busy,
+            calls: None,
+        }]
+    }
+    fn mcp_app_environment(&self) -> McpAppEnvironment {
+        use aiden_extensions::generative_ui::GenerativeUiInlineVisuals;
+        McpAppEnvironment {
+            host_version: self.env.version.clone(),
+            locale: crate::dock_badge::detect_system_locale(&self.env.env_snapshot),
+            time_zone: Some(aiden_schedule::system_timezone()),
+            auto_open: crate::turns::visual_snapshots::inline_visuals_mode(&self.services.stores)
+                != Some(GenerativeUiInlineVisuals::Off),
+        }
     }
     fn markdown_theme(&self) -> MarkdownTheme {
         MarkdownTheme::new(&self.applied, self.applied.reduce_motion)

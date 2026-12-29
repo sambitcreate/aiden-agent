@@ -1071,7 +1071,7 @@ impl WorkspaceTools {
                         chat_id: chat_id.to_owned(),
                         generation_id,
                         signal: aiden_browser::tools::BrowserAbortSignal::new(),
-                        supports_images: true,
+                        supports_images: turn.and_then(|t| t.supports_images).unwrap_or(true),
                         port,
                         revalidate: Some(Arc::clone(&revalidate)),
                         selection: None,

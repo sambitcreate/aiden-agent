@@ -307,6 +307,47 @@ fn live_is_refused_the_users_own_controls_wherever_they_are_drawn() {
     provider.close();
 }
 
+/// rust-only: an answer to a question counts as the person's own decision, and so does a message to a Bot.
+#[test]
+fn live_sends_neither_a_late_answer_nor_a_message_to_a_bot() {
+    const REFUSED: &str = "(only you can use this)";
+    let mut app = crate::chat_message_queue::late_question_answers::with_a_late_answer();
+    let provider = live_tools(&app);
+    let send = |line: &str| line.contains("button “Send as follow-up”");
+    let refused = use_control(&mut app, &provider, json!({ "action": "press" }), send);
+    assert_eq!(error_code(&refused), Some("user_only"), "{refused:?}");
+    assert!(app.button("Send as follow-up").is_some(), "the offer still waits for the person");
+    // Dropping it does nothing in the person's name.
+    let dropped = use_control(&mut app, &provider, json!({ "action": "press" }), |line| line.contains("“Discard”"));
+    assert_eq!(dropped.get("ok").and_then(Value::as_bool), Some(true), "{dropped:?}");
+    provider.close();
+    drop(app);
+
+    let mut app = AppHarness::launch(Options::default().with_workspace("Live And A Bot E2E"));
+    app.resize((1280.0, 900.0));
+    app.finish_lm_studio_onboarding();
+    crate::bot_live_chat::create_bot(&mut app, "Meal Planner");
+    app.wait_until("the self-intro finished", |a| {
+        let pane = &a.state().bots_ui.chat_pane;
+        !pane.entries().is_empty() && !pane.is_running()
+    });
+    app.provider.hold_completions();
+    app.fill("bcp-composer", "What should I cook tonight?");
+    app.press("Enter");
+    app.wait_until("the Bot replies", |a| a.state().bots_ui.chat_pane.is_running());
+    app.fill("bcp-composer", "And tomorrow?");
+    let provider = live_tools(&app);
+    let look = screen_of(&run_tool(&mut app, &provider, "look_at_aiden", args(json!({}))));
+    let line = look.lines().find(|line| line.contains("button “Queue message”")).unwrap_or_else(|| panic!("{look}"));
+    assert!(line.contains(REFUSED), "{line}");
+    let refused =
+        use_control(&mut app, &provider, json!({ "action": "press" }), |line| line.contains("button “Queue message”"));
+    assert_eq!(error_code(&refused), Some("user_only"), "{refused:?}");
+    assert_eq!(app.state().bots_ui.chat_pane.draft, "And tomorrow?");
+    provider.close();
+    app.provider.release_completions();
+}
+
 /// rust-only: a Settings page in `LIVE_USER_ONLY_SECTIONS` is the user's, whatever is on it.
 #[test]
 fn live_can_read_but_not_touch_a_page_of_keys() {

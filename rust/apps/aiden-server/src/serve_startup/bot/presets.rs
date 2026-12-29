@@ -38,6 +38,7 @@ fn starter(bots: &Arc<CliBots>) -> BotStarter {
         add_paused_routine: None,
         session: bots.bot_service.clone(),
         on_intro_error: Some(Arc::new(|bot_id, error| {
+            let error = aiden_shared::redaction::redact_diagnostic_text(error);
             eprintln!("aiden: Bot {bot_id} could not introduce itself: {error}");
         })),
         on_routine_error: None,

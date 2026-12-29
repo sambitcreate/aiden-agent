@@ -11,7 +11,8 @@ use aiden_mcp::config_lease::McpConfigurationLease;
 use aiden_mcp::discovery::Dependency;
 use aiden_mcp::exposure::{mark_mcp_tool_exposure, mcp_tool_visible_to_model, plan_mcp_server_exposure};
 use aiden_mcp::identity::{
-    McpAgentTool, McpToolNamingServer, ToolDiscoveryMetadata, mcp_agent_tool_names, mcp_server_tool_prefix,
+    McpAgentTool, McpToolNamingServer, ToolDiscoveryMetadata, mcp_agent_tool_names, mcp_remote_tool_descriptor,
+    mcp_server_tool_prefix, tag_mcp_agent_tool,
 };
 use aiden_mcp::inventory::GuardedMcpInventory;
 use aiden_mcp::resources::{McpResourceTool, create_mcp_resource_tool};
@@ -21,6 +22,7 @@ use aiden_mcp::schema::normalize_mcp_tool_input_schema;
 use aiden_mcp::server::McpServer;
 use aiden_mcp::turn::{McpRemoteToolEntry, build_mcp_tool, mcp_namespace};
 
+use super::apps::ToolApp;
 use super::reconnect::{LiveClientReconnector, ReconnectingResourceClient};
 use super::tool_catalogs::shows_resources;
 use super::{
@@ -235,7 +237,7 @@ impl LiveClientReconnector {
             let tool_name = raw_tool.get("name").and_then(Value::as_str).unwrap_or_default();
             let input_schema = raw_tool.get("inputSchema");
             let presentation = mcp_agent_tool_presentation_for_tool(&server.name, raw_tool);
-            metadata.push(build_mcp_tool(
+            let built = build_mcp_tool(
                 server,
                 tool_name,
                 generated_name.clone(),
@@ -244,10 +246,10 @@ impl LiveClientReconnector {
                 McpRemoteToolEntry {
                     title: tool_title(raw_tool),
                     description: raw_tool.get("description").and_then(Value::as_str),
-                    input_schema,
                     output_schema: raw_tool.get("outputSchema"),
                 },
-            ));
+            );
+            metadata.push(tag_mcp_agent_tool(built, mcp_remote_tool_descriptor(raw_tool)));
             let parameters = input_schema.map(normalize_mcp_tool_input_schema).unwrap_or_else(|| {
                 let mut empty = Object::new();
                 empty.insert("type", Value::from("object"));
@@ -267,6 +269,7 @@ impl LiveClientReconnector {
                 guard: guarded.guard.clone(),
                 inventory_cache: Arc::clone(&self.inventory_cache),
                 lease: lease.clone(),
+                app: self.connector_apps.then(|| ToolApp::of(raw_tool)).flatten(),
             }) as Arc<dyn AgentTool>);
         }
         BuiltMcpTools { tools, metadata, discovery }

@@ -687,6 +687,7 @@ pub fn create_memory_extension(
                 .into_iter()
                 .filter(|fact| {
                     fact.state == "active"
+                        && fact.archived_at.is_none()
                         && fact.expires_at.is_none_or(|expires| expires > reader_store_now(&reader_store))
                 })
                 .map(|fact| format_memory_fact_line(&fact))

@@ -359,17 +359,7 @@ async fn a_watch_aiden_proposed_checks_only_public_addresses() {
     assert_eq!(flags, vec![false, true]);
 }
 
-/// rust-only: a watch Aiden proposed that names a private address pauses at once without a fetch.
-#[tokio::test]
-async fn an_agent_proposed_private_watch_pauses_without_fetching() {
-    let tmp = TempDir::new().unwrap();
-    let task = watch_task("task-3", watch_url_trigger("http://127.0.0.1:8080/internal", 15, Some(true)));
-    let deps = Arc::new(MockTriggerDeps::new(vec![task], vec![], tmp.path().to_path_buf()));
-    let triggers = ScheduledTaskTriggers::new(deps.clone());
-    assert_eq!(check(&triggers, "task-3").await, WatchCheckOutcome::Paused);
-    assert!(deps.fetched.lock().unwrap().is_empty());
-    assert!(!deps.tasks.lock().unwrap()[0].enabled);
-}
+mod watch_failures;
 
 /// ts: a watched page that changes runs the task once with what changed
 #[tokio::test]

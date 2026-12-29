@@ -9,6 +9,7 @@
 //!
 //! Every mutation is serialized (TS `mutationTail`); Git work runs on the blocking pool.
 
+mod diff_text;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -1031,7 +1032,10 @@ impl Inner {
         if outcome.is_err() {
             match self.close(&created.path) {
                 Ok(_closed) => drop(git.rollback_worktree(source_folder, &created, &provisioned)),
-                Err(error) => eprintln!("aiden: subagents: An unused helper worktree was kept: {error}"),
+                Err(error) => {
+                    let error = aiden_shared::redaction::redact_diagnostic_text(&error.to_string());
+                    eprintln!("aiden: subagents: An unused helper worktree was kept: {error}");
+                }
             }
         }
         outcome
@@ -1257,9 +1261,9 @@ impl Inner {
             self.deps.path_env.as_deref(),
         )
         .unwrap_or_default();
-        let cleaned = sanitize_subagent_snapshot_text(&raw.replace('\0', ""));
-        let scalars = cleaned.chars().count();
-        let truncated = scalars > MAX_SUBAGENT_WORKTREE_DIFF_CHARS;
+        let (raw, shortened) = diff_text::shorten_diff(&raw.replace('\0', ""));
+        let cleaned = sanitize_subagent_snapshot_text(&raw);
+        let truncated = shortened || cleaned.chars().count() > MAX_SUBAGENT_WORKTREE_DIFF_CHARS;
         let diff = if truncated {
             format!(
                 "{}\n... [diff truncated]",

@@ -194,7 +194,7 @@ impl ContextLifecyclePorts for Ports {
         if self.cached { chat_side_call_prefixes().latest(chat_id).await } else { None }
     }
     fn local_compiler(&self) -> LocalCompiler {
-        local_compiler(aiden_design_core::credential_redaction::sanitize_credential_text)
+        local_compiler(aiden_shared::credential_text::sanitize_credential_text)
     }
     fn clock(&self) -> Arc<dyn Clock> {
         clock()

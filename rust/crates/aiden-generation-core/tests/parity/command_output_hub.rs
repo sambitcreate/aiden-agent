@@ -135,11 +135,20 @@ fn a_token_that_arrives_in_two_pieces_is_replaced() {
     let panel = Panel::default();
     hub.begin("s", "call-1");
     hub.subscribe("s", "call-1", panel.subscriber("sub-1"), false);
-    hub.append("s", "call-1", Stdout, "found ghp_12345678", 0);
+    // Two letters may be the start of any word, so they are shown until more comes.
+    hub.append("s", "call-1", Stdout, "found gh", 0);
     hub.flush_due(100);
-    hub.append("s", "call-1", Stdout, "90abcdef123456\n", 200);
+    hub.append("s", "call-1", Stdout, "p_1234567890abcdef123456\n", 200);
     hub.flush_due(300);
     assert_eq!(panel.seen().last(), Some(&(Replace, "found [REDACTED]\n".to_owned(), false, false)));
+    // The start of a token is hidden before its end has come.
+    hub.append("s", "call-1", Stdout, "found ghp_12345678", 400);
+    hub.flush_due(500);
+    hub.append("s", "call-1", Stdout, "90abcdef123456\n", 600);
+    hub.flush_due(700);
+    assert!(panel.seen().iter().all(|(_, text, ..)| !text.contains("1234")), "{:?}", panel.seen());
+    let snapshot = hub.subscribe("s", "call-1", panel.subscriber("sub-2"), false);
+    assert_eq!(snapshot.text, "found [REDACTED]\nfound [REDACTED]\n");
 }
 
 // rust-only: main's "flooding above 16 KiB triggers replace frame with truncated: true and applies 500 ms backoff"

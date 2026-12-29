@@ -176,7 +176,9 @@ impl App {
                 return;
             }
         }
-        let text = message.get("content").and_then(Value::as_str).unwrap_or_default().to_owned();
+        // A message was never a command, so what Send would run as one came from an app or a visual.
+        let text = message.get("content").and_then(Value::as_str).unwrap_or_default();
+        let text = aiden_slash::core::quote_submitted_command(text).into_owned();
         let grabbed_elements = message.get("grabbedElements").and_then(Value::as_array).cloned();
         self.turns.take_back.restored_source = message.get("inputSource").and_then(Value::as_str).map(|source| {
             RestoredSource { chat_id: chat_id.to_owned(), text: text.clone(), source: source.to_owned() }
