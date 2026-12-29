@@ -880,13 +880,13 @@ fn bot_health_skips_the_model_check_for_a_bot_waiting_on_its_notice_and_asks_onl
 
     let drifted = AppFixture::new(FixtureOpts::default());
     drifted.st.lock().unwrap().admission_err =
-        Some(BotRuntimeCapabilityStoreError::Drift(BotCapabilityBindingDriftError {
-            issues: vec![BotCapabilityDriftIssue {
+        Some(BotRuntimeCapabilityStoreError::Drift(BotCapabilityBindingDriftError::new(vec![
+            BotCapabilityDriftIssue {
                 group: BotCapabilityDriftGroup::Model,
                 selection_id: None,
                 reason: "changed_or_removed".into(),
-            }],
-        }));
+            },
+        ])));
     let model = health_of(&drifted).results.into_iter().find(|r| r.id == BotHealthCheckId::Model).unwrap();
     assert_eq!(model.status, BotHealthCheckStatus::NeedsYou);
     assert_eq!(
@@ -983,24 +983,20 @@ fn a_changed_bot_model_or_ai_connection_asks_for_the_model_to_be_chosen_again() 
     for group in [BotCapabilityDriftGroup::Model, BotCapabilityDriftGroup::Provider] {
         let app = AppFixture::new(FixtureOpts::default());
         app.st.lock().unwrap().admission_err =
-            Some(BotRuntimeCapabilityStoreError::Drift(BotCapabilityBindingDriftError {
-                issues: vec![BotCapabilityDriftIssue {
-                    group,
-                    selection_id: None,
-                    reason: "changed_or_removed".into(),
-                }],
-            }));
+            Some(BotRuntimeCapabilityStoreError::Drift(BotCapabilityBindingDriftError::new(vec![
+                BotCapabilityDriftIssue { group, selection_id: None, reason: "changed_or_removed".into() },
+            ])));
         expect_failure(app.admit(), BotRuntimeAuthorityFailure::ModelChanged, None);
     }
     let app = AppFixture::new(FixtureOpts::default());
     app.st.lock().unwrap().admission_err =
-        Some(BotRuntimeCapabilityStoreError::Drift(BotCapabilityBindingDriftError {
-            issues: vec![BotCapabilityDriftIssue {
+        Some(BotRuntimeCapabilityStoreError::Drift(BotCapabilityBindingDriftError::new(vec![
+            BotCapabilityDriftIssue {
                 group: BotCapabilityDriftGroup::Skill,
                 selection_id: None,
                 reason: "changed_or_removed".into(),
-            }],
-        }));
+            },
+        ])));
     expect_failure(app.admit(), BotRuntimeAuthorityFailure::CapabilityChanged, None);
 }
 
@@ -1010,13 +1006,13 @@ fn model_drift_found_before_an_effect_keeps_its_specific_classification() {
     let app = AppFixture::new(FixtureOpts::default());
     let admitted = app.admit().unwrap();
     app.st.lock().unwrap().revalidation_err =
-        Some(BotRuntimeCapabilityStoreError::Drift(BotCapabilityBindingDriftError {
-            issues: vec![BotCapabilityDriftIssue {
+        Some(BotRuntimeCapabilityStoreError::Drift(BotCapabilityBindingDriftError::new(vec![
+            BotCapabilityDriftIssue {
                 group: BotCapabilityDriftGroup::Model,
                 selection_id: None,
                 reason: "changed_or_removed".into(),
-            }],
-        }));
+            },
+        ])));
     expect_failure(admitted.revalidate_before_effect(), BotRuntimeAuthorityFailure::ModelChanged, None);
 }
 

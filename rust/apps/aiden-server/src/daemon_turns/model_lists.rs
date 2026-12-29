@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use aiden_core::{Clock as _, EnvSnapshot, SystemClock};
 use aiden_json::{Object, Value, json};
-use aiden_pi_ai::catalog::usable_provider_ids;
+use aiden_pi_ai::catalog::builtin_provider_ids;
 use aiden_pi_ai::types::Model;
 use aiden_providers::http::HttpFetch;
 use aiden_providers::pi_catalog_refresh::{CredentialStore, NativeRefresh, PiModelsRegistry};
@@ -68,7 +68,7 @@ pub(super) fn saved_lists(agent_dir: &Path) -> Arc<Lists> {
 
 fn read_lists(file: &Path) -> Lists {
     let document = read_document(file).unwrap_or_default();
-    let saved = usable_provider_ids().filter_map(|id| Some((id, chat_entry(document.get(id)?)?)));
+    let saved = builtin_provider_ids().into_iter().filter_map(|id| Some((id, chat_entry(document.get(id)?)?)));
     let lists = saved.map(|(id, entry)| {
         let catalog = catalog(id, PiRemoteCatalogOptions::default());
         // Offline this only reads the entry, and one it refuses leaves the built-in list.
@@ -193,6 +193,15 @@ impl CredentialStore for SetUp {
     }
 }
 
+impl CliModelRuntime {
+    /// The providers that have a key or a sign-in.
+    fn set_up_providers(&self) -> Vec<String> {
+        let guard = lock(&self.inner);
+        let set_up = guard.providers.iter().filter(|one| guard.auth.has_credentials(&one.id, one.api_key.as_deref()));
+        set_up.map(|provider| provider.id.clone()).collect()
+    }
+}
+
 fn refresh(
     agent_dir: &Path,
     env: &EnvSnapshot,
@@ -203,7 +212,7 @@ fn refresh(
     let set_up = CliModelRuntime::open_with_env(agent_dir, env.clone())?.set_up_providers();
     let wanted = |id: &&str| *id != ACCOUNT_LIST && only.is_none_or(|only| only == *id);
     let registry = PiModelsRegistry::new();
-    for id in usable_provider_ids().filter(wanted).filter(|id| set_up.iter().any(|one| one == id)) {
+    for id in builtin_provider_ids().into_iter().filter(wanted).filter(|id| set_up.iter().any(|one| one == id)) {
         let options = PiRemoteCatalogOptions { fetch: Some(Arc::clone(&fetch)), ..PiRemoteCatalogOptions::default() };
         registry.set_provider(Arc::new(catalog(id, options)));
     }

@@ -729,7 +729,8 @@ impl DesktopChildChats {
                 now: Arc::new(move || clock_c.now_ms().max(0) as u64),
                 on_error: Some(Arc::new(|error: &str| {
                     eprintln!(
-                        "aiden: chat-orchestration: Could not tell a lead chat that a started chat ended. {error}"
+                        "aiden: chat-orchestration: Could not tell a lead chat that a started chat ended. {}",
+                        aiden_shared::redaction::redact_diagnostic_text(error)
                     );
                 })),
             })
@@ -944,7 +945,10 @@ impl DesktopChildChats {
         let (this, bot_id) = (Arc::clone(self), bot_id.to_owned());
         handle.spawn(async move {
             if let Err(error) = this.stop_paused_bot_chats(&bot_id).await {
-                eprintln!("aiden-desktop: Bot {bot_id}'s started chats could not be stopped: {error}");
+                eprintln!(
+                    "aiden-desktop: Bot {bot_id}'s started chats could not be stopped: {}",
+                    aiden_shared::redaction::redact_diagnostic_text(&error.to_string())
+                );
             }
         });
     }

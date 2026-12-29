@@ -179,6 +179,12 @@ impl App {
         saved.owns.then(|| (chat_id.to_owned(), saved.model))
     }
 
+    /// Whether `chat_id` runs on a model of its own, not the app's new-chat model.
+    pub(crate) fn chat_owns_model(&self, chat_id: &str) -> bool {
+        let saved = self.saved_chat_model(chat_id).filter(|saved| saved.owns);
+        saved.is_some_and(|saved| saved.model.provider_id.is_some() && saved.model.model.is_some())
+    }
+
     /// The model `chat_id` was saved with, read again only once its file changed: every view
     /// asks several times, and a chat's file holds its whole transcript.
     fn saved_chat_model(&self, chat_id: &str) -> Option<chat_models::SavedChatModel> {

@@ -16,7 +16,7 @@ mod limits_of_tools;
 mod long_chats;
 mod message_box;
 pub(crate) mod outside_content;
-mod pause_and_stop;
+pub(crate) mod pause_and_stop;
 mod peer_dismiss;
 mod peer_open_work;
 mod person_answers;
@@ -24,7 +24,9 @@ mod plans;
 mod self_readout;
 mod settings_links;
 mod spent_once;
+mod tries_again;
 mod unknown_cost;
+mod unsupported_provider;
 
 pub(crate) use outside_content::saved_inputs;
 

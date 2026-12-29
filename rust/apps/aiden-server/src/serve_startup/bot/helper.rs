@@ -146,7 +146,7 @@ async fn run_supervised(
         },
     );
     let runs = Arc::new(runs);
-    let generation_id = safe_identity(&uuid::Uuid::new_v4().to_string())?;
+    let generation_id = aiden_subagents::new_ids::new_safe_uuid(&aiden_core::RandomIds);
     let (chat_id, workspace_id) = (safe_identity(&deps.chat_id)?, safe_identity(&deps.workspace_id)?);
     let saved = Arc::clone(&runs);
     let projector = SubagentEventProjector::new(SubagentEventProjectorOptions {

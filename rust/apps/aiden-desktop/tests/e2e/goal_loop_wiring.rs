@@ -11,7 +11,7 @@ use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, E2E_MODEL_ID, E2E_WORKSPACE_
 use aiden_json::Value;
 use aiden_shell_core::route::Route;
 
-const REVIEW_PROMPT: &str = "You are now checking whether the goal set in this chat is done";
+pub(crate) const REVIEW_PROMPT: &str = "You are now checking whether the goal set in this chat is done";
 
 fn launched() -> AppHarness {
     let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));

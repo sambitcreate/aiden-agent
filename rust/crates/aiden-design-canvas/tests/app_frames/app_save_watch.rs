@@ -644,6 +644,38 @@ async fn elapsed_ms_measured_from_first_burst_event() {
     assert_eq!(h.saved.lock().unwrap()[0].elapsed_ms, 500);
 }
 
+/// Only an app whose folders are open is listed: before that a save may go unseen.
+#[tokio::test]
+async fn open_apps_lists_an_app_once_its_folders_are_open_and_until_it_stops() {
+    let h = WatchHarness::new("darwin");
+    let opening = h.watcher.sync("ws-1", &[app_status("web", DesignAppPhase::Running, 1, "vite")]);
+    assert!(h.watcher.open_apps("ws-1").is_empty());
+    opening.await;
+    assert_eq!(h.watcher.open_apps("ws-1"), ["web"]);
+    assert!(h.watcher.open_apps("ws-2").is_empty());
+    h.watcher.sync("ws-1", &[app_status("web", DesignAppPhase::Stopped, 1, "vite")]).await;
+    assert!(h.watcher.open_apps("ws-1").is_empty());
+}
+
+/// The page shows a save at once, the system may tell of it later: the dot looks back to the save itself.
+#[tokio::test]
+async fn elapsed_ms_reaches_back_to_a_save_that_was_told_late() {
+    let h = WatchHarness::new("darwin");
+    h.watcher.sync("ws-1", &[app_status("web", DesignAppPhase::Running, 1, "vite")]).await;
+    let wh = h.open_handles()[0].clone();
+    let page = h.ws.path().join("web/src/App.tsx");
+    fs::write(&page, "saved").unwrap();
+    // A copied or restored file keeps an old modification time.
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    fs::File::options().write(true).open(&page).unwrap().set_modified(old).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+
+    wh.fire("change", Some("src/App.tsx"));
+    h.sched.advance(300);
+    let elapsed = h.saved.lock().unwrap()[0].elapsed_ms;
+    assert!((900..2_300).contains(&elapsed), "{elapsed} ms");
+}
+
 /// ts: the watch opens on running, re-opens on a new run, and closes on crashed, stopped, forgetWorkspace and closeAll, with no watcher left
 #[tokio::test]
 async fn watch_lifecycle_open_reopen_and_close_paths() {

@@ -300,8 +300,11 @@ impl Limits {
         }
     }
 
-    /// Attaches the configured [`ProviderBook`] so provider labels resolve in admission notices.
+    /// Attaches the configured [`ProviderBook`]: provider labels in admission notices, and whether a
+    /// provider's answers count toward a spending limit.
     pub fn set_providers(&self, providers: ProviderBook) {
+        let book = providers.clone();
+        self.spending.set_provider_counts(Arc::new(move |provider_id| book.spend_counts(provider_id)));
         *self.providers.lock().unwrap_or_else(PoisonError::into_inner) = Some(providers);
     }
 

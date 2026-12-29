@@ -14,9 +14,10 @@ use aiden_core::Clock;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::document_index;
+use crate::fact_archive::{always_on_has_room, make_room, restore_and_touch, touch_facts, unarchive, unless_locked};
 use crate::store::{
     DEFAULT_BUSY_TIMEOUT_MS, MAX_ALWAYS_ON, MEMORY_DATABASE_FILENAME, MemoryError, MemoryFact, MemoryProvenance,
-    MemoryRecallResult, MemorySearchResult, fts_query, normalize_memory_text, safe_id,
+    MemoryRecallResult, MemorySearchResult, fact_from_row, fts_query, has_fact_column, normalize_memory_text, safe_id,
 };
 
 /// `MAX_SCOPE_FACTS`.
@@ -51,6 +52,8 @@ CREATE TABLE IF NOT EXISTS memory_facts (
   state TEXT NOT NULL CHECK (state IN ('active', 'superseded')),
   supersedes_id TEXT REFERENCES memory_facts(id),
   always_on INTEGER NOT NULL CHECK (always_on IN (0, 1)),
+  archived_at INTEGER,
+  last_used_at INTEGER,
   CHECK (
     (provenance_kind = 'user_edit' AND source_id IS NOT NULL AND source_chat_id IS NULL AND source_message_id IS NULL)
     OR
@@ -331,7 +334,7 @@ impl MemoryStore {
         aiden_fs::sqlite::apply_sqlite_memory_caps(&connection)?;
         aiden_fs::sqlite::initialize_sqlite_reclamation(&connection)?;
         connection.execute_batch(SCHEMA)?;
-        add_turn_column(&connection)?;
+        add_fact_columns(&connection)?;
         document_index::take_on_open(&connection)?;
         self.apply_migrations(&connection)?;
         connection.execute_batch(
@@ -392,14 +395,14 @@ impl MemoryStore {
                        id, scope_kind, scope_id, normalized_text, provenance_kind,
                        source_id, source_chat_id, source_message_id, source_turn_id,
                        created_at, updated_at, confidence, expires_at, review_state,
-                       state, supersedes_id, always_on
+                       state, supersedes_id, always_on, archived_at, last_used_at
                      )
                      SELECT substr(id, 1, 128) || ':' || substr(?1, 1, 31), scope_kind, ?1, normalized_text, provenance_kind,
                        source_id, source_chat_id, source_message_id, source_turn_id,
                        created_at, updated_at, confidence, expires_at, review_state,
                        state,
                        CASE WHEN supersedes_id IS NULL THEN NULL ELSE substr(supersedes_id, 1, 128) || ':' || substr(?2, 1, 31) END,
-                       always_on
+                       always_on, archived_at, last_used_at
                      FROM memory_facts WHERE scope_kind = ?3 AND scope_id = ?4",
                     params![alias.to.id, alias.to.id, alias.from.kind, alias.from.id],
                 )?;
@@ -482,13 +485,14 @@ impl MemoryStore {
                     fact_columns.insert(row?);
                 }
             }
-            let turn_column =
-                if fact_columns.contains("source_turn_id") { "source_turn_id" } else { "NULL AS source_turn_id" };
+            let column =
+                |name: &str| if fact_columns.contains(name) { name.to_owned() } else { format!("NULL AS {name}") };
+            let [turn, archived, last_used] = ["source_turn_id", "archived_at", "last_used_at"].map(column);
             let fact_sql = format!(
                 "SELECT id, scope_kind, scope_id, normalized_text, provenance_kind,
-                   source_id, source_chat_id, source_message_id, {turn_column},
+                   source_id, source_chat_id, source_message_id, {turn},
                    created_at, updated_at, confidence, expires_at, review_state,
-                   state, supersedes_id, always_on
+                   state, supersedes_id, always_on, {archived}, {last_used}
                  FROM memory_facts"
             );
             let mut facts = Vec::new();
@@ -551,8 +555,8 @@ impl MemoryStore {
                            id, scope_kind, scope_id, normalized_text, provenance_kind,
                            source_id, source_chat_id, source_message_id, source_turn_id,
                            created_at, updated_at, confidence, expires_at, review_state,
-                           state, supersedes_id, always_on
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                           state, supersedes_id, always_on, archived_at, last_used_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
                         params![
                             id,
                             kind,
@@ -571,6 +575,8 @@ impl MemoryStore {
                             row.state,
                             supersedes,
                             row.always_on,
+                            row.archived_at,
+                            row.last_used_at,
                         ],
                     );
                 }
@@ -605,7 +611,8 @@ impl MemoryStore {
         Ok(())
     }
 
-    /// `put(input)`: insert an approved fact, or return the active fact it duplicates.
+    /// `put(input)`: insert an approved fact, or return the active fact it duplicates. A duplicate
+    /// that was archived comes back. A full scope archives its least recently used facts first.
     pub fn put(&self, input: MemoryFactInput) -> Result<MemoryFact, MemoryError> {
         safe_id(&input.scope.id, "scope")?;
         let text = normalize_memory_text(&input.text)?;
@@ -654,8 +661,13 @@ impl MemoryStore {
                 && !existing_expired
                 && supersedes.is_none()
             {
+                let fact = if existing.archived_at.is_some() {
+                    unarchive(&tx, &input, &provenance, existing, now)?
+                } else {
+                    existing.clone()
+                };
                 tx.commit()?;
-                return Ok(existing.clone());
+                return Ok(fact);
             }
             if let Some(existing) = &existing
                 && !existing_expired
@@ -663,32 +675,10 @@ impl MemoryStore {
             {
                 return Err(MemoryError::Validation("The replacement duplicates another active fact in this scope."));
             }
-            let count: i64 = tx.query_row(
-                "SELECT count(*) FROM memory_facts
-                 WHERE scope_kind = ?1 AND scope_id = ?2 AND state = 'active'
-                   AND (expires_at IS NULL OR expires_at > ?3)
-                   AND (?4 IS NULL OR id <> ?4)",
-                params![input.scope.kind, input.scope.id, now, supersedes],
-                |row| row.get(0),
-            )?;
-            if count as usize >= MAX_SCOPE_FACTS {
-                return Err(MemoryError::Validation("This memory scope is full."));
-            }
             if input.always_on {
-                let always_on: i64 = tx.query_row(
-                    "SELECT count(*) FROM memory_facts
-                     WHERE scope_kind = ?1 AND scope_id = ?2 AND state = 'active' AND always_on = 1
-                       AND (expires_at IS NULL OR expires_at > ?3)
-                       AND (?4 IS NULL OR id <> ?4)",
-                    params![input.scope.kind, input.scope.id, now, supersedes],
-                    |row| row.get(0),
-                )?;
-                if always_on >= MAX_ALWAYS_ON {
-                    return Err(MemoryError::Validation(
-                        "This memory scope already has the maximum always-on facts.",
-                    ));
-                }
+                always_on_has_room(&tx, &input.scope, now, supersedes)?;
             }
+            make_room(&tx, &input.scope, now, supersedes)?;
             if let Some(existing) = &existing
                 && existing_expired
             {
@@ -751,44 +741,78 @@ impl MemoryStore {
         Ok(created)
     }
 
-    /// `alwaysOn(scope, limit = 6)`.
+    /// `alwaysOn(scope, limit = 6)`. Notes that the facts were used.
     pub fn always_on(&self, scope: &MemoryScope, limit: i64) -> Result<Vec<MemoryFact>, MemoryError> {
         safe_id(&scope.id, "scope")?;
         let capped = limit.clamp(0, MAX_ALWAYS_ON);
         self.with_connection(|db| {
-            let mut statement = db.prepare(
-                "SELECT * FROM memory_facts
-                 WHERE scope_kind = ?1 AND scope_id = ?2 AND state = 'active' AND always_on = 1
-                   AND (expires_at IS NULL OR expires_at > ?3)
-                 ORDER BY updated_at DESC, id ASC LIMIT ?4",
-            )?;
-            let rows = statement.query_map(params![scope.kind, scope.id, self.now(), capped], fact_from_row)?;
-            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            let facts = db
+                .prepare(
+                    "SELECT * FROM memory_facts
+                     WHERE scope_kind = ?1 AND scope_id = ?2 AND state = 'active' AND always_on = 1
+                       AND archived_at IS NULL
+                       AND (expires_at IS NULL OR expires_at > ?3)
+                     ORDER BY updated_at DESC, id ASC LIMIT ?4",
+                )?
+                .query_map(params![scope.kind, scope.id, self.now(), capped], fact_from_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            if !facts.is_empty() {
+                unless_locked(
+                    self.note_use(db, |tx, now| touch_facts(tx, scope, facts.iter().map(|fact| fact.id.as_str()), now)),
+                )?;
+            }
+            Ok(facts)
         })
     }
 
-    /// `search(scope, query, limit = 8)`.
+    /// One write transaction that records what a read used; `f` gets the admitted time.
+    fn note_use<T>(
+        &self,
+        db: &mut Connection,
+        f: impl FnOnce(&Connection, i64) -> Result<T, MemoryError>,
+    ) -> Result<T, MemoryError> {
+        let tx = self.begin_write(db)?;
+        let noted = f(&tx, self.now())?;
+        tx.commit()?;
+        self.repair_private_modes();
+        Ok(noted)
+    }
+
+    /// `search(scope, query, limit = 8)`. Archived facts match too and come back when the scope
+    /// has room, or can make room by archiving facts used less recently.
     pub fn search(&self, scope: &MemoryScope, query: &str, limit: i64) -> Result<Vec<MemorySearchResult>, MemoryError> {
         safe_id(&scope.id, "scope")?;
         let Some(matched) = fts_query(query) else { return Ok(Vec::new()) };
         let capped = limit.clamp(1, 8);
         self.with_connection(|db| {
-            let mut statement = db.prepare(
-                "SELECT memory_facts.*, bm25(memory_facts_fts) AS rank
-                 FROM memory_facts_fts
-                 JOIN memory_facts ON memory_facts.rowid = memory_facts_fts.rowid
-                 WHERE memory_facts_fts MATCH ?1
-                   AND memory_facts.scope_kind = ?2 AND memory_facts.scope_id = ?3
-                   AND memory_facts.state = 'active'
-                   AND (memory_facts.expires_at IS NULL OR memory_facts.expires_at > ?4)
-                 ORDER BY rank ASC, memory_facts.updated_at DESC, memory_facts.id ASC
-                 LIMIT ?5",
-            )?;
-            let rows = statement.query_map(params![matched, scope.kind, scope.id, self.now(), capped], |row| {
-                let fact = fact_from_row(row)?;
-                Ok(MemorySearchResult { citation: format!("memory:{}", fact.id), rank: row.get("rank")?, fact })
-            })?;
-            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            let mut results = db
+                .prepare(
+                    "SELECT memory_facts.*, bm25(memory_facts_fts) AS rank
+                     FROM memory_facts_fts
+                     JOIN memory_facts ON memory_facts.rowid = memory_facts_fts.rowid
+                     WHERE memory_facts_fts MATCH ?1
+                       AND memory_facts.scope_kind = ?2 AND memory_facts.scope_id = ?3
+                       AND memory_facts.state = 'active'
+                       AND (memory_facts.expires_at IS NULL OR memory_facts.expires_at > ?4)
+                     ORDER BY rank ASC, memory_facts.updated_at DESC, memory_facts.id ASC
+                     LIMIT ?5",
+                )?
+                .query_map(params![matched, scope.kind, scope.id, self.now(), capped], |row| {
+                    let fact = fact_from_row(row)?;
+                    Ok(MemorySearchResult { citation: format!("memory:{}", fact.id), rank: row.get("rank")?, fact })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            if results.is_empty() {
+                return Ok(results);
+            }
+            let ids: Vec<&str> = results.iter().map(|result| result.fact.id.as_str()).collect();
+            let archived = unless_locked(self.note_use(db, |tx, now| restore_and_touch(tx, scope, &ids, now)))?;
+            for (id, archived_at) in archived.unwrap_or_default() {
+                if let Some(result) = results.iter_mut().find(|result| result.fact.id == id) {
+                    result.fact.archived_at = archived_at;
+                }
+            }
+            Ok(results)
         })
     }
 
@@ -1310,38 +1334,6 @@ fn validate_provenance(provenance: &MemoryProvenance) -> Result<MemoryProvenance
     }
 }
 
-fn fact_from_row(row: &Row<'_>) -> rusqlite::Result<MemoryFact> {
-    let provenance_kind: String = row.get("provenance_kind")?;
-    let source_turn: Option<String> = row.get("source_turn_id").ok().flatten();
-    let provenance = if provenance_kind == "user_edit" {
-        MemoryProvenance::UserEdit { source_id: row.get::<_, Option<String>>("source_id")?.unwrap_or_default() }
-    } else if let Some(turn_id) = source_turn.filter(|t| !t.is_empty()) {
-        MemoryProvenance::ModelProposal {
-            chat_id: row.get::<_, Option<String>>("source_chat_id")?.unwrap_or_default(),
-            turn_id,
-            anchor_message_id: row.get::<_, Option<String>>("source_message_id")?.unwrap_or_default(),
-        }
-    } else {
-        MemoryProvenance::ChatMessage {
-            chat_id: row.get::<_, Option<String>>("source_chat_id")?.unwrap_or_default(),
-            message_id: row.get::<_, Option<String>>("source_message_id")?.unwrap_or_default(),
-        }
-    };
-    Ok(MemoryFact {
-        id: row.get("id")?,
-        scope_id: row.get("scope_id")?,
-        text: row.get("normalized_text")?,
-        provenance,
-        created_at: row.get("created_at")?,
-        updated_at: row.get("updated_at")?,
-        confidence: row.get("confidence")?,
-        expires_at: row.get("expires_at")?,
-        state: row.get("state")?,
-        supersedes_id: row.get("supersedes_id")?,
-        always_on: row.get::<_, i64>("always_on")? == 1,
-    })
-}
-
 struct LegacyFact {
     id: String,
     scope_kind: String,
@@ -1360,6 +1352,8 @@ struct LegacyFact {
     state: String,
     supersedes_id: Option<String>,
     always_on: i64,
+    archived_at: Option<i64>,
+    last_used_at: Option<i64>,
 }
 
 fn legacy_fact_row(row: &Row<'_>) -> rusqlite::Result<LegacyFact> {
@@ -1381,6 +1375,8 @@ fn legacy_fact_row(row: &Row<'_>) -> rusqlite::Result<LegacyFact> {
         state: row.get(14)?,
         supersedes_id: row.get(15)?,
         always_on: row.get(16)?,
+        archived_at: row.get(17)?,
+        last_used_at: row.get(18)?,
     })
 }
 
@@ -1408,18 +1404,19 @@ fn legacy_document_row(row: &Row<'_>) -> rusqlite::Result<LegacyDocument> {
     })
 }
 
-fn add_turn_column(connection: &Connection) -> Result<(), MemoryError> {
-    let mut statement = connection.prepare("PRAGMA table_info(memory_facts)")?;
-    let mut has_turn = false;
-    let rows = statement.query_map([], |row| row.get::<_, String>("name"))?;
-    for row in rows {
-        if row? == "source_turn_id" {
-            has_turn = true;
+/// Add the columns an older `memory_facts` does not have.
+fn add_fact_columns(connection: &Connection) -> Result<(), MemoryError> {
+    for (column, definition) in [("source_turn_id", "TEXT"), ("archived_at", "INTEGER"), ("last_used_at", "INTEGER")] {
+        if has_fact_column(connection, column)? {
+            continue;
         }
-    }
-    drop(statement);
-    if !has_turn {
-        connection.execute_batch("ALTER TABLE memory_facts ADD COLUMN source_turn_id TEXT")?;
+        let added = connection.execute_batch(&format!("ALTER TABLE memory_facts ADD COLUMN {column} {definition}"));
+        // Another program opening the file may have just added it.
+        if let Err(error) = added
+            && !error.to_string().to_lowercase().contains("duplicate column")
+        {
+            return Err(error.into());
+        }
     }
     Ok(())
 }

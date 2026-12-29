@@ -579,7 +579,10 @@ impl BackgroundChildDriver for DesktopBackgroundDriver {
                     ))
                     .await;
                     if let Err(error) = notices.flush_group(&run.snapshot.chat_id, &group_id).await {
-                        eprintln!("subagents: Could not deliver a background helper completion notice: {error}");
+                        eprintln!(
+                            "subagents: Could not deliver a background helper completion notice: {}",
+                            aiden_shared::redaction::redact_diagnostic_text(&error.to_string())
+                        );
                     }
                 }
             }));
@@ -1218,7 +1221,10 @@ impl DesktopBackgroundHost {
                         // TS startup recovery: undelivered terminal runs are recorded without a
                         // wake.
                         if let Err(error) = self.notices.recover_undelivered().await {
-                            eprintln!("subagents: Could not deliver a background helper completion notice: {error}");
+                            eprintln!(
+                                "subagents: Could not deliver a background helper completion notice: {}",
+                                aiden_shared::redaction::redact_diagnostic_text(&error.to_string())
+                            );
                         }
                         return;
                     }
@@ -2065,7 +2071,7 @@ impl DesktopBackgroundHost {
         if !source.state.is_terminal() {
             return Err("Only a terminal subagent run can be retried.".to_owned());
         }
-        let id = runtime.ids.uuid();
+        let id = aiden_subagents::new_ids::new_safe_uuid(runtime.ids.as_ref());
         let prepared = handler(RetryPreparationRequest {
             run_id: format!("run-{id}"),
             child_id: format!("child-{id}"),

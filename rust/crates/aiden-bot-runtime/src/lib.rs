@@ -81,6 +81,7 @@ pub mod mcp {
     pub mod apps;
     pub(crate) mod rule_facts;
 }
+pub mod model_requests;
 mod pi_session;
 pub mod proactive;
 pub mod profile_lock;

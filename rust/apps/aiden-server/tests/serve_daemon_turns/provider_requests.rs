@@ -23,7 +23,15 @@ use super::support::{
 const HEADER_PASS: &str = "walnut-heron-eleven-ladders";
 const NAMED_PASS: &str = "saffron-lynx-twelve-kettles";
 const TENANT: &str = "cobalt-weasel-nineteen-doors";
-const VERTEX: &str = "Google Vertex AI doesn't work in this version of Aiden yet. Choose another provider.";
+/// Pi's providers that this app can't send to: id, name and one of their models.
+const UNSUPPORTED: [(&str, &str, &str); 6] = [
+    ("google-vertex", "Google Vertex AI", "gemini-4-argon"),
+    ("amazon-bedrock", "Amazon Bedrock", "us.anthropic.claude-opus-5-5"),
+    ("mistral", "Mistral", "mistral-medium-latest"),
+    ("azure", "Azure", "gpt-6.2-sol"),
+    ("cloudflare-workers-ai", "Cloudflare Workers AI", "@cf/zai-org/glm-5.3"),
+    ("cloudflare-ai-gateway", "Cloudflare AI Gateway", "workers-ai/@cf/zai-org/glm-5.3"),
+];
 
 fn save_providers(dir: &Path, providers: Value) {
     atomic_json(&dir.join("models.json"), &json!({ "providers": providers })).unwrap();
@@ -204,29 +212,90 @@ async fn a_providers_own_key_never_goes_to_a_custom_address_in_place_of_a_missin
     f.daemon.stop().await;
 }
 
+/// With a key for every provider: what the phone and `aiden run` are offered can be sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn google_vertex_is_not_offered_and_what_is_saved_for_it_stays() {
-    let env = EnvSnapshot::from_pairs([("GOOGLE_CLOUD_API_KEY", "vertex-key")]);
+async fn every_model_that_serve_offers_has_a_transport() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = EnvSnapshot::from_pairs(aiden_pi_ai::env_api_keys::api_key_env_names().map(|name| (name, "some-key")));
+    let runtime = CliModelRuntime::open_with_env(dir.path(), env.clone()).unwrap();
+    let offered = runtime.list_available_providers();
+    let mut checked = 0;
+    for (provider, id) in offered.iter().flat_map(|one| one.models.iter().map(|id| (&*one.id, id))) {
+        let (model, _) = runtime.get_model(provider, id).unwrap();
+        let options = aiden_pi_ai::SimpleStreamOptions { api_key: Some("some-key".to_owned()), ..Default::default() };
+        let request = aiden_pi_ai::transport::prepare(&model, &aiden_pi_ai::Context::default(), &options, 0.0);
+        let url =
+            request.map(|(request, _)| request.url).unwrap_or_else(|refused| panic!("{provider}/{id}: {refused}"));
+        assert!(url.starts_with("https://") && !url.contains('{'), "{provider}/{id}: {url}");
+        checked += 1;
+    }
+    assert!(offered.len() > 20 && checked > 500, "{} providers, {checked} models", offered.len());
+    let phone = models_on_the_phone(dir.path(), &env);
+    for (id, _, model) in UNSUPPORTED {
+        assert!(offered.iter().all(|one| one.id != id), "{id}");
+        assert!(!phone.contains(&format!("\"{id}\"")), "{id}");
+        assert!(aiden_pi_ai::catalog::pinned_model(id, model).is_some(), "{id}/{model} is a real model");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_provider_without_a_transport_is_not_offered_and_what_is_saved_for_it_stays() {
+    let env = EnvSnapshot::from_pairs([("GOOGLE_CLOUD_API_KEY", "vertex-key"), ("MISTRAL_API_KEY", "mistral-key")]);
     let f = DaemonFixture::new(FixtureOptions { env: Some(env.clone()), ..FixtureOptions::default() }).await;
-    let saved = json!({ "google-vertex": { "baseUrl": f.server.base_url.as_str(), "apiKey": "vertex-key",
+    let mut saved = json!({ "google-vertex": { "baseUrl": f.server.base_url.as_str(), "apiKey": "vertex-key",
         "models": [{ "id": "own-gemini" }] } });
+    for (id, ..) in UNSUPPORTED.iter().filter(|(id, ..)| *id != "google-vertex") {
+        saved.as_object_mut().unwrap().insert(*id, json!({ "apiKey": "saved-key", "models": [{ "id": "own-model" }] }));
+    }
     save_providers(&f.dir, saved.clone());
     let runtime = CliModelRuntime::open_with_env(&f.dir, env.clone()).unwrap();
-    assert!(runtime.get_provider("google-vertex").is_none());
-    assert!(!models_on_the_phone(&f.dir, &env).contains("vertex"));
-    for model in ["own-gemini", "gemini-4-argon"] {
-        let told = turn(&f, &f.daemon, model, "google-vertex", model).await;
-        assert!(told.contains(VERTEX), "{told}");
+    let phone = models_on_the_phone(&f.dir, &env);
+    assert!(!phone.contains("own-gemini") && !phone.contains("own-model"), "{phone}");
+    for (id, name, model) in UNSUPPORTED {
+        assert!(runtime.get_provider(id).is_none(), "{id}");
+        for (nth, model) in [model, "own-model", "own-gemini"].into_iter().enumerate() {
+            let told = turn(&f, &f.daemon, &format!("{id}-{nth}"), id, model).await;
+            let why = format!("{name} doesn't work in this version of Aiden yet. Choose another provider.");
+            assert!(told.contains(&why), "{id}/{model}: {told}");
+        }
     }
+    assert_eq!(f.server.request_count(), 0);
     assert_eq!(read_json_file(&f.dir.join("models.json")), json!({ "providers": saved }));
 
     // With a protocol of its own, the name is only a name.
-    let own = json!({ "google-vertex": { "api": API_OPENAI_COMPLETIONS, "baseUrl": format!("{}/v1", f.server.base_url),
-        "apiKey": "vertex-key", "models": [{ "id": "own-gemini" }] } });
-    save_providers(&f.dir, own);
-    f.server.push_step(reply("Through a gateway."));
-    let told = turn(&f, &f.daemon, "own", "google-vertex", "own-gemini").await;
-    assert!(told.contains("Through a gateway."), "{told}");
+    for (id, chat) in [("google-vertex", "own-vertex"), ("mistral", "own-mistral")] {
+        let own = json!({ "api": API_OPENAI_COMPLETIONS, "baseUrl": format!("{}/v1", f.server.base_url),
+            "apiKey": "gateway-key", "models": [{ "id": "own-model" }] });
+        save_providers(&f.dir, Value::Object(Object::from_iter([(id, own)])));
+        assert!(models_on_the_phone(&f.dir, &env).contains("own-model"));
+        f.server.push_step(reply("Through a gateway."));
+        let told = turn(&f, &f.daemon, chat, id, "own-model").await;
+        assert!(told.contains("Through a gateway."), "{told}");
+    }
+    // Nor does it matter whose address a provider of the person's own has.
+    let own = json!({ "api": API_OPENAI_COMPLETIONS, "baseUrl": "https://api.mistral.ai/v1", "apiKey": "own-key",
+        "models": [{ "id": "own-model" }] });
+    save_providers(&f.dir, json!({ "my-mistral": own }));
+    assert!(models_on_the_phone(&f.dir, &env).contains("my-mistral"));
+    f.daemon.stop().await;
+}
+
+/// Azure has no address of its own. With one in `models.json` its DeepSeek model answers; its other
+/// models speak a protocol that this app doesn't.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn azures_model_that_works_is_offered_once_its_address_is_known() {
+    let env = EnvSnapshot::from_pairs([("AZURE_OPENAI_API_KEY", "azure-key")]);
+    let f = DaemonFixture::new(FixtureOptions { env: Some(env.clone()), ..FixtureOptions::default() }).await;
+    assert!(!models_on_the_phone(&f.dir, &env).contains("azure"));
+    save_providers(&f.dir, json!({ "azure": { "baseUrl": format!("{}/openai/v1", f.server.base_url) } }));
+    let phone = models_on_the_phone(&f.dir, &env);
+    assert!(phone.contains("deepseek-v4-pro") && !phone.contains("gpt-"), "{phone}");
+    f.server.push_step(reply("From Azure."));
+    let told = turn(&f, &f.daemon, "works", "azure", "deepseek-v4-pro").await;
+    assert!(told.contains("From Azure."), "{told}");
+    let told = turn(&f, &f.daemon, "refused", "azure", "gpt-6.2-sol").await;
+    assert!(told.contains("from Azure doesn't work in this version of Aiden yet. Choose another model."), "{told}");
+    assert_eq!(f.server.request_count(), 1);
     f.daemon.stop().await;
 }
 

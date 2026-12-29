@@ -2,19 +2,27 @@
 //! (ports of `main/services/subagents/model-text.ts` and the identifier/sanitization boundary in
 //! `renderer/shared/subagent-runs.ts` + `renderer/shared/subagent-safe-text.ts`).
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
+use aiden_shared::credential_names::is_credential_name;
 use aiden_shared::credential_text::{
     is_json_property_prefix, redact_multiline_credential_blocks, redacted_json_value_end,
     sanitize_helper_credential_text as redact_credential_shapes, strip_redacted_json_assignments,
+    without_masked_assignments,
 };
 use base64::Engine as _;
 use icu_normalizer::ComposingNormalizerBorrowed;
 use regex::Regex;
 
 use crate::below_escapes::hide_below_escapes;
-use crate::unsafe_lines::{clean_without_control_splits, hide_unsafe_lines};
+use crate::masking::main_filter::{
+    CONTROL_SPLIT_REDACTION, ENCODED_TEXT_REDACTION, MARKDOWN_CONTENT_REDACTION, Surface,
+};
+use crate::masking::main_floor::above_main;
+use crate::masking::unsafe_lines::{clean_without_control_splits, hide_unsafe_lines};
+use crate::masking::value_ends::ValueEnds;
 
 static ANSI_ESCAPE_RE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][0-2A-Z])").ok());
@@ -101,24 +109,17 @@ static BASE32_TOKEN_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"
 static BASE32HEX_TOKEN_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"(?i)^[A-V0-9]{16,}={0,6}$").ok());
 static BASE64_TOKEN_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9+/_-]{8,}={0,2}$").ok());
 
-static MARKDOWN_IMAGE_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"!\[[^\]]*\]\([^)]*\)|!\[[^\]]*\]\[[^\]]*\]").ok());
-static MARKDOWN_MATH_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"\$\$[\s\S]+?\$\$|\$[^$\r\n]+?\$").ok());
 static GFM_WWW_RE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r#"(?i)\bwww\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:[^\s<>"'`]*)"#).ok());
 
 const MAX_IDENTIFIER_ENCODING_SLICES: usize = 512;
-const MARKDOWN_CONTENT_REDACTION: &str = "[REDACTED MARKDOWN CONTENT]";
-const ENCODED_TEXT_REDACTION: &str = "[REDACTED ENCODED TEXT]";
-const CONTROL_SPLIT_REDACTION: &str = "[REDACTED CONTROL-SPLIT TEXT]";
 
 fn is_unsafe_model_control(ch: char) -> bool {
     let c = ch as u32;
     c <= 0x08 || c == 0x0b || c == 0x0c || (0x0e..=0x1f).contains(&c) || (0x7f..=0x9f).contains(&c)
 }
 
-fn is_non_line_control(ch: char) -> bool {
+pub(crate) fn is_non_line_control(ch: char) -> bool {
     let c = ch as u32;
     c <= 0x09 || c == 0x0b || c == 0x0c || (0x0e..=0x1f).contains(&c) || (0x7f..=0x9f).contains(&c)
 }
@@ -162,7 +163,7 @@ fn replace_matches(
     out
 }
 
-fn next_char(value: &str, at: usize) -> usize {
+pub(crate) fn next_char(value: &str, at: usize) -> usize {
     at + value[at..].chars().next().map_or(1, char::len_utf8)
 }
 
@@ -233,7 +234,7 @@ fn decode_percent_once(value: &str) -> String {
     }
 }
 
-fn decode_percent_layers(value: &str) -> (String, bool) {
+pub(crate) fn decode_percent_layers(value: &str) -> (String, bool) {
     if !value.contains('%') {
         return (value.to_owned(), false);
     }
@@ -252,7 +253,7 @@ fn decode_percent_layers(value: &str) -> (String, bool) {
     (cur, exhausted)
 }
 
-fn sanitize_http_url(url: &str) -> String {
+pub(crate) fn sanitize_http_url(url: &str) -> String {
     let Some(scheme_pos) = url.find("://") else {
         return url.to_owned();
     };
@@ -424,13 +425,11 @@ fn looks_like_seed_words_line(line: &str) -> bool {
 
 fn looks_like_opaque_token_line(line: &str) -> bool {
     let trimmed = line.trim();
-    if trimmed.len() < 12 || trimmed.contains(char::is_whitespace) {
-        return false;
-    }
-    if line_is_path_or_version(trimmed) {
-        return false;
-    }
-    if !OPAQUE_TOKEN_LINE_RE.as_ref().is_some_and(|re| re.is_match(trimmed)) {
+    // The pattern stops at the first other character, and a long line is read again for every name in it.
+    if trimmed.len() < 12
+        || !OPAQUE_TOKEN_LINE_RE.as_ref().is_some_and(|re| re.is_match(trimmed))
+        || line_is_path_or_version(trimmed)
+    {
         return false;
     }
     let has_upper = trimmed.chars().any(|c| c.is_ascii_uppercase());
@@ -604,6 +603,20 @@ fn may_be_short_secret(key_lower: &str, value: &str) -> bool {
     !value.starts_with(':') && (!key_lower.contains("pin") || number || words.next().is_none())
 }
 
+/// `botToken: [REDACTED] q7Zp0xW3vN8mT2`: a word as a key has it, right behind the mask of a named value, is more
+/// of the value.
+fn without_value_behind_mask(line: String) -> String {
+    static BEHIND_MASK_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(r#"([:=]\s*["']?\[REDACTED(?: CREDENTIAL| ENVIRONMENT VALUE)?\]["',;]?[ \t]+)([^\s\[]+)"#).ok()
+    });
+    let Some(re) = BEHIND_MASK_RE.as_ref().filter(|_| line.contains("[REDACTED")) else { return line };
+    re.replace_all(&line, |found: &regex::Captures<'_>| {
+        let value = if crate::masking::main_floor::is_opaque(&found[2]) { "[REDACTED]" } else { &found[2] };
+        format!("{}{value}", &found[1])
+    })
+    .into_owned()
+}
+
 /// Redacts inline secret-named values (`OTP: 731905`, `PIN=4821`, `CVV: 381`, `Seed phrase: ...`,
 /// `Recovery codes: ...`, `Signature: abcdef0123456789`, etc.) while preserving prose.
 pub fn redact_secret_named_same_line_values(value: &str) -> String {
@@ -699,7 +712,7 @@ pub fn redact_secret_named_same_line_values(value: &str) -> String {
             replaced.push_str(&s[cursor..]);
             s = replaced;
         }
-        out.push(s);
+        out.push(without_value_behind_mask(s));
     }
     out.join("\n")
 }
@@ -775,7 +788,7 @@ pub fn is_wrapped_secret_tail(previous: Option<&str>, line: &str) -> bool {
 
 /// Drop the emphasis markup inside a word (`pass**word**`): a pair that a letter, digit or `_`
 /// precedes and one of those, `=` or `:` follows.
-fn strip_internal_security_markup(value: &str) -> String {
+pub(crate) fn strip_internal_security_markup(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = String::with_capacity(value.len());
     let (mut copied, mut at) = (0usize, 0usize);
@@ -855,7 +868,7 @@ pub fn contains_high_confidence_secret_including_encodings(value: &str) -> bool 
         || (pct != value && encoded_payload_is_unsafe(&pct, Policy::Report))
 }
 
-fn confusable_to_ascii(ch: char) -> Option<char> {
+pub(crate) fn confusable_to_ascii(ch: char) -> Option<char> {
     match ch {
         'Α' | 'А' => Some('a'),
         'Β' | 'В' => Some('b'),
@@ -1231,7 +1244,7 @@ fn sanitize_paths(value: &str) -> String {
 }
 
 /// Put the parts back that `prefix` and their number stand for. A part holds only earlier ones.
-fn restore_preserved(text: &str, prefix: &str, preserved: &[String]) -> String {
+pub(crate) fn restore_preserved(text: &str, prefix: &str, preserved: &[String]) -> String {
     let mut parts = text.split(prefix);
     let mut out = parts.next().unwrap_or_default().to_owned();
     for part in parts {
@@ -1271,12 +1284,12 @@ fn is_default_ignorable(ch: char) -> bool {
     )
 }
 
-fn strip_default_ignorables_and_nfkc(value: &str) -> String {
+pub(crate) fn strip_default_ignorables_and_nfkc(value: &str) -> String {
     let stripped: String = value.chars().filter(|c| !is_default_ignorable(*c)).collect();
     ComposingNormalizerBorrowed::new_nfkc().normalize(&stripped).into_owned()
 }
 
-fn source_code_assignment_context(value: &str, offset: usize) -> bool {
+pub(crate) fn source_code_assignment_context(value: &str, offset: usize) -> bool {
     let start = value.floor_char_boundary(offset.saturating_sub(256));
     let before = &value[start..offset];
     let line_start = before.rfind(['\n', '\r']).map_or(0, |p| p + 1);
@@ -1363,7 +1376,7 @@ fn source_code_assignment_context(value: &str, offset: usize) -> bool {
     false
 }
 
-fn base64_token_containing(value: &str, offset: usize) -> bool {
+pub(crate) fn base64_token_containing(value: &str, offset: usize) -> bool {
     let bytes = value.as_bytes();
     let is_b64 = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'_' | b'-' | b'=');
     let mut start = offset;
@@ -1465,74 +1478,16 @@ fn html_attribute_assignment_context(line: &str, offset: usize) -> bool {
     prefix.is_empty() || HTML_ATTR_PREFIX_RE.as_ref().is_some_and(|r| r.is_match(prefix))
 }
 
-fn non_shell_assignment_context(value: &str, offset: usize) -> bool {
-    let line_start = value[..offset].rfind(['\n', '\r']).map_or(0, |p| p + 1);
-    let line_end = value[offset..].find(['\n', '\r']).map_or(value.len(), |p| offset + p);
-    let start = value.floor_char_boundary(line_start.max(offset.saturating_sub(256)));
-    let end = value.ceil_char_boundary(line_end.min(offset.saturating_add(256)));
+pub(crate) fn non_shell_assignment_context(value: &str, offset: usize) -> bool {
+    // The line, and no more of it than this: a long one is not read again for every name in it.
+    let start = value.floor_char_boundary(offset.saturating_sub(256));
+    let end = value.ceil_char_boundary(offset.saturating_add(256));
+    let start = value[start..offset].rfind(['\n', '\r']).map_or(start, |p| start + p + 1);
+    let end = value[offset..end].find(['\n', '\r']).map_or(end, |p| offset + p);
     let line = &value[start..end];
     let local = offset - start;
     html_attribute_assignment_context(line, local)
         || HTTP_QUERY_PARAM_RE.as_ref().is_some_and(|r| r.is_match(&line[..local]))
-}
-
-fn environment_value_end(value: &str, start: usize) -> usize {
-    let bytes = value.as_bytes();
-    if start >= bytes.len() {
-        return start;
-    }
-    let quote_offset = if bytes[start] == b'$' && start + 1 < bytes.len() && matches!(bytes[start + 1], b'"' | b'\'') {
-        start + 1
-    } else {
-        start
-    };
-    if matches!(bytes[quote_offset], b'"' | b'\'' | b'`') {
-        let q = bytes[quote_offset];
-        let mut idx = quote_offset + 1;
-        while idx < bytes.len() {
-            if bytes[idx] == b'\\' {
-                idx += 2;
-                continue;
-            }
-            if bytes[idx] == q {
-                return idx + 1;
-            }
-            idx += 1;
-        }
-        return bytes.len();
-    }
-    let mut end = start;
-    while end < bytes.len() {
-        if matches!(bytes[end], b'\r' | b'\n') {
-            // A backslash in front of the line break: the value goes on.
-            if bytes[start..end].iter().rev().take_while(|byte| **byte == b'\\').count() % 2 == 0 {
-                return indented_value_end(bytes, end);
-            }
-            if bytes[end..].starts_with(b"\r\n") {
-                end += 1;
-            }
-        }
-        end += 1;
-    }
-    end
-}
-
-/// `indentedEnvironmentValueEnd`: the indented lines behind the line break at `end` belong to the value, and so do
-/// blank ones between them.
-fn indented_value_end(bytes: &[u8], end: usize) -> usize {
-    let (mut value_end, mut cursor) = (end, end);
-    while matches!(bytes.get(cursor), Some(b'\r' | b'\n')) {
-        let content = cursor + if bytes[cursor..].starts_with(b"\r\n") { 2 } else { 1 };
-        let indent = bytes[content..].iter().take_while(|byte| matches!(byte, b' ' | b'\t')).count();
-        cursor = content;
-        if indent > 0 {
-            cursor += bytes[content..].iter().take_while(|byte| !matches!(byte, b'\r' | b'\n')).count();
-            value_end = cursor;
-        } else if value_end == end {
-            break;
-        }
-    }
-    value_end
 }
 
 fn redact_environment_assignments(value: &str) -> String {
@@ -1543,6 +1498,7 @@ fn redact_environment_assignments(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut changed = false;
     let mut search = 0usize;
+    let mut ends = ValueEnds::default();
     while let Some(caps) = re.captures_at(value, search) {
         let (Some(full), Some(name_m), Some(delim_m)) = (caps.get(0), caps.get(1), caps.get(2)) else { break };
         let offset = full.start();
@@ -1568,12 +1524,12 @@ fn redact_environment_assignments(value: &str) -> String {
             continue;
         }
         let value_start = full.end();
-        let value_end = environment_value_end(value, value_start);
+        let value_end = ends.of(value, value_start);
         if value_end <= value_start {
             continue;
         }
         let val_slice = &value[value_start..value_end];
-        if val_slice.trim() == "[REDACTED ENVIRONMENT VALUE]" || val_slice.trim() == "[REDACTED]" {
+        if val_slice.trim() == "[REDACTED ENVIRONMENT VALUE]" {
             continue;
         }
         // Keep bare all-caps prose labels like `JSON: ...` or `TASK: ...` only if followed by a
@@ -1581,7 +1537,7 @@ fn redact_environment_assignments(value: &str) -> String {
         if !is_tight_equals
             && name.len() >= 2
             && name.bytes().all(|b| b.is_ascii_uppercase())
-            && !is_secret_block_label(name)
+            && !(is_secret_block_label(name) || is_credential_name(name))
             && !delim.contains('=')
             && !val_slice.trim().is_empty()
             && !looks_like_opaque_token_line(val_slice.trim())
@@ -1611,7 +1567,7 @@ fn sanitize_variant(value: &str) -> String {
 fn sanitize_named_variant(value: &str) -> String {
     let named = hide_below_escapes(value, |text| {
         let credentials = sanitize_credentials_only(&redact_environment_assignments(text));
-        redact_quoted_and_setting_named_values(&redact_secret_named_same_line_values(&credentials))
+        redact_quoted_and_setting_named_values(&redact_secret_named_same_line_values(&credentials), false)
     });
     sanitize_paths(&sanitize_paths(&named))
 }
@@ -1653,7 +1609,7 @@ fn direct_policy_is_unsafe(value: &str, policy: Policy) -> bool {
     false
 }
 
-fn decode_hex_utf8(token: &str) -> Option<String> {
+pub(crate) fn decode_hex_utf8(token: &str) -> Option<String> {
     let raw = token.strip_prefix("0x").or_else(|| token.strip_prefix("0X")).unwrap_or(token);
     if raw.len() < 16 || !raw.len().is_multiple_of(2) {
         return None;
@@ -1665,7 +1621,7 @@ fn decode_hex_utf8(token: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-fn decode_base32_utf8(token: &str, hex_alphabet: bool) -> Option<String> {
+pub(crate) fn decode_base32_utf8(token: &str, hex_alphabet: bool) -> Option<String> {
     let clean = token.trim_end_matches('=');
     let mut bits: u32 = 0;
     let mut bit_count: u32 = 0;
@@ -1754,7 +1710,7 @@ fn hex_digits(value: &str, start: usize, length: usize) -> Option<u32> {
     hex.then(|| u32::from_str_radix(digits, 16).ok()).flatten()
 }
 
-fn decode_javascript_escape_layer(value: &str) -> Option<(String, bool)> {
+pub(crate) fn decode_javascript_escape_layer(value: &str) -> Option<(String, bool)> {
     if !value.contains('\\') {
         return None;
     }
@@ -1780,7 +1736,7 @@ fn decode_javascript_escape_layer(value: &str) -> Option<(String, bool)> {
         }
         if next == b'u' {
             if bytes.get(i + 2) == Some(&b'{') {
-                if let Some(close_rel) = value[i + 3..].find('}')
+                if let Some(close_rel) = bytes[i + 3..].iter().take(7).position(|byte| *byte == b'}')
                     && close_rel > 0
                     && close_rel <= 6
                     && let Ok(cp) = u32::from_str_radix(&value[i + 3..i + 3 + close_rel], 16)
@@ -1871,7 +1827,7 @@ fn decode_javascript_escape_layer(value: &str) -> Option<(String, bool)> {
     None
 }
 
-fn decode_html_entities(value: &str) -> Option<String> {
+pub(crate) fn decode_html_entities(value: &str) -> Option<String> {
     if !value.contains('&') {
         return None;
     }
@@ -1902,6 +1858,24 @@ fn decode_html_entities(value: &str) -> Option<String> {
                 "nbsp" => Some(' '),
                 "Tab" => Some('\t'),
                 "NewLine" => Some('\n'),
+                "period" => Some('.'),
+                "comma" => Some(','),
+                "semi" => Some(';'),
+                "hyphen" | "dash" => Some('-'),
+                "lpar" => Some('('),
+                "rpar" => Some(')'),
+                "lsqb" | "lbrack" => Some('['),
+                "rsqb" | "rbrack" => Some(']'),
+                "lcub" | "lbrace" => Some('{'),
+                "rcub" | "rbrace" => Some('}'),
+                "ast" | "midast" => Some('*'),
+                "grave" | "DiacriticalGrave" => Some('`'),
+                "commat" => Some('@'),
+                "excl" => Some('!'),
+                "quest" => Some('?'),
+                "dollar" => Some('$'),
+                "plus" => Some('+'),
+                "vert" | "verbar" | "VerticalLine" => Some('|'),
                 _ => None,
             }
         } else {
@@ -1922,7 +1896,7 @@ fn decode_html_entities(value: &str) -> Option<String> {
     }
 }
 
-fn wrapped_encoding_compacts(candidate: &str) -> (Vec<String>, bool) {
+pub(crate) fn wrapped_encoding_compacts(candidate: &str) -> (Vec<String>, bool) {
     if candidate.len() < 16 || !candidate.contains([' ', '\t', '\r', '\n']) {
         return (Vec::new(), false);
     }
@@ -2163,10 +2137,7 @@ fn renderer_markdown_is_unsafe(value: &str) -> bool {
     if !needs_check {
         return false;
     }
-    if MARKDOWN_IMAGE_RE.as_ref().is_some_and(|r| r.is_match(value)) {
-        return true;
-    }
-    if MARKDOWN_MATH_RE.as_ref().is_some_and(|r| r.is_match(value)) {
+    if crate::rendered_markdown::has_image_or_formula(value) {
         return true;
     }
     // Check Markdown link/reference URLs metadata (percent-decoded).
@@ -2200,26 +2171,33 @@ fn renderer_markdown_is_unsafe(value: &str) -> bool {
     }
     // TS `stripGeneratedRedactions`: generated placeholders are already policy output, so remove
     // their rendered form (and an assignment that owns one) before re-checking visible text.
-    let rendered = strip_generated_redactions(&strip_markdown_emphasis_and_redactions(value));
-    non_markdown_policy_is_unsafe(&rendered, Policy::Rendered)
+    let mut rendered = strip_markdown_emphasis_and_redactions(value);
+    if let Some(re) = RENDERED_REDACTED_ASSIGNMENT_RE.as_ref().filter(|_| rendered.contains("REDACTED")) {
+        rendered = re.replace_all(&rendered, "$1").into_owned();
+    }
+    non_markdown_policy_is_unsafe(&strip_generated_redactions(&rendered), Policy::Rendered)
 }
 
-/// `RENDERED_REDACTED_ASSIGNMENT` (case-insensitive `[A-Z][A-Z0-9_]{0,63}` already covers every
-/// `SENSITIVE_FIELD` spelling without separators; the lookbehind becomes a captured boundary).
-static RENDERED_REDACTED_ASSIGNMENT_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"(?i)(^|[^A-Za-z0-9])[A-Z][A-Z0-9_]{0,63}\s*[:=]\s*\[?REDACTED(?: [A-Z-]+)*\]?").ok());
+/// The masked assignments of the wider names, which main's own list leaves.
+static RENDERED_REDACTED_ASSIGNMENT_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    // `"botToken": [REDACTED]` and `--token [REDACTED]`: the rest of the line is not their value.
+    // `botToken === [REDACTED]` and `botToken := [REDACTED]` own their mask too: a `=` left behind
+    // would take the next line for the value.
+    let owner = r#"(?:[A-Z][A-Z0-9_]{0,63}["'`]?\s*[:=]{1,3}\s*|--[A-Z][A-Z0-9_-]{0,63}[ \t]+)"#;
+    Regex::new(&format!(r"(?i)(^|[^A-Za-z0-9]){owner}\[?REDACTED(?: [A-Z-]+)*\]?")).ok()
+});
 /// `RENDERED_REDACTION_PLACEHOLDER`.
 static RENDERED_REDACTION_PLACEHOLDER_RE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"\[?REDACTED(?: [A-Z-]+)*\]?").ok());
 
-fn strip_generated_redactions(value: &str) -> String {
+pub(crate) fn strip_generated_redactions(value: &str) -> String {
     let mut out = value.to_owned();
     if (out.contains('=') || out.contains(':')) && ASSIGNMENT_SECRET_HINT_RE.as_ref().is_some_and(|r| r.is_match(&out))
     {
         out = strip_redacted_json_assignments(&out);
     }
-    if let Some(re) = RENDERED_REDACTED_ASSIGNMENT_RE.as_ref() {
-        out = re.replace_all(&out, "$1").into_owned();
+    if out.contains("REDACTED") {
+        out = without_masked_assignments(&out);
     }
     if let Some(re) = RENDERED_REDACTION_PLACEHOLDER_RE.as_ref() {
         out = re.replace_all(&out, "").into_owned();
@@ -2250,11 +2228,20 @@ pub(crate) fn sanitize_fork_text(value: &str) -> String {
 }
 
 fn sanitize_with_policy(value: &str, hide_paths: bool) -> String {
-    let lf = value.replace("\r\n", "\n").replace('\r', "\n");
-    let no_ansi = strip_default_ignorables_and_nfkc(&match ANSI_ESCAPE_RE.as_ref() {
-        Some(re) => re.replace_all(&lf, "").into_owned(),
-        None => lf,
-    });
+    let surface = Surface { saved: false, hide_paths };
+    above_main(value, surface, |text| sanitize_with_own_rules(text, hide_paths))
+}
+
+/// The text without the escape sequences of a terminal.
+pub(crate) fn without_ansi(value: &str) -> Cow<'_, str> {
+    match ANSI_ESCAPE_RE.as_ref().filter(|_| value.contains('\u{1b}')) {
+        Some(re) => re.replace_all(value, ""),
+        None => Cow::Borrowed(value),
+    }
+}
+
+fn sanitize_with_own_rules(value: &str, hide_paths: bool) -> String {
+    let no_ansi = strip_default_ignorables_and_nfkc(value);
     clean_without_control_splits(&no_ansi, "[REDACTED CREDENTIAL]", is_non_line_control, |spaced| {
         sanitize_plain_text(spaced, hide_paths)
     })
@@ -2262,6 +2249,14 @@ fn sanitize_with_policy(value: &str, hide_paths: bool) -> String {
 
 /// The text without control characters.
 fn sanitize_plain_text(spaced: &str, hide_paths: bool) -> String {
+    let safe = mask_values(spaced, hide_paths);
+    hide_unsafe_lines(&safe, ENCODED_TEXT_REDACTION, reads_as_prose_line, |text| {
+        non_markdown_policy_is_unsafe(text, Policy::Report)
+    })
+}
+
+/// The values that `sanitize_with_policy` masks in their place, before its checks of the whole text.
+pub(crate) fn mask_values(spaced: &str, hide_paths: bool) -> String {
     let pass = |text: &str| {
         let safe = redact_secret_named_same_line_values(&sanitize_credentials_only(text));
         if hide_paths { sanitize_paths(&safe) } else { safe }
@@ -2276,9 +2271,7 @@ fn sanitize_plain_text(spaced: &str, hide_paths: bool) -> String {
         }
         safe = next;
     }
-    hide_unsafe_lines(&safe, ENCODED_TEXT_REDACTION, reads_as_prose_line, |text| {
-        non_markdown_policy_is_unsafe(text, Policy::Report)
-    })
+    safe
 }
 
 /// Result of `sanitize_subagent_snapshot_text_with_facts`.
@@ -2301,11 +2294,11 @@ pub fn sanitize_subagent_snapshot_text_with_facts(value: &str) -> SanitizedSnaps
 /// paths, environment assignments, encoded secret payloads, and unsafe Markdown for renderer-safe
 /// display and identifier validation.
 pub fn sanitize_subagent_snapshot_text(value: &str) -> String {
-    let lf = value.replace("\r\n", "\n").replace('\r', "\n");
-    let no_ansi = strip_default_ignorables_and_nfkc(&match ANSI_ESCAPE_RE.as_ref() {
-        Some(re) => re.replace_all(&lf, "").into_owned(),
-        None => lf,
-    });
+    above_main(value, Surface { saved: true, hide_paths: true }, sanitize_snapshot_with_own_rules)
+}
+
+fn sanitize_snapshot_with_own_rules(value: &str) -> String {
+    let no_ansi = strip_default_ignorables_and_nfkc(value);
     let safe =
         clean_without_control_splits(&no_ansi, CONTROL_SPLIT_REDACTION, is_non_line_control, sanitize_plain_snapshot);
     let without_controls = || no_ansi.replace(is_non_line_control, "");
@@ -2320,6 +2313,15 @@ pub fn sanitize_subagent_snapshot_text(value: &str) -> String {
 
 /// The text of a snapshot without control characters. Its Markdown is not checked yet.
 fn sanitize_plain_snapshot(spaced: &str) -> String {
+    let safe = mask_snapshot_values(spaced);
+    hide_unsafe_lines(&safe, ENCODED_TEXT_REDACTION, reads_as_prose_line, |text| {
+        non_markdown_policy_is_unsafe(text, Policy::Saved)
+    })
+}
+
+/// The values that [`sanitize_subagent_snapshot_text`] masks in their place, before its checks of the
+/// text, which hide what they find with more around it.
+pub(crate) fn mask_snapshot_values(spaced: &str) -> String {
     let pem_and_blocks = redact_sensitive_next_line_blocks(&redact_multiline_credential_blocks(spaced), true);
     let mut safe = sanitize_named_variant(&pem_and_blocks);
     // Also redact wrapped secret tails on subsequent lines (skipping path-redacted lines).
@@ -2347,6 +2349,10 @@ fn sanitize_plain_snapshot(spaced: &str) -> String {
                 if (start..start + width).any(|idx| reads_as_prose_line(&out_lines[idx])) {
                     continue;
                 }
+                // A mask closes its line: what follows is not the rest of it.
+                if (start..start + width - 1).any(|idx| ends_in_credential_redaction(&out_lines[idx])) {
+                    continue;
+                }
                 let joined: String = out_lines[start..start + width].concat();
                 if sanitize_credentials_only(&joined) != joined {
                     for idx in start..start + width {
@@ -2367,9 +2373,7 @@ fn sanitize_plain_snapshot(spaced: &str) -> String {
         }
         safe = next;
     }
-    hide_unsafe_lines(&safe, ENCODED_TEXT_REDACTION, reads_as_prose_line, |text| {
-        non_markdown_policy_is_unsafe(text, Policy::Saved)
-    })
+    safe
 }
 
 fn identifier_encoding_slices_are_safe(value: &str) -> bool {
@@ -2602,7 +2606,7 @@ fn ts_block_name_is_setting_shaped(name: &str) -> bool {
 }
 
 /// `blockNameHasSecretHint`.
-fn ts_block_name_has_secret_hint(name: &str) -> bool {
+pub(crate) fn ts_block_name_has_secret_hint(name: &str) -> bool {
     let normalized = name.to_lowercase().replace(['_', '-'], "");
     let lower = name.to_ascii_lowercase();
     (if ts_block_name_is_setting_shaped(name) {
@@ -2616,7 +2620,7 @@ fn ts_block_name_has_secret_hint(name: &str) -> bool {
 }
 
 /// `twoWordSecretNameStart`.
-fn ts_two_word_secret_name_start(value: &str, offset: usize, name: &str) -> Option<usize> {
+pub(crate) fn ts_two_word_secret_name_start(value: &str, offset: usize, name: &str) -> Option<usize> {
     let last = name.to_lowercase();
     let pattern = if matches!(last.as_str(), "phrase" | "phrases" | "words") {
         r"(?i)(?:^|[^A-Za-z0-9_])((?:seed|recovery|secret|backup|wallet|mnemonic)[ \t]+)$"
@@ -2635,7 +2639,7 @@ fn ts_two_word_secret_name_start(value: &str, offset: usize, name: &str) -> Opti
 
 /// `isRecoveryPhrase`: twelve words or more, all of letters in one case. Reads no further than the first word that
 /// is none, so that a line with many names is not read to its end for each of them.
-fn ts_is_recovery_phrase(text: &str) -> bool {
+pub(crate) fn ts_is_recovery_phrase(text: &str) -> bool {
     /// A word of the phrase has at most 12 letters, and a number of two digits and a mark may stand in front.
     const MAX_WORD: usize = 16;
     let mut rest = text.trim().trim_end_matches(['.', ',', ';', ':', '!']);
@@ -2669,11 +2673,11 @@ fn ts_is_recovery_phrase(text: &str) -> bool {
 }
 
 /// `secretValueEnd`.
-fn ts_secret_value_end(line: &str, start: usize, to_end_of_line: bool) -> usize {
+fn ts_secret_value_end(line: &str, start: usize, to_end_of_line: bool, at_escaped_quote: bool) -> usize {
     let tail = &line[start..];
     if let Some(quote) = tail.chars().next().filter(|c| matches!(c, '"' | '\'' | '`')) {
-        // Main ends at a quote behind a backslash too, and shows what follows (`"a\"b"`).
-        let close = tail.match_indices(quote).map(|(at, _)| at).find(|at| *at > 0 && !tail[..*at].ends_with('\\'));
+        let closes = |at: &usize| *at > 0 && (at_escaped_quote || !tail[..*at].ends_with('\\'));
+        let close = tail.match_indices(quote).map(|(at, _)| at).find(closes);
         return close.map_or(line.len(), |close| start + close + 1);
     }
     if to_end_of_line {
@@ -2699,7 +2703,9 @@ fn ts_secret_value_is_shown(value: &str) -> bool {
 /// The TS `redactSecretNamedSameLineValues` pass: hides the value of a secret-named setting on
 /// one line (`"cvv": "123"`, `API_KEY=...`, `"recovery_codes": [...]`, `Backup codes: ...`),
 /// keeping references, placeholders, prose, source-code declarations and token counts readable.
-fn redact_quoted_and_setting_named_values(value: &str) -> String {
+///
+/// Main ends a value at a quote behind a backslash too, and shows what follows (`"a\"b"`): `at_escaped_quote`.
+pub(crate) fn redact_quoted_and_setting_named_values(value: &str, at_escaped_quote: bool) -> String {
     if !value.contains(':') && !value.contains('=') {
         return value.to_owned();
     }
@@ -2785,7 +2791,12 @@ fn redact_quoted_and_setting_named_values(value: &str) -> String {
             cursor = json_end;
             continue;
         }
-        let value_end = ts_secret_value_end(line, value_start, (setting_shaped && !equals) || phrase || code_list);
+        let value_end = ts_secret_value_end(
+            line,
+            value_start,
+            (setting_shaped && !equals) || phrase || code_list,
+            at_escaped_quote,
+        );
         let secret = &value[value_start..value_end];
         if value_end <= value_start || ts_secret_value_is_shown(secret) {
             continue;

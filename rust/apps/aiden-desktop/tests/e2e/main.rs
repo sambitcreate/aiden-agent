@@ -9,6 +9,8 @@
 mod accessibility;
 #[path = "account/sign_in.rs"]
 mod account_sign_in;
+#[path = "account/spending.rs"]
+mod account_spending;
 mod acp_chat;
 mod agent_flows;
 mod agent_slider_settings;
@@ -51,16 +53,18 @@ mod chat_top_bar;
 mod chat_top_bar_presence;
 #[path = "account/codex_sign_in.rs"]
 mod codex_sign_in;
+#[path = "command/authorship.rs"]
+mod command_authorship;
 #[path = "command/output_live.rs"]
 mod command_output_live;
 mod command_palette;
 mod command_palette_contract;
 mod command_palette_modes;
 // NOTE H1-live: Live voice and app control e2e.
+mod compaction_preferences;
 mod live_app_control;
 mod live_voice;
 // NOTE R-voice2: composer dictation guards (port of composer-dictation.test.tsx).
-mod compaction_preferences;
 mod composer_dictation;
 #[cfg(target_os = "macos")]
 mod computer_use_status_probe;
@@ -149,6 +153,8 @@ mod remote_phone_features;
 mod remote_phone_forks;
 #[path = "remote/phone/helpers.rs"]
 mod remote_phone_helpers;
+#[path = "remote/phone/unsupported_provider.rs"]
+mod remote_phone_unsupported_provider;
 mod remote_provider_creation;
 #[path = "remote/restart_and_media.rs"]
 mod remote_restart_and_media;
@@ -157,6 +163,10 @@ mod remote_speech;
 mod remote_window_approval;
 mod remote_window_question;
 mod rounds_off_screen;
+#[path = "scheduled/app_default.rs"]
+mod scheduled_app_default;
+#[path = "scheduled/check_secrets.rs"]
+mod scheduled_check_secrets;
 #[path = "scheduled/checks.rs"]
 mod scheduled_checks;
 mod scheduled_storage_mcp;
@@ -351,7 +361,6 @@ mod environment_docked_chat_column;
 mod environment_overview;
 mod focus_regions;
 mod helper_permissions;
-#[cfg(target_os = "macos")]
 #[cfg(target_os = "macos")]
 mod html_guest_expand;
 mod html_guest_worker;

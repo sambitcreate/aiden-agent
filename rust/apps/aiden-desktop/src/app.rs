@@ -779,6 +779,7 @@ impl Services {
             ChatStoreOptions {
                 clock: Some(env.clock.clone()),
                 ids: Some(env.ids.clone()),
+                is_safe_chat_id: Some(aiden_subagents::safe_text::is_safe_subagent_identifier),
                 image_sweep_delay_ms: Some(aiden_chats::sweeper::APP_IMAGE_SWEEP_DELAY_MS),
                 index_flush_delay_ms: Some(50),
                 ..ChatStoreOptions::default()
@@ -857,7 +858,9 @@ impl Services {
                     })
                 }
             },
-            |message, error| eprintln!("aiden memory: {message}: {error}"),
+            |message, error| {
+                eprintln!("aiden memory: {message}: {}", aiden_shared::redaction::redact_diagnostic_text(error))
+            },
         ));
         folder_memory_moves.settle();
         let memory_facts: Arc<dyn MemoryFactsPort> = Arc::new(DesktopMemoryFacts::new(memory.clone()));
@@ -1287,7 +1290,12 @@ impl Services {
                 aiden_chat_orchestration::background_jobs::BackgroundJobs::new(paths.user_data.clone())
                     .with_clock(env.clock.clone())
                     .with_on_ended(crate::follow_through::on_job_ended(ui.clone(), env.clock.clone()))
-                    .with_log(Arc::new(|message, error| eprintln!("aiden background jobs: {message} {error}"))),
+                    .with_log(Arc::new(|message, error| {
+                        eprintln!(
+                            "aiden background jobs: {message} {}",
+                            aiden_shared::redaction::redact_diagnostic_text(error)
+                        )
+                    })),
             ),
             subagents: Arc::new(
                 crate::subagents_ui::DesktopSubagentRuntime::new(
@@ -1349,8 +1357,7 @@ impl App {
         crate::step_recaps::install();
         let services = Services::new(&paths, &env);
         services.bots.runtime.attach_child_chats(&services.child_chats);
-        let hooks = services.worktree_setup.hooks();
-        crate::mcp_apps::attach(&services, &paths, Arc::clone(&env.clock), &hooks);
+        crate::mcp_apps::attach(&services, &paths, Arc::clone(&env.clock), &services.worktree_setup.hooks());
         // NOTE Fix-H1-live: the phone relay reads saved settings and the Google credential.
         {
             let stores = Arc::clone(&services.stores);
@@ -1487,7 +1494,7 @@ impl App {
             ..ExternalEditorsState::default()
         };
         let quick_view = crate::quick_view::QuickViewState::load_from(&saved_ui_state);
-        let draft_id = env.ids.uuid();
+        let draft_id = aiden_subagents::new_ids::new_safe_uuid(env.ids.as_ref());
         let shell_cores = crate::shell_wiring::ShellCores::new(&env, services.wake.clone());
         // The Settings route reuses the chat sidebar's width and collapsed flag so the chrome
         // does not jump (REVIEW-W1-16).
@@ -1650,7 +1657,7 @@ impl App {
             image_actions: std::cell::OnceCell::new(),
             goals,
             workspace_changes,
-            hooks,
+            hooks: services.worktree_setup.hooks(),
             suppress_graceful_shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             post_exit_update: crate::hosts::settings::desktop_updater::PostExitUpdateSlot::new(),
             update_quit_requested: false,
@@ -3547,7 +3554,7 @@ impl App {
             crate::hosts::settings::visit::left(self);
         }
         if matches!(self.route(), Route::Home) && self.services.chats.get(&self.draft_id).ok().flatten().is_some() {
-            self.draft_id = self.env.ids.uuid();
+            self.draft_id = aiden_subagents::new_ids::new_safe_uuid(self.env.ids.as_ref());
             self.sync_current_draft(None);
         }
         crate::create_images::sync_route(self);
@@ -3625,13 +3632,14 @@ impl App {
                     self.draft_workspaces.entry(self.draft_id.clone()).or_insert(workspace);
                 }
             }
-            self.draft_id = self.env.ids.uuid();
+            self.draft_id = aiden_subagents::new_ids::new_safe_uuid(self.env.ids.as_ref());
         } else if on_draft
             && let Some(ws) = workspace_id
             && self.composer_snap.active_workspace_id.as_deref() != Some(ws)
         {
             // TS `findReusableChatDraft(workspaceId)` reuses an empty draft only in the same workspace.
-            let old = std::mem::replace(&mut self.draft_id, self.env.ids.uuid());
+            let old =
+                std::mem::replace(&mut self.draft_id, aiden_subagents::new_ids::new_safe_uuid(self.env.ids.as_ref()));
             self.draft_workspaces.remove(&old);
             self.composer_drafts.remove(&old);
             self.shell_cores.drafts.discard(&old);

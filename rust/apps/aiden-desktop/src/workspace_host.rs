@@ -372,7 +372,7 @@ impl WorkspaceHost for DesktopWorkspaceHost {
     }
 
     fn create_id(&self) -> String {
-        self.ids.uuid()
+        aiden_subagents::new_ids::new_safe_uuid(self.ids.as_ref())
     }
     fn now(&self) -> i64 {
         self.clock.now_ms()
@@ -399,7 +399,7 @@ impl WorkspaceHost for DesktopWorkspaceHost {
         runtime.analytics.track_raw(name, Some(&props));
     }
     fn log_error(&self, area: &str, message: &str, error: &str) {
-        eprintln!("aiden: {area}: {message} {error}");
+        eprintln!("aiden: {area}: {message} {}", aiden_shared::redaction::redact_diagnostic_text(error));
     }
 }
 

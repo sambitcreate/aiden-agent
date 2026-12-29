@@ -2461,7 +2461,7 @@ impl BotCapabilityStateEditor {
                         })
                         .collect();
                     if !issues.is_empty() {
-                        return Err(CapabilityError::Drift(BotCapabilityBindingDriftError { issues }));
+                        return Err(CapabilityError::Drift(BotCapabilityBindingDriftError::new(issues)));
                     }
                 } else {
                     assert_bound_bot_custom_selection_current(binding, input.snapshot, choices)?;

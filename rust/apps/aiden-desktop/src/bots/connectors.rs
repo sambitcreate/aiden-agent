@@ -130,6 +130,7 @@ impl BotRunConnectors {
                 if manager.strict_tools_or_drop(Some(id), None).await.is_err()
                     && let Err(error) = manager.strict_tools_or_drop(Some(id), None).await
                 {
+                    let error = aiden_shared::redaction::redact_diagnostic_text(&error.to_string());
                     eprintln!("aiden-desktop: a connector is still not available to the Bots: {error}");
                 }
             }

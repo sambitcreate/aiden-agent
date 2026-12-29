@@ -1053,7 +1053,7 @@ impl App {
         }
         // An existing chat sends on its own model/effort (`chatModelSelectionFor`); a new one
         // takes the desktop's selected model.
-        // NOTE R-sched-A1: a scheduled task's turn runs on the task's pinned model.
+        // NOTE R-sched-A1: a scheduled task's turn runs on the task's model.
         let scheduled_override = crate::schedule_runtime::take_model_override(self, chat_id);
         let scheduled = scheduled_override.is_some();
         let selection = scheduled_override.unwrap_or_else(|| self.chat_model_selection_for(chat_id));
@@ -1486,7 +1486,7 @@ impl App {
         self.bind_turn_folder(&chat_id, workspace_id.as_deref());
         // `memoryStore.replaceChatMetadata(...)` before the prompt's memory block is read.
         self.index_chat_memory(&chat_id, workspace_id.as_deref());
-        let stream_id = self.env.ids.uuid();
+        let stream_id = aiden_subagents::new_ids::new_safe_uuid(self.env.ids.as_ref());
         self.services.subagents.register_turn(&chat_id, &stream_id, &provider_id, &model);
         self.begin_host_run(&chat_id, &stream_id);
         self.turns.live.insert(
@@ -1830,7 +1830,7 @@ impl App {
         }
         let commands = background.commands.clone();
         let generation_busy = background.service.is_busy(&chat_id);
-        let stream_id = self.env.ids.uuid();
+        let stream_id = aiden_subagents::new_ids::new_safe_uuid(self.env.ids.as_ref());
         let request = owed_turn_start_request(&plan, &stream_id);
         let Ok(history) = self.read_chat_messages(&chat_id) else { return };
         let prompt_id = &request.options.screened_prompt.message_id;

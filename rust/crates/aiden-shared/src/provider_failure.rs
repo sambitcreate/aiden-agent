@@ -95,6 +95,9 @@ pub struct ProviderFailureV1 {
     pub attempts: u32,
     /// `attempts > 1`.
     pub retry_exhausted: bool,
+    /// The provider refused the pictures of the person's message. Not in main, whose reader drops keys
+    /// it does not know and shows the category.
+    pub pictures_refused: bool,
 }
 
 impl ProviderFailureV1 {
@@ -105,6 +108,9 @@ impl ProviderFailureV1 {
         out.insert("category", Value::from(self.category.as_str()));
         out.insert("attempts", Value::Number(f64::from(self.attempts)));
         out.insert("retryExhausted", Value::Bool(self.retry_exhausted));
+        if self.pictures_refused {
+            out.insert("picturesRefused", Value::Bool(true));
+        }
         Value::Object(out)
     }
 }
@@ -125,7 +131,8 @@ pub fn parse_provider_failure_v1(value: Option<&Value>) -> Option<ProviderFailur
     if retry_exhausted != (attempts > 1.0) {
         return None;
     }
-    Some(ProviderFailureV1 { category, attempts: attempts as u32, retry_exhausted })
+    let pictures_refused = candidate.get("picturesRefused").and_then(Value::as_bool).unwrap_or(false);
+    Some(ProviderFailureV1 { category, attempts: attempts as u32, retry_exhausted, pictures_refused })
 }
 
 /// `ProviderFailurePresentation`.
@@ -137,9 +144,16 @@ pub struct ProviderFailurePresentation {
     pub description: &'static str,
 }
 
+/// What the person reads when the provider refused the pictures of their message.
+pub const PICTURES_REFUSED: &str =
+    "The model provider refused the pictures in this message as too many or too large. Send fewer or smaller pictures.";
+
 /// `providerFailurePresentation`: fixed copy, never interpolated.
 pub fn provider_failure_presentation(failure: &ProviderFailureV1) -> ProviderFailurePresentation {
     use ProviderFailureCategory as C;
+    if failure.pictures_refused {
+        return ProviderFailurePresentation { title: "Generation failed", description: PICTURES_REFUSED };
+    }
     let retried = if failure.retry_exhausted {
         match failure.category {
             C::Network => Some(
@@ -403,7 +417,7 @@ pub fn provider_failure_from_terminal_outcome(outcome: &ProviderFailedTerminalOu
             outcome.final_message.as_ref().and_then(|m| m.error_message.as_deref()).unwrap_or(""),
         ),
     };
-    ProviderFailureV1 { category, attempts, retry_exhausted: attempts > 1 }
+    ProviderFailureV1 { category, attempts, retry_exhausted: attempts > 1, pictures_refused: false }
 }
 
 /// `providerFailureChatMetadata`: `{ providerFailure }` for the append payload.

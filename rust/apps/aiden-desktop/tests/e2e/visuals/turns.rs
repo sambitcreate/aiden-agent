@@ -118,10 +118,13 @@ fn a_previewed_native_visual_shows_the_replys_own_image() {
     picture.save(app.workspace_dir().join("tower.png")).expect("write the picture");
 
     // One answer per step: each scripted prompt is a part of the message, taken in order.
-    let answers = ["Show the tower", "then draw it", "then look at it", "then finish"]
+    let answers = ["Load the tools", "show the tower", "then draw it", "then look at it", "then finish"]
         .map(|part| app.provider.enqueue_streamed_reply(part).expect("a streamed reply"));
-    app.send("Show the tower, then draw it, then look at it, then finish");
-    let [show, draw, look, finish] = &answers;
+    app.send("Load the tools, show the tower, then draw it, then look at it, then finish");
+    let [load, show, draw, look, finish] = &answers;
+    // A chat has these only once its model asks for them (on-demand-tools.ts:44).
+    let names = [("names", json!(["display_image", "render_ui", "preview_visual"]))].into_iter().collect();
+    call(load, "call-load", "load_tools", &names);
 
     let one = |key: &str, value: &str| -> Object { [(key, json!(value))].into_iter().collect() };
     call(show, "call-show", "display_image", &one("path", "tower.png"));

@@ -86,7 +86,7 @@ fn stored(app: &AppHarness, id: &str) -> Option<Value> {
     app.state().services.provider_services.pi_credentials.read(id, None).expect("readable").map(Value::Object)
 }
 
-fn choose(app: &mut AppHarness, provider: &str, model: &str) {
+pub(crate) fn choose(app: &mut AppHarness, provider: &str, model: &str) {
     let (provider_id, model) = (provider.to_owned(), model.to_owned());
     app.h.update(move |s, _| {
         s.providers.selection = aiden_feature_models::ModelSelection { provider_id, model, thinking_level: None };
@@ -225,7 +225,7 @@ fn leaving_the_page_or_closing_the_window_ends_a_sign_in() {
 }
 
 /// Stores what a sign-in would have, as Electron leaves it behind.
-fn store(app: &mut AppHarness, id: &str, credential: Value) {
+pub(crate) fn store(app: &mut AppHarness, id: &str, credential: Value) {
     let credential = credential.as_object().unwrap().clone();
     let store = app.state().services.provider_services.pi_credentials.clone();
     store.modify(id, Box::new(move |_| Ok(Some(credential))), None).expect("stored");
@@ -283,25 +283,36 @@ fn a_claude_model_of_a_copilot_account_answers() {
     assert_eq!(turn.header("openai-intent"), Some("conversation-edits"));
 }
 
-/// Rust-only: this app has no transport for Google Vertex AI, so it is not offered. A chat that
-/// still names it says so.
+/// Rust-only: this app can't send to these providers, so they are not offered. A chat that still names
+/// one says so, and nothing that is saved for it is lost.
 #[test]
-fn google_vertex_is_not_offered_and_a_chat_that_names_it_says_why() {
+fn a_provider_without_a_transport_is_not_offered_and_a_chat_that_names_it_says_why() {
     let options = Options::default()
         .with_workspace("Aiden E2E workspace")
-        .with_env("GOOGLE_CLOUD_API_KEY", "ordinary-vertex-credential");
+        .with_env("GOOGLE_CLOUD_API_KEY", "ordinary-vertex-credential")
+        .with_env("MISTRAL_API_KEY", "ordinary-mistral-credential");
     let (mut app, hosted) = launch(options, |_| None);
     app.finish_lm_studio_onboarding();
-    store(&mut app, "google-vertex", json!({ "type": "api_key", "key": "stored-vertex-credential" }));
-    app.pump();
-    assert!(app.state().providers.list.iter().all(|provider| provider.id != "google-vertex"));
-    choose(&mut app, "google-vertex", "gemini-4-argon");
-    app.send("Hi");
-    app.wait_until("the reason", |a| {
-        a.has_text_containing("Google Vertex AI doesn't work in this version of Aiden yet. Choose another provider.")
-    });
-    assert!(hosted.requests().iter().all(|request| !request.path.contains("aiplatform")));
-    assert!(stored(&app, "google-vertex").is_some(), "the saved key stays");
+    for (id, name, model) in [
+        ("google-vertex", "Google Vertex AI", "gemini-4-argon"),
+        ("amazon-bedrock", "Amazon Bedrock", "us.anthropic.claude-opus-5-5"),
+        ("mistral", "Mistral", "mistral-medium-latest"),
+        ("azure", "Azure", "gpt-6.2-sol"),
+        ("cloudflare-workers-ai", "Cloudflare Workers AI", "@cf/zai-org/glm-5.3"),
+    ] {
+        store(&mut app, id, json!({ "type": "api_key", "key": format!("stored-{id}-credential") }));
+        app.pump();
+        assert!(app.state().providers.list.iter().all(|provider| provider.id != id), "{id}");
+        app.click_button("New Agent");
+        choose(&mut app, id, model);
+        app.send("Hi");
+        let why = format!("{name} doesn't work in this version of Aiden yet. Choose another provider.");
+        app.wait_until(&why, |a| a.has_text_containing(&why));
+        assert!(stored(&app, id).is_some(), "the saved key stays");
+        let settings = app.state().services.settings.get().expect("the settings");
+        assert_eq!(settings.last_provider_id.as_deref(), Some(id), "the choice stays");
+    }
+    assert!(hosted.requests().iter().all(|request| !request.body_text().contains("Hi")));
 }
 
 /// An account that cannot be read is an error, never a reason to use another key.

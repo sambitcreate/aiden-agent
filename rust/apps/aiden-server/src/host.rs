@@ -47,6 +47,14 @@ use crate::runtime::{
 };
 use crate::turns::{TurnBook, Turns};
 
+/// A chat store whose new chats get ids that their helpers' records may carry.
+pub(crate) fn chat_store_options() -> ChatStoreOptions {
+    ChatStoreOptions {
+        is_safe_chat_id: Some(aiden_subagents::safe_text::is_safe_subagent_identifier),
+        ..ChatStoreOptions::default()
+    }
+}
+
 /// `<userData>/aiden-remote-identity`.
 pub const IDENTITY_DIR: &str = "aiden-remote-identity";
 
@@ -244,7 +252,7 @@ impl Host {
                 // Deletes and clears remove unused picture files after two minutes
                 // (main/services/chat-store.ts); one sweep also runs after startup.
                 image_sweep_delay_ms: Some(aiden_chats::sweeper::APP_IMAGE_SWEEP_DELAY_MS),
-                ..ChatStoreOptions::default()
+                ..chat_store_options()
             },
         ));
         store.schedule_image_sweep();

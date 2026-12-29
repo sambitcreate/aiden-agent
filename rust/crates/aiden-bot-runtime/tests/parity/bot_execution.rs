@@ -8,8 +8,10 @@ mod full_turn_parity {
     mod guidance;
     mod provider_errors;
     mod release;
+    mod retries;
     mod sources;
     mod stopped_sends;
+    mod stopped_waits;
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::future::Future;
     use std::path::{Path, PathBuf};
@@ -19,18 +21,19 @@ mod full_turn_parity {
     use std::time::Duration;
 
     use crate::support::{child_arguments, kill_child, print_tag, spawn_child, wait_for_child_tag};
+    use aiden_agent_runtime::retry::{MODEL_CALL_RETRY_POLICY, RetryPolicy};
     use aiden_bot_runtime::bot_execution::error_summary::BotProviderErrorSettingsSection;
     use aiden_bot_runtime::bot_execution::{
         BOT_EXECUTION_DEFERRED_DOC_KIND, BOT_EXECUTION_INPUT_KEY, BOT_EXECUTION_MEMOS_DOC_KIND, BotAcknowledgeOutcome,
         BotBackgroundExecutionModels, BotBeforeCompactHook, BotConnectorConnectionState, BotConnectorWatchRestriction,
         BotCostConsent, BotDispatchCoordinator, BotExecutionCompactionConfig, BotExecutionError, BotExecutionErrorKind,
-        BotExecutionPort, BotExecutionProviderErrorCallback, BotExecutionResumeStatus, BotExecutionRetryConfig,
-        BotExecutionRuntimeV2, BotExecutionService, BotExecutionServiceOptions, BotExecutionStreamRequest,
-        BotExecutionTransport, BotFallbackReason, BotSubagentReplyClocks, assert_bot_execution_connector_source,
-        bot_execution_runtime, bot_execution_selected, bot_image_reference, bot_response_digest,
-        compute_bot_cost_receipt_id, create_bot_execution_service, existing_or_connect_mcp_client,
-        is_bot_execution_dispatch_settled, read_bot_execution_doc, read_task_memos, reconcile_bot_execution_responses,
-        record_known_bot_execution_cost, record_known_bot_execution_response, usage_with_cost, write_bot_execution_doc,
+        BotExecutionPort, BotExecutionProviderErrorCallback, BotExecutionResumeStatus, BotExecutionRuntimeV2,
+        BotExecutionService, BotExecutionServiceOptions, BotExecutionStreamRequest, BotExecutionTransport,
+        BotFallbackReason, BotSubagentReplyClocks, assert_bot_execution_connector_source, bot_execution_runtime,
+        bot_execution_selected, bot_image_reference, bot_response_digest, compute_bot_cost_receipt_id,
+        create_bot_execution_service, existing_or_connect_mcp_client, is_bot_execution_dispatch_settled,
+        read_bot_execution_doc, read_task_memos, reconcile_bot_execution_responses, record_known_bot_execution_cost,
+        record_known_bot_execution_response, usage_with_cost, write_bot_execution_doc,
     };
     use aiden_bot_runtime::bot_execution_issues::{
         BotExecutionBlockKind, BotExecutionIssueOptions, BotExecutionIssueSink, BotExecutionPendingDispatchPort,
@@ -459,10 +462,10 @@ mod full_turn_parity {
                 hooks,
                 execution,
                 compaction: options.compaction.clone(),
-                retry: Some(BotExecutionRetryConfig {
-                    enabled: options.retry_enabled,
-                    max_retries: if options.retry_enabled { 1 } else { 0 },
-                    base_delay_ms: 1,
+                retry: options.retry_enabled.then_some(RetryPolicy {
+                    max_retries: 1,
+                    base_delay_ms: 1.0,
+                    ..MODEL_CALL_RETRY_POLICY
                 }),
                 execution_blocked: blocked_cb,
                 provider_error: options.provider_error.clone(),

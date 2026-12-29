@@ -15,7 +15,7 @@ use aiden_subagents::safe_text::{
 };
 use aiden_subagents::wire::{SubagentRole, SubagentRunState};
 
-use super::credential_table::{CREDENTIALS, ESCAPED, MASKED, MASKS, NEIGHBOURS, ORDINARY};
+use crate::credential_table::{CREDENTIALS, ESCAPED, MASKED, MASKS, NEIGHBOURS, ORDINARY};
 
 #[test]
 fn no_credential_survives_in_helper_text() {
@@ -142,9 +142,10 @@ fn a_line_that_hides_a_credential_does_not_take_the_report_with_it() {
     let expected = "The fix is ready.\n[REDACTED ENCODED TEXT]\nAll tests pass.";
     assert_eq!(sanitize_subagent_text(&text), expected);
     assert_eq!(sanitize_subagent_snapshot_text(&text), expected);
-    // A masked name beside an escape in source code hides nothing more.
+    // Main hides the text for a name beside an escape (`renderer/shared/subagent-safe-text.ts:2211`), and with it
+    // the source code around the two.
     let code = "token: q7Zp0xW3vN8mT2\nconst key = `${a}\\u0000${b}`;\n  sessionId?: string;\nAll tests pass.";
-    assert_eq!(sanitize_subagent_text(code), code.replace("q7Zp0xW3vN8mT2", "[REDACTED]"));
+    assert_eq!(sanitize_subagent_text(code), "[REDACTED ENCODED TEXT]\nAll tests pass.");
 }
 
 /// Below any name that ends in `key` main hides a line of its own.
@@ -169,12 +170,12 @@ fn every_wrapped_encoding_of_a_long_report_is_hidden_alone() {
     assert_eq!(sanitize_subagent_snapshot_text(&text), expected);
 }
 
-/// The same for control characters: a tab beside a masked name is ordinary source code.
+/// The same for control characters: a tab beside a masked name hides the text in main, and here its lines.
 #[test]
 fn a_tab_beside_a_credential_hides_only_the_credential() {
     let text = "\tpassword := \"q7Zp0 xW3vN8\"\n\tport := 1\nAll tests pass.";
-    // Main ends the name at the colon (`renderer/shared/subagent-safe-text.ts:19`).
-    assert_eq!(sanitize_subagent_text(text), " password :[REDACTED]\n port := 1\nAll tests pass.");
+    // `renderer/shared/subagent-safe-text.ts:2218`.
+    assert_eq!(sanitize_subagent_text(text), "[REDACTED CONTROL-SPLIT TEXT]\nAll tests pass.");
     let split = "The fix is ready.\npass\u{1}word=made-up-value-9\nAll tests pass.";
     for shown in [sanitize_subagent_text(split), sanitize_subagent_snapshot_text(split)] {
         assert!(!shown.contains("made-up"), "{shown}");
@@ -235,8 +236,17 @@ fn hostile_reports_are_redacted_in_linear_time() {
         let report =
             ["secret:not set ", "secret:`a` ", "secret:{secret:{", "\"passwords\":[", "password: {", "token: >"]
                 .map(|unit| (unit, sanitize_subagent_text as fn(&str) -> String));
-        let saved = [r#"{\"otp\":\"a"#, r"\\\otp\: ", r"otp: |\n  a", "`otp`: a\n", r"\`otp\`:\n"]
-            .map(|unit| (unit, sanitize_subagent_snapshot_text as fn(&str) -> String));
+        let saved = [
+            r#"{\"otp\":\"a"#,
+            r"\\\otp\: ",
+            r"otp: |\n  a",
+            "`otp`: a\n",
+            r"\`otp\`:\n",
+            "Private-MAC: ab",
+            "NOTE:",
+            "  NOTE:\n",
+        ]
+        .map(|unit| (unit, sanitize_subagent_snapshot_text as fn(&str) -> String));
         for unit in report.into_iter().chain(saved) {
             scope.spawn(move || {
                 let mut times = [100, 200, 400].map(|kilobytes| time(unit, kilobytes));

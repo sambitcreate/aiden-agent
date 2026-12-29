@@ -21,6 +21,8 @@ mod startup;
 mod stopping;
 #[path = "serve_lifecycle/support.rs"]
 mod support;
+#[path = "serve_lifecycle/unsupported_provider.rs"]
+mod unsupported_provider;
 
 /// Subprocess entry point for `serve` invocations (`argv[1] == "serve"`). No-op under normal `cargo test`.
 #[test]

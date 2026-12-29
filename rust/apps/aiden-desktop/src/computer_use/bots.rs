@@ -71,6 +71,7 @@ impl DesktopComputerUse {
             Err(error) => Some(error),
         };
         if let Some(detail) = not_ready {
+            let detail = aiden_shared::redaction::redact_diagnostic_text(&detail);
             eprintln!("aiden: Computer Use is allowed for Bot {bot_id} but is not ready. {detail}");
             self.close_bot(bot_id);
             return Ok(None);

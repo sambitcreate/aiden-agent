@@ -8,6 +8,7 @@
 use std::pin::Pin;
 use std::sync::Weak;
 
+use aiden_bot_runtime::bot_execution::BotBeforeCompact;
 use aiden_bot_runtime::bot_extension::{
     BotExtensionRuntimeConfig, BotExtensionRuntimeHandle, BotReadmission, BotSpendingHooks,
     install_bot_extension_runtime,
@@ -26,6 +27,7 @@ use aiden_bot_runtime::harness_host::{
 };
 use aiden_bot_runtime::import_serve_session;
 use aiden_bot_runtime::live_projection::BotLeftOutConnector;
+use aiden_bot_runtime::model_requests::recovery::BotModelCompaction;
 use aiden_bot_runtime::session_compaction::DEFAULT_BOT_IDLE_COMPACTION;
 use aiden_bot_runtime::tools::to_aiden;
 use aiden_bots::ingress::{bot_ingress_allows_tool, bot_ingress_refusal};
@@ -46,6 +48,9 @@ use super::inventory::blocking_here;
 use super::old_folder::{bring_over_folder, old_folder};
 
 pub(in crate::serve_startup) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// The window of a model that names none, as for a model the person adds without one.
+const UNKNOWN_CONTEXT_WINDOW: usize = 32_000;
 
 pub(in crate::serve_startup) const STOPPING: &str = "Aiden is stopping.";
 
@@ -311,7 +316,9 @@ pub(in crate::serve_startup) fn open_bot_service(
                 bots.bot_changed(bot_id);
             }
         })),
-        on_report: Some(Arc::new(|bot_id, error| eprintln!("aiden: Bot {bot_id}: {error}"))),
+        on_report: Some(Arc::new(|bot_id, error| {
+            eprintln!("aiden: Bot {bot_id}: {}", aiden_shared::redaction::redact_diagnostic_text(error));
+        })),
         prepare_tools: Some(Arc::new(move |bot_id, _| {
             let host = Arc::clone(&preparing);
             Box::pin(async move { host.prepare(&bot_id).await })
@@ -551,9 +558,44 @@ impl CliBots {
         let runtime = BotModelRuntime {
             model: BotModelSpec::new(provider.as_str(), model_id.as_str(), HashMap::new()),
             stream: Arc::new(stream),
+            compaction: Some(self.compaction(bot_id, resolved.model.context_window)),
         };
         self.host.models.register(bot_id, runtime);
         Ok(Some(DurableModelRef { provider, model_id }))
+    }
+
+    /// How the conversation of `bot_id` is shortened: main's CLI leaves it to pi-durable, which asks the
+    /// Bot's hooks first (`beforeCompact`, bot-extension.ts:2216-2240).
+    fn compaction(self: &Arc<Self>, bot_id: &str, context_window: f64) -> BotModelCompaction {
+        let (owner, bot_id) = (Arc::downgrade(self), bot_id.to_owned());
+        BotModelCompaction {
+            context_window: if context_window > 0.0 { context_window as usize } else { UNKNOWN_CONTEXT_WINDOW },
+            before_compact: Arc::new(move |compaction| {
+                let (bots, bot_id) = (owner.upgrade(), bot_id.clone());
+                Box::pin(async move {
+                    let bots = bots.ok_or_else(|| STOPPING.to_owned())?;
+                    bots.before_compact(&bot_id, compaction).await
+                })
+            }),
+        }
+    }
+
+    /// Before a summary is asked for: it is paid from what the turn may spend, and the person's
+    /// `PreCompact` hooks hear of it.
+    async fn before_compact(&self, bot_id: &str, compaction: BotBeforeCompact) -> Result<Option<String>, String> {
+        let answered = compaction.conversation.iter().flat_map(|conversation| {
+            let inputs = conversation.running_inputs().into_iter();
+            inputs.filter_map(|id| conversation.submission_by_id(id).ok().flatten().map(|input| input.request_id))
+        });
+        locked(&self.host.answering).insert(bot_id.to_owned(), answered.collect());
+        if let Some(refusal) = self.spending_refusal(bot_id, self.host.routine_run(bot_id).as_deref())? {
+            return Err(refusal);
+        }
+        let extension = locked(&self.host.extensions).get(bot_id).cloned();
+        match extension {
+            Some(extension) => Ok(extension.before_compact(compaction).await),
+            None => Ok(None),
+        }
     }
 
     /// Whether the person chose a model for `bot_id`. A Bot never falls back to another.
@@ -635,6 +677,11 @@ impl CliBots {
         let priced = resolved.model.clone();
         // The answer stops with the turn, and with the access the Bot was admitted with.
         let asking = BotSignal::new();
+        // Also when the turn no longer waits for the answer: its request must not run on.
+        let stopped = signal.add_listener({
+            let asking = asking.clone();
+            move || asking.abort("This operation was aborted")
+        });
         let mut message = {
             let answer = self.ask_model(resolved, context, SimpleStreamOptions::default(), "chat", &asking, partial);
             tokio::pin!(answer);
@@ -650,6 +697,7 @@ impl CliBots {
                 }
             }
         };
+        signal.remove_listener(stopped);
         let cost = compute_bot_message_cost_usd(&message, &priced);
         if message.stop_reason != StopReason::Aborted {
             let local = matches!(model.provider.as_str(), "ollama" | "lmstudio");

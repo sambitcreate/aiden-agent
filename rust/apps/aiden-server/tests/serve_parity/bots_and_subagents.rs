@@ -1279,6 +1279,12 @@ async fn cli_bot_spending_stays_with_the_runner_persists_limits_and_refuses_unre
     spend.record_request("runner", None, 0.75, false, Some("api_key")).unwrap();
     assert!(spend.refusal("runner", Some("Runner"), None).unwrap().is_none());
     spend.record_request("runner", None, 0.50, false, Some("api_key")).unwrap();
+    let saved = || serde_json::from_slice::<Value>(&fs::read(dir.join("spending.json")).unwrap()).unwrap();
+    assert_eq!(saved()["bots"]["runner"]["spentUsd"], 1.25);
+    assert_eq!(saved()["bots"].get("peer"), None);
+    // The only version Electron's `aiden serve` reads (packages/cli/src/bot-spending.ts:34).
+    assert_eq!(saved()["version"], 1);
+    assert_eq!((saved().get("dispatches"), saved().get("botPeriods")), (None, None));
 
     // Reopened spending service reads persisted spending.json and refuses runner, not peer:
     let reopened = CliBotSpending::new(&dir);
@@ -1289,11 +1295,51 @@ async fn cli_bot_spending_stays_with_the_runner_persists_limits_and_refuses_unre
     // OAuth-backed Bot is exempt from spending limits:
     spend.record_request("signed-in", None, 2.0, false, Some("oauth")).unwrap();
     assert!(spend.refusal("signed-in", Some("SignedIn"), None).unwrap().is_none());
+    assert_eq!(saved()["bots"].get("signed-in"), None);
 
     // Corrupt spending.json fails closed WITHOUT overwriting the corrupt file:
     fs::write(spend.spending_file(), "broken").unwrap();
     assert!(spend.refusal("runner", Some("Runner"), None).is_err());
     assert_eq!(fs::read_to_string(spend.spending_file()).unwrap(), "broken");
+}
+
+/// rust-only: earlier versions of this server wrote version 2, which Electron's `aiden serve` refuses.
+#[test]
+fn spending_an_earlier_version_saved_counts_and_becomes_readable_again() {
+    let tmp = temp_dir();
+    let dir = tmp.path();
+    atomic_json(&dir.join("aiden.json"), &json!({ "spendingLimits": { "botMonthUsd": 1.0 } })).unwrap();
+    let spend = CliBotSpending::new(dir);
+    spend.record_request("runner", None, 0.01, false, Some("api_key")).unwrap();
+    let file = spend.spending_file();
+    let read = || serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap();
+    let month = read()["bots"]["runner"]["period"].as_str().unwrap().to_owned();
+    let row = |period: &str, spent: f64, extra: f64| json!({ "botId": "runner", "period": period, "spentUsd": spent, "extraUsd": extra });
+    let key = |period: &str| json!(["runner", period]).to_string();
+    let request = json!({
+        "dispatchId": "dsp_0123456789abcdef", "owner": { "kind": "bot", "id": "runner" }, "providerId": "cli-bot",
+        "modelId": "default", "counts": true, "startedAt": 1.0, "monthStartDay": 1, "state": "recorded",
+        "costUsd": 0.9, "finishedAt": 2.0,
+    });
+    let earlier = json!({
+        "version": 2, "chats": {}, "bots": { "runner": { "period": month, "spentUsd": 0.2, "extraUsd": 0.0 } },
+        "botLimits": { "runner": 0.75 }, "runs": { "routine:r:1": 0.9 },
+        "dispatches": { "dsp_0123456789abcdef": request },
+        "botPeriods": {
+            (key(&month)): row(&month, 0.9, 0.5), (key("2020-01-01")): row("2020-01-01", 7.0, 0.0),
+        },
+    });
+    atomic_json(&file, &earlier).unwrap();
+
+    assert_eq!(spend.refusal("runner", None, None).unwrap(), None, "90 cents of 75 and the 50 allowed on top");
+    spend.record_request("runner", None, 0.5, false, Some("api_key")).unwrap();
+    let refusal = spend.refusal("runner", None, None).unwrap().expect("at the limit");
+    assert!(refusal.contains("$1.25"), "{refusal}");
+    let expected = json!({
+        "version": 1, "chats": {}, "bots": { "runner": { "period": month, "spentUsd": 1.4, "extraUsd": 0.5 } },
+        "botLimits": { "runner": 0.75 }, "runs": { "routine:r:1": 0.9 },
+    });
+    assert_eq!(read(), expected);
 }
 
 /// ts: durable CLI Bots can message each other
@@ -1709,7 +1755,7 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
 
     let srv = LoopbackServer::start_sync(move |_m, _p, _h, body| {
         if fail_next_c.swap(false, Ordering::SeqCst) {
-            return (500, "text/plain".into(), "transient provider outage".into());
+            return (401, "text/plain".into(), "invalid api key".into());
         }
         let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
         assert_eq!(
@@ -1853,11 +1899,11 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
     let hello_entry = entries.iter().find(|entry| entry["content"].as_str() == Some("Hello")).expect("Hello entry");
     assert_eq!(hello_entry["attachments"][0]["data"].as_str(), Some(image_data));
 
-    // 5. Failed turn MUST NOT be cached as completed:
+    // 5. Failed turn MUST NOT be cached as completed (a server error would be tried again: harness-host.ts:55-58):
     fail_next.store(true, Ordering::SeqCst);
     assert!(
         bots.send_durable(&bot_id, "Retryable turn", Some("retry-after-fail-1"), None).await.is_err(),
-        "transient 500 must fail"
+        "a refused key must fail"
     );
     let recovered = bots.send_durable(&bot_id, "Retryable turn", Some("retry-after-fail-1"), None).await.unwrap();
     assert_eq!(recovered["status"].as_str(), Some("completed"));

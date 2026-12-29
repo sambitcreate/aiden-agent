@@ -185,7 +185,7 @@ fn check_model(request: &OneShotRequest) -> Result<(), String> {
     let runtime = CliModelRuntime::open_with_env(&request.agent_dir, request.env.clone())?;
     let Some((model, _)) = runtime.get_model(provider, id) else {
         let missing = || format!("The model {provider}/{id} is not set up. See `aiden provider list`.");
-        return Err(crate::daemon_turns::unavailable(provider, missing));
+        return Err(runtime.unavailable(provider, id, missing));
     };
     // Moving an unsupported level to a near one would not be the run that was asked for.
     let supported = supported_thinking_levels(&model);

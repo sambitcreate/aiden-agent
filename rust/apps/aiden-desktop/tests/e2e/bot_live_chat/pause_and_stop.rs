@@ -44,7 +44,7 @@ fn invoke(app: &AppHarness, channel: &str, input: Value) -> Value {
         .unwrap_or_else(|error| panic!("{channel}: {error}"))
 }
 
-pub(super) fn running(app: &AppHarness, bot: &str) -> bool {
+pub(crate) fn running(app: &AppHarness, bot: &str) -> bool {
     let sessions = app.state().services.bots.runtime.sessions.clone();
     matches!(block_on(sessions.state(bot)), Ok(BotSessionState::Running { .. }))
 }
@@ -151,7 +151,7 @@ fn stopping_a_reply_that_is_slow_to_end_still_stops_it() {
 }
 
 /// Says enough to `bot` that its memory is due for a review.
-pub(super) fn say_notes(app: &mut AppHarness, bot: &str) {
+pub(crate) fn say_notes(app: &mut AppHarness, bot: &str) {
     for turn in 0..aiden_bots::memory::review::BOT_MEMORY_REVIEW_INTERVAL {
         let asked = app.provider.requests().len();
         app.fill("bcp-composer", &format!("Note number {turn}."));

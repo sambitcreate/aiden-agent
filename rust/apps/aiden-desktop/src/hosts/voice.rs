@@ -989,12 +989,13 @@ pub fn apply_composer_dictation_result(app: &mut App, raw_transcript: &str) {
         aiden_voice::dictionary::parse_dictation_dictionary(raw.get("dictationDictionary").unwrap_or(&Value::Null));
     let corrected = apply_dictation_dictionary(raw_transcript, &entries);
     if crate::bots::chat_sync::take_transcript(app, &corrected) {
+        app.composer.before_dictation = None;
         app.composer_dictation = ComposerDictationState::default();
         return;
     }
     let (final_text, caret_chars) = app.composer_dictation.finish_transcription(&corrected);
     let caret_byte = final_text.char_indices().nth(caret_chars).map_or(final_text.len(), |(b, _)| b);
-    app.composer.edit = rune::TextEdit::new(final_text);
+    app.composer.finish_dictation(&final_text);
     app.composer.edit.set_caret(caret_byte);
     app.composer_dictation = ComposerDictationState::default();
 }
@@ -1002,13 +1003,19 @@ pub fn apply_composer_dictation_result(app: &mut App, raw_transcript: &str) {
 /// Puts the message box back as it was before dictation that came to nothing.
 pub fn restore_composer_draft(app: &mut App) {
     let restored = app.composer_dictation.cancel();
+    let before = app.composer.before_dictation.take();
     if app.bots_ui.voice_bot.is_none() {
-        app.composer.edit = rune::TextEdit::new(restored);
+        let focused = app.composer.edit.focused;
+        // The same box as before, so whose words it holds is still known.
+        app.composer.edit =
+            before.filter(|before| before.text == restored).unwrap_or_else(|| rune::TextEdit::new(restored));
+        app.composer.edit.focused = focused;
     }
 }
 
 /// Begin composer voice dictation anchored at the composer's caret or selection.
 pub fn begin_composer_dictation(app: &mut App, session_id: Option<String>) {
+    app.composer.before_dictation = Some(app.composer.edit.clone());
     let draft = app.composer.edit.text.clone();
     let chars = |byte: usize| draft.get(..byte.min(draft.len())).map_or(0, |prefix| prefix.chars().count());
     let (anchor, focus) = (chars(app.composer.edit.anchor), chars(app.composer.edit.focus));

@@ -329,7 +329,7 @@ impl CliWorkspaceHost {
 
     /// `aiden: ${area}: ${message}` on the server's own output.
     pub(super) fn log(&self, area: &str, message: &str) {
-        (self.stderr)(&format!("aiden: {area}: {message}\n"));
+        (self.stderr)(&format!("aiden: {area}: {}\n", aiden_shared::redaction::redact_diagnostic_text(message)));
     }
 
     /// A private folder of this server's own beside its workspaces.
@@ -405,7 +405,7 @@ impl WorkspaceHost for CliWorkspaceHost {
         Ok(ScratchDirectory { name, folder_path: fs::canonicalize(&folder).unwrap_or(folder) })
     }
     fn create_id(&self) -> String {
-        format!("w-{}", uuid::Uuid::new_v4())
+        aiden_subagents::new_ids::draw_safe_id(|| format!("w-{}", uuid::Uuid::new_v4()))
     }
     fn now(&self) -> i64 {
         SystemClock::new().now_ms()

@@ -255,13 +255,13 @@ fn provider_auth(provider_id: &str, env: &EnvSnapshot, sign_ins: &ProviderOAuth)
     (api_key.is_some() || oauth.is_some()).then_some(AuthConfig { api_key, oauth })
 }
 
-/// The pinned pi.dev collection: every built-in provider Aiden ships (Codex has its own sign-in
+/// The pinned pi.dev collection: every built-in provider Aiden can send to (Codex has its own sign-in
 /// UI), each wrapped in the credential-free pi.dev overlay except Radius, whose account catalog
 /// provider is its own refresh policy.
 pub fn pi_registry(clock: Arc<dyn Clock>, env: &EnvSnapshot, sign_ins: &ProviderOAuth) -> PiModelsRegistry {
     let registry = PiModelsRegistry::new();
-    for id in aiden_pi_ai::catalog::usable_provider_ids() {
-        if id == OPENAI_CODEX_PROVIDER_ID {
+    for id in aiden_pi_ai::catalog::builtin_provider_ids() {
+        if id == OPENAI_CODEX_PROVIDER_ID || aiden_pi_ai::catalog::without_transport(id).is_some() {
             continue;
         }
         let provider: Arc<dyn CatalogProvider> = if id == "radius" {

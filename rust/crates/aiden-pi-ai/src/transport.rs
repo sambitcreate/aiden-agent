@@ -79,6 +79,51 @@ impl Client {
     }
 }
 
+/// The protocols that this app speaks. A model of any other one can never answer.
+#[derive(Clone, Copy)]
+enum Protocol {
+    OpenAiCompletions,
+    AnthropicMessages,
+    OpenAiResponses,
+    OpenAiCodexResponses,
+    GoogleGenerativeAi,
+    PiMessages,
+}
+
+impl Protocol {
+    fn of(api: &str) -> Option<Self> {
+        Some(match api {
+            API_OPENAI_COMPLETIONS => Self::OpenAiCompletions,
+            API_ANTHROPIC_MESSAGES => Self::AnthropicMessages,
+            API_OPENAI_RESPONSES => Self::OpenAiResponses,
+            API_OPENAI_CODEX_RESPONSES => Self::OpenAiCodexResponses,
+            API_GOOGLE_GENERATIVE_AI => Self::GoogleGenerativeAi,
+            API_PI_MESSAGES => Self::PiMessages,
+            _ => return None,
+        })
+    }
+
+    /// Whether requests have an address when the model names none.
+    fn has_default_address(self) -> bool {
+        matches!(self, Self::OpenAiCodexResponses | Self::GoogleGenerativeAi)
+    }
+}
+
+/// Whether `api` is one of this app's protocols.
+pub fn speaks(api: &str) -> bool {
+    Protocol::of(api).is_some()
+}
+
+/// Whether [`prepare`] can build a request that reaches somebody: the protocol is one of this app's
+/// and the address is complete. Pi's lists leave Azure's address empty and Cloudflare's with
+/// `{CLOUDFLARE_ACCOUNT_ID}` in it; nothing here fills those in.
+pub fn can_reach(api: &str, base_url: &str) -> bool {
+    Protocol::of(api).is_some_and(|protocol| match base_url.trim() {
+        "" => protocol.has_default_address(),
+        address => !address.contains(['{', '}']),
+    })
+}
+
 /// The request and parser for `model.api`.
 pub fn prepare(
     model: &Model,
@@ -86,32 +131,33 @@ pub fn prepare(
     options: &SimpleStreamOptions,
     now: f64,
 ) -> Result<(HttpRequest, Box<dyn ProtocolStream>), String> {
-    match model.api.as_str() {
-        API_OPENAI_COMPLETIONS => Ok((
+    let protocol =
+        Protocol::of(&model.api).ok_or_else(|| format!("No API provider registered for api: {}", model.api))?;
+    Ok(match protocol {
+        Protocol::OpenAiCompletions => (
             openai_completions::build_request(model, context, options)?,
             Box::new(openai_completions::Parser::new(model, now)),
-        )),
-        API_ANTHROPIC_MESSAGES => Ok((
+        ),
+        Protocol::AnthropicMessages => (
             anthropic_messages::build_request(model, context, options)?,
             Box::new(anthropic_messages::Parser::new(model, context, options, now)),
-        )),
-        API_OPENAI_RESPONSES => Ok((
+        ),
+        Protocol::OpenAiResponses => (
             openai_responses::build_request(model, context, options)?,
             Box::new(openai_responses::Parser::new(model, options, now)),
-        )),
-        API_OPENAI_CODEX_RESPONSES => Ok((
+        ),
+        Protocol::OpenAiCodexResponses => (
             openai_codex_responses::build_request(model, context, options)?,
             Box::new(openai_codex_responses::Parser::new(model, options, now)),
-        )),
-        API_GOOGLE_GENERATIVE_AI => Ok((
+        ),
+        Protocol::GoogleGenerativeAi => (
             google_generative_ai::build_request(model, context, options)?,
             Box::new(google_generative_ai::Parser::new(model, now)),
-        )),
-        API_PI_MESSAGES => {
-            Ok((pi_messages::build_request(model, context, options)?, Box::new(pi_messages::Parser::new(model, now))))
+        ),
+        Protocol::PiMessages => {
+            (pi_messages::build_request(model, context, options)?, Box::new(pi_messages::Parser::new(model, now)))
         }
-        other => Err(format!("No API provider registered for api: {other}")),
-    }
+    })
 }
 
 /// pi's `onPayload`: sees the built request body for `model` and may return a replacement.
@@ -226,7 +272,9 @@ fn spawn_reader(mut reader: impl std::io::Read + Send + 'static, chunks: SyncSen
                     }
                 }
                 Err(e) => {
-                    chunks.send(Err(RequestFailure::Body(e.to_string()))).ok();
+                    // The words every retry rule knows. Main's runtime says "terminated", which they know
+                    // too, but which tells a person nothing.
+                    chunks.send(Err(RequestFailure::Body(format!("Connection lost: {e}")))).ok();
                     break;
                 }
             }

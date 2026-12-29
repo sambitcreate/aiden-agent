@@ -32,6 +32,7 @@ mod empty_chat_migration;
 mod generative_ui_artifact_store;
 mod image_dimensions;
 mod image_placements;
+mod new_chat_id;
 mod newer_electron_chats;
 mod recent_chat_cache;
 mod staged_artifact_startup_recovery;

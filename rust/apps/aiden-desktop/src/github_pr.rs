@@ -508,7 +508,9 @@ impl DesktopGitHubState {
             on_change: Some(Arc::new(move |chat_id: &str| change_follow.changed(chat_id))),
             chat_was_answering: Arc::new(move |chat_id: &str, at: i64| answering.chat_was_answering(chat_id, at)),
             now: Arc::new(move || now_follows.now_ms()),
-            log: Some(Arc::new(|message: &str| eprintln!("follow-through: {message}"))),
+            log: Some(Arc::new(|message: &str| {
+                eprintln!("follow-through: {}", aiden_shared::redaction::redact_diagnostic_text(message))
+            })),
             timers: Arc::clone(&timers) as Arc<dyn CheckBackTimers>,
         });
 
@@ -527,7 +529,9 @@ impl DesktopGitHubState {
             now: Arc::new(move || now_checks.now_ms()),
             timers: Arc::clone(&timers) as Arc<dyn CheckBackTimers>,
             new_id: None,
-            log: Some(Arc::new(|message: &str| eprintln!("follow-through: {message}"))),
+            log: Some(Arc::new(|message: &str| {
+                eprintln!("follow-through: {}", aiden_shared::redaction::redact_diagnostic_text(message))
+            })),
         });
 
         let bound = FollowThroughServices {

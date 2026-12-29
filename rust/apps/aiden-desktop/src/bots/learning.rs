@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use aiden_bot_runtime::bot_execution::BotExecutionToolDeclaration;
+use aiden_bot_runtime::bot_execution::{BotDispatchCoordinator, BotExecutionToolDeclaration};
 use aiden_bot_runtime::error::BotSignal;
 use aiden_bots::application_service::BotApplicationService;
 use aiden_bots::commitments::{
@@ -41,6 +41,7 @@ use aiden_bots::routine_proposals::{
 use aiden_bots::routine_reflection::{ReflectionOutcome, RoutineReflection, RoutineReflectionDeps};
 use aiden_bots::runtime_authority::BotRuntimeAuthorityResolver;
 use aiden_bots::scheduled_routines::ScheduledTask;
+use aiden_limits::spending_core::SpendingOwner;
 use aiden_schedule::tz::{system_timezone, to_local_datetime};
 use aiden_shared::provider_failure::provider_error_log_label;
 use serde_json::{Value, json};
@@ -62,6 +63,7 @@ fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// A memory-work request on the Bot's own model, tools and tool calls included.
 pub(super) struct DesktopMemoryModel {
     pub pi_runtime: Arc<Mutex<Option<PiRuntime>>>,
+    pub dispatches: Arc<BotDispatchCoordinator>,
     pub bot_id: String,
     pub provider_id: String,
     pub model_id: String,
@@ -136,6 +138,8 @@ impl MemoryModel for DesktopMemoryModel {
         let pi = locked(&self.pi_runtime)
             .clone()
             .ok_or_else(|| BotMemoryError::Store("Model runtime is not ready yet.".to_owned()))?;
+        let spending = pi.usage_limit_bridge().map(|bridge| Arc::clone(&bridge.limits.spending));
+        let owner = SpendingOwner::bot(&self.bot_id);
         let provider_request = BotProviderRequest {
             bot_id: self.bot_id.clone(),
             provider_id: self.provider_id.clone(),
@@ -155,9 +159,25 @@ impl MemoryModel for DesktopMemoryModel {
         };
         let signal = BotSignal::new();
         let cancelled = request.signal;
+        let (dispatches, provider_id) = (Arc::clone(&self.dispatches), self.provider_id.clone());
         super::peers::run_sync(async move {
             let abort = signal.clone();
-            let answer = stream_bot_request(pi, provider_request, signal, None, None);
+            // `beforeDispatch` and `afterDispatch` of `createBotBackgroundExecutionModels`: memory work counts
+            // toward the Bot's month and stops at its limit. It waits for a reply's request to end first, which
+            // until then is one of unknown cost. As in main, only a cancelled review ends that wait
+            // (bot-session-main.ts:784, review.ts:188).
+            let answer = async {
+                let _turn = dispatches.acquire("memory", &[format!("bot:{}", owner.scope.id)], signal.clone()).await?;
+                let refusal = spending.as_ref().map(|spending| spending.refusal(&owner, None)).transpose();
+                if let Some(refusal) = refusal.map_err(|error| error.message)?.flatten() {
+                    return Err(refusal);
+                }
+                let answer = stream_bot_request(pi, provider_request, signal, None, None).await?;
+                if let Some(spending) = &spending {
+                    drop(spending.record_answer(&owner, &provider_id, answer.usage.cost.total));
+                }
+                Ok(answer)
+            };
             tokio::pin!(answer);
             loop {
                 tokio::select! {
