@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Revision 74 seamless sync runtime. Inbox prompt copy reuses strings_cards_polish.xml. -->
+    <string name="chat_row_more_actions_cd">More actions for %1$s</string>
 </resources>

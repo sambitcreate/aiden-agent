@@ -91,7 +91,8 @@ private val PROMPT_DEFAULT_CAPABILITIES = listOf(
     AidenRemoteCapability.APPROVAL_RESPOND,
     AidenRemoteCapability.QUESTIONS_RESPOND,
     AidenRemoteCapability.RUNS_OBSERVE,
-    AidenRemoteCapability.RUNS_CONTROL
+    AidenRemoteCapability.RUNS_CONTROL,
+    AidenRemoteCapability.RUNS_PROMPT_SNAPSHOT
 )
 
 /** Phase 1 Worker 7 parity checks: HTML written-file links, contrast-safe statuses and Inbox prompts. */
@@ -752,6 +753,55 @@ class AidenCardsParityTest {
     }
 
     @Test
+    fun inlinePromptsFallBackToRunEventsOnPreRev74HostsAndHttp413Snapshots() {
+        val legacyDesk = PromptDesk(
+            capabilities = PROMPT_DEFAULT_CAPABILITIES - AidenRemoteCapability.RUNS_PROMPT_SNAPSHOT
+        )
+        legacyDesk.page = listOf(
+            promptSummary("chat_a", rowState = "needs_approval"),
+            promptSummary("chat_b", rowState = "needs_input")
+        )
+        legacyDesk.runEventFeeds = mapOf(
+            "chat_a" to approvalEventFeed("chat_a"),
+            "chat_b" to questionEventFeed("chat_b")
+        )
+        promptScenario(legacyDesk) {
+            connected()
+            waitFor("legacy run-event prompts loaded") {
+                home.inlinePrompts.value["chat_a"] is AidenInboxPromptCardState.Approval &&
+                    home.inlinePrompts.value["chat_b"] is AidenInboxPromptCardState.Question
+            }
+            assertTrue("pre-rev-74 hosts never request the snapshot route", legacyDesk.promptRequests.isEmpty())
+            assertEquals(setOf("chat_a", "chat_b"), legacyDesk.runEventRequests.toSet())
+            assertEquals(
+                "Run tests",
+                (home.inlinePrompts.value["chat_a"] as AidenInboxPromptCardState.Approval).headline
+            )
+            assertEquals(
+                "Which database?",
+                (home.inlinePrompts.value["chat_b"] as AidenInboxPromptCardState.Question).headline
+            )
+        }
+
+        val oversizedDesk = PromptDesk()
+        oversizedDesk.page = listOf(promptSummary("chat_a", rowState = "needs_approval"))
+        oversizedDesk.promptErrorStatus = 413
+        oversizedDesk.runEventFeeds = mapOf("chat_a" to approvalEventFeed("chat_a"))
+        promptScenario(oversizedDesk) {
+            connected()
+            waitFor("HTTP 413 snapshot falls back to run events") {
+                home.inlinePrompts.value["chat_a"] is AidenInboxPromptCardState.Approval
+            }
+            assertEquals(listOf("chat_a"), oversizedDesk.promptRequests.toList())
+            assertEquals(listOf("chat_a"), oversizedDesk.runEventRequests.toList())
+            assertEquals(
+                "Run tests",
+                (home.inlinePrompts.value["chat_a"] as AidenInboxPromptCardState.Approval).headline
+            )
+        }
+    }
+
+    @Test
     fun workspaceUsageAsksForMonthOnRev71AndFallsBackTo30DaysOn400() {
         val desk = PromptDesk()
         desk.usageMonthRefuses = true
@@ -795,6 +845,27 @@ class AidenCardsParityTest {
 
     private fun idlePromptJson(chatId: String): String =
         """{"protocolVersion":1,"chatId":"$chatId","runId":null,"state":null,"approvals":[],"questions":[]}"""
+    private fun runSseFrame(streamId: String, sequence: Int, type: String, payload: String): String =
+        "id: $sequence\nevent: $type\ndata: {\"protocolVersion\":1,\"streamId\":\"$streamId\"," +
+            "\"sequence\":$sequence,\"timestamp\":\"2026-09-01T12:01:00Z\",\"type\":\"$type\"," +
+            "\"terminal\":false,\"payload\":$payload}\n\n"
+
+    private fun approvalEventFeed(chatId: String, runId: String = "run-$chatId"): String =
+        runSseFrame(
+            streamId = runId,
+            sequence = 1,
+            type = "approval_required",
+            payload = """{"approvalId":"approval-1","summary":"Run tests","toolCallId":"call-1","toolName":"run_command","canAllow":true,"scopes":["once","always"]}"""
+        )
+
+    private fun questionEventFeed(chatId: String, runId: String = "run-$chatId"): String =
+        runSseFrame(
+            streamId = runId,
+            sequence = 1,
+            type = "question_required",
+            payload = """{"promptId":"prompt-1","toolCallId":"call-2","questions":[{"question":"Which database?","header":"Storage","multiSelect":false,"options":[{"label":"Postgres","description":"Relational database"},{"label":"SQLite","description":"A local file"}]}]}"""
+        )
+
 
     private fun errorEnvelope(code: String): String =
         """{"error":{"code":"$code","message":"Test failure.","requestId":"req_1","retryable":false}}"""
@@ -862,11 +933,13 @@ class AidenCardsParityTest {
         @Volatile var page: List<AidenChatSummary> = emptyList()
         @Volatile var promptPayloads: Map<String, String> = emptyMap()
         @Volatile var promptErrorStatus: Int? = null
+        @Volatile var runEventFeeds: Map<String, String> = emptyMap()
         @Volatile var approvalResponseStatus: Int = 200
         @Volatile var questionResponseStatus: Int = 200
         @Volatile var usageMonthRefuses: Boolean = false
         @Volatile var holdApproval: CountDownLatch? = null
         val promptRequests = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val runEventRequests = java.util.concurrent.CopyOnWriteArrayList<String>()
         val approvalBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
         val questionBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
         val usageRanges = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -914,6 +987,17 @@ class AidenCardsParityTest {
                                     .setBody(errorEnvelope("capability_denied"))
                             } else {
                                 MockResponse().setBody(promptPayloads[chatId] ?: idlePromptJson(chatId))
+                            }
+                        }
+                        path.contains("/runs/current/events") && method == "GET" -> {
+                            val chatId = Regex("/chats/([^/]+)/runs/current/events$")
+                                .find(path)?.groupValues?.get(1).orEmpty()
+                            runEventRequests += chatId
+                            val feed = runEventFeeds[chatId]
+                            if (feed != null) {
+                                MockResponse().setHeader("Content-Type", "text/event-stream").setBody(feed)
+                            } else {
+                                MockResponse().setResponseCode(503)
                             }
                         }
                         path.contains("/approvals/") && path.endsWith("/respond") && method == "POST" -> {

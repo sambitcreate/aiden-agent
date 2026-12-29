@@ -126,6 +126,7 @@ import sbtbiswas.AidenOnTheGo.features.remote.AidenProductTopBarHeight
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.features.scheduled.AidenScheduledTasksScreen
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
+import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
 import sbtbiswas.AidenOnTheGo.models.AidenChatSummary
 import sbtbiswas.AidenOnTheGo.models.AidenNoWorkspace
 import sbtbiswas.AidenOnTheGo.models.AidenUsageSummary
@@ -359,7 +360,13 @@ private fun AidenWorkspaceHome(
         if (client != null && connectionState == AidenConnectionState.CONNECTED) viewModel.load()
     }
     // Coming back to the app rereads stale data underneath what is already shown.
-    LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.revalidate() }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        viewModel.onForegroundChanged(true)
+        viewModel.revalidate()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        viewModel.onForegroundChanged(false)
+    }
     LaunchedEffect(errorMessage) {
         errorMessage?.let {
             if (
@@ -1039,10 +1046,18 @@ private fun AidenWorkspaceHome(
         if (renameTarget != null && (!canRenameChats || client == null)) chatToRename = null
     }
     val renameClient = client
+    val renameInstanceId = activeInstanceId
     if (renameTarget != null && canRenameChats && renameClient != null) {
-        val renameTransport = remember(renameClient) {
+        val renameTransport = remember(renameClient, renameInstanceId) {
             AidenChatRenameTransport { chatId, revision, title ->
-                renameClient.renameChat(chatId, revision, title)
+                if (!coordinator.holdsReadAuthority(renameClient, renameInstanceId)) {
+                    throw AidenRemoteClientException.InstallationChanged
+                }
+                val renamed = renameClient.renameChat(chatId, revision, title)
+                if (!coordinator.holdsReadAuthority(renameClient, renameInstanceId)) {
+                    throw AidenRemoteClientException.InstallationChanged
+                }
+                renamed
             }
         }
         AidenChatRenameDialog(
@@ -1051,8 +1066,10 @@ private fun AidenWorkspaceHome(
             currentTitle = renameTarget.title,
             transport = renameTransport,
             onRenamed = { renamed ->
-                viewModel.accept(renamed)
-                viewModel.load(force = true)
+                if (coordinator.holdsReadAuthority(renameClient, renameInstanceId)) {
+                    viewModel.accept(renamed)
+                    viewModel.load(force = true)
+                }
                 chatToRename = null
             },
             onDismissRequest = { chatToRename = null }
@@ -1617,6 +1634,7 @@ private fun AidenWorkspaceChatRow(
     onRename: () -> Unit = {}
 ) {
     val palette = AidenTheme.palette
+    val rowTitle = chat.title.ifBlank { stringResource(R.string.workspace_new_chat) }
     var showRowMenu by remember(chat.id) { mutableStateOf(false) }
     Surface(
         onClick = onClick,
@@ -1645,7 +1663,7 @@ private fun AidenWorkspaceChatRow(
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    chat.title.ifBlank { stringResource(R.string.workspace_new_chat) },
+                    rowTitle,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Medium,
                     color = palette.foreground,
@@ -1677,7 +1695,7 @@ private fun AidenWorkspaceChatRow(
                     IconButton(onClick = { showRowMenu = true }) {
                         Icon(
                             Icons.Default.MoreVert,
-                            contentDescription = stringResource(R.string.action_more_actions),
+                            contentDescription = stringResource(R.string.chat_row_more_actions_cd, rowTitle),
                             tint = palette.secondary
                         )
                     }
