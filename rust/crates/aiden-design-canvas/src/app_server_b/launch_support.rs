@@ -820,15 +820,9 @@ impl DesignAppRecords for FileDesignAppRecords {
     }
 }
 
-// ── WorkspaceMutationGate (port of workspace-mutation-gate.ts) ──────────────
+// ── The workspace's mutation gate ───────────────────────────────────────────
 
-struct GateState {
-    changing: HashSet<String>,
-    admissions: HashMap<String, Vec<(u64, CancelToken)>>,
-    next_id: u64,
-}
-
-/// Active admission to a workspace mutation gate.
+/// Active admission to the workspace's mutation gate.
 pub struct GateAdmission {
     /// Aborted if a workspace mutation starts while admitted.
     pub signal: CancelToken,
@@ -836,6 +830,11 @@ pub struct GateAdmission {
 }
 
 impl GateAdmission {
+    /// An admission that `release` gives back.
+    pub fn new(signal: CancelToken, release: Box<dyn FnOnce() + Send>) -> Self {
+        Self { signal, release_fn: Mutex::new(Some(release)) }
+    }
+
     /// Releases this admission. Idempotent.
     pub fn release(&self) {
         if let Some(f) = self.release_fn.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
@@ -850,84 +849,14 @@ impl Drop for GateAdmission {
     }
 }
 
-/// Coordinates workspace folder/permission mutations with in-flight design app starts/scaffolds.
-#[derive(Clone)]
-pub struct WorkspaceMutationGate {
-    state: Arc<Mutex<GateState>>,
-}
-
-impl Default for WorkspaceMutationGate {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl WorkspaceMutationGate {
-    /// Creates a new mutation gate.
-    pub fn new() -> Self {
-        Self {
-            state: Arc::new(Mutex::new(GateState { changing: HashSet::new(), admissions: HashMap::new(), next_id: 1 })),
-        }
-    }
-
-    /// Whether `workspace_id` is currently undergoing a mutation.
-    pub fn is_changing(&self, workspace_id: Option<&str>) -> bool {
-        let Some(id) = workspace_id else {
-            return false;
-        };
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).changing.contains(id)
-    }
-
-    /// Begins a workspace mutation, aborting all active admissions for `workspace_id`.
-    pub fn begin(&self, workspace_id: &str) -> Result<Box<dyn FnOnce() + Send>, String> {
-        let tokens = {
-            let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if guard.changing.contains(workspace_id) {
-                return Err("The workspace is already changing.".to_owned());
-            }
-            guard.changing.insert(workspace_id.to_owned());
-            guard
-                .admissions
-                .get(workspace_id)
-                .map(|list| list.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>())
-                .unwrap_or_default()
-        };
-        for token in tokens {
-            token.abort(Some("The workspace is changing."));
-        }
-        let state = Arc::clone(&self.state);
-        let ws = workspace_id.to_owned();
-        Ok(Box::new(move || {
-            state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).changing.remove(&ws);
-        }))
-    }
-
-    /// Admits an operation on `workspace_id`, returning an admission whose `signal` aborts on mutation.
-    pub fn admit(&self, workspace_id: &str) -> Result<GateAdmission, String> {
-        let (id, signal) = {
-            let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if guard.changing.contains(workspace_id) {
-                return Err("The workspace is changing. Try again in a moment.".to_owned());
-            }
-            let id = guard.next_id;
-            guard.next_id = guard.next_id.saturating_add(1);
-            let signal = CancelToken::new();
-            guard.admissions.entry(workspace_id.to_owned()).or_default().push((id, signal.clone()));
-            (id, signal)
-        };
-        let state = Arc::clone(&self.state);
-        let ws = workspace_id.to_owned();
-        let release = Box::new(move || {
-            let mut guard = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(list) = guard.admissions.get_mut(&ws) {
-                list.retain(|(existing, _)| *existing != id);
-                if list.is_empty() {
-                    guard.admissions.remove(&ws);
-                }
-            }
-        });
-        Ok(GateAdmission { signal, release_fn: Mutex::new(Some(release)) })
-    }
+/// `gate: Pick<WorkspaceMutationGate, 'admit'>`: the app's one gate, which whatever changes or
+/// deletes a workspace closes first.
+pub trait AppMutationGate: Send + Sync {
+    /// Admits an operation on `workspace_id`; its `signal` aborts when the workspace starts changing.
+    ///
+    /// # Errors
+    /// While the workspace is changing.
+    fn admit(&self, workspace_id: &str) -> Result<GateAdmission, String>;
 }
 
 /// Helper to create a default blank `DesignAppStatus`.

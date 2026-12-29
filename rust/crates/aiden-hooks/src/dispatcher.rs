@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
@@ -239,8 +240,54 @@ struct BackgroundJob {
 struct BackgroundState {
     next_id: u64,
     queue: VecDeque<BackgroundJob>,
-    running: Vec<(u64, CancellationToken)>,
+    running: Vec<RunningJob>,
     idle_notify: Arc<Notify>,
+    /// One background hook ended.
+    ended: Arc<Notify>,
+    /// No background hook starts any more: the app quits.
+    shut_down: bool,
+    /// The folders being deleted, by the id of their [`ClosedFolder`].
+    closed: Vec<(u64, PathBuf)>,
+}
+
+impl BackgroundState {
+    fn admits(&self, cwd: &str) -> bool {
+        !self.shut_down && !self.closed.iter().any(|(_, folder)| works_in(cwd, folder))
+    }
+}
+
+/// While this is held no background hook starts in the folder ([`AidenHookDispatcher::close_folder`]).
+#[must_use = "background hooks may start in the folder again once this is dropped"]
+pub struct ClosedFolder {
+    inner: Arc<DispatcherInner>,
+    id: u64,
+}
+
+impl Drop for ClosedFolder {
+    fn drop(&mut self) {
+        if let Ok(mut bg) = self.inner.bg.lock() {
+            bg.closed.retain(|(id, _)| *id != self.id);
+        }
+    }
+}
+
+impl std::fmt::Debug for ClosedFolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClosedFolder").finish_non_exhaustive()
+    }
+}
+
+struct RunningJob {
+    id: u64,
+    cwd: String,
+    token: CancellationToken,
+}
+
+/// Whether a hook started in `cwd` works in `folder` or below it.
+fn works_in(cwd: &str, folder: &Path) -> bool {
+    let cwd = Path::new(cwd);
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    cwd.starts_with(folder) || real(cwd).starts_with(real(folder))
 }
 
 #[derive(Clone)]
@@ -315,6 +362,9 @@ impl AidenHookDispatcher {
                     queue: VecDeque::new(),
                     running: Vec::new(),
                     idle_notify: Arc::new(Notify::new()),
+                    ended: Arc::new(Notify::new()),
+                    shut_down: false,
+                    closed: Vec::new(),
                 }),
             }),
         }
@@ -340,13 +390,59 @@ impl AidenHookDispatcher {
                 return;
             };
             bg.queue.clear();
-            for (_, token) in &bg.running {
-                token.cancel();
+            for job in &bg.running {
+                job.token.cancel();
             }
             bg.idle_notify.clone()
         };
         if self.background_hook_count() == 0 {
             notify.notify_waiters();
+        }
+    }
+
+    /// [`Self::stop_background_hooks`] for the end of the app: none starts afterwards either, so
+    /// what a reply that is still ending starts does not outlive it.
+    pub fn shut_down_background_hooks(&self) {
+        if let Ok(mut bg) = self.inner.bg.lock() {
+            bg.shut_down = true;
+        }
+        self.stop_background_hooks();
+    }
+
+    /// Stops the background hooks started in `folder` and waits until none works there, so the
+    /// folder can be deleted. None starts there until the answer is dropped, whatever a reply that
+    /// ends meanwhile asks for. Hooks elsewhere go on.
+    pub async fn close_folder(&self, folder: &Path) -> ClosedFolder {
+        let id = self.inner.next_flight_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut bg) = self.inner.bg.lock() {
+            bg.closed.push((id, folder.to_path_buf()));
+        }
+        let closed = ClosedFolder { inner: Arc::clone(&self.inner), id };
+        self.stop_background_hooks_in(folder).await;
+        closed
+    }
+
+    async fn stop_background_hooks_in(&self, folder: &Path) {
+        loop {
+            let ended = {
+                let Ok(mut bg) = self.inner.bg.lock() else {
+                    return;
+                };
+                bg.queue.retain(|job| !works_in(&job.context.cwd, folder));
+                let mut working = false;
+                for job in bg.running.iter().filter(|job| works_in(&job.cwd, folder)) {
+                    job.token.cancel();
+                    working = true;
+                }
+                if !working {
+                    if bg.running.is_empty() && bg.queue.is_empty() {
+                        bg.idle_notify.notify_waiters();
+                    }
+                    return;
+                }
+                bg.ended.clone().notified_owned()
+            };
+            ended.await;
         }
     }
 
@@ -473,6 +569,9 @@ impl AidenHookDispatcher {
                 let Ok(mut bg) = self.inner.bg.lock() else {
                     return;
                 };
+                if !bg.admits(&job.context.cwd) {
+                    continue;
+                }
                 if bg.running.len() >= self.inner.async_concurrency && bg.queue.len() >= self.inner.async_queue_limit {
                     rejected = Some(job);
                 } else {
@@ -508,7 +607,7 @@ impl AidenHookDispatcher {
                 let job_id = bg.next_id;
                 bg.next_id += 1;
                 let token = CancellationToken::new();
-                bg.running.push((job_id, token.clone()));
+                bg.running.push(RunningJob { id: job_id, cwd: job.context.cwd.clone(), token: token.clone() });
                 (job, job_id, token)
             };
             let (job, job_id, token) = next_job;
@@ -539,9 +638,8 @@ impl AidenHookDispatcher {
                     let Ok(mut bg) = this.inner.bg.lock() else {
                         return;
                     };
-                    if let Some(pos) = bg.running.iter().position(|(id, _)| *id == job_id) {
-                        bg.running.remove(pos);
-                    }
+                    bg.running.retain(|running| running.id != job_id);
+                    bg.ended.notify_waiters();
                     if bg.running.is_empty() && bg.queue.is_empty() { Some(bg.idle_notify.clone()) } else { None }
                 };
                 this.pump_background();

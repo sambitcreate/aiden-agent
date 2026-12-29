@@ -6,7 +6,7 @@ use aiden_hooks::{
     HookDispatchContext, HookDispatcher, HookEvent, HookOutcome, HookPayload, HookPermissionDecision, HookScope,
     SubagentStop, WorktreeSetupHookInput, bot_hooks_without_folder, bot_surface_hooks, hook_block_text,
     hook_lines_for_log, hook_post_tool_additions, hook_stop_continuation, observe_subagent_stop,
-    run_worktree_setup_hooks,
+    run_worktree_setup_hooks, run_worktree_setup_hooks_with_result,
 };
 use async_trait::async_trait;
 
@@ -264,6 +264,40 @@ async fn worktree_setup_hook_that_throws_reports_nothing() {
         run_worktree_setup_hooks(&input, Arc::new(move || ok_disp.clone())).await,
         vec!["Hook setup timed out."]
     );
+}
+
+/// rust-only: helpers' worktrees carry their parent workspace's id; main keys the run by that id
+/// alone, so only the first helper's worktree was set up.
+#[tokio::test]
+async fn every_worktree_of_one_workspace_is_set_up_and_its_signal_reaches_the_hooks() {
+    let seen: Arc<Mutex<Vec<(String, Option<String>, bool)>>> = Arc::default();
+    let record = Arc::clone(&seen);
+    let dispatcher: Arc<dyn HookDispatcher> = Arc::new(FixedDispatcher {
+        has: Arc::new(|_, _, _| true),
+        dispatch: Arc::new(move |_, _, context| {
+            let stopped = context.signal.is_some_and(|signal| signal.is_cancelled());
+            record.lock().expect("lock").push((context.cwd, context.idempotency_key, stopped));
+            Ok(HookOutcome::default())
+        }),
+    });
+    let stop = tokio_util::sync::CancellationToken::new();
+    stop.cancel();
+    for (worktree, signal) in [("/wt/one", None), ("/wt/two", Some(stop))] {
+        let input = WorktreeSetupHookInput {
+            source_folder_path: "/src".to_owned(),
+            source_root: "/src".to_owned(),
+            worktree_path: worktree.to_owned(),
+            workspace_path: worktree.to_owned(),
+            workspace_id: "parent".to_owned(),
+            branch: "b".to_owned(),
+        };
+        let dispatcher = Arc::clone(&dispatcher);
+        run_worktree_setup_hooks_with_result(&input, Arc::new(move || Arc::clone(&dispatcher)), signal).await;
+    }
+    let seen = seen.lock().expect("lock");
+    assert_eq!((seen[0].0.as_str(), seen[1].0.as_str()), ("/wt/one", "/wt/two"));
+    assert_ne!(seen[0].1, seen[1].1, "each worktree has its own run");
+    assert_eq!((seen[0].2, seen[1].2), (false, true));
 }
 
 /// rust-only: a key a hook prints is masked in Aiden's log, and each message is one line of at most 500

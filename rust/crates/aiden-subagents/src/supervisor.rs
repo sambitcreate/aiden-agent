@@ -994,6 +994,7 @@ pub trait SupervisorHooks: Send + Sync {
         _identity: &SubagentRunIdentity,
         _task: &SubagentTaskRequest,
         _authority: &SubagentAuthorityV2,
+        _model: &ResolvedSupervisorChildModel,
     ) -> Option<crate::acceptance::SupervisorWatchdogController> {
         None
     }
@@ -2510,15 +2511,14 @@ impl SubagentSupervisor {
                 let workspace_id_c = self.config.workspace_id.clone();
                 let tree_pause_c = Arc::clone(&tree_pause);
                 // TS `createWatchdogController(...)` per prepared depth-1 run (never Bots).
-                let watchdog_ctrl = if self.time_limit == SubagentTimeLimit::Bot {
-                    None
-                } else {
-                    slot.prep
-                        .authority
-                        .as_ref()
-                        .filter(|a| a.depth == 1)
-                        .and_then(|a| self.hooks.create_watchdog_controller(&slot.identity, &slot.task, a))
-                };
+                let watchdog_ctrl =
+                    if self.time_limit == SubagentTimeLimit::Bot {
+                        None
+                    } else {
+                        slot.prep.authority.as_ref().filter(|a| a.depth == 1).and_then(|a| {
+                            self.hooks.create_watchdog_controller(&slot.identity, &slot.task, a, &slot.model)
+                        })
+                    };
                 // TS `acceptanceAttestationRequired` (top-level foreground runs; never Bots).
                 let acceptance_attestation_required = !accept_bot
                     && slot.prep.authority.as_ref().is_some_and(|authority| {

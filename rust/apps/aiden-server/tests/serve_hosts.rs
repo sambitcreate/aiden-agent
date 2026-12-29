@@ -38,3 +38,6 @@ mod workspace_services;
 
 #[path = "serve_hosts/background_subagents.rs"]
 mod background_subagents;
+
+#[path = "serve_hosts/worktree_setup.rs"]
+mod worktree_setup;

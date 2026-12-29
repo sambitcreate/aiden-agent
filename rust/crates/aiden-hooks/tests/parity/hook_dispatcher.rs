@@ -434,3 +434,52 @@ async fn aborted_idempotent_dispatch_does_not_poison_replay() {
     let fifth_outcome = fifth.await.expect("join");
     assert_eq!(fifth_outcome.ran_hooks, vec!["guard"]);
 }
+
+/// rust-only: a worktree is deleted only once nothing works in it; main leaves a background hook
+/// running in the folder it deletes.
+#[tokio::test]
+async fn background_hooks_of_one_folder_stop_before_it_is_deleted() {
+    // Each run lasts until it is stopped.
+    let started = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&started);
+    let run: HookRunFn = Arc::new(move |_, _, context| {
+        count.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            context.signal.expect("a stop signal").cancelled().await;
+            HookRawRun { aborted: true, exit_code: None, ..raw() }
+        })
+    });
+    let mut opts = HookDispatcherOptions::new(Arc::new(FnSource {
+        f: Arc::new(|| Ok(vec![ActiveHook::runnable(hook_def("bg", true, HookEvent::Stop))])),
+    }));
+    opts.run = Some(run);
+    opts.async_concurrency = 2;
+    let dispatcher = AidenHookDispatcher::new(opts);
+    for cwd in ["/work/other", "/work/tree/sub", "/work/tree"] {
+        let context = HookDispatchContext { cwd: cwd.to_owned(), ..ctx() };
+        dispatcher.dispatch(HookEvent::Stop, stop_payload(), context).await.expect("ok");
+    }
+    while started.load(Ordering::SeqCst) < 2 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(dispatcher.background_hook_count(), 3, "two run, the third waits");
+
+    let closed = dispatcher.close_folder(std::path::Path::new("/work/tree")).await;
+    assert_eq!(dispatcher.background_hook_count(), 1, "the other folder's hook goes on");
+    assert_eq!(started.load(Ordering::SeqCst), 2, "the waiting one never starts");
+
+    // A reply that ends while the folder is being deleted starts none there.
+    let stop_in = async |cwd: &str| {
+        let context = HookDispatchContext { cwd: cwd.to_owned(), ..ctx() };
+        dispatcher.dispatch(HookEvent::Stop, stop_payload(), context).await.expect("ok");
+        dispatcher.background_hook_count()
+    };
+    assert_eq!(stop_in("/work/tree/sub").await, 1);
+    // The folder stayed after all: hooks work there again.
+    drop(closed);
+    assert_eq!(stop_in("/work/tree").await, 2);
+
+    dispatcher.shut_down_background_hooks();
+    dispatcher.when_background_idle().await;
+    assert_eq!(stop_in("/work/other").await, 0, "none starts once the app ends");
+}

@@ -9,8 +9,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use aiden_core::{EnvSnapshot, SystemClock};
 use aiden_git::{ExecPlatform, GitExecutableResolver, GitService, GitServiceOptions};
@@ -220,6 +220,53 @@ async fn real_git_worktree_lifecycle_clean_auto_remove_dirty_committed_preservat
 
     env.manager().reconcile_startup().await.unwrap();
     assert!(!exists(&chat3_keep.worktree_root));
+}
+
+/// Notes whether the worktree was gone when it was given back.
+struct Closed(PathBuf, Arc<Mutex<Vec<bool>>>);
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        self.1.lock().unwrap().push(exists(&self.0));
+    }
+}
+
+/// rust-only: main deletes a helper's worktree while the person's background hooks still work in it.
+/// Aiden ends them first and keeps the folder when they do not end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worktree_that_hooks_still_work_in_is_kept() {
+    let env = TempGitRepo::new();
+    let ws = env.workspace_id;
+    let ends = Arc::new(AtomicBool::new(false));
+    let left = Arc::new(Mutex::new(Vec::new()));
+    let mut deps = env.deps();
+    let (hooks_end, seen) = (Arc::clone(&ends), Arc::clone(&left));
+    deps.close_worktree = Some(Arc::new(move |worktree| {
+        if !hooks_end.load(Ordering::SeqCst) {
+            return Err("A hook still runs.".to_owned());
+        }
+        Ok(Box::new(Closed(worktree.to_path_buf(), Arc::clone(&seen))))
+    }));
+    let manager = SubagentWorktreeManager::new(deps);
+
+    let unused = manager.allocate_for_run("run-hooks-1", "chat-1", ws, &env.repo_dir).await.unwrap().worktree_root;
+    let kept = manager.finalize_worktree("run-hooks-1").await.unwrap().unwrap();
+    assert_eq!(kept.disposition, SubagentWorktreeDisposition::RetainedDirty);
+    assert!(manager.discard_worktree("run-hooks-1", "chat-1", ws, true).await.is_err());
+    drop(manager.tombstone_chat_worktrees("chat-1").await);
+    let not_started = manager.allocate_for_run("run-hooks-2", "chat-2", ws, &env.repo_dir).await.unwrap().worktree_root;
+    drop(manager.rollback_pre_launch("run-hooks-2").await);
+    assert!(exists(&unused) && exists(&not_started), "both folders stay");
+    assert!(left.lock().unwrap().is_empty());
+
+    ends.store(true, Ordering::SeqCst);
+    manager.reconcile_startup().await.unwrap();
+    assert!(!exists(&unused), "the deleted chat's goes at the next start");
+    let used = manager.allocate_for_run("run-hooks-3", "chat-2", ws, &env.repo_dir).await.unwrap().worktree_root;
+    manager.discard_worktree("run-hooks-3", "chat-2", ws, true).await.unwrap();
+    assert!(!exists(&used));
+    let left = left.lock().unwrap();
+    assert!(!left.is_empty() && left.iter().all(|there| !there), "held until the folder was gone: {left:?}");
 }
 
 /// ts: worktree inspection retains dirty worktrees with unsanitizable tilde-prefixed files and keeps summary contract parity
