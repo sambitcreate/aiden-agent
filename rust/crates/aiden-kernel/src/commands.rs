@@ -110,17 +110,18 @@ impl<S> CommandRegistry<S> {
         self.handlers.keys().copied().filter(|id| self.surface.has(*id)).collect()
     }
 
-    /// Whether `id` would run now from in-window dispatch (global hotkeys run elsewhere).
+    /// Whether `id` would run now. A global command too: the palette runs it in the window, though
+    /// its key is the system's.
     #[must_use]
     pub fn can_run(&self, id: CommandId, state: &S) -> bool {
-        self.surface.dispatchable(id) && self.handlers.get(&id).is_some_and(|h| (h.enabled)(state))
+        self.surface.has(id) && self.handlers.get(&id).is_some_and(|h| (h.enabled)(state))
     }
 
     /// The handler for `id` when it would run now ([`Self::can_run`]). Handlers are `Copy`, so a
     /// state that holds this registry can take one out and run it on itself.
     #[must_use]
     pub fn runnable(&self, id: CommandId, state: &S) -> Option<CommandHandler<S>> {
-        self.handlers.get(&id).copied().filter(|h| self.surface.dispatchable(id) && (h.enabled)(state))
+        self.handlers.get(&id).copied().filter(|h| self.surface.has(id) && (h.enabled)(state))
     }
 
     /// Run `id` if available and enabled; true when it ran.

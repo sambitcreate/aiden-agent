@@ -1476,6 +1476,11 @@ impl BotChatPaneState {
         self.snapshot.as_ref()
     }
 
+    /// Whether the pane shows the conversation and its message box, not a notice in their place.
+    pub fn shows_conversation(&self) -> bool {
+        self.bot_found && self.snapshot.as_ref().is_some_and(|snapshot| snapshot.state != BotSessionState::NeedsModel)
+    }
+
     pub fn session_state(&self) -> BotSessionState {
         self.snapshot.as_ref().map(|s| s.state.clone()).unwrap_or_default()
     }

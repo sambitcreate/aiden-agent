@@ -1865,38 +1865,31 @@ impl BotSidebarState {
         false
     }
 
-    /// Runs a chat command (`chat.jump.N`, `chat.previous`, `chat.next`). Returns whether it ran.
-    pub fn run_command(&mut self, command_id: &str) -> bool {
+    /// The Bot a chat command (`chat.jump.N`, `chat.previous`, `chat.next`) goes to now, if any.
+    pub fn chat_command_target(&self, command_id: &str) -> Option<String> {
         let ordered: Vec<BotDefinition> = self
             .visible_ids()
             .into_iter()
             .filter_map(|id| self.bots_data.as_ref()?.iter().find(|b| b.id == id).cloned())
             .collect();
         if let Some(n) = command_id.strip_prefix("chat.jump.").and_then(|n| n.parse::<usize>().ok()) {
-            let Some(bot) = ordered.get(n.saturating_sub(1)) else { return false };
-            if n == 0 || n > COMMAND_CHAT_SHORTCUT_LIMIT {
-                return false;
-            }
-            let bot = bot.clone();
-            self.open_bot(&bot.id);
-            return true;
+            let within = (1..=COMMAND_CHAT_SHORTCUT_LIMIT).contains(&n);
+            return within.then(|| ordered.get(n - 1).map(|bot| bot.id.clone())).flatten();
         }
         let current = bot_route_bot_id(&self.route).or_else(|| bot_chat_route_bot_id(&self.route));
+        let (previous, next) = sidebar_chat_navigation_targets(&ordered, current.as_deref());
         match command_id {
-            "chat.previous" => {
-                let (previous, _) = sidebar_chat_navigation_targets(&ordered, current.as_deref());
-                let Some(previous) = previous else { return false };
-                self.open_bot(&previous.id);
-                true
-            }
-            "chat.next" => {
-                let (_, next) = sidebar_chat_navigation_targets(&ordered, current.as_deref());
-                let Some(next) = next else { return false };
-                self.open_bot(&next.id);
-                true
-            }
-            _ => false,
+            "chat.previous" => previous.map(|bot| bot.id),
+            "chat.next" => next.map(|bot| bot.id),
+            _ => None,
         }
+    }
+
+    /// Runs a chat command (`chat.jump.N`, `chat.previous`, `chat.next`). Returns whether it ran.
+    pub fn run_command(&mut self, command_id: &str) -> bool {
+        let Some(bot_id) = self.chat_command_target(command_id) else { return false };
+        self.open_bot(&bot_id);
+        true
     }
 
     // ---- Paired Macs -------------------------------------------------------------------------

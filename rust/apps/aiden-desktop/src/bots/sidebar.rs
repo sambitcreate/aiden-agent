@@ -135,6 +135,24 @@ pub(crate) fn shows_bot_sidebar(app: &App, pathname: &str) -> bool {
     !inbox_view || app.bot_list_requested()
 }
 
+/// Whether the Bot list is what the sidebar shows on the page that is open: Previous Chat, Next Chat
+/// and ⌘1–⌘9 are its commands then (`bot-sidebar.tsx`).
+pub(crate) fn takes_chat_commands(app: &App) -> bool {
+    shows_bot_sidebar(app, &app.route().path())
+}
+
+/// Whether the list has a Bot for `command` to open.
+pub(crate) fn chat_command_available(app: &App, command: aiden_keymap::CommandId) -> bool {
+    app.bots_ui.sidebar.chat_command_target(command.as_str()).is_some()
+}
+
+/// Opens the Bot `command` names in the list.
+pub(crate) fn run_chat_command(app: &mut App, command: aiden_keymap::CommandId, tx: &mut Tx) {
+    if !app.held_by_open_work() && app.bots_ui.sidebar.run_command(command.as_str()) {
+        settle(app, tx);
+    }
+}
+
 /// The Bot list inside the app window's sidebar slot (`BotSidebar`).
 pub(crate) fn sidebar_view(s: &App, cx: &rune::Cx<App>) -> El {
     let look = aiden_feature_bots::host::host_look(s, cx.system_dark());

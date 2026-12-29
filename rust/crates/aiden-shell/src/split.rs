@@ -60,8 +60,11 @@ pub fn sidebar_region<H: ShellHost>(h: &H) -> RegionSpec {
 
 /// Every area F6 visits.
 pub fn regions<H: ShellHost>(h: &H) -> Vec<RegionSpec> {
-    let mut specs = vec![sidebar_region(h)];
-    specs.extend(h.regions());
+    let mut specs = h.regions();
+    // A page with a sidebar of its own (Settings, the Bot list) names it.
+    if !specs.iter().any(|spec| spec.region == FocusRegion::Sidebar) {
+        specs.insert(0, sidebar_region(h));
+    }
     specs
 }
 
