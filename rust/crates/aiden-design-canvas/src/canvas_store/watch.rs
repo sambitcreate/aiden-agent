@@ -30,6 +30,7 @@ use tokio::task::JoinHandle;
 
 use crate::canvas_store::resolve_core::is_path_inside;
 use crate::canvas_store::store::BoxFuture;
+use crate::file_change;
 
 /// The most workspace paths one chat's canvas watches.
 pub const DESIGN_WATCH_LIMIT: usize = 50;
@@ -204,19 +205,39 @@ impl OwnWrite {
     }
 }
 
+/// One folder of a chat's canvas, watched for as long as the canvas shows a page of it.
+struct FolderWatch {
+    id: u64,
+    folder: PathBuf,
+    recursive: bool,
+    /// The folder that was there when the watch began: a watch may follow the folder, not the path.
+    identity: Option<FolderIdentity>,
+    handle: Arc<dyn WatchHandle>,
+}
+
+/// Device and inode of a folder.
+type FolderIdentity = (u64, u64);
+
+/// Whose pages an event of a [`FolderWatch`] is about at this moment.
+struct Route {
+    chat_id: String,
+    generation: u64,
+    paths: Vec<String>,
+}
+
 struct ChatWatch {
     root: PathBuf,
     generation: u64,
     paths: HashSet<String>,
-    folders: Vec<Arc<dyn WatchHandle>>,
+    folders: Vec<FolderWatch>,
     pending: IndexMap<String, Queued>,
     timer: Option<JoinHandle<()>>,
 }
 
 struct WatcherState {
     chats: HashMap<String, ChatWatch>,
-    /// Buffers events emitted by a backend while `set()` is still registering folders for `(chat_id, generation)`.
-    staging: HashMap<(String, u64), IndexMap<String, Queued>>,
+    /// The open folder watches by id; an event of a watch without one is dropped.
+    routes: HashMap<u64, Route>,
     pending_roots: HashMap<String, PathBuf>,
     generations: HashMap<String, u64>,
     own_writes: HashMap<String, HashMap<String, Arc<OwnWrite>>>,
@@ -237,6 +258,7 @@ struct WatcherInner {
     wall_now: Arc<dyn Fn() -> f64 + Send + Sync>,
     noting: Option<NotingHook>,
     next_write_id: AtomicU64,
+    next_folder_id: AtomicU64,
 }
 
 /// Watches workspace HTML pages and companion assets for live frame reloads.
@@ -258,7 +280,7 @@ impl DesignFileWatcher {
             inner: Arc::new(WatcherInner {
                 state: Mutex::new(WatcherState {
                     chats: HashMap::new(),
-                    staging: HashMap::new(),
+                    routes: HashMap::new(),
                     pending_roots: HashMap::new(),
                     generations: HashMap::new(),
                     own_writes: HashMap::new(),
@@ -276,6 +298,7 @@ impl DesignFileWatcher {
                 wall_now,
                 noting: deps.noting,
                 next_write_id: AtomicU64::new(1),
+                next_folder_id: AtomicU64::new(1),
             }),
         }
     }
@@ -295,8 +318,10 @@ impl DesignFileWatcher {
     }
 
     /// Replaces `chat_id`'s watched set. An empty list stops watching.
-    pub async fn set(&self, chat_id: &str, root: &Path, relative_paths: &[&str]) {
-        self.capture_runtime();
+    ///
+    /// The set counts from this call on, whenever its future runs: of two calls the later one stays.
+    /// A folder that both sets hold keeps its watch, so a save on its way is not lost between two watches.
+    pub fn set(&self, chat_id: &str, root: &Path, relative_paths: &[&str]) -> impl Future<Output = ()> + Send + use<> {
         let mut unique = Vec::new();
         let mut seen = HashSet::new();
         for &p in relative_paths {
@@ -315,103 +340,151 @@ impl DesignFileWatcher {
             forget_unwatched_writes_locked(&mut st, chat_id, &seen);
             next_gen
         };
+        let asked_at_ms = file_change::now_ms();
+        let (this, chat_id, root) = (self.clone(), chat_id.to_owned(), root.to_path_buf());
+        async move { this.open_set(&chat_id, root, unique, generation, asked_at_ms).await }
+    }
 
-        let by_folder = group_by_real_folder(root, &unique).await;
+    async fn open_set(&self, chat_id: &str, root: PathBuf, unique: Vec<String>, generation: u64, asked_at_ms: i64) {
+        self.capture_runtime();
+        let mut by_folder = Vec::new();
+        for (folder, (paths, recursive)) in group_by_real_folder(&root, &unique).await.unwrap_or_default() {
+            let identity = folder_identity(&folder).await;
+            by_folder.push((folder, paths, recursive, identity));
+        }
 
-        // Check if a newer set() or clear() superseded us while inspecting disk.
-        let carried: Vec<(String, Queued)> = {
+        let (to_open, to_close) = {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            // A newer set() or clear() came while the disk was read.
             if st.generations.get(chat_id).copied() != Some(generation) {
                 return;
             }
             st.pending_roots.remove(chat_id);
-            let carried = st
-                .chats
-                .get(chat_id)
-                .filter(|prev| prev.root == root)
-                .map(|prev| {
-                    prev.pending
-                        .iter()
-                        .filter(|(rel, _)| seen.contains(rel.as_str()))
-                        .map(|(rel, q)| (rel.clone(), *q))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            close_chat_locked(&mut st, chat_id);
-            st.staging.retain(|(cid, _), _| cid != chat_id);
-            if by_folder.is_some() {
-                st.staging.insert((chat_id.to_owned(), generation), IndexMap::new());
+            let mut pending = IndexMap::new();
+            let mut open = Vec::new();
+            if let Some(mut previous) = st.chats.remove(chat_id) {
+                if let Some(timer) = previous.timer.take() {
+                    timer.abort();
+                }
+                if previous.root == root {
+                    pending = previous.pending;
+                    pending.retain(|relative, _| unique.contains(relative));
+                }
+                open = previous.folders;
             }
-            carried
+            let (mut folders, mut to_open) = (Vec::new(), Vec::new());
+            for (folder, paths, recursive, identity) in by_folder {
+                let same = |held: &FolderWatch| {
+                    identity.is_some()
+                        && held.identity == identity
+                        && held.recursive == recursive
+                        && held.folder == folder
+                };
+                let kept = open.iter().position(same).map(|at| open.swap_remove(at));
+                let id = match &kept {
+                    Some(held) => held.id,
+                    None => self.inner.next_folder_id.fetch_add(1, Ordering::Relaxed),
+                };
+                // Before the watch opens: it may tell of a save while it does.
+                st.routes.insert(id, Route { chat_id: chat_id.to_owned(), generation, paths });
+                match kept {
+                    Some(held) => folders.push(held),
+                    None => to_open.push((id, folder, recursive, identity)),
+                }
+            }
+            for old in &open {
+                st.routes.remove(&old.id);
+            }
+            if !folders.is_empty() || !to_open.is_empty() {
+                let scheduled = !pending.is_empty();
+                let paths = unique.into_iter().collect();
+                st.chats
+                    .insert(chat_id.to_owned(), ChatWatch { root, generation, paths, folders, pending, timer: None });
+                if scheduled {
+                    self.schedule_flush_locked(&mut st, chat_id, generation);
+                }
+            }
+            (to_open, open)
         };
+        for old in to_close {
+            old.handle.close();
+        }
 
-        let Some(by_folder) = by_folder else {
-            return;
-        };
-
-        let mut handles = Vec::new();
-        for (folder, (paths, recursive)) in by_folder {
+        let mut opened_pages = Vec::new();
+        for (id, folder, recursive, identity) in to_open {
             let this = self.clone();
-            let cid = chat_id.to_owned();
-            let paths_arc = Arc::new(paths);
-            let listener: WatchListener = Arc::new(move |_event, filename| {
-                if let Some(name) = filename
-                    && name.split(['/', '\\']).any(|seg| seg.starts_with('.'))
-                {
-                    return;
-                }
-                let page = filename.and_then(|name| paths_arc.iter().find(|rel| posix_basename(rel) == name).cloned());
-                match page {
-                    Some(p) => this.queue(&cid, generation, &[p], EventKind::Page),
-                    None => {
-                        let kind = if filename.is_none() { EventKind::Unnamed } else { EventKind::Beside };
-                        this.queue(&cid, generation, &paths_arc, kind);
-                    }
-                }
-            });
-            if let Ok(handle) =
-                (self.inner.watch)(&folder, WatchFolderOptions { recursive, persistent: false }, listener)
-            {
-                handles.push(handle);
-            }
-        }
-        if handles.is_empty() {
+            let listener: WatchListener = Arc::new(move |_event, filename| this.on_folder_event(id, filename));
+            let opened = (self.inner.watch)(&folder, WatchFolderOptions { recursive, persistent: false }, listener);
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.staging.remove(&(chat_id.to_owned(), generation));
-            return;
+            let Ok(handle) = opened else {
+                st.routes.remove(&id);
+                continue;
+            };
+            let pages = st.routes.get(&id).map(|route| route.paths.clone()).unwrap_or_default();
+            let current = st.chats.get_mut(chat_id).filter(|entry| entry.generation == generation);
+            if let Some(entry) = current {
+                opened_pages.extend(pages.into_iter().map(|page| (entry.root.join(&page), page)));
+                entry.folders.push(FolderWatch { id, folder, recursive, identity, handle });
+            } else {
+                st.routes.remove(&id);
+                drop(st);
+                handle.close();
+            }
         }
 
+        self.queue_changed_while_opening(chat_id, generation, opened_pages, asked_at_ms).await;
+
+        // Nothing could be watched.
         let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        let early = st.staging.remove(&(chat_id.to_owned(), generation)).unwrap_or_default();
-        if st.generations.get(chat_id).copied() != Some(generation) {
-            drop(st);
-            for h in handles {
-                h.close();
-            }
+        if st.chats.get(chat_id).is_some_and(|entry| entry.generation == generation && entry.folders.is_empty()) {
+            take_closed_handles_locked(&mut st, chat_id);
+        }
+    }
+
+    /// Reports the pages that changed since the set was asked for. macOS can take seconds to open a watch while other
+    /// programs open theirs, and tells nothing of what was saved before that.
+    async fn queue_changed_while_opening(
+        &self,
+        chat_id: &str,
+        generation: u64,
+        pages: Vec<(PathBuf, String)>,
+        asked_at_ms: i64,
+    ) {
+        let changed = move || {
+            let changed = |file: &Path| file_change::changed_at_ms(file).is_some_and(|at| at > asked_at_ms);
+            pages.into_iter().filter(|(file, _)| changed(file)).map(|(_, page)| page).collect::<Vec<_>>()
+        };
+        let changed = tokio::task::spawn_blocking(changed).await.unwrap_or_default();
+        if !changed.is_empty() {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            self.queue_locked(&mut st, chat_id, generation, &changed, EventKind::Page);
+        }
+    }
+
+    /// An event of the folder watch `id`: a watched page, something beside the pages, or a change without a name.
+    fn on_folder_event(&self, id: u64, filename: Option<&str>) {
+        if filename.is_some_and(|name| name.split(['/', '\\']).any(|segment| segment.starts_with('.'))) {
             return;
         }
-        let mut pending = IndexMap::new();
-        for (rel, q) in carried {
-            pending.insert(rel, q);
-        }
-        for (rel, q) in early {
-            merge_queued(&mut pending, &rel, q);
-        }
-        let should_schedule = !pending.is_empty();
-        st.chats.insert(
-            chat_id.to_owned(),
-            ChatWatch {
-                root: root.to_path_buf(),
-                generation,
-                paths: unique.into_iter().collect(),
-                folders: handles,
-                pending,
-                timer: None,
-            },
-        );
-        if should_schedule {
-            self.schedule_flush_locked(&mut st, chat_id, generation);
-        }
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(route) = st.routes.get(&id) else {
+            return;
+        };
+        let page = filename.and_then(|name| route.paths.iter().find(|relative| posix_basename(relative) == name));
+        let (paths, kind) = match page {
+            Some(page) => (vec![page.clone()], EventKind::Page),
+            None if filename.is_none() => (route.paths.clone(), EventKind::Unnamed),
+            None => (route.paths.clone(), EventKind::Beside),
+        };
+        let (chat_id, generation) = (route.chat_id.clone(), route.generation);
+        self.queue_locked(&mut st, &chat_id, generation, &paths, kind);
+    }
+
+    /// The pages of `chat_id` whose folder is open by now: a save from here on is told by the system.
+    pub fn open_pages(&self, chat_id: &str) -> Vec<String> {
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let folders = st.chats.get(chat_id).map(|entry| entry.folders.as_slice()).unwrap_or_default();
+        folders.iter().filter_map(|held| st.routes.get(&held.id)).flat_map(|route| route.paths.clone()).collect()
     }
 
     /// Stops watching all files for `chat_id` and drops its own-write notes.
@@ -421,7 +494,6 @@ impl DesignFileWatcher {
             let next_gen = st.generations.get(chat_id).copied().unwrap_or(0) + 1;
             st.generations.insert(chat_id.to_owned(), next_gen);
             st.pending_roots.remove(chat_id);
-            st.staging.retain(|(cid, _), _| cid != chat_id);
             st.own_writes.remove(chat_id);
             let note_timers = st.note_timers.remove(chat_id).unwrap_or_default();
             let handles = take_closed_handles_locked(&mut st, chat_id);
@@ -617,28 +689,16 @@ impl DesignFileWatcher {
         timers.push(task);
     }
 
-    fn queue(&self, chat_id: &str, generation: u64, paths: &[String], kind: EventKind) {
+    fn queue_locked(&self, st: &mut WatcherState, chat_id: &str, generation: u64, paths: &[String], kind: EventKind) {
         let at = if kind == EventKind::Unnamed { Some((self.inner.now)()) } else { None };
         let incoming = Queued { beside: kind == EventKind::Beside, unnamed_at: at };
-        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = st.chats.get_mut(chat_id) {
-            if entry.generation != generation {
-                return;
-            }
-            for relative in paths {
-                merge_queued(&mut entry.pending, relative, incoming);
-            }
-            self.schedule_flush_locked(&mut st, chat_id, generation);
+        let Some(entry) = st.chats.get_mut(chat_id).filter(|entry| entry.generation == generation) else {
             return;
+        };
+        for relative in paths {
+            merge_queued(&mut entry.pending, relative, incoming);
         }
-        // Buffer events that fire synchronously or concurrently before `set()` inserts `ChatWatch`.
-        if st.generations.get(chat_id).copied() == Some(generation)
-            && let Some(staged) = st.staging.get_mut(&(chat_id.to_owned(), generation))
-        {
-            for relative in paths {
-                merge_queued(staged, relative, incoming);
-            }
-        }
+        self.schedule_flush_locked(st, chat_id, generation);
     }
 
     fn schedule_flush_locked(&self, st: &mut WatcherState, chat_id: &str, generation: u64) {
@@ -875,13 +935,6 @@ fn report_paths_locked(st: &mut WatcherState, chat_id: &str, paths: Vec<String>)
     paths
 }
 
-fn close_chat_locked(st: &mut WatcherState, chat_id: &str) {
-    let handles = take_closed_handles_locked(st, chat_id);
-    for h in handles {
-        h.close();
-    }
-}
-
 fn take_closed_handles_locked(st: &mut WatcherState, chat_id: &str) -> Vec<Arc<dyn WatchHandle>> {
     let Some(mut entry) = st.chats.remove(chat_id) else {
         return Vec::new();
@@ -889,7 +942,22 @@ fn take_closed_handles_locked(st: &mut WatcherState, chat_id: &str) -> Vec<Arc<d
     if let Some(timer) = entry.timer.take() {
         timer.abort();
     }
-    entry.folders
+    for held in &entry.folders {
+        st.routes.remove(&held.id);
+    }
+    entry.folders.into_iter().map(|held| held.handle).collect()
+}
+
+#[cfg(unix)]
+async fn folder_identity(folder: &Path) -> Option<FolderIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    tokio::fs::metadata(folder).await.ok().map(|meta| (meta.dev(), meta.ino()))
+}
+
+/// Unknown here, so a new set opens its folders anew.
+#[cfg(not(unix))]
+async fn folder_identity(_folder: &Path) -> Option<FolderIdentity> {
+    None
 }
 
 async fn group_by_real_folder(root: &Path, paths: &[String]) -> Option<IndexMap<PathBuf, (Vec<String>, bool)>> {
