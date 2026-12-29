@@ -11,7 +11,7 @@ use rusqlite::Connection;
 
 use crate::scheduled_storage_mcp::{recorded_runs, run_field, save_scheduled_task};
 
-const ELECTRON_MEMORY: &str = include_str!("../../../../crates/aiden-memory/tests/electron-memory-schema.sql");
+const ELECTRON_MEMORY: &str = include_str!("../../../../../crates/aiden-memory/tests/electron-memory-schema.sql");
 
 fn count(db: &Connection, sql: &str) -> i64 {
     db.query_row(sql, [], |row| row.get(0)).expect("count")
