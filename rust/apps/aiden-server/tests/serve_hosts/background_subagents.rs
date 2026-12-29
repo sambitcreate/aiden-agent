@@ -2219,7 +2219,7 @@ async fn cli_bundle_executes_electron_free_slice_d1_declarative_pipelines_lane_w
         })
         .await;
 
-    assert_eq!(res.status, "partial");
+    assert_eq!(res.status, "partial", "{:?}", res.lanes);
     assert_eq!(*skipped.lock().unwrap(), vec![("lane-a".to_owned(), "fix".to_owned(), "review".to_owned())]);
     assert_eq!(res.lanes.iter().find(|l| l.lane_id == "lane-b").unwrap().status, SubagentWorkflowLaneStatus::Completed);
     // Default `worktree_manager` isolated lane-a into a real Git worktree shared between `impl` and `review` (Finding #18).

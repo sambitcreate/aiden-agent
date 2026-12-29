@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use aiden_bots::application_service::{AppBotAccessUpdate, UpdateBotAccessInput};
+use aiden_bots::memory::review::BotMemoryReviewOutcome;
 use aiden_desktop::bots::runtime::DESKTOP_AUDIENCE_ID;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options, ScriptedCall, ToolScenario};
 use aiden_fake_provider::FakeProvider;
@@ -15,6 +16,7 @@ use aiden_limits::spending_core::ScopeKind;
 
 use super::account_sign_in::{choose, store};
 use super::bot_live_chat::outside_content::{ask, call, create_bot, open};
+use super::bot_live_chat::pause_and_stop::say_notes;
 use super::goal_loop_wiring::REVIEW_PROMPT;
 use super::helper_workspace::second_model::REVIEW as WATCHDOG_PROMPT;
 use super::subagent_custom_agent_background::{agent_md, write_and_approve_agent};
@@ -281,5 +283,29 @@ fn a_bots_helper_pauses_it_with_a_key_and_never_with_an_account() {
         app.wait_until("the turn ends", |a| !a.state().bots_ui.chat_pane.is_running());
         assert_eq!(app.has_text_containing("Helped."), sign_in == SignIn::Account);
         assert_next_bot_message(&mut app, sign_in);
+    }
+}
+
+/// `createBotBackgroundExecutionModels` (bot-execution.ts:295) counts memory work as the Bot's own requests.
+#[test]
+fn a_bots_memory_work_pauses_it_with_a_key_and_never_with_an_account() {
+    for sign_in in BOTH {
+        let mut app = with_a_bot(sign_in, "Conversation to review");
+        say_notes(&mut app, BOT);
+        let review = |app: &mut AppHarness| {
+            let review = Arc::clone(&app.state().services.bots.runtime.services.memory_review);
+            let run = std::thread::spawn(move || review.run_now(BOT));
+            app.wait_until("the review ends", |_| run.is_finished());
+            run.join().expect("the review")
+        };
+        let outcome = review(&mut app);
+        assert!(matches!(outcome, BotMemoryReviewOutcome::Reviewed { .. }), "{sign_in:?}: {outcome:?}");
+        assert_next_bot_message(&mut app, sign_in);
+        if sign_in == SignIn::ApiKey {
+            let before = sent(&app);
+            let outcome = review(&mut app);
+            assert!(!matches!(outcome, BotMemoryReviewOutcome::Reviewed { .. }), "{outcome:?}");
+            assert_eq!(sent(&app), before, "a Bot at its limit starts no memory work");
+        }
     }
 }

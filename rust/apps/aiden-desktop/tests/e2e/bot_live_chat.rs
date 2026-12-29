@@ -10,7 +10,7 @@ mod keyring;
 mod limits;
 mod limits_of_tools;
 pub(crate) mod outside_content;
-mod pause_and_stop;
+pub(crate) mod pause_and_stop;
 mod peer_dismiss;
 mod peer_open_work;
 mod person_answers;

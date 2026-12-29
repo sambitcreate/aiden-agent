@@ -41,6 +41,7 @@ use aiden_bots::routine_proposals::{
 use aiden_bots::routine_reflection::{ReflectionOutcome, RoutineReflection, RoutineReflectionDeps};
 use aiden_bots::runtime_authority::BotRuntimeAuthorityResolver;
 use aiden_bots::scheduled_routines::ScheduledTask;
+use aiden_limits::spending_core::SpendingOwner;
 use aiden_schedule::tz::{system_timezone, to_local_datetime};
 use serde_json::{Value, json};
 
@@ -135,6 +136,16 @@ impl MemoryModel for DesktopMemoryModel {
         let pi = locked(&self.pi_runtime)
             .clone()
             .ok_or_else(|| BotMemoryError::Store("Model runtime is not ready yet.".to_owned()))?;
+        // `beforeDispatch` and `afterDispatch` of `createBotBackgroundExecutionModels`: memory work counts toward
+        // the Bot's month and stops at its limit.
+        let spending = pi.usage_limit_bridge().map(|bridge| Arc::clone(&bridge.limits.spending));
+        let owner = SpendingOwner::bot(&self.bot_id);
+        if let Some(spending) = &spending
+            && let Some(refusal) =
+                spending.refusal(&owner, None).map_err(|error| BotMemoryError::Store(error.message))?
+        {
+            return Err(BotMemoryError::Store(refusal));
+        }
         let provider_request = BotProviderRequest {
             bot_id: self.bot_id.clone(),
             provider_id: self.provider_id.clone(),
@@ -169,7 +180,12 @@ impl MemoryModel for DesktopMemoryModel {
                 }
             }
         })
-        .map(memory_answer)
+        .map(|answer| {
+            if let Some(spending) = &spending {
+                drop(spending.record_answer(&owner, &self.provider_id, answer.usage.cost.total));
+            }
+            memory_answer(answer)
+        })
         .map_err(BotMemoryError::Store)
     }
 }

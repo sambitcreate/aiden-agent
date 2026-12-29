@@ -55,7 +55,7 @@ Only requests paid for with an **API key** count. A Claude or ChatGPT sign-in (a
 
 The check that asks a keep-going goal's chat model whether the goal is done (`goal-review` in usage) counts toward that chat too, and is checked against the chat's limit before it is sent: a chat at its limit sends no review.
 
-Bot conversation summaries and helpers run under the originating input’s Bot and routine budget scopes. The Bot memory review and chat titles remain outside this accounting.
+Bot conversation summaries and helpers run under the originating input’s Bot and routine budget scopes. The Bot's memory work (its review, the step before a summary, tidying and routine reflection) counts toward the Bot's month too, and does not start once the Bot is at its limit. Chat titles remain outside this accounting.
 
 ### The three limits
 

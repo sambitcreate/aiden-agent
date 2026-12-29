@@ -32,7 +32,7 @@ use aiden_chat_orchestration::host_runs::{HostRunOrigin, HostRunPromptResolution
 use aiden_chat_orchestration::mcp::{McpManager, McpTurnTools};
 use aiden_chat_orchestration::owner::remote_device_document_prefix;
 use aiden_chats::deletion::{ChatDeletionGate, OwnedChatDeletionRelease};
-use aiden_chats::store::{AppendMeta, ChatStore, ChatStoreOptions, NewChat};
+use aiden_chats::store::{AppendMeta, ChatStore, NewChat};
 use aiden_compaction::engine::{DEFAULT_COMPACTION_SETTINGS, FileOps, Preparation, SummaryRetryPolicy};
 use aiden_core::{Clock, EnvSnapshot, IdSource, RandomIds, SystemClock};
 use aiden_extensions::advisor::AdvisorAttemptJournal;
@@ -3798,13 +3798,7 @@ impl DaemonChats {
         let root = state_dir.join("daemon-chats");
         fs::create_dir_all(&root).ok();
         crate::step_recaps::install();
-        let chat_store = Arc::new(ChatStore::new(
-            root.clone(),
-            ChatStoreOptions {
-                is_safe_chat_id: Some(aiden_subagents::safe_text::is_safe_subagent_identifier),
-                ..ChatStoreOptions::default()
-            },
-        ));
+        let chat_store = Arc::new(ChatStore::new(root.clone(), crate::host::chat_store_options()));
         let activity = Arc::new(ChatActivityRegistry::new());
         let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
         let clock_runs = Arc::clone(&clock);
