@@ -697,6 +697,10 @@ mod app_wiring {
         app.wait_until("the detail's Stop", |a| stop(a).is_some());
         assert!(app.starting_with("button", "Retry").is_none(), "a live run advertises no retry");
         assert!(app.button("Run again").is_none());
+        // "Stop subtree" becomes "Stop" once the run's details are read: click the one that is there.
+        app.wait_until("Stop to take clicks", |a| {
+            stop(a).and_then(|name| a.button(name)).is_some_and(|button| a.hittable(&button))
+        });
         let name = stop(&app).expect("Stop");
         app.click_button(name);
         // The Stop goes through `subagentsApi.stop` with a pending state that disables the control.

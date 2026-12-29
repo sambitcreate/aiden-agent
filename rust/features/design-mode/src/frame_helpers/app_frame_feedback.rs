@@ -109,6 +109,7 @@ pub struct FrameFeedbackStore {
     page_action_writes: HashMap<String, Vec<PageActionWindow>>,
     write_id_keys: HashMap<u64, String>,
     file_saved_at: HashMap<String, i64>,
+    changes: u64,
 }
 
 impl FrameFeedbackStore {
@@ -123,7 +124,14 @@ impl FrameFeedbackStore {
         self.next_id
     }
 
+    /// How often what the frames show changed. A host that saw another number repaints.
+    #[must_use]
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
     fn emit(&mut self) {
+        self.changes += 1;
         let mut ids = BTreeSet::new();
         let mut cards = BTreeSet::new();
         for (frame_id, entry) in &self.entries {
