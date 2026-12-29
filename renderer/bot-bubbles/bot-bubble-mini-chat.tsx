@@ -180,12 +180,13 @@ export function BotBubbleMiniChat({
 
   // Keep the newest message in view unless the person scrolled up to read.
   const entryCount = snapshot?.entries.length ?? 0;
+  const hasPartial = Boolean(snapshot?.partial);
   React.useLayoutEffect(() => {
     const scroller = scrollRef.current;
     if (scroller && pinnedToEnd.current) scroller.scrollTop = scroller.scrollHeight;
   }, [
     entryCount,
-    Boolean(snapshot?.partial),
+    hasPartial,
     approvals.prompts.length,
     question?.waitId,
     snapshot?.activity?.phase,

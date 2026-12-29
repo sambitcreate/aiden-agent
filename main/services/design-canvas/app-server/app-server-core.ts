@@ -227,7 +227,7 @@ const MAX_SCRIPT_NAME = 100;
 const MAX_LISTED_SCRIPTS = 50;
 const DEV_SCRIPT_NAMES = ["dev", "start", "serve"] as const;
 
-// eslint-disable-next-line no-control-regex
+// eslint-disable-next-line no-control-regex -- reject control characters in app server configuration values
 const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/u;
 
 /** A name that can never be read as a manager option or break a terminal line. */

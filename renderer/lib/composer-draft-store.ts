@@ -1,6 +1,7 @@
 import type { Attachment } from "./types";
 import type { GrabbedElementContextV1 } from "../shared/browser-element-grab";
 import type { ChatInputSourceV1 } from "../shared/chat-input-source";
+import type { ReviewCommentContext } from "./review-comment-context";
 import type { SelectedSkillInvocation } from "./slash-command-core";
 import type { TextQuote } from "./text-quote";
 
@@ -168,6 +169,7 @@ export function discardComposerDraft(chatId: string): void {
   bumpComposerDraftRevision(chatId);
   attachmentSeeds.delete(chatId);
   grabbedElementDrafts.delete(chatId);
+  reviewCommentDrafts.delete(chatId);
   textQuoteDrafts.delete(chatId);
   skillSeeds.delete(chatId);
   inputSourceSeeds.delete(chatId);
@@ -192,6 +194,29 @@ const grabbedElementDrafts = new Map<
   string,
   { elements: GrabbedElementContextV1[]; thumbnails: Attachment[] }
 >();
+
+const cloneDraftItems = <T>(items: readonly T[]): T[] => items.map((item) => structuredClone(item));
+
+// Per-chat in-memory inline review comment drafts from Review and Files panels.
+// Never persisted to localStorage so raw code excerpts stay in memory only.
+const reviewCommentDrafts = new Map<string, ReviewCommentContext[]>();
+
+export function saveComposerDraftReviewComments(
+  chatId: string,
+  comments: readonly ReviewCommentContext[],
+): void {
+  bumpComposerDraftRevision(chatId);
+  if (comments.length === 0) {
+    reviewCommentDrafts.delete(chatId);
+    return;
+  }
+  reviewCommentDrafts.set(chatId, cloneDraftItems(comments));
+}
+
+export function loadComposerDraftReviewComments(chatId: string): ReviewCommentContext[] {
+  const entry = reviewCommentDrafts.get(chatId);
+  return entry ? cloneDraftItems(entry) : [];
+}
 
 // Per-chat in-memory quoted text excerpts staged above the composer input.
 const textQuoteDrafts = new Map<string, TextQuote[]>();
@@ -467,12 +492,14 @@ export function subscribeGuidanceRestore(
 export interface RestoreUnsentMessageOptions {
   selectedSkill?: SelectedSkillInvocation;
   inputSource?: ChatInputSourceV1;
+  reviewComments?: readonly ReviewCommentContext[];
 }
 
 type RestoredMessageListener = (restored: {
   text: string;
   attachments: Attachment[];
   grabbedElements?: GrabbedElementContextV1[];
+  reviewComments?: ReviewCommentContext[];
   selectedSkill?: SelectedSkillInvocation;
   inputSource?: ChatInputSourceV1;
 }) => void;
@@ -480,10 +507,10 @@ const restoredMessageListeners = new Map<string, Set<RestoredMessageListener>>()
 
 /**
  * Give an unsent message back to its draft: text, attachments, grabbed browser
- * elements, selected skill, and input source. A mounted composer takes all now
- * and flushes text to storage immediately; otherwise the text is saved now and
- * attachments / grabbed elements / skill / input source are seeded in memory
- * for the composer that opens next.
+ * elements, review comments, selected skill, and input source. A mounted composer
+ * takes all now and flushes text to storage immediately; otherwise the text is
+ * saved now and attachments / grabbed elements / review comments / skill / input
+ * source are seeded in memory for the composer that opens next.
  */
 export function restoreUnsentMessage(
   chatId: string,
@@ -494,7 +521,8 @@ export function restoreUnsentMessage(
 ): void {
   bumpComposerDraftRevision(chatId);
   const copy = attachments.map((attachment) => ({ ...attachment }));
-  const elementsCopy = grabbedElements.map((element) => structuredClone(element));
+  const elementsCopy = cloneDraftItems(grabbedElements);
+  const reviewCommentsCopy = cloneDraftItems(options?.reviewComments ?? []);
   const skillCopy = options?.selectedSkill ? structuredClone(options.selectedSkill) : undefined;
   const inputSource = options?.inputSource;
   const listeners = restoredMessageListeners.get(chatId);
@@ -504,6 +532,7 @@ export function restoreUnsentMessage(
         text,
         attachments: copy,
         ...(elementsCopy.length > 0 ? { grabbedElements: elementsCopy } : {}),
+        ...(reviewCommentsCopy.length > 0 ? { reviewComments: reviewCommentsCopy } : {}),
         ...(skillCopy ? { selectedSkill: skillCopy } : {}),
         ...(inputSource ? { inputSource } : {}),
       });
@@ -518,6 +547,7 @@ export function restoreUnsentMessage(
   }
   if (copy.length > 0) seedComposerAttachments(chatId, copy);
   if (elementsCopy.length > 0) saveComposerDraftGrabbedElements(chatId, elementsCopy, copy);
+  if (reviewCommentsCopy.length > 0) saveComposerDraftReviewComments(chatId, reviewCommentsCopy);
   if (skillCopy) seedComposerSkill(chatId, skillCopy);
   if (inputSource) seedComposerInputSource(chatId, inputSource);
 }

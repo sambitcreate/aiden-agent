@@ -669,7 +669,7 @@ test("chat pane owns its own per-chat reset instead of relying on a remount", ()
   const reset = between(
     pane,
     "// Reset transient state when switching chats.",
-    "}, [chatId, liveTurnStore]);",
+    "}, [chatId, liveTurnStore, todoSnapshotReadFence]);",
   );
   assert.match(reset, /liveTurnStore\.resetForChat\(\)/u);
   assert.match(reset, /setApprovals\(NO_APPROVALS\)/u);
@@ -699,7 +699,7 @@ test("per-chat reset runs before paint so no frame carries the outgoing chat", (
   const reset = between(
     pane,
     "// Reset transient state when switching chats.",
-    "}, [chatId, liveTurnStore]);",
+    "}, [chatId, liveTurnStore, todoSnapshotReadFence]);",
   );
 
   assert.match(
@@ -712,11 +712,12 @@ test("per-chat reset runs before paint so no frame carries the outgoing chat", (
 test("leaving a chat releases its Environment subagent owner before paint", () => {
   const pane = source("./chat-pane.tsx");
 
+  assert.match(pane, /releaseSubagents: releaseEnvironmentSubagents,/u);
   assert.match(
     pane,
-    /React\.useLayoutEffect\(\(\) => \{\s*if \(!effectiveWorkspaceId\) return;\s*return \(\) => environmentPanel\.releaseSubagents\(chatId, effectiveWorkspaceId\)/u,
+    /React\.useLayoutEffect\(\(\) => \{\s*if \(!effectiveWorkspaceId\) return;\s*return \(\) => releaseEnvironmentSubagents\(chatId, effectiveWorkspaceId\)/u,
   );
-  assert.match(pane, /\[chatId, effectiveWorkspaceId, environmentPanel\.releaseSubagents\]/u);
+  assert.match(pane, /\[chatId, effectiveWorkspaceId, releaseEnvironmentSubagents\]/u);
 });
 
 test("a stale send cannot clear the next chat's starting-generation guard", () => {
@@ -758,7 +759,7 @@ test("session navigation seeds caches, respects route intent, and restores desti
   const worktree = between(
     pane,
     "const createGitWorktree = React.useCallback(",
-    "React.useEffect(() => {\n    environmentPanel.setCreateWorktreeHandler",
+    "React.useEffect(() => {\n    setEnvironmentCreateWorktreeHandler",
   );
   assert.match(worktree, /upsertCreatedWorkspaceInCache\(qc, workspace\)/u);
   assert.match(worktree, /chatIdRef\.current !== sourceChatId/u);
