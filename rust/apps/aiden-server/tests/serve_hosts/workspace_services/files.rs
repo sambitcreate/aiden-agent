@@ -30,6 +30,9 @@ async fn a_phone_lists_reads_and_saves_the_projects_files() {
 
     let id = link(&serving, &phone, "notes.md").await.expect("notes.md is listed");
     assert!(link(&serving, &phone, "src/main.rs").await.is_some());
+    // An updated phone asks for a linked file by its path first, and lists the files only after this answer.
+    let by_path = serving.send(&phone, "GET", &route("files/by-path?path=src%2Fmain.rs"), &[], None).await;
+    assert_eq!((by_path.0, text(&by_path.1, &["error", "code"])), (404, "not_found"));
     let document = serving.get(&phone, &route(&format!("files/{id}"))).await;
     assert_eq!(text(&document, &["content"]), "first\n");
     let version = text(&document, &["version"]).to_owned();
