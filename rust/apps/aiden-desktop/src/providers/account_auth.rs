@@ -8,12 +8,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID;
 use aiden_json::Value;
 use aiden_pi_ai::Model;
+use aiden_pi_ai::catalog::without_transport;
+use aiden_pi_ai::catalog_generated::BuiltinProvider;
 use aiden_providers::pi_auth::EncryptedPiCredentials;
 use aiden_providers::pi_catalog_refresh::{CredentialStore as _, PiModelsRegistry};
 use aiden_providers::pi_registry_hydration::PiCatalogRefresher;
 use aiden_providers::pi_remote_catalog::{AuthContext, CancelToken, Credential};
 use aiden_providers::provider_list::{OPENAI_CODEX_PROVIDER_ID, registered_builtin_provider};
 use aiden_providers::runtime::AuthResult;
+
+/// The built-in provider `provider_id`, when it can be set up.
+///
+/// # Errors
+/// There is none, or this app cannot talk to it.
+pub(super) fn offered_provider(provider_id: &str) -> Result<&'static BuiltinProvider, String> {
+    let provider = registered_builtin_provider(provider_id).ok_or("This Pi provider is no longer available.")?;
+    without_transport(provider_id).map_or(Ok(provider), Err)
+}
 
 /// Resolves the stored account sign-ins of the built-in providers.
 #[derive(Clone)]
@@ -78,6 +89,9 @@ impl AccountAuth {
     /// The model may not be used, or the credential store cannot be read.
     pub fn assert_model_available(&self, provider_id: &str, model_id: &str) -> Result<(), String> {
         let Some(provider) = registered_builtin_provider(provider_id) else { return Ok(()) };
+        if let Some(message) = without_transport(provider_id) {
+            return Err(message);
+        }
         if [OPENAI_CODEX_PROVIDER_ID, ANTIGRAVITY_PROVIDER_ID].contains(&provider_id) {
             return Ok(());
         }

@@ -161,6 +161,8 @@ golden! {
     anthropic_budget_thinking => "anthropic-budget-thinking",
     anthropic_adaptive_managed => "anthropic-adaptive-managed",
     anthropic_oauth => "anthropic-oauth",
+    anthropic_copilot => "anthropic-copilot",
+    anthropic_copilot_tool_result => "anthropic-copilot-tool-result",
     anthropic_tool_schema_dialect => "anthropic-tool-schema-dialect",
     anthropic_refusal => "anthropic-refusal",
     anthropic_cut_off => "anthropic-cut-off",
