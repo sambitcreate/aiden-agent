@@ -28,6 +28,18 @@ pub fn sanitize_credential_text(value: &str) -> String {
     sanitize(value, Vec::new())
 }
 
+/// What main's `sanitizeCredentialText` shows, and nothing more hidden.
+pub fn main_credential_text(value: &str) -> String {
+    let mut tracked = Tracked::new(value);
+    floor::sanitize_credential_text(&mut tracked);
+    floor::bracket_trails(tracked.text())
+}
+
+/// `text` without the names whose value is a mask, and without that mask: main judges the rest.
+pub fn without_masked_assignments(text: &str) -> String {
+    floor::without_masked_assignments(text)
+}
+
 /// The same for the text of a helper, where a name in JSON may stand behind backslashes.
 pub fn sanitize_helper_credential_text(value: &str) -> String {
     sanitize(value, hidden_below_escapes(value))
