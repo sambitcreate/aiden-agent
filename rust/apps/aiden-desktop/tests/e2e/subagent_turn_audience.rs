@@ -216,7 +216,9 @@ fn a_panel_resume_turn_may_resume_only_its_own_workflow() {
                     name: "subagent".to_owned(),
                     arguments: object(aiden_json::json!({
                         "action": "run_pipeline",
-                        "pipeline": { "label": "Sneaky", "lanes": [] }
+                        "pipeline": { "label": "Sneaky", "lanes": [{ "laneId": "lane-a", "stages": [
+                            { "key": "look", "role": "scout", "task": "Look around." }
+                        ] }] }
                     })),
                 },
             ],

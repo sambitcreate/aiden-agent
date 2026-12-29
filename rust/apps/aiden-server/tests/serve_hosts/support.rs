@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -571,4 +572,30 @@ impl MemorySubagentStorageFactory {
                 as Arc<dyn SubagentRunStoreStorage>
         })
     }
+}
+
+/// The declaration of `name` a request carries.
+#[track_caller]
+pub fn offered_tool(request: &aiden_agent_core::StreamRequest, name: &str) -> aiden_pi_ai::Tool {
+    let tools = aiden_pi_ai::transcript::current_tools(&request.messages);
+    tools.into_iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("no {name}"))
+}
+
+pub fn run_git(cwd: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_AUTHOR_NAME", "Aiden CLI Test")
+        .env("GIT_AUTHOR_EMAIL", "cli@aiden.local")
+        .env("GIT_COMMITTER_NAME", "Aiden CLI Test")
+        .env("GIT_COMMITTER_EMAIL", "cli@aiden.local")
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?} failed");
+}
+
+pub fn which_node() -> String {
+    let out = Command::new("which").arg("node").output().unwrap();
+    assert!(out.status.success(), "node binary required for fake LSP script");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }

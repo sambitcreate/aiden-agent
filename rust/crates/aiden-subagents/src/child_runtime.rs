@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use crate::authority_v2::{SubagentAuthorityV2, SubagentMcpToolScopeV2};
+use crate::child_tool_declarations;
 use crate::contracts::{MAX_SUBAGENT_SUMMARY_CHARS, SubagentTaskRequest, SubagentTaskResult, SubagentTaskStatus};
 use crate::network_budget_v2::SubagentNetworkBudgetV2;
 use crate::safe_text::{sanitize_partial_findings_for_parent, sanitize_subagent_text};
@@ -902,11 +903,11 @@ fn cached_fork_validated_arguments(tool_name: &str, schema: &Value, args: &Value
         _ => (&empty, Some("arguments must be an object")),
     };
     aiden_agent_core::validate::validate_tool_arguments(tool_name, &schema, object, error)
-        .map(|validated| cached_fork_serde_value(&aiden_json::Value::Object(validated)))
+        .map(|validated| declared_json(&aiden_json::Value::Object(validated)))
 }
 
-/// A parent tool declaration's JSON as the child's tool shape carries it.
-fn cached_fork_serde_value(value: &aiden_json::Value) -> Value {
+/// A tool declaration's JSON as the child's tool shape carries it.
+fn declared_json(value: &aiden_json::Value) -> Value {
     serde_json::from_str(&aiden_json::to_string(value)).unwrap_or(Value::Null)
 }
 
@@ -935,6 +936,16 @@ pub struct ProductionChildToolsAssembly {
 pub type ChildMcpToolExecFn =
     Arc<dyn Fn(String, String, String, Value) -> BoxFuture<'static, Result<AgentToolResult, String>> + Send + Sync>;
 
+/// A granted connector tool as its server publishes it now, under the name the helper's model sees.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChildMcpToolDeclaration {
+    pub server_id: String,
+    pub tool_name: String,
+    pub name: String,
+    pub description: String,
+    pub parameters: Value,
+}
+
 /// Backend executors for `build_production_subagent_child_tools`; `mcp_tool` takes (server, tool, call id, arguments).
 /// Every privileged capability invokes its real injected service backend; when a backend is
 /// absent, execution fails closed rather than fabricating success.
@@ -962,6 +973,9 @@ pub struct BuildProductionChildToolsInput {
     /// request goes out, so that a card the person denies costs nothing.
     pub executors_spend_network: bool,
     pub mcp_mutations_enabled: bool,
+    /// One for every connector tool the authority grants: a granted tool without one was changed
+    /// or taken away since, and refuses the assembly.
+    pub mcp_tools: Vec<ChildMcpToolDeclaration>,
     pub shell_enabled: bool,
     pub executors: ProductionChildToolExecutors,
     pub contact_supervisor: Option<Arc<crate::escalation_v2::ContactSupervisorTool>>,
@@ -1009,18 +1023,9 @@ pub fn contact_supervisor_child_tool(
 ) -> AssembledChildTool {
     AssembledChildTool {
         name: crate::escalation_v2::CONTACT_SUPERVISOR_TOOL_NAME.to_owned(),
-        label: "Contact Supervisor".to_owned(),
-        description: "Send a bounded progress update, decision request, or user interview request.".to_owned(),
-        parameters: json!({
-            "type": "object",
-            "properties": {
-                "kind": { "type": "string", "enum": ["need_decision", "interview_request", "progress_update"] },
-                "summary": { "type": "string" },
-                "options": { "type": "array", "items": { "type": "string" } },
-                "blocking": { "type": "boolean" }
-            },
-            "required": ["kind", "summary"]
-        }),
+        label: "Contact supervisor".to_owned(),
+        description: crate::escalation_v2::CONTACT_SUPERVISOR_TOOL_DESCRIPTION.to_owned(),
+        parameters: crate::escalation_v2::contact_supervisor_parameters(),
         execute: Arc::new(move |call_id, args| {
             let a = auth.clone();
             let cur_fn = current_authority.clone();
@@ -1069,6 +1074,7 @@ pub fn build_production_subagent_child_tools(
     let clock = input.clock.unwrap_or_else(|| Arc::new(SystemClock::new()));
 
     let permission = input.permission.as_deref();
+    let implementer = input.role == Some(crate::wire::SubagentRole::Implementer);
     // 1. Real workspace-pinned read-only coding tools from `aiden-tools` when workspace_read is granted
     // (TS `buildSubagentCapabilityTools` mounts none under a `"none"` workspace).
     if auth.capabilities.workspace_read
@@ -1188,18 +1194,12 @@ pub fn build_production_subagent_child_tools(
         let b = budget.clone();
         let clk = clock.clone();
         let exec_fn = input.executors.web_search.clone();
+        let declared = child_tool_declarations::web_search();
         assembly.tools.push(AssembledChildTool {
             name: "web_search".to_owned(),
-            label: "Web Search".to_owned(),
-            description: "Search the web within the subagent's network budget.".to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string" },
-                    "numResults": { "type": "integer" }
-                },
-                "required": ["query"]
-            }),
+            label: declared.label.to_owned(),
+            description: declared.description.to_owned(),
+            parameters: declared_json(&declared.parameters),
             execute: Arc::new(move |call_id, args| {
                 let a = a.clone();
                 let cur_fn = cur_fn.clone();
@@ -1227,7 +1227,14 @@ pub fn build_production_subagent_child_tools(
     for server in &auth.capabilities.mcp {
         for tool in &server.tools {
             let remote_name = tool.tool_name().to_owned();
-            let child_name = format!("mcp__{}__{remote_name}", server.server_id);
+            let Some(declared) = input
+                .mcp_tools
+                .iter()
+                .find(|declared| declared.server_id == server.server_id && declared.tool_name == remote_name)
+            else {
+                return Err("A granted MCP tool changed and requires a new exact approval.".to_owned());
+            };
+            let child_name = declared.name.clone();
             if matches!(tool, SubagentMcpToolScopeV2::Mutating { .. }) {
                 if !input.mcp_mutations_enabled {
                     return Err("Subagent MCP mutation tool assembly is unavailable.".to_owned());
@@ -1251,9 +1258,9 @@ pub fn build_production_subagent_child_tools(
             let rem_name = remote_name.clone();
             assembly.tools.push(AssembledChildTool {
                 name: child_name,
-                label: format!("MCP {} {remote_name}", server.server_id),
-                description: format!("Invoke authorized MCP tool '{remote_name}'."),
-                parameters: json!({ "type": "object" }),
+                label: remote_name.clone(),
+                description: declared.description.clone(),
+                parameters: declared.parameters.clone(),
                 execute: Arc::new(move |call_id, args| {
                     let a = a.clone();
                     let cur_fn = cur_fn.clone();
@@ -1295,18 +1302,12 @@ pub fn build_production_subagent_child_tools(
         let cur_w = input.current_authority.clone();
         let clk_w = clock.clone();
         let write_exec = input.executors.write_file.clone();
+        let declared = child_tool_declarations::write_file(implementer);
         assembly.tools.push(AssembledChildTool {
             name: "write_file".to_owned(),
-            label: "Write File".to_owned(),
-            description: "Write a file inside the authorized workspace.".to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string" },
-                    "content": { "type": "string" }
-                },
-                "required": ["path", "content"]
-            }),
+            label: declared.label.to_owned(),
+            description: declared.description.to_owned(),
+            parameters: declared_json(&declared.parameters),
             execute: Arc::new(move |call_id, args| {
                 let a = a_w.clone();
                 let cur_fn = cur_w.clone();
@@ -1328,19 +1329,12 @@ pub fn build_production_subagent_child_tools(
         let cur_e = input.current_authority.clone();
         let clk_e = clock.clone();
         let edit_exec = input.executors.edit_file.clone();
+        let declared = child_tool_declarations::edit_file(implementer);
         assembly.tools.push(AssembledChildTool {
             name: "edit_file".to_owned(),
-            label: "Edit File".to_owned(),
-            description: "Edit a file inside the authorized workspace.".to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string" },
-                    "old_string": { "type": "string" },
-                    "new_string": { "type": "string" }
-                },
-                "required": ["path", "old_string", "new_string"]
-            }),
+            label: declared.label.to_owned(),
+            description: declared.description.to_owned(),
+            parameters: declared_json(&declared.parameters),
             execute: Arc::new(move |call_id, args| {
                 let a = a_e.clone();
                 let cur_fn = cur_e.clone();
@@ -1381,15 +1375,12 @@ pub fn build_production_subagent_child_tools(
         let cur_s = input.current_authority.clone();
         let clk_s = clock.clone();
         let shell_exec = input.executors.run_command.clone();
+        let declared = child_tool_declarations::run_command(implementer);
         assembly.tools.push(AssembledChildTool {
             name: "run_command".to_owned(),
-            label: "Run Command".to_owned(),
-            description: "Run an approved command inside the workspace.".to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": { "command": { "type": "string" } },
-                "required": ["command"]
-            }),
+            label: declared.label.to_owned(),
+            description: declared.description.to_owned(),
+            parameters: declared_json(&declared.parameters),
             execute: Arc::new(move |call_id, args| {
                 let a = a_s.clone();
                 let cur_fn = cur_s.clone();
@@ -2310,7 +2301,7 @@ async fn run_subagent_child_session_inner(
                     name: decl.name.clone(),
                     label: child_tool.label,
                     description: decl.description.clone(),
-                    parameters: cached_fork_serde_value(&decl.parameters),
+                    parameters: declared_json(&decl.parameters),
                     execute: Arc::new(move |call_id, args| {
                         match cached_fork_validated_arguments(&name, &schema, &args) {
                             Ok(validated) => execute(call_id, validated),
@@ -2326,7 +2317,7 @@ async fn run_subagent_child_session_inner(
                     name: decl.name.clone(),
                     label: decl.name.clone(),
                     description: decl.description.clone(),
-                    parameters: cached_fork_serde_value(&decl.parameters),
+                    parameters: declared_json(&decl.parameters),
                     execute: Arc::new(move |_call_id, _args| {
                         let message = message.clone();
                         Box::pin(async move { Err(message) })

@@ -16,6 +16,7 @@ use crate::design_mode::{
     type_slash_command,
 };
 
+mod canvas_read;
 #[cfg(target_os = "macos")]
 mod live_pages;
 mod turn_notes;
