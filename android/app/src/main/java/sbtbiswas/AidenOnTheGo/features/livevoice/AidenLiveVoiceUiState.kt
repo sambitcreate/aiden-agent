@@ -50,9 +50,11 @@ data class AidenLiveVoiceScreenState(
     val isPushToTalk: Boolean = false,
     val isPushToTalkPressed: Boolean = false,
     val isDemoMode: Boolean = false,
+    val isReadyToStart: Boolean = false,
     val captions: List<AidenLiveVoiceUiCaption> = emptyList(),
     val elapsedSeconds: Long = 0L,
     val errorMessage: String? = null,
+    @StringRes val statusDetailRes: Int? = null,
     val canRetry: Boolean = true,
     val micLevel: Float = 0f,
     val speakerLevel: Float = 0f
@@ -67,6 +69,7 @@ data class AidenLiveVoiceScreenActions(
     val onPushToTalkRelease: () -> Unit = {},
     val onInterrupt: () -> Unit = {},
     val onRetry: () -> Unit = {},
+    val onStartCall: (() -> Unit)? = null,
     val onEndCall: () -> Unit = {},
     val onDismiss: () -> Unit = {}
 )
@@ -104,8 +107,13 @@ fun aidenFormatLiveVoiceDuration(elapsedSeconds: Long): String {
 
 /** The status caption for a phase, with mute winning over the active listening/speaking word. */
 @StringRes
-fun aidenLiveVoiceStatusLabelRes(phase: AidenLiveVoiceUiPhase, isMuted: Boolean): Int = when (phase) {
-    AidenLiveVoiceUiPhase.IDLE,
+fun aidenLiveVoiceStatusLabelRes(
+    phase: AidenLiveVoiceUiPhase,
+    isMuted: Boolean,
+    isReadyToStart: Boolean = false
+): Int = when (phase) {
+    AidenLiveVoiceUiPhase.IDLE ->
+        if (isReadyToStart) R.string.live_voice_status_ready else R.string.live_voice_status_connecting
     AidenLiveVoiceUiPhase.CONNECTING -> R.string.live_voice_status_connecting
     AidenLiveVoiceUiPhase.RECONNECTING -> R.string.live_voice_status_reconnecting
     AidenLiveVoiceUiPhase.LISTENING ->
@@ -116,6 +124,87 @@ fun aidenLiveVoiceStatusLabelRes(phase: AidenLiveVoiceUiPhase, isMuted: Boolean)
         if (isMuted) R.string.live_voice_status_muted else R.string.live_voice_status_speaking
     AidenLiveVoiceUiPhase.ENDED -> R.string.live_voice_status_ended
     AidenLiveVoiceUiPhase.ERROR -> R.string.live_voice_status_error
+}
+
+/**
+ * Formats the top-bar subtitle from an explicit subtitle or the machine name. The fallback
+ * reads `Voice · <machine>` rather than repeating the call's target title.
+ */
+fun aidenLiveVoiceSubtitle(
+    subtitle: String,
+    machineName: String,
+    format: String
+): String {
+    val explicit = subtitle.trim()
+    if (explicit.isNotEmpty()) return explicit
+    val machine = machineName.trim()
+    if (machine.isEmpty()) return ""
+    return String.format(Locale.getDefault(), format, machine)
+}
+
+/** True when the screen is idle in a real call, has the microphone, and waits for a tap. */
+fun aidenLiveVoiceShowsStartCard(
+    phase: AidenLiveVoiceUiPhase,
+    isDemoMode: Boolean,
+    isReadyToStart: Boolean,
+    micAllowed: Boolean
+): Boolean = phase == AidenLiveVoiceUiPhase.IDLE &&
+    !isDemoMode &&
+    isReadyToStart &&
+    micAllowed
+
+/**
+ * Maps a call-layer terminal reason onto localized copy. Reasons without dedicated copy return
+ * null so the screen can fall back to the message or the generic default.
+ */
+@StringRes
+fun aidenLiveVoiceStatusDetailResFor(reason: String?): Int? =
+    when (reason?.trim()?.lowercase(Locale.US)) {
+        "connection_lost" -> R.string.live_voice_error_connection_lost
+        "mic_stopped" -> R.string.live_voice_error_mic_stopped
+        "mic_unavailable", "audio_unavailable" -> R.string.live_voice_error_mic_unavailable
+        "not_connected" -> R.string.live_voice_error_not_connected
+        "unavailable" -> R.string.live_voice_error_unavailable
+        "revoked" -> R.string.live_voice_error_revoked
+        "start_failed", "failed" -> R.string.live_voice_error_start_failed
+        "audio_interrupted" -> R.string.live_voice_error_audio_interrupted
+        "time_limit" -> R.string.live_voice_ended_time_limit
+        "host_stopped", "host" -> R.string.live_voice_ended_host
+        else -> null
+    }
+
+/**
+ * Maps the controller's canonical English failure messages onto localized copy so callers that
+ * do not yet provide [AidenLiveVoiceScreenState.statusDetailRes] still localize known endings.
+ */
+@StringRes
+fun aidenLiveVoiceStatusDetailResForMessage(message: String?): Int? =
+    when (message?.trim().orEmpty()) {
+        "The connection to your computer was lost." -> R.string.live_voice_error_connection_lost
+        "The microphone stopped." -> R.string.live_voice_error_mic_stopped
+        "The microphone isn't available right now." -> R.string.live_voice_error_mic_unavailable
+        "Your computer couldn't start the call." -> R.string.live_voice_error_start_failed
+        "This phone can no longer make Live calls to your computer." -> R.string.live_voice_error_revoked
+        "The call reached its time limit." -> R.string.live_voice_ended_time_limit
+        "Your computer ended the call." -> R.string.live_voice_ended_host
+        else -> null
+    }
+
+/**
+ * Resolves the terminal detail resource: an explicit localized status detail first, then a null
+ * resource for a present custom message, then the generic error or ended copy.
+ */
+@StringRes
+fun aidenLiveVoiceTerminalDetailRes(
+    phase: AidenLiveVoiceUiPhase,
+    statusDetailRes: Int? = null,
+    errorMessage: String? = null
+): Int? = when {
+    statusDetailRes != null -> statusDetailRes
+    !errorMessage.isNullOrBlank() -> null
+    phase == AidenLiveVoiceUiPhase.ERROR -> R.string.live_voice_error_default
+    phase == AidenLiveVoiceUiPhase.ENDED -> R.string.live_voice_ended_default
+    else -> null
 }
 
 /** The speaker label for a caption line. */

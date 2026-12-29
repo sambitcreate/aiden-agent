@@ -228,14 +228,19 @@ fun AidenBotSessionScreen(
     onHoldsAttachmentsChange: (Boolean) -> Unit = {},
     catchUpRemaining: Int? = null,
     onCatchUpNext: (() -> Unit)? = null,
-    onCatchUpExit: (() -> Unit)? = null
+    onCatchUpExit: (() -> Unit)? = null,
+    /** Shows the Live entry pill in the top bar; null hides it. */
+    onStartLiveVoice: (() -> Unit)? = null,
+    /** Machine name announced by the Live entry pill. */
+    liveVoiceMachineName: String? = null
 ) {
     // One battery-saver receiver for the chat's faces, marks and skeletons.
     AidenPowerSaveScope {
         AidenBotSessionContent(
             botId, coordinator, onNavigateBack, onNavigateToBotProfile, botDeleter, onBotDeleted,
             onNavigateToBotMemory, onOpenPeerExchange, attachmentTransport, voiceInputStore,
-            onHoldsAttachmentsChange, catchUpRemaining, onCatchUpNext, onCatchUpExit
+            onHoldsAttachmentsChange, catchUpRemaining, onCatchUpNext, onCatchUpExit,
+            onStartLiveVoice, liveVoiceMachineName
         )
     }
 }
@@ -255,7 +260,9 @@ private fun AidenBotSessionContent(
     onHoldsAttachmentsChange: (Boolean) -> Unit,
     catchUpRemaining: Int?,
     onCatchUpNext: (() -> Unit)?,
-    onCatchUpExit: (() -> Unit)?
+    onCatchUpExit: (() -> Unit)?,
+    onStartLiveVoice: (() -> Unit)?,
+    liveVoiceMachineName: String?
 ) {
     val palette = AidenTheme.palette
     val resources = LocalResources.current
@@ -745,7 +752,9 @@ private fun AidenBotSessionContent(
                 catchUpRemaining = catchUpRemaining,
                 onCatchUpNext = onCatchUpNext,
                 onCatchUpExit = onCatchUpExit,
-                holdsAttachments = holdsAttachments
+                holdsAttachments = holdsAttachments,
+                onStartLiveVoice = onStartLiveVoice,
+                liveVoiceMachineName = liveVoiceMachineName
             )
         }
     ) { padding ->

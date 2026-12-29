@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,7 +60,6 @@ import sbtbiswas.AidenOnTheGo.features.bots.AidenBotTileStatus
 import sbtbiswas.AidenOnTheGo.features.bots.aidenBotErrorTextColor
 import sbtbiswas.AidenOnTheGo.features.bots.AidenRemoteBotAttachmentTransport
 import sbtbiswas.AidenOnTheGo.features.bots.AidenRemoteBotDeleter
-import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceEntryPill
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenCanOfferLiveVoice
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
@@ -125,32 +123,22 @@ fun AidenBotChatRoute(
     // Read while connecting too, from the pairing's saved features, so a durable-session Mac never
     // shows the legacy spinner or creates a legacy chat before `/server` answers.
     if (coordinator.supportsBotDurableSession(serverInfo)) {
-        Box(Modifier.fillMaxSize()) {
-            AidenBotSessionScreen(
-                botId = botId,
-                coordinator = coordinator,
-                attachmentTransport = attachmentTransport,
-                voiceInputStore = voiceInputStore,
-                onNavigateBack = onNavigateBack,
-                onNavigateToBotProfile = onNavigateToBotProfile,
-                onBotDeleted = onBotDeleted,
-                onNavigateToBotMemory = onNavigateToBotMemory,
-                onOpenPeerExchange = onOpenPeerExchange,
-                catchUpRemaining = catchUpRemaining,
-                onCatchUpNext = onCatchUpNext,
-                onCatchUpExit = onCatchUpExit
-            )
-            if (canOfferLiveVoice && liveVoiceClick != null) {
-                AidenLiveVoiceEntryPill(
-                    onClick = liveVoiceClick,
-                    machineName = activeInstallation?.name,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .padding(top = 8.dp, end = 56.dp)
-                )
-            }
-        }
+        AidenBotSessionScreen(
+            botId = botId,
+            coordinator = coordinator,
+            attachmentTransport = attachmentTransport,
+            voiceInputStore = voiceInputStore,
+            onNavigateBack = onNavigateBack,
+            onNavigateToBotProfile = onNavigateToBotProfile,
+            onBotDeleted = onBotDeleted,
+            onNavigateToBotMemory = onNavigateToBotMemory,
+            onOpenPeerExchange = onOpenPeerExchange,
+            catchUpRemaining = catchUpRemaining,
+            onCatchUpNext = onCatchUpNext,
+            onCatchUpExit = onCatchUpExit,
+            onStartLiveVoice = if (canOfferLiveVoice) liveVoiceClick else null,
+            liveVoiceMachineName = activeInstallation?.name
+        )
         return
     }
     var chatId by remember(botId) { mutableStateOf<String?>(null) }
@@ -427,7 +415,9 @@ fun AidenBotChatTopBarWithCatchUp(
     catchUpRemaining: Int? = null,
     onCatchUpNext: (() -> Unit)? = null,
     onCatchUpExit: (() -> Unit)? = null,
-    holdsAttachments: Boolean = false
+    holdsAttachments: Boolean = false,
+    onStartLiveVoice: (() -> Unit)? = null,
+    liveVoiceMachineName: String? = null
 ) {
     if (!aidenCatchUpShowsNext(catchUpRemaining, onCatchUpNext)) {
         AidenBotChatTopBar(
@@ -445,7 +435,9 @@ fun AidenBotChatTopBarWithCatchUp(
             onDelete = onDelete,
             avatarState = avatarState,
             status = status,
-            statusSummary = statusSummary
+            statusSummary = statusSummary,
+            onStartLiveVoice = onStartLiveVoice,
+            liveVoiceMachineName = liveVoiceMachineName
         )
         return
     }

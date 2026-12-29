@@ -34,6 +34,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.R
+import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceEntryPill
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation
 import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarView
@@ -196,7 +197,11 @@ fun AidenBotChatTopBar(
     /** Revision 71: Done / Failed / Working / Needs you chip, when known. */
     status: AidenBotTileStatus? = null,
     /** The relative recency line shown under the name, when known. */
-    statusSummary: String? = null
+    statusSummary: String? = null,
+    /** Shows the Live entry pill in the top bar's actions; null hides it. */
+    onStartLiveVoice: (() -> Unit)? = null,
+    /** Machine name announced by the Live entry pill. */
+    liveVoiceMachineName: String? = null
 ) {
     val palette = AidenTheme.palette
     val showsUp = LocalAidenShowsUpNavigation.current
@@ -267,6 +272,12 @@ fun AidenBotChatTopBar(
             }
         },
         actions = {
+            if (onStartLiveVoice != null) {
+                AidenLiveVoiceEntryPill(
+                    onClick = onStartLiveVoice,
+                    machineName = liveVoiceMachineName
+                )
+            }
             if (isStreaming) {
                 IconButton(onClick = onStop, enabled = canStop) {
                     Icon(Icons.Default.Stop, contentDescription = stringResource(R.string.action_stop), tint = palette.danger)

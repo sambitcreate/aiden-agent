@@ -2,11 +2,14 @@ package sbtbiswas.AidenOnTheGo
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import sbtbiswas.AidenOnTheGo.config.AidenThemeCatalog
 import sbtbiswas.AidenOnTheGo.config.AidenThemePresetID
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceMicrophoneAccess
+import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceScreenActions
+import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceScreenState
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceUiCaption
 import sbtbiswas.AidenOnTheGo.features.livevoice.AidenLiveVoiceUiPhase
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenCanOfferLiveVoice
@@ -15,7 +18,12 @@ import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceCaptionSpeakerRes
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceCaptionText
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceMicrophoneAccess
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceOrbAppearance
+import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceShowsStartCard
+import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceStatusDetailResFor
+import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceStatusDetailResForMessage
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceStatusLabelRes
+import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceSubtitle
+import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceTerminalDetailRes
 import sbtbiswas.AidenOnTheGo.features.livevoice.aidenLiveVoiceVisibleCaptions
 import sbtbiswas.AidenOnTheGo.models.AidenInstallation
 import sbtbiswas.AidenOnTheGo.models.AidenServer
@@ -109,6 +117,164 @@ class AidenLiveVoiceUiTest {
         assertEquals(
             R.string.live_voice_status_error,
             aidenLiveVoiceStatusLabelRes(AidenLiveVoiceUiPhase.ERROR, isMuted = true)
+        )
+        assertEquals(
+            R.string.live_voice_status_ready,
+            aidenLiveVoiceStatusLabelRes(
+                AidenLiveVoiceUiPhase.IDLE,
+                isMuted = false,
+                isReadyToStart = true
+            )
+        )
+    }
+
+    @Test
+    fun subtitleUsesVoiceAndMachineNameWithoutRepeatingTitle() {
+        val format = "Voice · %1$s"
+        val subtitle = aidenLiveVoiceSubtitle(
+            subtitle = "",
+            machineName = " Studio Mac ",
+            format = format
+        )
+        assertEquals("Voice · Studio Mac", subtitle)
+        assertFalse(subtitle.contains("Design review"))
+        assertEquals(
+            "Design review",
+            aidenLiveVoiceSubtitle(" Design review ", "Studio Mac", format)
+        )
+        assertEquals("", aidenLiveVoiceSubtitle("  ", "  ", format))
+    }
+
+    @Test
+    fun idleReadyStateOffersStartCardOnlyInRealModeWithMicrophone() {
+        assertTrue(
+            aidenLiveVoiceShowsStartCard(
+                phase = AidenLiveVoiceUiPhase.IDLE,
+                isDemoMode = false,
+                isReadyToStart = true,
+                micAllowed = true
+            )
+        )
+        assertFalse(
+            aidenLiveVoiceShowsStartCard(
+                phase = AidenLiveVoiceUiPhase.IDLE,
+                isDemoMode = true,
+                isReadyToStart = true,
+                micAllowed = true
+            )
+        )
+        assertFalse(
+            aidenLiveVoiceShowsStartCard(
+                phase = AidenLiveVoiceUiPhase.IDLE,
+                isDemoMode = false,
+                isReadyToStart = false,
+                micAllowed = true
+            )
+        )
+        assertFalse(
+            aidenLiveVoiceShowsStartCard(
+                phase = AidenLiveVoiceUiPhase.IDLE,
+                isDemoMode = false,
+                isReadyToStart = true,
+                micAllowed = false
+            )
+        )
+        assertFalse(
+            aidenLiveVoiceShowsStartCard(
+                phase = AidenLiveVoiceUiPhase.CONNECTING,
+                isDemoMode = false,
+                isReadyToStart = true,
+                micAllowed = true
+            )
+        )
+        val state = AidenLiveVoiceScreenState()
+        assertNull(state.statusDetailRes)
+        assertFalse(state.isReadyToStart)
+        assertNull(AidenLiveVoiceScreenActions().onStartCall)
+    }
+
+    @Test
+    fun statusDetailResolvesLocalizedErrorsAndReasons() {
+        assertEquals(
+            R.string.live_voice_error_connection_lost,
+            aidenLiveVoiceStatusDetailResFor("connection_lost")
+        )
+        assertEquals(
+            R.string.live_voice_error_mic_stopped,
+            aidenLiveVoiceStatusDetailResFor("mic_stopped")
+        )
+        assertEquals(
+            R.string.live_voice_error_mic_unavailable,
+            aidenLiveVoiceStatusDetailResFor("mic_unavailable")
+        )
+        assertEquals(
+            R.string.live_voice_error_not_connected,
+            aidenLiveVoiceStatusDetailResFor("not_connected")
+        )
+        assertEquals(
+            R.string.live_voice_error_unavailable,
+            aidenLiveVoiceStatusDetailResFor("unavailable")
+        )
+        assertEquals(
+            R.string.live_voice_error_revoked,
+            aidenLiveVoiceStatusDetailResFor("revoked")
+        )
+        assertEquals(
+            R.string.live_voice_error_start_failed,
+            aidenLiveVoiceStatusDetailResFor("start_failed")
+        )
+        assertEquals(
+            R.string.live_voice_error_audio_interrupted,
+            aidenLiveVoiceStatusDetailResFor("audio_interrupted")
+        )
+        assertEquals(
+            R.string.live_voice_ended_time_limit,
+            aidenLiveVoiceStatusDetailResFor("time_limit")
+        )
+        assertEquals(
+            R.string.live_voice_ended_host,
+            aidenLiveVoiceStatusDetailResFor("host_stopped")
+        )
+        assertNull(aidenLiveVoiceStatusDetailResFor("user"))
+
+        assertEquals(
+            R.string.live_voice_error_connection_lost,
+            aidenLiveVoiceStatusDetailResForMessage("The connection to your computer was lost.")
+        )
+        assertEquals(
+            R.string.live_voice_error_start_failed,
+            aidenLiveVoiceStatusDetailResForMessage("Your computer couldn't start the call.")
+        )
+        assertEquals(
+            R.string.live_voice_ended_time_limit,
+            aidenLiveVoiceTerminalDetailRes(
+                phase = AidenLiveVoiceUiPhase.ENDED,
+                statusDetailRes = R.string.live_voice_ended_time_limit,
+                errorMessage = "raw reason"
+            )
+        )
+        assertNull(
+            aidenLiveVoiceTerminalDetailRes(
+                phase = AidenLiveVoiceUiPhase.ERROR,
+                statusDetailRes = null,
+                errorMessage = "A custom failure"
+            )
+        )
+        assertEquals(
+            R.string.live_voice_error_default,
+            aidenLiveVoiceTerminalDetailRes(
+                phase = AidenLiveVoiceUiPhase.ERROR,
+                statusDetailRes = null,
+                errorMessage = null
+            )
+        )
+        assertEquals(
+            R.string.live_voice_ended_default,
+            aidenLiveVoiceTerminalDetailRes(
+                phase = AidenLiveVoiceUiPhase.ENDED,
+                statusDetailRes = null,
+                errorMessage = " "
+            )
         )
     }
 

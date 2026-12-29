@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -277,7 +278,8 @@ fun AidenChatDetailScreen(
         server = serverInfo,
         isOnline = connectionState == AidenConnectionState.CONNECTED
     )
-    val liveVoiceClick = onStartLiveVoice
+    val liveVoiceEntry = if (canOfferLiveVoice) onStartLiveVoice else null
+    val liveVoiceInCatchUpMenu = liveVoiceEntry != null && catchUpRemaining != null
     val canWriteChat = activeInstallation?.hasNegotiatedAccess(AidenRemoteCapability.CHAT_WRITE) == true
     val sliderStore = coordinator.modelPreferenceStore
     val sliderTransport = remember(coordinator, chatId, viewModel) {
@@ -852,39 +854,26 @@ fun AidenChatDetailScreen(
         topBar = {
             val botId = chat?.botId
             if (botId != null && botIdentity != null) {
-                val trailingActionCount = 1 +
-                    (if (isStreaming) 1 else 0) +
-                    (if (onCatchUpExit != null) 1 else 0) +
-                    (if (aidenCatchUpShowsNext(catchUpRemaining, onCatchUpNext)) 1 else 0)
-                Box {
-                    AidenBotChatTopBarWithCatchUp(
-                        identity = botIdentity,
-                        coordinator = coordinator,
-                        isStreaming = isStreaming,
-                        canStop = viewModel.canStopCurrentRun && !isStopping,
-                        onStop = { viewModel.cancelTurn() },
-                        onBack = onNavigateBack,
-                        onOpenProfile = { onNavigateToBotProfile(botId) },
-                        onOpenFiles = { showBotFiles = true },
-                        canDelete = canDeleteBot,
-                        onDelete = { confirmingBotDelete = true },
-                        // A legacy Bot chat knows only its reply stream.
-                        avatarState = rememberAidenBotAvatarState(botId, aidenBotStreamAvatarTarget(streamState, stopRequestedThisTurn)),
-                        catchUpRemaining = catchUpRemaining,
-                        onCatchUpNext = onCatchUpNext,
-                        onCatchUpExit = onCatchUpExit,
-                        holdsAttachments = holdsAttachments
-                    )
-                    if (canOfferLiveVoice && liveVoiceClick != null) {
-                        AidenLiveVoiceEntryPill(
-                            onClick = liveVoiceClick,
-                            machineName = activeInstallation?.name,
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .padding(end = (trailingActionCount * 48 + 4).dp)
-                        )
-                    }
-                }
+                AidenBotChatTopBarWithCatchUp(
+                    identity = botIdentity,
+                    coordinator = coordinator,
+                    isStreaming = isStreaming,
+                    canStop = viewModel.canStopCurrentRun && !isStopping,
+                    onStop = { viewModel.cancelTurn() },
+                    onBack = onNavigateBack,
+                    onOpenProfile = { onNavigateToBotProfile(botId) },
+                    onOpenFiles = { showBotFiles = true },
+                    canDelete = canDeleteBot,
+                    onDelete = { confirmingBotDelete = true },
+                    // A legacy Bot chat knows only its reply stream.
+                    avatarState = rememberAidenBotAvatarState(botId, aidenBotStreamAvatarTarget(streamState, stopRequestedThisTurn)),
+                    catchUpRemaining = catchUpRemaining,
+                    onCatchUpNext = onCatchUpNext,
+                    onCatchUpExit = onCatchUpExit,
+                    holdsAttachments = holdsAttachments,
+                    onStartLiveVoice = liveVoiceEntry,
+                    liveVoiceMachineName = activeInstallation?.name
+                )
             } else {
                 TopAppBar(
                     title = {
@@ -893,7 +882,8 @@ fun AidenChatDetailScreen(
                                 text = chatDisplayTitle,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             // Workspace chats show the model the next turn will use; Bot
                             // chats keep their Bot-owned model.
@@ -931,9 +921,9 @@ fun AidenChatDetailScreen(
                         }
                     },
                     actions = {
-                        if (canOfferLiveVoice && liveVoiceClick != null) {
+                        if (liveVoiceEntry != null && catchUpRemaining == null) {
                             AidenLiveVoiceEntryPill(
-                                onClick = liveVoiceClick,
+                                onClick = liveVoiceEntry,
                                 machineName = activeInstallation?.name
                             )
                         }
@@ -956,7 +946,7 @@ fun AidenChatDetailScreen(
                             holdsAttachments = holdsAttachments,
                             onNext = onCatchUpNext
                         )
-                        if (canWriteChat && chat != null) {
+                        if ((canWriteChat && chat != null) || liveVoiceInCatchUpMenu) {
                             Box {
                                 IconButton(onClick = { showChatMenu = true }) {
                                     Icon(
@@ -971,14 +961,28 @@ fun AidenChatDetailScreen(
                                     shape = MaterialTheme.shapes.large,
                                     containerColor = MaterialTheme.colorScheme.surfaceContainer
                                 ) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.action_rename)) },
-                                        onClick = {
-                                            showChatMenu = false
-                                            showRenameDialog = true
-                                        },
-                                        enabled = canRenameChat
-                                    )
+                                    if (canWriteChat && chat != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.action_rename)) },
+                                            onClick = {
+                                                showChatMenu = false
+                                                showRenameDialog = true
+                                            },
+                                            enabled = canRenameChat
+                                        )
+                                    }
+                                    if (liveVoiceInCatchUpMenu && liveVoiceEntry != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.live_voice_start_call)) },
+                                            leadingIcon = {
+                                                Icon(Icons.Outlined.GraphicEq, contentDescription = null)
+                                            },
+                                            onClick = {
+                                                showChatMenu = false
+                                                liveVoiceEntry()
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }

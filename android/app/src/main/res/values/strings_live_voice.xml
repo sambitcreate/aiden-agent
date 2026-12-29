@@ -2,7 +2,7 @@
 <resources>
     <!-- Live Voice call screen -->
     <string name="live_voice_title">Aiden</string>
-    <string name="live_voice_subtitle_format">%1$s · %2$s</string>
+    <string name="live_voice_subtitle_format">Voice · %1$s</string>
     <string name="live_voice_close_cd">Close call</string>
     <string name="live_voice_captions_show_cd">Show captions</string>
     <string name="live_voice_captions_hide_cd">Hide captions</string>
@@ -17,6 +17,7 @@
     <string name="live_voice_status_muted">Muted</string>
     <string name="live_voice_status_ended">Call ended</string>
     <string name="live_voice_status_error">Call failed</string>
+    <string name="live_voice_status_ready">Ready</string>
     <string name="live_voice_status_permission">Microphone access needed</string>
     <string name="live_voice_interrupt_hint">Tap Interrupt to talk over Aiden</string>
     <string name="live_voice_speaker_you">You</string>
@@ -37,6 +38,20 @@
     <string name="live_voice_done">Done</string>
     <string name="live_voice_error_default">The call could not start. Try again.</string>
     <string name="live_voice_ended_default">The call ended.</string>
+    <string name="live_voice_error_connection_lost">The connection to your computer was lost.</string>
+    <string name="live_voice_error_mic_stopped">The microphone stopped.</string>
+    <string name="live_voice_error_mic_unavailable">The microphone isn\'t available right now.</string>
+    <string name="live_voice_error_not_connected">Not connected to your computer.</string>
+    <string name="live_voice_error_unavailable">Live calls aren\'t available right now.</string>
+    <string name="live_voice_error_revoked">This phone can no longer make Live calls to your computer.</string>
+    <string name="live_voice_error_start_failed">Your computer couldn\'t start the call.</string>
+    <string name="live_voice_error_audio_interrupted">The call was interrupted by another audio session.</string>
+    <string name="live_voice_ended_time_limit">The call reached its time limit.</string>
+    <string name="live_voice_ended_host">Your computer ended the call.</string>
+    <string name="live_voice_start_call">Start Live Voice</string>
+    <string name="live_voice_idle_ready_body">Start a call to talk with Aiden through your computer. Your voice goes to it and its replies come back here.</string>
+    <string name="live_voice_about_title">About Live calls</string>
+    <string name="live_voice_about_body">Your computer holds this call with its own Google account. Your voice goes to it and its replies come back here. Nothing from the call is saved to a chat.</string>
 
     <!-- Microphone permission -->
     <string name="live_voice_permission_title">Microphone access</string>
