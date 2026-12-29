@@ -120,7 +120,15 @@ release. Runner capacity can still cause queueing.
   `packages/cli/Dockerfile`), and
   Aiden design rules (`npm run check:aiden-rules`, including the renderer hooks/effect
   gates `no-render-ref-write`, `no-unreasoned-state-sync`, and
-  `no-hookless-use-function` with upper-bound per-file `max` budgets) run on Ubuntu in `static`.
+  `no-hookless-use-function` with upper-bound per-file `max` budgets), and frozen
+  SQLite migrations (`npm run check:frozen-migrations`), and unused-code checks
+  (`npm run check:knip`) run concurrently on Ubuntu in `static` (selected
+  whenever `desktop`, `cli`, or `linux` changes) via GitHub Actions
+  `background: true` steps and a `wait-all:` barrier, with `npm run lint`
+  passing `--cache --cache-location .eslintcache --cache-strategy content` so
+  fresh CI checkouts hit `.eslintcache` by content hash rather than mtime.
+  Because `static` gates `linux` changes, `linux` and `linux-rpm` do not repeat
+  `type-check` or `lint`.
   Local incremental split typechecks (`npm run type-check:main` and
   `npm run type-check:renderer`, backed by `tsconfig.main.json` and
   `tsconfig.renderer.json`) are developer shortcuts; CI runs the root
@@ -154,20 +162,35 @@ release. Runner capacity can still cause queueing.
   every root `npm ci` that runs `electron/install.js` (isolating digest-pinned
   `fedora:44` and `archlinux:base-*` container keys from host Ubuntu runners because
   container `HOME` differs, and
-  never setting `ELECTRON_SKIP_BINARY_DOWNLOAD` on workflow jobs) plus
-  `electron-builder` caches on all packaging jobs,
+  never setting `ELECTRON_SKIP_BINARY_DOWNLOAD` on workflow jobs),
+  `electron-builder` caches on all packaging jobs keyed on the resolved
+  `electron-builder`, `app-builder-lib`, and `builder-util` versions from
+  `package-lock.json` (so unrelated npm bumps do not bust AppImage/fpm/7zip toolsets),
+  incremental static-analysis caches (`build/tsbuildinfo`, `.eslintcache`, and
+  `build/rust-static-check` alongside Cargo registry/git directories) in `static`,
   Playwright Chromium (`~/.cache/ms-playwright` and `~/Library/Caches/ms-playwright`,
-  still running `npx playwright install-deps chromium` on Linux cache hits),
+  checking `ldd` on Linux cache hits and running `npx playwright install-deps chromium`
+  only when a required shared library is missing),
   Cargo registries, git checkouts, and crate target directories across all 9 Rust
   job instances (isolating `fedora:44` keys from Ubuntu), `packages/cli/package-lock.json`
   alongside the root lockfile in `actions/setup-node`, rotated `docker buildx`
   BuildKit caches for `apt-get` and `/root/.npm` mounts in `cli-linux`, SwiftPM
-  `AidenOnTheGoSourcePackages` checkouts in `ios`, `ios-27`, and both TestFlight
-  workflows (`DerivedData` stays uncached), and Android 36 SDK platform,
-  build-tools, emulator, and x86_64 system-image directories in `android`.
+  `AidenOnTheGoSourcePackages` checkouts in `ios`, `ios-27` (`.github/workflows/ios-xcode27-nightly.yml`),
+  and both TestFlight workflows (`DerivedData` stays uncached), Android 36 SDK platform and
+  build-tools in `android-verify`, and Android 36 SDK platform, build-tools,
+  emulator, and x86_64 system-image directories in `android-ui`. Sharded
+  E2E jobs in `ci.yml` (`e2e` and `linux-e2e`) use restore-only
+  `actions/cache/restore` steps for the Electron binary because upstream `build`
+  and `linux-build` already populate that exact key in the same workflow run,
+  while `unit` and `linux` keep read-write `actions/cache` so pull requests stay warm.
 - The `apple` job runs both Apple Foundation Models (`test:native`) and CUA-S1
   form-fill (`test:form-fill:native`) Swift package tests. The `ios` job (and
-  non-blocking `ios-27` preview) resolves Swift packages into a cached directory
+  the standalone `ios-27` workflow in `.github/workflows/ios-xcode27-nightly.yml`,
+  which runs on a daily schedule, `workflow_dispatch`, and `main` pushes touching
+  `ios/**` or `protocol/**`—failing red without `continue-on-error: true` so
+  Xcode 27 regressions alert maintainers while keeping pull requests off scarce
+  hosted macOS slots)
+  resolves Swift packages into a cached directory
   keyed on `Package.resolved`, builds for testing once for the generic device
   and once for the simulator, lets `xcodebuild` boot the selected iPhone
   simulator (a separate `simctl bootstatus -b` step made the shell UI smoke
@@ -244,9 +267,10 @@ release. Runner capacity can still cause queueing.
   - **iOS UI tests (`ios/AidenOnTheGoUITests/*.swift`)**: every `XCTestCase`
     subclass (direct, or through another parsed test class in any file;
     including cross-file `extension` methods) and zero-argument
-    `func test*()` method must be selected identically in `jobs.ios` and
-    `jobs.ios-27` via `-only-testing:AidenOnTheGoUITests/...` flags in `ci.yml`
-    (with `jobs.ios` and both UI test steps remaining blocking) or listed in
+    `func test*()` method must be selected identically in `jobs.ios` (in `ci.yml`)
+    and `jobs.ios-27` (in `ios-xcode27-nightly.yml`) via
+    `-only-testing:AidenOnTheGoUITests/...` flags (with `jobs.ios` and both UI test
+    steps remaining blocking) or listed in
     `manualIosUiTests` with a reason. The scanner skips string interpolation
     (`\(…)`, nested strings included), and a `func test*()` in a class that
     inherits something it cannot tie to `XCTestCase`, or in an extension of an
@@ -337,18 +361,34 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   `darwin`, add it to `macos` (or `hostOnly` if it requires host permissions) in
   `scripts/ci-e2e-spec-map.json`; `npm run test:ci-policy` fails if any
   `darwin`-divergent spec in `tests/e2e/` is missing from both lists.
-- Linux runs the same Electron shards on four Ubuntu runners in `linux-e2e`,
-  beside the packaging job rather than after it. Any `desktop` or `linux` change
+- Linux runs the selected Electron specs across dynamically sized Ubuntu shards
+  in `linux-e2e` (`1..8` runners from `needs.changes.outputs.linux-e2e-shards`,
+  targeting `550s` net per shard using recorded Linux timings so scoped PRs run
+  on 1–3 runners while full PRs and `main` fan out up to 8 shards), beside the
+  packaging job rather than after it. Both full and scoped `linux-e2e` runs
+  execute the exact hosted runnable spec list and snapshotted Linux weights
+  recorded in `ci-test-selection.json` (`selection.linuxE2E`), failing closed if
+  a runner's resolved spec list or weights ever diverge from the `changes` plan.
+  `jobs.changes` uses a blobless full-history
+  checkout (`fetch-depth: 0` with `filter: blob:none`) to speed up diff routing
+  and shard planning, and each `linux-e2e` shard installs only its runtime X11 /
+  keyring dependencies (`xvfb`, `gnome-keyring`, `dbus-x11`) with slim APT index
+  flags and downloads `linux-desktop-build.tar` in `background: true` steps
+  overlapped with `actions/cache` and `npm ci` before an unconditional `wait:`
+  barrier. Any `desktop` or `linux` change
   selects `linux-build` and `linux-e2e`, so a renderer-only PR builds once on
-  `ubuntu-24.04` and runs its E2E specs across the four shards without waiting
+  `ubuntu-24.04` and runs its E2E specs across its planned shards without waiting
   on the macOS queue. `jobs.linux` uses `if: ${{ !failure() && !cancelled() }}`
   so its matrix still expands when `linux-build` skips on non-desktop PRs, and
   the required `Linux x64` and `Linux arm64` checks (`linux-required`) fail
   closed if `changes`, `linux-build`, `linux`, or `linux-e2e` fails, cancels, or
-  unexpectedly skips. The `x64` leg hands its verified RPM to the Fedora `linux-rpm`
+  unexpectedly skips. Linux packaging exports `XZ_DEFAULTS="-T0"` so `fpm`
+  compresses `.deb` and `.rpm` archives across all runner cores, and the `x64`
+  leg hands its verified RPM to the Fedora `linux-rpm`
   job as `linux-rpm-x64-<run_id>` and its verified DEB to the Arch Linux
   `linux-arch` (dated, digest-pinned `archlinux:base-*`) job as `linux-deb-x64-<run_id>`, each with
-  `overwrite: true`, the run-scoped handoffs that let re-running only
+  `compression-level: 0` (avoiding redundant recompression of already-compressed
+  installers) and `overwrite: true`, the run-scoped handoffs that let re-running only
   `linux-rpm` or `linux-arch` still find the producer's artifact while a `linux`
   re-run replaces it. `linux-arch` verifies the AUR `aiden-agent-bin` `PKGBUILD`,
   native helpers (`test:linux-native`), Arch Linux contracts (`test:linux-contracts`),
@@ -362,24 +402,34 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   check as a real regression unless the log shows a mirror or keyring failure.
   `scripts/linux-hyprland-smoke.sh` (headless Hyprland, PipeWire, portal, and
   keyring) is a manual Arch/Omarchy VM check; no workflow runs it.
-- Android retains unit tests, lint, test compilation and emulator coverage, with
-  Gradle's build cache and an Android 36 SDK/system-image `actions/cache` step
-  enabled and APK publication only on main. **Verify Android** runs
-  `:app:testDebugUnitTest`, `:app:lintDebug`, and
-  `:app:compileDebugAndroidTestKotlin`; **Verify Android release** runs
-  `:app:lintRelease` and `:app:assembleRelease` so both variants are proven
-  before the debug APK steps. `android/app/build.gradle.kts` enforces Kotlin
-  `allWarningsAsErrors` through the `aidenAllWarningsAsErrors` Gradle property,
-  which defaults to `true` in CI and release (`-PaidenAllWarningsAsErrors=false`
-  is an explicit temporary bypass), and sets lint `abortOnError = true`,
-  `warningsAsErrors = true`, and `checkDependencies = true`. Only
-  environment-dependent SDK and remote dependency version checks
-  (`AndroidGradlePluginVersion`, `GradleDependency`, `NewerVersionAvailable`,
-  and `OldTargetApi`) remain informational for offline and runner-image
-  determinism; `npm run test:ci-policy` pins that exact informational set, the
-  property default, both CI lint variants, and rejects lint baselines,
-  `disable`, and `lintConfig` overrides. Hosted iOS compilation is not
-  physical-device XCTest acceptance.
+- Android splits validation into two parallel required jobs gated by
+  `needs.changes.outputs.android == 'true'` so Gradle builds/lint and KVM
+  emulator tests overlap instead of running serially:
+  - **`android-verify`** (`ubuntu-24.04`) caches only Android 36 SDK platform
+    and build-tools plus Gradle's build cache, runs **Verify Android**
+    (`:app:testDebugUnitTest`, `:app:lintDebug`, and
+    `:app:compileDebugAndroidTestKotlin`) and **Verify Android release**
+    (`:app:lintRelease` and `:app:assembleRelease`) on every Android change, and
+    assembles, checksums, attests, and uploads the installable debug APK only on
+    `main`.
+  - **`android-ui`** (`ubuntu-24.04`, 3 parallel KVM emulator shards
+    `shard: [0, 1, 2]`) caches the Android 36 SDK, emulator, and x86_64 system
+    image, overlaps `/dev/kvm` setup with cache restoration, and runs
+    `:app:connectedDebugAndroidTest` with
+    `-Pandroid.testInstrumentationRunnerArguments.numShards=3` and
+    `-Pandroid.testInstrumentationRunnerArguments.shardIndex=${{ matrix.shard }}`
+    under `contents: read` permissions.
+    `android/app/build.gradle.kts` enforces Kotlin `allWarningsAsErrors` through
+    the `aidenAllWarningsAsErrors` Gradle property, which defaults to `true` in CI
+    and release (`-PaidenAllWarningsAsErrors=false` is an explicit temporary
+    bypass), and sets lint `abortOnError = true`, `warningsAsErrors = true`, and
+    `checkDependencies = true`. Only environment-dependent SDK and remote
+    dependency version checks (`AndroidGradlePluginVersion`, `GradleDependency`,
+    `NewerVersionAvailable`, and `OldTargetApi`) remain informational for offline
+    and runner-image determinism; `npm run test:ci-policy` pins that exact
+    informational set, the property default, both CI lint variants, sharded UI
+    runner arguments, and rejects lint baselines, `disable`, and `lintConfig`
+    overrides. Hosted iOS compilation is not physical-device XCTest acceptance.
 
 On pull requests only, unit lanes run the registry files whose import graph
 reaches a changed path. A quoted path to a source file (`new URL("./x.tsx",
@@ -460,7 +510,7 @@ system libraries.
 ## Measurement and rollout
 
 An advisory report (`scripts/ci-timings.mjs`, running in `timings` after
-`required`, `linux-required`, and `ios-27` settle) fetches every job page for the current
+`required` and `linux-required` settle) fetches every job page for the current
 workflow attempt and summarizes execution, **Queue** (runner wait from
 `job.created_at` to `job.started_at`), **Waiting on jobs** (dependency wait from
 attempt start to `job.created_at`), per-platform runner-minutes and slow steps.
@@ -469,7 +519,7 @@ attempt.
 
 When any attempt in the workflow run failed, the summary opens with a **First
 failure** block (or **Non-blocking failure** when required gates passed and only
-a non-blocking job such as `ios-27` failed) naming the earliest failing blocking
+an advisory job failed) naming the earliest failing blocking
 job (preferring validation jobs over aggregate gates such as `CI required` and
 over non-blocking jobs), its failed step, the first failed test extracted from
 its job log (including `##[error]` runner lines and workflow `::error`
@@ -485,7 +535,8 @@ Named `[phase]` timings identify where a slow or stalled run stopped:
 - Headless server chart rendering (`packages/cli/tests/server-visuals.test.mjs`,
   via `renderServerVisualImage`'s `onPhase` hook): `browser launch`, `page ready`,
   `screenshot`, and `close`.
-- iOS build and simulator jobs (`ios` and `ios-27` in `.github/workflows/ci.yml`):
+- iOS build and simulator jobs (`ios` in `.github/workflows/ci.yml` and `ios-27`
+  in `.github/workflows/ios-xcode27-nightly.yml`):
   `build (device)`, `build (simulator)`, `test (unit)`, and `test (shell UI)`;
   `xcodebuild` boots the simulator inside `test (unit)`.
 
