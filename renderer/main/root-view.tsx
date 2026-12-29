@@ -327,6 +327,8 @@ function RootContent() {
     () => traverseHistory(() => router.history.forward()),
     canGoForward,
   );
+  const { agentBusy: environmentAgentBusy, cancelAgent: cancelEnvironmentAgent } =
+    environmentGuards;
   // Every new-chat entry point lands here: an empty draft already open in the
   // workspace is reused and focused; otherwise a fresh draft opens there.
   const openNewChatIn = React.useCallback(
@@ -353,8 +355,8 @@ function RootContent() {
         initialText || hasAttachments || options.ephemeral
           ? undefined
           : findReusableChatDraft(workspaceId);
-      if (workspaceId !== activeId && environmentGuards.agentBusy) {
-        environmentGuards.cancelAgent?.();
+      if (workspaceId !== activeId && environmentAgentBusy) {
+        cancelEnvironmentAgent?.();
       }
       const chat =
         reusable?.chat ??
@@ -389,8 +391,8 @@ function RootContent() {
     [
       activeId,
       appendReconciliationRequired,
-      environmentGuards.agentBusy,
-      environmentGuards.cancelAgent,
+      cancelEnvironmentAgent,
+      environmentAgentBusy,
       navigate,
       navigationBlockedReason,
       selectWorkspace,
@@ -801,22 +803,17 @@ function RootContent() {
     };
   }, []);
 
-  const latestNavRef = React.useRef({
+  const latestNav = {
     activeId,
     navigate,
     navigationBlockedReason,
     openNewChatIn,
     openSubagentForChat: environmentPanel.openSubagentForChat,
-    queryClient,
-  });
-  latestNavRef.current = {
-    activeId,
-    navigate,
-    navigationBlockedReason,
-    openNewChatIn,
-    openSubagentForChat: environmentPanel.openSubagentForChat,
+    pathname: router.state.location.pathname,
     queryClient,
   };
+  const latestNavRef = React.useRef(latestNav);
+  latestNavRef.current = latestNav;
 
   React.useEffect(() => {
     return onNotification<{ path: string; requestId?: string }>("app:navigate", (payload) => {
@@ -862,12 +859,10 @@ function RootContent() {
             acknowledge("blocked");
             return;
           }
-          void current
-            .navigate(settingsLocation(section, { pathname: router.state.location.pathname }))
-            .then(
-              () => acknowledge("opened"),
-              () => acknowledge("blocked"),
-            );
+          void current.navigate(settingsLocation(section, { pathname: current.pathname })).then(
+            () => acknowledge("opened"),
+            () => acknowledge("blocked"),
+          );
           return;
         }
         const draftHandoffPrefix = "/quick-chat-handoff/draft/";

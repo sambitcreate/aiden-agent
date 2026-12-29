@@ -58,19 +58,25 @@ export function PeerProjectCloneDialog({
   const request = React.useRef<string | null>(null);
   const stopRequested = React.useRef(false);
   const [adapter, setAdapter] = React.useState<RemoteHostAdapter | null>(null);
+  const hostId = host?.id;
+  const hostRef = React.useRef(host);
+  React.useInsertionEffect(() => {
+    hostRef.current = host;
+  }, [host]);
   React.useEffect(() => {
     setPlace(null);
-    if (!host) {
+    const selectedHost = hostRef.current;
+    if (!hostId || !selectedHost) {
       setAdapter(null);
       return;
     }
-    const next = new RemoteHostAdapter(host);
+    const next = new RemoteHostAdapter(selectedHost);
     setAdapter(next);
     return () => {
       next.dispose();
     };
     // The selected host's identity owns every folder handle.
-  }, [host?.id]);
+  }, [hostId]);
   const mounted = React.useRef(true);
   React.useEffect(() => {
     mounted.current = true;

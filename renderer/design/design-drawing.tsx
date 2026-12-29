@@ -97,12 +97,15 @@ export function useDesignDrawing({
   const latest = React.useRef({ tool, onDone, create, attachAt });
   latest.current = { tool, onDone, create, attachAt };
 
-  const zoom = () => flow.current?.getViewport().zoom || 1;
-  const toFlow = (event: { clientX: number; clientY: number }) =>
-    flow.current?.screenToFlowPosition({ x: event.clientX, y: event.clientY }) ?? {
-      x: event.clientX,
-      y: event.clientY,
-    };
+  const zoom = React.useCallback(() => flow.current?.getViewport().zoom || 1, [flow]);
+  const toFlow = React.useCallback(
+    (event: { clientX: number; clientY: number }) =>
+      flow.current?.screenToFlowPosition({ x: event.clientX, y: event.clientY }) ?? {
+        x: event.clientX,
+        y: event.clientY,
+      },
+    [flow],
+  );
 
   const finishPen = React.useCallback(
     (closed: boolean) => {
@@ -355,7 +358,7 @@ export function useDesignDrawing({
       element.removeEventListener("dblclick", onDoubleClick, true);
     };
     // The listeners read the latest callbacks through refs; only the tool and the elements matter here.
-  }, [tool, wrapper, finishPen]);
+  }, [tool, wrapper, finishPen, setPen, toFlow, zoom]);
 
   /** Escape and Enter while drawing: a pen path is finished; anything else half drawn is dropped. */
   const finish = React.useCallback((): boolean => {

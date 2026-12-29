@@ -644,15 +644,20 @@ function useErrorSource(
 ): ErrorCardSource | undefined {
   const at = error?.origin === "page" ? error.at : undefined;
   const key = at ? `${at.path}\n${at.line ?? ""}` : null;
+  const atRef = React.useRef(at);
+  React.useInsertionEffect(() => {
+    atRef.current = at;
+  }, [at]);
   const [found, setFound] = React.useState<{ key: string; source: ErrorCardSource } | null>(null);
   React.useEffect(() => {
-    if (key === null || !at) return;
+    const currentAt = atRef.current;
+    if (key === null || !currentAt) return;
     let alive = true;
     void designCanvasApi
       .designElementSource(chatId, {
         frameId,
-        path: at.path,
-        ...(at.line !== undefined ? { line: at.line } : {}),
+        path: currentAt.path,
+        ...(currentAt.line !== undefined ? { line: currentAt.line } : {}),
       })
       .then(
         (result) => (result && "path" in result ? result : null),
@@ -1289,10 +1294,15 @@ export function AppFrame({
   const [logs, setLogs] = React.useState<{ key: string; lines: string[] } | null>(null);
   const logsKey = serverCard && app ? `${app.appRoot}\n${app.since}\n${app.revision}` : null;
   const attached = app?.source === "attached";
+  const appRef = React.useRef(app);
+  React.useInsertionEffect(() => {
+    appRef.current = app;
+  }, [app]);
   React.useEffect(() => {
-    if (logsKey === null || attached || !app) return;
+    const currentApp = appRef.current;
+    if (logsKey === null || attached || !currentApp) return;
     let alive = true;
-    void crashLogLines(chatId, app).then((lines) => {
+    void crashLogLines(chatId, currentApp).then((lines) => {
       if (alive) setLogs({ key: logsKey, lines });
     });
     return () => {

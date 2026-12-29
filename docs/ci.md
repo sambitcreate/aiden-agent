@@ -121,11 +121,14 @@ release. Runner capacity can still cause queueing.
   Aiden design rules (`npm run check:aiden-rules`, including the renderer hooks/effect
   gates `no-render-ref-write`, `no-unreasoned-state-sync`, and
   `no-hookless-use-function` with upper-bound per-file `max` budgets), and frozen
-  SQLite migrations (`npm run check:frozen-migrations`) run concurrently on Ubuntu
-  in `static` (selected whenever `desktop`, `cli`, or `linux` changes) via GitHub
-  Actions `background: true` steps and a `wait-all:` barrier, with `npm run lint`
-  passing `--cache --cache-location .eslintcache`. Because `static` gates `linux`
-  changes, `linux` and `linux-rpm` do not repeat `type-check` or `lint`.
+  SQLite migrations (`npm run check:frozen-migrations`), and unused-code checks
+  (`npm run check:knip`) run concurrently on Ubuntu in `static` (selected
+  whenever `desktop`, `cli`, or `linux` changes) via GitHub Actions
+  `background: true` steps and a `wait-all:` barrier, with `npm run lint`
+  passing `--cache --cache-location .eslintcache --cache-strategy content` so
+  fresh CI checkouts hit `.eslintcache` by content hash rather than mtime.
+  Because `static` gates `linux` changes, `linux` and `linux-rpm` do not repeat
+  `type-check` or `lint`.
   Local incremental split typechecks (`npm run type-check:main` and
   `npm run type-check:renderer`, backed by `tsconfig.main.json` and
   `tsconfig.renderer.json`) are developer shortcuts; CI runs the root

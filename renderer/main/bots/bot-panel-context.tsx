@@ -274,8 +274,13 @@ export function useBotPanelActions(): BotPanelActions {
 }
 
 export function useBotPanel(): BotPanelValue {
-  const actions = useBotPanelActions();
+  const actions = React.useContext(BotPanelActionsContext);
   const panelState = React.useContext(BotPanelStateContext);
-  if (!panelState) throw new Error("useBotPanel must be used inside BotPanelProvider.");
-  return React.useMemo(() => ({ ...panelState, ...actions }), [panelState, actions]);
+  const value = React.useMemo(
+    () => (actions && panelState ? { ...panelState, ...actions } : null),
+    [panelState, actions],
+  );
+  if (!actions) throw new Error("useBotPanelActions must be used inside BotPanelProvider.");
+  if (!panelState || !value) throw new Error("useBotPanel must be used inside BotPanelProvider.");
+  return value;
 }
