@@ -1,0 +1,160 @@
+package sbtbiswas.AidenOnTheGo.features.livevoice
+
+import androidx.annotation.StringRes
+import sbtbiswas.AidenOnTheGo.R
+import java.util.Locale
+
+/** The phase a Live Voice call is in, independent of the transport/audio implementation. */
+enum class AidenLiveVoiceUiPhase {
+    IDLE,
+    CONNECTING,
+    LISTENING,
+    THINKING,
+    SPEAKING,
+    RECONNECTING,
+    ENDED,
+    ERROR;
+
+    /** Connected, or working to connect: the call is still running and the controls stay live. */
+    val isLive: Boolean
+        get() = this == CONNECTING ||
+            this == LISTENING ||
+            this == THINKING ||
+            this == SPEAKING ||
+            this == RECONNECTING
+
+    /** The call has stopped and the screen offers Retry and Done. */
+    val isTerminal: Boolean
+        get() = this == ENDED || this == ERROR
+}
+
+/** One live caption line: the person's words or Aiden's reply, final or still updating. */
+data class AidenLiveVoiceUiCaption(
+    val id: String,
+    val isUser: Boolean,
+    val text: String,
+    val isFinal: Boolean = true
+)
+
+/**
+ * Everything the full-screen Live Voice call renders. Phase 4 Glue adapts the call
+ * controller's state into this immutable model; the UI itself never touches networking or audio.
+ */
+data class AidenLiveVoiceScreenState(
+    val phase: AidenLiveVoiceUiPhase = AidenLiveVoiceUiPhase.IDLE,
+    val targetTitle: String = "",
+    val machineName: String = "",
+    val subtitle: String = "",
+    val isMuted: Boolean = false,
+    val isSpeakerphoneOn: Boolean = true,
+    val isPushToTalk: Boolean = false,
+    val isPushToTalkPressed: Boolean = false,
+    val isDemoMode: Boolean = false,
+    val captions: List<AidenLiveVoiceUiCaption> = emptyList(),
+    val elapsedSeconds: Long = 0L,
+    val errorMessage: String? = null,
+    val canRetry: Boolean = true,
+    val micLevel: Float = 0f,
+    val speakerLevel: Float = 0f
+)
+
+/** Every action the Live Voice call screen can raise. */
+data class AidenLiveVoiceScreenActions(
+    val onToggleMute: () -> Unit = {},
+    val onToggleSpeakerphone: () -> Unit = {},
+    val onTogglePushToTalk: () -> Unit = {},
+    val onPushToTalkPress: () -> Unit = {},
+    val onPushToTalkRelease: () -> Unit = {},
+    val onInterrupt: () -> Unit = {},
+    val onRetry: () -> Unit = {},
+    val onEndCall: () -> Unit = {},
+    val onDismiss: () -> Unit = {}
+)
+
+/** Microphone permission state derived from Android's grant and rationale flags. */
+enum class AidenLiveVoiceMicrophoneAccess { GRANTED, REQUESTABLE, BLOCKED }
+
+/**
+ * Maps the microphone permission state onto the flow the call screen offers. Once Aiden has
+ * asked and Android no longer offers a rationale, the system dialog will not appear again and
+ * the only way forward is the app's settings page.
+ */
+fun aidenLiveVoiceMicrophoneAccess(
+    granted: Boolean,
+    askedBefore: Boolean,
+    showRationale: Boolean
+): AidenLiveVoiceMicrophoneAccess = when {
+    granted -> AidenLiveVoiceMicrophoneAccess.GRANTED
+    askedBefore && !showRationale -> AidenLiveVoiceMicrophoneAccess.BLOCKED
+    else -> AidenLiveVoiceMicrophoneAccess.REQUESTABLE
+}
+
+/** Formats a call duration as `MM:SS` under an hour and `H:MM:SS` from an hour on. */
+fun aidenFormatLiveVoiceDuration(elapsedSeconds: Long): String {
+    val total = elapsedSeconds.coerceAtLeast(0L)
+    val hours = total / 3_600L
+    val minutes = (total % 3_600L) / 60L
+    val seconds = total % 60L
+    return if (hours > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+}
+
+/** The status caption for a phase, with mute winning over the active listening/speaking word. */
+@StringRes
+fun aidenLiveVoiceStatusLabelRes(phase: AidenLiveVoiceUiPhase, isMuted: Boolean): Int = when (phase) {
+    AidenLiveVoiceUiPhase.IDLE,
+    AidenLiveVoiceUiPhase.CONNECTING -> R.string.live_voice_status_connecting
+    AidenLiveVoiceUiPhase.RECONNECTING -> R.string.live_voice_status_reconnecting
+    AidenLiveVoiceUiPhase.LISTENING ->
+        if (isMuted) R.string.live_voice_status_muted else R.string.live_voice_status_listening
+    AidenLiveVoiceUiPhase.THINKING ->
+        if (isMuted) R.string.live_voice_status_muted else R.string.live_voice_status_thinking
+    AidenLiveVoiceUiPhase.SPEAKING ->
+        if (isMuted) R.string.live_voice_status_muted else R.string.live_voice_status_speaking
+    AidenLiveVoiceUiPhase.ENDED -> R.string.live_voice_status_ended
+    AidenLiveVoiceUiPhase.ERROR -> R.string.live_voice_status_error
+}
+
+/** The speaker label for a caption line. */
+@StringRes
+fun aidenLiveVoiceCaptionSpeakerRes(isUser: Boolean): Int =
+    if (isUser) R.string.live_voice_speaker_you else R.string.live_voice_speaker_aiden
+
+/** How many caption lines the call screen keeps on view at once. */
+const val AIDEN_LIVE_VOICE_CAPTION_LIMIT = 4
+
+/** Longest caption text the screen renders before truncating it. */
+const val AIDEN_LIVE_VOICE_CAPTION_MAX_CHARACTERS = 800
+
+/**
+ * The newest [limit] usable captions, keeping their original order. Blank lines and lines
+ * without an id are dropped so the caption card never reserves space for nothing.
+ */
+fun aidenLiveVoiceVisibleCaptions(
+    captions: List<AidenLiveVoiceUiCaption>,
+    limit: Int = AIDEN_LIVE_VOICE_CAPTION_LIMIT
+): List<AidenLiveVoiceUiCaption> {
+    if (limit <= 0) return emptyList()
+    val usable = captions.filter { it.id.isNotBlank() && it.text.isNotBlank() }
+    return if (usable.size <= limit) usable else usable.takeLast(limit)
+}
+
+/**
+ * Trims one caption and bounds it to [maxCharacters], appending the localized [ellipsis] when
+ * the text is cut. The ellipsis is supplied by the caller so every visible glyph stays in resources.
+ */
+fun aidenLiveVoiceCaptionText(
+    text: String,
+    ellipsis: String,
+    maxCharacters: Int = AIDEN_LIVE_VOICE_CAPTION_MAX_CHARACTERS
+): String {
+    if (maxCharacters <= 0) return ""
+    val trimmed = text.trim()
+    if (trimmed.length <= maxCharacters) return trimmed
+    if (ellipsis.length >= maxCharacters) return ellipsis.take(maxCharacters)
+    val budget = maxCharacters - ellipsis.length
+    return trimmed.take(budget).trimEnd() + ellipsis
+}
