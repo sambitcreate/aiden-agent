@@ -401,7 +401,7 @@ export function browserResult(value: unknown): unknown {
 /** Extract only URLs printed by the workspace terminal; never scan or probe ports. */
 export function browserLocalServers(output: string): Array<{ url: string; label: string }> {
   // Terminal ANSI escape sequences are data, not URL characters.
-  // eslint-disable-next-line no-control-regex
+  // eslint-disable-next-line no-control-regex -- strip terminal ANSI escape sequences from browser output
   const clean = output.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
   const matches =
     clean.match(

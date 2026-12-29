@@ -137,7 +137,7 @@ export function AttachWorkspaceDialog({
         setBusy(false);
       }
     },
-    [beforeAttach, chatId, moving, onAttached, onOpenChange],
+    [beforeAttach, chatId, moving, onAttached, onOpenChange, sourceWorkspaceId],
   );
 
   const pickWorkspace = React.useCallback(

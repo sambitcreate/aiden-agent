@@ -25,7 +25,7 @@ import {
 const MAX_WORKSPACE_ID_CHARS = 128;
 const MAX_ENTRY_ID_CHARS = 64;
 const MAX_MEMORY_CONTENT_CHARS = 1_000;
-// eslint-disable-next-line no-control-regex
+// eslint-disable-next-line no-control-regex -- reject control characters in memory refinement inputs
 const CONTROL_CHAR = /[\u0000-\u001f\u007f]/u;
 
 function invalidRequest(): never {

@@ -24,10 +24,9 @@ jobs:
   # of pull-request CI so it does not consume scarce hosted macOS slots on every
   # PR. Release builds stay on Xcode 26.6 in ci.yml:ios.
   ios-27:
-    name: iOS build and simulator tests (Xcode 27, non-blocking)
+    name: iOS build and simulator tests (Xcode 27)
     runs-on: xcode-27
     timeout-minutes: 50
-    continue-on-error: true
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
     steps:

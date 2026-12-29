@@ -167,15 +167,18 @@ release. Runner capacity can still cause queueing.
   BuildKit caches for `apt-get` and `/root/.npm` mounts in `cli-linux`, SwiftPM
   `AidenOnTheGoSourcePackages` checkouts in `ios`, `ios-27` (`.github/workflows/ios-xcode27-nightly.yml`),
   and both TestFlight workflows (`DerivedData` stays uncached), and Android 36 SDK platform,
-  build-tools, emulator, and x86_64 system-image directories in `android`. High-fanout
-  PR jobs in `ci.yml` (`e2e`, `linux-e2e`, `unit`, and `linux`) use restore-only
-  `actions/cache/restore` steps on pull requests and save cache misses only on
-  non-PR runs via `actions/cache/save` to eliminate post-job upload stalls and cache thrash.
+  build-tools, emulator, and x86_64 system-image directories in `android`. Sharded
+  E2E jobs in `ci.yml` (`e2e` and `linux-e2e`) use restore-only
+  `actions/cache/restore` steps for the Electron binary because upstream `build`
+  and `linux-build` already populate that exact key in the same workflow run,
+  while `unit` and `linux` keep read-write `actions/cache` so pull requests stay warm.
 - The `apple` job runs both Apple Foundation Models (`test:native`) and CUA-S1
   form-fill (`test:form-fill:native`) Swift package tests. The `ios` job (and
-  non-blocking `ios-27` preview in `.github/workflows/ios-xcode27-nightly.yml`,
+  the standalone `ios-27` workflow in `.github/workflows/ios-xcode27-nightly.yml`,
   which runs on a daily schedule, `workflow_dispatch`, and `main` pushes touching
-  `ios/**` or `protocol/**` so pull requests do not burn scarce hosted macOS slots)
+  `ios/**` or `protocol/**`—failing red without `continue-on-error: true` so
+  Xcode 27 regressions alert maintainers while keeping pull requests off scarce
+  hosted macOS slots)
   resolves Swift packages into a cached directory
   keyed on `Package.resolved`, builds for testing once for the generic device
   and once for the simulator, lets `xcodebuild` boot the selected iPhone

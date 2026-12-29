@@ -6,12 +6,21 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createBotTestQueryClient } from "../main/bots/test-providers";
 import { queryKeys } from "../lib/queries";
+import { HighlightEngine } from "../lib/syntax-highlight-engine";
+import {
+  HighlightWorkerPool,
+  setHighlightWorkerPoolForTests,
+  type HighlightWorkerLike,
+} from "../lib/syntax-highlight";
 import type { GitFileDiff, GitReview, Workspace } from "../lib/types";
 import { chunkDiffLines, ReviewPanel } from "./review-panel";
 import { TurnFooter } from "./turn-footer";
 import { TooltipProvider } from "./ui";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setHighlightWorkerPoolForTests(null);
+});
 
 const WORKSPACE: Workspace = {
   id: "ws-review",
@@ -166,6 +175,250 @@ test("ReviewPanel caches file diffs in React Query across file switches and inac
   view.rerender(panelFor(true));
   await screen.findByText("a.ts content");
   assert.equal(diffCalls, 2);
+});
+
+test("ReviewPanel supports single-line click, shift-click range selection, and delivers review comment to composer", async () => {
+  const { reviewCommentDelivery } = await import("../lib/review-comment-context");
+  const received: Array<{
+    filePath: string;
+    rangeLabel: string;
+    comment: string;
+    excerpt: string;
+  }> = [];
+  const unregister = reviewCommentDelivery.register({
+    workspaceId: WORKSPACE.id,
+    chatId: "chat-1",
+    available: () => true,
+    receive: (payload) => {
+      received.push(payload);
+      return true;
+    },
+  });
+
+  try {
+    const review: GitReview = {
+      isRepo: true,
+      branch: "main",
+      summary: {
+        fileCount: 1,
+        additions: 3,
+        deletions: 1,
+        unavailableStats: 0,
+        stagedFiles: 0,
+        unstagedFiles: 1,
+        conflictedFiles: 0,
+      },
+      commit: {
+        allowed: true,
+        snapshot: "snap-inline",
+        snapshotComplete: true,
+        repositoryRoot: true,
+      },
+      files: [
+        {
+          path: "renderer/components/review-panel.tsx",
+          status: "modified",
+          staged: false,
+          unstaged: true,
+          binary: false,
+        },
+      ],
+    };
+    const diff: GitFileDiff = {
+      path: "renderer/components/review-panel.tsx",
+      binary: false,
+      truncated: false,
+      patch: [
+        "@@ -10,3 +10,5 @@",
+        " const start = 1;",
+        "-const oldVal = 2;",
+        "+const newVal = 3;",
+        "+const extra = 4;",
+        " const end = 5;",
+      ].join("\n"),
+    };
+
+    installBotTestIpc({ "git:diff": () => diff });
+    const qc = createBotTestQueryClient();
+    qc.setQueryData(queryKeys.gitReview(WORKSPACE.id), review);
+
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <TooltipProvider>
+          <ReviewPanel
+            workspace={WORKSPACE}
+            active
+            mode="changes"
+            onModeChange={() => {}}
+            onOpenFile={() => {}}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText("const newVal = 3;");
+    const line10Btn = screen.getByRole("button", { name: "Select diff line 10" });
+    const line12Btn = screen.getByRole("button", { name: "Select diff line 12" });
+
+    fireEvent.click(line10Btn);
+    assert.ok(screen.getByText("L10"));
+    assert.ok(container.querySelector("[data-review-comment-inline-popover]"));
+
+    fireEvent.click(line12Btn, { shiftKey: true });
+    assert.ok(screen.getByText("L10-L12"));
+
+    const input = screen.getByRole("textbox", { name: "Review comment for L10-L12" });
+    fireEvent.change(input, { target: { value: "Handle truncated diffs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add to chat" }));
+
+    assert.equal(received.length, 1);
+    assert.equal(received[0]?.filePath, "renderer/components/review-panel.tsx");
+    assert.equal(received[0]?.rangeLabel, "L10-L12");
+    assert.equal(received[0]?.comment, "Handle truncated diffs");
+    assert.ok(received[0]?.excerpt.includes("+const newVal = 3;"));
+    assert.ok(received[0]?.excerpt.includes("+const extra = 4;"));
+    assert.equal(container.querySelector("[data-review-comment-inline-popover]"), null);
+    assert.ok(container.querySelector("[data-diff-line-commented='true']"));
+  } finally {
+    unregister();
+  }
+});
+
+test("ReviewPanel disables line selection for binary diffs", async () => {
+  const review: GitReview = {
+    isRepo: true,
+    branch: "main",
+    summary: {
+      fileCount: 1,
+      additions: 0,
+      deletions: 0,
+      unavailableStats: 0,
+      stagedFiles: 0,
+      unstagedFiles: 1,
+      conflictedFiles: 0,
+    },
+    commit: {
+      allowed: true,
+      snapshot: "snap-bin",
+      snapshotComplete: true,
+      repositoryRoot: true,
+    },
+    files: [{ path: "logo.png", status: "modified", staged: false, unstaged: true, binary: true }],
+  };
+  installBotTestIpc({
+    "git:diff": () => ({ path: "logo.png", binary: true, truncated: false, patch: "" }),
+  });
+
+  const qc = createBotTestQueryClient();
+  qc.setQueryData(queryKeys.gitReview(WORKSPACE.id), review);
+
+  const { container } = render(
+    <QueryClientProvider client={qc}>
+      <TooltipProvider>
+        <ReviewPanel
+          workspace={WORKSPACE}
+          active
+          mode="changes"
+          onModeChange={() => {}}
+          onOpenFile={() => {}}
+        />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+
+  await screen.findByText("Binary change");
+  assert.equal(container.querySelector("[data-diff-gutter-new]"), null);
+});
+
+test("DiffViewer asynchronously highlights diff chunks while preserving markers and screen-reader labels", async () => {
+  const engine = new HighlightEngine();
+  setHighlightWorkerPoolForTests(
+    new HighlightWorkerPool({
+      hardwareConcurrency: 4,
+      workerFactory: () => {
+        const worker: HighlightWorkerLike = {
+          onmessage: null,
+          onerror: null,
+          postMessage(request) {
+            void engine.handleRequest(request).then((response) => {
+              worker.onmessage?.({ data: response });
+            });
+          },
+          terminate() {},
+        };
+        return worker;
+      },
+    }),
+  );
+
+  const review: GitReview = {
+    isRepo: true,
+    branch: "main",
+    summary: {
+      fileCount: 1,
+      additions: 1,
+      deletions: 1,
+      unavailableStats: 0,
+      stagedFiles: 0,
+      unstagedFiles: 1,
+      conflictedFiles: 0,
+    },
+    commit: {
+      allowed: true,
+      snapshot: "snap-hl",
+      snapshotComplete: true,
+      repositoryRoot: true,
+    },
+    files: [
+      { path: "src/app.ts", status: "modified", staged: false, unstaged: true, binary: false },
+    ],
+  };
+  const diff: GitFileDiff = {
+    path: "src/app.ts",
+    binary: false,
+    truncated: false,
+    patch: [
+      "@@ -1,2 +1,2 @@",
+      "-const oldVal = 1;",
+      "+const newVal = 42;",
+      " export default newVal;",
+    ].join("\n"),
+  };
+
+  installBotTestIpc({
+    "git:diff": () => diff,
+  });
+
+  const qc = createBotTestQueryClient();
+  qc.setQueryData(queryKeys.gitReview(WORKSPACE.id), review);
+
+  const { container } = render(
+    <QueryClientProvider client={qc}>
+      <TooltipProvider>
+        <ReviewPanel
+          workspace={WORKSPACE}
+          active
+          mode="changes"
+          onModeChange={() => {}}
+          onOpenFile={() => {}}
+        />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+
+  await waitFor(() => {
+    const keywords = [...container.querySelectorAll(".hljs-keyword")].map((el) => el.textContent);
+    assert.ok(keywords.includes("const"));
+    assert.ok(keywords.includes("export"));
+  });
+
+  // Preserve markers and screen-reader labels on addition/deletion lines.
+  const addedRow = container.querySelector('[data-diff-line-kind="addition"]');
+  const deletedRow = container.querySelector('[data-diff-line-kind="deletion"]');
+  assert.ok(addedRow?.textContent?.includes("Added line: "));
+  assert.ok(addedRow?.querySelector(".diff-line-marker")?.textContent === "+");
+  assert.ok(deletedRow?.textContent?.includes("Deleted line: "));
+  assert.ok(deletedRow?.querySelector(".diff-line-marker")?.textContent === "−");
 });
 
 test("ReviewPanel turn mode renders turn-scoped file changes and shows blocked rollback notice", async () => {

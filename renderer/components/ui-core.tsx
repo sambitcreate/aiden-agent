@@ -567,20 +567,22 @@ export function Field({
     label && singleControl && !singleControl.labelledExplicitly && !hasInteractiveElement(label)
       ? singleControl
       : undefined;
+  const hasLabel = Boolean(label);
+  const hasDescription = Boolean(description);
   const fieldContext = React.useMemo<FieldControlContextValue>(
     () => ({
       controlId,
-      labelId: label ? labelId : undefined,
-      descriptionId: description ? descriptionId : undefined,
+      labelId: hasLabel ? labelId : undefined,
+      descriptionId: hasDescription ? descriptionId : undefined,
       singleControlKey: singleControl?.key,
       nativeLabelControlKey: nativeLabelControl?.key,
       registerControl,
     }),
     [
       controlId,
-      Boolean(label),
+      hasLabel,
       labelId,
-      Boolean(description),
+      hasDescription,
       descriptionId,
       singleControl?.key,
       nativeLabelControl?.key,
