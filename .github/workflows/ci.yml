@@ -611,16 +611,17 @@ jobs:
           DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
         run: npm run test:form-fill:native
 
-  # One macOS job compiles for device hardware, then builds the simulator tests
-  # once and runs them without rebuilding. Hosted simulator XCTest is
-  # regression evidence only; physical-device acceptance (ios/AGENTS.md) still
-  # runs separately on real hardware.
-  ios:
-    name: iOS build and simulator tests
+  # Split the Xcode 26.6 iOS pipeline so device compilation, simulator build,
+  # simulator unit tests, and simulator shell UI smoke tests fan out instead of
+  # running serially on one runner. Hosted simulator XCTest is regression
+  # evidence only; physical-device acceptance (ios/AGENTS.md) still runs
+  # separately on real hardware.
+  ios-device-build:
+    name: iOS device build & policy
     needs: changes
     if: ${{ needs.changes.outputs.ios == 'true' }}
     runs-on: macos-26
-    timeout-minutes: 50
+    timeout-minutes: 25
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
@@ -667,10 +668,31 @@ jobs:
             -scheme AidenOnTheGo \
             -configuration Debug \
             -destination 'generic/platform=iOS' \
-            -derivedDataPath '${{ runner.temp }}/AidenOnTheGoDerivedData' \
+            -derivedDataPath "$GITHUB_WORKSPACE/build/ios-derived-data" \
             -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages' \
             CODE_SIGNING_ALLOWED=NO
           status="ok"
+
+  ios-sim-build:
+    name: iOS simulator build
+    needs: changes
+    if: ${{ needs.changes.outputs.ios == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 25
+    outputs:
+      artifact-name: ${{ steps.bundle.outputs.name }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Restore Swift package checkouts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/AidenOnTheGoSourcePackages
+          key: ios-spm-xcode-26.6-${{ hashFiles('ios/AidenOnTheGo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
       - name: Select the newest available iPhone simulator
         id: simulator
         shell: bash
@@ -707,10 +729,79 @@ jobs:
             -scheme AidenOnTheGo \
             -configuration Debug \
             -destination 'platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}' \
-            -derivedDataPath '${{ runner.temp }}/AidenOnTheGoDerivedData' \
+            -derivedDataPath "$GITHUB_WORKSPACE/build/ios-derived-data" \
             -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages' \
             CODE_SIGNING_ALLOWED=NO
           status="ok"
+      - name: Bundle iOS simulator test products
+        id: bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          xctestruns=("$GITHUB_WORKSPACE/build/ios-derived-data/Build/Products"/*.xctestrun)
+          if [[ "${#xctestruns[@]}" -ne 1 ]]; then
+            echo "Expected exactly one .xctestrun in Build/Products, found ${#xctestruns[@]}." >&2
+            exit 1
+          fi
+          tar -cf "$RUNNER_TEMP/ios-sim-products.tar" -C "$GITHUB_WORKSPACE" build/ios-derived-data/Build/Products
+          echo "name=ios-sim-build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      - name: Upload iOS simulator test products
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ steps.bundle.outputs.name }}
+          path: ${{ runner.temp }}/ios-sim-products.tar
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  ios-sim-unit:
+    name: iOS simulator unit tests
+    needs: [changes, ios-sim-build]
+    if: ${{ needs.changes.outputs.ios == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      # Tests read protocol/ fixtures via compile-time #filePath relative to
+      # $GITHUB_WORKSPACE, so check out the repo at the canonical workspace path.
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Download iOS simulator test products
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e
+        with:
+          name: ${{ needs.ios-sim-build.outputs.artifact-name }}
+          path: ${{ runner.temp }}/ios-sim-build
+      - name: Restore iOS simulator test products
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -xf "$RUNNER_TEMP/ios-sim-build/ios-sim-products.tar" -C "$GITHUB_WORKSPACE"
+      - name: Select the newest available iPhone simulator
+        id: simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          udid="$(xcrun simctl list devices available --json | python3 -c '
+          import json, re, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          def version(key):
+              return [int(part) for part in re.findall(r"\d+", key.rsplit(".", 1)[-1])]
+          for key in sorted((k for k in runtimes if ".SimRuntime.iOS-" in k), key=version, reverse=True):
+              phones = [d for d in runtimes[key] if d["name"].startswith("iPhone")]
+              if phones:
+                  print(phones[0]["udid"])
+                  break
+          ')"
+          if [[ -z "$udid" ]]; then
+            echo "No available iPhone simulator on this runner." >&2
+            xcrun simctl list devices available >&2
+            exit 1
+          fi
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
       # One simulator, no clones. On the 3-core, 7 GB hosted runner two clones
       # took 6-9 minutes to boot, stalled whole test processes for minutes, and
       # sometimes never launched, which hung the step until the job timed out.
@@ -719,59 +810,31 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          shopt -s nullglob
+          xctestruns=("$GITHUB_WORKSPACE/build/ios-derived-data/Build/Products"/*.xctestrun)
+          if [[ "${#xctestruns[@]}" -ne 1 ]]; then
+            echo "Expected exactly one .xctestrun in Build/Products, found ${#xctestruns[@]}." >&2
+            exit 1
+          fi
           phase="ios / test (unit)"
           started=$SECONDS
           status="failed"
           echo "[phase] $phase: started"
           trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
           xcodebuild test-without-building -quiet \
-            -project ios/AidenOnTheGo.xcodeproj \
-            -scheme AidenOnTheGo \
-            -configuration Debug \
+            -xctestrun "${xctestruns[0]}" \
             -destination 'platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}' \
-            -derivedDataPath '${{ runner.temp }}/AidenOnTheGoDerivedData' \
-            -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages' \
             -resultBundlePath '${{ runner.temp }}/AidenOnTheGoSimulator.xcresult' \
             -skip-testing:AidenOnTheGoUITests \
             -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=NO
           status="ok"
-
-      # Cover the demo launch matrix, pairing, Agent Slider, and offline HTML previews.
-      - name: Run Aiden On The Go shell UI smoke tests on the simulator
-        shell: bash
-        run: |
-          set -euo pipefail
-          phase="ios / test (shell UI)"
-          started=$SECONDS
-          status="failed"
-          echo "[phase] $phase: started"
-          trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
-          xcodebuild test-without-building -quiet \
-            -project ios/AidenOnTheGo.xcodeproj \
-            -scheme AidenOnTheGo \
-            -configuration Debug \
-            -destination 'platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}' \
-            -derivedDataPath '${{ runner.temp }}/AidenOnTheGoDerivedData' \
-            -clonedSourcePackagesDirPath '${{ runner.temp }}/AidenOnTheGoSourcePackages' \
-            -resultBundlePath '${{ runner.temp }}/AidenOnTheGoShellUI.xcresult' \
-            -only-testing:AidenOnTheGoUITests/AidenShellUITests/testShellLaunchesForEveryScenario \
-            -only-testing:AidenOnTheGoUITests/AidenShellUITests/testUnpairedChatsOffersPairingAndExplainsInvalidManualInput \
-            -only-testing:AidenOnTheGoUITests/AidenSandboxedHTMLUITests \
-            -only-testing:AidenOnTheGoUITests/AidenWorkspaceHTMLUITests \
-            -only-testing:AidenOnTheGoUITests/AidenAgentSliderUITests \
-            CODE_SIGNING_ALLOWED=NO
-          status="ok"
-
       - name: Print failed iOS simulator test messages
         if: failure()
         shell: bash
         run: |
           set -euo pipefail
-          # Parallel test runs print only test names; the failure messages
-          # live in the result bundles. A bundle is missing when its step never
-          # ran, so each one is optional.
-          for bundle in AidenOnTheGoSimulator AidenOnTheGoShellUI; do
+          for bundle in AidenOnTheGoSimulator; do
             path='${{ runner.temp }}'/"$bundle.xcresult"
             [[ -d "$path" ]] || continue
             xcrun xcresulttool get test-results summary --compact --path "$path" | python3 -c '
@@ -780,15 +843,107 @@ jobs:
               print("::error title=" + failure.get("testName", "test") + "::" + failure.get("failureText", "").replace("\n", " "))
           '
           done
-
       - name: Preserve failed iOS simulator test results
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ios-simulator-results-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/AidenOnTheGoSimulator.xcresult
-            ${{ runner.temp }}/AidenOnTheGoShellUI.xcresult
+          name: ios-sim-unit-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/AidenOnTheGoSimulator.xcresult
+          retention-days: 7
+          if-no-files-found: warn
+
+  ios-sim-ui:
+    name: iOS simulator shell UI tests
+    needs: [changes, ios-sim-build]
+    if: ${{ needs.changes.outputs.ios == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Download iOS simulator test products
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e
+        with:
+          name: ${{ needs.ios-sim-build.outputs.artifact-name }}
+          path: ${{ runner.temp }}/ios-sim-build
+      - name: Restore iOS simulator test products
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -xf "$RUNNER_TEMP/ios-sim-build/ios-sim-products.tar" -C "$GITHUB_WORKSPACE"
+      - name: Select the newest available iPhone simulator
+        id: simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          udid="$(xcrun simctl list devices available --json | python3 -c '
+          import json, re, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          def version(key):
+              return [int(part) for part in re.findall(r"\d+", key.rsplit(".", 1)[-1])]
+          for key in sorted((k for k in runtimes if ".SimRuntime.iOS-" in k), key=version, reverse=True):
+              phones = [d for d in runtimes[key] if d["name"].startswith("iPhone")]
+              if phones:
+                  print(phones[0]["udid"])
+                  break
+          ')"
+          if [[ -z "$udid" ]]; then
+            echo "No available iPhone simulator on this runner." >&2
+            xcrun simctl list devices available >&2
+            exit 1
+          fi
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+      # Cover the demo launch matrix, pairing, Agent Slider, and offline HTML previews.
+      - name: Run Aiden On The Go shell UI smoke tests on the simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          xctestruns=("$GITHUB_WORKSPACE/build/ios-derived-data/Build/Products"/*.xctestrun)
+          if [[ "${#xctestruns[@]}" -ne 1 ]]; then
+            echo "Expected exactly one .xctestrun in Build/Products, found ${#xctestruns[@]}." >&2
+            exit 1
+          fi
+          phase="ios / test (shell UI)"
+          started=$SECONDS
+          status="failed"
+          echo "[phase] $phase: started"
+          trap 'echo "[phase] $phase: $((SECONDS - started))s ($status)"' EXIT
+          xcodebuild test-without-building -quiet \
+            -xctestrun "${xctestruns[0]}" \
+            -destination 'platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}' \
+            -resultBundlePath '${{ runner.temp }}/AidenOnTheGoShellUI.xcresult' \
+            -only-testing:AidenOnTheGoUITests/AidenShellUITests/testShellLaunchesForEveryScenario \
+            -only-testing:AidenOnTheGoUITests/AidenShellUITests/testUnpairedChatsOffersPairingAndExplainsInvalidManualInput \
+            -only-testing:AidenOnTheGoUITests/AidenSandboxedHTMLUITests \
+            -only-testing:AidenOnTheGoUITests/AidenWorkspaceHTMLUITests \
+            -only-testing:AidenOnTheGoUITests/AidenAgentSliderUITests \
+            CODE_SIGNING_ALLOWED=NO
+          status="ok"
+      - name: Print failed iOS simulator test messages
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          for bundle in AidenOnTheGoShellUI; do
+            path='${{ runner.temp }}'/"$bundle.xcresult"
+            [[ -d "$path" ]] || continue
+            xcrun xcresulttool get test-results summary --compact --path "$path" | python3 -c '
+          import json, sys
+          for failure in json.load(sys.stdin).get("testFailures", []):
+              print("::error title=" + failure.get("testName", "test") + "::" + failure.get("failureText", "").replace("\n", " "))
+          '
+          done
+      - name: Preserve failed iOS simulator test results
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ios-sim-ui-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/AidenOnTheGoShellUI.xcresult
           retention-days: 7
           if-no-files-found: warn
 
@@ -1131,7 +1286,10 @@ jobs:
         e2e,
         linux-e2e,
         apple,
-        ios,
+        ios-device-build,
+        ios-sim-build,
+        ios-sim-unit,
+        ios-sim-ui,
         android,
         cli-linux,
       ]

@@ -773,14 +773,14 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
     /iOS UI tests on disk never run in CI: \["AidenNewFeatureUITests\/testOfflineBanner"\]/u,
   );
 
-  // Removing -only-testing from only one of jobs.ios / jobs.ios-27 fails closed on parity mismatch.
+  // Removing -only-testing from only one of jobs.ios-sim-ui / jobs.ios-27 fails closed on parity mismatch.
   const mismatchedIosWorkflows = readWorkflows().replace(
     "-only-testing:AidenOnTheGoUITests/AidenWorkspaceHTMLUITests",
     "-only-testing:AidenOnTheGoUITests/AidenSandboxedHTMLUITests",
   );
   assert.throws(
     () => validateRegistry({ workflows: mismatchedIosWorkflows }),
-    /Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets/u,
+    /Workflow jobs "ios-sim-ui" and "ios-27" must run identical iOS UI -only-testing targets/u,
   );
 
   // Disabling the iOS UI test step, marking it with dynamic continue-on-error, or gating xcodebuild behind `false &&` fails closed.
@@ -795,18 +795,18 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
     );
     assert.throws(
       () => validateRegistry({ workflows: disabledIosStepWorkflows }),
-      /Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets/u,
+      /Workflow jobs "ios-sim-ui" and "ios-27" must run identical iOS UI -only-testing targets/u,
     );
   }
 
-  // Making the blocking jobs.ios job itself continue-on-error fails closed, while statically false continue-on-error stays accepted.
+  // Making the blocking jobs.ios-sim-ui job itself continue-on-error fails closed, while statically false continue-on-error stays accepted.
   const nonBlockingIosJobWorkflows = readWorkflows().replace(
-    "  ios:\n    name: iOS build and simulator tests",
-    "  ios:\n    name: iOS build and simulator tests\n    continue-on-error: ${{ inputs.allow_fail }}",
+    "  ios-sim-ui:\n    name: iOS simulator shell UI tests",
+    "  ios-sim-ui:\n    name: iOS simulator shell UI tests\n    continue-on-error: ${{ inputs.allow_fail }}",
   );
   assert.throws(
     () => validateRegistry({ workflows: nonBlockingIosJobWorkflows }),
-    /Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets/u,
+    /Workflow jobs "ios-sim-ui" and "ios-27" must run identical iOS UI -only-testing targets/u,
   );
 
   const blockingIosStepWorkflows = readWorkflows().replace(
@@ -821,7 +821,7 @@ test("iOS UI XCTest classes and methods are statically inventoried against -only
   );
   assert.throws(
     () => validateRegistry({ workflows: conditionalIosRunWorkflows }),
-    /Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets/u,
+    /Workflow jobs "ios-sim-ui" and "ios-27" must run identical iOS UI -only-testing targets/u,
   );
 
   // Removing -only-testing for AidenWorkspaceHTMLUITests from both iOS jobs fails closed as unrun.

@@ -162,26 +162,44 @@ release. Runner capacity can still cause queueing.
   job instances (isolating `fedora:44` keys from Ubuntu), `packages/cli/package-lock.json`
   alongside the root lockfile in `actions/setup-node`, rotated `docker buildx`
   BuildKit caches for `apt-get` and `/root/.npm` mounts in `cli-linux`, SwiftPM
-  `AidenOnTheGoSourcePackages` checkouts in `ios`, `ios-27`, and both TestFlight
-  workflows (`DerivedData` stays uncached), and Android 36 SDK platform,
-  build-tools, emulator, and x86_64 system-image directories in `android`.
+  `AidenOnTheGoSourcePackages` checkouts in `ios-device-build`, `ios-sim-build`,
+  `ios-27`, and both TestFlight workflows (`DerivedData` stays uncached), and
+  Android 36 SDK platform, build-tools, emulator, and x86_64 system-image
+  directories in `android`.
 - The `apple` job runs both Apple Foundation Models (`test:native`) and CUA-S1
-  form-fill (`test:form-fill:native`) Swift package tests. The `ios` job (and
-  non-blocking `ios-27` preview) resolves Swift packages into a cached directory
-  keyed on `Package.resolved`, builds for testing once for the generic device
-  and once for the simulator, lets `xcodebuild` boot the selected iPhone
-  simulator (a separate `simctl bootstatus -b` step made the shell UI smoke
-  miss its New chat button), runs unit `test-without-building` against
-  the shared DerivedData on one simulator with parallel clones off, and then runs the
-  selected simulator UI suites (`AidenShellUITests` launch/search smokes plus the
-  offline `AidenSandboxedHTMLUITests`, `AidenWorkspaceHTMLUITests`, and
-  `AidenAgentSliderUITests` classes). `AidenBotUXUITests` and every other
-  `AidenShellUITests` scenario method stay in `manualIosUiTests` so `jobs.ios`
-  stays within its 50-minute budget. Both `ios` and `ios-27` emit named
-  `[phase]` timings (`build (device)`, `build (simulator)`, `test (unit)`,
-  `test (shell UI)`) so a stall shows which phase hung. iOS-only changes also run shipping and
-  TestFlight policies in that job; full desktop runs execute them through the
-  preserved regression lane.
+  form-fill (`test:form-fill:native`) Swift package tests. The blocking Xcode 26.6
+  iOS pipeline splits into four parallelized jobs (`ios-device-build`,
+  `ios-sim-build`, `ios-sim-unit`, and `ios-sim-ui`) while the non-blocking
+  `ios-27` preview keeps all four phases in one job:
+  - `ios-device-build` resolves Swift packages into a cached directory keyed on
+    `Package.resolved`, runs shipping and TestFlight policies on iOS-only PRs
+    (`desktop == 'false'`; full desktop runs execute them through the preserved
+    regression lane), and compiles `generic/platform=iOS`.
+  - `ios-sim-build` runs in parallel, resolves Swift packages from the same
+    cache, runs simulator `xcodebuild build-for-testing` into
+    `$GITHUB_WORKSPACE/build/ios-derived-data`, and uploads `Build/Products`
+    (including the `.xctestrun` manifest) as an attempt-scoped `tar` artifact
+    (`compression-level: 0`).
+  - `ios-sim-unit` and `ios-sim-ui` both fan out immediately after
+    `ios-sim-build`, restore `Build/Products` to the canonical workspace path
+    (preserving compile-time `#filePath` fixture resolution without reinstalling
+    Node/npm or SwiftPM), let `xcodebuild` boot the selected iPhone simulator (a
+    separate `simctl bootstatus -b` step made the shell UI smoke miss its New
+    chat button), and run `xcodebuild test-without-building -xctestrun`:
+    `ios-sim-unit` runs XCTest with `-skip-testing:AidenOnTheGoUITests` and
+    `-parallel-testing-enabled NO`, while `ios-sim-ui` runs the selected
+    simulator UI suites (`AidenShellUITests` launch/search smokes plus the
+    offline `AidenSandboxedHTMLUITests`, `AidenWorkspaceHTMLUITests`, and
+    `AidenAgentSliderUITests` classes). `AidenBotUXUITests` and every other
+    `AidenShellUITests` scenario method stay in `manualIosUiTests`.
+  - All four Xcode 26.6 iOS jobs and `ios-27` emit named `[phase]` timings
+    (`build (device)`, `build (simulator)`, `test (unit)`, `test (shell UI)`) so
+    a stall shows which phase hung.
+  - Queue sequencing note: splitting the Xcode 26.6 iOS pipeline reduces the
+    zero-queue iOS critical path from ~34.5m to ~19.5m (~43% faster), and
+    delivers its full real-world speedup once paired with macOS queue relief
+    (offloading non-blocking `ios-27` or using higher-concurrency macOS runners)
+    because GitHub's personal plan caps concurrent hosted macOS runners at 5.
 - Four desktop lanes use `scripts/ci-test-registry.json`. GitHub allows five
   concurrent macOS jobs on this plan, and macOS is where jobs queue, so on PRs
   `core-git`, `runtime-subagents` and `renderer-other` run on Ubuntu and only the

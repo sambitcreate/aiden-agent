@@ -2425,14 +2425,14 @@ function collectWorkflowIosUiTests(workflowDocs, discoveredIosUi) {
       const jobCovered = collectJobIosUiTests(job, discoveredIosUi, {
         allowJobContinueOnError: jobId === "ios-27",
       });
-      if (jobId === "ios") iosCovered = jobCovered;
+      if (jobId === "ios" || jobId === "ios-sim-ui") iosCovered = jobCovered;
       else if (jobId === "ios-27") ios27Covered = jobCovered;
     }
   }
 
   if (!iosCovered || !ios27Covered) {
     throw new Error(
-      'Workflows must define both "ios" and "ios-27" jobs to run iOS simulator UI tests',
+      'Workflows must define both "ios" (or "ios-sim-ui") and "ios-27" jobs to run iOS simulator UI tests',
     );
   }
 
@@ -2442,7 +2442,7 @@ function collectWorkflowIosUiTests(workflowDocs, discoveredIosUi) {
     const onlyInIos = iosList.filter((testId) => !ios27Covered.has(testId));
     const onlyInIos27 = ios27List.filter((testId) => !iosCovered.has(testId));
     throw new Error(
-      `Workflow jobs "ios" and "ios-27" must run identical iOS UI -only-testing targets; only-in-ios=${JSON.stringify(onlyInIos)}, only-in-ios-27=${JSON.stringify(onlyInIos27)}`,
+      `Workflow jobs "ios-sim-ui" and "ios-27" must run identical iOS UI -only-testing targets; only-in-ios=${JSON.stringify(onlyInIos)}, only-in-ios-27=${JSON.stringify(onlyInIos27)}`,
     );
   }
 

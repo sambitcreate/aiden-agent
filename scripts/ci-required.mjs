@@ -23,7 +23,10 @@ export const REQUIRED_JOB_RULES = Object.freeze({
   // Linux shards run every selected spec, so a desktop PR depends on them.
   "linux-e2e": Object.freeze({ areas: Object.freeze(["desktop", "linux"]) }),
   apple: Object.freeze({ areas: Object.freeze(["apple"]) }),
-  ios: Object.freeze({ areas: Object.freeze(["ios"]) }),
+  "ios-device-build": Object.freeze({ areas: Object.freeze(["ios"]) }),
+  "ios-sim-build": Object.freeze({ areas: Object.freeze(["ios"]) }),
+  "ios-sim-unit": Object.freeze({ areas: Object.freeze(["ios"]) }),
+  "ios-sim-ui": Object.freeze({ areas: Object.freeze(["ios"]) }),
   android: Object.freeze({ areas: Object.freeze(["android"]) }),
   "cli-linux": Object.freeze({ areas: Object.freeze(["cli"]) }),
 });

@@ -1447,36 +1447,63 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
   );
   assert.ok(formFillApple, "the Apple job must execute CUA-S1 form-fill Swift tests");
   assert.equal(formFillApple.env?.DEVELOPER_DIR, "/Applications/Xcode_26.6.app/Contents/Developer");
-  const iosBuilds = jobs.ios.steps.filter((step) =>
+  const iosDeviceBuild = jobs["ios-device-build"].steps.find((step) =>
+    step.run?.includes("xcodebuild build-for-testing"),
+  );
+  assert.ok(iosDeviceBuild?.run.includes("generic/platform=iOS"), "device build must stay covered");
+  const iosSimBuild = jobs["ios-sim-build"].steps.find((step) =>
     step.run?.includes("xcodebuild build-for-testing"),
   );
   assert.ok(
-    iosBuilds.some((step) => step.run.includes("generic/platform=iOS")),
-    "device build must stay covered",
+    iosSimBuild?.run.includes("platform=iOS Simulator"),
+    "simulator build-for-testing must stay covered",
   );
-  const simulatorTest = jobs.ios.steps.find((step) =>
-    step.run?.includes("xcodebuild test-without-building"),
-  );
-  const simulatorResults = jobs.ios.steps.find((step) =>
+  const iosSimBundleUpload = jobs["ios-sim-build"].steps.find((step) =>
     step.uses?.startsWith("actions/upload-artifact@"),
   );
-  assert.ok(jobs.ios.steps.indexOf(simulatorTest) > jobs.ios.steps.indexOf(iosBuilds.at(-1)));
+  assert.equal(jobs["ios-sim-build"].outputs["artifact-name"], iosSimBundleUpload?.with?.name);
+  assert.equal(iosSimBundleUpload?.with?.name, "${{ steps.bundle.outputs.name }}");
+  assert.equal(iosSimBundleUpload?.with?.["compression-level"], 0);
+  for (const consumer of ["ios-sim-unit", "ios-sim-ui"]) {
+    assert.deepEqual(jobs[consumer].needs, ["changes", "ios-sim-build"], consumer);
+    const download = jobs[consumer].steps.find(
+      (step) => step.with?.name === "${{ needs.ios-sim-build.outputs.artifact-name }}",
+    );
+    assert.ok(download, `${consumer} must download ios-sim-build artifact`);
+    assert.equal(
+      download.uses,
+      "actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e",
+      consumer,
+    );
+  }
+  const simulatorTest = jobs["ios-sim-unit"].steps.find((step) =>
+    step.run?.includes("xcodebuild test-without-building"),
+  );
+  const simulatorUnitResults = jobs["ios-sim-unit"].steps.find((step) =>
+    step.uses?.startsWith("actions/upload-artifact@"),
+  );
+  assert.ok(simulatorTest?.run.includes("-xctestrun"), "ios-sim-unit must test via -xctestrun");
   assert.ok(
     simulatorTest.run.includes(
       "-resultBundlePath '${{ runner.temp }}/AidenOnTheGoSimulator.xcresult'",
     ),
   );
   assert.equal(simulatorTest["continue-on-error"], undefined);
-  assert.equal(simulatorResults.if, "failure()");
+  assert.equal(simulatorUnitResults.if, "failure()");
   assert.equal(
-    simulatorResults.uses,
+    simulatorUnitResults.uses,
     "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
   );
+  assert.equal(
+    simulatorUnitResults.with.path.trim(),
+    "${{ runner.temp }}/AidenOnTheGoSimulator.xcresult",
+  );
+  assert.equal(simulatorUnitResults.with["retention-days"], 7);
   assert.ok(
     simulatorTest.run.includes("-skip-testing:AidenOnTheGoUITests"),
     "the unit run must not launch the UI target",
   );
-  for (const job of ["ios", "ios-27"]) {
+  for (const job of ["ios-sim-unit", "ios-27"]) {
     const unitRun = jobs[job].steps.find((step) =>
       step.run?.includes("-skip-testing:AidenOnTheGoUITests"),
     );
@@ -1485,13 +1512,16 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
       `${job}: simulator clones stall and hang the hosted runner; the unit run uses one simulator`,
     );
   }
-  const shellSmoke = jobs.ios.steps.find((step) =>
+  const shellSmoke = jobs["ios-sim-ui"].steps.find((step) =>
     step.run?.includes(
       "-only-testing:AidenOnTheGoUITests/AidenShellUITests/testShellLaunchesForEveryScenario",
     ),
   );
+  const simulatorUiResults = jobs["ios-sim-ui"].steps.find((step) =>
+    step.uses?.startsWith("actions/upload-artifact@"),
+  );
   assert.ok(shellSmoke, "the shell UI smoke step is missing");
-  assert.ok(jobs.ios.steps.indexOf(shellSmoke) > jobs.ios.steps.indexOf(simulatorTest));
+  assert.ok(shellSmoke.run.includes("-xctestrun"), "ios-sim-ui must test via -xctestrun");
   assert.ok(
     shellSmoke.run.includes("-resultBundlePath '${{ runner.temp }}/AidenOnTheGoShellUI.xcresult'"),
   );
@@ -1503,11 +1533,16 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
     assert.ok(shellSmoke.run.includes(uiTarget), `missing iOS UI target: ${uiTarget}`);
   }
   assert.equal(shellSmoke["continue-on-error"], undefined);
+  assert.equal(simulatorUiResults.if, "failure()");
   assert.equal(
-    simulatorResults.with.path.trim(),
-    "${{ runner.temp }}/AidenOnTheGoSimulator.xcresult\n${{ runner.temp }}/AidenOnTheGoShellUI.xcresult",
+    simulatorUiResults.uses,
+    "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
   );
-  assert.equal(simulatorResults.with["retention-days"], 7);
+  assert.equal(
+    simulatorUiResults.with.path.trim(),
+    "${{ runner.temp }}/AidenOnTheGoShellUI.xcresult",
+  );
+  assert.equal(simulatorUiResults.with["retention-days"], 7);
   // One macOS job builds the production bundles and native Swift helpers when
   // mac-e2e is selected; one Ubuntu linux-build job feeds Linux E2E shards,
   // Linux x64 packaging, and verify.
@@ -3636,7 +3671,7 @@ test("orphan TypeScript policy rejects uncovered tracked .ts and .mts paths", as
 test("iOS-only PRs retain shipping and TestFlight policy checks when desktop lanes skip", async () => {
   const { jobs } = parse(await readFile(workflowUrl, "utf8"));
   const selection = "${{ needs.changes.outputs.desktop == 'false' }}";
-  const steps = jobs.ios.steps;
+  const steps = jobs["ios-device-build"].steps;
   const install = steps.findIndex((step) => step.name === "Install iOS policy dependencies");
   const policies = steps.findIndex((step) => step.run === "npm run test:ios-release");
   const setup = steps.findIndex((step) => step.uses?.startsWith("actions/setup-node@"));
@@ -3649,34 +3684,54 @@ test("iOS-only PRs retain shipping and TestFlight policy checks when desktop lan
 
 test("the Xcode 27 iOS check never gates a PR or release builds", async () => {
   const { jobs } = parse(await readFile(workflowUrl, "utf8"));
-  assert.equal(jobs.ios["runs-on"], "macos-26");
-  assert.equal(jobs.ios.env.DEVELOPER_DIR, "/Applications/Xcode_26.6.app/Contents/Developer");
-  assert.equal(jobs.ios["continue-on-error"], undefined, "the Xcode 26.6 job must stay blocking");
+  const blockingIosJobs = ["ios-device-build", "ios-sim-build", "ios-sim-unit", "ios-sim-ui"];
+  for (const jobId of blockingIosJobs) {
+    assert.equal(jobs[jobId]["runs-on"], "macos-26", jobId);
+    assert.equal(
+      jobs[jobId].env.DEVELOPER_DIR,
+      "/Applications/Xcode_26.6.app/Contents/Developer",
+      jobId,
+    );
+    assert.equal(
+      jobs[jobId]["continue-on-error"],
+      undefined,
+      `${jobId}: Xcode 26.6 job must stay blocking`,
+    );
+  }
   const preview = jobs["ios-27"];
   assert.equal(preview["runs-on"], "xcode-27");
   assert.equal(preview.env.DEVELOPER_DIR, "/Applications/Xcode_27.1.app/Contents/Developer");
   assert.equal(preview["continue-on-error"], true, "the preview image must not block");
-  assert.equal(preview.if, jobs.ios.if, "both iOS jobs run for the same changes");
+  for (const jobId of blockingIosJobs) {
+    assert.equal(preview.if, jobs[jobId].if, `both ${jobId} and ios-27 run for the same changes`);
+  }
   assert.ok(
     !jobs.required.needs.includes("ios-27"),
     "the required gate must not wait on the preview job",
   );
   assert.ok(!("ios-27" in REQUIRED_JOB_RULES));
-  const commands = (job) =>
-    job.steps.filter((step) => step.run?.includes("xcodebuild")).map((step) => step.run);
-  assert.deepEqual(
-    commands(preview),
-    commands(jobs.ios),
-    "the preview runs the same xcodebuild steps",
+  const previewXcodeSteps = preview.steps
+    .filter((step) => step.run?.includes("xcodebuild"))
+    .map((step) => step.run);
+  assert.equal(previewXcodeSteps.length, 4, "the preview runs all four xcodebuild phases");
+  assert.ok(previewXcodeSteps[0].includes("generic/platform=iOS"));
+  assert.ok(previewXcodeSteps[1].includes("build-for-testing"));
+  assert.ok(previewXcodeSteps[2].includes("-skip-testing:AidenOnTheGoUITests"));
+  assert.ok(
+    previewXcodeSteps[3].includes(
+      "-only-testing:AidenOnTheGoUITests/AidenShellUITests/testShellLaunchesForEveryScenario",
+    ),
   );
   const upload = (job) =>
     job.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
-  assert.equal(upload(preview).uses, upload(jobs.ios).uses);
-  assert.notEqual(
-    upload(preview).with.name,
-    upload(jobs.ios).with.name,
-    "result artifacts must not collide",
-  );
+  for (const jobId of ["ios-sim-build", "ios-sim-unit", "ios-sim-ui"]) {
+    assert.equal(upload(preview).uses, upload(jobs[jobId]).uses);
+    assert.notEqual(
+      upload(preview).with.name,
+      upload(jobs[jobId]).with.name,
+      `result artifacts must not collide with ${jobId}`,
+    );
+  }
 });
 
 test("foreground Electron smoke is a required package command in desktop verification", async () => {
@@ -4085,7 +4140,7 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
     "ci.yml:build",
     "ci.yml:catalog",
     "ci.yml:e2e",
-    "ci.yml:ios",
+    "ci.yml:ios-device-build",
     "ci.yml:linux",
     "ci.yml:linux-arch",
     "ci.yml:linux-build",
@@ -4339,13 +4394,13 @@ test("Electron cache coverage policy rejects missing, misordered, wrong-OS, mism
   const mismatchedGuard = cloneCi();
   const iosCache = mismatchedGuard
     .get("ci.yml")
-    .jobs.ios.steps.find(
+    .jobs["ios-device-build"].steps.find(
       (step) => step.uses === CACHE_ACTION && String(step.with?.path ?? "").includes("electron"),
     );
   iosCache.if = undefined;
   assert.throws(
     () => assertElectronCacheCoverage(mismatchedGuard),
-    /ci\.yml:ios.*condition must match/u,
+    /ci\.yml:ios-device-build.*condition must match/u,
   );
 
   const unisolatedContainerKey = cloneCi();
@@ -4915,7 +4970,11 @@ test("all five Linux packaging jobs verify aiden-agent and all 8 native ELF help
 
 test("iOS failure summary steps fail closed without || true while skipping absent bundles", async () => {
   const { jobs } = parse(await readFile(workflowUrl, "utf8"));
-  for (const jobName of ["ios", "ios-27"]) {
+  for (const [jobName, sampleBundle] of [
+    ["ios-sim-unit", "AidenOnTheGoSimulator.xcresult"],
+    ["ios-sim-ui", "AidenOnTheGoShellUI.xcresult"],
+    ["ios-27", "AidenOnTheGoSimulator.xcresult"],
+  ]) {
     const step = jobs[jobName].steps.find(
       (entry) => entry.name === "Print failed iOS simulator test messages",
     );
@@ -4969,7 +5028,7 @@ test("iOS failure summary steps fail closed without || true while skipping absen
         `${jobName}: missing bundles must continue cleanly`,
       );
 
-      await mkdir(path.join(bundlesDir, "AidenOnTheGoSimulator.xcresult"));
+      await mkdir(path.join(bundlesDir, sampleBundle));
       const valid = runStep({
         MOCK_XCRUN_STDOUT: JSON.stringify({
           testFailures: [
