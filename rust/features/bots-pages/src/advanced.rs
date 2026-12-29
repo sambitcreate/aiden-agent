@@ -1,10 +1,12 @@
 //! Bot Advanced / Settings panel (`renderer/main/bots/bot-advanced.tsx`).
 
+use aiden_icons::lucide;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{Choice, segmented, switch};
+use aiden_ui::components::settings::field_row_button;
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
-use rune::{El, TextEdit, col, el, row, text, text_input};
+use rune::{El, TextEdit, col, el, icon, row, text, text_input};
 use serde::{Deserialize, Serialize};
 
 use crate::interruptions_page::BotInterruptions;
@@ -103,9 +105,6 @@ impl UnsavedBotSettingsDraft {
 /// Actions emitted by `BotAdvancedSettings`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BotAdvancedAction {
-    StartRename,
-    CommitRename,
-    CancelRename,
     Save,
     Revert,
     ToggleNotifications(bool),
@@ -118,24 +117,33 @@ pub enum BotAdvancedAction {
     EnableTool(String),
     /// "Turn on Scheduled tasks": the switch every schedule on this computer needs.
     EnableGlobalSchedules,
-    EditName(String),
     EditSubtitle(String),
     OpenModelPicker,
     OpenPhotoModelPicker,
     SetThinking(BotRoutineThinkingLevel),
+    /// Rows that lead to one of the panel's other views.
+    OpenView(BotSettingsView),
 }
 
-/// Rune edit buffers for the name and subtitle fields.
+/// The view of the Bot panel a Settings row leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BotSettingsView {
+    OpenWork,
+    Memory,
+    Learning,
+    Routines,
+    Peers,
+}
+
+/// Rune edit buffer for the subtitle field.
 #[derive(Default)]
 pub struct BotAdvancedEdits {
-    pub name: TextEdit,
     pub subtitle: TextEdit,
 }
 
 impl BotAdvancedEdits {
-    /// Loads what the panel shows into the fields.
+    /// Loads what the panel shows into the field.
     pub fn sync(&mut self, state: &BotAdvancedState) {
-        self.name = TextEdit::new(state.display_name());
         self.subtitle = TextEdit::new(state.display_description());
     }
 }
@@ -161,8 +169,6 @@ pub struct BotAdvancedState {
     /// Where it may start chats, in a few words.
     pub chat_places_summary: String,
     pub avatar: BotAvatarSpec,
-    pub renaming: bool,
-    pub rename_input: String,
     pub draft: UnsavedBotSettingsDraft,
     pub saving: bool,
     pub error: Option<String>,
@@ -198,7 +204,6 @@ impl BotAdvancedState {
 
     pub fn revert(&mut self) {
         self.draft = UnsavedBotSettingsDraft::default();
-        self.renaming = false;
         self.error = None;
     }
 }
@@ -213,7 +218,7 @@ pub fn bot_advanced_view<S: 'static>(
     bot_advanced_view_impl(state, None, on_action, p, t)
 }
 
-/// Renders `BotAdvancedSettings` with real text inputs for the name and subtitle.
+/// Renders `BotAdvancedSettings` with a real text input for the subtitle.
 pub fn bot_advanced_view_with_edits<S: 'static>(
     state: &BotAdvancedState,
     edits: &BotAdvancedEdits,
@@ -236,72 +241,6 @@ fn bot_advanced_view_impl<S: 'static>(
 ) -> El {
     let mut root = col().key("bot-advanced-view").gap(10.0);
 
-    // Header rename trigger or textbox.
-    if state.renaming {
-        root = root.child(match edits {
-            Some((edits, access)) => {
-                let cb_name = on_action.clone();
-                let cb_done = on_action.clone();
-                let cb_cancel = on_action.clone();
-                row()
-                    .key("ba-name-row")
-                    .gap(8.0)
-                    .child(
-                        row()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .px(8.0)
-                            .py(6.0)
-                            .radius(aiden_theme::generated::RADII.control)
-                            .fill(p.input)
-                            .border(1.0, p.border_field)
-                            .child(
-                                text_input(&edits.name, t.regular)
-                                    .key("ba-name-input")
-                                    .role("textbox")
-                                    .label("Name")
-                                    .single_line()
-                                    .w_full()
-                                    .min_w(0.0)
-                                    .color(p.text)
-                                    .on_edit(move |s: &mut S| &mut access(s).name)
-                                    .on_input_change(move |s: &mut S, _tx| {
-                                        let value = access(s).name.text.clone();
-                                        cb_name(s, BotAdvancedAction::EditName(value));
-                                    }),
-                            ),
-                    )
-                    .child(
-                        Button::new("ba-rename-done", "Done")
-                            .size(Size::Small)
-                            .on_press(move |s: &mut S, _tx| cb_done(s, BotAdvancedAction::CommitRename))
-                            .build(p, t),
-                    )
-                    .child(
-                        Button::new("ba-rename-cancel", "Cancel")
-                            .size(Size::Small)
-                            .variant(Variant::Transparent)
-                            .on_press(move |s: &mut S, _tx| cb_cancel(s, BotAdvancedAction::CancelRename))
-                            .build(p, t),
-                    )
-            }
-            None => el()
-                .key("ba-name-input")
-                .role("textbox")
-                .label("Name")
-                .child(text(state.rename_input.clone()).font(t.regular).color(p.text)),
-        });
-    } else {
-        let cb_rn = on_action.clone();
-        root = root.child(
-            Button::new("ba-rename-btn", format!("Rename {}", state.display_name()))
-                .size(Size::Small)
-                .variant(Variant::Transparent)
-                .on_press(move |s: &mut S, _tx| cb_rn(s, BotAdvancedAction::StartRename))
-                .build(p, t),
-        );
-    }
-
     if state.draft.restored {
         root = root.child(text("Your unsaved changes are back.").font(t.small).color(p.text2));
     }
@@ -317,6 +256,13 @@ fn bot_advanced_view_impl<S: 'static>(
             .label(heading.to_owned())
             .pt(4.0)
             .child(text(heading.to_owned()).font(t.strong).color(p.text))
+    };
+
+    let view_row = |key: &str, label: &str, description: Option<&str>, view: BotSettingsView| {
+        let open = on_action.clone();
+        let chevron = icon(&lucide::CHEVRON_RIGHT, 16.0).color(p.text3).a11y_hidden();
+        let press = move |s: &mut S| open(s, BotAdvancedAction::OpenView(view));
+        field_row_button(key, None, label, description, Some((chevron, "")), press, p, t)
     };
 
     // 1. Notifications
@@ -343,9 +289,16 @@ fn bot_advanced_view_impl<S: 'static>(
 
     // 2. Open work
     root = root.child(section_heading(BOT_ADVANCED_HEADINGS[1]));
+    root = root.child(view_row("ba-open-work", "Open work", None, BotSettingsView::OpenWork));
 
     // 3. Memory
     root = root.child(section_heading(BOT_ADVANCED_HEADINGS[2]));
+    root = root.child(view_row("ba-memory", "Memory", None, BotSettingsView::Memory)).child(view_row(
+        "ba-learning",
+        "What I’ve learned",
+        Some("Lessons, skills and follow-ups, with Undo"),
+        BotSettingsView::Learning,
+    ));
 
     // 4. Model
     root = root.child(section_heading(BOT_ADVANCED_HEADINGS[3]));
@@ -390,12 +343,25 @@ fn bot_advanced_view_impl<S: 'static>(
         }
     }
 
+    root = root.child(view_row(
+        "ba-routine-models",
+        "Routine models",
+        Some("Each routine can use its own model. Choose it on the routine."),
+        BotSettingsView::Routines,
+    ));
+
     // 5. Health
     root = root.child(section_heading(BOT_ADVANCED_HEADINGS[4]));
 
     // 6. Permissions
     root = root.child(section_heading(BOT_ADVANCED_HEADINGS[5]));
     root = root.child(text(bot_full_access_description(&state.platform)).font(t.small).color(p.text2).wrap());
+    root = root.child(view_row(
+        "ba-peers",
+        "Approved Bot pairs",
+        Some("Bots that may hand each other whole requests."),
+        BotSettingsView::Peers,
+    ));
     let cb_places = on_action.clone();
     root = root.child(
         row()
@@ -538,6 +504,8 @@ fn bot_advanced_view_impl<S: 'static>(
 
     // 12. Clear
     root = root.child(section_heading(BOT_ADVANCED_HEADINGS[11]));
+    let clears = format!("Opens Memory, where you can clear everything {} remembers.", state.saved_name);
+    root = root.child(view_row("ba-forget-all", "Forget all", Some(&clears), BotSettingsView::Memory));
 
     // Unsaved changes bar (only shown when draft is dirty).
     if state.draft.is_dirty() {

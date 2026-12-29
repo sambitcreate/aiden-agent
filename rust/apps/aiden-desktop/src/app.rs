@@ -1785,6 +1785,7 @@ impl App {
             ));
         }
         app.reload_providers();
+        // What the Bots are allowed is the first question to the Bots, whose models need the providers.
         crate::hosts::approval_rules::refresh_cache(&mut app);
         crate::hosts::approval_rules::follow(&app);
         app.reconcile_mcp_credential_cleanup();

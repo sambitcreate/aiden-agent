@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use aiden_feature_bots_pages::advanced::{
-    BOT_ADVANCED_HEADINGS, BotAdvancedAction, BotAdvancedState, BotAvatarSpec, UnsavedBotSettingsDraft,
-    bot_advanced_view, bot_full_access_description,
+    BOT_ADVANCED_HEADINGS, BotAdvancedAction, BotAdvancedState, BotAvatarSpec, BotSettingsView,
+    UnsavedBotSettingsDraft, bot_advanced_view, bot_full_access_description,
 };
 use aiden_feature_bots_pages::interruptions_page::BotInterruptions;
 use aiden_feature_bots_pages::routine_models::BotRoutineThinkingLevel;
@@ -20,6 +20,7 @@ struct State {
     fail_access_update: bool,
     navigated_settings: Option<String>,
     quiet_hours_opened: bool,
+    opened: Vec<BotSettingsView>,
 }
 
 fn make_adv(platform: &str) -> BotAdvancedState {
@@ -40,8 +41,6 @@ fn make_adv(platform: &str) -> BotAdvancedState {
         global_schedules_enabled: true,
         chat_places_summary: "Nowhere yet".to_owned(),
         avatar: BotAvatarSpec::default(),
-        renaming: false,
-        rename_input: String::new(),
         draft: UnsavedBotSettingsDraft::default(),
         saving: false,
         error: None,
@@ -57,6 +56,7 @@ fn make_state(adv: BotAdvancedState) -> State {
         fail_access_update: false,
         navigated_settings: None,
         quiet_hours_opened: false,
+        opened: Vec::new(),
     }
 }
 
@@ -65,20 +65,6 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
     bot_advanced_view(
         &s.adv,
         Rc::new(|st: &mut State, action: BotAdvancedAction| match action {
-            BotAdvancedAction::StartRename => {
-                st.adv.renaming = true;
-                st.adv.rename_input = st.adv.display_name().to_owned();
-            }
-            BotAdvancedAction::CommitRename => {
-                st.adv.renaming = false;
-                if st.adv.rename_input != st.adv.saved_name {
-                    st.adv.draft.name = Some(st.adv.rename_input.clone());
-                }
-            }
-            BotAdvancedAction::CancelRename => {
-                st.adv.renaming = false;
-                st.adv.rename_input.clear();
-            }
             BotAdvancedAction::Save => {
                 if let Err(msg) = st.adv.validate_save() {
                     st.adv.error = Some(msg.to_owned());
@@ -159,7 +145,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
             BotAdvancedAction::EnableTool(tool) => {
                 st.adv.draft.disabled_tools.retain(|t| t != &tool);
             }
-            BotAdvancedAction::EditName(name) => st.adv.rename_input = name,
+            BotAdvancedAction::OpenView(view) => st.opened.push(view),
             BotAdvancedAction::EditSubtitle(subtitle) => st.adv.draft.description = Some(subtitle),
             BotAdvancedAction::SetThinking(level) => st.adv.draft.thinking_level = Some(level),
             BotAdvancedAction::OpenModelPicker
@@ -197,14 +183,12 @@ fn the_settings_read_top_to_bottom_in_one_order_and_nothing_waits_to_be_saved() 
 /// ts: renaming in the header waits for Save, which sends only the name and then goes away
 #[test]
 fn renaming_in_the_header_waits_for_save_which_sends_only_the_name_and_then_goes_away() {
+    // The header hands Settings the new name; `bots/side_panel` in the app drives the two together.
     let mut h = mount_with(make_state(make_adv("darwin")), view);
-    h.click("ba-rename-btn");
-    h.settle();
-    h.update(|s, _| s.adv.rename_input = "Ada".to_owned());
-    h.update(|s, _| s.adv.renaming = false);
+    assert!(!has_role_name(&h, "region", "Unsaved changes"));
     h.update(|s, _| s.adv.draft.name = Some("Ada".to_owned()));
     h.settle();
-    assert!(has_role_name(&h, "button", "Rename Ada"));
+    assert!(has_role_name(&h, "region", "Unsaved changes"));
     assert!(h.state().bot_updates.is_empty());
 
     h.click("ba-save");
@@ -214,18 +198,16 @@ fn renaming_in_the_header_waits_for_save_which_sends_only_the_name_and_then_goes
     assert!(!has_role_name(&h, "region", "Unsaved changes"));
 }
 
-/// ts: Escape in the name leaves it as it was, with nothing to save
+/// rust-only: the rows that lead to another view of the panel (bot-advanced.tsx:1092-1200)
 #[test]
-fn escape_in_the_name_leaves_it_as_it_was_with_nothing_to_save() {
+fn rows_lead_to_the_panels_other_views() {
     let mut h = mount_with(make_state(make_adv("darwin")), view);
-    h.click("ba-rename-btn");
-    h.update(|s, _| s.adv.rename_input = "Ada".to_owned());
-    h.update(|s, _| s.adv.renaming = false);
-    h.update(|s, _| s.adv.rename_input.clear());
-    h.settle();
-    assert!(has_role_name(&h, "button", "Rename Planner"));
-    assert!(!has_role_name(&h, "region", "Unsaved changes"));
-    assert!(h.state().bot_updates.is_empty());
+    for key in ["ba-open-work", "ba-memory", "ba-learning", "ba-routine-models", "ba-peers", "ba-forget-all"] {
+        h.click(key);
+        h.settle();
+    }
+    use BotSettingsView::{Learning, Memory, OpenWork, Peers, Routines};
+    assert_eq!(h.state().opened, [OpenWork, Memory, Learning, Routines, Peers, Memory]);
 }
 
 /// ts: an empty name can't be saved, and says why

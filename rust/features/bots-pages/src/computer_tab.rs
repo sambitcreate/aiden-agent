@@ -23,8 +23,6 @@ use crate::browser_tab::BotPanelTab;
 /// Actions emitted by the Computer tab & floating viewer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BotComputerTabAction {
-    OpenComputerCard,
-    BackToActivity,
     StartComputer,
     TakeOver,
     GiveBack,
@@ -414,27 +412,6 @@ impl BotComputerTabState {
     }
 }
 
-/// Renders the Activity tab's Computer overview card when the Bot has a computer.
-pub fn bot_computer_activity_card<S: 'static>(
-    state: &BotComputerTabState,
-    on_action: crate::ActionCallback<S, BotComputerTabAction>,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    let Some(comp) = &state.computer else {
-        return el();
-    };
-    if !state.supported {
-        return el();
-    }
-    let subtitle = bot_computer_overview_status(comp);
-    Button::new("bot-computer-card", format!("{} · {subtitle}", state.computer_title(comp)))
-        .size(Size::Small)
-        .variant(Variant::Filled)
-        .on_press(move |s: &mut S, _tx| on_action(s, BotComputerTabAction::OpenComputerCard))
-        .build(p, t)
-}
-
 /// Renders the Computer tab (`BotComputerTab`). While the screen floats over the chat the tab says so
 /// instead of streaming a second copy. `avatar` marks where the Bot last acted.
 pub fn bot_computer_tab_view<S: 'static>(
@@ -451,20 +428,7 @@ pub fn bot_computer_tab_view<S: 'static>(
         return el();
     };
 
-    let cb_back = on_action.clone();
-    let mut panel = col().key("bot-computer-tab").w_full().gap(8.0).child(
-        row()
-            .items_center()
-            .gap(8.0)
-            .child(
-                Button::new("bot-computer-back", format!("Back to {}", state.bot_name))
-                    .size(Size::Small)
-                    .variant(Variant::Transparent)
-                    .on_press(move |s: &mut S, _tx| cb_back(s, BotComputerTabAction::BackToActivity))
-                    .build(p, t),
-            )
-            .child(text("Computer").font(t.strong).color(p.text)),
-    );
+    let mut panel = col().key("bot-computer-tab").w_full().gap(8.0);
     if state.floating {
         let cb_dock_tab = on_action.clone();
         return panel.child(

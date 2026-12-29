@@ -60,13 +60,15 @@ pub struct BotChatPaneViewHooks<S> {
     pub render_approval_card: Option<ApprovalCardRenderer<S>>,
     /// Custom shared-image resolver returning a decoded [`rune::Image`] for a transcript image row.
     pub resolve_shared_image: Option<SharedImageResolver>,
+    /// The person allows motion, so a running step shimmers.
+    pub moves: bool,
     /// Adds what the app lays over the conversation (Find in chat) to the finished transcript.
     pub over_transcript: Option<TranscriptOverlay>,
 }
 
 impl<S> Default for BotChatPaneViewHooks<S> {
     fn default() -> Self {
-        Self { render_approval_card: None, resolve_shared_image: None, over_transcript: None }
+        Self { render_approval_card: None, resolve_shared_image: None, moves: false, over_transcript: None }
     }
 }
 
@@ -75,6 +77,7 @@ impl<S> Clone for BotChatPaneViewHooks<S> {
         Self {
             render_approval_card: self.render_approval_card.clone(),
             resolve_shared_image: self.resolve_shared_image.clone(),
+            moves: self.moves,
             over_transcript: self.over_transcript.clone(),
         }
     }
@@ -1237,15 +1240,12 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
     let _cb = on_action.clone();
     let mut root =
         col().key("bot-chat-pane").w_full().grow(1.0).min_w(0.0).min_h(0.0).fill(p.background).gap(8.0).padding(12.0);
-    if state.bot_found {
+    // The host's header has the Bot's name and the panel's button already.
+    if state.bot_found && !host_provides_header {
         let cb_panel = on_action.clone();
         let panel_label = if state.panel_open { "Hide panel" } else { "Show panel" };
         let mut header = row().key("bcp-header").w_full().gap(8.0).items_center();
-        if !host_provides_header {
-            header = header.child(text(state.bot_name.clone(), t.strong, p.text));
-        } else {
-            header = header.justify_end();
-        }
+        header = header.child(text(state.bot_name.clone(), t.strong, p.text));
         header = header.child(
             button(
                 "bcp-panel-toggle",
@@ -1478,6 +1478,7 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
                     level,
                     mode: WorkDetailsMode::Standard,
                     retain_details: false,
+                    moves: hooks.moves,
                 };
                 let cb_recap = on_action.clone();
                 let recap_id = id.clone();

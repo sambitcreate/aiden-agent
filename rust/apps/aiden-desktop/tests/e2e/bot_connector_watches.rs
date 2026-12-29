@@ -823,16 +823,16 @@ fn assert_no_keychain_head(app: &AppHarness) {
     assert!(!head.exists(), "an e2e profile must never write a host Keychain rollback checkpoint");
 }
 
-/// Opens the Bot's own Watches tab, which reads from the mounted connector host.
+/// Opens the Bot's routines, whose last part is its connector watches, read from the mounted host.
 fn open_watches(app: &mut AppHarness, bot_id: &str) {
     let id = bot_id.to_owned();
     app.h.update(move |s, _| {
         s.open_bot_route(&id);
         s.bots_ui.panel_open = true;
-        s.bots_ui.panel_tab = "watches".to_owned();
+        s.bots_ui.panel_tab = "routines".to_owned();
     });
     read_watches(app, bot_id);
-    app.wait_until("the Watches tab is read", |a| a.state().bots_ui.connector_watches.supported);
+    app.wait_until("the watches are read", |a| a.state().bots_ui.connector_watches.supported);
 }
 
 fn read_watches(app: &AppHarness, bot_id: &str) {

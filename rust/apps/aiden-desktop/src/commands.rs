@@ -5,6 +5,7 @@ use aiden_kernel::{CommandHandler, Kernel, KernelBuilder, KernelHost};
 use aiden_keymap::accelerator::KeyboardPlatform;
 use aiden_keymap::dispatch::{DispatchFlags, resolve_command_for_key_event};
 use aiden_keymap::{CommandId, CommandSurface};
+use aiden_shared::bots::routes::is_bots_path;
 use aiden_shell::split::split_event;
 use aiden_shell_core::route::Route;
 use aiden_ui::components::shell::SplitEvent;
@@ -135,7 +136,7 @@ fn in_settings(s: &App) -> bool {
 }
 
 fn on_bots_page(s: &App) -> bool {
-    crate::bots::ui::parse_bots_route(&s.route().path()).is_some()
+    is_bots_path(&s.route().path())
 }
 
 /// Whether a workspace panel may open or close now; says so when it may not.
@@ -316,7 +317,11 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
             })
         }),
         CommandHandler::new(CommandId::EnvironmentToggle, |s: &mut App, tx| {
-            if !in_settings(s) && panels_free(s) {
+            // A Bot's chat has its own panel, and the other Bot pages have none.
+            if crate::bots::side_panel::chat_open(s) {
+                return crate::bots::side_panel::toggle(s, tx);
+            }
+            if !in_settings(s) && !on_bots_page(s) && panels_free(s) {
                 s.toggle_environment_panel(tx);
             }
         })
