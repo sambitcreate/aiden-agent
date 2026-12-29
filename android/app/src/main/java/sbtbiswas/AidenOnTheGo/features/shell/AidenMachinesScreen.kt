@@ -1561,19 +1561,10 @@ fun AidenMachineDetailScreen(
     val canReadSchedules = row.installation.hasNegotiatedAccess(AidenRemoteCapability.SCHEDULE_READ)
     val canWriteSchedules = row.installation.hasNegotiatedAccess(AidenRemoteCapability.SCHEDULE_WRITE)
     val pairing = row.installation.pairing
-    val keepAwake = remember(instanceId, pairing, isActiveMachine) {
-        if (isActiveMachine) {
-            coordinator.keepAwakeController()
-        } else {
-            // The save task outlives this screen so navigating Back never cancels an in-flight
-            // PATCH; pairing-gated persistence keeps a removed pairing from writing snapshots.
-            AidenKeepAwakeController(
-                snapshotCache = coordinator.readSnapshotCache,
-                canPersist = {
-                    coordinator.installationStore.installations.value.any { it.pairing == pairing }
-                }
-            )
-        }
+    val keepAwake = remember(instanceId, pairing, isActiveMachine, registryConnection) {
+        registryConnection?.keepAwakeController
+            ?: if (isActiveMachine) coordinator.keepAwakeController()
+            else coordinator.keepAwakeController(pairing)
     }
     val keepAwakeState by keepAwake.state.collectAsStateWithLifecycle()
     val keepAwakeTransport = remember(liveClient, isOnline, host, canReadSchedules) {

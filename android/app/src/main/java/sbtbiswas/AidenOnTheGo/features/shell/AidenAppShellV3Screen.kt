@@ -896,24 +896,28 @@ fun AidenAppShellV3Screen(
             state.bots.map { bot -> AidenHomeBotEntry(state.instanceId, bot, machineName) }
         }
     }
-    val homeRecentChats = remember(registryStates, preferences) {
+    val homeRecentChats = remember(registryStates, preferences, hiddenMachineIds, archivedIdsByInstance) {
         registryStates.flatMap { state ->
+            if (state.instanceId in hiddenMachineIds) return@flatMap emptyList()
+            val archivedWorkspaceIds = archivedIdsByInstance[state.instanceId].orEmpty()
             val machineName = aidenShellMachineDisplayName(state.installation, preferences)
             val workspaceNames = state.workspaces.associate { it.id to AidenNoWorkspace.label(it) }
-            state.chats.map { chat ->
-                AidenHomeRecentChat(
-                    instanceId = state.instanceId,
-                    chatId = chat.id,
-                    title = chat.title.ifBlank { chat.id },
-                    subtitle = "",
-                    workspaceName = workspaceNames[chat.workspaceId],
-                    machineName = machineName,
-                    updatedAt = chat.updatedAt,
-                    needsYou = chat.displayRowState == AidenChatRowState.NEEDS_APPROVAL ||
-                        chat.displayRowState == AidenChatRowState.NEEDS_INPUT,
-                    isRunning = chat.displayRowState == AidenChatRowState.WORKING
-                )
-            }
+            state.chats
+                .filterNot { it.workspaceId in archivedWorkspaceIds }
+                .map { chat ->
+                    AidenHomeRecentChat(
+                        instanceId = state.instanceId,
+                        chatId = chat.id,
+                        title = chat.title.ifBlank { chat.id },
+                        subtitle = "",
+                        workspaceName = workspaceNames[chat.workspaceId],
+                        machineName = machineName,
+                        updatedAt = chat.updatedAt,
+                        needsYou = chat.displayRowState == AidenChatRowState.NEEDS_APPROVAL ||
+                            chat.displayRowState == AidenChatRowState.NEEDS_INPUT,
+                        isRunning = chat.displayRowState == AidenChatRowState.WORKING
+                    )
+                }
         }.sortedWith(
             compareByDescending<AidenHomeRecentChat> { it.updatedAt ?: Instant.EPOCH }
                 .thenBy { it.instanceId }

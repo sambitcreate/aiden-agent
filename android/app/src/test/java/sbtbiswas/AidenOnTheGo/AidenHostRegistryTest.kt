@@ -1213,4 +1213,68 @@ class AidenHostRegistryTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun switchActiveInstallationPreservesAlreadyActiveClientAndCancelsOnlyOtherPairings() = runBlocking {
+        val serverA = MockWebServer()
+        val serverB = MockWebServer()
+        serverA.dispatcher = macDispatcher("mac-a", "Studio A", "ws-a", "Workspace A", "bot-a")
+        serverB.dispatcher = macDispatcher("mac-b", "Laptop B", "ws-b", "Workspace B", "bot-b")
+        serverA.start()
+        serverB.start()
+        val store = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+        val first = addMac(store, serverA, "mac-a", "device-a", "Studio A")
+        val second = addMac(store, serverB, "mac-b", "device-b", "Laptop B")
+        store.setActiveInstallation(first.id)
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val coordinator = AidenRemoteCoordinator(
+            installationStore = store,
+            storageDir = tempFolder.newFolder("coordinator-active-switch"),
+            scope = scope,
+            httpClientProvider = { OkHttpClient() }
+        )
+        try {
+            withTimeout(15_000) {
+                while (coordinator.connectionState.value != AidenConnectionState.CONNECTED ||
+                    coordinator.client.value == null
+                ) {
+                    kotlinx.coroutines.delay(15)
+                }
+            }
+            val initialClient = coordinator.client.value
+            assertNotNull(initialClient)
+
+            val activeWorkStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val activeWorkCancelled = kotlinx.coroutines.CompletableDeferred<Unit>()
+            coordinator.launchDetached {
+                activeWorkStarted.complete(Unit)
+                try {
+                    kotlinx.coroutines.awaitCancellation()
+                } finally {
+                    activeWorkCancelled.complete(Unit)
+                }
+            }
+            withTimeout(5_000) { activeWorkStarted.await() }
+
+            // Re-selecting the already-active host with no adopted connection must keep both
+            // its live client and its detached work instead of wedging in CONNECTING.
+            coordinator.switchActiveInstallation(first.id, null)
+            assertTrue(coordinator.client.value === initialClient)
+            assertFalse(activeWorkCancelled.isCompleted)
+
+            // Switching to Host B cancels Host A's detached work.
+            coordinator.switchActiveInstallation(second.id, null)
+            withTimeout(5_000) { activeWorkCancelled.await() }
+            assertEquals(second.id, store.activeInstallationId.value)
+
+            // Even if Host B has no client yet and is already active, switching to it triggers
+            // refreshClient() so it acquires a client instead of staying wedged with client == null.
+            coordinator.switchActiveInstallation(second.id, null)
+            assertNotNull(coordinator.client.value)
+        } finally {
+            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            serverA.shutdown()
+            serverB.shutdown()
+        }
+    }
 }

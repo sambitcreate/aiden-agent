@@ -71,11 +71,14 @@ fun AidenBotMemoryScreen(
     Scaffold(
         containerColor = palette.canvas,
         topBar = {
+            val showsUp = sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation.current
             TopAppBar(
                 title = { Text(stringResource(R.string.bot_memory_title)) },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
+                    if (showsUp) {
+                        IconButton(onClick = onNavigateBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = palette.canvas)

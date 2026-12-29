@@ -184,6 +184,33 @@ class MainActivity : ComponentActivity() {
                     navigationV3Store.update { snapshot -> snapshot.copy(tab = tab) }
                 }
             }
+            val currentScene = sbtbiswas.AidenOnTheGo.navigation.aidenNavigationScene(
+                navigator.stack,
+                adaptiveLayout
+            )
+            val shellVisible = currentScene is sbtbiswas.AidenOnTheGo.navigation.AidenNavigationScene.ListDetail ||
+                currentScene == sbtbiswas.AidenOnTheGo.navigation.AidenNavigationScene.Single(AidenScreen.ProductShell)
+            LaunchedEffect(navigator.stack.current, inboxState.catchUpCurrent, inboxState.catchUpQueue, activeInstallationId) {
+                val queue = inboxState.catchUpQueue ?: return@LaunchedEffect
+                val currentEntry = queue.current
+                val screen = navigator.stack.current
+                val stillInCatchUpDestination = when (screen) {
+                    is AidenScreen.CatchUpFinished -> true
+                    is AidenScreen.ChatDetail -> currentEntry != null &&
+                        !currentEntry.isBot &&
+                        currentEntry.id == screen.chatId &&
+                        currentEntry.instanceId == activeInstallationId
+                    is AidenScreen.BotChat -> currentEntry != null &&
+                        currentEntry.isBot &&
+                        (currentEntry.botSummary?.id ?: currentEntry.id) == screen.botId &&
+                        currentEntry.instanceId == activeInstallationId
+                    else -> false
+                }
+                if (!stillInCatchUpDestination) {
+                    unifiedInboxStore.finishCatchUp()
+                    unifiedInboxStore.dismissCatchUpEnding()
+                }
+            }
             fun selectShellArea(tab: AidenAppTabV3) {
                 closeDrawer()
                 when (tab) {
@@ -196,6 +223,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     else -> selectShellTab(tab)
+                }
+                if (!shellVisible) {
+                    navigator.navigate(AidenNavigationStack.Root)
                 }
             }
             val selectedDrawerTab = if (
@@ -523,7 +553,7 @@ class MainActivity : ComponentActivity() {
                     }
                     ModalNavigationDrawer(
                         drawerState = drawerState,
-                        gesturesEnabled = true,
+                        gesturesEnabled = drawerState.isOpen || shellVisible,
                         drawerContent = {
                             AidenDrawerSheet(
                                 selectedTab = selectedDrawerTab,

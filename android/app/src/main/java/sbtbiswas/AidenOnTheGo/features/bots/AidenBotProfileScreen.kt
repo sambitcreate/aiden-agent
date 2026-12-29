@@ -352,11 +352,14 @@ fun AidenBotProfileScreen(
     Scaffold(
         containerColor = palette.canvas,
         topBar = {
+            val showsUp = sbtbiswas.AidenOnTheGo.navigation.LocalAidenShowsUpNavigation.current
             TopAppBar(
                 title = {},
                 navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
+                    if (showsUp) {
+                        IconButton(onClick = onNavigateBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
+                        }
                     }
                 },
                 actions = {

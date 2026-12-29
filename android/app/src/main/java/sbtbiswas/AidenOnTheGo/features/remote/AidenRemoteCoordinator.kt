@@ -611,6 +611,18 @@ class AidenRemoteCoordinator(
         }
     }
 
+    /** Pairing-scoped Keep Awake controller for any paired machine (active or secondary). */
+    fun keepAwakeController(pairing: AidenPairingIdentity): sbtbiswas.AidenOnTheGo.features.workspaces.AidenKeepAwakeController {
+        @Suppress("UNCHECKED_CAST")
+        return pairingMemos.getOrPut(pairing to "keep-awake") {
+            sbtbiswas.AidenOnTheGo.features.workspaces.AidenKeepAwakeController(
+                snapshotCache = readSnapshotCache,
+                saveScope = scope,
+                canPersist = { installationStore.installations.value.any { it.pairing == pairing } }
+            )
+        } as sbtbiswas.AidenOnTheGo.features.workspaces.AidenKeepAwakeController
+    }
+
     /** Both delete entry points keep cleanup bound to the pairing that accepted the deletion. */
     suspend fun deleteBot(client: AidenRemoteClient, botId: String, deleter: sbtbiswas.AidenOnTheGo.features.bots.AidenBotDeleter) {
         val pairing = activePairing ?: throw AidenRemoteClientException.InstallationChanged
@@ -698,18 +710,20 @@ class AidenRemoteCoordinator(
      */
     fun switchActiveInstallation(instanceId: String, adoptedConnection: AidenHostConnection? = null) {
         val target = installationStore.installations.value.firstOrNull { it.id == instanceId } ?: return
+        val wasActive = installationStore.activeInstallationId.value == instanceId
         val connection = adoptedConnection?.takeIf {
             it.pairing == target.pairing &&
                 !it.isClosed &&
                 it.connectionState.value == AidenConnectionState.CONNECTED &&
                 it.client != null
         }
+        var needsRefresh = false
         synchronized(clientStateLock) {
-            activationGeneration += 1
-            cancelDetachedWork { it != null && it != target.pairing }
+            cancelDetachedWork { it != null && it == target.pairing }
             botCache.activate(target.instanceId, target.deviceId)
             val adoptedClient = connection?.client
             if (connection != null && adoptedClient != null) {
+                activationGeneration += 1
                 clientOwner = target.pairing to adoptedClient
                 adoptedHostConnection = connection
                 _client.value = adoptedClient
@@ -718,7 +732,12 @@ class AidenRemoteCoordinator(
                 _connectionIssue.value = connection.connectionIssue.value
                 _connectionState.value = connection.connectionState.value
                 _hasCompletedWorkspaceRefresh.value = connection.serverInfo.value != null
+            } else if (wasActive && clientOwner?.first == target.pairing && _client.value != null) {
+                // Already active with a live or in-flight client for the exact same pairing;
+                // keep it intact so switching to the active host without a connected registry
+                // client never wipes usable state or wedges in CONNECTING.
             } else {
+                activationGeneration += 1
                 val credential = installationStore.getCredential(target)
                 clientOwner = null
                 adoptedHostConnection = null
@@ -732,9 +751,13 @@ class AidenRemoteCoordinator(
                 } else {
                     AidenConnectionState.CONNECTING
                 }
+                needsRefresh = wasActive && credential != null
             }
         }
         installationStore.setActiveInstallation(instanceId)
+        if (needsRefresh) {
+            refreshClient()
+        }
         refreshIntentCatalog()
     }
 
