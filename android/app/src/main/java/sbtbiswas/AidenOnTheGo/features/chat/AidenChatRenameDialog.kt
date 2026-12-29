@@ -98,7 +98,8 @@ sealed interface AidenChatRenameOutcome {
 
 /** Validates and performs one chat rename through a [AidenChatRenameTransport]. */
 class AidenChatRenameController(
-    private val transport: AidenChatRenameTransport
+    private val transport: AidenChatRenameTransport,
+    private val fallbackErrorMessage: String
 ) {
     suspend fun rename(
         chatId: String,
@@ -115,13 +116,9 @@ class AidenChatRenameController(
             throw error
         } catch (error: Exception) {
             AidenChatRenameOutcome.Failure(
-                error.localizedMessage?.takeIf { it.isNotBlank() } ?: DEFAULT_ERROR
+                error.localizedMessage?.takeIf { it.isNotBlank() } ?: fallbackErrorMessage
             )
         }
-    }
-
-    private companion object {
-        const val DEFAULT_ERROR = "The chat couldn't be renamed."
     }
 }
 
@@ -304,7 +301,8 @@ fun AidenChatRenameDialog(
     modifier: Modifier = Modifier,
     title: String = stringResource(R.string.chat_rename_title)
 ) {
-    val controller = remember(transport) { AidenChatRenameController(transport) }
+    val fallbackError = stringResource(R.string.chat_rename_error_default)
+    val controller = remember(transport, fallbackError) { AidenChatRenameController(transport, fallbackError) }
     AidenChatRenameDialog(
         currentTitle = currentTitle,
         onDismissRequest = onDismissRequest,
@@ -313,7 +311,7 @@ fun AidenChatRenameDialog(
         onRename = { cleaned ->
             when (val outcome = controller.rename(chatId, revision, currentTitle, cleaned)) {
                 is AidenChatRenameOutcome.Success -> onRenamed(outcome.chat)
-                is AidenChatRenameOutcome.Invalid -> throw IllegalStateException("Invalid chat title.")
+                is AidenChatRenameOutcome.Invalid -> throw IllegalStateException(fallbackError)
                 is AidenChatRenameOutcome.Failure -> throw IllegalStateException(outcome.message)
             }
         }

@@ -35,10 +35,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,17 +44,26 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
+import sbtbiswas.AidenOnTheGo.features.shared.AidenStillBottomSheet
 import sbtbiswas.AidenOnTheGo.models.AidenGitComparison
 import sbtbiswas.AidenOnTheGo.models.AidenGitDiff
 import sbtbiswas.AidenOnTheGo.models.AidenGitFile
@@ -137,50 +144,60 @@ class AidenGitComparisonController(
     private val transport: AidenGitComparisonTransport,
     private val workspaceId: String,
     private val baseRef: String,
-    private val headRef: String
+    private val headRef: String,
+    private val fallbackErrorMessage: String,
+    private val fileDiffFallbackErrorMessage: String = fallbackErrorMessage
 ) {
-    var state: AidenGitComparisonState = AidenGitComparisonState()
-        private set
+    private val mutableState = MutableStateFlow(AidenGitComparisonState())
+    val state: StateFlow<AidenGitComparisonState> = mutableState.asStateFlow()
+    val currentState: AidenGitComparisonState get() = mutableState.value
 
     suspend fun load() {
-        state = state.copy(isLoading = true, errorMessage = null)
+        mutableState.update { it.copy(isLoading = true, errorMessage = null) }
         try {
             val data = transport.loadComparisonDiff(workspaceId, baseRef, headRef)
             val knownIds = data.files.mapTo(HashSet()) { it.file.id }
-            state = state.copy(
-                isLoading = false,
-                data = data,
-                errorMessage = null,
-                expandedFileIds = state.expandedFileIds.filterTo(LinkedHashSet()) { it in knownIds },
-                loadingDiffIds = emptySet(),
-                missingDiffIds = state.missingDiffIds.filterTo(LinkedHashSet()) { it in knownIds },
-                fileDiffErrors = state.fileDiffErrors.filterKeys { it in knownIds }
-            )
+            mutableState.update { current ->
+                current.copy(
+                    isLoading = false,
+                    data = data,
+                    errorMessage = null,
+                    expandedFileIds = current.expandedFileIds.filterTo(LinkedHashSet()) { it in knownIds },
+                    loadingDiffIds = emptySet(),
+                    missingDiffIds = current.missingDiffIds.filterTo(LinkedHashSet()) { it in knownIds },
+                    fileDiffErrors = current.fileDiffErrors.filterKeys { it in knownIds }
+                )
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            state = state.copy(
-                isLoading = false,
-                errorMessage = error.localizedMessage?.takeIf { it.isNotBlank() } ?: DEFAULT_ERROR
-            )
+            mutableState.update { current ->
+                current.copy(
+                    isLoading = false,
+                    errorMessage = error.localizedMessage?.takeIf { it.isNotBlank() } ?: fallbackErrorMessage
+                )
+            }
         }
     }
 
     suspend fun retry() = load()
 
     suspend fun toggleFile(fileId: String) {
-        val data = state.data ?: return
+        val current = mutableState.value
+        val data = current.data ?: return
         val entry = data.files.firstOrNull { it.file.id == fileId } ?: return
-        if (fileId in state.expandedFileIds) {
-            state = state.copy(expandedFileIds = state.expandedFileIds - fileId)
+        if (fileId in current.expandedFileIds) {
+            mutableState.update { it.copy(expandedFileIds = it.expandedFileIds - fileId) }
             return
         }
         if (entry.diff != null) {
-            state = state.copy(
-                expandedFileIds = state.expandedFileIds + fileId,
-                missingDiffIds = state.missingDiffIds - fileId,
-                fileDiffErrors = state.fileDiffErrors - fileId
-            )
+            mutableState.update {
+                it.copy(
+                    expandedFileIds = it.expandedFileIds + fileId,
+                    missingDiffIds = it.missingDiffIds - fileId,
+                    fileDiffErrors = it.fileDiffErrors - fileId
+                )
+            }
             return
         }
         beginDiffLoad(entry)
@@ -188,13 +205,16 @@ class AidenGitComparisonController(
     }
 
     suspend fun retryFileDiff(fileId: String) {
-        val data = state.data ?: return
+        val current = mutableState.value
+        val data = current.data ?: return
         val entry = data.files.firstOrNull { it.file.id == fileId } ?: return
         if (entry.diff != null) {
-            state = state.copy(
-                missingDiffIds = state.missingDiffIds - fileId,
-                fileDiffErrors = state.fileDiffErrors - fileId
-            )
+            mutableState.update {
+                it.copy(
+                    missingDiffIds = it.missingDiffIds - fileId,
+                    fileDiffErrors = it.fileDiffErrors - fileId
+                )
+            }
             return
         }
         beginDiffLoad(entry)
@@ -203,49 +223,73 @@ class AidenGitComparisonController(
 
     private fun beginDiffLoad(entry: AidenGitComparisonFile) {
         val fileId = entry.file.id
-        state = state.copy(
-            expandedFileIds = state.expandedFileIds + fileId,
-            loadingDiffIds = state.loadingDiffIds + fileId,
-            missingDiffIds = state.missingDiffIds - fileId,
-            fileDiffErrors = state.fileDiffErrors - fileId
-        )
+        mutableState.update {
+            it.copy(
+                expandedFileIds = it.expandedFileIds + fileId,
+                loadingDiffIds = it.loadingDiffIds + fileId,
+                missingDiffIds = it.missingDiffIds - fileId,
+                fileDiffErrors = it.fileDiffErrors - fileId
+            )
+        }
     }
 
     private suspend fun loadFileDiff(entry: AidenGitComparisonFile, data: AidenGitComparisonData) {
         val fileId = entry.file.id
         try {
             val loaded = transport.loadComparisonFileDiff(workspaceId, data.comparisonId, fileId)
-            val current = state.data
-            if (loaded != null && current != null) {
-                val updatedFiles = current.files.map { candidate ->
-                    if (candidate.file.id == fileId) candidate.copy(diff = loaded) else candidate
+            val current = mutableState.value.data
+            if (current == null || current.comparisonId != data.comparisonId) return
+            if (loaded != null) {
+                mutableState.update { latest ->
+                    val latestData = latest.data
+                    if (latestData == null || latestData.comparisonId != data.comparisonId) {
+                        latest
+                    } else {
+                        val updatedFiles = latestData.files.map { candidate ->
+                            if (candidate.file.id == fileId) candidate.copy(diff = loaded) else candidate
+                        }
+                        latest.copy(
+                            data = latestData.copy(files = updatedFiles),
+                            loadingDiffIds = latest.loadingDiffIds - fileId,
+                            missingDiffIds = latest.missingDiffIds - fileId
+                        )
+                    }
                 }
-                state = state.copy(
-                    data = current.copy(files = updatedFiles),
-                    loadingDiffIds = state.loadingDiffIds - fileId,
-                    missingDiffIds = state.missingDiffIds - fileId
-                )
             } else {
-                state = state.copy(
-                    loadingDiffIds = state.loadingDiffIds - fileId,
-                    missingDiffIds = state.missingDiffIds + fileId
-                )
+                mutableState.update { latest ->
+                    if (latest.data?.comparisonId != data.comparisonId) {
+                        latest
+                    } else {
+                        latest.copy(
+                            loadingDiffIds = latest.loadingDiffIds - fileId,
+                            missingDiffIds = latest.missingDiffIds + fileId
+                        )
+                    }
+                }
             }
         } catch (error: CancellationException) {
-            state = state.copy(loadingDiffIds = state.loadingDiffIds - fileId)
+            mutableState.update { latest ->
+                if (latest.data?.comparisonId == data.comparisonId) {
+                    latest.copy(loadingDiffIds = latest.loadingDiffIds - fileId)
+                } else {
+                    latest
+                }
+            }
             throw error
         } catch (error: Exception) {
-            state = state.copy(
-                loadingDiffIds = state.loadingDiffIds - fileId,
-                fileDiffErrors = state.fileDiffErrors + (
-                    fileId to (error.localizedMessage?.takeIf { it.isNotBlank() } ?: DEFAULT_ERROR)
+            mutableState.update { latest ->
+                if (latest.data?.comparisonId != data.comparisonId) {
+                    latest
+                } else {
+                    latest.copy(
+                        loadingDiffIds = latest.loadingDiffIds - fileId,
+                        fileDiffErrors = latest.fileDiffErrors + (
+                            fileId to (error.localizedMessage?.takeIf { it.isNotBlank() } ?: fileDiffFallbackErrorMessage)
+                            )
                     )
-            )
+                }
+            }
         }
-    }
-
-    private companion object {
-        const val DEFAULT_ERROR = "Aiden couldn't compare these branches."
     }
 }
 
@@ -442,14 +486,17 @@ fun AidenGitDiffText(
 }
 
 /** Default transport for hosts that only expose the comparison summary. */
-internal class AidenRemoteGitComparisonTransport(private val client: AidenRemoteClient) : AidenGitComparisonTransport {
+internal class AidenRemoteGitComparisonTransport(
+    private val client: AidenRemoteClient,
+    private val missingComparisonMessage: String
+) : AidenGitComparisonTransport {
     override suspend fun loadComparisonDiff(
         workspaceId: String,
         baseRef: String,
         headRef: String
     ): AidenGitComparisonData {
         val result = client.compareGit(workspaceId, baseRef)
-        val comparison = result.comparison ?: error("The computer returned no comparison.")
+        val comparison = result.comparison ?: error(missingComparisonMessage)
         return AidenGitComparisonData.from(comparison)
     }
 }
@@ -471,32 +518,34 @@ fun AidenGitComparisonSheet(
     modifier: Modifier = Modifier
 ) {
     val palette = AidenTheme.palette
-    val controller = remember(transport, workspaceId, baseRef, headRef) {
-        AidenGitComparisonController(transport, workspaceId, baseRef, headRef)
+    val fallbackErrorMessage = stringResource(R.string.git_comparison_error_default)
+    val fileDiffFallbackErrorMessage = stringResource(R.string.git_comparison_diff_unavailable)
+    val controller = remember(
+        transport,
+        workspaceId,
+        baseRef,
+        headRef,
+        fallbackErrorMessage,
+        fileDiffFallbackErrorMessage
+    ) {
+        AidenGitComparisonController(
+            transport = transport,
+            workspaceId = workspaceId,
+            baseRef = baseRef,
+            headRef = headRef,
+            fallbackErrorMessage = fallbackErrorMessage,
+            fileDiffFallbackErrorMessage = fileDiffFallbackErrorMessage
+        )
     }
-    var state by remember(controller) { mutableStateOf(AidenGitComparisonState()) }
+    val state by controller.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-
-    fun runAndSync(block: suspend () -> Unit) {
-        scope.launch {
-            block()
-            state = controller.state
-        }
-    }
+    val reduceMotion = aidenReduceMotion()
 
     LaunchedEffect(controller) {
         controller.load()
-        state = controller.state
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismissRequest,
-        sheetState = rememberAidenFullSheetState(),
-        containerColor = palette.canvas,
-        dragHandle = null,
-        sheetGesturesEnabled = AidenUi.ScrollableSheetGesturesEnabled,
-        modifier = modifier
-    ) {
+    val sheetContent: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -528,7 +577,7 @@ fun AidenGitComparisonSheet(
                     Text(
                         text = stringResource(R.string.action_done),
                         style = MaterialTheme.typography.labelLarge,
-                        color = palette.accent,
+                        color = palette.accentText,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -551,7 +600,7 @@ fun AidenGitComparisonSheet(
                         action = {
                             AidenTonalButton(
                                 text = stringResource(R.string.action_try_again),
-                                onClick = { runAndSync { controller.retry() } },
+                                onClick = { scope.launch { controller.retry() } },
                                 modifier = Modifier.heightIn(min = 48.dp)
                             )
                         }
@@ -631,7 +680,7 @@ fun AidenGitComparisonSheet(
                                     AidenComparisonFileRow(
                                         entry = entry,
                                         expanded = expanded,
-                                        onToggle = { runAndSync { controller.toggleFile(fileId) } }
+                                        onToggle = { scope.launch { controller.toggleFile(fileId) } }
                                     )
                                 }
                                 if (expanded) {
@@ -675,7 +724,7 @@ fun AidenGitComparisonSheet(
                                         else -> item(key = "comparison-diff-error-$fileId") {
                                             AidenComparisonDiffError(
                                                 message = state.fileDiffErrors[fileId],
-                                                onRetry = { runAndSync { controller.retryFileDiff(fileId) } }
+                                                onRetry = { scope.launch { controller.retryFileDiff(fileId) } }
                                             )
                                         }
                                     }
@@ -685,6 +734,27 @@ fun AidenGitComparisonSheet(
                     }
                 }
             }
+        }
+    }
+
+    if (reduceMotion) {
+        AidenStillBottomSheet(
+            onDismiss = onDismissRequest,
+            containerColor = palette.canvas,
+            showsDragHandle = false
+        ) {
+            sheetContent()
+        }
+    } else {
+        ModalBottomSheet(
+            onDismissRequest = onDismissRequest,
+            sheetState = rememberAidenFullSheetState(),
+            containerColor = palette.canvas,
+            dragHandle = null,
+            sheetGesturesEnabled = AidenUi.ScrollableSheetGesturesEnabled,
+            modifier = modifier
+        ) {
+            sheetContent()
         }
     }
 }
@@ -702,6 +772,9 @@ private fun AidenComparisonFileRow(
         if (expanded) R.string.git_comparison_collapse_file else R.string.git_comparison_expand_file,
         entry.file.displayPath
     )
+    val stateText = stringResource(
+        if (expanded) R.string.git_comparison_expanded else R.string.git_comparison_collapsed
+    )
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -710,7 +783,12 @@ private fun AidenComparisonFileRow(
             .padding(vertical = 2.dp)
             .clip(MaterialTheme.shapes.small)
             .background(palette.raised)
-            .clickable(onClickLabel = toggleDescription, onClick = onToggle)
+            .clickable(
+                role = Role.Button,
+                onClickLabel = toggleDescription,
+                onClick = onToggle
+            )
+            .semantics { stateDescription = stateText }
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -726,7 +804,7 @@ private fun AidenComparisonFileRow(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = reviewFile.change.title,
+                    text = stringResource(reviewFile.change.titleRes),
                     style = MaterialTheme.typography.bodySmall,
                     color = aidenGitChangeToneColor(reviewFile.change, palette),
                     maxLines = 1

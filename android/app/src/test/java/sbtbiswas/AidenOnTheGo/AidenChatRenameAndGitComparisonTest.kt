@@ -1,6 +1,11 @@
 package sbtbiswas.AidenOnTheGo
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -16,6 +21,7 @@ import sbtbiswas.AidenOnTheGo.features.workspaces.AidenGitCommitSelection
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenGitComparisonController
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenGitComparisonData
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenGitComparisonFile
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenGitComparisonState
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenGitComparisonTransport
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenGitDiffLine
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenGitReviewFile
@@ -52,15 +58,18 @@ class AidenChatRenameAndGitComparisonTest {
         val files = listOf(file("a", staged = true), file("b", staged = false), file("c", staged = null))
         assertEquals(setOf("a"), AidenGitCommitScope.STAGED_ONLY.includedIds(files))
         assertEquals(setOf("a", "b", "c"), AidenGitCommitScope.ALL_CHANGES.includedIds(files))
-        assertNotNull(AidenGitCommitScope.STAGED_ONLY.notice(files))
-        assertNull(AidenGitCommitScope.ALL_CHANGES.notice(files))
+        val notice = AidenGitCommitScope.STAGED_ONLY.noticeSpec(files)
+        assertNotNull(notice)
+        assertEquals(2, notice?.count)
+        assertEquals(R.plurals.git_scope_leave_out_staged, notice?.pluralRes)
+        assertNull(AidenGitCommitScope.ALL_CHANGES.noticeSpec(files))
         assertTrue(AidenGitCommitScope.STAGED_ONLY.stagedOnly)
         assertFalse(AidenGitCommitScope.ALL_CHANGES.stagedOnly)
         assertFalse(AidenGitCommitScope.SELECTED_FILES.stagedOnly)
-        assertEquals("2 unstaged files are left out. Change this in More.", AidenGitCommitScope.STAGED_ONLY.notice(files))
+        assertEquals(R.string.git_scope_staged, AidenGitCommitScope.STAGED_ONLY.titleRes)
         assertEquals(
-            "1 unstaged file is left out. Change this in More.",
-            AidenGitCommitScope.STAGED_ONLY.notice(listOf(file("a", staged = true), file("b", staged = false)))
+            1,
+            AidenGitCommitScope.STAGED_ONLY.noticeSpec(listOf(file("a", staged = true), file("b", staged = false)))?.count
         )
     }
 
@@ -69,7 +78,7 @@ class AidenChatRenameAndGitComparisonTest {
         val files = listOf(file("a", staged = false), file("b", staged = null))
         assertEquals(AidenGitCommitScope.ALL_CHANGES, AidenGitCommitScope.resolved(AidenGitCommitScope.STAGED_ONLY, files))
         assertEquals(setOf("a", "b"), AidenGitCommitScope.STAGED_ONLY.includedIds(files))
-        assertNull(AidenGitCommitScope.STAGED_ONLY.notice(files))
+        assertNull(AidenGitCommitScope.STAGED_ONLY.noticeSpec(files))
         assertEquals(
             AidenGitCommitScope.STAGED_ONLY,
             AidenGitCommitScope.resolved(AidenGitCommitScope.STAGED_ONLY, listOf(file("a", staged = true)))
@@ -80,7 +89,9 @@ class AidenChatRenameAndGitComparisonTest {
     fun selectedScopeTracksFilesAndNeverFallsBackToEveryChange() {
         val files = listOf(file("a", staged = false), file("b", staged = true))
         assertEquals(setOf("b"), AidenGitCommitScope.SELECTED_FILES.includedIds(files, setOf("b")))
-        assertEquals("1 file is left out. Change this in More.", AidenGitCommitScope.SELECTED_FILES.notice(files, setOf("b")))
+        val selectedNotice = AidenGitCommitScope.SELECTED_FILES.noticeSpec(files, setOf("b"))
+        assertEquals(1, selectedNotice?.count)
+        assertEquals(R.plurals.git_scope_leave_out_selected, selectedNotice?.pluralRes)
         assertTrue(AidenGitCommitScope.hasSelectedFiles(files, setOf("b")))
         assertFalse(AidenGitCommitScope.hasSelectedFiles(files, setOf("missing")))
 
@@ -104,7 +115,9 @@ class AidenChatRenameAndGitComparisonTest {
         assertEquals(AidenGitCommitScope.STAGED_ONLY, selection.scope)
         assertEquals(setOf("b"), selection.selectedIds)
         assertEquals(setOf("a"), selection.includedIds(files))
-        assertEquals("1 unstaged file is left out. Change this in More.", selection.notice(files))
+        val notice = selection.noticeSpec(files)
+        assertEquals(1, notice?.count)
+        assertEquals(R.plurals.git_scope_leave_out_staged, notice?.pluralRes)
 
         val fallback = AidenGitCommitSelection(AidenGitCommitScope.STAGED_ONLY).resolved(listOf(file("b", staged = false)))
         assertEquals(AidenGitCommitScope.ALL_CHANGES, fallback.scope)
@@ -143,21 +156,21 @@ class AidenChatRenameAndGitComparisonTest {
     }
 
     @Test
-    fun reviewFileChangesCarryIosTitlesAndTones() {
+    fun reviewFileChangesCarryLocalizedLabelsAndIosTones() {
         fun change(status: AidenGitFileStatus): AidenGitReviewFile.Change =
             AidenGitReviewFile.from(file("f", status = status)).change
 
-        assertEquals("Added", change(AidenGitFileStatus.ADDED).title)
+        assertEquals(R.string.git_change_added, change(AidenGitFileStatus.ADDED).titleRes)
         assertEquals(AidenGitReviewTone.SUCCESS, change(AidenGitFileStatus.ADDED).tone)
-        assertEquals("Modified", change(AidenGitFileStatus.MODIFIED).title)
+        assertEquals(R.string.git_change_modified, change(AidenGitFileStatus.MODIFIED).titleRes)
         assertEquals(AidenGitReviewTone.NEUTRAL, change(AidenGitFileStatus.MODIFIED).tone)
-        assertEquals("Deleted", change(AidenGitFileStatus.DELETED).title)
+        assertEquals(R.string.git_change_deleted, change(AidenGitFileStatus.DELETED).titleRes)
         assertEquals(AidenGitReviewTone.DANGER, change(AidenGitFileStatus.DELETED).tone)
-        assertEquals("Renamed", change(AidenGitFileStatus.RENAMED).title)
+        assertEquals(R.string.git_change_renamed, change(AidenGitFileStatus.RENAMED).titleRes)
         assertEquals(AidenGitReviewTone.NEUTRAL, change(AidenGitFileStatus.RENAMED).tone)
-        assertEquals("New", change(AidenGitFileStatus.UNTRACKED).title)
+        assertEquals(R.string.git_change_new, change(AidenGitFileStatus.UNTRACKED).titleRes)
         assertEquals(AidenGitReviewTone.SUCCESS, change(AidenGitFileStatus.UNTRACKED).tone)
-        assertEquals("Conflict", change(AidenGitFileStatus.CONFLICTED).title)
+        assertEquals(R.string.git_change_conflict, change(AidenGitFileStatus.CONFLICTED).titleRes)
         assertEquals(AidenGitReviewTone.WARNING, change(AidenGitFileStatus.CONFLICTED).tone)
     }
 
@@ -277,6 +290,8 @@ class AidenChatRenameAndGitComparisonTest {
         }
     }
 
+    private val comparisonFallbackError = "Aiden couldn't compare these branches."
+
     private fun comparisonData(withDiffForA: Boolean = true): AidenGitComparisonData {
         val comparison = AidenGitComparison(
             comparisonId = "cmp-1",
@@ -299,18 +314,18 @@ class AidenChatRenameAndGitComparisonTest {
     fun comparisonLoadsWithExactArgumentsAndExposesTotals() = runBlocking {
         val data = comparisonData()
         val transport = FakeComparisonTransport(load = { _, _, _ -> data })
-        val controller = AidenGitComparisonController(transport, "ws-1", "main", "feature")
+        val controller = AidenGitComparisonController(transport, "ws-1", "main", "feature", comparisonFallbackError)
 
         controller.load()
 
-        assertFalse(controller.state.isLoading)
-        assertEquals(data, controller.state.data)
-        assertNull(controller.state.errorMessage)
+        assertFalse(controller.currentState.isLoading)
+        assertEquals(data, controller.currentState.data)
+        assertNull(controller.currentState.errorMessage)
         assertEquals(listOf(Triple("ws-1", "main", "feature")), transport.loadCalls)
-        assertEquals(4, controller.state.data?.totals?.additions)
-        assertEquals(1, controller.state.data?.totals?.deletions)
-        assertEquals("a.swift", controller.state.data?.files?.first()?.diff?.displayPath)
-        assertNull(controller.state.data?.files?.last()?.diff)
+        assertEquals(4, controller.currentState.data?.totals?.additions)
+        assertEquals(1, controller.currentState.data?.totals?.deletions)
+        assertEquals("a.swift", controller.currentState.data?.files?.first()?.diff?.displayPath)
+        assertNull(controller.currentState.data?.files?.last()?.diff)
     }
 
     @Test
@@ -321,23 +336,23 @@ class AidenChatRenameAndGitComparisonTest {
             load = { _, _, _ -> data },
             loadFile = { _, _, fileId -> if (fileId == "a") lazyDiff else null }
         )
-        val controller = AidenGitComparisonController(transport, "ws-1", "main", "feature")
+        val controller = AidenGitComparisonController(transport, "ws-1", "main", "feature", comparisonFallbackError)
         controller.load()
         controller.toggleFile("a")
 
-        assertEquals(setOf("a"), controller.state.expandedFileIds)
-        assertTrue(controller.state.loadingDiffIds.isEmpty())
-        assertTrue(controller.state.missingDiffIds.isEmpty())
-        assertEquals(lazyDiff, controller.state.data?.files?.first { it.file.id == "a" }?.diff)
+        assertEquals(setOf("a"), controller.currentState.expandedFileIds)
+        assertTrue(controller.currentState.loadingDiffIds.isEmpty())
+        assertTrue(controller.currentState.missingDiffIds.isEmpty())
+        assertEquals(lazyDiff, controller.currentState.data?.files?.first { it.file.id == "a" }?.diff)
         assertEquals(listOf(Triple("ws-1", "cmp-1", "a")), transport.fileLoadCalls)
 
         controller.toggleFile("a")
-        assertTrue(controller.state.expandedFileIds.isEmpty())
+        assertTrue(controller.currentState.expandedFileIds.isEmpty())
 
         controller.toggleFile("b")
-        assertEquals(setOf("b"), controller.state.expandedFileIds)
-        assertEquals(setOf("b"), controller.state.missingDiffIds)
-        assertTrue(controller.state.loadingDiffIds.isEmpty())
+        assertEquals(setOf("b"), controller.currentState.expandedFileIds)
+        assertEquals(setOf("b"), controller.currentState.missingDiffIds)
+        assertTrue(controller.currentState.loadingDiffIds.isEmpty())
     }
 
     @Test
@@ -349,18 +364,18 @@ class AidenChatRenameAndGitComparisonTest {
             load = { _, _, _ -> data },
             loadFile = { _, _, _ -> failure?.let { throw it } ?: response }
         )
-        val controller = AidenGitComparisonController(transport, "ws-1", "main", "feature")
+        val controller = AidenGitComparisonController(transport, "ws-1", "main", "feature", comparisonFallbackError)
         controller.load()
 
         controller.toggleFile("a")
-        assertEquals("No diff", controller.state.fileDiffErrors["a"])
-        assertTrue("a" in controller.state.expandedFileIds)
+        assertEquals("No diff", controller.currentState.fileDiffErrors["a"])
+        assertTrue("a" in controller.currentState.expandedFileIds)
 
         failure = null
         response = AidenGitDiff(displayPath = "a.swift", diff = "+fixed", truncated = false)
         controller.retryFileDiff("a")
-        assertNull(controller.state.fileDiffErrors["a"])
-        assertEquals(response, controller.state.data?.files?.first { it.file.id == "a" }?.diff)
+        assertNull(controller.currentState.fileDiffErrors["a"])
+        assertEquals(response, controller.currentState.data?.files?.first { it.file.id == "a" }?.diff)
         assertEquals(2, transport.fileLoadCalls.size)
     }
 
@@ -371,18 +386,202 @@ class AidenChatRenameAndGitComparisonTest {
         val transport = FakeComparisonTransport(load = { _, _, _ ->
             if (fail) throw IllegalStateException("Offline") else data
         })
-        val controller = AidenGitComparisonController(transport, "ws-1", "main", "feature")
+        val controller = AidenGitComparisonController(transport, "ws-1", "main", "feature", comparisonFallbackError)
 
         controller.load()
-        assertFalse(controller.state.isLoading)
-        assertNull(controller.state.data)
-        assertEquals("Offline", controller.state.errorMessage)
+        assertFalse(controller.currentState.isLoading)
+        assertNull(controller.currentState.data)
+        assertEquals("Offline", controller.currentState.errorMessage)
 
         fail = false
         controller.retry()
-        assertNull(controller.state.errorMessage)
-        assertEquals(data, controller.state.data)
+        assertNull(controller.currentState.errorMessage)
+        assertEquals(data, controller.currentState.data)
         assertEquals(2, transport.loadCalls.size)
+    }
+
+    @Test
+    fun comparisonStateFlowEmitsLoadingDuringFileDiffLoadAndRetry() = runBlocking {
+        val data = comparisonData(withDiffForA = false)
+        val firstLoadStarted = CompletableDeferred<Unit>()
+        val firstLoadRelease = CompletableDeferred<Unit>()
+        val retryLoadStarted = CompletableDeferred<Unit>()
+        val retryLoadRelease = CompletableDeferred<Unit>()
+        var fileLoadCalls = 0
+        val lazyDiff = AidenGitDiff(displayPath = "a.swift", diff = "+lazy", truncated = false)
+        val transport = FakeComparisonTransport(
+            load = { _, _, _ -> data },
+            loadFile = { _, _, _ ->
+                fileLoadCalls += 1
+                when (fileLoadCalls) {
+                    1 -> {
+                        firstLoadStarted.complete(Unit)
+                        firstLoadRelease.await()
+                        throw IllegalStateException("No diff")
+                    }
+                    else -> {
+                        retryLoadStarted.complete(Unit)
+                        retryLoadRelease.await()
+                        lazyDiff
+                    }
+                }
+            }
+        )
+        val controller = AidenGitComparisonController(transport, "ws-1", "main", "feature", comparisonFallbackError)
+        controller.load()
+
+        val emissions = mutableListOf<AidenGitComparisonState>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            controller.state.collect { state -> emissions += state }
+        }
+        try {
+            val firstToggle = async { controller.toggleFile("a") }
+            firstLoadStarted.await()
+            assertTrue("a" in controller.currentState.expandedFileIds)
+            assertEquals(setOf("a"), controller.currentState.loadingDiffIds)
+            assertEquals(setOf("a"), controller.state.value.loadingDiffIds)
+            yield()
+            assertTrue(emissions.any { it.loadingDiffIds == setOf("a") && "a" in it.expandedFileIds })
+
+            firstLoadRelease.complete(Unit)
+            firstToggle.await()
+            assertEquals("No diff", controller.currentState.fileDiffErrors["a"])
+            assertTrue(controller.currentState.loadingDiffIds.isEmpty())
+            yield()
+            emissions.clear()
+
+            val retryToggle = async { controller.retryFileDiff("a") }
+            retryLoadStarted.await()
+            assertEquals(setOf("a"), controller.currentState.loadingDiffIds)
+            assertTrue(controller.currentState.fileDiffErrors.isEmpty())
+            yield()
+            assertTrue(
+                emissions.any {
+                    it.loadingDiffIds == setOf("a") &&
+                        "a" in it.expandedFileIds &&
+                        it.fileDiffErrors.isEmpty()
+                }
+            )
+
+            retryLoadRelease.complete(Unit)
+            retryToggle.await()
+            assertEquals(lazyDiff, controller.currentState.data?.files?.first { it.file.id == "a" }?.diff)
+            assertTrue(controller.currentState.loadingDiffIds.isEmpty())
+            yield()
+            assertTrue(
+                emissions.any { state ->
+                    state.loadingDiffIds.isEmpty() &&
+                        state.data?.files?.firstOrNull { it.file.id == "a" }?.diff == lazyDiff
+                }
+            )
+        } finally {
+            collector.cancel()
+        }
+    }
+
+    @Test
+    fun comparisonRejectsStaleFileDiffAfterAnotherComparisonLoads() = runBlocking {
+        val firstData = comparisonData(withDiffForA = false)
+        val secondData = AidenGitComparisonData.from(
+            AidenGitComparison(
+                comparisonId = "cmp-2",
+                base = "main",
+                head = "feature",
+                files = listOf(file("a", additions = 4, deletions = 1))
+            )
+        )
+        val fileLoadStarted = CompletableDeferred<Unit>()
+        val fileLoadRelease = CompletableDeferred<Unit>()
+        var comparisonLoads = 0
+        val transport = FakeComparisonTransport(
+            load = { _, _, _ ->
+                comparisonLoads += 1
+                if (comparisonLoads == 1) firstData else secondData
+            },
+            loadFile = { _, _, _ ->
+                fileLoadStarted.complete(Unit)
+                fileLoadRelease.await()
+                AidenGitDiff(displayPath = "a.swift", diff = "+stale", truncated = false)
+            }
+        )
+        val controller = AidenGitComparisonController(transport, "ws-1", "main", "feature", comparisonFallbackError)
+        controller.load()
+
+        val staleToggle = launch { controller.toggleFile("a") }
+        fileLoadStarted.await()
+        assertEquals(setOf("a"), controller.currentState.loadingDiffIds)
+
+        controller.load()
+        assertEquals("cmp-2", controller.currentState.data?.comparisonId)
+        assertTrue(controller.currentState.loadingDiffIds.isEmpty())
+
+        fileLoadRelease.complete(Unit)
+        staleToggle.join()
+
+        assertEquals("cmp-2", controller.currentState.data?.comparisonId)
+        assertNull(controller.currentState.data?.files?.first { it.file.id == "a" }?.diff)
+        assertTrue(controller.currentState.loadingDiffIds.isEmpty())
+        assertTrue(controller.currentState.missingDiffIds.isEmpty())
+        assertTrue(controller.currentState.fileDiffErrors.isEmpty())
+    }
+
+    @Test
+    fun comparisonRejectsStaleFileDiffErrorAfterAnotherComparisonLoads() = runBlocking {
+        val firstData = comparisonData(withDiffForA = false)
+        val secondData = AidenGitComparisonData.from(
+            AidenGitComparison(
+                comparisonId = "cmp-2",
+                base = "main",
+                head = "feature",
+                files = listOf(file("b", additions = 2, deletions = 0))
+            )
+        )
+        val fileLoadStarted = CompletableDeferred<Unit>()
+        val fileLoadRelease = CompletableDeferred<Unit>()
+        var comparisonLoads = 0
+        val transport = FakeComparisonTransport(
+            load = { _, _, _ ->
+                comparisonLoads += 1
+                if (comparisonLoads == 1) firstData else secondData
+            },
+            loadFile = { _, _, _ ->
+                fileLoadStarted.complete(Unit)
+                fileLoadRelease.await()
+                throw IllegalStateException("Stale diff failure")
+            }
+        )
+        val controller = AidenGitComparisonController(transport, "ws-1", "main", "feature", comparisonFallbackError)
+        controller.load()
+
+        val staleToggle = launch { controller.toggleFile("a") }
+        fileLoadStarted.await()
+        assertEquals(setOf("a"), controller.currentState.loadingDiffIds)
+
+        controller.load()
+        assertEquals("cmp-2", controller.currentState.data?.comparisonId)
+        assertTrue(controller.currentState.expandedFileIds.isEmpty())
+
+        fileLoadRelease.complete(Unit)
+        staleToggle.join()
+
+        assertEquals("cmp-2", controller.currentState.data?.comparisonId)
+        assertTrue(controller.currentState.loadingDiffIds.isEmpty())
+        assertTrue(controller.currentState.missingDiffIds.isEmpty())
+        assertTrue(controller.currentState.fileDiffErrors.isEmpty())
+    }
+
+    @Test
+    fun comparisonUsesInjectedFallbackMessageForSilentFailure() = runBlocking {
+        val transport = FakeComparisonTransport(load = { _, _, _ -> throw IllegalStateException() })
+        val controller = AidenGitComparisonController(
+            transport,
+            "ws-1",
+            "main",
+            "feature",
+            fallbackErrorMessage = "Localized comparison error"
+        )
+        controller.load()
+        assertEquals("Localized comparison error", controller.currentState.errorMessage)
     }
 
     @Test
@@ -483,7 +682,7 @@ class AidenChatRenameAndGitComparisonTest {
             calls += Triple(chatId, revision, title)
             renamedChat(title)
         }
-        val controller = AidenChatRenameController(transport)
+        val controller = AidenChatRenameController(transport, "The chat couldn't be renamed.")
 
         val outcome = controller.rename("chat-1", "rev-1", "Old title", "  New title  ")
         assertTrue(outcome is AidenChatRenameOutcome.Success)
@@ -499,15 +698,30 @@ class AidenChatRenameAndGitComparisonTest {
 
     @Test
     fun renameControllerReportsTransportFailureAndRethrowsCancellation() = runBlocking {
-        val failure = AidenChatRenameController(AidenChatRenameTransport { _, _, _ ->
-            throw IllegalStateException("The Mac refused the rename.")
-        })
+        val failure = AidenChatRenameController(
+            AidenChatRenameTransport { _, _, _ ->
+                throw IllegalStateException("The Mac refused the rename.")
+            },
+            "Localized rename error"
+        )
         val outcome = failure.rename("chat-1", "rev-1", "Old title", "New title")
         assertEquals(AidenChatRenameOutcome.Failure("The Mac refused the rename."), outcome)
 
-        val cancellation = AidenChatRenameController(AidenChatRenameTransport { _, _, _ ->
-            throw kotlinx.coroutines.CancellationException("cancelled")
-        })
+        val silentFailure = AidenChatRenameController(
+            AidenChatRenameTransport { _, _, _ -> throw IllegalStateException() },
+            "Localized rename error"
+        )
+        assertEquals(
+            AidenChatRenameOutcome.Failure("Localized rename error"),
+            silentFailure.rename("chat-1", "rev-1", "Old title", "New title")
+        )
+
+        val cancellation = AidenChatRenameController(
+            AidenChatRenameTransport { _, _, _ ->
+                throw kotlinx.coroutines.CancellationException("cancelled")
+            },
+            "Localized rename error"
+        )
         var rethrown = false
         try {
             cancellation.rename("chat-1", "rev-1", "Old title", "New title")

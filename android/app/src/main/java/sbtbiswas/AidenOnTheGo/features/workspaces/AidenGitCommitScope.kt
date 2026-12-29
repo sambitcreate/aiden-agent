@@ -1,7 +1,16 @@
 package sbtbiswas.AidenOnTheGo.features.workspaces
 
+import androidx.annotation.PluralsRes
+import androidx.annotation.StringRes
+import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.models.AidenGitFile
 import sbtbiswas.AidenOnTheGo.models.AidenGitFileStatus
+
+/** A plural notice under the review, resolved to text with the app's resources. */
+data class AidenGitCommitScopeNotice(
+    val count: Int,
+    @param:PluralsRes val pluralRes: Int
+)
 
 /**
  * What a commit from the phone takes. Ports iOS `AidenGitCommitScope.swift`: the
@@ -10,19 +19,12 @@ import sbtbiswas.AidenOnTheGo.models.AidenGitFileStatus
  * for review UIs that let the person choose a subset; it never invents a new
  * server scope.
  */
-enum class AidenGitCommitScope {
-    ALL_CHANGES,
-    STAGED_ONLY,
-    SELECTED_FILES;
+enum class AidenGitCommitScope(@param:StringRes val titleRes: Int) {
+    ALL_CHANGES(R.string.git_scope_all),
+    STAGED_ONLY(R.string.git_scope_staged),
+    SELECTED_FILES(R.string.git_scope_selected);
 
     val id: String get() = name.lowercase()
-
-    val title: String
-        get() = when (this) {
-            ALL_CHANGES -> "All current changes"
-            STAGED_ONLY -> "Staged changes only"
-            SELECTED_FILES -> "Selected files"
-        }
 
     val stagedOnly: Boolean get() = this == STAGED_ONLY
 
@@ -34,9 +36,9 @@ enum class AidenGitCommitScope {
     fun includedIds(files: List<AidenGitFile>, selectedIds: Set<String> = emptySet()): Set<String> =
         includedIdsFor(this, files, selectedIds)
 
-    /** The footnote under the files when some are left out, or null when the commit takes them all. */
-    fun notice(files: List<AidenGitFile>, selectedIds: Set<String> = emptySet()): String? =
-        noticeFor(this, files, selectedIds)
+    /** The plural notice under the files when some are left out, or null when the commit takes them all. */
+    fun noticeSpec(files: List<AidenGitFile>, selectedIds: Set<String> = emptySet()): AidenGitCommitScopeNotice? =
+        noticeSpecFor(this, files, selectedIds)
 
     companion object {
         /** The two scopes the host accepts, in the order iOS offers them. */
@@ -67,23 +69,19 @@ enum class AidenGitCommitScope {
                 SELECTED_FILES -> files.filter { it.id in selectedIds }.mapTo(LinkedHashSet()) { it.id }
             }
 
-        fun noticeFor(scope: AidenGitCommitScope, files: List<AidenGitFile>, selectedIds: Set<String> = emptySet()): String? {
+        fun noticeSpecFor(
+            scope: AidenGitCommitScope,
+            files: List<AidenGitFile>,
+            selectedIds: Set<String> = emptySet()
+        ): AidenGitCommitScopeNotice? {
             val resolved = resolved(scope, files, selectedIds)
             val included = includedIdsFor(resolved, files, selectedIds).size
             if (included >= files.size) return null
             val left = files.size - included
             return when (resolved) {
                 ALL_CHANGES -> null
-                STAGED_ONLY -> if (left == 1) {
-                    "1 unstaged file is left out. Change this in More."
-                } else {
-                    "$left unstaged files are left out. Change this in More."
-                }
-                SELECTED_FILES -> if (left == 1) {
-                    "1 file is left out. Change this in More."
-                } else {
-                    "$left files are left out. Change this in More."
-                }
+                STAGED_ONLY -> AidenGitCommitScopeNotice(left, R.plurals.git_scope_leave_out_staged)
+                SELECTED_FILES -> AidenGitCommitScopeNotice(left, R.plurals.git_scope_leave_out_selected)
             }
         }
     }
@@ -106,8 +104,8 @@ data class AidenGitCommitSelection(
     fun includedIds(files: List<AidenGitFile>): Set<String> =
         scope.includedIds(files, selectedIds)
 
-    fun notice(files: List<AidenGitFile>): String? =
-        scope.notice(files, selectedIds)
+    fun noticeSpec(files: List<AidenGitFile>): AidenGitCommitScopeNotice? =
+        scope.noticeSpec(files, selectedIds)
 
     fun withScope(nextScope: AidenGitCommitScope, files: List<AidenGitFile>): AidenGitCommitSelection =
         AidenGitCommitSelection(nextScope, selectedIds).resolved(files)
@@ -133,13 +131,13 @@ data class AidenGitReviewFile(
     val additions: Int?,
     val deletions: Int?
 ) {
-    enum class Change(val title: String, val tone: AidenGitReviewTone) {
-        ADDED("Added", AidenGitReviewTone.SUCCESS),
-        MODIFIED("Modified", AidenGitReviewTone.NEUTRAL),
-        DELETED("Deleted", AidenGitReviewTone.DANGER),
-        RENAMED("Renamed", AidenGitReviewTone.NEUTRAL),
-        UNTRACKED("New", AidenGitReviewTone.SUCCESS),
-        CONFLICTED("Conflict", AidenGitReviewTone.WARNING);
+    enum class Change(@param:StringRes val titleRes: Int, val tone: AidenGitReviewTone) {
+        ADDED(R.string.git_change_added, AidenGitReviewTone.SUCCESS),
+        MODIFIED(R.string.git_change_modified, AidenGitReviewTone.NEUTRAL),
+        DELETED(R.string.git_change_deleted, AidenGitReviewTone.DANGER),
+        RENAMED(R.string.git_change_renamed, AidenGitReviewTone.NEUTRAL),
+        UNTRACKED(R.string.git_change_new, AidenGitReviewTone.SUCCESS),
+        CONFLICTED(R.string.git_change_conflict, AidenGitReviewTone.WARNING);
 
         companion object {
             fun from(status: AidenGitFileStatus): Change = when (status) {
