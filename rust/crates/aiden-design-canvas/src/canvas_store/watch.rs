@@ -30,6 +30,7 @@ use tokio::task::JoinHandle;
 
 use crate::canvas_store::resolve_core::is_path_inside;
 use crate::canvas_store::store::BoxFuture;
+use crate::file_change;
 
 /// The most workspace paths one chat's canvas watches.
 pub const DESIGN_WATCH_LIMIT: usize = 50;
@@ -339,11 +340,12 @@ impl DesignFileWatcher {
             forget_unwatched_writes_locked(&mut st, chat_id, &seen);
             next_gen
         };
+        let asked_at_ms = file_change::now_ms();
         let (this, chat_id, root) = (self.clone(), chat_id.to_owned(), root.to_path_buf());
-        async move { this.open_set(&chat_id, root, unique, generation).await }
+        async move { this.open_set(&chat_id, root, unique, generation, asked_at_ms).await }
     }
 
-    async fn open_set(&self, chat_id: &str, root: PathBuf, unique: Vec<String>, generation: u64) {
+    async fn open_set(&self, chat_id: &str, root: PathBuf, unique: Vec<String>, generation: u64, asked_at_ms: i64) {
         self.capture_runtime();
         let mut by_folder = Vec::new();
         for (folder, (paths, recursive)) in group_by_real_folder(&root, &unique).await.unwrap_or_default() {
@@ -408,6 +410,7 @@ impl DesignFileWatcher {
             old.handle.close();
         }
 
+        let mut opened_pages = Vec::new();
         for (id, folder, recursive, identity) in to_open {
             let this = self.clone();
             let listener: WatchListener = Arc::new(move |_event, filename| this.on_folder_event(id, filename));
@@ -417,8 +420,10 @@ impl DesignFileWatcher {
                 st.routes.remove(&id);
                 continue;
             };
+            let pages = st.routes.get(&id).map(|route| route.paths.clone()).unwrap_or_default();
             let current = st.chats.get_mut(chat_id).filter(|entry| entry.generation == generation);
             if let Some(entry) = current {
+                opened_pages.extend(pages.into_iter().map(|page| (entry.root.join(&page), page)));
                 entry.folders.push(FolderWatch { id, folder, recursive, identity, handle });
             } else {
                 st.routes.remove(&id);
@@ -427,10 +432,32 @@ impl DesignFileWatcher {
             }
         }
 
+        self.queue_changed_while_opening(chat_id, generation, opened_pages, asked_at_ms).await;
+
         // Nothing could be watched.
         let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.chats.get(chat_id).is_some_and(|entry| entry.generation == generation && entry.folders.is_empty()) {
             take_closed_handles_locked(&mut st, chat_id);
+        }
+    }
+
+    /// Reports the pages that changed since the set was asked for. macOS can take seconds to open a watch while other
+    /// programs open theirs, and tells nothing of what was saved before that.
+    async fn queue_changed_while_opening(
+        &self,
+        chat_id: &str,
+        generation: u64,
+        pages: Vec<(PathBuf, String)>,
+        asked_at_ms: i64,
+    ) {
+        let changed = move || {
+            let changed = |file: &Path| file_change::changed_at_ms(file).is_some_and(|at| at > asked_at_ms);
+            pages.into_iter().filter(|(file, _)| changed(file)).map(|(_, page)| page).collect::<Vec<_>>()
+        };
+        let changed = tokio::task::spawn_blocking(changed).await.unwrap_or_default();
+        if !changed.is_empty() {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            self.queue_locked(&mut st, chat_id, generation, &changed, EventKind::Page);
         }
     }
 

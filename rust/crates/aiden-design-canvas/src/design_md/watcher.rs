@@ -748,6 +748,15 @@ impl DesignMdWatcher {
         WatchSetResult { failed }
     }
 
+    /// The app roots of `workspace_id` whose folders are open by now: a save from here on is told by the system.
+    pub fn open_apps(&self, workspace_id: &str) -> Vec<String> {
+        let apps: Vec<_> = self.inner.state.lock().map(|st| st.apps.values().cloned().collect()).unwrap_or_default();
+        let open = |app: &AppWatch| app.workspace_id == workspace_id && app.opened && !app.closed;
+        let open =
+            apps.iter().filter_map(|app| app.lock().ok().filter(|app| open(app)).map(|app| app.app_root.clone()));
+        open.collect()
+    }
+
     /// Drop all watches held only by `chat_id` (preserving its last `seq`).
     pub fn clear_chat(&self, chat_id: &str) {
         let Ok(mut st) = self.inner.state.lock() else { return };

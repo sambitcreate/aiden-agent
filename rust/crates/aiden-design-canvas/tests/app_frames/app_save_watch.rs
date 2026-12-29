@@ -644,6 +644,19 @@ async fn elapsed_ms_measured_from_first_burst_event() {
     assert_eq!(h.saved.lock().unwrap()[0].elapsed_ms, 500);
 }
 
+/// Only an app whose folders are open is listed: before that a save may go unseen.
+#[tokio::test]
+async fn open_apps_lists_an_app_once_its_folders_are_open_and_until_it_stops() {
+    let h = WatchHarness::new("darwin");
+    let opening = h.watcher.sync("ws-1", &[app_status("web", DesignAppPhase::Running, 1, "vite")]);
+    assert!(h.watcher.open_apps("ws-1").is_empty());
+    opening.await;
+    assert_eq!(h.watcher.open_apps("ws-1"), ["web"]);
+    assert!(h.watcher.open_apps("ws-2").is_empty());
+    h.watcher.sync("ws-1", &[app_status("web", DesignAppPhase::Stopped, 1, "vite")]).await;
+    assert!(h.watcher.open_apps("ws-1").is_empty());
+}
+
 /// The page shows a save at once, the system may tell of it later: the dot looks back to the save itself.
 #[tokio::test]
 async fn elapsed_ms_reaches_back_to_a_save_that_was_told_late() {

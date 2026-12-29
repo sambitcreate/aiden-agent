@@ -35,8 +35,9 @@ use crate::design_live_inspect::helpers::{
 };
 use crate::design_live_routes::helpers::text_of;
 use crate::design_live_styles::helpers::{
-    audit_names, canvas, chat_id, invoke, link_node_modules, on_big_stack, open_design_chat, options, page_eval,
-    page_text, repository_root, saved_canvas, saved_frames, texts_in, turn, use_real_engine, wait_page_text,
+    audit_names, canvas, chat_id, design_md_is_watched, invoke, link_node_modules, on_big_stack, open_design_chat,
+    options, page_eval, page_text, repository_root, saved_canvas, saved_frames, saves_are_watched, texts_in, turn,
+    use_real_engine, wait_page_text,
 };
 
 const BUTTON_CARDS: [&str; 8] =
@@ -202,6 +203,8 @@ fn allow_board(app: &mut AppHarness) -> u16 {
     let board = app.state().services.design.board_servers.status_of(&workspace_id(app), ".").expect("the board");
     let port = board.port.expect("the board's port");
     assert_eq!(board.origin, Some(format!("http://127.0.0.1:{port}")));
+    // The first board of a run opens the watch of its app's files again.
+    saves_are_watched(app);
     port
 }
 
@@ -830,6 +833,7 @@ fn component_links() {
         styles_say(a, FILE) > 0 && styles_say(a, "Show cards") == 1 && styles_say(a, "File not found") == 1
     });
     assert_eq!(styles_buttons(&app).len(), 0);
+    design_md_is_watched(&mut app);
 
     // Creating the missing file flips its link without an edit to DESIGN.md.
     std::fs::write(

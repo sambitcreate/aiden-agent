@@ -1325,3 +1325,32 @@ async fn the_last_set_asked_for_stays_whichever_runs_first() {
     late.await;
     assert_eq!(listeners.lock().unwrap().len(), 1, "a set asked for before the clear opens nothing");
 }
+
+/// macOS opens a watch late while other programs open theirs, and tells nothing of what was saved before.
+#[tokio::test]
+async fn a_page_saved_while_its_watch_was_opening_is_reported() {
+    let (_dir, root) = workspace(&[("design/home.html", "1"), ("design/other.html", "1")], true).await;
+    let updates: Arc<Mutex<Vec<DesignFilesChanged>>> = Arc::default();
+    let (updates_cb, saved) = (Arc::clone(&updates), root.join("design/home.html"));
+    let watcher = DesignFileWatcher::new(DesignFileWatcherDeps {
+        on_change: Arc::new(move |update| updates_cb.lock().unwrap().push(update)),
+        allowed: None,
+        watch: Some(Arc::new(move |_folder, _options, _listener| {
+            // Later than the call by more than the clocks can differ.
+            let (_open, never) = std::sync::mpsc::channel::<()>();
+            assert!(never.recv_timeout(Duration::from_millis(20)).is_err());
+            std::fs::write(&saved, "2").unwrap();
+            Ok(Arc::new(OpenUntilClosed(Arc::default())) as Arc<dyn WatchHandle>)
+        })),
+        debounce_ms: Some(5),
+        own_write_window_ms: None,
+        now: None,
+        wall_now: None,
+        neighbour_lookback_ms: None,
+        noting: None,
+    });
+    watcher.set("chat", &root, &["design/home.html", "design/other.html"]).await;
+    eventually(|| !updates.lock().unwrap().is_empty()).await;
+    assert_eq!(updates.lock().unwrap()[0].paths, ["design/home.html"]);
+    watcher.clear_all();
+}

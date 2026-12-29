@@ -444,6 +444,8 @@ struct AppWatch {
     roots: Vec<WatchRoot>,
     folders: HashMap<PathBuf, FolderWatch>,
     burst: Option<Burst>,
+    /// Whether all its folders are open.
+    opened: bool,
     closed: bool,
     logged: bool,
 }
@@ -886,6 +888,7 @@ impl DesignAppSaveWatcher {
             roots: Vec::new(),
             folders: HashMap::new(),
             burst: None,
+            opened: false,
             closed: false,
             logged: false,
         }));
@@ -904,6 +907,20 @@ impl DesignAppSaveWatcher {
         if !self.is_current(&key, &app, generation) {
             Self::shut(&app);
         }
+        app.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).opened = true;
+    }
+
+    /// The app roots of `workspace_id` whose folders are open by now: a save from here on is told by the system.
+    pub fn open_apps(&self, workspace_id: &str) -> Vec<String> {
+        let apps: Vec<_> = {
+            let st = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            st.apps.values().cloned().collect()
+        };
+        let open = |app: &Arc<Mutex<AppWatch>>| {
+            let app = app.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            (app.workspace_id == workspace_id && app.opened && !app.closed).then(|| app.app_root.clone())
+        };
+        apps.iter().filter_map(open).collect()
     }
 
     #[allow(clippy::too_many_arguments)]

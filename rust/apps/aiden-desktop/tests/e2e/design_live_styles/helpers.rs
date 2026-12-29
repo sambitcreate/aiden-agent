@@ -165,6 +165,24 @@ pub(crate) fn open_live_chat(app: &mut AppHarness, title: &str) {
         app.click_button("Allow");
     }
     poll_until(app, 90, "the running app", running);
+    saves_are_watched(app);
+}
+
+/// Waits until the running app's files are watched. macOS opens a watch in a moment, or in seconds while many programs
+/// open theirs, and nothing tells of a save made before that. A person never saves that fast; a test does.
+pub(crate) fn saves_are_watched(app: &mut AppHarness) {
+    poll_until(app, 30, "the watch of the app's files", |a| {
+        let workspace = &a.state().design_pane.shell.workspace_id;
+        a.state().services.design.app_save_watcher.open_apps(workspace).iter().any(|root| root == ".")
+    });
+}
+
+/// The same for the folders that decide which `DESIGN.md` a Styles frame shows.
+pub(crate) fn design_md_is_watched(app: &mut AppHarness) {
+    poll_until(app, 30, "the watch of DESIGN.md", |a| {
+        let workspace = &a.state().design_pane.shell.workspace_id;
+        !a.state().services.design.design_md_watcher.open_apps(workspace).is_empty()
+    });
 }
 
 /// One fake-model turn that runs these tool calls.

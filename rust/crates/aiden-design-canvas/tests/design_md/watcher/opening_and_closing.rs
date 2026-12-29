@@ -178,6 +178,7 @@ async fn a_file_that_came_while_the_folders_opened_is_reported_once() {
     until(|| !h.events().is_empty()).await;
     settle().await;
     assert_eq!(h.events(), vec![changed("ws-1", "apps/web")]);
+    assert_eq!(h.watcher.open_apps("ws-1"), ["apps/web"]);
     h.watcher.close_all();
-    assert!(fake.open().is_empty());
+    assert!(fake.open().is_empty() && h.watcher.open_apps("ws-1").is_empty());
 }
