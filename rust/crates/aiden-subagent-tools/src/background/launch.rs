@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::file_mutation::workspace_write::{ManagedWorktreeInfo, WorkspacePermission, WorkspaceRecord};
 use crate::watchdog::runner::SubagentWatchdogController;
+use crate::workflow::lanes_executor::AllocatedLaneWorktree;
 
 /// The provider half of TS `ResolvedModelRuntime` (the fields `scheduledProviderFingerprint` binds).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -129,6 +130,18 @@ impl LiveSubagentWorkspace {
             managed_worktree: self.managed_worktree.clone(),
             updated_at: self.updated_at,
         }
+    }
+
+    /// TS `allocated?.effectiveWorkspace ?? workspace`: the workspace a run with a worktree of its
+    /// own works in. The revision its authority is bound to covers the worktree's record, so the
+    /// record goes with the folder.
+    pub fn effective(&self, allocated: Option<&AllocatedLaneWorktree>) -> Self {
+        let mut effective = self.clone();
+        if let Some(allocated) = allocated {
+            effective.folder_path = Some(allocated.worktree_root.to_string_lossy().into_owned());
+            effective.managed_worktree = Some(allocated.managed_worktree.clone());
+        }
+        effective
     }
 }
 

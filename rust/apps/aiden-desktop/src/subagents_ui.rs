@@ -592,6 +592,16 @@ impl DesktopSubagentRuntime {
         });
     }
 
+    /// TS `cancelWorkspaceAndSettle` -> `backgroundSubagentMain.workspaceRevoked(workspaceId)`, before
+    /// the workspace's replies and children stop. Waits until the runs have ended.
+    ///
+    /// # Errors
+    /// When a run could not be ended; the workspace must stay as it is then.
+    pub fn workspace_revoked(&self, workspace_id: &str, handle: Option<tokio::runtime::Handle>) -> Result<(), String> {
+        let Some(host) = supervisor_bridge::background_host::existing_host(self) else { return Ok(()) };
+        crate::workspace_host::run_to_end(handle, async move { host.workspace_revoked(workspace_id).await })?
+    }
+
     /// Quit, before [`Self::abort_background_children_for_shutdown`]: `backgroundSubagentMain.
     /// shutdown(2_000)` saves every live background run as interrupted. A run whose child is
     /// aborted first would be saved as failed.
@@ -1260,6 +1270,8 @@ impl DesktopSubagentRuntime {
                 background_declared,
                 structured_output_declared,
                 acceptance_gates_declared,
+                // TS `worktreeDeclared`: a lead can ask for a helper's own worktree.
+                worktree_declared: !audience.bot && tools.worktree_enabled(),
                 custom_agents_declared,
                 pipelines_declared,
                 workflow_scripts_declared,

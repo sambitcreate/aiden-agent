@@ -697,12 +697,10 @@ mod app_wiring {
         app.wait_until("the detail's Stop", |a| stop(a).is_some());
         assert!(app.starting_with("button", "Retry").is_none(), "a live run advertises no retry");
         assert!(app.button("Run again").is_none());
-        // "Stop subtree" becomes "Stop" once the run's details are read: click the one that is there.
-        app.wait_until("Stop to take clicks", |a| {
-            stop(a).and_then(|name| a.button(name)).is_some_and(|button| a.hittable(&button))
-        });
-        let name = stop(&app).expect("Stop");
-        app.click_button(name);
+        // The first view's "Stop subtree" gives way to the helper chat's "Stop" once the run's details are read. A press
+        // on the way from one to the other hits neither, so the person's press waits for the view that stays.
+        app.wait_until("the details' Stop", |a| a.button("Stop Stop scout").is_some());
+        app.click_button("Stop Stop scout");
         // The Stop goes through `subagentsApi.stop` with a pending state that disables the control.
         app.wait_until("the run stops", |a| stop(a).is_none());
         if let Some(stopping) = app.starting_with("button", "Stopping Stop scout") {

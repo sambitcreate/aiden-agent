@@ -27,7 +27,7 @@ use aiden_feature_bots_pages::routine_models::{BotRoutineModelUiAction, bot_rout
 use aiden_feature_bots_pages::routines::{BotRoutinesAction, RoutineEditorChange, bot_routines_view_with_edits};
 use aiden_feature_bots_pages::wake_ups::{bot_self_wake_ups_switch, bot_wake_ups_list};
 use aiden_feature_browser::browser_hold_notice;
-use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::button::{Button, Size};
 use aiden_ui::{Pal, Type};
 use rune::{El, col, el, text};
 
@@ -94,31 +94,7 @@ pub(super) fn view(s: &App, id: &str, mut body: El, p: &Pal, t: &Type) -> El {
                 .bots
                 .runtime
                 .capability_catalog_snapshot()
-                .map(|snap| aiden_feature_bots::bot_access_draft::BotCapabilityCatalog {
-                    revision: snap.catalog.revision,
-                    providers: snap
-                        .catalog
-                        .providers
-                        .into_iter()
-                        .map(|prov| {
-                            aiden_feature_bots::bot_access_draft::BotProviderOption::new(
-                                prov.id,
-                                prov.label,
-                                prov.available,
-                                prov.models
-                                    .into_iter()
-                                    .map(|m| aiden_feature_bots::bot_access_draft::BotModelOption {
-                                        id: m.id,
-                                        label: m.label,
-                                        available: m.available,
-                                        supports_images: m.supports_images,
-                                    })
-                                    .collect(),
-                            )
-                        })
-                        .collect(),
-                    ..Default::default()
-                })
+                .map(|snap| super::super::tool_access::page_catalog(snap.catalog))
                 .unwrap_or_default();
             let providers: Vec<ModelPickerProvider> = picker_catalog
                 .providers
@@ -158,51 +134,6 @@ pub(super) fn view(s: &App, id: &str, mut body: El, p: &Pal, t: &Type) -> El {
                 &super::super::computers::section_actions(),
                 BotComputerSectionView { viewport: s.viewport(), m: &kit(s).2, p, t },
             ));
-            body = body.child(
-                Button::new("ba-disable-tool-btn", "Disable a tool")
-                    .size(Size::Small)
-                    .variant(Variant::Filled)
-                    .on_press(|app: &mut App, _| {
-                        app.bots_ui.disable_tool_dialog_open = true;
-                        app.sync();
-                    })
-                    .build(p, t),
-            );
-            if s.bots_ui.disable_tool_dialog_open {
-                let mut dialog = col()
-                    .key("ba-disable-tool-dialog")
-                    .role("dialog")
-                    .label("Disable a tool")
-                    .w_full()
-                    .min_w(0.0)
-                    .gap(4.0)
-                    .padding(10.0)
-                    .radius(aiden_theme::generated::RADII.card)
-                    .fill(p.popover)
-                    .border(1.0, p.border_field);
-                for sh in p.elevation.popover {
-                    dialog = dialog.box_shadow(aiden_ui::pal::to_shadow(sh));
-                }
-                for tool_label in ["Run commands", "Web search", "Browser"] {
-                    let tool = tool_label.to_owned();
-                    dialog = dialog.child(
-                        el().key(format!("ba-disable-opt-{tool_label}"))
-                            .role("option")
-                            .label(tool_label)
-                            .focusable(true)
-                            .px(8.0)
-                            .py(6.0)
-                            .radius(aiden_theme::generated::RADII.control)
-                            .hover_fill(p.list_hover)
-                            .on_press(move |app: &mut App| {
-                                app.bots_ui.disable_tool_dialog_open = false;
-                                ui::handle_bot_advanced_action(app, BotAdvancedAction::DisableTool(tool.clone()));
-                            })
-                            .child(text(tool_label).font(t.small).color(p.text)),
-                    );
-                }
-                body = body.child(dialog);
-            }
             body = body.children(super::super::spending::view(s, p, t));
             if s.bots_ui.advanced_saved_notice {
                 body = body.child(text("Saved").font(t.small).color(p.text2));
