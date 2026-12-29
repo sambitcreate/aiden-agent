@@ -1731,6 +1731,7 @@ pub mod mcp_and_oauth {
     use super::credentials::InsightCredentials;
     use super::state::{http_request, read_json_value};
     use super::*;
+    use aiden_mcp::discovery::{MCP_DISCOVERY_DEADLINES, race_deadline};
     use aiden_mcp::rpc::{McpClient, McpRequester, Transport};
     use aiden_mcp::schema::normalize_mcp_tool_input_schema;
     use aiden_mcp::secret_groups::McpServerSecretScope;
@@ -1738,6 +1739,7 @@ pub mod mcp_and_oauth {
     use aiden_mcp::transport::{McpStdioTransportOptions, StdioTransport};
     use aiden_mcp_oauth::session::ClientInformation;
     use aiden_shared::redaction::redact_diagnostic_text;
+    use std::sync::PoisonError;
 
     mod command;
     mod migration;
@@ -1751,7 +1753,7 @@ pub mod mcp_and_oauth {
         validate_mcp_server,
     };
     pub use presets::{cli_mcp_presets, is_mac_app_connector};
-    pub use sign_in::{mcp_credential_id, mcp_credential_signature, mcp_oauth_binding_for_server};
+    pub use sign_in::{finish_renewals, mcp_credential_id, mcp_credential_signature, mcp_oauth_binding_for_server};
     pub use turn_sign_ins::mcp_turn_sign_ins;
 
     /// Prefix used for encrypted OAuth client-secret markers stored in `aiden-mcp.json`.
@@ -2297,6 +2299,48 @@ pub mod mcp_and_oauth {
         }
     }
 
+    /// The connects under way, by server id.
+    type Connects = Arc<Mutex<HashMap<String, Arc<tokio::sync::Notify>>>>;
+
+    /// One connect under way. When it ends, also because nobody waits for it any more, the callers that
+    /// waited for it look again.
+    struct Connecting {
+        connects: Connects,
+        id: String,
+    }
+
+    impl Connecting {
+        /// The connect of `id`, or the end of the one another caller makes.
+        fn begin(connects: &Connects, id: &str) -> Result<Self, tokio::sync::futures::OwnedNotified> {
+            let mut under_way = connects.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(other) = under_way.get(id) {
+                return Err(Arc::clone(other).notified_owned());
+            }
+            under_way.insert(id.to_owned(), Arc::default());
+            Ok(Self { connects: Arc::clone(connects), id: id.to_owned() })
+        }
+    }
+
+    /// A server program that has not answered yet. It ends when nobody waits for its answer any more.
+    struct Starting(Option<Arc<StdioTransport>>);
+
+    impl Drop for Starting {
+        fn drop(&mut self) {
+            if let (Some(transport), Ok(runtime)) = (self.0.take(), tokio::runtime::Handle::try_current()) {
+                drop(runtime.spawn(async move { transport.close().await }));
+            }
+        }
+    }
+
+    impl Drop for Connecting {
+        fn drop(&mut self) {
+            let ended = self.connects.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.id);
+            if let Some(ended) = ended {
+                ended.notify_waiters();
+            }
+        }
+    }
+
     /// Pooled CLI MCP client manager backed by real `aiden_mcp::transport::StdioTransport` and
     /// `ureq` TLS HTTP transport.
     #[derive(Clone)]
@@ -2305,7 +2349,7 @@ pub mod mcp_and_oauth {
         closed: Arc<AtomicBool>,
         next_inc: Arc<AtomicU64>,
         connections: Arc<tokio::sync::Mutex<HashMap<String, Arc<McpLiveConnection>>>>,
-        inflight: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Notify>>>>,
+        inflight: Connects,
         credential_read_hook: Option<CredentialReadHook>,
     }
 
@@ -2317,7 +2361,7 @@ pub mod mcp_and_oauth {
                 closed: Arc::new(AtomicBool::new(false)),
                 next_inc: Arc::new(AtomicU64::new(1)),
                 connections: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
-                inflight: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+                inflight: Connects::default(),
                 credential_read_hook: None,
             }
         }
@@ -2420,43 +2464,36 @@ pub mod mcp_and_oauth {
                     }
                 }
                 // Coalesce concurrent connects for the same server id.
-                let wait_notify = {
-                    let mut inflight = self.inflight.lock().await;
-                    if let Some(n) = inflight.get(&id) {
-                        Some(Arc::clone(n))
-                    } else {
-                        inflight.insert(id.clone(), Arc::new(tokio::sync::Notify::new()));
-                        None
+                let connecting = match Connecting::begin(&self.inflight, &id) {
+                    Ok(connecting) => connecting,
+                    Err(other) => {
+                        other.await;
+                        if self.closed.load(Ordering::SeqCst) {
+                            return Err("MCP pool is closed.".to_owned());
+                        }
+                        continue;
                     }
                 };
-                if let Some(notify) = wait_notify {
-                    notify.notified().await;
-                    if self.closed.load(Ordering::SeqCst) {
-                        return Err("MCP pool is closed.".to_owned());
-                    }
-                    continue;
+                let opening = self.open_connection(server, &id, fp, grant_id);
+                let opened =
+                    race_deadline(opening, MCP_DISCOVERY_DEADLINES.connect_ms, "The MCP connection", None).await;
+                let conn = opened.map_err(|error| error.message().to_owned())??;
+                if self.closed.load(Ordering::SeqCst) {
+                    conn.close().await;
+                    return Err("MCP pool is closed.".to_owned());
                 }
-
-                let connect_res = self.open_connection(server, &id, fp.clone(), grant_id.clone()).await;
-                let notify = self.inflight.lock().await.remove(&id);
-                if let Ok(ref conn) = connect_res {
-                    if self.closed.load(Ordering::SeqCst) {
-                        conn.close().await;
-                        if let Some(n) = notify {
-                            n.notify_waiters();
-                        }
-                        return Err("MCP pool is closed.".to_owned());
-                    }
-                    let old = self.connections.lock().await.insert(id.clone(), Arc::clone(conn));
-                    if let Some(prev) = old {
-                        prev.close().await;
-                    }
+                let old = self.connections.lock().await.insert(id.clone(), Arc::clone(&conn));
+                drop(connecting);
+                if let Some(prev) = old {
+                    prev.close().await;
                 }
-                if let Some(n) = notify {
-                    n.notify_waiters();
-                }
-                return connect_res;
+                return Ok(conn);
             }
+        }
+
+        /// Whether `id` is connected.
+        pub(crate) async fn is_open(&self, id: &str) -> bool {
+            self.connections.lock().await.contains_key(id)
         }
 
         async fn open_connection(
@@ -2501,6 +2538,7 @@ pub mod mcp_and_oauth {
                         close_grace_ms: Some(250),
                         ..McpStdioTransportOptions::default()
                     });
+                    let mut starting = Starting(Some(Arc::clone(&transport)));
                     let client = Arc::new(McpClient::new("aiden-cli", "0.1.0"));
                     let dirty_c = Arc::clone(&list_dirty);
                     let version_c = Arc::clone(&list_changed_version);
@@ -2517,6 +2555,7 @@ pub mod mcp_and_oauth {
                         let _ignored = transport.close().await;
                         return Err(err.to_string());
                     }
+                    starting.0 = None;
                     let tells_of_changes = client.server_capabilities().is_some_and(|told| {
                         let tools = told.get("tools").and_then(|tools| tools.get("listChanged"));
                         tools.and_then(aiden_json::Value::as_bool) == Some(true)

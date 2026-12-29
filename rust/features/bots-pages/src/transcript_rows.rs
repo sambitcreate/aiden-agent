@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::activity_steps::{BotRecapStep, BotToolPhase, bot_recap_issues, bot_settle_steps};
 use crate::turns::{
-    BotFileOperation, BotHandoffKind, BotHandoffOutcome, BotNoticeKind, BotPeerDirection, BotPeerMessageKind,
-    BotSkippedRoutineEntry, BotTranscriptEntry, BotTurn, BotTurnVisitor, bot_handoff_result_line,
+    BotFileOperation, BotHandoffKind, BotHandoffOutcome, BotLeftOutConnector, BotNoticeKind, BotPeerDirection,
+    BotPeerMessageKind, BotSkippedRoutineEntry, BotTranscriptEntry, BotTurn, BotTurnVisitor, bot_handoff_result_line,
     bot_message_row_label, bot_message_status_line, walk_bot_turns,
 };
 
@@ -173,6 +173,10 @@ pub enum BotTranscriptRow {
         since: i64,
         routines: Vec<BotSkippedRoutineEntry>,
     },
+    ConnectorsLeftOut {
+        id: String,
+        connectors: Vec<BotLeftOutConnector>,
+    },
 }
 
 impl BotTranscriptRow {
@@ -202,6 +206,7 @@ impl BotTranscriptRow {
             Self::MemoryTidy { .. } => "memory_tidy",
             Self::WakeUp { .. } => "wake_up",
             Self::RoutinesSkipped { .. } => "routines_skipped",
+            Self::ConnectorsLeftOut { .. } => "connectors_left_out",
         }
     }
 }
@@ -425,6 +430,10 @@ pub fn bot_transcript_rows(
                         since: *since,
                         routines: routines.clone(),
                     });
+                }
+                BotTranscriptEntry::ConnectorsLeftOut { id, connectors, .. } => {
+                    self.rows
+                        .push(BotTranscriptRow::ConnectorsLeftOut { id: id.clone(), connectors: connectors.clone() });
                 }
                 BotTranscriptEntry::Issue { .. } | BotTranscriptEntry::ToolResult { .. } => {}
             }

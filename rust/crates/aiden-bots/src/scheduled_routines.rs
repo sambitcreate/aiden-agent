@@ -49,9 +49,12 @@ use crate::types::is_path_safe_bot_capability_id;
 
 mod host;
 mod replay;
+mod sending;
 
 pub use replay::PendingFireReplays;
 use replay::{from_real_trigger, replayed_fire};
+use sending::send_failure;
+pub use sending::{BotRoutineSendError, BotRoutineSendResult, BotRoutineSent};
 
 /// The event payload a routine reads, in characters (`BOT_ROUTINE_EVENT_LIMITS.payloadChars`).
 const EVENT_PAYLOAD_CHARS: usize = 4_000;
@@ -1147,38 +1150,6 @@ pub struct BotRoutineSendRequest {
     pub label: Option<String>,
 }
 
-/// Send refusal error with optional structured `BotSessionError` reason.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BotRoutineSendError {
-    /// Human-readable message.
-    pub message: String,
-    /// Optional `BotSessionError` reason (e.g. `"needs_model"`, `"bot_paused"`, `"paused_by_person"`).
-    pub reason: Option<String>,
-    /// Optional runtime authority refusal behind it (`BotRuntimeAuthorityError.classification`).
-    pub authority: Option<String>,
-}
-
-impl BotRoutineSendError {
-    /// Plain error message without a session reason.
-    pub fn plain(msg: impl Into<String>) -> Self {
-        Self { message: msg.into(), reason: None, authority: None }
-    }
-
-    /// Structured `BotSessionError`.
-    pub fn session(reason: impl Into<String>, msg: impl Into<String>) -> Self {
-        Self { message: msg.into(), reason: Some(reason.into()), authority: None }
-    }
-}
-
-/// Send result (`{ submissionId, deduped }`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BotRoutineSendResult {
-    /// Submission ID.
-    pub submission_id: String,
-    /// True if already admitted.
-    pub deduped: bool,
-}
-
 /// Delivery payload emitted by routine runs (`BotDeliveryInput` subset).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotRoutineDeliveryInput {
@@ -1230,8 +1201,8 @@ pub trait BotRoutineExecutorPorts: Send + Sync {
     fn state(&self, bot_id: &str) -> Result<BotSessionState, String>;
     /// Look up existing submission ID by request ID.
     fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String>;
-    /// Submit a routine prompt.
-    fn send(&self, bot_id: &str, req: BotRoutineSendRequest) -> Result<BotRoutineSendResult, BotRoutineSendError>;
+    /// Submit a routine prompt. `signal` ends the wait until the Bot takes it.
+    fn send(&self, bot_id: &str, req: BotRoutineSendRequest, signal: &BotAbortSignal) -> BotRoutineSent;
     /// Await the reply for a submission (respecting `signal`).
     fn await_reply(
         &self,
@@ -1241,6 +1212,10 @@ pub trait BotRoutineExecutorPorts: Send + Sync {
     ) -> Result<BotRoutineSubmissionOutcome, String>;
     /// Mark a submission silent.
     fn mark_silent(&self, bot_id: &str, submission_id: &str) -> Result<(), String>;
+    /// Waits for what [`Self::claim_execution`] reads. `signal` ends the wait.
+    fn prepare_execution(&self, _bot_id: &str, _signal: &BotAbortSignal) -> Result<(), BotRoutineSendError> {
+        Ok(())
+    }
     /// Optional execution claim publication (runs before `state`).
     fn claim_execution(&self, _bot_id: &str, _input: &BotRoutineExecutionClaimInput) -> Option<Result<String, String>> {
         None
@@ -1407,6 +1382,13 @@ impl BotRoutineExecutor {
                 routine_timing: timing.clone(),
                 retry_of: retry_of.clone(),
             };
+            if let Err(error) = ports.prepare_execution(bot_id, signal) {
+                return Err(if signal.aborted() {
+                    ExecError::Plain("Routine was cancelled.".into())
+                } else {
+                    send_failure(error)
+                });
+            }
             if let Some(res) = ports.claim_execution(bot_id, &claim_in) {
                 has_claim_execution = true;
                 if signal.aborted() {
@@ -1527,9 +1509,10 @@ impl BotRoutineExecutor {
                 if_not_interrupted: true,
                 label,
             };
-            match ports.send(bot_id, send_req) {
+            match ports.send(bot_id, send_req, signal) {
                 Ok(sub) => sub,
                 Err(err) => {
+                    let err = if signal.aborted() { BotRoutineSendError::plain("Routine was cancelled.") } else { err };
                     if let Some(ref reason) = err.reason
                         && (reason == "bot_paused" || reason == "paused_by_person")
                     {
@@ -1551,18 +1534,7 @@ impl BotRoutineExecutor {
                             Ok(None) => {}
                         }
                     }
-                    if err.reason.is_some() || err.authority.is_some() {
-                        return Err(ExecError::Failure {
-                            failure: classify_bot_routine_failure(BotRoutineFailureInput {
-                                session_reason: err.reason.as_deref(),
-                                authority: err.authority.as_deref(),
-                                detail: Some(&err.message),
-                                reason: None,
-                            }),
-                            message: err.message,
-                        });
-                    }
-                    return Err(ExecError::Plain(err.message));
+                    return Err(send_failure(err));
                 }
             }
         };
