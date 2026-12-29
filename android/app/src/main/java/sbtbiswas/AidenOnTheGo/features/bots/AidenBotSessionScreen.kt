@@ -46,6 +46,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -93,6 +94,31 @@ fun aidenBotConnectionGlyph(iconId: String): AidenBotConnectionGlyph = when (ico
     "github", "gitlab" -> AidenBotConnectionGlyph.CODE
     "linear", "jira", "asana", "todoist" -> AidenBotConnectionGlyph.TASKS
     else -> AidenBotConnectionGlyph.GENERIC
+}
+
+const val AIDEN_BOT_MEMORY_UPDATED_FALLBACK = "Memory updated"
+const val AIDEN_BOT_MEMORY_SAVED_PREFIX = "Saved to memory"
+
+/** "Saved to memory: no mushrooms" for the saved texts, or [fallback] when an older Mac sent none. */
+fun aidenBotMemoryLine(
+    texts: List<String?>,
+    fallback: String = AIDEN_BOT_MEMORY_UPDATED_FALLBACK,
+    prefix: String = AIDEN_BOT_MEMORY_SAVED_PREFIX
+): String {
+    val cleaned = texts.mapNotNull { it?.trim()?.takeIf { value -> value.isNotEmpty() } }.distinct()
+    if (cleaned.isEmpty()) return fallback
+    return "$prefix: ${cleaned.joinToString(", ")}"
+}
+
+/** The line a folded memory-update row reads from its entries. */
+fun aidenBotMemoryRowLabel(
+    entries: List<AidenBotSessionEntry>,
+    entryIds: List<String>,
+    fallback: String = AIDEN_BOT_MEMORY_UPDATED_FALLBACK,
+    prefix: String = AIDEN_BOT_MEMORY_SAVED_PREFIX
+): String {
+    val byId = entries.filterIsInstance<AidenBotSessionEntry.MemoryUpdate>().associateBy { it.id }
+    return aidenBotMemoryLine(entryIds.map { byId[it]?.text }, fallback, prefix)
 }
 
 object AidenBotSessionTags {
@@ -342,6 +368,22 @@ private fun AidenBotSessionContent(
     // The Mac's transcript, or the cached one while connecting (R14).
     val entries = ui.entries
     val rows = remember(entries) { aidenBotSessionRows(entries) }
+    val memoryFallbackLabel = stringResource(R.string.bot_memory_updated)
+    val memorySavedPrefix = stringResource(R.string.bot_memory_saved)
+    var clockNow by remember { mutableStateOf(Instant.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000)
+            clockNow = Instant.now()
+        }
+    }
+    val headerStatus = aidenBotChatStatus(identity.summary, ui, clockNow)
+    val headerStatusSummary = aidenBotChatStatusSummary(headerStatus, identity.summary, ui, clockNow)
+    val introSubtitle = AidenBotIntroCopy.subtitle(
+        machine = coordinator.installationStore.activeInstallation?.name,
+        remembers = serverInfo?.supportsBotMemory == true
+    )
+    val introStartedAt = if (ui.session?.hasOlder != true) AidenBotIntroCopy.startedAt(entries) else null
     val partial = ui.session?.partial
     val outgoing = ui.outgoing
     // Set by this person's own send, so their message scrolls into view even when they had scrolled up.
@@ -452,7 +494,9 @@ private fun AidenBotSessionContent(
                 onOpenAdvanced = ::openAdvanced,
                 canDelete = canDelete,
                 onDelete = { confirmingDelete = true },
-                avatarState = rememberAidenBotAvatarState(botId, aidenBotAvatarTarget(ui))
+                avatarState = rememberAidenBotAvatarState(botId, aidenBotAvatarTarget(ui)),
+                status = headerStatus,
+                statusSummary = headerStatusSummary
             )
         }
     ) { padding ->
@@ -463,6 +507,11 @@ private fun AidenBotSessionContent(
                 contentPadding = PaddingValues(horizontal = AidenUi.ScreenGutter, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (introSubtitle != null || introStartedAt != null) {
+                    item(key = "intro") {
+                        AidenBotIntroHeader(subtitle = introSubtitle, startedAt = introStartedAt)
+                    }
+                }
                 // Skeletons while the first read is on its way; they hold still once it fails,
                 // and the hint above the composer offers Try again.
                 val skeleton = aidenBotSkeletonLook(ui)
@@ -481,7 +530,8 @@ private fun AidenBotSessionContent(
                 items(rows, key = { it.key }) { row ->
                     if (row is AidenBotSessionRow.MemoryUpdated) {
                         AidenBotMemoryUpdatedCaption(
-                            onOpen = if (canOpenMemory) ({ onNavigateToBotMemory(botId) }) else null
+                            onOpen = if (canOpenMemory) ({ onNavigateToBotMemory(botId) }) else null,
+                            label = aidenBotMemoryRowLabel(entries, row.entryIds, memoryFallbackLabel, memorySavedPrefix)
                         )
                     }
                     if (row is AidenBotSessionRow.Entry) when (val entry = row.entry) {
@@ -918,11 +968,11 @@ fun AidenBotConnectCard(
     }
 }
 
-/** A quiet centred "Memory updated" line; tapping it opens Profile → Memory when the Mac offers it. */
+/** A quiet centred "Saved to memory: …" line; tapping it opens Profile → Memory when the Mac offers it. */
 @Composable
-fun AidenBotMemoryUpdatedCaption(onOpen: (() -> Unit)?) {
+fun AidenBotMemoryUpdatedCaption(onOpen: (() -> Unit)?, label: String? = null) {
     val palette = AidenTheme.palette
-    val label = stringResource(R.string.bot_memory_updated)
+    val shown = label ?: stringResource(R.string.bot_memory_updated)
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         val content: @Composable () -> Unit = {
             Row(
@@ -931,7 +981,7 @@ fun AidenBotMemoryUpdatedCaption(onOpen: (() -> Unit)?) {
             ) {
                 Icon(Icons.Outlined.SdStorage, contentDescription = null, tint = palette.secondary, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(label, style = MaterialTheme.typography.labelMedium, color = palette.secondary)
+                Text(shown, style = MaterialTheme.typography.labelMedium, color = palette.secondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
         }
         if (onOpen != null) {

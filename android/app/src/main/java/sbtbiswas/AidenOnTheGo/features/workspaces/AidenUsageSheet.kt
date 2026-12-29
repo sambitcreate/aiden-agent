@@ -1,5 +1,6 @@
 package sbtbiswas.AidenOnTheGo.features.workspaces
 
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
@@ -10,25 +11,29 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.liveRegion
@@ -37,24 +42,37 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
+import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
+import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.features.shared.AidenProviderIcon
 import sbtbiswas.AidenOnTheGo.models.*
+import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
+import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenButtonDefaults
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import java.text.NumberFormat
+import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.util.Currency
 import java.util.Locale
 import kotlin.math.sqrt
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.pluralStringResource
-import sbtbiswas.AidenOnTheGo.R
-import androidx.annotation.StringRes
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenButtonDefaults
 
 data class AidenUsageHeatmapDay(val date: String, val tokens: Int)
 
@@ -124,8 +142,12 @@ fun aidenUsageToggleSelectedDay(selectedDate: String?, tappedDate: String): Stri
     if (selectedDate == tappedDate) null else tappedDate
 
 /** Daily-totals pill text: the inspected day and its tokens, or the default range label. */
-fun aidenUsageDayInspectionLabel(day: AidenUsageHeatmapDay?, locale: Locale = Locale.getDefault()): String {
-    if (day == null) return "Last 30 days"
+fun aidenUsageDayInspectionLabel(
+    day: AidenUsageHeatmapDay?,
+    locale: Locale = Locale.getDefault(),
+    emptyLabel: String = "Last 30 days"
+): String {
+    if (day == null) return emptyLabel
     val date = try {
         LocalDate.parse(day.date).format(DateTimeFormatter.ofPattern("MMM d", locale))
     } catch (_: DateTimeParseException) {
@@ -135,28 +157,51 @@ fun aidenUsageDayInspectionLabel(day: AidenUsageHeatmapDay?, locale: Locale = Lo
     return "$date · $count ${if (day.tokens == 1) "token" else "tokens"}"
 }
 
+/** The span encoded in a summary: a `range=month` response is shown as this month, else 30 days. */
+fun aidenUsageWindowForSummary(summary: AidenUsageSummary): AidenUsageWindow =
+    if (summary.range == AidenUsageWindow.MONTH.range) AidenUsageWindow.MONTH else AidenUsageWindow.LAST_30_DAYS
+
+/**
+ * Usage as a bottom sheet: one figure for this month (or the last 30 days on older computers),
+ * its days as a heatmap, the calendar month's breakdown, spend by Bot, and the most used models.
+ */
 @Composable
 fun AidenUsageSheet(
     summary: AidenUsageSummary,
     providers: List<AidenProvider>,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    coordinator: AidenRemoteCoordinator? = null,
+    botSectionOverride: AidenUsageBotSection? = null
 ) {
     val palette = AidenTheme.palette
-    val integer = remember { NumberFormat.getIntegerInstance() }
-    val currency = remember {
-        NumberFormat.getCurrencyInstance().apply { this.currency = Currency.getInstance("USD") }
+    val locale = Locale.getDefault()
+    val integer = remember(locale) { NumberFormat.getIntegerInstance(locale) }
+    val window = remember(summary) { aidenUsageWindowForSummary(summary) }
+    val reading = remember(summary, window) {
+        AidenUsageHostReading("active", "", AidenUsageHostPhase.ANSWERED, summary)
     }
-    val heatmap = remember(summary) { aidenUsageHeatmapDays(summary) }
+    val overview = remember(reading, window) { AidenUsageOverview.make(listOf(reading), window) }
+    val loadedBotSection = rememberAidenUsageBotSection(coordinator)
+    val botSection = botSectionOverride ?: loadedBotSection
+    val heatmap = remember(overview) { overview.days }
     val maximumDailyTokens = remember(heatmap) { (heatmap.maxOfOrNull { it.tokens } ?: 0).coerceAtLeast(1) }
     var selectedDate by rememberSaveable(summary.startDate, summary.endDate) { mutableStateOf<String?>(null) }
     val selectedDay = heatmap.firstOrNull { it.date == selectedDate }
+    val availableMonths = remember(summary) { aidenUsageAvailableMonths(summary) }
+    val now = remember { Instant.now() }
+    var selectedMonthText by rememberSaveable(summary.startDate, summary.endDate) {
+        mutableStateOf((availableMonths.lastOrNull() ?: aidenUsageCurrentMonth(now)).toString())
+    }
+    val selectedMonth = aidenUsageParseMonth(selectedMonthText)
+        ?: availableMonths.lastOrNull()
+        ?: aidenUsageCurrentMonth(now)
 
     LazyColumn(
         modifier = Modifier.fillMaxWidth().fillMaxHeight(.92f).navigationBarsPadding(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 36.dp),
-        verticalArrangement = Arrangement.spacedBy(28.dp)
+        verticalArrangement = Arrangement.spacedBy(24.dp)
     ) {
-        item {
+        item(key = "header") {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
@@ -174,167 +219,686 @@ fun AidenUsageSheet(
                 }
             }
         }
+        aidenUsagePageItems(
+            overview = overview,
+            readings = listOf(reading),
+            providers = providers,
+            botSection = botSection,
+            summary = summary,
+            window = window,
+            selectedDate = selectedDate,
+            onSelectDate = { date -> selectedDate = aidenUsageToggleSelectedDay(selectedDate, date) },
+            selectedDay = selectedDay,
+            selectedMonth = selectedMonth,
+            availableMonths = availableMonths,
+            onSelectMonth = { month -> selectedMonthText = month.toString() },
+            now = now,
+            locale = locale,
+            integer = integer
+        )
+    }
+}
 
-        item {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.semantics(mergeDescendants = true) {}
+/**
+ * Full-screen Usage page, matching the iOS page: calendar month, tokens hero with heatmap
+ * and hosted cost row, most used models, By Bot and computers. The drawer's Usage route can
+ * show this directly; [onNavigateBack] is null when it is a root destination.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AidenUsageScreen(
+    coordinator: AidenRemoteCoordinator,
+    onNavigateBack: (() -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    val palette = AidenTheme.palette
+    val locale = Locale.getDefault()
+    val integer = remember(locale) { NumberFormat.getIntegerInstance(locale) }
+    val installations by coordinator.installationStore.installations.collectAsStateWithLifecycle()
+    val activeId by coordinator.installationStore.activeInstallationId.collectAsStateWithLifecycle()
+    val client by coordinator.client.collectAsStateWithLifecycle()
+    val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
+    val serverInfo by coordinator.serverInfo.collectAsStateWithLifecycle()
+    val installation = installations.firstOrNull { it.id == activeId }
+    var retryKey by remember { mutableIntStateOf(0) }
+    var summary by remember(installation?.id) {
+        mutableStateOf(
+            installation?.let { inst ->
+                val cachedMonth = coordinator.usageCache.load(inst.instanceId, "month")
+                    ?.takeIf { aidenUsageSummaryIsCurrentMonth(it) }
+                cachedMonth ?: coordinator.usageCache.load(inst.instanceId, "30d")
+            }
+        )
+    }
+    var window by remember(installation?.id) {
+        mutableStateOf(aidenUsageChooseWindow(installation, serverInfo, summary))
+    }
+    var phase by remember(installation?.id) { mutableStateOf(AidenUsageHostPhase.LOADING) }
+    var monthRefused by remember(installation?.id) { mutableStateOf(false) }
+    var errorMessage by remember(installation?.id) { mutableStateOf<String?>(null) }
+    var providers by remember { mutableStateOf<List<AidenProvider>>(emptyList()) }
+    val botSection = rememberAidenUsageBotSection(coordinator, refreshKey = retryKey)
+    val now = Instant.now()
+
+    LaunchedEffect(client, installation?.id, serverInfo, connectionState, retryKey) {
+        val inst = installation
+        val cl = client
+        if (inst == null) {
+            phase = AidenUsageHostPhase.NOT_SHARED
+            return@LaunchedEffect
+        }
+        if (!inst.hasNegotiatedAccess(AidenRemoteCapability.SERVER_READ)) {
+            phase = AidenUsageHostPhase.NOT_SHARED
+            summary = null
+            return@LaunchedEffect
+        }
+        val chosen = if (monthRefused) AidenUsageWindow.LAST_30_DAYS else aidenUsageChooseWindow(inst, serverInfo, summary)
+        window = chosen
+        if (summary == null) {
+            summary = coordinator.usageCache.load(inst.instanceId, chosen.range)
+                ?.takeIf { chosen != AidenUsageWindow.MONTH || aidenUsageSummaryIsCurrentMonth(it) }
+                ?: coordinator.usageCache.load(inst.instanceId, "30d")
+        }
+        if (cl == null || connectionState != AidenConnectionState.CONNECTED) {
+            phase = if (connectionState == AidenConnectionState.CONNECTING) {
+                AidenUsageHostPhase.LOADING
+            } else {
+                AidenUsageHostPhase.OFFLINE
+            }
+            return@LaunchedEffect
+        }
+        phase = AidenUsageHostPhase.LOADING
+        errorMessage = null
+        val requestWindow = chosen
+        val requestInstance = inst.instanceId
+        try {
+            val fresh = try {
+                cl.usage(requestWindow.range)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (requestWindow == AidenUsageWindow.MONTH && AidenUsageWindow.refusesMonth(e)) {
+                    monthRefused = true
+                    window = AidenUsageWindow.LAST_30_DAYS
+                    cl.usage(AidenUsageWindow.LAST_30_DAYS.range)
+                } else {
+                    throw e
+                }
+            }
+            if (!coordinator.holdsReadAuthority(cl, requestInstance)) return@LaunchedEffect
+            if (fresh.range != window.range) {
+                throw AidenRemoteClientException.InvalidResponse()
+            }
+            summary = fresh
+            coordinator.usageCache.store(requestInstance, fresh)
+            phase = AidenUsageHostPhase.ANSWERED
+            errorMessage = null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!coordinator.holdsReadAuthority(cl, requestInstance)) return@LaunchedEffect
+            errorMessage = e.message ?: "Aiden couldn’t load Usage."
+            phase = AidenUsageHostPhase.FAILED
+        }
+        try {
+            providers = cl.modelCatalog().providers
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep the last providers; artwork is optional.
+        }
+    }
+
+    val currentWindow = window
+    val reading = AidenUsageHostReading(
+        instanceId = installation?.instanceId.orEmpty(),
+        name = installation?.name.orEmpty(),
+        phase = phase,
+        summary = summary
+    )
+    val overview = remember(reading, currentWindow) { AidenUsageOverview.make(listOf(reading), currentWindow) }
+    var selectedDate by remember(summary?.startDate, summary?.endDate) { mutableStateOf<String?>(null) }
+    val availableMonths = remember(summary) { summary?.let(::aidenUsageAvailableMonths).orEmpty() }
+    var selectedMonthText by rememberSaveable(summary?.startDate, summary?.endDate) {
+        mutableStateOf((availableMonths.lastOrNull() ?: aidenUsageCurrentMonth(now)).toString())
+    }
+    val selectedMonth = aidenUsageParseMonth(selectedMonthText) ?: availableMonths.lastOrNull() ?: aidenUsageCurrentMonth(now)
+    val selectedDay = overview.days.firstOrNull { it.date == selectedDate }
+
+    Scaffold(
+        modifier = modifier,
+        containerColor = palette.canvas,
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.usage_title), fontWeight = FontWeight.SemiBold) },
+                navigationIcon = {
+                    if (onNavigateBack != null) {
+                        IconButton(onClick = onNavigateBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = palette.foreground)
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = palette.canvas, titleContentColor = palette.foreground)
+            )
+        }
+    ) { padding ->
+        val pageModifier = Modifier.fillMaxSize().padding(padding).aidenReadableWidth()
+        when {
+            phase == AidenUsageHostPhase.NOT_SHARED -> AidenEmptyState(
+                icon = Icons.Default.CloudOff,
+                title = stringResource(R.string.usage_not_shared_title),
+                body = stringResource(R.string.usage_not_shared_this),
+                modifier = pageModifier
+            )
+            summary == null && phase == AidenUsageHostPhase.LOADING -> AidenUsageSkeleton(pageModifier)
+            summary == null && errorMessage != null -> AidenEmptyState(
+                icon = Icons.Default.CloudOff,
+                title = stringResource(R.string.usage_load_failed_title),
+                body = stringResource(R.string.usage_load_failed_body),
+                modifier = pageModifier,
+                action = { AidenPrimaryButton(text = stringResource(R.string.action_try_again), onClick = { retryKey += 1 }) }
+            )
+            summary == null -> AidenEmptyState(
+                icon = Icons.Default.CloudOff,
+                title = stringResource(R.string.usage_unavailable_title),
+                body = stringResource(R.string.usage_unavailable_body),
+                modifier = pageModifier,
+                action = { AidenPrimaryButton(text = stringResource(R.string.action_try_again), onClick = { retryKey += 1 }) }
+            )
+            else -> LazyColumn(
+                modifier = pageModifier,
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(24.dp)
             ) {
-                Text(stringResource(R.string.usage_your_activity), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = palette.foreground)
-                Text(aidenUsageDateRangeText(summary), style = MaterialTheme.typography.bodyMedium, color = palette.secondary)
-            }
-        }
-
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                AidenUsageOverviewRow(
-                    first = AidenUsageOverviewMetric(Icons.Default.Bolt, integer.format(summary.totals.requests), stringResource(R.string.usage_requests)),
-                    second = AidenUsageOverviewMetric(Icons.Default.CalendarMonth, integer.format(summary.totals.activeDays), stringResource(R.string.usage_active_days))
-                )
-                AidenUsageOverviewRow(
-                    first = AidenUsageOverviewMetric(Icons.Default.LocalFireDepartment, aidenUsageDayCount(summary.totals.currentStreak), stringResource(R.string.usage_current_streak)),
-                    second = AidenUsageOverviewMetric(Icons.Default.EmojiEvents, aidenUsageDayCount(summary.totals.longestStreak), stringResource(R.string.usage_longest_streak))
-                )
-                val totalTokensDescription = stringResource(R.string.usage_total_tokens_cd, integer.format(summary.totals.tokens.total))
-                Surface(color = palette.raised, shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 92.dp).padding(18.dp)
-                            .semantics(mergeDescendants = true) {
-                                contentDescription = totalTokensDescription
-                            }
-                    ) {
-                        Icon(Icons.Default.Hub, null, tint = palette.accent, modifier = Modifier.size(34.dp))
-                        Spacer(Modifier.width(14.dp))
-                        Column {
-                            Text(integer.format(summary.totals.tokens.total), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = palette.foreground)
-                            Text(stringResource(R.string.usage_total_tokens), style = MaterialTheme.typography.bodyMedium, color = palette.secondary)
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            AidenUsageSection(stringResource(R.string.usage_token_activity)) {
-                Surface(color = palette.raised, shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(18.dp), modifier = Modifier.padding(18.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.usage_daily_totals), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = palette.foreground, modifier = Modifier.weight(1f))
-                            AidenUsageInspectionPill(selectedDay)
-                        }
-                        AidenUsageHeatmap(
-                            days = heatmap,
-                            maximumTokens = maximumDailyTokens,
-                            selectedDate = selectedDay?.date,
-                            onSelect = { date -> selectedDate = aidenUsageToggleSelectedDay(selectedDate, date) }
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.usage_legend_less), style = MaterialTheme.typography.labelSmall, color = palette.secondary)
-                            repeat(5) { level ->
-                                Box(Modifier.size(14.dp).background(aidenUsageActivityColor(level, palette.accent, palette.sidebar), MaterialTheme.shapes.extraSmall))
-                            }
-                            Text(stringResource(R.string.usage_legend_more), style = MaterialTheme.typography.labelSmall, color = palette.secondary)
-                        }
-                        HorizontalDivider(color = palette.secondary.copy(alpha = .18f))
-                        AidenUsageTokenBar(summary.totals.tokens)
-                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            AidenUsageTokenKind.entries.forEach { kind ->
-                                AidenUsageValueRow(
-                                    stringResource(kind.label),
-                                    integer.format(aidenUsageTokenCount(summary.totals.tokens, kind)),
-                                    aidenUsageTokenColor(kind, palette)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            AidenUsageSection(stringResource(R.string.usage_activity_insights)) {
-                Surface(color = palette.raised, shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(horizontal = 18.dp)) {
-                        AidenUsageInsightRow(stringResource(R.string.usage_completed_requests), NumberFormat.getPercentInstance().format(aidenUsageRatio(summary.totals.completedRequests, summary.totals.requests)))
-                        AidenUsageDivider()
-                        AidenUsageInsightRow(stringResource(R.string.usage_local_model_share), NumberFormat.getPercentInstance().format(aidenUsageRatio(summary.totals.localRequests, summary.totals.requests)))
-                        AidenUsageDivider()
-                        AidenUsageInsightRow(stringResource(R.string.usage_failed_requests), integer.format(summary.totals.failedRequests))
-                        AidenUsageDivider()
-                        AidenUsageInsightRow(stringResource(R.string.usage_hosted_cost), summary.totals.hostedCostSummary)
-                    }
-                }
-            }
-        }
-
-        if (summary.models.isNotEmpty()) {
-            item {
-                AidenUsageSection(stringResource(R.string.usage_most_used_models)) {
-                    Surface(color = palette.raised, shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(horizontal = 18.dp)) {
-                            summary.models.take(5).forEachIndexed { index, model ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp)
-                                        .semantics(mergeDescendants = true) {}
-                                ) {
-                                    Surface(color = palette.sidebar, shape = MaterialTheme.shapes.small, modifier = Modifier.size(34.dp)) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            AidenProviderIcon(
-                                                providerId = model.providerId,
-                                                providerLabel = model.providerLabel,
-                                                modelId = model.modelId,
-                                                artwork = providers.firstOrNull { it.id == model.providerId }?.artwork,
-                                                size = 20.dp
-                                            )
-                                        }
-                                    }
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(model.modelLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = palette.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(if (model.local) stringResource(R.string.usage_provider_local, model.providerLabel) else model.providerLabel, style = MaterialTheme.typography.labelSmall, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(stringResource(R.string.usage_model_runs, integer.format(model.requests)), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
-                                }
-                                if (index < minOf(summary.models.size, 5) - 1) AidenUsageDivider()
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            Row(
-                verticalAlignment = Alignment.Top,
-                modifier = Modifier.fillMaxWidth()
-                    .background(palette.accent.copy(alpha = .08f), MaterialTheme.shapes.large)
-                    .padding(16.dp)
-                    .semantics(mergeDescendants = true) {}
-            ) {
-                Icon(Icons.Default.Shield, null, tint = palette.accent, modifier = Modifier.size(28.dp))
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    stringResource(R.string.usage_privacy_note),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.secondary
+                aidenUsagePageItems(
+                    overview = overview,
+                    readings = listOf(reading),
+                    providers = providers,
+                    botSection = botSection,
+                    summary = summary,
+                    window = currentWindow,
+                    selectedDate = selectedDate,
+                    onSelectDate = { date -> selectedDate = aidenUsageToggleSelectedDay(selectedDate, date) },
+                    selectedDay = selectedDay,
+                    selectedMonth = selectedMonth,
+                    availableMonths = availableMonths,
+                    onSelectMonth = { month -> selectedMonthText = month.toString() },
+                    now = now,
+                    locale = locale,
+                    integer = integer
                 )
             }
         }
     }
 }
 
+@Composable
+private fun AidenUsageSkeleton(modifier: Modifier = Modifier) {
+    val loadingDescription = stringResource(R.string.usage_loading)
+    Column(
+        modifier = modifier
+            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .clearAndSetSemantics { contentDescription = loadingDescription },
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        AidenSkeletonBlock(width = 180.dp, height = 28.dp)
+        AidenSkeletonBlock(height = 64.dp, shape = MaterialTheme.shapes.large)
+        AidenSkeletonBlock(height = 240.dp, shape = MaterialTheme.shapes.extraLarge)
+        AidenSkeletonBlock(height = 140.dp, shape = MaterialTheme.shapes.large)
+    }
+}
+
+private fun LazyListScope.aidenUsagePageItems(
+    overview: AidenUsageOverview,
+    readings: List<AidenUsageHostReading>,
+    providers: List<AidenProvider>,
+    botSection: AidenUsageBotSection,
+    summary: AidenUsageSummary?,
+    window: AidenUsageWindow,
+    selectedDate: String?,
+    onSelectDate: (String) -> Unit,
+    selectedDay: AidenUsageHeatmapDay?,
+    selectedMonth: YearMonth,
+    availableMonths: List<YearMonth>,
+    onSelectMonth: (YearMonth) -> Unit,
+    now: Instant,
+    locale: Locale,
+    integer: NumberFormat
+) {
+    if (summary != null) {
+        item(key = "month") {
+            AidenUsageMonthCard(
+                summary = summary,
+                selectedMonth = selectedMonth,
+                availableMonths = availableMonths,
+                onSelectMonth = onSelectMonth,
+                now = now
+            )
+        }
+    }
+    item(key = "hero") { AidenUsageHeroCard(overview, readings, selectedDate, onSelectDate, selectedDay) }
+    item(key = "models") { AidenUsageModelsSection(overview, providers, integer) }
+    if (botSection !is AidenUsageBotSection.Hidden) {
+        item(key = "by-bot") { AidenUsageByBotSection(botSection) }
+    }
+    if (readings.size > 1) {
+        item(key = "computers") { AidenUsageComputersSection(readings) }
+    }
+    if (summary != null) {
+        item(key = "details") { AidenUsageDetailsCard(summary, overview, integer) }
+    }
+    item(key = "privacy") {
+        val palette = AidenTheme.palette
+        Row(
+            verticalAlignment = Alignment.Top,
+            modifier = Modifier.fillMaxWidth()
+                .background(palette.accent.copy(alpha = .08f), MaterialTheme.shapes.large)
+                .padding(16.dp)
+                .semantics(mergeDescendants = true) {}
+        ) {
+            Icon(Icons.Default.Shield, null, tint = palette.accent, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.width(12.dp))
+            Text(
+                stringResource(R.string.usage_privacy_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.secondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun AidenUsageMonthCard(
+    summary: AidenUsageSummary,
+    selectedMonth: YearMonth,
+    availableMonths: List<YearMonth>,
+    onSelectMonth: (YearMonth) -> Unit,
+    now: Instant
+) {
+    val palette = AidenTheme.palette
+    val locale = Locale.getDefault()
+    val months = availableMonths.ifEmpty { listOf(selectedMonth) }
+    val index = months.indexOf(selectedMonth).takeIf { it >= 0 } ?: months.lastIndex
+    val totals = remember(summary, selectedMonth) { aidenUsageMonthTotals(summary, selectedMonth) }
+    val integer = remember(locale) { NumberFormat.getIntegerInstance(locale) }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+            stringResource(R.string.usage_your_activity),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.secondary,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+        Surface(color = palette.raised, shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    IconButton(
+                        onClick = { months.getOrNull(index - 1)?.let(onSelectMonth) },
+                        enabled = index > 0,
+                        modifier = Modifier.size(AidenUi.MinimumTouchTarget)
+                    ) {
+                        Icon(
+                            Icons.Default.ChevronLeft,
+                            contentDescription = stringResource(R.string.usage_month_previous_cd),
+                            tint = if (index > 0) palette.foreground else palette.secondary.copy(alpha = .4f)
+                        )
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = aidenUsageMonthLabel(selectedMonth, locale),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.foreground
+                        )
+                        if (aidenUsageIsCurrentMonth(selectedMonth, now)) {
+                            Surface(
+                                color = palette.accent.copy(alpha = .12f),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.padding(top = 4.dp)
+                            ) {
+                                Text(
+                                    stringResource(R.string.usage_month_current_badge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.accent,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                    IconButton(
+                        onClick = { months.getOrNull(index + 1)?.let(onSelectMonth) },
+                        enabled = index < months.lastIndex,
+                        modifier = Modifier.size(AidenUi.MinimumTouchTarget)
+                    ) {
+                        Icon(
+                            Icons.Default.ChevronRight,
+                            contentDescription = stringResource(R.string.usage_month_next_cd),
+                            tint = if (index < months.lastIndex) palette.foreground else palette.secondary.copy(alpha = .4f)
+                        )
+                    }
+                }
+                HorizontalDivider(color = palette.secondary.copy(alpha = .18f))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = integer.format(totals.requests),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.foreground
+                        )
+                        Text(stringResource(R.string.usage_requests), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = integer.format(totals.tokens.total),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.foreground
+                        )
+                        Text(stringResource(R.string.usage_total_tokens), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = aidenUsageFormattedCost(totals.hostedCostUsd, locale),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.foreground
+                        )
+                        Text(stringResource(R.string.usage_hosted_cost), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                    }
+                }
+                AidenUsageTokenBar(totals.tokens)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AidenUsageTokenKind.entries.forEach { kind ->
+                        AidenUsageValueRow(
+                            stringResource(kind.label),
+                            integer.format(aidenUsageTokenCount(totals.tokens, kind)),
+                            aidenUsageTokenColor(kind, palette)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AidenUsageHeroCard(
+    overview: AidenUsageOverview,
+    readings: List<AidenUsageHostReading>,
+    selectedDate: String?,
+    onSelectDate: (String) -> Unit,
+    selectedDay: AidenUsageHeatmapDay?
+) {
+    val palette = AidenTheme.palette
+    val locale = Locale.getDefault()
+    val integer = remember(locale) { NumberFormat.getIntegerInstance(locale) }
+    val maximumDailyTokens = remember(overview.days) { (overview.days.maxOfOrNull { it.tokens } ?: 0).coerceAtLeast(1) }
+    val windowPhrase = stringResource(
+        if (overview.window == AidenUsageWindow.MONTH) R.string.usage_window_this_month else R.string.usage_window_last_30_days
+    )
+    val emptyPillLabel = stringResource(
+        if (overview.window == AidenUsageWindow.MONTH) R.string.usage_this_month else R.string.usage_last_30_days
+    )
+    val totalTokensDescription = stringResource(R.string.usage_total_tokens_cd, integer.format(overview.totalTokens))
+    val footer = aidenUsageHeroFooter(readings, overview, locale)
+    val dailyTotalsLabel = stringResource(R.string.usage_daily_totals)
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+            stringResource(R.string.usage_token_activity),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.secondary,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+        Surface(color = palette.raised, shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.usage_tokens_caption, windowPhrase),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.secondary
+                        )
+                        Text(
+                            text = if (overview.totalTokens == 0 && overview.isPlaceholder) "—" else aidenUsageCompactTokenCount(overview.totalTokens, locale),
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.foreground,
+                            modifier = Modifier.semantics { contentDescription = totalTokensDescription }
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    AidenUsageInspectionPill(selectedDay, emptyPillLabel)
+                }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.semantics { contentDescription = dailyTotalsLabel }
+                ) {
+                    AidenUsageHeatmap(
+                        days = overview.days,
+                        maximumTokens = maximumDailyTokens,
+                        selectedDate = selectedDate,
+                        onSelect = onSelectDate
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.usage_legend_less), style = MaterialTheme.typography.labelSmall, color = palette.secondary)
+                        repeat(5) { level ->
+                            Box(Modifier.size(12.dp).background(aidenUsageActivityColor(level, palette.accent, palette.sidebar), MaterialTheme.shapes.extraSmall))
+                        }
+                        Text(stringResource(R.string.usage_legend_more), style = MaterialTheme.typography.labelSmall, color = palette.secondary)
+                    }
+                }
+                if (overview.showsCost) {
+                    HorizontalDivider(color = palette.secondary.copy(alpha = .18f))
+                    AidenUsageInsightRow(
+                        stringResource(R.string.usage_hosted_cost),
+                        overview.formattedCost(locale)
+                    )
+                }
+            }
+        }
+        if (footer != null) {
+            Text(
+                text = footer,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.secondary,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AidenUsageModelsSection(
+    overview: AidenUsageOverview,
+    providers: List<AidenProvider>,
+    integer: NumberFormat
+) {
+    val palette = AidenTheme.palette
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+            stringResource(R.string.usage_most_used_models),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.secondary,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+        Surface(color = palette.raised, shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.fillMaxWidth()) {
+            if (overview.isPlaceholder) {
+                Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    repeat(AidenUsageOverview.TOP_MODEL_COUNT) { index ->
+                        AidenSkeletonBlock(width = if (index == 0) 150.dp else if (index == 1) 120.dp else 96.dp, height = 16.dp)
+                    }
+                }
+            } else if (overview.models.isEmpty()) {
+                Text(
+                    text = stringResource(
+                        if (overview.window == AidenUsageWindow.MONTH) R.string.usage_no_runs_month else R.string.usage_no_runs_30d
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.secondary,
+                    modifier = Modifier.padding(18.dp)
+                )
+            } else {
+                Column(Modifier.padding(horizontal = 18.dp)) {
+                    overview.models.forEachIndexed { index, model ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp)
+                                .semantics(mergeDescendants = true) {}
+                        ) {
+                            val provider = providers.firstOrNull { it.id == model.providerId }
+                            Surface(color = palette.sidebar, shape = MaterialTheme.shapes.small, modifier = Modifier.size(34.dp)) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    AidenProviderIcon(
+                                        providerId = model.providerId ?: model.detail.orEmpty(),
+                                        providerLabel = model.providerLabel ?: model.detail.orEmpty(),
+                                        modelId = model.modelId ?: model.id,
+                                        artwork = provider?.artwork,
+                                        size = 20.dp
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(model.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = palette.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val subtitle = if (model.local) {
+                                    stringResource(R.string.usage_provider_local, model.providerLabel ?: model.label)
+                                } else {
+                                    model.detail
+                                }
+                                subtitle?.let { detail ->
+                                    Text(detail, style = MaterialTheme.typography.labelSmall, color = palette.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (model.requests == 1) stringResource(R.string.usage_run_one)
+                                else stringResource(R.string.usage_model_runs, integer.format(model.requests)),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondary
+                            )
+                        }
+                        if (index < overview.models.lastIndex) AidenUsageDivider()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AidenUsageComputersSection(readings: List<AidenUsageHostReading>) {
+    val palette = AidenTheme.palette
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+            stringResource(R.string.usage_computers),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.secondary,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+        Surface(color = palette.raised, shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(horizontal = 18.dp)) {
+                readings.forEachIndexed { index, reading ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp)
+                            .semantics(mergeDescendants = true) {}
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(reading.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = palette.foreground)
+                            reading.statusText?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = palette.secondary) }
+                        }
+                        if (reading.isCounted) {
+                            Text(
+                                aidenUsageCompactTokenCount(reading.summary?.totals?.tokens?.total ?: 0),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondary
+                            )
+                        }
+                    }
+                    if (index < readings.lastIndex) AidenUsageDivider()
+                }
+            }
+        }
+        Text(
+            stringResource(R.string.usage_computers_footer),
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.secondary,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun AidenUsageDetailsCard(summary: AidenUsageSummary, overview: AidenUsageOverview, integer: NumberFormat) {
+    val palette = AidenTheme.palette
+    val locale = Locale.getDefault()
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        AidenUsageSection(stringResource(R.string.usage_token_activity)) {
+            AidenUsageOverviewRow(
+                first = AidenUsageOverviewMetric(Icons.Default.Bolt, integer.format(summary.totals.requests), stringResource(R.string.usage_requests)),
+                second = AidenUsageOverviewMetric(Icons.Default.CalendarMonth, integer.format(summary.totals.activeDays), stringResource(R.string.usage_active_days))
+            )
+            AidenUsageOverviewRow(
+                first = AidenUsageOverviewMetric(Icons.Default.LocalFireDepartment, aidenUsageDayCount(summary.totals.currentStreak), stringResource(R.string.usage_current_streak)),
+                second = AidenUsageOverviewMetric(Icons.Default.EmojiEvents, aidenUsageDayCount(summary.totals.longestStreak), stringResource(R.string.usage_longest_streak))
+            )
+        }
+        AidenUsageSection(stringResource(R.string.usage_activity_insights)) {
+            Surface(color = palette.raised, shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(horizontal = 18.dp)) {
+                    AidenUsageInsightRow(
+                        stringResource(R.string.usage_completed_requests),
+                        NumberFormat.getPercentInstance(locale).format(aidenUsageRatio(summary.totals.completedRequests, summary.totals.requests))
+                    )
+                    AidenUsageDivider()
+                    AidenUsageInsightRow(
+                        stringResource(R.string.usage_local_model_share),
+                        NumberFormat.getPercentInstance(locale).format(aidenUsageRatio(summary.totals.localRequests, summary.totals.requests))
+                    )
+                    AidenUsageDivider()
+                    AidenUsageInsightRow(stringResource(R.string.usage_failed_requests), integer.format(summary.totals.failedRequests))
+                    AidenUsageDivider()
+                    AidenUsageInsightRow(stringResource(R.string.usage_hosted_cost), summary.totals.hostedCostSummary)
+                }
+            }
+        }
+        if (overview.days.isNotEmpty()) {
+            AidenUsageSection(stringResource(R.string.usage_daily_totals)) {
+                Surface(color = palette.raised, shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        AidenUsageTokenBar(summary.totals.tokens)
+                        AidenUsageTokenKind.entries.forEach { kind ->
+                            AidenUsageValueRow(
+                                stringResource(kind.label),
+                                integer.format(aidenUsageTokenCount(summary.totals.tokens, kind)),
+                                aidenUsageTokenColor(kind, palette)
+                            )
+                        }
+                        AidenUsageInsightRow(stringResource(R.string.usage_total_tokens_cd, integer.format(summary.totals.tokens.total)), overview.windowPhrase)
+                    }
+                }
+            }
+        }
+    }
+}
+
 private data class AidenUsageOverviewMetric(
-    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val icon: ImageVector,
     val value: String,
     val label: String
 )
 
 @Composable
 private fun AidenUsageOverviewRow(first: AidenUsageOverviewMetric, second: AidenUsageOverviewMetric) {
-    val singleColumn = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.4f
+    val singleColumn = LocalDensity.current.fontScale >= 1.4f
     if (singleColumn) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             AidenUsageOverviewCard(first, Modifier.fillMaxWidth())
@@ -352,21 +916,21 @@ private fun AidenUsageOverviewRow(first: AidenUsageOverviewMetric, second: Aiden
 private fun AidenUsageOverviewCard(metric: AidenUsageOverviewMetric, modifier: Modifier) {
     val palette = AidenTheme.palette
     val metricDescription = stringResource(R.string.usage_metric_cd, metric.value, metric.label)
-    Surface(color = palette.raised, shape = MaterialTheme.shapes.extraLarge, modifier = modifier) {
+    Surface(color = palette.raised, shape = MaterialTheme.shapes.large, modifier = modifier) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.heightIn(min = 118.dp).padding(16.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.heightIn(min = 96.dp).padding(16.dp)
                 .semantics(mergeDescendants = true) { contentDescription = metricDescription }
         ) {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.size(30.dp).background(palette.accent.copy(alpha = .12f), MaterialTheme.shapes.small)
+                modifier = Modifier.size(28.dp).background(palette.accent.copy(alpha = .12f), MaterialTheme.shapes.small)
             ) {
-                Icon(metric.icon, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                Icon(metric.icon, null, tint = palette.accent, modifier = Modifier.size(16.dp))
             }
             Column {
                 Text(metric.value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = palette.foreground, maxLines = 1)
-                Text(metric.label, style = MaterialTheme.typography.bodyMedium, color = palette.secondary)
+                Text(metric.label, style = MaterialTheme.typography.bodySmall, color = palette.secondary)
             }
         }
     }
@@ -376,13 +940,13 @@ private fun AidenUsageOverviewCard(metric: AidenUsageOverviewMetric, modifier: M
 private fun AidenUsageSection(title: String, content: @Composable () -> Unit) {
     val palette = AidenTheme.palette
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = palette.secondary, modifier = Modifier.padding(start = 4.dp))
+        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.secondary, modifier = Modifier.padding(start = 4.dp))
         content()
     }
 }
 
 @Composable
-private fun AidenUsageInspectionPill(selectedDay: AidenUsageHeatmapDay?) {
+private fun AidenUsageInspectionPill(selectedDay: AidenUsageHeatmapDay?, emptyLabel: String) {
     val palette = AidenTheme.palette
     val reduceMotion = aidenReduceMotion()
     val inspecting = selectedDay != null
@@ -402,7 +966,7 @@ private fun AidenUsageInspectionPill(selectedDay: AidenUsageHeatmapDay?) {
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
     ) {
         AnimatedContent(
-            targetState = aidenUsageDayInspectionLabel(selectedDay),
+            targetState = aidenUsageDayInspectionLabel(selectedDay, emptyLabel = emptyLabel),
             transitionSpec = {
                 fadeIn(AidenMotion.nonSpatial(reduceMotion)) togetherWith
                     fadeOut(AidenMotion.nonSpatial(reduceMotion)) using
@@ -524,7 +1088,7 @@ private fun AidenUsageInsightRow(label: String, value: String) {
     val palette = AidenTheme.palette
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp).semantics(mergeDescendants = true) {}
+        modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp).semantics(mergeDescendants = true) {}
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = palette.foreground, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(12.dp))
@@ -536,4 +1100,123 @@ private fun AidenUsageInsightRow(label: String, value: String) {
 private fun AidenUsageDivider() {
     val palette = AidenTheme.palette
     HorizontalDivider(color = palette.secondary.copy(alpha = .18f))
+}
+
+// --- Loading states for the Usage page -------------------------------------------------------
+
+/** Whether this installation's usage can be read; a pairing without `server:read` never shares it. */
+internal fun aidenUsageChooseWindow(
+    installation: AidenInstallation?,
+    server: AidenServer?,
+    cachedSummary: AidenUsageSummary?
+): AidenUsageWindow {
+    if (installation != null && !installation.hasNegotiatedAccess(AidenRemoteCapability.SERVER_READ)) {
+        return AidenUsageWindow.LAST_30_DAYS
+    }
+    val live = AidenUsageWindow.supportsMonth(server)
+    if (live != null) return AidenUsageWindow.pick(listOf(live))
+    return if (cachedSummary?.range == AidenUsageWindow.MONTH.range) AidenUsageWindow.MONTH else AidenUsageWindow.LAST_30_DAYS
+}
+
+/** The hero's footer: saved figures, computers left out, and unpriced hosted runs. */
+fun aidenUsageHeroFooter(readings: List<AidenUsageHostReading>, overview: AidenUsageOverview, locale: Locale = Locale.getDefault()): String? {
+    val saved = readings.filter { it.showsSavedFigures }.map { it.name }
+    val left = readings.filter { !it.isCounted && it.phase != AidenUsageHostPhase.LOADING && it.phase != AidenUsageHostPhase.NOT_SHARED }.map { it.name }
+    val lines = mutableListOf<String>()
+    fun andList(names: List<String>): String = when (names.size) {
+        0 -> ""
+        1 -> names[0]
+        else -> names.dropLast(1).joinToString(", ") + " and " + names.last()
+    }
+    if (saved.isNotEmpty()) lines += "Last saved figures from ${andList(saved)}."
+    if (left.isNotEmpty()) lines += "${andList(left)} not counted yet."
+    if (overview.showsCost && overview.unpricedHostedRequests > 0) {
+        val count = NumberFormat.getIntegerInstance(locale).format(overview.unpricedHostedRequests)
+        lines += if (overview.unpricedHostedRequests == 1) {
+            "1 hosted run has no listed price and isn’t in the cost."
+        } else {
+            "$count hosted runs have no listed price and aren’t in the cost."
+        }
+    }
+    return if (lines.isEmpty()) null else lines.joinToString(" ")
+}
+
+/** The By Bot section's spend loader, shared by the bottom sheet and the full-screen page. */
+@Composable
+internal fun rememberAidenUsageBotSection(
+    coordinator: AidenRemoteCoordinator?,
+    refreshKey: Int = 0
+): AidenUsageBotSection {
+    if (coordinator == null) return AidenUsageBotSection.Hidden
+    val installations by coordinator.installationStore.installations.collectAsStateWithLifecycle()
+    val activeId by coordinator.installationStore.activeInstallationId.collectAsStateWithLifecycle()
+    val client by coordinator.client.collectAsStateWithLifecycle()
+    val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
+    val serverInfo by coordinator.serverInfo.collectAsStateWithLifecycle()
+    val installation = installations.firstOrNull { it.id == activeId }
+    var savedSpend by remember(installation?.id) { mutableStateOf<List<AidenUsageBotSpend>?>(null) }
+    var section by remember(installation?.id) { mutableStateOf<AidenUsageBotSection>(AidenUsageBotSection.Hidden) }
+
+    LaunchedEffect(client, installation?.id, serverInfo, connectionState, refreshKey) {
+        val inst = installation ?: run {
+            savedSpend = null
+            section = AidenUsageBotSection.Hidden
+            return@LaunchedEffect
+        }
+        val offered = aidenUsageBotSpendingOffered(inst, serverInfo)
+        if (offered == false) {
+            savedSpend = null
+            section = AidenUsageBotSection.Hidden
+            return@LaunchedEffect
+        }
+        fun savedSection(): AidenUsageBotSection =
+            if (savedSpend == null) AidenUsageBotSection.Hidden
+            else AidenUsageBotSection.make(
+                listOf(AidenUsageBotMachineSpend(inst.instanceId, inst.name, savedSpend.orEmpty(), isSaved = true)),
+                isLoading = false
+            )
+        val cl = client
+        if (offered == null || cl == null || connectionState != AidenConnectionState.CONNECTED) {
+            val saved = savedSection()
+            section = if (saved is AidenUsageBotSection.Rows) saved else AidenUsageBotSection.Hidden
+            return@LaunchedEffect
+        }
+        if (savedSpend == null) section = AidenUsageBotSection.Loading
+        try {
+            val pair = coroutineScope {
+                val spending = async { cl.botSpending() }
+                val bots = async {
+                    try {
+                        cl.bots().bots
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                spending.await() to bots.await()
+            }
+            if (coordinator.activeInstanceId != inst.instanceId) return@LaunchedEffect
+            val bots = pair.second ?: coordinator.botCache.botList.value?.bots.orEmpty()
+            val named = AidenUsageBotSpend.named(pair.first, bots)
+            savedSpend = named
+            section = AidenUsageBotSection.make(
+                listOf(AidenUsageBotMachineSpend(inst.instanceId, inst.name, named, isSaved = false)),
+                isLoading = false
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (coordinator.activeInstanceId != inst.instanceId) return@LaunchedEffect
+            val server = e as? AidenRemoteClientException.Server
+            if (server?.statusCode == 404 || server?.body?.code == sbtbiswas.AidenOnTheGo.protocol.AidenRemoteErrorCode.NOT_FOUND) {
+                savedSpend = null
+                section = AidenUsageBotSection.Hidden
+            } else {
+                val saved = savedSection()
+                section = if (saved is AidenUsageBotSection.Rows) saved else AidenUsageBotSection.Hidden
+            }
+        }
+    }
+    return section
 }

@@ -36,6 +36,10 @@ import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarView
+import sbtbiswas.AidenOnTheGo.models.AidenBotLastTurnEnd
+import sbtbiswas.AidenOnTheGo.models.AidenBotSessionEntry
+import sbtbiswas.AidenOnTheGo.models.AidenBotSessionState
+import sbtbiswas.AidenOnTheGo.models.AidenBotSummary
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceFileDocument
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceFileEntry
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceFileIndex
@@ -43,6 +47,8 @@ import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceFileKind
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import java.time.Duration
+import java.time.Instant
 
 /** Composer placeholder for a Bot chat. */
 fun aidenBotChatPlaceholder(name: String?): String =
@@ -52,11 +58,12 @@ object AidenBotChatHeaderTags {
     const val PILL = "bot_chat_header_pill"
 }
 
-/** What the Bot chat header shows for a Bot: the known name and avatar, if any. */
+/** What the Bot chat header shows for a Bot: the known name, avatar and list recency, if any. */
 data class AidenBotChatIdentity(
     val botId: String,
     val name: String,
-    val avatar: AidenBotAvatarView?
+    val avatar: AidenBotAvatarView?,
+    val summary: AidenBotSummary? = null
 )
 
 /** Looks a Bot up in the saved snapshot so the header renders before the Mac answers. */
@@ -69,8 +76,62 @@ fun rememberAidenBotChatIdentity(coordinator: AidenRemoteCoordinator, botId: Str
     return AidenBotChatIdentity(
         botId = botId,
         name = detail?.name ?: summary?.name ?: fallbackName.ifBlank { "Bot" },
-        avatar = detail?.avatar ?: summary?.avatar
+        avatar = detail?.avatar ?: summary?.avatar,
+        summary = summary ?: detail?.let { aidenBotSummaryFromDetail(it) }
     )
+}
+
+/** The Bot chat header's status chip, derived from the session and the list's revision 71 recency. */
+fun aidenBotChatStatus(
+    summary: AidenBotSummary?,
+    ui: AidenBotSessionUiState?,
+    now: Instant = Instant.now()
+): AidenBotTileStatus? {
+    if (ui == null) return summary?.let { AidenBotHomeRow(it, null).tileStatus(now) }
+    if (ui.isPaused) return AidenBotTileStatus.PAUSED
+    if (ui.needsModel) return AidenBotTileStatus.NEEDS_YOU
+    val session = ui.session
+    if (session != null && (
+            session.question != null || session.approval != null || session.handoff != null ||
+                session.accessRequest != null || ui.openIssues.isNotEmpty()
+            )
+    ) return AidenBotTileStatus.NEEDS_YOU
+    if (ui.isRunning || ui.isAwaitingTurn) return AidenBotTileStatus.WORKING
+    if (ui.isInterrupted) return AidenBotTileStatus.IDLE
+    if (ui.state == AidenBotSessionState.UNAVAILABLE) return AidenBotTileStatus.IDLE
+    if (session?.entries?.lastOrNull() is AidenBotSessionEntry.FailedTurn) return AidenBotTileStatus.FAILED
+    if (ui.endedByStop) return AidenBotTileStatus.IDLE
+    if (summary?.lastTurnEnd == AidenBotLastTurnEnd.FAILED) return AidenBotTileStatus.FAILED
+    if (summary?.lastTurnEnd != null) return AidenBotTileStatus.IDLE
+    val lastActive = listOfNotNull(
+        summary?.lastActiveAt,
+        AidenBotProfileGlance.lastActivity(ui.entries)
+    ).maxOrNull() ?: return AidenBotTileStatus.IDLE
+    val age = Duration.between(lastActive, now).toMillis()
+    return if (age >= -60_000L && age < AIDEN_BOT_DONE_WINDOW_MILLIS) AidenBotTileStatus.DONE else AidenBotTileStatus.IDLE
+}
+
+/** The quiet line under the header title: "Done · 12m ago", "Active 4m ago", or the status word. */
+fun aidenBotChatStatusSummary(
+    status: AidenBotTileStatus?,
+    summary: AidenBotSummary?,
+    ui: AidenBotSessionUiState?,
+    now: Instant = Instant.now()
+): String? {
+    if (status == null) return null
+    val lastActive = listOfNotNull(
+        summary?.lastActiveAt,
+        ui?.let { AidenBotProfileGlance.lastActivity(it.entries) }
+    ).maxOrNull()
+    fun ago(): String? = lastActive?.let { aidenBotRelativeAgo(it, now) }
+    return when (status) {
+        AidenBotTileStatus.DONE -> ago()?.let { "Done · $it" } ?: "Done"
+        AidenBotTileStatus.FAILED -> "Failed"
+        AidenBotTileStatus.WORKING -> "Working"
+        AidenBotTileStatus.NEEDS_YOU -> "Needs you"
+        AidenBotTileStatus.PAUSED -> "Paused"
+        AidenBotTileStatus.IDLE -> ago()?.let { "Active $it" }
+    }
 }
 
 /**
@@ -96,7 +157,11 @@ fun AidenBotChatTopBar(
     canDelete: Boolean,
     onDelete: () -> Unit,
     /** What the Bot is doing, settled ([rememberAidenBotAvatarState]); null shows the idle sprite. */
-    avatarState: AidenBotAvatarState? = null
+    avatarState: AidenBotAvatarState? = null,
+    /** Revision 71: Done / Failed / Working / Needs you chip, when known. */
+    status: AidenBotTileStatus? = null,
+    /** The relative recency line shown under the name, when known. */
+    statusSummary: String? = null
 ) {
     val palette = AidenTheme.palette
     var menuOpen by remember { mutableStateOf(false) }
@@ -134,14 +199,31 @@ fun AidenBotChatTopBar(
                     } else {
                         Spacer(Modifier.width(8.dp))
                     }
-                    Text(
-                        text = identity.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = identity.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (status != null && status != AidenBotTileStatus.IDLE) {
+                                Spacer(Modifier.width(6.dp))
+                                AidenBotStatusChip(status)
+                            }
+                        }
+                        if (!statusSummary.isNullOrBlank()) {
+                            Text(
+                                text = statusSummary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         },

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Revision 71: Usage month, By Bot and Bot recency. -->
+    <string name="usage_tokens_caption">Tokens · %1$s</string>
+    <string name="usage_window_this_month">this month</string>
+    <string name="usage_window_last_30_days">last 30 days</string>
+    <string name="usage_this_month">This month</string>
+    <string name="usage_last_30_days">Last 30 days</string>
+    <string name="usage_no_runs_month">No runs this month</string>
+    <string name="usage_no_runs_30d">No runs in the last 30 days</string>
+    <string name="usage_run_one">1 run</string>
+    <string name="usage_computers">Computers</string>
+    <string name="usage_computers_footer">Each computer reports only its own usage. This phone adds them up.</string>
+    <string name="usage_loading">Loading Usage</string>
+    <string name="usage_not_shared_title">Usage isn’t shared</string>
+    <string name="usage_not_shared_this">This computer doesn’t share usage with this phone.</string>
+    <string name="usage_load_failed_title">Usage couldn’t load</string>
+    <string name="usage_load_failed_body">This computer didn’t return usage this time.</string>
+    <string name="usage_unavailable_title">Usage unavailable</string>
+    <string name="usage_unavailable_body">Usage appears once this computer is reachable.</string>
+    <string name="usage_month_previous_cd">Previous month</string>
+    <string name="usage_month_next_cd">Next month</string>
+    <string name="usage_month_current_badge">This month</string>
+    <string name="usage_by_bot_title">By Bot</string>
+    <string name="usage_by_bot_loading_cd">Loading spend by Bot</string>
+    <string name="usage_by_bot_footer_month">Each Bot’s spend this month.</string>
+
+    <!-- Revision 71: Bot status chips. -->
+    <string name="bots_status_needs_you">Needs you</string>
+    <string name="bots_status_paused">Paused</string>
+    <string name="bots_status_done">Done</string>
+    <string name="bots_status_failed">Failed</string>
+    <string name="bots_status_idle">Idle</string>
+
+    <!-- Revision 71: saved memory receipt. -->
+    <string name="bot_memory_saved">Saved to memory</string>
+</resources>

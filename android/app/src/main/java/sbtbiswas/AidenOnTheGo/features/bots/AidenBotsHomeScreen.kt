@@ -13,15 +13,19 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -47,7 +51,9 @@ import androidx.lifecycle.Lifecycle
 import sbtbiswas.AidenOnTheGo.notifications.AidenScheduledRunNotifier
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.annotation.StringRes
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.chat.AidenPowerSaveScope
@@ -58,10 +64,12 @@ import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
+import androidx.compose.ui.graphics.Color
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -130,6 +138,103 @@ data class AidenBotHomeRow(
 
     val updatedAt: Instant
         get() = conversation?.updatedAt ?: bot.updatedAt
+}
+
+/** Semantic tone for a Bot status chip. */
+enum class AidenBotStatusTone { NEUTRAL, WARNING, SUCCESS, DANGER }
+
+/**
+ * The chip on a Bot's row. Revision 71 (`bot:last-active`) gives Done and Failed; an older host
+ * sends neither, and its quiet Bots rest as Idle.
+ */
+enum class AidenBotTileStatus(
+    @param:StringRes val labelRes: Int,
+    val label: String,
+    val tone: AidenBotStatusTone
+) {
+    WORKING(R.string.bots_status_working, "Working", AidenBotStatusTone.NEUTRAL),
+    NEEDS_YOU(R.string.bots_status_needs_you, "Needs you", AidenBotStatusTone.WARNING),
+    PAUSED(R.string.bots_status_paused, "Paused", AidenBotStatusTone.NEUTRAL),
+    DONE(R.string.bots_status_done, "Done", AidenBotStatusTone.SUCCESS),
+    FAILED(R.string.bots_status_failed, "Failed", AidenBotStatusTone.DANGER),
+    IDLE(R.string.bots_status_idle, "Idle", AidenBotStatusTone.NEUTRAL)
+}
+
+/** How long a clean finish reads as Done before the row rests as Idle. */
+const val AIDEN_BOT_DONE_WINDOW_MILLIS: Long = 24 * 60 * 60 * 1_000L
+
+/**
+ * The status as of [now]: a paused Bot stays paused; a wait on the person comes before a running
+ * turn; a quiet Bot whose last turn failed says Failed; one active in the last day whose last turn
+ * did not fail or get stopped says Done. Everything else rests as Idle.
+ */
+fun AidenBotHomeRow.tileStatus(now: Instant = Instant.now()): AidenBotTileStatus {
+    if (bot.paused || bot.sessionState == AidenBotSessionState.PAUSED) return AidenBotTileStatus.PAUSED
+    if (bot.needsYou || bot.sessionState == AidenBotSessionState.NEEDS_MODEL ||
+        conversation?.activityState == AidenBotConversationActivityState.WAITING_FOR_APPROVAL
+    ) return AidenBotTileStatus.NEEDS_YOU
+    if (isWorking) return AidenBotTileStatus.WORKING
+    if (bot.sessionState == AidenBotSessionState.INTERRUPTED || bot.sessionState == AidenBotSessionState.UNAVAILABLE) {
+        return AidenBotTileStatus.IDLE
+    }
+    if (bot.lastTurnEnd == AidenBotLastTurnEnd.FAILED) return AidenBotTileStatus.FAILED
+    // A stopped turn, or an ending this client doesn't know, is no Done.
+    if (bot.lastTurnEnd != null) return AidenBotTileStatus.IDLE
+    val lastActive = bot.lastActiveAt ?: return AidenBotTileStatus.IDLE
+    val age = Duration.between(lastActive, now).toMillis()
+    return if (age >= -60_000L && age < AIDEN_BOT_DONE_WINDOW_MILLIS) AidenBotTileStatus.DONE else AidenBotTileStatus.IDLE
+}
+
+/** The quiet recency line beside a status chip: "Done · 12m ago", "Active 4m ago", "Failed". */
+fun aidenBotStatusSummary(row: AidenBotHomeRow, now: Instant = Instant.now()): String? {
+    val status = row.tileStatus(now)
+    val lastActive = row.bot.lastActiveAt
+    fun ago(): String? = lastActive?.let { aidenBotRelativeAgo(it, now) }
+    return when (status) {
+        AidenBotTileStatus.DONE -> ago()?.let { "Done · $it" } ?: "Done"
+        AidenBotTileStatus.FAILED -> "Failed"
+        AidenBotTileStatus.WORKING -> "Working"
+        AidenBotTileStatus.NEEDS_YOU -> "Needs you"
+        AidenBotTileStatus.PAUSED -> "Paused"
+        AidenBotTileStatus.IDLE -> ago()?.let { "Active $it" }
+    }
+}
+
+/** The soft capsule saying what a Bot is doing. */
+@Composable
+fun AidenBotStatusChip(status: AidenBotTileStatus, modifier: Modifier = Modifier) {
+    val palette = AidenTheme.palette
+    val toneColor: Color = when (status.tone) {
+        AidenBotStatusTone.NEUTRAL -> palette.secondary
+        AidenBotStatusTone.WARNING -> palette.warning
+        AidenBotStatusTone.SUCCESS -> palette.success
+        AidenBotStatusTone.DANGER -> palette.danger
+    }
+    val fill = if (status.tone == AidenBotStatusTone.NEUTRAL) palette.sidebar else toneColor.copy(alpha = .12f)
+    val ink = if (status.tone == AidenBotStatusTone.NEUTRAL) {
+        palette.secondary
+    } else {
+        aidenReadableInk(toneColor, palette.foreground, listOf(palette.canvas, palette.raised))
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier.background(fill, RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 3.dp)
+    ) {
+        when (status) {
+            AidenBotTileStatus.DONE -> Icon(Icons.Default.Check, contentDescription = null, tint = ink, modifier = Modifier.size(12.dp))
+            AidenBotTileStatus.FAILED -> Icon(Icons.Default.Warning, contentDescription = null, tint = ink, modifier = Modifier.size(12.dp))
+            AidenBotTileStatus.PAUSED -> Icon(Icons.Default.Pause, contentDescription = null, tint = ink, modifier = Modifier.size(12.dp))
+            else -> Unit
+        }
+        Text(
+            text = stringResource(status.labelRes),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = ink,
+            maxLines = 1
+        )
+    }
 }
 
 /**
@@ -260,6 +365,13 @@ private fun AidenBotsHomeContent(
     val resources = LocalResources.current
     val reduceMotion = aidenReduceMotion()
     val scope = rememberCoroutineScope()
+    var now by remember { mutableStateOf(Instant.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000)
+            now = Instant.now()
+        }
+    }
     val client by coordinator.client.collectAsStateWithLifecycle()
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val serverInfo by coordinator.serverInfo.collectAsStateWithLifecycle()
@@ -497,6 +609,7 @@ private fun AidenBotsHomeContent(
             AidenBotsHomeContentState.CONTENT -> items(rows, key = { it.bot.id }) { row ->
                 AidenBotHomeRowView(
                     row = row,
+                    now = now,
                     coordinator = coordinator,
                     canDelete = canDelete,
                     onOpen = { openChat(row.bot) },
@@ -655,6 +768,7 @@ private fun AidenBotSearchField(query: String, onQueryChange: (String) -> Unit, 
 @Composable
 private fun AidenBotHomeRowView(
     row: AidenBotHomeRow,
+    now: Instant,
     coordinator: AidenRemoteCoordinator,
     canDelete: Boolean,
     onOpen: () -> Unit,
@@ -666,6 +780,9 @@ private fun AidenBotHomeRowView(
     val palette = AidenTheme.palette
     var menuOpen by remember { mutableStateOf(false) }
     val workingLabel = stringResource(R.string.bots_status_working)
+    val rowStatus = row.tileStatus(now)
+    val statusSummary = aidenBotStatusSummary(row, now)
+        ?: aidenBotRowTime(row.updatedAt, now = now, yesterday = stringResource(R.string.bots_row_yesterday))
     Box {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -725,11 +842,19 @@ private fun AidenBotHomeRowView(
                         }
                     }
                     Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = aidenBotRowTime(row.updatedAt, yesterday = stringResource(R.string.bots_row_yesterday)),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.secondary
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        AidenBotStatusChip(rowStatus)
+                        Text(
+                            text = statusSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 Spacer(Modifier.height(3.dp))
                 Text(
