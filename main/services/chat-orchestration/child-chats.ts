@@ -226,6 +226,12 @@ interface HeldChildChat {
   pendingLinkUpdate: Promise<void>;
   pendingLinkUpdates: number;
   waiting?: boolean;
+  /** Terminal non-done ending captured while settlement was suspended (e.g. during stop/startTurn). */
+  deferredEnd?: { runId: string; end: ChatLinkRunEnd };
+  /** Whether a done/work recheck was requested while settlement was suspended. */
+  deferredRecheck?: boolean;
+  /** Pending terminal release waiting for `pendingLinkUpdate` to finish. */
+  pendingRelease?: { runId: string; end: ChatLinkRunEnd; takeover?: true };
 }
 
 export class ChildChats {
@@ -236,6 +242,8 @@ export class ChildChats {
   private readonly held = new Map<string, HeldChildChat>();
   private readonly settlementVersions = new Map<string, number>();
   private readonly settlementWaiters = new Map<string, Set<() => void>>();
+  private readonly settlementSuspended = new Map<string, number>();
+  private readonly stopChains = new Map<string, Promise<void>>();
   private ledgerUnsubscribe: (() => void) | undefined;
 
   constructor(private readonly dependencies: ChildChatsDependencies) {
@@ -263,17 +271,18 @@ export class ChildChats {
       });
       return;
     }
-    const version = this.bumpSettlementVersion(chatId);
+    const runId = held.runId;
+    held.pendingRelease = { runId, end: "done", takeover: true };
+    this.bumpSettlementVersion(chatId);
     void held.pendingLinkUpdate
       .catch(() => undefined)
       .then(() => {
-        if (this.settlementVersions.get(chatId) !== version) return;
-        const current = this.held.get(chatId);
-        if (!current) return;
+        if (this.held.get(chatId) !== held) return;
+        if (!held.pendingRelease?.takeover) return;
         this.releaseHoldAndEmit(chatId, {
-          leadChatId: current.leadChatId,
+          leadChatId: held.leadChatId,
           chatId,
-          runId: current.runId,
+          runId: held.runId,
           end: "done",
         });
       });
@@ -603,57 +612,111 @@ export class ChildChats {
    * once the person has written in it.
    */
   async stop(leadChatId: string, chatId: string): Promise<{ chatId: string; stopped: boolean }> {
+    return this.withStopLock(chatId, () => this.stopSerialized(leadChatId, chatId));
+  }
+
+  private async withStopLock<T>(chatId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.stopChains.get(chatId) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const next = previous.then(() => gate);
+    this.stopChains.set(chatId, next);
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      release();
+      if (this.stopChains.get(chatId) === next) {
+        this.stopChains.delete(chatId);
+      }
+    }
+  }
+
+  private async stopSerialized(
+    leadChatId: string,
+    chatId: string,
+  ): Promise<{ chatId: string; stopped: boolean }> {
     const link = await this.owned(leadChatId, chatId);
     if (personTookOver(link)) {
       throw new ChildChatRefusal(
         `The person has written in “${link.title}” since your last message, so it is theirs now and only they can stop it. Read it, or ask the person.`,
       );
     }
-    const clearedHold = this.clearHold(chatId);
-    const services = await this.dependencies.services();
-    const audience = chatAudience(leadChatId);
-    const workLedger = this.dependencies.workLedger;
-    const activeHostRun = workLedger?.activeRunForChat(chatId);
-    const currentRunId = clearedHold?.runId ?? link.runId;
-    const runsToMarkTold = new Set<string>();
-    if (link.runId) runsToMarkTold.add(link.runId);
-    if (clearedHold?.runId) runsToMarkTold.add(clearedHold.runId);
-    if (activeHostRun?.runId) runsToMarkTold.add(activeHostRun.runId);
+    const targetHold = this.held.get(chatId);
+    // Keep the hold, wake-up watcher, and work-ledger subscription alive until
+    // cancellation and teardown succeed; suspend held settlement emissions in
+    // the meantime so a succeeding stop doesn't leak a delayed notice.
+    this.suspendSettlement(chatId);
+    try {
+      const services = await this.dependencies.services();
+      const audience = chatAudience(leadChatId);
+      const workLedger = this.dependencies.workLedger;
+      const latestLink = this.dependencies.links.get(chatId) ?? link;
+      const currentHold = this.held.get(chatId);
+      const activeHostRun = workLedger?.activeRunForChat(chatId);
+      const currentRunId = currentHold?.runId ?? latestLink.runId;
+      const runsToMarkTold = new Set<string>();
+      if (link.runId) runsToMarkTold.add(link.runId);
+      if (latestLink.runId) runsToMarkTold.add(latestLink.runId);
+      if (targetHold?.runId) runsToMarkTold.add(targetHold.runId);
+      if (currentHold?.runId) runsToMarkTold.add(currentHold.runId);
+      if (activeHostRun?.runId) runsToMarkTold.add(activeHostRun.runId);
 
-    let stoppedTurn = false;
-    const remoteRunsToCancel = new Set<string>();
-    if (link.runId && this.live(services, audience, link.runId)) {
-      remoteRunsToCancel.add(link.runId);
-    }
-    if (currentRunId && this.live(services, audience, currentRunId)) {
-      remoteRunsToCancel.add(currentRunId);
-    }
-    if (activeHostRun && this.live(services, audience, activeHostRun.runId)) {
-      remoteRunsToCancel.add(activeHostRun.runId);
-    }
-    if (remoteRunsToCancel.size > 0) {
-      const classification = await services.chats.classify(link.childChatId);
-      for (const runId of remoteRunsToCancel) {
-        await services.chats.runMutation(audience, link.childChatId, classification, () =>
-          Promise.resolve(services.streams.cancel(audience, runId, `agent-chat-stop:${runId}`)),
-        );
-        stoppedTurn = true;
+      let stoppedTurn = false;
+      const remoteRunsToCancel = new Set<string>();
+      for (const runId of runsToMarkTold) {
+        if (this.live(services, audience, runId)) {
+          remoteRunsToCancel.add(runId);
+        }
       }
-    }
+      if (remoteRunsToCancel.size > 0) {
+        const classification = await services.chats.classify(link.childChatId);
+        for (const runId of remoteRunsToCancel) {
+          await services.chats.runMutation(audience, link.childChatId, classification, () =>
+            Promise.resolve(services.streams.cancel(audience, runId, `agent-chat-stop:${runId}`)),
+          );
+          stoppedTurn = true;
+        }
+      }
 
-    const stoppedWork = workLedger
-      ? await workLedger.stopChatWork(chatId, { activeRunId: activeHostRun?.runId ?? currentRunId })
-      : false;
-    const stopped = stoppedTurn || stoppedWork || clearedHold !== undefined;
-    if (!stopped) return { chatId, stopped: false };
+      const stoppedWork = workLedger
+        ? await workLedger.stopChatWork(chatId, {
+            activeRunId: activeHostRun?.runId ?? currentRunId,
+          })
+        : false;
+      const postHold = this.held.get(chatId);
+      const hasOurHold =
+        postHold !== undefined && (targetHold === undefined || postHold === targetHold);
+      if (hasOurHold) {
+        if (postHold.pendingLinkUpdates > 0) {
+          await postHold.pendingLinkUpdate.catch(() => undefined);
+        }
+        runsToMarkTold.add(postHold.runId);
+      }
+      const postLink = this.dependencies.links.get(chatId);
+      if (postLink?.runId && (hasOurHold || postLink.runId === currentRunId)) {
+        runsToMarkTold.add(postLink.runId);
+      }
 
-    // The lead stopped it, so its end is no news to the lead. Only once the stop went through:
-    // a failed stop leaves the turn running, and its real end must still be told.
-    for (const runId of runsToMarkTold) {
-      await this.markTold(link.childChatId, runId);
+      const stopped = stoppedTurn || stoppedWork || targetHold !== undefined || hasOurHold;
+      if (!stopped) return { chatId, stopped: false };
+
+      // The lead stopped it, so its end is no news to the lead. Only once the stop went through:
+      // a failed stop leaves the turn running, and its real end must still be told.
+      // Mark runs told before clearing the hold so waking wait() callers see `delivered` recorded.
+      for (const runId of runsToMarkTold) {
+        await this.markTold(link.childChatId, runId);
+      }
+      if (hasOurHold && this.held.get(chatId) === postHold) {
+        this.clearHold(chatId);
+      }
+      this.dependencies.onChanged?.(leadChatId);
+      return { chatId, stopped: true };
+    } finally {
+      this.resumeSettlement(chatId);
     }
-    this.dependencies.onChanged?.(leadChatId);
-    return { chatId, stopped: true };
   }
 
   /**
@@ -730,20 +793,98 @@ export class ChildChats {
     key: string,
     text: string,
   ): Promise<string> {
-    this.clearHold(link.childChatId);
-    const audience = chatAudience(link.leadChatId);
-    const classification = await services.chats.classify(link.childChatId);
-    const turn = await services.chats.runMutation(audience, link.childChatId, classification, () =>
-      services.chats.startTurn(audience, link.childChatId, key, { text }),
+    this.suspendSettlement(link.childChatId);
+    try {
+      const audience = chatAudience(link.leadChatId);
+      const classification = await services.chats.classify(link.childChatId);
+      const turn = await services.chats.runMutation(
+        audience,
+        link.childChatId,
+        classification,
+        () => services.chats.startTurn(audience, link.childChatId, key, { text }),
+      );
+      this.clearHold(link.childChatId);
+      this.core.track(audience, turn.streamId);
+      await this.dependencies.links.update(link.childChatId, (draft) => {
+        draft.runId = turn.streamId;
+        draft.leadSentAt = this.now();
+      });
+      this.follow(services, link, turn.streamId);
+      this.dependencies.onChanged?.(link.leadChatId);
+      return turn.streamId;
+    } finally {
+      this.resumeSettlement(link.childChatId);
+    }
+  }
+
+  private isSettlementSuspended(chatId: string): boolean {
+    return (this.settlementSuspended.get(chatId) ?? 0) > 0;
+  }
+
+  private suspendSettlement(chatId: string): void {
+    this.settlementSuspended.set(chatId, (this.settlementSuspended.get(chatId) ?? 0) + 1);
+    this.bumpSettlementVersion(chatId);
+  }
+
+  private nonDoneHostRunEnd(runId: string): ChatLinkRunEnd | undefined {
+    const state = this.dependencies.workLedger?.runSummary?.(runId)?.state;
+    const end = state ? hostRunEnd(state) : undefined;
+    return end && end !== "done" ? end : undefined;
+  }
+
+  private nonDoneStreamEnd(
+    services: ChildChatServices,
+    audience: string,
+    runId: string,
+  ): ChatLinkRunEnd | undefined {
+    try {
+      const end = childRunEnd(services.streams.status(audience, runId).state);
+      return end && end !== "done" ? end : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private resumeSettlement(chatId: string): void {
+    const next = (this.settlementSuspended.get(chatId) ?? 0) - 1;
+    if (next > 0) {
+      this.settlementSuspended.set(chatId, next);
+      return;
+    }
+    this.settlementSuspended.delete(chatId);
+    const held = this.held.get(chatId);
+    if (!held) return;
+    const latestLink = this.dependencies.links.get(chatId);
+    if (!latestLink || latestLink.leadChatId !== held.leadChatId) {
+      this.clearHold(chatId);
+      return;
+    }
+    if (personTookOver(latestLink)) {
+      this.personTookOver(chatId);
+      return;
+    }
+    const deferredEnd = held.deferredEnd;
+    held.deferredEnd = undefined;
+    held.deferredRecheck = undefined;
+    if (deferredEnd && deferredEnd.runId === held.runId) {
+      this.finishHeldNonDone(held, deferredEnd.end);
+      return;
+    }
+    const hostEnd = this.nonDoneHostRunEnd(held.runId);
+    if (hostEnd) {
+      this.finishHeldNonDone(held, hostEnd);
+      return;
+    }
+    const streamEnd = this.nonDoneStreamEnd(
+      held.services,
+      chatAudience(held.leadChatId),
+      held.runId,
     );
-    this.core.track(audience, turn.streamId);
-    await this.dependencies.links.update(link.childChatId, (draft) => {
-      draft.runId = turn.streamId;
-      draft.leadSentAt = this.now();
-    });
-    this.follow(services, link, turn.streamId);
-    this.dependencies.onChanged?.(link.leadChatId);
-    return turn.streamId;
+    if (streamEnd) {
+      this.finishHeldNonDone(held, streamEnd);
+      return;
+    }
+    this.scheduleRecheck(chatId);
   }
 
   private bumpSettlementVersion(chatId: string): number {
@@ -835,6 +976,8 @@ export class ChildChats {
     this.followDetachers.get(held.runId)?.();
     held.runId = wakeRunId;
     held.waiting = undefined;
+    held.deferredEnd = undefined;
+    held.pendingRelease = undefined;
     const audience = chatAudience(held.leadChatId);
     this.core.track(audience, wakeRunId);
     held.pendingLinkUpdates += 1;
@@ -861,16 +1004,28 @@ export class ChildChats {
     const chatId = held.chatId;
     const runId = held.runId;
     const leadChatId = held.leadChatId;
+    if (this.isSettlementSuspended(chatId)) {
+      if (held.deferredEnd?.runId !== runId) {
+        held.deferredEnd = { runId, end };
+      }
+      return;
+    }
     if (held.pendingLinkUpdates === 0) {
       this.releaseHoldAndEmit(chatId, { leadChatId, chatId, runId, end });
       return;
     }
-    const version = this.bumpSettlementVersion(chatId);
+    held.pendingRelease = { runId, end };
+    this.bumpSettlementVersion(chatId);
     void held.pendingLinkUpdate
       .catch(() => undefined)
       .then(() => {
-        if (this.settlementVersions.get(chatId) !== version) return;
         if (this.held.get(chatId) !== held) return;
+        if (held.pendingRelease?.runId !== runId || held.pendingRelease.end !== end) return;
+        if (this.isSettlementSuspended(chatId)) {
+          held.deferredEnd = { runId, end };
+          held.pendingRelease = undefined;
+          return;
+        }
         this.releaseHoldAndEmit(chatId, { leadChatId, chatId, runId, end });
       });
   }
@@ -914,7 +1069,12 @@ export class ChildChats {
   }
 
   private scheduleRecheck(chatId: string): void {
-    if (!this.held.has(chatId)) return;
+    const held = this.held.get(chatId);
+    if (!held || held.pendingRelease) return;
+    if (this.isSettlementSuspended(chatId)) {
+      held.deferredRecheck = true;
+      return;
+    }
     const version = this.bumpSettlementVersion(chatId);
     queueMicrotask(() => {
       if (this.settlementVersions.get(chatId) !== version) return;
@@ -924,7 +1084,11 @@ export class ChildChats {
 
   private async recheckSettlement(chatId: string, expectedVersion?: number): Promise<void> {
     const held = this.held.get(chatId);
-    if (!held) return;
+    if (!held || held.pendingRelease) return;
+    if (this.isSettlementSuspended(chatId)) {
+      held.deferredRecheck = true;
+      return;
+    }
     const version = expectedVersion ?? this.bumpSettlementVersion(chatId);
     if (this.settlementVersions.get(chatId) !== version) return;
     const link = this.dependencies.links.get(chatId);
@@ -934,6 +1098,9 @@ export class ChildChats {
     }
     if (personTookOver(link)) {
       this.personTookOver(chatId);
+      return;
+    }
+    if (this.live(held.services, chatAudience(held.leadChatId), held.runId)) {
       return;
     }
     const activeRun = this.dependencies.workLedger?.activeRunForChat(chatId);
