@@ -8,7 +8,7 @@ use aiden_git::{
 };
 use aiden_json::{Object, Value, json};
 use aiden_shared::turn_checkpoints::{TurnCheckpointSummary, parse_turn_checkpoint_summary_v1};
-use aiden_testkit::git::Repo;
+use aiden_testkit::git::{Repo, hardened_env};
 use pretty_assertions::assert_eq;
 
 use crate::support::{fixture_git, fixture_service};
@@ -464,49 +464,44 @@ fn a_named_turn_is_kept_although_its_commit_is_old() {
     assert_eq!(left, ["refs/aiden/checkpoints/chat/turn-3/pre", "refs/aiden/checkpoints/chat/turn-clean/pre"]);
 }
 
-/// The refs and commits exactly as main's `captureTurnCheckpoint` makes them.
+/// A repository and the reply's `turnCheckpoint` as main's `capturePreTurnCheckpoint` and
+/// `capturePostTurnCheckpointAndPrune` (949c8031c2) left them for a turn that changed `README.md`
+/// and added `new.txt` beside the person's untracked `un.txt`.
 #[test]
 fn a_checkpoint_of_the_electron_app_is_listed_compared_and_restored() {
-    let (repo, service) = demo();
-    let head = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
-    let prefix = "refs/aiden/checkpoints/chat_u1/turn_c1";
-    repo.git(&["update-ref", &format!("{prefix}/pre"), &head]);
-    repo.write("README.md", "# Demo\nby Electron\n");
-    repo.write("added.txt", "added\n");
-    // A second repository folder stands in for main's temporary index.
-    repo.git(&["add", "-A"]);
-    let tree = repo.git(&["write-tree"]).trim().to_owned();
-    repo.git(&["reset"]);
-    let commit =
-        repo.git(&["commit-tree", &tree, "-p", &head, "-m", "aiden checkpoint chat_1 turn:1 post"]).trim().to_owned();
-    repo.git(&["update-ref", &format!("{prefix}/post"), &commit]);
-    let stored = json!({
-        "version": 1, "turnId": "turn:1", "preRef": format!("{prefix}/pre"), "postRef": format!("{prefix}/post"),
-        "preCommit": head.as_str(), "postCommit": commit, "preHead": head.as_str(), "postHead": head.as_str(),
-        "usedCleanHeadFastPath": true, "fileCount": 2, "additions": 2, "deletions": 1, "hasChanges": true,
-        "capturedAt": 1_999
-    });
+    let repo = Repo::init();
+    let service = fixture_service(repo.root(), None, None);
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/electron_turn_checkpoint");
+    let export = std::fs::File::open(fixture.join("repository.fast-export")).unwrap();
+    let mut import = std::process::Command::new("git");
+    import.current_dir(repo.path()).env_clear().envs(hardened_env(repo.root().path()));
+    assert!(import.args(["fast-import", "--quiet"]).stdin(export).status().unwrap().success());
+    repo.git(&["reset", "--hard", "--quiet", "main"]);
+    repo.write("README.md", "electron\n");
+    repo.write("new.txt", "new\n");
+    repo.write("un.txt", "un\n");
+
+    let stored = aiden_json::parse(&std::fs::read_to_string(fixture.join("turn-checkpoint.json")).unwrap()).unwrap();
     let mut message = Object::new();
     message.insert("id", "reply".into());
     message.insert("role", "assistant".into());
     message.insert("createdAt", Value::Number(2.0));
     message.insert("turnCheckpoint", stored.clone());
     let chat = json!({ "id": "chat_1", "messages": [Value::Object(message)] });
-
     let listed = service.list_chat_turn_checkpoints(repo.path(), "chat_1", Some(&chat), None, None).unwrap();
     assert_eq!(listed.checkpoints.iter().map(|item| &item.checkpoint).collect::<Vec<_>>(), [&stored]);
-    let input = TurnDiffInput {
-        pre_ref: format!("{prefix}/pre"),
-        post_ref: format!("{prefix}/post"),
-        ..TurnDiffInput::default()
-    };
+
+    let field = |key: &str| stored.get(key).and_then(Value::as_str).unwrap().to_owned();
+    assert_eq!(turn_checkpoint_ref("chat_1", "turn:1", TurnStage::Pre).unwrap(), field("preRef"));
+    let input = TurnDiffInput { pre_ref: field("preRef"), post_ref: field("postRef"), ..TurnDiffInput::default() };
     let diff = service.diff_turn_checkpoints(repo.path(), &input, None).unwrap();
-    assert_eq!((diff.summary.file_count, diff.summary.additions, diff.summary.deletions), (2, 2, 1));
+    assert_eq!((diff.summary.file_count, diff.summary.additions, diff.summary.deletions), (2, 2, 2));
+    let head = field("postHead");
     let restored =
         service.restore_turn_checkpoint(repo.path(), &input.pre_ref, Some(&input.post_ref), Some(&head), None).unwrap();
     assert!(matches!(restored, RestoreTurnCheckpoint::Restored { .. }));
-    assert_eq!(read(&repo, "README.md"), README);
-    assert!(!repo.path().join("added.txt").exists());
+    assert_eq!((read(&repo, "README.md").as_str(), read(&repo, "un.txt").as_str()), (README, "un\n"));
+    assert!(!repo.path().join("new.txt").exists());
 }
 
 #[test]

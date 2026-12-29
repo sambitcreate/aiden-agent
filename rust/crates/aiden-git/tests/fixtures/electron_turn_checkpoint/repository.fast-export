@@ -1,0 +1,50 @@
+blob
+mark :1
+data 20
+# Demo
+initial line
+
+reset refs/heads/main
+commit refs/heads/main
+mark :2
+author T <t@example.invalid> 1798578669 -0500
+committer T <t@example.invalid> 1798578669 -0500
+data 5
+init
+M 100644 :1 README.md
+
+blob
+mark :3
+data 3
+un
+
+commit refs/aiden/checkpoints/chat_u1/turn_c1/pre
+mark :4
+author Aiden <aiden@localhost.invalid> 1798578670 -0500
+committer Aiden <aiden@localhost.invalid> 1798578670 -0500
+data 35
+aiden checkpoint chat_1 turn:1 pre
+from :2
+M 100644 :3 un.txt
+
+blob
+mark :5
+data 9
+electron
+
+blob
+mark :6
+data 4
+new
+
+commit refs/aiden/checkpoints/chat_u1/turn_c1/post
+mark :7
+author Aiden <aiden@localhost.invalid> 1798578670 -0500
+committer Aiden <aiden@localhost.invalid> 1798578670 -0500
+data 36
+aiden checkpoint chat_1 turn:1 post
+from :2
+M 100644 :5 README.md
+M 100644 :6 new.txt
+M 100644 :3 un.txt
+

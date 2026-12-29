@@ -84,8 +84,8 @@ fn refs(folder: &Path) -> Vec<String> {
 fn patch(app: &AppHarness, folder: &Path, checkpoint: &Object) -> String {
     let commit = |key: &str| Some(text(checkpoint, key).to_owned()).filter(|value| !value.is_empty());
     let input = TurnDiffInput {
-        pre_ref: text(checkpoint, "preCommit").to_owned(),
-        post_ref: text(checkpoint, "postCommit").to_owned(),
+        pre_ref: text(checkpoint, "preRef").to_owned(),
+        post_ref: text(checkpoint, "postRef").to_owned(),
         pre_head: commit("preHead"),
         post_head: commit("postHead"),
         ..TurnDiffInput::default()
@@ -143,8 +143,10 @@ fn a_turn_that_writes_files_saves_what_it_changed_and_leaves_the_persons_work_al
 fn a_turn_stopped_in_the_middle_is_recorded_as_far_as_it_came() {
     let mut app = in_repository();
     let folder = app.workspace_dir().to_path_buf();
-    let calls =
-        vec![write("half.txt", "half\n"), call("run_command", &json!({ "command": "touch started; sleep 30" }))];
+    let calls = vec![
+        write("half.txt", "half\n"),
+        call("run_command", &json!({ "command": "touch started; sleep 30", "description": "Waits" })),
+    ];
     script(&app, "Do both", calls, "Never said.");
     app.send("Do both");
     app.wait_until("the command to run", |_| folder.join("started").exists());

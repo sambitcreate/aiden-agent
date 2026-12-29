@@ -10,7 +10,7 @@ mod git_managed_worktrees;
 mod git_mutation_safety;
 mod git_mutations;
 mod git_read_cache;
-mod git_turn_checkpoints;
 mod repository_identity;
 mod support;
+mod turn_checkpoints;
 mod worktree_states;
