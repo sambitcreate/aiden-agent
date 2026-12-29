@@ -50,7 +50,7 @@ impl Reads {
         }
         self.failing.load(Ordering::SeqCst).then(|| {
             self.failed.fetch_add(1, Ordering::SeqCst);
-            GitError::new(GitErrorCode::Timeout, "Git did not finish within 15 seconds.")
+            GitError::new(GitErrorCode::Timeout, "Git did not finish within 4 seconds.")
         })
     }
 
@@ -132,11 +132,20 @@ fn a_folder_where_git_always_fails_is_left_alone() {
     reads.fail(true);
     git(app.workspace_dir(), &["checkout", "-q", "other"]);
     git_changed(&mut app);
+    // Git's time limit runs on the clock this test moves: a read under way at a jump would time out
+    // by itself, before the refusal that is counted here.
+    let settled = |app: &mut AppHarness| {
+        app.wait_until("the read to end", |a| a.state().git_queries.reading().is_none());
+    };
+    app.wait_until("the first failed read", |_| reads.failed() == 1);
+    settled(&mut app);
     for _ in 0..12 {
         app.advance_clock(10_000);
+        settled(&mut app);
     }
     assert_eq!(reads.failed(), 4, "the read and three later attempts");
     app.advance_clock(600_000);
+    settled(&mut app);
     assert_eq!(reads.failed(), 4, "no attempt without an event");
     assert_eq!(branch(&app), Some("fix/login"));
 
