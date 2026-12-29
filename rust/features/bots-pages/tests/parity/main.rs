@@ -28,6 +28,7 @@ mod bot_spending_section;
 mod bot_transcript_rows;
 mod bot_wake_ups;
 mod linux_computer_cards;
+mod panel_overview;
 mod remote_bot_chat_view;
 mod remote_bot_session;
 

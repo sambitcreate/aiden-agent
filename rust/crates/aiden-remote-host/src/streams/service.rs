@@ -1935,7 +1935,9 @@ impl Shared {
     /// `resolveQuestion(promptId, response | "settled_by_host")`: `None` is the host's own
     /// settlement, which never calls the responder again.
     fn resolve_question(this: &Arc<Self>, prompt_id: &str, response: Option<AskUserQuestionResponse>) -> bool {
-        let Some(question) = lock(this).questions.get(prompt_id).cloned() else { return false };
+        // Taken before the turn hears the answer: it may ask its next question at once, and a stream
+        // holds one question at a time.
+        let Some(question) = lock(this).questions.shift_remove(prompt_id) else { return false };
         let resolved = match &response {
             None => true,
             Some(response) => this
@@ -1945,8 +1947,7 @@ impl Shared {
                 .is_some_and(|respond| respond(prompt_id, response, &question.owner_document_id)),
         };
         let (live, next_question, next_approval) = {
-            let mut state = lock(this);
-            state.questions.shift_remove(prompt_id);
+            let state = lock(this);
             let live = state.streams.get(&question.stream_id).is_some_and(|s| !s.state.is_terminal());
             let next_question = pending_question_for_stream(&state, &question.stream_id);
             let next_approval =

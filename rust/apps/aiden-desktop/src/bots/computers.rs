@@ -96,7 +96,7 @@ impl DesktopBots {
                 status["leftBehind"] = json!(left);
                 status
             });
-            bots.live.report(BotUiOutcome::Panel { bot_id, part: BotPanelPart::Computer, result });
+            bots.report_panel(bot_id, BotPanelPart::Computer, result);
         });
     }
 }

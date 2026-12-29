@@ -483,7 +483,9 @@ fn new_bot_makes_a_bot_from_just_a_name_and_opens_its_chat_which_sends_and_answe
     assert_eq!(app.state().bots_ui.panel_tab, "browser", "panel stays on the Browser tab");
     assert!(app.h.by_key("bot-side-panel").is_some(), "Bot panel stays mounted while narrower");
 
-    app.click_key("bcp-ho-done");
+    // Narrower, the panel floats over the chat and its card, so it carries the card's buttons.
+    crate::bot_open_work::snap_if_requested(&mut app, "bot-panel-floating");
+    app.click_key("bcp-panel-ho-done");
     let answered = sign_in_rx
         .recv_timeout(Duration::from_secs(5))
         .expect("the real sign-in hand-off settles the answer")

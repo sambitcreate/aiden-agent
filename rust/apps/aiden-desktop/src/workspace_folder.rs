@@ -71,6 +71,8 @@ pub struct ContinueInChoice {
 #[derive(Default)]
 pub struct WorkspaceFolderState {
     pub missing: Option<MissingWorkspaceFolder>,
+    /// "Restore worktree" runs (`restoringWorktree`).
+    pub restoring: bool,
     pub continue_menu: Option<MenuState>,
     /// Draft-only: whether the next first message creates a new git worktree.
     pub draft_worktree_mode: bool,
@@ -610,20 +612,38 @@ pub fn restore_worktree(s: &mut App) {
     }
     // NOTE R-git-wt: `workspaces:restoreDeletedWorktree` → `restoreDeleted(owner, id)`: the checkout
     // comes back under a fresh ownership token and identity, recorded on the same workspace.
-    match crate::worktree_delete::restore_deleted(s, &missing.workspace_id) {
-        Ok(_) => {
-            s.workspace_folder.missing = None;
-            s.workspace_folder.continue_menu = None;
-            s.reload_workspaces();
-            s.sync();
-        }
-        Err(err) => {
-            s.toast_error_now(&err.message, None);
-            // Follow the disk: if the folder came back in the meantime, clear the notice.
-            refresh_for_open_chat(s);
-            s.sync();
-        }
+    if s.workspace_folder.restoring {
+        return;
     }
+    let worktrees = crate::worktree_delete::ManagedWorktrees::of(s);
+    let id = missing.workspace_id;
+    let started = s.run_apart(
+        move || worktrees.restore_deleted(&id).map(|_| id).map_err(|error| error.message),
+        |s, restored| {
+            s.workspace_folder.restoring = false;
+            match restored {
+                Ok(id) => {
+                    // The notice may be another chat's by now.
+                    if s.workspace_folder.missing.as_ref().is_some_and(|missing| missing.workspace_id == id) {
+                        s.workspace_folder.missing = None;
+                        s.workspace_folder.continue_menu = None;
+                    }
+                    s.reload_workspaces();
+                }
+                Err(error) => {
+                    s.toast_error_now(&error, None);
+                    // Follow the disk: if the folder came back in the meantime, clear the notice.
+                    refresh_for_open_chat(s);
+                }
+            }
+            s.sync();
+        },
+    );
+    match started {
+        Ok(()) => s.workspace_folder.restoring = true,
+        Err(error) => s.toast_error_now(&error, None),
+    }
+    s.sync();
 }
 
 /// Refreshes the cached git branch for the active draft workspace (when it changed).
@@ -638,23 +658,10 @@ pub fn refresh_composer_branch(s: &mut App) {
     if s.workspace_folder.cached_branch.as_ref().is_some_and(|(id, _)| id == &ws_id) {
         return;
     }
-    let branch = workspace_record_value(s, &ws_id).and_then(|r| {
-        if r.get("noWorkspace").and_then(Value::as_bool) == Some(true) {
-            return None;
-        }
-        let folder = r.get("folderPath").and_then(Value::as_str).filter(|p| !p.is_empty())?;
-        let path = Path::new(folder);
-        if !path.is_dir() {
-            return None;
-        }
-        let info = shared_git_service(s).info(path, None).ok()?;
-        info.is_repo.then_some(info.branch).flatten()
-    });
-    s.workspace_folder.cached_branch = Some((ws_id, branch));
+    s.workspace_folder.cached_branch = Some((ws_id, None));
     // NOTE R-worktrees: a New worktree draft reads its branches while the menu is closed too,
     // to resolve its base (`useGitBranches(workspaceId, open || draftNewWorktree)`).
-    crate::worktree_send::refresh_branches(s);
-    crate::worktree_send::ensure_draft_worktree_defaults(s);
+    s.refresh_workspace_git_probe();
 }
 
 /// Renders the missing workspace/worktree folder callout above the composer.
@@ -681,6 +688,7 @@ pub fn missing_folder_notice(s: &App) -> Option<El> {
             .variant(Variant::Transparent)
             .size(Size::Small)
             .reduced(m.reduced)
+            .disabled(s.workspace_folder.restoring)
             .on_press(|s: &mut App, _| check_again(s))
             .build(&p, &t),
     );
@@ -691,6 +699,7 @@ pub fn missing_folder_notice(s: &App) -> Option<El> {
                 .variant(if accent_taken { Variant::Transparent } else { Variant::Accent })
                 .size(Size::Small)
                 .reduced(m.reduced)
+                .disabled(s.workspace_folder.restoring)
                 .on_press(|s: &mut App, _| {
                     if s.workspace_folder.continue_menu.is_some() {
                         s.workspace_folder.continue_menu = None;
@@ -763,6 +772,7 @@ pub fn missing_folder_notice(s: &App) -> Option<El> {
                 .size(Size::Small)
                 .icon(&lucide::ARROW_RIGHT_LEFT)
                 .reduced(m.reduced)
+                .disabled(s.workspace_folder.restoring)
                 .on_press(move |s: &mut App, tx| crate::attach_workspace::open(s, &chat_id, tx))
                 .build(&p, &t),
         );
@@ -774,6 +784,7 @@ pub fn missing_folder_notice(s: &App) -> Option<El> {
                 .variant(Variant::Accent)
                 .size(Size::Small)
                 .reduced(m.reduced)
+                .disabled(s.workspace_folder.restoring)
                 .on_press(change_folder)
                 .build(&p, &t),
         );
@@ -786,17 +797,20 @@ pub fn missing_folder_notice(s: &App) -> Option<El> {
                 .variant(if can_restore { Variant::Transparent } else { Variant::Accent })
                 .size(Size::Small)
                 .reduced(m.reduced)
+                .disabled(s.workspace_folder.restoring)
                 .on_press(move |s: &mut App, tx| new_chat_in_main_checkout(s, &main_id, tx))
                 .build(&p, &t),
         );
     }
 
     if can_restore {
+        let restore_label = if s.workspace_folder.restoring { "Restoring…" } else { "Restore worktree" };
         actions = actions.child(
-            Button::new("missing-folder-restore-worktree", "Restore worktree")
+            Button::new("missing-folder-restore-worktree", restore_label)
                 .variant(Variant::Accent)
                 .size(Size::Small)
                 .reduced(m.reduced)
+                .disabled(s.workspace_folder.restoring)
                 .on_press(|s: &mut App, _| restore_worktree(s))
                 .build(&p, &t),
         );

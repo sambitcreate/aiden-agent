@@ -17,7 +17,7 @@ use aiden_feature_peers::use_peer_host_sidebar::{
     PeerHostQueryCache, PeerHostSidebarData, PeerHostSidebarSync, PeerHostsApi,
 };
 use aiden_peer::hosts::host_chat_adapter::{
-    HostAvailability, HostChatAdapter as _, HostChatCapability, HostChatRenameInput, Unsubscribe,
+    HostAvailability, HostChatAdapter as _, HostChatCapability, HostChatControlError, HostChatRenameInput, Unsubscribe,
 };
 use aiden_peer::hosts::peer_host_feed_state::FrameScheduleFn;
 use aiden_peer::hosts::remote_host_adapter::{RemoteHostAdapter, remote_host_capabilities};
@@ -35,9 +35,11 @@ use aiden_shell::host::{SidebarChat, SidebarMachines, SidebarRemoteChatRef, Side
 use aiden_shell::row_menus::{RemoteRowAction, RemoteRowActionId};
 use aiden_shell_core::inbox;
 use aiden_shell_core::sidebar::organize as shell_organize;
+use rune::Tx;
 
 use crate::app::App;
 use crate::peers::{FeedListenerList, PeerRoute, PeerTestFaults, StateListenerList, active_peer_route};
+use crate::remote_chat::background;
 
 fn guard<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -318,73 +320,117 @@ pub fn remote_chat(s: &App, host_id: &str, chat_id: &str) -> Option<RemoteSideba
     rows.into_iter().flat_map(|r| r.chats).find(|c| c.host_id == host_id && c.chat_id == chat_id)
 }
 
-/// A connection to a paired computer for one sidebar write, once its status is known; `None` when
-/// it is no longer paired.
+/// A connection to a paired computer for one sidebar write; `None` when it is no longer paired.
+/// Await its `ready()` before the write, and dispose of it after.
 pub fn open_adapter(s: &App, host_id: &str) -> Option<Arc<RemoteHostAdapter>> {
-    let view = s.peers.sidebar.views.iter().find(|v| v.id == host_id)?.clone();
-    let peers = &s.peers;
-    Some(peers.run_async(async {
-        let adapter = peers.host_adapter(&view);
-        adapter.ready().await;
-        adapter
-    }))
+    let view = s.peers.sidebar.views.iter().find(|v| v.id == host_id)?;
+    Some(s.peers.host_adapter(view))
 }
 
 pub const UNPAIRED: &str = "That computer is no longer paired with this one.";
 const MARK_READ_FAILED: &str = "Aiden could not mark that chat read.";
 
-/// `sendRemoteChatRead`: reads through the newest reply the row's summary reported.
-pub fn send_chat_read(s: &App, chat: &RemoteSidebarChat) -> Result<(), String> {
-    let adapter = open_adapter(s, &chat.host_id).ok_or(UNPAIRED)?;
-    let result = s.peers.run_async(adapter.mark_summary_read(
-        &chat.chat_id,
-        chat.last_assistant_message_id.as_deref(),
-        chat.revision.as_deref(),
-    ));
-    adapter.dispose();
-    result.map_err(|e| if e.message.is_empty() { MARK_READ_FAILED.to_owned() } else { e.message })
+/// `sendRemoteChatRead`: reads through the newest reply the row's summary reported. `then` gets the
+/// other computer's answer in a later poll.
+pub fn send_chat_read(
+    s: &mut App,
+    chat: RemoteSidebarChat,
+    then: impl FnOnce(&mut App, Result<(), String>) + Send + 'static,
+) {
+    let Some(adapter) = open_adapter(s, &chat.host_id) else { return then(s, Err(UNPAIRED.to_owned())) };
+    let request = async move {
+        adapter.ready().await;
+        let through = chat.last_assistant_message_id.as_deref();
+        let read = adapter.mark_summary_read(&chat.chat_id, through, chat.revision.as_deref()).await;
+        adapter.dispose();
+        read.map_err(|e| if e.message.is_empty() { MARK_READ_FAILED.to_owned() } else { e.message })
+    };
+    background::run(s, request, move |s, _tx, read| then(s, read));
 }
 
 /// `markRemoteChatRead`: the row updates from the computer's feed.
 pub fn mark_chat_read(s: &mut App, host_id: &str, chat_id: &str) {
     let Some(chat) = remote_chat(s, host_id, chat_id) else { return };
-    if let Err(message) = send_chat_read(s, &chat) {
-        s.toast_error_now(&message, None);
+    send_chat_read(s, chat, |s, read| {
+        if let Err(message) = read {
+            s.toast_error_now(&message, None);
+        }
+    });
+}
+
+/// `commitRemoteRename`: the computer's feed broadcasts the new title. `then` gets its answer in a
+/// later poll; `Err` when nothing was asked.
+pub fn rename_chat(
+    s: &mut App,
+    chat: &SidebarRemoteChatRef,
+    title: &str,
+    then: impl FnOnce(&mut App, &mut Tx, Result<(), String>) + Send + 'static,
+) -> Result<(), String> {
+    let label = chat.host_label.clone();
+    let Some(adapter) = open_adapter(s, &chat.host_id) else {
+        let noun = aiden_settings_core::copy::local_computer_noun(s.env.platform);
+        return Err(format!("{label} is no longer paired with this {noun}."));
+    };
+    let Some(revision) = remote_chat(s, &chat.host_id, &chat.chat_id).and_then(|chat| chat.revision) else {
+        adapter.dispose();
+        return Err(format!("That chat is no longer on {label}."));
+    };
+    let ask =
+        RenameAsk { adapter, host_id: chat.host_id.clone(), chat_id: chat.chat_id.clone(), title: title.to_owned() };
+    let settle = move |s: &mut App, tx: &mut Tx, result: Result<(), HostChatControlError>| {
+        let settled = result.map_err(|error| {
+            if is_revision_conflict(&error) {
+                format!("This chat changed on {label}. Try again.")
+            } else if error.message.is_empty() {
+                "Aiden could not rename that chat.".to_owned()
+            } else {
+                error.message
+            }
+        });
+        then(s, tx, settled);
+    };
+    ask.send(s, revision, true, Box::new(settle));
+    Ok(())
+}
+
+fn is_revision_conflict(error: &HostChatControlError) -> bool {
+    error.remote_code.as_deref() == Some("revision_conflict")
+}
+
+/// A new title on its way to the chat's computer.
+struct RenameAsk {
+    adapter: Arc<RemoteHostAdapter>,
+    host_id: String,
+    chat_id: String,
+    title: String,
+}
+
+impl RenameAsk {
+    /// `again`: a chat that moved on since the row was read is tried once more against its newer row.
+    fn send(self, s: &App, revision: String, again: bool, then: RenameSettle) {
+        let (adapter, chat_id) = (Arc::clone(&self.adapter), self.chat_id.clone());
+        let input = HostChatRenameInput { title: self.title.clone(), revision: Some(revision.clone()) };
+        let request = async move {
+            adapter.ready().await;
+            adapter.rename(&chat_id, input).await
+        };
+        background::run(s, request, move |s, tx, result| {
+            let newer = match &result {
+                Err(error) if again && is_revision_conflict(error) => remote_chat(s, &self.host_id, &self.chat_id)
+                    .and_then(|chat| chat.revision)
+                    .filter(|newer| *newer != revision),
+                _ => None,
+            };
+            if let Some(newer) = newer {
+                return self.send(s, newer, false, then);
+            }
+            self.adapter.dispose();
+            then(s, tx, result);
+        });
     }
 }
 
-/// `commitRemoteRename`: the computer's feed broadcasts the new title. A chat that moved on since
-/// the row was read is tried once more against its newer row.
-pub fn rename_chat(s: &mut App, host_id: &str, chat_id: &str, title: &str) -> Result<(), String> {
-    let chat = remote_chat(s, host_id, chat_id);
-    let label = chat.as_ref().map_or_else(|| "that computer".to_owned(), |c| c.host_label.clone());
-    let Some(revision) = chat.and_then(|c| c.revision) else {
-        return Err(format!("That chat is no longer on {label}."));
-    };
-    let adapter = open_adapter(s, host_id).ok_or(UNPAIRED)?;
-    let send = |revision: String| {
-        let input = HostChatRenameInput { title: title.to_owned(), revision: Some(revision) };
-        s.peers.run_async(adapter.rename(chat_id, input)).map_err(Box::new)
-    };
-    let conflict = |code: Option<&str>| code == Some("revision_conflict");
-    let mut result = send(revision.clone());
-    if let Err(error) = &result
-        && conflict(error.remote_code.as_deref())
-        && let Some(newer) = remote_chat(s, host_id, chat_id).and_then(|c| c.revision).filter(|r| *r != revision)
-    {
-        result = send(newer);
-    }
-    adapter.dispose();
-    result.map_err(|error| {
-        if conflict(error.remote_code.as_deref()) {
-            format!("This chat changed on {label}. Try again.")
-        } else if error.message.is_empty() {
-            "Aiden could not rename that chat.".to_owned()
-        } else {
-            error.message
-        }
-    })
-}
+type RenameSettle = Box<dyn FnOnce(&mut App, &mut Tx, Result<(), HostChatControlError>) + Send>;
 
 /// Every paired computer's chats and their computers, as the Inbox reads them: a chat's triage is
 /// this device's newer write while its computer has yet to report it.

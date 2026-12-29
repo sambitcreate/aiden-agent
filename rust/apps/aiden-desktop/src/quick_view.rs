@@ -4,15 +4,12 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use aiden_composer_core::context_pressure::context_pressure_percent;
 use aiden_core::{OpenRequest, Platform};
 use aiden_feature_composer::format::{
     ContextMeterPhase, context_meter_phase, context_percent_label, context_state_text,
 };
-use aiden_git::executable::{ExecPlatform, GitExecutableResolver};
-use aiden_git::service::{GitService, GitServiceOptions};
 use aiden_icons::lucide;
 use aiden_json::{Object, Value};
 use aiden_theme::generated::{MOTION, RADII};
@@ -22,6 +19,7 @@ use aiden_ui::pal::CLEAR;
 use rune::{Cx, Drag, El, Key, KeyEvent, Phase, Tx, col, el, icon, row, text};
 
 use crate::app::App;
+use crate::environment_ui::WorkspaceGitProbe;
 use crate::hosts::kit;
 use crate::ui_state;
 
@@ -210,7 +208,6 @@ pub struct QuickViewState {
     /// `subagentsEnabled` and `subagentRunCount` for the Subagents card.
     pub subagents_enabled: bool,
     pub subagent_run_count: usize,
-    git_folder: Option<PathBuf>,
     last_git_poll_ms: i64,
 }
 
@@ -256,37 +253,13 @@ impl QuickViewState {
             .collect()
     }
 
-    /// Polls git status for `folder` (debounced by `GIT_POLL_INTERVAL_MS` unless `force` or
-    /// the folder changed).
-    pub fn refresh_git(&mut self, folder: Option<&Path>, git: &GitService, now_ms: i64, force: bool) {
-        let Some(folder) = folder else {
-            self.git_repo = false;
-            self.git_branch = None;
-            self.git_detached = false;
-            self.git_has_changes = false;
-            self.git_folder = None;
-            return;
-        };
-        let folder_changed = self.git_folder.as_deref() != Some(folder);
-        if !force && !folder_changed && now_ms.saturating_sub(self.last_git_poll_ms) < GIT_POLL_INTERVAL_MS {
-            return;
-        }
-        self.git_folder = Some(folder.to_owned());
-        self.last_git_poll_ms = now_ms;
-        match git.workspace_summary(folder, None) {
-            Ok(summary) => {
-                self.git_repo = summary.info.is_repo;
-                self.git_branch = summary.info.branch;
-                self.git_detached = summary.info.detached;
-                self.git_has_changes = summary.info.is_repo && (summary.info.uncommitted > 0 || summary.info.ahead > 0);
-            }
-            Err(_) => {
-                self.git_repo = false;
-                self.git_branch = None;
-                self.git_detached = false;
-                self.git_has_changes = false;
-            }
-        }
+    /// Takes what the window's Git read last said about `folder`; without one nothing may be read.
+    fn take_git(&mut self, folder: Option<&Path>, probe: &WorkspaceGitProbe) {
+        let probe = folder.and_then(|folder| (probe.folder.as_deref().map(Path::new) == Some(folder)).then_some(probe));
+        self.git_repo = probe.is_some_and(|probe| probe.is_repo);
+        self.git_branch = probe.and_then(|probe| probe.branch.clone());
+        self.git_detached = probe.is_some_and(|probe| probe.detached);
+        self.git_has_changes = probe.is_some_and(|probe| probe.is_repo && (probe.changed_files > 0 || probe.ahead > 0));
     }
 
     /// The collapsed Environment header: the current branch, or Local outside Git
@@ -336,8 +309,18 @@ fn chat_pull_request(s: &App) -> Option<&aiden_github::chat_pull_requests::ChatP
 
 /// The inputs of [`QuickViewState::visible_sections`] that live elsewhere in the app.
 fn sync_inputs(s: &mut App) {
+    let folder = readable_folder(s);
+    s.quick_view.take_git(folder.as_deref(), &s.environment_ui.git_probe);
     s.quick_view.has_pull_request = chat_pull_request(s).is_some();
     s.quick_view.changes_held = s.git.commit_dialog.open || s.git.push_dialog.open || s.environment_ui.git_busy;
+}
+
+/// Git answered about the open workspace: the open Quick View shows it in the same frame as the rest
+/// of the window.
+pub(crate) fn git_answered(s: &mut App) {
+    if s.environment_ui.quick_view_open {
+        sync_inputs(s);
+    }
 }
 
 /// Active workspace folder and name for Quick View, when the current chat has a workspace folder.
@@ -356,25 +339,6 @@ fn has_context_pressure(s: &App) -> bool {
     s.composer_snap.context.is_some()
 }
 
-fn git_service_for(s: &App) -> GitService {
-    let platform = match s.env.platform {
-        Platform::MacOs => ExecPlatform::Darwin,
-        // `ExecPlatform::Linux` covers Linux and other POSIX hosts; Windows is unsupported for v1.0.
-        Platform::Linux | Platform::Other => ExecPlatform::Linux,
-    };
-    let env = s.env.program_env();
-    let clock = Arc::clone(&s.env.clock);
-    GitService::workspace_summary_reader(GitServiceOptions {
-        git_binary: None,
-        max_buffer_bytes: None,
-        read_timeout_ms: None,
-        env,
-        platform,
-        clock: Arc::clone(&clock),
-        resolver: Arc::new(GitExecutableResolver::system(clock)),
-    })
-}
-
 /// The folder Quick View may read: the workspace's, unless file access is off.
 fn readable_folder(s: &App) -> Option<PathBuf> {
     let (id, _, folder) = active_workspace_info(s)?;
@@ -389,10 +353,13 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     let drawn = |q: &QuickViewState| (q.git_repo, q.git_branch.clone(), q.git_detached, q.last_visible.clone());
     let before = drawn(&s.quick_view);
-    let folder = readable_folder(s);
     let now_ms = s.now();
-    let git = git_service_for(s);
-    s.quick_view.refresh_git(folder.as_deref(), &git, now_ms, false);
+    // Counted from the last answer, so a slow Git is not asked again and again.
+    let last = s.workspace_git_read_at().unwrap_or(i64::MIN).max(s.quick_view.last_git_poll_ms);
+    if now_ms.saturating_sub(last) >= GIT_POLL_INTERVAL_MS {
+        s.quick_view.last_git_poll_ms = now_ms;
+        s.watch_workspace_git();
+    }
     sync_inputs(s);
     let visible = s.quick_view.visible_sections(has_context_pressure(s));
     let first = visible.first().copied();
@@ -417,10 +384,8 @@ pub fn on_open_changed(s: &mut App, open: bool, tx: &mut Tx) {
     s.quick_view.git_menu_open = false;
     ui_state::persist(s, QUICK_VIEW_OPEN_STORAGE_KEY, if open { "true" } else { "false" });
     if open {
-        let folder = readable_folder(s);
-        let now_ms = s.now();
-        let git = git_service_for(s);
-        s.quick_view.refresh_git(folder.as_deref(), &git, now_ms, true);
+        s.quick_view.last_git_poll_ms = s.now();
+        s.watch_workspace_git();
         sync_inputs(s);
         let visible = s.quick_view.visible_sections(has_context_pressure(s));
         s.quick_view.note_visible(visible.clone());

@@ -284,6 +284,11 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
     }
 }
 
+/// What the registry finds on disk (`discoverSkillCandidates`), for a synchronous host path.
+pub fn discover_candidates(workspace_root: Option<&Path>, home: &Path, aiden_dir: &Path) -> Vec<DiscoveredSkill> {
+    block_on(discover_skill_candidates_in(workspace_root, home, aiden_dir, &NoSkillDiscoveryHooks))
+}
+
 /// A configured skill value from `ConfigStore::list_skills` (`Skill`).
 pub fn configured_skill_from_value(value: &aiden_json::Value) -> Option<ConfiguredSkill> {
     let object = value.as_object()?;

@@ -6,8 +6,10 @@
 #![forbid(unsafe_code)]
 
 pub mod access;
+mod agent_routes;
 mod app_cards;
 pub mod approval_settings;
+pub mod background_jobs;
 pub mod bonjour;
 pub mod bots;
 mod capability_refusals;

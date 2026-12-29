@@ -246,6 +246,10 @@ impl App {
             let chat = self.active_browser_chat_id();
             let mut revealed = false;
             for event in shows {
+                // A Bot's browser is its panel's, in no chat's Environment.
+                if crate::bots::side_panel::browser_tab_shown(self, &event.workspace_id, &event.tab_id) {
+                    continue;
+                }
                 match event.presentation_chat_id {
                     Some(other) if Some(&other) != chat.as_ref() => {
                         self.reveal_browser_in_background(&event.workspace_id, &other);

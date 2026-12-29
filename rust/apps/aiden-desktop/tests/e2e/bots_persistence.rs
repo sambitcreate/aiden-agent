@@ -153,3 +153,54 @@ fn onboardings_first_bot_greets_the_person_and_a_bot_made_with_new_bot_answers_t
     assert_eq!(completions(&app), completions_before_relaunch, "the transcript is not re-asked");
     assert_no_real_keychain_checkpoint(&app);
 }
+
+/// rust-only: main's `bot-application-service.ts:903-912` stops the whole Bot list when one Bot has
+/// no saved access, for good after a relaunch. The other Bots load and work.
+#[test]
+fn a_bot_without_saved_access_leaves_the_others_working_after_a_relaunch() {
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    app.click_role("button", "Bots");
+    app.wait_until("Bots navigation", |a| a.role("navigation", "Bots").is_some());
+    let kept = create_bot_through_dialog(&mut app, "Errand Planner");
+    // Another build of Aiden can save a Bot and stop before it saves what the Bot may use.
+    let input = aiden_bots::types::BotCreateInput::new("Half Made", "Help.");
+    app.state().services.bots.runtime.bot_store.create_with_id("bot-half-made", &input).expect("half a Bot");
+
+    let mut app = app.relaunch();
+    if app.role("navigation", "Bots").is_none() {
+        app.click_role("button", "Bots");
+    }
+    app.wait_until("both Bots", |a| {
+        a.starting_with("button", "Errand Planner").is_some() && a.starting_with("button", "Half Made").is_some()
+    });
+    let service = &app.state().services.bots.runtime.app_service;
+    assert!(service.bot_access("bot-half-made").is_err(), "nothing is given back by itself");
+    assert!(service.bot_access(&kept).is_ok());
+    let allowed = app.state().services.bots.allowances();
+    assert!(allowed.is_ok(), "what the others are allowed still shows: {allowed:?}");
+
+    app.click_starting("button", "Errand Planner");
+    app.wait_until("its chat", |a| {
+        a.role("textbox", "Message Errand Planner").is_some() && a.has_text(E2E_ASSISTANT_RESPONSE)
+    });
+    let before = completions(&app);
+    app.fill("bcp-composer", "Which errand comes first?");
+    assert_eq!(app.state().bots_ui.chat_pane.draft, "Which errand comes first?");
+    app.click_button("Send message");
+    let answered =
+        app.try_wait_until(10_000, &|a| completions(a) > before && !a.state().bots_ui.chat_pane.is_running());
+    let pane = &app.state().bots_ui.chat_pane;
+    assert!(
+        answered,
+        "no answer: {:?} {:?} {:?} blocked {} toasts {:?} pending {:?} draft {:?} requests {before}->{}",
+        pane.session_state(),
+        pane.live_failed,
+        pane.error,
+        pane.composer_blocked(),
+        pane.toasts,
+        pane.pending_sends,
+        pane.draft,
+        completions(&app),
+    );
+}

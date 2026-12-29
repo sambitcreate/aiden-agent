@@ -838,8 +838,9 @@ pub trait SidebarHost: ShellUiAccess {
     fn restore_sidebar_scope(&mut self, _tx: &mut Tx) {}
     /// Mark read on a paired computer's chat (TS `markRemoteChatRead`).
     fn mark_remote_chat_read(&mut self, _host_id: &str, _chat_id: &str, _tx: &mut Tx) {}
-    /// Saves a paired computer's chat name (TS `commitRemoteRename`).
-    fn rename_remote_chat(&mut self, _host_id: &str, _chat_id: &str, _title: &str) -> Result<(), String> {
+    /// Asks a paired computer to save the name of the chat in the row `row` (TS `commitRemoteRename`).
+    /// Its answer goes to [`crate::dialogs::settle_remote_rename`]; `Err` when nothing was asked.
+    fn rename_remote_chat(&mut self, _row: &str, _chat: &SidebarRemoteChatRef, _title: &str) -> Result<(), String> {
         Ok(())
     }
     /// Pin, Done or Snooze on a paired computer's chat.
