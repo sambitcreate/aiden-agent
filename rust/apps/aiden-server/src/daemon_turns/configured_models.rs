@@ -2,22 +2,27 @@
 //! `aiden catalog refresh` saved, and what `<agentDir>/models.json` adds or changes
 //! (Pi's `provider-composer.ts`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use aiden_core::EnvSnapshot;
 use aiden_json::{Object, Value};
-use aiden_pi_ai::catalog::{PROVIDERS_WITHOUT_TRANSPORT, pinned_models, usable_provider_ids};
+use aiden_pi_ai::catalog::{builtin_provider_ids, model_not_supported, pinned_models, provider_not_supported};
 use aiden_pi_ai::prompt_cache_lifetimes::PromptCacheConfig;
+use aiden_pi_ai::transport::{can_reach, speaks};
 use aiden_pi_ai::types::{API_ANTHROPIC_MESSAGES, API_GOOGLE_GENERATIVE_AI, API_OPENAI_COMPLETIONS, Model, ModelCost};
 use aiden_providers::generation_runtime::without_message_threads;
+use aiden_remote_server::catalog::RemoteModels;
 
-use super::CliRegisteredProvider;
 use super::model_lists::saved_lists;
 use super::request_headers::ProviderHeaders;
+use super::{CliModelRuntime, CliRegisteredProvider, lock, read_json_optional};
 
-/// The built-in providers that this app can talk to.
+/// Pi's built-in providers.
 pub(super) fn builtin(agent_dir: &Path) -> Vec<CliRegisteredProvider> {
     let saved = saved_lists(agent_dir);
-    usable_provider_ids()
+    builtin_provider_ids()
+        .into_iter()
         .filter_map(aiden_pi_ai::catalog::provider)
         .map(|builtin| {
             let mut models = saved.get(builtin.id).cloned().unwrap_or_else(|| pinned_models(builtin.id));
@@ -144,20 +149,11 @@ fn model(from: &Defaults<'_>, definition: &Object, earlier: &[Model]) -> Option<
     Some(model)
 }
 
-/// Whether `models.json` only adds to a built-in provider that this app has no transport for. With
-/// an api of its own the name is just a name.
-fn is_without_transport(id: &str, own_api: Option<&str>) -> bool {
-    PROVIDERS_WITHOUT_TRANSPORT.contains(&id) && own_api.is_none_or(|api| api == id)
-}
-
 /// Adds the `providers` of `models.json` (`applyModelsJson`).
 pub(super) fn apply(providers: &mut Vec<CliRegisteredProvider>, configured: &Object) {
     for (id, settings) in configured {
         let Some(settings) = settings.as_object() else { continue };
         let own_api = text(settings, "api").filter(|api| !api.is_empty());
-        if is_without_transport(id, own_api) {
-            continue;
-        }
         let own_url = text(settings, "baseUrl").filter(|url| !url.is_empty());
         let existing = providers.iter().position(|provider| provider.id == **id);
         let (api, url) = match existing.map(|at| &providers[at]) {
@@ -216,6 +212,79 @@ pub(super) fn apply(providers: &mut Vec<CliRegisteredProvider>, configured: &Obj
             without_message_threads(model);
         }
     }
+}
+
+/// What [`take_unreachable`] took out, to tell a person who still has one of them chosen.
+#[derive(Default)]
+pub(super) struct Unreachable {
+    /// Providers with no model left, by id and name.
+    providers: Vec<(String, String)>,
+    /// Models of the other providers: the provider's id, then the model.
+    models: Vec<(String, String, Model)>,
+}
+
+impl Unreachable {
+    /// Why nothing answers for this model, when that is because this app can't send to it.
+    pub fn reason(&self, provider_id: &str, model_id: &str) -> Option<String> {
+        if let Some((_, name)) = self.providers.iter().find(|(id, _)| id == provider_id) {
+            return Some(provider_not_supported(name));
+        }
+        let taken = self.models.iter().find(|(id, _, model)| id == provider_id && model.id == model_id);
+        taken.map(|(_, provider, model)| model_not_supported(&model.name, provider))
+    }
+}
+
+/// Takes out the models that this app can't send to, and the providers that have none left. What is
+/// in the files stays. A provider that a person set up without naming models stays if a model of it
+/// would work, and one without an address stays too: that is for the person to repair.
+pub(super) fn take_unreachable(providers: &mut Vec<CliRegisteredProvider>) -> Unreachable {
+    let mut taken = Unreachable::default();
+    providers.retain_mut(|provider| {
+        let built_in = provider.can_refresh_models;
+        let works = |api: &str, address: &str| can_reach(api, address) || (!built_in && speaks(api));
+        let models = std::mem::take(&mut provider.models).into_iter();
+        let (kept, out): (Vec<Model>, Vec<Model>) = models.partition(|model| works(&model.api, &model.base_url));
+        let stays = !kept.is_empty() || works(&provider.api, &provider.base_url);
+        provider.models = kept;
+        if stays {
+            taken.models.extend(out.into_iter().map(|model| (provider.id.clone(), provider.name.clone(), model)));
+        } else {
+            taken.providers.push((provider.id.clone(), provider.name.clone()));
+        }
+        stays
+    });
+    taken
+}
+
+impl CliModelRuntime {
+    /// Why [`Self::get_model`] has no such model: this app can't send to it, or what `otherwise` says.
+    pub(crate) fn unavailable(&self, provider_id: &str, model_id: &str, otherwise: impl FnOnce() -> String) -> String {
+        self.unsupported(provider_id, model_id).unwrap_or_else(otherwise)
+    }
+
+    /// Why this app can't send to a model that [`Self::get_model`] doesn't have, if that is why.
+    fn unsupported(&self, provider_id: &str, model_id: &str) -> Option<String> {
+        lock(&self.inner).unreachable.reason(provider_id, model_id)
+    }
+}
+
+/// Builds a live [`RemoteModels`] (`impl ModelsPort`) backed by [`CliModelRuntime`] and
+/// `<agentDir>/settings.json`, returning `{ providers, defaults }` matching
+/// `aiden-remote-server`'s `catalog::models(&providers)`.
+///
+/// Re-reads `auth.json`, `models.json`, and `settings.json` on each request so credential and
+/// model changes take effect immediately without restarting `aiden serve`.
+pub fn cli_remote_models(agent_dir: PathBuf, env: EnvSnapshot) -> RemoteModels {
+    let settings = agent_dir.join("settings.json");
+    let open = Arc::new(move || CliModelRuntime::open_with_env(&agent_dir, env.clone()));
+    let runtime = Arc::clone(&open);
+    RemoteModels::new(
+        Arc::new(move || runtime().map(|runtime| runtime.list_available_providers()).unwrap_or_default()),
+        Arc::new(move || read_json_optional(&settings).ok().flatten().unwrap_or_else(|| Value::Object(Object::new()))),
+    )
+    .with_unsupported(Arc::new(move |provider_id, model_id| {
+        open().ok()?.unsupported(provider_id, model_id.unwrap_or_default())
+    }))
 }
 
 #[cfg(test)]

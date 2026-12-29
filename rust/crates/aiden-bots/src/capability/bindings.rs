@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+pub use crate::capability::binding_drift::BotCapabilityBindingDriftError;
 use crate::capability::catalog_core::{
     BotCapabilityCatalogSnapshot, BotCapabilityOpaqueIdMint, BotCatalogConnectionResource, BotCatalogFileScopeResource,
     BotCatalogMcpToolResource, BotCatalogModelResource, BotCatalogProviderResource, FinalizeBotCapabilityCatalogInput,
@@ -172,21 +173,6 @@ pub struct BotCapabilityDriftIssue {
     /// `unavailable` or `changed_or_removed`.
     pub reason: String,
 }
-
-/// `BotCapabilityBindingDriftError`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BotCapabilityBindingDriftError {
-    /// The drift issues.
-    pub issues: Vec<BotCapabilityDriftIssue>,
-}
-
-impl std::fmt::Display for BotCapabilityBindingDriftError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Some selected Bot access changed or is unavailable. Review it before this Bot acts.")
-    }
-}
-
-impl std::error::Error for BotCapabilityBindingDriftError {}
 
 /// `BoundBotProviderModel`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -662,7 +648,7 @@ pub fn assert_bound_bot_provider_model_current(
 ) -> CapResult<()> {
     let issues = bot_provider_model_drift(binding, current)?;
     if !issues.is_empty() {
-        return Err(CapabilityError::Drift(BotCapabilityBindingDriftError { issues }));
+        return Err(CapabilityError::Drift(BotCapabilityBindingDriftError::of_model(issues, binding, current)));
     }
     Ok(())
 }
@@ -1549,7 +1535,11 @@ pub fn assert_bound_bot_custom_selection_current(
 ) -> CapResult<()> {
     let issues = bot_custom_selection_drift(binding, current, skills_enabled)?;
     if !issues.is_empty() {
-        return Err(CapabilityError::Drift(BotCapabilityBindingDriftError { issues }));
+        return Err(CapabilityError::Drift(BotCapabilityBindingDriftError::of_model(
+            issues,
+            &binding.provider,
+            current,
+        )));
     }
     Ok(())
 }

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID;
 use aiden_json::Value;
 use aiden_pi_ai::Model;
-use aiden_pi_ai::catalog::without_transport;
+use aiden_pi_ai::catalog::{is_reachable, model_not_supported, without_transport};
 use aiden_pi_ai::catalog_generated::BuiltinProvider;
 use aiden_providers::pi_auth::EncryptedPiCredentials;
 use aiden_providers::pi_catalog_refresh::{CredentialStore as _, PiModelsRegistry};
@@ -100,8 +100,9 @@ impl AccountAuth {
             .models
             .check_auth(provider_id, &self.context, &self.credentials, &CancelToken::new())
             .map_err(|error| error.message)?;
-        if configured && self.models(provider_id).iter().any(|model| model.id == model_id) {
-            return Ok(());
+        let model = self.models(provider_id).into_iter().find(|model| configured && model.id == model_id);
+        if let Some(model) = model {
+            return if is_reachable(&model) { Ok(()) } else { Err(model_not_supported(&model.name, provider.name)) };
         }
         Err(format!(
             "Model \"{model_id}\" is not currently available through Pi's {} provider. Refresh its setup or choose another model.",

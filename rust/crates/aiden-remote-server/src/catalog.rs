@@ -15,6 +15,7 @@ use aiden_composer_core::agent_slider::{
 };
 use aiden_config::PortableConfigStores;
 use aiden_json::{Object, Value};
+use aiden_pi_ai::catalog::without_transport;
 use aiden_provider_prefs::types::Provider;
 use aiden_providers::remote_models::{
     MAX_REMOTE_MODEL_CATALOG_BYTES, REMOTE_MODEL_CATALOG_TOO_LARGE, RemoteModelService, RemoteModelSettings,
@@ -33,7 +34,12 @@ pub struct RemoteModels {
     list_providers: Arc<dyn Fn() -> Vec<Provider> + Send + Sync>,
     /// The settings document (`hiddenModelsByProvider`, the thinking maps, the last selection).
     get_settings: Arc<dyn Fn() -> Value + Send + Sync>,
+    unsupported: UnsupportedReason,
 }
+
+/// Why this app can't send to a provider's model that is not listed; `None` when it is missing for
+/// another reason.
+pub type UnsupportedReason = Arc<dyn Fn(&str, Option<&str>) -> Option<String> + Send + Sync>;
 
 impl RemoteModels {
     /// A projection over `list_providers` and `get_settings`.
@@ -41,7 +47,15 @@ impl RemoteModels {
         list_providers: Arc<dyn Fn() -> Vec<Provider> + Send + Sync>,
         get_settings: Arc<dyn Fn() -> Value + Send + Sync>,
     ) -> Self {
-        Self { list_providers, get_settings }
+        Self { list_providers, get_settings, unsupported: Arc::new(|provider_id, _| without_transport(provider_id)) }
+    }
+
+    /// For a host where a person may give any provider's id an address of its own, so that the id
+    /// does not decide.
+    #[must_use]
+    pub fn with_unsupported(mut self, unsupported: UnsupportedReason) -> Self {
+        self.unsupported = unsupported;
+        self
     }
 }
 
@@ -262,9 +276,10 @@ impl RemoteModels {
         model_id: Option<&str>,
         allow_existing_pinned_gemini: bool,
     ) -> HostResult<ResolvedRemoteModel> {
-        self.service()
-            .resolve_with(provider_id, model_id, allow_existing_pinned_gemini)
-            .map_err(|message| HostError::service(ErrorCode::InvalidRequest, message, 400))
+        self.service().resolve_with(provider_id, model_id, allow_existing_pinned_gemini).map_err(|message| {
+            let unsupported = provider_id.and_then(|id| self.unsupported(id, model_id));
+            HostError::service(ErrorCode::InvalidRequest, unsupported.unwrap_or(message), 400)
+        })
     }
 }
 
@@ -282,6 +297,10 @@ impl ModelsPort for RemoteModels {
             return refused("Google chat models are off while Gemini is configured for transcription only.".to_owned());
         }
         Ok(())
+    }
+
+    fn unsupported(&self, provider_id: &str, model_id: Option<&str>) -> Option<String> {
+        (self.unsupported)(provider_id, model_id)
     }
 
     fn list(&self) -> HostResult<Value> {

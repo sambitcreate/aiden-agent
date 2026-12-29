@@ -1053,7 +1053,7 @@ impl App {
         }
         // An existing chat sends on its own model/effort (`chatModelSelectionFor`); a new one
         // takes the desktop's selected model.
-        // NOTE R-sched-A1: a scheduled task's turn runs on the task's pinned model.
+        // NOTE R-sched-A1: a scheduled task's turn runs on the task's model.
         let scheduled_override = crate::schedule_runtime::take_model_override(self, chat_id);
         let scheduled = scheduled_override.is_some();
         let selection = scheduled_override.unwrap_or_else(|| self.chat_model_selection_for(chat_id));
