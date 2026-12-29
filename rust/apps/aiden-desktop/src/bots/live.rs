@@ -73,6 +73,12 @@ pub enum BotUiOutcome {
         wait_id: String,
         result: Result<bool, String>,
     },
+    Plan {
+        bot_id: String,
+        plan_id: String,
+        decision: String,
+        result: Result<String, String>,
+    },
     Card {
         bot_id: String,
         card: BotCard,
@@ -421,6 +427,11 @@ fn land(app: &mut App, outcome: BotUiOutcome) {
         BotUiOutcome::Access { bot_id, wait_id, result } => {
             if bot_id == open {
                 app.bots_ui.chat_pane.on_access_answer(&wait_id, result);
+            }
+        }
+        BotUiOutcome::Plan { bot_id, plan_id, decision, result } => {
+            if bot_id == open {
+                app.bots_ui.chat_pane.on_plan_answer(&plan_id, &decision, result);
             }
         }
         BotUiOutcome::Card { bot_id, card, result } => {

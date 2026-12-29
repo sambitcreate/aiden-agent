@@ -499,13 +499,12 @@ impl BotBrowser {
                 lock(&self.state.approvals).insert(call_id.to_owned(), Approved { approval, args });
             }
         }
-        let port: Arc<dyn BotBrowserApprovalPort> =
-            Arc::new(ServiceApprovalPort {
-                state: Arc::clone(&state),
-                service,
-                current_tab,
-                signal: call.signal.clone(),
-            });
+        let port: Arc<dyn BotBrowserApprovalPort> = Arc::new(ServiceApprovalPort {
+            state: Arc::clone(&state),
+            service,
+            current_tab,
+            signal: call.signal.clone(),
+        });
         let approval = bot_browser_approval(tool_name, call, port).await?;
         Ok(Some(approval))
     }

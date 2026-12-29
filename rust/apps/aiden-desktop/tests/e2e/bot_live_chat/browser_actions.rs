@@ -62,8 +62,8 @@ fn workspace(app: &AppHarness) -> String {
     app.state().services.bots.runtime.managed_workspace.resolve(BOT).expect("its folder").workspace_id
 }
 
-fn rule(app: &AppHarness, target: ApprovalRuleTarget, decision: ApprovalRuleDecision, hand_off: bool) {
-    let rule = ApprovalRuleAddInput { target, decision, owner: None, hand_off, label: None };
+fn rule(app: &AppHarness, target: ApprovalRuleTarget, decision: ApprovalRuleDecision) {
+    let rule = ApprovalRuleAddInput { target, decision, owner: None, hand_off: false, label: None };
     app.state().approval_rules.book.add(&rule).expect("the person's rule");
 }
 
@@ -96,23 +96,15 @@ fn a_click_words_and_a_key_reach_the_page_only_after_the_person_allows_them() {
     }
 }
 
-/// rust-only: without a question the action still goes through its own check: Never ask runs it, a rule of
-/// the person's that asks shows a card, and one that blocks stops it
+/// rust-only: without a question the action still goes through its own check: Never ask runs it, and a rule
+/// of the person's that blocks its site stops it in the same mode
 #[test]
 fn the_persons_mode_and_rules_decide_an_action_on_a_page() {
     let (mut app, engine) = browsing_bot("never");
     let answers = ask(&mut app, "Click it.", vec![browser(), click("#note")]);
     assert_eq!(engine.take_effects(), ["click 440,42"], "{answers:?}");
 
-    let site = || ApprovalRuleTarget::Site { host: "127.0.0.1".to_owned() };
-    rule(&app, site(), ApprovalRuleDecision::Ask, false);
-    let asked = send(&mut app, "Click it again.", vec![browser(), click("#note")]);
-    wait_for_card(&mut app, &asked);
-    app.click_button("Deny");
-    finished(&mut app, "Click it again.");
-    assert_eq!(engine.take_effects(), Vec::<String>::new());
-
-    rule(&app, site(), ApprovalRuleDecision::Block, false);
+    rule(&app, ApprovalRuleTarget::Site { host: "127.0.0.1".to_owned() }, ApprovalRuleDecision::Block);
     for (at, (action, _)) in actions().into_iter().enumerate() {
         let answers = ask(&mut app, &format!("Blocked step {at}."), vec![browser(), action]);
         assert!(answers[1].1.contains("rule"), "{answers:?}");
@@ -120,16 +112,19 @@ fn the_persons_mode_and_rules_decide_an_action_on_a_page() {
     }
 }
 
-/// rust-only: a Bot neither types a password nor pays, even in Never ask: those cards hand the step to the
-/// person, and the call never runs, whatever they answer
+/// rust-only: a Bot never types a password, also in Never ask, and pays only there: those cards hand the
+/// step to the person, and the call never runs, whatever they answer (`docs/bot-rules.md`, the table)
 #[test]
 fn a_password_and_a_payment_are_the_persons_own_steps() {
     let (mut app, engine) = browsing_bot("never");
     let password = call("browser_type", json!({ "selector": "#password", "text": "hunter2" }));
     let pay = call("browser_click", json!({ "locator": "text=Pay" }));
-    for (prompt, action, answer) in
-        [("Sign in.", password, "Skip"), ("Pay for it.", pay.clone(), "I’m done"), ("Pay again.", pay, "Skip")]
-    {
+    for (mode, prompt, action, answer) in [
+        ("never", "Sign in.", password, "Skip"),
+        ("ask", "Pay for it.", pay.clone(), "I’m done"),
+        ("ask", "Pay again.", pay, "Skip"),
+    ] {
+        set_mode(&app, mode);
         let scenario = send(&mut app, prompt, vec![browser(), action]);
         app.wait_until("the card", |a| {
             !a.state().services.bots.runtime.handoffs.pending(Some(BOT)).is_empty() || scenario.state().completed
@@ -147,8 +142,8 @@ fn a_password_and_a_payment_are_the_persons_own_steps() {
     }
 }
 
-/// rust-only: an answer is for the page the card showed. After the page changed, or while the person has the
-/// tab, Allow runs nothing
+/// rust-only: an answer is for the page the card showed. After the page changed Allow runs
+/// nothing and a card for the new page asks again; while the person has the tab it runs nothing either
 #[test]
 fn allow_runs_nothing_once_the_page_changed_or_the_person_has_the_tab() {
     let (mut app, engine) = browsing_bot("ask");
@@ -160,6 +155,11 @@ fn allow_runs_nothing_once_the_page_changed_or_the_person_has_the_tab() {
     wait_for_card(&mut app, &moved);
     browser_service.navigate_tab(&workspace, &tab, "http://127.0.0.1:40127/reveal").expect("the page changes");
     app.click_button("Allow once");
+    app.wait_until("a card for the page as it is now", |a| a.has_text_containing("/reveal") || moved.state().completed);
+    assert!(!moved.state().completed, "the old answer counted for the new page: {:?}", moved.state());
+    assert_eq!(engine.take_effects(), Vec::<String>::new());
+    app.wait_until("its Deny", |a| a.button("Deny").is_some());
+    app.click_button("Deny");
     finished(&mut app, "Click after a move.");
     assert_eq!(engine.take_effects(), Vec::<String>::new(), "{:?}", moved.state());
 

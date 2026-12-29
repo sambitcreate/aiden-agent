@@ -151,11 +151,9 @@ use aiden_bots::open_work::host_origin::{
 };
 use aiden_bots::open_work::service::BotOpenWorkService;
 use aiden_bots::pause_store::BotPauseStore;
-use aiden_bots::plans::PlanSignal;
-use aiden_bots::plans::domain as plans;
 use aiden_bots::plans::{
-    BotPlanAuthority, BotPlanAuthorityDeps, BotPlanEndReason, BotPlanLifecycle, BotPlanLifecycleDeps,
-    BotPlanRunEndPort, BotPlans, PlanError, create_bot_plan_lifecycle,
+    BotPlanEndReason, BotPlanLifecycle, BotPlanLifecycleDeps, BotPlanRunEndPort, BotPlans, PlanError,
+    create_bot_plan_lifecycle,
 };
 use aiden_bots::proactive::{BotWaitStore, BotWaitStoreOptions, RoutineNoUpdateTracker};
 use aiden_bots::routine_models::SpendingDispatchOwner;
@@ -238,7 +236,10 @@ mod closing;
 mod helper_ends;
 mod live_approvals;
 mod model_calls;
+mod plan_facts;
 mod settings;
+
+pub(super) use plan_facts::bot_plans;
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -3272,63 +3273,6 @@ impl DesktopBotToolSources {
             },
         )
     }
-
-    /// Plans read the same admission, folders and run grants as the tools do.
-    fn plan_authority(&self) -> Result<Arc<BotPlanAuthority>, String> {
-        let home = self.ctx.home()?;
-        let (admit_ctx, facts_ctx) = (self.ctx.clone(), self.ctx.clone());
-        let rules = Arc::clone(&self.ctx.rule_store);
-        let clock = Arc::clone(&self.ctx.clock);
-        let targets = plan_target_deps(home.clone(), self.ctx.profile_dir.clone(), self.ctx.config_dir.clone());
-        let roots = self.ctx.profile_dir.clone();
-        Ok(Arc::new(BotPlanAuthority::new(BotPlanAuthorityDeps {
-            admit: Arc::new(move |bot_id| plan_admission(admit_ctx.admit(bot_id).map_err(PlanError::new)?)),
-            facts: Arc::new(move |bot_id, admission| {
-                let authority = runtime_authority_of(admission)?;
-                let locations = bot_file_locations(&authority, &facts_ctx.profile_dir).map_err(PlanError::new)?;
-                let has_computer = Self::has_other_capability(&authority, "computer")
-                    && facts_ctx.bot_computers.bot_can_use_computer(bot_id);
-                Ok(plans::BotToolFacts::new(
-                    admission.authority.clone(),
-                    facts_ctx.supports_images(&authority),
-                    locations.len() as i64,
-                    has_computer,
-                ))
-            }),
-            rules: Arc::new(move |id| rules.rules(id).map_err(|e| PlanError::new(e.to_string()))),
-            locations: Arc::new(move |admission| {
-                plan_file_locations(&runtime_authority_of(admission)?, &roots).map_err(PlanError::new)
-            }),
-            resolve_target: Arc::new(move |path| plans::resolve_bot_access_target(path, &targets)),
-            run_access: Arc::new(SharedPlanRunAccess(Arc::clone(&self.services.run_access))),
-            now: Some(Arc::new(move || clock.now_ms())),
-            home_directory: Some(Arc::new(move || home.clone())),
-        })))
-    }
-}
-
-/// The plans crate reads its own copy of the authority type; both serialize to the TS shape.
-fn runtime_authority_of(admission: &plans::BotAdmission) -> Result<BotRuntimeEffectiveAuthority, PlanError> {
-    serde_json::from_value(admission.authority.to_json()).map_err(|e| PlanError::new(e.to_string()))
-}
-
-fn plan_admission(admitted: BotRuntimeAuthorityAdmission) -> Result<plans::BotAdmission, PlanError> {
-    let snapshot = serde_json::to_value(&admitted.authority).and_then(serde_json::from_value);
-    let snapshot = match snapshot {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            admitted.release();
-            return Err(PlanError::new(error.to_string()));
-        }
-    };
-    let admitted = Arc::new(admitted);
-    let released = Arc::clone(&admitted);
-    Ok(plans::BotAdmission::new(
-        snapshot,
-        PlanSignal::new(),
-        move || released.release(),
-        move || admitted.revalidate_before_effect().map_err(|e| PlanError::new(e.message)),
-    ))
 }
 
 type SubagentDeclaration = Arc<aiden_subagents::subagent_tool::SubagentToolDeclaration>;
@@ -3925,67 +3869,7 @@ fn subagent_candidate(
 #[async_trait::async_trait]
 impl BotToolAssemblySources for DesktopBotToolSources {
     async fn facts(&self, bot_id: &str, admission: Arc<dyn BotAdmission>) -> Result<BotToolFacts, String> {
-        let authority = admission.authority().clone();
-        let admission_authority = authority.clone();
-        let file_locations = bot_file_locations(&authority, &self.ctx.profile_dir)?.len();
-        let has_computer =
-            Self::has_other_capability(&authority, "computer") && self.ctx.bot_computers.bot_can_use_computer(bot_id);
-        let catalog_ctx = self.ctx.clone();
-        let catalog_bot = bot_id.to_owned();
-        let catalog_authority = authority.clone();
-        let services_mcp = Arc::clone(&self.services);
-        let mcp_bot = bot_id.to_owned();
-        let services_live = Arc::clone(&self.services);
-        let live_bot = bot_id.to_owned();
-        let skills_ctx = self.ctx.clone();
-        let skills_bot = bot_id.to_owned();
-        let (skills_authority, skill_reviews) = (authority.clone(), self.services.skill_reviews.clone());
-        Ok(create_bot_tool_facts(BotToolFactsInput {
-            authority,
-            supports_images: self.ctx.supports_images(&admission_authority),
-            file_locations,
-            has_computer,
-            catalog: Arc::new(move || {
-                let snapshot = catalog_ctx
-                    .catalog
-                    .runtime_snapshot(Some(&catalog_bot), None, &[])
-                    .map_err(|error| error.to_string())?;
-                let mut connections = snapshot.resources.connections;
-                for synthesized in synthesized_connection_resources(&catalog_authority) {
-                    if !connections.iter().any(|connection| {
-                        connection.source_id == synthesized.source_id
-                            && connection.connection_fingerprint == synthesized.connection_fingerprint
-                    }) {
-                        connections.push(synthesized);
-                    }
-                }
-                let mut skills = snapshot.resources.skills;
-                for synthesized in synthesized_skill_resources(&catalog_authority) {
-                    if !skills.iter().any(|skill| {
-                        skill.source_id == synthesized.source_id
-                            && skill.content_fingerprint == synthesized.content_fingerprint
-                    }) {
-                        skills.push(synthesized);
-                    }
-                }
-                Ok(BotToolCatalog { connections, skills })
-            }),
-            mcp_tools: Arc::new(move || {
-                Ok(locked(&services_mcp.mcp_metadata).get(&mcp_bot).cloned().unwrap_or_default())
-            }),
-            live_mcp_tools: Arc::new(move || {
-                let metadata = locked(&services_live.mcp_metadata).get(&live_bot).cloned().unwrap_or_default();
-                Ok(metadata
-                    .iter()
-                    .filter_map(|tool| {
-                        tool.descriptor
-                            .as_ref()
-                            .map(|descriptor| (tool.name.clone(), mcp_tool_descriptor_remote(descriptor)))
-                    })
-                    .collect())
-            }),
-            skills: Arc::new(move || bot_skills_facts(&skills_ctx, &skill_reviews, &skills_bot, &skills_authority)),
-        }))
+        self.tool_facts(bot_id, admission.authority())
     }
 
     async fn candidates(

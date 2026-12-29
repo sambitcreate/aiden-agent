@@ -108,8 +108,7 @@ impl DesktopComputerUse {
 
     /// Closes the Bot's controller: its access ended, or the Bot was deleted.
     pub(crate) fn close_bot(&self, bot_id: &str) {
-        let removed =
-            self.controllers.lock().unwrap_or_else(PoisonError::into_inner).remove(&controller_key(bot_id));
+        let removed = self.controllers.lock().unwrap_or_else(PoisonError::into_inner).remove(&controller_key(bot_id));
         if let Some(controller) = removed {
             close_in_background(controller);
         }

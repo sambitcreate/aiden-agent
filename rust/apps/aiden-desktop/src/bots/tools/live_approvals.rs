@@ -113,8 +113,7 @@ impl DesktopBotToolSources {
 }
 
 fn classifiable(action: BotClassifiableComputerUseAction) -> BotClassifiableAction {
-    let element =
-        |element: ComputerUseApprovalElement| BotUiElement { role: element.role, label: element.label };
+    let element = |element: ComputerUseApprovalElement| BotUiElement { role: element.role, label: element.label };
     BotClassifiableAction::ComputerUse {
         action: action.action,
         app: action.app,

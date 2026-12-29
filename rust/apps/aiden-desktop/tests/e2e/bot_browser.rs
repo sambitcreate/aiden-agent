@@ -268,11 +268,11 @@ impl FixtureBrowserEngine {
                     "accessibleName": "Password",
                 }));
             }
-            if expression.contains("Pay") {
-                return Ok(json!({ "tag": "button", "role": "button", "accessibleName": "Pay" }));
-            }
             if expression.contains("\"#note\"") {
                 return Ok(json!({ "tag": "input", "type": "text", "role": "textbox", "accessibleName": "Note" }));
+            }
+            if expression.contains("Pay") {
+                return Ok(json!({ "tag": "button", "role": "button", "accessibleName": "Pay" }));
             }
             return Ok(Value::Null);
         }

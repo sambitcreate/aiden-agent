@@ -22,7 +22,7 @@ use super::pause_and_stop::{block_on, running};
 const BOT: &str = "bot-asks";
 
 /// The Bot with the connector tools `fixture__echo` and `other__echo`, asking before each.
-fn asking_bot() -> AppHarness {
+pub(super) fn asking_bot() -> AppHarness {
     let mut app = launch(Options::default().empty());
     crate::mcp_turn::add_fixture_server(&app, &[]);
     add_other_server(&app);
@@ -60,7 +60,7 @@ fn add_other_server(app: &AppHarness) {
         .expect("save the servers");
 }
 
-fn echo(server: &str, text: &str) -> ScriptedCall {
+pub(super) fn echo(server: &str, text: &str) -> ScriptedCall {
     call(&format!("{server}__echo"), json!({ "text": text }))
 }
 

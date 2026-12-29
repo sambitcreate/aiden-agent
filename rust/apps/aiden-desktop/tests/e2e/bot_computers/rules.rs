@@ -29,10 +29,15 @@ impl Desk {
         let (computers, screens) = with_computer(&mut app, &[BOT_ID]);
         start(&app, BOT_ID);
         open_chat(&mut app);
+        let desk = Self { app, screens, _computers: computers };
+        desk.set_mode(mode);
+        desk
+    }
+
+    fn set_mode(&self, mode: &str) {
         let mut patch = aiden_json::Object::new();
         patch.insert("approvalMode", mode.into());
-        app.state().services.stores.patch_settings(patch).expect("the approval mode");
-        Self { app, screens, _computers: computers }
+        self.app.state().services.stores.patch_settings(patch).expect("the approval mode");
     }
 
     /// Sends `prompt`; the Bot looks at the screen, then does `action`.
@@ -114,19 +119,26 @@ fn a_payment_or_a_password_on_its_computer_is_handed_to_the_person() {
     desk.close();
 }
 
-/// rust-only: the person's own rules reach its computer: one that asks shows a card before a click, words
-/// or a key, and one that blocks stops them. Looking at the screen changes nothing and is left alone by both
+/// A click, words and a key that a rule about watering the plants covers, and what each sends.
+fn covered_steps() -> [(Value, &'static str); 3] {
+    [
+        (click("Click Start to water the plants"), "pointer 40,60 buttons 1"),
+        (typed("Type to water the plants", "h"), "key 0x68 down"),
+        (json!({ "action": "key", "intent": "Press return to water the plants", "keys": "return" }), "key 0xff0d down"),
+    ]
+}
+
+fn covering() -> ApprovalRuleTarget {
+    ApprovalRuleTarget::Text { text: "water the plants".to_owned() }
+}
+
+/// rust-only: a rule of the person's that asks shows a card before a click, words or a key on its computer.
+/// Looking at the screen changes nothing and needs none
 #[test]
-fn the_persons_rules_cover_clicks_words_and_keys_on_its_computer() {
-    let mut desk = Desk::new("never");
-    let words = || ApprovalRuleTarget::Text { text: "send an email".to_owned() };
-    let steps = [
-        (click("Click Send to send an email"), "pointer 40,60 buttons 1"),
-        (typed("Type to send an email", "h"), "key 0x68 down"),
-        (json!({ "action": "key", "intent": "Press return to send an email", "keys": "return" }), "key 0xff0d down"),
-    ];
-    desk.rule(words(), ApprovalRuleDecision::Ask);
-    for (at, (action, effect)) in steps.iter().enumerate() {
+fn the_persons_ask_rule_covers_clicks_words_and_keys_on_its_computer() {
+    let mut desk = Desk::new("ask");
+    desk.rule(covering(), ApprovalRuleDecision::Ask);
+    for (at, (action, effect)) in covered_steps().iter().enumerate() {
         for (answer, expected) in [("Deny", 0), ("Allow once", 1)] {
             let prompt = format!("{answer} step {at}.");
             let scenario = desk.send(&prompt, action.clone());
@@ -139,8 +151,15 @@ fn the_persons_rules_cover_clicks_words_and_keys_on_its_computer() {
             assert_eq!(sent.iter().filter(|sent| sent == effect).count(), expected, "{prompt} {sent:?}");
         }
     }
-    desk.rule(words(), ApprovalRuleDecision::Block);
-    for (at, (action, _)) in steps.into_iter().enumerate() {
+    desk.close();
+}
+
+/// rust-only: a rule of the person's that blocks stops the same steps, also in Never ask
+#[test]
+fn the_persons_block_rule_stops_clicks_words_and_keys_on_its_computer() {
+    let mut desk = Desk::new("never");
+    desk.rule(covering(), ApprovalRuleDecision::Block);
+    for (at, (action, _)) in covered_steps().into_iter().enumerate() {
         let prompt = format!("Blocked step {at}.");
         let scenario = desk.send(&prompt, action);
         let answer = desk.finished(&prompt, &scenario);

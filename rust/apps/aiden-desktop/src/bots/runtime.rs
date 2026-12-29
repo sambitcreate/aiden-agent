@@ -123,9 +123,7 @@ use aiden_bots::open_work::prompt::bot_open_work_prompt_tail;
 use aiden_bots::open_work::service::{BotOpenWorkService, BotOpenWorkServiceOptions};
 use aiden_bots::open_work::store::{BotOpenWorkStore, BotOpenWorkStoreOptions};
 use aiden_bots::pause_store::BotPauseStore;
-use aiden_bots::plans::{
-    BotPlans, BotPlansOptions, BotSessionKind as PlanSessionKind, BotSessionState as PlanSessionState,
-};
+use aiden_bots::plans::{BotPlans, BotSessionKind as PlanSessionKind, BotSessionState as PlanSessionState};
 use aiden_bots::routine_models::{
     BotExecutionModelChoice, BotRoutineModelIdentity, BotRoutineModelService, BotRoutineModelServiceOptions,
 };
@@ -166,7 +164,7 @@ use super::lifecycle_effects::{
 use super::linked_work::DesktopLinkedWorkExecution;
 use super::tools::{
     BotHostEnv, BotStateChanges, DesktopBannerRecord, DesktopBannerSink, DesktopBotServices, DesktopBotToolContext,
-    DesktopBotToolSources,
+    DesktopBotToolSources, bot_plans,
 };
 use crate::bot_computers::{BotRuntimeHooks, DesktopBotComputers};
 use crate::quit::LateSlot;
@@ -846,13 +844,9 @@ impl DesktopBotRuntime {
                 bot_store_for_rules.get(bot_id).ok().flatten().is_some()
             })));
 
-        let bot_store_for_plans = Arc::clone(&bot_store);
-        let plans = Arc::new(BotPlans::new(BotPlansOptions::new(
-            profile_dir.to_path_buf(),
-            move |bot_id| Ok(bot_store_for_plans.get(bot_id).ok().flatten().is_some()),
-            |_bot_id, _proposal| Ok(()),
-            |_bot_id, _reason| {},
-        )));
+        let tool_ctx_slot: ServicesSlot = Arc::default();
+        let plans = bot_plans(profile_dir.to_path_buf(), Arc::clone(&bot_store), Arc::clone(&tool_ctx_slot));
+        let plans = Arc::new(plans);
 
         let memory_store = Arc::new(FileBotMemoryStore::new(profile_dir.to_path_buf()));
         let memory = create_bot_memory_service(memory_store);
@@ -1162,7 +1156,6 @@ impl DesktopBotRuntime {
         let exec_port = reply_clocks.releasing_with(base_exec_port);
         let registries: Arc<Mutex<HashMap<String, DurableRegistry>>> = Arc::default();
         let extension_handles: Arc<Mutex<HashMap<String, BotExtensionRuntimeHandle>>> = Arc::default();
-        let tool_ctx_slot: ServicesSlot = Arc::default();
         let compaction_slot: Arc<LateSlot<BotCompactionSteering>> = Arc::default();
 
         let build_registry = bot_registry_builder(
@@ -2219,15 +2212,16 @@ mod tests {
             "{outcome:?}"
         );
         assert_eq!(deliveries.list(&bot.id).expect("deliveries").len(), 1);
-        aiden_bots::browser::register_bot_browser_workspace("space-of-deleted-bot", &bot.id).expect("registered");
+        aiden_browser::bot_workspaces::register_bot_browser_workspace("space-of-deleted-bot", &bot.id)
+            .expect("registered");
 
         let (sessions, id) = (runtime.sessions.clone(), bot.id.clone());
         crate::bots::peers::run_sync(async move { sessions.delete_bot(&id).await }).expect("the Bot is deleted");
 
         assert!(deliveries.list(&bot.id).expect("deliveries").is_empty());
-        aiden_bots::browser::register_bot_browser_workspace("space-of-deleted-bot", "another-bot")
+        aiden_browser::bot_workspaces::register_bot_browser_workspace("space-of-deleted-bot", "another-bot")
             .expect("the deleted Bot no longer holds the browser workspace");
-        aiden_bots::browser::forget_bot_browser_workspace("another-bot");
+        aiden_browser::bot_workspaces::forget_bot_browser_workspace("another-bot");
         assert!(runtime.app_service.bot_access(&bot.id).is_err(), "its access went with it");
     }
 
