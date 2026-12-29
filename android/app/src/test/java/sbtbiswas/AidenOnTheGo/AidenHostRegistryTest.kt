@@ -1,0 +1,720 @@
+package sbtbiswas.AidenOnTheGo
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import sbtbiswas.AidenOnTheGo.auth.InMemoryAidenSecureStore
+import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
+import sbtbiswas.AidenOnTheGo.features.remote.AidenHostRegistry
+import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineFinish
+import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineKind
+import sbtbiswas.AidenOnTheGo.models.AidenHostObjectId
+import sbtbiswas.AidenOnTheGo.models.AidenInstallation
+import sbtbiswas.AidenOnTheGo.models.AidenMachinePreferencesSnapshot
+import sbtbiswas.AidenOnTheGo.models.AidenMachinePreferencesStore
+import sbtbiswas.AidenOnTheGo.models.AidenPairingExchange
+import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
+import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+class AidenHostRegistryTest {
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private val baseCapabilities = listOf(
+        AidenRemoteCapability.SERVER_READ,
+        AidenRemoteCapability.CHAT_READ,
+        AidenRemoteCapability.WORKSPACE_READ,
+        AidenRemoteCapability.BOT_READ
+    )
+
+    private fun jsonResponse(body: String): MockResponse =
+        MockResponse()
+            .setResponseCode(200)
+            .setHeader("Content-Type", "application/json")
+            .setBody(body)
+
+    private fun capabilitiesJson(capabilities: List<AidenRemoteCapability>): String =
+        capabilities.joinToString(",", "[", "]") { "\"${it.rawValue}\"" }
+
+    private fun serverJson(
+        instanceId: String,
+        name: String,
+        capabilities: List<AidenRemoteCapability> = baseCapabilities,
+        features: List<String> = listOf("chat-summaries-v1")
+    ): String {
+        val caps = capabilitiesJson(capabilities)
+        val featuresJson = features.joinToString(",", "[", "]") { "\"$it\"" }
+        return """{"protocolVersion":1,"instanceId":"$instanceId","name":"$name","appVersion":"0.74.0","capabilities":$caps,"serverCapabilities":$caps,"features":$featuresJson,"connectionMode":"lan","serverTime":"2026-12-29T12:00:00Z"}"""
+    }
+
+    private fun workspacesJson(workspaceId: String, workspaceName: String): String =
+        """{"workspaces":[{"id":"$workspaceId","name":"$workspaceName","permission":"ask","revision":"r1"}]}"""
+
+    private fun chatSummariesJson(workspaceId: String, prefix: String): String {
+        val revisionA = "rev_" + "A".repeat(43)
+        val revisionB = "rev_" + "B".repeat(43)
+        return """{"summaries":[
+            {"id":"${prefix}_work","workspaceId":"$workspaceId","title":"Working chat","titlePending":false,"createdAt":"2026-12-29T10:00:00Z","updatedAt":"2026-12-29T12:02:00Z","revision":"$revisionA","activity":"active","rowState":"working","unread":false},
+            {"id":"${prefix}_needs","workspaceId":"$workspaceId","title":"Waiting chat","titlePending":false,"createdAt":"2026-12-29T10:00:00Z","updatedAt":"2026-12-29T12:01:00Z","revision":"$revisionB","activity":"active","rowState":"needs_approval","unread":false}
+        ]}""".trimIndent()
+    }
+
+    private fun botsJson(prefix: String): String =
+        """{"bots":[
+            {"id":"${prefix}_running","name":"Runner","purpose":"Keeps working","avatar":{"semantic":{"version":1,"shape":"orb","color":"lilac"}},"health":"ready","sessionState":"running","createdAt":"2026-12-29T10:00:00Z","updatedAt":"2026-12-29T11:00:00Z","revision":"rev_running"},
+            {"id":"${prefix}_needs","name":"Helper","purpose":"Waits for you","avatar":{"semantic":{"version":1,"shape":"orb","color":"rose"}},"health":"ready","sessionState":"running","issueCount":1,"createdAt":"2026-12-29T10:00:00Z","updatedAt":"2026-12-29T11:01:00Z","revision":"rev_needs"}
+        ],"maxBots":256}"""
+
+    private fun macDispatcher(
+        instanceId: String,
+        name: String,
+        workspaceId: String,
+        workspaceName: String,
+        botPrefix: String,
+        capabilities: List<AidenRemoteCapability> = baseCapabilities,
+        features: List<String> = listOf("chat-summaries-v1"),
+        barrier: CountDownLatch? = null,
+        requestLog: MutableList<String> = CopyOnWriteArrayList(),
+        custom: ((String, RecordedRequest) -> MockResponse?)? = null
+    ): Dispatcher = object : Dispatcher() {
+        override fun dispatch(request: RecordedRequest): MockResponse {
+            val path = request.path ?: ""
+            val route = path.substringBefore("?")
+            requestLog.add("${request.method} $path")
+            custom?.invoke(route, request)?.let { return it }
+            if (barrier != null && (
+                    route.endsWith("/server") ||
+                        route.endsWith("/workspaces") ||
+                        route.endsWith("/chat-summaries") ||
+                        route.endsWith("/bots")
+                    )
+            ) {
+                barrier.countDown()
+                if (!barrier.await(5, TimeUnit.SECONDS)) {
+                    return MockResponse().setResponseCode(503)
+                }
+            }
+            return when {
+                route.endsWith("/server") -> jsonResponse(serverJson(instanceId, name, capabilities, features))
+                route.endsWith("/workspaces") -> jsonResponse(workspacesJson(workspaceId, workspaceName))
+                route.endsWith("/chat-summaries") -> jsonResponse(chatSummariesJson(workspaceId, botPrefix))
+                route.endsWith("/bots") -> jsonResponse(botsJson(botPrefix))
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+    }
+
+    private fun addMac(
+        store: AidenInstallationStore,
+        server: MockWebServer,
+        instanceId: String,
+        deviceId: String,
+        displayName: String,
+        capabilities: List<AidenRemoteCapability> = baseCapabilities
+    ): AidenInstallation = store.addInstallation(
+        AidenPairingExchange(
+            instanceId = instanceId,
+            deviceId = deviceId,
+            endpoint = server.url("/api/aiden/v1").toString().trimEnd('/'),
+            serverSpkiSha256 = "sha256/test-$instanceId",
+            credential = "secret-$instanceId",
+            capabilities = capabilities,
+            displayName = displayName
+        ),
+        trust = null
+    )
+
+    private fun testRegistry(
+        store: AidenInstallationStore,
+        scope: CoroutineScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    ): AidenHostRegistry = AidenHostRegistry(
+        installationStore = store,
+        scope = scope,
+        httpClientProvider = {
+            OkHttpClient.Builder()
+                .retryOnConnectionFailure(false)
+                .build()
+        }
+    )
+
+    private fun revokedResponse(): MockResponse = MockResponse()
+        .setResponseCode(401)
+        .setHeader("Content-Type", "application/json")
+        .setBody("""{"error":{"code":"credential_revoked","message":"Revoked","requestId":"req_revoked","retryable":false}}""")
+
+    private suspend fun awaitUntil(timeoutMs: Long = 5_000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition()) {
+            if (System.currentTimeMillis() > deadline) throw AssertionError("Timed out waiting for condition")
+            delay(10)
+        }
+    }
+
+    @Test
+    fun twoHostsConnectAndPopulateConcurrentlyWithoutBlockingEachOther() = runBlocking {
+        val serverA = MockWebServer()
+        val serverB = MockWebServer()
+        val barrierA = CountDownLatch(4)
+        val barrierB = CountDownLatch(4)
+        val requestsA = CopyOnWriteArrayList<String>()
+        val requestsB = CopyOnWriteArrayList<String>()
+        serverA.dispatcher = macDispatcher(
+            instanceId = "mac-a",
+            name = "Studio A",
+            workspaceId = "ws-a",
+            workspaceName = "Workspace A",
+            botPrefix = "bot-a",
+            barrier = barrierA,
+            requestLog = requestsA
+        )
+        serverB.dispatcher = macDispatcher(
+            instanceId = "mac-b",
+            name = "Laptop B",
+            workspaceId = "ws-b",
+            workspaceName = "Workspace B",
+            botPrefix = "bot-b",
+            barrier = barrierB,
+            requestLog = requestsB
+        )
+        serverA.start()
+        serverB.start()
+        val store = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+        addMac(store, serverA, "mac-a", "device-a", "Studio A")
+        addMac(store, serverB, "mac-b", "device-b", "Laptop B")
+        val registry = testRegistry(store)
+        try {
+            withTimeout(15_000) { registry.refreshAll().join() }
+
+            assertTrue("Host A's four reads must run concurrently", barrierA.await(0, TimeUnit.MILLISECONDS))
+            assertTrue("Host B's four reads must run concurrently", barrierB.await(0, TimeUnit.MILLISECONDS))
+            assertEquals(2, registry.connections.value.size)
+
+            val connectionA = registry.connection("mac-a")!!
+            val connectionB = registry.connection("mac-b")!!
+            assertEquals(AidenConnectionState.CONNECTED, connectionA.connectionState.value)
+            assertEquals(AidenConnectionState.CONNECTED, connectionB.connectionState.value)
+            assertNull(connectionA.connectionIssue.value)
+            assertNull(connectionB.connectionIssue.value)
+            assertEquals("Studio A", connectionA.serverInfo.value?.name)
+            assertEquals("Laptop B", connectionB.serverInfo.value?.name)
+
+            assertEquals(listOf("ws-a"), connectionA.workspaces.value.map { it.id })
+            assertEquals("Workspace A", connectionA.workspaces.value.single().name)
+            assertEquals(listOf("bot-a_work", "bot-a_needs"), connectionA.chats.value.map { it.id })
+            assertEquals(listOf("bot-a_running", "bot-a_needs"), connectionA.bots.value.map { it.id })
+
+            assertEquals(listOf("ws-b"), connectionB.workspaces.value.map { it.id })
+            assertEquals("Workspace B", connectionB.workspaces.value.single().name)
+            assertEquals(listOf("bot-b_work", "bot-b_needs"), connectionB.chats.value.map { it.id })
+            assertEquals(listOf("bot-b_running", "bot-b_needs"), connectionB.bots.value.map { it.id })
+
+            assertNotNull(registry.client("mac-a"))
+            assertNotNull(registry.client("mac-b"))
+
+            // Each host asked all four routes; no request crossed to the other Mac.
+            for (path in listOf("/api/aiden/v1/server", "/api/aiden/v1/workspaces", "/api/aiden/v1/chat-summaries", "/api/aiden/v1/bots")) {
+                assertTrue("Host A missed $path: $requestsA", requestsA.any { it.endsWith(path) || it.contains("$path?") })
+                assertTrue("Host B missed $path: $requestsB", requestsB.any { it.endsWith(path) || it.contains("$path?") })
+            }
+
+            val states = registry.hostStates.value
+            assertEquals(2, states.size)
+            assertEquals(registry.ordered.map { it.instanceId }, states.map { it.instanceId })
+            val stateA = states.single { it.instanceId == "mac-a" }
+            assertEquals(AidenConnectionState.CONNECTED, stateA.connectionState)
+            assertEquals("Studio A", stateA.serverInfo?.name)
+            assertEquals("Studio A", stateA.server?.name)
+            assertEquals(1, stateA.workspaces.size)
+            assertEquals(2, stateA.chats.size)
+            assertEquals(2, stateA.bots.size)
+            assertEquals(2, stateA.needsYouCount)
+            assertEquals(2, stateA.activeRunCount)
+            assertTrue(stateA.isOnline)
+            val stateB = states.single { it.instanceId == "mac-b" }
+            assertEquals("Workspace B", stateB.workspaces.single().name)
+            assertEquals(2, stateB.needsYouCount)
+            assertEquals(2, stateB.activeRunCount)
+        } finally {
+            registry.close()
+            serverA.shutdown()
+            serverB.shutdown()
+        }
+    }
+
+    @Test
+    fun oneHostOfflineDoesNotDisruptAnotherHost() = runBlocking {
+        val serverA = MockWebServer()
+        val serverB = MockWebServer()
+        serverA.dispatcher = macDispatcher(
+            instanceId = "mac-a",
+            name = "Studio A",
+            workspaceId = "ws-a",
+            workspaceName = "Workspace A",
+            botPrefix = "bot-a",
+            custom = { _, _ ->
+                MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START)
+            }
+        )
+        serverB.dispatcher = macDispatcher(
+            instanceId = "mac-b",
+            name = "Laptop B",
+            workspaceId = "ws-b",
+            workspaceName = "Workspace B",
+            botPrefix = "bot-b"
+        )
+        serverA.start()
+        serverB.start()
+        val store = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+        addMac(store, serverA, "mac-a", "device-a", "Studio A")
+        addMac(store, serverB, "mac-b", "device-b", "Laptop B")
+        val registry = testRegistry(store)
+        try {
+            withTimeout(15_000) { registry.refreshAll().join() }
+
+            val connectionA = registry.connection("mac-a")!!
+            val connectionB = registry.connection("mac-b")!!
+            assertEquals(AidenConnectionState.OFFLINE, connectionA.connectionState.value)
+            assertNotNull(connectionA.connectionIssue.value)
+            assertFalse(connectionA.isRevoked.value)
+
+            assertEquals(AidenConnectionState.CONNECTED, connectionB.connectionState.value)
+            assertNull(connectionB.connectionIssue.value)
+            assertEquals("Workspace B", connectionB.workspaces.value.single().name)
+            assertEquals(2, connectionB.chats.value.size)
+            assertEquals(2, connectionB.bots.value.size)
+            assertNotNull(registry.client("mac-b"))
+
+            val states = registry.hostStates.value
+            assertEquals(AidenConnectionState.OFFLINE, states.single { it.instanceId == "mac-a" }.connectionState)
+            assertEquals(AidenConnectionState.CONNECTED, states.single { it.instanceId == "mac-b" }.connectionState)
+
+            // A later refresh of the healthy host still succeeds while the other stays unreachable.
+            withTimeout(10_000) { registry.refresh("mac-b").join() }
+            assertEquals(AidenConnectionState.CONNECTED, connectionB.connectionState.value)
+            assertEquals("Workspace B", connectionB.workspaces.value.single().name)
+        } finally {
+            registry.close()
+            serverA.shutdown()
+            serverB.shutdown()
+        }
+    }
+
+    @Test
+    fun credentialRevokedOnOneHostDoesNotDisruptAnotherHost() = runBlocking {
+        val serverA = MockWebServer()
+        val serverB = MockWebServer()
+        serverA.dispatcher = macDispatcher(
+            instanceId = "mac-a",
+            name = "Studio A",
+            workspaceId = "ws-a",
+            workspaceName = "Workspace A",
+            botPrefix = "bot-a",
+            custom = { _, _ -> revokedResponse() }
+        )
+        serverB.dispatcher = macDispatcher(
+            instanceId = "mac-b",
+            name = "Laptop B",
+            workspaceId = "ws-b",
+            workspaceName = "Workspace B",
+            botPrefix = "bot-b"
+        )
+        serverA.start()
+        serverB.start()
+        val store = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+        addMac(store, serverA, "mac-a", "device-a", "Studio A")
+        addMac(store, serverB, "mac-b", "device-b", "Laptop B")
+        val registry = testRegistry(store)
+        try {
+            withTimeout(15_000) { registry.refreshAll().join() }
+
+            val connectionA = registry.connection("mac-a")!!
+            val connectionB = registry.connection("mac-b")!!
+            assertTrue(connectionA.isRevoked.value)
+            assertEquals(AidenConnectionState.NEEDS_PAIRING, connectionA.connectionState.value)
+            assertNull(connectionA.client)
+            assertNull(registry.client("mac-a"))
+            assertNotNull(connectionA.connectionIssue.value)
+
+            assertFalse(connectionB.isRevoked.value)
+            assertEquals(AidenConnectionState.CONNECTED, connectionB.connectionState.value)
+            assertNotNull(connectionB.client)
+            assertEquals("Workspace B", connectionB.workspaces.value.single().name)
+            assertEquals(2, connectionB.chats.value.size)
+            assertEquals(2, connectionB.bots.value.size)
+
+            val states = registry.hostStates.value
+            val stateA = states.single { it.instanceId == "mac-a" }
+            assertTrue(stateA.isRevoked)
+            assertEquals(AidenConnectionState.NEEDS_PAIRING, stateA.connectionState)
+            val stateB = states.single { it.instanceId == "mac-b" }
+            assertFalse(stateB.isRevoked)
+            assertTrue(stateB.isOnline)
+            assertEquals(2, stateB.needsYouCount)
+            assertEquals(2, stateB.activeRunCount)
+
+            // The revoked host never reconnects; refreshing the healthy one still works.
+            withTimeout(10_000) { registry.refresh("mac-a").join() }
+            assertTrue(connectionA.isRevoked.value)
+            assertEquals(AidenConnectionState.NEEDS_PAIRING, connectionA.connectionState.value)
+            withTimeout(10_000) { registry.refresh("mac-b").join() }
+            assertEquals(AidenConnectionState.CONNECTED, connectionB.connectionState.value)
+        } finally {
+            registry.close()
+            serverA.shutdown()
+            serverB.shutdown()
+        }
+    }
+
+    @Test
+    fun unpairingHostRemovesConnectionAndCancelsHintControllerAndJobs() = runBlocking {
+        val inboxLatch = CountDownLatch(1)
+        val serverA = MockWebServer()
+        val serverB = MockWebServer()
+        val capabilitiesWithHints = baseCapabilities + AidenRemoteCapability.INBOX_EVENTS
+        serverA.dispatcher = macDispatcher(
+            instanceId = "mac-a",
+            name = "Studio A",
+            workspaceId = "ws-a",
+            workspaceName = "Workspace A",
+            botPrefix = "bot-a",
+            capabilities = capabilitiesWithHints,
+            custom = { route, _ ->
+                if (route.endsWith("/inbox/events")) {
+                    inboxLatch.countDown()
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "text/event-stream")
+                        .setBody(": keep-alive\n".repeat(1_500))
+                        .throttleBody(1, 100, TimeUnit.MILLISECONDS)
+                } else {
+                    null
+                }
+            }
+        )
+        serverB.dispatcher = macDispatcher(
+            instanceId = "mac-b",
+            name = "Laptop B",
+            workspaceId = "ws-b",
+            workspaceName = "Workspace B",
+            botPrefix = "bot-b"
+        )
+        serverA.start()
+        serverB.start()
+        val store = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+        addMac(store, serverA, "mac-a", "device-a", "Studio A", capabilitiesWithHints)
+        addMac(store, serverB, "mac-b", "device-b", "Laptop B")
+        val registry = testRegistry(store)
+        try {
+            registry.onForegroundChanged(true)
+            withTimeout(15_000) { registry.refreshAll().join() }
+
+            val connectionA = registry.connection("mac-a")!!
+            val connectionB = registry.connection("mac-b")!!
+            assertTrue("mac-a should open its inbox hint stream", inboxLatch.await(5, TimeUnit.SECONDS))
+            awaitUntil { connectionA.inboxHintController.activeInstanceId.value == "mac-a" }
+            assertTrue(connectionA.isScopeActive)
+            assertTrue(connectionB.isScopeActive)
+            assertNull(connectionB.inboxHintController.activeInstanceId.value)
+
+            val hintController = connectionA.inboxHintController
+            store.removeInstallation("mac-a")
+            awaitUntil { registry.connection("mac-a") == null }
+            awaitUntil { connectionA.isClosed }
+
+            assertFalse(connectionA.isScopeActive)
+            assertNull(hintController.activeInstanceId.value)
+            assertFalse(hintController.isForeground.value)
+            assertFalse(hintController.isHintStreamConnected.value)
+            assertFalse(registry.connections.value.containsKey("mac-a"))
+            assertNull(registry.client("mac-a"))
+            assertEquals(listOf("mac-b"), registry.hostStates.value.map { it.instanceId })
+
+            // The other paired machine keeps its connection and data intact.
+            assertEquals(connectionB, registry.connection("mac-b"))
+            assertEquals(AidenConnectionState.CONNECTED, connectionB.connectionState.value)
+            assertEquals("Workspace B", connectionB.workspaces.value.single().name)
+            assertTrue(connectionB.isScopeActive)
+        } finally {
+            registry.close()
+            serverA.shutdown()
+            serverB.shutdown()
+        }
+    }
+
+    @Test
+    fun foregroundChangesPauseAndResumeAllHostHintStreams() = runBlocking {
+        val counts = mapOf("mac-a" to AtomicInteger(0), "mac-b" to AtomicInteger(0))
+        val capabilitiesWithHints = baseCapabilities + AidenRemoteCapability.INBOX_EVENTS
+        fun hintDispatcher(
+            instanceId: String,
+            name: String,
+            workspaceId: String,
+            workspaceName: String,
+            botPrefix: String,
+            count: AtomicInteger
+        ): Dispatcher = macDispatcher(
+            instanceId = instanceId,
+            name = name,
+            workspaceId = workspaceId,
+            workspaceName = workspaceName,
+            botPrefix = botPrefix,
+            capabilities = capabilitiesWithHints,
+            custom = { route, _ ->
+                if (route.endsWith("/inbox/events")) {
+                    count.incrementAndGet()
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "text/event-stream")
+                        .setBody(": keep-alive\n".repeat(1_500))
+                        .throttleBody(1, 100, TimeUnit.MILLISECONDS)
+                } else {
+                    null
+                }
+            }
+        )
+        val serverA = MockWebServer()
+        val serverB = MockWebServer()
+        serverA.dispatcher = hintDispatcher("mac-a", "Studio A", "ws-a", "Workspace A", "bot-a", counts.getValue("mac-a"))
+        serverB.dispatcher = hintDispatcher("mac-b", "Laptop B", "ws-b", "Workspace B", "bot-b", counts.getValue("mac-b"))
+        serverA.start()
+        serverB.start()
+        val store = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+        addMac(store, serverA, "mac-a", "device-a", "Studio A", capabilitiesWithHints)
+        addMac(store, serverB, "mac-b", "device-b", "Laptop B", capabilitiesWithHints)
+        val registry = testRegistry(store)
+        try {
+            registry.onForegroundChanged(true)
+            withTimeout(15_000) { registry.refreshAll().join() }
+            val connectionA = registry.connection("mac-a")!!
+            val connectionB = registry.connection("mac-b")!!
+            awaitUntil {
+                counts.getValue("mac-a").get() >= 1 && counts.getValue("mac-b").get() >= 1 &&
+                    connectionA.inboxHintController.isForeground.value &&
+                    connectionB.inboxHintController.isForeground.value
+            }
+
+            registry.onForegroundChanged(false)
+            assertFalse(connectionA.inboxHintController.isForeground.value)
+            assertFalse(connectionB.inboxHintController.isForeground.value)
+            assertFalse(connectionA.inboxHintController.isHintStreamConnected.value)
+            assertFalse(connectionB.inboxHintController.isHintStreamConnected.value)
+            assertEquals("mac-a", connectionA.inboxHintController.activeInstanceId.value)
+            assertEquals("mac-b", connectionB.inboxHintController.activeInstanceId.value)
+            delay(200)
+            assertEquals(1, counts.getValue("mac-a").get())
+            assertEquals(1, counts.getValue("mac-b").get())
+
+            registry.onForegroundChanged(true)
+            awaitUntil {
+                counts.getValue("mac-a").get() >= 2 && counts.getValue("mac-b").get() >= 2 &&
+                    connectionA.inboxHintController.isForeground.value &&
+                    connectionB.inboxHintController.isForeground.value
+            }
+        } finally {
+            registry.close()
+            serverA.shutdown()
+            serverB.shutdown()
+        }
+    }
+
+    @Test
+    fun hostObjectIdStorageKeyMatchesIosLengthPrefixedEncoding() {
+        val id = AidenHostObjectId(instanceId = "mac-1", deviceId = "dev-a", objectId = "chat:1")
+        assertEquals("5:mac-15:dev-a6:chat:1", id.storageKey)
+        assertEquals(id, AidenHostObjectId.fromStorageKey(id.storageKey))
+        assertEquals(id, AidenHostObjectId.parse(id.storageKey))
+
+        val unicode = AidenHostObjectId(instanceId = "mø", deviceId = "dé", objectId = "😀:x")
+        val expectedUnicode = buildString {
+            listOf(unicode.instanceId, unicode.deviceId, unicode.objectId).forEach { segment ->
+                append(segment.toByteArray(Charsets.UTF_8).size)
+                append(':')
+                append(segment)
+            }
+        }
+        assertEquals(expectedUnicode, unicode.storageKey)
+        assertEquals(unicode, AidenHostObjectId.fromStorageKey(unicode.storageKey))
+
+        val emptySegments = AidenHostObjectId("", "", "")
+        assertEquals("0:0:0:", emptySegments.storageKey)
+        assertEquals(emptySegments, AidenHostObjectId.fromStorageKey(emptySegments.storageKey))
+
+        val encoded = Json.encodeToString(id)
+        assertEquals(id, Json.decodeFromString<AidenHostObjectId>(encoded))
+
+        val invalidKeys = listOf(
+            "",
+            "1:a1:b",
+            "1:a1:b1:c1:d",
+            "01:a1:b1:c",
+            "1:a1:b1:c0",
+            "1:a1:b1:c1",
+            ":a1:b1:c",
+            "x:a1:b1:c",
+            "1:a1:b2:c",
+            "1:a1:b-1:c",
+            "1:a1:b1:"
+        )
+        for (key in invalidKeys) {
+            assertNull("Should reject storage key: $key", AidenHostObjectId.fromStorageKey(key))
+        }
+    }
+
+    @Test
+    fun machinePreferencesStoreRoundTripsAndUsesIosCompatibleKeys() = runBlocking {
+        val dir = tempFolder.newFolder("prefs")
+        val legacyFile = File(dir, "machine_preferences.json")
+        legacyFile.writeText(
+            """{"machines":{"legacy":{"nameOverride":"Old","symbol":"laptopcomputer","color":"slate","isHidden":true}},"defaultRunOnInstanceId":"legacy"}""",
+            Charsets.UTF_8
+        )
+        val store = AidenMachinePreferencesStore(dir)
+        try {
+            store.awaitLoaded()
+            val legacy = store.saved("legacy")
+            assertNotNull(legacy)
+            assertEquals("Old", legacy!!.nameOverride)
+            assertEquals(AidenMachineKind.MACBOOK, legacy.kind)
+            assertEquals(AidenMachineFinish.SPACE_BLACK, legacy.finish)
+            assertTrue(legacy.isHidden)
+            assertEquals("legacy", store.defaultRunOnInstanceId())
+
+            // A machine seen for the first time takes the least-worn finish in assignment order.
+            val first = store.preferences("mac-a")
+            assertEquals(AidenMachineFinish.BLUE, first.finish)
+            assertEquals(AidenMachineKind.IMAC, first.kind)
+            val second = store.preferences("mac-b")
+            assertEquals(AidenMachineFinish.ORANGE, second.finish)
+
+            store.update("mac-a") {
+                it.copy(
+                    nameOverride = "  Studio Mac  ",
+                    kind = AidenMachineKind.MAC_STUDIO,
+                    finish = AidenMachineFinish.PURPLE,
+                    isHidden = true
+                )
+            }
+            assertEquals("Studio Mac", store.saved("mac-a")?.nameOverride)
+            assertEquals("Studio Mac", store.saved("mac-a")?.nickname)
+            assertEquals(AidenMachineKind.MAC_STUDIO, store.saved("mac-a")?.kind)
+            assertEquals(AidenMachineFinish.PURPLE, store.saved("mac-a")?.finish)
+            assertTrue(store.isHidden("mac-a"))
+            store.setDefaultRunOn("mac-b")
+            assertEquals("mac-b", store.defaultRunOnInstanceId())
+            store.flush()
+        } finally {
+            store.close()
+        }
+
+        val reloaded = AidenMachinePreferencesStore(dir)
+        try {
+            reloaded.awaitLoaded()
+            val savedA = reloaded.saved("mac-a")!!
+            assertEquals("Studio Mac", savedA.nameOverride)
+            assertEquals(AidenMachineKind.MAC_STUDIO, savedA.kind)
+            assertEquals(AidenMachineFinish.PURPLE, savedA.finish)
+            assertTrue(savedA.isHidden)
+            assertEquals(AidenMachineFinish.ORANGE, reloaded.saved("mac-b")?.finish)
+            assertEquals("mac-b", reloaded.defaultRunOnInstanceId())
+            assertEquals("mac-b", reloaded.snapshot.value.defaultRunOn)
+            assertEquals(
+                AidenMachinePreferencesSnapshot(
+                    machines = reloaded.snapshot.value.machines,
+                    defaultRunOnInstanceId = "mac-b"
+                ),
+                reloaded.snapshot.value
+            )
+            val persisted = File(dir, "machine_preferences.json").readText(Charsets.UTF_8)
+            assertTrue(persisted.contains("\"symbol\""))
+            assertTrue(persisted.contains("\"color\""))
+            assertTrue(persisted.contains("\"nameOverride\""))
+            assertTrue(persisted.contains("\"defaultRunOnInstanceId\""))
+
+            // A blank nickname clears, and removing the default machine clears the default too.
+            reloaded.update("mac-b") { it.copy(nameOverride = "   ") }
+            assertNull(reloaded.saved("mac-b")?.nameOverride)
+            reloaded.remove("mac-b")
+            assertNull(reloaded.saved("mac-b"))
+            assertNull(reloaded.defaultRunOnInstanceId())
+            reloaded.flush()
+        } finally {
+            reloaded.close()
+        }
+
+        val afterRemove = AidenMachinePreferencesStore(dir)
+        try {
+            afterRemove.awaitLoaded()
+            assertEquals(setOf("legacy", "mac-a"), afterRemove.snapshot.value.machines.keys)
+            assertNull(afterRemove.defaultRunOnInstanceId())
+            assertNull(afterRemove.snapshot.value.defaultRunOnInstanceId)
+        } finally {
+            afterRemove.close()
+        }
+    }
+
+    @Test
+    fun machinePreferencesStoreSerializesConcurrentUpdates() = runBlocking {
+        val dir = tempFolder.newFolder("concurrent-prefs")
+        val store = AidenMachinePreferencesStore(dir)
+        try {
+            store.awaitLoaded()
+            val jobs = (1..24).map { index ->
+                launch(Dispatchers.Default) {
+                    store.update("mac-$index") {
+                        it.copy(
+                            nameOverride = "Machine $index",
+                            kind = if (index % 2 == 0) AidenMachineKind.MAC_MINI else AidenMachineKind.MACBOOK,
+                            finish = AidenMachineFinish.assignmentOrder[(index - 1) % AidenMachineFinish.assignmentOrder.size]
+                        )
+                    }
+                }
+            }
+            jobs.joinAll()
+            store.flush()
+            assertEquals(24, store.snapshot.value.machines.size)
+            for (index in 1..24) {
+                val pref = store.saved("mac-$index")
+                assertNotNull(pref)
+                assertEquals("Machine $index", pref?.nameOverride)
+            }
+        } finally {
+            store.close()
+        }
+        val reloaded = AidenMachinePreferencesStore(dir)
+        try {
+            reloaded.awaitLoaded()
+            assertEquals(24, reloaded.snapshot.value.machines.size)
+            for (index in 1..24) {
+                assertEquals("Machine $index", reloaded.saved("mac-$index")?.nameOverride)
+            }
+        } finally {
+            reloaded.close()
+        }
+    }
+}
