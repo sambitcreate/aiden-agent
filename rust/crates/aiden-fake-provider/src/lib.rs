@@ -114,6 +114,13 @@ pub struct CutOffPart {
     pub end: CutOffEnd,
 }
 
+/// What a completion costs when its latest prompt holds `prompt`.
+#[derive(Debug)]
+struct Bill {
+    prompt: String,
+    usd: f64,
+}
+
 #[derive(Debug)]
 struct StreamedReply {
     prompt: String,
@@ -148,7 +155,7 @@ struct ScenarioSlot {
 struct Inner {
     requests: Vec<CapturedRequest>,
     /// What each full completion says it cost, in USD.
-    billed: Option<f64>,
+    billed: Option<Bill>,
     holding: bool,
     /// Held completions wait before their first chunk instead of after it.
     silent: bool,
@@ -389,7 +396,12 @@ impl FakeProvider {
     /// Each full completion from now on ends by reporting this cost, as OpenRouter bills one. Aiden
     /// reads it only from a host named `openrouter.ai`, so the `/openrouter.ai` path serves the same API.
     pub fn bill_completions(&self, usd: f64) {
-        self.shared.lock().billed = Some(usd);
+        self.shared.lock().billed = Some(Bill { prompt: String::new(), usd });
+    }
+
+    /// The same, for the completions whose latest prompt holds `prompt`; the others cost nothing.
+    pub fn bill_completions_with(&self, prompt: &str, usd: f64) {
+        self.shared.lock().billed = Some(Bill { prompt: prompt.to_owned(), usd });
     }
 
     /// `failCompletions`.
@@ -588,7 +600,7 @@ fn route(shared: &Shared, stream: &mut TcpStream, request: http::Request) -> io:
         body,
     };
     let (method, url) = (request.method.as_str(), request.url.as_str());
-    let url = url.strip_prefix("/openrouter.ai").unwrap_or(url);
+    let url = url.strip_prefix("/openrouter.ai/api").or_else(|| url.strip_prefix("/openrouter.ai")).unwrap_or(url);
     let listed = &shared.listed_models;
     let field = |model: &Value, key: &str| model.as_object().and_then(|o| o.get(key)).cloned().unwrap_or(Value::Null);
     let listing = match (method, url) {
@@ -707,7 +719,7 @@ fn complete(shared: &Shared, stream: &mut TcpStream, body: &Value) -> io::Result
         if used_up {
             inner.tool_free.remove(index);
         }
-        return send_completion(shared, inner, stream, Reply::Text(text));
+        return send_completion(shared, inner, stream, Reply::Text(text), &user_text);
     }
 
     for (is_rate_limit, error_type, message) in [
@@ -770,10 +782,10 @@ fn complete(shared: &Shared, stream: &mut TcpStream, body: &Value) -> io::Result
     // completion with its actual available schema consumes a script.
     if has_tools && let Some(slot) = inner.scenarios.iter_mut().find(|s| user_text.contains(&s.script.prompt)) {
         let reply = advance_scenario(slot, &messages, &tools);
-        return send_completion(shared, inner, stream, reply);
+        return send_completion(shared, inner, stream, reply, &user_text);
     }
 
-    send_completion(shared, inner, stream, Reply::Text(E2E_ASSISTANT_RESPONSE.to_owned()))
+    send_completion(shared, inner, stream, Reply::Text(E2E_ASSISTANT_RESPONSE.to_owned()), &user_text)
 }
 
 fn advance_scenario(slot: &mut ScenarioSlot, messages: &[&Object], tools: &[&Value]) -> Reply {
@@ -855,6 +867,7 @@ fn send_completion(
     inner: MutexGuard<'_, Inner>,
     stream: &mut TcpStream,
     reply: Reply,
+    prompt: &str,
 ) -> io::Result<()> {
     let holding = inner.holding.then_some(inner.release_generation);
     let silent = inner.silent;
@@ -892,7 +905,7 @@ fn send_completion(
         wait_for_release();
     }
     stream.write_all(chunk(COMPLETION_ID, json!({}), Some(reason)).as_bytes())?;
-    let billed = shared.lock().billed;
+    let billed = shared.lock().billed.as_ref().filter(|bill| prompt.contains(&bill.prompt)).map(|bill| bill.usd);
     if let Some(usd) = billed {
         let usage = json!({ "prompt_tokens": 8, "completion_tokens": 2, "cost": usd, "is_byok": false });
         let bill = json!({ "id": COMPLETION_ID, "model": E2E_MODEL_ID, "choices": [], "usage": usage });

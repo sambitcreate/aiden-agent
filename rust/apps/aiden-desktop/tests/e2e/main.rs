@@ -362,6 +362,7 @@ mod review_links;
 mod settings_model_picker;
 mod shell_regions;
 mod slash_commands;
+mod spending_sign_ins;
 mod studio_foundation;
 mod subagent_custom_agent_background;
 mod subagent_custom_agent_tools;

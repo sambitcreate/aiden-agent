@@ -714,7 +714,7 @@ impl DesktopBotExecutionPort {
         let built = (|| {
             let provider_id = proof.binding.source_provider_id.clone();
             let model_id = proof.binding.source_model_id.clone();
-            let (provider, model) = pi.model_runtime_identity(&provider_id, &model_id).map_err(|message| {
+            let (_, model) = pi.model_runtime_identity(&provider_id, &model_id).map_err(|message| {
                 BotExecutionError::new(
                     BotExecutionErrorKind::ModelUnavailable(BotFallbackReason::ModelUnavailable),
                     message,
@@ -727,10 +727,7 @@ impl DesktopBotExecutionPort {
                     "This run's model can't use its thinking level, so retrying it won't help. Choose another level in the Bot's or routine's Model settings, then send a new message or run the routine again.",
                 ));
             }
-            let counts = !aiden_provider_prefs::helpers::is_local_provider_deployment(
-                provider.deployment.as_deref(),
-                Some(provider.base_url.as_str()),
-            );
+            let counts = spending.provider_counts(&provider_id);
             let transport: Arc<dyn BotExecutionTransport> = Arc::new(DesktopBotTransport {
                 pi: pi.clone(),
                 bot_id: claim.root.bot_id.clone(),

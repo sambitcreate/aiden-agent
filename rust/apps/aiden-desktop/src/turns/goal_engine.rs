@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use aiden_agent_core::AgentMessage;
+use aiden_chat_orchestration::usage::{ResponseCostStatus, ResponseUsage, ResponseUsageStatus};
 use aiden_chat_orchestration::{ChatTurnAdmission, ChatTurnLease, GenerationService};
 use aiden_chats::{AppendMeta, ChatStore};
 use aiden_config::PortableConfigStores;
@@ -31,12 +32,15 @@ use aiden_goals::{
     WindowRoundOwner, WindowRoundPayload, goal_chat_refusal, goal_view, review_goal, settled_goal_notification,
 };
 use aiden_json::{JsString, Object, Value};
+use aiden_limits::spending_core::SpendingOwner;
 use aiden_pi_ai::AssistantMessage;
 use async_trait::async_trait;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::app::{App, UiEvent, UiSender};
+use crate::turns::generation::ProviderBook;
+use crate::turns::limits::Limits;
 use crate::turns::{DesktopGenerationStart, Event, LeaseGuard, LiveTurn, block_on_ready};
 use aiden_shell_core::route::Route;
 
@@ -338,8 +342,10 @@ impl GoalLoopDeps for LoopDeps {
         let (Some(provider_id), Some(model_id)) = (text("providerId"), text("model")) else { return Ok(unusable) };
         let Some(pi) = lock(&self.0.links.pi).clone() else { return Ok(unusable) };
         let runtime = pi.title_runtime(&provider_id, &model_id)?;
+        let limits = pi.usage_limit_bridge().map(|bridge| (bridge.limits.clone(), pi.provider_book()));
         let messages = chat.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
-        let deps: Arc<dyn GoalReviewerDeps> = Arc::new(ReviewDeps::new(runtime, messages, Arc::clone(&self.0)));
+        let deps: Arc<dyn GoalReviewerDeps> =
+            Arc::new(ReviewDeps::new(runtime, messages, &goal.chat_id, limits, Arc::clone(&self.0)));
         Ok(review_goal(&deps, GoalText::from(&goal), allow_wait, signal).await)
     }
 
@@ -477,12 +483,17 @@ struct ReviewDeps {
     provider: ReviewProviderInfo,
     messages: Vec<Value>,
     shared: Arc<Shared>,
+    /// The chat's spending and Usage, where the review is counted.
+    limits: Option<(Limits, ProviderBook)>,
+    owner: SpendingOwner,
 }
 
 impl ReviewDeps {
     fn new(
         runtime: aiden_chat_orchestration::title::TitleModelRuntime,
         messages: Vec<Value>,
+        chat_id: &str,
+        limits: Option<(Limits, ProviderBook)>,
         shared: Arc<Shared>,
     ) -> Self {
         let m = &runtime.model;
@@ -501,7 +512,7 @@ impl ReviewDeps {
             label: runtime.provider_label.clone(),
             local: runtime.local,
         };
-        Self { runtime, model, provider, messages, shared }
+        Self { runtime, model, provider, messages, shared, limits, owner: SpendingOwner::chat(chat_id) }
     }
 }
 
@@ -551,12 +562,47 @@ impl GoalReviewerDeps for ReviewDeps {
     }
 
     async fn spending_refusal(&self) -> Option<String> {
-        None
+        let (limits, _) = self.limits.as_ref()?;
+        limits.spending.refusal(&self.owner, None).unwrap_or_else(|error| Some(error.message))
     }
 
-    fn count_spend(&self, _message: &AssistantMessage) {}
+    fn count_spend(&self, message: &AssistantMessage) {
+        let Some((limits, _)) = &self.limits else { return };
+        let counted = limits.spending.record_answer(&self.owner, &self.provider.id, message.usage.cost.total);
+        if let Err(error) = counted {
+            eprintln!("aiden-desktop: a goal review's cost was not counted: {}", error.message);
+        }
+    }
 
-    async fn record_usage(&self, _record: ReviewUsageRecord) -> Result<(), String> {
+    async fn record_usage(&self, record: ReviewUsageRecord) -> Result<(), String> {
+        let Some((limits, providers)) = &self.limits else { return Ok(()) };
+        let now = self.shared.clock.now_ms() as f64;
+        let usage = match &record.answer {
+            Some(answer) => {
+                ResponseUsage::from_assistant(answer, &self.runtime.model, record.local, &record.source, now)
+            }
+            None => ResponseUsage {
+                timestamp: now,
+                source: record.source,
+                provider_id: record.provider_id,
+                model_label: if record.model_label.is_empty() { record.model_id.clone() } else { record.model_label },
+                model_id: record.model_id,
+                local: record.local,
+                status: if record.status == "cancelled" {
+                    ResponseUsageStatus::Cancelled
+                } else {
+                    ResponseUsageStatus::Failed
+                },
+                tokens: None,
+                cost_status: if record.local {
+                    ResponseCostStatus::NotApplicable
+                } else {
+                    ResponseCostStatus::Unavailable
+                },
+                cost_usd: None,
+            },
+        };
+        limits.usage_recorder(providers.clone()).record(&usage);
         Ok(())
     }
 

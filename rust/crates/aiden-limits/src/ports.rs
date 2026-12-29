@@ -126,7 +126,7 @@ impl SpendingPort for SpendingService {
             owner: spending_owner(&spend.owner),
             provider_id: spend.provider_id.clone(),
             model_id: spend.model.clone(),
-            counts: true,
+            counts: self.provider_counts(&spend.provider_id),
         };
         match self.before_dispatch(&input).map_err(port_error)? {
             DispatchAdmission::Recorded { .. } => Ok(()),

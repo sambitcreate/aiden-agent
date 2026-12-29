@@ -51,7 +51,7 @@ Spending limits stop a chat, a Bot or a routine run once it has spent a set amou
 
 ### What counts
 
-Only requests paid for with an **API key** count. A Claude or ChatGPT sign-in (a subscription), and models running on the computer, count as $0. A chat's helpers count toward that chat, including the summaries a helper writes to shorten its history; a helper checks the balance before each summary. Prices come from the model catalog Aiden ships; a model with no price counts as $0.
+Only requests paid for with an **API key** count. A Claude or ChatGPT sign-in (a subscription), and models running on the computer, count as $0. When Aiden can't read how a provider is signed in, its requests count, so an error never gets around a limit. A chat's helpers count toward that chat, including the summaries a helper writes to shorten its history; a helper checks the balance before each summary. Prices come from the model catalog Aiden ships; a model with no price counts as $0.
 
 The check that asks a keep-going goal's chat model whether the goal is done (`goal-review` in usage) counts toward that chat too, and is checked against the chat's limit before it is sent: a chat at its limit sends no review.
 

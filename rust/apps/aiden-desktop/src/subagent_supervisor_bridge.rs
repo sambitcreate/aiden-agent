@@ -250,42 +250,6 @@ impl SubagentChildSession for UnavailableChildSession {
     fn cancel(&self) {}
 }
 
-/// The summary accounting of a helper's compactions (`createPiCompactionModels(childRuntime,
-/// recordUsage, beforeSendRefusal)`): each finished summary counts to the parent chat's
-/// spending (`spendingMeter.count`) and is recorded as `compaction` usage; the chat cap is
-/// checked before every summary request.
-fn child_summary_accounting(
-    pi: &crate::turns::generation::PiRuntime,
-    chat_id: &str,
-    model: &aiden_pi_ai::Model,
-) -> (Option<aiden_compaction::SummaryAccounting>, Option<aiden_compaction::SummaryRefusal>) {
-    let Some(bridge) = pi.usage_limit_bridge().filter(|_| !chat_id.is_empty()) else { return (None, None) };
-    let owner = aiden_limits::spending_core::SpendingOwner::chat(chat_id);
-    let local = child_usage::runs_locally(pi, &model.provider);
-    let record_usage = child_usage::answer_recorder(pi, model, "compaction");
-    let accounting: aiden_compaction::SummaryAccounting = {
-        let spending = Arc::clone(&bridge.limits.spending);
-        let owner = owner.clone();
-        Arc::new(move |message: aiden_pi_ai::AssistantMessage| {
-            if !local {
-                drop(spending.record(&owner, message.usage.cost.total));
-            }
-            if let Some(record) = &record_usage {
-                record(&message);
-            }
-            Box::pin(async {})
-        })
-    };
-    let refusal: aiden_compaction::SummaryRefusal = {
-        let spending = Arc::clone(&bridge.limits.spending);
-        Arc::new(move || {
-            let refusal = spending.refusal(&owner, None).ok().flatten();
-            Box::pin(async move { refusal })
-        })
-    };
-    (Some(accounting), Some(refusal))
-}
-
 // ============================================================================
 // Write-broker hook + telemetry sink.
 // ============================================================================
@@ -1565,7 +1529,7 @@ impl SupervisorHooks for DesktopSupervisorHooks {
                             serde_json::from_value(pi.child_model_value(&provider_id, &model_id)?)
                                 .map_err(|_| "The helper's model could not be resolved.".to_owned())?;
                         let (summary_accounting, summary_refusal) =
-                            child_summary_accounting(&pi, &child_chat_id, &model);
+                            child_usage::child_summary_accounting(&pi, &child_chat_id, &model);
                         let record_usage = child_usage::answer_recorder(&pi, &model, "subagent");
                         let clock: Arc<dyn aiden_core::Clock> = Arc::clone(&harness_clock);
                         let ids: Arc<dyn aiden_core::IdSource> = Arc::new(aiden_core::RandomIds);

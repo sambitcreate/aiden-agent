@@ -1678,9 +1678,9 @@ fn approval_judge_runtime(
         base_url: provider.as_ref().map(|provider| provider.base_url.clone()).unwrap_or_default(),
         deployment: provider.as_ref().and_then(|provider| provider.deployment.clone()),
     };
-    let local = aiden_limits::usage_accounting::is_local_model_provider(&accounting);
+    let (providers, judged_by) = (ctx.providers.clone(), provider_id.clone());
     let counts_spend = Arc::new(move || {
-        let counts = !local;
+        let counts = providers.spend_counts(&judged_by);
         Box::pin(async move { counts }) as Pin<Box<dyn Future<Output = bool> + Send>>
     });
     let runtime = Arc::new(ApprovalJudgeRuntime {
@@ -3226,11 +3226,7 @@ fn record_bot_tool_call(
     if let Err(error) = bridge.limits.usage.record(&record) {
         eprintln!("aiden-desktop: a Bot's {source} usage was not recorded: {error}");
     }
-    let cost = message.usage.cost.total;
-    if !aiden_limits::usage_accounting::is_local_model_provider(&provider)
-        && cost > 0.0
-        && let Err(error) = bridge.limits.spending.record(owner, cost)
-    {
+    if let Err(error) = bridge.limits.spending.record_answer(owner, provider_id, message.usage.cost.total) {
         eprintln!("aiden-desktop: a Bot's {source} cost was not counted: {}", error.message);
     }
 }
