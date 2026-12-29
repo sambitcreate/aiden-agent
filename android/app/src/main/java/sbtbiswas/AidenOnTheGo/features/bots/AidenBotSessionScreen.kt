@@ -1,78 +1,124 @@
 package sbtbiswas.AidenOnTheGo.features.bots
 
-import androidx.core.net.toUri
-
-import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
+import android.Manifest
+import android.content.ContentValues
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material.icons.outlined.EventRepeat
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.SdStorage
 import androidx.compose.material3.*
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import sbtbiswas.AidenOnTheGo.R
+import sbtbiswas.AidenOnTheGo.config.AidenVoiceInputStore
+import sbtbiswas.AidenOnTheGo.features.chat.AidenComposerMorphingAction
+import sbtbiswas.AidenOnTheGo.features.chat.AidenHarmonicWaveform
 import sbtbiswas.AidenOnTheGo.features.chat.AidenMessageImageAttachments
 import sbtbiswas.AidenOnTheGo.features.chat.AidenMessageMediaEdge
 import sbtbiswas.AidenOnTheGo.features.chat.AidenPowerSaveScope
-import sbtbiswas.AidenOnTheGo.features.chat.AidenStreamingRichText
-import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.chat.AidenQuestionCard
-import sbtbiswas.AidenOnTheGo.features.chat.AidenSpendingNotice
 import sbtbiswas.AidenOnTheGo.features.chat.AidenRunInputSplitButton
+import sbtbiswas.AidenOnTheGo.features.chat.AidenSpendingNotice
+import sbtbiswas.AidenOnTheGo.features.chat.AidenStreamingRichText
+import sbtbiswas.AidenOnTheGo.features.chat.ComposerVoiceInputController
+import sbtbiswas.AidenOnTheGo.features.chat.ComposerVoiceInputState
+import sbtbiswas.AidenOnTheGo.features.chat.aidenComposerVoiceActionState
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.notifications.AidenScheduledRunNotifier
+import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenFilledIconButtonColors
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenTextFieldColors
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.time.Instant
 
 /** The glyph a connect card or preset chip shows for a host `iconId`. */
@@ -133,6 +179,10 @@ object AidenBotSessionTags {
     const val PROPOSAL_CARD = "bot_session_proposal_card"
     /** Revision 42: one "Needs you" card. */
     const val ISSUE_CARD = "bot_session_issue_card"
+    const val ATTACHMENT_BUTTON = "bot_session_attachment_button"
+    const val ATTACHMENT_STRIP = "bot_session_attachment_strip"
+    const val VOICE_BUTTON = "bot_session_voice_button"
+    const val VOICE_CANCEL = "bot_session_voice_cancel"
 }
 
 /** Neutral squircle tile with a connection glyph; no coloured border. */
@@ -165,11 +215,21 @@ fun AidenBotSessionScreen(
     onBotDeleted: () -> Unit = onNavigateBack,
     /** The "Memory updated" caption opens Profile → Memory. */
     onNavigateToBotMemory: (String) -> Unit = onNavigateToBotProfile,
-    onOpenPeerExchange:(String)->Unit = {}
+    onOpenPeerExchange:(String)->Unit = {},
+    /** Optional: tests and hosts can supply the Bot upload transport. */
+    attachmentTransport: AidenBotAttachmentTransport? = null,
+    /** Optional: shares the app's Voice input mode store; the default reads the same preferences. */
+    voiceInputStore: AidenVoiceInputStore? = null,
+    /** Catch Up's unsaved-attachment guard observes whether this chat holds photos or files. */
+    onHoldsAttachmentsChange: (Boolean) -> Unit = {}
 ) {
     // One battery-saver receiver for the chat's faces, marks and skeletons.
     AidenPowerSaveScope {
-        AidenBotSessionContent(botId, coordinator, onNavigateBack, onNavigateToBotProfile, botDeleter, onBotDeleted, onNavigateToBotMemory, onOpenPeerExchange)
+        AidenBotSessionContent(
+            botId, coordinator, onNavigateBack, onNavigateToBotProfile, botDeleter, onBotDeleted,
+            onNavigateToBotMemory, onOpenPeerExchange, attachmentTransport, voiceInputStore,
+            onHoldsAttachmentsChange
+        )
     }
 }
 
@@ -182,7 +242,10 @@ private fun AidenBotSessionContent(
     botDeleter: AidenBotDeleter?,
     onBotDeleted: () -> Unit,
     onNavigateToBotMemory: (String) -> Unit,
-    onOpenPeerExchange:(String)->Unit
+    onOpenPeerExchange:(String)->Unit,
+    attachmentTransport: AidenBotAttachmentTransport?,
+    voiceInputStore: AidenVoiceInputStore?,
+    onHoldsAttachmentsChange: (Boolean) -> Unit
 ) {
     val palette = AidenTheme.palette
     val resources = LocalResources.current
@@ -210,12 +273,28 @@ private fun AidenBotSessionContent(
         onDispose{resumeVisit.incrementAndGet();lifecycleOwner.lifecycle.removeObserver(observer)}
     }
     val resumePairing=coordinator.activePairing
-    val controller = remember(botId, cl, resumePairing, lifecycleOwner) {
+    val attachmentsSupported = aidenBotAttachmentsSupported(serverInfo, coordinator.installationStore.activeInstallation)
+    val attachmentController = remember(botId, cl, resumePairing, attachmentTransport) {
+        AidenBotAttachmentController(
+            botId = botId,
+            transport = attachmentTransport ?: AidenRemoteBotAttachmentTransport(cl),
+            rawImages = { coordinator.serverInfo.value?.supportsRawUploads == true }
+        )
+    }
+    val attachments by attachmentController.attachments.collectAsStateWithLifecycle()
+    val sessionTransport = remember(botId, cl, resumePairing, attachmentController) {
+        AidenBotAttachmentAwareSessionTransport(
+            cl,
+            AidenRemoteBotSessionTransport(cl),
+            attachmentController::readyReferences
+        )
+    }
+    val controller = remember(botId, cl, resumePairing, lifecycleOwner, attachmentController, sessionTransport) {
         // The pairing names the chat's cached transcript and its unsent messages (R14, R17).
         val sessionKey = coordinator.installationStore.activeInstallation?.let { AidenBotSessionKey(it.instanceId, it.deviceId, botId) }
         AidenBotSessionController(
             botId,
-            AidenRemoteBotSessionTransport(cl),
+            sessionTransport,
             scope,
             knownState,
             activitySupported = activitySupportedNow,
@@ -299,6 +378,198 @@ private fun AidenBotSessionContent(
         }
     }
     var draft by rememberSaveable(botId) { mutableStateOf("") }
+    val latestDraft by rememberUpdatedState(draft)
+    val context = LocalContext.current
+    val haptics = LocalAidenHaptics.current
+    var recentlySentAttachments by remember(botId) { mutableStateOf<Map<String, List<StagedBotAttachment>>>(emptyMap()) }
+    var attachmentNotice by remember(botId) { mutableStateOf<String?>(null) }
+
+    val voiceInput = remember(context) { ComposerVoiceInputController(context.applicationContext) }
+    val voiceStore = remember(context, voiceInputStore) {
+        voiceInputStore ?: AidenVoiceInputStore(context.applicationContext)
+    }
+    val voiceMode by voiceStore.mode.collectAsStateWithLifecycle()
+    val currentVoiceMode by rememberUpdatedState(voiceMode)
+    var pendingVoiceStart by remember { mutableStateOf(false) }
+    DisposableEffect(voiceInput, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) voiceInput.cancelDiscardingRecording()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            voiceInput.destroy()
+        }
+    }
+    fun startVoiceInput() {
+        voiceInput.start(
+            mode = currentVoiceMode,
+            currentDraft = latestDraft,
+            client = cl,
+            updateDraft = { value -> draft = AidenBotVoiceDraft.bounded(value) }
+        )
+    }
+    val microphonePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (pendingVoiceStart) {
+            pendingVoiceStart = false
+            if (granted) startVoiceInput() else voiceInput.reportPermissionDenied()
+        }
+    }
+    val onToggleVoice: () -> Unit = {
+        haptics.selection()
+        if (voiceInput.isListening) {
+            voiceInput.stopKeepingTranscript()
+        } else if (!voiceInput.isBusy) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                startVoiceInput()
+            } else {
+                pendingVoiceStart = true
+                microphonePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+
+    fun addPickedUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        attachmentNotice = null
+        val capacity = attachmentController.remainingCapacity
+        val picked = uris.take(capacity)
+        val overflow = uris.size - picked.size
+        if (picked.isEmpty()) {
+            attachmentNotice = resources.getQuantityString(R.plurals.bot_attachment_failed_many, 1, 1)
+            return
+        }
+        scope.launch {
+            var readFailures = 0
+            val inputs = picked.mapNotNull { uri ->
+                val name = aidenBotPickedFileName(context, uri)
+                if (name == null) {
+                    readFailures++
+                    return@mapNotNull null
+                }
+                val mime = aidenBotMimeFor(name, context.contentResolver.getType(uri))
+                val isImage = AidenBotAttachmentPolicy.isImage(mime, name)
+                val limit = if (isImage) AidenBotAttachmentPolicy.MAX_SOURCE_IMAGE_BYTES else AidenBotAttachmentPolicy.MAX_TEXT_BYTES
+                val bytes = aidenBotReadUriBounded(context, uri, limit)
+                if (bytes == null) {
+                    readFailures++
+                    return@mapNotNull null
+                }
+                if (isImage) AidenBotAttachmentInput.image(name, bytes, mime)
+                else AidenBotAttachmentInput.file(name, mime, bytes)
+            }
+            val staged = attachmentController.stage(inputs)
+            var failures = overflow + readFailures + (inputs.size - staged.size)
+            if (staged.isNotEmpty()) {
+                failures += attachmentController.upload(staged.map { it.id })
+            }
+            if (failures > 0) {
+                attachmentNotice = resources.getQuantityString(R.plurals.bot_attachment_failed_many, failures, failures)
+            } else if (inputs.isEmpty()) {
+                attachmentNotice = resources.getString(R.string.bot_attachment_read_failed)
+            }
+        }
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(10)
+    ) { uris -> addPickedUris(uris) }
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> addPickedUris(uris) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (success && uri != null) {
+            scope.launch {
+                val bytes = aidenBotReadUriBounded(context, uri, AidenBotAttachmentPolicy.MAX_SOURCE_IMAGE_BYTES)
+                aidenBotDiscardCameraUri(context, uri)
+                if (bytes == null) {
+                    attachmentNotice = resources.getString(R.string.bot_attachment_camera_failed)
+                    return@launch
+                }
+                val input = AidenBotAttachmentInput.image(
+                    resources.getString(R.string.bot_attachment_camera_name), bytes, "image/jpeg"
+                )
+                val staged = attachmentController.stage(listOf(input))
+                val failed = (if (staged.isEmpty()) 1 else 0) + attachmentController.upload(staged.map { it.id })
+                if (failed > 0) attachmentNotice = resources.getQuantityString(R.plurals.bot_attachment_failed_many, failed, failed)
+            }
+        } else if (uri != null) {
+            aidenBotDiscardCameraUri(context, uri)
+        }
+    }
+    val cameraPreviewLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicturePreview()
+    ) { bitmap ->
+        if (bitmap == null) {
+            attachmentNotice = resources.getString(R.string.bot_attachment_camera_failed)
+        } else {
+            scope.launch {
+                val bytes = withContext(Dispatchers.IO) {
+                    ByteArrayOutputStream().use { stream ->
+                        if (bitmap.compress(Bitmap.CompressFormat.JPEG, 90, stream)) stream.toByteArray() else null
+                    }
+                }
+                if (bytes == null) {
+                    attachmentNotice = resources.getString(R.string.bot_attachment_camera_failed)
+                    return@launch
+                }
+                val input = AidenBotAttachmentInput.image(
+                    resources.getString(R.string.bot_attachment_camera_name), bytes, "image/jpeg"
+                )
+                val staged = attachmentController.stage(listOf(input))
+                val failed = (if (staged.isEmpty()) 1 else 0) + attachmentController.upload(staged.map { it.id })
+                if (failed > 0) attachmentNotice = resources.getQuantityString(R.plurals.bot_attachment_failed_many, failed, failed)
+            }
+        }
+    }
+    val launchCamera: () -> Unit = {
+        val uri = aidenBotCreateCameraUri(context)
+        if (uri != null) {
+            pendingCameraUri = uri
+            val launched = runCatching { cameraLauncher.launch(uri) }.isSuccess
+            if (!launched) {
+                pendingCameraUri = null
+                aidenBotDiscardCameraUri(context, uri)
+                cameraPreviewLauncher.launch(null)
+            }
+        } else {
+            cameraPreviewLauncher.launch(null)
+        }
+    }
+    var pendingCameraRequest by remember { mutableStateOf(false) }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (pendingCameraRequest) {
+            pendingCameraRequest = false
+            if (granted) launchCamera()
+            else attachmentNotice = resources.getString(R.string.bot_attachment_camera_permission)
+        }
+    }
+    val onRequestCamera: () -> Unit = {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            launchCamera()
+        } else {
+            pendingCameraRequest = true
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+    LaunchedEffect(attachments.isNotEmpty()) {
+        onHoldsAttachmentsChange(attachments.isNotEmpty())
+    }
+    DisposableEffect(attachmentController) {
+        onDispose {
+            onHoldsAttachmentsChange(false)
+            attachmentController.cancelPending()
+        }
+    }
     // Steer or Queue while the Bot works: Queue by default, and Queue again once the turn ends.
     var busyMode by remember(botId) { mutableStateOf(AidenStreamInputMode.QUEUE) }
     LaunchedEffect(ui.isRunning) { busyMode = aidenBotBusyMode(busyMode, ui.isRunning) }
@@ -560,7 +831,11 @@ private fun AidenBotSessionContent(
                             Text(stringResource(if(entry.direction==sbtbiswas.AidenOnTheGo.models.AidenPeerDirection.SENT)R.string.bot_peers_messaged else R.string.bot_peers_message_from,entry.peerName),color=palette.secondary)
                             if(serverInfo?.supportsBotPeerExchanges==true)AidenTonalButton(stringResource(R.string.bot_peers_view_exchange),onClick={onOpenPeerExchange(entry.exchangeId)})
                         }
-                        is AidenBotSessionEntry.Message -> AidenBotSessionMessageRow(entry)
+                        is AidenBotSessionEntry.Message -> AidenBotSessionMessageRow(
+                            entry,
+                            attachments = if (entry.role == AidenBotMessageRole.USER) recentlySentAttachments[entry.text].orEmpty() else emptyList(),
+                            imageData = attachmentController::imageData
+                        )
                         is AidenBotSessionEntry.ConnectCard -> AidenBotConnectCard(
                             card = entry,
                             canRequest = canRequestConnections,
@@ -617,15 +892,32 @@ private fun AidenBotSessionContent(
                     }
                 }
                 // The Mac's Queued bubbles, then this phone's own messages on their way (R14).
-                items(ui.queued, key = { "queued-${it.submissionId}" }) { message -> AidenBotQueuedBubble(message) }
+                items(ui.queued, key = { "queued-${it.submissionId}" }) { message ->
+                    val queuedAttachments = recentlySentAttachments[message.text].orEmpty()
+                    Column(Modifier.fillMaxWidth()) {
+                        if (queuedAttachments.isNotEmpty()) {
+                            AidenBotSentAttachments(queuedAttachments, attachmentController::imageData)
+                        }
+                        AidenBotQueuedBubble(message)
+                    }
+                }
                 items(outgoing, key = { it.id }) { message ->
-                    AidenBotOutgoingBubble(
-                        message = message,
-                        look = ui.look(message),
-                        canRetry = ui.canSend,
-                        onRetry = { scope.launch { controller.retrySend(message.id) } },
-                        onRemove = { controller.discardSend(message.id) }
-                    )
+                    val outgoingAttachments = recentlySentAttachments[message.text].orEmpty()
+                    Column(Modifier.fillMaxWidth()) {
+                        if (outgoingAttachments.isNotEmpty()) {
+                            AidenBotSentAttachments(outgoingAttachments, attachmentController::imageData)
+                        }
+                        AidenBotOutgoingBubble(
+                            message = message,
+                            look = ui.look(message),
+                            canRetry = ui.canSend,
+                            onRetry = { scope.launch { controller.retrySend(message.id) } },
+                            onRemove = {
+                                sessionTransport.forgetAttachments(botId, message.text)
+                                controller.discardSend(message.id)
+                            }
+                        )
+                    }
                 }
                 // Revision 42 (`bot:issues`): the host's "Needs you" cards.
                 items(ui.openIssues.filter { issue ->
@@ -775,6 +1067,9 @@ private fun AidenBotSessionContent(
             }
             AidenBotConnectionHintRow(aidenBotConnectionHint(ui, System.currentTimeMillis()), onTryAgain = { scope.launch { controller.refetch() } })
             val composerMode = ui.composerMode
+            val attachmentsBusy = attachments.any { it.isBusy }
+            val canAttachNow = attachmentsSupported && ui.canSend && ui.handoff == null &&
+                !attachmentsBusy && attachmentController.remainingCapacity > 0
             AidenBotSessionComposer(
                 draft = draft,
                 onDraftChange = { draft = it.take(AidenBotSessionWire.MAX_MESSAGE_LENGTH) },
@@ -791,20 +1086,93 @@ private fun AidenBotSessionContent(
                 busy = ui.offersBusyModes && composerMode == AidenBotComposerMode.MESSAGE,
                 busyMode = busyMode,
                 onPickBusyMode = { busyMode = it },
+                attachments = attachments,
+                attachmentsSupported = attachmentsSupported,
+                canAttach = canAttachNow,
+                attachmentNotice = attachmentNotice,
+                onPickPhotos = {
+                    attachmentNotice = null
+                    photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                onPickFiles = {
+                    attachmentNotice = null
+                    filePickerLauncher.launch(aidenBotAttachmentFileMimeTypes)
+                },
+                onRequestCamera = {
+                    attachmentNotice = null
+                    onRequestCamera()
+                },
+                onRemoveAttachment = { attachment ->
+                    attachmentNotice = null
+                    scope.launch { attachmentController.remove(attachment.id) }
+                },
+                onRetryAttachment = { attachment ->
+                    attachmentNotice = null
+                    scope.launch {
+                        if (!attachmentController.retry(attachment.id)) {
+                            attachmentNotice = resources.getQuantityString(R.plurals.bot_attachment_failed_many, 1, 1)
+                        }
+                    }
+                },
+                imageData = attachmentController::imageData,
+                canStartVoice = !ui.isRunning,
+                voiceState = voiceInput.state,
+                voiceError = voiceInput.errorMessage,
+                onToggleVoice = onToggleVoice,
+                onCancelVoice = {
+                    haptics.selection()
+                    voiceInput.cancelDiscardingRecording()
+                },
                 onSend = send@{
                     if (ui.composerHeldForPlan) return@send
+                    if (attachmentsBusy) return@send
+                    voiceInput.stopBeforeSubmittingDraft()
+                    if (composerMode == AidenBotComposerMode.HANDOFF_NOTE && attachments.isNotEmpty()) {
+                        attachmentNotice = resources.getString(
+                            if (attachments.any { it.kind == AidenAttachmentKind.IMAGE }) R.string.bot_attachment_handoff_photos
+                            else R.string.bot_attachment_handoff_files
+                        )
+                        return@send
+                    }
                     // The draft clears at once and the bubble shows (R14); a refused message comes back.
                     val text = draft
-                    draft = ""
                     if (composerMode == AidenBotComposerMode.HANDOFF_NOTE) {
+                        draft = ""
                         scope.launch {
                             if (!controller.answerHandoff(AidenBotHandoffOutcome.DONE, text) && draft.isEmpty()) draft = text
                         }
                     } else {
+                        val ready = attachments.filter {
+                            it.status == StagedBotAttachmentStatus.UPLOADED &&
+                                it.attachmentId != null &&
+                                it.reference?.isValid() == true
+                        }
+                        val trimmed = text.trim()
+                        if (trimmed.isEmpty() && ready.isEmpty()) return@send
+                        val wireText = if (trimmed.isEmpty()) AidenBotAttachmentPolicy.ATTACHMENT_ONLY_SENTINEL else text
+                        draft = ""
                         val mode = if (ui.offersBusyModes) busyMode else null
                         justSent = true
+                        attachmentNotice = null
+                        val references = ready.mapNotNull { it.reference }
+                        sessionTransport.expectAttachments(botId, wireText, references)
                         scope.launch {
-                            if (!controller.send(text, mode) && draft.isEmpty()) draft = text
+                            if (!controller.send(wireText, mode)) {
+                                sessionTransport.forgetAttachments(botId, wireText)
+                                if (draft.isEmpty()) draft = text
+                            } else {
+                                attachmentController.clearOnSend()
+                                if (ready.isNotEmpty()) {
+                                    val keys = buildSet {
+                                        add(wireText)
+                                        add(trimmed)
+                                        if (wireText == AidenBotAttachmentPolicy.ATTACHMENT_ONLY_SENTINEL) add("")
+                                    }
+                                    val updated = recentlySentAttachments.toMutableMap()
+                                    for (key in keys) updated[key] = ready
+                                    recentlySentAttachments = updated
+                                }
+                            }
                         }
                     }
                 }
@@ -837,20 +1205,378 @@ private fun AidenBotSessionSkeleton(shimmer: Boolean) {
 }
 
 @Composable
-private fun AidenBotSessionMessageRow(message: AidenBotSessionEntry.Message) {
+private fun AidenBotSessionMessageRow(
+    message: AidenBotSessionEntry.Message,
+    attachments: List<StagedBotAttachment> = emptyList(),
+    imageData: (String) -> ByteArray? = { null }
+) {
     val palette = AidenTheme.palette
     when (message.role) {
-        AidenBotMessageRole.USER -> AidenBotPendingBubbleView(
-            text = message.text,
-            faded = false,
-            label = message.label
-        )
+        AidenBotMessageRole.USER -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+            if (attachments.isNotEmpty()) {
+                AidenBotSentAttachments(attachments, imageData)
+            }
+            AidenBotPendingBubbleView(
+                text = message.text,
+                faded = false,
+                label = message.label
+            )
+        }
         AidenBotMessageRole.ASSISTANT -> Column(Modifier.fillMaxWidth()) {
             AidenBotAssistantBubble(text = message.text, streaming = false)
             if (message.interrupted == true) {
                 Text(stringResource(R.string.bot_session_stopped), style = MaterialTheme.typography.labelSmall, color = palette.secondary, modifier = Modifier.padding(start = 4.dp, top = 2.dp))
             }
         }
+    }
+}
+
+/** Photos and files shown above one of the person's own Bot messages; photos open a preview dialog. */
+@Composable
+private fun AidenBotSentAttachments(
+    attachments: List<StagedBotAttachment>,
+    imageData: (String) -> ByteArray?
+) {
+    var preview by remember(attachments.map { it.id }) { mutableStateOf<StagedBotAttachment?>(null) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        attachments.forEach { attachment ->
+            key(attachment.id) {
+                if (attachment.kind == AidenAttachmentKind.IMAGE) {
+                    AidenBotSentAttachmentThumbnail(attachment, imageData) { preview = attachment }
+                } else {
+                    AidenBotSentAttachmentFile(attachment)
+                }
+            }
+        }
+    }
+    preview?.let { attachment ->
+        AidenBotImagePreviewDialog(attachment, imageData) { preview = null }
+    }
+}
+
+@Composable
+private fun AidenBotSentAttachmentThumbnail(
+    attachment: StagedBotAttachment,
+    imageData: (String) -> ByteArray?,
+    onClick: () -> Unit
+) {
+    val description = stringResource(R.string.bot_attachment_image_description, attachment.filename)
+    Surface(
+        onClick = onClick,
+        shape = MaterialTheme.shapes.medium,
+        color = AidenTheme.palette.raised,
+        modifier = Modifier
+            .size(72.dp)
+            .semantics { contentDescription = description }
+    ) {
+        AidenBotStoredImage(attachment, imageData, Modifier.fillMaxSize())
+    }
+}
+
+@Composable
+private fun AidenBotSentAttachmentFile(attachment: StagedBotAttachment) {
+    val palette = AidenTheme.palette
+    val description = stringResource(R.string.bot_attachment_file_description, attachment.filename)
+    Surface(
+        shape = CircleShape,
+        color = palette.raised,
+        modifier = Modifier
+            .heightIn(min = AidenUi.MinimumTouchTarget)
+            .semantics { contentDescription = description }
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 10.dp)
+        ) {
+            Icon(Icons.Default.Description, contentDescription = null, tint = palette.secondary, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = attachment.filename,
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 180.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AidenBotStoredImage(
+    attachment: StagedBotAttachment,
+    imageData: (String) -> ByteArray?,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null
+) {
+    val palette = AidenTheme.palette
+    val bitmap by produceState<Bitmap?>(
+        initialValue = null,
+        attachment.id,
+        attachment.bytes,
+        attachment.thumbnail
+    ) {
+        value = withContext(Dispatchers.IO) {
+            aidenBotDecodeThumbnail(imageData(attachment.id) ?: attachment.bytes, 320)
+        }
+    }
+    Box(
+        modifier = modifier.background(palette.raised),
+        contentAlignment = Alignment.Center
+    ) {
+        val shown = bitmap
+        if (shown != null) {
+            Image(
+                bitmap = shown.asImageBitmap(),
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                imageVector = if (attachment.kind == AidenAttachmentKind.IMAGE) Icons.Default.Image else Icons.Default.Description,
+                contentDescription = contentDescription,
+                tint = palette.secondary,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AidenBotImagePreviewDialog(
+    attachment: StagedBotAttachment,
+    imageData: (String) -> ByteArray?,
+    onDismiss: () -> Unit
+) {
+    val palette = AidenTheme.palette
+    val description = stringResource(R.string.bot_attachment_preview_description, attachment.filename)
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = palette.raised,
+            modifier = Modifier.padding(24.dp).widthIn(max = 360.dp)
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(12.dp)
+            ) {
+                AidenBotStoredImage(
+                    attachment = attachment,
+                    imageData = imageData,
+                    modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.medium),
+                    contentDescription = description
+                )
+                Text(
+                    text = attachment.filename,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = palette.foreground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
+                ) {
+                    Text(stringResource(R.string.bot_attachment_preview_close), color = palette.accentText)
+                }
+            }
+        }
+    }
+}
+
+private object AidenBotAttachmentCardMetrics {
+    val ImageSide = 72.dp
+    val FileWidth = 114.dp
+    val Height = 72.dp
+}
+
+/** The photos or files staged for the next message, above the composer's input. */
+@Composable
+private fun AidenBotAttachmentStrip(
+    attachments: List<StagedBotAttachment>,
+    imageData: (String) -> ByteArray?,
+    enabled: Boolean,
+    onRemove: (StagedBotAttachment) -> Unit,
+    onRetry: (StagedBotAttachment) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(bottom = 8.dp)
+            .testTag(AidenBotSessionTags.ATTACHMENT_STRIP),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        attachments.forEach { attachment ->
+            key(attachment.id) {
+                AidenBotStagedAttachmentCard(
+                    attachment = attachment,
+                    imageData = imageData,
+                    enabled = enabled,
+                    onRemove = { onRemove(attachment) },
+                    onRetry = { onRetry(attachment) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AidenBotStagedAttachmentCard(
+    attachment: StagedBotAttachment,
+    imageData: (String) -> ByteArray?,
+    enabled: Boolean,
+    onRemove: () -> Unit,
+    onRetry: () -> Unit
+) {
+    val palette = AidenTheme.palette
+    val percent = (attachment.progress.coerceIn(0f, 1f) * 100f).toInt()
+    val statusDescription = when (attachment.status) {
+        StagedBotAttachmentStatus.STAGED -> stringResource(R.string.bot_attachment_waiting)
+        StagedBotAttachmentStatus.UPLOADING -> stringResource(R.string.bot_attachment_uploading, percent)
+        StagedBotAttachmentStatus.UPLOADED -> attachment.filename
+        StagedBotAttachmentStatus.FAILED -> stringResource(R.string.bot_attachment_failed_description, attachment.filename)
+    }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.width(if (attachment.isImage) AidenBotAttachmentCardMetrics.ImageSide else AidenBotAttachmentCardMetrics.FileWidth)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(if (attachment.isImage) AidenBotAttachmentCardMetrics.ImageSide else AidenBotAttachmentCardMetrics.FileWidth)
+                .height(AidenBotAttachmentCardMetrics.Height)
+                .clip(MaterialTheme.shapes.medium)
+                .background(palette.raised)
+                .semantics { stateDescription = statusDescription }
+        ) {
+            if (attachment.isImage) {
+                AidenBotStoredImage(attachment, imageData, Modifier.fillMaxSize())
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp)
+                ) {
+                    Icon(Icons.Default.Description, contentDescription = null, tint = palette.secondary, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = attachment.filename,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.foreground,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            if (attachment.isBusy) {
+                Box(
+                    modifier = Modifier.matchParentSize().background(palette.canvas.copy(alpha = 0.55f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val ring = if (attachment.status == StagedBotAttachmentStatus.UPLOADING && attachment.progress > 0f) {
+                        attachment.progress.coerceIn(0f, 1f)
+                    } else {
+                        0.08f
+                    }
+                    CircularProgressIndicator(
+                        progress = { ring },
+                        color = palette.accent,
+                        trackColor = palette.secondary.copy(alpha = 0.25f),
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+            if (attachment.isFailed) {
+                Box(
+                    modifier = Modifier.matchParentSize().background(palette.canvas.copy(alpha = 0.55f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ErrorOutline,
+                        contentDescription = statusDescription,
+                        tint = palette.danger,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+            IconButton(
+                onClick = onRemove,
+                enabled = enabled,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(AidenUi.MinimumTouchTarget)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = stringResource(R.string.bot_attachment_remove, attachment.filename),
+                    tint = palette.foreground,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        if (attachment.isFailed) {
+            Spacer(Modifier.height(4.dp))
+            Surface(
+                onClick = onRetry,
+                enabled = enabled,
+                shape = CircleShape,
+                color = palette.danger.copy(alpha = 0.12f),
+                modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 10.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.bot_attachment_retry),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.dangerText,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AidenBotAttachmentChoice(
+    label: String,
+    icon: ImageVector,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = AidenTheme.palette
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(AidenShape.Button)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 8.dp)
+    ) {
+        AidenBotCardIcon(
+            icon = icon,
+            tint = if (enabled) palette.foreground else palette.secondary,
+            background = MaterialTheme.colorScheme.surfaceContainerHigh
+        )
+        Spacer(Modifier.width(14.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleMedium,
+            color = if (enabled) palette.foreground else palette.secondary
+        )
     }
 }
 
@@ -1197,6 +1923,7 @@ fun aidenBotIssueActionLabel(action: AidenBotIssueAction): String = when (action
     AidenBotIssueActionKind.DISMISS_ACCESS -> stringResource(R.string.bot_access_not_now)
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AidenBotSessionComposer(
     draft: String,
@@ -1207,49 +1934,319 @@ private fun AidenBotSessionComposer(
     busy: Boolean,
     busyMode: AidenStreamInputMode,
     onPickBusyMode: (AidenStreamInputMode) -> Unit,
-    onSend: () -> Unit
+    onSend: () -> Unit,
+    attachments: List<StagedBotAttachment>,
+    attachmentsSupported: Boolean,
+    canAttach: Boolean,
+    attachmentNotice: String?,
+    onPickPhotos: () -> Unit,
+    onPickFiles: () -> Unit,
+    onRequestCamera: () -> Unit,
+    onRemoveAttachment: (StagedBotAttachment) -> Unit,
+    onRetryAttachment: (StagedBotAttachment) -> Unit,
+    imageData: (String) -> ByteArray?,
+    canStartVoice: Boolean,
+    voiceState: ComposerVoiceInputState,
+    voiceError: String?,
+    onToggleVoice: () -> Unit,
+    onCancelVoice: () -> Unit
 ) {
     val palette = AidenTheme.palette
-    Row(
-        verticalAlignment = Alignment.Bottom,
+    val reduceMotion = aidenReduceMotion()
+    var sheetOpen by remember { mutableStateOf(false) }
+    val attachmentsBusy = attachments.any { it.isBusy }
+    val uploadedCount = attachments.count { it.status == StagedBotAttachmentStatus.UPLOADED && it.attachmentId != null }
+    val canSend = enabled && !sendHeld && !attachmentsBusy && (draft.isNotBlank() || uploadedCount > 0)
+    val isVoiceListening = voiceState == ComposerVoiceInputState.LISTENING
+    val isVoiceBusy = voiceState != ComposerVoiceInputState.IDLE
+    LaunchedEffect(canAttach) {
+        if (!canAttach) sheetOpen = false
+    }
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag(AidenBotSessionTags.COMPOSER)
     ) {
-        TextField(
-            value = draft,
-            onValueChange = onDraftChange,
-            enabled = enabled,
-            placeholder = { Text(placeholder) },
-            colors = aidenTextFieldColors(),
-            shape = RoundedCornerShape(AidenUi.ComposerRadius),
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            maxLines = 6,
-            modifier = Modifier.weight(1f)
-        )
-        Spacer(Modifier.width(8.dp))
-        if (busy) {
-            // While the Bot works: Steer joins the reply, Queue sends after it (desktop and iOS
-            // parity). The menu opens with an empty draft too, so a mode can be picked first.
-            AidenRunInputSplitButton(
-                mode = busyMode,
-                canSubmit = enabled && !sendHeld && draft.isNotBlank(),
-                canChooseMode = enabled,
-                onSubmit = onSend,
-                onPickMode = onPickBusyMode
+        attachmentNotice?.let { notice ->
+            Text(
+                text = notice,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.dangerText,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
             )
-        } else {
-            FilledIconButton(
-                onClick = onSend,
-                enabled = enabled && !sendHeld && draft.isNotBlank(),
-                shape = AidenShape.Button,
-                colors = aidenFilledIconButtonColors(),
-                modifier = Modifier.size(AidenUi.MinimumTouchTarget)
-            ) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.bot_session_send))
+        }
+        if (attachments.isNotEmpty()) {
+            AidenBotAttachmentStrip(
+                attachments = attachments,
+                imageData = imageData,
+                enabled = true,
+                onRemove = onRemoveAttachment,
+                onRetry = onRetryAttachment
+            )
+        }
+        voiceError?.takeIf { !isVoiceListening }?.let { message ->
+            Text(
+                text = message,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.dangerText,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+            )
+        }
+        if (voiceState == ComposerVoiceInputState.PREPARING || voiceState == ComposerVoiceInputState.TRANSCRIBING) {
+            Text(
+                text = stringResource(
+                    if (voiceState == ComposerVoiceInputState.PREPARING) R.string.bot_voice_preparing
+                    else R.string.bot_voice_transcribing
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.secondary,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+            )
+        }
+        Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.fillMaxWidth()) {
+            if (attachmentsSupported) {
+                IconButton(
+                    onClick = { sheetOpen = true },
+                    enabled = canAttach,
+                    modifier = Modifier
+                        .size(AidenUi.MinimumTouchTarget)
+                        .testTag(AidenBotSessionTags.ATTACHMENT_BUTTON)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AttachFile,
+                        contentDescription = stringResource(R.string.bot_attachment_add),
+                        tint = if (canAttach) palette.foreground else palette.secondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+            }
+            TextField(
+                value = draft,
+                onValueChange = onDraftChange,
+                enabled = enabled,
+                readOnly = isVoiceBusy,
+                placeholder = { Text(placeholder) },
+                colors = aidenTextFieldColors(),
+                shape = RoundedCornerShape(AidenUi.ComposerRadius),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                maxLines = 6,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(4.dp))
+            if (isVoiceBusy) {
+                IconButton(
+                    onClick = onCancelVoice,
+                    modifier = Modifier
+                        .size(AidenUi.MinimumTouchTarget)
+                        .testTag(AidenBotSessionTags.VOICE_CANCEL)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = stringResource(R.string.bot_voice_cancel),
+                        tint = palette.secondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+            }
+            if (!busy || isVoiceListening || isVoiceBusy) {
+                AidenComposerMorphingAction(
+                    state = aidenComposerVoiceActionState(isVoiceListening),
+                    containerColor = if (isVoiceListening) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surfaceContainer,
+                    onClick = onToggleVoice,
+                    enabled = if (isVoiceListening) true else enabled && canStartVoice && !isVoiceBusy,
+                    modifier = Modifier.testTag(AidenBotSessionTags.VOICE_BUTTON)
+                ) {
+                    when {
+                        isVoiceListening && reduceMotion -> Icon(
+                            imageVector = Icons.Default.GraphicEq,
+                            contentDescription = stringResource(R.string.bot_voice_stop),
+                            tint = palette.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        isVoiceListening -> {
+                            val stopLabel = stringResource(R.string.bot_voice_stop)
+                            AidenHarmonicWaveform(
+                                amplitude = 0.8f,
+                                palette = palette,
+                                modifier = Modifier
+                                    .size(24.dp, 16.dp)
+                                    .semantics { contentDescription = stopLabel }
+                            )
+                        }
+                        isVoiceBusy -> CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = palette.accent,
+                            strokeWidth = 2.dp
+                        )
+                        else -> Icon(
+                            imageVector = Icons.Default.Mic,
+                            contentDescription = stringResource(R.string.bot_voice_start),
+                            tint = palette.secondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(4.dp))
+            }
+            if (busy) {
+                // While the Bot works: Steer joins the reply, Queue sends after it (desktop and iOS
+                // parity). The menu opens with an empty draft too, so a mode can be picked first.
+                AidenRunInputSplitButton(
+                    mode = busyMode,
+                    canSubmit = canSend,
+                    canChooseMode = enabled,
+                    onSubmit = onSend,
+                    onPickMode = onPickBusyMode
+                )
+            } else {
+                FilledIconButton(
+                    onClick = onSend,
+                    enabled = canSend,
+                    shape = AidenShape.Button,
+                    colors = aidenFilledIconButtonColors(),
+                    modifier = Modifier.size(AidenUi.MinimumTouchTarget)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.bot_session_send))
+                }
             }
         }
     }
+    if (sheetOpen) {
+        ModalBottomSheet(onDismissRequest = { sheetOpen = false }, containerColor = palette.raised) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = AidenUi.ScreenGutter)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.bot_attachment_choices),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.foreground,
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+                AidenBotAttachmentChoice(
+                    label = stringResource(R.string.bot_attachment_choose_files),
+                    icon = Icons.Default.Folder,
+                    enabled = canAttach,
+                    onClick = {
+                        sheetOpen = false
+                        onPickFiles()
+                    }
+                )
+                AidenBotAttachmentChoice(
+                    label = stringResource(R.string.bot_attachment_choose_camera),
+                    icon = Icons.Default.PhotoCamera,
+                    enabled = canAttach,
+                    onClick = {
+                        sheetOpen = false
+                        onRequestCamera()
+                    }
+                )
+                AidenBotAttachmentChoice(
+                    label = stringResource(R.string.bot_attachment_choose_photos),
+                    icon = Icons.Default.PhotoLibrary,
+                    enabled = canAttach,
+                    onClick = {
+                        sheetOpen = false
+                        onPickPhotos()
+                    }
+                )
+            }
+        }
+    }
+}
+
+private val aidenBotAttachmentFileMimeTypes = arrayOf(
+    "image/*",
+    "text/*",
+    "application/json",
+    "application/xml",
+    "application/yaml",
+    "application/javascript",
+    "application/typescript"
+)
+
+private fun aidenBotPickedFileName(context: Context, uri: Uri): String? {
+    var name: String? = null
+    if (uri.scheme == "content") {
+        runCatching {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) name = cursor.getString(index)
+                }
+            }
+        }
+    }
+    if (name == null) {
+        name = uri.path?.let { File(it).name }
+    }
+    val cleaned = name?.trim()
+    return cleaned?.takeIf { it.isNotEmpty() }
+}
+
+private fun aidenBotMimeFor(name: String, resolverMime: String?): String {
+    val clean = resolverMime?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+    if (clean.isNotEmpty() && clean != "application/octet-stream") return clean
+    if (AidenBotAttachmentPolicy.isImage("", name)) return "image/jpeg"
+    return AidenBotAttachmentPolicy.canonicalTextMimeType("", name) ?: "text/plain"
+}
+
+private suspend fun aidenBotReadUriBounded(context: Context, uri: Uri, maximumBytes: Int): ByteArray? =
+    withContext(Dispatchers.IO) {
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val output = ByteArrayOutputStream(minOf(maximumBytes, 64 * 1024))
+                val buffer = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    if (!isActive) return@withContext null
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > maximumBytes) return@withContext null
+                    output.write(buffer, 0, read)
+                }
+                output.toByteArray()
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+private fun aidenBotCreateCameraUri(context: Context): Uri? = runCatching {
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, "Aiden-Bot-${System.currentTimeMillis()}.jpg")
+        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Aiden On The Go")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+    }
+    context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+}.getOrNull()
+
+private fun aidenBotDiscardCameraUri(context: Context, uri: Uri) {
+    runCatching { context.contentResolver.delete(uri, null, null) }
+}
+
+private fun aidenBotDecodeThumbnail(bytes: ByteArray?, maximumEdge: Int): Bitmap? {
+    if (bytes == null || bytes.isEmpty()) return null
+    return runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        while (longest / (sample * 2) >= maximumEdge) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    }.getOrNull()
 }
