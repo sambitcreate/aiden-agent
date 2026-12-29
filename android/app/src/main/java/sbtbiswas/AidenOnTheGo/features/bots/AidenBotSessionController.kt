@@ -499,6 +499,8 @@ data class AidenBotSessionUiState(
     val loadFailed: Boolean = false,
     /** The Mac no longer has this Bot (deleted elsewhere): the feed stops. */
     val botMissing: Boolean = false,
+    /** Attachment IDs carried by each accepted submission, preserved across fast SSE echoes and queued turns. */
+    val attachmentIdsBySubmissionId: Map<String, List<String>> = emptyMap(),
     /** The Mac refused this phone (401/403, or the pairing is gone): retrying can't help. */
     val accessLost: Boolean = false,
     /** A message request is on its way to the Mac. The composer doesn't wait for it (R14). */
@@ -1433,6 +1435,7 @@ class AidenBotSessionController(
         val queuedIds = current.queued.map { it.submissionId }.toSet()
         val claimedQueued = owned.toMutableSet()
         val kept = mutableListOf<AidenBotOutgoingMessage>()
+        val discoveredAttachments = mutableMapOf<String, List<String>>()
         for (original in current.outbox) {
             var message = original
             if (!message.mayHaveReachedMac) {
@@ -1443,6 +1446,9 @@ class AidenBotSessionController(
                 val echo = echoEntry(message, owned, entries)
                 if (echo != null) {
                     claimedEntries += echo.id
+                    if (message.attachmentIds.isNotEmpty() && echo.submissionId != null) {
+                        discoveredAttachments[echo.submissionId] = message.attachmentIds
+                    }
                     // Settled: the Mac's entry stands for it now.
                     if (message.status != AidenBotOutgoingStatus.SENDING) continue
                     message = message.copy(echoed = true, echoEntryId = echo.id, echoSubmissionId = echo.submissionId)
@@ -1451,6 +1457,9 @@ class AidenBotSessionController(
             if (!message.echoed) {
                 val id = message.submissionId
                 if (id != null) {
+                    if (message.attachmentIds.isNotEmpty()) {
+                        discoveredAttachments[id] = message.attachmentIds
+                    }
                     if (id in queuedIds) {
                         message = message.copy(queuedId = id, unheld = false)
                     } else if (current.activitySupported) {
@@ -1466,11 +1475,17 @@ class AidenBotSessionController(
                     val match = current.queued.firstOrNull { it.submissionId !in claimedQueued && it.text == message.text }
                     if (match != null) {
                         claimedQueued += match.submissionId
+                        if (message.attachmentIds.isNotEmpty()) {
+                            discoveredAttachments[match.submissionId] = message.attachmentIds
+                        }
                         message = message.copy(queuedId = match.submissionId)
                     }
                 }
             }
             kept += message
+        }
+        if (discoveredAttachments.isNotEmpty()) {
+            _state.update { it.copy(attachmentIdsBySubmissionId = it.attachmentIdsBySubmissionId + discoveredAttachments) }
         }
         setOutbox(kept)
         trackUnheld()
@@ -1608,7 +1623,18 @@ class AidenBotSessionController(
                 stopRequestedThisTurn = false
                 stopStartedAt = null
             }
-            _state.update { if (it.endedByStop) it.copy(endedByStop = false) else it }
+            _state.update { state ->
+                val updatedAttachments = if (request.attachmentIds.isNotEmpty()) {
+                    state.attachmentIdsBySubmissionId + (receipt.submissionId to request.attachmentIds)
+                } else {
+                    state.attachmentIdsBySubmissionId
+                }
+                if (state.endedByStop || updatedAttachments !== state.attachmentIdsBySubmissionId) {
+                    state.copy(endedByStop = false, attachmentIdsBySubmissionId = updatedAttachments)
+                } else {
+                    state
+                }
+            }
             if (stateWrites == writes) applyStateView(receipt.stateView)
             updateMessage(key) { latest ->
                 var settled = latest
@@ -1709,7 +1735,13 @@ class AidenBotSessionController(
         // A disk restore still under way is stale from here on, and the chat has nothing on disk left to wait for.
         purgeGeneration += 1
         approvalGeneration++
-        _state.update { it.copy(isRespondingToApproval = false, approvalSuccessNotice = null) }
+        _state.update {
+            it.copy(
+                isRespondingToApproval = false,
+                approvalSuccessNotice = null,
+                attachmentIdsBySubmissionId = emptyMap()
+            )
+        }
         invalidatePlanResponses()
         _state.update { it.copy(session = it.session?.copy(plan = null)) }
         restoreJob?.cancel()

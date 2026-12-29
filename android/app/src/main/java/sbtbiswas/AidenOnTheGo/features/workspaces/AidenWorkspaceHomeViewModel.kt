@@ -295,7 +295,12 @@ class AidenWorkspaceHomeViewModel(
         inboxHintBinding = binding
         hintSourceClient = binding.client
         if (isInForeground) {
-            inboxHintController.switchHost(binding.instanceId)
+            if (!sameBinding) {
+                inboxHintController.stop()
+                inboxHintController.start(binding.instanceId)
+            } else {
+                inboxHintController.switchHost(binding.instanceId)
+            }
         } else if (inboxHintController.activeInstanceId.value != null) {
             inboxHintController.stop()
         }

@@ -382,13 +382,15 @@ internal fun AidenBotPendingBubbleView(
         label?.let {
             Text(it, style = MaterialTheme.typography.labelSmall, color = palette.secondary, modifier = Modifier.padding(bottom = 4.dp, end = 4.dp))
         }
-        Surface(color = colors.container, shape = AidenBotUserBubbleShape, modifier = Modifier.widthIn(max = 320.dp)) {
-            Text(
-                text,
-                style = MaterialTheme.typography.bodyLarge,
-                color = colors.content,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-            )
+        if (text.isNotEmpty()) {
+            Surface(color = colors.container, shape = AidenBotUserBubbleShape, modifier = Modifier.widthIn(max = 320.dp)) {
+                Text(
+                    text,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = colors.content,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                )
+            }
         }
         caption()
     }

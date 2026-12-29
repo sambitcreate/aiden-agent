@@ -635,7 +635,7 @@ class AidenAgentSliderPreferenceTransport(
     ): AidenAgentSliderChatSnapshot {
         require(selection.providerId != null && selection.modelId != null) { "A model needs its provider." }
         val key = instanceId to chatId
-        val previous = synchronized(chats) { chats[key] } ?: chatLoader(instanceId, chatId)
+        val previous = chatLoader(instanceId, chatId) ?: synchronized(chats) { chats[key] }
             ?: AidenAgentSliderChatSnapshot(instanceId = instanceId, chatId = chatId, selection = selection)
         val preference = AidenAgentSliderPreference.of(selection, chosenStopId)
         withContext(ioDispatcher) {

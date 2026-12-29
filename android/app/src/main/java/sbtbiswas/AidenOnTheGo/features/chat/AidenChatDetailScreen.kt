@@ -613,12 +613,6 @@ fun AidenChatDetailScreen(
         val remainingCapacity = (10 - pendingAttachments.size - stagingAttachments.size).coerceAtLeast(0)
         val uris = selectedUris.take(remainingCapacity)
         if (uris.isNotEmpty()) {
-            val picked = uris.map { uri ->
-                val displayName = getFileName(context, uri) ?: "Attachment"
-                val isImage = context.contentResolver.getType(uri)?.startsWith("image/") == true ||
-                    isImageExtension(displayName)
-                AidenPickedUri(uri, displayName, isImage)
-            }
             val appContext = context.applicationContext
             val prepareUpload: suspend (AidenPickedUri) -> AidenAttachmentUpload? = { item ->
                 val limit = if (item.isImage) {
@@ -635,12 +629,21 @@ fun AidenChatDetailScreen(
                         coroutineContext::ensureActive
                     )
                     else -> {
-                        val mime = appContext.contentResolver.getType(item.uri) ?: "text/plain"
+                        val mime = runCatching { appContext.contentResolver.getType(item.uri) }.getOrNull() ?: "text/plain"
                         AidenAttachmentPreparation.textUpload(bytes, item.name, mime)
                     }
                 }
             }
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            scope.launch {
+                val picked = withContext(Dispatchers.IO) {
+                    uris.map { uri ->
+                        val displayName = getFileName(appContext, uri) ?: "Attachment"
+                        val isImage = runCatching { appContext.contentResolver.getType(uri) }
+                            .getOrNull()
+                            ?.startsWith("image/") == true || isImageExtension(displayName)
+                        AidenPickedUri(uri, displayName, isImage)
+                    }
+                }
                 viewModel.prepareAndUpload(
                     items = picked,
                     describe = { AidenStagingAttachmentDraft(it.name, it.isImage) },
@@ -3091,11 +3094,13 @@ private fun shareText(context: android.content.Context, text: String) {
 private fun getFileName(context: android.content.Context, uri: Uri): String? {
     var name: String? = null
     if (uri.scheme == "content") {
-        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (index >= 0) {
-                    name = cursor.getString(index)
+        runCatching {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) {
+                        name = cursor.getString(index)
+                    }
                 }
             }
         }

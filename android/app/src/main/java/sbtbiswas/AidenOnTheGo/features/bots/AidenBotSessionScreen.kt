@@ -381,7 +381,6 @@ private fun AidenBotSessionContent(
     val context = LocalContext.current
     val haptics = LocalAidenHaptics.current
     val sentAttachmentsById = remember(botId) { mutableStateMapOf<String, StagedBotAttachment>() }
-    val attachmentIdsBySubmissionId = remember(botId) { mutableStateMapOf<String, List<String>>() }
     fun sentAttachmentsFor(attachmentIds: List<String>): List<StagedBotAttachment> =
         attachmentIds.mapNotNull { sentAttachmentsById[it] }
     var attachmentNotice by remember(botId) { mutableStateOf<String?>(null) }
@@ -627,16 +626,6 @@ private fun AidenBotSessionContent(
     // Set by this person's own send, so their message scrolls into view even when they had scrolled up.
     var justSent by remember { mutableStateOf(false) }
 
-    // The Mac names a settled message by its submissionId; keep which staged photos/files it carried.
-    LaunchedEffect(ui.outgoing) {
-        for (message in ui.outgoing) {
-            val submissionId = message.submissionId ?: continue
-            if (message.attachmentIds.isNotEmpty()) {
-                attachmentIdsBySubmissionId[submissionId] = message.attachmentIds
-            }
-        }
-    }
-
     // New rows (including the streaming bubble appearing) animate to the end. Keyed on the
     // bubble's presence, not its text, so streamed tokens never restart this animation.
     val hasPartial = !partial.isNullOrEmpty()
@@ -790,7 +779,7 @@ private fun AidenBotSessionContent(
                         is AidenBotSessionEntry.Message -> AidenBotSessionMessageRow(
                             entry,
                             attachments = if (entry.role == AidenBotMessageRole.USER) {
-                                sentAttachmentsFor(entry.submissionId?.let { attachmentIdsBySubmissionId[it] }.orEmpty())
+                                sentAttachmentsFor(entry.submissionId?.let { ui.attachmentIdsBySubmissionId[it] }.orEmpty())
                             } else emptyList(),
                             imageData = attachmentController::imageData
                         )
@@ -851,8 +840,8 @@ private fun AidenBotSessionContent(
                 }
                 // The Mac's Queued bubbles, then this phone's own messages on their way (R14).
                 items(ui.queued, key = { "queued-${it.submissionId}" }) { message ->
-                    val queuedIds = attachmentIdsBySubmissionId[message.submissionId]
-                        ?: ui.outgoing.firstOrNull { it.submissionId == message.submissionId }?.attachmentIds
+                    val queuedIds = ui.attachmentIdsBySubmissionId[message.submissionId]
+                        ?: ui.outbox.firstOrNull { it.submissionId == message.submissionId || it.queuedId == message.submissionId }?.attachmentIds
                     val queuedAttachments = sentAttachmentsFor(queuedIds.orEmpty())
                     Column(Modifier.fillMaxWidth()) {
                         if (queuedAttachments.isNotEmpty()) {
