@@ -128,8 +128,8 @@ fun AidenTheme(
             // buttons; containers still supply their own content color.
             CompositionLocalProvider(LocalContentColor provides palette.foreground) {
                 Box {
-                    AidenAmbientBackdrop(Modifier.matchParentSize())
                     content()
+                    AidenAmbientBackdrop(Modifier.matchParentSize())
                 }
             }
         }

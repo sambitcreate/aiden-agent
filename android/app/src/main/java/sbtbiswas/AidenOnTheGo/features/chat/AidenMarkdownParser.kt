@@ -759,6 +759,8 @@ private class InlineParser(private val text: String, private val depth: Int = 0)
     private var parenNoCloserFrom = -1
     private var parenScanBudget = 0
     private var noAngleCloserFrom = -1
+    private var noClosingAngleStart = -1
+    private var noClosingAngleEnd = -1
 
     fun parse(): List<AidenMarkdownInline> {
         if (depth >= AidenMarkdownParser.MAX_INLINE_DEPTH) {
@@ -1010,17 +1012,27 @@ private class InlineParser(private val text: String, private val depth: Int = 0)
     }
 
     private fun findClosingAngle(open: Int): Int {
+        if (noClosingAngleStart >= 0 && open in noClosingAngleStart until noClosingAngleEnd) return -1
+        val maxBudget = (text.length * 4).coerceAtLeast(1_024)
         var cursor = open + 1
         while (cursor < text.length) {
+            parenScanBudget++
+            if (parenScanBudget > maxBudget) return -1
             val char = text[cursor]
             if (char == '\\' && cursor + 1 < text.length) {
                 cursor += 2
                 continue
             }
             if (char == '>') return cursor
-            if (char == '\n' || char == '\r') return -1
+            if (char == '\n' || char == '\r') {
+                noClosingAngleStart = open
+                noClosingAngleEnd = cursor
+                return -1
+            }
             cursor++
         }
+        noClosingAngleStart = open
+        noClosingAngleEnd = text.length
         return -1
     }
 

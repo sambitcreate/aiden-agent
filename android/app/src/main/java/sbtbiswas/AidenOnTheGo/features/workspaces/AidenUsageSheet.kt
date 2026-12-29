@@ -1105,8 +1105,8 @@ private fun AidenUsageHeatmap(
                         ) {
                             Box(
                                 Modifier
-                                    .fillMaxWidth()
                                     .widthIn(max = AidenUi.MinimumTouchTarget)
+                                    .fillMaxWidth()
                                     .aspectRatio(1f)
                                     .clip(shape)
                                     .background(color)

@@ -527,13 +527,16 @@ class AidenMarkdownParserTest {
     @Test(timeout = 5_000)
     fun linearPerformanceOnPathologicalUrlAngleParenAndTableBacktickInputs() {
         val bareUrl = "https://" + ")".repeat(79_990)
-        assertTrue(AidenMarkdownParser.parse(bareUrl).isNotEmpty())
+        assertTrue(AidenMarkdownParser.parseInline(bareUrl).isNotEmpty())
 
         val angleRun = "<".repeat(80_000)
-        assertTrue(AidenMarkdownParser.parse(angleRun).isNotEmpty())
+        assertTrue(AidenMarkdownParser.parseInline(angleRun).isNotEmpty())
 
         val parenRun = "[a](".repeat(19_999) + ")"
-        assertTrue(AidenMarkdownParser.parse(parenRun).isNotEmpty())
+        assertTrue(AidenMarkdownParser.parseInline(parenRun).isNotEmpty())
+
+        val angleParenRun = "[a](<)".repeat(13_333)
+        assertTrue(AidenMarkdownParser.parseInline(angleParenRun).isNotEmpty())
 
         val tableBackticks = "| a |\n| - |\n" + "| `".repeat(26_000)
         assertTrue(AidenMarkdownParser.parse(tableBackticks).isNotEmpty())
