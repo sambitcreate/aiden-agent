@@ -35,9 +35,11 @@ import sbtbiswas.AidenOnTheGo.features.shell.AidenUnifiedWorkspacesProjection
 import sbtbiswas.AidenOnTheGo.features.shell.AidenWorkspacesScope
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineFinish
 import sbtbiswas.AidenOnTheGo.features.shared.AidenMachineKind
+import sbtbiswas.AidenOnTheGo.features.shell.aidenBotsSubtitle
 import sbtbiswas.AidenOnTheGo.features.shell.aidenEndpointType
 import sbtbiswas.AidenOnTheGo.features.shell.aidenLastConnectionAgo
 import sbtbiswas.AidenOnTheGo.features.shell.aidenMachineRows
+import sbtbiswas.AidenOnTheGo.features.shell.aidenWorkspaceRowSubtitle
 import sbtbiswas.AidenOnTheGo.features.shell.tabExplanationRes
 import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarColor
 import sbtbiswas.AidenOnTheGo.models.AidenBotAvatarRecipe
@@ -827,5 +829,125 @@ class AidenUnifiedTabsAndMachinesTest {
         assertEquals("Desk Mac", AidenMachineDetailFacts.nameOverride("Desk Mac", "Studio Mac"))
         assertEquals(AidenEndpointType.TAILSCALE, aidenEndpointType("https://studio.ts.net:7443"))
         assertEquals(AidenEndpointType.LOCAL_NETWORK, aidenEndpointType("https://studio.local:7443"))
+    }
+
+    @Test
+    fun botsSubtitleFormatsSingleMachineMultiMachineAndEmptyCounts() {
+        assertNull(
+            aidenBotsSubtitle(
+                botCount = 0,
+                machineNames = listOf("Studio Mac"),
+                oneBotLabel = "1 Bot",
+                manyBotsLabel = "0 Bots",
+                computersCountLabel = { "$it computers" }
+            )
+        )
+        assertEquals(
+            "1 Bot on Studio Mac",
+            aidenBotsSubtitle(
+                botCount = 1,
+                machineNames = listOf("Studio Mac"),
+                oneBotLabel = "1 Bot",
+                manyBotsLabel = "1 Bots",
+                computersCountLabel = { "$it computers" }
+            )
+        )
+        assertEquals(
+            "3 Bots on Studio Mac",
+            aidenBotsSubtitle(
+                botCount = 3,
+                machineNames = listOf("Studio Mac", " Studio Mac "),
+                oneBotLabel = "1 Bot",
+                manyBotsLabel = "3 Bots",
+                computersCountLabel = { "$it computers" }
+            )
+        )
+        assertEquals(
+            "5 Bots on 2 computers",
+            aidenBotsSubtitle(
+                botCount = 5,
+                machineNames = listOf("Studio Mac", "MacBook Pro"),
+                oneBotLabel = "1 Bot",
+                manyBotsLabel = "5 Bots",
+                computersCountLabel = { "$it computers" }
+            )
+        )
+        assertEquals(
+            "2 Bots",
+            aidenBotsSubtitle(
+                botCount = 2,
+                machineNames = listOf(" ", ""),
+                oneBotLabel = "1 Bot",
+                manyBotsLabel = "2 Bots",
+                computersCountLabel = { "$it computers" }
+            )
+        )
+    }
+
+    @Test
+    fun workspaceRowSubtitlePrefersBranchWithChangesThenBranchThenFolderFallback() {
+        val labelA = label("mac-a", "Studio Mac", AidenMachineKind.IMAC, AidenMachineFinish.BLUE)
+        val machine = AidenUnifiedWorkspacesMachine(
+            label = labelA,
+            deviceId = "dev-a",
+            status = AidenMachineStatus.ONLINE,
+            workspaces = listOf(
+                workspace(
+                    id = "dirty-branch",
+                    name = "Mobile",
+                    git = AidenWorkspaceGitSummary(isRepo = true, branch = "feature/mobile", uncommitted = 2)
+                ),
+                workspace(
+                    id = "clean-branch",
+                    name = "Main",
+                    branchName = "main"
+                ),
+                workspace(
+                    id = "dirty-no-branch",
+                    name = "Detached",
+                    git = AidenWorkspaceGitSummary(isRepo = true, branch = "", uncommitted = 3)
+                ),
+                workspace(
+                    id = "plain-folder",
+                    name = "Notes",
+                    hasFolder = true
+                )
+            )
+        )
+        val rows = AidenUnifiedWorkspacesProjection.make(listOf(machine)).sections.single().rows
+            .associateBy { it.workspace.id }
+
+        assertEquals(
+            "feature/mobile · 2 changes",
+            aidenWorkspaceRowSubtitle(
+                row = rows.getValue("dirty-branch"),
+                changesLabel = "2 changes",
+                fallbackFolderLabel = "Workspace folder"
+            )
+        )
+        assertEquals(
+            "main",
+            aidenWorkspaceRowSubtitle(
+                row = rows.getValue("clean-branch"),
+                changesLabel = null,
+                fallbackFolderLabel = "Workspace folder"
+            )
+        )
+        assertEquals(
+            "3 changes",
+            aidenWorkspaceRowSubtitle(
+                row = rows.getValue("dirty-no-branch"),
+                changesLabel = "3 changes",
+                fallbackFolderLabel = "Workspace folder"
+            )
+        )
+        assertEquals(
+            "Workspace folder",
+            aidenWorkspaceRowSubtitle(
+                row = rows.getValue("plain-folder"),
+                changesLabel = null,
+                fallbackFolderLabel = "Workspace folder"
+            )
+        )
     }
 }

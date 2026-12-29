@@ -21,7 +21,12 @@ import sbtbiswas.AidenOnTheGo.features.remote.AidenPendingPromptKey
 import sbtbiswas.AidenOnTheGo.features.remote.AidenPendingPromptSettlement
 import sbtbiswas.AidenOnTheGo.features.remote.AidenPendingPromptSnapshot
 import sbtbiswas.AidenOnTheGo.features.remote.AidenPendingPromptSource
+import sbtbiswas.AidenOnTheGo.features.shell.AidenInboxDisplayPill
 import sbtbiswas.AidenOnTheGo.features.shell.AidenUnifiedInboxStore
+import sbtbiswas.AidenOnTheGo.features.shell.aidenInboxDisplayPill
+import sbtbiswas.AidenOnTheGo.features.shell.aidenInboxDisplaySections
+import sbtbiswas.AidenOnTheGo.features.shell.aidenInboxSegmentForPill
+import sbtbiswas.AidenOnTheGo.features.shell.aidenInboxSegmentLabelRes
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxApprovalChoice
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxPromptAccess
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxPromptCardState
@@ -1074,6 +1079,88 @@ class AidenUnifiedInboxAndCatchUpTest {
         approvals = emptyList(),
         questions = emptyList()
     )
+
+    @Test
+    fun displayPillMappingAndAllFeedSectionsCombineActiveSectionsUnderMachineFilter() = runTest {
+        assertEquals(AidenInboxDisplayPill.NEEDS_YOU, aidenInboxDisplayPill(AidenInboxSegment.NEEDS_YOU))
+        assertEquals(AidenInboxDisplayPill.DONE, aidenInboxDisplayPill(AidenInboxSegment.DONE))
+        assertEquals(AidenInboxDisplayPill.ALL, aidenInboxDisplayPill(AidenInboxSegment.RECENT))
+        assertEquals(AidenInboxDisplayPill.ALL, aidenInboxDisplayPill(AidenInboxSegment.RUNNING))
+
+        assertEquals(AidenInboxSegment.RECENT, aidenInboxSegmentForPill(AidenInboxDisplayPill.ALL))
+        assertEquals(AidenInboxSegment.NEEDS_YOU, aidenInboxSegmentForPill(AidenInboxDisplayPill.NEEDS_YOU))
+        assertEquals(AidenInboxSegment.DONE, aidenInboxSegmentForPill(AidenInboxDisplayPill.DONE))
+
+        assertEquals(R.string.inbox_section_needs_you, aidenInboxSegmentLabelRes(AidenInboxSegment.NEEDS_YOU))
+        assertEquals(R.string.unified_inbox_segment_running, aidenInboxSegmentLabelRes(AidenInboxSegment.RUNNING))
+        assertEquals(R.string.unified_inbox_segment_recent, aidenInboxSegmentLabelRes(AidenInboxSegment.RECENT))
+        assertEquals(R.string.unified_inbox_segment_done, aidenInboxSegmentLabelRes(AidenInboxSegment.DONE))
+
+        val studio = host(
+            instanceId = "mac-studio",
+            machineName = "Studio Mac",
+            chats = listOf(
+                chat("studio_approval", updatedAt = ago(10), rowState = "needs_approval"),
+                chat("studio_working", updatedAt = ago(4), rowState = "working"),
+                chat("studio_pinned", updatedAt = ago(180), pinnedAt = ago(120)),
+                chat("studio_update", updatedAt = ago(2), unread = true),
+                chat("studio_earlier", updatedAt = ago(70)),
+                chat("studio_done", updatedAt = ago(30), doneAt = ago(30), lastAssistantAt = ago(40))
+            )
+        )
+        val laptop = host(
+            instanceId = "macbook",
+            machineName = "MacBook Pro",
+            chats = listOf(
+                chat("laptop_question", updatedAt = ago(3), rowState = "needs_input"),
+                chat("laptop_update", updatedAt = ago(1), unread = true)
+            )
+        )
+        val store = AidenUnifiedInboxStore(scope = backgroundScope, now = { now })
+        store.setHosts(listOf(studio, laptop))
+
+        // Needs you pill shows only Needs you.
+        assertEquals(
+            listOf(AidenUnifiedInboxSectionKind.NEEDS_YOU),
+            aidenInboxDisplaySections(store.state.value).map { it.kind }
+        )
+
+        // All pill combines Needs you, Running, Pinned, Updates, Earlier in priority order.
+        store.setSegment(aidenInboxSegmentForPill(AidenInboxDisplayPill.ALL))
+        val allSections = aidenInboxDisplaySections(store.state.value)
+        assertEquals(
+            listOf(
+                AidenUnifiedInboxSectionKind.NEEDS_YOU,
+                AidenUnifiedInboxSectionKind.RUNNING,
+                AidenUnifiedInboxSectionKind.PINNED,
+                AidenUnifiedInboxSectionKind.UPDATES,
+                AidenUnifiedInboxSectionKind.EARLIER
+            ),
+            allSections.map { it.kind }
+        )
+        assertEquals(listOf("studio_approval", "laptop_question"), allSections[0].entries.map { it.id })
+        assertEquals(listOf("studio_working"), allSections[1].entries.map { it.id })
+        assertEquals(listOf("studio_pinned"), allSections[2].entries.map { it.id })
+        assertEquals(listOf("laptop_update", "studio_update"), allSections[3].entries.map { it.id })
+        assertEquals(listOf("studio_earlier"), allSections[4].entries.map { it.id })
+
+        // Selecting a single machine filters every section under All.
+        store.selectMachine("macbook")
+        val laptopOnly = aidenInboxDisplaySections(store.state.value)
+        assertEquals(
+            listOf(AidenUnifiedInboxSectionKind.NEEDS_YOU, AidenUnifiedInboxSectionKind.UPDATES),
+            laptopOnly.map { it.kind }
+        )
+        assertEquals(listOf("laptop_question"), laptopOnly[0].entries.map { it.id })
+        assertEquals(listOf("laptop_update"), laptopOnly[1].entries.map { it.id })
+
+        // Done pill shows only Done for the active machine filter.
+        store.selectMachine(null)
+        store.setSegment(aidenInboxSegmentForPill(AidenInboxDisplayPill.DONE))
+        val doneSections = aidenInboxDisplaySections(store.state.value)
+        assertEquals(listOf(AidenUnifiedInboxSectionKind.DONE), doneSections.map { it.kind })
+        assertEquals(listOf("studio_done"), doneSections.single().entries.map { it.id })
+    }
 
     private class PromptMachine(private val copy: AidenInboxPromptCopy) {
         data class ApprovalAnswer(

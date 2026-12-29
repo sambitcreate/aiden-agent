@@ -1,7 +1,10 @@
 package sbtbiswas.AidenOnTheGo.features.shell
 
 import androidx.annotation.StringRes
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,28 +23,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,9 +57,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,14 +79,15 @@ import sbtbiswas.AidenOnTheGo.models.AidenInbox
 import sbtbiswas.AidenOnTheGo.models.AidenInboxPlacement
 import sbtbiswas.AidenOnTheGo.models.AidenInboxSection
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenGroupOrientation
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonList
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenWorkingIndicator
-import sbtbiswas.AidenOnTheGo.ui.theme.aidenGroupItemShape
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
+import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
 import java.time.Instant
 
 /** The Chats tab's three views: Home, Inbox (triage), and All (every chat, hidden computers too). */
@@ -310,6 +319,8 @@ fun AidenChatsTabScreen(
     contentWindowInsets: WindowInsets = WindowInsets(0, 0, 0, 0)
 ) {
     val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
+    val haptics = LocalAidenHaptics.current
     var localSegment by remember { mutableStateOf(initialSegment) }
     LaunchedEffect(initialSegment) { localSegment = initialSegment }
     val segment = if (onSegmentChange != null) initialSegment else localSegment
@@ -348,124 +359,157 @@ fun AidenChatsTabScreen(
         )
     }
     var renaming by remember { mutableStateOf<AidenUnifiedChatEntry?>(null) }
+    val newChatEnabled = canNewChat && hosts.any { !it.isBlocked }
 
     Scaffold(
         modifier = modifier,
         containerColor = palette.canvas,
         contentWindowInsets = contentWindowInsets
     ) { padding ->
-        Column(
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefresh,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            Column(
+            LazyColumn(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .aidenReadableWidth()
-                    .padding(top = 8.dp, bottom = 6.dp),
+                    .fillMaxSize()
+                    .aidenReadableWidth(),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.chats_title),
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.foreground,
-                        modifier = Modifier.weight(1f)
-                    )
-                    AidenShellPrimaryAction(
-                        text = stringResource(R.string.unified_new_chat),
-                        icon = Icons.Outlined.Add,
-                        onClick = onNewChat,
-                        enabled = canNewChat && hosts.any { !it.isBlocked }
-                    )
-                }
-                if (showSegmentRow) {
-                    AidenChatsSegmentRow(
-                        selected = segment,
-                        needsYouCount = projection.needsYouCount,
-                        onSelect = selectSegment,
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
-                }
-                if (projection.showsMachineStrip) {
-                    AidenUnifiedMachineStrip(
-                        labels = projection.machines,
-                        offlineIds = projection.offlineIds,
-                        filter = activeFilter,
-                        onFilterChange = selectFilter
-                    )
-                }
-            }
-            PullToRefreshBox(
-                isRefreshing = isRefreshing,
-                onRefresh = onRefresh,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .aidenReadableWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    when {
-                        isLoading && projection.entries.isEmpty() -> item(key = "loading") {
-                            AidenSkeletonList(
-                                count = 5,
-                                loadingDescription = stringResource(R.string.chats_loading)
-                            )
-                        }
-                        projection.entries.isEmpty() -> item(key = "empty") {
-                            if (hosts.none { !it.isBlocked }) {
-                                AidenEmptyState(
-                                    icon = Icons.Outlined.Forum,
-                                    title = stringResource(R.string.chats_no_computers_title),
-                                    body = stringResource(R.string.chats_no_computers_body),
-                                    action = {
-                                        AidenPrimaryButton(
-                                            text = stringResource(R.string.machines_add_computer),
-                                            onClick = onAddComputer,
-                                            leadingIcon = Icons.Outlined.Add
-                                        )
-                                    }
-                                )
-                            } else if (segment == AidenChatsSegment.INBOX) {
-                                AidenEmptyState(
-                                    icon = Icons.Outlined.Forum,
-                                    title = stringResource(R.string.chats_inbox_empty_title),
-                                    body = stringResource(R.string.chats_inbox_empty_body)
-                                )
-                            } else {
-                                AidenEmptyState(
-                                    icon = Icons.Outlined.Forum,
-                                    title = stringResource(R.string.chats_empty_title),
-                                    body = stringResource(R.string.chats_empty_body)
+                item(key = "chats-header") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.chats_title),
+                            style = MaterialTheme.typography.headlineLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.foreground,
+                            modifier = Modifier.weight(1f)
+                        )
+                        val interaction = remember { MutableInteractionSource() }
+                        val newChatCd = stringResource(R.string.unified_new_chat)
+                        val ink = if (newChatEnabled) palette.foreground else palette.secondary.copy(alpha = 0.4f)
+                        Surface(
+                            onClick = {
+                                haptics.selection()
+                                onNewChat()
+                            },
+                            enabled = newChatEnabled,
+                            shape = CircleShape,
+                            color = palette.raised,
+                            contentColor = ink,
+                            interactionSource = interaction,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .tactilePress(interaction, targetScale = 0.92f)
+                                .semantics {
+                                    role = Role.Button
+                                    contentDescription = newChatCd
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Edit,
+                                    contentDescription = null,
+                                    tint = ink,
+                                    modifier = Modifier.size(21.dp)
                                 )
                             }
                         }
-                        else -> items(
-                            items = projection.entries,
-                            key = { entry -> "${entry.id.instanceId}|${entry.id.deviceId}|${entry.id.objectId}" }
-                        ) { entry ->
-                            AidenChatCard(
-                                entry = entry,
-                                now = now,
-                                onOpen = { onOpenChat(entry.id, entry.summary) },
-                                canRename = onRenameChat != null,
-                                canArchive = onArchiveChat != null,
-                                onRename = { renaming = entry },
-                                onArchive = { onArchiveChat?.invoke(entry.id, entry.summary) }
+                    }
+                }
+                if (showSegmentRow) {
+                    item(key = "chats-segments") {
+                        AidenChatsSegmentRow(
+                            selected = segment,
+                            needsYouCount = projection.needsYouCount,
+                            onSelect = selectSegment,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+                    }
+                }
+                if (projection.showsMachineStrip) {
+                    item(key = "chats-machine-strip") {
+                        AidenUnifiedMachineStrip(
+                            labels = projection.machines,
+                            offlineIds = projection.offlineIds,
+                            filter = activeFilter,
+                            onFilterChange = selectFilter
+                        )
+                    }
+                }
+                when {
+                    isLoading && projection.entries.isEmpty() -> item(key = "loading") {
+                        AidenSkeletonList(
+                            count = 5,
+                            loadingDescription = stringResource(R.string.chats_loading)
+                        )
+                    }
+                    projection.entries.isEmpty() -> item(key = "empty") {
+                        if (hosts.none { !it.isBlocked }) {
+                            AidenEmptyState(
+                                icon = Icons.Outlined.Forum,
+                                title = stringResource(R.string.chats_no_computers_title),
+                                body = stringResource(R.string.chats_no_computers_body),
+                                action = {
+                                    AidenPrimaryButton(
+                                        text = stringResource(R.string.machines_add_computer),
+                                        onClick = onAddComputer,
+                                        leadingIcon = Icons.Outlined.Add
+                                    )
+                                }
                             )
+                        } else if (segment == AidenChatsSegment.INBOX) {
+                            AidenEmptyState(
+                                icon = Icons.Outlined.Forum,
+                                title = stringResource(R.string.chats_inbox_empty_title),
+                                body = stringResource(R.string.chats_inbox_empty_body)
+                            )
+                        } else {
+                            AidenEmptyState(
+                                icon = Icons.Outlined.Forum,
+                                title = stringResource(R.string.chats_empty_title),
+                                body = stringResource(R.string.chats_empty_body)
+                            )
+                        }
+                    }
+                    else -> item(key = "chats-card-group") {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = palette.raised,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .then(if (!reduceMotion) Modifier.animateItem() else Modifier)
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                projection.entries.forEachIndexed { index, entry ->
+                                    if (index > 0) {
+                                        HorizontalDivider(
+                                            color = MaterialTheme.colorScheme.outlineVariant,
+                                            modifier = Modifier.padding(horizontal = 16.dp)
+                                        )
+                                    }
+                                    AidenChatCard(
+                                        entry = entry,
+                                        now = now,
+                                        onOpen = { onOpenChat(entry.id, entry.summary) },
+                                        canRename = onRenameChat != null,
+                                        canArchive = onArchiveChat != null,
+                                        onRename = { renaming = entry },
+                                        onArchive = { onArchiveChat?.invoke(entry.id, entry.summary) }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -493,75 +537,98 @@ private fun AidenChatsSegmentRow(
     modifier: Modifier = Modifier
 ) {
     val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
+    val haptics = LocalAidenHaptics.current
     val inboxDescription = if (needsYouCount > 0) {
         pluralStringResource(R.plurals.chats_inbox_needs_you_cd, needsYouCount, needsYouCount)
     } else {
         stringResource(R.string.chats_segment_inbox)
     }
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(AidenShape.GroupGap)
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = palette.sidebar,
+        modifier = modifier.fillMaxWidth()
     ) {
-        AidenChatsSegment.entries.forEachIndexed { index, option ->
-            val isSelected = option == selected
-            val shape = aidenGroupItemShape(
-                index = index,
-                count = AidenChatsSegment.entries.size,
-                outer = AidenShape.GroupOuter,
-                inner = AidenShape.GroupInner,
-                orientation = AidenGroupOrientation.HORIZONTAL
-            )
-            Surface(
-                shape = shape,
-                color = if (isSelected) palette.accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .heightIn(min = 48.dp)
-                    .selectable(
-                        selected = isSelected,
-                        role = Role.RadioButton,
-                        onClick = { if (!isSelected) onSelect(option) }
-                    )
-                    .semantics {
-                        if (option == AidenChatsSegment.INBOX) contentDescription = inboxDescription
-                    }
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
-                ) {
-                    Text(
-                        text = stringResource(option.titleRes),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (isSelected) palette.accentText else palette.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (option == AidenChatsSegment.INBOX && needsYouCount > 0) {
-                        Spacer(Modifier.width(6.dp))
-                        val countLabel = if (needsYouCount > 99) {
-                            stringResource(R.string.dock_badge_overflow)
-                        } else {
-                            needsYouCount.toString()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .padding(4.dp)
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            AidenChatsSegment.entries.forEach { option ->
+                val isSelected = option == selected
+                val fill by animateColorAsState(
+                    targetValue = if (isSelected) palette.accentFill.fill else Color.Transparent,
+                    animationSpec = AidenMotion.nonSpatial(reduceMotion),
+                    label = "chats_segment_fill"
+                )
+                val ink by animateColorAsState(
+                    targetValue = if (isSelected) palette.accentFill.content else palette.foreground,
+                    animationSpec = AidenMotion.nonSpatial(reduceMotion),
+                    label = "chats_segment_ink"
+                )
+                val interaction = remember { MutableInteractionSource() }
+                Surface(
+                    shape = CircleShape,
+                    color = fill,
+                    contentColor = ink,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .heightIn(min = 40.dp)
+                        .tactilePress(interaction, targetScale = 0.97f)
+                        .selectable(
+                            selected = isSelected,
+                            role = Role.Tab,
+                            interactionSource = interaction,
+                            indication = ripple(),
+                            onClick = {
+                                if (!isSelected) {
+                                    haptics.selection()
+                                    onSelect(option)
+                                }
+                            }
+                        )
+                        .semantics {
+                            this.selected = isSelected
+                            if (option == AidenChatsSegment.INBOX) contentDescription = inboxDescription
                         }
-                        Surface(
-                            shape = CircleShape,
-                            color = palette.dangerFill.fill,
-                            contentColor = palette.dangerFill.content
-                        ) {
-                            Text(
-                                text = countLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.dangerFill.content,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                            )
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            text = stringResource(option.titleRes),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (option == AidenChatsSegment.INBOX && needsYouCount > 0) {
+                            Spacer(Modifier.width(6.dp))
+                            val countLabel = if (needsYouCount > 99) {
+                                stringResource(R.string.dock_badge_overflow)
+                            } else {
+                                needsYouCount.toString()
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = palette.dangerFill.fill,
+                                contentColor = palette.dangerFill.content
+                            ) {
+                                Text(
+                                    text = countLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.dangerFill.content,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -570,6 +637,7 @@ private fun AidenChatsSegmentRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AidenChatCard(
     entry: AidenUnifiedChatEntry,
@@ -581,11 +649,14 @@ private fun AidenChatCard(
     onArchive: () -> Unit
 ) {
     val palette = AidenTheme.palette
+    val haptics = LocalAidenHaptics.current
     var menuOpen by remember { mutableStateOf(false) }
     val badge = remember(entry.summary) { AidenChatBadges.badgeFor(entry.summary) }
     val showsUnread = remember(entry.summary) { AidenChatBadges.showsUnreadDot(entry.summary) }
     val interaction = remember { MutableInteractionSource() }
     val moreLabel = stringResource(R.string.chats_more_options, entry.title)
+    val renameLabel = stringResource(R.string.action_rename)
+    val archiveLabel = stringResource(R.string.chats_archive_chat)
     val separator = stringResource(R.string.unified_detail_separator)
     val relativeTime = aidenBotRelativeAgo(
         from = entry.summary.updatedAt,
@@ -595,86 +666,110 @@ private fun AidenChatCard(
         hoursAgoFormat = stringResource(R.string.bots_age_hours),
         daysAgoFormat = stringResource(R.string.bots_age_days)
     )
-    Surface(
-        onClick = onOpen,
-        shape = MaterialTheme.shapes.large,
-        color = palette.raised,
-        interactionSource = interaction,
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    val accessibilityActions = buildList {
+        if (canRename) add(CustomAccessibilityAction(renameLabel) { onRename(); true })
+        if (canArchive) add(CustomAccessibilityAction(archiveLabel) { onArchive(); true })
+    }
+    Box(modifier = Modifier.fillMaxWidth()) {
         Row(
-            verticalAlignment = Alignment.Top,
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 14.dp, end = 4.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .combinedClickable(
+                    interactionSource = interaction,
+                    indication = ripple(),
+                    role = Role.Button,
+                    onClick = {
+                        haptics.selection()
+                        onOpen()
+                    },
+                    onLongClickLabel = moreLabel,
+                    onLongClick = if (canRename || canArchive) {
+                        {
+                            haptics.selection()
+                            menuOpen = true
+                        }
+                    } else {
+                        null
+                    }
+                )
+                .semantics {
+                    if (accessibilityActions.isNotEmpty()) {
+                        customActions = accessibilityActions
+                    }
+                }
+                .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(top = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
                     text = entry.title,
                     style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = if (showsUnread) FontWeight.SemiBold else FontWeight.Medium,
                     color = palette.foreground,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    val machine = entry.machineLabel
-                    if (machine != null) {
-                        AidenMachineIcon(
-                            kind = machine.kind,
-                            finish = machine.finish,
-                            size = 18.dp,
-                            contentDescription = null,
-                            modifier = Modifier.clearAndSetSemantics { }
-                        )
-                        Text(
-                            text = machine.name,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.secondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (entry.workspaceName != null || !entry.isOnline) {
-                            Text(
-                                text = separator,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.secondary
+                if (entry.machineLabel != null || entry.workspaceName != null || !entry.isOnline) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val machine = entry.machineLabel
+                        if (machine != null) {
+                            AidenMachineIcon(
+                                kind = machine.kind,
+                                finish = machine.finish,
+                                size = 16.dp,
+                                contentDescription = null,
+                                modifier = Modifier.clearAndSetSemantics { }
                             )
+                            Text(
+                                text = machine.name,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (entry.workspaceName != null || !entry.isOnline) {
+                                Text(
+                                    text = separator,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.secondary
+                                )
+                            }
                         }
-                    }
-                    if (entry.workspaceName != null) {
-                        Text(
-                            text = entry.workspaceName,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.secondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
+                        if (entry.workspaceName != null) {
+                            Text(
+                                text = entry.workspaceName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (!entry.isOnline) {
+                                Text(
+                                    text = separator,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.secondary
+                                )
+                            }
+                        }
                         if (!entry.isOnline) {
                             Text(
-                                text = separator,
+                                text = stringResource(R.string.chats_offline),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = palette.secondary
+                                color = palette.secondary,
+                                maxLines = 1
                             )
                         }
-                    }
-                    if (!entry.isOnline) {
-                        Text(
-                            text = stringResource(R.string.chats_offline),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.secondary,
-                            maxLines = 1
-                        )
                     }
                 }
             }
@@ -704,45 +799,32 @@ private fun AidenChatCard(
                     maxLines = 1
                 )
             }
-            Box {
-                IconButton(
-                    onClick = { menuOpen = true },
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.MoreVert,
-                        contentDescription = moreLabel,
-                        tint = palette.secondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
-                    containerColor = palette.raised
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.action_rename)) },
-                        leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
-                        enabled = canRename,
-                        onClick = {
-                            menuOpen = false
-                            onRename()
-                        },
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.chats_archive_chat)) },
-                        leadingIcon = { Icon(Icons.Outlined.Archive, contentDescription = null) },
-                        enabled = canArchive,
-                        onClick = {
-                            menuOpen = false
-                            onArchive()
-                        },
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    )
-                }
-            }
+        }
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+            containerColor = palette.raised
+        ) {
+            DropdownMenuItem(
+                text = { Text(renameLabel) },
+                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                enabled = canRename,
+                onClick = {
+                    menuOpen = false
+                    onRename()
+                },
+                modifier = Modifier.heightIn(min = 48.dp)
+            )
+            DropdownMenuItem(
+                text = { Text(archiveLabel) },
+                leadingIcon = { Icon(Icons.Outlined.Archive, contentDescription = null) },
+                enabled = canArchive,
+                onClick = {
+                    menuOpen = false
+                    onArchive()
+                },
+                modifier = Modifier.heightIn(min = 48.dp)
+            )
         }
     }
 }

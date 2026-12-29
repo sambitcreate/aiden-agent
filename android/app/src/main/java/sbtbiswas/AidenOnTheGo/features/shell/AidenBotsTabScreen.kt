@@ -1,7 +1,9 @@
 package sbtbiswas.AidenOnTheGo.features.shell
 
 import androidx.annotation.StringRes
-import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,13 +17,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Tune
@@ -32,12 +35,12 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,10 +49,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,13 +74,12 @@ import sbtbiswas.AidenOnTheGo.features.bots.AidenBotSemanticAvatarView
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotStatusChip
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotTileStatus
 import sbtbiswas.AidenOnTheGo.features.bots.aidenBotAvatarPresentation
-import sbtbiswas.AidenOnTheGo.features.bots.aidenBotRelativeAgo
 import sbtbiswas.AidenOnTheGo.features.bots.aidenBotWashColor
 import sbtbiswas.AidenOnTheGo.features.bots.tileStatus
+import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.models.AidenBotConversationItem
 import sbtbiswas.AidenOnTheGo.models.AidenBotSummary
 import sbtbiswas.AidenOnTheGo.models.AidenInstallation
-import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.models.aidenCanonicalBotConversations
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
@@ -78,7 +87,10 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonList
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
+import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
 import java.time.Instant
 import java.util.Locale
 
@@ -268,7 +280,73 @@ data class AidenUnifiedBotsProjection(
 
 
 
-/** One Bot tile on the unified Bots gallery. */
+/**
+ * Builds the subtle subtitle below the Bots title, matching iOS `AidenBotGalleryCopy.subtitle`:
+ * `"3 Bots on Studio Mac"`, `"5 Bots on 2 computers"`, or `null` when there are no Bots to count.
+ */
+fun aidenBotsSubtitle(
+    botCount: Int,
+    machineNames: List<String>,
+    oneBotLabel: String,
+    manyBotsLabel: String,
+    computersCountLabel: (Int) -> String
+): String? {
+    if (botCount <= 0) return null
+    val botsText = if (botCount == 1) oneBotLabel else manyBotsLabel
+    val distinctNames = machineNames
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+    return when (distinctNames.size) {
+        0 -> botsText
+        1 -> "$botsText on ${distinctNames.first()}"
+        else -> "$botsText on ${computersCountLabel(distinctNames.size)}"
+    }
+}
+
+@Composable
+private fun AidenBotsRoundIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    val palette = AidenTheme.palette
+    val haptics = LocalAidenHaptics.current
+    val interaction = remember { MutableInteractionSource() }
+    val ink = if (enabled) palette.foreground else palette.secondary.copy(alpha = 0.4f)
+    Surface(
+        onClick = {
+            haptics.selection()
+            onClick()
+        },
+        enabled = enabled,
+        shape = CircleShape,
+        color = palette.raised,
+        contentColor = ink,
+        interactionSource = interaction,
+        modifier = modifier
+            .size(48.dp)
+            .tactilePress(interaction, targetScale = 0.92f)
+            .semantics {
+                role = Role.Button
+                this.contentDescription = contentDescription
+            }
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = ink,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
+
+/** One Bot tile on the unified Bots gallery: 48dp avatar + status pill top, bold name + 2-line purpose bottom. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AidenUnifiedBotCard(
     row: AidenUnifiedBotRow,
@@ -291,6 +369,7 @@ private fun AidenUnifiedBotCard(
         null
     }
     val palette = AidenTheme.palette
+    val haptics = LocalAidenHaptics.current
     var menuOpen by remember { mutableStateOf(false) }
     val status = row.status(now)
     val homeRow = row.homeRow()
@@ -309,42 +388,66 @@ private fun AidenUnifiedBotCard(
     } else {
         preview
     }
-    val relativeTime = aidenBotRelativeAgo(
-        from = row.lastActivityAt,
-        now = now,
-        justNow = stringResource(R.string.bots_age_just_now),
-        minutesAgoFormat = stringResource(R.string.bots_age_minutes),
-        hoursAgoFormat = stringResource(R.string.bots_age_hours),
-        daysAgoFormat = stringResource(R.string.bots_age_days)
-    )
     val moreLabel = stringResource(R.string.bots_more_options_cd, row.bot.name)
     val statusText = stringResource(aidenBotTileStatusLabelRes(status))
     val cardDescription = listOf(row.bot.name, statusText, summary).joinToString(", ")
-    val menuItems = buildList<Triple<Int, androidx.compose.ui.graphics.vector.ImageVector, () -> Unit>> {
-        add(Triple(R.string.bot_menu_profile, Icons.Filled.Person, onOpenProfile))
-        if (onOpenMemory != null) add(Triple(R.string.bot_menu_memory, Icons.Filled.SdStorage, onOpenMemory))
-        if (onOpenAdvanced != null) add(Triple(R.string.bot_menu_advanced, Icons.Filled.Tune, onOpenAdvanced))
+    val profileLabel = stringResource(R.string.bot_menu_profile)
+    val memoryLabel = stringResource(R.string.bot_menu_memory)
+    val advancedLabel = stringResource(R.string.bot_menu_advanced)
+    val deleteLabel = stringResource(R.string.action_delete)
+    val menuItems = buildList<Triple<String, ImageVector, () -> Unit>> {
+        add(Triple(profileLabel, Icons.Filled.Person, onOpenProfile))
+        if (onOpenMemory != null) add(Triple(memoryLabel, Icons.Filled.SdStorage, onOpenMemory))
+        if (onOpenAdvanced != null) add(Triple(advancedLabel, Icons.Filled.Tune, onOpenAdvanced))
     }
+    val accessibilityActions = buildList {
+        menuItems.forEach { (label, _, action) ->
+            add(CustomAccessibilityAction(label) { action(); true })
+        }
+        if (onDelete != null) {
+            add(CustomAccessibilityAction(deleteLabel) { onDelete(); true })
+        }
+    }
+    val interaction = remember { MutableInteractionSource() }
+    val tileShape = RoundedCornerShape(24.dp)
 
     Box(modifier = modifier) {
         Surface(
-            onClick = onOpen,
-            shape = MaterialTheme.shapes.large,
+            shape = tileShape,
             color = wash,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 186.dp)
-                .semantics { contentDescription = cardDescription }
+                .heightIn(min = 160.dp)
+                .tactilePress(interaction, targetScale = 0.98f)
+                .clip(tileShape)
+                .combinedClickable(
+                    interactionSource = interaction,
+                    indication = ripple(),
+                    role = Role.Button,
+                    onClick = {
+                        haptics.selection()
+                        onOpen()
+                    },
+                    onLongClickLabel = moreLabel,
+                    onLongClick = {
+                        haptics.selection()
+                        menuOpen = true
+                    }
+                )
+                .semantics {
+                    contentDescription = cardDescription
+                    customActions = accessibilityActions
+                }
         ) {
             Column(
                 modifier = Modifier
                     .clearAndSetSemantics { }
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     if (coordinator != null || avatarClient != null) {
@@ -369,7 +472,8 @@ private fun AidenUnifiedBotCard(
                     Spacer(Modifier.weight(1f))
                     AidenBotStatusChip(status = status)
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.weight(1f))
                 Text(
                     text = row.bot.name,
                     style = MaterialTheme.typography.titleMedium,
@@ -382,64 +486,38 @@ private fun AidenUnifiedBotCard(
                     text = summary,
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.secondary,
+                    minLines = 2,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.weight(1f))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = relativeTime,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.secondary,
-                        maxLines = 1,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(48.dp))
-                }
             }
         }
-        Box(modifier = Modifier.align(Alignment.BottomEnd)) {
-            IconButton(
-                onClick = { menuOpen = true },
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(
-                    Icons.Filled.MoreVert,
-                    contentDescription = moreLabel,
-                    tint = palette.secondary,
-                    modifier = Modifier.size(20.dp)
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+            containerColor = palette.raised
+        ) {
+            menuItems.forEach { (label, icon, action) ->
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    leadingIcon = { Icon(icon, contentDescription = null) },
+                    onClick = {
+                        menuOpen = false
+                        action()
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
                 )
             }
-            DropdownMenu(
-                expanded = menuOpen,
-                onDismissRequest = { menuOpen = false },
-                containerColor = palette.raised
-            ) {
-                menuItems.forEach { (labelRes, icon, action) ->
-                    DropdownMenuItem(
-                        text = { Text(stringResource(labelRes)) },
-                        leadingIcon = { Icon(icon, contentDescription = null) },
-                        onClick = {
-                            menuOpen = false
-                            action()
-                        },
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    )
-                }
-                if (onDelete != null) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.action_delete), color = palette.dangerText) },
-                        leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = palette.dangerText) },
-                        onClick = {
-                            menuOpen = false
-                            onDelete()
-                        },
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    )
-                }
+            if (onDelete != null) {
+                DropdownMenuItem(
+                    text = { Text(deleteLabel, color = palette.dangerText) },
+                    leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = palette.dangerText) },
+                    onClick = {
+                        menuOpen = false
+                        onDelete()
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
             }
         }
     }
@@ -462,23 +540,30 @@ private fun AidenNewBotTile(
     modifier: Modifier = Modifier
 ) {
     val palette = AidenTheme.palette
+    val haptics = LocalAidenHaptics.current
+    val interaction = remember { MutableInteractionSource() }
     val supporting = stringResource(R.string.bots_new_tile_supporting)
     val tileDescription = "${stringResource(R.string.bots_new)}, $supporting"
     Surface(
-        onClick = onClick,
+        onClick = {
+            haptics.selection()
+            onClick()
+        },
         enabled = enabled,
-        shape = MaterialTheme.shapes.large,
+        shape = RoundedCornerShape(24.dp),
         color = palette.sidebar,
+        interactionSource = interaction,
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 186.dp)
+            .heightIn(min = 160.dp)
+            .tactilePress(interaction, targetScale = 0.98f)
             .semantics { contentDescription = tileDescription }
     ) {
         Column(
             modifier = Modifier
                 .clearAndSetSemantics { }
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Surface(
                 shape = CircleShape,
@@ -494,7 +579,8 @@ private fun AidenNewBotTile(
                     )
                 }
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.weight(1f))
             Text(
                 text = stringResource(R.string.bots_new),
                 style = MaterialTheme.typography.titleMedium,
@@ -505,6 +591,7 @@ private fun AidenNewBotTile(
                 text = supporting,
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.secondary,
+                minLines = 2,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -541,7 +628,7 @@ private sealed interface AidenBotsGridCell {
     data object NewBot : AidenBotsGridCell
 }
 
-/** The Bots tab root: every paired computer's Bots under one gallery. */
+/** The Bots tab root: every paired computer's Bots under one calm gallery. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AidenBotsTabScreen(
@@ -561,9 +648,12 @@ fun AidenBotsTabScreen(
     onFilterChange: ((AidenUnifiedMachineFilter) -> Unit)? = null,
     coordinator: AidenRemoteCoordinator? = null,
     avatarClient: ((String) -> AidenRemoteClient?)? = null,
-    contentWindowInsets: WindowInsets = WindowInsets(0, 0, 0, 0)
+    contentWindowInsets: WindowInsets = WindowInsets(0, 0, 0, 0),
+    onOpenDrawer: (() -> Unit)? = null,
+    showTopBar: Boolean = false
 ) {
     val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
     val activeInstanceId = if (coordinator != null) {
         coordinator.installationStore.activeInstallationId.collectAsStateWithLifecycle().value
     } else {
@@ -596,6 +686,27 @@ fun AidenBotsTabScreen(
     }
     val lastSectionWithRows = projection.sections.indexOfLast { it.rows.isNotEmpty() }
     val savedListName = stringResource(R.string.shell_area_bots)
+    val canCreate = projection.canOpenNewBot && machines.isNotEmpty()
+    val botMachineNames = remember(projection.sections) {
+        projection.sections.filter { it.rows.isNotEmpty() }.map { it.label.name }
+    }
+    val distinctBotMachineCount = remember(botMachineNames) {
+        botMachineNames.map { it.trim() }.filter { it.isNotEmpty() }.distinct().size
+    }
+    val oneBotLabel = stringResource(R.string.run_on_running_bots_part_one)
+    val manyBotsLabel = stringResource(R.string.run_on_running_bots_part_many, projection.totalBotCount)
+    val computersLabel = pluralStringResource(
+        R.plurals.unified_inbox_machines_count,
+        distinctBotMachineCount.coerceAtLeast(1),
+        distinctBotMachineCount.coerceAtLeast(1)
+    )
+    val subtitle = aidenBotsSubtitle(
+        botCount = projection.totalBotCount,
+        machineNames = botMachineNames,
+        oneBotLabel = oneBotLabel,
+        manyBotsLabel = manyBotsLabel,
+        computersCountLabel = { computersLabel }
+    )
 
     Scaffold(
         modifier = modifier,
@@ -607,40 +718,28 @@ fun AidenBotsTabScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aidenReadableWidth()
-                    .padding(top = 8.dp, bottom = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            if (showTopBar) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
-                    Text(
-                        text = stringResource(R.string.shell_area_bots),
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.foreground,
-                        modifier = Modifier.weight(1f)
-                    )
-                    AidenShellIconAction(
+                    if (onOpenDrawer != null) {
+                        AidenBotsRoundIconButton(
+                            icon = Icons.Default.Menu,
+                            contentDescription = stringResource(R.string.shell_v3_open_menu),
+                            onClick = onOpenDrawer
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    AidenBotsRoundIconButton(
                         icon = Icons.Outlined.Add,
                         contentDescription = stringResource(R.string.bots_new),
                         onClick = onNewBot,
-                        enabled = projection.canOpenNewBot && machines.isNotEmpty()
-                    )
-                }
-                if (projection.showsMachineChrome) {
-                    AidenUnifiedMachineStrip(
-                        labels = projection.machines,
-                        offlineIds = projection.offlineIds,
-                        filter = activeFilter,
-                        onFilterChange = selectFilter
+                        enabled = canCreate
                     )
                 }
             }
@@ -655,9 +754,57 @@ fun AidenBotsTabScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .aidenReadableWidth(),
-                    contentPadding = PaddingValues(bottom = 32.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    item(key = "bots-title") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.shell_area_bots),
+                                    style = MaterialTheme.typography.headlineLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.foreground
+                                )
+                                if (subtitle != null) {
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = palette.secondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (!showTopBar) {
+                                AidenBotsRoundIconButton(
+                                    icon = Icons.Outlined.Add,
+                                    contentDescription = stringResource(R.string.bots_new),
+                                    onClick = onNewBot,
+                                    enabled = canCreate
+                                )
+                            }
+                        }
+                    }
+                    if (projection.showsMachineChrome) {
+                        item(key = "bots-machine-strip") {
+                            AidenUnifiedMachineStrip(
+                                labels = projection.machines,
+                                offlineIds = projection.offlineIds,
+                                filter = activeFilter,
+                                onFilterChange = selectFilter
+                            )
+                        }
+                    }
                     when {
                         isLoading && machines.isEmpty() -> item(key = "loading") {
                             AidenSkeletonList(
@@ -697,10 +844,22 @@ fun AidenBotsTabScreen(
                             projection.sections.forEachIndexed { sectionIndex, section ->
                                 if (projection.showsMachineChrome) {
                                     item(key = "header-${section.instanceId}") {
-                                        AidenUnifiedMachineSectionHeader(
-                                            label = section.label,
-                                            status = section.status,
-                                            modifier = Modifier.padding(top = if (sectionIndex == 0) 10.dp else 16.dp)
+                                        Text(
+                                            text = section.label.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = palette.secondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(
+                                                    start = 20.dp,
+                                                    end = 20.dp,
+                                                    top = if (sectionIndex == 0) 6.dp else 14.dp,
+                                                    bottom = 0.dp
+                                                )
+                                                .semantics { heading() }
                                         )
                                     }
                                 }
@@ -733,7 +892,8 @@ fun AidenBotsTabScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 16.dp),
+                                            .padding(horizontal = 16.dp)
+                                            .then(if (!reduceMotion) Modifier.animateItem() else Modifier),
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         verticalAlignment = Alignment.Top
                                     ) {

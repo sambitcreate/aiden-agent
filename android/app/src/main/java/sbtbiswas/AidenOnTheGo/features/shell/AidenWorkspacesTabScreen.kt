@@ -1,34 +1,42 @@
 package sbtbiswas.AidenOnTheGo.features.shell
 
 import androidx.annotation.StringRes
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.automirrored.outlined.Article
-import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +44,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,15 +53,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,11 +76,14 @@ import sbtbiswas.AidenOnTheGo.models.AidenChatSummary
 import sbtbiswas.AidenOnTheGo.models.AidenNoWorkspace
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspace
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenSegmentedPillRow
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonList
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReadableWidth
+import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
+import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
 import java.util.Locale
 
 /** Extra display facts a workspace may carry beyond the wire's git summary. */
@@ -215,8 +232,147 @@ data class AidenUnifiedWorkspacesProjection(
 
 
 
-/** The Workspaces tab root: every paired computer's workspaces under one list. */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+/**
+ * Formats the single calm subtitle line for a compact workspace row:
+ * `"feature/mobile · 2 changes"`, `"main"`, or falls back to the folder label.
+ */
+fun aidenWorkspaceRowSubtitle(
+    row: AidenUnifiedWorkspaceRow,
+    changesLabel: String?,
+    fallbackFolderLabel: String
+): String {
+    val branch = row.badges.branch?.trim()?.takeIf { it.isNotEmpty() }
+    val dirtyText = changesLabel?.takeIf { row.badges.dirty && it.isNotBlank() }
+    return when {
+        branch != null && dirtyText != null -> "$branch · $dirtyText"
+        branch != null -> branch
+        dirtyText != null -> dirtyText
+        else -> fallbackFolderLabel
+    }
+}
+
+@Composable
+private fun AidenWorkspacesRoundIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    val palette = AidenTheme.palette
+    val haptics = LocalAidenHaptics.current
+    val interaction = remember { MutableInteractionSource() }
+    val ink = if (enabled) palette.foreground else palette.secondary.copy(alpha = 0.4f)
+    Surface(
+        onClick = {
+            haptics.selection()
+            onClick()
+        },
+        enabled = enabled,
+        shape = CircleShape,
+        color = palette.raised,
+        contentColor = ink,
+        interactionSource = interaction,
+        modifier = modifier
+            .size(48.dp)
+            .tactilePress(interaction, targetScale = 0.92f)
+            .semantics {
+                role = Role.Button
+                this.contentDescription = contentDescription
+            }
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = ink,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AidenWorkspacesScopeToggle(
+    selected: AidenWorkspacesScope,
+    onSelect: (AidenWorkspacesScope) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
+    val haptics = LocalAidenHaptics.current
+    val activeLabel = stringResource(R.string.workspaces_scope_active)
+    val archivedLabel = stringResource(R.string.workspaces_scope_archived)
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = palette.sidebar,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .padding(4.dp)
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            AidenWorkspacesScope.entries.forEach { option ->
+                val isSelected = option == selected
+                val fill by animateColorAsState(
+                    targetValue = if (isSelected) palette.accentFill.fill else Color.Transparent,
+                    animationSpec = AidenMotion.nonSpatial(reduceMotion),
+                    label = "workspaces_scope_fill"
+                )
+                val ink by animateColorAsState(
+                    targetValue = if (isSelected) palette.accentFill.content else palette.foreground,
+                    animationSpec = AidenMotion.nonSpatial(reduceMotion),
+                    label = "workspaces_scope_ink"
+                )
+                val interaction = remember { MutableInteractionSource() }
+                Surface(
+                    shape = CircleShape,
+                    color = fill,
+                    contentColor = ink,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .heightIn(min = 40.dp)
+                        .tactilePress(interaction, targetScale = 0.97f)
+                        .selectable(
+                            selected = isSelected,
+                            role = Role.Tab,
+                            interactionSource = interaction,
+                            indication = ripple(),
+                            onClick = {
+                                if (!isSelected) {
+                                    haptics.selection()
+                                    onSelect(option)
+                                }
+                            }
+                        )
+                        .semantics { this.selected = isSelected }
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (option == AidenWorkspacesScope.ACTIVE) activeLabel else archivedLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The Workspaces tab root: every paired computer's workspaces under one calm list. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AidenWorkspacesTabScreen(
     machines: List<AidenUnifiedWorkspacesMachine>,
@@ -236,9 +392,12 @@ fun AidenWorkspacesTabScreen(
     filter: AidenUnifiedMachineFilter = AidenUnifiedMachineFilter.All,
     onFilterChange: ((AidenUnifiedMachineFilter) -> Unit)? = null,
     initialScope: AidenWorkspacesScope = AidenWorkspacesScope.ACTIVE,
-    contentWindowInsets: WindowInsets = WindowInsets(0, 0, 0, 0)
+    contentWindowInsets: WindowInsets = WindowInsets(0, 0, 0, 0),
+    onOpenDrawer: (() -> Unit)? = null,
+    showTopBar: Boolean = false
 ) {
     val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
     var scope by remember { mutableStateOf(initialScope) }
     var localFilter by remember { mutableStateOf(filter) }
     LaunchedEffect(filter) { localFilter = filter }
@@ -262,6 +421,8 @@ fun AidenWorkspacesTabScreen(
         )
     }
     val savedListName = stringResource(R.string.shell_area_workspaces)
+    val worktreeEnabled = canNewWorktree && machines.isNotEmpty()
+    val newChatEnabled = canNewChat && machines.isNotEmpty()
 
     Scaffold(
         modifier = modifier,
@@ -273,56 +434,34 @@ fun AidenWorkspacesTabScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aidenReadableWidth()
-                    .padding(top = 8.dp, bottom = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.shell_area_workspaces),
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.foreground,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-                val activeScopeLabel = stringResource(R.string.workspaces_scope_active)
-                val archivedScopeLabel = stringResource(R.string.workspaces_scope_archived)
-                AidenSegmentedPillRow(
-                    options = AidenWorkspacesScope.entries,
-                    selected = scope,
-                    onSelect = { scope = it },
-                    label = { if (it == AidenWorkspacesScope.ACTIVE) activeScopeLabel else archivedScopeLabel },
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
+            if (showTopBar) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
-                    AidenShellPrimaryAction(
-                        text = stringResource(R.string.workspace_new_chat),
+                    if (onOpenDrawer != null) {
+                        AidenWorkspacesRoundIconButton(
+                            icon = Icons.Default.Menu,
+                            contentDescription = stringResource(R.string.shell_v3_open_menu),
+                            onClick = onOpenDrawer
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    AidenWorkspacesRoundIconButton(
                         icon = Icons.Outlined.Add,
-                        onClick = onNewChat,
-                        enabled = canNewChat && machines.isNotEmpty(),
-                        modifier = Modifier.weight(1f)
-                    )
-                    AidenShellTonalAction(
-                        text = stringResource(R.string.git_new_worktree),
-                        icon = Icons.Filled.AccountTree,
+                        contentDescription = stringResource(R.string.git_new_worktree),
                         onClick = onNewWorktree,
-                        enabled = canNewWorktree && machines.isNotEmpty(),
-                        modifier = Modifier.weight(1f)
+                        enabled = worktreeEnabled
                     )
-                }
-                if (projection.showsMachineChrome) {
-                    AidenUnifiedMachineStrip(
-                        labels = projection.machines,
-                        offlineIds = projection.offlineIds,
-                        filter = activeFilter,
-                        onFilterChange = selectFilter
+                    AidenWorkspacesRoundIconButton(
+                        icon = Icons.Outlined.Edit,
+                        contentDescription = stringResource(R.string.workspace_new_chat),
+                        onClick = onNewChat,
+                        enabled = newChatEnabled
                     )
                 }
             }
@@ -337,9 +476,57 @@ fun AidenWorkspacesTabScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .aidenReadableWidth(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    item(key = "workspaces-title") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.shell_area_workspaces),
+                                style = MaterialTheme.typography.headlineLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.foreground,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (!showTopBar) {
+                                AidenWorkspacesRoundIconButton(
+                                    icon = Icons.Outlined.Add,
+                                    contentDescription = stringResource(R.string.git_new_worktree),
+                                    onClick = onNewWorktree,
+                                    enabled = worktreeEnabled
+                                )
+                                AidenWorkspacesRoundIconButton(
+                                    icon = Icons.Outlined.Edit,
+                                    contentDescription = stringResource(R.string.workspace_new_chat),
+                                    onClick = onNewChat,
+                                    enabled = newChatEnabled
+                                )
+                            }
+                        }
+                    }
+                    item(key = "workspaces-scope") {
+                        AidenWorkspacesScopeToggle(
+                            selected = scope,
+                            onSelect = { scope = it },
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+                    }
+                    if (projection.showsMachineChrome) {
+                        item(key = "workspaces-machine-strip") {
+                            AidenUnifiedMachineStrip(
+                                labels = projection.machines,
+                                offlineIds = projection.offlineIds,
+                                filter = activeFilter,
+                                onFilterChange = selectFilter
+                            )
+                        }
+                    }
                     when {
                         isLoading && projection.sections.isEmpty() -> item(key = "loading") {
                             AidenSkeletonList(
@@ -365,10 +552,22 @@ fun AidenWorkspacesTabScreen(
                             projection.sections.forEachIndexed { sectionIndex, section ->
                                 if (projection.showsMachineChrome) {
                                     item(key = "header-${section.instanceId}") {
-                                        AidenUnifiedMachineSectionHeader(
-                                            label = section.label,
-                                            status = section.status,
-                                            modifier = Modifier.padding(top = if (sectionIndex == 0) 6.dp else 14.dp)
+                                        Text(
+                                            text = section.label.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = palette.secondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(
+                                                    start = 20.dp,
+                                                    end = 20.dp,
+                                                    top = if (sectionIndex == 0) 6.dp else 14.dp,
+                                                    bottom = 0.dp
+                                                )
+                                                .semantics { heading() }
                                         )
                                     }
                                 }
@@ -389,7 +588,10 @@ fun AidenWorkspacesTabScreen(
                                         onOpen = { onOpenWorkspace(row.id, row.workspace) },
                                         onFiles = { onOpenFiles(row.id, row.workspace) },
                                         onGit = { onOpenGit(row.id, row.workspace) },
-                                        onArtifacts = { onOpenArtifacts(row.id, row.workspace) }
+                                        onArtifacts = { onOpenArtifacts(row.id, row.workspace) },
+                                        modifier = Modifier
+                                            .padding(horizontal = 16.dp)
+                                            .then(if (!reduceMotion) Modifier.animateItem() else Modifier)
                                     )
                                 }
                             }
@@ -425,7 +627,7 @@ fun AidenWorkspacesTabScreen(
                                         text = stringResource(R.string.workspaces_archived_footnote),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = palette.secondary,
-                                        modifier = Modifier.padding(horizontal = 4.dp)
+                                        modifier = Modifier.padding(horizontal = 20.dp)
                                     )
                                 }
                             }
@@ -437,19 +639,22 @@ fun AidenWorkspacesTabScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AidenWorkspaceCard(
     row: AidenUnifiedWorkspaceRow,
     onOpen: () -> Unit,
     onFiles: () -> Unit,
     onGit: () -> Unit,
-    onArtifacts: () -> Unit
+    onArtifacts: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val palette = AidenTheme.palette
+    val haptics = LocalAidenHaptics.current
     val resources = LocalResources.current
+    var menuOpen by remember { mutableStateOf(false) }
     val workspace = row.workspace
-    val folderSubtitle = row.folderPath
+    val fallbackFolderLabel = row.folderPath
         ?: row.repositoryName
         ?: when {
             workspace.isManagedWorktree -> stringResource(R.string.workspaces_folder_managed)
@@ -457,49 +662,86 @@ private fun AidenWorkspaceCard(
             else -> stringResource(R.string.workspaces_folder_none)
         }
     val badges = row.badges
-    val chatCount = row.chatCount
-    val changesLabel = pluralStringResource(
-        R.plurals.workspaces_changes,
-        badges.changes,
-        badges.changes
+    val changesLabel = if (badges.dirty) {
+        pluralStringResource(R.plurals.workspaces_changes, badges.changes, badges.changes)
+    } else {
+        null
+    }
+    val subtitle = aidenWorkspaceRowSubtitle(
+        row = row,
+        changesLabel = changesLabel,
+        fallbackFolderLabel = fallbackFolderLabel
     )
-    val chatCountLabel = if (chatCount == 0) {
+    val chatCountLabel = if (row.chatCount == 0) {
         stringResource(R.string.workspaces_no_chats)
     } else {
-        pluralStringResource(R.plurals.workspaces_chat_count, chatCount, chatCount)
+        pluralStringResource(R.plurals.workspaces_chat_count, row.chatCount, row.chatCount)
     }
-    val folderIcon = when {
-        workspace.isManagedWorktree -> Icons.Outlined.Build
-        else -> Icons.Outlined.FolderOpen
-    }
+    val dirtyCd = changesLabel?.let { resources.getString(R.string.workspaces_dirty_cd, it) }
+    val cardDescription = listOfNotNull(
+        workspace.name,
+        subtitle,
+        dirtyCd,
+        chatCountLabel
+    ).joinToString(", ")
 
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = palette.raised,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+    val filesLabel = stringResource(R.string.workspace_action_files)
+    val gitLabel = stringResource(R.string.workspaces_action_git)
+    val artifactsLabel = stringResource(R.string.artifacts_title)
+    val accessibilityActions = buildList {
+        if (workspace.hasFolder) {
+            add(CustomAccessibilityAction(filesLabel) { onFiles(); true })
+            add(CustomAccessibilityAction(gitLabel) { onGit(); true })
+        }
+        add(CustomAccessibilityAction(artifactsLabel) { onArtifacts(); true })
+    }
+    val folderIcon = if (workspace.isManagedWorktree) Icons.Outlined.Build else Icons.Outlined.FolderOpen
+    val interaction = remember { MutableInteractionSource() }
+    val cardShape = RoundedCornerShape(16.dp)
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        Surface(
+            shape = cardShape,
+            color = palette.raised,
+            modifier = Modifier
+                .fillMaxWidth()
+                .tactilePress(interaction, targetScale = 0.985f)
+                .clip(cardShape)
+                .combinedClickable(
+                    interactionSource = interaction,
+                    indication = ripple(),
+                    role = Role.Button,
+                    onClick = {
+                        haptics.selection()
+                        onOpen()
+                    },
+                    onLongClick = {
+                        haptics.selection()
+                        menuOpen = true
+                    }
+                )
+                .semantics {
+                    contentDescription = cardDescription
+                    customActions = accessibilityActions
+                }
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(role = Role.Button, onClick = onOpen)
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = "${workspace.name}, $folderSubtitle"
-                    }
+                    .heightIn(min = 68.dp)
+                    .clearAndSetSemantics { }
                     .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
                 Icon(
                     imageVector = folderIcon,
                     contentDescription = null,
                     tint = if (workspace.hasFolder) palette.secondary else palette.secondary.copy(alpha = 0.55f),
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(22.dp)
                 )
                 Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clearAndSetSemantics { },
+                    modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
@@ -511,181 +753,48 @@ private fun AidenWorkspaceCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = folderSubtitle,
-                        style = MaterialTheme.typography.bodySmall,
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = palette.secondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-            Column(
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    badges.branch?.let { branch ->
-                        AidenWorkspaceBadge(
-                            text = branch,
-                            icon = Icons.AutoMirrored.Filled.CallSplit,
-                            textColor = palette.foreground,
-                            fillColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            maxWidth = 200.dp
-                        )
-                    }
-                    if (badges.dirty) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.semantics {
-                                contentDescription = resources.getString(
-                                    R.string.workspaces_dirty_cd,
-                                    changesLabel
-                                )
-                            }
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .background(palette.warning, CircleShape)
-                            )
-                            Text(
-                                text = changesLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.warningText,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                    badges.aheadLabel?.let { ahead ->
-                        AidenWorkspaceBadge(
-                            text = ahead,
-                            textColor = palette.successText,
-                            fillColor = palette.success.copy(alpha = 0.12f)
-                        )
-                    }
-                    badges.behindLabel?.let { behind ->
-                        AidenWorkspaceBadge(
-                            text = behind,
-                            textColor = palette.warningText,
-                            fillColor = palette.warning.copy(alpha = 0.12f)
-                        )
-                    }
-                    Text(
-                        text = chatCountLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.secondary,
-                        maxLines = 1
-                    )
-                }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AidenWorkspaceActionPill(
-                        label = stringResource(R.string.workspace_action_files),
-                        icon = Icons.Outlined.FolderOpen,
-                        enabled = workspace.hasFolder,
-                        onClick = onFiles
-                    )
-                    AidenWorkspaceActionPill(
-                        label = stringResource(R.string.workspaces_action_git),
-                        icon = Icons.AutoMirrored.Filled.CallSplit,
-                        enabled = workspace.hasFolder,
-                        onClick = onGit
-                    )
-                    AidenWorkspaceActionPill(
-                        label = stringResource(R.string.artifacts_title),
-                        icon = Icons.AutoMirrored.Outlined.Article,
-                        enabled = true,
-                        onClick = onArtifacts
-                    )
-                }
-            }
         }
-    }
-}
-
-@Composable
-private fun AidenWorkspaceBadge(
-    text: String,
-    textColor: Color,
-    fillColor: Color,
-    modifier: Modifier = Modifier,
-    icon: ImageVector? = null,
-    maxWidth: androidx.compose.ui.unit.Dp? = null
-) {
-    Surface(
-        shape = CircleShape,
-        color = fillColor,
-        modifier = modifier
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier
-                .then(if (maxWidth != null) Modifier.widthIn(max = maxWidth) else Modifier)
-                .padding(horizontal = 9.dp, vertical = 4.dp)
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+            containerColor = palette.raised
         ) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = textColor,
-                    modifier = Modifier.size(13.dp)
-                )
-            }
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = textColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            DropdownMenuItem(
+                text = { Text(filesLabel) },
+                leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
+                enabled = workspace.hasFolder,
+                onClick = {
+                    menuOpen = false
+                    onFiles()
+                },
+                modifier = Modifier.heightIn(min = 48.dp)
             )
-        }
-    }
-}
-
-@Composable
-private fun AidenWorkspaceActionPill(
-    label: String,
-    icon: ImageVector,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val palette = AidenTheme.palette
-    val ink = if (enabled) palette.foreground else palette.secondary.copy(alpha = 0.45f)
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = ink,
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .semantics { role = Role.Button }
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = ink,
-                modifier = Modifier.size(18.dp)
+            DropdownMenuItem(
+                text = { Text(gitLabel) },
+                leadingIcon = { Icon(Icons.AutoMirrored.Filled.CallSplit, contentDescription = null) },
+                enabled = workspace.hasFolder,
+                onClick = {
+                    menuOpen = false
+                    onGit()
+                },
+                modifier = Modifier.heightIn(min = 48.dp)
             )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                color = ink,
-                maxLines = 1
+            DropdownMenuItem(
+                text = { Text(artifactsLabel) },
+                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Article, contentDescription = null) },
+                onClick = {
+                    menuOpen = false
+                    onArtifacts()
+                },
+                modifier = Modifier.heightIn(min = 48.dp)
             )
         }
     }
