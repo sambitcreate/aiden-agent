@@ -337,6 +337,8 @@ impl Sink for SessionSink {
     fn failed(&mut self, error: &HelperError) {
         let started = self.progress.started.load(Ordering::SeqCst);
         if self.is_new && !started && error.allows_fallback() {
+            // Such a shell ends with this app, also at an update.
+            eprintln!("aiden: a terminal runs without the helper that would keep it: {error}");
             self.progress.fall_back.store(true, Ordering::SeqCst);
             if !self.progress.closed.load(Ordering::SeqCst) {
                 self.ingest.wake.wake_now();

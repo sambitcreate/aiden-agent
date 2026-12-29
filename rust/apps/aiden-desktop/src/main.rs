@@ -70,7 +70,7 @@ fn main() {
     // Restore the saved size and maximized state; size and maximized changes are written back
     // (debounced and on close), keeping stored x/y bounds since Rune exposes no window position.
     let window = aiden_desktop::ui_state::load_window_state(&paths.user_data);
-    let launch = aiden_desktop::launch::launch_env(&env, platform, aiden_desktop::initial_window_size(&window));
+    let launch = aiden_desktop::launch::process_launch_env(&env, platform, aiden_desktop::initial_window_size(&window));
     let run = aiden_desktop::launch::run::AppRun::new(std::env::current_exe().ok(), &paths);
     let run_for_app = run.clone();
     // Every quit step has its own time limit; this ends a quit that hangs outside them.

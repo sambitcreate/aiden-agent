@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -16,7 +16,8 @@ use std::time::Duration;
 use aiden_core::{Clock, SystemClock};
 use aiden_terminal::VtScreen;
 use aiden_terminal::helper::protocol::{
-    CreatePty, Envelope, IMPLEMENTATION, PROTOCOL_VERSION, ProcessInfo, REVISION, Response, read_json, write_json,
+    CreatePty, Envelope, IMPLEMENTATION, PROTOCOL_VERSION, ProcessInfo, REVISION, Request, Response, read_json,
+    write_json,
 };
 use aiden_terminal::helper::{
     Adoption, Config, DetachedSession, HandedSession, HelperError, HelperSession, PtyHelper, Sink, Start, Trust,
@@ -230,7 +231,7 @@ fn send_signal(signal: &str, pid: u32) {
 /// Quits for an update: the shells are handed over, and the app's connections close.
 fn restart(helper: &Arc<PtyHelper>, session: HelperSession) -> HandedSession {
     let handed = session.detach(true).settle().must();
-    assert!(helper.prepare_handoff(vec![handed.clone()]).must());
+    assert!(helper.prepare_handoff(vec![handed.clone()], Duration::from_secs(5)).must());
     helper.release();
     handed
 }
@@ -355,6 +356,36 @@ fn an_adoption_that_could_not_connect_can_be_tried_again() {
     assert!(!stale.exists());
     second.shutdown();
     assert!(profile.is_empty());
+}
+
+/// rust-only: the helper was busy, and took the ticket for an app that had stopped waiting.
+#[test]
+fn a_ticket_still_works_when_the_app_that_showed_it_gave_up_waiting() {
+    let profile = Profile::short();
+    let first = profile.app();
+    let (session, window) = open_shell(&profile, &first);
+    let (shell, helper) = (window.pid(), profile.helper_pid());
+    restart(&first, session);
+    let descriptor: serde_json::Value = serde_json::from_slice(&fs::read(profile.handoff()).unwrap()).unwrap();
+    let registration = profile.registration();
+    let text = |value: &serde_json::Value| value.as_str().unwrap().to_owned();
+
+    send_signal("-STOP", helper);
+    let mut claim = UnixStream::connect(text(&registration["socket"])).unwrap();
+    let request =
+        Request::Own { instance_id: text(&registration["instance_id"]), ticket: Some(text(&descriptor["ticket"])) };
+    write_json(&mut claim, &Envelope { token: text(&registration["token"]), request }).unwrap();
+    drop(claim);
+    send_signal("-CONT", helper);
+    // Until the helper is through with the claim, it refuses the ticket or takes it a second time.
+    std::thread::park_timeout(Duration::from_millis(500));
+
+    let second = profile.app();
+    let handed = adopted(&second);
+    assert!(is_running(shell));
+    drop(attach(&second, &handed[0]));
+    second.shutdown();
+    assert!(!is_running(shell));
 }
 
 /// rust-only: no second helper starts while a handover may still be claimed, so one that died is
