@@ -11,7 +11,7 @@ use aiden_browser::core_helpers::{
 };
 use aiden_browser::engine::{BrowserService, UserAction};
 use aiden_browser::files::BrowserFileService;
-use aiden_browser::page_actions;
+use aiden_browser::page_actions::{self, PageActionChecks};
 use aiden_browser::tools::{BrowserAbortSignal, BrowserToolCommandResult, BrowserToolPort};
 use aiden_browser::types::BrowserCommandResult;
 use aiden_browser::types::{BrowserAppearance, BrowserState, BrowserViewport, chat_browser_state};
@@ -113,23 +113,26 @@ const ACTIONS_AGENT: [&str; 16] = [
 const BROWSER_LOAD_TIMEOUT_MS: u64 = 15_000;
 
 impl DesktopBrowserToolPort {
-    /// `assertBrowserToolApproval` right before an approved call's effect: the page must still be
+    /// `assertBrowserToolApproval`, asked right before an approved call's effect: the page must still be
     /// the one approved (same tab, URL, document revision, no person took control) and the call
     /// must act on the approved tab. Calls that were never asked about pass.
-    fn check_action_approval(&self, call_id: &str, command_tab: Option<&str>) -> Result<(), String> {
-        let Some((approval, args)) = self.approvals.action.get(call_id) else { return Ok(()) };
-        let expired = |reason: &str| {
-            aiden_browser::policies::BrowserApprovalExpiredError { reason: reason.to_owned() }.to_string()
-        };
-        if command_tab.is_some_and(|tab| tab != approval.target.tab_id) {
-            return Err(expired("tab changed"));
-        }
-        let current = self
-            .service
-            .approval_target(&approval.target.workspace_id, Some(&approval.target.tab_id), Some(&self.chat_id))
-            .map_err(|_| expired("invalid target"))?;
-        aiden_browser::policies::assert_browser_tool_approval(&approval, &approval.tool_name, &args, &current)
-            .map_err(|e| e.to_string())
+    fn action_approval(&self, call_id: &str, command_tab: Option<&str>) -> BrowserActionCheck {
+        let Some((approval, args)) = self.approvals.action.get(call_id) else { return Arc::new(|| Ok(())) };
+        let command_tab = command_tab.map(str::to_owned);
+        let (service, chat_id) = (Arc::clone(&self.service), self.chat_id.clone());
+        Arc::new(move || {
+            let expired = |reason: &str| {
+                aiden_browser::policies::BrowserApprovalExpiredError { reason: reason.to_owned() }.to_string()
+            };
+            if command_tab.as_ref().is_some_and(|tab| *tab != approval.target.tab_id) {
+                return Err(expired("tab changed"));
+            }
+            let current = service
+                .approval_target(&approval.target.workspace_id, Some(&approval.target.tab_id), Some(&chat_id))
+                .map_err(|_| expired("invalid target"))?;
+            aiden_browser::policies::assert_browser_tool_approval(&approval, &approval.tool_name, &args, &current)
+                .map_err(|e| e.to_string())
+        })
     }
 
     /// `{ type: "show", presentationChatId: resolveBrowserShowChatId(chat, tab owner) }`.
@@ -180,8 +183,8 @@ impl DesktopBrowserToolPort {
         &self,
         tab_id: &str,
         signal: &BrowserAbortSignal,
-        deadline_ms: Option<u64>,
-        op: impl FnOnce(BrowserActionCheck) -> Result<T, String> + Send + 'static,
+        allowed: &BrowserActionCheck,
+        op: impl FnOnce(PageActionChecks) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
         let queue = self.service.action_queue(tab_id);
         let (service, lease_tab) = (Arc::clone(&self.service), tab_id.to_owned());
@@ -192,22 +195,18 @@ impl DesktopBrowserToolPort {
                 // automation. Acquire only after the action leaves the queue."
                 let _lease = service.acquire_background_lease(&lease_tab, Some(signal));
                 let (tx, rx) = tokio::sync::oneshot::channel();
-                let op_check = Arc::clone(&check);
+                let checks = PageActionChecks::with_before_effect(Arc::clone(&check), Arc::clone(allowed));
                 std::thread::spawn(move || {
                     let awake = service.wake_tab(&lease_tab, true).map_err(|e| e.to_string());
-                    drop(tx.send(awake.and_then(|()| op(op_check))));
+                    // The page may have moved while the action waited for its turn.
+                    drop(tx.send(awake.and_then(|()| checks.before_effect()).and_then(|()| op(checks))));
                 });
                 let mut rx = rx;
                 let work = async { (&mut rx).await.map_err(|_| "Browser action failed.".to_owned())? };
                 let work = async {
-                    match deadline_ms {
-                        Some(ms) => browser_deadline(work, ms, Some(signal)).await,
-                        None => {
-                            tokio::select! {
-                                res = work => res,
-                                () = signal.aborted() => Err(browser_abort(Some(signal)).err().unwrap_or_else(|| "Browser action cancelled.".to_owned())),
-                            }
-                        }
+                    tokio::select! {
+                        res = work => res,
+                        () = signal.aborted() => Err(browser_abort(Some(signal)).err().unwrap_or_else(|| "Browser action cancelled.".to_owned())),
                     }
                 };
                 let (outcome, settled) = tokio::select! {
@@ -290,11 +289,19 @@ impl DesktopBrowserToolPort {
         res
     }
 
+    fn redacted(&self, outcome: Result<BrowserToolCommandResult, String>) -> Result<BrowserToolCommandResult, String> {
+        match outcome {
+            Ok(result) => self.redact_result(result),
+            Err(message) => Err(self.redact(&message)),
+        }
+    }
+
     async fn run_command(
         &self,
         command: Value,
         signal: &BrowserAbortSignal,
         call_id: &str,
+        before_effect: Option<BrowserActionCheck>,
     ) -> Result<BrowserToolCommandResult, String> {
         browser_abort(Some(signal))?;
         let action = str_of(&command, "action").ok_or("Invalid browser command.")?.to_owned();
@@ -310,7 +317,12 @@ impl DesktopBrowserToolPort {
             self.service.check_bot_command(&self.workspace_id, &command, self.source, self.credential_boundary)?;
         }
         // `beforeEffect`: an approved page action runs only on the page the person approved.
-        self.check_action_approval(call_id, str_of(&command, "tabId"))?;
+        let approval = self.action_approval(call_id, str_of(&command, "tabId"));
+        let allowed: BrowserActionCheck = match before_effect {
+            Some(before_effect) => Arc::new(move || before_effect().and_then(|()| approval())),
+            None => approval,
+        };
+        allowed()?;
         let ws = self.workspace_id.clone();
         let chat = self.chat_id.clone();
         let tab_id = str_of(&command, "tabId").map(str::to_owned);
@@ -414,7 +426,7 @@ impl DesktopBrowserToolPort {
                 let service = Arc::clone(&self.service);
                 let (ws2, id2) = (ws.clone(), id.clone());
                 let state =
-                    self.queued(&id, signal, None, move |_| service.try_set_viewport(&ws2, &id2, viewport)).await?;
+                    self.queued(&id, signal, &allowed, move |_| service.try_set_viewport(&ws2, &id2, viewport)).await?;
                 Ok(self.result(state, Some(id)))
             }
             "appearance" => {
@@ -425,7 +437,7 @@ impl DesktopBrowserToolPort {
                 let service = Arc::clone(&self.service);
                 let (ws2, id2) = (ws.clone(), id.clone());
                 let res = self
-                    .queued(&id, signal, None, move |_| service.set_appearance(&ws2, &id2, appearance).map_err(err))
+                    .queued(&id, signal, &allowed, move |_| service.set_appearance(&ws2, &id2, appearance).map_err(err))
                     .await?;
                 Ok(self.result(res.state, res.tab_id))
             }
@@ -436,7 +448,7 @@ impl DesktopBrowserToolPort {
                 let (ws2, id2) = (ws.clone(), id.clone());
                 let boundary = self.credential_boundary;
                 let snapshot = self
-                    .queued(&id, signal, None, move |_| {
+                    .queued(&id, signal, &allowed, move |_| {
                         if boundary {
                             service.snapshot_bot_tab(&ws2, &id2, include_image).map_err(err)
                         } else {
@@ -466,11 +478,11 @@ impl DesktopBrowserToolPort {
                 // NOTE O-browser12: `press` is a trusted keyDown/keyUp pair like TS `press`, and an
                 // agent action shows (and always removes) the agent cursor.
                 let value = self
-                    .queued(&id, signal, None, move |check| {
+                    .queued(&id, signal, &allowed, move |checks| {
                         if boundary {
-                            return service.run_bot_page_action(&ws2, &id2, &action2, params, &check, agent);
+                            return service.run_bot_page_action(&ws2, &id2, &action2, params, checks, agent);
                         }
-                        page_actions::run_page_action(&service.engine(), &id2, &action2, params, &check, agent)
+                        page_actions::run_page_action(&service.engine(), &id2, &action2, params, &checks, agent)
                     })
                     .await?;
                 // `result.value = browserResult(...)`: an evaluate result over 256 KB fails the call.
@@ -488,7 +500,7 @@ impl DesktopBrowserToolPort {
                 // NOTE Gate-rest2: `startRecording(tab, fps, signal)`: a cancelled start rejects.
                 let start_signal = signal.clone();
                 let (res, recording) = self
-                    .queued(&id, signal, None, move |_| {
+                    .queued(&id, signal, &allowed, move |_| {
                         service.set_recording_with_signal(&ws2, &id2, start, fps, Some(&start_signal)).map_err(err)
                     })
                     .await?;
@@ -513,10 +525,17 @@ impl BrowserToolPort for DesktopBrowserToolPort {
         signal: &BrowserAbortSignal,
         call_id: &str,
     ) -> Result<BrowserToolCommandResult, String> {
-        match self.run_command(command, signal, call_id).await {
-            Ok(result) => self.redact_result(result),
-            Err(message) => Err(self.redact(&message)),
-        }
+        self.redacted(self.run_command(command, signal, call_id, None).await)
+    }
+
+    async fn allowed_command(
+        &self,
+        command: Value,
+        signal: &BrowserAbortSignal,
+        call_id: &str,
+        before_effect: BrowserActionCheck,
+    ) -> Result<BrowserToolCommandResult, String> {
+        self.redacted(self.run_command(command, signal, call_id, Some(before_effect)).await)
     }
 }
 
@@ -694,8 +713,9 @@ pub fn approval_target_url(workspaces: &ChatWorkspaces, chat_id: &str, tab_id: O
     let workspace_id =
         workspaces.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat_id).map(|(id, _)| id.clone())?;
     let state = chat_browser_state(&service.get_state(&workspace_id), Some(chat_id));
-    let tab_id = tab_id.map(str::to_owned).or(state.active_tab_id.clone())?;
-    state.tabs.into_iter().find(|t| t.id == tab_id).map(|t| t.url)
+    let tab_id = tab_id.map(str::to_owned).or(state.active_tab_id)?;
+    let target = service.approval_target(&workspace_id, Some(&tab_id), Some(chat_id)).ok()?;
+    Some(aiden_browser::core_helpers::browser_display_url(&target.url))
 }
 
 /// `prepareBrowserToolApproval(...).summary`: the action and the page it acts on
