@@ -1,14 +1,41 @@
 package sbtbiswas.AidenOnTheGo
 
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import java.io.File
 import java.time.Instant
+import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -17,6 +44,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import sbtbiswas.AidenOnTheGo.auth.InMemoryAidenSecureStore
 import sbtbiswas.AidenOnTheGo.features.chat.AidenAgentSliderChatSnapshot
 import sbtbiswas.AidenOnTheGo.features.chat.AidenAgentSliderController
 import sbtbiswas.AidenOnTheGo.features.chat.AidenAgentSliderHostSnapshot
@@ -24,6 +52,8 @@ import sbtbiswas.AidenOnTheGo.features.chat.AidenAgentSliderLoadError
 import sbtbiswas.AidenOnTheGo.features.chat.AidenAgentSliderPreferenceTransport
 import sbtbiswas.AidenOnTheGo.features.chat.AidenAgentSliderSaveError
 import sbtbiswas.AidenOnTheGo.features.chat.AidenAgentSliderTransport
+import sbtbiswas.AidenOnTheGo.features.chat.AidenChatViewModel
+import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.models.AidenAgentSlider
 import sbtbiswas.AidenOnTheGo.models.AidenAgentSliderAvailability
 import sbtbiswas.AidenOnTheGo.models.AidenAgentSliderDrag
@@ -42,8 +72,13 @@ import sbtbiswas.AidenOnTheGo.models.AidenChatModelSelection
 import sbtbiswas.AidenOnTheGo.models.AidenChatRole
 import sbtbiswas.AidenOnTheGo.models.AidenModel
 import sbtbiswas.AidenOnTheGo.models.AidenModelCatalog
+import sbtbiswas.AidenOnTheGo.models.AidenPairingExchange
 import sbtbiswas.AidenOnTheGo.models.AidenProvider
+import sbtbiswas.AidenOnTheGo.models.AidenServer
 import sbtbiswas.AidenOnTheGo.models.aidenAgentSliderRowValue
+import sbtbiswas.AidenOnTheGo.persistence.AidenChatCache
+import sbtbiswas.AidenOnTheGo.persistence.AidenChatDraftStore
+import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
 import sbtbiswas.AidenOnTheGo.persistence.AidenModelPreferenceStore
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 
@@ -1060,5 +1095,196 @@ class AidenAgentSliderTest {
 
         controller.close()
         assertFalse(controller.selectStop("fast"))
+    }
+
+    @Test
+    fun controllerClearsUnsentPickWhenChatSyncsSoLaterExternalSelectionsLand() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val transport = loadedTransport()
+        val controller = AidenAgentSliderController(
+            scope = CoroutineScope(dispatcher),
+            transport = transport,
+            initialInstanceId = "mac-a",
+            initialChatId = "chat-1"
+        )
+        controller.load()
+        advanceUntilIdle()
+        assertFalse(controller.state.value.chat?.hasUnsentPick == true)
+
+        assertTrue(controller.selectStop("fast"))
+        assertTrue(controller.state.value.chat?.hasUnsentPick == true)
+        advanceUntilIdle()
+        assertTrue(controller.state.value.chat?.hasUnsentPick == true)
+
+        controller.markChatSynced()
+        assertFalse(controller.state.value.chat?.hasUnsentPick == true)
+
+        val external = selection("acme", "large", null)
+        controller.updateChatSelection(external, chosenStopId = "big")
+        assertEquals(external, controller.state.value.selection)
+        assertEquals("big", controller.state.value.currentStop?.id)
+    }
+
+    @Test
+    fun slidersConnectedHostFailureIsFailedWhileMissingHostIsNotConnected() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = AidenModelPreferenceStore(tempFolder.root)
+        val failing = AidenAgentSliderPreferenceTransport(
+            store = store,
+            hostLoader = { throw IllegalStateException("connected host refused the catalog") },
+            chatLoader = { _, _ -> null }
+        )
+        val failed = AidenAgentSliderController(
+            scope = CoroutineScope(dispatcher),
+            transport = failing,
+            initialInstanceId = "mac-a",
+            initialChatId = "chat-1"
+        )
+        failed.load()
+        advanceUntilIdle()
+        assertEquals(AidenAgentSliderLoadError.FAILED, failed.state.value.hostError)
+        assertEquals(AidenAgentSliderLoadError.NOT_CONNECTED, failed.state.value.chatError)
+        failed.loadSettings()
+        advanceUntilIdle()
+        assertEquals(AidenAgentSliderLoadError.FAILED, failed.state.value.settings.error)
+
+        val disconnected = AidenAgentSliderController(
+            scope = CoroutineScope(dispatcher),
+            transport = AidenAgentSliderPreferenceTransport(
+                store = store,
+                hostLoader = { null },
+                chatLoader = { _, _ -> null }
+            ),
+            initialInstanceId = "mac-a",
+            initialChatId = "chat-1"
+        )
+        disconnected.load()
+        advanceUntilIdle()
+        assertEquals(AidenAgentSliderLoadError.NOT_CONNECTED, disconnected.state.value.hostError)
+        assertEquals(AidenAgentSliderLoadError.NOT_CONNECTED, disconnected.state.value.chatError)
+        disconnected.loadSettings()
+        advanceUntilIdle()
+        assertEquals(AidenAgentSliderLoadError.NOT_CONNECTED, disconnected.state.value.settings.error)
+    }
+
+    @Test
+    fun viewModelWithSliderResolvesExactNullLevelAndSendsSaveSelection() {
+        val directory = kotlin.io.path.createTempDirectory("aiden-slider-save-").toFile()
+        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val server = MockWebServer()
+        val wireJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
+        val initialChat = chat(
+            providerId = "acme",
+            modelId = "large",
+            thinkingLevel = null,
+            messages = listOf(message())
+        )
+        val capabilities = listOf(
+            AidenRemoteCapability.CHAT_READ,
+            AidenRemoteCapability.CHAT_WRITE,
+            AidenRemoteCapability.CHAT_AGENT_SLIDER
+        )
+        val serverInfo = AidenServer(
+            instanceId = "mac-a",
+            name = "Mac",
+            capabilities = capabilities,
+            serverCapabilities = capabilities
+        )
+        val catalogJson = wireJson.encodeToString(catalog())
+        val turnBodies = LinkedBlockingQueue<String>()
+        val turnArrived = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.requestUrl!!.encodedPath
+                return when {
+                    path.endsWith("/server") -> MockResponse().setBody(wireJson.encodeToString(serverInfo))
+                    path.endsWith("/models") -> MockResponse().setBody(catalogJson)
+                    path.endsWith("/chats/chat-1/turns") -> {
+                        turnBodies.add(request.body.readUtf8())
+                        turnArrived.countDown()
+                        val sent = AidenChatMessage(
+                            id = "message-1",
+                            role = AidenChatRole.USER,
+                            text = "Hello",
+                            createdAt = Instant.EPOCH
+                        )
+                        MockResponse().setResponseCode(202).setBody(
+                            """{"turnId":"turn-1","streamId":"stream-1","status":"queued","message":${wireJson.encodeToString(sent)}}"""
+                        )
+                    }
+                    path.endsWith("/chats/chat-1") -> MockResponse().setBody(wireJson.encodeToString(initialChat))
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        Dispatchers.setMain(dispatcher)
+        val scopeJob = SupervisorJob()
+        val viewModels = ViewModelStore()
+        try {
+            runBlocking(dispatcher) {
+                val installations = AidenInstallationStore(directory, InMemoryAidenSecureStore())
+                installations.addInstallation(
+                    AidenPairingExchange(
+                        instanceId = "mac-a",
+                        deviceId = "device-a",
+                        endpoint = server.url("/api/aiden/v1").toString(),
+                        serverSpkiSha256 = "sha256/test",
+                        credential = "synthetic-credential",
+                        capabilities = capabilities
+                    ),
+                    null
+                )
+                val cache = AidenChatCache(directory)
+                val drafts = AidenChatDraftStore(directory)
+                val coordinator = AidenRemoteCoordinator(
+                    installations, directory, cache, drafts,
+                    scope = CoroutineScope(dispatcher + scopeJob)
+                )
+                coordinator.refreshClient()
+                withTimeout(5_000) { coordinator.serverInfo.first { it != null } }
+                val model = AidenChatViewModel(
+                    initialChat.id, coordinator, cache, drafts, initialChat,
+                    recoveryClock = { System.nanoTime() / 1_000_000 }
+                )
+                viewModels.put("slider", model)
+                withTimeout(5_000) { model.catalog.first { it != null } }
+
+                // The existing chat's saved null level is exact while the slider is active.
+                assertEquals("acme", model.selectedProviderId.value)
+                assertEquals("large", model.selectedModelId.value)
+                assertNull(model.selectedThinkingLevel.value)
+
+                // Without exactLevel, null takes the model default; with it, null stays null.
+                model.selectModel("acme", "large", null)
+                assertEquals("high", model.selectedThinkingLevel.value)
+                model.selectModel("acme", "large", null, exactLevel = true)
+                assertNull(model.selectedThinkingLevel.value)
+
+                model.updateDraft("Hello")
+                assertTrue(model.canSend)
+                model.send()
+                withContext(Dispatchers.IO) { assertTrue(turnArrived.await(5, TimeUnit.SECONDS)) }
+                val body = Json.parseToJsonElement(turnBodies.poll()!!).jsonObject
+                assertEquals(true, body["saveSelection"]?.jsonPrimitive?.booleanOrNull)
+                assertEquals("acme", body["providerId"]?.jsonPrimitive?.contentOrNull)
+                assertEquals("large", body["modelId"]?.jsonPrimitive?.contentOrNull)
+                assertTrue(body["thinkingLevel"] == null || body["thinkingLevel"] is JsonNull)
+                viewModels.clearAndJoin()
+            }
+        } finally {
+            scopeJob.cancel()
+            runBlocking(dispatcher) { viewModels.clearAndJoin() }
+            Dispatchers.resetMain()
+            dispatcher.close()
+            server.shutdown()
+            directory.deleteRecursively()
+        }
+    }
+
+    private suspend fun ViewModelStore.clearAndJoin() = withContext(NonCancellable) {
+        val jobs = keys().mapNotNull { get(it)?.viewModelScope?.coroutineContext?.get(Job) }
+        clear()
+        jobs.forEach { it.join() }
     }
 }

@@ -1,13 +1,18 @@
 package sbtbiswas.AidenOnTheGo.features.chat
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import sbtbiswas.AidenOnTheGo.models.AidenAgentSlider
 import sbtbiswas.AidenOnTheGo.models.AidenAgentSliderPreference
 import sbtbiswas.AidenOnTheGo.models.AidenAgentSliderResolver
@@ -394,6 +399,18 @@ class AidenAgentSliderController(
         }
     }
 
+    /**
+     * The chat's own model caught up with the phone's pick: a turn was sent or the chat
+     * revision advanced. Later model changes from the Mac or another device may sync again.
+     */
+    fun markChatSynced() {
+        if (closed) return
+        _state.update { state ->
+            val chat = state.chat ?: return@update state
+            if (!chat.hasUnsentPick) state else state.copy(chat = chat.copy(hasUnsentPick = false))
+        }
+    }
+
     /** Adopts selection resolved elsewhere (for example when the chat refreshes) without a write. */
     fun updateChatSelection(
         selection: AidenChatModelSelection,
@@ -585,9 +602,12 @@ class AidenAgentSliderPreferenceTransport(
     private val store: AidenModelPreferenceStore,
     private val hostLoader: suspend (String?) -> AidenAgentSliderHostSnapshot?,
     private val chatLoader: (String, String) -> AidenAgentSliderChatSnapshot?,
-    private val hostUpdater: (suspend (String?, List<AidenAgentSliderStop>, String) -> AidenAgentSliderHostSnapshot)? = null
+    private val hostUpdater: (suspend (String?, List<AidenAgentSliderStop>, String) -> AidenAgentSliderHostSnapshot)? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : AidenAgentSliderTransport {
     private val chats = mutableMapOf<Pair<String, String>, AidenAgentSliderChatSnapshot>()
+    /** Serializes persistence so an older cancelled write never lands after a newer one. */
+    private val writeMutex = Mutex()
 
     override suspend fun fetchHost(instanceId: String?): AidenAgentSliderHostSnapshot? = hostLoader(instanceId)
 
@@ -618,14 +638,18 @@ class AidenAgentSliderPreferenceTransport(
         val previous = synchronized(chats) { chats[key] } ?: chatLoader(instanceId, chatId)
             ?: AidenAgentSliderChatSnapshot(instanceId = instanceId, chatId = chatId, selection = selection)
         val preference = AidenAgentSliderPreference.of(selection, chosenStopId)
-        store.remember(
-            instanceId = instanceId,
-            selection = selection,
-            asDefault = previous.isNewChat,
-            sliderStopId = chosenStopId
-        )
-        if (!previous.isNewChat) {
-            store.rememberChatAgentSliderPreference(instanceId, chatId, preference)
+        withContext(ioDispatcher) {
+            writeMutex.withLock {
+                store.remember(
+                    instanceId = instanceId,
+                    selection = selection,
+                    asDefault = previous.isNewChat,
+                    sliderStopId = chosenStopId
+                )
+                if (!previous.isNewChat) {
+                    store.rememberChatAgentSliderPreference(instanceId, chatId, preference)
+                }
+            }
         }
         val settled = previous.copy(
             selection = selection,

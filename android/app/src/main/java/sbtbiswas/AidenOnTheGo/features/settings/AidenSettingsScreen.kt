@@ -19,7 +19,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.CancellationException
 import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.config.AidenAppearanceStore
 import sbtbiswas.AidenOnTheGo.config.AidenVoiceInputStore
@@ -343,23 +342,22 @@ private fun rememberAgentSliderSettingsController(
                 ) {
                     null
                 } else {
-                    try {
-                        val catalog = client.modelCatalog()
-                        if (coordinator.client.value !== client ||
-                            coordinator.installationStore.activeInstallation?.instanceId != currentInstanceId
-                        ) {
-                            null
-                        } else {
-                            AidenAgentSliderHostSnapshot(
-                                instanceId = currentInstanceId,
-                                catalog = catalog,
-                                permitted = true
-                            )
-                        }
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (_: Exception) {
+                    // Let a connected read failure propagate so the controller reports FAILED,
+                    // not the NOT_CONNECTED a null host would mean.
+                    val catalog = client.modelCatalog()
+                    if (coordinator.client.value !== client ||
+                        coordinator.installationStore.activeInstallation?.instanceId != currentInstanceId
+                    ) {
                         null
+                    } else {
+                        val serverCapabilities = coordinator.serverInfo.value?.serverCapabilities ?: installation.serverCapabilities
+                        AidenAgentSliderHostSnapshot(
+                            instanceId = currentInstanceId,
+                            catalog = catalog,
+                            unreadable = catalog.agentSlider == null &&
+                                serverCapabilities?.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER) == true,
+                            permitted = true
+                        )
                     }
                 }
             },

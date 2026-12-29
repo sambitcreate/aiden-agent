@@ -46,6 +46,7 @@ import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -96,6 +97,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenAgentSliderResolver
 import sbtbiswas.AidenOnTheGo.models.AidenAgentSliderState
 import sbtbiswas.AidenOnTheGo.models.AidenAgentSliderStopView
 import sbtbiswas.AidenOnTheGo.models.AidenAgentSliderStrings
+import sbtbiswas.AidenOnTheGo.models.AidenChatModelSelection
 import sbtbiswas.AidenOnTheGo.models.AidenModel
 import sbtbiswas.AidenOnTheGo.models.AidenProvider
 import sbtbiswas.AidenOnTheGo.models.AidenProviderArtwork
@@ -350,8 +352,21 @@ fun AidenAgentSliderSheet(
     val scope = rememberCoroutineScope()
     var showsOtherModels by rememberSaveable { mutableStateOf(false) }
     var levelChoice by remember { mutableStateOf<AidenAgentSliderLevelChoice?>(null) }
+    val stopIndex = sliderState?.position?.stopIndex
+    var lastStopIndex by remember { mutableStateOf(stopIndex) }
+    var hapticModelSelection by remember { mutableStateOf<AidenChatModelSelection?>(null) }
 
     if (sliderState == null) return
+
+    // One haptic source for every stop change: taps, steps, keys, reset and accessibility actions
+    // all land here instead of firing separately in the track and the sheet callbacks.
+    LaunchedEffect(stopIndex) {
+        if (stopIndex != lastStopIndex) {
+            lastStopIndex = stopIndex
+            if (hapticModelSelection != state.selection) haptics.selection()
+            hapticModelSelection = null
+        }
+    }
 
     val closeSheet: () -> Unit = {
         if (reduceMotion) {
@@ -369,18 +384,9 @@ fun AidenAgentSliderSheet(
             sliderState = sliderState,
             strings = strings,
             valueText = state.valueText(strings),
-            onSelectStop = { id ->
-                haptics.selection()
-                onSelectStop(id)
-            },
-            onStep = { direction ->
-                haptics.selection()
-                onStep(direction)
-            },
-            onResetToHome = {
-                haptics.selection()
-                onResetToHome()
-            },
+            onSelectStop = onSelectStop,
+            onStep = onStep,
+            onResetToHome = onResetToHome,
             onOtherModels = { showsOtherModels = true },
             onDone = closeSheet,
             modifier = modifier
@@ -423,7 +429,9 @@ fun AidenAgentSliderSheet(
                 val provider = catalog.providers.firstOrNull { it.id == entry.provider.id }
                 val model = provider?.models?.firstOrNull { it.id == entry.model.id }
                 if (provider != null && model != null) {
+                    haptics.selection()
                     if (model.thinkingLevels.orEmpty().isEmpty()) {
+                        hapticModelSelection = AidenChatModelSelection(provider.id, model.id, null)
                         onSelectModel(provider, model, null)
                     } else {
                         levelChoice = AidenAgentSliderLevelChoice(provider, model)
@@ -450,6 +458,8 @@ fun AidenAgentSliderSheet(
             levels = levels,
             selectedLevel = chosenLevel,
             onSelect = { level ->
+                haptics.selection()
+                hapticModelSelection = AidenChatModelSelection(choice.provider.id, choice.model.id, level)
                 onSelectModel(choice.provider, choice.model, level)
                 levelChoice = null
             },
@@ -564,7 +574,7 @@ private fun AidenAgentSliderSheetContent(
             Text(
                 text = stringResource(R.string.agent_slider_save_failed),
                 style = MaterialTheme.typography.bodySmall,
-                color = palette.danger
+                color = palette.dangerText
             )
         }
         Spacer(Modifier.height(18.dp))
@@ -666,7 +676,6 @@ fun AidenAgentSliderTrack(
 ) {
     val palette = AidenTheme.palette
     val reduceMotion = aidenReduceMotion()
-    val haptics = LocalAidenHaptics.current
     var previewIndex by remember(state.slider.stops) { mutableStateOf<Int?>(null) }
     var isFocused by remember { mutableStateOf(false) }
     val activeThumb = previewIndex ?: state.position.thumbIndex
@@ -697,12 +706,10 @@ fun AidenAgentSliderTrack(
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
                     Key.DirectionLeft -> {
-                        haptics.selection()
                         onStep(-1)
                         true
                     }
                     Key.DirectionRight -> {
-                        haptics.selection()
                         onStep(1)
                         true
                     }
@@ -723,7 +730,7 @@ fun AidenAgentSliderTrack(
                     }
                 )
             }
-            .pointerInput(state.slider.stops, state.position, available, haptics, onSelect) {
+            .pointerInput(state.slider.stops, state.position, available, onSelect) {
                 val inset = 14.dp.toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -780,7 +787,6 @@ fun AidenAgentSliderTrack(
                                 if (nearest != null && nearest != draggedTo) {
                                     draggedTo = nearest
                                     previewIndex = nearest
-                                    haptics.selection()
                                 }
                             }
                         }

@@ -158,7 +158,7 @@ fun AidenAgentSliderSettingsScreen(
                         Text(
                             text = errorText,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = palette.danger,
+                            color = palette.dangerText,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp)

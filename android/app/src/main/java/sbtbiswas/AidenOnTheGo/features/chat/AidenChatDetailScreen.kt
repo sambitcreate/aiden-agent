@@ -123,6 +123,9 @@ enum class MessageClusterPosition {
     SINGLE, FIRST, MIDDLE, LAST
 }
 
+/** A picked content URI with the metadata the composer card needs before preparation runs. */
+private data class AidenPickedUri(val uri: Uri, val name: String, val isImage: Boolean)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AidenChatDetailScreen(
@@ -202,6 +205,8 @@ fun AidenChatDetailScreen(
     val imageArrivalRevealIds by viewModel.imageArrivalRevealGenerationIds.collectAsStateWithLifecycle()
     val isRespondingToQuestion by viewModel.isRespondingToQuestion.collectAsStateWithLifecycle()
     val pendingAttachments by viewModel.pendingAttachments.collectAsStateWithLifecycle()
+    val stagingAttachments by viewModel.stagingAttachments.collectAsStateWithLifecycle()
+    val attachmentUploadStates by viewModel.attachmentUploadStates.collectAsStateWithLifecycle()
     val preparingAttachmentBatches by viewModel.preparingAttachmentBatches.collectAsStateWithLifecycle()
     val isUploadingAttachment by viewModel.isUploadingAttachment.collectAsStateWithLifecycle()
     val uploadProgress by viewModel.uploadProgress.collectAsStateWithLifecycle()
@@ -261,7 +266,6 @@ fun AidenChatDetailScreen(
     val sliderActiveInstallationId by coordinator.installationStore.activeInstallationId.collectAsStateWithLifecycle()
     val activeInstallation = sliderInstallations.firstOrNull { it.id == sliderActiveInstallationId }
     val activeInstanceId = activeInstallation?.instanceId
-    val agentSliderAccess = activeInstallation?.hasNegotiatedAccess(AidenRemoteCapability.CHAT_AGENT_SLIDER) == true
     val canWriteChat = activeInstallation?.hasNegotiatedAccess(AidenRemoteCapability.CHAT_WRITE) == true
     val sliderStore = coordinator.modelPreferenceStore
     val sliderTransport = remember(coordinator, chatId, viewModel) {
@@ -271,30 +275,29 @@ fun AidenChatDetailScreen(
                 val installation = coordinator.installationStore.activeInstallation
                 val currentInstanceId = installation?.instanceId
                 val client = coordinator.client.value
+                val serverCapabilities = coordinator.serverInfo.value?.serverCapabilities
                 if (client == null || installation == null || currentInstanceId == null ||
+                    serverCapabilities?.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER) != true ||
                     !installation.hasNegotiatedAccess(AidenRemoteCapability.CHAT_AGENT_SLIDER) ||
                     (requestedInstanceId != null && requestedInstanceId != currentInstanceId) ||
                     !coordinator.holdsReadAuthority(client, currentInstanceId)
                 ) {
                     null
                 } else {
-                    try {
-                        val catalog = client.modelCatalog()
-                        if (coordinator.client.value !== client ||
-                            coordinator.installationStore.activeInstallation?.instanceId != currentInstanceId
-                        ) {
-                            null
-                        } else {
-                            AidenAgentSliderHostSnapshot(
-                                instanceId = currentInstanceId,
-                                catalog = catalog,
-                                permitted = true
-                            )
-                        }
-                    } catch (error: kotlinx.coroutines.CancellationException) {
-                        throw error
-                    } catch (_: Exception) {
+                    // A network or decoding failure must surface as FAILED, not silently read as disconnected.
+                    val catalog = client.modelCatalog()
+                    if (coordinator.client.value !== client ||
+                        coordinator.installationStore.activeInstallation?.instanceId != currentInstanceId
+                    ) {
                         null
+                    } else {
+                        AidenAgentSliderHostSnapshot(
+                            instanceId = currentInstanceId,
+                            catalog = catalog,
+                            unreadable = catalog.agentSlider == null &&
+                                serverCapabilities.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER),
+                            permitted = true
+                        )
                     }
                 }
             },
@@ -325,7 +328,9 @@ fun AidenChatDetailScreen(
                         selection = selection,
                         chosenStopId = chosenStopId,
                         isBotChat = currentChat.isBotChat,
-                        canWrite = installation.hasNegotiatedAccess(AidenRemoteCapability.CHAT_WRITE),
+                        canWrite = !viewModel.isReadOnlyPresentation &&
+                            coordinator.connectionState.value == AidenConnectionState.CONNECTED &&
+                            installation.hasNegotiatedAccess(AidenRemoteCapability.CHAT_WRITE),
                         isNewChat = isNewChat
                     )
                 }
@@ -338,12 +343,22 @@ fun AidenChatDetailScreen(
                 selection: AidenChatModelSelection,
                 chosenStopId: String?
             ): AidenAgentSliderChatSnapshot {
+                // Persist first (on IO) so a failed write never leaves the view model ahead of
+                // the slider's rolled-back snapshot. One store write carries the stop id.
+                val settled = preferenceTransport.updateChat(instanceId, chatId, selection, chosenStopId)
                 val providerId = selection.providerId
                 val modelId = selection.modelId
                 if (providerId != null && modelId != null) {
-                    viewModel.selectModel(providerId, modelId, selection.thinkingLevel)
+                    viewModel.selectModel(
+                        providerId = providerId,
+                        modelId = modelId,
+                        thinkingLevel = selection.thinkingLevel,
+                        exactLevel = true,
+                        sliderStopId = chosenStopId,
+                        persistPreference = false
+                    )
                 }
-                return preferenceTransport.updateChat(instanceId, chatId, selection, chosenStopId)
+                return settled
             }
         }
     }
@@ -359,13 +374,26 @@ fun AidenChatDetailScreen(
         onDispose { agentSliderController.close() }
     }
     val agentSliderState by agentSliderController.state.collectAsStateWithLifecycle()
-    val agentSliderOffered = agentSliderAccess && chat != null && chat?.isBotChat != true &&
-        modelCatalog?.agentSlider != null
+    val agentSliderOffered = chat?.let { currentChat ->
+        AidenAgentSliderResolver.availableSlider(
+            chat = currentChat,
+            catalog = modelCatalog,
+            serverCapabilities = serverInfo?.serverCapabilities,
+            capabilities = activeInstallation?.deviceCapabilities.orEmpty()
+        )
+    } != null
     LaunchedEffect(agentSliderController, agentSliderOffered, readAloudClient, activeInstanceId, chat?.id) {
         if (!agentSliderOffered) {
             agentSliderController.updateHostSnapshot(null)
         } else if (readAloudClient != null && activeInstanceId != null) {
             agentSliderController.load()
+        }
+    }
+    // A sent turn or an advanced chat revision means the Mac holds the pick now: clear the
+    // local unsent marker so later model changes on the Mac or another device sync into the pill.
+    LaunchedEffect(agentSliderController, agentSliderOffered, chat?.revision, isStartingSend) {
+        if (agentSliderOffered && (isStartingSend || chat?.revision != null)) {
+            agentSliderController.markChatSynced()
         }
     }
     LaunchedEffect(
@@ -560,38 +588,76 @@ fun AidenChatDetailScreen(
             }
     }
     val showAgentSlider = agentSliderOffered && agentSliderState.showsSlider
+    val agentSliderTriggerSlot: @Composable () -> Unit = {
+        AidenAgentSliderTriggerPill(
+            state = agentSliderState,
+            onClick = {
+                dismissComposerKeyboard()
+                agentSliderController.setSheetPresented(true)
+            }
+        )
+    }
+    val composerPendingAttachments = remember(pendingAttachments, stagingAttachments) {
+        pendingAttachments.map {
+            AidenComposerPendingAttachment(
+                id = it.id,
+                name = it.name,
+                isImage = it.kind == AidenAttachmentKind.IMAGE
+            )
+        } + stagingAttachments.map {
+            AidenComposerPendingAttachment(id = it.id, name = it.name, isImage = it.isImage)
+        }
+    }
 
     val preparePickedUris: (List<Uri>) -> Unit = { selectedUris ->
-        val remainingCapacity = (10 - pendingAttachments.size).coerceAtLeast(0)
+        val remainingCapacity = (10 - pendingAttachments.size - stagingAttachments.size).coerceAtLeast(0)
         val uris = selectedUris.take(remainingCapacity)
         if (uris.isNotEmpty()) {
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                viewModel.prepareAndUpload(uris) { uri ->
-                    val displayName = getFileName(context, uri) ?: "Attachment"
-                    val isImage = context.contentResolver.getType(uri)?.startsWith("image/") == true ||
-                        isImageExtension(displayName)
-                    val limit = if (isImage) {
-                        AidenAttachmentPreparation.MAXIMUM_SOURCE_IMAGE_BYTES
-                    } else {
-                        AidenAttachmentPreparation.MAXIMUM_TEXT_BYTES
-                    }
-                    val bytes = readContentUriBounded(context, uri, limit) ?: return@prepareAndUpload null
-                    if (isImage) {
-                        AidenAttachmentPreparation.imageUpload(bytes, displayName, coroutineContext::ensureActive)
-                    } else {
-                        val mime = context.contentResolver.getType(uri) ?: "text/plain"
-                        AidenAttachmentPreparation.textUpload(bytes, displayName, mime)
+            val picked = uris.map { uri ->
+                val displayName = getFileName(context, uri) ?: "Attachment"
+                val isImage = context.contentResolver.getType(uri)?.startsWith("image/") == true ||
+                    isImageExtension(displayName)
+                AidenPickedUri(uri, displayName, isImage)
+            }
+            val appContext = context.applicationContext
+            val prepareUpload: suspend (AidenPickedUri) -> AidenAttachmentUpload? = { item ->
+                val limit = if (item.isImage) {
+                    AidenAttachmentPreparation.MAXIMUM_SOURCE_IMAGE_BYTES
+                } else {
+                    AidenAttachmentPreparation.MAXIMUM_TEXT_BYTES
+                }
+                val bytes = readContentUriBounded(appContext, item.uri, limit)
+                when {
+                    bytes == null -> null
+                    item.isImage -> AidenAttachmentPreparation.imageUpload(
+                        bytes,
+                        item.name,
+                        coroutineContext::ensureActive
+                    )
+                    else -> {
+                        val mime = appContext.contentResolver.getType(item.uri) ?: "text/plain"
+                        AidenAttachmentPreparation.textUpload(bytes, item.name, mime)
                     }
                 }
+            }
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                viewModel.prepareAndUpload(
+                    items = picked,
+                    describe = { AidenStagingAttachmentDraft(it.name, it.isImage) },
+                    prepare = prepareUpload
+                )
             }
         }
     }
 
     val prepareCapturedPhoto: (AidenCapturedPhoto) -> Unit = { photo ->
-        val remainingCapacity = (10 - pendingAttachments.size).coerceAtLeast(0)
+        val remainingCapacity = (10 - pendingAttachments.size - stagingAttachments.size).coerceAtLeast(0)
         if (remainingCapacity > 0) {
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                viewModel.prepareAndUpload(listOf(photo)) { captured ->
+                viewModel.prepareAndUpload(
+                    items = listOf(photo),
+                    describe = { AidenStagingAttachmentDraft(it.fileName, true) }
+                ) { captured ->
                     AidenAttachmentPreparation.imageUpload(
                         captured.bytes,
                         captured.fileName,
@@ -1102,13 +1168,7 @@ fun AidenChatDetailScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 4.dp)
                         ) {
-                            AidenAgentSliderTriggerPill(
-                                state = agentSliderState,
-                                onClick = {
-                                    dismissComposerKeyboard()
-                                    agentSliderController.setSheetPresented(true)
-                                }
-                            )
+                            agentSliderTriggerSlot()
                         }
                     }
                     AidenComposerView(
@@ -1159,16 +1219,12 @@ fun AidenChatDetailScreen(
                             }
                         }
                     },
-                    pendingAttachments = pendingAttachments.map {
-                        AidenComposerPendingAttachment(
-                            id = it.id,
-                            name = it.name,
-                            isImage = it.kind == AidenAttachmentKind.IMAGE
-                        )
-                    },
+                    pendingAttachments = composerPendingAttachments,
                     onRemoveAttachment = { att -> viewModel.removePendingAttachment(att.id) },
                     uploadProgress = uploadProgress,
                     onCancelUpload = { viewModel.cancelUploads() },
+                    attachmentProgressById = attachmentUploadStates,
+                    onRetryAttachment = { attachment -> viewModel.retryAttachmentUpload(attachment.id) },
                     attachmentThumbnailLoader = { attachment ->
                         val reference = pendingAttachments.firstOrNull { it.id == attachment.id }
                         if (reference == null || reference.kind != AidenAttachmentKind.IMAGE) {
