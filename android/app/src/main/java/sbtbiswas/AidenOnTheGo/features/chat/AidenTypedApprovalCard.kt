@@ -65,6 +65,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenApprovalCardTag
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalCardTagTone
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalCardText
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalCardTextFormat
+import sbtbiswas.AidenOnTheGo.models.AidenApprovalDecision
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenConnectedColumn
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
@@ -72,6 +73,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenSplitButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenGroupItemShape
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 
@@ -98,6 +100,7 @@ fun AidenTypedApprovalCardContent(
     readOnlyNote: String? = null
 ) {
     val palette = AidenTheme.palette
+    val haptics = LocalAidenHaptics.current
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         AidenApprovalHeader(typedCardIcon(card), card.title)
         val sections = buildList<@Composable () -> Unit> {
@@ -142,7 +145,15 @@ fun AidenTypedApprovalCardContent(
         }
         if (canRespond) {
             Spacer(Modifier.height(16.dp))
-            AidenTypedApprovalActions(card = card, resetKey = resetKey, enabled = enabled, onRespond = onRespond)
+            AidenTypedApprovalActions(
+                card = card,
+                resetKey = resetKey,
+                enabled = enabled,
+                onRespond = { button ->
+                    if (button.decision == AidenApprovalDecision.ALLOW) haptics.success() else haptics.warning()
+                    onRespond(button)
+                }
+            )
         }
     }
 }
@@ -307,7 +318,7 @@ private fun TypedTags(tags: List<AidenApprovalCardTag>) {
     ) {
         tags.forEach { tag ->
             val risk = tag.tone == AidenApprovalCardTagTone.RISK
-            val ink = if (risk) readableStatusTextColor(palette.danger, palette) else palette.secondary
+            val ink = if (risk) palette.dangerText else palette.secondary
             Row(
                 Modifier
                     .background(if (risk) palette.danger.copy(alpha = 0.12f) else palette.canvas, RoundedCornerShape(8.dp))

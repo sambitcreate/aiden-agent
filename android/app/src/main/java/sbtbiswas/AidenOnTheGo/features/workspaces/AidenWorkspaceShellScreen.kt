@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -78,7 +79,8 @@ fun AidenWorkspaceDirectoryScreen(
     onNavigateToFiles: (String) -> Unit,
     onNavigateToGit: (String) -> Unit,
     modifier: Modifier = Modifier,
-    isActive: Boolean = true
+    isActive: Boolean = true,
+    onNavigateToWorkspaceArtifacts: (String) -> Unit = {}
 ) {
     val palette = AidenTheme.palette
     val scope = rememberCoroutineScope()
@@ -336,6 +338,7 @@ fun AidenWorkspaceDirectoryScreen(
                     uncommitted = activeWs.git?.uncommitted ?: 0,
                     onFiles = { onNavigateToFiles(activeWs.id) },
                     onGitReview = { onNavigateToGit(activeWs.id) },
+                    onArtifacts = { onNavigateToWorkspaceArtifacts(activeWs.id) },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                 )
 
@@ -1385,13 +1388,14 @@ internal fun AidenWorkspaceChatList(
     }
 }
 
-/** Connected Files / Git Review action pair shown above a workspace's chats. */
+/** Connected Files / Git Review / Artifacts action group shown above a workspace's chats. */
 @Composable
 internal fun AidenWorkspaceQuickActions(
     uncommitted: Int,
     onFiles: () -> Unit,
     onGitReview: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onArtifacts: () -> Unit = {}
 ) {
     val palette = AidenTheme.palette
     Row(
@@ -1402,7 +1406,7 @@ internal fun AidenWorkspaceQuickActions(
     ) {
         AidenConnectedActionSegment(
             index = 0,
-            count = 2,
+            count = 3,
             label = stringResource(R.string.workspace_action_files),
             icon = Icons.Default.FolderOpen,
             onClick = onFiles,
@@ -1410,7 +1414,7 @@ internal fun AidenWorkspaceQuickActions(
         )
         AidenConnectedActionSegment(
             index = 1,
-            count = 2,
+            count = 3,
             label = stringResource(R.string.workspace_action_git_review),
             icon = Icons.Default.Commit,
             onClick = onGitReview,
@@ -1430,6 +1434,14 @@ internal fun AidenWorkspaceQuickActions(
             } else {
                 null
             }
+        )
+        AidenConnectedActionSegment(
+            index = 2,
+            count = 3,
+            label = stringResource(R.string.artifacts_title),
+            icon = Icons.AutoMirrored.Outlined.Article,
+            onClick = onArtifacts,
+            modifier = Modifier.weight(1f)
         )
     }
 }

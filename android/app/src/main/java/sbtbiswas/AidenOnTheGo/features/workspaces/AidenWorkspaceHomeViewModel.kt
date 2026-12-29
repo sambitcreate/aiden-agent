@@ -16,13 +16,21 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
 import sbtbiswas.AidenOnTheGo.features.scheduled.AidenScheduledRunIdempotencyKeys
 import sbtbiswas.AidenOnTheGo.features.shared.AidenRevalidation
+import sbtbiswas.AidenOnTheGo.models.AidenApprovalDecision
+import sbtbiswas.AidenOnTheGo.models.AidenApprovalScope
 import sbtbiswas.AidenOnTheGo.models.AidenChat
+import sbtbiswas.AidenOnTheGo.models.AidenChatRowState
 import sbtbiswas.AidenOnTheGo.models.AidenChatSummary
 import sbtbiswas.AidenOnTheGo.models.AidenChatTriageChange
+import sbtbiswas.AidenOnTheGo.models.AidenForeignRunResolution
+import sbtbiswas.AidenOnTheGo.models.AidenInstallation
+import sbtbiswas.AidenOnTheGo.models.AidenQuestionAnswer
+import sbtbiswas.AidenOnTheGo.models.AidenQuestionRespondRequest
 import sbtbiswas.AidenOnTheGo.models.AidenScheduledTask
 import sbtbiswas.AidenOnTheGo.models.AidenModelCatalog
 import sbtbiswas.AidenOnTheGo.models.AidenUsageSummary
@@ -37,6 +45,7 @@ import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteContractException
 import java.time.Duration
 import java.time.Instant
+import java.util.UUID
 
 enum class AidenChatListLoadState {
     UNRESOLVED,
@@ -49,7 +58,8 @@ class AidenWorkspaceHomeViewModel(
     private val coordinator: AidenRemoteCoordinator,
     private val chatCache: AidenChatCache,
     private val usageCache: AidenUsageCache = coordinator.usageCache,
-    private val cacheWriteDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val cacheWriteDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val inboxPromptCopy: AidenInboxPromptCopy = AidenInboxPromptCopy.Empty
 ) : ViewModel() {
     private val _chats = MutableStateFlow<List<AidenChatSummary>>(emptyList())
     val chats: StateFlow<List<AidenChatSummary>> = _chats.asStateFlow()
@@ -119,6 +129,33 @@ class AidenWorkspaceHomeViewModel(
     private val _usageErrorMessage = MutableStateFlow<String?>(null)
     val usageErrorMessage: StateFlow<String?> = _usageErrorMessage.asStateFlow()
 
+    private val _inlinePrompts = MutableStateFlow<Map<String, AidenInboxPromptCardState>>(emptyMap())
+    /** Loaded approval/question cards for Needs-you rows, keyed by chat id. */
+    val inlinePrompts: StateFlow<Map<String, AidenInboxPromptCardState>> = _inlinePrompts.asStateFlow()
+
+    private data class InlinePromptTarget(
+        val version: String,
+        val asksApproval: Boolean,
+        val client: AidenRemoteClient,
+        val access: AidenInboxPromptAccess
+    )
+
+    private data class InlinePromptMeta(
+        val runId: String,
+        val approvalId: String?,
+        val promptId: String?
+    )
+
+    private val inlinePromptTargets = mutableMapOf<String, InlinePromptTarget>()
+    private val inlinePromptQueue = ArrayDeque<String>()
+    private val inlinePromptJobs = mutableMapOf<String, Job>()
+    private val inlinePromptMeta = mutableMapOf<String, InlinePromptMeta>()
+    private val inlinePromptAnswerJobs = mutableMapOf<String, Job>()
+    private val inlinePromptAnswerTokens = mutableMapOf<String, Long>()
+    private var inlinePromptAnswerClock = 0L
+    private var inlinePromptOwnerClient: AidenRemoteClient? = null
+    private var inlinePromptOwnerInstanceId: String? = null
+
     private var loadedClient: AidenRemoteClient? = null
     private var loadedInstanceId: String? = null
     private var loadingClient: AidenRemoteClient? = null
@@ -143,6 +180,7 @@ class AidenWorkspaceHomeViewModel(
                 if (instanceId != coordinator.activeInstanceId) return@collect
                 val cached = cachedByInstance[instanceId]?.values.orEmpty()
                 _chats.value = regularNewestFirst(cached.filter { it.workspaceId in hydratedWorkspaceIds })
+                syncInlinePrompts()
                 reReadWorkspacesForUnlistedChats(instanceId, cached)
             }
         }
@@ -159,6 +197,7 @@ class AidenWorkspaceHomeViewModel(
                     // capability negotiation, and a list read without it falls
                     // back to the legacy full-chat list with no Inbox signals.
                     if (client != null && connectionState == AidenConnectionState.CONNECTED && server != null) load()
+                    syncInlinePrompts()
                 }
         }
     }
@@ -200,6 +239,7 @@ class AidenWorkspaceHomeViewModel(
             .filter { it.workspaceId in workspaceIds }
         if (coordinator.activeInstanceId != instanceId) return
         _chats.value = regularNewestFirst(cached)
+        syncInlinePrompts()
         _scheduledTasks.value = if (canReadSchedules) {
             coordinator.scheduledCache.loadForScheduleReadAccess(instanceId, canRead = true)?.tasks.orEmpty()
         } else {
@@ -259,7 +299,12 @@ class AidenWorkspaceHomeViewModel(
                         if (scheduleReadAllowed) request { client.scheduledTasks() }
                         else Result.success(emptyList<AidenScheduledTask>())
                     }
-                    val usageRequest = async { request { client.usage() } }
+                    val usageWindow = aidenUsageChooseWindow(
+                        coordinator.installationStore.activeInstallation,
+                        coordinator.serverInfo.value,
+                        _usage.value
+                    )
+                    val usageRequest = async { request { requestUsage(client, usageWindow) } }
                     val catalogRequest = async { request { client.modelCatalog() } }
 
                     val chatsResult = chatsRequest.await().mapCatching { accepted ->
@@ -370,6 +415,7 @@ class AidenWorkspaceHomeViewModel(
         val summary = existing?.let(admitted::withInboxSignals)?.admittingReplies(chat) ?: admitted
         viewStamps[chat.id] = ++viewClock
         _chats.value = regularNewestFirst(_chats.value.filterNot { it.id == summary.id } + summary)
+        syncInlinePrompts()
         coordinator.activeInstanceId?.let { instanceId ->
             val writeToken = chatCache.reserveSummaryMutation(instanceId)
             viewModelScope.launch(cacheWriteDispatcher) { runCatching { chatCache.saveChat(chat, instanceId, writeToken) } }
@@ -475,6 +521,260 @@ class AidenWorkspaceHomeViewModel(
                 )
             }?.let { _inboxNotice.value = it }
         }
+    }
+
+    /** Sends an Inbox approval answer and refreshes the list once accepted. */
+    fun respondToInboxApproval(chatId: String, choice: AidenInboxApprovalChoice) {
+        val meta = inlinePromptMeta[chatId] ?: return
+        val approvalId = meta.approvalId ?: return
+        val current = _inlinePrompts.value[chatId] as? AidenInboxPromptCardState.Approval ?: return
+        if (choice !in current.inlineChoices && choice !in current.moreAllows) return
+        val client = coordinator.client.value ?: return
+        val instanceId = coordinator.activeInstanceId ?: return
+        if (inlinePromptOwnerClient !== client || inlinePromptOwnerInstanceId != instanceId) return
+        if (inlinePromptAnswerTokens.containsKey(chatId)) return
+        val token = ++inlinePromptAnswerClock
+        inlinePromptAnswerTokens[chatId] = token
+        _inlinePrompts.update {
+            it + (chatId to AidenInboxPromptCardState.Answering(choice.answered, asksApproval = true))
+        }
+        val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                val outcome = try {
+                    val scope = choice.scope.takeIf {
+                        choice.decision == AidenApprovalDecision.ALLOW && it != AidenApprovalScope.ONCE
+                    }
+                    client.respondToRunApproval(meta.runId, approvalId, choice.decision, scope)
+                    Result.success(Unit)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
+                if (!completeInlinePromptAnswer(chatId, token)) return@launch
+                if (coordinator.client.value !== client || coordinator.activeInstanceId != instanceId) return@launch
+                outcome.onSuccess {
+                    _inlinePrompts.update {
+                        it + (chatId to AidenInboxPromptCardState.Answered(choice.answered, asksApproval = true))
+                    }
+                    load(force = true)
+                }.onFailure { error ->
+                    val loser = AidenForeignRunResolution.loser(error)
+                    if (loser != null) {
+                        _inlinePrompts.update {
+                            it + (chatId to AidenInboxPromptCardState.Answered(loser.notice, asksApproval = true))
+                        }
+                        load(force = true)
+                    } else {
+                        val failure = inboxPromptCopy.answerFailed.takeIf { it.isNotEmpty() } ?: error.message
+                        _inlinePrompts.update { map ->
+                            if (map[chatId] is AidenInboxPromptCardState.Answering) {
+                                map + (chatId to current.copy(failure = failure))
+                            } else map
+                        }
+                    }
+                }
+            } finally {
+                if (inlinePromptAnswerTokens[chatId] == token) completeInlinePromptAnswer(chatId, token)
+            }
+        }
+        inlinePromptAnswerJobs[chatId] = job
+        job.start()
+    }
+
+    /** Sends an Inbox question quick reply and refreshes the list once accepted. */
+    fun respondToInboxQuestion(chatId: String, reply: AidenInboxQuestionReply) {
+        val meta = inlinePromptMeta[chatId] ?: return
+        val promptId = meta.promptId ?: return
+        val current = _inlinePrompts.value[chatId] as? AidenInboxPromptCardState.Question ?: return
+        if (current.replies.none { it.id == reply.id }) return
+        val client = coordinator.client.value ?: return
+        val instanceId = coordinator.activeInstanceId ?: return
+        if (inlinePromptOwnerClient !== client || inlinePromptOwnerInstanceId != instanceId) return
+        if (inlinePromptAnswerTokens.containsKey(chatId)) return
+        val token = ++inlinePromptAnswerClock
+        inlinePromptAnswerTokens[chatId] = token
+        val line = inboxPromptCopy.answeredReply(reply.text)
+        _inlinePrompts.update {
+            it + (chatId to AidenInboxPromptCardState.Answering(line, asksApproval = false))
+        }
+        val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                val outcome = try {
+                    client.respondToRunQuestion(
+                        runId = meta.runId,
+                        promptId = promptId,
+                        response = AidenQuestionRespondRequest(
+                            cancelled = false,
+                            answers = listOf(AidenQuestionAnswer.Option(questionIndex = 0, answer = reply.answer))
+                        ),
+                        idempotencyKey = UUID.randomUUID()
+                    )
+                    Result.success(Unit)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
+                if (!completeInlinePromptAnswer(chatId, token)) return@launch
+                if (coordinator.client.value !== client || coordinator.activeInstanceId != instanceId) return@launch
+                outcome.onSuccess {
+                    _inlinePrompts.update {
+                        it + (chatId to AidenInboxPromptCardState.Answered(line, asksApproval = false))
+                    }
+                    load(force = true)
+                }.onFailure { error ->
+                    val loser = AidenForeignRunResolution.loser(error)
+                    if (loser != null) {
+                        _inlinePrompts.update {
+                            it + (chatId to AidenInboxPromptCardState.Answered(loser.notice, asksApproval = false))
+                        }
+                        load(force = true)
+                    } else {
+                        val failure = inboxPromptCopy.replyFailed.takeIf { it.isNotEmpty() } ?: error.message
+                        _inlinePrompts.update { map ->
+                            if (map[chatId] is AidenInboxPromptCardState.Answering) {
+                                map + (chatId to current.copy(failure = failure))
+                            } else map
+                        }
+                    }
+                }
+            } finally {
+                if (inlinePromptAnswerTokens[chatId] == token) completeInlinePromptAnswer(chatId, token)
+            }
+        }
+        inlinePromptAnswerJobs[chatId] = job
+        job.start()
+    }
+
+    private fun completeInlinePromptAnswer(chatId: String, token: Long): Boolean {
+        if (inlinePromptAnswerTokens[chatId] != token) return false
+        inlinePromptAnswerTokens.remove(chatId)
+        inlinePromptAnswerJobs.remove(chatId)
+        return true
+    }
+
+    private fun syncInlinePrompts() {
+        val instanceId = coordinator.activeInstanceId
+        val client = coordinator.client.value
+        if (inlinePromptOwnerClient !== client || inlinePromptOwnerInstanceId != instanceId) {
+            clearInlinePrompts()
+            inlinePromptOwnerClient = client
+            inlinePromptOwnerInstanceId = instanceId
+        }
+        val server = coordinator.serverInfo.value
+        val installation = coordinator.installationStore.activeInstallation
+        val access = aidenInboxPromptAccess(installation, server)
+        val canRead = client != null &&
+            coordinator.connectionState.value == AidenConnectionState.CONNECTED &&
+            server != null &&
+            access.canObserve
+        val wanted = if (canRead) {
+            _chats.value.asSequence()
+                .filter {
+                    it.displayRowState == AidenChatRowState.NEEDS_APPROVAL ||
+                        it.displayRowState == AidenChatRowState.NEEDS_INPUT
+                }
+                .associate { summary ->
+                    summary.id to InlinePromptTarget(
+                        version = aidenInboxPromptVersion(summary),
+                        asksApproval = summary.displayRowState == AidenChatRowState.NEEDS_APPROVAL,
+                        client = client,
+                        access = access
+                    )
+                }
+        } else emptyMap()
+        val stale = buildSet {
+            addAll(inlinePromptTargets.keys)
+            addAll(inlinePromptJobs.keys)
+            addAll(_inlinePrompts.value.keys)
+        }.filterNot { wanted.containsKey(it) }
+        for (chatId in stale) dropInlinePrompt(chatId)
+        for ((chatId, target) in wanted) {
+            if (inlinePromptTargets[chatId] == target) continue
+            dropInlinePrompt(chatId)
+            inlinePromptTargets[chatId] = target
+            inlinePromptQueue.addLast(chatId)
+            _inlinePrompts.update { it + (chatId to AidenInboxPromptCardState.Loading(target.asksApproval)) }
+        }
+        startInlinePromptReads()
+    }
+
+    private fun startInlinePromptReads() {
+        while (inlinePromptJobs.size < MAX_CONCURRENT_INLINE_PROMPT_READS && inlinePromptQueue.isNotEmpty()) {
+            val chatId = inlinePromptQueue.removeFirst()
+            val target = inlinePromptTargets[chatId] ?: continue
+            if (inlinePromptJobs.containsKey(chatId)) continue
+            val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                readInlinePrompt(chatId, target)
+            }
+            inlinePromptJobs[chatId] = job
+            job.start()
+        }
+    }
+
+    private suspend fun readInlinePrompt(chatId: String, target: InlinePromptTarget) {
+        try {
+            val outcome = try {
+                Result.success(target.client.currentRunPendingPrompt(chatId))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
+            if (inlinePromptTargets[chatId] !== target) return
+            outcome.onSuccess { prompt ->
+                val runId = prompt.runId
+                val state = runId?.let { id ->
+                    AidenInboxPrompts.fromCurrentRunPrompt(prompt, target.access, inboxPromptCopy)?.let { id to it }
+                }
+                if (state != null) {
+                    inlinePromptMeta[chatId] = InlinePromptMeta(
+                        runId = state.first,
+                        approvalId = prompt.approvals.firstOrNull()?.approvalId,
+                        promptId = prompt.questions.firstOrNull()?.promptId
+                    )
+                    _inlinePrompts.update { it + (chatId to state.second) }
+                } else {
+                    inlinePromptMeta.remove(chatId)
+                    _inlinePrompts.update {
+                        it + (chatId to AidenInboxPromptCardState.Unavailable(target.asksApproval))
+                    }
+                }
+            }.onFailure {
+                inlinePromptMeta.remove(chatId)
+                _inlinePrompts.update {
+                    it + (chatId to AidenInboxPromptCardState.Unavailable(target.asksApproval))
+                }
+            }
+        } finally {
+            if (inlinePromptTargets[chatId] === target) {
+                inlinePromptJobs.remove(chatId)
+                startInlinePromptReads()
+            }
+        }
+    }
+
+    private fun dropInlinePrompt(chatId: String) {
+        inlinePromptTargets.remove(chatId)
+        inlinePromptQueue.remove(chatId)
+        inlinePromptJobs.remove(chatId)?.cancel()
+        inlinePromptMeta.remove(chatId)
+        if (_inlinePrompts.value.containsKey(chatId)) {
+            _inlinePrompts.update { it - chatId }
+        }
+    }
+
+    private fun clearInlinePrompts() {
+        inlinePromptTargets.clear()
+        inlinePromptQueue.clear()
+        inlinePromptJobs.values.forEach { it.cancel() }
+        inlinePromptJobs.clear()
+        inlinePromptMeta.clear()
+        inlinePromptAnswerJobs.values.forEach { it.cancel() }
+        inlinePromptAnswerJobs.clear()
+        inlinePromptAnswerTokens.clear()
+        _inlinePrompts.value = emptyMap()
     }
 
     /**
@@ -609,6 +909,7 @@ class AidenWorkspaceHomeViewModel(
         val cached = chatCache.summaries.value[instanceId]?.values.orEmpty()
         _chats.value = regularNewestFirst(cached.map { overlayingTriage(it, writeToken) })
             .filter { it.workspaceId in coordinator.workspaces.value.map(AidenWorkspace::id).toSet() }
+        syncInlinePrompts()
         reReadWorkspacesForUnlistedChats(instanceId, cached)
     }
 
@@ -635,6 +936,19 @@ class AidenWorkspaceHomeViewModel(
         Result.failure(error)
     }
 
+    /** Revision 71 hosts answer `month`; a host that refuses it with 400 falls back to `30d`. */
+    private suspend fun requestUsage(client: AidenRemoteClient, window: AidenUsageWindow): AidenUsageSummary = try {
+        client.usage(window.range)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        if (window == AidenUsageWindow.MONTH && AidenUsageWindow.refusesMonth(error)) {
+            client.usage(AidenUsageWindow.LAST_30_DAYS.range)
+        } else {
+            throw error
+        }
+    }
+
     private fun isCurrentLoad(
         generation: Int,
         client: AidenRemoteClient,
@@ -655,13 +969,20 @@ class AidenWorkspaceHomeViewModel(
         _nextChatCursor.value == cursor
 
     companion object {
+        private const val MAX_CONCURRENT_INLINE_PROMPT_READS = 3
+
         fun factory(
             coordinator: AidenRemoteCoordinator,
-            chatCache: AidenChatCache
+            chatCache: AidenChatCache,
+            inboxPromptCopy: AidenInboxPromptCopy = AidenInboxPromptCopy.Empty
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return AidenWorkspaceHomeViewModel(coordinator, chatCache) as T
+                return AidenWorkspaceHomeViewModel(
+                    coordinator,
+                    chatCache,
+                    inboxPromptCopy = inboxPromptCopy
+                ) as T
             }
         }
     }
@@ -730,6 +1051,33 @@ fun aidenRelativeTimestamp(updatedAt: Instant, now: Instant = Instant.now()): St
         seconds < 86_400 -> "${seconds / 3_600}h"
         else -> "${seconds / 86_400}d"
     }
+}
+
+internal fun aidenInboxPromptVersion(summary: AidenChatSummary): String =
+    "${summary.revision}|${summary.displayRowState.wire}|${summary.updatedAt}"
+
+internal fun aidenInboxPromptAccess(
+    installation: AidenInstallation?,
+    server: AidenServer?
+): AidenInboxPromptAccess {
+    if (installation == null || server == null) {
+        return AidenInboxPromptAccess(
+            canObserve = false,
+            canRespondToApprovals = false,
+            canWriteSchedules = false,
+            canRespondToQuestions = false
+        )
+    }
+    val canObserve = server.supportsPhoneRunControl &&
+        installation.hasNegotiatedAccess(AidenRemoteCapability.RUNS_OBSERVE) &&
+        installation.hasNegotiatedAccess(AidenRemoteCapability.CHAT_READ)
+    val canControl = canObserve && installation.hasNegotiatedAccess(AidenRemoteCapability.RUNS_CONTROL)
+    return AidenInboxPromptAccess(
+        canObserve = canObserve,
+        canRespondToApprovals = canControl && installation.hasNegotiatedAccess(AidenRemoteCapability.APPROVAL_RESPOND),
+        canWriteSchedules = installation.hasNegotiatedAccess(AidenRemoteCapability.SCHEDULE_WRITE),
+        canRespondToQuestions = canControl && installation.hasNegotiatedAccess(AidenRemoteCapability.QUESTIONS_RESPOND)
+    )
 }
 
 private data class HomeLoadInputs(

@@ -66,6 +66,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenGroupItemShape
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
@@ -82,6 +83,7 @@ fun AidenQuestionCard(
     onSubmit: (AidenQuestionRespondRequest) -> Unit
 ) {
     val palette = AidenTheme.palette
+    val haptics = LocalAidenHaptics.current
     val reduceMotion = aidenReduceMotion()
     var activeIndex by remember(prompt.id) { mutableIntStateOf(0) }
     val customAnswerDescription = stringResource(R.string.chat_question_custom_answer_cd)
@@ -162,7 +164,10 @@ fun AidenQuestionCard(
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (index == activeIndex) palette.canvas else palette.raised)
                             .selectable(selected = index == activeIndex, enabled = enabled, role = Role.Tab,
-                                onClick = { activeIndex = index })
+                                onClick = {
+                                    haptics.selection()
+                                    activeIndex = index
+                                })
                             .padding(horizontal = 12.dp, vertical = 14.dp)
                     )
                 }
@@ -223,6 +228,7 @@ fun AidenQuestionCard(
                                     interactionSource = interaction,
                                     indication = ripple(),
                                     onValueChange = {
+                                        haptics.selection()
                                         selections = AidenQuestionAnswerDraft.toggled(
                                             selections = selections,
                                             questionIndex = index,
@@ -256,7 +262,7 @@ fun AidenQuestionCard(
                                             text = stringResource(R.string.chat_question_recommended),
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = readableStatusTextColor(palette.accent, palette),
+                                            color = palette.accentText,
                                             modifier = Modifier
                                                 .background(palette.accent.copy(alpha = 0.12f), RoundedCornerShape(50))
                                                 .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -312,7 +318,10 @@ fun AidenQuestionCard(
                         AidenGroupCard(
                             index = groupCount - 1,
                             count = groupCount,
-                            onClick = { customOpen = customOpen + index },
+                            onClick = {
+                                haptics.selection()
+                                customOpen = customOpen + index
+                            },
                             enabled = enabled,
                             containerColor = palette.canvas,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
@@ -361,7 +370,10 @@ fun AidenQuestionCard(
                 ) {
                     AidenTonalButton(
                         text = stringResource(R.string.chat_question_skip),
-                        onClick = { onSubmit(AidenQuestionRespondRequest(cancelled = true, answers = emptyList())) },
+                        onClick = {
+                            haptics.warning()
+                            onSubmit(AidenQuestionRespondRequest(cancelled = true, answers = emptyList()))
+                        },
                         enabled = enabled,
                         modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
                     )
@@ -373,8 +385,13 @@ fun AidenQuestionCard(
                             stringResource(R.string.chat_question_submit)
                         },
                         onClick = {
-                            if (activeIndex < prompt.questions.lastIndex) activeIndex += 1
-                            else onSubmit(AidenQuestionRespondRequest(cancelled = false, answers = answers))
+                            if (activeIndex < prompt.questions.lastIndex) {
+                                haptics.selection()
+                                activeIndex += 1
+                            } else {
+                                haptics.success()
+                                onSubmit(AidenQuestionRespondRequest(cancelled = false, answers = answers))
+                            }
                         },
                         enabled = enabled && (activeIndex < prompt.questions.lastIndex || answers.isNotEmpty()),
                         modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)

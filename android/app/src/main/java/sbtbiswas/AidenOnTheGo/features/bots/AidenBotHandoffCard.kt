@@ -43,6 +43,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 
 const val AIDEN_BOT_HANDOFF_CARD_TAG = "bot_session_handoff_card"
@@ -85,6 +86,7 @@ fun AidenBotHandoffCard(
     twoStep: Boolean = false
 ) {
     val palette = AidenTheme.palette
+    val haptics = LocalAidenHaptics.current
     val reduceMotion = aidenReduceMotion()
     val uriHandler = LocalUriHandler.current
     val signIn = handoff.kind == AidenBotHandoffKind.SIGN_IN
@@ -94,6 +96,22 @@ fun AidenBotHandoffCard(
     val open: () -> Unit = {
         if (signIn || handoff.onMac) onFinishOnMac()
         else if (openUrl != null) runCatching { uriHandler.openUri(openUrl) }
+    }
+    val openWithFeedback: () -> Unit = {
+        haptics.selection()
+        open()
+    }
+    val skip: () -> Unit = {
+        haptics.warning()
+        onSkip()
+    }
+    val done: () -> Unit = {
+        haptics.success()
+        onDone()
+    }
+    val finishOnMac: () -> Unit = {
+        haptics.selection()
+        onFinishOnMac()
     }
     val canOpenAgain = signIn || handoff.onMac || openUrl != null
     Surface(
@@ -151,6 +169,7 @@ fun AidenBotHandoffCard(
                             text = stringResource(R.string.bot_handoff_take_control),
                             enabled = canAnswer && !isFinishing,
                             onClick = {
+                                haptics.selection()
                                 AidenBotHandoffTaken.add(handoff.waitId)
                                 tookControl = true
                                 open()
@@ -163,20 +182,20 @@ fun AidenBotHandoffCard(
                             AidenPrimaryButton(
                                 text = stringResource(R.string.bot_handoff_skip),
                                 enabled = canAnswer,
-                                onClick = onSkip,
+                                onClick = skip,
                                 modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
                             )
                         } else {
                             AidenPrimaryButton(
                                 text = stringResource(R.string.bot_handoff_im_done),
                                 enabled = canAnswer,
-                                onClick = onDone,
+                                onClick = done,
                                 modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
                             )
                             AidenTonalButton(
                                 text = stringResource(R.string.bot_handoff_skip),
                                 enabled = canAnswer,
-                                onClick = onSkip,
+                                onClick = skip,
                                 modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
                             )
                         }
@@ -184,7 +203,7 @@ fun AidenBotHandoffCard(
                             AidenTonalButton(
                                 text = stringResource(R.string.bot_handoff_open_again),
                                 enabled = canAnswer && !isFinishing,
-                                onClick = open,
+                                onClick = openWithFeedback,
                                 modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
                             )
                         }
@@ -201,13 +220,13 @@ fun AidenBotHandoffCard(
                     AidenPrimaryButton(
                         text = stringResource(R.string.bot_session_finish_on_mac),
                         enabled = canAnswer && !isFinishing,
-                        onClick = onFinishOnMac,
+                        onClick = finishOnMac,
                         modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
                     )
                     AidenTonalButton(
                         text = stringResource(R.string.bot_handoff_skip),
                         enabled = canAnswer,
-                        onClick = onSkip,
+                        onClick = skip,
                         modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
                     )
                 } else {
@@ -215,7 +234,7 @@ fun AidenBotHandoffCard(
                         AidenTonalButton(
                             text = stringResource(R.string.bot_session_finish_on_mac),
                             enabled = canAnswer && !isFinishing,
-                            onClick = onFinishOnMac,
+                            onClick = finishOnMac,
                             modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
                         )
                     }
@@ -224,6 +243,7 @@ fun AidenBotHandoffCard(
                         AidenTonalButton(
                             text = host?.let { stringResource(R.string.bot_handoff_open_host, it) } ?: stringResource(R.string.bot_handoff_open),
                             onClick = {
+                                haptics.selection()
                                 // No browser to take it: the card stays, and Done still answers.
                                 runCatching { uriHandler.openUri(url) }
                             },
@@ -233,13 +253,13 @@ fun AidenBotHandoffCard(
                     AidenTonalButton(
                         text = stringResource(R.string.bot_handoff_skip),
                         enabled = canAnswer,
-                        onClick = onSkip,
+                        onClick = skip,
                         modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
                     )
                     AidenPrimaryButton(
                         text = stringResource(R.string.bot_handoff_done),
                         enabled = canAnswer,
-                        onClick = onDone,
+                        onClick = done,
                         modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
                     )
                 }
@@ -306,6 +326,7 @@ fun AidenBotAccessRequestCard(
     onAnswer: (sbtbiswas.AidenOnTheGo.models.AidenBotAccessRequestChoice) -> Unit
 ) {
     val palette = AidenTheme.palette
+    val haptics = LocalAidenHaptics.current
     Surface(color = palette.raised, shape = MaterialTheme.shapes.large,
         modifier = Modifier.fillMaxWidth().testTag("bot_session_access_request_card")) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -332,17 +353,24 @@ fun AidenBotAccessRequestCard(
                         sbtbiswas.AidenOnTheGo.models.AidenBotAccessRequestChoice.ALWAYS -> R.string.bot_access_always
                         sbtbiswas.AidenOnTheGo.models.AidenBotAccessRequestChoice.NOT_NOW -> R.string.bot_access_not_now
                     })
+                    val answer = {
+                        when (choice) {
+                            sbtbiswas.AidenOnTheGo.models.AidenBotAccessRequestChoice.NOT_NOW -> haptics.warning()
+                            else -> haptics.success()
+                        }
+                        onAnswer(choice)
+                    }
                     if (choice == sbtbiswas.AidenOnTheGo.models.AidenBotAccessRequestChoice.ONCE)
                         AidenPrimaryButton(
                             title,
                             enabled = canAnswer,
-                            onClick = { onAnswer(choice) },
+                            onClick = answer,
                             modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
                         )
                     else AidenTonalButton(
                         title,
                         enabled = canAnswer,
-                        onClick = { onAnswer(choice) },
+                        onClick = answer,
                         modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
                     )
                 }

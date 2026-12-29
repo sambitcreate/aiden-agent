@@ -5,6 +5,7 @@
     <string name="cards_show_all">Show all</string>
     <string name="cards_show_less">Show less</string>
     <string name="cards_scroll_for_more">Scroll for more</string>
+    <string name="approval_requested_action_fallback">Review requested action</string>
 
     <!-- Bot approval card and access request -->
     <plurals name="cards_allowed_count">
@@ -46,6 +47,24 @@
     <string name="inbox_prompt_opens_chat">Opens the chat</string>
     <string name="inbox_prompt_recommended">Recommended</string>
     <string name="inbox_prompt_command_cd">Command: %1$s</string>
+    <string name="inbox_prompt_question_fallback">Aiden has a question</string>
+    <string name="inbox_prompt_review_only">This paired device can review approvals but cannot respond.</string>
+    <string name="inbox_prompt_schedule_write_required">Schedule write access is required to approve this task.</string>
+    <string name="inbox_prompt_task_on_computer">This task must be approved on your paired computer.</string>
+    <string name="inbox_prompt_allow_on_computer">Allow this on your computer. You can deny it here.</string>
+    <string name="inbox_prompt_action_cancel">Cancel</string>
+    <string name="inbox_prompt_action_deny">Deny</string>
+    <string name="inbox_prompt_action_approve_task">Approve task</string>
+    <string name="inbox_prompt_action_allow_once">Allow once</string>
+    <string name="inbox_prompt_action_this_chat">This chat</string>
+    <string name="inbox_prompt_action_always">Always</string>
+    <string name="inbox_prompt_answered_denied">Denied</string>
+    <string name="inbox_prompt_answered_allowed_once">Allowed once</string>
+    <string name="inbox_prompt_answered_allowed_in_chat">Allowed in this chat</string>
+    <string name="inbox_prompt_answered_always_allowed">Always allowed in this workspace</string>
+    <string name="inbox_prompt_answered_reply">Answered: %1$s</string>
+    <string name="inbox_prompt_answer_failed">Your answer wasn’t sent. Try again.</string>
+    <string name="inbox_prompt_reply_failed">Your reply wasn’t sent. Try again.</string>
 
     <!-- Tappable HTML "File written" rows and sandboxed preview -->
     <string name="html_file_written_accessible">File %1$s: %2$s</string>

@@ -1,23 +1,50 @@
 package sbtbiswas.AidenOnTheGo
 
-import androidx.compose.ui.graphics.compositeOver
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import sbtbiswas.AidenOnTheGo.auth.InMemoryAidenSecureStore
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.config.AidenThemeCatalog
 import sbtbiswas.AidenOnTheGo.config.AidenThemePresetID
 import sbtbiswas.AidenOnTheGo.features.chat.AidenHtmlFileLink
 import sbtbiswas.AidenOnTheGo.features.chat.AidenRunChangedFile
 import sbtbiswas.AidenOnTheGo.features.chat.AidenRunChanges
-import sbtbiswas.AidenOnTheGo.features.chat.readableStatusTextColor
+import sbtbiswas.AidenOnTheGo.features.remote.AidenConnectionState
+import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxApprovalChoice
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxPrompts
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxPromptAccess
 import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxPromptCardState
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenInboxPromptCopy
+import sbtbiswas.AidenOnTheGo.features.workspaces.AidenWorkspaceHomeViewModel
 import sbtbiswas.AidenOnTheGo.models.AidenAgentStep
 import sbtbiswas.AidenOnTheGo.models.AidenAgentStepStatus
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalCard
@@ -28,19 +55,72 @@ import sbtbiswas.AidenOnTheGo.models.AidenApprovalCardText
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalCardTextFormat
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalDecision
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalScope
+import sbtbiswas.AidenOnTheGo.models.AidenChatSummary
+import sbtbiswas.AidenOnTheGo.models.AidenChatSummaryActivity
 import sbtbiswas.AidenOnTheGo.models.AidenGenerationTimeline
 import sbtbiswas.AidenOnTheGo.models.AidenGenerationTimelineStatus
+import sbtbiswas.AidenOnTheGo.models.AidenPairingExchange
 import sbtbiswas.AidenOnTheGo.models.AidenProducedFile
 import sbtbiswas.AidenOnTheGo.models.AidenQuestionAnswerDraft
 import sbtbiswas.AidenOnTheGo.models.AidenRemoteQuestion
 import sbtbiswas.AidenOnTheGo.models.AidenRemoteQuestionOption
 import sbtbiswas.AidenOnTheGo.models.AidenRemoteRunQuestion
+import sbtbiswas.AidenOnTheGo.models.AidenServer
+import sbtbiswas.AidenOnTheGo.models.AidenServerHost
+import sbtbiswas.AidenOnTheGo.models.AidenUsageSummary
+import sbtbiswas.AidenOnTheGo.models.AidenUsageTokens
+import sbtbiswas.AidenOnTheGo.models.AidenUsageTotals
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceFileLink
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteRunApproval
+import sbtbiswas.AidenOnTheGo.persistence.AidenChatCache
+import sbtbiswas.AidenOnTheGo.persistence.AidenInstallationStore
 import sbtbiswas.AidenOnTheGo.protocol.AidenCurrentRunPrompt
+import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+
+private val PROMPT_DEFAULT_CAPABILITIES = listOf(
+    AidenRemoteCapability.SERVER_READ,
+    AidenRemoteCapability.WORKSPACE_READ,
+    AidenRemoteCapability.CHAT_READ,
+    AidenRemoteCapability.CHAT_WRITE,
+    AidenRemoteCapability.APPROVAL_RESPOND,
+    AidenRemoteCapability.QUESTIONS_RESPOND,
+    AidenRemoteCapability.RUNS_OBSERVE,
+    AidenRemoteCapability.RUNS_CONTROL
+)
 
 /** Phase 1 Worker 7 parity checks: HTML written-file links, contrast-safe statuses and Inbox prompts. */
+@OptIn(ExperimentalCoroutinesApi::class)
 class AidenCardsParityTest {
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
+    private val promptCopy = AidenInboxPromptCopy(
+        questionFallback = "Aiden has a question",
+        reviewOnly = "This paired device can review approvals but cannot respond.",
+        scheduleWriteRequired = "Schedule write access is required to approve this task.",
+        taskOnComputer = "This task must be approved on your paired computer.",
+        allowOnComputer = "Allow this on your computer. You can deny it here.",
+        cancel = "Cancel",
+        deny = "Deny",
+        approveTask = "Approve task",
+        allowOnce = "Allow once",
+        thisChat = "This chat",
+        always = "Always",
+        denied = "Denied",
+        allowedOnce = "Allowed once",
+        allowedInThisChat = "Allowed in this chat",
+        alwaysAllowedInThisWorkspace = "Always allowed in this workspace",
+        answeredReplyFormat = "Answered: %1\$s",
+        answerFailed = "Your answer wasn’t sent. Try again.",
+        replyFailed = "Your reply wasn’t sent. Try again."
+    )
     // HTML file written/edited link helper
 
     @Test
@@ -212,21 +292,29 @@ class AidenCardsParityTest {
         for (preset in presets) {
             for (isDark in listOf(false, true)) {
                 val palette = AidenThemeCatalog.palette(preset, isDark)
-                val surfaces = listOf("raised" to palette.raised, "canvas" to palette.canvas)
+                val surfaces = listOf("raised" to palette.raisedHex, "canvas" to palette.canvasHex)
                 val statuses = listOf(
-                    "warning" to palette.warning,
-                    "danger" to palette.danger,
-                    "success" to palette.success,
-                    "accent" to palette.accent
+                    Triple("warning", palette.warningHex, palette.warningTextHex),
+                    Triple("danger", palette.dangerHex, palette.dangerTextHex),
+                    Triple("success", palette.successHex, palette.successTextHex),
+                    Triple("accent", palette.accentHex, palette.accentTextHex)
                 )
-                for ((surfaceName, surface) in surfaces) {
-                    for ((statusName, status) in statuses) {
-                        val ink = readableStatusTextColor(status, palette, surface)
-                        val tinted = status.copy(alpha = 0.12f).compositeOver(surface)
-                        val ratio = AidenPalette.contrastRatio(ink, tinted)
+                assertEquals(palette.warningText, AidenPalette.hexToColor(palette.warningTextHex))
+                assertEquals(palette.dangerText, AidenPalette.hexToColor(palette.dangerTextHex))
+                assertEquals(palette.successText, AidenPalette.hexToColor(palette.successTextHex))
+                assertEquals(palette.accentText, AidenPalette.hexToColor(palette.accentTextHex))
+                for ((surfaceName, surfaceHex) in surfaces) {
+                    for ((statusName, statusHex, inkHex) in statuses) {
+                        val tintedHex = AidenPalette.mixHex(surfaceHex, statusHex, AidenPalette.StatusChipFillOpacity)
+                        val ratio = AidenPalette.contrastRatio(inkHex, tintedHex)
                         assertTrue(
                             "$preset dark=$isDark $statusName on $surfaceName tinted chip was $ratio",
-                            ratio >= AidenPalette.SolidFillMinimumContrast
+                            ratio >= AidenPalette.MinimumTextContrast
+                        )
+                        val plainRatio = AidenPalette.contrastRatio(inkHex, surfaceHex)
+                        assertTrue(
+                            "$preset dark=$isDark $statusName on $surfaceName was $plainRatio",
+                            plainRatio >= AidenPalette.MinimumTextContrast
                         )
                     }
                 }
@@ -237,17 +325,32 @@ class AidenCardsParityTest {
     @Test
     fun lightModeDeepensTooBrightStatusHuesWhileDarkModeKeepsThemLegible() {
         val graphiteLight = AidenThemeCatalog.palette(AidenThemePresetID.GRAPHITE, isDark = false)
-        val rawTinted = graphiteLight.warning.copy(alpha = 0.12f).compositeOver(graphiteLight.raised)
+        val rawTinted = AidenPalette.mixHex(
+            graphiteLight.raisedHex,
+            graphiteLight.warningHex,
+            AidenPalette.StatusChipFillOpacity
+        )
         assertTrue(
             "Graphite light warning is expected to need deepening",
-            AidenPalette.contrastRatio(graphiteLight.warning, rawTinted) < AidenPalette.SolidFillMinimumContrast
+            AidenPalette.contrastRatio(graphiteLight.warningHex, rawTinted) < AidenPalette.MinimumTextContrast
         )
-        val ink = readableStatusTextColor(graphiteLight.warning, graphiteLight)
-        assertTrue(AidenPalette.contrastRatio(ink, rawTinted) >= AidenPalette.SolidFillMinimumContrast)
+        val ink = graphiteLight.warningTextHex
+        assertTrue(AidenPalette.contrastRatio(ink, rawTinted) >= AidenPalette.MinimumTextContrast)
+        val rawCanvasTinted = AidenPalette.mixHex(
+            graphiteLight.canvasHex,
+            graphiteLight.warningHex,
+            AidenPalette.StatusChipFillOpacity
+        )
+        assertTrue(AidenPalette.contrastRatio(ink, rawCanvasTinted) >= AidenPalette.MinimumTextContrast)
 
-        // The helper is safe on the default surface without callers passing one.
-        val defaultInk = readableStatusTextColor(graphiteLight.warning, graphiteLight)
-        assertEquals(ink, defaultInk)
+        // Dark mode keeps the precomputed warning token legible on its tint too.
+        val graphiteDark = AidenThemeCatalog.palette(AidenThemePresetID.GRAPHITE, isDark = true)
+        val darkTinted = AidenPalette.mixHex(
+            graphiteDark.raisedHex,
+            graphiteDark.warningHex,
+            AidenPalette.StatusChipFillOpacity
+        )
+        assertTrue(AidenPalette.contrastRatio(graphiteDark.warningTextHex, darkTinted) >= AidenPalette.MinimumTextContrast)
     }
 
     // Inline Inbox prompt card state models
@@ -259,7 +362,8 @@ class AidenCardsParityTest {
                 summary = "Run command: rm -rf build",
                 toolName = "run_command",
                 scopes = listOf(AidenApprovalScope.ONCE, AidenApprovalScope.CHAT, AidenApprovalScope.ALWAYS)
-            )
+            ),
+            copy = promptCopy
         )
         assertEquals("Run command: rm -rf build", state.headline)
         assertTrue(state.asksApproval)
@@ -284,12 +388,16 @@ class AidenCardsParityTest {
 
     @Test
     fun approvalPromptRespectsAccessScopeAndDenyOnlyLimits() {
-        val onceOnly = AidenInboxPrompts.approval(runApproval(scopes = listOf(AidenApprovalScope.ONCE)))
+        val onceOnly = AidenInboxPrompts.approval(
+            runApproval(scopes = listOf(AidenApprovalScope.ONCE)),
+            copy = promptCopy
+        )
         assertEquals(listOf("Allow once"), onceOnly.inlineAllows.map { it.label })
         assertTrue(onceOnly.moreAllows.isEmpty())
 
         val denyOnly = AidenInboxPrompts.approval(
-            runApproval(toolName = "run_command", canAllow = false, scopes = null)
+            runApproval(toolName = "run_command", canAllow = false, scopes = null),
+            copy = promptCopy
         )
         assertNotNull(denyOnly.deny)
         assertTrue(denyOnly.inlineAllows.isEmpty())
@@ -297,14 +405,16 @@ class AidenCardsParityTest {
         assertEquals("Allow this on your computer. You can deny it here.", denyOnly.note)
 
         val scheduledDenyOnly = AidenInboxPrompts.approval(
-            runApproval(toolName = "schedule_task", canAllow = false, scopes = null)
+            runApproval(toolName = "schedule_task", canAllow = false, scopes = null),
+            copy = promptCopy
         )
         assertEquals("Cancel", scheduledDenyOnly.deny?.label)
         assertEquals("This task must be approved on your paired computer.", scheduledDenyOnly.note)
 
         val noResponse = AidenInboxPrompts.approval(
             runApproval(),
-            access = AidenInboxPromptAccess(canRespondToApprovals = false)
+            access = AidenInboxPromptAccess(canRespondToApprovals = false),
+            copy = promptCopy
         )
         assertNull(noResponse.deny)
         assertTrue(noResponse.inlineChoices.isEmpty())
@@ -313,7 +423,8 @@ class AidenCardsParityTest {
 
         val noScheduleWrite = AidenInboxPrompts.approval(
             runApproval(toolName = "schedule_task"),
-            access = AidenInboxPromptAccess(canWriteSchedules = false)
+            access = AidenInboxPromptAccess(canWriteSchedules = false),
+            copy = promptCopy
         )
         assertNotNull(noScheduleWrite.deny)
         assertTrue(noScheduleWrite.inlineAllows.isEmpty())
@@ -346,7 +457,8 @@ class AidenCardsParityTest {
                 canAllow = true,
                 scopes = listOf(AidenApprovalScope.ONCE, AidenApprovalScope.ALWAYS),
                 card = card
-            )
+            ),
+            copy = promptCopy
         )
         assertEquals("Lists the files in this folder", state.headline)
         assertEquals("ls -la", state.command)
@@ -361,7 +473,8 @@ class AidenCardsParityTest {
             allowOnMac = "Allow it on your Mac."
         )
         val readOnly = AidenInboxPrompts.approval(
-            runApproval(toolName = "run_command", canAllow = false, scopes = null, card = readOnlyCard)
+            runApproval(toolName = "run_command", canAllow = false, scopes = null, card = readOnlyCard),
+            copy = promptCopy
         )
         assertEquals("Allow it on your Mac.", readOnly.note)
         assertNotNull(readOnly.deny)
@@ -380,7 +493,7 @@ class AidenCardsParityTest {
             toolCallId = "call-1",
             expiresAt = null
         )
-        val state = AidenInboxPrompts.question(single)
+        val state = AidenInboxPrompts.question(single, copy = promptCopy)
         assertEquals("Which database?", state.headline)
         assertFalse(state.asksApproval)
         assertTrue(state.canRespond)
@@ -395,11 +508,11 @@ class AidenCardsParityTest {
                 AidenRemoteQuestion("Which steps?", "Steps", multiSelect = true, options = listOf(recommended, other))
             )
         )
-        val multiState = AidenInboxPrompts.question(multi)
+        val multiState = AidenInboxPrompts.question(multi, copy = promptCopy)
         assertTrue(multiState.replies.isEmpty())
         assertTrue(multiState.offersReplyInChat)
 
-        val readOnly = AidenInboxPrompts.question(single, canRespond = false)
+        val readOnly = AidenInboxPrompts.question(single, canRespond = false, copy = promptCopy)
         assertTrue(readOnly.replies.isEmpty())
         assertFalse(readOnly.canRespond)
         assertFalse(readOnly.offersReplyInChat)
@@ -413,16 +526,16 @@ class AidenCardsParityTest {
                 )
             )
         )
-        assertTrue(AidenInboxPrompts.question(tooMany).replies.isEmpty())
-        assertTrue(AidenInboxPrompts.question(tooMany).offersReplyInChat)
+        assertTrue(AidenInboxPrompts.question(tooMany, copy = promptCopy).replies.isEmpty())
+        assertTrue(AidenInboxPrompts.question(tooMany, copy = promptCopy).offersReplyInChat)
 
         val twoQuestions = single.copy(questions = single.questions + single.questions.first())
-        assertTrue(AidenInboxPrompts.question(twoQuestions).replies.isEmpty())
+        assertTrue(AidenInboxPrompts.question(twoQuestions, copy = promptCopy).replies.isEmpty())
 
         val empty = single.copy(questions = emptyList())
-        assertEquals("Aiden has a question", AidenInboxPrompts.question(empty).headline)
-        assertTrue(AidenInboxPrompts.question(empty).replies.isEmpty())
-        assertTrue(AidenInboxPrompts.question(empty).offersReplyInChat)
+        assertEquals("Aiden has a question", AidenInboxPrompts.question(empty, copy = promptCopy).headline)
+        assertTrue(AidenInboxPrompts.question(empty, copy = promptCopy).replies.isEmpty())
+        assertTrue(AidenInboxPrompts.question(empty, copy = promptCopy).offersReplyInChat)
     }
 
     @Test
@@ -447,25 +560,26 @@ class AidenCardsParityTest {
             approvals = listOf(approval),
             questions = listOf(question)
         )
-        val mapped = AidenInboxPrompts.fromCurrentRunPrompt(waiting)
+        val mapped = AidenInboxPrompts.fromCurrentRunPrompt(waiting, copy = promptCopy)
         assertTrue(mapped is AidenInboxPromptCardState.Approval)
         assertEquals("Run tests", mapped?.headline)
 
         val questionOnly = waiting.copy(state = "needs_input", approvals = emptyList())
-        val mappedQuestion = AidenInboxPrompts.fromCurrentRunPrompt(questionOnly)
+        val mappedQuestion = AidenInboxPrompts.fromCurrentRunPrompt(questionOnly, copy = promptCopy)
         assertTrue(mappedQuestion is AidenInboxPromptCardState.Question)
         assertEquals("Continue?", mappedQuestion?.headline)
 
         val noQuestions = AidenInboxPrompts.fromCurrentRunPrompt(
             questionOnly,
-            access = AidenInboxPromptAccess(canRespondToQuestions = false)
+            access = AidenInboxPromptAccess(canRespondToQuestions = false),
+            copy = promptCopy
         )
         assertTrue(noQuestions is AidenInboxPromptCardState.Question)
         assertFalse((noQuestions as AidenInboxPromptCardState.Question).canRespond)
         assertTrue(noQuestions.saysAnswerOnComputer)
 
         val idle = questionOnly.copy(runId = null, state = null, questions = emptyList())
-        assertNull(AidenInboxPrompts.fromCurrentRunPrompt(idle))
+        assertNull(AidenInboxPrompts.fromCurrentRunPrompt(idle, copy = promptCopy))
 
         val answering = AidenInboxPromptCardState.Answering("Allowed once", asksApproval = true)
         assertEquals("Allowed once", answering.headline)
@@ -491,6 +605,234 @@ class AidenCardsParityTest {
         assertTrue(choice.accessibilityLabel.contains("This exact command in this workspace"))
     }
 
+    // Inline Inbox prompt loading, answer transitions and month Usage selection
+
+    @Test
+    fun viewModelLoadsInlinePromptsOnlyForNeedsYouRowsWithLocalizedCopy() {
+        val desk = PromptDesk()
+        desk.page = listOf(
+            promptSummary("chat_a", rowState = "needs_approval"),
+            promptSummary("chat_b", rowState = "needs_input"),
+            promptSummary("chat_c", rowState = "working"),
+            promptSummary("chat_d")
+        )
+        desk.promptPayloads = mapOf(
+            "chat_a" to approvalPromptJson("chat_a"),
+            "chat_b" to questionPromptJson("chat_b")
+        )
+        promptScenario(desk) {
+            connected()
+            waitFor("inline prompts loaded") {
+                home.inlinePrompts.value["chat_a"] is AidenInboxPromptCardState.Approval &&
+                    home.inlinePrompts.value["chat_b"] is AidenInboxPromptCardState.Question
+            }
+            assertEquals(setOf("chat_a", "chat_b"), desk.promptRequests.toSet())
+            assertFalse(home.inlinePrompts.value.containsKey("chat_c"))
+            assertFalse(home.inlinePrompts.value.containsKey("chat_d"))
+
+            val approval = home.inlinePrompts.value["chat_a"] as AidenInboxPromptCardState.Approval
+            assertEquals("Run tests", approval.headline)
+            assertEquals(listOf("Always", "Allow once"), approval.inlineAllows.map { it.label })
+            assertEquals("Always allowed in this workspace", approval.inlineAllows.first().answered)
+            assertNotNull(approval.deny)
+            assertEquals("Denied", approval.deny?.answered)
+
+            val question = home.inlinePrompts.value["chat_b"] as AidenInboxPromptCardState.Question
+            assertEquals("Which database?", question.headline)
+            assertEquals(listOf("Postgres", "SQLite"), question.replies.map { it.text })
+            assertEquals(listOf("Postgres", "SQLite"), question.replies.map { it.answer })
+            assertTrue(question.canRespond)
+        }
+    }
+
+    @Test
+    fun inlinePromptsAreSkippedWithoutRunObserveAccessAndFallBackWhenUnsupported() {
+        val noGrantDesk = PromptDesk(
+            capabilities = PROMPT_DEFAULT_CAPABILITIES - AidenRemoteCapability.RUNS_OBSERVE
+        )
+        noGrantDesk.page = listOf(promptSummary("chat_a", rowState = "needs_approval"))
+        noGrantDesk.promptPayloads = mapOf("chat_a" to approvalPromptJson("chat_a"))
+        promptScenario(noGrantDesk) {
+            connected()
+            waitFor("prompts settle empty") { !home.isLoading.value }
+            assertTrue("no prompt read without runs:observe", noGrantDesk.promptRequests.isEmpty())
+            assertTrue(home.inlinePrompts.value.isEmpty())
+        }
+
+        val unsupportedDesk = PromptDesk()
+        unsupportedDesk.page = listOf(promptSummary("chat_a", rowState = "needs_approval"))
+        unsupportedDesk.promptErrorStatus = 403
+        promptScenario(unsupportedDesk) {
+            connected()
+            waitFor("prompt falls back") {
+                home.inlinePrompts.value["chat_a"] is AidenInboxPromptCardState.Unavailable
+            }
+            assertEquals(1, unsupportedDesk.promptRequests.size)
+            assertTrue(
+                (home.inlinePrompts.value["chat_a"] as AidenInboxPromptCardState.Unavailable).asksApproval
+            )
+        }
+    }
+
+    @Test
+    fun inlineApprovalAndQuestionAnswersSendAndRefreshTheInbox() {
+        val desk = PromptDesk()
+        desk.page = listOf(
+            promptSummary("chat_a", rowState = "needs_approval"),
+            promptSummary("chat_b", rowState = "needs_input")
+        )
+        desk.promptPayloads = mapOf(
+            "chat_a" to approvalPromptJson("chat_a"),
+            "chat_b" to questionPromptJson("chat_b")
+        )
+        promptScenario(desk) {
+            connected()
+            waitFor("inline prompts loaded") {
+                home.inlinePrompts.value["chat_a"] is AidenInboxPromptCardState.Approval &&
+                    home.inlinePrompts.value["chat_b"] is AidenInboxPromptCardState.Question
+            }
+            val approval = home.inlinePrompts.value["chat_a"] as AidenInboxPromptCardState.Approval
+            val allowOnce = approval.inlineAllows.last { it.scope == AidenApprovalScope.ONCE }
+            val hold = CountDownLatch(1)
+            desk.holdApproval = hold
+            val summariesBefore = desk.summaryRequests.get()
+            home.respondToInboxApproval("chat_a", allowOnce)
+            waitFor("approval request sent") { desk.approvalBodies.size == 1 }
+            assertTrue(home.inlinePrompts.value["chat_a"] is AidenInboxPromptCardState.Answering)
+            hold.countDown()
+            waitFor("approval answered") {
+                home.inlinePrompts.value["chat_a"] is AidenInboxPromptCardState.Answered
+            }
+            assertEquals(
+                "Allowed once",
+                (home.inlinePrompts.value["chat_a"] as AidenInboxPromptCardState.Answered).line
+            )
+            val approvalBody = desk.approvalBodies.single()
+            assertTrue(approvalBody.contains("\"decision\":\"allow\""))
+            waitFor("inbox refreshed after approval") { desk.summaryRequests.get() > summariesBefore }
+
+            val question = home.inlinePrompts.value["chat_b"] as AidenInboxPromptCardState.Question
+            val reply = question.replies.first()
+            home.respondToInboxQuestion("chat_b", reply)
+            waitFor("question answered") {
+                home.inlinePrompts.value["chat_b"] is AidenInboxPromptCardState.Answered
+            }
+            assertEquals(
+                "Answered: Postgres",
+                (home.inlinePrompts.value["chat_b"] as AidenInboxPromptCardState.Answered).line
+            )
+            assertTrue(desk.questionBodies.single().contains("\"answer\":\"Postgres\""))
+            waitFor("inbox refreshed after question") {
+                desk.summaryRequests.get() > summariesBefore + 1
+            }
+        }
+    }
+
+    @Test
+    fun inlineApprovalAnswerFailureRestoresTheCardWithWhy() {
+        val desk = PromptDesk()
+        desk.page = listOf(promptSummary("chat_a", rowState = "needs_approval"))
+        desk.promptPayloads = mapOf("chat_a" to approvalPromptJson("chat_a"))
+        desk.approvalResponseStatus = 500
+        promptScenario(desk) {
+            connected()
+            waitFor("inline approval loaded") {
+                home.inlinePrompts.value["chat_a"] is AidenInboxPromptCardState.Approval
+            }
+            val approval = home.inlinePrompts.value["chat_a"] as AidenInboxPromptCardState.Approval
+            home.respondToInboxApproval("chat_a", requireNotNull(approval.deny))
+            waitFor("approval failure restored") {
+                val state = home.inlinePrompts.value["chat_a"]
+                state is AidenInboxPromptCardState.Approval && state.failure != null
+            }
+            val restored = home.inlinePrompts.value["chat_a"] as AidenInboxPromptCardState.Approval
+            assertEquals(promptCopy.answerFailed, restored.failure)
+            assertEquals(approval.headline, restored.headline)
+        }
+    }
+
+    @Test
+    fun workspaceUsageAsksForMonthOnRev71AndFallsBackTo30DaysOn400() {
+        val desk = PromptDesk()
+        desk.usageMonthRefuses = true
+        promptScenario(desk) {
+            waitFor("usage fallback loaded") { home.usage.value?.range == "30d" }
+            assertEquals(listOf("month", "30d"), desk.usageRanges.toList())
+        }
+    }
+
+    private fun promptSummary(
+        id: String,
+        rowState: String? = null
+    ): AidenChatSummary {
+        val active = rowState != null
+        val updated = java.time.Instant.parse("2026-09-01T12:01:00Z")
+        return AidenChatSummary(
+            id = id,
+            workspaceId = "workspace-1",
+            title = "Chat $id",
+            titlePending = false,
+            createdAt = java.time.Instant.parse("2026-09-01T12:00:00Z"),
+            updatedAt = updated,
+            revision = "rev_" + "A".repeat(43),
+            activity = if (active) AidenChatSummaryActivity.ACTIVE else AidenChatSummaryActivity.IDLE,
+            rowStateWire = rowState,
+            attentionSince = if (active) updated else null
+        )
+    }
+
+    private fun approvalPromptJson(
+        chatId: String,
+        runId: String = "run-$chatId",
+        approvalId: String = "approval-1"
+    ): String = """{"protocolVersion":1,"chatId":"$chatId","runId":"$runId","state":"needs_approval","approvals":[{"approvalId":"$approvalId","summary":"Run tests","toolCallId":"call-1","toolName":"run_command","canAllow":true,"scopes":["once","always"]}],"questions":[]}"""
+
+    private fun questionPromptJson(
+        chatId: String,
+        runId: String = "run-$chatId",
+        promptId: String = "prompt-1"
+    ): String = """{"protocolVersion":1,"chatId":"$chatId","runId":"$runId","state":"needs_input","approvals":[],"questions":[{"promptId":"$promptId","toolCallId":"call-2","questions":[{"question":"Which database?","header":"Storage","multiSelect":false,"options":[{"label":"Postgres","description":"Relational database"},{"label":"SQLite","description":"A local file"}]}]}]}"""
+
+    private fun idlePromptJson(chatId: String): String =
+        """{"protocolVersion":1,"chatId":"$chatId","runId":null,"state":null,"approvals":[],"questions":[]}"""
+
+    private fun errorEnvelope(code: String): String =
+        """{"error":{"code":"$code","message":"Test failure.","requestId":"req_1","retryable":false}}"""
+
+    private fun usageSummaryJson(range: String): String = json.encodeToString(
+        AidenUsageSummary(
+            range = range,
+            startDate = "2026-09-01",
+            endDate = "2026-09-01",
+            totals = AidenUsageTotals(
+                requests = 0,
+                completedRequests = 0,
+                failedRequests = 0,
+                cancelledRequests = 0,
+                reportedTokenRequests = 0,
+                unmeteredRequests = 0,
+                localRequests = 0,
+                costedRequests = 0,
+                unpricedHostedRequests = 0,
+                hostedCostUsd = 0.0,
+                activeDays = 0,
+                currentStreak = 0,
+                longestStreak = 0,
+                tokens = AidenUsageTokens(
+                    input = 0,
+                    output = 0,
+                    cacheRead = 0,
+                    cacheWrite = 0,
+                    cacheWrite1h = 0,
+                    reasoning = 0,
+                    total = 0
+                )
+            ),
+            days = emptyList(),
+            models = emptyList()
+        )
+    )
+
     private fun runApproval(
         summary: String = "Run tests",
         toolName: String = "run_command",
@@ -506,4 +848,207 @@ class AidenCardsParityTest {
         scopes = scopes,
         card = card
     )
+
+    private inner class PromptDesk(
+        val instanceId: String = "prompt-host",
+        val capabilities: List<AidenRemoteCapability> = PROMPT_DEFAULT_CAPABILITIES,
+        val features: List<String> = listOf("chat-summaries-v1", "phone-run-control-v1"),
+        val host: AidenServerHost? = AidenServerHost(
+            AidenServerHost.Platform.DARWIN,
+            AidenServerHost.Kind.DESKTOP
+        )
+    ) {
+        val server = MockWebServer()
+        @Volatile var page: List<AidenChatSummary> = emptyList()
+        @Volatile var promptPayloads: Map<String, String> = emptyMap()
+        @Volatile var promptErrorStatus: Int? = null
+        @Volatile var approvalResponseStatus: Int = 200
+        @Volatile var questionResponseStatus: Int = 200
+        @Volatile var usageMonthRefuses: Boolean = false
+        @Volatile var holdApproval: CountDownLatch? = null
+        val promptRequests = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val approvalBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val questionBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val usageRanges = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val summaryRequests = AtomicInteger()
+
+        init {
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val url = request.requestUrl!!
+                    val path = url.encodedPath
+                    val method = request.method.orEmpty()
+                    val body = if (method == "POST") request.body.readUtf8() else ""
+                    return when {
+                        path.endsWith("/server") && method == "GET" -> MockResponse().setBody(
+                            json.encodeToString(
+                                AidenServer(
+                                    instanceId = instanceId,
+                                    name = instanceId,
+                                    capabilities = capabilities,
+                                    serverCapabilities = capabilities,
+                                    features = features,
+                                    host = host
+                                )
+                            )
+                        )
+                        path.endsWith("/device/capabilities") && method == "POST" ->
+                            MockResponse().setResponseCode(400).setBody(errorEnvelope("invalid_request"))
+                        path.endsWith("/workspaces") && method == "GET" -> MockResponse().setBody(
+                            """{"workspaces":[{"id":"workspace-1","name":"Workspace","permission":"ask","revision":"rev-1"}]}"""
+                        )
+                        path.endsWith("/chat-summaries") && method == "GET" -> {
+                            summaryRequests.incrementAndGet()
+                            val summaries = page.joinToString(",") {
+                                json.encodeToString(AidenChatSummary.serializer(), it)
+                            }
+                            MockResponse().setBody("""{"summaries":[$summaries]}""")
+                        }
+                        path.contains("/runs/current/prompt") && method == "GET" -> {
+                            val chatId = Regex("/chats/([^/]+)/runs/current/prompt$")
+                                .find(path)?.groupValues?.get(1).orEmpty()
+                            promptRequests += chatId
+                            val errorStatus = promptErrorStatus
+                            if (errorStatus != null) {
+                                MockResponse().setResponseCode(errorStatus)
+                                    .setBody(errorEnvelope("capability_denied"))
+                            } else {
+                                MockResponse().setBody(promptPayloads[chatId] ?: idlePromptJson(chatId))
+                            }
+                        }
+                        path.contains("/approvals/") && path.endsWith("/respond") && method == "POST" -> {
+                            val match = Regex("/runs/([^/]+)/approvals/([^/]+)/respond$").find(path)
+                            val runId = match?.groupValues?.get(1).orEmpty()
+                            val approvalId = match?.groupValues?.get(2).orEmpty()
+                            approvalBodies += body
+                            holdApproval?.let { check(it.await(8, TimeUnit.SECONDS)) }
+                            if (approvalResponseStatus != 200) {
+                                MockResponse().setResponseCode(approvalResponseStatus)
+                                    .setBody(errorEnvelope("internal_error"))
+                            } else {
+                                val decision = Regex("\"decision\"\\s*:\\s*\"([^\"]+)\"")
+                                    .find(body)?.groupValues?.get(1) ?: "deny"
+                                val scope = Regex("\"scope\"\\s*:\\s*\"([^\"]+)\"")
+                                    .find(body)?.groupValues?.get(1)
+                                val scopePart = if (scope != null) ",\"scope\":\"$scope\"" else ""
+                                MockResponse().setBody(
+                                    """{"runId":"$runId","approvalId":"$approvalId","decision":"$decision"$scopePart,"resolvedAt":"2026-09-01T12:05:00Z"}"""
+                                )
+                            }
+                        }
+                        path.contains("/questions/") && path.endsWith("/respond") && method == "POST" -> {
+                            val match = Regex("/runs/([^/]+)/questions/([^/]+)/respond$").find(path)
+                            val runId = match?.groupValues?.get(1).orEmpty()
+                            val promptId = match?.groupValues?.get(2).orEmpty()
+                            questionBodies += body
+                            if (questionResponseStatus != 200) {
+                                MockResponse().setResponseCode(questionResponseStatus)
+                                    .setBody(errorEnvelope("internal_error"))
+                            } else {
+                                MockResponse().setBody(
+                                    """{"runId":"$runId","promptId":"$promptId","outcome":"answered","resolvedAt":"2026-09-01T12:05:00Z"}"""
+                                )
+                            }
+                        }
+                        path.endsWith("/usage") && method == "GET" -> {
+                            val range = url.queryParameter("range") ?: "30d"
+                            usageRanges += range
+                            if (range == "month" && usageMonthRefuses) {
+                                MockResponse().setResponseCode(400)
+                                    .setBody(errorEnvelope("invalid_request"))
+                            } else {
+                                MockResponse().setBody(usageSummaryJson(range))
+                            }
+                        }
+                        path.endsWith("/models") && method == "GET" ->
+                            MockResponse().setBody("""{"providers":[]}""")
+                        else -> MockResponse().setResponseCode(503)
+                    }
+                }
+            }
+            server.start()
+        }
+
+        fun pairing() = AidenPairingExchange(
+            instanceId = instanceId,
+            deviceId = "$instanceId-device",
+            endpoint = server.url("/api/aiden/v1").toString(),
+            serverSpkiSha256 = "sha256/test",
+            credential = "synthetic",
+            capabilities = capabilities
+        )
+    }
+
+    private inner class PromptHarness(val main: TestMain, val desk: PromptDesk) {
+        private val root: File = tempFolder.newFolder()
+        private val store = AidenInstallationStore(root, InMemoryAidenSecureStore())
+        private val cache = AidenChatCache(root = File(root, "cache"))
+        private val scope = CoroutineScope(main + Job())
+        private val owners = ViewModelStore()
+        val coordinator: AidenRemoteCoordinator
+        val home: AidenWorkspaceHomeViewModel
+        private val homeJob: Job
+
+        init {
+            store.addInstallation(desk.pairing(), null)
+            coordinator = AidenRemoteCoordinator(store, root, cache, scope = scope)
+            home = AidenWorkspaceHomeViewModel(coordinator, cache, inboxPromptCopy = promptCopy)
+            owners.put("home", home)
+            homeJob = home.viewModelScope.coroutineContext.job
+        }
+
+        suspend fun waitFor(what: String, condition: () -> Boolean) {
+            withTimeout(5_000) { while (!condition()) delay(10) }
+            check(condition()) { what }
+        }
+
+        suspend fun connected() {
+            waitFor("connected and chats loaded") {
+                coordinator.activeInstanceId == desk.instanceId &&
+                    coordinator.connectionState.value == AidenConnectionState.CONNECTED &&
+                    coordinator.serverInfo.value != null &&
+                    !home.isLoading.value &&
+                    home.chats.value.map { it.id }.toSet() == desk.page.map { it.id }.toSet()
+            }
+        }
+
+        suspend fun close() {
+            desk.holdApproval?.countDown()
+            owners.clear()
+            scope.cancel()
+            desk.server.shutdown()
+            joinAll(homeJob, scope.coroutineContext.job)
+        }
+    }
+
+    private fun promptScenario(desk: PromptDesk, body: suspend PromptHarness.() -> Unit) {
+        val main = TestMain()
+        Dispatchers.setMain(main)
+        try {
+            runBlocking(main) {
+                val harness = PromptHarness(main, desk)
+                try {
+                    harness.body()
+                } finally {
+                    harness.close()
+                }
+            }
+        } finally {
+            Dispatchers.resetMain()
+            main.close()
+        }
+    }
+
+    private class TestMain : MainCoroutineDispatcher() {
+        @Volatile private var thread: Thread? = null
+        val executor = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "cards-test-main").also { thread = it }
+        }
+        override val immediate: MainCoroutineDispatcher get() = this
+        override fun isDispatchNeeded(context: CoroutineContext) = Thread.currentThread() !== thread
+        override fun dispatch(context: CoroutineContext, block: Runnable) = executor.execute(block)
+        fun close() {
+            executor.shutdownNow()
+        }
+    }
 }

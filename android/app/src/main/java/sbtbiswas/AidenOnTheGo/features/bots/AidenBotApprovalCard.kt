@@ -24,6 +24,7 @@ import sbtbiswas.AidenOnTheGo.models.AidenBotApproval
 import sbtbiswas.AidenOnTheGo.models.AidenPendingApproval
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import java.time.Instant
 
 const val AIDEN_BOT_APPROVAL_CARD_TAG = "bot_session_approval_card"
@@ -58,6 +59,7 @@ fun AidenBotApprovalCard(
     onCardRespond: (AidenApprovalDecision, AidenApprovalScope) -> Unit = { decision, _ -> onRespond(decision) }
 ) {
     val palette = AidenTheme.palette
+    val haptics = LocalAidenHaptics.current
     Surface(
         color = palette.raised,
         shape = RoundedCornerShape(24.dp),
@@ -87,7 +89,10 @@ fun AidenBotApprovalCard(
                 )
                 TextButton(
                     enabled = enabled,
-                    onClick = onAlways,
+                    onClick = {
+                        haptics.success()
+                        onAlways()
+                    },
                     modifier = Modifier
                         .heightIn(min = AidenUi.MinimumTouchTarget)
                         .padding(horizontal = 8.dp)

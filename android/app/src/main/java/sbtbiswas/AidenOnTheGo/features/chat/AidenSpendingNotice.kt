@@ -52,7 +52,7 @@ fun AidenSpendingNotice(
             Icon(
                 Icons.Outlined.MonetizationOn,
                 contentDescription = null,
-                tint = readableStatusTextColor(palette.warning, palette),
+                tint = palette.warningText,
                 modifier = Modifier.size(16.dp)
             )
             Text(notice.title, style = MaterialTheme.typography.bodySmall, color = palette.secondary)
@@ -69,7 +69,7 @@ fun AidenSpendingNotice(
                 Icon(
                     Icons.Outlined.MonetizationOn,
                     contentDescription = null,
-                    tint = readableStatusTextColor(palette.warning, palette),
+                    tint = palette.warningText,
                     modifier = Modifier.size(20.dp)
                 )
                 Text(
@@ -84,7 +84,7 @@ fun AidenSpendingNotice(
                 Text(
                     errorMessage,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = readableStatusTextColor(palette.danger, palette)
+                    color = palette.dangerText
                 )
             }
             AidenPrimaryButton(

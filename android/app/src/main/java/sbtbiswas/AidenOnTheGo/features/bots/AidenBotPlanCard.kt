@@ -39,7 +39,6 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import sbtbiswas.AidenOnTheGo.R
-import sbtbiswas.AidenOnTheGo.features.chat.readableStatusTextColor
 import sbtbiswas.AidenOnTheGo.models.AidenBotPlanDecision
 import sbtbiswas.AidenOnTheGo.models.AidenBotPlanStatus
 import sbtbiswas.AidenOnTheGo.models.AidenBotPlanStepStatus
@@ -49,6 +48,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import java.time.Instant
 import kotlin.math.ceil
@@ -64,6 +64,7 @@ fun AidenBotPlanCard(
     onRespond: (AidenBotPlanDecision) -> Unit
 ) {
     val palette = AidenTheme.palette
+    val haptics = LocalAidenHaptics.current
     val reduceMotion = aidenReduceMotion()
     if (plan.status != AidenBotPlanStatus.PENDING && plan.status != AidenBotPlanStatus.ACTIVE) {
         Text(
@@ -157,7 +158,7 @@ fun AidenBotPlanCard(
                                 },
                                 contentDescription = statusLabel,
                                 tint = when (step.status) {
-                                    AidenBotPlanStepStatus.DONE -> readableStatusTextColor(palette.success, palette)
+                                    AidenBotPlanStepStatus.DONE -> palette.successText
                                     AidenBotPlanStepStatus.SKIPPED, AidenBotPlanStepStatus.PENDING -> palette.secondary
                                 }
                             )
@@ -185,7 +186,7 @@ fun AidenBotPlanCard(
                 Text(
                     it,
                     style = MaterialTheme.typography.bodySmall,
-                    color = readableStatusTextColor(palette.danger, palette),
+                    color = palette.dangerText,
                     modifier = Modifier
                         .testTag("bot_plan_error")
                         .semantics { liveRegion = LiveRegionMode.Polite }
@@ -199,20 +200,29 @@ fun AidenBotPlanCard(
                     AidenPrimaryButton(
                         text = stringResource(R.string.cards_plan_approve),
                         enabled = canAnswer,
-                        onClick = { onRespond(AidenBotPlanDecision.APPROVE) },
+                        onClick = {
+                            haptics.success()
+                            onRespond(AidenBotPlanDecision.APPROVE)
+                        },
                         modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
                     )
                     AidenTonalButton(
                         text = stringResource(R.string.cards_plan_not_now),
                         enabled = canAnswer,
-                        onClick = { onRespond(AidenBotPlanDecision.NOT_NOW) },
+                        onClick = {
+                            haptics.warning()
+                            onRespond(AidenBotPlanDecision.NOT_NOW)
+                        },
                         modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
                     )
                 } else {
                     AidenTonalButton(
                         text = stringResource(R.string.cards_plan_stop),
                         enabled = canAnswer,
-                        onClick = { onRespond(AidenBotPlanDecision.STOP) },
+                        onClick = {
+                            haptics.warning()
+                            onRespond(AidenBotPlanDecision.STOP)
+                        },
                         modifier = Modifier.heightIn(min = AidenUi.MinimumTouchTarget)
                     )
                 }
@@ -223,7 +233,10 @@ fun AidenBotPlanCard(
                     text = stringResource(
                         if (detailsShown) R.string.cards_plan_hide_details else R.string.cards_plan_show_details
                     ),
-                    onClick = { detailsShown = !detailsShown },
+                    onClick = {
+                        haptics.selection()
+                        detailsShown = !detailsShown
+                    },
                     modifier = Modifier
                         .heightIn(min = AidenUi.MinimumTouchTarget)
                         .semantics { stateDescription = disclosureState }

@@ -86,6 +86,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenConnectedColumn
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenGroupItemShape
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import java.time.Instant
@@ -167,7 +168,7 @@ internal fun AidenApprovalCardContent(
             )
             Spacer(Modifier.height(14.dp))
             val request = if (isAutomation) {
-                approval.summary.trim().ifEmpty { "Review requested action" }
+                approval.summary.trim().ifEmpty { stringResource(R.string.approval_requested_action_fallback) }
             } else {
                 AidenApprovalPresentation.requestedAction(approval.toolName, approval.summary)
             }
@@ -191,7 +192,15 @@ internal fun AidenApprovalCardContent(
         }
         if (approval.canRespond) {
             Spacer(Modifier.height(16.dp))
-            AidenApprovalActions(approval = approval, enabled = enabled, onRespond = onRespond)
+            val haptics = LocalAidenHaptics.current
+            AidenApprovalActions(
+                approval = approval,
+                enabled = enabled,
+                onRespond = { decision, scope ->
+                    if (decision == AidenApprovalDecision.ALLOW) haptics.success() else haptics.warning()
+                    onRespond(decision, scope)
+                }
+            )
         }
     }
 }
@@ -370,7 +379,7 @@ private fun AidenScheduleApprovalBody(
                 icon = Icons.Outlined.WarningAmber,
                 text = stringResource(R.string.chat_schedule_scheduling_off),
                 fill = palette.warning.copy(alpha = 0.12f),
-                iconTint = readableStatusTextColor(palette.warning, palette)
+                iconTint = palette.warningText
             )
             AidenApprovalScheduleNote.STAYS_PAUSED -> AidenScheduleNote(
                 icon = Icons.Outlined.PauseCircle,
@@ -577,7 +586,7 @@ private fun AidenScheduleDetailRow(
 @Composable
 private fun AidenScheduleAccessChip(full: Boolean, label: String) {
     val palette = AidenTheme.palette
-    val warningInk = readableStatusTextColor(palette.warning, palette, palette.canvas)
+    val warningInk = palette.warningText
     val tint = if (full) warningInk else palette.foreground
     Surface(
         color = if (full) palette.warning.copy(alpha = 0.12f) else palette.secondary.copy(alpha = 0.12f),
@@ -631,12 +640,9 @@ private fun approvalIcon(toolName: String): ImageVector = when (toolName) {
 }
 
 /**
- * Text and icon ink for a semantic status drawn on its own 12% tint over [surface].
- *
- * The status hue alone is often too light for WCAG AA on a light tint (for example
- * Graphite's warning orange), so the ink blends toward [AidenPalette.foreground] until
- * it reaches 4.5:1 against the tinted chip. Both light and dark palettes keep the hue
- * while staying legible.
+ * Legacy helper kept for [AidenHtmlFileLinkHelper] until it moves to the precomputed
+ * [AidenPalette] status text tokens. New call sites use `palette.warningText`,
+ * `palette.dangerText`, `palette.successText`, or `palette.accentText`.
  */
 fun readableStatusTextColor(
     statusColor: Color,

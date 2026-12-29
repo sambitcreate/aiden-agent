@@ -97,7 +97,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import sbtbiswas.AidenOnTheGo.R
-import sbtbiswas.AidenOnTheGo.features.chat.readableStatusTextColor
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalCardTextFormat
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalDecision
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalPresentation
@@ -120,6 +119,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenWorkingIndicator
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import java.time.Duration
 import java.time.Instant
@@ -243,6 +243,85 @@ data class AidenInboxQuestionReply(
     val isRecommended: Boolean = false
 )
 
+/**
+ * The localized copy the Inbox prompt builders use for fixed labels and notes. Host-supplied
+ * words (card titles, button labels, summaries) stay as the Mac sent them.
+ */
+data class AidenInboxPromptCopy(
+    val questionFallback: String,
+    val reviewOnly: String,
+    val scheduleWriteRequired: String,
+    val taskOnComputer: String,
+    val allowOnComputer: String,
+    val cancel: String,
+    val deny: String,
+    val approveTask: String,
+    val allowOnce: String,
+    val thisChat: String,
+    val always: String,
+    val denied: String,
+    val allowedOnce: String,
+    val allowedInThisChat: String,
+    val alwaysAllowedInThisWorkspace: String,
+    val answeredReplyFormat: String,
+    val answerFailed: String,
+    val replyFailed: String
+) {
+    fun answeredReply(text: String): String =
+        if (answeredReplyFormat.isEmpty()) text else String.format(Locale.getDefault(), answeredReplyFormat, text)
+
+    companion object {
+        val Empty = AidenInboxPromptCopy(
+            questionFallback = "",
+            reviewOnly = "",
+            scheduleWriteRequired = "",
+            taskOnComputer = "",
+            allowOnComputer = "",
+            cancel = "",
+            deny = "",
+            approveTask = "",
+            allowOnce = "",
+            thisChat = "",
+            always = "",
+            denied = "",
+            allowedOnce = "",
+            allowedInThisChat = "",
+            alwaysAllowedInThisWorkspace = "",
+            answeredReplyFormat = "",
+            answerFailed = "",
+            replyFailed = ""
+        )
+
+        fun fromResources(resources: Resources): AidenInboxPromptCopy = AidenInboxPromptCopy(
+            questionFallback = resources.getString(R.string.inbox_prompt_question_fallback),
+            reviewOnly = resources.getString(R.string.inbox_prompt_review_only),
+            scheduleWriteRequired = resources.getString(R.string.inbox_prompt_schedule_write_required),
+            taskOnComputer = resources.getString(R.string.inbox_prompt_task_on_computer),
+            allowOnComputer = resources.getString(R.string.inbox_prompt_allow_on_computer),
+            cancel = resources.getString(R.string.inbox_prompt_action_cancel),
+            deny = resources.getString(R.string.inbox_prompt_action_deny),
+            approveTask = resources.getString(R.string.inbox_prompt_action_approve_task),
+            allowOnce = resources.getString(R.string.inbox_prompt_action_allow_once),
+            thisChat = resources.getString(R.string.inbox_prompt_action_this_chat),
+            always = resources.getString(R.string.inbox_prompt_action_always),
+            denied = resources.getString(R.string.inbox_prompt_answered_denied),
+            allowedOnce = resources.getString(R.string.inbox_prompt_answered_allowed_once),
+            allowedInThisChat = resources.getString(R.string.inbox_prompt_answered_allowed_in_chat),
+            alwaysAllowedInThisWorkspace = resources.getString(R.string.inbox_prompt_answered_always_allowed),
+            answeredReplyFormat = resources.getString(R.string.inbox_prompt_answered_reply),
+            answerFailed = resources.getString(R.string.inbox_prompt_answer_failed),
+            replyFailed = resources.getString(R.string.inbox_prompt_reply_failed)
+        )
+    }
+}
+
+/** The localized prompt copy for this composition. */
+@Composable
+fun rememberAidenInboxPromptCopy(): AidenInboxPromptCopy {
+    val resources = LocalResources.current
+    return remember(resources) { AidenInboxPromptCopy.fromResources(resources) }
+}
+
 /** What this phone may do with a run's prompts on one machine (iOS AidenPendingPromptAccess parity). */
 data class AidenInboxPromptAccess(
     val canObserve: Boolean = true,
@@ -319,17 +398,12 @@ sealed interface AidenInboxPromptCardState {
 /** Pure builders behind the Inbox prompt card, matching the iOS pending-prompt projection. */
 object AidenInboxPrompts {
     const val MAX_QUICK_REPLIES = 4
-    private const val QUESTION_FALLBACK = "Aiden has a question"
-
-    private const val REVIEW_ONLY = "This paired device can review approvals but cannot respond."
-    private const val SCHEDULE_WRITE_REQUIRED = "Schedule write access is required to approve this task."
-    private const val TASK_ON_COMPUTER = "This task must be approved on your paired computer."
-    private const val ALLOW_ON_COMPUTER = "Allow this on your computer. You can deny it here."
 
     /** One run approval rendered as an inline card: Deny first, then any allows the host offers. */
     fun approval(
         approval: AidenRemoteRunApproval,
-        access: AidenInboxPromptAccess = AidenInboxPromptAccess()
+        access: AidenInboxPromptAccess = AidenInboxPromptAccess(),
+        copy: AidenInboxPromptCopy = AidenInboxPromptCopy.Empty
     ): AidenInboxPromptCardState.Approval {
         val automation = AidenApprovalPresentation.isAutomation(approval.toolName)
         val canRespond = access.canRespondToApprovals
@@ -343,21 +417,21 @@ object AidenInboxPrompts {
             ?: AidenApprovalPresentation.title(approval.toolName)
         val command = card?.body?.takeIf { it.format == AidenApprovalCardTextFormat.COMMAND }?.text
         val note = when {
-            !canRespond -> REVIEW_ONLY
-            !canWriteSchedules -> SCHEDULE_WRITE_REQUIRED
+            !canRespond -> copy.reviewOnly
+            !canWriteSchedules -> copy.scheduleWriteRequired
             card?.allowOnMac != null -> card.allowOnMac
-            !approval.canAllow -> if (automation) TASK_ON_COMPUTER else ALLOW_ON_COMPUTER
+            !approval.canAllow -> if (automation) copy.taskOnComputer else copy.allowOnComputer
             else -> null
         }
         val deny = if (!canRespond) null else if (card != null) {
-            choiceFromButton(card.denyButton, approval.toolName)
+            choiceFromButton(card.denyButton, approval.toolName, copy)
         } else {
             AidenInboxApprovalChoice(
                 id = "${AidenApprovalDecision.DENY.name.lowercase()}:${AidenApprovalScope.ONCE.wireName}",
-                label = if (automation) "Cancel" else "Deny",
+                label = if (automation) copy.cancel else copy.deny,
                 decision = AidenApprovalDecision.DENY,
                 scope = AidenApprovalScope.ONCE,
-                answered = "Denied"
+                answered = copy.denied
             )
         }
         val offeredScopes = when {
@@ -367,23 +441,23 @@ object AidenInboxPrompts {
         val allows = if (!canAllow) emptyList() else if (card != null) {
             card.allowButtons
                 .filter { it.effectiveScope in offeredScopes }
-                .map { button -> choiceFromButton(button, approval.toolName) }
+                .map { button -> choiceFromButton(button, approval.toolName, copy) }
         } else {
             offeredScopes.map { scope ->
                 AidenInboxApprovalChoice(
                     id = "${AidenApprovalDecision.ALLOW.name.lowercase()}:${scope.wireName}",
                     label = when (scope) {
-                        AidenApprovalScope.ONCE -> if (automation) "Approve task" else "Allow once"
-                        AidenApprovalScope.CHAT -> "This chat"
-                        AidenApprovalScope.ALWAYS -> "Always"
+                        AidenApprovalScope.ONCE -> if (automation) copy.approveTask else copy.allowOnce
+                        AidenApprovalScope.CHAT -> copy.thisChat
+                        AidenApprovalScope.ALWAYS -> copy.always
                     },
                     detail = AidenApprovalPresentation.scopeDetail(scope, approval.toolName),
                     decision = AidenApprovalDecision.ALLOW,
                     scope = scope,
                     answered = when (scope) {
-                        AidenApprovalScope.ONCE -> "Allowed once"
-                        AidenApprovalScope.CHAT -> "Allowed in this chat"
-                        AidenApprovalScope.ALWAYS -> "Always allowed in this workspace"
+                        AidenApprovalScope.ONCE -> copy.allowedOnce
+                        AidenApprovalScope.CHAT -> copy.allowedInThisChat
+                        AidenApprovalScope.ALWAYS -> copy.alwaysAllowedInThisWorkspace
                     }
                 )
             }
@@ -405,7 +479,8 @@ object AidenInboxPrompts {
     /** One run question rendered as an inline card, with quick replies only for one single choice. */
     fun question(
         question: AidenRemoteRunQuestion,
-        canRespond: Boolean = true
+        canRespond: Boolean = true,
+        copy: AidenInboxPromptCopy = AidenInboxPromptCopy.Empty
     ): AidenInboxPromptCardState.Question {
         val first = question.questions.firstOrNull()
         val replies = if (
@@ -420,7 +495,7 @@ object AidenInboxPrompts {
             emptyList()
         }
         return AidenInboxPromptCardState.Question(
-            headline = first?.question?.trim()?.takeIf { it.isNotEmpty() } ?: QUESTION_FALLBACK,
+            headline = first?.question?.trim()?.takeIf { it.isNotEmpty() } ?: copy.questionFallback,
             replies = replies,
             canRespond = canRespond
         )
@@ -429,20 +504,22 @@ object AidenInboxPrompts {
     /** The open prompt from a run snapshot, or null when the run has nothing to answer. */
     fun fromCurrentRunPrompt(
         prompt: AidenCurrentRunPrompt,
-        access: AidenInboxPromptAccess = AidenInboxPromptAccess()
-    ): AidenInboxPromptCardState? = prompt.approvals.firstOrNull()?.let { approval(it, access) }
-        ?: prompt.questions.firstOrNull()?.let { question(it, access.canRespondToQuestions) }
+        access: AidenInboxPromptAccess = AidenInboxPromptAccess(),
+        copy: AidenInboxPromptCopy = AidenInboxPromptCopy.Empty
+    ): AidenInboxPromptCardState? = prompt.approvals.firstOrNull()?.let { approval(it, access, copy) }
+        ?: prompt.questions.firstOrNull()?.let { question(it, access.canRespondToQuestions, copy) }
 
     private fun choiceFromButton(
         button: sbtbiswas.AidenOnTheGo.models.AidenApprovalCardButton,
-        toolName: String
+        toolName: String,
+        copy: AidenInboxPromptCopy
     ): AidenInboxApprovalChoice {
         val scope = button.effectiveScope
         val isAllow = button.decision == AidenApprovalDecision.ALLOW
         val label = if (isAllow && scope != AidenApprovalScope.ONCE) {
             when (scope) {
-                AidenApprovalScope.CHAT -> "This chat"
-                AidenApprovalScope.ALWAYS -> "Always"
+                AidenApprovalScope.CHAT -> copy.thisChat
+                AidenApprovalScope.ALWAYS -> copy.always
                 AidenApprovalScope.ONCE -> button.label
             }
         } else {
@@ -647,6 +724,7 @@ data class AidenInboxSwipeAction(
     val label: String,
     val icon: ImageVector,
     val tint: Color,
+    val ink: Color,
     val testTag: String,
     val onClick: () -> Unit
 )
@@ -671,9 +749,10 @@ fun AidenInboxPromptCard(
     failure: String? = state.failure
 ) {
     val palette = AidenTheme.palette
+    val haptics = LocalAidenHaptics.current
     val reduceMotion = aidenReduceMotion()
-    val warningInk = readableStatusTextColor(palette.warning, palette, palette.raised)
-    val failureInk = readableStatusTextColor(palette.danger, palette, palette.raised)
+    val warningInk = palette.warningText
+    val failureInk = palette.dangerText
     val statusLabel = stringResource(
         if (state.asksApproval) R.string.inbox_status_approval else R.string.inbox_status_question
     )
@@ -690,7 +769,10 @@ fun AidenInboxPromptCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = AidenUi.MinimumTouchTarget)
-                    .clickable(role = Role.Button, onClickLabel = openLabel, onClick = onOpen)
+                    .clickable(role = Role.Button, onClickLabel = openLabel) {
+                        haptics.selection()
+                        onOpen()
+                    }
             ) {
                 Box(
                     modifier = Modifier
@@ -736,13 +818,22 @@ fun AidenInboxPromptCard(
                 is AidenInboxPromptCardState.Approval -> AidenInboxApprovalPromptBody(
                     state = state,
                     enabled = enabled,
-                    onChoice = onApprovalChoice
+                    onChoice = { choice ->
+                        if (choice.decision == AidenApprovalDecision.ALLOW) haptics.success() else haptics.warning()
+                        onApprovalChoice(choice)
+                    }
                 )
                 is AidenInboxPromptCardState.Question -> AidenInboxQuestionPromptBody(
                     state = state,
                     enabled = enabled,
-                    onOpen = onOpen,
-                    onReply = onQuestionReply
+                    onOpen = {
+                        haptics.selection()
+                        onOpen()
+                    },
+                    onReply = { reply ->
+                        haptics.success()
+                        onQuestionReply(reply)
+                    }
                 )
                 is AidenInboxPromptCardState.Answering -> AidenInboxPromptAnsweredLine(state.line)
                 is AidenInboxPromptCardState.Answered -> AidenInboxPromptAnsweredLine(state.line)
@@ -787,6 +878,7 @@ private fun AidenInboxPromptLoading(asksApproval: Boolean) {
 @Composable
 private fun AidenInboxPromptAnsweredLine(line: String) {
     val palette = AidenTheme.palette
+    val ink = palette.successText
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -794,14 +886,14 @@ private fun AidenInboxPromptAnsweredLine(line: String) {
         Icon(
             Icons.Outlined.CheckCircle,
             contentDescription = null,
-            tint = readableStatusTextColor(palette.success, palette, palette.raised),
+            tint = ink,
             modifier = Modifier.size(18.dp)
         )
         Text(
             text = line,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold,
-            color = readableStatusTextColor(palette.success, palette, palette.raised),
+            color = ink,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
         )
     }
@@ -998,7 +1090,7 @@ private fun AidenInboxPromptReplyButton(
                 Icon(
                     Icons.Default.Star,
                     contentDescription = null,
-                    tint = readableStatusTextColor(palette.accent, palette, palette.raised),
+                    tint = palette.accentText,
                     modifier = Modifier.size(12.dp)
                 )
             }
@@ -1114,11 +1206,11 @@ fun AidenInboxRowView(
     val snoozeLabel = stringResource(if (offer.wake) R.string.inbox_action_wake else R.string.inbox_action_snooze)
     val openLabel = stringResource(R.string.inbox_action_open)
     val leading = buildList {
-        if (offer.markRead) add(AidenInboxSwipeAction(markReadLabel, Icons.Outlined.MarkEmailRead, palette.accent, "inbox_mark_read_${chat.id}", onMarkRead))
+        if (offer.markRead) add(AidenInboxSwipeAction(markReadLabel, Icons.Outlined.MarkEmailRead, palette.accent, palette.accentText, "inbox_mark_read_${chat.id}", onMarkRead))
     }
     val trailing = buildList {
-        if (offer.done || offer.undone) add(AidenInboxSwipeAction(doneLabel, Icons.Outlined.CheckCircle, palette.success, "inbox_done_${chat.id}", onDone))
-        if (offer.snooze || offer.wake) add(AidenInboxSwipeAction(snoozeLabel, Icons.Outlined.Schedule, palette.warning, "inbox_snooze_${chat.id}", onSnooze))
+        if (offer.done || offer.undone) add(AidenInboxSwipeAction(doneLabel, Icons.Outlined.CheckCircle, palette.success, palette.successText, "inbox_done_${chat.id}", onDone))
+        if (offer.snooze || offer.wake) add(AidenInboxSwipeAction(snoozeLabel, Icons.Outlined.Schedule, palette.warning, palette.warningText, "inbox_snooze_${chat.id}", onSnooze))
     }
     AidenInboxSwipeRow(
         key = chat.id,
@@ -1175,11 +1267,12 @@ fun AidenInboxRowView(
                 when (status.tone) {
                     AidenInboxRowStatus.Tone.WARNING, AidenInboxRowStatus.Tone.DANGER -> {
                         val tint = if (status.tone == AidenInboxRowStatus.Tone.DANGER) palette.danger else palette.warning
+                        val ink = if (status.tone == AidenInboxRowStatus.Tone.DANGER) palette.dangerText else palette.warningText
                         Text(
                             label,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = readableStatusTextColor(tint, palette, palette.canvas),
+                            color = ink,
                             maxLines = 1,
                             modifier = Modifier
                                 .background(tint.copy(alpha = 0.12f), RoundedCornerShape(50))
@@ -1286,8 +1379,7 @@ private fun AidenInboxSwipeRow(
 
 @Composable
 private fun AidenInboxSwipeButton(action: AidenInboxSwipeAction, onClick: () -> Unit) {
-    val palette = AidenTheme.palette
-    val ink = readableStatusTextColor(action.tint, palette, palette.canvas)
+    val ink = action.ink
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,

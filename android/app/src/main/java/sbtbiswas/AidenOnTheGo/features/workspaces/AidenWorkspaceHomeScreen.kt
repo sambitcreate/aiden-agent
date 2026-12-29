@@ -72,8 +72,10 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import kotlinx.coroutines.delay
 import java.time.Instant
+import sbtbiswas.AidenOnTheGo.models.AidenChatRowState
 import sbtbiswas.AidenOnTheGo.models.AidenChatTriageChange
 import sbtbiswas.AidenOnTheGo.models.AidenInboxProjection
+import sbtbiswas.AidenOnTheGo.models.AidenInboxSection
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -170,7 +172,9 @@ fun AidenWorkspaceShellScreen(
     productSwitcher: @Composable () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
-    isActive: Boolean = true
+    isActive: Boolean = true,
+    onNavigateToWorkspaceArtifacts: (String) -> Unit = {},
+    onOpenUsage: (() -> Unit)? = null
 ) {
     var destination by rememberSaveable { mutableStateOf(AidenWorkspaceDestination.HOME) }
     BackHandler(enabled = isActive && destination == AidenWorkspaceDestination.DIRECTORY) {
@@ -190,7 +194,8 @@ fun AidenWorkspaceShellScreen(
                 productSwitcher = productSwitcher,
                 onOpenSettings = onOpenSettings,
                 onOpenDirectory = { destination = AidenWorkspaceDestination.DIRECTORY },
-                onNavigateToChat = onNavigateToChat
+                onNavigateToChat = onNavigateToChat,
+                onOpenUsage = onOpenUsage
             )
             AidenWorkspaceDestination.DIRECTORY -> AidenWorkspaceDirectoryScreen(
                 coordinator = coordinator,
@@ -198,6 +203,7 @@ fun AidenWorkspaceShellScreen(
                 onNavigateToChat = onNavigateToChat,
                 onNavigateToFiles = onNavigateToFiles,
                 onNavigateToGit = onNavigateToGit,
+                onNavigateToWorkspaceArtifacts = onNavigateToWorkspaceArtifacts,
                 isActive = isActive
             )
         }
@@ -213,7 +219,8 @@ private fun AidenWorkspaceHome(
     productSwitcher: @Composable () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenDirectory: () -> Unit,
-    onNavigateToChat: (String) -> Unit
+    onNavigateToChat: (String) -> Unit,
+    onOpenUsage: (() -> Unit)? = null
 ) {
     val palette = AidenTheme.palette
     val resources = LocalResources.current
@@ -227,6 +234,7 @@ private fun AidenWorkspaceHome(
     val workspaces by coordinator.workspaces.collectAsStateWithLifecycle()
     val archivedByInstance by coordinator.archiveStore.workspaceIDsByInstance.collectAsStateWithLifecycle()
     val chats by viewModel.chats.collectAsStateWithLifecycle()
+    val inlinePrompts by viewModel.inlinePrompts.collectAsStateWithLifecycle()
     val scheduledTasks by viewModel.scheduledTasks.collectAsStateWithLifecycle()
     val usage by viewModel.usage.collectAsStateWithLifecycle()
     val modelCatalog by viewModel.modelCatalog.collectAsStateWithLifecycle()
@@ -508,8 +516,11 @@ private fun AidenWorkspaceHome(
                                 title = stringResource(R.string.workspace_home_usage),
                                 enabled = connectionState == AidenConnectionState.CONNECTED || usage != null,
                                 onClick = {
-                                    if (usage != null) showUsage = true
-                                    else {
+                                    if (onOpenUsage != null) {
+                                        onOpenUsage()
+                                    } else if (usage != null) {
+                                        showUsage = true
+                                    } else {
                                         viewModel.load(force = true)
                                         scope.launch {
                                             snackbarHostState.showSnackbar(
@@ -732,7 +743,25 @@ private fun AidenWorkspaceHome(
                                     viewModel.setInboxTriage(id, AidenChatTriageChange.wake, isOpen = id == openChatId)
                                 } else inboxSnoozeChatId = id
                             },
-                            onShowMore = { showsAllInboxEarlier = true }
+                            onShowMore = { showsAllInboxEarlier = true },
+                            promptFor = { row ->
+                                val summary = row.summary
+                                if (row.placement.section == AidenInboxSection.NEEDS_YOU &&
+                                    (summary.displayRowState == AidenChatRowState.NEEDS_APPROVAL ||
+                                        summary.displayRowState == AidenChatRowState.NEEDS_INPUT)
+                                ) {
+                                    inlinePrompts[summary.id]
+                                } else {
+                                    null
+                                }
+                            },
+                            onPromptOpen = onNavigateToChat,
+                            onApprovalChoice = { chatId, choice ->
+                                viewModel.respondToInboxApproval(chatId, choice)
+                            },
+                            onQuestionReply = { chatId, reply ->
+                                viewModel.respondToInboxQuestion(chatId, reply)
+                            }
                         )
                     } else {
                         items(sidebarProjection.recents, key = AidenChatSummary::id) { chat ->
@@ -840,6 +869,7 @@ private fun AidenWorkspaceHome(
             AidenUsageSheet(
                 summary = usage!!,
                 providers = modelCatalog?.providers.orEmpty(),
+                coordinator = coordinator,
                 onDismiss = { showUsage = false }
             )
         }

@@ -52,7 +52,9 @@ fun ContentView(
     onOpenSettings: () -> Unit,
     onOpenInstallations: () -> Unit,
     onNavigateToBotMemory: (String) -> Unit = onNavigateToBotProfile,
-    onPairDesktop: () -> Unit
+    onPairDesktop: () -> Unit,
+    onNavigateToWorkspaceArtifacts: (String) -> Unit = {},
+    onOpenUsage: (() -> Unit)? = null
 ) {
     val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val errorMessage by coordinator.errorMessage.collectAsStateWithLifecycle()
@@ -143,7 +145,9 @@ fun ContentView(
                         onNavigateToWorkspaceGit = onNavigateToWorkspaceGit,
                         onOpenSettings = onOpenSettings,
                         onOpenInstallations = onOpenInstallations,
-                        onNavigateToBotMemory = onNavigateToBotMemory
+                        onNavigateToBotMemory = onNavigateToBotMemory,
+                        onNavigateToWorkspaceArtifacts = onNavigateToWorkspaceArtifacts,
+                        onOpenUsage = onOpenUsage
                     )
                 }
                 }
