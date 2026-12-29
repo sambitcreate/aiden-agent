@@ -133,7 +133,7 @@ fn parse_permission(raw: Option<&str>) -> WorkspaceArtifactPermission {
     }
 }
 
-fn find_workspace_in_local(
+pub(crate) fn find_workspace_in_local(
     stores: &PortableConfigStores,
     workspace_id: &str,
 ) -> Option<(Option<PathBuf>, WorkspaceArtifactPermission)> {
@@ -217,7 +217,7 @@ impl DesktopArtifacts {
         let chat_store = Arc::clone(&chats);
         let handler_clock = Arc::clone(&clock);
         let page_work = PageWork::default();
-        let window_gone = page_work.window_gone.clone();
+        let admissions = Arc::clone(&page_work.admissions);
         let handlers = Arc::new(WorkspaceArtifactHandlers::new(WorkspaceArtifactHandlerDeps {
             store: store.clone(),
             runner: Arc::clone(&runner) as Arc<dyn aiden_artifacts::handlers::WorkspaceArtifactRunnerLike>,
@@ -261,12 +261,12 @@ impl DesktopArtifacts {
                 Box::pin(async move { found })
             }),
             resolve_run_context: Arc::new(move |_owner: &str, ws_id: &str| {
-                let resolved = find_workspace_in_local(&ctx_stores, ws_id)
-                    .map(|(folder_path, permission)| {
-                        (WorkspaceArtifactRunContext { folder_path, permission }, window_gone.clone())
-                    })
-                    .ok_or_else(|| "This workspace no longer exists.".to_owned());
-                Box::pin(async move { resolved })
+                let run = admissions.admit(ws_id, || {
+                    find_workspace_in_local(&ctx_stores, ws_id)
+                        .map(|(folder_path, permission)| WorkspaceArtifactRunContext { folder_path, permission })
+                        .ok_or_else(|| "This workspace no longer exists.".to_owned())
+                });
+                Box::pin(async move { run })
             }),
         }));
 

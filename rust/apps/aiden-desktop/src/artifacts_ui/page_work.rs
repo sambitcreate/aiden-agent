@@ -3,22 +3,53 @@
 //! main/handlers/workspace-artifacts.ts), and its answer changes the screen only while its workspace
 //! is still open.
 
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use aiden_agent_core::CancelSignal;
+use aiden_artifacts::handlers::WorkspaceArtifactRun;
+use aiden_artifacts::runner::WorkspaceArtifactRunContext;
 use aiden_feature_transcript::artifacts_panel::{
     ArtifactAction, artifact_action_ended, artifact_refresh_ended, artifacts_panel_sync,
 };
+use aiden_skills::workspace_gate::WORKSPACE_CHANGING;
 
 use super::{DESKTOP_OWNER, DesktopArtifacts, on_own_runtime, strip_ipc};
 use crate::app::App;
+use crate::environment_ui::operations::WorkspaceOperations;
 
-/// The commands pages run for the window. They end with it: in main the window's document owns them
-/// (`rendererDocumentOwner`).
+/// What a page's commands need before they start (`runInWorkspace` in main/handlers/index.ts). They
+/// end with the window, whose document owns them in main (`rendererDocumentOwner`), and when their
+/// workspace changes.
+#[derive(Default)]
+pub(super) struct PageAdmissions {
+    window_gone: CancelSignal,
+    workspaces: OnceLock<WorkspaceOperations>,
+}
+
+impl PageAdmissions {
+    /// A run in `workspace_id`, with what `context` reads once it is admitted.
+    pub fn admit(
+        &self,
+        workspace_id: &str,
+        context: impl FnOnce() -> Result<WorkspaceArtifactRunContext, String>,
+    ) -> Result<WorkspaceArtifactRun, String> {
+        let workspaces = self.workspaces.get().ok_or(WORKSPACE_CHANGING)?;
+        let (context, admission) = workspaces.admit(workspace_id, context)?;
+        let signal = self.window_gone.child();
+        let stopped = signal.clone();
+        admission.on_abort(move || stopped.cancel());
+        if admission.aborted() {
+            signal.cancel();
+        }
+        Ok(WorkspaceArtifactRun { context, signal, held: Box::new(admission) })
+    }
+}
+
+/// The commands pages run for the window.
 #[derive(Default)]
 pub(super) struct PageWork {
-    pub window_gone: CancelSignal,
+    pub admissions: Arc<PageAdmissions>,
     running: Mutex<usize>,
     ended: Condvar,
 }
@@ -42,6 +73,11 @@ impl Drop for Running<'_> {
 }
 
 impl DesktopArtifacts {
+    /// Where pages' commands count as work of their workspace. None runs before this is known.
+    pub(crate) fn set_workspace_operations(&self, workspaces: WorkspaceOperations) {
+        self.page_work.admissions.workspaces.set(workspaces).ok();
+    }
+
     fn refresh_page(&self, workspace_id: &str, artifact_id: &str) -> Result<(), String> {
         self.page_work.run(|| on_own_runtime(self.handlers.refresh(DESKTOP_OWNER, workspace_id, artifact_id))).map(drop)
     }
@@ -64,7 +100,7 @@ impl DesktopArtifacts {
 
     /// Quitting: stops the commands pages still run, and waits a moment for them to end.
     pub(crate) fn stop_page_work(&self, budget: Duration) {
-        self.page_work.window_gone.cancel();
+        self.page_work.admissions.window_gone.cancel();
         let running = self.page_work.running.lock().unwrap_or_else(PoisonError::into_inner);
         drop(self.page_work.ended.wait_timeout_while(running, budget, |running| *running > 0));
     }

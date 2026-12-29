@@ -191,7 +191,7 @@ fn quick_view_rows_and_surface_close_controls_respect_an_in_flight_git_operation
     let ws = app.workspace_dir().to_path_buf();
     init_repository_with_edits(&ws);
     assert!(Command::new("git").arg("-C").arg(&ws).args(["branch", "focus-test"]).status().unwrap().success());
-    let checkouts = crate::branch_switch::HeldCheckout::in_repository(&ws);
+    let checkouts = crate::environment_tools::branch_switch::HeldCheckout::in_repository(&ws);
     app.finish_lm_studio_onboarding();
     app.resize((1600.0, 800.0));
     app.h.update(|s, _| {

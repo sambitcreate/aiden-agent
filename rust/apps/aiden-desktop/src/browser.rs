@@ -264,6 +264,7 @@ impl App {
         }
         self.sweep_browser_tabs(tx);
         self.services.browser.fold_background_pages(&self.active_browser_workspace_id());
+        crate::bots::side_panel::follow_shown_page(self, tx);
         if self.browser.strip_state.is_none() {
             return false;
         }

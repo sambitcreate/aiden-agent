@@ -24,7 +24,7 @@ fn save_page(app: &AppHarness, title: &str) -> String {
         "fallbackText": compiled.fallback_text,
     });
     let held = |file: &str| format!("while [ -e {file} ]; do sleep 0.05; done");
-    let source = format!("echo read >> reads; {}; cat pulls.json", held("hold-source"));
+    let source = format!("echo $$ >> reads; {}; cat pulls.json", held("hold-source"));
     let action = format!("echo $$ >> runs; {}; echo Merged it all", held("hold-action"));
     let content = WorkspaceArtifactContent {
         title: title.to_owned(),
@@ -182,7 +182,56 @@ fn quitting_stops_a_page_button_that_still_runs() {
         app.wait_until("the command", |a| lines(a, "runs").len() == 1);
         let shell = lines(&app, "runs")[0].clone();
         drop(app);
-        let alive = std::process::Command::new("ps").args(["-p", &shell]).output().unwrap().status.success();
-        assert!(!alive, "the command outlived Aiden");
+        assert!(!alive(&shell), "the command outlived Aiden");
+    });
+}
+
+fn alive(shell: &str) -> bool {
+    std::process::Command::new("ps").args(["-p", shell]).output().unwrap().status.success()
+}
+
+fn turn_access_off(app: &AppHarness) {
+    let off: aiden_json::Value = aiden_json::json!({ "permission": "none" });
+    app.state()
+        .workspace_changes
+        .service
+        .update(E2E_WORKSPACE_ID, &off, Default::default())
+        .expect("the access is saved");
+}
+
+/// `cancelAndSettle` (workspace-application-service.ts:467): the command has ended before the new
+/// access is saved.
+#[test]
+fn turning_access_off_stops_a_page_button_that_still_runs() {
+    on_e2e_thread("artifact-action-access", || {
+        let (mut app, _, _) = launch();
+        allow_commands(&mut app);
+        app.wait_until("the page's data", |a| a.has_text("Pull 7"));
+        std::fs::write(file(&app, "hold-action"), "").unwrap();
+        app.click_button("Merge it");
+        app.click_key("artifacts-action-run");
+        app.wait_until("the command", |a| lines(a, "runs").len() == 1);
+        turn_access_off(&app);
+        assert!(!alive(&lines(&app, "runs")[0]), "the command went on in a workspace that is off");
+        app.wait_until("the button to end", |a| a.state().artifacts_ui.work.action().is_none());
+        assert_eq!(notice(&app).as_deref(), Some("Cancelled."));
+    });
+}
+
+#[test]
+fn removing_the_workspace_stops_a_page_that_still_reads_its_data() {
+    on_e2e_thread("artifact-refresh-removal", || {
+        let (mut app, first, _) = launch();
+        std::fs::write(file(&app, "hold-source"), "").unwrap();
+        allow_commands(&mut app);
+        app.wait_until("the page to read its data", |a| lines(a, "reads").len() == 1);
+        let shell = lines(&app, "reads")[0].clone();
+        app.state()
+            .workspace_changes
+            .service
+            .remove(E2E_WORKSPACE_ID, Default::default())
+            .expect("the workspace is removed");
+        assert!(!alive(&shell), "the command went on in a workspace that is gone");
+        app.wait_until("the read to end", |a| !a.state().artifacts_ui.work.refreshing(E2E_WORKSPACE_ID, &first));
     });
 }

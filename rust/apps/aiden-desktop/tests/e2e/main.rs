@@ -60,7 +60,6 @@ mod command_palette_modes;
 mod live_app_control;
 mod live_voice;
 // NOTE R-voice2: composer dictation guards (port of composer-dictation.test.tsx).
-mod branch_switch;
 mod compaction_preferences;
 mod composer_dictation;
 #[cfg(target_os = "macos")]

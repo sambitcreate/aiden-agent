@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use aiden_desktop::environment_ui::{BRANCH_SEARCH_KEY, QV_CARD_ENV_KEY, QV_ROW_BRANCH_KEY};
-use aiden_e2e::{AppHarness, Options};
+use aiden_e2e::{AppHarness, E2E_WORKSPACE_ID, Options};
 use aiden_shell::top_bar::{ENVIRONMENT_TOGGLE_KEY, QUICK_VIEW_TOGGLE_KEY};
 
 /// Git's checkouts in one repository, held until [`Self::release`].
@@ -23,7 +23,7 @@ impl HeldCheckout {
         let hooks = repository.join(".git/hooks");
         std::fs::create_dir_all(&hooks).unwrap();
         let hook = hooks.join("post-checkout");
-        let wait = "#!/bin/sh\nn=0\nwhile [ -e \"$(git rev-parse --git-dir)/held\" ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done\n";
+        let wait = "#!/bin/sh\necho $$ > \"$(git rev-parse --git-dir)/hook\"\nn=0\nwhile [ -e \"$(git rev-parse --git-dir)/held\" ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done\n";
         std::fs::write(&hook, wait).unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
         Self { held }
@@ -58,8 +58,8 @@ fn the_window_answers(app: &mut AppHarness, letter: &str) {
     assert!(busy(app), "Git still works");
 }
 
-#[test]
-fn the_window_answers_while_git_switches_or_creates_a_branch() {
+/// The repository's own workspace, with a branch `other` and checkouts held.
+fn launch() -> (AppHarness, PathBuf, HeldCheckout) {
     let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
     let repository = app.workspace_dir().to_path_buf();
     git(&repository, &["init", "-b", "main"]);
@@ -72,6 +72,32 @@ fn the_window_answers_while_git_switches_or_creates_a_branch() {
         s.refresh_workspace_git_probe();
         s.sync();
     });
+    (app, repository, checkouts)
+}
+
+/// `git:checkout` is an operation of its workspace (main/handlers/workspaces.ts:396-400), which a
+/// change of access stops first (workspace-application-service.ts:467).
+#[test]
+fn turning_access_off_stops_a_branch_switch_that_still_runs() {
+    let (mut app, repository, _checkouts) = launch();
+    let hook = repository.join(".git/hook");
+    app.h.update(|s, _| s.checkout_branch("other"));
+    app.wait_until("Git's hook", |_| std::fs::read_to_string(&hook).is_ok_and(|pid| pid.ends_with('\n')));
+    let shell = std::fs::read_to_string(&hook).unwrap();
+    let off = aiden_json::json!({ "permission": "none" });
+    app.state()
+        .workspace_changes
+        .service
+        .update(E2E_WORKSPACE_ID, &off, Default::default())
+        .expect("the access is saved");
+    let alive = Command::new("ps").args(["-p", shell.trim()]).output().unwrap().status.success();
+    assert!(!alive, "Git went on in a workspace that is off");
+    app.wait_until("the switch to end", |a| !busy(a));
+}
+
+#[test]
+fn the_window_answers_while_git_switches_or_creates_a_branch() {
+    let (mut app, repository, checkouts) = launch();
     app.click_key(ENVIRONMENT_TOGGLE_KEY);
     app.wait_until("Quick View's button", |a| a.h.by_key(QUICK_VIEW_TOGGLE_KEY).is_some());
     app.click_key(QUICK_VIEW_TOGGLE_KEY);

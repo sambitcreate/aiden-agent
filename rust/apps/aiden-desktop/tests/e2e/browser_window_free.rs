@@ -1,6 +1,7 @@
 //! Rust-only: the window goes on while the browser's engine is busy with a page. The engine is the
 //! app's own client over a `/bin/sh` stand-in that holds its answers until the test lets them go;
-//! the crate's `window_never_waits` covers the rest of what the window asks of it.
+//! the crate's `window_never_waits` covers the rest of what the window asks of it, and
+//! `bot_side_panel/browser_steps.rs` a Bot's pages.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,17 +23,20 @@ while IFS= read -r line; do
   method=${line#*\"method\":\"}; method=${method%%\"*}
   tab=${line#*\"tabId\":\"}; tab=${tab%%\"*}
   case "$method" in
-    create_page) hold create; reply "$info"; page slow 'Slow page' ;;
+    create_page) hold create; reply "$info"
+      case "$line" in *popup*) page popup 'Opened page' ;; *) page slow 'Slow page' ;; esac ;;
+    # The page's script opens a window as the page loads again.
+    reload) reply "$info"; page slow 'Slow page'; event popup '"url":"http://127.0.0.1:9/popup"' ;;
     go_back) hold back; reply "$info"; page before 'Page before' ;;
     *) reply '{}' ;;
   esac
 done
 "#;
 
-struct Held(tempfile::TempDir);
+pub struct Held(tempfile::TempDir);
 
 impl Held {
-    fn install(app: &mut AppHarness) -> Self {
+    pub fn install(app: &mut AppHarness) -> Self {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("engine dir");
         let bin = dir.path().join("engine");
@@ -47,11 +51,11 @@ impl Held {
         self.0.path().canonicalize().expect("engine dir").join(format!("engine.{name}"))
     }
 
-    fn holds(&self, name: &str) -> bool {
+    pub fn holds(&self, name: &str) -> bool {
         self.file(&format!("{name}.held")).exists()
     }
 
-    fn let_go(&self, name: &str) {
+    pub fn let_go(&self, name: &str) {
         std::fs::write(self.file(&format!("{name}.go")), "").expect("let go");
     }
 }

@@ -11,6 +11,7 @@ use std::rc::Rc;
 mod branches;
 pub mod files;
 pub mod launcher;
+pub(crate) mod operations;
 
 use aiden_icons::lucide;
 use aiden_json::{Object, Value};
@@ -921,15 +922,17 @@ impl App {
     }
 
     pub(crate) fn active_environment_folder(&self) -> Option<PathBuf> {
+        self.active_environment_workspace()?.folder_path.as_deref().map(PathBuf::from)
+    }
+
+    /// The workspace [`Self::active_environment_folder`] belongs to; none without a folder.
+    fn active_environment_workspace(&self) -> Option<&aiden_feature_composer::WorkspaceEntry> {
         let ws = self.top_bar_workspace_entry().or_else(|| {
             crate::workspaces::effective_composer_workspace_id(self)
                 .and_then(|id| self.workspaces.iter().find(|w| w.id == id))
         })?;
-        if ws.no_workspace {
-            return None;
-        }
-        let folder = ws.folder_path.as_deref().filter(|p| !p.is_empty())?;
-        Some(PathBuf::from(folder))
+        let has_folder = ws.folder_path.as_deref().is_some_and(|folder| !folder.is_empty());
+        (has_folder && !ws.no_workspace).then_some(ws)
     }
 
     /// Returns the workspace permission (`"full"`, `"ask"`, `"none"`) for `workspace_id`; one with

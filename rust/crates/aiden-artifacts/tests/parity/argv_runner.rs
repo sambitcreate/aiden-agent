@@ -342,6 +342,41 @@ async fn output_cap_deadline_and_cancelling_stop_every_command() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
+/// rust-only: a plan can go away with its runtime, which in main lives as long as the app.
+#[test]
+fn a_plan_that_goes_away_leaves_nothing_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let running = dir.path().join("running");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let command = "echo $$ > running.new; mv running.new running; sleep 30";
+        tokio::spawn(run_argv_plan(ArgvPlanOptions {
+            steps: vec![step(WorkspaceArtifactConnector::Semi, vec![cmd(&["sh", "-c", command])])],
+            cwd: dir.path().to_path_buf(),
+            env: git_env(),
+            timeout_ms: 60_000,
+            max_output_bytes: 1_000,
+            signal: None,
+        }));
+        while !running.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    });
+    drop(runtime);
+    let shell = std::fs::read_to_string(&running).unwrap();
+    // A dead one stays in the list until somebody collects it.
+    let gone = || {
+        let state = Command::new("ps").args(["-o", "stat=", "-p", shell.trim()]).output().unwrap().stdout;
+        let state = String::from_utf8_lossy(&state).trim().to_owned();
+        state.is_empty() || state.starts_with('Z')
+    };
+    let ended = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        gone()
+    });
+    assert!(ended, "the command still runs");
+}
+
 /// ts: a workspace file reached through a symbolic link that leaves the folder is not read
 #[tokio::test]
 async fn workspace_file_through_escaping_symlink_is_not_read() {
