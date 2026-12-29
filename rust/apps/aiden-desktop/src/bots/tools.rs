@@ -202,6 +202,7 @@ use aiden_skills::WorkspacePermission;
 use aiden_skills::host::{HostSkills, SkillHostSources};
 use aiden_skills::registry::RegistryWorkspace;
 use aiden_tools::coding::{CodingToolsOptions, PinnedWorkspaceIdentity, build_pinned_coding_tools};
+use aiden_tools::foreground::ReadScope;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -3796,7 +3797,8 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                 // Journaled before the call answers, so the folder watcher cannot see the write first.
                 super::peers::run_sync(bot_own_writes().record(&own_bot, &path.to_string_lossy()));
             }),
-        );
+        )
+        .with_reads(ReadScope::owned_by(format!("bot:{bot_id}")));
         let scoped = authority.access_mode == "custom" && authority.files.mode == BotRuntimeFileAuthorityMode::Scoped;
         let policy_ctx = self.ctx.clone();
         let policy_revision: BotPolicyRevisionFn = Arc::new(move |bot_id| {

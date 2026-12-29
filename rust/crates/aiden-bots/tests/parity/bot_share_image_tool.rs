@@ -2,13 +2,17 @@
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt as _, symlink};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use aiden_bots::managed_workspace::BotManagedWorkspaceIncarnation;
-use aiden_bots::share_image_tool::{BotShareImageFn, BotShareImageToolOptions, bot_share_image_tool};
+use aiden_bots::share_image_tool::{BotShareImageToolOptions, bot_share_image_tool};
+use aiden_core::{Clock as _, SystemClock};
 use aiden_json::json;
+use aiden_tools::foreground::{FOREGROUND_STALLED, ForegroundReadOperations, ReadScope};
 use aiden_tools::seam::{ToolCall, ToolError, ToolResult, ToolSpec};
+use aiden_tools::share_image::ShareImageFn;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use tempfile::tempdir;
@@ -19,7 +23,11 @@ fn sample_png() -> Vec<u8> {
         .unwrap()
 }
 
-fn home_tool(home: &std::path::Path, share: BotShareImageFn) -> ToolSpec {
+fn home_tool(home: &std::path::Path, share: ShareImageFn) -> ToolSpec {
+    home_tool_with(home, share, ReadScope::default())
+}
+
+fn home_tool_with(home: &std::path::Path, share: ShareImageFn, reads: ReadScope) -> ToolSpec {
     let meta = fs::metadata(home).unwrap();
     bot_share_image_tool(BotShareImageToolOptions {
         workspace_root: home.to_owned(),
@@ -28,6 +36,7 @@ fn home_tool(home: &std::path::Path, share: BotShareImageFn) -> ToolSpec {
             inode: meta.ino().to_string(),
         }),
         share,
+        reads,
     })
 }
 
@@ -108,4 +117,48 @@ fn only_complete_images_within_the_size_limit_are_shared() {
     assert!(run(&tool, "huge.png").unwrap_err().message.contains("no larger than 8 MB"));
     assert!(run(&tool, "missing.png").is_err());
     assert!(run(&tool, "  ").unwrap_err().message.contains("image path is required"));
+}
+
+/// Rust-only: v0.75 (#1171), a picture that does not open ends with a message, holds up only its own
+/// Bot, and is never shared late
+#[test]
+fn a_picture_that_never_opens_ends_with_a_message_and_holds_up_only_its_own_bot() {
+    let dir = tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join("inside.png"), sample_png()).unwrap();
+    let pool = ForegroundReadOperations::new(4);
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let held = {
+        let gate = Arc::clone(&gate);
+        move || drop(gate.1.wait_while(gate.0.lock().unwrap(), |open| !*open).unwrap())
+    };
+    let scope = |bot: &str| ReadScope { pool: Some(pool.clone()), ..ReadScope::owned_by(bot) };
+    let stuck =
+        ReadScope { timeout: Some(Duration::from_secs(1)), before_read: Some(Arc::new(held)), ..scope("bot:a") };
+    let never: ShareImageFn = Arc::new(|_, _| panic!("a picture that came too late must not be shared"));
+    let error = run(&home_tool_with(&home, never.clone(), stuck), "inside.png").unwrap_err();
+    assert_eq!(error.message, "Timed out reading image after 1 seconds; the file did not open in time.");
+    let again = run(&home_tool_with(&home, never, scope("bot:a")), "inside.png").unwrap_err();
+    assert_eq!(again.message, FOREGROUND_STALLED);
+
+    let shares = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&shares);
+    let share: ShareImageFn = Arc::new(move |_, _| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    });
+    run(&home_tool_with(&home, share.clone(), scope("bot:b")), "inside.png").unwrap();
+    assert_eq!(shares.load(Ordering::SeqCst), 1);
+
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    let clock = SystemClock::new();
+    let end = clock.monotonic() + Duration::from_secs(20);
+    while pool.active() > 0 {
+        assert!(clock.monotonic() < end, "the stuck read ends");
+        std::thread::yield_now();
+    }
+    run(&home_tool_with(&home, share, scope("bot:a")), "inside.png").unwrap();
+    assert_eq!(shares.load(Ordering::SeqCst), 2);
 }

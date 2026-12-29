@@ -253,6 +253,7 @@ async fn a_paired_phone_downloads_selects_uses_and_deletes_the_servers_speech_mo
 /// `await speech.stop()` (packages/cli/src/remote.ts:894).
 #[tokio::test(flavor = "multi_thread")]
 async fn stopping_the_server_ends_a_download_and_a_dictation() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let dictation = Dictation::new();
     let serving = dictation.serve().await;
     let phone = serving.pair("Phone", None).await;
@@ -280,21 +281,25 @@ async fn stopping_the_server_ends_a_download_and_a_dictation() {
     std::fs::write(&dictation.answer, "hang").unwrap();
     let busy = dictation.answer.with_extension("txt.busy");
     let Serving { host, client } = serving;
-    let auth = format!("Bearer {}", phone.credential);
-    let headers =
-        [("authorization", auth.as_str()), ("aiden-protocol-version", "1"), ("content-type", "application/json")];
     let body = aiden_json::to_string(&recording(ID));
-    let speaking = client.send("POST", "/api/aiden/v1/speech/transcriptions", &headers, Some(body.as_bytes()));
-    let stopping = async {
-        while !busy.exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        tokio::time::timeout(Duration::from_secs(10), host.stop()).await.expect("the server stops during a decode");
-    };
-    tokio::select! {
-        () = stopping => {}
-        answer = speaking => panic!("a stopped decode is not a transcript: {}", answer.status),
+    let request = format!(
+        "POST /api/aiden/v1/speech/transcriptions HTTP/1.1\r\nhost: localhost\r\nauthorization: Bearer {}\r\n\
+         aiden-protocol-version: 1\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+        phone.credential,
+        body.len()
+    );
+    let mut speaking = client.connect().await;
+    speaking.write_all(request.as_bytes()).await.unwrap();
+    speaking.flush().await.unwrap();
+    while !busy.exists() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    tokio::time::timeout(Duration::from_secs(10), host.stop()).await.expect("the server stops during a decode");
+    // The listener gives the answer 3.5 s and then cuts it, and only then the decode is stopped
+    // (packages/cli/src/remote.ts:893, main/services/http-server-guards.ts `drainAndCloseHttpServer`).
+    let mut answer = Vec::new();
+    let _cut = speaking.read_to_end(&mut answer).await;
+    assert_eq!(String::from_utf8_lossy(&answer), "", "a stopped decode is not a transcript");
     let pid = std::fs::read_to_string(dictation.answer.with_extension("txt.pid")).unwrap();
     let worker = rustix::process::Pid::from_raw(pid.parse().unwrap()).unwrap();
     assert!(rustix::process::test_kill_process(worker).is_err(), "the worker ended with the server");

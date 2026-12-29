@@ -8,6 +8,7 @@ mod automation_runtime_contract;
 mod bounded_shell_command;
 mod coding_tools;
 mod coding_tools_subagent;
+mod foreground_reads;
 mod process_group;
 mod run_command_output;
 mod search_reach;

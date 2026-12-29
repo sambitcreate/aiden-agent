@@ -61,7 +61,7 @@ fn unknown_roles_fail_closed_before_workspace_tool_construction() {
     assert!(err.contains("Unknown subagent role"), "got: {err}");
 
     let nonexistent = std::env::temp_dir().join("does-not-need-to-exist");
-    let err = build_subagent_capability_tools(&nonexistent, "none", &req("stale-role"))
+    let err = build_subagent_capability_tools(&nonexistent, "none", &req("stale-role"), None)
         .err()
         .expect("unknown role must fail");
     assert!(err.contains("Unknown subagent role"), "got: {err}");
@@ -71,7 +71,7 @@ fn unknown_roles_fail_closed_before_workspace_tool_construction() {
 #[test]
 fn an_empty_capability_intersection_performs_no_workspace_construction() {
     let nonexistent = std::env::temp_dir().join("deleted-or-unavailable-workspace");
-    let resolved = build_subagent_capability_tools(&nonexistent, "none", &req("scout")).expect("empty ok");
+    let resolved = build_subagent_capability_tools(&nonexistent, "none", &req("scout"), None).expect("empty ok");
     assert!(resolved.profile.tools.is_empty());
     assert!(resolved.tools.is_empty());
 }
@@ -98,7 +98,7 @@ fn malformed_capability_profiles_and_permissions_fail_closed() {
 #[test]
 fn the_child_builder_constructs_only_the_four_permitted_tool_objects() {
     let root: PathBuf = std::env::temp_dir();
-    let resolved = build_subagent_capability_tools(&root, "full", &req("planner")).expect("build tools");
+    let resolved = build_subagent_capability_tools(&root, "full", &req("planner"), None).expect("build tools");
     let names: Vec<&str> = resolved.tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, vec!["read_file", "list_dir", "glob", "grep"]);
     let forbidden =
@@ -138,6 +138,7 @@ fn production_assembly_resolves_capability_tools_before_ambient_services_or_fact
                 has_capability_profile_key: true,
                 capability_profile: Some(&profile),
                 create_subagent_tool: Some(&mut factory),
+                owner_key: None,
             },
             &mut sources,
         )
@@ -180,6 +181,7 @@ fn production_assembly_resolves_capability_tools_before_ambient_services_or_fact
                 has_capability_profile_key: true,
                 capability_profile: maybe_profile,
                 create_subagent_tool: Some(&mut factory),
+                owner_key: None,
             },
             &mut sources,
         )

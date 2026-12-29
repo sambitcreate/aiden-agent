@@ -677,6 +677,7 @@ fn subagents_can_never_request_or_receive_simulator_device_tools() {
                 feature_policy: Some(device_tools.clone()),
                 inherited_ceiling: None,
             },
+            None,
         )
         .unwrap();
         assert!(built.tools.is_empty(), "{role}");
