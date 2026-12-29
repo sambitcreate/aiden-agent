@@ -44,7 +44,7 @@ fn invoke(app: &AppHarness, channel: &str, input: Value) -> Value {
         .unwrap_or_else(|error| panic!("{channel}: {error}"))
 }
 
-pub(super) fn running(app: &AppHarness, bot: &str) -> bool {
+pub(crate) fn running(app: &AppHarness, bot: &str) -> bool {
     let sessions = app.state().services.bots.runtime.sessions.clone();
     matches!(block_on(sessions.state(bot)), Ok(BotSessionState::Running { .. }))
 }

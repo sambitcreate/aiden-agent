@@ -17,7 +17,7 @@ use aiden_limits::spending_core::ScopeKind;
 
 use super::account_sign_in::{choose, store};
 use super::bot_live_chat::outside_content::{ask, call, create_bot, open};
-use super::bot_live_chat::pause_and_stop::say_notes;
+use super::bot_live_chat::pause_and_stop::{running, say_notes};
 use super::goal_loop_wiring::REVIEW_PROMPT;
 use super::helper_workspace::second_model::REVIEW as WATCHDOG_PROMPT;
 use super::subagent_custom_agent_background::{agent_md, write_and_approve_agent};
@@ -354,4 +354,34 @@ fn a_bots_memory_review_and_a_reply_take_turns() {
     let history = &app.state().services.bots.runtime.services.learning_history;
     assert_eq!(history.list(BOT).expect("what it learned").len(), 1);
     app.wait_until("the reply", |a| a.has_text_containing("Lisbon is lovely."));
+}
+
+/// Stop on a reply that still waits for the review's request takes it out of the queue, as in main, where a
+/// waiting request never had the turn (bot-dispatch-coordinator.ts:7-29): the Bot's next reply goes out.
+#[test]
+fn stopping_a_reply_that_waits_for_a_memory_review_leaves_the_bot_usable() {
+    const REVIEW: &str = "Conversation to review";
+    const MESSAGE: &str = "I moved to Lisbon";
+    let mut app = with_a_bot(SignIn::Account, "nothing");
+    say_notes(&mut app, BOT);
+    let learned = app.provider.enqueue_streamed_reply(REVIEW).expect("the review's answer");
+    let asked = |app: &AppHarness, text: &str| {
+        app.provider.requests().iter().filter(|request| aiden_json::to_string(&request.body).contains(text)).count()
+    };
+    let review = Arc::clone(&app.state().services.bots.runtime.services.memory_review);
+    let run = std::thread::spawn(move || review.run_now(BOT));
+    app.wait_until("the review asks its model", |a| asked(a, REVIEW) == 1);
+    app.fill("bcp-composer", MESSAGE);
+    app.press("Enter");
+    a_second_passes(&mut app);
+    assert_eq!(asked(&app, MESSAGE), 0, "the reply waits for the review");
+    app.click_button("Stop generating");
+    app.wait_until("the reply stops", |a| !running(a, BOT) && !a.state().bots_ui.chat_pane.is_running());
+
+    learned.push("Nothing to save.");
+    learned.finish(false);
+    app.wait_until("the review ends", |_| run.is_finished());
+    let outcome = run.join().expect("the review");
+    assert!(matches!(outcome, BotMemoryReviewOutcome::Reviewed { .. }), "{outcome:?}");
+    ask(&mut app, "Are you still there?", vec![]);
 }
