@@ -63,7 +63,8 @@ data class AidenBotCreateDraft(
      * Revision 61 (`bot:templates`): New bot asks only for a name. The Mac writes the rest, and
      * the Bot learns what it is for in its first chat.
      */
-    val oneField: Boolean = false
+    val oneField: Boolean = false,
+    val customAvatar: AidenBotAvatarRecipe? = null
 ) {
     val canCreate: Boolean
         get() = name.isNotBlank()
@@ -85,7 +86,8 @@ data class AidenBotCreateDraft(
         if (!canCreate) return null
         if (oneField) {
             val trimmed = name.trim().take(AidenBotWire.MAX_NAME_LENGTH)
-            return AidenBotCreateRequest.oneField(trimmed, AidenBotSemanticAvatar.Recipe(AidenBotCharacter.autoAssigned(trimmed)))
+            val avatar = customAvatar ?: AidenBotCharacter.autoAssigned(trimmed)
+            return AidenBotCreateRequest.oneField(trimmed, AidenBotSemanticAvatar.Recipe(avatar))
         }
         val access = model?.let { route ->
             val cat = catalog ?: return null
@@ -567,6 +569,32 @@ private fun AidenBotCreateScreen(
         } finally {
             catalogSettled = true
         }
+    }
+
+    if (draft.oneField) {
+        var hatchAvatar by remember {
+            mutableStateOf(draft.customAvatar ?: AidenBotCharacter.autoAssigned(draft.name))
+        }
+        AidenBotHatchScreen(
+            name = draft.name,
+            avatar = hatchAvatar,
+            onNameChange = { updated ->
+                draft = draft.copy(name = updated.take(AidenBotWire.MAX_NAME_LENGTH), customAvatar = hatchAvatar)
+            },
+            onAvatarChange = { updated ->
+                hatchAvatar = updated
+                draft = draft.copy(customAvatar = updated)
+            },
+            onClose = close,
+            canCreate = pending == null && (flow.replays(draft) || draft.request(catalog) != null),
+            onCreate = {
+                val finalDraft = draft.copy(customAvatar = hatchAvatar)
+                val attempt = flow.start(finalDraft, catalog) ?: return@AidenBotHatchScreen
+                saveHost.launch { flow.send(attempt) }
+                onNavigateBack()
+            }
+        )
+        return
     }
 
     AidenBotEditorScaffold(

@@ -53,7 +53,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -71,7 +70,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import sbtbiswas.AidenOnTheGo.R
-import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalDecision
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalPresentation
 import sbtbiswas.AidenOnTheGo.models.AidenApprovalSchedule
@@ -637,26 +635,4 @@ private fun approvalIcon(toolName: String): ImageVector = when (toolName) {
     "edit_file", "edit" -> Icons.Default.Edit
     "write_file", "write" -> Icons.AutoMirrored.Filled.NoteAdd
     else -> Icons.Default.Shield
-}
-
-/**
- * Legacy helper kept for [AidenHtmlFileLinkHelper] until it moves to the precomputed
- * [AidenPalette] status text tokens. New call sites use `palette.warningText`,
- * `palette.dangerText`, `palette.successText`, or `palette.accentText`.
- */
-fun readableStatusTextColor(
-    statusColor: Color,
-    palette: AidenPalette,
-    surface: Color = palette.raised
-): Color {
-    val solid = statusColor.copy(alpha = 1f)
-    val tinted = solid.copy(alpha = 0.12f).compositeOver(surface)
-    val minimum = AidenPalette.SolidFillMinimumContrast
-    if (AidenPalette.contrastRatio(solid, tinted) >= minimum) return solid
-    val target = palette.foreground
-    for (step in 1..20) {
-        val mixed = AidenPalette.mixColor(solid, target, step / 20f)
-        if (AidenPalette.contrastRatio(mixed, tinted) >= minimum) return mixed
-    }
-    return if (AidenPalette.contrastRatio(target, tinted) >= minimum) target else AidenPalette.readableOn(tinted)
 }

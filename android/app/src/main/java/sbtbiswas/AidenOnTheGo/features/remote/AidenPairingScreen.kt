@@ -60,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -167,8 +168,19 @@ fun AidenInstallationsScreen(
             null
         }
     }
-    val keepAwake = remember(coordinator) {
-        AidenKeepAwakeController(snapshotCache = coordinator.readSnapshotCache)
+    val keepAwakeScope = rememberCoroutineScope()
+    val keepAwake = remember(coordinator, activeClient, activeInstallation?.instanceId, activeInstallation?.deviceId) {
+        AidenKeepAwakeController(
+            snapshotCache = coordinator.readSnapshotCache,
+            saveScope = keepAwakeScope,
+            canPersist = {
+                activeClient != null && activeInstallation != null &&
+                    coordinator.holdsReadAuthority(activeClient, activeInstallation.instanceId)
+            }
+        )
+    }
+    DisposableEffect(keepAwake) {
+        onDispose { keepAwake.close() }
     }
     val keepAwakeState by keepAwake.state.collectAsStateWithLifecycle()
     val canChangeKeepAwake = AidenKeepAwakeAccess.canChange(host, isOnline, canReadSchedules, canWriteSchedules)
