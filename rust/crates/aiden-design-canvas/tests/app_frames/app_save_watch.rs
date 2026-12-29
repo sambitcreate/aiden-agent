@@ -653,9 +653,9 @@ async fn elapsed_ms_reaches_back_to_a_save_that_was_told_late() {
     let page = h.ws.path().join("web/src/App.tsx");
     fs::write(&page, "saved").unwrap();
     // A copied or restored file keeps an old modification time.
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
     fs::File::options().write(true).open(&page).unwrap().set_modified(old).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(600));
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
 
     wh.fire("change", Some("src/App.tsx"));
     h.sched.advance(300);

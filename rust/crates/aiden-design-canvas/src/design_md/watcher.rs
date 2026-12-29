@@ -8,7 +8,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use indexmap::IndexMap;
 use notify::event::ModifyKind;
@@ -25,7 +25,7 @@ use crate::design_md::support::{
     CANVAS_CONFIG_PATH, ConfineRefusal, ConfinedRoot, O_NOFOLLOW_ANY, OS_O_DIRECTORY, PIN_RACE_CODES, code_of_io_error,
     confined_folder, linux_pin_folder_handle, open_dir_with_flags, read_canvas_config, sanitize_error_code, still_at,
 };
-use crate::file_change::changed_at;
+use crate::file_change::{changed_at_ms, now_ms};
 
 /// IPC channel name broadcast when an app root's `DESIGN.md` changes or its watch fails.
 pub const DESIGN_SYSTEM_CHANGED_CHANNEL: &str = "designCanvas:designSystemChanged";
@@ -537,7 +537,7 @@ struct AppWatch {
     again: bool,
     open_rx: watch::Receiver<Option<Option<String>>>,
     /// When this was asked for; whoever asked may have read the files from then on.
-    asked_at: SystemTime,
+    asked_at_ms: i64,
 }
 
 struct WatcherState {
@@ -702,7 +702,7 @@ impl DesignMdWatcher {
                         running: false,
                         again: false,
                         open_rx: open_rx.clone(),
-                        asked_at: SystemTime::now(),
+                        asked_at_ms: now_ms(),
                     }));
                     st.apps.insert(key.clone(), Arc::clone(&created));
                     new_apps_to_spawn.push((Arc::clone(&created), open_tx));
@@ -899,7 +899,7 @@ impl WatcherInner {
     }
 
     async fn changed_while_opening(app_arc: &Arc<Mutex<AppWatch>>) -> bool {
-        let (asked_at, paths) = {
+        let (asked_at_ms, paths) = {
             let Ok(app) = app_arc.lock() else { return false };
             let paths: Vec<PathBuf> = app
                 .folders
@@ -910,9 +910,9 @@ impl WatcherInner {
                     names.chain([folder.absolute.clone()])
                 })
                 .collect();
-            (app.asked_at, paths)
+            (app.asked_at_ms, paths)
         };
-        let changed = move || paths.iter().any(|path| changed_at(path).is_some_and(|at| at >= asked_at));
+        let changed = move || paths.iter().any(|path| changed_at_ms(path).is_some_and(|at| at > asked_at_ms));
         tokio::task::spawn_blocking(changed).await.unwrap_or(false)
     }
 
