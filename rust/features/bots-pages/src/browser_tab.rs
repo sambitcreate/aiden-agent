@@ -103,8 +103,6 @@ pub fn browser_menu_items(variant: BrowserPanelVariant) -> Vec<&'static str> {
 /// Actions emitted by the Bot browser panel toolbar and tab strip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BotBrowserToolbarAction {
-    /// Navigate back to the Bot's Activity tab.
-    BackToActivity,
     /// Toggle the Browser popup menu.
     ToggleMenu,
     /// Navigate back in the active browser tab's history.
@@ -261,7 +259,6 @@ impl BotBrowserTabState {
     /// service (e.g. `back`, `forward`, `reload`, `open_external`, `close`).
     pub fn apply_toolbar_action(&mut self, action: &BotBrowserToolbarAction) {
         match action {
-            BotBrowserToolbarAction::BackToActivity => self.back_to_activity(),
             BotBrowserToolbarAction::ToggleMenu => {
                 if self.menu_open {
                     self.menu_open = false;
@@ -304,28 +301,6 @@ impl BotBrowserTabState {
     }
 }
 
-/// Renders the browser panel view for either `Workspace` or `Bot` variant (`bot-browser-tab.test.tsx`).
-///
-/// Forwards toolbar actions (`BackToActivity`, `ToggleMenu`) to the legacy callbacks. Prefer
-/// [`bot_browser_panel_with_actions`] when mounting in `aiden-desktop` so every toolbar and tab
-/// action reaches the host.
-pub fn bot_browser_panel<S: 'static>(
-    state: &BotBrowserTabState,
-    variant: BrowserPanelVariant,
-    on_back: crate::SimpleCallback<S>,
-    on_toggle_menu: crate::SimpleCallback<S>,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    let on_action: crate::ActionCallback<S, BotBrowserToolbarAction> =
-        std::rc::Rc::new(move |s: &mut S, action: BotBrowserToolbarAction| match action {
-            BotBrowserToolbarAction::BackToActivity => on_back(s),
-            BotBrowserToolbarAction::ToggleMenu => on_toggle_menu(s),
-            _ => {}
-        });
-    bot_browser_panel_with_actions(state, variant, on_action, p, t)
-}
-
 /// Renders the browser panel view with every toolbar button (back, forward, reload or stop,
 /// menu items) and tab control (select, close) wired to `on_action`.
 pub fn bot_browser_panel_with_actions<S: 'static>(
@@ -336,23 +311,6 @@ pub fn bot_browser_panel_with_actions<S: 'static>(
     t: &Type,
 ) -> El {
     let mut root = col().key("bot-browser-panel").gap(8.0);
-    if variant == BrowserPanelVariant::Bot {
-        let cb = on_action.clone();
-        root = root.child(
-            row()
-                .items_center()
-                .gap(8.0)
-                .child(
-                    Button::new("bot-browser-back", format!("Back to {}", state.bot_name))
-                        .size(Size::Small)
-                        .variant(Variant::Transparent)
-                        .on_press(move |s: &mut S, _tx| cb(s, BotBrowserToolbarAction::BackToActivity))
-                        .build(p, t),
-                )
-                .child(text("Browser").font(t.strong).color(p.text)),
-        );
-    }
-
     let active_tab = state.active_browser_tab();
     let mut toolbar = row().key("bp-toolbar").items_center().gap(6.0);
     if let Some(active) = active_tab {
@@ -521,43 +479,9 @@ pub fn bot_browser_panel_with_actions<S: 'static>(
     root
 }
 
-/// Renders the Activity overview's Browser card when the Bot's browser has open tabs
-/// (`BotPanelOverview` → `BrowserOverviewSection`).
-pub fn bot_browser_activity_card<S: 'static>(
-    bot_id: &str,
-    bot_name: &str,
-    browser_shown: bool,
-    on_open: crate::SimpleCallback<S>,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    if !browser_shown {
-        return el();
-    }
-    let title = format!("{bot_name}’s browser");
-    el().key(format!("bot-browser-card-{bot_id}"))
-        .role("button")
-        .label(title.clone())
-        .focusable(true)
-        .on_press(move |s: &mut S| on_open(s))
-        .child(text(title).font(t.regular).color(p.text))
-        .child(text("Open browser view".to_owned()).font(t.small).color(p.text2))
-}
-
 impl BotBrowserTabState {
     /// True when the Bot's browser has at least one open tab, as the Activity overview checks.
     pub fn browser_shown(&self) -> bool {
         !self.tabs.is_empty()
     }
-}
-
-/// Renders the Activity overview's Browser card for a bot.
-pub fn bot_browser_activity_card_for<S: 'static>(
-    bot_id: &str,
-    state: &BotBrowserTabState,
-    on_open: crate::SimpleCallback<S>,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    bot_browser_activity_card(bot_id, &state.bot_name, state.browser_shown(), on_open, p, t)
 }

@@ -11,11 +11,8 @@ use crate::bot_create_flow::{
     BOT_PRESETS, BotAccessUpdate, BotCapabilityCatalog, BotCreateHost, BotCreateInput, BotCreateUi, BotDefinition,
     BotPreset, CreateFromPresetInput, NoticeAcknowledgement, PresetCreateResult,
 };
-use crate::bot_panel::BotLiveSnapshot;
 use crate::bot_panel::{
-    BotDeleteHost, BotFilesHost, BotLiveHost, BotMemoryHost, BotRoutine, BotRoutinesHost, FilesReply,
-    LiveSubscribeReply, MemoryEditInput, RoutineUpdateInput, WorkspaceFileDocument, WorkspaceFileIndex,
-    WorkspaceImageDocument,
+    BotDeleteHost, BotFilesHost, FilesReply, WorkspaceFileDocument, WorkspaceFileIndex, WorkspaceImageDocument,
 };
 use crate::bot_profile_photo::{BotAvatarUploadRequest, BotPhotoUi, BotProfilePhotoHost, BotRendererCanonicalPhoto};
 use crate::bot_sidebar::BotSidebarHost;
@@ -58,12 +55,6 @@ pub struct FakeBotsHost {
     pub photos: BTreeMap<String, BotRendererCanonicalPhoto>,
     /// Error toasts recorded.
     pub toasts: Vec<String>,
-    /// Live subscribe/unsubscribe calls, in order.
-    pub live_calls: Vec<String>,
-    /// Optional live subscription failure per Bot id.
-    pub live_fail: BTreeMap<String, String>,
-    /// Routines by Bot id.
-    pub routines: BTreeMap<String, Vec<BotRoutine>>,
     /// Files index status by Bot id (None: empty list).
     pub files_error: BTreeMap<String, String>,
 }
@@ -89,9 +80,6 @@ impl FakeBotsHost {
             photo_ui: BotPhotoUi::default(),
             photos: BTreeMap::new(),
             toasts: Vec::new(),
-            live_calls: Vec::new(),
-            live_fail: BTreeMap::new(),
-            routines: BTreeMap::new(),
             files_error: BTreeMap::new(),
         }
     }
@@ -266,42 +254,6 @@ impl BotProfilePhotoHost for FakeBotsHost {
         if let Some(bot) = self.bots.iter_mut().find(|bot| bot.id == bot_id) {
             bot.avatar = avatar;
         }
-    }
-}
-
-impl BotLiveHost for FakeBotsHost {
-    fn subscribe(&mut self, bot_id: &str) -> LiveSubscribeReply {
-        self.live_calls.push(format!("subscribe:{bot_id}"));
-        if let Some(error) = self.live_fail.get(bot_id) {
-            return LiveSubscribeReply::Ready(Err(error.clone()));
-        }
-        LiveSubscribeReply::Ready(Ok(BotLiveSnapshot::idle(bot_id)))
-    }
-
-    fn unsubscribe(&mut self, bot_id: &str) {
-        self.live_calls.push(format!("unsubscribe:{bot_id}"));
-    }
-}
-
-impl BotMemoryHost for FakeBotsHost {
-    fn memory_edit(&mut self, _input: MemoryEditInput) -> Result<crate::bot_panel::BotMemoryView, String> {
-        Err("No memory to edit.".to_owned())
-    }
-}
-
-impl BotRoutinesHost for FakeBotsHost {
-    fn routines_list(&mut self, bot_id: &str) -> Result<Vec<BotRoutine>, String> {
-        Ok(self.routines.get(bot_id).cloned().unwrap_or_default())
-    }
-
-    fn routines_update(&mut self, input: RoutineUpdateInput) -> Result<BotRoutine, String> {
-        let list = self.routines.entry(input.bot_id.clone()).or_default();
-        let Some(routine) = list.iter_mut().find(|r| r.id == input.id) else {
-            return Err("Routine not found.".to_owned());
-        };
-        routine.enabled = input.enabled;
-        routine.updated_at += 1;
-        Ok(routine.clone())
     }
 }
 

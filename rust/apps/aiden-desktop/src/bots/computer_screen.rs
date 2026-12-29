@@ -25,7 +25,8 @@ use aiden_ui::components::floating_player::FloatingPlayerPlace;
 use aiden_ui::{Pal, Type};
 use rune::{Drag, El, Tx, el};
 
-use super::ui::{BotsUiState, bot_panel_layout, open_bot_panel};
+use super::side_panel;
+use super::ui::{BotsUiState, bot_panel_layout};
 use crate::app::App;
 use crate::devices::computer_screen::ComputerKey;
 
@@ -92,14 +93,6 @@ pub(super) fn drain_starts(app: &mut App) {
 pub(super) fn handle(app: &mut App, action: BotComputerTabAction) {
     let bot_id = app.bots_ui.active_bot_id.clone();
     match action {
-        BotComputerTabAction::OpenComputerCard => {
-            open_bot_panel(app, "computer");
-            app.bots_ui.computer_tab.open_from_activity();
-        }
-        BotComputerTabAction::BackToActivity => {
-            app.bots_ui.computer_tab.back_to_activity();
-            app.bots_ui.panel_tab = "settings".to_owned();
-        }
         BotComputerTabAction::StartComputer => app.bots_ui.computer_tab.start(),
         BotComputerTabAction::TakeOver | BotComputerTabAction::GiveBack => {
             app.bots_ui.computer_tab.control_busy = true;
@@ -117,7 +110,7 @@ pub(super) fn handle(app: &mut App, action: BotComputerTabAction) {
         }
         BotComputerTabAction::DockInPanel => {
             app.bots_ui.computer_tab.dock_in_panel();
-            open_bot_panel(app, "computer");
+            side_panel::reveal(app, "computer");
         }
         BotComputerTabAction::CloseFloating => app.bots_ui.computer_tab.close_floating(),
         BotComputerTabAction::ScreenInput(input) => screen_input(app, &input),
@@ -179,7 +172,7 @@ fn reveal_handoff(app: &mut App) -> bool {
     if !app.bots_ui.computer_tab.on_phone_handoff_takeover(&wait_id, live) {
         return false;
     }
-    open_bot_panel(app, "computer");
+    side_panel::reveal(app, "computer");
     true
 }
 

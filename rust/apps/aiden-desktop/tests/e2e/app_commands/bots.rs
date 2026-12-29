@@ -176,3 +176,15 @@ fn a_bots_chat_has_no_terminal_and_settings_has_no_message_box() {
     app.press("mod+u");
     assert!(app.h.rt.file_dialog().is_none(), "no dialog opens for a message box that is not there");
 }
+
+#[test]
+fn focus_side_panel_goes_to_the_open_bots_panel() {
+    let mut app = with_bots();
+    open_planner(&mut app);
+    run(&mut app, CommandId::EnvironmentToggle);
+    app.wait_until("the Bot's panel", |a| a.h.by_key("bot-panel-activity-tab").is_some());
+    run(&mut app, CommandId::FocusChat);
+    assert_eq!(focused(&app), "bcp-transcript");
+    run(&mut app, CommandId::FocusPanel);
+    assert_eq!(focused(&app), "bot-panel-activity-tab");
+}

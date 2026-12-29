@@ -232,6 +232,8 @@ fn a_step_on_the_bots_own_browser_opens_in_the_bots_browser_not_the_persons_and_
         !engine.opened_pages().is_empty()
             && a.state().bots_ui.panel_open
             && a.state().bots_ui.panel_tab == "browser"
+            // The page shows as soon as it opens, which may be before the hand-off is answered.
+            && a.state().bots_ui.chat_pane.panel_open
             && a.button("I’m done").is_some()
     });
 

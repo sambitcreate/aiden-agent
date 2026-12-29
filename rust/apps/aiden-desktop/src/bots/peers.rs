@@ -43,6 +43,7 @@ use aiden_remote_server::bots::{RemoteBotPeersHost, RemoteBotRequestLifetime};
 use async_trait::async_trait;
 use serde::Serialize;
 
+use super::panel::BotPanelPart;
 use super::runtime::DesktopBotRuntime;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -584,6 +585,7 @@ impl DesktopBotPeersService {
             delivery_funnel.deliver(&delivery).map(|_outcome| ())
         });
 
+        let panel_changes = runtime.panel_changes.clone();
         let service = BotPeerService::new(BotPeerServiceOptions {
             persistence: Arc::new(DesktopPeerPersistence { store: capability_store }),
             identity,
@@ -595,7 +597,11 @@ impl DesktopBotPeersService {
             final_delivery,
             available: Arc::new(|| true),
             now: Arc::new(move || clock.now_ms()),
-            changed: None,
+            changed: Some(Arc::new(move |bot_ids: &[String]| {
+                for bot_id in bot_ids {
+                    panel_changes.add(bot_id, &[BotPanelPart::OpenWork], None);
+                }
+            })),
         });
         *lock(&service_slot) = Some(service.clone());
 

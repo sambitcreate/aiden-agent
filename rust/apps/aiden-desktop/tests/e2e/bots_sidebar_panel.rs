@@ -79,7 +79,7 @@ fn create_app_bot(app: &AppHarness, id: &str, name: &str, description: &str, ins
         .unwrap_or_else(|error| panic!("create Bot {id}: {error}"));
 }
 
-fn append_planner_transcript(app: &AppHarness, bot_id: &str) {
+pub(crate) fn append_planner_transcript(app: &AppHarness, bot_id: &str) {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
     let sessions = app.state().services.bots.runtime.sessions.clone();
     rt.block_on(async move {
@@ -248,10 +248,12 @@ fn the_bots_page_lists_only_bots_opens_the_latest_one_and_its_panel_shows_a_file
     });
 
     // `environment.toggle` closes and reopens the panel without touching the saved workspace tabs.
+    // It is the Bot panel's here (`tests/e2e/bots-sidebar-panel.spec.ts:150-153`).
     toggle_environment_command(&mut app);
-    assert!(!app.state().environment_ui.tools_open);
+    assert!(app.role("complementary", "Bot panel").is_none());
     toggle_environment_command(&mut app);
-    assert!(app.state().environment_ui.tools_open);
+    assert!(app.role("complementary", "Bot panel").is_some());
+    assert!(app.state().environment_ui.tools_open, "the workspace panel stays as it was");
     assert_eq!(workspace_tabs(&app), open_tabs_before);
 
     // Back to Aiden restores the main page with the workspace panel open and the tabs preserved.
