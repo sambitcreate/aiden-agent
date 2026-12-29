@@ -169,14 +169,20 @@ async fn a_bot_last_used_with_pi_1_10_goes_on() {
     drop(session);
     let summary = "The conversation history before this point was compacted into the following summary:\n\n\
                    <summary>\nThey said hello.\n</summary>";
-    let before = ["hello", "hi there", "second", "still here", summary, "third", "after the summary", "fourth"];
-    assert_eq!(host.texts().await[..8], before);
+    let before = ["hello", "hi there", "second", "still here", summary, "third", "after the summary"];
+    assert_eq!(host.texts().await, before);
+    let shown = host.status().await;
+    assert_eq!((&shown["status"], &shown["runningInput"]["text"]), (&json!("interrupted"), &json!("fourth")));
 
+    host.script([Reply::Say("I was cut off.")]);
+    let resumed = host.bots.resume_durable(&host.bot_id, Some("resume-it")).await.unwrap();
+    assert_eq!(resumed["reply"], "I was cut off.");
     let asked = host.ask("Still there?", vec![Reply::Say("Yes.")]).await;
-    assert!(asked.contains("They said hello.") && asked.contains("after the summary"), "{asked}");
+    assert!(asked.contains("They said hello.") && asked.contains("I was cut off."), "{asked}");
     let after = host.texts().await;
-    assert_eq!(after[..8], before);
-    assert_eq!(after[after.len() - 2..], ["Still there?", "Yes."]);
+    assert_eq!(after[..7], before);
+    assert_eq!(after[7], "fourth");
+    assert_eq!(after[after.len() - 3..], ["I was cut off.", "Still there?", "Yes."]);
     host.close().await;
 }
 
