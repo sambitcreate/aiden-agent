@@ -69,6 +69,23 @@ Aiden may have been started with SIGINT, SIGQUIT or SIGHUP ignored, by `nohup` f
 
 If the helper is missing, not trusted or cannot start, the shell runs under `script(1)` as the app's own child. Those shells end with their pane and with the app.
 
+## Rust desktop: removing a worktree
+
+Everything that still works in a managed worktree is stopped before Aiden touches its folder, in this order. Each step is checked, and one that fails keeps the worktree and its record. The worktree of a started chat that never moved into it goes the same way.
+
+| Step | What stops |
+|---|---|
+| 1 | New work: the workspace is marked as changing, so chats, helpers, terminals and design mode's dev servers of it are refused, and a second change of it too. |
+| 2 | Its open operations, background hooks that run in the folder, and design mode's dev servers there. Electron leaves the last two running in the folder it deletes. No background hook starts there from now on: a reply that step 4 ends would start one for its last tool. |
+| 3 | Its shells, as in the table above. |
+| 4 | Its helpers, a queued background one included, then its replies. |
+| 5 | Checks, background commands and pull request follows of its chats. Follows are only paused: they go on if the removal fails, and end with it otherwise. |
+| 6 | Its scheduled work, which also goes on if the removal fails. |
+
+Its Git watch closes whether or not the folder goes. After the folder is gone, its record, panes, artifacts, saved approvals, canvas and the design grants for its folder go too. A removal that was interrupted finishes at the next launch, also when Git had already removed the branch.
+
+A helper's own worktree has no workspace. The background hooks in it are stopped before it is deleted, on the desktop and in `aiden serve`; if one does not end within 5 s, the worktree is kept. `aiden serve` does the same for a managed worktree a phone removes.
+
 ## Quit and update install
 
 `createLifecycleCheck` in `main/application-lifecycle-core.ts` serializes close, reload, quit and onboarding reset. `shutdownAndQuit` joins a shutdown already running, and `cleanupApplication` runs once. `createUpdateInstallIntent` owns an accepted update install. It waits for the check to be free, because whoever holds it owns the outcome. A quit that completes installs the update. A quit cancelled for good withdraws the install before it releases the check, and the update stays ready, so a later ordinary quit cannot install it unasked. A renderer veto retries the quit, and the install rides on that retry. A failed shutdown also withdraws it.
@@ -182,6 +199,7 @@ Traced end-to-end across `main/index.ts` (`requestApplicationQuit`, `runShutdown
 - Every way out goes through `teardown::quit` or `commit_quit`: the menu, **Close → Quit** in Images, the last window, an update, an onboarding reset, and SIGTERM, SIGINT or SIGHUP (`quit_signals.rs` next to it). Each asks first about unsaved edits and image requests in flight; an update that is called off there installs nothing later. A second signal, more than a second after the first, kills the running commands and exits with 130, unless the person answered the first one's question with Cancel: then the next signal asks again. Quitting then saves Computer Use as off (5 s, or the app stays open) and commits the `QuitFence`. From then on no reply, queued message, title, goal round, Bot turn or scheduled run starts.
 - A reply the quit cuts off is saved with its text, its finished steps and `application_shutdown`, so **Resume** works on the next launch. A Stop pressed while the turn is being settled still counts as a Stop. The wait for the replies lasts until the window has been handed each one's end, not only until its run is over.
 - A scheduled run whose reply the quit cuts off records its half answer, its chat and "Stopped before it finished.", and that chat offers **Resume** too. Runs without a reply in flight are cancelled at once. Side questions (`/btw`) end first and are not saved.
+- The person's hooks end after the replies and the helpers, because their end can start one more: the background ones, and the setup of a new worktree that is still waited for (2 s). None starts after that.
 - Closing the window while the app stays open (macOS) asks about unsaved edits too. **Discard** drops them with the window (the open file, the image editor and the design canvases), so a later quit does not ask about work nobody can see. A quit that has something to ask while no window is open opens the window first.
 - Terminals get SIGHUP together, then SIGKILL for those that stay. Main does not wait for that when a terminal runs without its daemon, so such a shell can outlive the app.
 

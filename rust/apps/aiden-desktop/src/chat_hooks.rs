@@ -5,10 +5,9 @@
 
 use std::sync::Arc;
 
-use aiden_hooks::{HookService, HookServiceDeps};
 use aiden_json::Value;
 
-use crate::app::{App, AppPaths, LaunchEnv};
+use crate::app::App;
 
 /// The chat hooks factory over [`App::hooks`]: a chat's folder is its workspace's, except a
 /// No-workspace chat's hidden folder, which runs only global and chat hooks.
@@ -31,13 +30,18 @@ pub fn factory(app: &App) -> aiden_chat_orchestration::service::ChatHooksFactory
     )
 }
 
-/// The hook service of the profile at `paths`. No tool may change the folder of its settings.
-pub fn service(paths: &AppPaths, env: &LaunchEnv) -> HookService {
-    let hooks_root = paths.user_data.join("hooks");
+/// The profile's hook service (`<userData>/hooks/`), loaded by [`load`].
+pub fn open(
+    user_data: &std::path::Path,
+    home: &std::path::Path,
+    env: &crate::app::LaunchEnv,
+) -> aiden_hooks::HookService {
+    let hooks_root = user_data.join("hooks");
     aiden_tools::coding::add_protected_agent_config_roots(std::slice::from_ref(&hooks_root));
-    let mut deps = HookServiceDeps::new(hooks_root, paths.home.clone());
+    // `process.env`: hook commands inherit it, and `AIDEN_HOOKS=0` turns hooks off.
+    let mut deps = aiden_hooks::HookServiceDeps::new(hooks_root, home.to_path_buf());
     deps.env = env.hook_env();
-    HookService::new(deps)
+    aiden_hooks::HookService::new(deps)
 }
 
 /// Loads `<userData>/hooks/` once at launch. A store that can't be read leaves the dispatcher in
@@ -99,7 +103,7 @@ pub fn end_chat_session(app: &App, chat_id: &str) {
 
 /// `endChatWorkspaceSession(chatId, label)` over the app's hook service.
 pub fn end_workspace_session(
-    hooks: &HookService,
+    hooks: &aiden_hooks::HookService,
     home: &std::path::Path,
     runtime: &tokio::runtime::Handle,
     chat_id: &str,

@@ -1443,7 +1443,8 @@ impl GenerationService {
         self.cancel_as_host(stream_id, GenerationCancellationOrigin::ScheduledTaskCancel);
     }
 
-    fn cancel_as_host(&self, stream_id: &str, origin: GenerationCancellationOrigin) {
+    /// Stops `stream_id` for the app's own reason, whoever owns it (`cancelGeneration(id, origin)`).
+    pub fn cancel_as_host(&self, stream_id: &str, origin: GenerationCancellationOrigin) {
         let starting = self.starting_turns().into_iter().find(|(id, _, _)| id == stream_id).map(|(_, _, owner)| owner);
         let owner = starting.or_else(|| lock(&self.0.live).get(stream_id).map(|live| live.owner.clone()));
         if let Some(owner) = owner {

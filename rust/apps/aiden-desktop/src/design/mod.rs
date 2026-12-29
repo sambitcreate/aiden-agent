@@ -16,6 +16,7 @@ mod inspect_page;
 pub mod ipc;
 mod launch_env;
 pub mod layout;
+mod mutation_gate;
 pub mod page_broker;
 pub mod page_host;
 pub mod runtime;
@@ -629,8 +630,12 @@ mod tests {
         // A home of its own: the trashed page must not reach the person's Trash.
         let home = tmp.path().join("home");
         std::fs::create_dir_all(&home).expect("home");
-        let (design, _rt) =
-            DesktopDesignRuntime::new_for_desktop_with_env(&data_dir, &home, &aiden_core::EnvSnapshot::empty());
+        let (design, _rt) = DesktopDesignRuntime::new_for_desktop_with_env(
+            &data_dir,
+            &home,
+            &aiden_core::EnvSnapshot::empty(),
+            Arc::default(),
+        );
         design.register_workspace(DesignWorkspaceRecord {
             id: "ws-rt".to_owned(),
             folder_path: Some(ws_dir.clone()),

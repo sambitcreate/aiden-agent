@@ -10,8 +10,7 @@ use std::sync::Arc;
 use aiden_approvals::source_workspace::{WorktreeSource, resolve_worktree_source};
 use aiden_chats::application::{OwnedWorkspaceOperation, admit_owned_workspace_operation};
 use aiden_git::{CancelToken, GitService};
-use aiden_hooks::HookService;
-use aiden_hooks::surface::{WorktreeSetupHookInput, run_worktree_setup_hooks_with_result};
+use aiden_hooks::ClosedFolder;
 use aiden_json::Value;
 use aiden_remote_host::files::WorkspaceOwner;
 use aiden_remote_host::workspace_service::{FinishFollowThrough, WorkspaceHost as _};
@@ -26,11 +25,12 @@ use aiden_worktrees::{
     WorktreeProvisionerDependencies, WorktreeServiceError, create_workspace_worktree_application_service,
 };
 
-use super::{delete_error, delete_with_git, forget_worktree_rules, git_error};
+use super::setup::{NewWorktree, SetupRun, WorktreeSetup};
+use super::{delete_error, delete_with_git, folder_of, forget_removed_worktree, git_error};
 use crate::app::App;
 use crate::app_proposals::Window;
 use crate::environment_ui::operations::CHANGED_BEFORE_START;
-use crate::workspace_host::{DesktopWorkspaceHost, run_to_end};
+use crate::workspace_host::DesktopWorkspaceHost;
 
 /// `workspaceOwner(event)` for the desktop window.
 const OWNER: &str = "desktop";
@@ -44,8 +44,8 @@ pub struct ManagedWorktrees {
     host: Arc<DesktopWorkspaceHost>,
     git: Arc<GitService>,
     window: Arc<WorkspaceOwner>,
-    /// The person's hooks: a source workspace's WorktreeSetup hooks run in its new worktree.
-    hooks: HookService,
+    /// The person's hooks, which set up a new worktree and stop before one goes.
+    setup: WorktreeSetup,
 }
 
 impl ManagedWorktrees {
@@ -55,7 +55,7 @@ impl ManagedWorktrees {
             host: Arc::clone(&s.workspace_changes.host),
             git: crate::workspace_folder::shared_git_service(s),
             window: Arc::default(),
-            hooks: s.hooks.clone(),
+            setup: s.services.worktree_setup.clone(),
         }
     }
 
@@ -68,12 +68,31 @@ impl ManagedWorktrees {
             owner: phone.unwrap_or(&self.window),
             admitted: BTreeMap::new(),
             mutations: BTreeMap::new(),
+            closed: BTreeMap::new(),
             follow_through: None,
+            planned: None,
             edits_go_too: false,
         })
     }
 
-    /// `create(owner, source, branch, name)` (`git:createWorktree`).
+    /// Makes a worktree, then waits for the person's hooks that set it up. The window lists it
+    /// meanwhile, so it can be deleted, which stops them.
+    fn created<'a>(
+        &'a self,
+        phone: Option<&'a WorkspaceOwner>,
+        create: impl FnOnce(&mut WorkspaceWorktreeApplicationService<DesktopWorktrees<'a>>) -> ServiceResult<Value>,
+    ) -> ServiceResult<Value> {
+        let mut service = self.service(phone);
+        let workspace = create(&mut service)?;
+        let planned = service.dependencies.planned.take();
+        drop(service);
+        if let Some(setup) = planned {
+            setup.run();
+        }
+        Ok(workspace)
+    }
+
+    /// `create(owner, source, branch, name)` (`git:createWorktree`), set up and ready.
     ///
     /// # Errors
     /// The application service's refusal (bad branch, dirty source, capacity, …).
@@ -84,7 +103,7 @@ impl ManagedWorktrees {
         branch: &str,
         name: Option<&str>,
     ) -> ServiceResult<Value> {
-        self.service(phone).create(OWNER, source_workspace_id, branch, name)
+        self.created(phone, |service| service.create(OWNER, source_workspace_id, branch, name))
     }
 
     /// `createFromBase`: a managed worktree that starts from a chosen branch.
@@ -96,7 +115,9 @@ impl ManagedWorktrees {
         source_workspace_id: &str,
         request: WorktreeFromBaseRequest<'_>,
     ) -> ServiceResult<Value> {
-        self.service(None).create_from_base(OWNER, source_workspace_id, request).map(|created| created.workspace)
+        self.created(None, |service| {
+            service.create_from_base(OWNER, source_workspace_id, request).map(|created| created.workspace)
+        })
     }
 
     /// `remove(owner, id, validate, { force: false })` (`git:deleteManagedWorktree`). A worktree with
@@ -110,6 +131,8 @@ impl ManagedWorktrees {
         workspace_id: &str,
         validate: Option<&mut ValidateWorkspace<'_>>,
     ) -> ServiceResult<GitDeleteWorktreeResult> {
+        // `trackDesignOperation`: the design canvas stays open for the whole transaction.
+        let _design = self.host.track_design_operation();
         self.service(phone).remove(OWNER, workspace_id, validate, false)
     }
 
@@ -119,6 +142,7 @@ impl ManagedWorktrees {
     /// # Errors
     /// The refusal of the application service.
     pub fn remove_with_unsaved_edits(&self, workspace_id: &str) -> ServiceResult<GitDeleteWorktreeResult> {
+        let _design = self.host.track_design_operation();
         let mut service = self.service(None);
         service.dependencies.edits_go_too = true;
         service.remove(OWNER, workspace_id, None, false)
@@ -157,7 +181,11 @@ struct DesktopWorktrees<'a> {
     admitted: BTreeMap<String, OwnedWorkspaceOperation>,
     /// The workspaces this transaction holds closed to new work.
     mutations: BTreeMap<String, WorkspaceMutation>,
+    /// Their folders, in which no background hook starts.
+    closed: BTreeMap<String, ClosedFolder>,
     follow_through: Option<FinishFollowThrough>,
+    /// The hooks of the worktree this transaction made.
+    planned: Option<SetupRun>,
     /// The person was asked about the unsaved edit in the worktree. Otherwise its loss is said.
     edits_go_too: bool,
 }
@@ -182,6 +210,9 @@ impl DesktopWorktrees<'_> {
         let workspace = self.record(workspace_id)?;
         if workspace.get("permission").and_then(Value::as_str) == Some("none") {
             return Err("This workspace does not allow local file access.".into());
+        }
+        if let Some(record) = workspace.as_object() {
+            crate::worktree_send::assert_workspace_admission(record)?;
         }
         let folder = workspace.get("folderPath").and_then(Value::as_str).unwrap_or_default();
         let folder_path = std::fs::canonicalize(folder).map_err(|error| error.to_string())?;
@@ -462,6 +493,7 @@ impl WorkspaceWorktreeDependencies for DesktopWorktrees<'_> {
     }
     fn remove_workspace(&mut self, workspace_id: &str) -> ServiceResult<()> {
         let host = self.host();
+        let folder = folder_of(host, workspace_id);
         host.remove_workspace(workspace_id)?;
         // Before the window reads the workspaces again.
         if let Some(window) = host.window().filter(|_| self.edits_go_too) {
@@ -472,10 +504,14 @@ impl WorkspaceWorktreeDependencies for DesktopWorktrees<'_> {
                 }
             });
         }
-        // `removeWorkspace`: the record goes, then its artifacts (`removeWorkspaceArtifacts`).
-        host.remove_artifacts(workspace_id)?;
-        forget_worktree_rules(host, workspace_id);
-        Ok(host.remove_design_canvas(workspace_id, None)?)
+        // `removeWorkspace`: the record goes, then what belongs to it.
+        forget_removed_worktree(host, workspace_id, folder.as_deref());
+        // The window takes down what still shows it.
+        host.close_terminals(workspace_id);
+        Ok(())
+    }
+    fn revoke_design_grants(&mut self, workspace_root: &Path) {
+        self.host().revoke_design_grants(&workspace_root.to_string_lossy());
     }
     fn begin_workspace_mutation(&mut self, workspace_id: &str) -> ServiceResult<()> {
         let mutation = self.host().mutations().begin(workspace_id).map_err(|refused| refused.to_string())?;
@@ -483,6 +519,7 @@ impl WorkspaceWorktreeDependencies for DesktopWorktrees<'_> {
         Ok(())
     }
     fn finish_workspace_mutation(&mut self, workspace_id: &str) {
+        self.closed.remove(workspace_id);
         self.mutations.remove(workspace_id);
     }
     fn workspace_is_changing(&mut self, workspace_id: &str) -> bool {
@@ -490,7 +527,25 @@ impl WorkspaceWorktreeDependencies for DesktopWorktrees<'_> {
     }
     fn cancel_workspace_operations(&mut self, workspace_id: &str, _except: &CancelToken) -> ServiceResult<()> {
         let own = self.admitted.get(workspace_id).map(OwnedWorkspaceOperation::admission);
-        Ok(self.host().operations().cancel_and_settle(workspace_id, own, None)?)
+        self.host().operations().cancel_and_settle(workspace_id, own, None)?;
+        // Main leaves these running in the folder it deletes: background hooks and design mode's
+        // apps (the project's own dev servers). The replies end only after this; what they would
+        // still start is refused, a hook by the closed folder and an app by the mutation.
+        let Some(workspace) = self.host().get_workspace(workspace_id).ok().flatten() else { return Ok(()) };
+        let workspace = Value::Object(workspace);
+        let folder = workspace.get("folderPath").and_then(Value::as_str).unwrap_or_default();
+        let worktree = ManagedWorktreeRecord::from_workspace(&workspace);
+        let worktree = worktree.map_or_else(|| PathBuf::from(folder), |managed| managed.worktree_path);
+        if let Some(closed) = self.parts.setup.close(&worktree)? {
+            self.closed.insert(workspace_id.to_owned(), closed);
+        }
+        Ok(self.host().forget_design_apps(workspace_id, folder)?)
+    }
+    fn close_workspace_git_watcher(&mut self, workspace_id: &str) {
+        if let Some(window) = self.host().window() {
+            let id = workspace_id.to_owned();
+            window.post(move |app| app.close_git_watch(&id));
+        }
     }
     fn close_workspace_terminals(&mut self, workspace_id: &str) -> ServiceResult<()> {
         let Some(window) = self.host().window() else { return Ok(()) };
@@ -521,30 +576,17 @@ impl WorkspaceWorktreeDependencies for DesktopWorktrees<'_> {
     fn notify_changed(&mut self, _created_workspace: Option<&Value>) {
         self.host().changed();
     }
-    /// The source workspace's WorktreeSetup hooks, run in the new worktree.
+    /// The source workspace's WorktreeSetup hooks; [`ManagedWorktrees::created`] runs them.
     fn on_worktree_created(&mut self, event: &ManagedWorktreeCreatedEvent) -> ServiceResult<()> {
-        let path = |path: &Path| path.to_string_lossy().into_owned();
-        let input = WorktreeSetupHookInput {
-            source_folder_path: path(&event.source_folder_path),
-            source_root: path(&event.source_root),
-            worktree_path: path(&event.worktree_path),
-            workspace_path: path(&event.workspace_path),
-            workspace_id: event.workspace.get("id").and_then(Value::as_str).unwrap_or_default().to_owned(),
-            branch: event.branch.clone(),
-        };
-        let hooks = self.parts.hooks.clone();
-        let dispatcher = Arc::new(move || {
-            Arc::new(aiden_chat_orchestration::service::ServiceDispatcher(hooks.clone()))
-                as Arc<dyn aiden_hooks::HookDispatcher>
+        let id = |workspace: &Value| workspace.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+        self.planned = self.parts.setup.plan(NewWorktree {
+            source_workspace_id: &id(&event.source_workspace),
+            workspace_id: &id(&event.workspace),
+            source_root: &event.source_root,
+            worktree_path: &event.worktree_path,
+            workspace_path: &event.workspace_path,
+            branch: &event.branch,
         });
-        let handle = self.host().runtime_handle();
-        let result = run_to_end(handle, run_worktree_setup_hooks_with_result(&input, dispatcher))?;
-        if !result.ran_hooks.is_empty() {
-            self.parts.git.invalidate_worktree_display_cache(&event.worktree_path);
-        }
-        for notice in aiden_hooks::hook_lines_for_log(&result.notices) {
-            eprintln!("aiden: hooks: {notice}");
-        }
         Ok(())
     }
     fn log_error(&mut self, area: &str, message: &str, error: &str) {

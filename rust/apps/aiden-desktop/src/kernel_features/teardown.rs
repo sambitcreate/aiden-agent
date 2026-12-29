@@ -60,6 +60,9 @@ const SCHEDULED_RUNS_GRACE: Duration = Duration::from_millis(2_500);
 /// How long connectors may take to close (`SHUTDOWN_BUDGET_MS.mcpServers`), within the step's budget.
 const CONNECTORS_WAIT: Duration = Duration::from_secs(2);
 
+/// How long the person's hooks may take to end once they are stopped, as in `aiden serve`.
+const HOOKS_WAIT: Duration = Duration::from_secs(2);
+
 const fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)
 }
@@ -157,6 +160,19 @@ fn steps() -> Vec<TeardownStep<App>> {
         Step::on_worker("saved pages' commands", order::SUBSYSTEMS, ms(4_000), |s| {
             let artifacts = Arc::clone(&s.services.artifacts);
             work(move || artifacts.stop_page_work(ms(3_500)))
+        })
+        .in_group(SUBSYSTEMS),
+        // `stopBackgroundHooks()` (`hook-service-main.ts:64-71`), after the replies and helpers whose end
+        // starts them. A Bot that ends beside it starts none either.
+        Step::on_worker("hooks", order::SUBSYSTEMS, HOOKS_WAIT + ms(500), |s| {
+            // Without the background half none ran.
+            let handle = s.services.background.as_ref()?.runtime.handle().clone();
+            let setup = s.services.worktree_setup.clone();
+            work(move || {
+                if handle.block_on(async { tokio::time::timeout(HOOKS_WAIT, setup.shut_down()).await }).is_err() {
+                    eprintln!("aiden: a hook did not end before Aiden quit");
+                }
+            })
         })
         .in_group(SUBSYSTEMS),
         Step::on_worker("the design's app servers", order::SUBSYSTEMS, ms(3_000), |s| {
@@ -542,6 +558,8 @@ mod tests {
             // A reply waits for its helpers.
             ("background subagents", "replies"),
             ("finished replies", "subagents"),
+            // Their end runs the person's hooks once more.
+            ("subagents", "hooks"),
             ("subagents", "spending and usage"),
             ("spending and usage", "usage data"),
             ("usage data", "Remote Access"),

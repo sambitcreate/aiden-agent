@@ -36,8 +36,8 @@ pub use design::{
     recover_deleted_chat_canvas,
 };
 pub use operations::{
-    OwnedWorkspaceOperation, WorkspaceOperationAdmission, WorkspaceOperationDocumentOwner, WorkspaceOperationRegistry,
-    admit_owned_workspace_operation,
+    OwnedWorkspaceOperation, SETTLEMENT_TIMEOUT_MESSAGE, WorkspaceOperationAdmission, WorkspaceOperationDocumentOwner,
+    WorkspaceOperationRegistry, admit_owned_workspace_operation,
 };
 pub use scratch::{
     AttachScratchFileEntry, InspectAttachFilesResult, ScratchCopyTransaction,

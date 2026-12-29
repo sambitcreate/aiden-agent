@@ -23,7 +23,37 @@ pub struct WorkspaceMutationGate {
 #[derive(Debug, Default)]
 struct GateState {
     changing: HashSet<String>,
-    admissions: HashMap<String, HashMap<u64, Arc<AtomicBool>>>,
+    admissions: HashMap<String, HashMap<u64, Arc<Abort>>>,
+}
+
+/// `signal` of one admission.
+#[derive(Default)]
+struct Abort {
+    aborted: AtomicBool,
+    listeners: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Abort {
+    fn listeners(&self) -> std::sync::MutexGuard<'_, Vec<Box<dyn FnOnce() + Send>>> {
+        self.listeners.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn abort(&self) {
+        let listeners = {
+            let mut listeners = self.listeners();
+            self.aborted.store(true, Ordering::SeqCst);
+            std::mem::take(&mut *listeners)
+        };
+        for listener in listeners {
+            listener();
+        }
+    }
+}
+
+impl std::fmt::Debug for Abort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Abort").field("aborted", &self.aborted).finish_non_exhaustive()
+    }
 }
 
 /// `"The workspace is already changing."`
@@ -66,14 +96,26 @@ pub struct WorkspaceAdmission {
     gate: Arc<WorkspaceMutationGate>,
     workspace_id: String,
     id: u64,
-    aborted: Arc<AtomicBool>,
+    signal: Arc<Abort>,
     released: AtomicBool,
 }
 
 impl WorkspaceAdmission {
     /// `signal.aborted`: a mutation of this workspace began while it was held.
     pub fn aborted(&self) -> bool {
-        self.aborted.load(Ordering::SeqCst)
+        self.signal.aborted.load(Ordering::SeqCst)
+    }
+
+    /// `signal.addEventListener('abort', listener)`: runs at once when it was aborted already, else on
+    /// the thread that begins the mutation.
+    pub fn on_abort(&self, listener: impl FnOnce() + Send + 'static) {
+        let mut listeners = self.signal.listeners();
+        if self.aborted() {
+            drop(listeners);
+            listener();
+        } else {
+            listeners.push(Box::new(listener));
+        }
     }
 
     /// `release()`.
@@ -118,10 +160,11 @@ impl WorkspaceMutationGate {
         if !state.changing.insert(workspace_id.to_owned()) {
             return Err(WorkspaceGateRefusal(WORKSPACE_ALREADY_CHANGING));
         }
-        for aborted in state.admissions.get(workspace_id).into_iter().flat_map(HashMap::values) {
-            aborted.store(true, Ordering::SeqCst);
-        }
+        let held: Vec<_> = state.admissions.get(workspace_id).into_iter().flat_map(HashMap::values).cloned().collect();
         drop(state);
+        for signal in held {
+            signal.abort();
+        }
         Ok(WorkspaceMutation {
             gate: Arc::clone(self),
             workspace_id: workspace_id.to_owned(),
@@ -136,14 +179,14 @@ impl WorkspaceMutationGate {
             return Err(WorkspaceGateRefusal(WORKSPACE_CHANGING));
         }
         let id = self.next.fetch_add(1, Ordering::SeqCst);
-        let aborted = Arc::new(AtomicBool::new(false));
-        state.admissions.entry(workspace_id.to_owned()).or_default().insert(id, Arc::clone(&aborted));
+        let signal = Arc::new(Abort::default());
+        state.admissions.entry(workspace_id.to_owned()).or_default().insert(id, Arc::clone(&signal));
         drop(state);
         Ok(WorkspaceAdmission {
             gate: Arc::clone(self),
             workspace_id: workspace_id.to_owned(),
             id,
-            aborted,
+            signal,
             released: AtomicBool::new(false),
         })
     }
@@ -248,8 +291,20 @@ mod tests {
         let gate = Arc::new(WorkspaceMutationGate::new());
         let held = gate.admit("w").unwrap();
         let other = gate.admit("x").unwrap();
+        let told = Arc::new(AtomicU64::new(0));
+        let listener = |told: &Arc<AtomicU64>| {
+            let told = Arc::clone(told);
+            move || {
+                told.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        held.on_abort(listener(&told));
+        other.on_abort(listener(&told));
         let mutation = gate.begin("w").unwrap();
         assert!(held.aborted());
+        assert_eq!(told.load(Ordering::SeqCst), 1, "only the held one of this workspace is told");
+        held.on_abort(listener(&told));
+        assert_eq!(told.load(Ordering::SeqCst), 2, "at once, because it is over already");
         assert!(!other.aborted());
         assert_eq!(gate.admit("w").unwrap_err(), WorkspaceGateRefusal(WORKSPACE_CHANGING));
         assert_eq!(gate.begin("w").unwrap_err(), WorkspaceGateRefusal(WORKSPACE_ALREADY_CHANGING));

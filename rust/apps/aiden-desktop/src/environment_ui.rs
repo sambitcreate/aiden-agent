@@ -1439,6 +1439,15 @@ impl App {
                 self.end_branch_picker();
                 self.reload_workspaces();
                 self.git_changed(&asked.source);
+                // Deleting it while the person's setup hooks ran stopped them, and may not be done yet.
+                let going = |id: &str| {
+                    self.workspace_by_id(id).is_none() || self.workspace_changes.mutations.is_changing(Some(id))
+                };
+                if workspace.get("id").and_then(Value::as_str).is_none_or(going) {
+                    self.refresh_workspace_git_probe();
+                    self.sync();
+                    return false;
+                }
                 // A started chat stays where it is and a new one opens in the worktree; a new chat
                 // moves to the worktree itself (`moveNewChatToWorkspace`). Whoever went elsewhere
                 // meanwhile stays there.

@@ -777,6 +777,7 @@ impl WorkflowLaneWorktreeManager for FakeLaneWorktreeManager {
         self.allocated.fetch_add(1, Ordering::SeqCst);
         Ok(AllocatedLaneWorktree {
             worktree_root: self.canonical_wt.clone(),
+            managed_worktree: crate::fake_managed_worktree(),
             summary: fake_worktree_summary(run_id, SubagentWorktreeDisposition::Active),
         })
     }

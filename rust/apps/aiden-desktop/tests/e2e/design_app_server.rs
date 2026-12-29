@@ -7,6 +7,8 @@
 pub(crate) mod helpers;
 
 use aiden_design_core::design_app::DesignAppPhase;
+use aiden_design_core::design_app::DesignAppProblem;
+use aiden_e2e::E2E_WORKSPACE_ID;
 use helpers::*;
 
 const DESIGN_CHAT: &str = "Design the landing page";
@@ -120,5 +122,30 @@ fn a_second_chat_in_the_same_workspace_neither_starts_a_second_server_nor_asks_a
     assert_eq!(running.len(), 1);
     assert_eq!(running[0].origin.as_deref(), Some(origin.as_str()));
     assert_eq!(running[0].revision, first.revision);
+    assert!(answers(&origin));
+}
+
+/// `gate: workspaceMutationGate` (`design-canvas/main.ts:453`): while the workspace is being changed
+/// or deleted a waiting start ends and no other begins; afterwards the app starts as usual.
+#[test]
+fn no_app_starts_while_its_workspace_is_changing() {
+    let mut app = launch(&[(GRACE, "15000")]);
+    seed_app(app.workspace_dir(), "node server.mjs", None);
+    let chat_id = open_design_chat(&mut app, DESIGN_CHAT);
+    wait_card(&mut app);
+    let interrupted = |a: &aiden_e2e::AppHarness| {
+        root_app(a, &chat_id).is_some_and(|status| status.problem == Some(DesignAppProblem::Interrupted))
+    };
+
+    let change = app.state().workspace_changes.mutations.begin(E2E_WORKSPACE_ID).expect("the change");
+    app.wait_until("the waiting start to end", |a| run_card(a).is_none() && interrupted(a));
+    choose(&mut app, "Start");
+    run_for(&mut app, 1_000);
+    assert!(run_card(&app).is_none(), "nothing starts during the change");
+    assert!(interrupted(&app));
+
+    drop(change);
+    choose(&mut app, "Start");
+    let origin = allow_and_run(&mut app, &chat_id);
     assert!(answers(&origin));
 }
