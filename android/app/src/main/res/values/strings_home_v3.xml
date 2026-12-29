@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- v3 Home top bar, unpaired shell, and status -->
+    <string name="home_open_menu">Open menu</string>
+    <string name="home_app_mark">Aiden</string>
+    <string name="home_inbox_needs_you_cd" tools:ignore="PluralsCandidate">Inbox, %1$d waiting</string>
+    <string name="home_inbox_badge_count">%1$d</string>
+    <string name="home_inbox_badge_overflow">99+</string>
+    <string name="home_run_on_many" tools:ignore="PluralsCandidate">%1$d Macs</string>
+    <string name="home_run_on_pill_cd">Run on %1$s. Choose a computer.</string>
+    <string name="home_unpaired_title">Connect your computer</string>
+    <string name="home_unpaired_body">Pair Aiden on your Mac, Linux computer, or server to start chats and keep up with your Bots.</string>
+    <string name="home_add_computer">Add Computer</string>
+
+    <!-- Time-of-day greeting and calm status summary -->
+    <string name="home_greeting_morning">Good morning</string>
+    <string name="home_greeting_afternoon">Good afternoon</string>
+    <string name="home_greeting_evening">Good evening</string>
+    <string name="home_greeting_hello">Hello</string>
+    <string name="home_greeting_with_name">%1$s, %2$s</string>
+    <string name="home_status_unpaired">No computers paired</string>
+    <string name="home_status_all_quiet">All quiet</string>
+    <string name="home_status_connected_one">1 computer connected</string>
+    <string name="home_status_connected_many" tools:ignore="PluralsCandidate">%1$d computers connected</string>
+    <string name="home_status_needs_you_one">1 Bot needs you</string>
+    <string name="home_status_needs_you_many" tools:ignore="PluralsCandidate">%1$d Bots need you</string>
+    <string name="home_status_chat_needs_you_one">1 chat needs you</string>
+    <string name="home_status_chat_needs_you_many" tools:ignore="PluralsCandidate">%1$d chats need you</string>
+    <string name="home_reason_one_thing">1 thing needs you</string>
+    <string name="home_reason_many_things" tools:ignore="PluralsCandidate">%1$d things need you</string>
+    <string name="home_reason_waiting_for_you">Waiting for you</string>
+    <string name="home_reason_interrupted">Interrupted</string>
+    <string name="home_reason_needs_model">Needs an AI model</string>
+    <string name="home_status_working">Working</string>
+    <string name="home_status_needs_you">Needs you</string>
+    <string name="home_status_failed">Failed</string>
+    <string name="home_away_working">Your Bots worked while you were away</string>
+
+    <!-- Quick-start starter suggestions -->
+    <string name="home_starter_ask">Ask anything…</string>
+    <string name="home_starter_build">Let’s build…</string>
+    <string name="home_starter_plan">Plan something…</string>
+    <string name="home_starter_task">Start a task…</string>
+
+    <!-- Needs you callout and From your Bots digest -->
+    <string name="home_needs_you_title">Needs you</string>
+    <string name="home_catch_up">Catch Up</string>
+    <string name="home_needs_you_fallback" tools:ignore="PluralsCandidate">%1$d waiting on you</string>
+    <string name="home_from_your_bots">From your Bots</string>
+    <string name="home_see_all_bots">See all Bots</string>
+    <string name="home_digest_quiet">Nothing new from your Bots today.</string>
+    <string name="home_digest_no_bots_title">No Bots yet</string>
+    <string name="home_digest_no_bots_body">Bots that run on your computer show up here.</string>
+    <string name="home_make_first_bot">Make your first Bot</string>
+    <string name="home_loading_bots">Loading news from your Bots</string>
+    <string name="home_offline_bots">Your computer is offline. These are your Bots as it last listed them.</string>
+
+    <!-- Inline Quick Composer -->
+    <string name="home_composer_placeholder" tools:ignore="TypographyEllipsis">Ask Aiden or start work...</string>
+    <string name="home_composer_run_on">Run on</string>
+    <string name="home_composer_target_cd">Run on %1$s. Choose a computer.</string>
+    <string name="home_composer_voice_cd">Start voice input</string>
+    <string name="home_composer_send_cd">Send</string>
+    <string name="home_composer_starting">Starting a chat…</string>
+    <string name="home_composer_starting_on">Starting a chat on %1$s…</string>
+
+    <!-- Run on sheet -->
+    <string name="run_on_title">Run on</string>
+    <string name="run_on_subtitle">New chats and Bots start on the computer you choose. You can pick another each time.</string>
+    <string name="run_on_no_computers">No computers paired yet.</string>
+    <string name="run_on_loading">Loading computers</string>
+    <string name="run_on_add">Add a computer</string>
+    <string name="run_on_add_subtitle">Scan the code in Aiden on your computer</string>
+    <string name="run_on_manage">Manage computers</string>
+    <string name="run_on_pair_again_hint">Pair it again from Manage computers.</string>
+    <string name="run_on_power_online">Online</string>
+    <string name="run_on_power_connecting">Connecting…</string>
+    <string name="run_on_power_offline">Offline</string>
+    <string name="run_on_power_offline_last_seen">Offline · last seen %1$s</string>
+    <string name="run_on_power_needs_pairing">Needs pairing</string>
+    <string name="run_on_power_revoked">Access revoked</string>
+    <string name="run_on_platform_linux">Linux</string>
+    <string name="run_on_running_bots_one">1 Bot running</string>
+    <string name="run_on_running_bots_many" tools:ignore="PluralsCandidate">%1$d Bots running</string>
+    <string name="run_on_running_chats_one">1 chat running</string>
+    <string name="run_on_running_chats_many" tools:ignore="PluralsCandidate">%1$d chats running</string>
+    <string name="run_on_running_bots_part_one">1 Bot</string>
+    <string name="run_on_running_bots_part_many" tools:ignore="PluralsCandidate">%1$d Bots</string>
+    <string name="run_on_running_chats_part_one">1 chat</string>
+    <string name="run_on_running_chats_part_many" tools:ignore="PluralsCandidate">%1$d chats</string>
+    <string name="run_on_running_both">%1$s, %2$s running</string>
+
+    <!-- Active runs accessory and sheet -->
+    <string name="running_accessory_one">1 running</string>
+    <string name="running_accessory_many" tools:ignore="PluralsCandidate">%1$d running</string>
+    <string name="running_accessory_cd_one">Running: %1$s</string>
+    <string name="running_accessory_cd_many" tools:ignore="PluralsCandidate">Running: %1$s, and %2$d more</string>
+    <string name="running_chats_title">Running chats</string>
+    <string name="running_chats_empty">Nothing’s running</string>
+</resources>
