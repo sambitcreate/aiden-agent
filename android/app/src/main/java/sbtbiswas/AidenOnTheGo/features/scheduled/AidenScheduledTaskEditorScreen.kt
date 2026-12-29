@@ -1,5 +1,6 @@
 package sbtbiswas.AidenOnTheGo.features.scheduled
 
+import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,13 +32,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -60,7 +59,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -70,9 +70,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.R
-import sbtbiswas.AidenOnTheGo.models.AidenScheduledBot
+import sbtbiswas.AidenOnTheGo.models.AidenModelCatalog
 import sbtbiswas.AidenOnTheGo.models.AidenScheduledCadence
 import sbtbiswas.AidenOnTheGo.models.AidenScheduledMcpServer
 import sbtbiswas.AidenOnTheGo.models.AidenScheduledScript
@@ -89,13 +90,10 @@ import sbtbiswas.AidenOnTheGo.models.AidenWorkspace
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspacePermission
 import sbtbiswas.AidenOnTheGo.models.cadence
 import sbtbiswas.AidenOnTheGo.models.usesLegacyInheritedMcpAccess
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogConfirmButton
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenDialogDismissButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenEmptyState
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSegmentedPillRow
-import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenUi
@@ -105,15 +103,14 @@ import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenSwitchColors
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenTextFieldColors
 import java.time.Instant
+import java.time.LocalTime
 import java.time.ZoneId
+import java.time.chrono.IsoChronology
 import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeFormatterBuilder
+import java.time.format.FormatStyle
 import java.util.Locale
 import java.util.TimeZone
-
-private enum class AidenScriptSlot {
-    PRE,
-    POST
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -124,16 +121,19 @@ fun AidenScheduledTaskEditorScreen(
     onSaved: (AidenScheduledTask) -> Unit,
     modifier: Modifier = Modifier,
     workspaceChoices: List<AidenWorkspace> = emptyList(),
-    botChoices: List<AidenScheduledBot> = emptyList(),
     scripts: List<AidenScheduledScript> = emptyList(),
     mcpServers: List<AidenScheduledMcpServer> = emptyList(),
     hasCurrentMcpInventory: Boolean = false,
     canWrite: Boolean = true,
     defaultTimezone: String = TimeZone.getDefault().id,
-    initialDraft: AidenScheduledTaskDraft? = null
+    initialDraft: AidenScheduledTaskDraft? = null,
+    modelCatalog: AidenModelCatalog? = null,
+    idempotencyKeys: MutableMap<String, String>? = null
 ) {
     val palette = AidenTheme.palette
-    val resources = LocalResources.current
+    val context = LocalContext.current
+    val locale = LocalConfiguration.current.locales[0]
+    val is24Hour = DateFormat.is24HourFormat(context)
     val haptics = LocalAidenHaptics.current
     val reduceMotion = aidenReduceMotion()
     val scope = rememberCoroutineScope()
@@ -157,9 +157,9 @@ fun AidenScheduledTaskEditorScreen(
     var isSaving by remember { mutableStateOf(false) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var actionErrorIssue by remember { mutableStateOf<AidenScheduledTaskDraftIssue?>(null) }
-    var editingScriptSlot by remember { mutableStateOf<AidenScriptSlot?>(null) }
-    var editingScriptText by remember { mutableStateOf("") }
-
+    var isReviewing by remember(task?.id, task?.revision) { mutableStateOf(false) }
+    val localIdempotencyKeys = remember(task?.id, transport) { mutableMapOf<String, String>() }
+    val controllerIdempotencyKeys = idempotencyKeys ?: localIdempotencyKeys
     val fallbackErrorMessage = stringResource(R.string.scheduled_editor_save_failed)
     val connectToSaveMessage = stringResource(R.string.scheduled_editor_connect_to_save)
     val writeRequiredMessage = stringResource(R.string.scheduled_editor_write_required)
@@ -191,6 +191,27 @@ fun AidenScheduledTaskEditorScreen(
         if (loaded != null) scriptChoices = loaded
     }
 
+    LaunchedEffect(modelCatalog, canWrite) {
+        if (!canWrite) return@LaunchedEffect
+        val catalog = modelCatalog ?: return@LaunchedEffect
+        var next = draft
+        if (next.providerId == null) {
+            catalog.defaults["providerId"]?.let { next = next.copy(providerId = it) }
+        }
+        if (next.modelId == null) {
+            catalog.defaults["modelId"]?.let { next = next.copy(modelId = it) }
+        }
+        if (next != draft) draft = next
+    }
+
+    val allProviders = modelCatalog?.providers.orEmpty()
+    val visibleProviders = modelCatalog?.visibleProviders.orEmpty()
+    val selectedProvider = allProviders.firstOrNull { it.id == draft.providerId }
+    val availableModels = selectedProvider?.visibleModels.orEmpty()
+    val currentHiddenProvider = selectedProvider?.takeIf { it.visibleModels.isEmpty() }
+    val currentHiddenModel = selectedProvider?.models?.firstOrNull { it.id == draft.modelId && it.isHidden }
+    val selectedModel = selectedProvider?.models?.firstOrNull { it.id == draft.modelId }
+
     val currentMcpServers = if (mcpInventoryKnown) loadedMcpServers else null
     val controller = remember(
         task?.id,
@@ -198,7 +219,8 @@ fun AidenScheduledTaskEditorScreen(
         transport,
         mcpInventoryKnown,
         loadedMcpServers,
-        canWrite
+        canWrite,
+        controllerIdempotencyKeys
     ) {
         AidenScheduledTaskEditorController(
             transport = transport,
@@ -208,7 +230,8 @@ fun AidenScheduledTaskEditorScreen(
             fallbackErrorMessage = fallbackErrorMessage,
             unavailableMessage = connectToSaveMessage,
             writeRequiredMessage = writeRequiredMessage,
-            alreadySavingMessage = alreadySavingMessage
+            alreadySavingMessage = alreadySavingMessage,
+            idempotencyKeys = controllerIdempotencyKeys
         )
     }
 
@@ -232,6 +255,7 @@ fun AidenScheduledTaskEditorScreen(
         val schedule = draft.schedule.trim()
         val timezone = draft.timezone.trim()
         if (schedule.isEmpty() || timezone.isEmpty()) return@LaunchedEffect
+        delay(300)
         val preview = try {
             activeTransport.previewSchedule(schedule, timezone, 3)
         } catch (error: CancellationException) {
@@ -245,8 +269,8 @@ fun AidenScheduledTaskEditorScreen(
     val previewZone = remember(draft.timezone) {
         runCatching { ZoneId.of(draft.timezone.trim()) }.getOrElse { ZoneId.systemDefault() }
     }
-    val previewFormatter = remember {
-        DateTimeFormatter.ofPattern("EEE, MMM d 'at' h:mm a", Locale.getDefault())
+    val previewFormatter = remember(locale, is24Hour) {
+        aidenPreviewDateTimeFormatter(locale, is24Hour)
     }
 
     fun submit() {
@@ -258,6 +282,7 @@ fun AidenScheduledTaskEditorScreen(
             try {
                 when (val outcome = controller.save(draft)) {
                     is AidenScheduledTaskSaveOutcome.Saved -> {
+                        isReviewing = false
                         haptics.success()
                         onSaved(outcome.task)
                     }
@@ -274,7 +299,9 @@ fun AidenScheduledTaskEditorScreen(
     }
 
     BackHandler {
-        if (!isSaving) onDismiss()
+        if (!isSaving) {
+            if (isReviewing) isReviewing = false else onDismiss()
+        }
     }
 
     Scaffold(
@@ -285,14 +312,22 @@ fun AidenScheduledTaskEditorScreen(
                 title = {
                     Text(
                         stringResource(
-                            if (task == null) R.string.scheduled_editor_new_title else R.string.scheduled_editor_edit_title
+                            when {
+                                isReviewing -> R.string.scheduled_editor_review_step_title
+                                task == null -> R.string.scheduled_editor_new_title
+                                else -> R.string.scheduled_editor_edit_title
+                            }
                         ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = { if (!isSaving) onDismiss() }) {
+                    IconButton(onClick = {
+                        if (!isSaving) {
+                            if (isReviewing) isReviewing = false else onDismiss()
+                        }
+                    }) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
@@ -314,11 +349,130 @@ fun AidenScheduledTaskEditorScreen(
                 body = stringResource(R.string.scheduled_editor_access_required_body),
                 modifier = Modifier.fillMaxSize().padding(padding)
             )
+        } else if (isReviewing) {
+            val workspaceChoicesForReview = aidenWorkspaceChoicesForSchedule(workspaceChoices, draft.workspaceId)
+            val selectedWorkspaceLabel = draft.workspaceId?.let { id ->
+                workspaceChoicesForReview.firstOrNull { it.id == id }?.name
+                    ?: stringResource(R.string.scheduled_editor_unavailable_workspace)
+            } ?: stringResource(R.string.scheduled_editor_no_workspace)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = AidenUi.ScreenGutter, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                AidenScheduledEditorSection(title = stringResource(R.string.scheduled_editor_review_your_task)) {
+                    AidenScheduledReviewRow(
+                        stringResource(R.string.scheduled_editor_review_task_label),
+                        draft.name.trim()
+                    )
+                    AidenScheduledReviewRow(
+                        stringResource(R.string.scheduled_editor_review_schedule_label),
+                        AidenScheduledTaskPresentation.cadence(draft.schedule)
+                    )
+                    AidenScheduledReviewRow(
+                        stringResource(R.string.scheduled_editor_review_timezone_label),
+                        draft.timezone.trim()
+                    )
+                    AidenScheduledReviewRow(
+                        stringResource(R.string.scheduled_editor_review_mode_label),
+                        stringResource(
+                            if (draft.mode == AidenScheduledTaskMode.LLM) R.string.scheduled_editor_mode_ask_aiden
+                            else R.string.scheduled_editor_mode_run_script
+                        )
+                    )
+                    AidenScheduledReviewRow(
+                        stringResource(R.string.scheduled_editor_review_workspace_label),
+                        selectedWorkspaceLabel
+                    )
+                    AidenScheduledReviewRow(
+                        stringResource(R.string.scheduled_editor_review_permission_label),
+                        stringResource(
+                            if (draft.permission == AidenScheduledTaskPermission.READ_ONLY) R.string.scheduled_editor_permission_read_only
+                            else R.string.scheduled_editor_permission_full
+                        )
+                    )
+                    if (draft.mode == AidenScheduledTaskMode.LLM) {
+                        AidenScheduledReviewRow(
+                            stringResource(R.string.scheduled_editor_review_provider_label),
+                            selectedProvider?.label ?: stringResource(R.string.scheduled_editor_app_default)
+                        )
+                        AidenScheduledReviewRow(
+                            stringResource(R.string.scheduled_editor_review_model_label),
+                            selectedModel?.label ?: stringResource(R.string.scheduled_editor_app_default)
+                        )
+                        AidenScheduledReviewRow(
+                            stringResource(R.string.scheduled_editor_review_connectors_label),
+                            draft.mcpAccessReviewSummary(loadedMcpServers)
+                        )
+                    } else {
+                        AidenScheduledReviewRow(
+                            stringResource(R.string.scheduled_editor_review_script_label),
+                            draft.scriptId?.let { id ->
+                                scriptChoices.firstOrNull { it.id == id }?.name
+                                    ?: stringResource(R.string.scheduled_editor_script_unavailable)
+                            } ?: stringResource(R.string.scheduled_editor_script_none)
+                        )
+                    }
+                    AidenScheduledReviewRow(
+                        stringResource(R.string.scheduled_editor_review_notifications_label),
+                        stringResource(
+                            if (draft.notify) R.string.scheduled_editor_review_notifications_on
+                            else R.string.scheduled_editor_review_notifications_off
+                        )
+                    )
+                }
+                if (draft.mode == AidenScheduledTaskMode.LLM && draft.prompt.trim().isNotEmpty()) {
+                    AidenScheduledEditorSection(title = stringResource(R.string.scheduled_editor_review_what_title)) {
+                        Text(
+                            draft.prompt.trim(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.foreground
+                        )
+                    }
+                }
+                Text(
+                    stringResource(R.string.scheduled_editor_review_confirm_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondary
+                )
+                AidenScheduledEditorErrorBanner(errorText)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AidenTonalButton(
+                        text = stringResource(R.string.scheduled_editor_review_back),
+                        onClick = { if (!isSaving) isReviewing = false },
+                        enabled = !isSaving,
+                        modifier = Modifier.weight(1f)
+                    )
+                    AidenPrimaryButton(
+                        text = if (isSaving) {
+                            stringResource(R.string.scheduled_editor_saving)
+                        } else if (task == null) {
+                            stringResource(R.string.scheduled_editor_review_create)
+                        } else {
+                            stringResource(R.string.scheduled_editor_review_save)
+                        },
+                        onClick = ::submit,
+                        enabled = !isSaving && validationIssue == null,
+                        leadingIcon = Icons.Default.Check,
+                        modifier = Modifier.weight(1f).heightIn(min = AidenUi.MinimumTouchTarget)
+                    )
+                }
+                Spacer(Modifier.height(24.dp))
+            }
         } else {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = AidenUi.ScreenGutter, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
@@ -669,58 +823,80 @@ fun AidenScheduledTaskEditorScreen(
                         }
                     )
 
-                    val noBotLabel = stringResource(R.string.scheduled_editor_no_bot)
-                    val unavailableBotLabel = stringResource(R.string.scheduled_editor_unavailable_bot)
-                    val botOptions = buildList {
-                        add("" to noBotLabel)
-                        botChoices.forEach { add(it.id to it.name) }
-                        val selectedId = draft.botId
-                        if (selectedId != null && botChoices.none { it.id == selectedId }) {
-                            add(selectedId to unavailableBotLabel)
+                    if (draft.mode == AidenScheduledTaskMode.LLM) {
+                        val appDefaultLabel = stringResource(R.string.scheduled_editor_app_default)
+                        val unavailableProviderLabel = stringResource(R.string.scheduled_editor_unavailable_provider)
+                        val providerOptions = buildList {
+                            add("" to appDefaultLabel)
+                            visibleProviders.forEach { add(it.id to it.label) }
+                            val selectedId = draft.providerId
+                            if (selectedId != null &&
+                                visibleProviders.none { it.id == selectedId } &&
+                                allProviders.none { it.id == selectedId }
+                            ) {
+                                add(selectedId to unavailableProviderLabel)
+                            }
+                        }
+                        val providerValue = providerOptions
+                            .firstOrNull { it.first == (draft.providerId ?: "") }
+                            ?.second
+                            ?: appDefaultLabel
+                        AidenScheduledDropdown(
+                            label = stringResource(R.string.scheduled_editor_provider_label),
+                            value = providerValue,
+                            options = providerOptions,
+                            onSelect = { id ->
+                                val nextProviderId = id.takeIf { it.isNotEmpty() }
+                                val provider = allProviders.firstOrNull { it.id == nextProviderId }
+                                val nextModelId = when {
+                                    nextProviderId == null -> null
+                                    provider == null -> draft.modelId
+                                    provider.visibleModels.none { it.id == draft.modelId } ->
+                                        provider.visibleModels.firstOrNull()?.id
+                                    else -> draft.modelId
+                                }
+                                draft = draft.copy(providerId = nextProviderId, modelId = nextModelId)
+                            }
+                        )
+                        currentHiddenProvider?.let { provider ->
+                            Text(
+                                stringResource(R.string.scheduled_editor_current_provider, provider.label),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondary
+                            )
+                        }
+                        val unavailableModelLabel = stringResource(R.string.scheduled_editor_unavailable_model)
+                        val modelOptions = buildList {
+                            add("" to appDefaultLabel)
+                            availableModels.forEach { add(it.id to it.label) }
+                            val selectedId = draft.modelId
+                            if (selectedId != null &&
+                                availableModels.none { it.id == selectedId } &&
+                                (selectedProvider == null || selectedProvider.models.none { it.id == selectedId })
+                            ) {
+                                add(selectedId to unavailableModelLabel)
+                            }
+                        }
+                        val modelValue = modelOptions
+                            .firstOrNull { it.first == (draft.modelId ?: "") }
+                            ?.second
+                            ?: appDefaultLabel
+                        AidenScheduledDropdown(
+                            label = stringResource(R.string.scheduled_editor_model_label),
+                            value = modelValue,
+                            options = modelOptions,
+                            onSelect = { id ->
+                                draft = draft.copy(modelId = id.takeIf { it.isNotEmpty() })
+                            }
+                        )
+                        currentHiddenModel?.let { model ->
+                            Text(
+                                stringResource(R.string.scheduled_editor_current_model, model.label),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondary
+                            )
                         }
                     }
-                    AidenScheduledDropdown(
-                        label = stringResource(R.string.scheduled_editor_bot_label),
-                        value = botOptions
-                            .firstOrNull { it.first == (draft.botId ?: "") }
-                            ?.second
-                            ?: noBotLabel,
-                        options = botOptions,
-                        onSelect = { id -> draft = draft.copy(botId = id.takeIf { it.isNotEmpty() }) }
-                    )
-                }
-
-                AidenScheduledEditorSection(title = stringResource(R.string.scheduled_editor_section_scripts)) {
-                    val preTitle = stringResource(R.string.scheduled_editor_pre_script_title)
-                    val postTitle = stringResource(R.string.scheduled_editor_post_script_title)
-                    AidenScheduledScriptSlot(
-                        title = preTitle,
-                        script = draft.preScript,
-                        addLabel = stringResource(R.string.scheduled_editor_script_add_pre),
-                        onAdd = {
-                            editingScriptText = ""
-                            editingScriptSlot = AidenScriptSlot.PRE
-                        },
-                        onEdit = {
-                            editingScriptText = draft.preScript.orEmpty()
-                            editingScriptSlot = AidenScriptSlot.PRE
-                        },
-                        onRemove = { draft = draft.copy(preScript = null) }
-                    )
-                    AidenScheduledScriptSlot(
-                        title = postTitle,
-                        script = draft.postScript,
-                        addLabel = stringResource(R.string.scheduled_editor_script_add_post),
-                        onAdd = {
-                            editingScriptText = ""
-                            editingScriptSlot = AidenScriptSlot.POST
-                        },
-                        onEdit = {
-                            editingScriptText = draft.postScript.orEmpty()
-                            editingScriptSlot = AidenScriptSlot.POST
-                        },
-                        onRemove = { draft = draft.copy(postScript = null) }
-                    )
                 }
 
                 if (draft.mode == AidenScheduledTaskMode.LLM) {
@@ -851,11 +1027,6 @@ fun AidenScheduledTaskEditorScreen(
                         checked = draft.notify,
                         onCheckedChange = { draft = draft.copy(notify = it) }
                     )
-                    AidenScheduledSwitchRow(
-                        label = stringResource(R.string.scheduled_editor_enabled_label),
-                        checked = draft.enabled,
-                        onCheckedChange = { draft = draft.copy(enabled = it) }
-                    )
                     Text(
                         stringResource(R.string.scheduled_editor_access_note),
                         style = MaterialTheme.typography.bodySmall,
@@ -863,43 +1034,15 @@ fun AidenScheduledTaskEditorScreen(
                     )
                 }
 
-                AnimatedVisibility(
-                    visible = errorText != null,
-                    enter = fadeIn(AidenMotion.short(reduceMotion)),
-                    exit = fadeOut(AidenMotion.short(reduceMotion))
-                ) {
-                    if (errorText != null) {
-                        Surface(
-                            color = palette.danger.copy(alpha = 0.12f),
-                            shape = MaterialTheme.shapes.medium,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    stringResource(R.string.scheduled_editor_review_title),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = palette.dangerText
-                                )
-                                Text(
-                                    errorText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = palette.dangerText
-                                )
-                            }
-                        }
-                    }
-                }
+                AidenScheduledEditorErrorBanner(errorText)
 
                 AidenPrimaryButton(
-                    text = if (isSaving) {
-                        stringResource(R.string.scheduled_editor_saving)
-                    } else {
-                        stringResource(R.string.action_save)
+                    text = stringResource(R.string.scheduled_editor_review_action),
+                    onClick = {
+                        if (!isSaving && validationIssue == null) {
+                            isReviewing = true
+                        }
                     },
-                    onClick = ::submit,
                     enabled = !isSaving && validationIssue == null,
                     leadingIcon = Icons.Default.Check,
                     modifier = Modifier.fillMaxWidth().heightIn(min = AidenUi.MinimumTouchTarget)
@@ -908,62 +1051,62 @@ fun AidenScheduledTaskEditorScreen(
             }
         }
     }
+}
 
-    val activeScriptSlot = editingScriptSlot
-    if (activeScriptSlot != null) {
-        val slotTitle = stringResource(
-            if (activeScriptSlot == AidenScriptSlot.PRE) {
-                R.string.scheduled_editor_pre_script_title
-            } else {
-                R.string.scheduled_editor_post_script_title
-            }
-        )
-        AlertDialog(
-            onDismissRequest = { editingScriptSlot = null },
-            title = { Text(stringResource(R.string.scheduled_editor_script_dialog_title, slotTitle)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+@Composable
+private fun AidenScheduledEditorErrorBanner(errorText: String?) {
+    val palette = AidenTheme.palette
+    val reduceMotion = aidenReduceMotion()
+    AnimatedVisibility(
+        visible = errorText != null,
+        enter = fadeIn(AidenMotion.short(reduceMotion)),
+        exit = fadeOut(AidenMotion.short(reduceMotion))
+    ) {
+        if (errorText != null) {
+            Surface(
+                color = palette.danger.copy(alpha = 0.12f),
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Text(
-                        stringResource(R.string.scheduled_editor_script_dialog_label),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.secondary
+                        stringResource(R.string.scheduled_editor_review_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = palette.dangerText
                     )
-                    TextField(
-                        value = editingScriptText,
-                        onValueChange = { editingScriptText = it.take(32_768) },
-                        placeholder = { Text(stringResource(R.string.scheduled_editor_script_dialog_placeholder)) },
-                        minLines = 4,
-                        maxLines = 10,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                        colors = aidenTextFieldColors(),
-                        shape = MaterialTheme.shapes.large,
-                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-                        modifier = Modifier.fillMaxWidth()
+                    Text(
+                        errorText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.dangerText
                     )
                 }
-            },
-            confirmButton = {
-                AidenDialogConfirmButton(
-                    text = stringResource(R.string.scheduled_editor_script_dialog_save),
-                    onClick = {
-                        val value = editingScriptText.trim().takeIf { it.isNotEmpty() }
-                        val next = draft.copy()
-                        if (activeScriptSlot == AidenScriptSlot.PRE) {
-                            next.preScript = value
-                        } else {
-                            next.postScript = value
-                        }
-                        draft = next
-                        editingScriptSlot = null
-                    }
-                )
-            },
-            dismissButton = { AidenDialogDismissButton(onClick = { editingScriptSlot = null }) },
-            shape = AidenShape.Dialog,
-            containerColor = palette.raised
+            }
+        }
+    }
+}
+
+@Composable
+private fun AidenScheduledReviewRow(label: String, value: String) {
+    val palette = AidenTheme.palette
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.secondary,
+            modifier = Modifier.width(88.dp)
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = palette.foreground,
+            modifier = Modifier.weight(1f)
         )
     }
 }
+
 
 internal fun aidenWorkspaceChoicesForSchedule(
     workspaces: List<AidenWorkspace>,
@@ -1123,6 +1266,9 @@ private fun AidenScheduledTimeSelector(
     onChange: (AidenScheduledCadence) -> Unit
 ) {
     val palette = AidenTheme.palette
+    val context = LocalContext.current
+    val locale = LocalConfiguration.current.locales[0]
+    val is24Hour = DateFormat.is24HourFormat(context)
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
@@ -1134,7 +1280,7 @@ private fun AidenScheduledTimeSelector(
             modifier = Modifier.weight(1f)
         )
         Text(
-            editorClockLabel(cadence.hour, cadence.minute),
+            editorClockLabel(cadence.hour, cadence.minute, is24Hour, locale),
             style = MaterialTheme.typography.titleMedium,
             color = palette.foreground
         )
@@ -1143,7 +1289,7 @@ private fun AidenScheduledTimeSelector(
         label = stringResource(R.string.scheduled_editor_hour_label),
         value = cadence.hour,
         range = 0..23,
-        format = { editorHourLabel(it) },
+        format = { editorHourLabel(it, is24Hour, locale) },
         onChange = { onChange(cadence.copy(hour = it)) }
     )
     AidenScheduledStepper(
@@ -1192,71 +1338,6 @@ private fun AidenScheduledSwitchRow(
 }
 
 @Composable
-private fun AidenScheduledScriptSlot(
-    title: String,
-    script: String?,
-    addLabel: String,
-    onAdd: () -> Unit,
-    onEdit: () -> Unit,
-    onRemove: () -> Unit
-) {
-    val palette = AidenTheme.palette
-    if (script == null) {
-        AidenTonalButton(
-            text = addLabel,
-            onClick = onAdd,
-            leadingIcon = Icons.Default.Add,
-            modifier = Modifier.fillMaxWidth().heightIn(min = AidenUi.MinimumTouchTarget)
-        )
-    } else {
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = AidenUi.MinimumTouchTarget)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.secondary
-                    )
-                    Text(
-                        script.lineSequence().firstOrNull().orEmpty().ifBlank {
-                            stringResource(R.string.scheduled_editor_script_none)
-                        },
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = palette.foreground,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(onClick = onEdit) {
-                    Icon(
-                        Icons.Default.Edit,
-                        contentDescription = stringResource(R.string.scheduled_editor_script_edit_cd, title),
-                        tint = palette.secondary
-                    )
-                }
-                IconButton(onClick = onRemove) {
-                    Icon(
-                        Icons.Default.Delete,
-                        contentDescription = stringResource(R.string.scheduled_editor_script_remove_cd, title),
-                        tint = palette.danger
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun cadenceTitle(kind: AidenScheduledCadence.Kind): String = stringResource(
     when (kind) {
         AidenScheduledCadence.Kind.MINUTES -> R.string.scheduled_editor_cadence_minutes
@@ -1298,20 +1379,77 @@ private fun AidenScheduledTaskDraftIssue.labelRes(): Int = when (this) {
     AidenScheduledTaskDraftIssue.UNAVAILABLE_CONNECTORS -> R.string.scheduled_editor_issue_unavailable_connectors
 }
 
-private fun editorClockLabel(hour: Int, minute: Int): String {
-    val suffix = if (hour < 12) "AM" else "PM"
-    val displayHour = when (val normalized = hour % 12) {
-        0 -> 12
-        else -> normalized
-    }
-    return String.format(Locale.US, "%d:%02d %s", displayHour, minute, suffix)
+private fun editorClockLabel(hour: Int, minute: Int, is24Hour: Boolean, locale: Locale): String {
+    val time = LocalTime.of(hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+    val pattern = if (is24Hour) "HH:mm" else "h:mm a"
+    return DateTimeFormatter.ofPattern(pattern, locale).format(time)
 }
 
-private fun editorHourLabel(hour: Int): String {
-    val suffix = if (hour < 12) "AM" else "PM"
-    val displayHour = when (val normalized = hour % 12) {
-        0 -> 12
-        else -> normalized
+private fun editorHourLabel(hour: Int, is24Hour: Boolean, locale: Locale): String {
+    val normalized = hour.coerceIn(0, 23)
+    if (is24Hour) return normalized.toString().padStart(2, '0')
+    val time = LocalTime.of(normalized, 0)
+    return DateTimeFormatter.ofPattern("h a", locale).format(time)
+}
+
+/** Localized medium date + short time; honors Android's 24-hour setting over locale defaults. */
+internal fun aidenPreviewDateTimeFormatter(locale: Locale, is24Hour: Boolean): DateTimeFormatter {
+    val pattern = DateTimeFormatterBuilder.getLocalizedDateTimePattern(
+        FormatStyle.MEDIUM,
+        FormatStyle.SHORT,
+        IsoChronology.INSTANCE,
+        locale
+    )
+    val adjusted = aidenAdjustHourCyclePattern(pattern, is24Hour)
+    return if (adjusted == pattern) {
+        DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT).withLocale(locale)
+    } else {
+        DateTimeFormatter.ofPattern(adjusted, locale)
     }
-    return "$displayHour $suffix"
+}
+
+internal fun aidenAdjustHourCyclePattern(pattern: String, is24Hour: Boolean): String {
+    val out = StringBuilder()
+    var hasAmPm = false
+    var originalUses24Hour = false
+    var quoted = false
+    var index = 0
+    while (index < pattern.length) {
+        val ch = pattern[index]
+        if (ch == '\'') {
+            if (index + 1 < pattern.length && pattern[index + 1] == '\'') {
+                out.append("''")
+                index += 2
+                continue
+            }
+            quoted = !quoted
+            out.append(ch)
+            index += 1
+            continue
+        }
+        if (!quoted) {
+            when (ch) {
+                'a' -> {
+                    hasAmPm = true
+                    if (!is24Hour) out.append(ch)
+                }
+                'h', 'K' -> out.append(if (is24Hour) (if (ch == 'h') 'H' else 'k') else ch)
+                'H', 'k' -> {
+                    originalUses24Hour = true
+                    out.append(if (is24Hour) ch else (if (ch == 'H') 'h' else 'K'))
+                }
+                else -> out.append(ch)
+            }
+        } else {
+            out.append(ch)
+        }
+        index += 1
+    }
+    var adjusted = out.toString()
+    if (!is24Hour && !hasAmPm && originalUses24Hour) {
+        adjusted += " a"
+    }
+    adjusted = adjusted.replace(Regex("\\s+"), " ").trim()
+    adjusted = adjusted.replace(Regex("^[,;\\s]+"), "").replace(Regex("[,;\\s]+$"), "")
+    return adjusted
 }

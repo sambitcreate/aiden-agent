@@ -144,6 +144,8 @@ class AidenRemoteClient(
         const val SIMULATOR_HELPER_PATH = "/simulators/hub/vendor/serve-sim/helper"
         /** The Mac's route grammar for revision-61 change, proposal and lesson ids. */
         private val BOT_UX_ITEM_ID = Regex("^[A-Za-z0-9._:-]{1,160}$")
+        /** The Mac's route grammar for scheduled task ids. */
+        private val SCHEDULED_TASK_ID = Regex("^[A-Za-z0-9._:-]{1,160}$")
 
         // Null optional pairing fields must be omitted. Older Macs reject the
         // additive keys (and even explicit nulls) as an unknown payload shape.
@@ -1234,21 +1236,6 @@ class AidenRemoteClient(
             "/chats/$chatId",
             method = "PATCH",
             ifMatchRevision = revision,
-            bodyJson = json.encodeToString(ChatUpdateRequest(title)),
-            botScope = AidenBotPrivateResponseScope.ChatProjection
-        ) { bytes ->
-            val chat = strictContractDecode { strictJsonParser.decodeFromString<AidenChat>(String(bytes, Charsets.UTF_8)) }
-            if (chat.id != chatId) throw AidenRemoteClientException.InvalidResponse()
-            chat
-        }
-    }
-
-    /** Convenience rename without an explicit revision; the Mac enforces its current revision rules. */
-    suspend fun renameChat(chatId: String, title: String): AidenChat {
-        AidenBotWire.validateIdentifier(chatId, "chatId", AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
-        return executeRequest(
-            "/chats/$chatId",
-            method = "PATCH",
             bodyJson = json.encodeToString(ChatUpdateRequest(title)),
             botScope = AidenBotPrivateResponseScope.ChatProjection
         ) { bytes ->
@@ -3252,21 +3239,25 @@ class AidenRemoteClient(
         bodyJson = json.encodeToString(AidenScheduledTaskMutation.serializer(), mutation),
         idempotencyKey = idempotencyKey,
         acceptedStatus = setOf(201)
-    ) { bytes ->
-        strictContractDecode { strictJsonParser.decodeFromString<AidenScheduledTask>(String(bytes, Charsets.UTF_8)) }
-    }
+    ) { bytes -> decodeScheduledTask(bytes) }
 
     suspend fun updateScheduledTask(
         id: String,
         revision: String,
         mutation: AidenScheduledTaskMutation
-    ): AidenScheduledTask = executeRequest(
-        "/scheduled-tasks/$id",
-        method = "PATCH",
-        ifMatchRevision = revision,
-        bodyJson = json.encodeToString(AidenScheduledTaskMutation.serializer(), mutation)
-    ) { bytes ->
-        strictContractDecode { strictJsonParser.decodeFromString<AidenScheduledTask>(String(bytes, Charsets.UTF_8)) }
+    ): AidenScheduledTask {
+        if (!SCHEDULED_TASK_ID.matches(id)) throw AidenRemoteClientException.InvalidResponse()
+        validateRevisionHeader(revision)
+        return executeRequest(
+            "/scheduled-tasks/$id",
+            method = "PATCH",
+            bodyJson = json.encodeToString(AidenScheduledTaskMutation.serializer(), mutation),
+            ifMatchRevision = revision
+        ) { bytes ->
+            val saved = decodeScheduledTask(bytes)
+            if (saved.id != id) throw AidenRemoteClientException.InvalidResponse()
+            saved
+        }
     }
 
     /** `POST /scheduled-tasks/preview`: next [count] (clamped to 1...20) run times in [timezone]. */
@@ -3283,6 +3274,45 @@ class AidenRemoteClient(
             if (preview.dates.size > 20) throw AidenRemoteClientException.InvalidResponse()
             preview.dates
         }
+    }
+
+    /** `GET /scheduled-tasks/scripts`: server-inventoried scripts without paths. */
+    suspend fun scheduledScripts(workspaceId: String? = null): List<AidenScheduledScript> {
+        val query = workspaceId?.let { "?workspaceId=${AidenHostQuery.value(it)}" } ?: ""
+        return executeRequest("/scheduled-tasks/scripts$query") { bytes ->
+            val resp = strictContractDecode {
+                strictJsonParser.decodeFromString<ScheduledScriptListResponse>(String(bytes, Charsets.UTF_8))
+            }
+            if (resp.scripts.size > 4_000 ||
+                resp.scripts.any { script ->
+                    !script.id.startsWith("script_") ||
+                        script.id.codePointCount(0, script.id.length) != 50 ||
+                        script.name.isEmpty()
+                }
+            ) {
+                throw AidenRemoteClientException.InvalidResponse()
+            }
+            resp.scripts
+        }
+    }
+
+    /** `GET /scheduled-tasks/mcp-servers`: enabled MCP server IDs and display names only. */
+    suspend fun scheduledMcpServers(): List<AidenScheduledMcpServer> = executeRequest(
+        "/scheduled-tasks/mcp-servers"
+    ) { bytes ->
+        val resp = strictContractDecode {
+            strictJsonParser.decodeFromString<ScheduledMcpServerListResponse>(String(bytes, Charsets.UTF_8))
+        }
+        if (resp.servers.size > 4_000 ||
+            resp.servers.any { server ->
+                server.id.isEmpty() || server.id.codePointCount(0, server.id.length) > 256 ||
+                    server.name.isEmpty() || server.name.codePointCount(0, server.name.length) > 256
+            } ||
+            resp.servers.map { it.id }.toSet().size != resp.servers.size
+        ) {
+            throw AidenRemoteClientException.InvalidResponse()
+        }
+        resp.servers
     }
 
     suspend fun scheduledSettings(): AidenScheduledSettings = executeRequest("/scheduled-tasks/settings") { bytes ->
@@ -3951,6 +3981,12 @@ class AidenRemoteClient(
 
     @Serializable
     private data class ScheduledTaskListResponse(val tasks: List<AidenScheduledTask>)
+
+    @Serializable
+    private data class ScheduledScriptListResponse(val scripts: List<AidenScheduledScript>)
+
+    @Serializable
+    private data class ScheduledMcpServerListResponse(val servers: List<AidenScheduledMcpServer>)
 
     @Serializable
     private data class ScheduledRunListResponse(val runs: List<AidenScheduledRun>)

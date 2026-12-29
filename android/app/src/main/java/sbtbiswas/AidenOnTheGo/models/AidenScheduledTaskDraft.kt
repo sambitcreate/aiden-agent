@@ -26,11 +26,6 @@ data class AidenScheduledMcpServer(
     val name: String
 )
 
-data class AidenScheduledBot(
-    val id: String,
-    val name: String
-)
-
 /**
  * The request body shared by `POST /scheduled-tasks` and
  * `PATCH /scheduled-tasks/{id}`. Optional fields are omitted from JSON when
@@ -48,9 +43,6 @@ data class AidenScheduledTaskMutation(
     val workspaceId: String? = null,
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
-    val botId: String? = null,
-    @OptIn(ExperimentalSerializationApi::class)
-    @EncodeDefault(EncodeDefault.Mode.NEVER)
     val providerId: String? = null,
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
@@ -64,16 +56,7 @@ data class AidenScheduledTaskMutation(
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val prompt: String? = null,
-    @OptIn(ExperimentalSerializationApi::class)
-    @EncodeDefault(EncodeDefault.Mode.NEVER)
-    val preScript: String? = null,
-    @OptIn(ExperimentalSerializationApi::class)
-    @EncodeDefault(EncodeDefault.Mode.NEVER)
-    val postScript: String? = null,
     val notify: Boolean = true,
-    @OptIn(ExperimentalSerializationApi::class)
-    @EncodeDefault(EncodeDefault.Mode.NEVER)
-    val enabled: Boolean = true,
     val confirmedForeground: Boolean = true
 )
 
@@ -147,15 +130,11 @@ data class AidenScheduledTaskDraft(
     var mode: AidenScheduledTaskMode = AidenScheduledTaskMode.LLM,
     var permission: AidenScheduledTaskPermission = AidenScheduledTaskPermission.READ_ONLY,
     var workspaceId: String? = null,
-    var botId: String? = null,
     var providerId: String? = null,
     var modelId: String? = null,
     var mcpServerIds: Set<String> = emptySet(),
     var scriptId: String? = null,
-    var preScript: String? = null,
-    var postScript: String? = null,
     var notify: Boolean = true,
-    var enabled: Boolean = true,
     val hasResolvedMcpScope: Boolean = true
 ) {
     val schedule: String get() = cadence.cronExpression
@@ -265,7 +244,6 @@ data class AidenScheduledTaskDraft(
             mode = mode,
             permission = permission,
             workspaceId = workspaceId,
-            botId = botId?.trim()?.takeIf { it.isNotEmpty() },
             providerId = providerId.takeIf { mode == AidenScheduledTaskMode.LLM },
             modelId = modelId.takeIf { mode == AidenScheduledTaskMode.LLM },
             mcpServerIds = if (mode == AidenScheduledTaskMode.LLM && hasResolvedMcpScope) {
@@ -275,10 +253,7 @@ data class AidenScheduledTaskDraft(
             },
             scriptId = scriptId.takeIf { mode == AidenScheduledTaskMode.SCRIPT },
             prompt = prompt.trim().takeIf { mode == AidenScheduledTaskMode.LLM },
-            preScript = preScript?.trim()?.takeIf { it.isNotEmpty() },
-            postScript = postScript?.trim()?.takeIf { it.isNotEmpty() },
             notify = notify,
-            enabled = enabled,
             confirmedForeground = true
         )
 
@@ -313,7 +288,6 @@ data class AidenScheduledTaskDraft(
                 mcpServerIds = resolvedMcpIds,
                 scriptId = task.scriptId,
                 notify = task.notify,
-                enabled = task.enabled,
                 hasResolvedMcpScope = !legacy || currentMcpServers != null
             )
         }
@@ -615,7 +589,7 @@ private fun parseCronField(
 ): Pair<Set<Int>, Boolean>? {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return null
-    val wildcard = trimmed.startsWith("*")
+    val wildcard = trimmed == "*"
     val values = sortedSetOf<Int>()
     for (part in trimmed.split(',')) {
         val token = part.trim()
@@ -745,10 +719,10 @@ class AidenScheduledTaskEditorController(
     private val fallbackErrorMessage: String = "Aiden couldn't save this scheduled task.",
     private val unavailableMessage: String = "Connect to your paired desktop to save this scheduled task.",
     private val writeRequiredMessage: String = "Schedule write access is required to change scheduled tasks.",
-    private val alreadySavingMessage: String = "Aiden is already saving this scheduled task."
+    private val alreadySavingMessage: String = "Aiden is already saving this scheduled task.",
+    private val idempotencyKeys: MutableMap<String, String> = mutableMapOf()
 ) {
     private var saving = false
-    private val keys = mutableMapOf<String, String>()
 
     val isSaving: Boolean get() = saving
 
@@ -796,7 +770,7 @@ class AidenScheduledTaskEditorController(
         } else {
             "update:${task.id}:${task.revision}:$mutation"
         }
-        val key = keys.getOrPut(action) { makeKey() }
+        val key = idempotencyKeys.getOrPut(action) { makeKey() }
         saving = true
         errorMessage = null
         return try {
@@ -805,14 +779,14 @@ class AidenScheduledTaskEditorController(
             } else {
                 activeTransport.updateTask(task.id, task.revision, mutation, key)
             }
-            keys.remove(action)
+            idempotencyKeys.remove(action)
             errorMessage = null
             AidenScheduledTaskSaveOutcome.Saved(saved)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             val ambiguous = isAmbiguousFailure(error)
-            if (!ambiguous) keys.remove(action)
+            if (!ambiguous) idempotencyKeys.remove(action)
             val message = error.message?.takeIf { it.isNotBlank() } ?: fallbackErrorMessage
             errorMessage = message
             AidenScheduledTaskSaveOutcome.Failed(message, ambiguous = ambiguous)

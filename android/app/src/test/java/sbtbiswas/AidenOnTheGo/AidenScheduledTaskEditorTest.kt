@@ -3,6 +3,7 @@ package sbtbiswas.AidenOnTheGo
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -10,6 +11,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import sbtbiswas.AidenOnTheGo.features.scheduled.aidenPreviewDateTimeFormatter
 import sbtbiswas.AidenOnTheGo.features.scheduled.aidenWorkspaceChoicesForSchedule
 import sbtbiswas.AidenOnTheGo.models.AidenScheduledCadence
 import sbtbiswas.AidenOnTheGo.models.AidenScheduledMcpServer
@@ -37,6 +39,8 @@ import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteErrorCode
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteErrorEnvelope
 import java.io.IOException
 import java.time.Instant
+import java.time.ZoneId
+import java.util.Locale
 
 class AidenScheduledTaskEditorTest {
     @Test
@@ -77,6 +81,10 @@ class AidenScheduledTaskEditorTest {
             "10 10 * * 6",
             AidenScheduledCadence(kind = AidenScheduledCadence.Kind.WEEKLY, minute = 10, hour = 10, weekday = 9).cronExpression
         )
+
+        val steppedDayOfMonth = AidenScheduledCadence.parse("0 9 */2 * *")
+        assertEquals(AidenScheduledCadence.Kind.CUSTOM, steppedDayOfMonth.kind)
+        assertEquals("0 9 */2 * *", steppedDayOfMonth.cronExpression)
 
         val manual = AidenScheduledTaskDraft.newManualDefault(timezone = "America/New_York")
         assertEquals("0 9 * * 1-5", manual.schedule)
@@ -218,6 +226,36 @@ class AidenScheduledTaskEditorTest {
                 Instant.parse("2026-07-27T09:00:00Z")
             ),
             sixField
+        )
+
+        val steppedDayOfMonth = nextRunInstants(
+            cron = "0 9 */2 * *",
+            timezone = "UTC",
+            count = 3,
+            from = Instant.parse("2026-07-24T00:00:00Z")
+        )
+        assertEquals(
+            listOf(
+                Instant.parse("2026-07-25T09:00:00Z"),
+                Instant.parse("2026-07-27T09:00:00Z"),
+                Instant.parse("2026-07-29T09:00:00Z")
+            ),
+            steppedDayOfMonth
+        )
+
+        val steppedDayOfWeek = nextRunInstants(
+            cron = "0 9 * * */2",
+            timezone = "UTC",
+            count = 3,
+            from = Instant.parse("2026-07-24T00:00:00Z")
+        )
+        assertEquals(
+            listOf(
+                Instant.parse("2026-07-25T09:00:00Z"),
+                Instant.parse("2026-07-26T09:00:00Z"),
+                Instant.parse("2026-07-28T09:00:00Z")
+            ),
+            steppedDayOfWeek
         )
 
         val springForward = nextRunInstants(
@@ -394,7 +432,7 @@ class AidenScheduledTaskEditorTest {
     }
 
     @Test
-    fun mutationEncodesOptionalFieldsAndTrimmedValues() {
+    fun mutationEncodesOnlyTheThirteenAllowedKeysAndTrimmedValues() {
         val draft = AidenScheduledTaskDraft(
             name = "  Daily brief  ",
             prompt = "  Summarize changes  ",
@@ -405,11 +443,9 @@ class AidenScheduledTaskEditorTest {
             ),
             timezone = " UTC ",
             workspaceId = "workspace-1",
-            botId = " bot-7 ",
-            preScript = "  echo pre  ",
-            postScript = "   ",
-            notify = false,
-            enabled = false
+            providerId = "provider-1",
+            modelId = "model-1",
+            notify = false
         )
         val mutation = draft.mutation
         assertEquals("Daily brief", mutation.name)
@@ -417,31 +453,48 @@ class AidenScheduledTaskEditorTest {
         assertEquals("UTC", mutation.timezone)
         assertEquals("Summarize changes", mutation.prompt)
         assertEquals("workspace-1", mutation.workspaceId)
-        assertEquals("bot-7", mutation.botId)
-        assertEquals("echo pre", mutation.preScript)
-        assertNull(mutation.postScript)
+        assertEquals("provider-1", mutation.providerId)
+        assertEquals("model-1", mutation.modelId)
         assertEquals(false, mutation.notify)
-        assertEquals(false, mutation.enabled)
         assertTrue(mutation.confirmedForeground)
 
         val json = Json { encodeDefaults = true; explicitNulls = false }
-        val encoded = json.encodeToString(AidenScheduledTaskMutation.serializer(), draft.mutation)
-        assertTrue(encoded.contains("\"confirmedForeground\":true"))
-        assertTrue(encoded.contains("\"preScript\":\"echo pre\""))
-        assertTrue(encoded.contains("\"botId\":\"bot-7\""))
-        assertTrue(encoded.contains("\"enabled\":false"))
-        assertFalse(encoded.contains("postScript"))
-        assertTrue(encoded.contains("\"mcpServerIds\":[]"))
+        val encodedObject = Json.parseToJsonElement(
+            json.encodeToString(AidenScheduledTaskMutation.serializer(), mutation)
+        ).jsonObject
+        assertEquals(
+            setOf(
+                "name",
+                "schedule",
+                "timezone",
+                "mode",
+                "permission",
+                "confirmedForeground",
+                "workspaceId",
+                "providerId",
+                "modelId",
+                "mcpServerIds",
+                "prompt",
+                "notify"
+            ),
+            encodedObject.keys
+        )
 
         val defaultMutation = AidenScheduledTaskDraft(
             name = "Daily",
             prompt = "Summarize",
             timezone = "UTC"
         ).mutation
-        val defaultEncoded = json.encodeToString(AidenScheduledTaskMutation.serializer(), defaultMutation)
-        assertFalse(defaultEncoded.contains("\"enabled\""))
-        assertFalse(defaultEncoded.contains("\"botId\""))
-        assertFalse(defaultEncoded.contains("\"preScript\""))
+        val defaultEncoded = Json.parseToJsonElement(
+            json.encodeToString(AidenScheduledTaskMutation.serializer(), defaultMutation)
+        ).jsonObject
+        assertFalse(defaultEncoded.containsKey("workspaceId"))
+        assertFalse(defaultEncoded.containsKey("providerId"))
+        assertFalse(defaultEncoded.containsKey("modelId"))
+        assertFalse(defaultEncoded.containsKey("scriptId"))
+        assertFalse(defaultEncoded.containsKey("enabled"))
+        assertFalse(defaultEncoded.containsKey("botId"))
+        assertFalse(defaultEncoded.containsKey("preScript"))
 
         val scriptDraft = AidenScheduledTaskDraft(
             name = "Backup",
@@ -454,7 +507,42 @@ class AidenScheduledTaskEditorTest {
         )
         assertNull(scriptDraft.mutation.prompt)
         assertNull(scriptDraft.mutation.mcpServerIds)
+        assertNull(scriptDraft.mutation.providerId)
+        assertNull(scriptDraft.mutation.modelId)
         assertEquals(scriptDraft.scriptId, scriptDraft.mutation.scriptId)
+
+        val scriptEncoded = Json.parseToJsonElement(
+            json.encodeToString(AidenScheduledTaskMutation.serializer(), scriptDraft.mutation)
+        ).jsonObject
+        val allowedKeys = setOf(
+            "name", "schedule", "timezone", "mode", "permission", "confirmedForeground",
+            "workspaceId", "providerId", "modelId", "mcpServerIds", "scriptId", "prompt", "notify"
+        )
+        assertEquals(allowedKeys, (encodedObject.keys + scriptEncoded.keys))
+        assertTrue((encodedObject.keys + scriptEncoded.keys).all { it in allowedKeys })
+        for (removed in listOf("botId", "preScript", "postScript", "enabled")) {
+            assertFalse("Mutation must not encode $removed", encodedObject.containsKey(removed))
+            assertFalse("Mutation must not encode $removed", scriptEncoded.containsKey(removed))
+        }
+    }
+
+    @Test
+    fun previewFormatterHonorsLocaleAndAndroid24HourSetting() {
+        val instant = Instant.parse("2026-08-30T16:05:00Z")
+        val zone = ZoneId.of("UTC")
+        val twelveHour = aidenPreviewDateTimeFormatter(Locale.US, is24Hour = false).withZone(zone).format(instant)
+        assertTrue(twelveHour.contains("4:05"))
+        assertTrue(twelveHour.contains("PM"))
+        assertFalse(twelveHour.contains(" at "))
+
+        val twentyFourHour = aidenPreviewDateTimeFormatter(Locale.US, is24Hour = true).withZone(zone).format(instant)
+        assertTrue(twentyFourHour.contains("16:05"))
+        assertFalse(twentyFourHour.contains("PM"))
+        assertFalse(twentyFourHour.contains(" at "))
+
+        val german24 = aidenPreviewDateTimeFormatter(Locale.GERMANY, is24Hour = true).withZone(zone).format(instant)
+        assertTrue(german24.contains("16:05"))
+        assertFalse(german24.contains("PM"))
     }
 
     @Test
@@ -465,9 +553,6 @@ class AidenScheduledTaskEditorTest {
         val createDraft = validDraft().apply {
             name = " Daily brief "
             prompt = " Summarize "
-            preScript = " echo pre "
-            postScript = " echo post "
-            enabled = false
         }
         val createController = AidenScheduledTaskEditorController(
             transport = transport,
@@ -483,9 +568,6 @@ class AidenScheduledTaskEditorTest {
         assertEquals("key-create-1", createKey)
         assertEquals("Daily brief", createMutation.name)
         assertEquals("Summarize", createMutation.prompt)
-        assertEquals("echo pre", createMutation.preScript)
-        assertEquals("echo post", createMutation.postScript)
-        assertEquals(false, createMutation.enabled)
         assertTrue(createMutation.confirmedForeground)
         assertNull(createController.errorMessage)
         assertFalse(createController.isSaving)
@@ -592,6 +674,43 @@ class AidenScheduledTaskEditorTest {
         assertEquals(1, updateTransport.updateCalls.size)
         assertEquals(editDraft, AidenScheduledTaskDraft.fromTask(baseline, null).copy(name = "Changed on phone"))
         assertFalse(editController.isSaving)
+    }
+
+    @Test
+    fun rejectedCreateKeysSurviveControllerRecreationUntilDefinitiveResult() = runTest {
+        val transport = FakeTransport()
+        transport.createFailure = IOException("network dropped")
+        val keyStore = mutableMapOf<String, String>()
+        val generated = ArrayDeque(listOf("key-1", "key-2", "key-3"))
+        val draft = validDraft()
+        val first = AidenScheduledTaskEditorController(
+            transport = transport,
+            replacing = null,
+            currentMcpServers = null,
+            makeKey = { generated.removeFirst() },
+            idempotencyKeys = keyStore
+        )
+        val firstOutcome = first.save(draft)
+        assertTrue(firstOutcome is AidenScheduledTaskSaveOutcome.Failed)
+        assertTrue((firstOutcome as AidenScheduledTaskSaveOutcome.Failed).ambiguous)
+        assertEquals(1, keyStore.size)
+
+        // Recomposition recreates the controller after the inventory refresh; the
+        // retained key must still be reused so a retry cannot create a duplicate.
+        transport.createFailure = null
+        transport.createResult = task(id = "task_created", revision = "rev_created", name = "Daily")
+        val recreated = AidenScheduledTaskEditorController(
+            transport = transport,
+            replacing = null,
+            currentMcpServers = null,
+            makeKey = { generated.removeFirst() },
+            idempotencyKeys = keyStore
+        )
+        val retried = recreated.save(draft)
+        assertTrue(retried is AidenScheduledTaskSaveOutcome.Saved)
+        assertEquals("key-1", transport.createCalls.last().second)
+        assertTrue(keyStore.isEmpty())
+        assertEquals(2, transport.createCalls.size)
     }
 
     @Test

@@ -114,6 +114,20 @@ internal class AidenRemoteScheduledTaskMutationTransport(
         return dates
     }
 
+    override suspend fun loadScripts(workspaceId: String?): List<AidenScheduledScript>? {
+        requireAuthority()
+        val scripts = client.scheduledScripts(workspaceId)
+        requireAuthority()
+        return scripts
+    }
+
+    override suspend fun loadMcpServers(): List<AidenScheduledMcpServer>? {
+        requireAuthority()
+        val servers = client.scheduledMcpServers()
+        requireAuthority()
+        return servers
+    }
+
     private fun idempotencyUuid(raw: String): UUID = try {
         UUID.fromString(raw)
     } catch (_: IllegalArgumentException) {
@@ -172,9 +186,9 @@ fun AidenScheduledTasksScreen(
     var creatingTask by rememberSaveable { mutableStateOf(false) }
     var editingTaskId by rememberSaveable { mutableStateOf<String?>(null) }
     var editorWorkspaces by remember { mutableStateOf<List<AidenWorkspace>>(emptyList()) }
-    var editorBots by remember { mutableStateOf<List<AidenScheduledBot>>(emptyList()) }
     var editorMcpServers by remember { mutableStateOf<List<AidenScheduledMcpServer>>(emptyList()) }
     var editorHasMcpInventory by remember { mutableStateOf(false) }
+    var editorModelCatalog by remember { mutableStateOf<AidenModelCatalog?>(null) }
     val coordinatorWorkspaces by coordinator.workspaces.collectAsStateWithLifecycle()
     val effectiveTransport = remember(mutationTransport, coordinator, client, instanceId) {
         if (mutationTransport != null) {
@@ -388,6 +402,10 @@ fun AidenScheduledTasksScreen(
         operationTaskId = null
         operationRequestId = null
         runs = emptyList()
+        editorWorkspaces = emptyList()
+        editorMcpServers = emptyList()
+        editorHasMcpInventory = false
+        editorModelCatalog = null
     }
 
     LaunchedEffect(canWriteSchedules, effectiveTransport) {
@@ -405,33 +423,45 @@ fun AidenScheduledTasksScreen(
         }
     }
 
-    LaunchedEffect(editorOpen, coordinatorWorkspaces, client) {
+    LaunchedEffect(editorOpen, coordinatorWorkspaces, client, instanceId) {
         if (!editorOpen) return@LaunchedEffect
-        val activeClient = client
-        editorWorkspaces = coordinatorWorkspaces.ifEmpty {
-            if (activeClient == null) {
-                emptyList()
-            } else {
-                try {
-                    activeClient.workspaces()
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (_: Exception) {
-                    emptyList()
-                }
-            }
+        if (coordinatorWorkspaces.isNotEmpty()) {
+            editorWorkspaces = coordinatorWorkspaces
+            return@LaunchedEffect
         }
-    }
-
-    LaunchedEffect(editorOpen, client) {
-        if (!editorOpen) return@LaunchedEffect
-        val activeClient = client ?: return@LaunchedEffect
-        editorBots = try {
-            activeClient.bots().bots.map { AidenScheduledBot(it.id, it.name) }
+        val activeClient = client
+        if (activeClient == null || !coordinator.holdsReadAuthority(activeClient, instanceId)) {
+            editorWorkspaces = emptyList()
+            return@LaunchedEffect
+        }
+        val loaded = try {
+            activeClient.workspaces()
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
             emptyList()
+        }
+        if (coordinator.holdsReadAuthority(activeClient, instanceId)) {
+            editorWorkspaces = loaded
+        }
+    }
+
+    LaunchedEffect(editorOpen, client, instanceId, canWriteSchedules) {
+        if (!editorOpen || !canWriteSchedules) return@LaunchedEffect
+        val activeClient = client ?: return@LaunchedEffect
+        if (!coordinator.holdsReadAuthority(activeClient, instanceId)) {
+            editorModelCatalog = null
+            return@LaunchedEffect
+        }
+        val catalog = try {
+            activeClient.modelCatalog()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+        if (coordinator.holdsReadAuthority(activeClient, instanceId)) {
+            editorModelCatalog = catalog
         }
     }
 
@@ -447,6 +477,9 @@ fun AidenScheduledTasksScreen(
     val visibleTasks = remember(tasks, query, filter) {
         AidenScheduledTaskPresentation.visible(tasks, query, filter)
     }
+    val editingTask = editingTaskId?.let { id -> tasks.firstOrNull { it.id == id } }
+    val editorTask = if (creatingTask) null else editingTask
+    val editorTaskIdempotencyKeys = remember(instanceId, editorTask?.id) { mutableMapOf<String, String>() }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
@@ -613,8 +646,6 @@ fun AidenScheduledTasksScreen(
             }
         }
 
-        val editingTask = editingTaskId?.let { id -> tasks.firstOrNull { it.id == id } }
-        val editorTask = if (creatingTask) null else editingTask
         if (creatingTask || editorTask != null) {
             val editorDefaultTimezone = scheduledSettings
                 ?.defaultTimezone
@@ -637,11 +668,12 @@ fun AidenScheduledTasksScreen(
                         scope.launch { refresh() }
                     },
                     workspaceChoices = editorWorkspaces,
-                    botChoices = editorBots,
                     mcpServers = editorMcpServers,
                     hasCurrentMcpInventory = editorHasMcpInventory,
                     canWrite = canWriteSchedules && hasCurrentAccess(AidenRemoteCapability.SCHEDULE_WRITE),
-                    defaultTimezone = editorDefaultTimezone
+                    defaultTimezone = editorDefaultTimezone,
+                    modelCatalog = editorModelCatalog,
+                    idempotencyKeys = editorTaskIdempotencyKeys
                 )
             }
         }
@@ -808,7 +840,7 @@ internal fun AidenScheduledTaskList(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(errorMessage, style = MaterialTheme.typography.bodySmall, color = palette.danger, modifier = Modifier.weight(1f))
+                        Text(errorMessage, style = MaterialTheme.typography.bodySmall, color = palette.dangerText, modifier = Modifier.weight(1f))
                         if (isConnected) TextButton(contentPadding = AidenButtonDefaults.TextContentPadding, onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
                     }
                 }
@@ -1080,11 +1112,11 @@ private fun AidenScheduledTaskDetail(
                 onClick = onDelete,
                 enabled = canManage && !operationInProgress,
                 shape = AidenShape.Button,
-                colors = ButtonDefaults.textButtonColors(contentColor = palette.danger),
+                colors = ButtonDefaults.textButtonColors(contentColor = palette.dangerText),
                 contentPadding = PaddingValues(horizontal = 0.dp)
             ) { Text(stringResource(R.string.scheduled_delete_automation)) }
         }
-        if (!canManage && task.usesLegacyInheritedMcpAccess && !canEdit) {
+        if (canManage && task.usesLegacyInheritedMcpAccess && !canEdit) {
             Text(
                 stringResource(R.string.scheduled_editor_legacy_edit_unavailable),
                 style = MaterialTheme.typography.bodySmall,
@@ -1099,7 +1131,7 @@ private fun AidenScheduledTaskDetail(
         }
         if (errorMessage != null) {
             Spacer(Modifier.height(8.dp))
-            Text(errorMessage, style = MaterialTheme.typography.bodySmall, color = palette.danger)
+            Text(errorMessage, style = MaterialTheme.typography.bodySmall, color = palette.dangerText)
         }
 
         Spacer(Modifier.height(AidenUi.SectionGap))

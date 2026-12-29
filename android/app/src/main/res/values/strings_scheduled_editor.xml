@@ -24,6 +24,7 @@
     <string name="scheduled_editor_script_label">Aiden script</string>
     <string name="scheduled_editor_script_choose">Choose a script</string>
     <string name="scheduled_editor_script_unavailable">Unavailable script</string>
+    <string name="scheduled_editor_script_none">No script</string>
     <string name="scheduled_editor_script_note">Only scripts inventoried by Aiden Agent can be selected. The phone never sends a path.</string>
 
     <string name="scheduled_editor_section_schedule">When should it run?</string>
@@ -74,22 +75,13 @@
     <string name="scheduled_editor_workspace_label">Workspace</string>
     <string name="scheduled_editor_no_workspace">No workspace</string>
     <string name="scheduled_editor_unavailable_workspace">Unavailable workspace</string>
-    <string name="scheduled_editor_bot_label">Bot</string>
-    <string name="scheduled_editor_no_bot">No Bot</string>
-    <string name="scheduled_editor_unavailable_bot">Unavailable Bot</string>
-
-    <string name="scheduled_editor_section_scripts">Scripts</string>
-    <string name="scheduled_editor_pre_script_title">Pre-run script</string>
-    <string name="scheduled_editor_post_script_title">Post-run script</string>
-    <string name="scheduled_editor_script_none">No script</string>
-    <string name="scheduled_editor_script_add_pre">Add pre-run script</string>
-    <string name="scheduled_editor_script_add_post">Add post-run script</string>
-    <string name="scheduled_editor_script_edit_cd">Edit %1$s</string>
-    <string name="scheduled_editor_script_remove_cd">Remove %1$s</string>
-    <string name="scheduled_editor_script_dialog_title">Edit %1$s</string>
-    <string name="scheduled_editor_script_dialog_label">Shell script</string>
-    <string name="scheduled_editor_script_dialog_placeholder">#!/bin/sh</string>
-    <string name="scheduled_editor_script_dialog_save">Save script</string>
+    <string name="scheduled_editor_provider_label">Provider</string>
+    <string name="scheduled_editor_model_label">Model</string>
+    <string name="scheduled_editor_app_default">App default</string>
+    <string name="scheduled_editor_current_provider">Current provider: %1$s · Hidden</string>
+    <string name="scheduled_editor_current_model">Current model: %1$s · Hidden</string>
+    <string name="scheduled_editor_unavailable_provider">Unavailable provider</string>
+    <string name="scheduled_editor_unavailable_model">Unavailable model</string>
 
     <string name="scheduled_editor_section_connectors">Connectors</string>
     <string name="scheduled_editor_connectors_legacy_note">This legacy task inherits every enabled connector. Saving freezes access to the exact enabled connectors listed here.</string>
@@ -102,10 +94,30 @@
     <string name="scheduled_editor_permission_read_only">Read Only</string>
     <string name="scheduled_editor_permission_full">Full</string>
     <string name="scheduled_editor_notify_label">Notify after runs</string>
-    <string name="scheduled_editor_enabled_label">Enabled</string>
     <string name="scheduled_editor_access_note">Enabled tasks run on your computer while Aiden is open. Full permission can edit files and run commands without asking.</string>
 
     <string name="scheduled_editor_review_title">Check this task</string>
+    <string name="scheduled_editor_review_step_title">Review task</string>
+    <string name="scheduled_editor_review_action">Review</string>
+    <string name="scheduled_editor_review_your_task">Review your task</string>
+    <string name="scheduled_editor_review_task_label">Task</string>
+    <string name="scheduled_editor_review_schedule_label">Schedule</string>
+    <string name="scheduled_editor_review_timezone_label">Timezone</string>
+    <string name="scheduled_editor_review_mode_label">Mode</string>
+    <string name="scheduled_editor_review_workspace_label">Workspace</string>
+    <string name="scheduled_editor_review_permission_label">Permission</string>
+    <string name="scheduled_editor_review_provider_label">Provider</string>
+    <string name="scheduled_editor_review_model_label">Model</string>
+    <string name="scheduled_editor_review_connectors_label">Connectors</string>
+    <string name="scheduled_editor_review_script_label">Script</string>
+    <string name="scheduled_editor_review_notifications_label">Notifications</string>
+    <string name="scheduled_editor_review_notifications_on">On</string>
+    <string name="scheduled_editor_review_notifications_off">Off</string>
+    <string name="scheduled_editor_review_what_title">What Aiden will do</string>
+    <string name="scheduled_editor_review_confirm_note">Confirm only if this unattended work should run on your computer while the phone is disconnected.</string>
+    <string name="scheduled_editor_review_back">Back</string>
+    <string name="scheduled_editor_review_create">Create</string>
+    <string name="scheduled_editor_review_save">Save</string>
     <string name="scheduled_editor_issue_name_required">Name is required.</string>
     <string name="scheduled_editor_issue_schedule_required">Schedule is required.</string>
     <string name="scheduled_editor_issue_timezone_required">Timezone is required.</string>

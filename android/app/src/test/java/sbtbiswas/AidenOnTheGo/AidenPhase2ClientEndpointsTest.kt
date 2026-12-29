@@ -186,8 +186,9 @@ class AidenPhase2ClientEndpointsTest {
 
     @Test
     fun scheduledCreateUpdateAndPreviewMatchTheWireContract() = runBlocking {
-        val fixture = contract.getValue("scheduledTask").jsonObject
-        val rev = fixture.getValue("revision").jsonPrimitive.content
+        val rawFixture = contract.getValue("scheduledTask").jsonObject
+        val rev = "rev_" + "r".repeat(43)
+        val fixture = JsonObject(rawFixture + ("revision" to JsonPrimitive(rev)))
         val mutation = AidenScheduledTaskMutation(
             name = "Daily",
             schedule = "0 8 * * *",
@@ -265,6 +266,146 @@ class AidenPhase2ClientEndpointsTest {
     }
 
     @Test
+    fun scheduledTaskDecodingRunsTaskValidationAndChecksIdentifiers() = runBlocking {
+        val rawFixture = contract.getValue("scheduledTask").jsonObject
+        val validRevision = "rev_" + "r".repeat(43)
+        val fixture = JsonObject(rawFixture + ("revision" to JsonPrimitive(validRevision)))
+        val mutation = AidenScheduledTaskMutation(
+            name = "Daily",
+            schedule = "0 8 * * *",
+            timezone = "UTC",
+            mode = AidenScheduledTaskMode.LLM,
+            permission = AidenScheduledTaskPermission.READ_ONLY,
+            prompt = "Summarize",
+            notify = true
+        )
+        val key = UUID.fromString("22222222-2222-2222-2222-222222222222")
+
+        // Create validates the returned task inside decodeScheduledTask.
+        server.enqueue(jsonResponse(JsonObject(fixture + ("id" to JsonPrimitive("task/../../bad"))), 201))
+        assertTrue(
+            expectFailure { client.createScheduledTask(mutation, key) } is AidenRemoteClientException.InvalidResponse
+        )
+        server.takeRequest(5, TimeUnit.SECONDS)!!
+
+        server.enqueue(jsonResponse(JsonObject(fixture + ("revision" to JsonPrimitive("task_revision_2"))), 201))
+        assertTrue(
+            expectFailure { client.createScheduledTask(mutation, key) } is AidenRemoteClientException.InvalidResponse
+        )
+        server.takeRequest(5, TimeUnit.SECONDS)!!
+
+        server.enqueue(
+            jsonResponse(
+                JsonObject(
+                    fixture + (
+                        "mcpServerIds" to JsonArray(listOf(JsonPrimitive("mcp-1"), JsonPrimitive("mcp-1")))
+                    )
+                ),
+                200
+            )
+        )
+        assertTrue(
+            expectFailure { client.updateScheduledTask("task_fixture_01", validRevision, mutation) } is AidenRemoteClientException.InvalidResponse
+        )
+        server.takeRequest(5, TimeUnit.SECONDS)!!
+
+        // Update accepts only an id matching the task grammar and a valid revision header.
+        val requestsBeforeValidation = server.requestCount
+        assertTrue(
+            expectFailure { client.updateScheduledTask("task/../../bad", validRevision, mutation) } is AidenRemoteClientException.InvalidResponse
+        )
+        assertTrue(
+            expectFailure { client.updateScheduledTask("task_fixture_01", "bad revision", mutation) } is AidenRemoteClientException.InvalidResponse
+        )
+        assertEquals(requestsBeforeValidation, server.requestCount)
+
+        server.enqueue(jsonResponse(fixture, 200))
+        assertTrue(
+            expectFailure { client.updateScheduledTask("task_other_01", validRevision, mutation) } is AidenRemoteClientException.InvalidResponse
+        )
+        server.takeRequest(5, TimeUnit.SECONDS)!!
+
+        // The same response succeeds when the id matches.
+        server.enqueue(jsonResponse(fixture, 200))
+        assertEquals("task_fixture_01", client.updateScheduledTask("task_fixture_01", validRevision, mutation).id)
+        val accepted = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals(validRevision, accepted.getHeader("If-Match"))
+        Unit
+    }
+
+    @Test
+    fun scheduledScriptsAndMcpServersMatchStrictWireBounds() = runBlocking {
+        val scriptId = "script_" + "a".repeat(43)
+        server.enqueue(jsonResponse("""{"scripts":[{"id":"$scriptId","name":"daily.sh"}]}"""))
+        val scripts = client.scheduledScripts("workspace-1")
+        assertEquals(listOf(scriptId to "daily.sh"), scripts.map { it.id to it.name })
+        val scriptsRequest = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("GET", scriptsRequest.method)
+        assertEquals("/api/aiden/v1/scheduled-tasks/scripts?workspaceId=workspace-1", scriptsRequest.path)
+
+        server.enqueue(jsonResponse("""{"scripts":[]}"""))
+        assertTrue(client.scheduledScripts().isEmpty())
+        val scriptsWithoutWorkspace = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("/api/aiden/v1/scheduled-tasks/scripts", scriptsWithoutWorkspace.path)
+
+        // Unknown fields, duplicate keys, and iOS bound violations are rejected.
+        server.enqueue(jsonResponse("""{"scripts":[{"id":"$scriptId","name":"daily.sh","path":"/tmp/daily.sh"}]}"""))
+        assertTrue(expectFailure { client.scheduledScripts() } is AidenRemoteClientException.InvalidResponse)
+        server.takeRequest(5, TimeUnit.SECONDS)!!
+
+        server.enqueue(jsonResponse("""{"scripts":[],"scripts":[]}"""))
+        assertTrue(expectFailure { client.scheduledScripts() } is AidenRemoteContractException.DuplicateJsonKey)
+        server.takeRequest(5, TimeUnit.SECONDS)!!
+
+        server.enqueue(jsonResponse("""{"scripts":[{"id":"script_short","name":"daily.sh"}]}"""))
+        assertTrue(expectFailure { client.scheduledScripts() } is AidenRemoteClientException.InvalidResponse)
+        server.takeRequest(5, TimeUnit.SECONDS)!!
+
+        server.enqueue(jsonResponse("""{"scripts":[{"id":"$scriptId","name":""}]}"""))
+        assertTrue(expectFailure { client.scheduledScripts() } is AidenRemoteClientException.InvalidResponse)
+        server.takeRequest(5, TimeUnit.SECONDS)!!
+
+        val tooManyScripts = (0..4_000).joinToString(",") { """{"id":"$scriptId","name":"daily.sh"}""" }
+        server.enqueue(jsonResponse("""{"scripts":[$tooManyScripts]}"""))
+        assertTrue(expectFailure { client.scheduledScripts() } is AidenRemoteClientException.InvalidResponse)
+        server.takeRequest(5, TimeUnit.SECONDS)!!
+
+        server.enqueue(jsonResponse("""{"servers":[{"id":"mcp-1","name":"GitHub"},{"id":"mcp-2","name":"Linear"}]}"""))
+        val servers = client.scheduledMcpServers()
+        assertEquals(listOf("mcp-1", "mcp-2"), servers.map { it.id })
+        val serversRequest = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("GET", serversRequest.method)
+        assertEquals("/api/aiden/v1/scheduled-tasks/mcp-servers", serversRequest.path)
+
+        server.enqueue(jsonResponse("""{"servers":[{"id":"mcp-1","name":"GitHub"},{"id":"mcp-1","name":"Duplicate"}]}"""))
+        assertTrue(expectFailure { client.scheduledMcpServers() } is AidenRemoteClientException.InvalidResponse)
+        server.takeRequest(5, TimeUnit.SECONDS)!!
+
+        val longName = "n".repeat(257)
+        server.enqueue(jsonResponse("""{"servers":[{"id":"mcp-1","name":"$longName"}]}"""))
+        assertTrue(expectFailure { client.scheduledMcpServers() } is AidenRemoteClientException.InvalidResponse)
+        server.takeRequest(5, TimeUnit.SECONDS)!!
+
+        server.enqueue(jsonResponse("""{"servers":[{"id":"","name":"GitHub"}]}"""))
+        assertTrue(expectFailure { client.scheduledMcpServers() } is AidenRemoteClientException.InvalidResponse)
+        server.takeRequest(5, TimeUnit.SECONDS)!!
+
+        server.enqueue(jsonResponse("""{"servers":[{"id":"mcp-1","name":"GitHub","extra":true}]}"""))
+        assertTrue(expectFailure { client.scheduledMcpServers() } is AidenRemoteClientException.InvalidResponse)
+        server.takeRequest(5, TimeUnit.SECONDS)!!
+
+        server.enqueue(jsonResponse("""{"servers":[],"servers":[]}"""))
+        assertTrue(expectFailure { client.scheduledMcpServers() } is AidenRemoteContractException.DuplicateJsonKey)
+        server.takeRequest(5, TimeUnit.SECONDS)!!
+
+        val tooManyServers = (0..4_000).joinToString(",") { """{"id":"mcp-$it","name":"Server $it"}""" }
+        server.enqueue(jsonResponse("""{"servers":[$tooManyServers]}"""))
+        assertTrue(expectFailure { client.scheduledMcpServers() } is AidenRemoteClientException.InvalidResponse)
+        server.takeRequest(5, TimeUnit.SECONDS)!!
+        Unit
+    }
+
+    @Test
     fun chatRenamePatchesTitleWithRevisionAndStrictResponse() = runBlocking {
         val chat = contract.getValue("chat").jsonObject
         val chatId = chat.getValue("id").jsonPrimitive.content
@@ -278,15 +419,6 @@ class AidenPhase2ClientEndpointsTest {
         assertEquals("/api/aiden/v1/chats/$chatId", patch.path)
         assertEquals(revision, patch.getHeader("If-Match"))
         assertEquals(Json.parseToJsonElement("""{"title":"Renamed"}"""), bodyObject(patch))
-
-        // The two-argument convenience rename still uses PATCH /chats/{chatId}.
-        server.enqueue(jsonResponse(chat))
-        client.renameChat(chatId, "Renamed again")
-        val quickPatch = server.takeRequest(5, TimeUnit.SECONDS)!!
-        assertEquals("PATCH", quickPatch.method)
-        assertEquals("/api/aiden/v1/chats/$chatId", quickPatch.path)
-        assertNull(quickPatch.getHeader("If-Match"))
-        assertEquals(Json.parseToJsonElement("""{"title":"Renamed again"}"""), bodyObject(quickPatch))
 
         // A response for another chat id and an unknown field are both refused.
         server.enqueue(jsonResponse(chat))
