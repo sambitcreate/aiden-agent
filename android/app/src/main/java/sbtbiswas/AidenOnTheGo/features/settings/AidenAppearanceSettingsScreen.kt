@@ -20,8 +20,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Animation
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
@@ -38,6 +40,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import sbtbiswas.AidenOnTheGo.R
@@ -47,9 +51,11 @@ import sbtbiswas.AidenOnTheGo.config.AidenFontSize
 import sbtbiswas.AidenOnTheGo.config.AidenThemePresetID
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSegmentedPillRow
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
+import sbtbiswas.AidenOnTheGo.ui.theme.LocalAidenHaptics
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenPresetPalette
 import sbtbiswas.AidenOnTheGo.ui.theme.aidenUsesDarkColors
 import sbtbiswas.AidenOnTheGo.ui.theme.tactilePress
+import kotlin.math.roundToInt
 
 /** Appearance: mode, theme, text size, and motion. Changes apply immediately and persist. */
 @Composable
@@ -60,6 +66,7 @@ fun AidenAppearanceSettingsScreen(
     showsToolActivity: Boolean = false
 ) {
     val config = AidenTheme.config
+    val haptics = LocalAidenHaptics.current
     AidenSettingsScaffold(
         title = stringResource(R.string.settings_appearance),
         onNavigateBack = onNavigateBack
@@ -71,7 +78,10 @@ fun AidenAppearanceSettingsScreen(
                     AidenSegmentedPillRow(
                         options = AidenAppearanceMode.entries,
                         selected = config.mode,
-                        onSelect = appearanceStore::updateMode,
+                        onSelect = { mode ->
+                            haptics.selection()
+                            appearanceStore.updateMode(mode)
+                        },
                         label = { it.title },
                         segmentContentDescription = { String.format(modeDescription, it.title) },
                         modifier = Modifier.padding(16.dp)
@@ -84,7 +94,10 @@ fun AidenAppearanceSettingsScreen(
                 row(dividerInset = 0.dp) {
                     AidenThemeTileGrid(
                         selected = config.preset,
-                        onSelect = appearanceStore::updatePreset,
+                        onSelect = { preset ->
+                            haptics.selection()
+                            appearanceStore.updatePreset(preset)
+                        },
                         modifier = Modifier.padding(16.dp)
                     )
                 }
@@ -97,9 +110,26 @@ fun AidenAppearanceSettingsScreen(
                         AidenSettingsRadioRow(
                             headline = size.title,
                             selected = config.fontSize == size,
-                            onClick = { appearanceStore.updateFontSize(size) }
+                            onClick = {
+                                haptics.selection()
+                                appearanceStore.updateFontSize(size)
+                            }
                         )
                     }
+                }
+            }
+        }
+        item(key = "contrast") {
+            AidenSettingsGroup(
+                title = stringResource(R.string.appearance_group_contrast),
+                footer = stringResource(R.string.appearance_contrast_footer)
+            ) {
+                row(dividerInset = 0.dp) {
+                    AidenContrastSlider(
+                        value = config.contrast,
+                        onValueChange = appearanceStore::updateContrast,
+                        onValueChangeFinished = haptics::selection
+                    )
                 }
             }
         }
@@ -114,9 +144,42 @@ fun AidenAppearanceSettingsScreen(
                             headline = stringResource(R.string.appearance_show_tool_activity),
                             checked = config.showToolActivity,
                             leadingIcon = Icons.Outlined.Build,
-                            onCheckedChange = appearanceStore::updateShowToolActivity
+                            onCheckedChange = { show ->
+                                haptics.selection()
+                                appearanceStore.updateShowToolActivity(show)
+                            }
                         )
                     }
+                }
+            }
+        }
+        item(key = "diff-markers") {
+            AidenSettingsGroup(title = stringResource(R.string.appearance_group_diff_markers)) {
+                row {
+                    AidenSettingsSwitchRow(
+                        headline = stringResource(R.string.appearance_diff_markers_symbols),
+                        supporting = stringResource(R.string.appearance_diff_markers_symbols_supporting),
+                        checked = config.diffMarkersSymbols,
+                        onCheckedChange = { symbols ->
+                            haptics.selection()
+                            appearanceStore.updateDiffMarkersSymbols(symbols)
+                        }
+                    )
+                }
+            }
+        }
+        item(key = "ambient") {
+            AidenSettingsGroup(title = stringResource(R.string.appearance_group_ambient)) {
+                row {
+                    AidenSettingsSwitchRow(
+                        headline = stringResource(R.string.appearance_aurora),
+                        supporting = stringResource(R.string.appearance_aurora_supporting),
+                        checked = config.auroraEnabled,
+                        onCheckedChange = { enabled ->
+                            haptics.selection()
+                            appearanceStore.updateAuroraEnabled(enabled)
+                        }
+                    )
                 }
             }
         }
@@ -124,15 +187,76 @@ fun AidenAppearanceSettingsScreen(
             AidenSettingsGroup(title = stringResource(R.string.appearance_group_motion)) {
                 row {
                     AidenSettingsSwitchRow(
+                        headline = stringResource(R.string.appearance_haptics),
+                        supporting = stringResource(R.string.appearance_haptics_supporting),
+                        checked = config.hapticsEnabled,
+                        leadingIcon = Icons.Outlined.Vibration,
+                        onCheckedChange = { enabled ->
+                            haptics.selection()
+                            appearanceStore.updateHapticsEnabled(enabled)
+                        }
+                    )
+                }
+                row {
+                    AidenSettingsSwitchRow(
                         headline = stringResource(R.string.appearance_reduce_motion),
                         supporting = stringResource(R.string.appearance_reduce_motion_supporting),
                         checked = config.reduceMotion,
                         leadingIcon = Icons.Outlined.Animation,
-                        onCheckedChange = appearanceStore::updateReduceMotion
+                        onCheckedChange = { reduce ->
+                            haptics.selection()
+                            appearanceStore.updateReduceMotion(reduce)
+                        }
                     )
                 }
             }
         }
+    }
+}
+
+/** Contrast slider with a live percentage value and accessible description. */
+@Composable
+private fun AidenContrastSlider(
+    value: Int,
+    onValueChange: (Int) -> Unit,
+    onValueChangeFinished: () -> Unit
+) {
+    val palette = AidenTheme.palette
+    val label = stringResource(R.string.appearance_contrast)
+    val valueDescription = stringResource(R.string.appearance_contrast_description, value)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = palette.foreground
+            )
+            Text(
+                text = stringResource(R.string.appearance_contrast_value, value),
+                style = MaterialTheme.typography.labelLarge,
+                color = palette.secondary
+            )
+        }
+        Slider(
+            value = value.toFloat(),
+            onValueChange = { raw -> onValueChange(raw.roundToInt().coerceIn(0, 100)) },
+            valueRange = 0f..100f,
+            onValueChangeFinished = onValueChangeFinished,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics {
+                    contentDescription = label
+                    stateDescription = valueDescription
+                }
+        )
     }
 }
 

@@ -1,5 +1,6 @@
 package sbtbiswas.AidenOnTheGo.features.remote
 
+import androidx.annotation.StringRes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import sbtbiswas.AidenOnTheGo.R
 import sbtbiswas.AidenOnTheGo.features.bots.AidenBotSessionStore
 import sbtbiswas.AidenOnTheGo.intents.AidenIntentCatalogStore
 import sbtbiswas.AidenOnTheGo.intents.AidenIntentInstallationRecord
@@ -43,14 +45,33 @@ import java.util.UUID
  * Why the active computer can't be reached. [pairAgain] offers the pairing screen: the pairing is
  * kept, but only a new one can reach this computer again.
  */
-data class AidenConnectionIssue(val title: String, val message: String, val canRetry: Boolean, val pairAgain: Boolean = false) {
+data class AidenConnectionIssue(
+    val title: String,
+    val message: String,
+    val canRetry: Boolean,
+    val pairAgain: Boolean = false,
+    @param:StringRes val titleRes: Int? = null,
+    @param:StringRes val messageRes: Int? = null
+) {
     companion object {
-        private val pairingRequired =
-            AidenConnectionIssue("Pairing required", "Open Connections on the computer and pair this device again.", canRetry = false, pairAgain = true)
+        private val pairingRequired = AidenConnectionIssue(
+            "Pairing required",
+            "Open Connections on the computer and pair this device again.",
+            canRetry = false,
+            pairAgain = true,
+            titleRes = R.string.connection_issue_pairing_required_title,
+            messageRes = R.string.connection_issue_pairing_required_message
+        )
 
         fun classify(error: Throwable): AidenConnectionIssue = when {
             error is javax.net.ssl.SSLException || error === AidenRemoteClientException.MissingTrustConfiguration ->
-                AidenConnectionIssue("Verify this computer", "The computer's secure identity could not be verified. Check it on the desktop and pair again if its identity changed.", false)
+                AidenConnectionIssue(
+                    "Verify this computer",
+                    "The computer's secure identity could not be verified. Check it on the desktop and pair again if its identity changed.",
+                    false,
+                    titleRes = R.string.connection_issue_verify_title,
+                    messageRes = R.string.connection_issue_verify_message
+                )
             error === AidenRemoteClientException.MissingCredential -> pairingRequired
             // The computer no longer knows this device (its records were reset or pruned). Retrying
             // can't help, and only a decoded answer says so: an unreadable 401 stays retryable.
@@ -61,12 +82,36 @@ data class AidenConnectionIssue(val title: String, val message: String, val canR
 
         private fun classifyTransport(error: Throwable): AidenConnectionIssue = when (error) {
             is sbtbiswas.AidenOnTheGo.protocol.AidenRemoteContractException ->
-                AidenConnectionIssue("Update required", "The computer returned data this app cannot use. Update Aiden on both devices, then retry.", true)
+                AidenConnectionIssue(
+                    "Update required",
+                    "The computer returned data this app cannot use. Update Aiden on both devices, then retry.",
+                    true,
+                    titleRes = R.string.connection_issue_update_title,
+                    messageRes = R.string.connection_issue_update_message
+                )
             is java.net.SocketTimeoutException ->
-                AidenConnectionIssue("Computer did not answer", "Check that Aiden is running on the computer and try again.", true)
+                AidenConnectionIssue(
+                    "Computer did not answer",
+                    "Check that Aiden is running on the computer and try again.",
+                    true,
+                    titleRes = R.string.connection_issue_timeout_title,
+                    messageRes = R.string.connection_issue_timeout_message
+                )
             is java.net.UnknownHostException, is java.net.NoRouteToHostException ->
-                AidenConnectionIssue("Check the network", "Check Wi-Fi or cellular data and Tailscale if you use it. Saved conversations remain available.", true)
-            else -> AidenConnectionIssue("Computer unavailable", "Check that Aiden is running and both devices can reach the same network or Tailscale, then retry.", true)
+                AidenConnectionIssue(
+                    "Check the network",
+                    "Check Wi-Fi or cellular data and Tailscale if you use it. Saved conversations remain available.",
+                    true,
+                    titleRes = R.string.connection_issue_network_title,
+                    messageRes = R.string.connection_issue_network_message
+                )
+            else -> AidenConnectionIssue(
+                "Computer unavailable",
+                "Check that Aiden is running and both devices can reach the same network or Tailscale, then retry.",
+                true,
+                titleRes = R.string.connection_issue_unavailable_title,
+                messageRes = R.string.connection_issue_unavailable_message
+            )
         }
     }
 }

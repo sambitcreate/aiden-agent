@@ -34,6 +34,11 @@ val LocalAidenAppearanceConfig = staticCompositionLocalOf {
     AidenAppearanceConfig()
 }
 
+/** Aiden's semantic haptic lane, gated by [AidenAppearanceConfig.hapticsEnabled]. */
+val LocalAidenHaptics = staticCompositionLocalOf {
+    AidenHapticCenter()
+}
+
 /** `outlineVariant` (Material's divider role) is a soft separator: secondary at this alpha. */
 private const val SeparatorAlpha = 0.18f
 
@@ -69,9 +74,12 @@ fun AidenTheme(
     val isDark = aidenUsesDarkColors(config.mode)
 
     val basePalette = aidenPresetPalette(config.preset, isDark)
-    val palette = remember(basePalette, config.contrast) { basePalette.applyingContrast(config.contrast) }
+    val palette = remember(basePalette, config.contrast) {
+        basePalette.applyingContrast(config.contrast.coerceIn(0, 100))
+    }
 
     val view = LocalView.current
+    val haptics = remember(view, config.hapticsEnabled) { AidenHapticCenter(view, config.hapticsEnabled) }
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as? Activity)?.window
@@ -91,7 +99,8 @@ fun AidenTheme(
 
     CompositionLocalProvider(
         LocalAidenPalette provides palette,
-        LocalAidenAppearanceConfig provides config
+        LocalAidenAppearanceConfig provides config,
+        LocalAidenHaptics provides haptics
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
@@ -214,7 +223,7 @@ fun aidenColorScheme(palette: AidenPalette, isDark: Boolean): ColorScheme {
         onErrorContainer = palette.foreground,
         outline = outline,
         outlineVariant = outlineVariant,
-        scrim = Color.Black.copy(alpha = 0.32f),
+        scrim = palette.scrim,
         surfaceBright = if (isDark) tones.highest else palette.raised,
         surfaceContainer = tones.container,
         surfaceContainerHigh = tones.high,

@@ -75,15 +75,32 @@ fun ContentView(
             if (connectionState == AidenConnectionState.OFFLINE) connectionIssue?.let { issue ->
                 Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
                     Column(Modifier.fillMaxWidth().statusBarsPadding().padding(16.dp)) {
-                        Text(issue.title, style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = issue.titleRes?.let { stringResource(it) } ?: issue.title,
+                            style = MaterialTheme.typography.titleSmall
+                        )
                         installationStore.activeInstallation?.let { installation ->
                             Text(installation.name, style = MaterialTheme.typography.labelMedium)
                             installation.lastConnectedAt?.let { last ->
-                                Text("Last connected " + java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date.from(last)), style = MaterialTheme.typography.bodySmall)
+                                val formatted = java.text.DateFormat.getDateTimeInstance(
+                                    java.text.DateFormat.SHORT,
+                                    java.text.DateFormat.SHORT
+                                ).format(java.util.Date.from(last))
+                                Text(
+                                    text = stringResource(R.string.connection_last_connected, formatted),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
                             }
                         }
-                        Text(issue.message, style = MaterialTheme.typography.bodySmall)
-                        if (issue.canRetry) TextButton(onClick = { coordinator.refreshClient() }) { Text("Retry connection") }
+                        Text(
+                            text = issue.messageRes?.let { stringResource(it) } ?: issue.message,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        if (issue.canRetry) {
+                            TextButton(onClick = { coordinator.refreshClient() }) {
+                                Text(stringResource(R.string.connection_retry))
+                            }
+                        }
                         if (issue.pairAgain) TextButton(onClick = onPairDesktop) { Text(stringResource(R.string.connection_pair_again)) }
                     }
                 }
