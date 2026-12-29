@@ -14,13 +14,21 @@ import {
 import {
   Button,
   EmptyState,
+  Input,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
   Text,
+  toast,
 } from "./ui";
+import {
+  buildDiffReviewComment,
+  formatReviewCommentRangeLabel,
+  REVIEW_COMMENT_UNAVAILABLE,
+  reviewCommentDelivery,
+} from "../lib/review-comment-context";
 import { gitApi } from "../lib/ipc";
 import { errorMessage } from "../lib/ipc-error";
 import { turnCheckpointQueryKeys, turnCheckpointsApi } from "../lib/ipc-turn-checkpoints";
@@ -237,14 +245,57 @@ function ReviewSkeleton() {
   );
 }
 
+function isSelectableDiffLine(line: DiffLine | undefined): boolean {
+  return Boolean(
+    line && (line.kind === "addition" || line.kind === "deletion" || line.kind === "context"),
+  );
+}
+
+function diffRangeLabel(lines: readonly DiffLine[], startIndex: number, endIndex: number): string {
+  const newLines: number[] = [];
+  const oldLines: number[] = [];
+  for (let index = startIndex; index <= endIndex; index += 1) {
+    const line = lines[index];
+    if (!isSelectableDiffLine(line) || !line) continue;
+    if (line.newLine !== undefined) newLines.push(line.newLine);
+    if (line.oldLine !== undefined) oldLines.push(line.oldLine);
+  }
+  const source = newLines.length > 0 ? newLines : oldLines;
+  if (source.length === 0) return formatReviewCommentRangeLabel(startIndex + 1, endIndex + 1);
+  return formatReviewCommentRangeLabel(source[0]!, source[source.length - 1]!);
+}
+
+function diffExcerptLines(
+  lines: readonly DiffLine[],
+  startIndex: number,
+  endIndex: number,
+): string[] {
+  const excerpt: string[] = [];
+  for (let index = startIndex; index <= endIndex; index += 1) {
+    const line = lines[index];
+    if (!isSelectableDiffLine(line) || !line) continue;
+    const prefix = line.kind === "addition" ? "+" : line.kind === "deletion" ? "-" : " ";
+    excerpt.push(`${prefix}${line.content}`);
+  }
+  return excerpt;
+}
+
 const DiffChunk = React.memo(function DiffChunk({
   chunk,
   chunkIndex,
   language,
+  selectedRange,
+  commentedRanges,
+  onLineSelect,
+  popover,
 }: {
   chunk: readonly DiffLine[];
   chunkIndex: number;
   language: string | undefined;
+  selectedRange: { start: number; end: number } | null;
+  commentedRanges: ReadonlyArray<{ startIndex: number; endIndex: number }>;
+  onLineSelect: (lineIndex: number, shiftKey: boolean) => void;
+  popover: React.ReactNode;
 }) {
   const { codeLines, codeSlotByLineIndex } = React.useMemo(() => {
     const extracted: string[] = [];
@@ -274,53 +325,182 @@ const DiffChunk = React.memo(function DiffChunk({
         } as React.CSSProperties
       }
     >
-      {chunk.map((line, lineIndex) => {
-        const slot = codeSlotByLineIndex.get(lineIndex);
+      {chunk.map((line, offsetInChunk) => {
+        const lineIndex = chunkIndex * DIFF_CHUNK_SIZE + offsetInChunk;
+        const slot = codeSlotByLineIndex.get(offsetInChunk);
         const highlighted = slot !== undefined ? (highlightedLines?.[slot] ?? null) : null;
+        const selectable = isSelectableDiffLine(line);
+        const isSelected = Boolean(
+          selectedRange &&
+          selectable &&
+          lineIndex >= selectedRange.start &&
+          lineIndex <= selectedRange.end,
+        );
+        const isCommented = Boolean(
+          selectable &&
+          commentedRanges.some(
+            (range) => lineIndex >= range.startIndex && lineIndex <= range.endIndex,
+          ),
+        );
+        const showPopover = Boolean(selectedRange && lineIndex === selectedRange.end && popover);
+        const lineLabel =
+          line.newLine !== undefined
+            ? `Select diff line ${line.newLine}`
+            : line.oldLine !== undefined
+              ? `Select removed diff line ${line.oldLine}`
+              : `Select diff line ${lineIndex + 1}`;
         return (
-          <div
-            key={line.key}
-            data-diff-line-kind={line.kind}
-            className={cn(
-              "grid min-h-[18px] grid-cols-[42px_42px_minmax(320px,1fr)]",
-              line.kind === "addition" && "bg-status-green-surface",
-              line.kind === "deletion" && "bg-status-red-surface",
-              line.kind === "hunk" && "my-1 bg-status-accent-surface text-status-accent",
-              line.kind === "meta" && "text-tertiary",
-            )}
-          >
-            <span className="border-r border-separator px-2 text-right tabular-nums text-tertiary">
-              {line.oldLine ?? ""}
-            </span>
-            <span className="border-r border-separator px-2 text-right tabular-nums text-tertiary">
-              {line.newLine ?? ""}
-            </span>
-            <pre className="m-0 whitespace-pre px-3 text-primary">
-              {line.kind === "addition" || line.kind === "deletion" ? (
-                <span className="sr-only">
-                  {line.kind === "addition" ? "Added line: " : "Deleted line: "}
-                </span>
-              ) : null}
-              <span className="diff-line-marker" aria-hidden="true">
-                {line.kind === "addition" ? "+" : line.kind === "deletion" ? "−" : " "}
-              </span>
-              {highlighted !== null ? (
-                <span className="hljs" dangerouslySetInnerHTML={{ __html: highlighted }} />
-              ) : (
-                <span className="hljs">{line.content}</span>
+          <React.Fragment key={line.key}>
+            <div
+              data-diff-line-kind={line.kind}
+              data-diff-line-index={lineIndex}
+              data-diff-line-selected={isSelected ? "true" : undefined}
+              data-diff-line-commented={isCommented ? "true" : undefined}
+              className={cn(
+                "grid min-h-[18px] grid-cols-[42px_42px_minmax(320px,1fr)]",
+                !isSelected && line.kind === "addition" && "bg-status-green-surface",
+                !isSelected && line.kind === "deletion" && "bg-status-red-surface",
+                line.kind === "hunk" && "my-1 bg-status-accent-surface text-status-accent",
+                line.kind === "meta" && "text-tertiary",
+                isSelected && "bg-status-accent-surface",
+                !isSelected && isCommented && "bg-status-accent-surface/50",
               )}
-            </pre>
-          </div>
+            >
+              {selectable ? (
+                <>
+                  <button
+                    type="button"
+                    data-diff-gutter-old={lineIndex}
+                    aria-label={`${lineLabel} (old)`}
+                    onClick={(event) => onLineSelect(lineIndex, event.shiftKey)}
+                    className={cn(
+                      "cursor-pointer border-0 border-r border-separator bg-transparent px-2 text-right font-mono tabular-nums outline-none transition-colors hover:bg-list-hover hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring",
+                      isSelected ? "text-status-accent font-medium" : "text-tertiary",
+                    )}
+                  >
+                    {line.oldLine ?? ""}
+                  </button>
+                  <button
+                    type="button"
+                    data-diff-gutter-new={lineIndex}
+                    aria-label={lineLabel}
+                    onClick={(event) => onLineSelect(lineIndex, event.shiftKey)}
+                    className={cn(
+                      "cursor-pointer border-0 border-r border-separator bg-transparent px-2 text-right font-mono tabular-nums outline-none transition-colors hover:bg-list-hover hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring",
+                      isSelected ? "text-status-accent font-medium" : "text-tertiary",
+                    )}
+                  >
+                    {line.newLine ?? ""}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span className="border-r border-separator px-2 text-right tabular-nums text-tertiary">
+                    {line.oldLine ?? ""}
+                  </span>
+                  <span className="border-r border-separator px-2 text-right tabular-nums text-tertiary">
+                    {line.newLine ?? ""}
+                  </span>
+                </>
+              )}
+              <pre className="m-0 whitespace-pre px-3 text-primary">
+                {line.kind === "addition" || line.kind === "deletion" ? (
+                  <span className="sr-only">
+                    {line.kind === "addition" ? "Added line: " : "Deleted line: "}
+                  </span>
+                ) : null}
+                <span className="diff-line-marker" aria-hidden="true">
+                  {line.kind === "addition" ? "+" : line.kind === "deletion" ? "−" : " "}
+                </span>
+                {highlighted !== null ? (
+                  <span className="hljs" dangerouslySetInnerHTML={{ __html: highlighted }} />
+                ) : (
+                  <span className="hljs">{line.content}</span>
+                )}
+              </pre>
+            </div>
+            {showPopover ? popover : null}
+          </React.Fragment>
         );
       })}
     </div>
   );
 });
 
-function DiffViewer({ diff }: { diff: GitFileDiff }) {
+function DiffViewer({
+  diff,
+  workspaceId,
+  filePath,
+}: {
+  diff: GitFileDiff;
+  workspaceId: string;
+  filePath: string;
+}) {
   const lines = React.useMemo(() => parseUnifiedDiff(diff.patch), [diff.patch]);
   const chunks = React.useMemo(() => chunkDiffLines(lines, DIFF_CHUNK_SIZE), [lines]);
   const language = React.useMemo(() => resolveHighlightLanguageForPath(diff.path), [diff.path]);
+  const [selection, setSelection] = React.useState<{
+    anchorIndex: number;
+    endIndex: number;
+  } | null>(null);
+  const [commentText, setCommentText] = React.useState("");
+  const [commentedRanges, setCommentedRanges] = React.useState<
+    Array<{ startIndex: number; endIndex: number }>
+  >([]);
+  const commentInputRef = React.useRef<HTMLInputElement>(null);
+
+  const selectedRange = selection
+    ? {
+        start: Math.min(selection.anchorIndex, selection.endIndex),
+        end: Math.max(selection.anchorIndex, selection.endIndex),
+      }
+    : null;
+  const selectedRangeLabel = selectedRange
+    ? diffRangeLabel(lines, selectedRange.start, selectedRange.end)
+    : "";
+
+  const handleLineSelect = React.useCallback(
+    (lineIndex: number, shiftKey: boolean) => {
+      if (diff.binary || lines.length === 0 || !isSelectableDiffLine(lines[lineIndex])) return;
+      setSelection((current) => {
+        if (shiftKey && current !== null) {
+          return { anchorIndex: current.anchorIndex, endIndex: lineIndex };
+        }
+        return { anchorIndex: lineIndex, endIndex: lineIndex };
+      });
+      requestAnimationFrame(() => commentInputRef.current?.focus({ preventScroll: true }));
+    },
+    [diff.binary, lines],
+  );
+
+  const handleCancelComment = React.useCallback(() => {
+    setSelection(null);
+    setCommentText("");
+  }, []);
+
+  const handleSubmitComment = React.useCallback(() => {
+    if (!selectedRange) return;
+    const excerptLines = diffExcerptLines(lines, selectedRange.start, selectedRange.end);
+    if (excerptLines.length === 0) return;
+    const payload = buildDiffReviewComment({
+      id: crypto.randomUUID(),
+      filePath,
+      rangeLabel: selectedRangeLabel,
+      comment: commentText,
+      diffLines: excerptLines,
+    });
+    const recipient = reviewCommentDelivery.capture(workspaceId);
+    if (!recipient || !recipient.deliver(payload)) {
+      toast.info(REVIEW_COMMENT_UNAVAILABLE);
+      return;
+    }
+    setCommentedRanges((current) => [
+      ...current,
+      { startIndex: selectedRange.start, endIndex: selectedRange.end },
+    ]);
+    setSelection(null);
+    setCommentText("");
+  }, [commentText, filePath, lines, selectedRange, selectedRangeLabel, workspaceId]);
   if (diff.binary) {
     return (
       <EmptyState
@@ -347,14 +527,71 @@ function DiffViewer({ diff }: { diff: GitFileDiff }) {
         </div>
       ) : null}
       <div className="min-w-max py-2">
-        {chunks.map((chunk, chunkIndex) => (
-          <DiffChunk
-            key={chunk[0]?.key ?? chunkIndex}
-            chunk={chunk}
-            chunkIndex={chunkIndex}
-            language={language}
-          />
-        ))}
+        {chunks.map((chunk, chunkIndex) => {
+          const chunkStart = chunkIndex * DIFF_CHUNK_SIZE;
+          const chunkEnd = chunkStart + chunk.length - 1;
+          const chunkSelectedRange =
+            selectedRange && selectedRange.end >= chunkStart && selectedRange.start <= chunkEnd
+              ? selectedRange
+              : null;
+          const showPopoverInChunk = Boolean(
+            selectedRange && selectedRange.end >= chunkStart && selectedRange.end <= chunkEnd,
+          );
+          const popover = showPopoverInChunk ? (
+            <div
+              data-review-comment-inline-popover=""
+              className="border-y border-separator bg-well/70 px-4 py-2.5 font-sans"
+            >
+              <div className="max-w-lg rounded-popover bg-popover p-3 shadow-popover">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <Text variant="small" color="secondary">
+                    Comment on{" "}
+                    <span className="font-mono font-medium text-accent-text">
+                      {selectedRangeLabel}
+                    </span>
+                  </Text>
+                </div>
+                <Input
+                  ref={commentInputRef}
+                  value={commentText}
+                  onChange={(event) => setCommentText(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      handleSubmitComment();
+                    } else if (event.key === "Escape") {
+                      event.preventDefault();
+                      handleCancelComment();
+                    }
+                  }}
+                  placeholder="Add a comment for Aiden (optional)…"
+                  aria-label={`Review comment for ${selectedRangeLabel}`}
+                  className="w-full"
+                />
+                <div className="mt-2.5 flex items-center justify-end gap-2">
+                  <Button variant="transparent" size="small" onClick={handleCancelComment}>
+                    Cancel
+                  </Button>
+                  <Button variant="filled" size="small" onClick={handleSubmitComment}>
+                    Add to chat
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : null;
+          return (
+            <DiffChunk
+              key={chunk[0]?.key ?? chunkIndex}
+              chunk={chunk}
+              chunkIndex={chunkIndex}
+              language={language}
+              selectedRange={chunkSelectedRange}
+              commentedRanges={commentedRanges}
+              onLineSelect={handleLineSelect}
+              popover={popover}
+            />
+          );
+        })}
       </div>
     </div>
   );
@@ -613,7 +850,12 @@ function ReviewFileContent({
                 </div>
               ) : null}
               <div className="min-h-0 flex-1">
-                <DiffViewer diff={diff.data} />
+                <DiffViewer
+                  key={`${selectedFile?.path ?? diff.data.path}:${snapshotKey}`}
+                  diff={diff.data}
+                  workspaceId={workspaceId}
+                  filePath={selectedFile?.path ?? diff.data.path}
+                />
               </div>
             </div>
           ) : null}
@@ -1424,7 +1666,12 @@ function TurnDiffPanel({
                   description={errorMessage(fileDiffQuery.error, "Aiden could not load this diff.")}
                 />
               ) : activeFileDiff ? (
-                <DiffViewer diff={activeFileDiff} />
+                <DiffViewer
+                  key={`${effectiveTurnId ?? ""}:${effectivePath ?? activeFileDiff.path}`}
+                  diff={activeFileDiff}
+                  workspaceId={workspace.id}
+                  filePath={effectivePath ?? activeFileDiff.path}
+                />
               ) : null}
             </div>
           </div>
