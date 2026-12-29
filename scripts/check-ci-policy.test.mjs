@@ -3,13 +3,14 @@ import { existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import { describe, test as rawTest } from "node:test";
 import { URL } from "node:url";
 import ts from "typescript";
 import { parse } from "yaml";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { AREA_NAMES, readRoutingManifest } from "./ci-changes.mjs";
 import { discoverSpecs } from "./ci-e2e-shards.mjs";
 import {
@@ -31,6 +32,12 @@ import {
 } from "./ci-test-registry.mjs";
 import { REQUIRED_HELPERS } from "./verify-linux-package.mjs";
 import { assertOpencodePtyArtifactManifest } from "./opencode-pty-pins.mjs";
+
+const execFileAsync = promisify(execFile);
+const policyTests = [];
+function test(name, ...rest) {
+  policyTests.push([name, ...rest]);
+}
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const packageJsonUrl = new URL("../package.json", import.meta.url);
@@ -1209,9 +1216,21 @@ test("Fedora installs the baseline-verified RPM instead of rebuilding native mod
     /if: \$\{\{ needs\.changes\.outputs\.linux == 'true' && matrix\.arch == 'x64' \}\}/u,
   );
   assert.match(uploadStep, /actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/u);
+  assert.match(uploadStep, /^ {10}compression-level: 0$/mu);
   // Re-running only linux-rpm keeps the earlier linux attempt's RPM; a linux
   // re-run replaces it under the same run-scoped name.
   assert.match(uploadStep, /^ {10}overwrite: true$/mu);
+  const debUploadStep = linuxJob.match(
+    /- name: Upload baseline-verified DEB for Arch acceptance\n[\s\S]*?(?=\n {6}- name:|$)/u,
+  )?.[0];
+  assert.ok(debUploadStep, "Baseline DEB upload step is missing");
+  assert.match(debUploadStep, /^ {10}compression-level: 0$/mu);
+  assert.match(linuxJob, /^ {10}XZ_DEFAULTS: "-T0"$/mu);
+  assert.doesNotMatch(
+    linuxJob,
+    /\bnpm run (?:type-check|lint)\b/u,
+    "linux job must rely on static (gated on linux) instead of duplicating type-check/lint",
+  );
   assert.match(rpmJob, /^ {4}needs: \[changes, linux\]$/mu);
   assert.match(rpmJob, /actions\/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e/u);
   assert.match(rpmJob, /name: linux-rpm-x64-\$\{\{ github\.run_id \}\}$/mu);
@@ -1220,6 +1239,11 @@ test("Fedora installs the baseline-verified RPM instead of rebuilding native mod
   assert.match(rpmJob, /aiden-agent \$expected_version x86_64/u);
   assert.match(rpmJob, /node scripts\/verify-linux-package\.mjs "\/opt\/Aiden Agent"/u);
   assert.doesNotMatch(rpmJob, /npx electron-builder|npm run dist:linux/u);
+  assert.doesNotMatch(
+    rpmJob,
+    /\bnpm run (?:type-check|lint)\b/u,
+    "linux-rpm must rely on static (gated on linux) instead of duplicating type-check/lint",
+  );
   assert.doesNotMatch(rpmJob, /^\s+npm run build\s*$/mu);
   assert.doesNotMatch(rpmJob, /\blibxcrypt-compat\b/u);
   assert.doesNotMatch(rpmJob, /\brpm-build\b/u);
@@ -1493,18 +1517,23 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
   );
   assert.equal(jobs["e2e-spec-timings"]["runs-on"], "ubuntu-24.04");
   assert.ok(!jobs.required.needs.includes("e2e-spec-timings"));
-  for (const lane of jobs.unit.strategy.matrix.lane) {
-    const result = spawnSync(
-      process.execPath,
-      ["scripts/run-ci-tests.mjs", "--lane", lane, "--dry-run"],
-      {
-        cwd: fileURLToPath(new URL("../", import.meta.url)),
-        encoding: "utf8",
-        maxBuffer: 2 * 1024 * 1024,
-      },
-    );
-    assert.equal(result.status, 0, `${lane}: ${result.stderr}`);
-  }
+  await Promise.all(
+    jobs.unit.strategy.matrix.lane.map(async (lane) => {
+      try {
+        await execFileAsync(
+          process.execPath,
+          ["scripts/run-ci-tests.mjs", "--lane", lane, "--dry-run"],
+          {
+            cwd: fileURLToPath(new URL("../", import.meta.url)),
+            encoding: "utf8",
+            maxBuffer: 2 * 1024 * 1024,
+          },
+        );
+      } catch (error) {
+        assert.fail(`${lane}: ${error?.stderr || error?.message || error}`);
+      }
+    }),
+  );
   assert.ok(
     jobs.e2e.steps.some(
       (step) =>
@@ -3342,8 +3371,35 @@ test("CI supersedes older PR and merge-group runs, isolates main pushes and disp
   );
   assert.equal(workflow.jobs.static["runs-on"], "ubuntu-24.04");
   const staticSteps = workflow.jobs.static.steps;
-  assert.ok(
-    staticSteps.some((step) => step.run === "npm run type-check && npm run type-check:e2e"),
+  const expectedParallelStaticCommands = [
+    "npm run type-check",
+    "npm run type-check:e2e",
+    "npm --prefix packages/cli run type-check",
+    "npm run check:rust",
+    "npm run lint -- --cache --cache-location .eslintcache --cache-strategy content",
+    "npm run check:aiden-rules",
+    "npm run check:frozen-migrations",
+    "npm run check:knip",
+  ];
+  const waitAllIndex = staticSteps.findIndex((step) =>
+    Object.prototype.hasOwnProperty.call(step, "wait-all"),
+  );
+  assert.ok(waitAllIndex >= 0, "static must include a wait-all step for background checks");
+  for (const command of expectedParallelStaticCommands) {
+    const stepIndex = staticSteps.findIndex((step) => step.run === command);
+    assert.ok(stepIndex >= 0, `static must include step: ${command}`);
+    assert.equal(
+      staticSteps[stepIndex].background,
+      true,
+      `static step "${command}" must run with background: true`,
+    );
+    assert.ok(stepIndex < waitAllIndex, `static step "${command}" must precede wait-all barrier`);
+  }
+  const lintStep = staticSteps.find((step) => step.name === "Verify lint");
+  assert.match(
+    String(lintStep?.run ?? ""),
+    /--cache-strategy\s+content\b/u,
+    "cached CI lint step must use --cache-strategy content so fresh checkouts hit .eslintcache by file content hash instead of mtime",
   );
   const cliInstallIndex = staticSteps.findIndex(
     (step) => step.run === "npm --prefix packages/cli ci",
@@ -3357,7 +3413,6 @@ test("CI supersedes older PR and merge-group runs, isolates main pushes and disp
   );
   assert.equal(staticSteps[cliInstallIndex].if, "${{ needs.changes.outputs.cli == 'true' }}");
   assert.equal(staticSteps[cliTypeCheckIndex].if, "${{ needs.changes.outputs.cli == 'true' }}");
-  assert.ok(staticSteps.some((step) => step.run === "npm run lint"));
   assert.match(packageJson.scripts["type-check"], /\btsc --noEmit\b/u);
   assert.match(packageJson.scripts["type-check"], /\bnpm run type-check:scripts\b/u);
   assert.match(
@@ -3466,7 +3521,9 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
         const line = rawLine.trim();
         if (!line || line.startsWith("#")) continue;
         for (const segment of line.split("&&")) {
-          const match = segment.trim().match(/^npm(?:\s+--prefix\s+([^\s]+))?\s+run\s+([\w:-]+)$/u);
+          const match = segment
+            .trim()
+            .match(/^npm(?:\s+--prefix\s+([^\s]+))?\s+run\s+([\w:-]+)(?:\s+--\s+.*)?$/u);
           if (!match) continue;
           const [, prefix, scriptName] = match;
           if (!prefix) {
@@ -4361,6 +4418,11 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
   assert.match(fedoraCargo.with.key, /fedora-44/u);
   assert.doesNotMatch(ubuntuCargo.with.key, /fedora-44/u);
 
+  // Incremental static-analysis caches in ci.yml static.
+  assert.ok(hasCachePath(ciJobs.static, "build/tsbuildinfo"));
+  assert.ok(hasCachePath(ciJobs.static, ".eslintcache"));
+  assert.ok(hasCachePath(ciJobs.static, "build/rust-static-check"));
+
   // CLI npm lockfile caching across server-bundle.yml, ci.yml static, ci.yml unit, and release.yml unit.
   for (const [label, job] of [
     ["server-bundle", parsed.get("server-bundle.yml").doc.jobs.bundle],
@@ -4784,16 +4846,20 @@ test("CI scripts executed before npm ci run cleanly in an isolated checkout with
     assert.equal(addWorktree.status, 0, addWorktree.stderr);
 
     // Sync working-tree manifests and scripts into the detached worktree so uncommitted changes are tested.
-    await copyFile(path.join(PROJECT_ROOT, "package.json"), path.join(worktreeDir, "package.json"));
-    for (const entry of await readdir(path.join(PROJECT_ROOT, "scripts"), {
-      withFileTypes: true,
-    })) {
-      if (!entry.isFile() || !/\.(?:mjs|cjs|js|json)$/u.test(entry.name)) continue;
-      await copyFile(
-        path.join(PROJECT_ROOT, "scripts", entry.name),
-        path.join(worktreeDir, "scripts", entry.name),
-      );
-    }
+    const scriptEntries = (
+      await readdir(path.join(PROJECT_ROOT, "scripts"), {
+        withFileTypes: true,
+      })
+    ).filter((entry) => entry.isFile() && /\.(?:mjs|cjs|js|json)$/u.test(entry.name));
+    await Promise.all([
+      copyFile(path.join(PROJECT_ROOT, "package.json"), path.join(worktreeDir, "package.json")),
+      ...scriptEntries.map((entry) =>
+        copyFile(
+          path.join(PROJECT_ROOT, "scripts", entry.name),
+          path.join(worktreeDir, "scripts", entry.name),
+        ),
+      ),
+    ]);
 
     assert.equal(existsSync(path.join(tmpRoot, "node_modules")), false);
     assert.equal(existsSync(path.join(worktreeDir, "node_modules")), false);
@@ -4821,38 +4887,47 @@ test("CI scripts executed before npm ci run cleanly in an isolated checkout with
       GITHUB_STEP_SUMMARY: stepSummaryPath,
     };
 
-    for (const scriptPath of [...dependencyFreeJobScripts].sort()) {
-      const imported = spawnSync(
-        process.execPath,
-        ["--input-type=module", "-e", "await import(process.env.AIDEN_IMPORT_TARGET);"],
-        {
-          cwd: worktreeDir,
-          env: { ...env, AIDEN_IMPORT_TARGET: `./${scriptPath}` },
-          encoding: "utf8",
-        },
-      );
-      assert.equal(
-        imported.status,
-        0,
-        `Expected ${scriptPath} to import without node_modules:\n${imported.stdout}\n${imported.stderr}`,
-      );
-    }
+    await Promise.all(
+      [...dependencyFreeJobScripts].sort().map(async (scriptPath) => {
+        try {
+          await execFileAsync(
+            process.execPath,
+            ["--input-type=module", "-e", "await import(process.env.AIDEN_IMPORT_TARGET);"],
+            {
+              cwd: worktreeDir,
+              env: { ...env, AIDEN_IMPORT_TARGET: `./${scriptPath}` },
+              encoding: "utf8",
+            },
+          );
+        } catch (error) {
+          assert.fail(
+            `Expected ${scriptPath} to import without node_modules:\n${error?.stdout ?? ""}\n${error?.stderr ?? error?.message ?? error}`,
+          );
+        }
+      }),
+    );
 
-    for (const command of [
-      ...changeNodeScripts.map((scriptPath) => [scriptPath]),
-      ["scripts/ci-e2e-shards.mjs", "1/4", "--list"],
-    ]) {
-      const result = spawnSync(process.execPath, command, {
-        cwd: worktreeDir,
-        env,
-        encoding: "utf8",
-      });
-      assert.equal(
-        result.status,
-        0,
-        `Expected node ${command.join(" ")} to succeed without node_modules:\n${result.stdout}\n${result.stderr}`,
-      );
-    }
+    const runIsolatedCommand = async (command) => {
+      try {
+        await execFileAsync(process.execPath, command, {
+          cwd: worktreeDir,
+          env,
+          encoding: "utf8",
+        });
+      } catch (error) {
+        assert.fail(
+          `Expected node ${command.join(" ")} to succeed without node_modules:\n${error?.stdout ?? ""}\n${error?.stderr ?? error?.message ?? error}`,
+        );
+      }
+    };
+    await Promise.all([
+      (async () => {
+        for (const scriptPath of changeNodeScripts) {
+          await runIsolatedCommand([scriptPath]);
+        }
+      })(),
+      runIsolatedCommand(["scripts/ci-e2e-shards.mjs", "1/4", "--list"]),
+    ]);
 
     const selection = JSON.parse(
       await readFile(path.join(worktreeDir, "ci-test-selection.json"), "utf8"),
@@ -5518,14 +5593,16 @@ async function collectRoutingPolicyGroundTruth(rootDir) {
   ].sort();
 
   const nativeCitedShared = new Set();
-  for (const nativeFile of [...iosFiles, ...androidFiles]) {
-    const text = await readFile(path.join(rootDir, nativeFile), "utf8");
-    for (const match of text.matchAll(/renderer\/shared\/[A-Za-z0-9._/-]+\.tsx?/gu)) {
-      if (existsSync(path.join(rootDir, match[0]))) {
-        nativeCitedShared.add(match[0]);
+  await Promise.all(
+    [...iosFiles, ...androidFiles].map(async (nativeFile) => {
+      const text = await readFile(path.join(rootDir, nativeFile), "utf8");
+      for (const match of text.matchAll(/renderer\/shared\/[A-Za-z0-9._/-]+\.tsx?/gu)) {
+        if (existsSync(path.join(rootDir, match[0]))) {
+          nativeCitedShared.add(match[0]);
+        }
       }
-    }
-  }
+    }),
+  );
 
   const cliProgram = ts.createProgram(cliParsed.fileNames, cliParsed.options);
   const cliNonSharedRendererFiles = new Set();
@@ -5547,21 +5624,24 @@ async function collectRoutingPolicyGroundTruth(rootDir) {
   );
   const existingDocs = new Set(docsFiles);
   const unitTestedDocs = new Set();
-  for (const testFile of testFiles) {
-    if (policyTestFiles.has(testFile)) continue;
-    const text = await readFile(path.join(rootDir, testFile), "utf8");
-    if (!/readFile(?:Sync)?/u.test(text)) continue;
-    for (const match of text.matchAll(/(?:\.\.\/)*docs\/[A-Za-z0-9._/-]+\.(?:md|markdown)/gu)) {
-      const normalized = match[0].replace(/^(?:\.\.\/)+/u, "");
-      if (existingDocs.has(normalized)) unitTestedDocs.add(normalized);
-    }
-    for (const match of text.matchAll(
-      /["']docs["']\s*,\s*["']([A-Za-z0-9._/-]+\.(?:md|markdown))["']/gu,
-    )) {
-      const normalized = `docs/${match[1]}`;
-      if (existingDocs.has(normalized)) unitTestedDocs.add(normalized);
-    }
-  }
+  await Promise.all(
+    testFiles
+      .filter((testFile) => !policyTestFiles.has(testFile))
+      .map(async (testFile) => {
+        const text = await readFile(path.join(rootDir, testFile), "utf8");
+        if (!/readFile(?:Sync)?/u.test(text)) return;
+        for (const match of text.matchAll(/(?:\.\.\/)*docs\/[A-Za-z0-9._/-]+\.(?:md|markdown)/gu)) {
+          const normalized = match[0].replace(/^(?:\.\.\/)+/u, "");
+          if (existingDocs.has(normalized)) unitTestedDocs.add(normalized);
+        }
+        for (const match of text.matchAll(
+          /["']docs["']\s*,\s*["']([A-Za-z0-9._/-]+\.(?:md|markdown))["']/gu,
+        )) {
+          const normalized = `docs/${match[1]}`;
+          if (existingDocs.has(normalized)) unitTestedDocs.add(normalized);
+        }
+      }),
+  );
 
   return {
     cliNonSharedRendererFiles: [...cliNonSharedRendererFiles].sort(),
@@ -6218,7 +6298,7 @@ test("website workflow stays isolated from desktop/release pushes and pins Wrang
 
 test("pull-request unit test selection gives every main/ and renderer/ file behavioral unit coverage or full-suite fallback", () => {
   const registry = readRegistry();
-  const registeredTests = (registry.lanes ?? []).flatMap((lane) => lane.files ?? []);
+  const registeredTests = Object.freeze((registry.lanes ?? []).flatMap((lane) => lane.files ?? []));
   const desktopFiles = listSourceFiles().filter(
     (file) =>
       (file.startsWith("main/") || file.startsWith("renderer/")) &&
@@ -6241,4 +6321,10 @@ test("pull-request unit test selection gives every main/ and renderer/ file beha
     [],
     `Expected every main/ and renderer/ file under mode: "related" to run at least one behavioral unit suite, but found only supplemental suites for: ${maskedFiles.join(", ")}`,
   );
+});
+
+describe("CI policy", { concurrency: Math.max(1, os.availableParallelism()) }, () => {
+  for (const [name, ...rest] of policyTests) {
+    rawTest(name, ...rest);
+  }
 });

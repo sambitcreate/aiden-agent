@@ -120,7 +120,15 @@ release. Runner capacity can still cause queueing.
   `packages/cli/Dockerfile`), and
   Aiden design rules (`npm run check:aiden-rules`, including the renderer hooks/effect
   gates `no-render-ref-write`, `no-unreasoned-state-sync`, and
-  `no-hookless-use-function` with upper-bound per-file `max` budgets) run on Ubuntu in `static`.
+  `no-hookless-use-function` with upper-bound per-file `max` budgets), and frozen
+  SQLite migrations (`npm run check:frozen-migrations`), and unused-code checks
+  (`npm run check:knip`) run concurrently on Ubuntu in `static` (selected
+  whenever `desktop`, `cli`, or `linux` changes) via GitHub Actions
+  `background: true` steps and a `wait-all:` barrier, with `npm run lint`
+  passing `--cache --cache-location .eslintcache --cache-strategy content` so
+  fresh CI checkouts hit `.eslintcache` by content hash rather than mtime.
+  Because `static` gates `linux` changes, `linux` and `linux-rpm` do not repeat
+  `type-check` or `lint`.
   Local incremental split typechecks (`npm run type-check:main` and
   `npm run type-check:renderer`, backed by `tsconfig.main.json` and
   `tsconfig.renderer.json`) are developer shortcuts; CI runs the root
@@ -158,6 +166,8 @@ release. Runner capacity can still cause queueing.
   `electron-builder` caches on all packaging jobs keyed on the resolved
   `electron-builder`, `app-builder-lib`, and `builder-util` versions from
   `package-lock.json` (so unrelated npm bumps do not bust AppImage/fpm/7zip toolsets),
+  incremental static-analysis caches (`build/tsbuildinfo`, `.eslintcache`, and
+  `build/rust-static-check` alongside Cargo registry/git directories) in `static`,
   Playwright Chromium (`~/.cache/ms-playwright` and `~/Library/Caches/ms-playwright`,
   checking `ldd` on Linux cache hits and running `npx playwright install-deps chromium`
   only when a required shared library is missing),
@@ -364,10 +374,13 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   so its matrix still expands when `linux-build` skips on non-desktop PRs, and
   the required `Linux x64` and `Linux arm64` checks (`linux-required`) fail
   closed if `changes`, `linux-build`, `linux`, or `linux-e2e` fails, cancels, or
-  unexpectedly skips. The `x64` leg hands its verified RPM to the Fedora `linux-rpm`
+  unexpectedly skips. Linux packaging exports `XZ_DEFAULTS="-T0"` so `fpm`
+  compresses `.deb` and `.rpm` archives across all runner cores, and the `x64`
+  leg hands its verified RPM to the Fedora `linux-rpm`
   job as `linux-rpm-x64-<run_id>` and its verified DEB to the Arch Linux
   `linux-arch` (dated, digest-pinned `archlinux:base-*`) job as `linux-deb-x64-<run_id>`, each with
-  `overwrite: true`, the run-scoped handoffs that let re-running only
+  `compression-level: 0` (avoiding redundant recompression of already-compressed
+  installers) and `overwrite: true`, the run-scoped handoffs that let re-running only
   `linux-rpm` or `linux-arch` still find the producer's artifact while a `linux`
   re-run replaces it. `linux-arch` verifies the AUR `aiden-agent-bin` `PKGBUILD`,
   native helpers (`test:linux-native`), Arch Linux contracts (`test:linux-contracts`),
