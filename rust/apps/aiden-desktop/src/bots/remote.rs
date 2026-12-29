@@ -601,7 +601,10 @@ fn build_open_handoff_on_mac(runtime: &Arc<DesktopBotRuntime>) -> OpenHandoffOnM
                 }));
             }
             openers.on_opener_error = Some(Arc::new(|error| {
-                eprintln!("[bots] A phone hand-off couldn't open on the Bot's own screen: {error}");
+                eprintln!(
+                    "[bots] A phone hand-off couldn't open on the Bot's own screen: {}",
+                    aiden_shared::redaction::redact_diagnostic_text(&error)
+                );
             }));
             let opened = open_bot_handoff(&prompt, BotHandoffOpenFrom::Phone, &openers)
                 .await

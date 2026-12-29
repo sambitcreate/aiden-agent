@@ -1180,11 +1180,11 @@ impl ScheduleServiceEvents for DesktopScheduleEvents {
     }
 
     fn error(&self, message: &str) {
-        eprintln!("schedule: {message}");
+        eprintln!("schedule: {}", aiden_shared::redaction::redact_diagnostic_text(message));
     }
 
     fn error_with(&self, message: &str, cause: &str) {
-        eprintln!("schedule: {message} {cause}");
+        eprintln!("schedule: {message} {}", aiden_shared::redaction::redact_diagnostic_text(cause));
     }
 }
 
@@ -1357,7 +1357,7 @@ impl aiden_schedule::execution::ScheduleExecutionSink for DesktopExecutionSink {
     }
 
     fn warn(&self, message: &str) {
-        eprintln!("schedule: {message}");
+        eprintln!("schedule: {}", aiden_shared::redaction::redact_diagnostic_text(message));
     }
 
     async fn settle_routine_fire(&self, task_id: &str, request_id: &str) {
@@ -1784,7 +1784,10 @@ impl TaskRunChatDeliveryDeps for DeliveryDeps {
     }
 
     fn on_error(&self, error: &str) {
-        eprintln!("schedule: A scheduled task's chat delivery step failed: {error}");
+        eprintln!(
+            "schedule: A scheduled task's chat delivery step failed: {}",
+            aiden_shared::redaction::redact_diagnostic_text(error)
+        );
     }
 }
 

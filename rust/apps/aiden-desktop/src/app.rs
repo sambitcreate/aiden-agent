@@ -858,7 +858,9 @@ impl Services {
                     })
                 }
             },
-            |message, error| eprintln!("aiden memory: {message}: {error}"),
+            |message, error| {
+                eprintln!("aiden memory: {message}: {}", aiden_shared::redaction::redact_diagnostic_text(error))
+            },
         ));
         folder_memory_moves.settle();
         let memory_facts: Arc<dyn MemoryFactsPort> = Arc::new(DesktopMemoryFacts::new(memory.clone()));
@@ -1288,7 +1290,12 @@ impl Services {
                 aiden_chat_orchestration::background_jobs::BackgroundJobs::new(paths.user_data.clone())
                     .with_clock(env.clock.clone())
                     .with_on_ended(crate::follow_through::on_job_ended(ui.clone(), env.clock.clone()))
-                    .with_log(Arc::new(|message, error| eprintln!("aiden background jobs: {message} {error}"))),
+                    .with_log(Arc::new(|message, error| {
+                        eprintln!(
+                            "aiden background jobs: {message} {}",
+                            aiden_shared::redaction::redact_diagnostic_text(error)
+                        )
+                    })),
             ),
             subagents: Arc::new(
                 crate::subagents_ui::DesktopSubagentRuntime::new(

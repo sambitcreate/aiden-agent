@@ -928,7 +928,9 @@ fn first_message_ledger(user_data: &Path, clock: &Arc<dyn aiden_core::Clock>) ->
         Box::new(move || clock.now_ms()),
         LEDGER_MAX_RECORDS,
         LEDGER_MAX_AGE_MS,
-        Box::new(|message, error| eprintln!("aiden: git: {message}: {error}")),
+        Box::new(|message, error| {
+            eprintln!("aiden: git: {message}: {}", aiden_shared::redaction::redact_diagnostic_text(error))
+        }),
     )
 }
 
@@ -1017,7 +1019,7 @@ impl FirstMessageWorktreeDependencies for Creator {
     }
 
     fn log_error(&mut self, message: &str, error: &str) {
-        eprintln!("aiden: git: {message}: {error}");
+        eprintln!("aiden: git: {message}: {}", aiden_shared::redaction::redact_diagnostic_text(error));
     }
 }
 
@@ -1137,7 +1139,7 @@ impl WorktreeApplicationDependencies for AppDeps<'_> {
         (self.on_progress)(phase, branch, start_point);
     }
     fn log_error(&mut self, scope: &str, message: &str, error: &str) {
-        eprintln!("aiden: {scope}: {message}: {error}");
+        eprintln!("aiden: {scope}: {message}: {}", aiden_shared::redaction::redact_diagnostic_text(error));
     }
 }
 

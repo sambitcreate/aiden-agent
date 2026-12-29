@@ -102,10 +102,16 @@ fn desktop_bot_starter(
         })),
         session,
         on_intro_error: Some(Arc::new(|bot_id, error| {
-            eprintln!("[bots] Bot {bot_id} could not introduce itself: {error}");
+            eprintln!(
+                "[bots] Bot {bot_id} could not introduce itself: {}",
+                aiden_shared::redaction::redact_diagnostic_text(error)
+            );
         })),
         on_routine_error: Some(Arc::new(|bot_id, error| {
-            eprintln!("[bots] Bot {bot_id}'s template routine could not be added: {error}");
+            eprintln!(
+                "[bots] Bot {bot_id}'s template routine could not be added: {}",
+                aiden_shared::redaction::redact_diagnostic_text(error)
+            );
         })),
     })
 }

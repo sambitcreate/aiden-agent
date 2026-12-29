@@ -390,7 +390,7 @@ impl ChatApplicationDeps for DesktopChatApplicationDeps {
     }
 
     fn log_error(&self, area: &str, message: &str, error: &str) {
-        eprintln!("aiden: {area}: {message} ({error})");
+        eprintln!("aiden: {area}: {message} ({})", aiden_shared::redaction::redact_diagnostic_text(error));
     }
 
     fn is_protected_scratch_destination(&self, relative_posix: &str, _full: &Path) -> bool {

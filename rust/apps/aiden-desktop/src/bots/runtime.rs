@@ -1248,7 +1248,10 @@ impl DesktopBotRuntime {
                     services: Arc::clone(&tool_ctx_slot),
                 }),
                 on_pause_error: Some(Arc::new(|bot_id, error| {
-                    eprintln!("aiden-desktop: Bot {bot_id} pause step failed: {error}");
+                    eprintln!(
+                        "aiden-desktop: Bot {bot_id} pause step failed: {}",
+                        aiden_shared::redaction::redact_diagnostic_text(error)
+                    );
                 })),
                 on_deleted: Some(Arc::new(move |bot_id: &str| {
                     models_for_session_delete.forget(bot_id);
@@ -1489,7 +1492,10 @@ impl DesktopBotRuntime {
                 })
             }),
             on_error: Some(Arc::new(|bot_id, error| {
-                eprintln!("aiden-desktop: Bot {bot_id} live view report: {error}");
+                eprintln!(
+                    "aiden-desktop: Bot {bot_id} live view report: {}",
+                    aiden_shared::redaction::redact_diagnostic_text(&error.to_string())
+                );
             })),
         });
         live_slot.set(live_projection.clone());
