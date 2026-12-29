@@ -1549,9 +1549,7 @@ impl App {
         if self.environment_ui.git_busy || self.environment_ui.git_probe.unborn {
             return None;
         }
-        let Some(workspace_id) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) else {
-            return None;
-        };
+        let workspace_id = self.top_bar_workspace_entry().map(|ws| ws.id.clone())?;
         let parsed = match aiden_worktrees::parse_worktree_create_params(Some(&workspace_id), Some(name)) {
             Ok(parsed) => parsed,
             Err(error) => {
