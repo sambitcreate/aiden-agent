@@ -153,6 +153,33 @@ async fn serve_and_the_other_apps_share_one_conversation() {
     host.close().await;
 }
 
+/// rust-only: a Bot last used in an Electron app with Pi 1.10 (`pi.live` 4, open `pi.tool` tasks 5) shows its
+/// whole chat on `aiden serve` and answers there
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_last_used_with_pi_1_10_goes_on() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    std::fs::create_dir_all(host.bot_dir()).unwrap();
+    let session = rusqlite::Connection::open(host.bot_dir().join("session.sqlite")).unwrap();
+    session
+        .execute_batch(include_str!(
+            "../../../../../crates/aiden-bot-runtime/tests/fixtures/electron-session-pi110-long.sql"
+        ))
+        .unwrap();
+    drop(session);
+    let summary = "The conversation history before this point was compacted into the following summary:\n\n\
+                   <summary>\nThey said hello.\n</summary>";
+    let before = ["hello", "hi there", "second", "still here", summary, "third", "after the summary", "fourth"];
+    assert_eq!(host.texts().await[..8], before);
+
+    let asked = host.ask("Still there?", vec![Reply::Say("Yes.")]).await;
+    assert!(asked.contains("They said hello.") && asked.contains("after the summary"), "{asked}");
+    let after = host.texts().await;
+    assert_eq!(after[..8], before);
+    assert_eq!(after[after.len() - 2..], ["Still there?", "Yes."]);
+    host.close().await;
+}
+
 /// rust-only: A2-14.2. Both memory files another app wrote reach the Bot's prompt, and what the Bot saves
 /// goes into the same files within their limits (bot-memory/files.ts:39, store.ts:165)
 #[tokio::test(flavor = "multi_thread")]
