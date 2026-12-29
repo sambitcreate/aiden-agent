@@ -19,6 +19,7 @@ mod connector_transport;
 mod execution_issues;
 pub mod execution_port;
 pub mod file_access;
+pub(crate) mod find;
 pub mod handlers;
 mod health;
 pub(crate) mod hooks;

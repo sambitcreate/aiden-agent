@@ -268,6 +268,11 @@ fn focus_key(id: &str) -> String {
     primary(id).map_or_else(|| BACK_KEY.to_owned(), tab_key)
 }
 
+/// Where the keyboard enters the open panel: its selected view, or the way back out of a focused one.
+pub(crate) fn entry_key(app: &App) -> String {
+    focus_key(shown_view(app))
+}
+
 /// `handleBackFromSubView`.
 fn back(app: &mut App, tx: &mut Tx) {
     let tab = app.bots_ui.side_panel.last_primary.unwrap_or(BotPanelTab::Activity);

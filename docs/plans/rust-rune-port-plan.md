@@ -160,7 +160,7 @@ deviations are in section 8.9 (earlier: 8.4–8.8).
     triage writes to `chat-triage.json`, Snooze submenu, Undo toast, `⇧⌘[`/`⇧⌘]` stepping,
     `⌘1`–`⌘9`, Dock badge count from `chat-read-markers.json` and live attention
     (`HostRunRegistry` + `pending_attention`); the badge is written only by a packaged build.
-  - **`⌘K` command palette and `⌘/` shortcuts dialog** (v0.2 command surface, recent commands,
+  - **`⌘K` command palette and `⌘/` shortcuts dialog** (every command of the catalog, a Bots page, recent commands,
     match highlights, result-count live region), slash palette ranking, and the keybinding
     editor's recording state.
   - **Quick Chat** in its own Rune window (`quick_chat/window.rs`) on the global shortcut, sharing

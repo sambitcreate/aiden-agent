@@ -13,6 +13,7 @@ mod acp_chat;
 mod agent_flows;
 mod agent_slider_settings;
 mod aiden_mcp_settings;
+mod app_commands;
 mod app_controls;
 mod approval_auto;
 mod approval_rules_settings;

@@ -117,7 +117,7 @@ impl DesignWindow for MainWindow {
 }
 
 fn main_window(app: &App, tx: &Tx) -> MainWindow {
-    let (width, height) = app.viewport();
+    let (width, height) = app.window_size();
     let (x, y) = app.window_state.saved().bounds.map_or((0, 0), |b| (b.x as i32, b.y as i32));
     MainWindow {
         bounds: Rectangle { x, y, width: width.round() as i32, height: height.round() as i32 },

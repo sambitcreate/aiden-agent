@@ -3971,6 +3971,7 @@ fn shared_image_renders_real_pixels_or_fallback_and_triggers_preview_on_click() 
         resolve_shared_image: Some(Rc::new(move |img: &BotSharedImageRef<'_>| {
             (img.id == "img-1" && !img.data.is_empty()).then(|| decoded_for_hook.clone())
         })),
+        over_transcript: None,
     };
 
     let mut snap = snapshot();
@@ -4257,6 +4258,7 @@ fn approval_card_host_slot_receives_bot_metadata_and_mounts_custom_card() {
 
     let hooks = BotChatPaneViewHooks {
         moves: false,
+        over_transcript: None,
         resolve_shared_image: None,
         render_approval_card: Some(Rc::new(
             |props: &BotApprovalCardSlotProps,
