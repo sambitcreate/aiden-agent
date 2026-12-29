@@ -28,7 +28,6 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -73,6 +73,7 @@ import sbtbiswas.AidenOnTheGo.features.remote.AidenHtmlPreviewTheme
 import sbtbiswas.AidenOnTheGo.features.remote.AidenPreviewNavigation
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.features.remote.AidenSandboxedHtmlView
+import sbtbiswas.AidenOnTheGo.features.remote.pairing
 import sbtbiswas.AidenOnTheGo.models.AidenInboxDuration
 import sbtbiswas.AidenOnTheGo.models.AidenVisualDocumentRequest
 import sbtbiswas.AidenOnTheGo.models.AidenVisualDocumentScheme
@@ -86,6 +87,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.AidenGroupCard
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenPrimaryButton
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSegmentedPillRow
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenShape
+import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonList
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
@@ -124,7 +126,8 @@ fun AidenWorkspaceArtifactsScreen(
         AidenWorkspaceArtifactsRoute.Offline -> "offline"
         is AidenWorkspaceArtifactsRoute.Unavailable -> "unavailable:${route.reason}"
     }
-    val viewModel = remember(workspaceId, activeInstallationId) {
+    val pairing = activeInstallation?.pairing
+    val viewModel = remember(workspaceId, pairing) {
         AidenWorkspaceArtifactsViewModel(workspaceId)
     }
     val transport = remember(route, client) {
@@ -138,12 +141,12 @@ fun AidenWorkspaceArtifactsScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var isRefreshing by remember { mutableStateOf(false) }
-    var searchQuery by remember(workspaceId, activeInstallationId) { mutableStateOf("") }
-    var opened by remember(workspaceId, activeInstallationId) {
+    var searchQuery by remember(workspaceId, pairing) { mutableStateOf("") }
+    var opened by remember(workspaceId, pairing) {
         mutableStateOf<AidenWorkspaceArtifactSummary?>(null)
     }
 
-    LaunchedEffect(routeKey, client) {
+    LaunchedEffect(viewModel, routeKey, client) {
         viewModel.load(route, transport)
     }
 
@@ -541,16 +544,16 @@ private fun AidenWorkspaceArtifactViewer(
             )
             val load = documentLoad
             when {
-                load == null -> Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
+                load == null -> Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp)
+                        .clearAndSetSemantics { contentDescription = loadingDocumentLabel },
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    CircularProgressIndicator(
-                        color = palette.secondary,
-                        modifier = Modifier
-                            .size(28.dp)
-                            .semantics { contentDescription = loadingDocumentLabel }
-                    )
+                    AidenSkeletonBlock(width = 180.dp, height = 14.dp)
+                    AidenSkeletonBlock(height = 120.dp, shape = MaterialTheme.shapes.medium)
+                    AidenSkeletonBlock(height = 14.dp)
                 }
                 load is AidenWorkspaceArtifactDocumentLoad.Failed -> AidenArtifactFailure(
                     message = load.message,

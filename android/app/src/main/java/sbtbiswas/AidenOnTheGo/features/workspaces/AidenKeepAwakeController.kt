@@ -1,16 +1,19 @@
 package sbtbiswas.AidenOnTheGo.features.workspaces
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import sbtbiswas.AidenOnTheGo.models.AidenKeepAwakeStatus
 import sbtbiswas.AidenOnTheGo.models.AidenServerHost
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
@@ -94,8 +97,13 @@ data class AidenKeepAwakeState(
  */
 class AidenKeepAwakeController(
     private val snapshotCache: AidenReadSnapshotCache? = null,
-    private val saveScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    saveScope: CoroutineScope? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val canPersist: () -> Boolean = { true }
 ) {
+    private val ownsSaveScope = saveScope == null
+    private val saveScope: CoroutineScope =
+        saveScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(AidenKeepAwakeState())
     val state: StateFlow<AidenKeepAwakeState> = _state.asStateFlow()
 
@@ -117,6 +125,13 @@ class AidenKeepAwakeController(
     var saveTask: Job? = null
         private set
 
+    /** Stops the internal save scope and any in-flight save; safe to call more than once. */
+    fun close() {
+        saveTask?.cancel()
+        saveTask = null
+        if (ownsSaveScope) saveScope.cancel()
+    }
+
     /**
      * Reads [computerId]'s setting. Null transport means the computer can't be
      * asked (offline, or a host that has no route): the row is left out unless
@@ -130,8 +145,12 @@ class AidenKeepAwakeController(
         adopt(computerId, deviceId)
         val computer = computerGeneration
         val writes = writeGeneration
-        if (_state.value.status == null && snapshotCache != null && computerId != null && deviceId != null) {
-            val cached = snapshotCache.load(computerId, SNAPSHOT_KEY, AidenKeepAwakeStatus.serializer())
+        val cache = snapshotCache
+        if (_state.value.status == null && cache != null && computerId != null && deviceId != null) {
+            val key = snapshotKey(deviceId)
+            val cached = withContext(ioDispatcher) {
+                cache.load(computerId, key, AidenKeepAwakeStatus.serializer())
+            }
             if (cached != null && computer == computerGeneration && writes == writeGeneration &&
                 _state.value.pendingEnabled == null
             ) {
@@ -158,7 +177,7 @@ class AidenKeepAwakeController(
             if (computer != computerGeneration) return
             if (isMissingRoute(error)) {
                 _state.update { it.copy(status = null, isUnavailable = true) }
-                removeSnapshot(computerId)
+                removeSnapshot(computerId, deviceId)
                 return
             }
             // A failed re-read keeps the value already on screen; a first
@@ -232,7 +251,7 @@ class AidenKeepAwakeController(
                     _state.update {
                         it.copy(pendingEnabled = null, status = null, isUnavailable = true)
                     }
-                    removeSnapshot(computerId)
+                    removeSnapshot(computerId, deviceId)
                 }
                 isRefusal(error) -> {
                     // The computer answered no: it kept what it had.
@@ -293,24 +312,35 @@ class AidenKeepAwakeController(
         saveTask = null
     }
 
-    private fun persistSnapshot(
+    private suspend fun persistSnapshot(
         status: AidenKeepAwakeStatus,
         computerId: String?,
         deviceId: String?
     ) {
         val cache = snapshotCache ?: return
         if (computerId == null || deviceId == null) return
-        cache.store(computerId, SNAPSHOT_KEY, status, AidenKeepAwakeStatus.serializer())
+        if (!canPersist()) return
+        val key = snapshotKey(deviceId)
+        withContext(ioDispatcher) {
+            if (canPersist()) {
+                cache.store(computerId, key, status, AidenKeepAwakeStatus.serializer())
+            }
+        }
     }
 
-    private fun removeSnapshot(computerId: String?) {
+    private suspend fun removeSnapshot(computerId: String?, deviceId: String?) {
         val cache = snapshotCache ?: return
-        if (computerId == null) return
-        cache.remove(computerId, SNAPSHOT_KEY)
+        if (computerId == null || deviceId == null) return
+        val key = snapshotKey(deviceId)
+        withContext(ioDispatcher) {
+            cache.remove(computerId, key)
+        }
     }
 
     companion object {
         const val SNAPSHOT_KEY = "keep-awake"
+
+        fun snapshotKey(deviceId: String): String = "$SNAPSHOT_KEY\u0000$deviceId"
 
         const val COULD_NOT_SAVE = "Couldn't change keep-awake. Try again."
         const val CHANGED_ELSEWHERE =

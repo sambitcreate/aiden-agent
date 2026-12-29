@@ -2,9 +2,19 @@ package sbtbiswas.AidenOnTheGo
 
 import java.io.IOException
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -499,8 +509,10 @@ class AidenRev71ArtifactsAndKeepAwakeTest {
         val page = "<!doctype html><html><head><title>Test</title><script>window.pageScriptRan = 1</script></head><body><p>Hi</p></body></html>"
         val css = ":where(body){margin:0;padding:16px}"
         val prepared = AidenSandboxedHtmlDocument.prepare(page, css, allowsScripts = true)
-        val csp = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; script-src 'unsafe-inline'"
+        val csp = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; " +
+            "script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'"
 
+        assertTrue(prepared.startsWith("<!doctype html><meta http-equiv=\"Content-Security-Policy\""))
         assertTrue(prepared.contains("http-equiv=\"Content-Security-Policy\" content=\"$csp\""))
         assertTrue(prepared.contains("<style id=\"aiden-preview-theme\">$css</style>"))
         assertTrue(prepared.contains("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"))
@@ -518,7 +530,8 @@ class AidenRev71ArtifactsAndKeepAwakeTest {
 
         assertTrue(
             prepared.contains(
-                "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; script-src 'none'"
+                "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; " +
+                    "script-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'"
             )
         )
         assertFalse(prepared.contains("aiden-preview-no-webrtc"))
@@ -529,25 +542,63 @@ class AidenRev71ArtifactsAndKeepAwakeTest {
     @Test
     fun sandboxedHtmlDocumentHandlesFragmentsAndDoctypes() {
         val fragment = AidenSandboxedHtmlDocument.prepare("<p>hi</p>", null, allowsScripts = false)
-        assertTrue(fragment.startsWith("<head><meta http-equiv=\"Content-Security-Policy\""))
-        assertTrue(fragment.endsWith("</head><p>hi</p>"))
+        assertTrue(fragment.startsWith("<meta http-equiv=\"Content-Security-Policy\""))
+        assertTrue(fragment.endsWith("<p>hi</p>"))
+        assertFalse(fragment.contains("<head>"))
 
         val doctype = AidenSandboxedHtmlDocument.prepare("<!doctype html><p>hi</p>", null, allowsScripts = false)
-        assertTrue(doctype.startsWith("<!doctype html><head>"))
-        assertTrue(doctype.contains("</head><p>hi</p>"))
+        assertTrue(doctype.startsWith("<!doctype html><meta http-equiv=\"Content-Security-Policy\""))
+        assertTrue(doctype.endsWith("<p>hi</p>"))
 
         val noHead = AidenSandboxedHtmlDocument.prepare("<html><body><p>hi</p></body></html>", null, allowsScripts = false)
-        assertTrue(noHead.contains("<html><head><meta http-equiv=\"Content-Security-Policy\""))
-        assertTrue(noHead.contains("</head><body><p>hi</p></body></html>"))
+        assertTrue(noHead.startsWith("<meta http-equiv=\"Content-Security-Policy\""))
+        assertTrue(noHead.indexOf("Content-Security-Policy") < noHead.indexOf("<html>"))
+        assertTrue(noHead.endsWith("<html><body><p>hi</p></body></html>"))
     }
 
     @Test
     fun sandboxedHtmlDocumentUsesOnlyExpectedCspForScripts() {
         val withScripts = AidenSandboxedHtmlDocument.csp(true)
         val withoutScripts = AidenSandboxedHtmlDocument.csp(false)
-        assertTrue(withScripts.endsWith("script-src 'unsafe-inline'"))
-        assertTrue(withoutScripts.endsWith("script-src 'none'"))
+        assertTrue(withScripts.contains("script-src 'unsafe-inline'"))
+        assertTrue(withoutScripts.contains("script-src 'none'"))
+        assertFalse(withScripts.contains("script-src 'none'"))
         assertTrue(withScripts.startsWith("default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;"))
+        assertTrue(withScripts.endsWith("base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'"))
+        assertTrue(withoutScripts.endsWith("base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'"))
+    }
+
+    @Test
+    fun sandboxedHtmlDocumentSecurityPreamblePrecedesUntrustedHeadMarkup() {
+        val cspPrefix = "<meta http-equiv=\"Content-Security-Policy\""
+        val pageScript = "<script>window.pwned = 1</script>"
+        val maliciousPages = listOf(
+            "<!-- <head> -->$pageScript",
+            "<head data-x=\">\">$pageScript",
+            "<title><head></title>$pageScript",
+            "<textarea><head></textarea>$pageScript",
+            "<div title=\"<head>\">$pageScript</div>",
+            "<script type=\"text/template\"><head></script>$pageScript"
+        )
+        for (page in maliciousPages) {
+            val prepared = AidenSandboxedHtmlDocument.prepare(page, ":where(body){margin:0}", allowsScripts = true)
+            val cspIndex = prepared.indexOf("Content-Security-Policy")
+            val themeIndex = prepared.indexOf("aiden-preview-theme")
+            val webrtcIndex = prepared.indexOf("aiden-preview-no-webrtc")
+            val pageIndex = prepared.indexOf(page)
+            assertEquals("one CSP for $page", 1, Regex("Content-Security-Policy").findAll(prepared).count())
+            assertTrue("preamble for $page", prepared.startsWith(cspPrefix))
+            assertTrue("CSP before untrusted page for $page", cspIndex in 0 until pageIndex)
+            assertTrue("theme before untrusted page for $page", themeIndex in 0 until pageIndex)
+            assertTrue("WebRTC removal before untrusted page for $page", webrtcIndex in 0 until pageIndex)
+            assertTrue("WebRTC removal before page scripts for $page", webrtcIndex < prepared.indexOf(pageScript))
+        }
+
+        val bomAndDoctype = "\uFEFF  <!DOCTYPE html><html><head><title>Hi</title></head><body></body></html>"
+        val prepared = AidenSandboxedHtmlDocument.prepare(bomAndDoctype, null, allowsScripts = false)
+        assertTrue(prepared.startsWith("\uFEFF  <!DOCTYPE html>$cspPrefix"))
+        assertTrue(prepared.indexOf("Content-Security-Policy") < prepared.indexOf("<html>"))
+        assertTrue(prepared.endsWith("<html><head><title>Hi</title></head><body></body></html>"))
     }
 
     @Test
@@ -640,6 +691,48 @@ class AidenRev71ArtifactsAndKeepAwakeTest {
         assertTrue(AidenPreviewNetworkBlock.isAllowedSubresourceScheme("BLOB"))
         assertFalse(AidenPreviewNetworkBlock.isAllowedSubresourceScheme("https"))
         assertFalse(AidenPreviewNetworkBlock.isAllowedSubresourceScheme("file"))
+        assertFalse(AidenPreviewNetworkBlock.isAllowedSubresourceScheme(null))
+        assertFalse(AidenPreviewNetworkBlock.isAllowedSubresourceScheme(""))
+    }
+
+    @Test
+    fun artifactsDocumentCacheEvictsOldEntriesAndHandlesConcurrentLoads() = runBlocking {
+        val model = AidenWorkspaceArtifactsViewModel("workspace_app")
+        val transport = object : AidenWorkspaceArtifactsTransport {
+            override suspend fun workspaceArtifacts(workspaceId: String): AidenWorkspaceArtifactList =
+                AidenWorkspaceArtifactList(emptyList())
+
+            override suspend fun workspaceArtifactDocument(
+                workspaceId: String,
+                artifactId: String,
+                scheme: AidenVisualDocumentScheme,
+                theme: String
+            ): String {
+                yield()
+                return "<p>$artifactId</p>"
+            }
+        }
+        val pages = (1..32).map { artifact("artifact_$it", "Page $it") }
+        val results = pages.map { page ->
+            async(Dispatchers.Default) {
+                model.document(page, AidenVisualDocumentScheme.LIGHT, "aiden", transport)
+            }
+        }.awaitAll()
+        assertTrue(results.all { it is AidenWorkspaceArtifactDocumentLoad.Live })
+
+        val beyondLimit = (1..AidenWorkspaceArtifactsViewModel.MAX_CACHED_DOCUMENTS + 2).map {
+            artifact("bounded_$it", "Bounded $it")
+        }
+        beyondLimit.forEach { page ->
+            assertTrue(
+                model.document(page, AidenVisualDocumentScheme.LIGHT, "aiden", transport) is
+                    AidenWorkspaceArtifactDocumentLoad.Live
+            )
+        }
+        val oldest = model.document(beyondLimit.first(), AidenVisualDocumentScheme.LIGHT, "aiden", null)
+        val newest = model.document(beyondLimit.last(), AidenVisualDocumentScheme.LIGHT, "aiden", null)
+        assertTrue(oldest is AidenWorkspaceArtifactDocumentLoad.Failed)
+        assertTrue(newest is AidenWorkspaceArtifactDocumentLoad.Cached)
     }
 
     // ---------- Keep awake ----------
@@ -909,6 +1002,102 @@ class AidenRev71ArtifactsAndKeepAwakeTest {
         assertFalse(reopened.current.isLoading)
         assertEquals(true, reopened.current.isOn)
         assertEquals("r2", reopened.current.status?.revision)
+    }
+
+    @Test
+    fun keepAwakeSnapshotKeyIncludesDeviceId() = runTest {
+        val cache = AidenReadSnapshotCache(tempFolder.newFolder())
+        val computer = FakeKeepAwakeComputer(enabled = false)
+        val first = AidenKeepAwakeController(snapshotCache = cache, saveScope = backgroundScope)
+        first.load("mac-a", "phone-1", computer)
+        first.setEnabled(true, computer)?.join()
+
+        assertNotNull(cache.load("mac-a", AidenKeepAwakeController.snapshotKey("phone-1"), AidenKeepAwakeStatus.serializer()))
+        assertNull(cache.load("mac-a", AidenKeepAwakeController.snapshotKey("phone-2"), AidenKeepAwakeStatus.serializer()))
+
+        val otherDevice = AidenKeepAwakeController(snapshotCache = cache, saveScope = backgroundScope)
+        otherDevice.load("mac-a", "phone-2", null)
+        assertFalse(otherDevice.current.showsRow)
+        assertNull(otherDevice.current.status)
+
+        val sameDevice = AidenKeepAwakeController(snapshotCache = cache, saveScope = backgroundScope)
+        sameDevice.load("mac-a", "phone-1", null)
+        assertTrue(sameDevice.current.showsRow)
+        assertEquals(true, sameDevice.current.isOn)
+        assertEquals("r2", sameDevice.current.status?.revision)
+    }
+
+    @Test
+    fun keepAwakeSnapshotIsNotPersistedAfterAuthorityEnds() = runTest {
+        val cache = AidenReadSnapshotCache(tempFolder.newFolder())
+        val computer = FakeKeepAwakeComputer(enabled = false)
+        var allowed = false
+        val gated = AidenKeepAwakeController(
+            snapshotCache = cache,
+            saveScope = backgroundScope,
+            canPersist = { allowed }
+        )
+        gated.load("mac-a", "phone-1", computer)
+        assertNull(cache.load("mac-a", AidenKeepAwakeController.snapshotKey("phone-1"), AidenKeepAwakeStatus.serializer()))
+
+        allowed = true
+        val controller = AidenKeepAwakeController(
+            snapshotCache = cache,
+            saveScope = backgroundScope,
+            canPersist = { allowed }
+        )
+        controller.load("mac-a", "phone-1", computer)
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        computer.onWriteStart = started
+        computer.writeGate = gate
+        val save = controller.setEnabled(true, computer)
+        assertNotNull(save)
+        started.await()
+        allowed = false
+        cache.purge("mac-a")
+        gate.complete(Unit)
+        save!!.join()
+
+        assertEquals(true, controller.current.isOn)
+        assertNull(cache.load("mac-a", AidenKeepAwakeController.snapshotKey("phone-1"), AidenKeepAwakeStatus.serializer()))
+    }
+
+    @Test
+    fun keepAwakeSnapshotCacheWorkRunsOnInjectedIoDispatcher() = runTest {
+        val cache = AidenReadSnapshotCache(tempFolder.newFolder())
+        val computer = FakeKeepAwakeComputer(enabled = false)
+        val calls = AtomicInteger()
+        val io = object : CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                calls.incrementAndGet()
+                Dispatchers.IO.dispatch(context, block)
+            }
+        }
+        val controller = AidenKeepAwakeController(
+            snapshotCache = cache,
+            saveScope = backgroundScope,
+            ioDispatcher = io
+        )
+        controller.load("mac-a", "phone-1", computer)
+        assertTrue("snapshot load uses io dispatcher", calls.get() > 0)
+        val afterLoad = calls.get()
+        controller.setEnabled(true, computer)?.join()
+        assertTrue("snapshot store uses io dispatcher", calls.get() > afterLoad)
+        val afterSave = calls.get()
+        computer.readFailure = serverError(404, AidenRemoteErrorCode.NOT_FOUND)
+        controller.load("mac-a", "phone-1", computer)
+        assertTrue("snapshot remove uses io dispatcher", calls.get() > afterSave)
+        assertNull(cache.load("mac-a", AidenKeepAwakeController.snapshotKey("phone-1"), AidenKeepAwakeStatus.serializer()))
+    }
+
+    @Test
+    fun keepAwakeCloseLeavesAnExternalScopeRunning() {
+        val external = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = AidenKeepAwakeController(saveScope = external)
+        controller.close()
+        assertTrue(external.isActive)
+        controller.close()
     }
 
     @Test

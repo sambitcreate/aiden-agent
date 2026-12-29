@@ -101,45 +101,35 @@ class AidenWorkspaceArtifactsViewModel(val workspaceId: String) {
         route: AidenWorkspaceArtifactsRoute,
         transport: AidenWorkspaceArtifactsTransport?
     ) {
-        loadGeneration += 1
-        val generation = loadGeneration
+        val generation = beginLoad()
         when (route) {
             is AidenWorkspaceArtifactsRoute.Unavailable -> {
-                settleUnavailable(route.reason)
+                settleUnavailable(generation, route.reason)
                 return
             }
             AidenWorkspaceArtifactsRoute.Offline -> {
-                settleFailure(OFFLINE)
+                settleFailure(generation, OFFLINE)
                 return
             }
             AidenWorkspaceArtifactsRoute.Ask -> Unit
         }
         if (transport == null) {
-            settleFailure(OFFLINE)
+            settleFailure(generation, OFFLINE)
             return
         }
         // With no list on screen, a read shows skeletons, even over an earlier
         // failure that a reconnect has made stale.
-        if (_state.value.phase != AidenWorkspaceArtifactsPhase.Loaded) {
-            _state.update { it.copy(phase = AidenWorkspaceArtifactsPhase.Loading) }
-        }
+        showLoadingIfCurrent(generation)
         try {
             val list = transport.workspaceArtifacts(workspaceId)
-            if (generation != loadGeneration) return
-            _state.value = AidenWorkspaceArtifactsState(
-                phase = AidenWorkspaceArtifactsPhase.Loaded,
-                artifacts = list.artifacts.sortedByDescending { it.updatedAt },
-                truncated = list.truncated,
-                refreshFailure = null
-            )
+            publishLoaded(generation, list)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
-            if (generation != loadGeneration) return
             when {
-                isMissing(error) -> settleUnavailable(NOT_ON_THIS_COMPUTER)
-                isOffline(error) -> settleFailure(OFFLINE)
-                else -> settleFailure(COULD_NOT_LOAD)
+                isMissing(error) -> settleUnavailable(generation, NOT_ON_THIS_COMPUTER)
+                isOffline(error) -> settleFailure(generation, OFFLINE)
+                else -> settleFailure(generation, COULD_NOT_LOAD)
             }
         }
     }
@@ -153,7 +143,7 @@ class AidenWorkspaceArtifactsViewModel(val workspaceId: String) {
     ): AidenWorkspaceArtifactDocumentLoad {
         val key = documentKey(artifact.id, scheme, theme)
         if (transport == null) {
-            val cached = lastDocuments[key]
+            val cached = cachedDocument(key)
             return if (cached != null) {
                 AidenWorkspaceArtifactDocumentLoad.Cached(cached)
             } else {
@@ -162,21 +152,47 @@ class AidenWorkspaceArtifactsViewModel(val workspaceId: String) {
         }
         return try {
             val html = transport.workspaceArtifactDocument(workspaceId, artifact.id, scheme, theme)
-            if (lastDocuments.size >= MAX_CACHED_DOCUMENTS) lastDocuments.clear()
-            lastDocuments[key] = html
+            storeDocument(key, html)
             AidenWorkspaceArtifactDocumentLoad.Live(html)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
             if (fallsBackToCache(error)) {
-                val cached = lastDocuments[key]
+                val cached = cachedDocument(key)
                 if (cached != null) return AidenWorkspaceArtifactDocumentLoad.Cached(cached)
             }
             AidenWorkspaceArtifactDocumentLoad.Failed(documentFailureMessage(error))
         }
     }
 
-    private fun settleUnavailable(reason: String) {
+    @Synchronized
+    private fun beginLoad(): Int {
+        loadGeneration += 1
+        return loadGeneration
+    }
+
+    @Synchronized
+    private fun showLoadingIfCurrent(generation: Int) {
+        if (generation != loadGeneration) return
+        if (_state.value.phase != AidenWorkspaceArtifactsPhase.Loaded) {
+            _state.update { it.copy(phase = AidenWorkspaceArtifactsPhase.Loading) }
+        }
+    }
+
+    @Synchronized
+    private fun publishLoaded(generation: Int, list: AidenWorkspaceArtifactList) {
+        if (generation != loadGeneration) return
+        _state.value = AidenWorkspaceArtifactsState(
+            phase = AidenWorkspaceArtifactsPhase.Loaded,
+            artifacts = list.artifacts.sortedByDescending { it.updatedAt },
+            truncated = list.truncated,
+            refreshFailure = null
+        )
+    }
+
+    @Synchronized
+    private fun settleUnavailable(generation: Int, reason: String) {
+        if (generation != loadGeneration) return
         _state.value = AidenWorkspaceArtifactsState(
             phase = AidenWorkspaceArtifactsPhase.Unavailable(reason),
             artifacts = emptyList(),
@@ -186,13 +202,24 @@ class AidenWorkspaceArtifactsViewModel(val workspaceId: String) {
     }
 
     /** A failed refresh keeps the list on screen and says so under it. */
-    private fun settleFailure(reason: String) {
+    @Synchronized
+    private fun settleFailure(generation: Int, reason: String) {
+        if (generation != loadGeneration) return
         val state = _state.value
         if (state.phase == AidenWorkspaceArtifactsPhase.Loaded) {
             _state.value = state.copy(refreshFailure = reason)
         } else {
             _state.value = state.copy(phase = AidenWorkspaceArtifactsPhase.Failed(reason))
         }
+    }
+
+    @Synchronized
+    private fun cachedDocument(key: String): String? = lastDocuments[key]
+
+    @Synchronized
+    private fun storeDocument(key: String, html: String) {
+        if (lastDocuments.size >= MAX_CACHED_DOCUMENTS) lastDocuments.clear()
+        lastDocuments[key] = html
     }
 
     private fun documentKey(artifactId: String, scheme: AidenVisualDocumentScheme, theme: String): String =

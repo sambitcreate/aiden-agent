@@ -29,7 +29,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -43,13 +42,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import sbtbiswas.AidenOnTheGo.R
-import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.models.AidenAgentStep
 import sbtbiswas.AidenOnTheGo.models.AidenAgentStepStatus
 import sbtbiswas.AidenOnTheGo.models.AidenGenerationTimeline
 import sbtbiswas.AidenOnTheGo.models.AidenProducedFile
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceFileDocument
 import sbtbiswas.AidenOnTheGo.models.AidenWorkspaceFileLink
+import sbtbiswas.AidenOnTheGo.features.remote.AidenHtmlPreviewTheme
+import sbtbiswas.AidenOnTheGo.features.remote.AidenSandboxedHtmlView
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenSkeletonBlock
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTheme
 import sbtbiswas.AidenOnTheGo.ui.theme.AidenTonalButton
@@ -278,7 +278,7 @@ private fun AidenHtmlFileWrittenRowContent(
     val name = AidenHtmlFileLink.fileName(relativePath)
     val spoken = stringResource(R.string.html_file_written_accessible, operation, relativePath)
     val openHint = stringResource(R.string.html_file_open_hint)
-    val ink = readableStatusTextColor(palette.accent, palette, palette.raised)
+    val ink = palette.accentText
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -319,7 +319,7 @@ private sealed interface AidenHtmlFilePreviewContent {
 
 /**
  * The sandboxed HTML preview dialog: the workspace file is read with [loadHtml] and drawn in
- * the locked-down [AidenVisualWebView] (no network, no base URL, no navigation or storage).
+ * [AidenSandboxedHtmlView] with scripts off, no network, no base URL and no navigation or storage.
  */
 @Composable
 fun AidenHtmlFilePreviewDialog(
@@ -328,6 +328,14 @@ fun AidenHtmlFilePreviewDialog(
     onDismiss: () -> Unit
 ) {
     val palette = AidenTheme.palette
+    val appearance = AidenTheme.config
+    val themeCss = remember(palette, appearance.preset, appearance.fontSize) {
+        AidenHtmlPreviewTheme.css(
+            palette = palette,
+            dark = palette.isDark,
+            bodySize = 16f * appearance.fontSize.scaleFactor
+        )
+    }
     val reference = remember(path) { AidenHtmlFileLink.reference(path) }
     val loadingLabel = stringResource(R.string.html_file_preview_loading)
     val failedLabel = stringResource(R.string.html_file_preview_failed)
@@ -412,7 +420,7 @@ fun AidenHtmlFilePreviewDialog(
                             Text(
                                 text = if (current.truncated) tooLargeLabel else failedLabel,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = readableStatusTextColor(palette.danger, palette, palette.canvas),
+                                color = palette.dangerText,
                                 modifier = Modifier.clearAndSetSemantics { contentDescription = if (current.truncated) tooLargeLabel else failedLabel }
                             )
                             if (!current.truncated) {
@@ -424,10 +432,12 @@ fun AidenHtmlFilePreviewDialog(
                             }
                         }
                         is AidenHtmlFilePreviewContent.Document -> key(current.html) {
-                            AidenVisualWebView(
-                                html = aidenHtmlPreviewDocument(current.html, palette),
-                                onMessage = {},
-                                onRendererGone = { content = AidenHtmlFilePreviewContent.Failed(truncated = false) },
+                            AidenSandboxedHtmlView(
+                                html = current.html,
+                                allowsScripts = false,
+                                themeCSS = themeCss,
+                                reloadKey = attempt,
+                                onFailure = { content = AidenHtmlFilePreviewContent.Failed(truncated = false) },
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -438,20 +448,3 @@ fun AidenHtmlFilePreviewDialog(
     }
 }
 
-/**
- * Injects the active theme's base colors and CSS variables into a workspace HTML document
- * at zero specificity, so the page's own styles still win when it declares them.
- */
-internal fun aidenHtmlPreviewDocument(html: String, palette: AidenPalette): String {
-    val background = String.format(Locale.US, "#%06X", palette.canvas.toArgb() and 0xFFFFFF)
-    val foreground = String.format(Locale.US, "#%06X", palette.foreground.toArgb() and 0xFFFFFF)
-    val scheme = if (palette.isDark) "dark" else "light"
-    val style = "<style>:root{color-scheme:$scheme;--aiden-background:$background;" +
-        "--aiden-foreground:$foreground;}html,body{background:$background;color:$foreground;}</style>"
-    val head = Regex("<head(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE).find(html)
-    return if (head != null) {
-        html.substring(0, head.range.last + 1) + style + html.substring(head.range.last + 1)
-    } else {
-        style + html
-    }
-}

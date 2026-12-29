@@ -238,8 +238,9 @@ object AidenPreviewNetworkBlock {
 
 /**
  * The document the sandboxed WebView loads: the page's own HTML with a CSP
- * meta tag, optional Aiden theme and viewport meta inserted at the very start
- * of `<head>`, and WebRTC removed before the page's scripts run.
+ * meta tag, optional Aiden theme and viewport meta inserted before any page
+ * content (after an optional BOM, leading whitespace and doctype), and WebRTC
+ * removed before the page's scripts run.
  */
 object AidenSandboxedHtmlDocument {
     const val THEME_STYLE_ID = "aiden-preview-theme"
@@ -258,7 +259,8 @@ for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChan
      */
     fun csp(allowsScripts: Boolean): String =
         "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; " +
-            "script-src ${if (allowsScripts) "'unsafe-inline'" else "'none'"}"
+            "script-src ${if (allowsScripts) "'unsafe-inline'" else "'none'"}; " +
+            "base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'"
 
     fun prepare(html: String, themeCSS: String?, allowsScripts: Boolean): String {
         val markup = buildString {
@@ -284,28 +286,42 @@ for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChan
         return injectIntoHead(html, markup)
     }
 
+    /**
+     * Prepends [markup] right after an optional BOM, leading whitespace and doctype,
+     * before any comment, `<head>`, body, raw-text element or script the page can
+     * contain. The HTML parser puts the preamble in the implicit head before the
+     * page's own markup runs, so fake `<head>` text inside comments, attributes,
+     * `<title>` or `<textarea>` cannot move or suppress it.
+     */
     private fun injectIntoHead(html: String, markup: String): String {
-        val head = HEAD_OPEN.find(html)
-        if (head != null) {
-            val index = head.range.last + 1
-            return html.substring(0, index) + markup + html.substring(index)
-        }
-        val htmlTag = HTML_OPEN.find(html)
-        if (htmlTag != null) {
-            val index = htmlTag.range.last + 1
-            return html.substring(0, index) + "<head>$markup</head>" + html.substring(index)
-        }
-        val doctype = DOCTYPE.find(html)
-        if (doctype != null) {
-            val index = doctype.range.last + 1
-            return html.substring(0, index) + "<head>$markup</head>" + html.substring(index)
-        }
-        return "<head>$markup</head>$html"
+        val index = preambleIndex(html)
+        return html.substring(0, index) + markup + html.substring(index)
     }
 
-    private val HEAD_OPEN = Regex("<head\\b[^>]*>", RegexOption.IGNORE_CASE)
-    private val HTML_OPEN = Regex("<html\\b[^>]*>", RegexOption.IGNORE_CASE)
-    private val DOCTYPE = Regex("^\\s*<!doctype[^>]*>", RegexOption.IGNORE_CASE)
+    private fun preambleIndex(html: String): Int {
+        var index = 0
+        if (index < html.length && html[index] == '\uFEFF') index += 1
+        while (index < html.length && html[index].isWhitespace()) index += 1
+        if (!html.regionMatches(index, "<!doctype", 0, "<!doctype".length, ignoreCase = true)) {
+            return index
+        }
+        var quote: Char? = null
+        var cursor = index + "<!doctype".length
+        while (cursor < html.length) {
+            val character = html[cursor]
+            if (quote != null) {
+                if (character == quote) quote = null
+            } else {
+                when (character) {
+                    '"', '\'' -> quote = character
+                    '>' -> return cursor + 1
+                }
+            }
+            cursor += 1
+        }
+        return index
+    }
+
     private val VIEWPORT_META = Regex(
         "<meta\\b[^>]*\\bname\\s*=\\s*[\"']?\\s*viewport\\b",
         RegexOption.IGNORE_CASE
@@ -347,7 +363,7 @@ fun AidenSandboxedHtmlView(
     var rendererGeneration by remember(html, themeCSS, allowsScripts, reloadKey) { mutableIntStateOf(0) }
     val clock = remember { { SystemClock.elapsedRealtime() } }
 
-    key(rendererGeneration, reloadKey) {
+    key(prepared, allowsScripts, rendererGeneration, reloadKey) {
         AndroidView(
             factory = { context ->
                 val gate = AidenLinkOfferGate().apply { documentDidLoad() }
@@ -358,6 +374,7 @@ fun AidenSandboxedHtmlView(
                         allowContentAccess = false
                         allowFileAccessFromFileURLs = false
                         allowUniversalAccessFromFileURLs = false
+                        blockNetworkLoads = true
                         setSupportMultipleWindows(false)
                         javaScriptCanOpenWindowsAutomatically = false
                         mediaPlaybackRequiresUserGesture = true
@@ -407,6 +424,7 @@ fun AidenSandboxedHtmlView(
             modifier = modifier,
             onRelease = { webView ->
                 webView.stopLoading()
+                webView.webViewClient = AidenDetachedWebViewClient()
                 webView.webChromeClient = null
                 webView.removeAllViews()
                 webView.destroy()
@@ -492,7 +510,7 @@ private class AidenSandboxedWebViewClient(
     }
 
     override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-        val scheme = request?.url?.scheme ?: return null
+        val scheme = request?.url?.scheme
         if (AidenPreviewNetworkBlock.isAllowedSubresourceScheme(scheme)) return null
         return WebResourceResponse(
             "text/plain",
@@ -524,6 +542,11 @@ private class AidenSandboxedWebViewClient(
         onRendererGone()
         return true
     }
+}
+
+/** A no-op client that keeps a released WebView from crashing if its renderer dies during teardown. */
+private class AidenDetachedWebViewClient : WebViewClient() {
+    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean = true
 }
 
 /** Denies permissions, windows, file pickers, geolocation and JavaScript dialogs. */
