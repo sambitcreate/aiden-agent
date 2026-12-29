@@ -157,7 +157,7 @@ tempfile.workspace = true
 pretty_assertions.workspace = true
 # A loopback-only `_aiden-agent._tcp` responder for the LAN discovery e2e (never the real LAN).
 mdns-sd.workspace = true
-# Electron's side of the databases both apps share.
+# Electron's side of the databases both apps share, and a Bot's session file.
 rusqlite.workspace = true
 
 

@@ -7,6 +7,8 @@ use aiden_e2e::{AppHarness, Options};
 use aiden_json::{Value, json};
 use aiden_shell_core::route::Route;
 
+mod newer_electron_chat;
+
 fn first_chat(app: &AppHarness) -> Option<serde_json::Value> {
     let index_path = app.paths().user_data.join("chats").join("index.json");
     let raw = fs::read_to_string(&index_path).ok()?;

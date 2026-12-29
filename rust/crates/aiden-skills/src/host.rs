@@ -9,6 +9,7 @@
 //! reactor, so the `block_on` below cannot deadlock a tokio worker. A workspace whose snapshot
 //! cannot be read yields no skill tools and no listing (fail closed), exactly as the registry does.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
@@ -226,9 +227,26 @@ impl HostSkills {
         block_on(self.registry.catalog(workspace_id))
     }
 
-    /// The `skill` tool for a workspace's turn, honouring the effective no-access override.
-    pub fn tools(&self, workspace_id: &str, allow_workspace_skills: bool) -> Vec<Arc<dyn AgentTool>> {
+    /// The catalog for a device that can't use the built-in skills `withheld` (by stable id).
+    pub fn catalog_without(
+        &self,
+        workspace_id: &str,
+        withheld: &[&str],
+    ) -> Result<Vec<crate::core::SkillCatalogEntry>, aiden_shared::skill_provenance::SkillInvocationError> {
+        let snapshot = block_on(self.registry.snapshot(workspace_id))?;
+        Ok(without(&snapshot, withheld).catalog.clone())
+    }
+
+    /// The `skill` tool for a workspace's turn, honouring the effective no-access override. `withheld` names (by
+    /// stable id) the built-in skills whose tools the turn doesn't have.
+    pub fn tools(
+        &self,
+        workspace_id: &str,
+        allow_workspace_skills: bool,
+        withheld: &[&str],
+    ) -> Vec<Arc<dyn AgentTool>> {
         let Some(snapshot) = self.snapshot(workspace_id) else { return Vec::new() };
+        let snapshot = without(&snapshot, withheld);
         build_skill_tools(&snapshot, allow_workspace_skills, self.gate())
     }
 
@@ -239,8 +257,13 @@ impl HostSkills {
     }
 
     /// The prompt snapshot `WorkspaceChatBasePromptInput::skill_snapshot` expects.
-    pub fn prompt_snapshot(&self, workspace_id: &str, allow_workspace_skills: bool) -> Option<PromptSkillSnapshot> {
-        let snapshot = self.snapshot(workspace_id)?;
+    pub fn prompt_snapshot(
+        &self,
+        workspace_id: &str,
+        allow_workspace_skills: bool,
+        withheld: &[&str],
+    ) -> Option<PromptSkillSnapshot> {
+        let snapshot = without(&self.snapshot(workspace_id)?, withheld);
         let available = crate::registry::model_invocable_skills(&snapshot, allow_workspace_skills);
         if available.is_empty() {
             return None;
@@ -262,6 +285,11 @@ impl HostSkills {
     pub fn invalidate(&self, workspace_id: Option<&str>) {
         self.registry.invalidate(workspace_id);
     }
+}
+
+fn without(snapshot: &Arc<SkillRegistrySnapshot>, withheld: &[&str]) -> Arc<SkillRegistrySnapshot> {
+    let ids: HashSet<String> = withheld.iter().map(|id| (*id).to_owned()).collect();
+    crate::registry::without_skills(snapshot, &ids)
 }
 
 impl std::fmt::Debug for HostSkills {
@@ -401,10 +429,10 @@ mod tests {
         .unwrap();
         // `AIDEN_CONFIG_DIR` moves the global `.aiden` root; `<home>/.aiden` is no longer read.
         assert_eq!(names(&skills), vec!["redirected".to_owned()]);
-        assert!(!skills.tools("w", true).is_empty());
+        assert!(!skills.tools("w", true, &[]).is_empty());
         // Turning Skills off is honoured on the very next turn, not after a cache window.
         enabled.store(false, std::sync::atomic::Ordering::SeqCst);
-        assert!(skills.tools("w", true).is_empty());
-        assert!(skills.prompt_snapshot("w", true).is_none());
+        assert!(skills.tools("w", true, &[]).is_empty());
+        assert!(skills.prompt_snapshot("w", true, &[]).is_none());
     }
 }

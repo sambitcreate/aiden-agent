@@ -1008,8 +1008,18 @@ fn label_param_ok(label: RouteLabel, name: &str, value: &str) -> bool {
             (1..=256).contains(&value.len())
                 && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
         }
+        // Only a file handle: `files/by-path` (revision 77) must answer the 404 `not_found` after which
+        // phones walk the tree instead.
+        RouteLabel::WorkspaceFile if name == "fileId" => is_opaque_handle(value, "file_"),
         _ => is_safe_id(value),
     }
+}
+
+/// `<prefix>[A-Za-z0-9_-]{43}`.
+fn is_opaque_handle(value: &str, prefix: &str) -> bool {
+    value.strip_prefix(prefix).is_some_and(|tail| {
+        tail.len() == 43 && tail.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    })
 }
 
 /// `sourceIdentity(request, tailscale)`: the peer's address. Behind Tailscale Serve every tailnet
@@ -1106,12 +1116,7 @@ fn browser_query(query: &str) -> HostResult<(String, Option<String>)> {
         *slot = Some(value.to_owned());
     }
     let location = location.ok_or_else(bad)?;
-    let opaque = |value: &str, prefix: &str| {
-        value.len() == prefix.len() + 43
-            && value.starts_with(prefix)
-            && value[prefix.len()..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    };
-    if !opaque(&location, "loc_") || cursor.as_ref().is_some_and(|cursor| !opaque(cursor, "cur_")) {
+    if !is_opaque_handle(&location, "loc_") || cursor.as_ref().is_some_and(|cursor| !is_opaque_handle(cursor, "cur_")) {
         return Err(bad());
     }
     Ok((location, cursor))
@@ -1155,14 +1160,9 @@ fn files_tree_query(query: &str) -> HostResult<Option<(Option<String>, Option<St
             _ => return Err(bad()),
         }
     }
-    let opaque = |value: &str, prefix: &str| {
-        value.len() == prefix.len() + 43
-            && value.starts_with(prefix)
-            && value[prefix.len()..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    };
     if tree.as_deref() != Some("1")
-        || directory.as_ref().is_some_and(|value| !opaque(value, "file_"))
-        || cursor.as_ref().is_some_and(|value| !opaque(value, "cur_"))
+        || directory.as_ref().is_some_and(|value| !is_opaque_handle(value, "file_"))
+        || cursor.as_ref().is_some_and(|value| !is_opaque_handle(value, "cur_"))
     {
         return Err(bad());
     }
