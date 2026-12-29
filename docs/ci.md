@@ -163,8 +163,9 @@ release. Runner capacity can still cause queueing.
   alongside the root lockfile in `actions/setup-node`, rotated `docker buildx`
   BuildKit caches for `apt-get` and `/root/.npm` mounts in `cli-linux`, SwiftPM
   `AidenOnTheGoSourcePackages` checkouts in `ios`, `ios-27`, and both TestFlight
-  workflows (`DerivedData` stays uncached), and Android 36 SDK platform,
-  build-tools, emulator, and x86_64 system-image directories in `android`.
+  workflows (`DerivedData` stays uncached), Android 36 SDK platform and
+  build-tools in `android-verify`, and Android 36 SDK platform, build-tools,
+  emulator, and x86_64 system-image directories in `android-ui`.
 - The `apple` job runs both Apple Foundation Models (`test:native`) and CUA-S1
   form-fill (`test:form-fill:native`) Swift package tests. The `ios` job
   resolves Swift packages into a cached directory keyed on `Package.resolved`,
@@ -367,24 +368,34 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   check as a real regression unless the log shows a mirror or keyring failure.
   `scripts/linux-hyprland-smoke.sh` (headless Hyprland, PipeWire, portal, and
   keyring) is a manual Arch/Omarchy VM check; no workflow runs it.
-- Android retains unit tests, lint, test compilation and emulator coverage, with
-  Gradle's build cache and an Android 36 SDK/system-image `actions/cache` step
-  enabled and APK publication only on main. **Verify Android** runs
-  `:app:testDebugUnitTest`, `:app:lintDebug`, and
-  `:app:compileDebugAndroidTestKotlin`; **Verify Android release** runs
-  `:app:lintRelease` and `:app:assembleRelease` so both variants are proven
-  before the debug APK steps. `android/app/build.gradle.kts` enforces Kotlin
-  `allWarningsAsErrors` through the `aidenAllWarningsAsErrors` Gradle property,
-  which defaults to `true` in CI and release (`-PaidenAllWarningsAsErrors=false`
-  is an explicit temporary bypass), and sets lint `abortOnError = true`,
-  `warningsAsErrors = true`, and `checkDependencies = true`. Only
-  environment-dependent SDK and remote dependency version checks
-  (`AndroidGradlePluginVersion`, `GradleDependency`, `NewerVersionAvailable`,
-  and `OldTargetApi`) remain informational for offline and runner-image
-  determinism; `npm run test:ci-policy` pins that exact informational set, the
-  property default, both CI lint variants, and rejects lint baselines,
-  `disable`, and `lintConfig` overrides. Hosted iOS compilation is not
-  physical-device XCTest acceptance.
+- Android splits validation into two parallel required jobs gated by
+  `needs.changes.outputs.android == 'true'` so Gradle builds/lint and KVM
+  emulator tests overlap instead of running serially:
+  - **`android-verify`** (`ubuntu-24.04`) caches only Android 36 SDK platform
+    and build-tools plus Gradle's build cache, runs **Verify Android**
+    (`:app:testDebugUnitTest`, `:app:lintDebug`, and
+    `:app:compileDebugAndroidTestKotlin`) and **Verify Android release**
+    (`:app:lintRelease` and `:app:assembleRelease`) on every Android change, and
+    assembles, checksums, attests, and uploads the installable debug APK only on
+    `main`.
+  - **`android-ui`** (`ubuntu-24.04`, 3 parallel KVM emulator shards
+    `shard: [0, 1, 2]`) caches the Android 36 SDK, emulator, and x86_64 system
+    image, overlaps `/dev/kvm` setup with cache restoration, and runs
+    `:app:connectedDebugAndroidTest` with
+    `-Pandroid.testInstrumentationRunnerArguments.numShards=3` and
+    `-Pandroid.testInstrumentationRunnerArguments.shardIndex=${{ matrix.shard }}`
+    under `contents: read` permissions.
+    `android/app/build.gradle.kts` enforces Kotlin `allWarningsAsErrors` through
+    the `aidenAllWarningsAsErrors` Gradle property, which defaults to `true` in CI
+    and release (`-PaidenAllWarningsAsErrors=false` is an explicit temporary
+    bypass), and sets lint `abortOnError = true`, `warningsAsErrors = true`, and
+    `checkDependencies = true`. Only environment-dependent SDK and remote
+    dependency version checks (`AndroidGradlePluginVersion`, `GradleDependency`,
+    `NewerVersionAvailable`, and `OldTargetApi`) remain informational for offline
+    and runner-image determinism; `npm run test:ci-policy` pins that exact
+    informational set, the property default, both CI lint variants, sharded UI
+    runner arguments, and rejects lint baselines, `disable`, and `lintConfig`
+    overrides. Hosted iOS compilation is not physical-device XCTest acceptance.
 
 On pull requests only, unit lanes run the registry files whose import graph
 reaches a changed path. A quoted path to a source file (`new URL("./x.tsx",
