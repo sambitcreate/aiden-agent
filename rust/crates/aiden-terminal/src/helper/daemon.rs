@@ -58,6 +58,12 @@ struct Ticket {
     deadline: Duration,
 }
 
+/// What let a connection own the helper: the ticket, or being the first to ask.
+struct Claim {
+    ticket: Option<Ticket>,
+    first: bool,
+}
+
 #[derive(Default)]
 struct Life {
     /// The connection that owns the helper.
@@ -274,6 +280,20 @@ impl Daemon {
                     self.stop();
                     return answered;
                 }
+                Request::Own { instance_id, ticket } => {
+                    let claim = match self.own(connection, &instance_id, ticket.as_deref()) {
+                        Ok(claim) => claim,
+                        Err(message) => {
+                            write_json(&mut stream, &Response::Error { message })?;
+                            continue;
+                        }
+                    };
+                    if let Err(error) = write_json(&mut stream, &Response::Owned) {
+                        // The app gave up waiting. It asks again, so its ticket must still work.
+                        self.disown(connection, claim);
+                        return Err(error);
+                    }
+                }
                 request => {
                     let response = self.answer(request, connection);
                     let response = response.unwrap_or_else(|message| Response::Error { message });
@@ -297,10 +317,6 @@ impl Daemon {
                 implementation: IMPLEMENTATION.to_owned(),
                 revision: REVISION,
             },
-            Request::Own { instance_id, ticket } => {
-                self.own(connection, &instance_id, ticket.as_deref())?;
-                Response::Owned
-            }
             Request::CreatePty(request) => Response::Created { process: self.create(request)?.info() },
             Request::List { mode } => {
                 let listed = mode.is_none_or(|mode| mode == "pty");
@@ -329,12 +345,15 @@ impl Daemon {
                 Response::Ok
             }
             Request::PrepareHandoff => self.prepare_handoff(connection)?,
-            Request::Subscribe { .. } | Request::Shutdown => return Err("invalid request".to_owned()),
+            Request::Own { .. } | Request::Subscribe { .. } | Request::Shutdown => {
+                return Err("invalid request".to_owned());
+            }
         })
     }
 
     /// Makes `connection` the owner: the first one to ask, or the one with the handoff ticket.
-    fn own(&self, connection: u64, instance_id: &str, ticket: Option<&str>) -> Result<(), String> {
+    /// Returns what let it, for [`Self::disown`].
+    fn own(&self, connection: u64, instance_id: &str, ticket: Option<&str>) -> Result<Claim, String> {
         if instance_id != self.instance_id {
             return Err("this is another terminal helper".to_owned());
         }
@@ -350,11 +369,22 @@ impl Daemon {
             return Err("this terminal helper belongs to another app".to_owned());
         }
         // A ticket works once.
-        life.ticket = None;
+        let claim = Claim { ticket: life.ticket.take(), first: !life.claimed };
         life.claimed = true;
         life.owner = Some(connection);
         self.life_changed.notify_all();
-        Ok(())
+        Ok(claim)
+    }
+
+    /// Undoes [`Self::own`] for an app that never heard of it.
+    fn disown(&self, connection: u64, claim: Claim) {
+        let mut life = lock(&self.life);
+        if life.owner == Some(connection) {
+            life.owner = None;
+            life.ticket = claim.ticket;
+            life.claimed = !claim.first;
+            self.life_changed.notify_all();
+        }
     }
 
     fn release(&self, connection: u64) {

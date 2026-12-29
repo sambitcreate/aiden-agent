@@ -260,7 +260,7 @@ fn provider_auth(provider_id: &str, env: &EnvSnapshot, sign_ins: &ProviderOAuth)
 /// provider is its own refresh policy.
 pub fn pi_registry(clock: Arc<dyn Clock>, env: &EnvSnapshot, sign_ins: &ProviderOAuth) -> PiModelsRegistry {
     let registry = PiModelsRegistry::new();
-    for id in aiden_pi_ai::catalog::builtin_provider_ids() {
+    for id in aiden_pi_ai::catalog::usable_provider_ids() {
         if id == OPENAI_CODEX_PROVIDER_ID {
             continue;
         }
@@ -397,7 +397,7 @@ impl ProviderServices {
         }));
         let antigravity = Arc::new(aiden_acp::antigravity::AntigravityService::new(
             paths.user_data.join("acp").join("antigravity"),
-            snapshot.clone(),
+            env.program_env(),
             None,
         ));
         let antigravity_provider = antigravity.create_provider();

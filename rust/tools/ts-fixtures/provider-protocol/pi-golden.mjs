@@ -454,6 +454,14 @@ function anthropicModel(extra = {}) {
   };
 }
 
+const copilotClaude = () =>
+  anthropicModel({
+    provider: "github-copilot",
+    reasoning: false,
+    headers: { "Editor-Version": "vscode/1.107.0", "Copilot-Integration-Id": "vscode-chat" },
+    compat: { sendSessionAffinityHeaders: true },
+  });
+
 const ae = (event, data) => ({ event, data: { type: event, ...data } });
 function anthropicBody(blocks, stop = "end_turn", { stopEvent = true, usage = { output_tokens: 42 } } = {}) {
   const events = [
@@ -586,6 +594,40 @@ const anthropicCases = [
     },
     options: { apiKey: "sk-ant-oat01-golden", cacheRetention: "none" },
     response: { body: anthropicBody([toolBlock("toolu_x", "Bash", '{"command":"ls -la"}')], "tool_use") },
+  },
+  {
+    // GitHub takes its token as a bearer, never as `x-api-key`, and bills by who began the request.
+    name: "anthropic-copilot",
+    model: copilotClaude(),
+    context: {
+      systemPrompt: "You are Aiden.",
+      messages: [{ role: "user", content: [{ type: "text", text: "What is this?" }, { type: "image", data: pixel, mimeType: "image/png" }], timestamp: 1 }],
+    },
+    options: { apiKey: "tid=golden;exp=1", sessionId: "copilot-1" },
+    response: { body: anthropicBody([textBlock("A pixel.")]) },
+  },
+  {
+    name: "anthropic-copilot-tool-result",
+    model: copilotClaude(),
+    context: {
+      tools: [bashTool],
+      messages: [
+        { role: "user", content: "Run ls", timestamp: 1 },
+        {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "toolu_9", name: "bash", arguments: { command: "ls" } }],
+          api: "anthropic-messages",
+          provider: "github-copilot",
+          model: "claude-sonnet-4-5",
+          usage: usageZero,
+          stopReason: "toolUse",
+          timestamp: 2,
+        },
+        { role: "toolResult", toolCallId: "toolu_9", toolName: "bash", content: [{ type: "text", text: "a.txt" }], isError: false, timestamp: 3 },
+      ],
+    },
+    options: { apiKey: "tid=golden;exp=1", cacheRetention: "none" },
+    response: { body: anthropicBody([textBlock("One file.")]) },
   },
   {
     // `$schema` stays on the tool's input schema.

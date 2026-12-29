@@ -27,6 +27,7 @@ mod forked_context_supervisor;
 mod management_v2;
 mod network_budget_v2;
 mod outbound_approval_v2;
+mod pending_chat_deletions;
 mod request_capabilities_v2;
 mod scripts_subagent_run_store;
 mod subagent_acceptance;

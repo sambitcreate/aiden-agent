@@ -182,8 +182,9 @@ fn steps() -> Vec<TeardownStep<App>> {
             })
         })
         .in_group(SUBSYSTEMS),
-        // `flushHistory()` and `prepareRestartHandoff()` or `shutdown()`: 2 s and 5 s.
-        Step::on_worker("terminals", order::SUBSYSTEMS, ms(7_000), crate::terminal::shutdown).in_group(SUBSYSTEMS),
+        // `flushHistory()` and `prepareRestartHandoff()` or `shutdown()`. Main allows 2 s and 5 s,
+        // and ends the shells when the helper is slower; here it gets 7 s, and then 3 s to end.
+        Step::on_worker("terminals", order::SUBSYSTEMS, ms(12_000), crate::terminal::shutdown).in_group(SUBSYSTEMS),
         Step::on_worker("Apple Foundation Models", order::SUBSYSTEMS, ms(2_000), |s| {
             let models = Arc::clone(&s.services.foundation_models);
             work(move || models.settle_stops())

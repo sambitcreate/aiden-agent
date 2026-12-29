@@ -907,6 +907,26 @@ pub(crate) fn prepare_entered_canvas_tools(
     context
 }
 
+/// Every tool [`build_design_turn_tools`] can declare or hold: a turn without the chat's window
+/// refuses them all (`windowOnlyToolNames.add` for `canvasTools` and `designModeTool`).
+pub const DESIGN_TURN_TOOL_NAMES: [&str; 15] = [
+    "canvas_read",
+    "canvas_place_frame",
+    "canvas_update_frame",
+    "canvas_remove_frame",
+    "canvas_focus",
+    "canvas_arrange",
+    "canvas_page",
+    "canvas_inspect",
+    "canvas_comment",
+    "canvas_duplicate",
+    "canvas_build",
+    "design_system",
+    "design_app",
+    "design_inspect",
+    DESIGN_MODE_TOOL_NAME,
+];
+
 /// Builds the system-prompt design-mode section for a turn (`design_mode_prompt_section`).
 pub fn design_mode_prompt_section_for_turn(design_live: bool) -> String {
     let mode = if design_live { DesignPromptMode::Live } else { DesignPromptMode::Limited };
